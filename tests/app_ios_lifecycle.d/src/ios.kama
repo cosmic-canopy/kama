@@ -1,0 +1,7 @@
+file @compileFor(OS_IOS);
+// iOS: the layer is the scene's from SurfaceReady, and the leg sends an app to the background and back.
+import { std::app::ios::layer };
+export { surfaceOk, suspends };
+
+unsafe fn bool surfaceOk() { return layer() != null; }
+fn bool suspends() { return true; }

@@ -1,6 +1,6 @@
 // std::app's loop on every host (KR-283): the app hears `Resumed`, then `SurfaceReady`, before its first tick, ticks
-// until it says false, and is dropped when `run` returns, so `main` reads 55 from what it left behind. On the web `run`
-// never returns (the host drives the loop), so the fifth tick quits with the code itself. Exit 55 either way. An Android
+// until it says false, and is dropped when `run` returns, so `main` reads 55 from what it left behind. On the web and in
+// an iOS app `run` never returns (the host drives the loop), so the fifth tick quits with the code itself. Exit 55 either way. An Android
 // activity's window comes after its resume, and its focus after both, which this ignores; until 0.9.979 an Android app
 // ticked between `Resumed` and `SurfaceReady` (exit 1).
 import { std::app::App, std::app::Lifecycle, std::app::run, std::app::quit, std::app::Pace };
@@ -28,9 +28,10 @@ type resource Counter implements App {
     ~Counter() { if (this.ticks == 5) { result = 55; } }
 }
 
-// The last tick: natively it ends the loop; on the web nothing after `run` will ever execute, so it quits.
-@compileFor(!ARCH_WASM32) fn bool done(uint8 code) { return false; }
-@compileFor(ARCH_WASM32)  fn bool done(uint8 code) { quit(code: code); return false; }
+// The last tick: natively it ends the loop; on the web and in an iOS app nothing after `run` will ever execute, so it quits.
+@compileFor(!ARCH_WASM32, !OS_IOS) fn bool done(uint8 code) { return false; }
+@compileFor(ARCH_WASM32)            fn bool done(uint8 code) { quit(code: code); return false; }
+@compileFor(OS_IOS)                 fn bool done(uint8 code) { quit(code: code); return false; }
 
 fn uint8 main() {
     Owned<App> app = new Counter.make();

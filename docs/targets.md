@@ -102,8 +102,8 @@ simulator), a floor nobody chose. With no `cc`, kama finds Apple's clang and the
 Line Tools carry no iOS SDK. A machine without it still analyzes the program and reports its errors first, as for any
 target whose toolchain is missing (no NDK, no libc for a cross triple), and refuses the build only once the program
 is sound. A program built for the simulator runs under `xcrun simctl spawn booted <program>`, with
-a stdout; a project of kind `app` is an `.app` or an `.ipa` ([iOS apps](#ios-apps)), and `std::app` on UIKit's loop is
-KR-281's next step. An iOS target does not derive `CHILD_PROCESSES`, since
+a stdout; a project of kind `app` is an `.app` or an `.ipa` ([iOS apps](#ios-apps)), whose `std::app` runs on UIKit's
+loop. An iOS target does not derive `CHILD_PROCESSES`, since
 the sandbox refuses `fork` and `posix_spawn` (SPEC, *Subprocesses*), and `homeDirectory()`,
 `temporaryDirectory()`, `configDirectory()` and `cacheDirectory()` answer the app's container, its `tmp/`, and its
 `Library/Application Support` and `Library/Caches`.
@@ -478,6 +478,32 @@ an `.app` with no executable without a word; `main` is the library's. Xcode link
 `ldflags`, the C++ runtime. An `OUTPUT` named outright builds what it names, as on Android: `OUTPUT=EXE` is the program
 for `simctl spawn`.
 
+**The loop is UIKit's** (KR-281 decisions 4 to 6). In an app, `run` hands the main thread to `UIApplicationMain` and
+never returns, as on the web, so the code after it in `main` does not run. A view whose layer is a `CAMetalLayer` fills
+the scene's one window, and a `CADisplayLink` in the run loop's common modes ticks the app:
+- `Pace::EveryRefresh` at the screen's maximum (60 on the simulator, 120 on a ProMotion iPad);
+- `Pace::AtMost(hz:)` asks the link for the rate, from ⅔ of it to it, and a frame that comes early does not tick;
+- `Pace::OnDemand` pauses the link whenever nothing is due. A wake from another isolate is posted to the main thread,
+  which runs the link again; a request for later arms one run-loop timer, whose fire runs it again.
+
+The scene's states are SPEC's `Lifecycle` table: the first activation is `Resumed`, then `SurfaceReady` with the
+layer, and resigning active (Control Center, an alert, another app) is `Suspended`, which pauses the link. The moves to
+the background and back say nothing more. A scene disconnect is `SurfaceLost`, and a memory warning `LowMemory`.
+`std::app::ios` hands a package the layer: `layer()`, an `UnsafePtr` to the `CAMetalLayer`, valid from `SurfaceReady`
+to `SurfaceLost`. The size in pixels, the scale, touches and the keyboard are `@kama/window`'s and `@kama/gpu`'s, still
+to come (decision 12). The isolate's fibers run between ticks, as on every host: the fiber scheduler's kqueue is a
+source of the main run loop (a `CFFileDescriptor`, which Apple documents for a kqueue), and the one timer carries the
+earliest of their deadlines, so a fiber's I/O or timer wakes an idle app and runs a pass. While suspended the passes
+go on and the ticks do not. When `tick` says `false` the link stops and the app stays on screen, since iOS has no
+graceful exit; `quit` ends the process, which a shipped app's user takes for a crash (Apple's QA1561).
+
+UIKit's half of the loop is std's own Swift, `kama_app_ios.swift` beside the runtime's headers: the delegates, the
+view, the display link, the run-loop source and the timer, and the mapping of the scene's states. It knows nothing of
+kama; `kama_app.h` hands it three callbacks and makes every decision. The driver compiles it with Xcode's `swiftc`, as
+it compiles a package's `.swift` (*`csources`*, below), into an app that imports `std::app`, and only into one: an app
+that does not import it, and a program that is not an app, compile no Swift. A program that is not an app (`OUTPUT=EXE`,
+under `simctl spawn`) runs `std::app`'s native loop with no scene, and `layer()` there is null.
+
 **The Info.plist is kama's**, written whole from `kama.json`, with Xcode's generation off. Xcode's generation knows 96
 keys and drops every other one without a word, and it can't say "one scene". Every key has one source:
 - `CFBundleIdentifier` is `id`; `CFBundleDisplayName` is `label` (else `name`); `CFBundleName` and `CFBundleExecutable`
@@ -553,7 +579,13 @@ makes an iOS app's input yet.
 
 **The simulator leg** (decision 11). `./dev test ios`, on a Mac with Xcode, makes a simulator for the run (an iPhone of
 the newest iOS runtime), runs every fixture on it, and deletes it, so a developer's own simulators are never touched.
-`./dev matrix` runs it on such a Mac. A plain fixture runs under `simctl spawn`, an app fixture through `kama run`. A
+`./dev matrix` runs it on such a Mac. A plain fixture runs under `simctl spawn`, an app fixture through `kama run`, one
+at a time once the rest are done (a second app's launch sends the first to the background, which it hears as
+`Suspended`). Each single-file fixture that calls `std::app::run` runs twice: as a plain program, and as an app from a
+manifest the leg writes, so the loop's UIKit arm passes what every other host's does. An app that prints
+`kama-leg: background` is sent to the background (the leg opens Settings) and, once it prints `kama-leg: suspended`,
+brought back (the leg opens it again, which resumes the same process): `app_ios_lifecycle` hears `Suspended` and
+`Resumed` that way. A
 build refused for a capability iOS lacks is a skip with its reason: `CHILD_PROCESSES` (the sandbox refuses `fork`), and
 `FILE_WATCH` until decision 15 decides a watcher on iOS. So are three the simulator answers differently from a
 device: `process_home` and `net_unix_peer` (its user database has no entry for the Mac's user) and

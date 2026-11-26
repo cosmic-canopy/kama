@@ -7,12 +7,13 @@ export { App, Lifecycle, Pace, run, setPace, requestTick, waker, quit, tickWhile
 // A target-agnostic application loop: the frame loop a game or an interactive tool runs, written once for every
 // host. NATIVE: a plain loop. WEB (wasm): emscripten's main loop, which YIELDS to the browser/Node event loop
 // between ticks, so async I/O (sockets, timers) makes progress (a synchronous busy-loop on the web never sees
-// events). ANDROID (an app): the NDK glue's looper, pumped between ticks, so the activity is answered (KR-283).
+// events). ANDROID (an app): the NDK glue's looper, pumped between ticks, so the activity is answered (KR-283). iOS
+// (an app): UIKit's run loop, which a display link ticks, through std's Swift glue (KR-281 decision 4).
 // Once per tick: drain input and the network, step the world, render.
 //
-// The program is an `App`, handed over owned: on the web `run` never returns and `main`'s frame is gone once the
-// loop starts, so the loop is what keeps the app alive. Natively and on Android `run` returns when `tick` says
-// false (or the activity ends), and the app is dropped there.
+// The program is an `App`, handed over owned: on the web and in an iOS app `run` never returns and `main`'s frame is
+// gone once the loop starts, so the loop is what keeps the app alive. Natively and on Android `run` returns when `tick`
+// says false (or the activity ends), and the app is dropped there.
 //
 // Its `lifecycle` is called the moment the host reports a change, on the loop's thread, between ticks — never
 // queued for a later tick, because Android waits for a destroyed window's handler to return before it lets the
@@ -21,35 +22,40 @@ export { App, Lifecycle, Pace, run, setPace, requestTick, waker, quit, tickWhile
 //
 // How often it ticks is the program's to say, in `run` (KR-281 decision 4g): a game every refresh, an app that only
 // draws when something changed on demand. The idle wait is each host's own (kama_app.h): a futex natively, the
-// window package's queue when one owns it, the looper on Android, a paused main loop on the web.
+// window package's queue when one owns it, the looper on Android, a paused display link on iOS, a paused main loop on
+// the web.
 extern "kama_app.h";
 extern "kama_wait.h";   // the native idle wait (`Atomic.wait`'s table, which the emitter then defines)
 
 // What the host reports. Rotation is not one: the surface keeps its window and learns the new size as a desktop
 // resize does. Saving state is `Suspended`'s business, since Android may end a stopped process without another word.
 type enum Lifecycle : int32 {
-    // In the foreground: ticks run. Android `onResume`; the web, a tab shown; every host before the first tick.
+    // In the foreground: ticks run. Android `onResume`; iOS, the scene active; the web, a tab shown; every host
+    // before the first tick.
     Resumed = 0,
-    // Out of the foreground: stop audio and persist what must survive. Android `onPause`; the web, a tab hidden.
-    // A desktop is never suspended. No tick runs until `Resumed`, unless `tickWhileSuspended(on: true)`.
+    // Out of the foreground: stop audio and persist what must survive. Android `onPause`; iOS, the scene resigning
+    // active (Control Center, an alert, another app); the web, a tab hidden. A desktop is never suspended. No tick
+    // runs until `Resumed`, unless `tickWhileSuspended(on: true)`.
     Suspended = 1,
-    // Surfaces may be created now. Android: the activity's window exists (std::app::android::window). Elsewhere,
-    // once, after the first `Resumed`, so portable code opens its window and creates surfaces in one place.
+    // Surfaces may be created now. Android: the activity's window exists (std::app::android::window). iOS: the
+    // scene's first activation, with its layer (std::app::ios::layer). Elsewhere, once, after the first `Resumed`, so
+    // portable code opens its window and creates surfaces in one place.
     SurfaceReady = 2,
-    // Android only: the window is going. Drop every surface made from it BEFORE returning; the next
-    // `SurfaceReady` brings a new one.
+    // Android and iOS: the window is going (iOS disconnects a scene to reclaim memory). Drop every surface made from
+    // it BEFORE returning; the next `SurfaceReady` brings a new one.
     SurfaceLost = 3,
     // Android only: the activity's input focus (the notification shade, a headset's system overlay), which pauses
     // nothing. On a desktop and the web, focus is a window's, so the window package reports it.
     FocusGained = 4,
     FocusLost = 5,
-    // Android only: the system is short of memory; drop caches.
+    // Android and iOS (a memory warning): the system is short of memory; drop caches.
     LowMemory = 6
 }
 
 // How often the loop ticks, stated in `run` and changed with `setPace` (KR-281 decision 4g). There is no default:
 // a general-purpose loop has no right answer between a game's and an editor's, so the program says which it is.
-//   EveryRefresh  a tick per display refresh, as fast as the host runs the loop: a game.
+//   EveryRefresh  a tick per display refresh, as fast as the host runs the loop (the display link at the screen's
+//                 maximum on iOS): a game.
 //   AtMost(hz:)   at most `hz` ticks a second, a sleep to the next deadline between them: a 60 Hz game on a 120 Hz
 //                 screen. Above zero and finite, else a panic where it is stated.
 //   OnDemand      a tick only when something wakes the loop: a lifecycle event that resumes it, `requestTick(at:)`,
@@ -67,8 +73,8 @@ type contract App for value, resource {
 }
 
 // `@callerThread`: every host calls back on the thread that called `run` — a plain loop, emscripten's loop on the
-// main thread, the glue's looper on `android_main`'s thread — so a module `static` the app touches is the one
-// `run`'s caller sees.
+// main thread, the glue's looper on `android_main`'s thread, UIKit's run loop on `main`'s (the only thread an iOS app
+// may call `run` on) — so a module `static` the app touches is the one `run`'s caller sees.
 @callerThread fnptr int32 TickFn(UnsafePtr state);
 @callerThread fnptr void LifecycleFn(UnsafePtr state, int32 event);
 @callerThread fnptr void IdleFn(uint64 by);
@@ -145,7 +151,8 @@ unsafe fn void runOwned(Owned<App> app, Pace pace) {
     Owned<Running> back = Owned.adopt(raw: raw);   // native and Android: the loop is over, so the app is dropped
 }
 
-// Run `app` at `pace` until its `tick` says false or the host ends it. On the web it does not return.
+// Run `app` at `pace` until its `tick` says false or the host ends it. On the web and in an iOS app it does not return:
+// there a `tick` that says false stops the loop and leaves the app on screen, and `quit` ends the program.
 @parks
 fn void run(Owned<App> app, Pace pace) { runOwned(app: give app, pace: pace); }
 
@@ -177,13 +184,14 @@ fn void setEventWait(string owner, EventWait wait, EventWake wake) {
 }
 
 // Keep ticking while suspended — an OpenXR session, which must be polled until it ends, says `true` when it
-// begins and `false` when it ends. Android only: a desktop is never suspended, and the web runs no frame for a
-// hidden tab. Off by default, so a suspended app uses no CPU.
+// begins and `false` when it ends. Android only: a desktop is never suspended, the web runs no frame for a
+// hidden tab, and an inactive iOS app is told to do minimal work. Off by default, so a suspended app uses no CPU.
 unsafe fn void setAwake(bool on) { kama_app_tick_while_suspended(on: on); }
 fn void tickWhileSuspended(bool on) { setAwake(on: on); }
 
 // Terminate the program with `code`, correctly on every host. On the web a plain libc exit() is ignored
-// while the run loop keeps the runtime alive, so this forces a true shutdown; natively it is exit().
+// while the run loop keeps the runtime alive, so this forces a true shutdown; natively it is exit(). iOS has no graceful
+// exit (Apple's QA1561), so to a shipped app's user this looks like a crash; `kama run` and the test legs read the code.
 // `code` is typed as `main`'s status is: the one byte POSIX keeps, and on Windows the 32 bits it has — so a
 // status the platform would truncate is refused where it is written, not lost at exit.
 unsafe fn void exitWith(uint32 code) { kama_app_exit(code: code); }

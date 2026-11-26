@@ -12,6 +12,9 @@
         "android": {
           "visibility": "public"
         },
+        "ios": {
+          "visibility": "public"
+        },
         "runner": {
           "visibility": "public"
         }

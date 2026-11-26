@@ -3586,11 +3586,15 @@ completion port's wait (Go's design), where the port's own timeout had held a fi
 
 **`std::app`** is the frame loop a game or an interactive tool runs, written once for every host. The program is an
 **`App`** — a contract with `fn bool tick()` (one frame; `false` ends the loop) and `fn void lifecycle(Lifecycle
-event)` — handed to `run(app: give a, pace:)` as an `Owned<App>`, because the loop owns it: on wasm `run` never returns
-and `main`'s frame is gone once it starts. Natively the loop is a plain `while`; on wasm it is emscripten's main
-loop, which **yields to the browser between ticks** so asynchronous I/O makes progress (a busy `while` on the web
-never sees an event); in an Android app it pumps the activity's looper. Natively and on Android `run` returns when
-`tick` says `false` (or the activity ends), and the app is dropped there. <!-- test: app_loop -->
+event)` — handed to `run(app: give a, pace:)` as an `Owned<App>`, because the loop owns it: on wasm and in an iOS app
+`run` never returns and `main`'s frame is gone once it starts. Natively the loop is a plain `while`; on wasm it is
+emscripten's main loop, which **yields to the browser between ticks** so asynchronous I/O makes progress (a busy
+`while` on the web never sees an event); in an Android app it pumps the activity's looper; in an iOS app `run` hands
+the main thread to UIKit (`UIApplicationMain`, "this function never returns"), and a display link ticks the app.
+Natively and on Android `run` returns when `tick` says `false` (or the activity ends), and the app is dropped there.
+On the web and in an iOS app the code after `run` never runs, so the tick that is done ends the program with `quit`;
+when `tick` says `false` there, the loop stops, the app stays on screen, and nothing is dropped. In an iOS app `run` is
+called on `main`'s thread, the only one UIKit runs on. <!-- test: app_loop, app_ios_lifecycle -->
 
 ```kama fragment
 type resource Game implements App {
@@ -3606,23 +3610,28 @@ fn uint8 main() { Owned<App> g = new Game.make(); run(app: give g, pace: Pace::E
 a later one — Android waits for a destroyed window's handler to return before it destroys the window, and a hidden
 browser tab runs no next tick. Every host says `Resumed`, then `SurfaceReady`, before the first tick:
 
-| `Lifecycle` | Android app | web | desktop |
-|---|---|---|---|
-| `Resumed` | `onResume` | before the first tick; the tab shown | before the first tick |
-| `Suspended` | `onPause` | the tab hidden | never |
-| `SurfaceReady` | the activity's window exists | once, after the first `Resumed` | once, after the first `Resumed` |
-| `SurfaceLost` | the window goes: drop its surfaces before returning | never | never |
-| `FocusGained` / `FocusLost` | the activity's focus (the notification shade) | never (a window's) | never (a window's) |
-| `LowMemory` | `onLowMemory` | never | never |
+| `Lifecycle` | Android app | iOS app | web | desktop |
+|---|---|---|---|---|
+| `Resumed` | `onResume` | the scene active: at launch, and back from Control Center or another app | before the first tick; the tab shown | before the first tick |
+| `Suspended` | `onPause` | the scene resigns active (Control Center, an alert, another app): "Games should use this method to pause the game" (Apple) | the tab hidden | never |
+| `SurfaceReady` | the activity's window exists | the scene's first activation, with its layer (`std::app::ios::layer()`) | once, after the first `Resumed` | once, after the first `Resumed` |
+| `SurfaceLost` | the window goes: drop its surfaces before returning | the scene disconnects, as UIKit may to reclaim memory; a reconnect brings `SurfaceReady` with a new layer after the next `Resumed` | never | never |
+| `FocusGained` / `FocusLost` | the activity's focus (the notification shade) | never: losing focus and the foreground are one event, `Suspended` | never (a window's) | never (a window's) |
+| `LowMemory` | `onLowMemory` | a memory warning | never | never |
+
+An iOS app's moves to the background and back say nothing more: the app is already `Suspended`, and in the background
+it may commit no GPU work. <!-- test: app_ios_lifecycle -->
 
 **The pace is stated in `run`** (KR-281 decision 4g): `run(app:, pace:)` takes a `Pace`, and there is no default, <!-- test: app_pace_idle, app_pace_rate -->
 because a game and an editor want opposite ones and a reader of `run(app:)` could not tell which it got (winit
 waits by default; SDL, Bevy and Godot run flat out).
-- **`Pace::EveryRefresh`** ticks as fast as the host runs the loop: every display refresh in a browser and on
-  Android, no wait at all natively. A game.
+- **`Pace::EveryRefresh`** ticks as fast as the host runs the loop: every display refresh in a browser, on Android
+  and in an iOS app (the display link at the screen's maximum: 120 a second on a ProMotion iPad), no wait at all
+  natively. A game.
 - **`Pace::AtMost(hz:)`** ticks at most `hz` times a second, a wait to the next deadline after each tick: a 60 Hz
   game on a 120 Hz screen says `AtMost(hz: 60.0)`. A rate that is not above zero and finite panics where it is
-  stated. Natively the wait is not aligned to the display (a cap aligned to vsync is the present's, `@kama/gpu`'s).
+  stated. Natively the wait is not aligned to the display (a cap aligned to vsync is the present's, `@kama/gpu`'s). In
+  an iOS app the display link asks for the rate (from ⅔ of it to it), and a frame that comes early does not tick.
 - **`Pace::OnDemand`** ticks only when something wakes the loop, and idles at no cost until then: a reader, a form,
   an editor. Four things wake it: a lifecycle event that resumes it; **`requestTick(at:)`**, one tick at the first
   refresh at or after an `Instant` (`monotonicNow()` is the next frame, a later instant a timer; requests coalesce
@@ -3646,6 +3655,7 @@ Where an idle app waits is each host's own, behind the one surface:
 |---|---|---|---|
 | native | `Atomic.wait`'s futex, or the window package's wait (below); an isolate running fibers parks its root, so its other fibers run | the futex, and the package's wake | the wait's timeout |
 | Android app | `ALooper_pollOnce`, waiting for the looper's sources | `ALooper_wake` | the poll's timeout |
+| iOS app | the display link paused, in UIKit's run loop | posted to the main thread, which runs the link again | one run-loop timer |
 | web | emscripten's main loop paused: no frame is requested | posted to the loop's thread, which resumes it | a timeout that resumes it |
 
 **The window package's wait.** On a desktop the OS's event queue belongs to the package that owns the window, so
@@ -3694,14 +3704,19 @@ fn uint8 main() {
 A fiber that computes for long between parks delays the next frame, as a long task does on any UI thread. A loop whose
 isolate has no fibers pays one pointer test a tick. One whose fibers hold a socket pays a zero-timeout poll each tick:
 measured at 0.17 µs on Linux (`epoll_wait`) and 12 µs on macOS (`kevent`), which is 0.15% of a 120 Hz frame. On
-Android the scheduler's queue is one of the looper's sources, so its fibers run there too, idle or not <!-- test: app_fiber_wake -->
-([targets.md](targets.md)). iOS will run them with its arm of `std::app`, and the web has no fibers yet (KR-3 step 10).
+Android the scheduler's queue is one of the looper's sources, and in an iOS app it is a source of the main run loop
+beside the one timer that carries the earliest deadline, so on both its fibers run idle or not <!-- test: app_fiber_wake -->
+([targets.md](targets.md)). The web has no fibers yet (KR-3 step 10).
 
 While suspended the loop does not tick; **`tickWhileSuspended(on:)`** keeps it ticking (an OpenXR session, polled
-until it ends), on Android: a desktop is never suspended and the web runs no frame for a hidden tab.
-**`std::app::android`** hands a package what C owns of the activity — `window()`, `activity()` and
-`setInputHandler(handler:)` — documented with Android apps in [targets.md](targets.md). `quit(code:)` ends the program
-correctly on every host; a plain exit is ignored on the web while the loop keeps the runtime alive.
+until it ends), on Android: a desktop is never suspended, the web runs no frame for a hidden tab, and an inactive iOS
+app is told by Apple to do minimal work. While suspended an isolate's fibers still run, so a reply is not lost to a
+suspension. **`std::app::android`** hands a package what C owns of the activity — `window()`, `activity()` and
+`setInputHandler(handler:)` — and **`std::app::ios`** the scene's `CAMetalLayer`, `layer()`, valid from `SurfaceReady`
+to `SurfaceLost`; both are documented with their apps in [targets.md](targets.md), and both hand out null in a program
+that is not an app. `quit(code:)` ends the program correctly on every host; a plain exit is ignored on the web while
+the loop keeps the runtime alive. iOS has no graceful exit (Apple's QA1561), so in a shipped app `quit` looks to its
+user like a crash; it is what ends a program under `kama run` and on the test legs.
 
 **`std::app::runner`** is what a program asks of the runner that started it (KR-378, KR-397): input the system takes as
 the user's, for a UI test that drives its own window, since a program cannot make such input itself (a page's events

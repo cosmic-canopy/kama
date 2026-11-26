@@ -2,7 +2,8 @@
 #define KAMA_APP_H
 
 // The application run-loop shim for `std::app` — the ONE place the loop's per-host split lives: a plain loop
-// natively, emscripten's main loop on the web, and the NDK glue's looper in an Android app (KR-283).
+// natively, emscripten's main loop on the web, the NDK glue's looper in an Android app (KR-283), and UIKit's run loop
+// with a display link in an iOS app (KR-281; its UIKit half is std's Swift glue, kama_app_ios.swift).
 // A synchronous busy-loop on the web never sees async events (sockets/timers), because the JS event loop
 // only runs when the wasm program yields to it; emscripten's main loop is that yield. Pulled in only by a
 // program that imports std::app (its module says `extern "kama_app.h";`), so non-loop programs pay nothing.
@@ -10,8 +11,8 @@
 // `tick(state)` returns 1 to keep running, 0 to stop. `lifecycle(state, event)` is called on the loop's thread
 // the moment the host reports a change, between ticks, never queued for a later tick: Android's UI thread waits
 // until a destroyed window's handler has RETURNED (the glue clears `window` after it), and a hidden browser tab
-// runs no next tick. Every host says RESUMED and then SURFACE_READY before the first tick. On the web `run` does
-// NOT return (the host drives the loop); the tick ends the program itself (`quit`) when its work is done.
+// runs no next tick. Every host says RESUMED and then SURFACE_READY before the first tick. On the web and in an iOS
+// app `run` does NOT return (the host drives the loop); the tick ends the program itself (`quit`) when its work is done.
 //
 // THE PACE (KR-281 decision 4g, ruled 2026-11-13). `run` states one: every refresh (a game: no wait at all), at most a
 // rate (a wait to the next deadline after each tick), or on demand (a wait until something wakes the loop). An app
@@ -82,6 +83,12 @@ typedef struct kama__app_shared {
 #if defined(__EMSCRIPTEN_PTHREADS__)
     pthread_t thread;
 #endif
+    // An iOS app's (and the loop above's `loop` and `pending`): the layer between SurfaceReady and SurfaceLost, what the
+    // display link was last told (-1 nothing yet), and AtMost's next deadline in kama_now_mono_ns nanoseconds.
+    void* layer;
+    int32_t link;
+    float linkHz;
+    uint64_t nextNs;
 } kama__app_shared;
 extern kama__app_shared kama__app;          // defined in the entry unit (emitRuntimeSlotDefinitions)
 extern KAMA_ISOLATE_LOCAL int kama__app_here;        // this thread runs the loop
@@ -163,11 +170,14 @@ static inline uint64_t kama__app_period_ns(void) { return (uint64_t)(1e9 / (doub
 // Android (the web has no fibers yet).
 #if defined(KAMA__PARK_FIBERS) && !defined(KAMA_FIBER_NONE) && !defined(__EMSCRIPTEN__)
 #define KAMA__APP_FIBERS 1
+// Only a program that runs fibers has a scheduler; the host loops that watch its queue ask through this.
+static inline int kama__app_fibersFd(void) { int drains; return kama_sched_watchFd(&drains); }
 static inline void kama__app_pass(void) { kama_sched_pass(); }
 static inline uint64_t kama__app_fibersBy(void) { return kama_sched_hostWait(); }
 #else
 static inline void kama__app_pass(void) { }
 static inline uint64_t kama__app_fibersBy(void) { return KAMA__APP_NEVER; }
+static inline int kama__app_fibersFd(void) { return -1; }
 #endif
 
 typedef struct kama__loop {
@@ -301,6 +311,117 @@ static inline void kama_app_tick_while_suspended(bool on) { (void)on; }
 static inline void kama_app_exit(uint32_t code) { kama__web_disarm(); emscripten_force_exit((int)code); }
 // The native idle wait has no web twin: the main loop is paused instead.
 static inline void kama_app_idle_wait(uint64_t by) { (void)by; }
+
+#elif defined(KAMA_IOS_APP)
+#include <pthread.h>
+
+// An iOS app (KR-281 decision 4): `run` hands the main thread to UIKit and does not return, a display link ticks the
+// app, and the scene's states map onto `Lifecycle`. UIKit's half is std's Swift glue (include/kama_app_ios.swift, which
+// the driver compiles into an app that imports std::app: decision 6), and every call into Apple's frameworks is there,
+// so this arm includes no Apple header. The decisions are here, on the main thread, after each of the glue's three
+// callbacks: a frame of the link, a lifecycle event, and `woken` (a wake, the isolate's kqueue, or the deadline's timer).
+// Each ends in kama__ios_drive, which sets the link (running at the pace, or paused) and the one deadline. So a
+// request or a new pace, made in a tick, a lifecycle event or a fiber's pass, is acted on as that callback returns.
+//
+// An app on demand pauses the link with nothing due, as the web pauses its main loop. A wake from another thread
+// reaches the main thread first (kama__ios_wake), so it cannot land between the loop's look at the generation and its
+// pause: none is lost. The isolate's fibers (decision 5) run in a pass before every tick (5a), and the run loop wakes
+// for their I/O through their kqueue (5b, route A) and for their timers through the deadline (5c); while suspended the
+// passes go on and the ticks do not (5d). When `tick` says false the link stops and the app stays on screen, as on the
+// web (4d): the app hears nothing more, and its fibers still run.
+int32_t kama__ios_main(void (*frame)(void), void (*event)(int32_t, void*), void (*woken)(void));
+void kama__ios_set_link(int32_t pace, float hz);
+void kama__ios_wake(void);
+void kama__ios_watch(int32_t fd, int64_t delay);
+
+#define KAMA__IOS_PAUSED KAMA_APP_ON_DEMAND   /* the link's third state: kama__ios_set_link's 2 */
+
+// A wake reaches the main thread once until it has been taken there (kama__ios_woken clears `pending`).
+static void kama__app_host_wake(void) {
+    if (!__atomic_exchange_n(&kama__app.pending, 1, __ATOMIC_ACQ_REL)) kama__ios_wake();
+}
+static void kama__app_paced(void) { }       // every callback ends in kama__ios_drive, which reads the pace
+static void kama__app_requested(void) { }   // ...and the request, a fiber's too
+
+// The link and the deadline, from what the loop owes now. Running at the pace while resumed with a surface; on demand
+// only while a tick is due; else paused. The deadline is the earlier of the fibers' (5c) and an app's later request.
+static void kama__ios_drive(void) {
+    kama__loop* l = (kama__loop*)kama__app.loop;
+    if (!l) return;
+    uint64_t by = kama__app_fibersBy();   // first: it hands the kqueue what the pass queued (5b)
+    const uint64_t now = kama_now_mono_ns();
+    int32_t want = KAMA__IOS_PAUSED;
+    float hz = 0.0f;
+    if (kama__app.running && !l->suspended && l->surfaced) {
+        if (kama__app.pace != KAMA_APP_ON_DEMAND) { want = kama__app.pace; hz = kama__app.hz; }
+        else {
+            const uint64_t due = kama__app_due();
+            if (due <= now) want = KAMA_APP_EVERY_REFRESH;   // the next frame
+            else if (due < by) by = due;                      // the timer unpauses it (4g-3)
+        }
+    }
+    if (want != kama__app.link || hz != kama__app.linkHz) {
+        kama__app.link = want; kama__app.linkHz = hz;
+        kama__ios_set_link(want, hz);
+    }
+    kama__ios_watch(kama__app_fibersFd(), by == KAMA__APP_NEVER ? -1 : by <= now ? 0 : (int64_t)(by - now));
+}
+// One frame of the link: the fibers' pass, then a tick if the pace says one is due.
+static void kama__ios_frame(void) {
+    kama__loop* l = (kama__loop*)kama__app.loop;
+    if (kama__app.link == KAMA__IOS_PAUSED) kama__app.link = KAMA_APP_EVERY_REFRESH;   // unpaused, so it ran
+    kama__app_pass();
+    int due = kama__app.running && !l->suspended && l->surfaced;
+    if (due && kama__app.pace == KAMA_APP_AT_MOST) {
+        // The link's range asks for the rate, and the system may run it faster: a frame early by more than a
+        // millisecond of jitter does not tick, so "at most" holds (the web's rule).
+        const uint64_t now = kama_now_mono_ns(), period = kama__app_period_ns();
+        if (now + 1000000u < kama__app.nextNs) due = 0;
+        else kama__app.nextNs = (kama__app.nextNs + period > now) ? kama__app.nextNs + period : now + period;
+    } else if (due && kama__app.pace == KAMA_APP_ON_DEMAND && kama__app_due() > kama_now_mono_ns()) {
+        due = 0;
+    }
+    if (due) {
+        kama__app_ticking();
+        if (!l->tick(l->state)) kama__app_end();
+    }
+    kama__ios_drive();
+}
+// What the scene reported, mapped by the glue (4c). The layer is the app's from just before it hears SurfaceReady until
+// just after it has heard SurfaceLost; a resume is a wake, so an app on demand ticks when it is back.
+static void kama__ios_event(int32_t e, void* layer) {
+    kama__loop* l = (kama__loop*)kama__app.loop;
+    if (e == KAMA_APP_RESUMED) { l->suspended = 0; kama__app.now = 1; kama__app.nextNs = kama_now_mono_ns(); }
+    else if (e == KAMA_APP_SUSPENDED) l->suspended = 1;
+    else if (e == KAMA_APP_SURFACE_READY) { kama__app.layer = layer; l->surfaced = 1; kama__app.now = 1; }
+    if (kama__app.running) l->lifecycle(l->state, e);
+    if (e == KAMA_APP_SURFACE_LOST) { kama__app.layer = NULL; l->surfaced = 0; }
+    kama__ios_drive();
+}
+// A wake, the fibers' queue, or the deadline: a pass, and the link set from what is owed now.
+static void kama__ios_woken(void) {
+    __atomic_store_n(&kama__app.pending, 0, __ATOMIC_SEQ_CST);   // before the look at the generation: none is lost
+    kama__app_pass();
+    kama__ios_drive();
+}
+static inline void kama_run_loop(int32_t (*tick)(void*), void (*lifecycle)(void*, int32_t), void (*idle)(uint64_t),
+                                 void* state, int32_t pace, float hz) {
+    if (!pthread_main_np())
+        KAMA__APP_PANIC("std::app::run is called on main's thread in an iOS app: UIKit runs only there");
+    kama__loop* l = (kama__loop*)kama_alloc(sizeof *l, _Alignof(kama__loop));   // lives until the process ends
+    if (!l) KAMA__APP_PANIC("std::app::run: out of memory");
+    l->tick = tick; l->lifecycle = lifecycle; l->idle = idle; l->state = state; l->suspended = 1; l->surfaced = 0;
+    kama__app_begin(pace, hz);
+    kama__app.loop = l; kama__app.link = -1; kama__app.nextNs = kama_now_mono_ns();
+    (void)kama__ios_main(kama__ios_frame, kama__ios_event, kama__ios_woken);   // "this function never returns" (Apple)
+    abort();
+}
+static inline void kama_app_tick_while_suspended(bool on) { (void)on; }   // an inactive app does minimal work (4c)
+// iOS has no graceful exit (QA1561); `quit` ends the process for the test legs, and `kama run` reads its status (4d).
+static inline void kama_app_exit(uint32_t code) { exit(kama__exit_status((int)code)); }
+static inline void kama_app_idle_wait(uint64_t by) { (void)by; }   // the run loop is the wait
+// std::app::ios::layer(): the scene's CAMetalLayer, valid from SurfaceReady to SurfaceLost, else null (4e).
+static inline void* kama_app_ios_layer(void) { return kama__app.layer; }
 
 #elif defined(KAMA_ANDROID_APP)
 #include <android_native_app_glue.h>
@@ -697,6 +818,10 @@ static inline void kama_app_exit(uint32_t code) { exit(kama__exit_status((int)co
 static inline void* kama_app_android_window(void) { return NULL; }
 static inline void* kama_app_android_activity(void) { return NULL; }
 static inline void kama_app_android_set_input(bool (*handler)(void*)) { (void)handler; }
+#endif
+#if defined(__APPLE__) && TARGET_OS_IOS
+// An iOS executable (`simctl spawn`, a program that is not an app) has no scene: std::app::ios hands out nothing.
+static inline void* kama_app_ios_layer(void) { return NULL; }
 #endif
 
 #endif

@@ -38,8 +38,9 @@ type resource Paced implements App {
     public fn void lifecycle(Lifecycle event) { }
 }
 
-@compileFor(!ARCH_WASM32) fn bool done(uint8 code) { return false; }
-@compileFor(ARCH_WASM32)  fn bool done(uint8 code) { quit(code: code); return false; }
+@compileFor(!ARCH_WASM32, !OS_IOS) fn bool done(uint8 code) { return false; }
+@compileFor(ARCH_WASM32)            fn bool done(uint8 code) { quit(code: code); return false; }
+@compileFor(OS_IOS)                 fn bool done(uint8 code) { quit(code: code); return false; }
 
 fn uint8 main() {
     run(app: new Paced.make(), pace: Pace::AtMost(hz: 100.0));

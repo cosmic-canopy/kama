@@ -18124,6 +18124,8 @@ static int kamaMain(int argc, char** argv)
         if (embedded)      cmd << "-ffreestanding -nostdlib -DKAMA_TARGET_EMBEDDED ";   // no OS: os=none
         // ...and an Android app's entry is `android_main`, which the runtime writes around `main` (KR-283).
         if (androidApp)    cmd << "-DKAMA_ANDROID_APP ";
+        // ...and an iOS app's loop is UIKit's, through std's Swift glue (KR-281 decision 4; kama_app.h's iOS arm).
+        if (iosApp)        cmd << "-DKAMA_IOS_APP ";
         if (stopsAtObject) cmd << "-c ";                                                // no link step
         // ⚠️ QUOTED, like every other -I below. These three were bare until 0.9.302, so a space
         // anywhere in them tore the command line and the tail became a bare input operand —
@@ -18281,6 +18283,9 @@ static int kamaMain(int argc, char** argv)
         // tree is not it. The OWNER
         // prefix is what keeps two packages that both ship `shim.c` from writing the same object — a
         // silent overwrite in a single invocation, and a RACE under `-j`.
+        // std's own Swift (KR-281 decision 6): an iOS app that imports std::app compiles UIKit's half of its loop
+        // (kama_app_ios.swift, beside the runtime's headers), and a program that does not, or is not an app, compiles none.
+        if (iosApp && needsApp) g_csources.push_back({ "std", runtimeDir + "/kama_app_ios.swift", {} });
         {
             std::map<std::string, std::string> objClaimed;   // object path -> the source that claimed it
             // A package's Swift is one module, as SwiftPM compiles a target: every `.swift` entry it declares goes to
@@ -18298,8 +18303,10 @@ static int kamaMain(int argc, char** argv)
                 if (csourceLang(cs.path) == CLang::Swift) {
                     auto at = swiftOf.find(cs.owner);
                     if (at != swiftOf.end()) { ccInputs[at->second].tok += "\"" + cs.path + "\" "; continue; }
-                    // Its module name: the package's, as an identifier (`@kama/store` is `kama_store`).
-                    std::string mod = cs.owner.empty() ? (rootProject.empty() ? std::string("main") : rootProject) : cs.owner;
+                    // Its module name: the package's, as an identifier (`@kama/store` is `kama_store`); std's is `kama_std`,
+                    // since `std` is the module libc++'s module map declares, which a Swift import of C++ would meet.
+                    std::string mod = cs.owner.empty() ? (rootProject.empty() ? std::string("main") : rootProject)
+                                    : cs.owner == "std" ? std::string("kama_std") : cs.owner;
                     for (char& c : mod) if (!isalnum((unsigned char)c)) c = '_';
                     while (!mod.empty() && mod[0] == '_') mod.erase(0, 1);
                     if (mod.empty() || isdigit((unsigned char)mod[0])) mod = "m" + mod;

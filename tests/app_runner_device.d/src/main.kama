@@ -25,9 +25,11 @@ unsafe fn bool inApp() { return seen_app() == 1; }
 
 static uint8 result = 1;
 
-// The last tick: natively it ends the loop; on the web nothing after `run` will ever execute, so it quits.
-@compileFor(!ARCH_WASM32) fn bool finish(uint8 code) { result = code; return false; }
-@compileFor(ARCH_WASM32)  fn bool finish(uint8 code) { result = code; quit(code: code); return false; }
+// The last tick: natively it ends the loop; on the web and in an iOS app nothing after `run` will ever execute, so it
+// quits. An iOS app has no runner yet (KR-445), so it hears `NoRunner` and skips (42), as a plain program does.
+@compileFor(!ARCH_WASM32, !OS_IOS) fn bool finish(uint8 code) { result = code; return false; }
+@compileFor(ARCH_WASM32)            fn bool finish(uint8 code) { result = code; quit(code: code); return false; }
+@compileFor(OS_IOS)                 fn bool finish(uint8 code) { result = code; quit(code: code); return false; }
 
 fn void tap(ref DynamicArray<Step> s, string code) {
     s.add(item: Step::KeyDown(code: copy code));

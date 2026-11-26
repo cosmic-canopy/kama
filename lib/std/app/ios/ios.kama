@@ -1,0 +1,18 @@
+file @compileFor(OS_IOS);
+// What a package needs of an iOS app's scene (KR-281 decision 4e): a GPU package draws to the layer std::app's glue
+// makes, the layer of a view that fills the scene's one window. It is UIKit's object, behind an `UnsafePtr` because
+// Objective-C owns it; Apple's `CAMetalLayer` reference is the reference. The size in pixels, the scale, touches and
+// the keyboard are decision 12's, for `@kama/window` and `@kama/gpu`.
+//
+// In a program that is not an app (`"kind": "executable"`, run under `simctl spawn`) there is no scene, and the layer
+// is null.
+
+export { layer };
+
+extern "kama_app.h";
+
+extern fn UnsafePtr kama_app_ios_layer();
+
+// The scene's `CAMetalLayer`: valid from `Lifecycle::SurfaceReady` until `Lifecycle::SurfaceLost` returns, and null
+// outside that span. Read it on the loop's thread, which is the main thread.
+unsafe fn UnsafePtr layer() { return kama_app_ios_layer(); }

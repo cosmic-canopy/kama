@@ -1,0 +1,9 @@
+{
+  "name": "applifecycle",
+  "version": "1.0.0",
+  "kind": "app",
+  "entry": "src/main.kama",
+  "source": "src",
+  "app": { "id": "dev.kama.applifecycle", "label": "app_ios_lifecycle", "android": { "targetSdk": 34 } },
+  "modules": { ".": { "visibility": "internal" } }
+}

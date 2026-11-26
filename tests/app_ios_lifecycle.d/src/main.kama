@@ -1,0 +1,54 @@
+// The order every host promises, and on iOS the scene's (KR-281 decision 4c): `Resumed`, then `SurfaceReady` with the
+// layer handed out (decision 4e), before the first tick. Then, on iOS, the leg sends the app to the background and back
+// as a user would (it opens Settings, then this app, when the app prints its two lines; run_tests.sh's `app_one`): the
+// app hears `Suspended`, gets no tick while suspended although it runs at every refresh, and hears `Resumed`, after
+// which it ticks again. Nothing else suspends a program in a run, so on every other host the order alone is checked.
+// Exit 55, or the number of the failed check.
+import { std::app::App, std::app::Lifecycle, std::app::Pace, std::app::run, std::app::quit, std::time::Instant,
+         std::time::Duration, std::time::monotonicNow, core::println,
+         surfaceOk, suspends };   // src/ios.kama on iOS, src/other.kama elsewhere
+
+static int32 result = 0;
+
+type resource Watched implements App {
+    int32 heard;      // 1 after Resumed, 2 after SurfaceReady; 3 suspended, 4 resumed again
+    bool background;  // asked to be sent to the background
+    Instant deadline;
+    public ctor make() { this.heard = 0; this.background = false; this.deadline = monotonicNow(); }
+    public fn bool tick() {
+        if (this.heard == 3) { return done(code: 3); }            // a tick while suspended
+        if (this.heard == 4) { return done(code: 55); }           // back, and ticking
+        if (this.heard != 2) { return done(code: 1); }            // a tick before both events
+        if (!suspends()) { return done(code: 55); }
+        if (!this.background) {
+            this.background = true;
+            this.deadline = monotonicNow() + Duration.fromMillis(ms: 60000i64);
+            println(s: "kama-leg: background");
+        }
+        if (monotonicNow() > this.deadline) { return done(code: 4); }   // the leg never sent it away
+        return true;
+    }
+    public fn void lifecycle(Lifecycle event) {
+        match (event) {
+            case Resumed: { this.heard = this.heard == 0 ? 1 : this.heard == 3 ? 4 : 9; }
+            case SurfaceReady: { this.heard = this.heard == 1 && surfaceOk() ? 2 : 8; }
+            case Suspended: {
+                this.heard = this.heard == 2 && this.background ? 3 : 7;
+                println(s: "kama-leg: suspended");
+            }
+            case _: { }   // Android's focus, which comes after both
+        };
+        if (this.heard > 4) { result = this.heard; quit(code: cast<uint8>(this.heard)); }
+    }
+}
+
+// The last tick: natively and on Android it ends the loop and `main` returns the result; on the web and in an iOS app
+// nothing after `run` will ever execute, so it quits.
+@compileFor(!ARCH_WASM32, !OS_IOS) fn bool done(uint8 code) { result = cast<int32>(code); return false; }
+@compileFor(ARCH_WASM32)            fn bool done(uint8 code) { quit(code: code); return false; }
+@compileFor(OS_IOS)                 fn bool done(uint8 code) { quit(code: code); return false; }
+
+fn uint8 main() {
+    run(app: new Watched.make(), pace: Pace::EveryRefresh);
+    return cast<uint8>(result);
+}

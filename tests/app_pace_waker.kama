@@ -50,8 +50,9 @@ extern "kama_app.h";
 @compileFor(ABI_ANDROID)  unsafe fn bool startedAtOnce() { return kama_app_android_activity() == null; }
 @compileFor(!ABI_ANDROID) fn bool startedAtOnce() { return true; }
 
-@compileFor(!ARCH_WASM32) fn bool done(uint8 code) { return false; }
-@compileFor(ARCH_WASM32)  fn bool done(uint8 code) { quit(code: code); return false; }
+@compileFor(!ARCH_WASM32, !OS_IOS) fn bool done(uint8 code) { return false; }
+@compileFor(ARCH_WASM32)            fn bool done(uint8 code) { quit(code: code); return false; }
+@compileFor(OS_IOS)                 fn bool done(uint8 code) { quit(code: code); return false; }
 
 fn uint8 main() {
     Channel<int32> ch = Channel.bounded(capacity: 4ui64);

@@ -96,6 +96,8 @@ jobs:
           # found exe-relative beside the headers (`kama demangle --lldb-init`), so an install
           # without them debugs with raw C structs and no error anywhere to say why.
           cp include/kama_lldb.py payload/include/
+          # ...and std's Swift glue, which an iOS app that imports std::app compiles (KR-281 decision 6), from here.
+          cp include/kama_*.swift payload/include/
           # The manifest travels WITH the tree it describes. `kama` resolves the stdlib to this
           # directory, so lib/kama/kama.json is what names the project `std` and its module map —
           # copy only lib/std and every `import std::…` fails in the released toolchain while every
@@ -184,6 +186,8 @@ jobs:
           # found exe-relative beside the headers (`kama demangle --lldb-init`), so an install
           # without them debugs with raw C structs and no error anywhere to say why.
           cp include/kama_lldb.py payload/include/
+          # ...and std's Swift glue, which an iOS app that imports std::app compiles (KR-281 decision 6), from here.
+          cp include/kama_*.swift payload/include/
           # The manifest travels WITH the tree it describes. `kama` resolves the stdlib to this
           # directory, so lib/kama/kama.json is what names the project `std` and its module map —
           # copy only lib/std and every `import std::…` fails in the released toolchain while every

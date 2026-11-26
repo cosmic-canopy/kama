@@ -1,0 +1,5 @@
+file @compileFor(!OS_IOS);
+// Every other host: no layer to read here (Android's window is std::app::android's), and nothing suspends the app.
+export { surfaceOk, suspends };
+fn bool surfaceOk() { return true; }
+fn bool suspends() { return false; }

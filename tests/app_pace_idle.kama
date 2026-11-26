@@ -36,9 +36,10 @@ extern "kama_app.h";
 @compileFor(ABI_ANDROID)  unsafe fn bool startedAtOnce() { return kama_app_android_activity() == null; }
 @compileFor(!ABI_ANDROID) fn bool startedAtOnce() { return true; }
 
-// The last tick: natively it ends the loop; on the web nothing after `run` will ever execute, so it quits.
-@compileFor(!ARCH_WASM32) fn bool done(uint8 code) { return false; }
-@compileFor(ARCH_WASM32)  fn bool done(uint8 code) { quit(code: code); return false; }
+// The last tick: natively it ends the loop; on the web and in an iOS app nothing after `run` will ever execute, so it quits.
+@compileFor(!ARCH_WASM32, !OS_IOS) fn bool done(uint8 code) { return false; }
+@compileFor(ARCH_WASM32)            fn bool done(uint8 code) { quit(code: code); return false; }
+@compileFor(OS_IOS)                 fn bool done(uint8 code) { quit(code: code); return false; }
 
 fn uint8 main() {
     run(app: new Idle.make(), pace: Pace::OnDemand);

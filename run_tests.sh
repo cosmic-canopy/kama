@@ -813,6 +813,7 @@ for f in $(grep -oHE 'std::net(::[A-Za-z_]+)?' $(grep -lE 'std::net' "$TESTS_DIR
 done
 SET_ASM=$(sweep 'asm\(')
 SET_FIBER=$(sweep 'spawn fiber')
+SET_APP=$(sweep 'std::app::run([^A-Za-z0-9_]|$)')   # a single-file app fixture, which the iOS leg also runs as an app
 # The fixtures that need a page: WebTransport and WebRTC exist in a browser and not under node. Named, not swept, since
 # no spelling in a fixture says it (net_wt_smoke uses WebTransport too, and passes under node by accepting the Err).
 SET_BROWSER="|net_wt_loopback|net_rtc_loopback|net_rtc_signaling|"
@@ -910,18 +911,6 @@ multi_one() {
     # stdlib module collide. Serial, `$TMP/$name` was safe; the moment this leg fans out it is not, which
     # is exactly how 13 of these failed the first time they ran concurrently.
     local wd="$TMP/wm_$name"; mkdir -p "$wd"; exe="$wd/$name"
-    # An app fixture (`"kind": "app"`) builds as a program everywhere but on the Android leg, where it runs as the APK
-    # it is, through `kama run`: installed, started, served what it asks of std::app::runner (KR-397), its status the
-    # app's. From a copy, so the run's `out/` stays out of the worktree.
-    if { [ "$ANDROID" = 1 ] || [ "$IOS" = 1 ]; } && [ -f "$dir/kama.json" ] && grep -qE '"kind": *"app"' "$dir/kama.json"; then
-        cp -R "$dir" "$wd/app"
-        local on=(); [ "$IOS" = 1 ] && on=(--device "$IDEV")
-        watchdog_run "$wd/timed_out" "$KAMA" run "$wd/app/kama.json" "${ATARGET[@]}" ${on[@]+"${on[@]}"} >"$TMP/$name.app" 2>&1; actual=$?
-        if timed_out "$wd"; then echo "FAIL $name (HUNG — killed after ${KAMA_FIXTURE_TIMEOUT}s)" >"$out"; echo FAIL >"$res"; return; fi
-        if [ "$actual" = "$expected" ]; then echo "PASS $name (app, exit $actual)" >"$out"; echo PASS >"$res"
-        else echo FAIL >"$res"; { echo "FAIL $name (got $actual, expected $expected)"; tail -20 "$TMP/$name.app"; } >"$out"; fi
-        return
-    fi
     # A fixture with `dependencies` needs its `.kama/deps` view MATERIALIZED, and materializing writes into
     # the project — so build a copy under $TMP instead of the worktree (tools/check-clean-tree.sh holds
     # that line, and it is the same rule the rest of this harness follows).
@@ -983,10 +972,60 @@ multi_one() {
     fi
 }
 
+# An app fixture (`"kind": "app"`) builds as a program everywhere but on a device leg, where it runs as the app it is,
+# through `kama run`: installed, started, served what it asks of std::app::runner (KR-397), its status the app's (on iOS
+# the one the runtime leaves in the app's tmp/, KR-281 decision 10). On the iOS leg each single-file fixture that calls
+# `std::app::run` runs as an app too, from a manifest the leg writes, so the loop's iOS arm (UIKit's run loop and a
+# display link, decision 4) passes what every other host's does, beside the plain program the leg runs it as first.
+# From a copy, so the run's `out/` stays out of the worktree. ONE AT A TIME, after the fan-out: a device shows one app in
+# the foreground, and a second app's start sends the first to the background, which it hears as `Suspended`.
+#
+# On iOS an app may ask to be sent to the background and brought back, as a user leaves it and returns: it prints
+# `kama-leg: background`, the leg opens Settings, and once the app prints `kama-leg: suspended` (it heard `Suspended`)
+# the leg opens the app again, which brings the same process back (probe P23, 2026-11-26).
+app_names=(); app_dirs=(); app_expected=()
+app_one() {   # app_one <name> <project dir> <expected>: its line in $TMP/ap_<name>.out, its verdict in .res
+    local name="$1" dir="$2" expected="$3" out="$TMP/ap_$1.out" res="$TMP/ap_$1.res" wd="$TMP/wa_$1" log="$TMP/$1.app"
+    local actual id watch=""
+    rm -rf "$wd"; mkdir -p "$wd"; cp -R "$dir" "$wd/app"; : >"$log"
+    local on=(); [ "$IOS" = 1 ] && on=(--device "$IDEV")
+    if [ "$IOS" = 1 ] && grep -rqF 'kama-leg: background' --include='*.kama' "$dir"; then
+        id=$(sed -nE 's/.*"id": *"([^"]+)".*/\1/p' "$dir/kama.json" | head -1)
+        ( until grep -qF 'kama-leg: background' "$log" 2>/dev/null; do sleep 0.2; done
+          xcrun simctl launch "$IDEV" com.apple.Preferences >/dev/null 2>&1
+          until grep -qF 'kama-leg: suspended' "$log" 2>/dev/null; do sleep 0.2; done
+          xcrun simctl launch "$IDEV" "$id" >/dev/null 2>&1 ) &
+        watch=$!
+    fi
+    watchdog_run "$wd/timed_out" "$KAMA" run "$wd/app/kama.json" "${ATARGET[@]}" ${on[@]+"${on[@]}"} >"$log" 2>&1; actual=$?
+    [ -n "$watch" ] && { kill "$watch" 2>/dev/null; wait "$watch" 2>/dev/null; }
+    if timed_out "$wd"; then { echo "FAIL $name (app: HUNG — killed after ${KAMA_FIXTURE_TIMEOUT}s)"; tail -20 "$log"; } >"$out"; echo FAIL >"$res"; return; fi
+    if [ "$actual" = "$expected" ]; then echo "PASS $name (app, exit $actual)" >"$out"; echo PASS >"$res"
+    else echo FAIL >"$res"; { echo "FAIL $name (app: got $actual, expected $expected)"; tail -20 "$log"; } >"$out"; fi
+}
+if [ "$IOS" = 1 ]; then
+    for src in "$TESTS_DIR"/*.kama; do
+        [ -e "$src" ] && selected "$src" || continue
+        name="${src##*/}"; name="${name%.kama}"
+        case "$SET_APP" in *"|$name|"*) ;; *) continue ;; esac
+        [ "$(cat "$TMP/$name.res" 2>/dev/null)" = PASS ] || continue   # a skip, or a plain run that failed already
+        mkdir -p "$TMP/as_$name/src"; cp "$src" "$TMP/as_$name/src/main.kama"
+        printf '{ "name": "%s", "version": "1.0.0", "kind": "app", "entry": "src/main.kama", "source": "src",\n  "app": { "id": "dev.kama.test.%s", "label": "%s" },\n  "modules": { ".": { "visibility": "internal" } } }\n' \
+            "${name//_/}" "${name//_/}" "$name" >"$TMP/as_$name/kama.json"
+        app_names+=("$name"); app_dirs+=("$TMP/as_$name"); app_expected+=("$(<"$TESTS_DIR/$name.expect")")
+    done
+fi
+
 phase_start "multi-file fixtures"
 multi_pids=()
 for dir in "$TESTS_DIR"/*.d; do
     [ -d "$dir" ] && selected "$dir" || continue
+    if { [ "$ANDROID" = 1 ] || [ "$IOS" = 1 ]; } && [ -f "$dir/kama.json" ] && grep -qE '"kind": *"app"' "$dir/kama.json"; then
+        name="${dir##*/}"; name="${name%.d}"
+        if [ -f "$dir/expect" ]; then app_names+=("$name.d"); app_dirs+=("$dir"); app_expected+=("$(<"$dir/expect")")
+        else echo "SKIP $name (no expect)" >"$TMP/md_$name.out"; echo SKIP >"$TMP/md_$name.res"; fi
+        continue
+    fi
     spawn multi_one "$dir"
     multi_pids+=($!)
 done
@@ -1000,10 +1039,25 @@ for dir in "$TESTS_DIR"/*.d; do
             PASS) pass=$((pass+1));;
             FAIL) fail=$((fail+1));;
         esac
-    elif selected "$dir"; then   # see the single-file tally: no verdict is a failure
+    elif selected "$dir" && ! printf '%s\n' ${app_names[@]+"${app_names[@]}"} | grep -qxF "$name.d"; then
+        # see the single-file tally: no verdict is a failure (an app fixture's is the app phase's, below)
         echo "FAIL $name (no verdict — the harness worker running it ended without writing one)"; fail=$((fail+1))
     fi
 done
+phase_end
+
+if [ ${#app_names[@]} -gt 0 ]; then
+    phase_start "apps, one at a time"
+    for i in "${!app_names[@]}"; do
+        app_one "${app_names[$i]%.d}" "${app_dirs[$i]}" "${app_expected[$i]}"
+        cat "$TMP/ap_${app_names[$i]%.d}.out"
+        case "$(cat "$TMP/ap_${app_names[$i]%.d}.res" 2>/dev/null)" in
+            PASS) pass=$((pass+1));;
+            *) fail=$((fail+1));;
+        esac
+    done
+    phase_end
+fi
 
 # Negative fixtures: tests/xfail/<name>.kama MUST FAIL to build (a clear compile-time
 # rejection — this is how we guard "reject bad code" guarantees like const-correctness,
@@ -1211,7 +1265,6 @@ xfail_one() {
     fi
     echo "PASS xfail/$name (rejected)" >"$out"; echo PASS >"$res"
 }
-phase_end
 phase_start "xfail fixtures"
 xfail_pids=()
 for src in "$TESTS_DIR"/xfail/*.kama "$TESTS_DIR"/xfail/*.d; do

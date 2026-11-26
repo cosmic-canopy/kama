@@ -15,7 +15,9 @@
 #    a change from one to the other leaves nothing of the first (7e); a --release build that reads a file's metadata is
 #    refused without a privacy manifest giving a reason, and builds with one, which the bundle carries (7f); a package's
 #    `ios.requires` is refused until the app states each key, in its plist or its entitlements (7g); `assets` land at
-#    the bundle's root, beside the executable. Running the app needs a simulator, which the iOS leg makes (./dev test ios).
+#    the bundle's root, beside the executable. std's Swift glue (KR-281 decision 6c) is in an app that imports std::app,
+#    with UIKit linked, and in no other build: an app that does not, and a program that does but is not an app. Running
+#    the app needs a simulator, which the iOS leg makes (./dev test ios).
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"
@@ -201,5 +203,26 @@ printf '{\n  "name": "hello",\n  "version": "1.2.3",\n  "kind": "app",\n  "entry
 b "$tmp/b" || fail "an app with assets did not build"
 [ -f "$out/hello.app/assets/levels/one.json" ] || fail "the assets are not at the bundle's root"
 
+# 6c: std's Swift glue, UIKit's half of std::app's loop, only in an app that imports std::app.
+glue() { nm -U "$1" 2>/dev/null | grep -qF _kama__ios_main; }
+glue "$out/hello.app/hello" && fail "an app that does not import std::app carries std's Swift glue"
+mkdir -p "$tmp/g/src"
+app "$tmp/g" app "  \"app\": { $ID },\n"
+cat > "$tmp/g/src/main.kama" <<'EOF2'
+import { std::app::App, std::app::Lifecycle, std::app::Pace, std::app::run };
+type resource Once implements App {
+    public ctor make() { }
+    public fn bool tick() { return false; }
+    public fn void lifecycle(Lifecycle event) { }
+}
+fn uint8 main() { run(app: new Once.make(), pace: Pace::OnDemand); return 7; }
+EOF2
+b "$tmp/g" || fail "an app that imports std::app did not build"
+glue "$tmp/g/out/$sim/debug/hello.app/hello" || fail "an app that imports std::app lacks std's Swift glue"
+otool -L "$tmp/g/out/$sim/debug/hello.app/hello" | grep -qF UIKit.framework || fail "an app that imports std::app does not link UIKit"
+"$KAMA" build "$tmp/g/src/main.kama" --target $sim -o "$tmp/g/plain" > "$tmp/log" 2>&1 || fail "a program that imports std::app did not build"
+glue "$tmp/g/plain" && fail "a program that is not an app carries std's Swift glue"
+
 echo "check-ios-app: PASS (A: the manifest's rules and what a build refuses before it compiles; B: the simulator's .app, its" \
-     "plist and project, the app's own keys, both icon forms, the privacy manifest's check, a package's requirements, assets)"
+     "plist and project, the app's own keys, both icon forms, the privacy manifest's check, a package's requirements, assets," \
+     "std's Swift glue in an app on std::app alone)"
