@@ -4445,8 +4445,173 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
   - *The leg.* 3,338 pass on the iOS 27.2 simulator; 44 skip, each with its reason: 26 for `CHILD_PROCESSES`, 7 for
     `FILE_WATCH`, 8 browser transports, and decision 3d's three. Its single-file phase took 337 s on the M4.
   - *Filed.* KR-445: `std::app::runner` on iOS, which hears `NoRunner` there.
-- **Owed beside this batch:** decision 15, the watcher on iOS, which KR-393 leaves to this row; decision 16, a second
-  target (8b).
+- **Decision 15, briefed 2026-11-26, ruling owed: the watcher on iOS is kqueue's, behind the same `Watcher`, and a
+  directory is read again to name what changed in it.** KR-393 leaves iOS to this row. iOS has no FSEvents: `FSEvents.h`
+  is in no framework of the iPhoneOS 27.2 SDK. What it has:
+  - kqueue's `EVFILT_VNODE`, a filter on one open descriptor, which `DispatchSource.makeFileSystemObjectSource` wraps;
+  - `NSFilePresenter`, whose presenters "are not notified about changes made directly using low-level read and write
+    calls to the file. Only changes that go through a file coordinator result in notifications", and which Apple says to
+    remove in the background, since an active presenter there can deadlock another process;
+  - `NSMetadataQuery`, which searches iCloud's containers only.
+  - *Who needs one.* An app whose `Documents` the Files app or Finder writes while it runs (`UIFileSharingEnabled`,
+    `LSSupportsOpeningDocumentsInPlace`). An app and its extension sharing an App Group's container (decision 16). A game
+    reloading the assets a desktop tool copies into its container during development. So it is scheduled, not optional.
+  - *The peers* (read 2026-11-26 at their tags):
+
+    | | on iOS | how it names an entry |
+    |---|---|---|
+    | Rust `notify` 9.0.0 | kqueue (`RecommendedWatcher = KqueueWatcher` for `target_os = "ios"`) | a descriptor per file and directory; a directory is read again and compared with its watches |
+    | Go `fsnotify` 1.10.1 | kqueue (`backend_kqueue.go`, built for `darwin`, which GOOS=ios matches) | the same; "watching a directory with five files then that's six file descriptors" |
+    | Qt 6.12.1 | kqueue (`QT_PLATFORM_UIKIT`) | none: `directoryChanged(path)` |
+    | Dart 3.14.1 | none: `IsSupported()` is `false` under `DART_HOST_OS_IOS` | — (Flutter's `watcher` 1.2.1 polls) |
+    | .NET 11 | none: `System.IO.FileSystem.Watcher` builds for `osx`, `maccatalyst` and no iOS | — |
+
+  - **P27, measured 2026-11-26** (`.scratch/d15/p27.c`, on macOS 26 and under `simctl spawn` on an iOS 27.2 simulator
+    made for it and deleted after; both say the same, since the simulator runs on the Mac's kernel). Each step, then
+    what the watcher's kqueue held:
+
+    | step | the directory's descriptor | the file's descriptor |
+    |---|---|---|
+    | create `a` | `WRITE` | — |
+    | write `a` (truncate and write) | — | `WRITE EXTEND ATTRIB` |
+    | append to `a` | — | `WRITE EXTEND` |
+    | `chmod a` | — | `ATTRIB` |
+    | rename `a` to `b` | `WRITE` | `RENAME` |
+    | an editor's save (write `b.tmp`, rename it over `b`) | `WRITE`, `WRITE` | `DELETE` (the old file) |
+    | `mkdir d` | `WRITE LINK` | — |
+    | create `d/f`, `d` not watched | nothing | — |
+    | rename the root | `RENAME` | — |
+    | remove the root | `DELETE` | `DELETE` on each |
+
+    - A kqueue in another kqueue is readable when it holds an event, so a watcher's one descriptor sits in the isolate's
+      `Poller`.
+    - 20,000 `O_EVTONLY` descriptors were held by one process.
+    - From a write on another thread to the waiting thread's wake: 79 µs at best on the simulator, 38 µs natively.
+    - An app launched on the simulator (a kama app printing `openFileLimit()`, through `kama run`) starts with a soft
+      limit of 256 and a hard one of 61,440, the Mac's `kern.maxfilesperproc`. `raiseOpenFileLimit()` reaches 61,440.
+      A device's hard limit is unmeasured (`p27-dev` is built for the iPad).
+  - **15a. A kqueue per `Watcher`, in the isolate's `Poller`,** as inotify's one descriptor is on Linux, so `next()` parks a
+    fiber as a socket's read does. Each watched directory, and each file under a watch, holds an `O_EVTONLY` descriptor:
+    one that only listens, and so never keeps a volume from unmounting. *Alternative:* a `DispatchSource` per entry,
+    the same filter with a queue's hop between it and the fiber.
+  - **15b. A directory's `WRITE` reads the directory again,** and what changed since the watcher last read it names
+    each event:
+    - a name that came is `Created`, and is watched;
+    - a name that went is `Removed`;
+    - within one read, a name that went and a name that came on the same inode is `Renamed`;
+    - a name that stands on a new inode, with no name gone, is `Removed` and then `Created`;
+    - a file's own `WRITE`, `EXTEND` or `ATTRIB` is `Modified`;
+    - a move between two directories is `Removed` and `Created`, as on Windows.
+
+    So a save through a temporary reads as on Linux and Windows, from the inode rather than from the OS:
+
+    ```kama
+    w.watch(path: "Documents/notes.txt", recursive: false);
+    // the Files app writes notes.txt.sb-5d1 and renames it over notes.txt; a file root hears only its own name
+    //   Linux, Windows:                     Renamed(notes.txt.sb-5d1, notes.txt)
+    //   iOS, a read after each step:        Renamed(notes.txt.sb-5d1, notes.txt)
+    //   iOS, both steps between two reads:  Removed(notes.txt)  Created(notes.txt)
+    ```
+
+    *Sacrifice:* the kernel keeps one note per descriptor, so an entry made and removed between two reads is never
+    seen, though what the directory holds when read is always right. A read costs the directory's length, so a
+    directory of 10,000 entries is read whole on each change in it.
+  - **15c. Out of descriptors is `TooManyWatches`,** never a watch of part of a tree, as `max_user_watches` is on
+    Linux. Its message names the open-file limit and `std::process::raiseOpenFileLimit()`, which is `HOSTED` and so
+    reachable on iOS. kama raises no limit by itself (SPEC, *The limit on open descriptors*: the low default protects
+    C that calls `select()`), so the watcher does not either. *The cost:* an app opens 256 descriptors until it
+    raises the limit, so a tree of a few hundred files needs the raise, and one of 50,000 needs a device whose ceiling
+    is that high.
+  - **15d. No `Rescan` on iOS.** kqueue keeps one note per descriptor and cannot overflow, so the queue never loses an
+    event the way inotify's 16,384 can. The `Rescan` case stays in `WatchEvent`, since the type is the same everywhere.
+  - **15e. `RootGone` at once.** The root's own `DELETE`, `RENAME` or `REVOKE` ends its watch at the change, where
+    Windows reports a moved root only with its next change.
+  - **15f. The twin is gated `OS_IOS`.** FreeBSD's kqueue (KR-227's leg) joins it, and macOS keeps FSEvents (KR-393).
+    FSEvents watches a tree with one stream and no descriptor per file, which is why `notify`, .NET, Dart and Qt use it on
+    macOS; only `fsnotify` uses kqueue there, and its README warns of the descriptors. *Sacrifice:* two Apple twins.
+    *Alternative:* the kqueue twin on macOS too, until KR-393 lands. macOS would get a watcher now, but what a macOS
+    program sees would change under it: a tree of 50,000 files would go from `TooManyWatches` to working.
+  - *GOALS.* One `Watcher`, its promises kept on each OS by that OS's best mechanism (never the
+    common subset); the descriptor cost is a refusal with a name, never a slowdown. *Practice:* `notify`, `fsnotify`,
+    Qt. *Production:* the same kernel on a device, unprobed until the iPad's run.
+  - *Size M:* the twin in `watch.kama` (Linux's twin becomes `OS_LINUX`); kqueue's C in `kama_os.h`; `ios` in
+    `FILE_WATCH`'s list; run_tests.sh's `target_refused` loses iOS's watcher line; SPEC's table gains an iOS column.
+    The seven `fs_watch_*` fixtures run on the simulator leg unchanged, plus one for a save whose two steps land
+    between two reads.
+- **Decision 16, briefed 2026-11-26, ruling owed: a second target is an entry in `ios.extensions`, a directory of its
+  own that Xcode compiles in a target of its own, inside the project kama writes.** 8b left out a target with code of its own,
+  since the project is never checked in and so has nowhere to add one by hand.
+  - *What Apple requires* (developer.apple.com, read 2026-11-26):
+
+    | | in the app | its id | its entry | its code | its limits |
+    |---|---|---|---|---|---|
+    | an app extension | `PlugIns/<name>.appex` | the app's id and one more part, which "contains no dots" | `NSExtension` in its plist: `NSExtensionPointIdentifier`, and a principal class or a storyboard ("mutually exclusive"), or Swift's `@main` | a widget is SwiftUI: "You build widgets using SwiftUI" | about 24 MB for a notification service, which runs about 30 s; about 30 MB for a widget (Apple engineers on the forums; no page gives a number) |
+    | an App Clip | `AppClips/<name>.app` | the app's id and `.Clip` | an app's | — | 15 MB uncompressed to iOS 16, 25 MB from iOS 27.3, 100 MB when only a link starts it |
+    | a watchOS app | `Watch/<name>.app` | — | an app's | the watchOS SDK, `arm64_32` and `arm64` | — |
+
+    Each is signed with its own App ID under the app's team (TN3125: "Most profiles apply to a single App ID"). An App
+    Group (`group.…`) shares files and defaults between them. `NSExtensionMain`, an extension's usual entry, is exported
+    by Foundation (`Foundation.tbd`) and declared in no public header.
+  - *The peers:*
+
+    | | how a project adds one |
+    |---|---|
+    | Expo, `@bacons/apple-targets` 5.0.0 | a directory per target, `targets/<name>/expo-target.config.js`: `type` (45 kinds), `bundleIdentifier` (`".widget"` is appended to the app's), `entitlements`, `frameworks`, `deploymentTarget`; "All files inside of it will be part of the target", and `_shared/` goes to both. `prebuild` generates the Xcode target, as kama would |
+    | .NET for iOS | a project per extension (`IsAppExtension`), referenced from the app's, which embeds it in `PlugIns` |
+    | Unity | `PBXProject.AddAppExtension(mainTarget, name, bundleId, infoPlist)` in a post-build script |
+    | Flutter | by hand in the Runner project it checks in; Flutter's own code only in an extension with 100 MB to spare |
+    | Tauri 2 | none: the project is generated once and then edited; a custom XcodeGen template is the one hook |
+    | gomobile, Bevy | none |
+
+  - **16a. Declared in the app's `kama.json`,** one entry per target: Expo's shape, the one peer that generates the
+    project as kama does.
+
+    ```json
+    "ios": {
+      "extensions": [
+        { "name": "Widget", "point": "com.apple.widgetkit-extension", "sources": "ios/widget",
+          "entitlements": "ios/widget/Widget.entitlements" },
+        { "name": "Push", "point": "com.apple.usernotifications.service", "sources": "ios/push",
+          "principal": "NotificationService" }
+      ]
+    }
+    ```
+
+    This makes `PlugIns/Widget.appex` (`com.example.game.Widget`) and `PlugIns/Push.appex`, each with its own plist,
+    signed under the app's team. *Alternative:* .NET's project per extension, which would give each its own `kama.json`
+    for a thing never built alone. *Sacrifice:* none found.
+  - **16b. The point is written as Apple spells it,** and kama keeps no table of kinds: Expo's 45 grow each year, and
+    a table would drift (7f's reason). kama writes `NSExtension` from `point` and `principal`; an entry without a
+    principal is a `@main` target (WidgetKit). A key of the extension's own goes in a plist it names (`plist`, 7g's
+    rule).
+  - **16c. Xcode compiles the directory, in the extension's own target,** and every file in it belongs to that target
+    (Expo's rule): Swift, C, an asset catalog. Some of this only Xcode's build does: a widget's asset catalog goes
+    through actool, and its App Intents through Xcode's metadata processor. kama's `swiftc` path (6e) does neither.
+    *Sacrifice:* two compilers of Swift in one app, kama's for std's glue and a package's `csources`, Xcode's for an
+    extension.
+  - **16d. kama code in an extension** comes from an entry naming a kama module whose `expose`d functions the
+    extension's Swift calls. kama builds it `OUTPUT=STATIC` with its `.kama.h`, as a C host links one today, and the
+    target names that header as its bridging header (`SWIFT_OBJC_BRIDGING_HEADER`, which Xcode gives an extension's
+    target as it does an app's). This needs no KR-452, since Xcode compiles the target. An extension that names none is
+    Swift alone.
+  - **16e. An App Clip is a second kama program.** A clip is an app (`UIApplicationMain`, std::app), so its code is
+    kama: `ios.clip` names an entry of its own, and kama makes `AppClips/<name>.app` (`<app id>.Clip`) with the
+    parent-application entitlement it writes. A clip over the size limit for its minimum iOS is refused after the
+    build.
+  - **16f. A watchOS app is a target, not a second target.** It needs the watchOS SDK and `arm64_32`, so it is a new
+    triple with its own row, filed on this ruling, with a brief first.
+  - **16g. Signing** is decision 9's for each target: automatic signing (`-allowProvisioningUpdates`) or the API key
+    makes each one's profile, and `ios.profiles` gains a name for each target that signs by hand.
+  - *What the leg can prove.* That the simulator registered the extension (`pluginkit -m` under `simctl spawn`), and,
+    to be probed, that `simctl push` runs a notification service. Nothing on the command line places a widget, so the
+    leg proves the widget registered, never that it draws.
+  - *Unprobed, owed before the build, not the ruling (P28):* an app with an extension target in a pbxproj of kama's
+    shape builds, embeds, signs and registers on the simulator.
+  - *GOALS.* #4: `kama.json` stays the one source, and the target is an output like the rest of the project.
+    *Practice:* Expo's generated targets. *Production:* Xcode's own target types, so every rule Apple adds to an
+    extension's build comes with them.
+  - *Size L,* in steps: the pbxproj writer gains a target per entry (16a to 16c); kama code in one (16d); the clip
+    (16e); the leg's registration check.
 
 <a id="s5-swift-c"></a>
 
