@@ -3427,6 +3427,49 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
   - *Size M:* the iOS arm of `kama_app.h` with its scene delegate and display link, `std::app::ios`, SPEC and
     `targets.md`, and fixtures on the simulator leg: the launch order, and a `Suspended` and `Resumed` pair when
     `simctl` opens another app and then ours again.
+  - **Built `0.9.1036`** (2026-11-26), on 4g, decision 5 and decision 6, as ruled. What the build settled:
+    - *The split.* Every call into Apple's frameworks is in std's Swift glue, `include/kama_app_ios.swift` (158
+      lines): the delegates, the view, the display link, the scene's mapping (4c), and a fourth function beside 6's
+      three, `kama__ios_watch(fd, delay)`, which holds decision 5's run-loop source and its one timer. So `kama_app.h`'s
+      iOS arm includes no Apple header, and P13's header-order trap (Foundation's `memcpy` macro against
+      `kama_runtime.h`) cannot arise. The arm keeps every decision (the pace, what is due, the pass), and each of the
+      glue's three callbacks into it (a frame, a lifecycle event, `woken`) ends by setting the link and the deadline.
+    - *Swift reaches C through callbacks handed in,* `@convention(c)` parameters of `kama__ios_main`: no bridging
+      header and no module map. So 6e's "a Swift file calling C by name" was not needed here; it is a package's
+      question alone now, KR-452.
+    - *A wake from another thread is posted to the main thread* (`DispatchQueue.main.async`), not an `isPaused =
+      false` on the waker's thread as 4g-3 had it. The main thread could pause the link just after the waker unpaused
+      it, having read the generation before the wake moved it, and that wake would be lost. Posts coalesce on
+      `kama__app.pending`, which the main thread clears before it looks at the generation.
+    - *The scene delegate is named in code* (`configurationForConnecting`), so the plist names no class, and the
+      object holding it is the one `kama__ios_main` pulls out of the program's archive: P19's trap does not arise.
+    - *`Pace::AtMost` also skips a frame that comes early,* by the web's rule, since a link's range is a request.
+    - *`run` off `main`'s thread panics,* since UIKit runs only there.
+    - *Only an app.* The driver says `-DKAMA_IOS_APP` for an iOS app, as it says `-DKAMA_ANDROID_APP`, and adds the
+      glue to one that imports std::app (6c), compiled through 6e's path as std's Swift module, `kama_std` (`std` is the
+      module libc++'s module map declares). An iOS executable under `simctl spawn` keeps the native arm, where
+      `std::app::ios::layer()` is null. `check-ios-app.sh` holds it: the glue and UIKit are in an app on std::app, and
+      in no other build.
+    - *Probes,* 2026-11-26, on the iOS 27.2 simulator (one made for them and deleted after), Swift 6.4.2:
+      - P23: `simctl launch` of Settings sends the app `sceneWillResignActive` (`Suspended`, and no tick while
+        suspended), and `simctl launch` of the app again brings the same process back (`Resumed`, the same pid), while
+        `kama run`'s console keeps streaming;
+      - P24: another isolate's wake reaches an app whose link is paused (`app_pace_waker`, run as an app);
+      - P25: a scene connects with its delegate named only in code, under the plist kama writes;
+      - P26: `@c` functions with `@convention(c)` parameters build for the simulator and the device with no diagnostic.
+    - *Measured.* 61 to 62 ticks a second at every refresh on the 60 Hz simulator, debug and release. With the pass
+      taken out of `woken`, `app_fiber_wake` as an app hung (its reader's bytes never woke the loop), so the kqueue's
+      run-loop source is what carries a fiber's I/O.
+    - *The leg.* App fixtures now run one at a time, after the fan-out, since a second app's launch sends the first to
+      the background. On the iOS leg each single-file fixture that calls `std::app::run` runs as an app too
+      (`app_loop`, `app_pace_idle`, `app_pace_waker`, `app_pace_rate`, `app_fiber_pace`, `app_fiber_wake`). The new
+      `app_ios_lifecycle` asks the leg to send it away and back (the console lines `kama-leg: background` and
+      `kama-leg: suspended`). Three fixtures changed with it:
+      - `app_fiber_pace` became one `run` through its three paces by `setPace`, since `run` does not return on iOS;
+      - each fixture's last tick quits on iOS, as on the web;
+      - `app_runner_device` hears `NoRunner` as an iOS app too (KR-445), and quits with its skip, 42.
+    - *The matrix,* on Windows' `0.9.1033` beneath it: native 3,374, sanitizers 3,382, wasm 3,260, the iOS simulator
+      3,351 (the eight apps among them), 121 guards, none failed.
 - **Decision 4g, briefed 2026-11-13 and RULED as recommended the same day (4g-1 to 4g-4): a program states its pace in `run` (every
   refresh, at most a rate, or on demand), and an app on demand ticks only when something wakes it, on every host.**
   The maintainer asked whether decision 4 serves "any app", not only a game. As drafted it did not, and neither does
@@ -4077,7 +4120,8 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
     *Scheduled with decision 4's arm, which needs it first:* a Swift file calling C by name (std's glue calls
     `kama_app.h`'s tick, lifecycle and pass), through `-import-objc-header` or a module map over the package's
     headers, decided there for std's glue and a package's alike. A callback handed in (`@convention(c)`) needs
-    neither, and works today.
+    neither, and works today. *(2026-11-26: decision 4's arm took callbacks handed in (`0.9.1036`), so calling C by
+    name is a package's question alone, KR-452.)*
 
 - **P15 to P22, run 2026-11-22 (kama `0.9.1026`, Xcode 27.2, the iOS 27.2 simulator): what decisions 7 to 11 rest
   on.** The maintainer took 9 (signing and export) and 10 (`kama run`) into the batch, since 8 needs the first and 11's
@@ -4403,6 +4447,29 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
   - *Filed.* KR-445: `std::app::runner` on iOS, which hears `NoRunner` there.
 - **Owed beside this batch:** decision 15, the watcher on iOS, which KR-393 leaves to this row; decision 16, a second
   target (8b).
+
+<a id="s5-swift-c"></a>
+
+### A package's Swift calls its own C by name (KR-452)
+
+A package's `.swift` entry in `csources` (shipped `0.9.970`; `docs/targets.md`, *`csources`*) is compiled by `swiftc`
+into the package's one Swift module, and kama binds its `@c` functions as it binds any C. The other direction reaches C
+only through function pointers handed in (`@convention(c)`): a Swift file cannot call a function or read a struct of its
+package's own C headers by name, because Swift sees C only through the clang importer, and the driver gives `swiftc` no
+header.
+
+KR-281 decision 6e scheduled the answer with decision 4's iOS arm, "decided there for std's glue and a package's
+alike". The arm needed none: std's glue takes its three callbacks as parameters (`0.9.1036`, decision 4's build
+record above). So it is a package's question now, and still scheduled. A package whose Swift wraps a vendored C
+library, or reads a C struct its own C fills, needs it.
+
+Two mechanisms are known:
+- *A bridging header* (`-import-objc-header`), Xcode's way for an app target. P14 used one.
+- *A module map over the package's headers,* SwiftPM's way for a C target: an `include/` directory becomes a clang
+  module the Swift imports by name.
+
+Owed: a brief (what SwiftPM, Xcode, Bazel's `rules_swift` and `swift-rs` do; which headers a package states; one
+package's Swift module against another's), then the ruling.
 
 <a id="s5-stack-bound"></a>
 
