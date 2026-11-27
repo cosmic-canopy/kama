@@ -591,6 +591,14 @@ extension point Apple has. Each entry is a target of its own in the project kama
 - **`plist`** names the extension's own keys, added to kama's as an app's are (its `CFBundleDisplayName` replaces the
   name, which is the default). An extension point's attributes go in its own `NSExtension`
   (`NSExtensionAttributes`), where kama adds `point` and `principal`; stating either there is refused.
+- **`library`** is the extension's kama: one of the app's `dependencies`, by its key, built for the app's target as a
+  static library of its own and linked into the extension, its `<name>.kama.h` the extension's bridging header, so its
+  Swift calls each `expose fn` by its C name (`model_score()` for `score` in `model`). The package's own dependencies
+  resolve through the app's view, at the versions the app's lock holds, as in the app's own build. A library that
+  exposes nothing is refused, since the extension would have nothing of it to call. Code only an extension uses is
+  still one of the app's dependencies, as a widget-only Swift package is still the Xcode project's. An extension is
+  its own process, so the library's statics are its own, never the app's: what the two share goes through an App
+  Group's container.
 - **`entitlements`**, and **`profiles`** as the app's: when the app names its profile for a build, its signing is
   manual, and each extension names its own for its id; when the app names none, every target signs automatically. On
   the simulator each is signed ad hoc.
@@ -599,6 +607,31 @@ A plist or an entitlements file inside `sources` is no file of the extension. On
 runs as an app and the leg asks the simulator for its extension by id (`pluginkit`), which is registered once the app
 is installed. Nothing on the command line places a widget, or grants the notification permission a service needs
 before `simctl push` reaches it, so the leg proves registration, never what an extension draws or does.
+
+**`ios.clip`** (decision 16e) names the directory of the app's App Clip, a kama app project of its own: its own `main`
+and `assets`, the same libraries as dependencies, and an `app.id` that is the app's and `.Clip`, as Apple requires:
+
+```jsonc
+// kama.json, the app's
+"app": { "id": "com.example.game", "ios": { "clip": "clip" } }
+// clip/kama.json, the clip's
+{ "name": "gameclip", "kind": "app", "entry": "src/main.kama", "source": "src",
+  "app": { "id": "com.example.game.Clip", "label": "Game" }, … }
+```
+
+A clip is a slice of the app with a size budget of its own, so it is a program of its own, as Apple's model makes it a
+target with its own sources and resources, never the app's program built a second time. The app's build runs a kama
+build of the clip as the clip of this app, which writes the clip's project beside the app's (`xcode/AppClip/`) and
+builds nothing itself. The app's project references it, and one `xcodebuild` builds both, signs both and embeds the clip
+as `AppClips/<name>.app`. The clip's target is Apple's clip product type, its plist gains `NSAppClip` (Apple's
+template's defaults, unless its own plist states it), and kama writes the link between the two in each one's
+entitlements: `com.apple.developer.parent-application-identifiers` in the clip's, and
+`com.apple.developer.associated-appclip-app-identifiers` in the app's. Stating either key in an entitlements file is
+refused. The clip signs for the app's team, in the app's style: when the app names its profile, the clip's own
+`app.ios.profiles` names one for `<app id>.Clip`. A `--release` device build refuses a clip larger than App Store
+Connect takes, uncompressed, for its minimum iOS: 100 MB from iOS 17, which only a link may start (a clip an App Clip
+Code, a QR code or an NFC tag starts stays within 15 MB, as Apple's page states). `kama build clip/kama.json` alone
+builds the clip as a plain app, to run and test it by itself.
 
 **`assets`** land at the bundle's root as `assets/`, beside the executable, where `std::asset` looks.
 

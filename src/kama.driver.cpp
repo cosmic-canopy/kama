@@ -3900,6 +3900,7 @@ struct IosExtension {
     std::string principal;              // `NSExtensionPrincipalClass`; "" for an entry Swift's `@main` makes (WidgetKit)
     std::string plist, entitlements;    // its own keys, and its entitlements
     std::string devProfile, distProfile;   // `profiles`' `development` and `distribution`, as the app's (16g)
+    std::string library;                // one of the app's `dependencies`, by its key: the kama its Swift calls (16d)
 };
 
 struct AppSettings {
@@ -3919,6 +3920,7 @@ struct AppSettings {
     std::vector<std::string> iosDevices;        // `ios.devices`: "iphone", "ipad"; empty when not stated (both)
     std::string iosIcon, iosPlist, iosPrivacy, iosEntitlements;
     std::vector<IosExtension> iosExtensions;    // `ios.extensions` (KR-281 decision 16)
+    std::string iosClip;                        // `ios.clip`: the directory of the App Clip's own kama app project (16e)
     std::vector<std::string> iosRequires;       // `ios.requires`, a library's: the plist and entitlement keys its API needs
     std::vector<std::pair<std::string, std::string>> iosRequiredBy;   // the build's: { dependency, key }, joined in
     bool onlyPermissions = true;                // nothing but what a library may say is stated (`android.permissions`,
@@ -4272,6 +4274,9 @@ static std::string usableNameHint(const std::string& ident)
 static BuildSettings g_rootSettings;
 // The app this build makes (KR-283): the root's `app`, with every dependency's `android.permissions` joined in.
 static AppSettings g_app;
+// `--app-clip-of <id>` (hidden): this build is the App Clip of the app `id` names (KR-281 decision 16e), so its project is
+// a clip's, written for that app's project to build and embed, and nothing is built here.
+static std::string g_appClipOf;
 
 // What a registry shows and searches about a package: `description`, `repository`, `keywords` and `license`.
 // `kama publish` records them in each version's index entry and in the registry's catalog; nothing that
@@ -5937,6 +5942,7 @@ struct ManifestReader {
             else if (k == "privacy")      { if (!file(a.iosPrivacy, "privacy")) return false; }
             else if (k == "entitlements") { if (!file(a.iosEntitlements, "entitlements")) return false; }
             else if (k == "extensions") { if (!iosExtensionsArray(a)) return false; }
+            else if (k == "clip")         { if (!file(a.iosClip, "clip")) return false; }
             else if (k == "requires") {
                 // A key's name as Apple spells it: `NSCameraUsageDescription`, `com.apple.developer.game-center`.
                 std::vector<std::string> ks; if (!stringArray(ks, "app.ios.requires")) return false;
@@ -5949,7 +5955,7 @@ struct ManifestReader {
                 }
             }
             else return fail("unknown key `" + k + "` in `app.ios` — it takes `team`, `profiles`, `devices`, `icon`, `plist`, "
-                             "`privacy`, `entitlements`, `extensions` and `requires`");
+                             "`privacy`, `entitlements`, `extensions`, `clip` and `requires`");
             ws();
             if (i < s.size() && s[i] == ',') { ++i; continue; }
             if (i < s.size() && s[i] == '}') { ++i; return true; }
@@ -6002,6 +6008,11 @@ struct ManifestReader {
                                          "as \"NotificationService\"");
                 }
                 else if (k == "sources")      { if (!file(e.sources)) return false; }
+                else if (k == "library") {
+                    if (!str(e.library)) return false;
+                    if (e.library.empty()) return fail("`app.ios.extensions` library names one of the app's `dependencies` by "
+                                                       "its key, such as \"model\" — it cannot be empty");
+                }
                 else if (k == "plist")        { if (!file(e.plist)) return false; }
                 else if (k == "entitlements") { if (!file(e.entitlements)) return false; }
                 else if (k == "profiles") {
@@ -6010,7 +6021,7 @@ struct ManifestReader {
                     e.devProfile = p.iosDevProfile; e.distProfile = p.iosDistProfile;
                 }
                 else return fail("unknown key `" + k + "` in an `app.ios.extensions` entry — it takes `name`, `point`, "
-                                 "`sources`, `principal`, `plist`, `entitlements` and `profiles`");
+                                 "`sources`, `principal`, `plist`, `entitlements`, `profiles` and `library`");
                 ws();
                 if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
                 if (i < s.size() && s[i] == '}') { ++i; break; }
@@ -14337,6 +14348,18 @@ static std::string iosAppProblem(const AppSettings& a, bool device, bool release
         for (const auto& f : { std::make_pair(&e.plist, "plist"), std::make_pair(&e.entitlements, "entitlements") })
             if (!f.first->empty() && !fileExists(joinPathLexical(manifestDir, *f.first)))
                 return "the file " + where + " names in `" + f.second + "`, " + joinPathLexical(manifestDir, *f.first) + ", does not exist";
+        // 16d: the library is one of the app's own dependencies, installed in its view.
+        if (!e.library.empty()) {
+            std::map<std::string, DepSpec> deps; std::string derr;
+            loadManifestDeps(g_buildConfigRequest.manifest, deps, derr);
+            const auto d = deps.find(e.library);
+            if (d == deps.end())
+                return where + " names `library` \"" + e.library + "\", which is none of the app's `dependencies`: an "
+                       "extension's kama code is a library the app depends on, so it is built at the version the app's lock holds";
+            if (!fileExists(viewDirOf(joinPathLexical(manifestDir, ".kama/deps"), depIdentity(d->first, d->second)) + "/kama.json"))
+                return where + " names `library` \"" + e.library + "\", which is not installed — run `kama pkg install " +
+                       g_buildConfigRequest.manifest + "`";
+        }
         const std::string& own = release ? e.distProfile : e.devProfile;
         const char* kind = release ? "distribution" : "development";
         if (device && !appProfile.empty() && own.empty())
@@ -14346,6 +14369,32 @@ static std::string iosAppProblem(const AppSettings& a, bool device, bool release
         if (device && appProfile.empty() && !own.empty())
             return where + " names a " + std::string(kind) + " profile, and the app names none, so the app signs automatically "
                    "and every extension with it: name the app's profile too, or drop the extension's";
+    }
+    // 16e: the App Clip is an app project of its own whose id is the app's and `.Clip`, signed for the same team in the
+    // same style; a clip has none of its own.
+    if (!g_appClipOf.empty() && a.id != g_appClipOf + ".Clip")
+        return "an App Clip's id is its app's and `.Clip`, so this one's is " + g_appClipOf + ".Clip, not " + a.id;
+    if (!g_appClipOf.empty() && !a.iosClip.empty())
+        return "an App Clip has no App Clip of its own: drop `app.ios.clip` from the clip's kama.json";
+    if (!a.iosClip.empty()) {
+        const std::string cm = joinPathLexical(joinPathLexical(manifestDir, a.iosClip), "kama.json");
+        if (!fileExists(cm)) return "`app.ios.clip` names " + a.iosClip + ", which holds no kama.json: an App Clip is a kama app "
+                                    "project of its own, its own `main` and `assets`";
+        std::string kind, kerr; loadManifestKind(cm, kind, kerr);
+        if (kind != "app") return "`app.ios.clip` names " + cm + ", whose `kind` is \"" + kind + "\": an App Clip is a project of "
+                                  "kind \"app\", with its own `main`";
+        BuildSettings cs; std::string cerr;
+        if (!loadManifestProjectFlags(cm, cs, cerr)) return cm + ": " + cerr;
+        if (cs.app.id != a.id + ".Clip")
+            return "the App Clip's kama.json, " + cm + ", says `app.id` \"" + cs.app.id + "\", and a clip's id is its app's and "
+                   "`.Clip`: \"" + a.id + ".Clip\"";
+        if (device && cs.app.iosTeam != a.iosTeam)
+            return "the App Clip signs for its app's team: state `\"team\": \"" + a.iosTeam + "\"` in `app.ios` of " + cm;
+        const std::string& clipProfile = release ? cs.app.iosDistProfile : cs.app.iosDevProfile;
+        if (device && appProfile.empty() != clipProfile.empty())
+            return "the app and its App Clip sign in one style: " + std::string(appProfile.empty()
+                   ? "the app signs automatically, so drop the clip's `profiles`" : "the app names its profile, so name the clip's in "
+                   "its own `app.ios.profiles`, made for " + a.id + ".Clip");
     }
     // The App Store Connect key that automatic signing may use (9c): all three variables, or none.
     const char* vars[] = { "KAMA_ASC_KEY_PATH", "KAMA_ASC_KEY_ID", "KAMA_ASC_ISSUER_ID" };
@@ -14504,6 +14553,7 @@ struct IosTarget {
     std::string name, id, sources, entitlements;
     std::vector<std::string> exceptions;
     std::vector<std::pair<std::string, std::string>> settings;
+    std::vector<std::string> ldflags;                             // its `library`'s link (16d)
 };
 
 // The project's one target (8a): its settings, its resources as { file in xcode/, Xcode's type for it }.
@@ -14513,6 +14563,8 @@ struct IosProject {
     std::vector<std::string> ldflags;
     std::vector<std::pair<std::string, std::string>> resources;
     std::vector<IosTarget> extensions;                            // decision 16
+    bool clip = false;                                            // this project is an App Clip's (16e)
+    std::string clipProject, clipName;                            // the App Clip's own project, which this one embeds (16e)
 };
 
 // project.pbxproj, in the form Xcode 16 and later read (objectVersion 77, which has synchronized groups). Every
@@ -14522,7 +14574,9 @@ static std::string iosPbxproj(const IosProject& p)
 {
     auto id = [](int role) { char b[25]; snprintf(b, sizeof b, "4B414D41%016X", role); return std::string(b); };
     enum { Project = 1, Target, MainGroup, Products, Product, PlistRef, CRef, CBuild, Sources, Frameworks, Resources,
-           ProjectConfigs, TargetConfigs, ProjectConfig, TargetConfig, EntitlementsRef, Embed, ResourceBase = 32 };
+           ProjectConfigs, TargetConfigs, ProjectConfig, TargetConfig, EntitlementsRef, Embed,
+           ClipRef, ClipProducts, ClipProduct, ClipProductProxy, ClipTargetProxy, ClipDependency, ClipEmbedded, ClipEmbed,
+           ResourceBase = 32 };
     // An extension's objects: the `k`th's roles start at 0x1000·(k+1).
     enum { XTarget = 1, XProduct, XFolder, XExceptions, XPlistRef, XGroup, XSources, XFrameworks, XResources, XConfig,
            XConfigs, XProxy, XDependency, XEmbedded };
@@ -14573,6 +14627,11 @@ static std::string iosPbxproj(const IosProject& p)
         std::sort(xs.begin(), xs.end());
         std::string xset;
         for (const auto& kv : xs) xset += "\t\t\t\t" + kv.first + " = " + pbxString(kv.second) + ";\n";
+        if (!x.ldflags.empty()) {
+            xset += "\t\t\t\tOTHER_LDFLAGS = (\n";
+            for (const std::string& f : x.ldflags) xset += "\t\t\t\t\t" + pbxString(f) + ",\n";
+            xset += "\t\t\t\t);\n";
+        }
         o << "\t\t" << xid(k, XProduct) << " = {isa = PBXFileReference; explicitFileType = \"wrapper.app-extension\"; includeInIndex = 0; path = "
           << pbxString(x.name + ".appex") << "; sourceTree = BUILT_PRODUCTS_DIR; };\n";
         o << "\t\t" << xid(k, XPlistRef) << " = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "
@@ -14607,6 +14666,26 @@ static std::string iosPbxproj(const IosProject& p)
           << "\t\t" << xid(k, XEmbedded) << " = {isa = PBXBuildFile; fileRef = " << xid(k, XProduct)
           << "; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };\n";
     }
+    // The App Clip (16e): its own project, referenced, its target a dependency, its product embedded in AppClips/ (P29).
+    if (!p.clipProject.empty()) {
+        o << "\t\t" << id(ClipRef) << " = {isa = PBXFileReference; lastKnownFileType = \"wrapper.pb-project\"; name = "
+          << pbxString(p.clipName + ".xcodeproj") << "; path = " << pbxString(p.clipProject) << "; sourceTree = \"<absolute>\"; };\n"
+          << "\t\t" << id(ClipProducts) << " = {isa = PBXGroup; children = (" << id(ClipProduct) << ", ); name = Products; "
+             "sourceTree = \"<group>\"; };\n"
+          << "\t\t" << id(ClipProduct) << " = {isa = PBXReferenceProxy; fileType = wrapper.application; path = "
+          << pbxString(p.clipName + ".app") << "; remoteRef = " << id(ClipProductProxy) << "; sourceTree = BUILT_PRODUCTS_DIR; };\n"
+          << "\t\t" << id(ClipProductProxy) << " = {isa = PBXContainerItemProxy; containerPortal = " << id(ClipRef)
+          << "; proxyType = 2; remoteGlobalIDString = " << id(Product) << "; remoteInfo = " << pbxString(p.clipName) << "; };\n"
+          << "\t\t" << id(ClipTargetProxy) << " = {isa = PBXContainerItemProxy; containerPortal = " << id(ClipRef)
+          << "; proxyType = 1; remoteGlobalIDString = " << id(Target) << "; remoteInfo = " << pbxString(p.clipName) << "; };\n"
+          << "\t\t" << id(ClipDependency) << " = {isa = PBXTargetDependency; name = " << pbxString(p.clipName) << "; targetProxy = "
+          << id(ClipTargetProxy) << "; };\n"
+          << "\t\t" << id(ClipEmbedded) << " = {isa = PBXBuildFile; fileRef = " << id(ClipProduct)
+          << "; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };\n"
+          << "\t\t" << id(ClipEmbed) << " = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = "
+             "\"$(CONTENTS_FOLDER_PATH)/AppClips\"; dstSubfolderSpec = 16; files = (" << id(ClipEmbedded) << ", ); name = "
+             "\"Embed App Clips\"; runOnlyForDeploymentPostprocessing = 0; };\n";
+    }
     if (!p.extensions.empty()) {
         o << "\t\t" << id(Embed) << " = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = \"\"; dstSubfolderSpec = 13; files = (";
         for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XEmbedded) << ", ";
@@ -14629,6 +14708,7 @@ static std::string iosPbxproj(const IosProject& p)
     if (!p.entitlements.empty()) o << id(EntitlementsRef) << ", ";
     for (size_t k = 0; k < p.resources.size(); ++k) o << id(ResourceBase + 2 * (int)k) << ", ";
     for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XGroup) << ", ";
+    if (!p.clipProject.empty()) o << id(ClipRef) << ", ";
     o << id(Products) << ", ); sourceTree = \"<group>\"; };\n"
       << "\t\t" << id(Products) << " = {isa = PBXGroup; children = (" << id(Product) << ", ";
     for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XProduct) << ", ";
@@ -14643,13 +14723,17 @@ static std::string iosPbxproj(const IosProject& p)
       << "\t\t" << id(Target) << " = {isa = PBXNativeTarget; buildConfigurationList = " << id(TargetConfigs) << "; buildPhases = ("
       << id(Sources) << ", " << id(Frameworks) << ", " << id(Resources) << ", ";
     if (!p.extensions.empty()) o << id(Embed) << ", ";
+    if (!p.clipProject.empty()) o << id(ClipEmbed) << ", ";
     o << "); buildRules = ( ); dependencies = (";
     for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XDependency) << ", ";
+    if (!p.clipProject.empty()) o << id(ClipDependency) << ", ";
     o << "); name = " << pbxString(p.name) << "; productName = " << pbxString(p.name) << "; productReference = " << id(Product)
-      << "; productType = \"com.apple.product-type.application\"; };\n"
+      << "; productType = \"com.apple.product-type." << (p.clip ? "application.on-demand-install-capable" : "application") << "\"; };\n"
       << "\t\t" << id(Project) << " = {isa = PBXProject; buildConfigurationList = " << id(ProjectConfigs)
-      << "; compatibilityVersion = \"Xcode 16.0\"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); "
-         "mainGroup = " << id(MainGroup) << "; productRefGroup = " << id(Products) << "; projectDirPath = \"\"; projectRoot = \"\"; "
+      << "; compatibilityVersion = \"Xcode 16.0\"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); ";
+    if (!p.clipProject.empty())
+        o << "projectReferences = ( { ProductGroup = " << id(ClipProducts) << "; ProjectRef = " << id(ClipRef) << "; }, ); ";
+    o << "mainGroup = " << id(MainGroup) << "; productRefGroup = " << id(Products) << "; projectDirPath = \"\"; projectRoot = \"\"; "
          "targets = (" << id(Target) << ", ";
     for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XTarget) << ", ";
     o << "); };\n"
@@ -14740,6 +14824,14 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
     p.family = phone && pad ? "1,2" : phone ? "1" : "2";
     p.ldflags.push_back("-l" + name);
     p.ldflags.insert(p.ldflags.end(), ldflags.begin(), ldflags.end());
+    // A clip's plist says it is one, with Apple's template's defaults for what it asks of the system, unless its own
+    // plist states NSAppClip (16e).
+    if (!g_appClipOf.empty()) {
+        bool stated = false;
+        for (const PlistEntry& e : own) stated = stated || e.key == "NSAppClip";
+        if (!stated) own.push_back({ "NSAppClip", "\t<dict>\n\t\t<key>NSAppClipRequestEphemeralUserNotification</key>\n\t\t<false/>\n"
+                                                  "\t\t<key>NSAppClipRequestLocationConfirmation</key>\n\t\t<false/>\n\t</dict>\n" });
+    }
     if (!writeIfChanged(x + "/Info.plist", iosInfoPlist(a, name, own))) return 1;
     if (!writeIfChanged(x + "/kama_app.c", "/* The app's link starts from a source of its own; this is it, and it is empty: the program,\n"
                                            "   `main` included, is lib" + name + ".a. A target with no source links nothing, and says\n"
@@ -14778,7 +14870,30 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
         }
         p.resources.push_back({ "PrivacyInfo.xcprivacy", "text.xml" });
     }
-    if (!a.iosEntitlements.empty()) {
+    // The link between an app and its App Clip (16e) is kama's, in each one's entitlements, as Xcode's template writes
+    // it; the app's own entitlements are added to it.
+    std::vector<PlistEntry> linked;
+    auto ids = [](const std::string& id) { return "\t<array>\n\t\t<string>$(AppIdentifierPrefix)" + plistText(id) + "</string>\n\t</array>\n"; };
+    if (!g_appClipOf.empty()) linked.push_back({ "com.apple.developer.parent-application-identifiers", ids(g_appClipOf) });
+    if (!a.iosClip.empty())   linked.push_back({ "com.apple.developer.associated-appclip-app-identifiers", ids(a.id + ".Clip") });
+    for (const PlistEntry& l : linked)
+        for (const PlistEntry& e : entitlements)
+            if (e.key == l.key) {
+                fprintf(stderr, "kama: %s (`app.ios.entitlements`) states `%s`, which kama writes from `app.ios.clip` — one place "
+                                "for each key: drop it here\n", joinPathLexical(manifestDir, a.iosEntitlements).c_str(), e.key.c_str());
+                return 2;
+            }
+    if (!linked.empty()) {
+        p.entitlements = name + ".entitlements";
+        std::vector<PlistEntry> all = entitlements;
+        all.insert(all.end(), linked.begin(), linked.end());
+        std::sort(all.begin(), all.end(), [](const PlistEntry& m, const PlistEntry& n) { return m.key < n.key; });
+        std::string t = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                        "<plist version=\"1.0\">\n<dict>\n";
+        for (const PlistEntry& e : all) t += "\t<key>" + plistText(e.key) + "</key>\n" + e.value;
+        if (!writeIfChanged(x + "/" + p.entitlements, t + "</dict>\n</plist>\n")) return 1;
+    } else if (!a.iosEntitlements.empty()) {
         p.entitlements = name + ".entitlements";
         if (!copyIfChanged(joinPathLexical(manifestDir, a.iosEntitlements), x + "/" + p.entitlements, "entitlements", err)) {
             fprintf(stderr, "kama: %s\n", err.c_str()); return 1;
@@ -14836,11 +14951,57 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
                 fprintf(stderr, "kama: %s\n", err.c_str()); return 1;
             }
         }
+        // 16d: the library, built as its own project for this target into xcode/<name>/, its header the target's bridging
+        // header. Its own dependencies resolve through the app's view, as they do in the app's build, so each is at the
+        // version the app's lock holds: it builds from a shadow of the package, each of its files linked, whose view is
+        // the app's packages but itself.
+        if (!e.library.empty()) {
+            std::map<std::string, DepSpec> deps; std::string derr;
+            loadManifestDeps(g_buildConfigRequest.manifest, deps, derr);
+            const auto d = deps.find(e.library);
+            const std::string identity = depIdentity(d->first, d->second);
+            const std::string appView = joinPathLexical(manifestDir, ".kama/deps");
+            const std::string pkg = absolutePath(viewDirOf(appView, identity));
+            const std::string stem = packageImportNameOf(pkg);
+            const std::string shadow = x + "/" + e.name + "/library";
+            if (dirExists(shadow)) runCmd(rmRfCmd(shadow));
+            bool linked = makeDirs(shadow + "/.kama/deps");
+            for (const std::string& f : listDir(pkg))
+                if (f != ".kama" && f != "out") linked = linked && linkDir(pkg + "/" + f, shadow + "/" + f);
+            for (const std::string& v : listDir(appView)) {
+                if (v[0] != '@') { if (v != identity) linked = linked && linkDir(absolutePath(appView + "/" + v), shadow + "/.kama/deps/" + v); continue; }
+                linked = linked && makeDirs(shadow + "/.kama/deps/" + v);
+                for (const std::string& n : listDir(appView + "/" + v))
+                    if (v + "/" + n != identity)
+                        linked = linked && linkDir(absolutePath(appView + "/" + v + "/" + n), shadow + "/.kama/deps/" + v + "/" + n);
+            }
+            if (!linked) { fprintf(stderr, "kama: cannot stage %s's library \"%s\" in %s\n", where.c_str(), e.library.c_str(), shadow.c_str()); return 1; }
+            const std::string lib = x + "/" + e.name + "/lib" + stem + ".a", needs = x + "/" + e.name + "/link-needs.txt";
+            const std::string cmd = shellArg(selfExePath(g_argv0)) + " build " + shellArg(shadow + "/kama.json") + " --target " +
+                                    shellArg(g_target.triple()) + (release ? " --release" : " --debug") + " --select OUTPUT=STATIC -o " +
+                                    shellArg(lib) + " --link-needs " + shellArg(needs);
+            if (const int rc = runCmd(cmd)) {
+                fprintf(stderr, "kama: building %s's library \"%s\" for %s failed (exit %d)\n", where.c_str(), e.library.c_str(),
+                        g_target.triple().c_str(), rc);
+                return rc;
+            }
+            if (!fileExists(x + "/" + e.name + "/" + stem + ".kama.h")) {
+                fprintf(stderr, "kama: %s names `library` \"%s\", which exposes nothing, so the extension has nothing of it to "
+                                "call — mark the functions its Swift calls `expose fn`\n", where.c_str(), e.library.c_str());
+                return 2;
+            }
+            t.ldflags.push_back("-l" + stem);
+            std::istringstream in(readFileText(needs));
+            for (std::string f; std::getline(in, f); ) if (!f.empty()) t.ldflags.push_back(f);
+            t.settings.push_back({ "LIBRARY_SEARCH_PATHS", "$(PROJECT_DIR)/" + e.name });
+            t.settings.push_back({ "SWIFT_OBJC_BRIDGING_HEADER", e.name + "/" + stem + ".kama.h" });
+        }
         const std::string xprofile = release ? e.distProfile : e.devProfile;
-        if (!device) t.settings = { { "CODE_SIGN_IDENTITY", "-" }, { "CODE_SIGN_STYLE", "Manual" } };
+        if (!device) t.settings.insert(t.settings.end(), { { "CODE_SIGN_IDENTITY", "-" }, { "CODE_SIGN_STYLE", "Manual" } });
         else {
-            t.settings = { { "CODE_SIGN_IDENTITY", release ? "Apple Distribution" : "Apple Development" },
-                           { "CODE_SIGN_STYLE", automatic ? "Automatic" : "Manual" }, { "DEVELOPMENT_TEAM", a.iosTeam } };
+            t.settings.insert(t.settings.end(), { { "CODE_SIGN_IDENTITY", release ? "Apple Distribution" : "Apple Development" },
+                                                  { "CODE_SIGN_STYLE", automatic ? "Automatic" : "Manual" },
+                                                  { "DEVELOPMENT_TEAM", a.iosTeam } });
             if (!automatic) t.settings.push_back({ "PROVISIONING_PROFILE_SPECIFIER", xprofile });
         }
         p.extensions.push_back(t);
@@ -14849,10 +15010,30 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
     if (!dirExists(proj) && !makeDirs(proj)) { fprintf(stderr, "kama: cannot create %s\n", proj.c_str()); return 1; }
     // Xcode keeps a resource the project no longer names, in its intermediates and the bundle it built (an icon changed
     // from a PNG to a `.icon` kept the PNG's files), so a changed project builds afresh; its module caches stay.
+    // 16e: the App Clip, built by a kama of its own as the clip of this app, which writes its project beside this one's
+    // and builds nothing; this project references it, and one xcodebuild builds, signs and embeds both (P29).
+    p.clip = !g_appClipOf.empty();
+    BuildSettings clipSettings;
+    if (!a.iosClip.empty()) {
+        const std::string cm = joinPathLexical(joinPathLexical(manifestDir, a.iosClip), "kama.json");
+        std::string cerr;
+        loadManifestProjectFlags(cm, clipSettings, cerr);
+        p.clipName = manifestModulesCached(cm).projectName;
+        const std::string clipOut = x + "/AppClip/" + p.clipName + ".app";
+        const std::string cmd = shellArg(selfExePath(g_argv0)) + " build " + shellArg(cm) + " --target " + shellArg(g_target.triple()) +
+                                (release ? " --release" : " --debug") + " -o " + shellArg(clipOut) + " --app-clip-of " + shellArg(a.id);
+        if (const int rc = runCmd(cmd)) {
+            fprintf(stderr, "kama: building the App Clip (`app.ios.clip`, %s) for %s failed (exit %d)\n", cm.c_str(),
+                    g_target.triple().c_str(), rc);
+            return rc;
+        }
+        p.clipProject = absolutePath(x + "/AppClip/xcode/" + p.clipName + ".xcodeproj");
+    }
     const std::string pbx = iosPbxproj(p);
     if (fileExists(proj + "/project.pbxproj") && readFileText(proj + "/project.pbxproj") != pbx
         && dirExists(x + "/DerivedData/Build")) runCmd(rmRfCmd(x + "/DerivedData/Build"));
     if (!writeIfChanged(proj + "/project.pbxproj", pbx)) return 1;
+    if (p.clip) return 0;                                         // the app's build builds it
 
     const std::string base = "xcodebuild -project " + shellArg(proj) + " -scheme " + shellArg(name) + " -configuration " + config;
     std::string account;
@@ -14885,6 +15066,9 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
         for (const IosExtension& e : a.iosExtensions)
             opts += "\t\t<key>" + plistText(a.id + "." + e.name) + "</key>\n\t\t<string>" +
                     plistText(release ? e.distProfile : e.devProfile) + "</string>\n";
+        if (!a.iosClip.empty())
+            opts += "\t\t<key>" + plistText(a.id + ".Clip") + "</key>\n\t\t<string>" +
+                    plistText(release ? clipSettings.app.iosDistProfile : clipSettings.app.iosDevProfile) + "</string>\n";
         opts += "\t</dict>\n";
     }
     opts += std::string("\t<key>signingStyle</key>\n\t<string>") + (automatic ? "automatic" : "manual") + "</string>\n";
@@ -14899,6 +15083,30 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
                             "      or name the profile: \"profiles\": { \"%s\": \"<its name>\" }\n",
                     release ? "distribution" : "development", release ? "distribution" : "development");
         return rc;
+    }
+    // 16e: App Store Connect's ceiling for a clip is its uncompressed bundle's, by its minimum iOS: 100 MB from iOS 17
+    // (a clip only a link starts), 15 MB for iOS 16, 10 MB before. The archive's clip is the bundle before thinning, never
+    // smaller than a variant, so a clip within the ceiling here is within it there.
+    if (release && !a.iosClip.empty()) {
+        const std::string bundle = archive + "/Products/Applications/" + name + ".app/AppClips/" + p.clipName + ".app";
+        uint64_t bytes = 0;
+        std::vector<std::string> pending = { bundle };
+        while (!pending.empty()) {
+            const std::string d = pending.back(); pending.pop_back();
+            for (const std::string& n : listDir(d)) {
+                struct stat st;
+                if (lstat((d + "/" + n).c_str(), &st) != 0) continue;
+                if (S_ISDIR(st.st_mode)) pending.push_back(d + "/" + n); else bytes += (uint64_t)st.st_size;
+            }
+        }
+        const int major = atoi(g_target.osVersion.c_str());
+        const uint64_t ceiling = major >= 17 ? 100000000ull : major == 16 ? 15000000ull : 10000000ull;
+        if (bytes > ceiling) {
+            fprintf(stderr, "kama: the App Clip (`app.ios.clip`) is %.1f MB uncompressed, over the %llu MB App Store Connect takes "
+                            "for a clip whose minimum is iOS %s — move what it does not need to the app, or its assets to a "
+                            "download\n", bytes / 1e6, (unsigned long long)(ceiling / 1000000), g_target.osVersion.c_str());
+            return 2;
+        }
     }
     const std::string exported = x + "/export";
     if (dirExists(exported)) runCmd(rmRfCmd(exported));
@@ -16038,6 +16246,7 @@ static int kamaMain(int argc, char** argv)
     // dropped silently, as it once was.
     std::vector<std::string> moreTargets;
     bool abiOnly           = false;        // --abi-only: one ABI of an Android app, staged for the kama that packages it
+    std::string linkNeedsOut;              // --link-needs <file>: what a host's link of this library must add (hidden)
     std::vector<std::string> links;        // -l libraries (FFI)
     bool        emitLines  = true;
     bool        keepC      = false;
@@ -16174,6 +16383,8 @@ static int kamaMain(int argc, char** argv)
         else if (a == "--strict-numeric")         g_strictNumeric = true;   // M5a: measure, don't reject (hidden)
         else if (a == "--probe-templates")        g_probeTemplates = true;  // size the template probe (hidden)
         else if (a == "--abi-only")               abiOnly = true;   // a child of a several-ABI Android build (hidden)
+        else if (a == "--link-needs" && i + 1 < argc) linkNeedsOut = argv[++i];   // an iOS extension's library (hidden)
+        else if (a == "--app-clip-of" && i + 1 < argc) g_appClipOf = argv[++i];     // an iOS app's App Clip (hidden)
         else if (a == "--release")              { release = true;  releaseExplicit = true; }
         else if (a == "--debug")                { release = false; releaseExplicit = true; }
         else if (a == "--select" && i + 1 < argc)   selects.push_back(argv[++i]);    // GROUP=VALUE
@@ -19310,13 +19521,19 @@ static int kamaMain(int argc, char** argv)
             if (prc != 0) return prc;
             outPath = apkPath;
         }
-        // Xcode links the app, so it is handed what kama's own link of the program would add to its library.
+        // Xcode links the app, so it is handed what kama's own link of the program would add to its library; a library
+        // an iOS extension links (KR-281 decision 16d) writes the same list for the kama that packages the app.
+        std::vector<std::string> xl;
+        for (const auto& lib : g_target.link) xl.push_back("-l" + lib.path);
+        for (const auto& lib : links)         xl.push_back("-l" + lib);
+        if (needsCxx)                         xl.push_back("-lc++");
+        for (const auto& f : g_target.ldflags) xl.push_back(f.text);
+        if (!linkNeedsOut.empty()) {
+            std::string t;
+            for (const std::string& f : xl) t += f + "\n";
+            if (!writeIfChanged(linkNeedsOut, t)) return 1;
+        }
         if (iosApp) {
-            std::vector<std::string> xl;
-            for (const auto& lib : g_target.link) xl.push_back("-l" + lib.path);
-            for (const auto& lib : links)         xl.push_back("-l" + lib);
-            if (needsCxx)                         xl.push_back("-lc++");
-            for (const auto& f : g_target.ldflags) xl.push_back(f.text);
             const int prc = packageIosApp(iosOut, outPath, outBase, release, xl);
             if (prc != 0) return prc;
             outPath = iosOut;
@@ -19480,7 +19697,7 @@ static int kamaMain(int argc, char** argv)
 #endif
             return prc;
         }
-        fprintf(stderr, "kama: built %s\n", outPath.c_str());
+        if (g_appClipOf.empty()) fprintf(stderr, "kama: built %s\n", outPath.c_str());   // a clip's project is its app's to build
         return 0;
     }
 

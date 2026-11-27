@@ -20,7 +20,9 @@
 #    the bundle's root, beside the executable. std's Swift glue (KR-281 decision 6c) is in an app that imports std::app,
 #    with UIKit linked, and in no other build: an app that does not, and a program that does but is not an app. An
 #    extension (KR-281 decision 16) is a target of its own in `PlugIns/`, its directory compiled by Xcode as it stands,
-#    its plist kama's with the entry's own keys merged in. Running the app needs a simulator, which the iOS leg makes
+#    its plist kama's with the entry's own keys merged in, and its `library` one of the app's dependencies, built for the
+#    target as a library of its own and called from the extension's Swift. An App Clip (16e) is a kama app project of its
+#    own, its id the app's and `.Clip`, embedded in AppClips/. Running the app needs a simulator, which the iOS leg makes
 #    (./dev test ios), and which also proves each extension registered.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -297,6 +299,58 @@ codesign -dv "$xp/Push.appex" 2>&1 | grep -qF 'Signature=adhoc' || fail "the sim
 sum1=$(cksum < "$xo/xcode/hello.xcodeproj/project.pbxproj")
 b "$tmp/x" || fail "the app with extensions did not build a second time"
 [ "$(cksum < "$xo/xcode/hello.xcodeproj/project.pbxproj")" = "$sum1" ] || fail "a rebuild wrote the extensions' project with other bytes"
+# 16d: a widget whose Swift calls kama, a library among the app's dependencies, built for the target as a library of its
+# own, its header the widget's bridging header; one the app does not depend on, and one that exposes nothing, refused.
+mkdir -p "$tmp/k/src" "$tmp/k/vendor/model/src" "$tmp/k/ios/widget"
+printf '{\n  "name": "model",\n  "version": "1.0.0",\n  "kind": "library",\n  "source": "src",\n  "modules": { ".": { "visibility": "public" } }\n}\n' > "$tmp/k/vendor/model/kama.json"
+printf 'export { score };\nexpose fn int32 score() { return 42; }\n' > "$tmp/k/vendor/model/src/model.kama"
+kx() {
+    printf '{\n  "name": "hello",\n  "version": "1.2.3",\n  "kind": "app",\n  "entry": "src/main.kama",\n  "source": "src",\n  "dependencies": { "model": { "path": "./vendor/model" } },\n  "app": { %s, "ios": { "extensions": [ { "name": "Widget", "point": "com.apple.widgetkit-extension", "sources": "ios/widget", "library": "%s" } ] } },\n  "modules": { ".": { "visibility": "internal" } }\n}\n' "$ID" "$1" > "$tmp/k/kama.json"
+}
+printf 'fn uint8 main()\n{\n    return 7;\n}\n' > "$tmp/k/src/main.kama"
+sed 's/Moment(date: .now)/Moment(date: .now, score: model_score())/; s/let date: Date }/let date: Date; let score: Int32 }/' "$tmp/x/ios/widget/Widget.swift" > "$tmp/k/ios/widget/Widget.swift"
+grep -qF 'model_score()' "$tmp/k/ios/widget/Widget.swift" || fail "the widget's Swift does not call the library"
+kx nomodel
+"$KAMA" pkg install "$tmp/k/kama.json" > "$tmp/log" 2>&1 || fail "the app with a library could not install it"
+if b "$tmp/k"; then fail "an extension naming a library the app does not depend on built"; fi
+grep -qF "which is none of the app's \`dependencies\`" "$tmp/log" || fail "a library the app does not depend on was refused for another reason"
+kx model
+b "$tmp/k" --release || fail "a widget calling its library did not build"
+kw="$tmp/k/out/$sim/release/hello.app/PlugIns/Widget.appex/Widget"
+nm "$kw" 2>/dev/null | grep -qF ' T _model_score' || fail "the widget does not carry its library's \`expose fn\`"
+[ -f "$tmp/k/out/$sim/release/xcode/Widget/model.kama.h" ] || fail "the library's header is not beside the widget's target"
+printf 'export { score };\nfn int32 score() { return 42; }\n' > "$tmp/k/vendor/model/src/model.kama"
+if b "$tmp/k"; then fail "an extension's library that exposes nothing built"; fi
+grep -qF 'which exposes nothing' "$tmp/log" || fail "a library that exposes nothing was refused for another reason"
+
+# 16e: an App Clip, a kama app project of its own in the directory `ios.clip` names, its id the app's and `.Clip`; built
+# as the app's clip into a project the app's references, embedded in AppClips/, each one's entitlements naming the other.
+mkdir -p "$tmp/c/src" "$tmp/c/clip/src"
+app "$tmp/c" app "  \"app\": { $ID, \"ios\": { \"clip\": \"clip\" } },\n"
+cl() {
+    printf '{\n  "name": "helloclip",\n  "version": "1.2.3",\n  "kind": "%s",\n  "entry": "src/main.kama",\n  "source": "src",\n  "app": { "id": "%s" },\n  "modules": { ".": { "visibility": "internal" } }\n}\n' "$1" "$2" > "$tmp/c/clip/kama.json"
+}
+printf 'fn uint8 main()\n{\n    return 3;\n}\n' > "$tmp/c/clip/src/main.kama"
+if b "$tmp/c"; then fail "an app whose \`ios.clip\` holds no project built"; fi
+grep -qF 'which holds no kama.json' "$tmp/log" || fail "a clip with no project was refused for another reason"
+cl library com.example.kamahello.Clip
+if b "$tmp/c"; then fail "an App Clip of kind library built"; fi
+grep -qF 'an App Clip is a project of kind "app"' "$tmp/log" || fail "a clip of kind library was refused for another reason"
+cl app com.example.kamahello.Clips
+if b "$tmp/c"; then fail "an App Clip whose id is not the app's and .Clip built"; fi
+grep -qF "a clip's id is its app's and \`.Clip\`" "$tmp/log" || fail "a clip's wrong id was refused for another reason"
+cl app com.example.kamahello.Clip
+b "$tmp/c" || fail "an app with an App Clip did not build"
+co="$tmp/c/out/$sim/debug"
+cp="$co/hello.app/AppClips/helloclip.app"
+[ -f "$cp/helloclip" ] || fail "the App Clip is not in the app's AppClips/"
+[ "$(key "$cp/Info.plist" CFBundleIdentifier)" = com.example.kamahello.Clip ] && [ "$(key "$cp/Info.plist" NSAppClip.NSAppClipRequestLocationConfirmation)" = false ] \
+    || fail "the App Clip's plist lacks its id or NSAppClip"
+grep -qF '$(AppIdentifierPrefix)com.example.kamahello.Clip' "$co/xcode/hello.entitlements" || fail "the app's entitlements do not name its App Clip"
+grep -qF '$(AppIdentifierPrefix)com.example.kamahello<' "$co/xcode/AppClip/xcode/helloclip.entitlements" || fail "the App Clip's entitlements do not name its app"
+grep -qF 'application.on-demand-install-capable' "$co/xcode/AppClip/xcode/helloclip.xcodeproj/project.pbxproj" || fail "the App Clip's target is not a clip's"
+[ ! -e "$co/xcode/AppClip/helloclip.app" ] || fail "the App Clip's own kama built an .app of its own"
+
 printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key><string>x.y</string></dict></dict></plist>\n' \
     > "$tmp/x/ios/push/Push.plist"
 if b "$tmp/x"; then fail "an extension's plist stating its point was accepted"; fi
@@ -305,4 +359,5 @@ grep -qF "states \`NSExtension\`'s \`NSExtensionPointIdentifier\`, which kama wr
 
 echo "check-ios-app: PASS (A: the manifest's rules and what a build refuses before it compiles; B: the simulator's .app, its" \
      "plist and project, the app's own keys, both icon forms, the privacy manifest's check, a package's requirements, assets," \
-     "std's Swift glue in an app on std::app alone, two extensions embedded and compiled as their directories stand)"
+     "std's Swift glue in an app on std::app alone, two extensions embedded and compiled as their directories stand, a" \
+     "widget calling its kama library, an App Clip embedded)"

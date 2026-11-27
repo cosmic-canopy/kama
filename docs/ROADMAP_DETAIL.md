@@ -4676,6 +4676,38 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
       its own `assets`, the same libraries as dependencies, its id `<app id>.Clip`. A clip is a slice with its own size
       budget, which Apple's target model gives it.
 
+  - **16d built `0.9.1039`** (2026-11-27): an entry's `library` names one of the app's `dependencies`; the iOS build
+    checks it is one and is installed, builds it `OUTPUT=STATIC` for the target into `xcode/<name>/`, and gives the
+    extension's target the library, its link and its `.kama.h` as the bridging header. The library builds as its own
+    project from a shadow of the package (each of its files linked) whose view is the app's packages but itself, so its
+    own dependencies resolve at the versions the app's lock holds: a package built from its own directory would resolve
+    through its own view, which a registry package has none of. A build of a library tells the kama that builds the app
+    what its host's link must add (`--link-needs`, hidden, as `--abi-only` is), since Xcode links the extension. A
+    library that exposes nothing is refused. Xcode 16 and later put a debug build's Swift in `<name>.debug.dylib`, where
+    the kama symbols then sit; a release build's are in the extension's binary.
+  - **P29, run 2026-11-27** (`.scratch/d16/p29/`, a kama app's project edited to Xcode's App Clip template, referenced
+    from another app's project; an iOS 27.2 simulator made for it and deleted after):
+    - A project that references another builds the referenced target as its dependency, in one `xcodebuild`, and its
+      copy phase (`dstSubfolderSpec = 16`, `$(CONTENTS_FOLDER_PATH)/AppClips`) embeds its product: no warning.
+    - Xcode expands `$(AppIdentifierPrefix)` in both entitlements on the simulator, and adds
+      `com.apple.developer.on-demand-install-capable` to the clip itself, from its product type.
+    - The simulator installs the app whole, and registers no clip apart from it, as a device does once the full app is
+      installed; the clip installed alone launches.
+    - *Apple's ceiling, read 2026-11-27* on App Store Connect's *Maximum build file sizes*: the uncompressed main bundle
+      after thinning, 100 MB for a clip whose minimum is iOS 17 and that only a link starts, 15 MB for iOS 16, 10 MB
+      before. The brief's "25 MB from iOS 27.3" is not on that page, and is dropped.
+  - **16e built `0.9.1039`**: `ios.clip` names the clip's project. The app's build checks it is an app whose id is the
+    app's and `.Clip`, signed for the same team in the same style, and runs a kama of the clip with `--app-clip-of`
+    (hidden), which writes the clip's project (the clip product type, `NSAppClip` in its plist, the parent's id in its
+    entitlements) beside the app's and builds nothing. The app's project references it, depends on its target and embeds
+    its product, and its own entitlements name the clip. The export options name the clip's profile when signing is
+    manual. A `--release` device build refuses a clip over the ceiling for its minimum iOS, measured in the archive,
+    whose clip is the bundle before thinning, never smaller than a variant.
+  - *What the legs prove.* `check-ios-app.sh` builds an app whose widget's Swift calls its kama library and reads the
+    symbol back, and an app with a clip, its plist and both entitlements. Neither an extension's kama running nor a
+    clip's launch can be driven from the command line, so both stay P28's and P29's by hand; a device build of either
+    waits for the maintainer's run on the iPad.
+
 <a id="s5-swift-c"></a>
 
 ### A package's Swift calls its own C by name (KR-452)
