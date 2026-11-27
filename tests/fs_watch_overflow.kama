@@ -1,13 +1,17 @@
 // std::fs's Watcher (KR-330): more changes than the OS keeps between two reads is `Rescan(root)`, never silence.
 // Linux queues 16,384 events (`max_queued_events`), so twenty thousand are made unread, a write and a permission
 // change in turn so no two in a row coalesce; Windows keeps 64 KiB of entries per root, about 600 short names, so two
-// thousand files are made. After the `Rescan` the watch goes on: a change made then is heard.
+// thousand files are made. After the `Rescan` the watch goes on: a change made then is heard. iOS's kqueue keeps one
+// note per descriptor, which cannot overflow (KR-281 decision 15d): there the flood on a file already watched is one
+// `Modified`, and no `Rescan` ever comes.
 import { std::fs::Watcher, std::fs::WatchEvent, std::fs::TempDir, std::fs::File, std::fs::OpenMode, std::fs::Permissions,
          std::fs::writeText, std::fs::setPermissions, std::io::IoError, std::path::join, std::collections::FixedArray,
          std::time::monotonicNow, std::time::Duration };
 
 @compileFor(OS_WINDOWS)  comptime bool WINDOWS = true;
 @compileFor(!OS_WINDOWS) comptime bool WINDOWS = false;
+@compileFor(OS_IOS)  comptime bool OVERFLOWS = false;
+@compileFor(!OS_IOS) comptime bool OVERFLOWS = true;
 
 fn string describe(const ref WatchEvent e) {
     return match (e) {
@@ -20,11 +24,16 @@ fn string describe(const ref WatchEvent e) {
     };
 }
 
-unsafe fn bool arrives(ref Watcher w, const ref string wanted) {
+// Does `wanted` arrive within ten seconds, with no `never` before it?
+unsafe fn bool arrives(ref Watcher w, const ref string wanted, const ref string never) {
     w.setReadDeadline(at: Optional::Some(value: monotonicNow() + Duration.fromMillis(ms: 10000)));
     while (true) {
         match (w.next()) {
-            case Ok(value: e): { if (describe(e: e) == wanted) { return true; } }
+            case Ok(value: e): {
+                string d = describe(e: e);
+                if (d == wanted) { return true; }
+                if (d == never) { return false; }
+            }
             case Err(error: e): { return false; }
         };
     }
@@ -56,11 +65,14 @@ fn uint8 main() {
     TempDir t = match (TempDir.make(prefix: "kama-watch-")) { case Ok(value: d): give d; case Err(error: e): panic(msg: "TempDir.make failed"); };
     string root = t.path();
     Watcher w = match (Watcher.open()) { case Ok(value: x): give x; case Err(error: e): panic(msg: "Watcher.open failed"); };
+    match (writeText(path: join(path: root, with: "f.txt"), text: "")) { case Ok(value: n): { } case Err(error: e): { return 6; } };
     match (w.watch(path: root, recursive: false)) { case Ok(value: u): { } case Err(error: e): { return 1; } };
     int32 made = WINDOWS ? manyFiles(root: root) : flood(root: root);
     if (made != 0) { return 2; }
-    if (!arrives(w: ref w, wanted: "rescan")) { return 3; }
+    string wanted = OVERFLOWS ? "rescan" : "modified f.txt";
+    string never = OVERFLOWS ? "" : "rescan";
+    if (!arrives(w: ref w, wanted: wanted, never: never)) { return 3; }
     match (writeText(path: join(path: root, with: "after.txt"), text: "x")) { case Ok(value: n): { } case Err(error: e): { return 4; } };
-    if (!arrives(w: ref w, wanted: "created after.txt")) { return 5; }
+    if (!arrives(w: ref w, wanted: "created after.txt", never: never)) { return 5; }
     return 0;
 }

@@ -5415,6 +5415,76 @@ static inline int32_t kama_watch_unreported(const char* path) {
     return s.f_type == 0x01021997 ? 1 : 0;            // V9FS_MAGIC
 }
 #endif
+#if defined(__APPLE__)
+// ---- a file watcher on iOS (std::fs's Watcher, KR-281 decision 15) --------------------------------------------------
+// iOS has no FSEvents, so the watcher is kqueue's: one kqueue per Watcher, itself waited on as a socket is (a kqueue is
+// readable while it holds an event, so on a fiber it sits in the isolate's Poller), and an EVFILT_VNODE filter on one
+// open descriptor per watched entry. A note names no entry, so watch.kama reads a directory again on its WRITE and
+// names what changed from the inodes (`kama_watch_kq_dirnext`). Only the OS calls are here. macOS keeps FSEvents
+// (KR-393); this compiles there unused.
+static inline int32_t kama_watch_kq_open(void) {
+    const int kq = kqueue();
+    if (kq >= 0) fcntl(kq, F_SETFD, FD_CLOEXEC);
+    return kq;
+}
+// An entry's descriptor, with `notes` asked of it and `stamp` carried back by each of its events: a descriptor closed
+// and reused within one read is then not taken for the one before. O_EVTONLY listens only, so it never keeps a volume
+// from unmounting; O_NONBLOCK keeps the open of a FIFO from waiting for a writer. -2 when the process has no descriptor
+// left (EMFILE, ENFILE), which watch.kama names; -3 when `path` is gone; else -1 with errno.
+static inline int32_t kama_watch_kq_add(int32_t kq, const char* path, uint32_t notes, uint64_t stamp) {
+    const int fd = open(path, O_EVTONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == EMFILE || errno == ENFILE ? -2 : errno == ENOENT || errno == ENOTDIR ? -3 : -1;
+    struct kevent ev;
+    EV_SET(&ev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, notes, 0, (void*)(uintptr_t)stamp);
+    if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) { const int e = errno; close(fd); errno = e; return -1; }
+    return fd;
+}
+// Closing a descriptor takes its filter off the kqueue.
+static inline void kama_watch_kq_rm(int32_t fd) { close(fd); }
+// One read of the kqueue: the events it holds, at most `n` bytes of them, until `by` (0: none). Answers how many, or -1
+// with errno (TimedOut). A kqueue cannot be made non-blocking (F_SETFL answers ENOTTY, measured on macOS and the iOS
+// simulator), so it waits as `Poller.wait` does: a fiber parks on its registration in the isolate's Poller and looks
+// again with no wait, a thread under a deadline polls it, and a thread with none blocks in the read itself.
+static inline ptrdiff_t kama_watch_kq_read(int32_t kq, void** io, uint64_t by, uint8_t* buf, size_t n) {
+    struct kevent ev[64];
+    const int most = (int)(n / sizeof ev[0]) < 64 ? (int)(n / sizeof ev[0]) : 64;
+    const struct timespec none = { 0, 0 };
+    for (;;) {
+        if (by && kama_now_mono_ns() >= by) { kama__net_fail(ETIMEDOUT); return -1; }
+        int parks = 0;
+#if defined(KAMA__OS_FIBERS)
+        if (*io && !kama__net_mine(*io)) { kama__net_drop(*io); *io = NULL; }   // it moved here from another isolate
+        if (!*io && kama__net_here() && !(*io = kama__net_open(kq))) return -1;
+        parks = *io != NULL;
+#endif
+        const int got = kevent(kq, NULL, 0, ev, most, parks || by ? &none : NULL);
+        if (got > 0) { memcpy(buf, ev, (size_t)got * sizeof ev[0]); return got; }
+        if (got < 0 && errno != EINTR) return -1;
+        if (got == 0 && !kama__net_wait(kq, parks ? *io : NULL, 1, by)) return -1;
+    }
+}
+// The `i`th event of a read: its descriptor, its notes and its stamp.
+static inline void kama_watch_kq_entry(const uint8_t* buf, int32_t i, int32_t* fd, uint32_t* notes, uint64_t* stamp) {
+    struct kevent e;
+    memcpy(&e, buf + (size_t)i * sizeof e, sizeof e);
+    *fd = (int32_t)e.ident; *notes = (uint32_t)e.fflags; *stamp = (uint64_t)(uintptr_t)e.udata;
+}
+// A directory's next entry, as kama_dirnext, with its inode and its kind (0 a file, 1 a directory, 2 anything else:
+// a link, a FIFO, a socket, a device), read from the entry itself; a file system that leaves the type out is asked.
+static inline kama_string kama_watch_kq_dirnext(void* dirp, uint64_t* ino, int32_t* kind) {
+    struct dirent* e = readdir((DIR*)dirp);
+    if (!e) { kama_string r; r.kama_data = NULL; r.kama_len = 0; r.kama_cap = 0; return r; }
+    unsigned type = e->d_type;
+    if (type == DT_UNKNOWN) {
+        struct stat st;
+        type = fstatat(dirfd((DIR*)dirp), e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ? DT_UNKNOWN
+             : S_ISDIR(st.st_mode) ? DT_DIR : S_ISREG(st.st_mode) ? DT_REG : DT_UNKNOWN;
+    }
+    *ino = (uint64_t)e->d_ino;
+    *kind = type == DT_REG ? 0 : type == DT_DIR ? 1 : 2;
+    return kama_string_from_raw((const uint8_t*)e->d_name, 0, (int32_t)strlen(e->d_name));
+}
+#endif
 #if defined(_WIN32)
 // Windows (KR-3 step 8, C6): an overlapped pipe end cannot be made synchronous (ReOpenFile and FileModeInformation are
 // both refused on a pipe, measured), and ReadFile's documentation calls such a handle broken under a reader that passes

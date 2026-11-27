@@ -2,7 +2,10 @@
 // (write a temporary, rename it over the file) keeps reporting, as `Renamed(cfg.txt.tmp, cfg.txt)`, and a write beside it
 // in the same directory reaches no root but its own. Two files watched in one directory are two roots, each hearing only
 // of its file (on Linux they share one inotify watch, which outlives the first `unwatch`). A file cannot be watched
-// recursively. Each wait is bounded, so a lost event fails rather than hangs.
+// recursively. Each wait is bounded, so a lost event fails rather than hangs. iOS names a change from what the
+// directory holds when read (KR-281 decision 15b), so a save the watcher reads between its two steps is `Renamed` there
+// too, and one whose two steps both land between two reads is `Removed` and `Created`, where Linux and Windows still
+// pair it from the OS's own report.
 import { std::fs::Watcher, std::fs::WatchEvent, std::fs::WatchError, std::fs::TempDir, std::fs::writeText, std::fs::rename,
          std::path::join, std::path::fileName, std::time::monotonicNow, std::time::Duration };
 
@@ -17,6 +20,9 @@ fn string describe(const ref WatchEvent e) {
         case RootGone(root: r): "gone @" + tail(path: r);
     };
 }
+@compileFor(OS_IOS)  comptime bool BY_INODE = true;
+@compileFor(!OS_IOS) comptime bool BY_INODE = false;
+
 fn string tail(const ref string path) {
     return match (fileName(path: path)) { case Some(value: n): give n; case None: ""; };
 }
@@ -36,6 +42,12 @@ unsafe fn bool arrives(ref Watcher w, const ref string wanted, const ref string 
     }
 }
 
+// Nothing reaches the watch within `ms`: one read that hears nothing, so the watcher has looked at the directory.
+unsafe fn bool quiet(ref Watcher w, int64 ms) {
+    w.setReadDeadline(at: Optional::Some(value: monotonicNow() + Duration.fromMillis(ms: ms)));
+    return match (w.next()) { case Ok(value: e): false; case Err(error: e): true; };
+}
+
 fn uint8 main() {
     TempDir t = match (TempDir.make(prefix: "kama-watch-")) { case Ok(value: d): give d; case Err(error: e): panic(msg: "TempDir.make failed"); };
     string cfg = join(path: t.path(), with: "cfg.txt");
@@ -52,9 +64,11 @@ fn uint8 main() {
     match (writeText(path: cfg, text: "v2")) { case Ok(value: n): { } case Err(error: e): { return 6; } };
     if (!arrives(w: ref w, wanted: "modified cfg.txt @cfg.txt", never: "other.txt")) { return 7; }
 
-    // An editor's save: the temporary, renamed over the file.
+    // An editor's save: the temporary, renamed over the file, with a read between the two, as a watcher waiting in
+    // `next()` makes. The temporary is no name the root hears.
     string tmp = join(path: t.path(), with: "cfg.txt.tmp");
     match (writeText(path: tmp, text: "v3")) { case Ok(value: n): { } case Err(error: e): { return 8; } };
+    if (!quiet(w: ref w, ms: 300)) { return 19; }
     match (rename(from: tmp, to: cfg)) { case Ok(value: u): { } case Err(error: e): { return 9; } };
     if (!arrives(w: ref w, wanted: "renamed cfg.txt.tmp cfg.txt @cfg.txt", never: "")) { return 10; }
     // ... and the watch goes on hearing of the file that replaced it.
@@ -68,5 +82,18 @@ fn uint8 main() {
     match (w.unwatch(path: cfg)) { case Ok(value: u): { } case Err(error: e): { return 16; } };
     match (writeText(path: second, text: "v3")) { case Ok(value: n): { } case Err(error: e): { return 17; } };
     if (!arrives(w: ref w, wanted: "modified second.txt @second.txt", never: "@cfg.txt")) { return 18; }
+
+    // A save whose two steps both land between two reads.
+    string tmp2 = join(path: t.path(), with: "second.txt.tmp");
+    match (writeText(path: tmp2, text: "v4")) { case Ok(value: n): { } case Err(error: e): { return 20; } };
+    match (rename(from: tmp2, to: second)) { case Ok(value: u): { } case Err(error: e): { return 21; } };
+    if (BY_INODE) {
+        if (!arrives(w: ref w, wanted: "removed second.txt @second.txt", never: "renamed")) { return 22; }
+        if (!arrives(w: ref w, wanted: "created second.txt @second.txt", never: "renamed")) { return 23; }
+    } else {
+        if (!arrives(w: ref w, wanted: "renamed second.txt.tmp second.txt @second.txt", never: "")) { return 24; }
+    }
+    match (writeText(path: second, text: "v5")) { case Ok(value: n): { } case Err(error: e): { return 25; } };
+    if (!arrives(w: ref w, wanted: "modified second.txt @second.txt", never: "")) { return 26; }
     return 0;
 }

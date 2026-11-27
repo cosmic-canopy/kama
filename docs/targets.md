@@ -586,8 +586,8 @@ manifest the leg writes, so the loop's UIKit arm passes what every other host's 
 `kama-leg: background` is sent to the background (the leg opens Settings) and, once it prints `kama-leg: suspended`,
 brought back (the leg opens it again, which resumes the same process): `app_ios_lifecycle` hears `Suspended` and
 `Resumed` that way. A
-build refused for a capability iOS lacks is a skip with its reason: `CHILD_PROCESSES` (the sandbox refuses `fork`), and
-`FILE_WATCH` until decision 15 decides a watcher on iOS. So are three the simulator answers differently from a
+build refused for a capability iOS lacks is a skip with its reason: `CHILD_PROCESSES` (the sandbox refuses `fork`). So
+are three the simulator answers differently from a
 device: `process_home` and `net_unix_peer` (its user database has no entry for the Mac's user) and
 `archive_tar_extract` (it looks names up case-sensitively over the Mac's case-insensitive volume).
 
@@ -1702,7 +1702,7 @@ Gate on the **derived** facts, not on how you spelled the build. `--target EMBED
 a built-in target name describes the invocation rather than the target. The flags a target contributes
 are `ARCH_<arch>`, `OS_<os>`, `ABI_<abi>`, `HOSTED` when the target has an OS, `SIMD128` when its baseline has
 128-bit vectors, `CHILD_PROCESSES` when its programs may start one (Linux, Android, macOS, Windows, FreeBSD), and
-`FILE_WATCH` when std has a file watcher for it (Linux, Android, Windows).
+`FILE_WATCH` when std has a file watcher for it (Linux, Android, Windows, iOS).
 
 **Two values of one group.**
 `--select CONSOLE=PS5 --select CONSOLE=XBOX` is an error: a `select` group is single-select by

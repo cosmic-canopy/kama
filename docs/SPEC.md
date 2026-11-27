@@ -2787,43 +2787,52 @@ type enum WatchEvent {
   write or a metadata change. Windows also reports a directory as `Modified` when an entry inside it changes, and that is
   passed on as given.
 - **A rename is paired where the OS pairs it**, within one read: on Windows the two names in one directory, on Linux by
-  inotify's cookie anywhere under the watch. A move between two directories under one Windows watch arrives as `Removed`
-  and `Created`, as the OS reports it, and a move out of the watch is `Removed` and into it `Created` everywhere. A half
-  alone at the end of a read is never held back waiting for its partner (.NET waits 2 ms). <!-- test: fs_watch_rename -->
+  inotify's cookie anywhere under the watch. iOS's kqueue names no entry, so a directory is read again when it changes,
+  and a name that came on the inode a name that went had is the rename. A move between two directories under one
+  Windows or iOS watch arrives as `Removed` and `Created`, and a move out of the watch is `Removed` and into it `Created`
+  everywhere. A half alone at the end of a read is never held back waiting for its partner (.NET waits 2 ms). <!-- test: fs_watch_rename -->
 - **A file is watched through its directory**, filtered to its name, so an editor's save (a temporary renamed over the
   file) keeps reporting: `Renamed(cfg.txt.tmp, cfg.txt)`, with paths that are names in the file's directory. A file
-  watched recursively is `InvalidInput`. <!-- test: fs_watch_save -->
-- **Recursive.** On Windows one handle watches the whole subtree. On Linux inotify watches one directory at a time, so
-  the watcher walks the tree: each new directory is watched and then read, and what it already holds is reported as
-  `Created`. Without that, `a/b/f` made at once would be missed. An entry can then be reported twice, but never not at
-  all. <!-- test: fs_watch_recursive -->
+  watched recursively is `InvalidInput`. On iOS a save whose two steps both land between two reads is
+  `Removed(cfg.txt)` and then `Created(cfg.txt)`: the file's name stands on another inode, and the temporary was never
+  read. A watcher waiting in `next()` reads between them, so there it is `Renamed` too. <!-- test: fs_watch_save -->
+- **Recursive.** On Windows one handle watches the whole subtree. On Linux inotify watches one directory at a time, and
+  on iOS kqueue one entry, so the watcher walks the tree: each new directory is watched and then read, and what it
+  already holds is reported as `Created`. Without that, `a/b/f` made at once would be missed. An entry can then be
+  reported twice, but never not at all. <!-- test: fs_watch_recursive -->
 - **Never silence.** An overflow (Linux's queue of 16,384 events; Windows' 64 KiB of entries per root, about 600 short
   names) is `Rescan(root)`, which Node on Linux and macOS and Python's `watchdog` leave silent or only logged. A recursive root
-  on Linux is walked again before the `Rescan` is handed out, so a directory made during the loss is watched. <!-- test: fs_watch_overflow -->
-- **A root that goes ends its watch.** Removed or moved, it is `RootGone(root)`. inotify reports both at once. Windows
-  reports a removal at once but says nothing for a move, so the watcher compares the directory's path after each read
+  on Linux is walked again before the `Rescan` is handed out, so a directory made during the loss is watched. iOS's kqueue
+  keeps one note per descriptor and cannot overflow, so no `Rescan` comes there; what it gives up instead is an entry
+  made and removed between two reads, which is never seen, though what a directory holds when read is always right. <!-- test: fs_watch_overflow -->
+- **A root that goes ends its watch.** Removed or moved, it is `RootGone(root)`. inotify and iOS's kqueue report both at
+  once. Windows reports a removal at once but says nothing for a move, so the watcher compares the directory's path after each read
   completes, and a moved root is reported with its next change. <!-- test: fs_watch_root_gone -->
 - **No debouncing.** Events come as the OS coalesces them; a debounce is a loop over `next()` with a deadline, which is
   the caller's policy (Rust's `notify` keeps its debouncers in separate crates for the same reason).
 
 Errors are a `WatchError`, since two of them say what an `IoError` cannot: `Failed(IoError)` is the OS's own error, a
 deadline's `TimedOut` included; `TooManyWatches` names `fs.inotify.max_user_watches`, which a recursive watch on Linux
-runs out of one directory at a time, and is returned rather than a watch of part of the tree; `Unreported(fileSystem)`
+runs out of one directory at a time, and is returned rather than a watch of part of the tree. On iOS it names the
+open-file limit, which each watched file and directory takes one descriptor of: an app starts at 256, and the watcher
+raises nothing by itself (see *The limit on open descriptors*), so a tree of more is refused until the program calls <!-- test: fs_watch_descriptors -->
+`std::process::raiseOpenFileLimit()`; `Unreported(fileSystem)`
 names a file system known to report nothing. WSL's `/mnt/c` (9p) accepts an inotify watch and then reports nothing at
 all, not even this process's own writes, so `watch` there answers `Unreported("9p")`. NFS and SMB are allowed: they
 report the changes this machine makes, though never another machine's (inotify(7)).
 
-| | Linux, Android | Windows |
-|---|---|---|
-| the OS's watch | inotify, one descriptor per `Watcher` | `ReadDirectoryChangesExW`, a directory handle per root, 64 KiB each |
-| `next()` on a fiber | the descriptor in the isolate's `Poller`, as a socket's | the watcher's event as a wait packet (step 8's C3); nothing is bound to a port |
-| recursive | a watch per directory, walked | one handle at the root |
-| what the watch pins | nothing | the watched directory's parent cannot be renamed while the watch lives |
+| | Linux, Android | Windows | iOS |
+|---|---|---|---|
+| the OS's watch | inotify, one descriptor per `Watcher` | `ReadDirectoryChangesExW`, a directory handle per root, 64 KiB each | a kqueue per `Watcher`, and a descriptor per watched entry |
+| `next()` on a fiber | the descriptor in the isolate's `Poller`, as a socket's | the watcher's event as a wait packet (step 8's C3); nothing is bound to a port | the kqueue in the isolate's `Poller` |
+| recursive | a watch per directory, walked | one handle at the root | an entry per file and directory, walked |
+| what names a change | the OS | the OS | the directory, read again, by inode |
+| what the watch pins | nothing | the watched directory's parent cannot be renamed while the watch lives | nothing: a descriptor that only listens never keeps a volume from unmounting |
 
 A target with no backend does not derive `FILE_WATCH`, and `watch.kama` (`Watcher`, `WatchEvent`, `WatchError`) is gated
 `file @compileFor(FILE_WATCH);`. wasm has none, its file system reporting no change, so there an import of `Watcher` is <!-- xfail: wasm_file_watch -->
-an error at compile time: "`Watcher` needs a file watcher, and a wasm build has none". macOS (FSEvents) and FreeBSD
-(kqueue) derive it once their backends land; iOS has no FSEvents, and kqueue there names no entry. The rest of `std::fs`
+an error at compile time: "`Watcher` needs a file watcher, and a wasm build has none". iOS has no FSEvents, and its
+watcher is kqueue's (KR-281 decision 15). macOS (FSEvents) and FreeBSD (kqueue) derive it once their backends land. The rest of `std::fs`
 needs only `HOSTED`. There is no polling fallback: one would be slow in silence where a refusal says why. A polling
 watcher can come later, under its own name.
 

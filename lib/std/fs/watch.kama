@@ -1,7 +1,8 @@
 file @compileFor(FILE_WATCH);
 // A file watcher (KR-330): a program learns that a file or a directory changed without polling it. Linux and Android
-// through inotify, Windows through ReadDirectoryChangesExW. A target with no backend does not derive `FILE_WATCH`, so
-// there `Watcher` is refused by name at compile time (wasm; macOS until its FSEvents backend lands).
+// through inotify, Windows through ReadDirectoryChangesExW, iOS through kqueue (KR-281 decision 15). A target with no
+// backend does not derive `FILE_WATCH`, so there `Watcher` is refused by name at compile time (wasm; macOS until its
+// FSEvents backend lands).
 //
 //   Watcher w = match (Watcher.open()) { case Ok(value: x): give x; case Err(error: e): … };
 //   w.watch(path: "assets", recursive: true);
@@ -10,13 +11,13 @@ file @compileFor(FILE_WATCH);
 // Blocking-shaped, as a socket is: `next()` parks a fiber or blocks a thread, and `setReadDeadline` bounds it. The
 // OS calls are kama_os.h's; what an entry MEANS is decided here: a rename paired where the OS pairs it within one
 // read, a file watched through its directory and filtered to its name, an overflow as `Rescan`, a root that went as
-// `RootGone`, and on Linux the walk that makes inotify recursive. A member cannot be gated, so each OS has its own
+// `RootGone`, on Linux the walk that makes inotify recursive, and on iOS the read of a directory that names a change. A member cannot be gated, so each OS has its own
 // `Watcher`, a whole type twinned by `@compileFor` with one surface, and what both share is below them. SPEC's
 // *Watching for a change* has the reasons; the decisions behind them (KR-330) are in the commit that added this file.
 import {
     stat, symlinkStat, readDir,
     std::io::IoError, std::io::IoErrorKind, std::io::lastError,
-    std::collections::DynamicArray, std::collections::FixedArray,
+    std::collections::DynamicArray, std::collections::FixedArray, std::collections::Map,
     std::time::Instant,
     std::path::join, std::path::parent, std::path::fileName,
     std::ptr::nonNull,
@@ -24,17 +25,26 @@ import {
 export { Watcher, WatchEvent, WatchError };
 
 extern "kama_os.h";
-@compileFor(!OS_WINDOWS) extern fn int32 kama_watch_open();
-@compileFor(!OS_WINDOWS) extern fn int32 kama_watch_add(int32 fd, UnsafeConstPtr<cchar> path);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_watch_rm(int32 fd, int32 wd);
-@compileFor(!OS_WINDOWS) extern fn isize kama_watch_read(int32 fd, UnsafePtr io, UnsafePtr<int32> mode, uint64 by,
-                                                         UnsafePtr<uint8> buf, usize n);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_watch_entry(UnsafeConstPtr<uint8> buf, int32 at, UnsafePtr<int32> wd,
-                                                          UnsafePtr<uint32> mask, UnsafePtr<uint32> cookie,
-                                                          UnsafePtr<int32> nameAt, UnsafePtr<int32> nameLen);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_watch_unreported(UnsafeConstPtr<cchar> path);
+@compileFor(OS_LINUX) extern fn int32 kama_watch_open();
+@compileFor(OS_LINUX) extern fn int32 kama_watch_add(int32 fd, UnsafeConstPtr<cchar> path);
+@compileFor(OS_LINUX) extern fn int32 kama_watch_rm(int32 fd, int32 wd);
+@compileFor(OS_LINUX) extern fn isize kama_watch_read(int32 fd, UnsafePtr io, UnsafePtr<int32> mode, uint64 by,
+                                                      UnsafePtr<uint8> buf, usize n);
+@compileFor(OS_LINUX) extern fn int32 kama_watch_entry(UnsafeConstPtr<uint8> buf, int32 at, UnsafePtr<int32> wd,
+                                                       UnsafePtr<uint32> mask, UnsafePtr<uint32> cookie,
+                                                       UnsafePtr<int32> nameAt, UnsafePtr<int32> nameLen);
+@compileFor(OS_LINUX) extern fn int32 kama_watch_unreported(UnsafeConstPtr<cchar> path);
+@compileFor(OS_LINUX) extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
 @compileFor(!OS_WINDOWS) extern fn int32 kama_file_close(int32 fd, UnsafePtr io);
-@compileFor(!OS_WINDOWS) extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+@compileFor(OS_IOS) extern fn int32 kama_watch_kq_open();
+@compileFor(OS_IOS) extern fn int32 kama_watch_kq_add(int32 kq, UnsafeConstPtr<cchar> path, uint32 notes, uint64 stamp);
+@compileFor(OS_IOS) extern fn void kama_watch_kq_rm(int32 fd);
+@compileFor(OS_IOS) extern fn isize kama_watch_kq_read(int32 kq, UnsafePtr io, uint64 by, UnsafePtr<uint8> buf, usize n);
+@compileFor(OS_IOS) extern fn void kama_watch_kq_entry(UnsafeConstPtr<uint8> buf, int32 i, UnsafePtr<int32> fd,
+                                                       UnsafePtr<uint32> notes, UnsafePtr<uint64> stamp);
+@compileFor(OS_IOS) extern fn UnsafePtr kama_diropen(UnsafeConstPtr<cchar> path);
+@compileFor(OS_IOS) extern fn int32 kama_dirclose(UnsafePtr dirp);
+@compileFor(OS_IOS) extern fn string kama_watch_kq_dirnext(UnsafePtr dirp, UnsafePtr<uint64> ino, UnsafePtr<int32> kind);
 @compileFor(OS_WINDOWS) extern fn UnsafePtr kama_watch_win_open();
 @compileFor(OS_WINDOWS) extern fn void kama_watch_win_close(UnsafePtr w);
 @compileFor(OS_WINDOWS) extern fn int32 kama_watch_win_add(UnsafePtr w, UnsafeConstPtr<cchar> path, int32 subtree);
@@ -50,8 +60,8 @@ extern "kama_os.h";
 // `directory` is what the OS says without a second call, and a symbolic link is not one. `Modified` is a write or a
 // metadata change; Windows also reports a directory as `Modified` when an entry inside it changes, and that is passed on
 // as the OS gives it. One change can arrive as a different sequence on each OS (a file made and written is two events
-// on Windows and on Linux alike, but in one read or two), so a program acts on what each event says, never on a
-// sequence. A directory made under a recursive watch on Linux is watched and then read, and what it already holds is
+// on Windows and on Linux alike, but in one read or two, and on iOS one `Created` when both land between two reads),
+// so a program acts on what each event says, never on a sequence. A directory made under a recursive watch on Linux is watched and then read, and what it already holds is
 // reported as `Created`, which can report an entry twice; never not at all.
 type enum WatchEvent implements Sendable {
     Created(string root, string path, bool directory),
@@ -64,7 +74,8 @@ type enum WatchEvent implements Sendable {
 
 // Why a watch could not be made or kept. `Failed` is the OS's own error, a deadline's included (`Failed(TimedOut)`); the
 // other two say what `IoError` cannot. An inotify watch is one directory's, so a recursive watch takes one per
-// directory, and a tree larger than the user's limit is `TooManyWatches`, never a watch of part of it.
+// directory, and a tree larger than the user's limit is `TooManyWatches`, never a watch of part of it. On iOS each
+// entry takes a descriptor, so it is the process's open-file limit that runs out.
 type enum WatchError implements Error, Sendable {
     Failed(IoError error),
     TooManyWatches,
@@ -73,10 +84,19 @@ type enum WatchError implements Error, Sendable {
     public const fn string message() {
         return match (this) {
             case Failed(error: e): e.message();
-            case TooManyWatches: "every inotify watch this user may hold is in use: raise `fs.inotify.max_user_watches`, or watch less of the tree";
+            case TooManyWatches: tooManyWatches();
             case Unreported(fileSystem: f): "the `${f}` file system reports no change to a watch, so a watch there would never see one";
         };
     }
+}
+
+@compileFor(!OS_IOS)
+fn string tooManyWatches() {
+    return "every inotify watch this user may hold is in use: raise `fs.inotify.max_user_watches`, or watch less of the tree";
+}
+@compileFor(OS_IOS)
+fn string tooManyWatches() {
+    return "every descriptor this process may open is in use, one per watched file and directory: raise the limit with `std::process::raiseOpenFileLimit()`, or watch less of the tree";
 }
 
 // The directory a root watches, and the name it is filtered to: a directory is watched itself, a file through its own
@@ -158,7 +178,7 @@ comptime uint32 IN_ISDIR       = 0x40000000ui32;
 // One descriptor, waited on as a socket's (the isolate's Poller on a fiber, a poll under a deadline on a thread), and a
 // watch per directory. A watch two roots reach (two files in one directory, a root inside another) is the same watch
 // (inotify answers the descriptor it has), so who owns it is a row per (watch, root), and it is removed with its last.
-@compileFor(!OS_WINDOWS)
+@compileFor(OS_LINUX)
 type resource Watcher implements Sendable {
     int32 fd = -1;
     UnsafePtr io = null;                // its place in this isolate's Poller
@@ -682,5 +702,454 @@ type resource Watcher implements Sendable {
             else if (a == 3) { batch.add(item: WatchEvent::Modified(root: give r, path: give p, directory: dirs[i])); }
             else { batch.add(item: WatchEvent::Removed(root: give r, path: give p, directory: dirs[i])); }
         }
+    }
+}
+
+// kqueue's notes on a descriptor (<sys/event.h>, the kernel's ABI).
+comptime uint32 NOTE_DELETE = 0x00000001ui32;
+comptime uint32 NOTE_WRITE  = 0x00000002ui32;
+comptime uint32 NOTE_EXTEND = 0x00000004ui32;
+comptime uint32 NOTE_ATTRIB = 0x00000008ui32;
+comptime uint32 NOTE_RENAME = 0x00000020ui32;
+comptime uint32 NOTE_REVOKE = 0x00000040ui32;
+
+// What a directory holds, read with each entry's inode and kind (0 a file, 1 a directory, 2 anything else).
+@compileFor(OS_IOS)
+@parks
+unsafe fn Result<Unit, IoError> listing(const ref string dir, ref DynamicArray<string> names, ref DynamicArray<uint64> inos,
+                                        ref DynamicArray<int32> kinds) {
+    UnsafePtr dirp = match (nonNull(p: kama_diropen(path: dir.cstr()))) {
+        case Some(value: d): d;
+        case None: { return Result::Err(error: lastError()); }
+    };
+    while (true) {
+        uint64 ino = 0ui64;
+        int32 kind = 0;
+        string name = kama_watch_kq_dirnext(dirp: dirp, ino: addr(of: ino), kind: addr(of: kind));
+        if (name.isEmpty()) { break; }
+        if (name == "." || name == "..") { continue; }
+        names.add(item: give name);
+        inos.add(item: ino);
+        kinds.add(item: kind);
+    }
+    int32 rc = kama_dirclose(dirp: dirp);
+    return Result::Ok(value: Unit::Unit);
+}
+
+// ---- iOS: kqueue ------------------------------------------------------------------------------------------------------
+// One kqueue per Watcher, waited on as a socket is (a kqueue is readable while it holds an event, so on a fiber it sits
+// in the isolate's Poller), and a descriptor per entry it listens to: the root's directory, each file and directory in
+// it, and under a recursive root each one below. An entry sits in the slot of its descriptor's number, so an event finds
+// it at once. A note names no entry, so a directory the watcher reads (a root's, or one under a recursive root) keeps
+// what it held when last read, and its WRITE reads it again: what changed between the two reads is named from the
+// inodes (KR-281 decision 15). Two roots never share an entry, as two inotify roots share a watch: each holds its own.
+@compileFor(OS_IOS)
+type resource Watcher implements Sendable {
+    int32 kq = -1;
+    UnsafePtr io = null;                // its place in this isolate's Poller
+    uint64 readBy = 0;                  // the read deadline, as a socket's (0: none)
+    uint64 stamps = 0;                  // the stamp given the newest entry: an event carries its entry's
+    FixedArray<uint8> buf;              // one read of the kqueue
+    DynamicArray<string> rootPath;      // as `watch` was given it; "" once the root has ended
+    DynamicArray<string> rootDir;       // the directory it watches
+    DynamicArray<string> rootName;      // a file root's name in that directory; "" for a directory
+    DynamicArray<bool> rootDeep;        // recursive
+    DynamicArray<int32> entRoot;        // by descriptor: the root the entry serves (-1: the slot is free),
+    DynamicArray<uint64> entStamp;      //   its stamp,
+    DynamicArray<string> entRel;        //   its path relative to the root's directory ("" for that directory),
+    DynamicArray<bool> entDir;          //   a directory,
+    DynamicArray<bool> entReads;        //   one the watcher reads,
+    DynamicArray<DynamicArray<string>> lsName;   // and, for one it reads, what it held: each name,
+    DynamicArray<DynamicArray<uint64>> lsIno;    //   its inode,
+    DynamicArray<DynamicArray<int32>> lsKind;    //   its kind,
+    DynamicArray<DynamicArray<int32>> lsFd;      //   and its own entry's descriptor (-1: none)
+    DynamicArray<WatchEvent> ready;     // translated and not yet handed out, the next last
+
+    ctor made(int32 kq) {
+        this.kq = kq;
+        this.buf = FixedArray.make(size: 2048);
+        this.rootPath = DynamicArray.empty();
+        this.rootDir = DynamicArray.empty();
+        this.rootName = DynamicArray.empty();
+        this.rootDeep = DynamicArray.empty();
+        this.entRoot = DynamicArray.empty();
+        this.entStamp = DynamicArray.empty();
+        this.entRel = DynamicArray.empty();
+        this.entDir = DynamicArray.empty();
+        this.entReads = DynamicArray.empty();
+        this.lsName = DynamicArray.empty();
+        this.lsIno = DynamicArray.empty();
+        this.lsKind = DynamicArray.empty();
+        this.lsFd = DynamicArray.empty();
+        this.ready = DynamicArray.empty();
+    }
+
+    // A watcher with no roots yet: its kqueue.
+    public unsafe ctor Result<Watcher, WatchError> open() {
+        int32 kq = kama_watch_kq_open();
+        if (kq < 0) { return Result::Err(error: WatchError::Failed(error: lastError())); }
+        return Result::Ok(value: Watcher.made(kq: kq));
+    }
+
+    // Watch `path`, a directory or a file, and with `recursive` every directory under it, from the moment this returns:
+    // each entry has its descriptor, which the process's open-file limit bounds (`TooManyWatches`). A path watched
+    // already is `AlreadyExists`, a file watched recursively `InvalidInput`.
+    @parks
+    public unsafe fn Result<Unit, WatchError> watch(const ref string path, bool recursive) {
+        if (this.rootPath.contains(item: path)) {
+            return Result::Err(error: WatchError::Failed(error: IoError.make(kind: IoErrorKind::AlreadyExists)));
+        }
+        string dir = "";
+        string name = "";
+        match (target(path: path, recursive: recursive, dir: ref dir, name: ref name)) {
+            case Err(error: e): { return Result::Err(error: give e); }
+            case Ok(value: u): { }
+        };
+        int32 root = cast<int32>(this.rootPath.length());
+        this.rootPath.add(item: copy path);
+        this.rootDir.add(item: copy dir);
+        this.rootName.add(item: give name);
+        this.rootDeep.add(item: recursive);
+        int32 fd = -1;
+        match (this.add(root: root, rel: "", path: dir, notes: NOTE_WRITE | NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE,
+                        isDir: true, reads: true)) {
+            case Ok(value: f): { fd = f; }
+            case Err(error: e): { this.end(root: root); return Result::Err(error: give e); }
+        };
+        if (fd < 0) {
+            this.end(root: root);
+            return Result::Err(error: WatchError::Failed(error: IoError.make(kind: IoErrorKind::NotFound)));
+        }
+        DynamicArray<WatchEvent> none = DynamicArray.empty();
+        match (this.walk(fd: fd, dir: dir, batch: ref none, report: false)) {
+            case Err(error: e): { this.end(root: root); return Result::Err(error: give e); }
+            case Ok(value: u): { }
+        };
+        return Result::Ok(value: Unit::Unit);
+    }
+
+    // Stop watching a root `watch` was given (`NotFound` for any other path); what it had not handed out yet is dropped.
+    public unsafe fn Result<Unit, WatchError> unwatch(const ref string path) {
+        isize i = this.rootPath.indexOf(item: path);
+        if (path.isEmpty() || i < 0) { return Result::Err(error: WatchError::Failed(error: IoError.make(kind: IoErrorKind::NotFound))); }
+        this.end(root: cast<int32>(i));
+        forget(ready: ref this.ready, root: path);
+        return Result::Ok(value: Unit::Unit);
+    }
+
+    // The next change: parks a fiber or blocks a thread until there is one, or until the read deadline
+    // (`Failed(TimedOut)`). An event already read is handed out before the OS is asked again.
+    @parks
+    public unsafe fn Result<WatchEvent, WatchError> next() {
+        while (true) {
+            match (this.ready.pop()) { case Some(value: e): { return Result::Ok(value: give e); } case None: { } };
+            match (this.fill()) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: u): { } };
+        }
+    }
+
+    // A deadline for `next()`, as a socket's read has: an absolute `Instant` after which it fails with
+    // `Failed(TimedOut)`, until a later call moves or clears (`None`) it. A debounce is a loop over `next()` with one.
+    public fn void setReadDeadline(Optional<Instant> at) {
+        uint64 by = match (at) { case Some(value: i): i.rawNanos == 0 ? 1 : i.rawNanos; case None: 0; };
+        this.readBy = by;
+    }
+
+    @parks
+    unsafe ~Watcher() {
+        for (isize fd = 0; fd < this.entRoot.length(); fd = fd + 1) {
+            if (this.entRoot[fd] >= 0) { kama_watch_kq_rm(fd: cast<int32>(fd)); }
+        }
+        if (this.kq >= 0) { int32 rc = kama_file_close(fd: this.kq, io: this.io); }
+    }
+
+    // An entry for `path`, the root's `rel`, asking `notes` of it: its descriptor, or -1 when the path went first.
+    unsafe fn Result<int32, WatchError> add(int32 root, const ref string rel, const ref string path, uint32 notes,
+                                            bool isDir, bool reads) {
+        this.stamps = this.stamps + 1;
+        int32 fd = kama_watch_kq_add(kq: this.kq, path: path.cstr(), notes: notes, stamp: this.stamps);
+        if (fd == -2) { return Result::Err(error: WatchError::TooManyWatches); }
+        if (fd == -3) { return Result::Ok(value: -1); }
+        if (fd < 0) { return Result::Err(error: WatchError::Failed(error: lastError())); }
+        while (this.entRoot.length() <= cast<isize>(fd)) {
+            this.entRoot.add(item: -1);
+            this.entStamp.add(item: 0);
+            this.entRel.add(item: "");
+            this.entDir.add(item: false);
+            this.entReads.add(item: false);
+            this.lsName.add(item: DynamicArray.empty());
+            this.lsIno.add(item: DynamicArray.empty());
+            this.lsKind.add(item: DynamicArray.empty());
+            this.lsFd.add(item: DynamicArray.empty());
+        }
+        this.entRoot[fd] = root;
+        this.entStamp[fd] = this.stamps;
+        this.entRel[fd] = copy rel;
+        this.entDir[fd] = isDir;
+        this.entReads[fd] = reads;
+        return Result::Ok(value: fd);
+    }
+
+    // The entry a name the root hears gets: a directory it reads (under a recursive root), one it does not, or a file;
+    // none for anything else (a link, a FIFO, a socket), whose coming and going its directory reports.
+    unsafe fn Result<int32, WatchError> child(int32 root, const ref string rel, const ref string path, int32 kind) {
+        if (kind == 0) { return this.add(root: root, rel: rel, path: path, notes: NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB, isDir: false, reads: false); }
+        if (kind != 1) { return Result::Ok(value: -1); }
+        if (this.rootDeep[root]) { return this.add(root: root, rel: rel, path: path, notes: NOTE_WRITE | NOTE_ATTRIB, isDir: true, reads: true); }
+        return this.add(root: root, rel: rel, path: path, notes: NOTE_ATTRIB, isDir: true, reads: false);
+    }
+
+    // Close one entry, its slot freed.
+    unsafe fn void closeEntry(int32 fd) {
+        this.entRoot[fd] = -1;
+        this.lsName[fd].clear();
+        this.lsIno[fd].clear();
+        this.lsKind[fd].clear();
+        this.lsFd[fd].clear();
+        kama_watch_kq_rm(fd: fd);
+    }
+
+    // Close an entry and, for a directory the watcher reads, every entry under it.
+    unsafe fn void closeTree(int32 fd) {
+        if (fd < 0 || this.entRoot[fd] < 0) { return; }
+        DynamicArray<int32> under = copy this.lsFd[fd];
+        for (isize i = 0; i < under.length(); i = i + 1) { this.closeTree(fd: under[i]); }
+        this.closeEntry(fd: fd);
+    }
+
+    // A directory renamed within its root keeps its entries (a descriptor is on the file, not on its name): its own
+    // path and those under it are renamed.
+    fn void moved(int32 fd, const ref string rel) {
+        if (fd < 0) { return; }
+        this.entRel[fd] = copy rel;
+        for (isize i = 0; i < this.lsFd[fd].length(); i = i + 1) {
+            string under = within(rel: rel, name: this.lsName[fd][i]);
+            this.moved(fd: this.lsFd[fd][i], rel: under);
+        }
+    }
+
+    unsafe fn void end(int32 root) {
+        for (isize fd = 0; fd < this.entRoot.length(); fd = fd + 1) {
+            if (this.entRoot[fd] == root) { this.closeEntry(fd: cast<int32>(fd)); }
+        }
+        this.rootPath[root] = "";
+    }
+
+    // A file root hears only of its file; a rename passes if either name is it.
+    fn bool hears(int32 root, const ref string name) {
+        return this.rootName[root].isEmpty() || this.rootName[root] == name;
+    }
+
+    const fn string pathOf(int32 root, const ref string rel) {
+        if (rel.isEmpty()) { return copy this.rootDir[root]; }
+        return join(path: this.rootDir[root], with: rel);
+    }
+
+    // Read the directory `fd` reads (`dir`) for the first time, and give each entry its root hears its own descriptor
+    // BEFORE reading it in turn under a recursive root, so one made while the walk runs is either read here or reported
+    // by its parent. `report`: what is found is new, so it goes into `batch` as `Created`.
+    @parks
+    unsafe fn Result<Unit, WatchError> walk(int32 fd, const ref string dir, ref DynamicArray<WatchEvent> batch, bool report) {
+        int32 root = this.entRoot[fd];
+        string rel = copy this.entRel[fd];
+        DynamicArray<string> names = DynamicArray.empty();
+        DynamicArray<uint64> inos = DynamicArray.empty();
+        DynamicArray<int32> kinds = DynamicArray.empty();
+        match (listing(dir: dir, names: ref names, inos: ref inos, kinds: ref kinds)) {
+            case Ok(value: u): { }
+            case Err(error: e): {
+                bool gone = match (e.kind()) { case NotFound: true; case _: false; };
+                if (gone && !rel.isEmpty()) { return Result::Ok(value: Unit::Unit); }   // it went first: its parent says so
+                return Result::Err(error: WatchError::Failed(error: e));
+            }
+        };
+        DynamicArray<int32> fds = DynamicArray.empty();
+        for (isize i = 0; i < names.length(); i = i + 1) { fds.add(item: -1); }
+        this.lsName[fd] = give names;
+        this.lsIno[fd] = give inos;
+        this.lsKind[fd] = give kinds;
+        this.lsFd[fd] = give fds;
+        for (isize i = 0; i < this.lsName[fd].length(); i = i + 1) {
+            string name = copy this.lsName[fd][i];
+            if (!this.hears(root: root, name: name)) { continue; }
+            int32 kind = this.lsKind[fd][i];
+            string childRel = within(rel: rel, name: name);
+            if (report) {
+                string r = copy this.rootPath[root];
+                string p = copy childRel;
+                batch.add(item: WatchEvent::Created(root: give r, path: give p, directory: kind == 1));
+            }
+            string childPath = join(path: dir, with: name);
+            int32 c = -1;
+            match (this.child(root: root, rel: childRel, path: childPath, kind: kind)) {
+                case Ok(value: x): { c = x; }
+                case Err(error: e): { return Result::Err(error: give e); }
+            };
+            this.lsFd[fd][i] = c;
+            if (c >= 0 && this.entReads[c]) {
+                match (this.walk(fd: c, dir: childPath, batch: ref batch, report: report)) {
+                    case Err(error: e): { return Result::Err(error: give e); }
+                    case Ok(value: u): { }
+                };
+            }
+        }
+        return Result::Ok(value: Unit::Unit);
+    }
+
+    // A directory the watcher reads changed: read it again, and name what changed since the last read (KR-281
+    // decision 15b). A name on the inode it had is unchanged; a name that came on an inode a name that went had is
+    // `Renamed`, and the file that rename replaced is not reported, as Linux and Windows do not; what else went is
+    // `Removed`, and what else came `Created`, so a name standing on a new inode is both.
+    @parks
+    unsafe fn Result<Unit, WatchError> reread(int32 fd, ref DynamicArray<WatchEvent> batch) {
+        int32 root = this.entRoot[fd];
+        string rel = copy this.entRel[fd];
+        string dir = this.pathOf(root: root, rel: rel);
+        DynamicArray<string> names = DynamicArray.empty();
+        DynamicArray<uint64> inos = DynamicArray.empty();
+        DynamicArray<int32> kinds = DynamicArray.empty();
+        match (listing(dir: dir, names: ref names, inos: ref inos, kinds: ref kinds)) {
+            case Ok(value: u): { }
+            case Err(error: e): {
+                bool gone = match (e.kind()) { case NotFound: true; case _: false; };
+                if (gone) { return Result::Ok(value: Unit::Unit); }   // its parent, or the root's own note, says so
+                return Result::Err(error: WatchError::Failed(error: e));
+            }
+        };
+        isize was = this.lsName[fd].length();
+        Map<string, isize> before = Map.empty();
+        for (isize o = 0; o < was; o = o + 1) { before.put(key: copy this.lsName[fd][o], value: o); }
+        Map<string, isize> after = Map.empty();
+        DynamicArray<isize> from = DynamicArray.empty();      // a new entry's old one: the same name, or the name it had
+        DynamicArray<bool> renamed = DynamicArray.empty();
+        DynamicArray<bool> kept = DynamicArray.empty();       // an old entry still here, under its name or another
+        for (isize o = 0; o < was; o = o + 1) { kept.add(item: false); }
+        for (isize j = 0; j < names.length(); j = j + 1) {
+            after.put(key: copy names[j], value: j);
+            isize o = match (before.get(key: names[j])) { case Some(value: v): v; case None: -1; };
+            if (o >= 0 && this.lsIno[fd][o] == inos[j]) { kept[o] = true; } else { o = -1; }
+            from.add(item: o);
+            renamed.add(item: false);
+        }
+        Map<uint64, isize> went = Map.empty();
+        for (isize o = 0; o < was; o = o + 1) { if (!kept[o]) { went.put(key: this.lsIno[fd][o], value: o); } }
+        for (isize j = 0; j < names.length(); j = j + 1) {
+            if (from[j] >= 0) { continue; }
+            isize o = match (went.get(key: inos[j])) { case Some(value: v): v; case None: -1; };
+            if (o < 0 || kept[o]) { continue; }
+            kept[o] = true;
+            from[j] = o;
+            renamed[j] = true;
+        }
+        for (isize o = 0; o < was; o = o + 1) {
+            if (kept[o]) { continue; }
+            string name = copy this.lsName[fd][o];
+            isize j = match (after.get(key: name)) { case Some(value: v): v; case None: -1; };
+            bool replacedByRename = j >= 0 && renamed[j];
+            if (!replacedByRename && this.hears(root: root, name: name)) {
+                string r = copy this.rootPath[root];
+                batch.add(item: WatchEvent::Removed(root: give r, path: within(rel: rel, name: name), directory: this.lsKind[fd][o] == 1));
+            }
+            this.closeTree(fd: this.lsFd[fd][o]);
+        }
+        DynamicArray<int32> fds = DynamicArray.empty();
+        DynamicArray<int32> walks = DynamicArray.empty();     // a directory come under a recursive root, read once listed
+        for (isize j = 0; j < names.length(); j = j + 1) {
+            string name = copy names[j];
+            string childRel = within(rel: rel, name: name);
+            bool isDir = kinds[j] == 1;
+            int32 c = -1;
+            if (from[j] >= 0) {
+                c = this.lsFd[fd][from[j]];
+                if (renamed[j]) {
+                    string old = copy this.lsName[fd][from[j]];
+                    if (this.hears(root: root, name: old) || this.hears(root: root, name: name)) {
+                        string r = copy this.rootPath[root];
+                        string to = copy childRel;
+                        batch.add(item: WatchEvent::Renamed(root: give r, from: within(rel: rel, name: old), to: give to, directory: isDir));
+                    }
+                    this.moved(fd: c, rel: childRel);
+                }
+                if (c >= 0 && !this.hears(root: root, name: name)) { this.closeTree(fd: c); c = -1; }   // a file root's name left it
+                if (c < 0 && renamed[j] && this.hears(root: root, name: name)) {                   // ... or came to it
+                    match (this.child(root: root, rel: childRel, path: join(path: dir, with: name), kind: kinds[j])) {
+                        case Ok(value: x): { c = x; }
+                        case Err(error: e): { return Result::Err(error: give e); }
+                    };
+                }
+                fds.add(item: c);
+                continue;
+            }
+            if (this.hears(root: root, name: name)) {
+                string r = copy this.rootPath[root];
+                string p = copy childRel;
+                batch.add(item: WatchEvent::Created(root: give r, path: give p, directory: isDir));
+                match (this.child(root: root, rel: childRel, path: join(path: dir, with: name), kind: kinds[j])) {
+                    case Ok(value: x): { c = x; }
+                    case Err(error: e): { return Result::Err(error: give e); }
+                };
+                if (c >= 0 && this.entReads[c]) { walks.add(item: c); }
+            }
+            fds.add(item: c);
+        }
+        this.lsName[fd] = give names;
+        this.lsIno[fd] = give inos;
+        this.lsKind[fd] = give kinds;
+        this.lsFd[fd] = give fds;
+        for (isize k = 0; k < walks.length(); k = k + 1) {
+            int32 c = walks[k];
+            string cdir = this.pathOf(root: root, rel: this.entRel[c]);
+            match (this.walk(fd: c, dir: cdir, batch: ref batch, report: true)) {
+                case Err(error: e): { return Result::Err(error: give e); }
+                case Ok(value: u): { }
+            };
+        }
+        return Result::Ok(value: Unit::Unit);
+    }
+
+    // One read of the kqueue, translated into `ready`. An event whose entry was closed since the kernel queued it, or
+    // whose descriptor a later entry now holds, is passed over by its stamp.
+    @parks
+    unsafe fn Result<Unit, WatchError> fill() {
+        isize n = kama_watch_kq_read(kq: this.kq, io: addr(of: this.io), by: this.readBy, buf: this.buf.dataPtrMut(),
+                                     n: cast<usize>(this.buf.length()));
+        if (n < 0) { return Result::Err(error: WatchError::Failed(error: lastError())); }
+        DynamicArray<int32> fds = DynamicArray.empty();
+        DynamicArray<uint32> notes = DynamicArray.empty();
+        DynamicArray<uint64> marks = DynamicArray.empty();
+        for (isize i = 0; i < n; i = i + 1) {
+            int32 fd = 0; uint32 note = 0ui32; uint64 stamp = 0ui64;
+            kama_watch_kq_entry(buf: this.buf.dataPtr(), i: cast<int32>(i), fd: addr(of: fd), notes: addr(of: note),
+                                stamp: addr(of: stamp));
+            fds.add(item: fd);
+            notes.add(item: note);
+            marks.add(item: stamp);
+        }
+        DynamicArray<WatchEvent> batch = DynamicArray.empty();
+        for (isize i = 0; i < fds.length(); i = i + 1) {
+            int32 fd = fds[i];
+            uint32 m = notes[i];
+            if (fd < 0 || cast<isize>(fd) >= this.entRoot.length() || this.entRoot[fd] < 0 || this.entStamp[fd] != marks[i]) {
+                continue;
+            }
+            int32 root = this.entRoot[fd];
+            if (this.entRel[fd].isEmpty() && (m & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE)) != 0ui32) {
+                string r = copy this.rootPath[root];       // the root's directory went: at once, moved or removed (15e)
+                batch.add(item: WatchEvent::RootGone(root: give r));
+                this.end(root: root);
+                continue;
+            }
+            if (this.entReads[fd] && (m & NOTE_WRITE) != 0ui32) {
+                match (this.reread(fd: fd, batch: ref batch)) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: u): { } };
+            }
+            if (this.entRel[fd].isEmpty()) { continue; }
+            uint32 modifies = this.entDir[fd] ? NOTE_ATTRIB : NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB;
+            if ((m & modifies) != 0ui32 && this.entRoot[fd] == root) {
+                string r = copy this.rootPath[root];
+                string p = copy this.entRel[fd];
+                batch.add(item: WatchEvent::Modified(root: give r, path: give p, directory: this.entDir[fd]));
+            }
+        }
+        enqueue(ready: ref this.ready, batch: ref batch);
+        return Result::Ok(value: Unit::Unit);
     }
 }

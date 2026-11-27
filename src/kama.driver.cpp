@@ -3062,9 +3062,9 @@ static std::set<std::string> derivedTargetFlags(const TargetSpec& t, bool nameIs
         f.insert("CHILD_PROCESSES");
     // FILE_WATCH — "a program here may learn that a file changed without polling it". `std::fs`'s `Watcher` lives
     // in a file gated on it, so a target without a backend refuses `Watcher` by name at compile time (KR-330).
-    // A positive list for the same reason as CHILD_PROCESSES's: inotify (Android with it) and ReadDirectoryChangesExW
-    // are built; macOS's FSEvents and FreeBSD's kqueue join when their backends land.
-    if (t.os == "linux" || t.os == "windows")
+    // A positive list for the same reason as CHILD_PROCESSES's: inotify (Android with it), ReadDirectoryChangesExW and
+    // iOS's kqueue (KR-281 decision 15) are built; macOS's FSEvents and FreeBSD's kqueue join when their backends land.
+    if (t.os == "linux" || t.os == "windows" || t.os == "ios")
         f.insert("FILE_WATCH");
     return f;
 }

@@ -674,14 +674,13 @@ fi
 # rather than from the import text, so a fixture importing only `homeDirectory` from `std::process`, or `std::time`
 # without reaching `bootNow()`, still runs there. On any other leg the same refusal is a failure like any other, with one
 # exception: `FILE_WATCH` is not derived on every native target yet. A native leg on macOS (until its FSEvents backend,
-# KR-393) or FreeBSD skips the watcher too. On Linux, Android and Windows, which have one, its refusal stays a failure, so
-# a lost backend there cannot pass as a SKIP. Prints the reason for the SKIP line.
+# KR-393) or FreeBSD skips the watcher too. On Linux, Android, Windows and iOS, which have one, its refusal stays a
+# failure, so a lost backend there cannot pass as a SKIP. Prints the reason for the SKIP line.
 target_refused() {
-    # iOS (KR-281 decision 11b): no child process (decision 3), and no watcher yet (decision 15 decides one).
+    # iOS (KR-281 decision 11b): no child process (decision 3).
     if [ "$IOS" = 1 ]; then
-        if LC_ALL=C grep -q 'needs a child process, and' "$1"; then echo "std::process: an iOS build cannot start a child process"
-        elif LC_ALL=C grep -q 'needs a file watcher, and' "$1"; then echo "std::fs: no file watcher on iOS yet (KR-281 decision 15)"
-        else return 1; fi
+        LC_ALL=C grep -q 'needs a child process, and' "$1" || return 1
+        echo "std::process: an iOS build cannot start a child process"
         return 0
     fi
     if LC_ALL=C grep -q 'needs a file watcher, and' "$1" && [ "$WASM" != 1 ] && [ "$ANDROID" != 1 ]; then

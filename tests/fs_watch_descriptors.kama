@@ -1,0 +1,51 @@
+// std::fs's Watcher on iOS (KR-281 decision 15c): kqueue listens on one open descriptor per watched entry, so a
+// directory of more files than the process may open is `TooManyWatches`, never a watch of part of it, and its message
+// names `std::process::raiseOpenFileLimit()`. kama raises no limit by itself, so the watch succeeds once the program
+// raises it, and a file the first watch never reached is heard. An app starts with a soft limit of 256 (measured on
+// the iOS 27.2 simulator); a much higher one would leave nothing to run out of, and fails here rather than passing
+// unproved. Linux's limit is a watch per directory and Windows has none, so there this claim has nothing to test.
+import { std::fs::Watcher, std::fs::WatchEvent, std::fs::WatchError, std::fs::TempDir, std::fs::writeText,
+         std::process::openFileLimit, std::process::raiseOpenFileLimit, std::path::join, std::time::monotonicNow,
+         std::time::Duration };
+
+@compileFor(OS_IOS)  comptime bool BY_DESCRIPTOR = true;
+@compileFor(!OS_IOS) comptime bool BY_DESCRIPTOR = false;
+
+unsafe fn uint8 run() {
+    uint64 soft = match (openFileLimit()) { case Ok(value: l): l.soft; case Err(error: e): { return 1; } };
+    if (soft > 8192ui64) { return 2; }
+    isize files = cast<isize>(soft) + 64;
+    TempDir t = match (TempDir.make(prefix: "kama-watch-")) { case Ok(value: d): give d; case Err(error: e): { return 3; } };
+    string root = t.path();
+    for (isize i = 0; i < files; i = i + 1) {
+        match (writeText(path: join(path: root, with: "f${i}"), text: "")) { case Ok(value: n): { } case Err(error: e): { return 4; } };
+    }
+    Watcher w = match (Watcher.open()) { case Ok(value: x): give x; case Err(error: e): { return 5; } };
+    bool refused = match (w.watch(path: root, recursive: false)) {
+        case Ok(value: u): false;
+        case Err(error: e): match (e) { case TooManyWatches: e.message().contains(substring: "raiseOpenFileLimit()"); case _: false; };
+    };
+    if (!refused) { return 6; }
+
+    uint64 raised = match (raiseOpenFileLimit()) { case Ok(value: l): l.soft; case Err(error: e): { return 7; } };
+    if (raised < cast<uint64>(files) * 2ui64) { return 8; }
+    match (w.watch(path: root, recursive: false)) { case Ok(value: u): { } case Err(error: e): { return 9; } };
+    isize last = files - 1;
+    match (writeText(path: join(path: root, with: "f${last}"), text: "x")) { case Ok(value: n): { } case Err(error: e): { return 10; } };
+    w.setReadDeadline(at: Optional::Some(value: monotonicNow() + Duration.fromMillis(ms: 5000)));
+    string wanted = "f${last}";
+    while (true) {
+        match (w.next()) {
+            case Ok(value: e): {
+                bool heard = match (e) { case Modified(root: _, path: p, directory: _): p == wanted; case _: false; };
+                if (heard) { return 0; }
+            }
+            case Err(error: e): { return 11; }
+        };
+    }
+}
+
+fn uint8 main() {
+    if (!BY_DESCRIPTOR) { return 0; }
+    return run();
+}

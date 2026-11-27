@@ -2847,7 +2847,7 @@ so an FSEvents probe in their shape comes first. It should cover the same scenar
 The results go beside `docs/benchmarks/watch-windows.tsv` and `watch-linux.tsv`.
 
 **Elsewhere.**
-- iOS has no FSEvents, and kqueue's `EVFILT_VNODE` names no entry, so it stays refused until KR-281 rules it.
+- iOS has no FSEvents. Its watcher is kqueue's, a directory read again to name what changed in it (KR-281 decision 15, `0.9.1037`); macOS keeps FSEvents beside it.
 - FreeBSD's kqueue backend goes with KR-227's leg.
 
 <a id="s5-repro-math-cr"></a>
@@ -4538,6 +4538,25 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
     `FILE_WATCH`'s list; run_tests.sh's `target_refused` loses iOS's watcher line; SPEC's table gains an iOS column.
     The seven `fs_watch_*` fixtures run on the simulator leg unchanged, plus one for a save whose two steps land
     between two reads.
+  - **Built `0.9.1037`** (2026-11-26): `watch.kama`'s third twin, gated `OS_IOS` (inotify's is now `OS_LINUX`), its
+    kqueue calls in `kama_os.h`, and `FILE_WATCH` derived for iOS. An entry sits in the slot of its descriptor's number,
+    each event carries its entry's stamp in `udata`, so a descriptor closed and reused within one read is not taken for
+    the one before, and a directory's listing keeps each name's inode, kind and descriptor. Two roots never share an
+    entry, as two inotify roots share a watch.
+    - *P27b, measured the same day:* a kqueue cannot be made non-blocking. `fcntl(F_SETFL, O_NONBLOCK)` answers `ENOTTY`
+      on macOS and on the iOS 27.2 simulator, and `poll()` on one wakes when it holds an event. So the watcher's read
+      does not go through a socket's readiness protocol, which sets that flag, but waits as `Poller.wait` does: a fiber
+      parks on the kqueue's place in its Poller and reads with no wait, a thread under a deadline polls, and a thread
+      with none blocks in `kevent` itself.
+    - *The brief was wrong about the fixtures:* two of the seven did not pass unchanged. `fs_watch_save` renamed its
+      temporary with no read between the two steps, which 15b names `Removed` and `Created` on iOS. It now reads once
+      between them, as a watcher waiting in `next()` does, and gains a section where both steps land between two reads,
+      with each OS's answer. `fs_watch_overflow` waited for a `Rescan`, which 15d rules out. On iOS it now waits for the
+      flood's one `Modified`, with no `Rescan` before it, on a file made before the watch: a write to a file the watcher
+      has not read yet has no descriptor to report it, and its `Created` says it.
+    - *New:* `fs_watch_descriptors` (15c): a directory of 64 files more than the soft limit is `TooManyWatches`, whose
+      message names `raiseOpenFileLimit()`; after the raise, the same watch hears the last file.
+    - Every watcher fixture passes on the simulator leg, and on Linux, where inotify's twin is unchanged.
 - **Decision 16, briefed 2026-11-26 and ruled as recommended the same day: a second target is an entry in `ios.extensions`, a directory of its
   own that Xcode compiles in a target of its own, inside the project kama writes.** 8b left out a target with code of its own,
   since the project is never checked in and so has nowhere to add one by hand.
