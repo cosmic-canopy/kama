@@ -4632,6 +4632,39 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
   - *Size L,* in steps: the pbxproj writer gains a target per entry (16a to 16c); kama code in one (16d); the clip
     (16e); the leg's registration check.
 
+  - **P28, run 2026-11-26** (`.scratch/d16/`, a kama app's own project with two extension targets added, a notification
+    service with a principal and a SwiftUI widget, on an iOS 27.2 simulator made for it and deleted after):
+    - It builds, embeds both in `PlugIns/` through a copy phase, signs each ad hoc under its own id, and `pluginkit -m`
+      lists both once the app is installed. An `.appex` is signed when embedded, so the app's copy phase wants
+      `COPY_PHASE_STRIP = NO`, or Xcode warns that it cannot strip a signed binary.
+    - *A synchronized group* (Xcode 16's `PBXFileSystemSynchronizedRootGroup`, objectVersion 77) holds an extension's
+      directory as it stands, referenced in place: its Swift compiles, its asset catalog goes through actool into its
+      `Assets.car`, a README is copied as a resource, and an `.entitlements` file is not. So 16c needs no table of file
+      types in kama: Xcode decides each file, as it does in a project made by hand. On the simulator Xcode carries
+      entitlements in the binary's `__TEXT,__entitlements` section, as it does for any simulator app.
+    - *`simctl push` cannot reach a notification service the app has not been allowed:* "Repository could not save
+      notification. Source is not authorized", and `simctl privacy` has no notifications service to grant. So the leg
+      proves registration only, as 16 said of a widget.
+  - **Step 1 built `0.9.1038`** (2026-11-26), 16a–c and 16g: `app.ios.extensions` parsed, each entry a target of its own
+    in the project, which is objectVersion 77 now for every app. The extension's plist is kama's, with its own keys merged
+    in, `NSExtension` included, where kama adds the point and the principal (a bare principal qualified by the target's
+    module, as Xcode's templates write it). Its folder is a synchronized group, with its own plist and entitlements kept
+    out when they sit in it. Signing is the app's for every target: ad hoc on the simulator; on a device automatic for
+    all, or manual with each entry's `profiles`, which the export options name per id. The app's `name` rule follows the
+    app id's rule for a part, so it is a Swift module's name too. An extension's language settings are those Xcode's own
+    templates give a new target, read from Xcode 27.2's base project settings: `SWIFT_VERSION` 5.0 with
+    `SWIFT_APPROACHABLE_CONCURRENCY`, member import visibility, ARC, modules, gnu17, asset symbols; `-Onone` and `DEBUG`
+    in a debug build, whole-module in a release one. So code written from Apple's template compiles as it does in Xcode,
+    which 16c's "Xcode's own target types" asks; std's glue stays Swift 6, being kama's own code. `check-ios-app.sh`
+    builds an app with a widget and a service; the iOS leg runs `app_ios_extension` as an app and asks `pluginkit` for
+    its extension.
+  - **Owed: 16d and 16e meet one rule the brief missed.** A project has one `main` ("a project has ONE entry point, and
+    this is the second `main`", measured), and a file built alone inherits no project's configuration, so an App Clip
+    cannot be a second entry in the app's own project, and an extension's kama code cannot be one of its modules built
+    from a second root without new machinery. Both become a kama project of their own in a directory the entry names
+    (a library for 16d, an app for 16e), which reuses `OUTPUT=STATIC` and the app build as they stand; the maintainer's
+    ruling on that shape is owed before either is built.
+
 <a id="s5-swift-c"></a>
 
 ### A package's Swift calls its own C by name (KR-452)

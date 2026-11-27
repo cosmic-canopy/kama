@@ -559,6 +559,47 @@ development `.ipa` (`xcodebuild archive`, then `-exportArchive`, method `debuggi
   **`$KAMA_ASC_ISSUER_ID`**, all three or none. A key never goes in `kama.json`, as a keystore password never does. kama
   never chooses among installed profiles: two can match one id.
 
+**`ios.extensions`** (KR-281 decision 16, ruled 2026-11-26): a widget, a notification service, a share sheet, any
+extension point Apple has. Each entry is a target of its own in the project kama writes, embedded as
+`PlugIns/<name>.appex`:
+
+```json
+"ios": {
+  "extensions": [
+    { "name": "Widget", "point": "com.apple.widgetkit-extension", "sources": "ios/widget",
+      "entitlements": "ios/widget/Widget.entitlements" },
+    { "name": "Push", "point": "com.apple.usernotifications.service", "sources": "ios/push",
+      "principal": "NotificationService" }
+  ]
+}
+```
+
+- **`name`** is the target, the product, the executable and the id's last part, so it follows the app id's rule for a
+  part (a letter, then letters and digits): `Widget` above is `com.example.game.Widget`, in
+  `PlugIns/Widget.appex`.
+- **`point`** is `NSExtensionPointIdentifier` as Apple spells it. kama keeps no table of kinds, which grow each year.
+- **`sources`** is a directory Xcode compiles in the extension's target, every file in it, as it stands: a folder
+  Xcode keeps in step with the directory (a synchronized group, Xcode 16 on), so Swift and C are compiled, an asset
+  catalog goes through actool, and anything else is copied into the extension. Some of this only Xcode's build does (a
+  widget's catalog, App Intents' metadata), and an extension's code is usually SwiftUI: "You build widgets using
+  SwiftUI". Its build settings are those Xcode's own templates give a new target (Swift 5's language mode with
+  approachable concurrency, as of Xcode 27.2), so code written from Apple's template compiles as it does in Xcode;
+  std's own glue is Swift 6.
+- **`principal`** is the class iOS starts: a bare name is the extension's own Swift class, written
+  `<name>.<principal>` as Xcode's templates write it; a name with a `.` is written as it stands. An entry without one is
+  started by Swift's `@main` (a widget).
+- **`plist`** names the extension's own keys, added to kama's as an app's are (its `CFBundleDisplayName` replaces the
+  name, which is the default). An extension point's attributes go in its own `NSExtension`
+  (`NSExtensionAttributes`), where kama adds `point` and `principal`; stating either there is refused.
+- **`entitlements`**, and **`profiles`** as the app's: when the app names its profile for a build, its signing is
+  manual, and each extension names its own for its id; when the app names none, every target signs automatically. On
+  the simulator each is signed ad hoc.
+
+A plist or an entitlements file inside `sources` is no file of the extension. On the iOS leg, `app_ios_extension`
+runs as an app and the leg asks the simulator for its extension by id (`pluginkit`), which is registered once the app
+is installed. Nothing on the command line places a widget, or grants the notification permission a service needs
+before `simctl push` reaches it, so the leg proves registration, never what an extension draws or does.
+
 **`assets`** land at the bundle's root as `assets/`, beside the executable, where `std::asset` looks.
 
 **`kama run`** (decision 10) runs an app on the booted simulator for a simulator triple, or on the connected device for

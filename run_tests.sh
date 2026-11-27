@@ -999,7 +999,17 @@ app_one() {   # app_one <name> <project dir> <expected>: its line in $TMP/ap_<na
     watchdog_run "$wd/timed_out" "$KAMA" run "$wd/app/kama.json" "${ATARGET[@]}" ${on[@]+"${on[@]}"} >"$log" 2>&1; actual=$?
     [ -n "$watch" ] && { kill "$watch" 2>/dev/null; wait "$watch" 2>/dev/null; }
     if timed_out "$wd"; then { echo "FAIL $name (app: HUNG — killed after ${KAMA_FIXTURE_TIMEOUT}s)"; tail -20 "$log"; } >"$out"; echo FAIL >"$res"; return; fi
-    if [ "$actual" = "$expected" ]; then echo "PASS $name (app, exit $actual)" >"$out"; echo PASS >"$res"
+    # Each extension the app's manifest names (KR-281 decision 16) is registered with the simulator once it is installed.
+    local missing="" x
+    if [ "$IOS" = 1 ] && grep -qF '"extensions"' "$dir/kama.json"; then
+        for x in $(/usr/bin/python3 -c 'import json, sys
+a = json.load(open(sys.argv[1]))["app"]
+print(" ".join(a["id"] + "." + e["name"] for e in a.get("ios", {}).get("extensions", [])))' "$dir/kama.json"); do
+            xcrun simctl spawn "$IDEV" pluginkit -m -i "$x" 2>/dev/null | grep -qF "$x" || missing="$missing $x"
+        done
+    fi
+    if [ -n "$missing" ]; then echo FAIL >"$res"; echo "FAIL $name (app: no extension registered as$missing)" >"$out"
+    elif [ "$actual" = "$expected" ]; then echo "PASS $name (app, exit $actual)" >"$out"; echo PASS >"$res"
     else echo FAIL >"$res"; { echo "FAIL $name (app: got $actual, expected $expected)"; tail -20 "$log"; } >"$out"; fi
 }
 if [ "$IOS" = 1 ]; then

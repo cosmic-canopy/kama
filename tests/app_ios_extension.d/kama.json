@@ -1,0 +1,11 @@
+{
+  "name": "appextension",
+  "version": "1.0.0",
+  "kind": "app",
+  "entry": "src/main.kama",
+  "source": "src",
+  "app": { "id": "dev.kama.appextension", "label": "app_ios_extension",
+           "ios": { "extensions": [ { "name": "Push", "point": "com.apple.usernotifications.service",
+                                       "sources": "ios/push", "principal": "NotificationService" } ] } },
+  "modules": { ".": { "visibility": "internal" } }
+}

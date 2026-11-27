@@ -4,11 +4,13 @@
 #
 # A. Needs nothing but kama. `app.orientation` is "any", "portrait" or "landscape"; `app.ios` is a closed object: a Team
 #    ID is ten capital letters and digits, `devices` names "iphone" and "ipad" each once, `profiles` names `development`
-#    and `distribution`, and `requires` is a library's, which states nothing else of `app.ios`. Before anything compiles,
+#    and `distribution`, `extensions` is a list of closed entries each naming a target, its point and its sources, and
+#    `requires` is a library's, which states nothing else of `app.ios`. Before anything compiles,
 #    a device build without a team is refused, and so are an `-o` that is not an `.app` (simulator) or `.ipa` (device), a
 #    named file that does not exist, an icon that is not a `.icon` or an opaque 1024x1024 PNG (read from its header), a
 #    privacy manifest under another name than Apple reads, an App Store Connect key named by only some of its three
-#    variables, and `kama run --release` for a device, which only the App Store installs.
+#    variables, `kama run --release` for a device, which only the App Store installs, an extension whose directory does
+#    not exist, and one with no profile beside an app that names its own.
 # B. On a Mac whose Xcode has the simulator's SDK: the `.app` for aarch64-ios17.0-simulator. Its Info.plist holds what
 #    kama writes from kama.json (7a–7c) and Xcode's twelve; the project is the same bytes on a rebuild (8a); an
 #    `ios.plist` adds its keys and is refused where it states one kama writes (7d); both icon forms reach the bundle, and
@@ -16,8 +18,10 @@
 #    refused without a privacy manifest giving a reason, and builds with one, which the bundle carries (7f); a package's
 #    `ios.requires` is refused until the app states each key, in its plist or its entitlements (7g); `assets` land at
 #    the bundle's root, beside the executable. std's Swift glue (KR-281 decision 6c) is in an app that imports std::app,
-#    with UIKit linked, and in no other build: an app that does not, and a program that does but is not an app. Running
-#    the app needs a simulator, which the iOS leg makes (./dev test ios).
+#    with UIKit linked, and in no other build: an app that does not, and a program that does but is not an app. An
+#    extension (KR-281 decision 16) is a target of its own in `PlugIns/`, its directory compiled by Xcode as it stands,
+#    its plist kama's with the entry's own keys merged in. Running the app needs a simulator, which the iOS leg makes
+#    (./dev test ios), and which also proves each extension registered.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"
@@ -62,6 +66,13 @@ refused profempty 'cannot be empty or hold'                 app "  \"app\": { $I
 refused appreq    "\`app.ios.requires\` is a library's"     app "  \"app\": { $ID, \"ios\": { \"requires\": [\"NSCameraUsageDescription\"] } },\n"
 refused reqname   "is not a key's name"                     library '  "app": { "ios": { "requires": ["Camera usage"] } },\n'
 refused libteam   'states only what an API it binds needs'  library '  "app": { "ios": { "team": "ABCDE12345" } },\n'
+XW='{ "name": "Widget", "point": "com.apple.widgetkit-extension", "sources": "ios/widget" }'
+refused xempty    'cannot be empty (leave it out for none)'  app "  \"app\": { $ID, \"ios\": { \"extensions\": [] } },\n"
+refused xname     'is not one part of an app id'             app "  \"app\": { $ID, \"ios\": { \"extensions\": [ { \"name\": \"my-widget\", \"point\": \"com.apple.widgetkit-extension\", \"sources\": \"w\" } ] } },\n"
+refused xpointid  "is not an extension point's id"           app "  \"app\": { $ID, \"ios\": { \"extensions\": [ { \"name\": \"W\", \"point\": \"widget\", \"sources\": \"w\" } ] } },\n"
+refused xneeds    'needs `point`'                            app "  \"app\": { $ID, \"ios\": { \"extensions\": [ { \"name\": \"W\", \"sources\": \"w\" } ] } },\n"
+refused xkey      'unknown key `kind` in an `app.ios.extensions` entry' app "  \"app\": { $ID, \"ios\": { \"extensions\": [ { \"name\": \"W\", \"kind\": \"widget\" } ] } },\n"
+refused xtwice    'names "Widget" twice'                     app "  \"app\": { $ID, \"ios\": { \"extensions\": [ $XW, $XW ] } },\n"
 app "$tmp/libreq" library '  "app": { "ios": { "requires": ["NSCameraUsageDescription", "com.apple.developer.game-center"] } },\n'
 "$KAMA" check "$tmp/libreq/kama.json" > "$tmp/log" 2>&1 || fail "a library's \`ios.requires\` was refused"
 
@@ -92,6 +103,12 @@ fi
 grep -qF '$KAMA_ASC_KEY_ID, $KAMA_ASC_ISSUER_ID is not set' "$tmp/log" || fail "a partial App Store Connect key was refused for another reason"
 if "$KAMA" run "$tmp/ascpart/kama.json" --target $dev --release > "$tmp/log" 2>&1; then fail "\`kama run --release\` for a device was taken"; fi
 grep -qF 'signed for the App Store' "$tmp/log" || fail "\`kama run --release\` for a device was refused for another reason"
+# 16a, 16g: an extension's directory exists, and a manual signing names its profile as the app's does.
+before xnodir   'names in `sources`, '     "  \"app\": { $ID, \"ios\": { \"extensions\": [ $XW ] } },\n" build "$tmp/xnodir/kama.json" --target $sim
+app "$tmp/xprof" app "  \"app\": { $ID, \"ios\": { \"team\": \"ABCDE12345\", \"profiles\": { \"development\": \"Hello Dev\" }, \"extensions\": [ $XW ] } },\n"
+mkdir -p "$tmp/xprof/ios/widget"
+if "$KAMA" build "$tmp/xprof/kama.json" --target $dev > "$tmp/log" 2>&1; then fail "an extension with no profile beside an app with one was accepted"; fi
+grep -qF "so is every extension's" "$tmp/log" || fail "an extension with no profile was refused for another reason"
 
 # ---- B ---------------------------------------------------------------------------------------------------------------
 if [ "$(uname -s)" != Darwin ] || ! xcrun --sdk iphonesimulator --show-sdk-path > /dev/null 2>&1 || ! command -v plutil > /dev/null 2>&1; then
@@ -223,6 +240,69 @@ otool -L "$tmp/g/out/$sim/debug/hello.app/hello" | grep -qF UIKit.framework || f
 "$KAMA" build "$tmp/g/src/main.kama" --target $sim -o "$tmp/g/plain" > "$tmp/log" 2>&1 || fail "a program that imports std::app did not build"
 glue "$tmp/g/plain" && fail "a program that is not an app carries std's Swift glue"
 
+# 16: two extensions, each a target of its own embedded in PlugIns/. Xcode compiles each directory as it stands: the
+# widget's asset catalog becomes its Assets.car, and its entitlements and the push's own plist are no files of either.
+mkdir -p "$tmp/x/ios/widget/Assets.xcassets/Tint.colorset" "$tmp/x/ios/push"
+app "$tmp/x" app "  \"app\": { $ID, \"ios\": { \"extensions\": [ { \"name\": \"Widget\", \"point\": \"com.apple.widgetkit-extension\", \"sources\": \"ios/widget\", \"entitlements\": \"ios/widget/Widget.entitlements\" }, { \"name\": \"Push\", \"point\": \"com.apple.usernotifications.service\", \"sources\": \"ios/push\", \"principal\": \"NotificationService\", \"plist\": \"ios/push/Push.plist\" } ] } },\n"
+cat > "$tmp/x/ios/widget/Widget.swift" <<'EOF2'
+import WidgetKit
+import SwiftUI
+struct Moment: TimelineEntry { let date: Date }
+struct Clock: TimelineProvider {
+    func placeholder(in context: Context) -> Moment { Moment(date: .now) }
+    func getSnapshot(in context: Context, completion: @escaping (Moment) -> Void) { completion(Moment(date: .now)) }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<Moment>) -> Void) {
+        completion(Timeline(entries: [Moment(date: .now)], policy: .never))
+    }
+}
+@main
+struct HelloWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "Hello", provider: Clock()) { m in
+            Text(m.date, style: .time).containerBackground(.fill.tertiary, for: .widget)
+        }
+    }
+}
+EOF2
+printf '{ "info" : { "author" : "xcode", "version" : 1 } }\n' > "$tmp/x/ios/widget/Assets.xcassets/Contents.json"
+printf '{ "colors" : [ { "color" : { "color-space" : "srgb", "components" : { "alpha" : "1.000", "blue" : "0.2", "green" : "0.6", "red" : "0.9" } }, "idiom" : "universal" } ], "info" : { "author" : "xcode", "version" : 1 } }\n' \
+    > "$tmp/x/ios/widget/Assets.xcassets/Tint.colorset/Contents.json"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>com.apple.security.application-groups</key><array><string>group.com.example.kamahello</string></array></dict></plist>\n' \
+    > "$tmp/x/ios/widget/Widget.entitlements"
+cat > "$tmp/x/ios/push/NotificationService.swift" <<'EOF2'
+import UserNotifications
+final class NotificationService: UNNotificationServiceExtension {
+    override func didReceive(_ request: UNNotificationRequest,
+                             withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
+        contentHandler(request.content)
+    }
+}
+EOF2
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleDisplayName</key><string>Hello Push</string><key>NSExtension</key><dict><key>NSExtensionAttributes</key><dict><key>Kept</key><true/></dict></dict></dict></plist>\n' \
+    > "$tmp/x/ios/push/Push.plist"
+b "$tmp/x" || fail "an app with two extensions did not build"
+xo="$tmp/x/out/$sim/debug"
+xp="$xo/hello.app/PlugIns"
+[ -f "$xp/Widget.appex/Widget" ] && [ -f "$xp/Push.appex/Push" ] || fail "the extensions are not in the app's PlugIns/"
+[ -f "$xp/Widget.appex/Assets.car" ] || fail "the widget's asset catalog did not become its Assets.car"
+[ ! -e "$xp/Widget.appex/Widget.entitlements" ] && [ ! -e "$xp/Push.appex/Push.plist" ] \
+    || fail "an extension's entitlements or own plist was copied into it"
+for kv in CFBundleIdentifier=com.example.kamahello.Push CFBundlePackageType=XPC! CFBundleExecutable=Push "CFBundleDisplayName=Hello Push" \
+          CFBundleVersion=1.2.3 NSExtension.NSExtensionPointIdentifier=com.apple.usernotifications.service \
+          NSExtension.NSExtensionPrincipalClass=Push.NotificationService NSExtension.NSExtensionAttributes.Kept=true; do
+    [ "$(key "$xp/Push.appex/Info.plist" "${kv%%=*}")" = "${kv#*=}" ] || { plutil -p "$xp/Push.appex/Info.plist" > "$tmp/log"; fail "the extension's ${kv%%=*} is not \"${kv#*=}\""; }
+done
+[ -z "$(key "$xp/Widget.appex/Info.plist" NSExtension.NSExtensionPrincipalClass)" ] || fail "a widget, which Swift's @main starts, names a principal"
+codesign -dv "$xp/Push.appex" 2>&1 | grep -qF 'Signature=adhoc' || fail "the simulator's extension is not signed ad hoc"
+sum1=$(cksum < "$xo/xcode/hello.xcodeproj/project.pbxproj")
+b "$tmp/x" || fail "the app with extensions did not build a second time"
+[ "$(cksum < "$xo/xcode/hello.xcodeproj/project.pbxproj")" = "$sum1" ] || fail "a rebuild wrote the extensions' project with other bytes"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>NSExtension</key><dict><key>NSExtensionPointIdentifier</key><string>x.y</string></dict></dict></plist>\n' \
+    > "$tmp/x/ios/push/Push.plist"
+if b "$tmp/x"; then fail "an extension's plist stating its point was accepted"; fi
+grep -qF "states \`NSExtension\`'s \`NSExtensionPointIdentifier\`, which kama writes from the entry's \`point\`" "$tmp/log" \
+    || fail "an extension's plist stating its point was refused for another reason"
+
 echo "check-ios-app: PASS (A: the manifest's rules and what a build refuses before it compiles; B: the simulator's .app, its" \
      "plist and project, the app's own keys, both icon forms, the privacy manifest's check, a package's requirements, assets," \
-     "std's Swift glue in an app on std::app alone)"
+     "std's Swift glue in an app on std::app alone, two extensions embedded and compiled as their directories stand)"

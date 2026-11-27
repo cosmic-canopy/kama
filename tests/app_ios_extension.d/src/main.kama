@@ -1,0 +1,5 @@
+// An iOS app with an extension (KR-281 decision 16): a notification service, a target of its own that Xcode compiles
+// from ios/push/ and kama embeds in the app's PlugIns/. On the iOS leg the app runs as the app it is, and the leg then
+// asks the simulator for the extension by its id, `dev.kama.appextension.Push`, which is registered once the app is
+// installed. Every other leg builds the program alone: `app.ios` says nothing to another target.
+fn uint8 main() { return 61; }

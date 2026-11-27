@@ -3891,6 +3891,17 @@ static bool isAppId(const std::string& id)
 static const char* const kAppIdRule = "is not an app id — two or more segments split by `.`, each a letter and then "
                                       "letters and digits, such as \"com.example.game\"";
 
+// One entry of `app.ios.extensions` (KR-281 decision 16): a target of its own in the project kama writes, embedded in
+// the app's `PlugIns/` as `<name>.appex`, its id the app's and `.<name>`. Every file is relative to kama.json.
+struct IosExtension {
+    std::string name;                   // its target, product and executable, and its id's last part
+    std::string point;                  // `NSExtensionPointIdentifier`, as Apple spells it (16b)
+    std::string sources;                // the directory Xcode compiles in its target, every file in it (16c)
+    std::string principal;              // `NSExtensionPrincipalClass`; "" for an entry Swift's `@main` makes (WidgetKit)
+    std::string plist, entitlements;    // its own keys, and its entitlements
+    std::string devProfile, distProfile;   // `profiles`' `development` and `distribution`, as the app's (16g)
+};
+
 struct AppSettings {
     bool present = false;
     std::string id, label;
@@ -3907,6 +3918,7 @@ struct AppSettings {
     std::string iosDevProfile, iosDistProfile;  // `ios.profiles`' `development` and `distribution`: signing is then manual
     std::vector<std::string> iosDevices;        // `ios.devices`: "iphone", "ipad"; empty when not stated (both)
     std::string iosIcon, iosPlist, iosPrivacy, iosEntitlements;
+    std::vector<IosExtension> iosExtensions;    // `ios.extensions` (KR-281 decision 16)
     std::vector<std::string> iosRequires;       // `ios.requires`, a library's: the plist and entitlement keys its API needs
     std::vector<std::pair<std::string, std::string>> iosRequiredBy;   // the build's: { dependency, key }, joined in
     bool onlyPermissions = true;                // nothing but what a library may say is stated (`android.permissions`,
@@ -5924,6 +5936,7 @@ struct ManifestReader {
             else if (k == "plist")        { if (!file(a.iosPlist, "plist")) return false; }
             else if (k == "privacy")      { if (!file(a.iosPrivacy, "privacy")) return false; }
             else if (k == "entitlements") { if (!file(a.iosEntitlements, "entitlements")) return false; }
+            else if (k == "extensions") { if (!iosExtensionsArray(a)) return false; }
             else if (k == "requires") {
                 // A key's name as Apple spells it: `NSCameraUsageDescription`, `com.apple.developer.game-center`.
                 std::vector<std::string> ks; if (!stringArray(ks, "app.ios.requires")) return false;
@@ -5936,11 +5949,85 @@ struct ManifestReader {
                 }
             }
             else return fail("unknown key `" + k + "` in `app.ios` — it takes `team`, `profiles`, `devices`, `icon`, `plist`, "
-                             "`privacy`, `entitlements` and `requires`");
+                             "`privacy`, `entitlements`, `extensions` and `requires`");
             ws();
             if (i < s.size() && s[i] == ',') { ++i; continue; }
             if (i < s.size() && s[i] == '}') { ++i; return true; }
             return fail("expected ',' or '}' in `app.ios`");
+        }
+    }
+
+    // `app.ios.extensions` (KR-281 decision 16, ruled 2026-11-26): one object per target, closed. `name` is its id's
+    // last part, so it follows the app id's rule for a part, which also makes it a Swift module's name; `point` is
+    // Apple's, never a kind kama keeps a table of (16b).
+    bool iosExtensionsArray(AppSettings& a) {
+        ws(); if (i >= s.size() || s[i] != '[') return fail("`app.ios.extensions` must be a JSON array of objects — "
+                                                            "[ { \"name\": \"Widget\", \"point\": \"com.apple.widgetkit-extension\", "
+                                                            "\"sources\": \"ios/widget\" } ]");
+        ++i; ws();
+        if (i < s.size() && s[i] == ']') return fail("`app.ios.extensions` cannot be empty (leave it out for none)");
+        while (true) {
+            IosExtension e;
+            ws(); if (i >= s.size() || s[i] != '{') return fail("each entry of `app.ios.extensions` must be a JSON object");
+            ++i; ws();
+            const bool empty = i < s.size() && s[i] == '}';
+            if (empty) ++i;
+            while (!empty) {
+                std::string k; if (!str(k)) return false;
+                ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' in an `app.ios.extensions` entry");
+                ++i; ws();
+                auto file = [&](std::string& into) {
+                    return str(into) && validRelPath(into, ("app.ios.extensions." + k).c_str());
+                };
+                if (k == "name") {
+                    if (!str(e.name)) return false;
+                    bool ok = !e.name.empty() && isalpha((unsigned char)e.name[0]);
+                    for (unsigned char c : e.name) ok = ok && isalnum(c) && c < 0x80;
+                    if (!ok) return fail("`app.ios.extensions` name \"" + e.name + "\" is not one part of an app id — a letter "
+                                         "and then letters and digits, such as \"Widget\": it is the extension's id after the "
+                                         "app's, and its Swift module's name");
+                }
+                else if (k == "point") {
+                    if (!str(e.point)) return false;
+                    bool ok = e.point.find('.') != std::string::npos && isalpha((unsigned char)e.point[0]);
+                    for (unsigned char c : e.point) ok = ok && ((isalnum(c) && c < 0x80) || c == '.' || c == '-');
+                    if (!ok) return fail("`app.ios.extensions` point \"" + e.point + "\" is not an extension point's id — as "
+                                         "Apple spells it, such as \"com.apple.widgetkit-extension\"");
+                }
+                else if (k == "principal") {
+                    if (!str(e.principal)) return false;
+                    bool ok = !e.principal.empty() && (isalpha((unsigned char)e.principal[0]) || e.principal[0] == '_');
+                    for (unsigned char c : e.principal) ok = ok && ((isalnum(c) && c < 0x80) || c == '_' || c == '.');
+                    if (!ok) return fail("`app.ios.extensions` principal \"" + e.principal + "\" is not a class's name, such "
+                                         "as \"NotificationService\"");
+                }
+                else if (k == "sources")      { if (!file(e.sources)) return false; }
+                else if (k == "plist")        { if (!file(e.plist)) return false; }
+                else if (k == "entitlements") { if (!file(e.entitlements)) return false; }
+                else if (k == "profiles") {
+                    AppSettings p;
+                    if (!iosProfilesObject(p)) return false;
+                    e.devProfile = p.iosDevProfile; e.distProfile = p.iosDistProfile;
+                }
+                else return fail("unknown key `" + k + "` in an `app.ios.extensions` entry — it takes `name`, `point`, "
+                                 "`sources`, `principal`, `plist`, `entitlements` and `profiles`");
+                ws();
+                if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
+                if (i < s.size() && s[i] == '}') { ++i; break; }
+                return fail("expected ',' or '}' in an `app.ios.extensions` entry");
+            }
+            for (const char* need : { "name", "point", "sources" }) {
+                const std::string& v = std::string(need) == "name" ? e.name : std::string(need) == "point" ? e.point : e.sources;
+                if (v.empty()) return fail("an `app.ios.extensions` entry needs `" + std::string(need) + "` — `name`, `point` "
+                                           "and `sources` say which target it is, what it extends, and what Xcode compiles");
+            }
+            for (const IosExtension& o : a.iosExtensions)
+                if (o.name == e.name) return fail("`app.ios.extensions` names \"" + e.name + "\" twice");
+            a.iosExtensions.push_back(e);
+            ws();
+            if (i < s.size() && s[i] == ',') { ++i; continue; }
+            if (i < s.size() && s[i] == ']') { ++i; return true; }
+            return fail("expected ',' or ']' in `app.ios.extensions`");
         }
     }
 
@@ -14240,6 +14327,26 @@ static std::string iosAppProblem(const AppSettings& a, bool device, bool release
             if (!why.empty()) return p + " (`app.ios.icon`) " + why;
         } else if (!fileExists(p)) return "the file kama.json names in `app.ios." + std::string(f.key) + "`, " + p + ", does not exist";
     }
+    // Each extension's directory and files (16a), and its profile when the app's signing is manual (16g): Xcode signs every
+    // target of one app in one style, and a manual one names each target's profile.
+    const std::string& appProfile = release ? a.iosDistProfile : a.iosDevProfile;
+    for (const IosExtension& e : a.iosExtensions) {
+        const std::string where = "`app.ios.extensions` entry \"" + e.name + "\"";
+        if (!dirExists(joinPathLexical(manifestDir, e.sources)))
+            return "the directory " + where + " names in `sources`, " + joinPathLexical(manifestDir, e.sources) + ", does not exist";
+        for (const auto& f : { std::make_pair(&e.plist, "plist"), std::make_pair(&e.entitlements, "entitlements") })
+            if (!f.first->empty() && !fileExists(joinPathLexical(manifestDir, *f.first)))
+                return "the file " + where + " names in `" + f.second + "`, " + joinPathLexical(manifestDir, *f.first) + ", does not exist";
+        const std::string& own = release ? e.distProfile : e.devProfile;
+        const char* kind = release ? "distribution" : "development";
+        if (device && !appProfile.empty() && own.empty())
+            return "the app names its " + std::string(kind) + " profile, so its signing is manual, and so is every extension's: "
+                   "name " + where + "'s own, made for " + a.id + "." + e.name + ":\n      \"profiles\": { \"" + kind +
+                   "\": \"<its name>\" }";
+        if (device && appProfile.empty() && !own.empty())
+            return where + " names a " + std::string(kind) + " profile, and the app names none, so the app signs automatically "
+                   "and every extension with it: name the app's profile too, or drop the extension's";
+    }
     // The App Store Connect key that automatic signing may use (9c): all three variables, or none.
     const char* vars[] = { "KAMA_ASC_KEY_PATH", "KAMA_ASC_KEY_ID", "KAMA_ASC_ISSUER_ID" };
     int set = 0; std::string unset;
@@ -14330,27 +14437,103 @@ static std::string iosInfoPlist(const AppSettings& a, const std::string& name, c
     return t + "</dict>\n</plist>\n";
 }
 
+// An extension's Info.plist (16b), in key order: what kama writes from its entry and the app's, and its own keys
+// (`plist`). Its own `NSExtension` is where an extension point's attributes go (`NSExtensionAttributes`), so kama adds
+// the point and the principal into that dict, and refuses either one stated there. "" in `why` when written.
+static std::string iosExtensionPlist(const AppSettings& a, const IosExtension& x, const std::vector<PlistEntry>& own,
+                                     std::string& why)
+{
+    std::vector<PlistEntry> e;
+    auto str = [&](const char* k, const std::string& v) { e.push_back({ k, "\t<string>" + plistText(v) + "</string>\n" }); };
+    auto stated = [&](const char* k) { for (const PlistEntry& o : own) if (o.key == k) return true; return false; };
+    if (!stated("CFBundleDevelopmentRegion")) str("CFBundleDevelopmentRegion", "en");
+    if (!stated("CFBundleDisplayName")) str("CFBundleDisplayName", x.name);
+    str("CFBundleExecutable", x.name);
+    str("CFBundleIdentifier", a.id + "." + x.name);
+    str("CFBundleInfoDictionaryVersion", "6.0");
+    str("CFBundleName", x.name);
+    str("CFBundlePackageType", "XPC!");
+    str("CFBundleShortVersionString", a.version);
+    str("CFBundleVersion", a.version);
+    std::string inner;                                        // its own NSExtension's keys, one tab in from the dict's
+    for (const PlistEntry& o : own) {
+        if (o.key != "NSExtension") { e.push_back(o); continue; }
+        const std::string open = "\t<dict>\n", close = "\t</dict>\n";
+        if (o.value == "\t<dict/>\n") continue;
+        if (o.value.compare(0, open.size(), open) != 0 || o.value.size() < open.size() + close.size()
+            || o.value.compare(o.value.size() - close.size(), close.size(), close) != 0) {
+            why = "states `NSExtension` as something other than a dictionary"; return "";
+        }
+        inner = o.value.substr(open.size(), o.value.size() - open.size() - close.size());
+    }
+    for (const char* k : { "NSExtensionPointIdentifier", "NSExtensionPrincipalClass" })
+        if (("\n" + inner).find(std::string("\n\t\t<key>") + k + "</key>\n") != std::string::npos) {
+            why = std::string("states `NSExtension`'s `") + k + "`, which kama writes from the entry's `" +
+                  (std::string(k) == "NSExtensionPointIdentifier" ? "point" : "principal") + "` — one place for each key: drop it here";
+            return "";
+        }
+    const bool storyboard = ("\n" + inner).find("\n\t\t<key>NSExtensionMainStoryboard</key>\n") != std::string::npos;
+    if (storyboard && !x.principal.empty()) {
+        why = "states `NSExtensionMainStoryboard`, and the entry names a `principal`: Apple's two entries to an extension are "
+              "\"mutually exclusive\" — keep one";
+        return "";
+    }
+    // A Swift class's name at run time is its module's and its own; the module is the target's, so a bare name is
+    // qualified with it, as Xcode's templates write `$(PRODUCT_MODULE_NAME).NotificationService`.
+    std::string principal = x.principal;
+    if (!principal.empty() && principal.find('.') == std::string::npos) principal = x.name + "." + principal;
+    inner += "\t\t<key>NSExtensionPointIdentifier</key>\n\t\t<string>" + plistText(x.point) + "</string>\n";
+    if (!principal.empty()) inner += "\t\t<key>NSExtensionPrincipalClass</key>\n\t\t<string>" + plistText(principal) + "</string>\n";
+    e.push_back({ "NSExtension", "\t<dict>\n" + inner + "\t</dict>\n" });
+    std::sort(e.begin(), e.end(), [](const PlistEntry& p, const PlistEntry& q) { return p.key < q.key; });
+    std::string t = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                    "<plist version=\"1.0\">\n"
+                    "<!-- Written by `kama build` from kama.json's `app.ios.extensions`: change it there, or add a key in the "
+                    "entry's `plist`. -->\n"
+                    "<dict>\n";
+    for (const PlistEntry& p : e) t += "\t<key>" + plistText(p.key) + "</key>\n" + p.value;
+    return t + "</dict>\n</plist>\n";
+}
+
+// An extension's target (16c): `sources` is a folder Xcode keeps in step with the directory (a synchronized group), so
+// each file in it is what Xcode makes of it — Swift and C compiled, an asset catalog through actool, the rest copied
+// into the extension — and kama keeps no table of file types. `exceptions` are the files in it that are not members
+// (its plist and entitlements); `settings` its signing.
+struct IosTarget {
+    std::string name, id, sources, entitlements;
+    std::vector<std::string> exceptions;
+    std::vector<std::pair<std::string, std::string>> settings;
+};
+
 // The project's one target (8a): its settings, its resources as { file in xcode/, Xcode's type for it }.
 struct IosProject {
     std::string name, id, config, arch, minOS, family, iconName, entitlements;
     std::vector<std::pair<std::string, std::string>> settings;    // the signing's, beside the fixed ones
     std::vector<std::string> ldflags;
     std::vector<std::pair<std::string, std::string>> resources;
+    std::vector<IosTarget> extensions;                            // decision 16
 };
 
-// project.pbxproj, in the form Xcode 14 and later read (objectVersion 56). Every object's id is fixed by its role,
-// `KAMA` and a number, so the file is the same bytes for the same project, and a warm build has nothing to do.
+// project.pbxproj, in the form Xcode 16 and later read (objectVersion 77, which has synchronized groups). Every
+// object's id is fixed by its role, `KAMA` and a number, so the file is the same bytes for the same project, and a
+// warm build has nothing to do.
 static std::string iosPbxproj(const IosProject& p)
 {
     auto id = [](int role) { char b[25]; snprintf(b, sizeof b, "4B414D41%016X", role); return std::string(b); };
     enum { Project = 1, Target, MainGroup, Products, Product, PlistRef, CRef, CBuild, Sources, Frameworks, Resources,
-           ProjectConfigs, TargetConfigs, ProjectConfig, TargetConfig, EntitlementsRef, ResourceBase = 32 };
+           ProjectConfigs, TargetConfigs, ProjectConfig, TargetConfig, EntitlementsRef, Embed, ResourceBase = 32 };
+    // An extension's objects: the `k`th's roles start at 0x1000·(k+1).
+    enum { XTarget = 1, XProduct, XFolder, XExceptions, XPlistRef, XGroup, XSources, XFrameworks, XResources, XConfig,
+           XConfigs, XProxy, XDependency, XEmbedded };
+    auto xid = [&](size_t k, int role) { return id(0x1000 * ((int)k + 1) + role); };
     std::vector<std::pair<std::string, std::string>> s = {
         { "ALWAYS_SEARCH_USER_PATHS", "NO" }, { "ARCHS", p.arch }, { "GENERATE_INFOPLIST_FILE", "NO" },
         { "INFOPLIST_FILE", "Info.plist" }, { "IPHONEOS_DEPLOYMENT_TARGET", p.minOS },
         { "LIBRARY_SEARCH_PATHS", "$(PROJECT_DIR)" }, { "PRODUCT_BUNDLE_IDENTIFIER", p.id }, { "PRODUCT_NAME", p.name },
         { "SDKROOT", "iphoneos" }, { "TARGETED_DEVICE_FAMILY", p.family },
         { "DEBUG_INFORMATION_FORMAT", p.config == "Release" ? "dwarf-with-dsym" : "dwarf" },
+        { "COPY_PHASE_STRIP", "NO" },                             // an extension is signed when it is embedded (P28)
     };
     if (!p.iconName.empty())     s.push_back({ "ASSETCATALOG_COMPILER_APPICON_NAME", p.iconName });
     if (!p.entitlements.empty()) s.push_back({ "CODE_SIGN_ENTITLEMENTS", p.entitlements });
@@ -14364,7 +14547,71 @@ static std::string iosPbxproj(const IosProject& p)
     std::ostringstream o;
     o << "// !$*UTF8*$!\n"
       << "// Written by `kama build` from kama.json on every build of the app: change kama.json, not this file.\n"
-      << "{\n\tarchiveVersion = 1;\n\tclasses = {\n\t};\n\tobjectVersion = 56;\n\tobjects = {\n";
+      << "{\n\tarchiveVersion = 1;\n\tclasses = {\n\t};\n\tobjectVersion = 77;\n\tobjects = {\n";
+    // Each extension (16c): its target, its folder, its product, and how the app depends on it and embeds it.
+    for (size_t k = 0; k < p.extensions.size(); ++k) {
+        const IosTarget& x = p.extensions[k];
+        // The language settings are those Xcode's own templates give a new target (Xcode 27.2's base project settings,
+        // read 2026-11-26), so code written from Apple's template for the extension compiles as it does there.
+        std::vector<std::pair<std::string, std::string>> xs = {
+            { "ALWAYS_SEARCH_USER_PATHS", "NO" }, { "ARCHS", p.arch }, { "GENERATE_INFOPLIST_FILE", "NO" },
+            { "INFOPLIST_FILE", x.name + "/Info.plist" }, { "IPHONEOS_DEPLOYMENT_TARGET", p.minOS },
+            { "PRODUCT_BUNDLE_IDENTIFIER", x.id }, { "PRODUCT_NAME", x.name }, { "SDKROOT", "iphoneos" },
+            { "TARGETED_DEVICE_FAMILY", p.family }, { "SKIP_INSTALL", "YES" }, { "APPLICATION_EXTENSION_API_ONLY", "YES" },
+            { "LD_RUNPATH_SEARCH_PATHS", "@executable_path/Frameworks @executable_path/../../Frameworks" },
+            { "DEBUG_INFORMATION_FORMAT", p.config == "Release" ? "dwarf-with-dsym" : "dwarf" },
+            { "SWIFT_VERSION", "5.0" }, { "SWIFT_APPROACHABLE_CONCURRENCY", "YES" },
+            { "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY", "YES" },
+            { "CLANG_ENABLE_MODULES", "YES" }, { "CLANG_ENABLE_OBJC_ARC", "YES" }, { "CLANG_ENABLE_OBJC_WEAK", "YES" },
+            { "GCC_C_LANGUAGE_STANDARD", "gnu17" }, { "ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS", "YES" },
+            { "LOCALIZATION_PREFERS_STRING_CATALOGS", "YES" },
+        };
+        if (p.config == "Release") xs.push_back({ "SWIFT_COMPILATION_MODE", "wholemodule" });
+        else { xs.push_back({ "SWIFT_OPTIMIZATION_LEVEL", "-Onone" }); xs.push_back({ "SWIFT_ACTIVE_COMPILATION_CONDITIONS", "DEBUG $(inherited)" }); }
+        if (!x.entitlements.empty()) xs.push_back({ "CODE_SIGN_ENTITLEMENTS", x.entitlements });
+        xs.insert(xs.end(), x.settings.begin(), x.settings.end());
+        std::sort(xs.begin(), xs.end());
+        std::string xset;
+        for (const auto& kv : xs) xset += "\t\t\t\t" + kv.first + " = " + pbxString(kv.second) + ";\n";
+        o << "\t\t" << xid(k, XProduct) << " = {isa = PBXFileReference; explicitFileType = \"wrapper.app-extension\"; includeInIndex = 0; path = "
+          << pbxString(x.name + ".appex") << "; sourceTree = BUILT_PRODUCTS_DIR; };\n";
+        o << "\t\t" << xid(k, XPlistRef) << " = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "
+          << pbxString(x.name + "/Info.plist") << "; sourceTree = \"<group>\"; };\n";
+        if (!x.exceptions.empty()) {
+            o << "\t\t" << xid(k, XExceptions) << " = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (";
+            for (const std::string& f : x.exceptions) o << pbxString(f) << ", ";
+            o << "); target = " << xid(k, XTarget) << "; };\n";
+        }
+        o << "\t\t" << xid(k, XFolder) << " = {isa = PBXFileSystemSynchronizedRootGroup; ";
+        if (!x.exceptions.empty()) o << "exceptions = (" << xid(k, XExceptions) << ", ); ";
+        o << "name = " << pbxString(x.name) << "; path = " << pbxString(x.sources) << "; sourceTree = \"<absolute>\"; };\n";
+        o << "\t\t" << xid(k, XGroup) << " = {isa = PBXGroup; children = (" << xid(k, XFolder) << ", " << xid(k, XPlistRef)
+          << ", ); name = " << pbxString(x.name) << "; sourceTree = \"<group>\"; };\n";
+        o << "\t\t" << xid(k, XSources) << " = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ( ); "
+             "runOnlyForDeploymentPostprocessing = 0; };\n"
+          << "\t\t" << xid(k, XFrameworks) << " = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ( ); "
+             "runOnlyForDeploymentPostprocessing = 0; };\n"
+          << "\t\t" << xid(k, XResources) << " = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ( ); "
+             "runOnlyForDeploymentPostprocessing = 0; };\n";
+        o << "\t\t" << xid(k, XTarget) << " = {isa = PBXNativeTarget; buildConfigurationList = " << xid(k, XConfigs) << "; buildPhases = ("
+          << xid(k, XSources) << ", " << xid(k, XFrameworks) << ", " << xid(k, XResources) << ", ); buildRules = ( ); dependencies = ( ); "
+             "fileSystemSynchronizedGroups = (" << xid(k, XFolder) << ", ); name = " << pbxString(x.name) << "; productName = "
+          << pbxString(x.name) << "; productReference = " << xid(k, XProduct) << "; productType = \"com.apple.product-type.app-extension\"; };\n";
+        o << "\t\t" << xid(k, XConfig) << " = {isa = XCBuildConfiguration; buildSettings = {\n" << xset << "\t\t\t}; name = " << p.config << "; };\n"
+          << "\t\t" << xid(k, XConfigs) << " = {isa = XCConfigurationList; buildConfigurations = (" << xid(k, XConfig)
+          << ", ); defaultConfigurationIsVisible = 0; defaultConfigurationName = " << p.config << "; };\n";
+        o << "\t\t" << xid(k, XProxy) << " = {isa = PBXContainerItemProxy; containerPortal = " << id(Project) << "; proxyType = 1; "
+             "remoteGlobalIDString = " << xid(k, XTarget) << "; remoteInfo = " << pbxString(x.name) << "; };\n"
+          << "\t\t" << xid(k, XDependency) << " = {isa = PBXTargetDependency; target = " << xid(k, XTarget) << "; targetProxy = "
+          << xid(k, XProxy) << "; };\n"
+          << "\t\t" << xid(k, XEmbedded) << " = {isa = PBXBuildFile; fileRef = " << xid(k, XProduct)
+          << "; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };\n";
+    }
+    if (!p.extensions.empty()) {
+        o << "\t\t" << id(Embed) << " = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = \"\"; dstSubfolderSpec = 13; files = (";
+        for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XEmbedded) << ", ";
+        o << "); name = \"Embed Foundation Extensions\"; runOnlyForDeploymentPostprocessing = 0; };\n";
+    }
     o << "\t\t" << id(CBuild) << " = {isa = PBXBuildFile; fileRef = " << id(CRef) << "; };\n";
     for (size_t k = 0; k < p.resources.size(); ++k)
         o << "\t\t" << id(ResourceBase + 2 * (int)k + 1) << " = {isa = PBXBuildFile; fileRef = " << id(ResourceBase + 2 * (int)k) << "; };\n";
@@ -14381,8 +14628,11 @@ static std::string iosPbxproj(const IosProject& p)
     o << "\t\t" << id(MainGroup) << " = {isa = PBXGroup; children = (" << id(PlistRef) << ", " << id(CRef) << ", ";
     if (!p.entitlements.empty()) o << id(EntitlementsRef) << ", ";
     for (size_t k = 0; k < p.resources.size(); ++k) o << id(ResourceBase + 2 * (int)k) << ", ";
+    for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XGroup) << ", ";
     o << id(Products) << ", ); sourceTree = \"<group>\"; };\n"
-      << "\t\t" << id(Products) << " = {isa = PBXGroup; children = (" << id(Product) << ", ); name = Products; sourceTree = \"<group>\"; };\n"
+      << "\t\t" << id(Products) << " = {isa = PBXGroup; children = (" << id(Product) << ", ";
+    for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XProduct) << ", ";
+    o << "); name = Products; sourceTree = \"<group>\"; };\n"
       << "\t\t" << id(Sources) << " = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (" << id(CBuild)
       << ", ); runOnlyForDeploymentPostprocessing = 0; };\n"
       << "\t\t" << id(Frameworks) << " = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ( ); "
@@ -14391,13 +14641,18 @@ static std::string iosPbxproj(const IosProject& p)
     for (size_t k = 0; k < p.resources.size(); ++k) o << id(ResourceBase + 2 * (int)k + 1) << ", ";
     o << "); runOnlyForDeploymentPostprocessing = 0; };\n"
       << "\t\t" << id(Target) << " = {isa = PBXNativeTarget; buildConfigurationList = " << id(TargetConfigs) << "; buildPhases = ("
-      << id(Sources) << ", " << id(Frameworks) << ", " << id(Resources) << ", ); buildRules = ( ); dependencies = ( ); name = "
-      << pbxString(p.name) << "; productName = " << pbxString(p.name) << "; productReference = " << id(Product)
+      << id(Sources) << ", " << id(Frameworks) << ", " << id(Resources) << ", ";
+    if (!p.extensions.empty()) o << id(Embed) << ", ";
+    o << "); buildRules = ( ); dependencies = (";
+    for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XDependency) << ", ";
+    o << "); name = " << pbxString(p.name) << "; productName = " << pbxString(p.name) << "; productReference = " << id(Product)
       << "; productType = \"com.apple.product-type.application\"; };\n"
       << "\t\t" << id(Project) << " = {isa = PBXProject; buildConfigurationList = " << id(ProjectConfigs)
-      << "; compatibilityVersion = \"Xcode 14.0\"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); "
+      << "; compatibilityVersion = \"Xcode 16.0\"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base, ); "
          "mainGroup = " << id(MainGroup) << "; productRefGroup = " << id(Products) << "; projectDirPath = \"\"; projectRoot = \"\"; "
-         "targets = (" << id(Target) << ", ); };\n"
+         "targets = (" << id(Target) << ", ";
+    for (size_t k = 0; k < p.extensions.size(); ++k) o << xid(k, XTarget) << ", ";
+    o << "); };\n"
       << "\t\t" << id(ProjectConfig) << " = {isa = XCBuildConfiguration; buildSettings = {\n\t\t\t}; name = " << p.config << "; };\n"
       << "\t\t" << id(TargetConfig) << " = {isa = XCBuildConfiguration; buildSettings = {\n" << settings << "\t\t\t}; name = "
       << p.config << "; };\n"
@@ -14544,6 +14799,52 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
                        { "CODE_SIGN_STYLE", automatic ? "Automatic" : "Manual" }, { "DEVELOPMENT_TEAM", a.iosTeam } };
         if (!automatic) p.settings.push_back({ "PROVISIONING_PROFILE_SPECIFIER", profile });
     }
+    // The extensions (16): each one's plist and entitlements beside the project, its folder kept in step by Xcode, its
+    // signing the app's, with its own profile when the app names one.
+    for (const IosExtension& e : a.iosExtensions) {
+        const std::string where = "`app.ios.extensions` entry \"" + e.name + "\"";
+        std::vector<PlistEntry> xown;
+        if (!e.plist.empty()) {
+            const std::string pp = joinPathLexical(manifestDir, e.plist);
+            std::string why = plistEntries(pp, xown);
+            for (const PlistEntry& o : xown) {
+                if (!why.empty()) break;
+                const std::string by = o.key == "CFBundleDisplayName" || o.key == "CFBundleDevelopmentRegion" ? std::string() : iosKeyOwner(o.key);
+                if (!by.empty() || o.key == "NSExtensionPointIdentifier" || o.key == "NSExtensionPrincipalClass")
+                    why = "states `" + o.key + "`, which " + (by == "Xcode" ? std::string("Xcode writes from the build")
+                                                              : "kama writes from the entry and the app") + " — one place for each key: drop it here";
+            }
+            if (!why.empty()) { fprintf(stderr, "kama: %s (%s's `plist`) %s\n", pp.c_str(), where.c_str(), why.c_str()); return 2; }
+        }
+        std::string why;
+        const std::string plist = iosExtensionPlist(a, e, xown, why);
+        if (!why.empty()) { fprintf(stderr, "kama: %s (%s's `plist`) %s\n", joinPathLexical(manifestDir, e.plist).c_str(), where.c_str(), why.c_str()); return 2; }
+        if (!makeDirs(x + "/" + e.name) || !writeIfChanged(x + "/" + e.name + "/Info.plist", plist)) return 1;
+        IosTarget t;
+        t.name = e.name; t.id = a.id + "." + e.name;
+        t.sources = absolutePath(joinPathLexical(manifestDir, e.sources));
+        // Its plist and entitlements, when they sit in its directory, are not files of the extension itself.
+        for (const std::string* f : { &e.plist, &e.entitlements }) {
+            if (f->empty()) continue;
+            const std::string under = e.sources + (e.sources.back() == '/' ? "" : "/");
+            if (f->compare(0, under.size(), under) == 0) t.exceptions.push_back(f->substr(under.size()));
+        }
+        std::sort(t.exceptions.begin(), t.exceptions.end());
+        if (!e.entitlements.empty()) {
+            t.entitlements = e.name + "/" + e.name + ".entitlements";
+            if (!copyIfChanged(joinPathLexical(manifestDir, e.entitlements), x + "/" + t.entitlements, "entitlements", err)) {
+                fprintf(stderr, "kama: %s\n", err.c_str()); return 1;
+            }
+        }
+        const std::string xprofile = release ? e.distProfile : e.devProfile;
+        if (!device) t.settings = { { "CODE_SIGN_IDENTITY", "-" }, { "CODE_SIGN_STYLE", "Manual" } };
+        else {
+            t.settings = { { "CODE_SIGN_IDENTITY", release ? "Apple Distribution" : "Apple Development" },
+                           { "CODE_SIGN_STYLE", automatic ? "Automatic" : "Manual" }, { "DEVELOPMENT_TEAM", a.iosTeam } };
+            if (!automatic) t.settings.push_back({ "PROVISIONING_PROFILE_SPECIFIER", xprofile });
+        }
+        p.extensions.push_back(t);
+    }
     const std::string proj = x + "/" + name + ".xcodeproj";
     if (!dirExists(proj) && !makeDirs(proj)) { fprintf(stderr, "kama: cannot create %s\n", proj.c_str()); return 1; }
     // Xcode keeps a resource the project no longer names, in its intermediates and the bundle it built (an icon changed
@@ -14578,8 +14879,14 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
                        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
                        "<plist version=\"1.0\">\n<dict>\n";
     opts += std::string("\t<key>method</key>\n\t<string>") + (release ? "app-store-connect" : "debugging") + "</string>\n";
-    if (!automatic) opts += "\t<key>provisioningProfiles</key>\n\t<dict>\n\t\t<key>" + plistText(a.id) + "</key>\n\t\t<string>" +
-                            plistText(profile) + "</string>\n\t</dict>\n";
+    if (!automatic) {
+        opts += "\t<key>provisioningProfiles</key>\n\t<dict>\n\t\t<key>" + plistText(a.id) + "</key>\n\t\t<string>" +
+                plistText(profile) + "</string>\n";
+        for (const IosExtension& e : a.iosExtensions)
+            opts += "\t\t<key>" + plistText(a.id + "." + e.name) + "</key>\n\t\t<string>" +
+                    plistText(release ? e.distProfile : e.devProfile) + "</string>\n";
+        opts += "\t</dict>\n";
+    }
     opts += std::string("\t<key>signingStyle</key>\n\t<string>") + (automatic ? "automatic" : "manual") + "</string>\n";
     opts += "\t<key>teamID</key>\n\t<string>" + a.iosTeam + "</string>\n</dict>\n</plist>\n";
     if (!writeIfChanged(x + "/ExportOptions.plist", opts)) return 1;
