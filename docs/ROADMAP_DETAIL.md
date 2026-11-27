@@ -4658,12 +4658,23 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
     which 16c's "Xcode's own target types" asks; std's glue stays Swift 6, being kama's own code. `check-ios-app.sh`
     builds an app with a widget and a service; the iOS leg runs `app_ios_extension` as an app and asks `pluginkit` for
     its extension.
-  - **Owed: 16d and 16e meet one rule the brief missed.** A project has one `main` ("a project has ONE entry point, and
-    this is the second `main`", measured), and a file built alone inherits no project's configuration, so an App Clip
-    cannot be a second entry in the app's own project, and an extension's kama code cannot be one of its modules built
-    from a second root without new machinery. Both become a kama project of their own in a directory the entry names
-    (a library for 16d, an app for 16e), which reuses `OUTPUT=STATIC` and the app build as they stand; the maintainer's
-    ruling on that shape is owed before either is built.
+  - **16d and 16e met one rule the brief missed, and were ruled again 2026-11-26.** A project has one `main` ("a project
+    has ONE entry point, and this is the second `main`", measured), and a file built alone inherits no project's
+    configuration, so neither could be part of the app's own project as briefed. The precedent, checked:
+    - *Code an app shares with an extension:* Xcode lists packages once per project and links into each target the
+      products it uses; Kotlin Multiplatform links its shared module into a widget the same way, and its users meet
+      archive validation refusing a framework embedded in an extension, which a static library avoids.
+    - *An App Clip:* Apple's model is a target of its own with its own sources and resources, sharing code through
+      packages. Flutter and Expo build the clip from the same program and entry, checking at run time whether it is the
+      clip, because their engines start from one entry; every asset and all the code then ship in it, against Apple's
+      15 MB (25 MB from iOS 27.3).
+    - **16d, ruled: an extension names one of the app's own `dependencies`** (`"library": "model"`), built
+      `OUTPUT=STATIC` for the app's target and linked into the extension, its `model.kama.h` the bridging header. Kama
+      code only an extension uses is still one of the app's dependencies, as a widget-only Swift package is still the
+      Xcode project's.
+    - **16e, ruled: an App Clip is a kama app project of its own**, in the directory `ios.clip` names: its own `main`,
+      its own `assets`, the same libraries as dependencies, its id `<app id>.Clip`. A clip is a slice with its own size
+      budget, which Apple's target model gives it.
 
 <a id="s5-swift-c"></a>
 
