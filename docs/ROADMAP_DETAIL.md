@@ -4445,7 +4445,7 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
   - *The leg.* 3,338 pass on the iOS 27.2 simulator; 44 skip, each with its reason: 26 for `CHILD_PROCESSES`, 7 for
     `FILE_WATCH`, 8 browser transports, and decision 3d's three. Its single-file phase took 337 s on the M4.
   - *Filed.* KR-445: `std::app::runner` on iOS, which hears `NoRunner` there.
-- **Decision 15, briefed 2026-11-26, ruling owed: the watcher on iOS is kqueue's, behind the same `Watcher`, and a
+- **Decision 15, briefed 2026-11-26 and ruled as recommended the same day: the watcher on iOS is kqueue's, behind the same `Watcher`, and a
   directory is read again to name what changed in it.** KR-393 leaves iOS to this row. iOS has no FSEvents: `FSEvents.h`
   is in no framework of the iPhoneOS 27.2 SDK. What it has:
   - kqueue's `EVFILT_VNODE`, a filter on one open descriptor, which `DispatchSource.makeFileSystemObjectSource` wraps;
@@ -4538,7 +4538,7 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
     `FILE_WATCH`'s list; run_tests.sh's `target_refused` loses iOS's watcher line; SPEC's table gains an iOS column.
     The seven `fs_watch_*` fixtures run on the simulator leg unchanged, plus one for a save whose two steps land
     between two reads.
-- **Decision 16, briefed 2026-11-26, ruling owed: a second target is an entry in `ios.extensions`, a directory of its
+- **Decision 16, briefed 2026-11-26 and ruled as recommended the same day: a second target is an entry in `ios.extensions`, a directory of its
   own that Xcode compiles in a target of its own, inside the project kama writes.** 8b left out a target with code of its own,
   since the project is never checked in and so has nowhere to add one by hand.
   - *What Apple requires* (developer.apple.com, read 2026-11-26):
@@ -4599,7 +4599,7 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
     parent-application entitlement it writes. A clip over the size limit for its minimum iOS is refused after the
     build.
   - **16f. A watchOS app is a target, not a second target.** It needs the watchOS SDK and `arm64_32`, so it is a new
-    triple with its own row, filed on this ruling, with a brief first.
+    triple with its own row, filed on this ruling with a brief first: KR-453.
   - **16g. Signing** is decision 9's for each target: automatic signing (`-allowProvisioningUpdates`) or the API key
     makes each one's profile, and `ios.profiles` gains a name for each target that signs by hand.
   - *What the leg can prove.* That the simulator registered the extension (`pluginkit -m` under `simctl spawn`), and,
@@ -4635,6 +4635,21 @@ Two mechanisms are known:
 
 Owed: a brief (what SwiftPM, Xcode, Bazel's `rules_swift` and `swift-rs` do; which headers a package states; one
 package's Swift module against another's), then the ruling.
+
+<a id="s5-watchos"></a>
+
+### A watchOS target (KR-453)
+
+KR-281 decision 16f, ruled 2026-11-26: a watchOS app is a target, not a second target of an iOS app, since it needs
+the watchOS SDK and a CPU kama does not build for. What a brief has to settle, none of it measured yet:
+- *The triples.* A device is `arm64_32` (arm64 with 32-bit pointers) or `arm64`, by model, and the simulator is
+  `arm64`. kama has no target whose pointers are narrower than its registers, so the target layout model (SPEC, *Writing a collection in kama*) and
+  every `!ARCH_WASM32` that means "64-bit" (KR-385) meet it first.
+- *The loop.* watchOS has no UIKit and no `UIApplicationMain`: an app's entry is SwiftUI's `App` or WatchKit's, so
+  `std::app`'s arm, and what a kama program draws with there, are a design of their own.
+- *The bundle.* A companion app sits in the iOS app's `Watch/`, an independent one ships alone; both come from the
+  project kama writes (decision 8), signed per target (decision 9).
+- *The leg.* A watchOS simulator, beside the iOS one.
 
 <a id="s5-stack-bound"></a>
 
