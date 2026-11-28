@@ -1,7 +1,9 @@
 // `Pace::AtMost(hz: 100.0)` ticks at most 100 times a second (KR-281 decision 4g): over 300 ms it gives no more than
 // 31 ticks, and at least 10, a floor loose enough for a sanitizer or a loaded machine. `setPace` then changes it on
 // the loop's thread: `EveryRefresh` runs on with no wait, and `OnDemand` ticks once at once and then waits, here
-// until the request 30 ms out. Exit 55, or the number of the failed check.
+// until the request 30 ms out. The 300 ms start at the first tick, not at `make`: an app on iOS launches between the two,
+// and a slow launch left too few ticks in the window (2 and 9, seen on the simulator leg).
+// Exit 55, or the number of the failed check.
 import { std::app::App, std::app::Lifecycle, std::app::Pace, std::app::run, std::app::setPace, std::app::requestTick,
          std::app::quit, std::time::Instant, std::time::Duration, std::time::monotonicNow };
 
@@ -17,6 +19,7 @@ type resource Paced implements App {
         this.ticks = this.ticks + 1;
         this.inPhase = this.inPhase + 1;
         Instant now = monotonicNow();
+        if (this.ticks == 1) { this.since = now; }
         if (this.phase == 0 && (now - this.since).asMillis() >= 300i64) {
             if (this.inPhase > 32 || this.inPhase < 10) { result = 1; return done(code: 1); }
             this.phase = 1; this.inPhase = 0; this.since = now;
