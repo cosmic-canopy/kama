@@ -1,0 +1,10 @@
+// std::fs's Watcher on iOS (KR-281 decision 15c): kqueue listens on one open descriptor per watched entry, so a
+// directory of more files than the process may open is `TooManyWatches`, never a watch of part of it, and its message
+// names `std::process::raiseOpenFileLimit()`. kama raises no limit by itself, so the watch succeeds once the program
+// raises it, and a file the first watch never reached is heard. An app starts with a soft limit of 256 (measured on
+// the iOS 27.2 simulator); a much higher one would leave nothing to run out of, and fails here rather than passing
+// unproved. The claim is iOS's alone, so it sits in a file gated to iOS with a twin elsewhere: a file's one `import`
+// cannot be gated, and Windows has no `openFileLimit` to import. Returns 0, or the number of the failed check.
+import { watchdesc::run };
+
+fn uint8 main() { return run(); }

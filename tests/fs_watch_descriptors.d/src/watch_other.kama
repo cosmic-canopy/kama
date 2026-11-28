@@ -1,0 +1,5 @@
+file @compileFor(!OS_IOS);
+// Linux's limit is a watch per directory and Windows has none, and macOS has no watcher yet (KR-393): nothing to test.
+export { run };
+
+fn uint8 run() { return 0; }

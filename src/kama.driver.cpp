@@ -15094,9 +15094,14 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
         while (!pending.empty()) {
             const std::string d = pending.back(); pending.pop_back();
             for (const std::string& n : listDir(d)) {
+                const std::string f = d + "/" + n;
                 struct stat st;
-                if (lstat((d + "/" + n).c_str(), &st) != 0) continue;
-                if (S_ISDIR(st.st_mode)) pending.push_back(d + "/" + n); else bytes += (uint64_t)st.st_size;
+#ifdef _WIN32
+                if (kama_win_is_reparse(f) || stat(osp(f).c_str(), &st) != 0) continue;
+#else
+                if (lstat(f.c_str(), &st) != 0) continue;
+#endif
+                if (S_ISDIR(st.st_mode)) pending.push_back(f); else bytes += (uint64_t)st.st_size;
             }
         }
         const int major = atoi(g_target.osVersion.c_str());

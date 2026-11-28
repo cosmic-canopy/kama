@@ -1,15 +1,9 @@
-// std::fs's Watcher on iOS (KR-281 decision 15c): kqueue listens on one open descriptor per watched entry, so a
-// directory of more files than the process may open is `TooManyWatches`, never a watch of part of it, and its message
-// names `std::process::raiseOpenFileLimit()`. kama raises no limit by itself, so the watch succeeds once the program
-// raises it, and a file the first watch never reached is heard. An app starts with a soft limit of 256 (measured on
-// the iOS 27.2 simulator); a much higher one would leave nothing to run out of, and fails here rather than passing
-// unproved. Linux's limit is a watch per directory and Windows has none, so there this claim has nothing to test.
+file @compileFor(OS_IOS);
+// The claim itself, on iOS only: there the watcher holds one descriptor per watched entry.
 import { std::fs::Watcher, std::fs::WatchEvent, std::fs::WatchError, std::fs::TempDir, std::fs::writeText,
          std::process::openFileLimit, std::process::raiseOpenFileLimit, std::path::join, std::time::monotonicNow,
          std::time::Duration };
-
-@compileFor(OS_IOS)  comptime bool BY_DESCRIPTOR = true;
-@compileFor(!OS_IOS) comptime bool BY_DESCRIPTOR = false;
+export { run };
 
 unsafe fn uint8 run() {
     uint64 soft = match (openFileLimit()) { case Ok(value: l): l.soft; case Err(error: e): { return 1; } };
@@ -43,9 +37,4 @@ unsafe fn uint8 run() {
             case Err(error: e): { return 11; }
         };
     }
-}
-
-fn uint8 main() {
-    if (!BY_DESCRIPTOR) { return 0; }
-    return run();
 }
