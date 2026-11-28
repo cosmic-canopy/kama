@@ -38,7 +38,7 @@ type resource Watched implements App {
             }
             case _: { }   // Android's focus, which comes after both
         };
-        if (this.heard > 4) { result = this.heard; quit(code: cast<uint8>(this.heard)); }
+        if (this.heard > 4) { result = this.heard; stop(code: this.heard); }
     }
 }
 
@@ -47,6 +47,10 @@ type resource Watched implements App {
 @compileFor(!ARCH_WASM32, !OS_IOS) fn bool done(uint8 code) { result = cast<int32>(code); return false; }
 @compileFor(ARCH_WASM32)            fn bool done(uint8 code) { quit(code: code); return false; }
 @compileFor(OS_IOS)                 fn bool done(uint8 code) { quit(code: code); return false; }
+
+// A wrong order ends the run at once, on every host; `quit` takes a computed status only in Windows' own type (KR-454).
+@compileFor(!OS_WINDOWS) fn void stop(int32 code) { quit(code: cast<uint8>(code)); }
+@compileFor(OS_WINDOWS)  fn void stop(int32 code) { quit(code: cast<uint32>(code)); }
 
 fn uint8 main() {
     run(app: new Watched.make(), pace: Pace::EveryRefresh);

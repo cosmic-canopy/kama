@@ -2850,6 +2850,35 @@ The results go beside `docs/benchmarks/watch-windows.tsv` and `watch-linux.tsv`.
 - iOS has no FSEvents. Its watcher is kqueue's, a directory read again to name what changed in it (KR-281 decision 15, `0.9.1037`); macOS keeps FSEvents beside it.
 - FreeBSD's kqueue backend goes with KR-227's leg.
 
+<a id="s5-quit-status"></a>
+
+### `std::app::quit` on Windows takes only its own status type (KR-454)
+
+**Found 2026-11-28** when `tests/app_ios_lifecycle.d` failed to build on CI's windows-x64 leg (`0.9.1040`):
+`quit(code: cast<uint8>(this.heard))` is refused there with *argument `code` expects `uint32`, so it cannot be given a
+`uint8`*, and builds on every other target. The fixture now writes a `@compileFor(OS_WINDOWS)` twin to call it.
+
+**What disagrees.**
+- `main` may return `uint8` on every target, and `uint32` as well on Windows. This is in SPEC's *`main` returns the
+  process's exit status* and is tested by `tests/main_status_twins`.
+- `quit` (`lib/std/app/app.kama`) is `quit(uint8)` off Windows and `quit(uint32)` on Windows. The commit that typed
+  it, `0.9.681`, says it "takes the same types" as `main`. Its comment says it "is typed as `main`'s status is".
+- So a status that `main` may return portably cannot be handed to `quit` portably.
+- A literal passes, because it is typed by its destination. That is why the corpus never hit this before: every
+  other call passes a literal or runs only on wasm or iOS.
+
+**Why it is not one line.** kama has no overloading, so one `quit` cannot take both types. The peers:
+- Zig's `std.process.exit` takes a `u8` on every target.
+- Rust's `ExitCode` is made from a `u8`.
+- Go's `os.Exit` and .NET's `Environment.Exit` take an `int`, which POSIX truncates in silence.
+
+The answers to weigh are:
+- `quit(uint8)` on every target, with Windows' 32 bits under a second name;
+- a per-platform status type that both widths convert into;
+- `uint32` everywhere, refused above 255 off Windows where the value is a constant.
+
+Each costs something different; brief it with a kama example before ruling.
+
 <a id="s5-repro-math-cr"></a>
 
 ### `reproducible-float`'s math, correctly rounded (KR-335)

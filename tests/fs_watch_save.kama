@@ -42,10 +42,16 @@ unsafe fn bool arrives(ref Watcher w, const ref string wanted, const ref string 
     }
 }
 
-// Nothing reaches the watch within `ms`: one read that hears nothing, so the watcher has looked at the directory.
-unsafe fn bool quiet(ref Watcher w, int64 ms) {
+// Nothing naming `never` reaches the watch within `ms`, read until then, so the watcher has looked at the directory. The
+// file's own last write may still echo: Windows reports its size and its time as two `Modified`, the second in a later read.
+unsafe fn bool hearsNo(ref Watcher w, const ref string never, int64 ms) {
     w.setReadDeadline(at: Optional::Some(value: monotonicNow() + Duration.fromMillis(ms: ms)));
-    return match (w.next()) { case Ok(value: e): false; case Err(error: e): true; };
+    while (true) {
+        match (w.next()) {
+            case Ok(value: e): { if (describe(e: e).contains(substring: never)) { return false; } }
+            case Err(error: e): { return true; }
+        };
+    }
 }
 
 fn uint8 main() {
@@ -68,7 +74,7 @@ fn uint8 main() {
     // `next()` makes. The temporary is no name the root hears.
     string tmp = join(path: t.path(), with: "cfg.txt.tmp");
     match (writeText(path: tmp, text: "v3")) { case Ok(value: n): { } case Err(error: e): { return 8; } };
-    if (!quiet(w: ref w, ms: 300)) { return 19; }
+    if (!hearsNo(w: ref w, never: "cfg.txt.tmp", ms: 300)) { return 19; }
     match (rename(from: tmp, to: cfg)) { case Ok(value: u): { } case Err(error: e): { return 9; } };
     if (!arrives(w: ref w, wanted: "renamed cfg.txt.tmp cfg.txt @cfg.txt", never: "")) { return 10; }
     // ... and the watch goes on hearing of the file that replaced it.

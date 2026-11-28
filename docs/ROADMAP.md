@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-454**
+**Next id: KR-455**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -45,6 +45,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 
 | id | defect | size | detail |
 |---|---|---|---|
+| KR-454 | **`std::app::quit` refuses the portable `uint8` status on Windows** — `main` returns `uint8` on every target and `uint32` too on Windows (SPEC), and `quit` was meant to take the same types (`0.9.681`), but its Windows twin takes `uint32` alone: `quit(code: x)` with a computed `uint8` compiles everywhere but Windows, where only a literal passes. kama has no overloading, so one `quit` cannot take both; the spelling wants a ruling | S | [§5](ROADMAP_DETAIL.md#s5-quit-status) |
 
 ## NOW — the next features, in build order
 
