@@ -3982,6 +3982,12 @@ private:
     ClassInfo* opaqueParamOf(const SharedIdentifier& el);   // the opaque a probe bound to a bare type param, or null
     void markValueParams(const std::string& key, const SharedIdentifier& t);   // a param the signature makes a value
     long _probeTypesWalked = 0;    // generic types given a probe instance
+    // The probe's volume, printed as `--probe-templates`' `probe-total` line (KR-451): instances it registered,
+    // registrations it asked for (a dedup hit included), and member-body scans it ran.
+    long _probeRegistered = 0, _probeRequests = 0, _probeBodyScans = 0;
+    // Set by the type half of the probe just before it registers a template's own instance, the one instance whose
+    // member bodies a probe checks, and so the one whose bodies registration scans while probing. Consumed on entry.
+    bool _probeRootNext = false;
     // THE FILE RUNG, one predicate for every position: a reference to a symbol declared in ANOTHER file
     // requires that file to have `export`ed it. See the definition for the three deliberate blind spots.
     // True when `refFile` may name `key`; `quiet` answers without reporting (checkBindingName asks it).

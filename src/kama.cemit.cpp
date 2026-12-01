@@ -16913,6 +16913,9 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
                                       _typeSubst, _comptimeSubst });
         return;
     }
+    const bool probeRoot = _probeRootNext;   // the probed template's own instance: this call's, never one it makes
+    _probeRootNext = false;
+    if (_probingTemplate) ++_probeRequests;
     const std::string tmpl = preludeKey(tmpl_);   // a compiler-written leaf names a prelude generic
     // Empty args is valid ONLY for a bare all-defaulted generic (`BitSet` == `BitSet<GlobalAllocator>`);
     // otherwise there is nothing to instantiate. Below, `args` may be null/empty (defaults fill every slot).
@@ -17181,6 +17184,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     SilentBounds _sb(_silentBounds, !boundsOk);
 
     // Register the KEY first so the transitive scan below can't recurse into this same instance.
+    if (_probingTemplate) ++_probeRegistered;
     _genericTypeInsts[mangled] = { tmpl, mangled, concrete };
     recordInstSite(mangled, tmpl, concrete, line);
     _genericTypeInstOf[mangled] = tmpl;
@@ -17338,7 +17342,14 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     // struct emitted: clang's undeclared identifier, or a false "cannot tell which `Box` to construct".
     // The discovery-time local table is saved around the walk: this runs from inside another body's scan
     // whenever that body is what first names the instance.
-    {
+    //
+    // A PROBE scans only the bodies it checks, which are the probed template's own instance's (KR-451). A probe emits no C,
+    // so no struct depends on the scan, and an instance its closure merely reaches keeps its shape and signatures but is
+    // never walked: what C++ does when it instantiates a class template's member declarations but not their
+    // definitions ([temp.inst]), and Go when it expands an instance's methods only as they are used. Scanned anyway, the
+    // bodies of `SortedMap`'s family were 0.75G of a 4.8G analysis and registered nothing the probe read.
+    if (!_probingTemplate || probeRoot) {
+        if (_probingTemplate) ++_probeBodyScans;
         ScopedStr _ts(_thisType, mangled);
         std::map<std::string, SharedIdentifier> savedLocals = _scanLocalTys;
         std::map<std::string, int64_t> savedConsts = _constLocalVals;
@@ -20339,6 +20350,11 @@ void CEmitter::checkTemplatesAsWritten()
 
     checkTypeTemplatesAsWritten();   // the other table, same walk — see the header
 
+    // The walk's VOLUME, one line, so a guard can hold it with a count that is the same on every host
+    // (tools/check-probe-volume.sh): instances registered, registrations asked for, member-body scans.
+    if (_probeReport)
+        std::fprintf(stdout, "probe-total\t%ld\t%ld\t%ld\n", _probeRegistered, _probeRequests, _probeBodyScans);
+
     _probingTemplate = false;
     probeSandboxEnd();         // every opaque type and every instance built over one goes here
     _out = savedOut;
@@ -20445,6 +20461,7 @@ void CEmitter::checkTypeTemplatesAsWritten()
             long byBefore[DK_Count];
             for (int i = 0; i < DK_Count; ++i) byBefore[i] = _probeDeferBy[i];
             const size_t collsBefore = _collections.size();
+            _probeRootNext = true;   // the one instance whose member bodies this walk checks, so the one it scans
             registerGenericTypeInst(tmpl, args);
             // A local `InlineArray<uint8>#(8)` in a member is first seen here when nothing else names that size: a template's
             // bodies are out of the whole-program scan, and this is past the pipeline's two passes that give an array its

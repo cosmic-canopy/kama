@@ -8099,6 +8099,17 @@ how it behaves.
 5. **Checking with no instance is recorded here as the direction, not filed as a row.** It is an internal
    representation, not surface, and KR-286 (the function side) is where it would start.
 
+**Ruled 2026-12-01 as recommended** (the maintainer, on the condition that it is production grade and changes neither
+functionality nor correctness, which the proofs below are for).
+- **1 built `0.9.1041`.** `boxingTemplates()` is read once the instance gate opens. Its verify switch compared it with
+  the old per-call answer on every call over the whole native suite (3,384 passed) and never fired.
+- **2 and 4 built `0.9.1042`.** A probe scans only its own template's bodies, and `probe-total` and
+  `tools/check-probe-volume.sh` hold the volume. `kama check --probe-templates` on all 3,211 fixtures matched
+  `0.9.1040` byte for byte with 1 and 2 together. The guard was proved by breaking 2: it failed with 1,058 body scans
+  for 50 probed types.
+- **What 3 starts from:** `SortedMap` alone registers 1,058 instances from 4,528 requests, and registration is now about
+  1.0G of its 4.06G.
+
 <a id="s10"></a>
 
 ## 10. Tooling / distribution (deferred)
