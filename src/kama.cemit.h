@@ -2946,6 +2946,9 @@ private:
     bool _instancesOpen = true;
     std::vector<PendingTypeInst> _pendingTypeInsts;
     void openInstances();
+    std::set<std::string> _boxingTemplates;       // templates that box a contract argument — see boxingTemplates
+    bool _boxingTemplatesBuilt = false;           // read once the gate is open; collectProgram resets it
+    const std::set<std::string>& boxingTemplates();
     void recordInstSite(const std::string& mangled, const std::string& templateKey,
                         const std::vector<SharedIdentifier>& args, int line);
     void attributeToInstSite(std::string& file, int& line, std::string& message) const;

@@ -17035,26 +17035,8 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     //
     // Decided from the TEMPLATES, not from what is registered yet: a program may name `RcWeak<Shape>` in a
     // signature before its `Rc<Shape>` exists, so "is this a weak partner" is the routing's own rule below — some
-    // `HeapOwner` template has a method returning this template — asked of the declarations directly.
-    bool boxesContract = tmpl == _weakTmpl;
-    if (!boxesContract && !_heapOwnerContract.empty()) {
-        auto ownsHeap = [&](const ClassInfo& t) {
-            for (auto& ifn : t.interfaces) if (resolveUserName(ifn, nullptr) == _heapOwnerContract) return true;
-            return false;
-        };
-        auto ti = _genericTypes.find(tmpl);
-        if (ti != _genericTypes.end() && ownsHeap(ti->second)) boxesContract = true;
-        for (auto& kv : _genericTypes) {
-            if (boxesContract) break;
-            if (kv.first == tmpl || !kv.second.copyable || !ownsHeap(kv.second)) continue;
-            for (auto& mk : kv.second.methods) {
-                const SharedIdentifier& rt = mk.second.returnType;
-                if (rt && rt->value && rt->genericArg && resolveUserName(*rt->value, rt->qualifier) == tmpl) {
-                    boxesContract = true; break;
-                }
-            }
-        }
-    }
+    // `HeapOwner` template has a method returning this template — asked of the declarations directly (boxingTemplates).
+    bool boxesContract = tmpl == _weakTmpl || boxingTemplates().count(tmpl);
     // ...and a VIEW may hold one: it is a borrow itself, and the escape check that keeps a view inside the scope
     // it was made in keeps the contract values it borrows there too. `Template<SqlParam>`, the compiler-built
     // view a typed tag receives, is the case — its holes borrow the tagged string's values for one call.
@@ -17421,6 +17403,35 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     _typeSubst = savedSubst;
     _comptimeSubst = savedComptime;
     _nsCtx = savedCtx;
+}
+
+// The templates that BOX a contract argument rather than borrow it: every `HeapOwner` (`Owned`, `Shared`, a user
+// `Box<T>`), and every template a copyable one returns (`Rc<T>.downgrade()`'s `RcWeak<T>`). Only the declarations
+// decide it, and they are all filed once the instance gate opens, so it is read once, each name resolved where its
+// template was written, as checkBounds resolves a bound. Asked per registration instead, by walking every template,
+// it was 1.0G of the 6.4G instructions of a program importing `SortedMap` (KR-451), and every generic program paid it.
+const std::set<std::string>& CEmitter::boxingTemplates()
+{
+    if (_boxingTemplatesBuilt) return _boxingTemplates;
+    _boxingTemplatesBuilt = true;
+    _boxingTemplates.clear();
+    if (_heapOwnerContract.empty()) return _boxingTemplates;
+    for (auto& kv : _genericTypes) {
+        BoundCtxScope bc(this, kv.first);
+        bool ownsHeap = false;
+        for (auto& ifn : kv.second.interfaces)
+            if (resolveUserName(ifn, nullptr) == _heapOwnerContract) { ownsHeap = true; break; }
+        if (!ownsHeap) continue;
+        _boxingTemplates.insert(kv.first);
+        if (!kv.second.copyable) continue;
+        for (auto& mk : kv.second.methods) {
+            const SharedIdentifier& rt = mk.second.returnType;
+            if (!rt || !rt->value || !rt->genericArg) continue;
+            const std::string rn = resolveUserName(*rt->value, rt->qualifier);
+            if (rn != kv.first) _boxingTemplates.insert(rn);
+        }
+    }
+    return _boxingTemplates;
 }
 
 // Build every instance asked for while the gate was closed, in the order asked, each under the context it was
@@ -50955,6 +50966,7 @@ static unsigned implementerKind(const ClassInfo& ci)
 void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnits)
 {
     _instancesOpen = false;   // until every conformance fact is filed (openInstances, below)
+    _boxingTemplatesBuilt = false;   // a fact of the declarations about to be collected
     // the prelude (Optional/Result) is collected FIRST, in the global namespace (empty scope),
     // so its generic templates register under bare names resolvable unqualified from every file.
     std::vector<SharedCompilationUnit> units;
