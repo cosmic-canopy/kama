@@ -1,8 +1,8 @@
 file @compileFor(HOSTED);
 // An application's run loop, which an operating system drives: hosted targets only (KR-341).
 import { std::concurrent::Waker, std::time::Instant };
-export { App, Lifecycle, Pace, run, setPace, requestTick, waker, quit, tickWhileSuspended, EventWait, EventWake,
-         setEventWait };
+export { App, Lifecycle, Pace, run, setPace, requestTick, waker, quit, quitWindows, tickWhileSuspended, EventWait,
+         EventWake, setEventWait };
 
 // A target-agnostic application loop: the frame loop a game or an interactive tool runs, written once for every
 // host. NATIVE: a plain loop. WEB (wasm): emscripten's main loop, which YIELDS to the browser/Node event loop
@@ -192,8 +192,13 @@ fn void tickWhileSuspended(bool on) { setAwake(on: on); }
 // Terminate the program with `code`, correctly on every host. On the web a plain libc exit() is ignored
 // while the run loop keeps the runtime alive, so this forces a true shutdown; natively it is exit(). iOS has no graceful
 // exit (Apple's QA1561), so to a shipped app's user this looks like a crash; `kama run` and the test legs read the code.
-// `code` is typed as `main`'s status is: the one byte POSIX keeps, and on Windows the 32 bits it has — so a
-// status the platform would truncate is refused where it is written, not lost at exit.
+// `code` is the one byte POSIX keeps, as `main`'s portable status is, so a status the platform would truncate is
+// refused where it is written, not lost at exit, and the same call builds on every target.
 unsafe fn void exitWith(uint32 code) { kama_app_exit(code: code); }
-@compileFor(!OS_WINDOWS) fn void quit(uint8 code)  { exitWith(code: cast<uint32>(code)); }
-@compileFor(OS_WINDOWS)  fn void quit(uint32 code) { exitWith(code: code); }
+fn void quit(uint8 code) { exitWith(code: cast<uint32>(code)); }
+
+// Windows keeps all 32 bits of a status (`ExitProcess`), as `fn uint32 main()` does there: an NTSTATUS a launcher
+// forwards from its child, or an installer's 3010. It exists only on Windows. 259 is `STILL_ACTIVE`, which
+// `GetExitCodeProcess` also reports for a process still running, so a waiter that polls rather than waits cannot
+// tell it from a live process; a waiter that has seen the process end reads it as any other status.
+@compileFor(OS_WINDOWS) fn void quitWindows(uint32 code) { exitWith(code: code); }

@@ -1,0 +1,9 @@
+file @compileFor(OS_WINDOWS);
+// Windows keeps all 32 bits of a status, so a status too wide for `quit`'s byte goes to `quitWindows`.
+import { std::app::quit, std::app::quitWindows };
+export { forward };
+
+fn void forward(uint32 child) {
+    if (child > 255) { quitWindows(code: child); }
+    quit(code: cast<uint8>(child));
+}

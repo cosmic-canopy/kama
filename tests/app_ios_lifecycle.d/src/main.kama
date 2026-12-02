@@ -48,9 +48,8 @@ type resource Watched implements App {
 @compileFor(ARCH_WASM32)            fn bool done(uint8 code) { quit(code: code); return false; }
 @compileFor(OS_IOS)                 fn bool done(uint8 code) { quit(code: code); return false; }
 
-// A wrong order ends the run at once, on every host; `quit` takes a computed status only in Windows' own type (KR-454).
-@compileFor(!OS_WINDOWS) fn void stop(int32 code) { quit(code: cast<uint8>(code)); }
-@compileFor(OS_WINDOWS)  fn void stop(int32 code) { quit(code: cast<uint32>(code)); }
+// A wrong order ends the run at once, on every host.
+fn void stop(int32 code) { quit(code: cast<uint8>(code)); }
 
 fn uint8 main() {
     run(app: new Watched.make(), pace: Pace::EveryRefresh);

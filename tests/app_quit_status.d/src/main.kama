@@ -1,0 +1,13 @@
+// `std::app::quit` takes the portable status, `uint8`, on every target, so a COMPUTED one builds and arrives on
+// Windows too: until 0.9.1044 it took `uint32` there, and refused this program on Windows alone. Windows' 32 bits
+// have their own name, `quitWindows`, which exists only on Windows, so it is imported in a file gated to Windows
+// (src/windows.kama), as `std::process::Command` is where a target cannot start a process. A launcher forwarding its
+// child's status keeps the whole NTSTATUS there. Exit 42.
+import { std::app::quit, forward };   // src/windows.kama on Windows, src/other.kama elsewhere
+
+fn uint8 main() {
+    uint8 failures = cast<uint8>(21 * 2);
+    quit(code: failures);
+    forward(child: 3221225477ui32);       // never reached; Windows would keep 0xC0000005 whole
+    return 2;
+}

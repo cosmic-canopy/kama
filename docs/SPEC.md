@@ -4316,8 +4316,15 @@ Any other return type is refused, and `fn int32 main()` names the fix: an `int32
 A literal status that does not fit is refused where it is written. <!-- xfail: main_status_literal_oob -->
 A computed one narrows explicitly: `cast<uint8>(n)` traps in every build when `n` does not fit, and `truncate<uint8>(n)` keeps its low bits on purpose. <!-- test: trap/main_status_cast -->
 Rust (`ExitCode` from a `u8`) and Zig (`fn main() u8`) put the range in the type the same way; every other language
-inherits C's `int` and the truncation. `std::process`'s `ExitStatus` is the parent's side of the same rule, and
-`std::app::quit` takes the same types.
+inherits C's `int` and the truncation. `std::process`'s `ExitStatus` is the parent's side of the same rule.
+
+`std::app::quit` ends the program early with a status in the same terms. `quit(code:)` takes the portable `uint8` on <!-- test: app_quit_status -->
+every target, so a computed status builds everywhere, and Windows' 32 bits have their own name, `quitWindows(code:)`,
+which exists only on Windows, as `fn uint32 main()` does. A launcher forwarding its child's NTSTATUS imports it in a
+file gated `file @compileFor(OS_WINDOWS);`, beside a `!OS_WINDOWS` twin, as `Command` is imported where a target cannot
+start a process. Rust has the same pair, an `ExitCode` from a `u8` and a Windows-only `from_raw(u32)`. <!-- xfail: quit_windows_off_windows -->
+259 is Windows' `STILL_ACTIVE`, which a parent polling `GetExitCodeProcess` cannot tell from a running process; it is
+documented, not refused, since a parent that has seen the process end reads it as any other status.
 
 **`main` may not be `unsafe`.** It encloses the whole program, so the marker would put every line in <!-- xfail: unsafe_main -->
 the trusted region and stop marking anything — the same shape as an `extern fn` call that needed no

@@ -1,0 +1,6 @@
+// `std::app::quitWindows` is Windows' 32-bit exit status, and exists only on Windows: every other target keeps one
+// byte, which `quit(code:)` takes everywhere. So a call to it from a function no gate confines to Windows is refused.
+// The target is pinned to Linux, so the refusal is the same on every host (a Windows host included).
+import { std::app::quitWindows };
+
+fn uint8 main() { quitWindows(code: 70000); return 0; }

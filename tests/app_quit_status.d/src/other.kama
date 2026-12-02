@@ -1,0 +1,6 @@
+file @compileFor(!OS_WINDOWS);
+// Every other target keeps one byte of a status, so `cast` traps on a wider one rather than lose its bits at exit.
+import { std::app::quit };
+export { forward };
+
+fn void forward(uint32 child) { quit(code: cast<uint8>(child)); }

@@ -1364,6 +1364,7 @@ protected_on_value_operator	protected_on_value_operator.kama:6:0 protected_on_va
 ptr_arithmetic	ptr_arithmetic.kama:5:11
 public_field_on_resource	public_field_on_resource.kama:3:0
 public_virtual	public_virtual.kama:2:0 public_virtual.kama:2:43
+quit_windows_off_windows	main.kama:4:9 main.kama:6:18
 raw_elem_const_field_hop	raw_elem_const_field_hop.kama:10:4
 raw_elem_const_write	raw_elem_const_write.kama:8:4
 raw_elem_private_field	raw_elem_private_field.kama:12:11
