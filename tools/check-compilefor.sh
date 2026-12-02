@@ -146,6 +146,28 @@ if ! grep -qF "unknown target" "$tmp/tgt.err"; then
     sed 's/^/  /' "$tmp/tgt.err" >&2
     exit 1
 fi
+# ...and the list names each target once: a project's arm that adjusts a built-in is the built-in, and was listed a
+# second time after the catalog (`…|WASM|WINDOWS|HOST|LINUX|MACOS|WASM`), while an arm of its own is listed after it.
+mkdir -p "$tmp/tl/src"
+printf 'fn uint8 main() { return 0; }\n' > "$tmp/tl/src/main.kama"
+cat > "$tmp/tl/kama.json" <<'JSON'
+{ "name": "tl", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+  "modules": { ".": { "visibility": "internal" } },
+  "select": { "TARGET": { "HOST": { "default": true }, "LINUX": {}, "WASM": {},
+                          "LINUX_ARM": { "triple": "aarch64-linux-gnu" } } } }
+JSON
+if "$KAMA" check "$tmp/tl/kama.json" --target NOSUCHTARGET >/dev/null 2>"$tmp/tl.err"; then
+    echo "check-compilefor: FAIL — an unknown target name was accepted by a project" >&2
+    exit 1
+fi
+listed=$(sed -n 's/.*(expected \([^,]*\),.*/\1/p' "$tmp/tl.err" | head -1)
+for t in HOST LINUX WASM LINUX_ARM; do
+    n=$(printf '%s\n' "$listed" | tr '|' '\n' | grep -cx "$t" || true)
+    if [ "$n" != 1 ]; then
+        echo "check-compilefor: FAIL — the unknown-target list names $t $n times, not once: $listed" >&2
+        exit 1
+    fi
+done
 
 # 4d. DERIVED FLAGS — selecting a target inserts one flag per triple component, so a gate can name the OS
 #     without the project declaring anything. `wasm32-emscripten-none` must satisfy ARCH_WASM32 and not

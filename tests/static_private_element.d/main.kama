@@ -1,0 +1,13 @@
+// A static's start, and a compile-time constant, of a type from another file whose private field holds a private
+// element type. Running that type's ctor at compile time judged its names from THIS file, so `Cell` was refused as
+// "not exported by `lib/lib.kama`" (until 0.9.1045), reported at lib.kama's line numbers under this file's name,
+// while a local of the same type built. Exit 42.
+import { lib::Grid };
+
+static Grid g_grid = Grid.make(from: 1);            // 1 + 2 + 3 + 4
+comptime Grid C_GRID = Grid.make(from: 5);           // 5 + 6 + 7 + 8
+
+fn uint8 main() {
+    Grid local = Grid.make(from: 0);                 // 0 + 1 + 2 + 3
+    return cast<uint8>(g_grid.sum() + C_GRID.sum() + local.sum());   // 10 + 26 + 6
+}

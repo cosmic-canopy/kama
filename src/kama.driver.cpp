@@ -3211,7 +3211,8 @@ static bool resolveTarget(const std::string& selRaw,
 
     std::string names;
     for (const auto& kv : builtinTargets()) names += (names.empty() ? "" : "|") + kv.first;
-    for (const auto& kv : manifestTargets)  names += "|" + kv.first;
+    for (const auto& kv : manifestTargets)   // an arm that adjusts a built-in is already named above
+        if (!builtinTargets().count(kv.first)) names += "|" + kv.first;
     err = "unknown target '" + sel + "' (expected " + names + ", or an <arch>-<os>-<abi> triple)";
     return false;
 }

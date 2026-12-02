@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-455**
+**Next id: KR-457**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -45,6 +45,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 
 | id | defect | size | detail |
 |---|---|---|---|
+| KR-455 | *The Mac's: only Apple's toolchain can prove it.* **A macOS build for the other arch ignores `MACOSX_DEPLOYMENT_TARGET`** — `--target x86_64-macos-none` on Apple Silicon hands the C compiler kama's own triple, with no `apple` vendor and no version, so zig stamps `minos 13.0` and Apple's clang the Mac's own version, whatever the variable says. A binary whose `minos` is newer than asked does not start on the older macOS, and nothing warns; the host build and kama's Swift both honour the variable. Spell macOS as iOS already is, `<arch>-apple-macos<version>` | S | [§5](ROADMAP_DETAIL.md#s5-macos-deployment) |
 
 ## NOW — the next features, in build order
 
@@ -155,6 +156,7 @@ Sized and unblocked, but not next; unordered within an arc.
 | KR-285 | **A generic's argument typed by a parameter another argument fixed** — `replace(place: ref o, with: DynamicArray.empty())` is refused ("cannot infer `T` — argument `with` is not a literal…") though `place` fixes `T` as `DynamicArray<int64>`, in plain code too; Rust's `mem::replace(&mut v, Vec::new())` infers it. Written today as `DynamicArray::<int64>.empty()` | — | [§2](ROADMAP_DETAIL.md#s2-infer-from-bound-arg) |
 | KR-286 | **The as-written probe solves a generic call inside a generic body** — in a generic nobody instantiates, an inferred inner call (`return ident(x: a)`) is never solved, so its arguments and the use of its result are checked only per instantiation; a turbofish one is solved on demand. Rust and Swift check it, the outer parameters as rigid type variables. A first cut raised false errors (2026-11-01): it needs an inference that stays silent when it cannot solve, and `this.field` typed in the probe | — | [§2](ROADMAP_DETAIL.md#s2-probe-inner-calls) |
 | KR-350 | **Prebuilt shared libraries outside an APK** — an APK carries every library its program links that the device lacks (`0.9.886`), but a native program's prebuilt library is found at run time only where the system's loader looks: nothing copies it beside the executable or records `$ORIGIN`/`@executable_path`. A library opened by name with `dlopen` is in no `DT_NEEDED` on any host. Verdict: scheduled, design first | — | [§5](ROADMAP_DETAIL.md#s5-shared-libs) |
+| KR-456 | **A workspace build of a target only some members declare** — `kama build kama_workspace.json --target MACOS_X86` hands the target to every member, and the first without that arm stops the run, so a build script names the members instead. A second arch of a built-in (a Mac app's Intel slice) is the ordinary case: a built-in that takes an arch, or a target a workspace declares once for every member. Design first | — | [§10](ROADMAP_DETAIL.md#s10-workspace-target) |
 
 ## LATER — tooling & ecosystem
 

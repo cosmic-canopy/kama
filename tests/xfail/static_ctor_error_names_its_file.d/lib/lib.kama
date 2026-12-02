@@ -1,0 +1,9 @@
+export { Grid };
+
+type value Grid {
+    InlineArray<int32>#(2) cells;
+    public ctor make(int32 at) {
+        this.cells = [0; 2];
+        this.cells[at] = 1;
+    }
+}

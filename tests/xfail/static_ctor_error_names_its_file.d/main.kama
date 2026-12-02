@@ -1,0 +1,7 @@
+// A static's start runs `Grid.make` at compile time, and the ctor writes past its array. The error is the ctor's, so
+// it names lib/lib.kama and the ctor's line; it was reported under THIS file's name at lib.kama's line numbers.
+import { lib::Grid };
+
+static Grid g_grid = Grid.make(at: 5);
+
+fn uint8 main() { return 0; }

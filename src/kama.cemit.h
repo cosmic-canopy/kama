@@ -4653,7 +4653,14 @@ private:
     bool ctEvalTo(SharedExpression e, CTEnv& env, const std::string& dest, CTValue& out);
     std::string ctParamDest(SharedParameterList params, const std::string& name, const ClassInfo* owner,
                             const NsCtx* declared);
-    void ctEnterOwner(const ClassInfo& ci);      // run as `ci`: its scope, and an instance's type arguments bound
+    // Run as `ci` for a dynamic extent: its scope, an instance's type arguments bound, and its FILE, both the one a
+    // visibility check judges a reference from (`_refUnit`) and the one a diagnostic names (`_collectingUnitPath`).
+    // All four are restored on exit.
+    struct CtOwnerScope {
+        CEmitter& e; NsCtx ns; std::map<std::string, SharedIdentifier> subst; const CompilationUnit* ref; std::string unit;
+        CtOwnerScope(CEmitter& em, const ClassInfo& ci);
+        ~CtOwnerScope();
+    };
     std::string ctGenericInstance(MemberAccessNode* ma, const std::string& tmpl, InvocationNode* inv);
     bool ctEvalCallExpr(InvocationNode* inv, CTEnv& env, CTValue& out);   // a member / ctor call through `.`
     bool ctStaticMember(const std::string& owner, const std::string& name, const std::string& shown,

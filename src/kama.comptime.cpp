@@ -1525,13 +1525,25 @@ bool CEmitter::ctEvalTo(SharedExpression e, CTEnv& env, const std::string& dest,
 }
 
 // Run as `ci`: its scope and file, and for a generic INSTANCE its type arguments bound — `T` in `Box<int32>`'s body
-// is `int32` — exactly as the emitter emits an instance's members (installOwnerScope). The caller restores both.
-void CEmitter::ctEnterOwner(const ClassInfo& ci)
+// is `int32` — exactly as the emitter emits an instance's members (installOwnerScope). The file is the one the
+// member was written in for the visibility check and for a diagnostic's location too: a `static` in another file
+// that runs this type's ctor judged the ctor's names from the static's file, so a private field's private element
+// type was refused as not exported, and at the type's line numbers under the static's file name.
+CEmitter::CtOwnerScope::CtOwnerScope(CEmitter& em, const ClassInfo& ci)
+    : e(em), ns(em._nsCtx), subst(em._typeSubst), ref(em._refUnit), unit(em._collectingUnitPath)
 {
-    _nsCtx = NsCtx{}; _nsCtx.scope = ci.scope; _nsCtx.usings = ci.usings; _nsCtx.symbolAliases = ci.symbolAliases;
-    restoreFileRung(_nsCtx, ci.declFile);
-    _typeSubst.clear();
-    installOwnerScope(ci.name);
+    e._nsCtx = NsCtx{}; e._nsCtx.scope = ci.scope; e._nsCtx.usings = ci.usings; e._nsCtx.symbolAliases = ci.symbolAliases;
+    e.restoreFileRung(e._nsCtx, ci.declFile);
+    e._typeSubst.clear();
+    e.installOwnerScope(ci.name);
+    // A compiler-owned type has no user unit, and a null one judges nothing, as a std template's body is walked.
+    e._refUnit = e.unitOfDecl(ci.node ? static_cast<const ASTNode*>(ci.node) : ci.enumNode);
+    if (!ci.declFile.empty()) e._collectingUnitPath = ci.declFile;
+}
+
+CEmitter::CtOwnerScope::~CtOwnerScope()
+{
+    e._nsCtx = ns; e._typeSubst = subst; e._refUnit = ref; e._collectingUnitPath = unit;
 }
 
 // The destination parameter `name` of `params` gives its argument, read where the parameter was written: `owner`'s
@@ -1541,9 +1553,9 @@ std::string CEmitter::ctParamDest(SharedParameterList params, const std::string&
 {
     if (params) for (auto& p : *params) {
         if (!p || !p->identifier || !p->identifier->value || *p->identifier->value != name) continue;
+        if (owner) { CtOwnerScope as(*this, *owner); return ctDest(p->type); }
         NsCtx ns = _nsCtx; auto subst = _typeSubst; std::string unit = _collectingUnitPath;
-        if (owner) ctEnterOwner(*owner);
-        else if (declared) { _nsCtx = *declared; if (!declared->unitPath.empty()) _collectingUnitPath = declared->unitPath; }
+        if (declared) { _nsCtx = *declared; if (!declared->unitPath.empty()) _collectingUnitPath = declared->unitPath; }
         const std::string d = ctDest(p->type);
         _nsCtx = ns; _typeSubst = subst; _collectingUnitPath = unit;
         return d;
@@ -1606,13 +1618,15 @@ bool CEmitter::ctFillFields(ClassInfo& ci, CTValue& self, int line)
         CTValue fv;
         if (ci.fields[i].initializer) {
             std::string savedOwner = _ctCurrentOwner; _ctCurrentOwner = ci.name;
-            NsCtx savedNs = _nsCtx; auto savedSubst = _typeSubst;
-            ctEnterOwner(ci);
-            CTEnv fenv;
-            const CTValue& slot = self.elems[i];
-            bool ok = ctEvalTo(ci.fields[i].initializer, fenv,
-                               slot.isStruct || slot.isVariant || slot.isFnRef ? slot.structClass : std::string(), fv);
-            _nsCtx = savedNs; _typeSubst = savedSubst; _ctCurrentOwner = savedOwner;
+            bool ok;
+            {
+                CtOwnerScope as(*this, ci);
+                CTEnv fenv;
+                const CTValue& slot = self.elems[i];
+                ok = ctEvalTo(ci.fields[i].initializer, fenv,
+                              slot.isStruct || slot.isVariant || slot.isFnRef ? slot.structClass : std::string(), fv);
+            }
+            _ctCurrentOwner = savedOwner;
             if (!ok) return false;
         } else if (self.elems[i].isArray) {
             // A fixed array's elements, read off the field's own shape: a module constant folds before the array's
@@ -1676,21 +1690,22 @@ bool CEmitter::ctStructProto(const std::string& cls, CTValue& proto, std::string
         CTValue fv;
         // A field's type is read where the TYPE was declared, as `fieldCType` reads it: a static of std's `Mat3` in a
         // file that never imports `Vec3` still holds `Mat3`'s `InlineArray<Vec3>#(3)`.
-        NsCtx savedNs = _nsCtx; auto savedSubst = _typeSubst;
-        ctEnterOwner(ci);
-        bool ok = ctTypeInfo(f.type, fv);
-        if (!ok) {
-            CTValue ep; int64_t n = 0; std::string ec;
-            if (ctArrayInfo(f.type, ep, n, ec)) {
-                fv = CTValue{}; fv.isArray = true; fv.elemCType = ec;
-                CTValue z = ep; z.i = 0; z.f = 0.0; fv.elems.assign((size_t)n, z);
-                ok = true;
+        bool ok;
+        {
+            CtOwnerScope as(*this, ci);
+            ok = ctTypeInfo(f.type, fv);
+            if (!ok) {
+                CTValue ep; int64_t n = 0; std::string ec;
+                if (ctArrayInfo(f.type, ep, n, ec)) {
+                    fv = CTValue{}; fv.isArray = true; fv.elemCType = ec;
+                    CTValue z = ep; z.i = 0; z.f = 0.0; fv.elems.assign((size_t)n, z);
+                    ok = true;
+                }
             }
+            // A generic field's instance (`Optional<int32>`), made here if nothing has named it yet: module constants
+            // fold before the emitter reaches the code that would.
+            if (!ok && f.type && (f.type->genericArgs || f.type->genericArg)) (void)ctDest(f.type);
         }
-        // A generic field's instance (`Optional<int32>`), made here if nothing has named it yet: module constants fold
-        // before the emitter reaches the code that would.
-        if (!ok && f.type && (f.type->genericArgs || f.type->genericArg)) (void)ctDest(f.type);
-        _nsCtx = savedNs; _typeSubst = savedSubst;
         if (!ok) {
             const std::string fct = fieldCType(ci.name, f);   // resolved where the TYPE was declared
             auto fc = _classes.find(fct);
@@ -1777,20 +1792,23 @@ bool CEmitter::ctRunMember(ClassInfo& ci, std::vector<CTArg> bound, SharedStatem
     if (++_ctDepth > CT_MAX_DEPTH) { _ctDepth--; return ctFail("comptime evaluation recursion too deep", line); }
     std::string savedOwner = _ctCurrentOwner; _ctCurrentOwner = ci.name;
     std::string savedRunning = _ctRunning; _ctRunning = what;
-    NsCtx savedNs = _nsCtx; auto savedSubst = _typeSubst; std::string savedRet = _ctReturnDest;
-    ctEnterOwner(ci);
-    _ctReturnDest = retType ? ctDest(retType) : ci.name;   // a ctor's `return` hands back its own type
+    std::string savedRet = _ctReturnDest;
     CTEnv env;
-    for (auto& b : bound) {
-        CTValue proto;
-        if (b.type && ctValueProto(b.type, proto)) ctCoerceTo(proto, b.value);
-        env.vars[b.name] = b.value;
-    }
-    if (self) env.vars["this"] = *self;
     CTValue ret;
-    CTFlow f = ctEvalStmt(body, env, ret);
+    CTFlow f;
+    {
+        CtOwnerScope as(*this, ci);
+        _ctReturnDest = retType ? ctDest(retType) : ci.name;   // a ctor's `return` hands back its own type
+        for (auto& b : bound) {
+            CTValue proto;
+            if (b.type && ctValueProto(b.type, proto)) ctCoerceTo(proto, b.value);
+            env.vars[b.name] = b.value;
+        }
+        if (self) env.vars["this"] = *self;
+        f = ctEvalStmt(body, env, ret);
+    }
     _ctDepth--;
-    _nsCtx = savedNs; _typeSubst = savedSubst; _ctReturnDest = savedRet;
+    _ctReturnDest = savedRet;
     _ctCurrentOwner = savedOwner;
     _ctRunning = savedRunning;
     if (f == CTFlow::Fail) return false;
@@ -2048,10 +2066,8 @@ bool CEmitter::ctStructOperator(int token, const CTValue& lv, const CTValue* rv,
     // parameter takes a scalar.
     auto accepts = [&](ClassInfo& owner, SharedIdentifier pt, const CTValue& v) -> bool {
         if (!pt) return false;
-        NsCtx saved = _nsCtx; auto savedSubst = _typeSubst;
-        ctEnterOwner(owner);
-        const std::string pc = (pt->value && *pt->value == "This") ? owner.name : cType(pt);
-        _nsCtx = saved; _typeSubst = savedSubst;
+        std::string pc;
+        { CtOwnerScope as(*this, owner); pc = (pt->value && *pt->value == "This") ? owner.name : cType(pt); }
         if (v.isStruct) return pc == v.structClass;
         return !_classes.count(pc) || _classes[pc].isScalarEnum();   // a scalar operand takes a scalar parameter
     };
