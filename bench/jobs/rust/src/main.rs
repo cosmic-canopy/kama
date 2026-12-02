@@ -2,7 +2,8 @@
 // work reaches the pool, since Rayon's own cost depends on it:
 //   outside  `install` from a thread that is not a worker, as a frame loop on the main thread is: the caller only waits
 //   inside   the whole loop already on a worker, so the caller takes work too: Rayon's best case
-//   scope    `scope` with one `spawn` per chunk, on a worker: tasks rather than splitting, what `spawn job` would be
+//   scope    `scope` with one `spawn` per chunk, on a worker: tasks rather than splitting, what `spawn job` is
+//   join     `join` nested over three chunks, on a worker (BENCH_WORKERS=3): the other way Rayon writes three tasks
 // BENCH_CALLERS=2 runs the loop on two threads at once; BENCH_BLOCKERS=b adds a thread handing out b chunks that each sleep
 // BENCH_BLOCK_MS in the OS, from outside the pool, until the caller is done.
 use rayon::prelude::*;
@@ -55,6 +56,11 @@ fn barrier(pool: &rayon::ThreadPool, how: &str, xs: &mut [u32], k: usize, rounds
                 s.spawn(move |_| each(c, rounds));
             }
         }),
+        "join" => {
+            let (a, rest) = xs.split_at_mut(chunk);
+            let (b, c) = rest.split_at_mut(chunk);
+            rayon::join(|| each(a, rounds), || rayon::join(|| each(b, rounds), || each(c, rounds)));
+        }
         _ => xs.par_chunks_mut(chunk).for_each(|c| each(c, rounds)),
     }
 }

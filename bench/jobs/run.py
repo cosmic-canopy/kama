@@ -2,16 +2,19 @@
 """run.py — build every arm of KR-3's pool benchmark and run them INTERLEAVED, one line per run into <out.tsv>.
 
 Usage: bench/jobs/run.py <out.tsv> [rounds]     then: bench/jobs/summarize.py <out.tsv>
-       SHAPES="tight frame phase-100us phase-1ms nested nested-serial long two blocked"   narrows the shapes (pool.c's arms also
+       SHAPES="tight frame phase-100us phase-1ms tasks-100us tasks-1ms nested nested-serial long two blocked"
+                                     narrows the shapes (pool.c's arms also
                                      take nested-blocked, fib(34) beside a caller whose chunks sleep in the OS, and nested-two,
                                      two callers each running fib(34) at once: KR-363's); phase-* is `frame` carrying that
-                                     much work at k=1, and `long` is `tight` carrying about a second a call (ROUNDS_1S). `two` is
+                                     much work at k=1, `tasks-*` the same phases as three tasks in one scope (k=3; the arms that
+                                     write tasks join it: kama-job, rayon-join, omp-task), and `long` is `tight` carrying about a second a call (ROUNDS_1S). `two` is
                                      phase-100us on two callers at once, sharing one pool; `blocked` is phase-100us beside a
                                      caller whose hand-outs of one chunk per pool thread each sleep BLOCK_MS (2) in the OS.
        WORKERS="1 2 4 10 16"         narrows the chunks a hand-out makes. A pool has the core count's threads whatever k is, as a real
                                      one is sized for the machine rather than for one hand-out, so k above that is more chunks than
                                      threads; `parallel_for` starts k threads, which is what it costs today.
        KAMA_BASE=<compiler>          adds `kama-base`: jobs.kama built by that compiler, to A/B a change to the pool.
+       KAMA_BASE_JOBS=<file>         the jobs.kama `kama-base` builds, when this one uses a form that compiler predates.
        SLOTS="kama pool-sleep ..."   narrows the arms. `kama` runs twice, the second as `kama#2`: its gap to itself is the noise
                                      floor. `kama-thread` is the same loop stating `stack:`, which keeps a thread per chunk: what
                                      `parallel_for` cost before the pool. An arm whose toolchain is missing is left out with a line
@@ -61,8 +64,10 @@ arms = {}
 subprocess.check_call([kama, "build", f"{here}/jobs.kama", "-o", f"{tmp}/kama", "--release"], stdout=subprocess.DEVNULL)
 arms["kama"] = ("kama", {})
 arms["kama-thread"] = ("kama", {"BENCH_THREAD": "1"})
+arms["kama-job"] = ("kama", {"BENCH_FORM": "job"})   # `spawn job`: three jobs in a scope, and nested's fork
 if os.environ.get("KAMA_BASE"):   # the same loop built by another compiler, for an A/B of a change to the pool: arm `kama-base`
-    subprocess.check_call([os.environ["KAMA_BASE"], "build", f"{here}/jobs.kama", "-o", f"{tmp}/kama-base", "--release"],
+    # KAMA_BASE_JOBS: the base's own jobs.kama, when this one uses a form the base compiler predates
+    subprocess.check_call([os.environ["KAMA_BASE"], "build", os.environ.get("KAMA_BASE_JOBS", f"{here}/jobs.kama"), "-o", f"{tmp}/kama-base", "--release"],
                           stdout=subprocess.DEVNULL)
     arms["kama-base"] = ("kama-base", {})
 
@@ -107,7 +112,7 @@ if shutil.which("cargo"):
     if subprocess.call(["cargo", "build", "--release", "--offline", "-q"], cwd=f"{here}/rust", env=env, stderr=subprocess.DEVNULL):
         subprocess.check_call(["cargo", "build", "--release", "-q"], cwd=f"{here}/rust", env=env)
     shutil.copy(f"{target}/release/jobs{exe}", f"{tmp}/rayon{exe}")
-    for how in ("outside", "inside", "scope"):
+    for how in ("outside", "inside", "scope", "join"):
         arms[f"rayon-{how}"] = ("rayon", {"BENCH_RAYON": how})
 else:
     print("run.py: no Rayon arm (no cargo here)", file=sys.stderr)
@@ -115,6 +120,7 @@ else:
 if subprocess.call(["sh", "-c", f"echo 'int main(void){{return 0;}}' | gcc -x c -fopenmp - -o {tmp}/probe 2>/dev/null"]) == 0:
     subprocess.check_call(["gcc", "-O3", "-fopenmp", f"{here}/omp.c", "-o", f"{tmp}/omp"])
     arms["omp"] = ("omp", {})
+    arms["omp-task"] = ("omp", {"BENCH_OMP": "task"})
 else:
     print("run.py: no OpenMP arm (no gcc -fopenmp here)", file=sys.stderr)
 
@@ -125,11 +131,12 @@ else:
     print("run.py: no Go arm (no go here)", file=sys.stderr)
 
 # The nested shape needs a form that forks inside a fork, which only these have. `kama-thread` would start a thread per fork.
-nestable = {"kama", "kama-base", "pool-sleep", "pool-50us", "pool-tree", "pool-2ms", "pool-any", "rayon-outside", "pool-caller", "pool-A",
+taskOnly = {"kama-job", "rayon-join", "omp-task"}   # written as tasks, three of them: no other shape has a k they mean
+nestable = {"kama", "kama-base", "kama-job", "pool-sleep", "pool-50us", "pool-tree", "pool-2ms", "pool-any", "rayon-outside", "pool-caller", "pool-A",
             "pool-Atree", "pool-Crun", "pool-Ccaller", "pool-Iso",
             "pool-IsoAll", "pool-IsoParks", "pool-IsoW", "pool-IsoWP"}
-default = ["kama", "kama#2", "kama-thread", "pool-sleep", "pool-50us", "pool-tree", "pool-2ms", "rayon-outside", "rayon-inside",
-           "rayon-scope", "omp", "go"]
+default = ["kama", "kama#2", "kama-job", "kama-job#2", "kama-thread", "pool-sleep", "pool-50us", "pool-tree", "pool-2ms", "rayon-outside", "rayon-inside",
+           "rayon-scope", "rayon-join", "omp", "omp-task", "go"]
 slots = []
 for s in os.environ.get("SLOTS", " ".join(default)).split():
     if s.split("#")[0] in arms:
@@ -137,7 +144,7 @@ for s in os.environ.get("SLOTS", " ".join(default)).split():
     elif "SLOTS" in os.environ:
         print(f"run.py: no {s} here", file=sys.stderr)
 
-shapes = os.environ.get("SHAPES", "tight frame phase-100us phase-1ms nested nested-serial long two blocked").split()
+shapes = os.environ.get("SHAPES", "tight frame phase-100us phase-1ms tasks-100us tasks-1ms nested nested-serial long two blocked").split()
 workers = [int(w) for w in os.environ.get("WORKERS", "1 2 4 10 16").split()]
 # Rounds per element for a phase of that size at k=1 on the M4's performance cores: `ROUNDS_100US` and `ROUNDS_1MS` recalibrate
 # for another machine. 1,024 elements, as the tight shape has.
@@ -158,6 +165,9 @@ for shape in shapes:
     if shape == "nested-blocked":   # 40 runs of fib(34) beside a caller whose two chunks at a time sleep BLOCK_MS: pool.c only
         more = {"BENCH_BLOCKERS": "2", "BENCH_BLOCK_MS": os.environ.get("BLOCK_MS", "2")}
         configs.append(("nested", ncpu, 40, 34, 0, "nested-blocked", more))
+        continue
+    if shape in ("tasks-100us", "tasks-1ms"):
+        configs.append(("frame", 3, 720, 1024, phase_rounds[shape.replace("tasks", "phase")], shape, {}))
         continue
     for w in workers:
         if shape in phase_rounds:
@@ -210,6 +220,8 @@ with open(out, "w") as f:
             k = (r - 1) % len(slots)
             for slot in slots[k:] + slots[:k]:
                 if config[0] == "nested" and slot.split("#")[0] not in nestable:
+                    continue
+                if slot.split("#")[0] in taskOnly and config[0] != "nested" and not config[5].startswith("tasks-"):
                     continue
                 if config[5] in ("nested-blocked", "nested-two") and not slot.startswith("pool"):
                     continue

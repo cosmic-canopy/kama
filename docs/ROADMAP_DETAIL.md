@@ -6278,12 +6278,98 @@ arena-backed store, as `spawn` does.
 3. **The gate.** A `tasks` shape in `bench/jobs`: the brief's three tasks in one scope at the two phase sizes, kama's `spawn job` against Rayon's
    `scope` and `join`, OpenMP's `task`, Go's goroutines with a `WaitGroup`, and kama's own `parallel_for` at `chunks: 3`, interleaved, on the M4
    and Linux arm64. `parallel_for`'s own numbers must not move. Windows reruns it on the Windows box.
-4. **Decision 17's views.** The split's spelling is briefed for a ruling first; then a view parameter on a scope child of every `spawn` form.
+   **Measured 2026-12-02 on `0.9.1049`** (`docs/benchmarks/jobs-tasks-{m4,linux}.tsv`; shapes `tasks-100us` and `tasks-1ms` in `run.py`, the arms
+   `kama-job`, `rayon-join` and `omp-task` new). The M4 (10 cores), 7 rounds interleaved, 532 runs; Linux arm64 (the bench VM, 6 vCPUs, not
+   nested), 5 rounds, 180 runs; 0 checksum disagreements. Mean µs a scope, the median over rounds, and each arm against `parallel_for` paired
+   by round, with kama's own second run as the noise floor:
+
+   | | M4, 100 µs | M4, 1 ms | Linux, 100 µs | Linux, 1 ms |
+   |---|---|---|---|---|
+   | `parallel_for`, `chunks: 3` | 88.9 | 546.8 | 85.4 | 591.9 |
+   | its second run | 1.024 | 0.999 | 0.974 (0.81–1.05) | 0.999 |
+   | **`spawn job`, three in a scope** | **1.017** | **1.010** | **1.000** (0.72–1.26) | **1.006** |
+   | `pool.c`, the prototype | 0.989 | 0.995 | 0.753 (0.68–1.08) | 1.001 |
+   | Rayon `scope` / `join` | 1.065 / 1.060 | 1.010 / 1.039 | 1.427 / 1.417 | 0.993 / 1.030 |
+   | OpenMP `for` / `task` | — | — | 1.296 / 0.950 | 0.991 / 0.969 |
+   | Go, a `WaitGroup` | — | — | 1.115 | 1.109 |
+
+   - **`spawn job` costs what `parallel_for` does** for the same three parts, inside kama's own noise on both machines. Posting each child alone
+     (R1's cost) shows nothing at three children.
+   - **`parallel_for` did not move:** 0.9.1044's build of it (`kama-base`, `KAMA_BASE_JOBS`) is 0.908–1.052 against it on the M4 across every phase
+     and width, where kama against itself is 0.955–1.024.
+   - **Recursion** (fib(36) forked down to fib(10), from outside the pool): `spawn job` 0.68–0.72 of `parallel_for`'s two-chunk fork on the M4 and
+     0.979 on Linux. The M4's rows are too noisy to read further: kama against itself spans 0.61–1.88 there. Rayon leads by about 1.2 times on
+     Linux and 1.35 on the M4, which is KR-363's gap, unchanged. A tree of its own per posted child did not show as a cost here.
+   - **Not explained, and owed a rerun:** on Linux at 100 µs the C prototype leads both kama forms alike (0.753, over a spread of 0.68–1.08), where
+     the M4 shows none and step 2's gate had kama level with it at 4 chunks. One run in a VM; rerun on bare metal before a row is filed.
+   - Go's and OpenMP's arms run on Linux only: Apple's clang has no OpenMP, and `bench/jobs/go` uses `syscall.Nanosleep`, which Darwin lacks.
+4. **Decision 17's views.** The split's spelling is briefed for a ruling first (*Decision 17's split*, below, 2026-12-02); then a view parameter on a scope child of every `spawn` form.
 5. **Decision 8's `stack:`,** for `spawn job` and `parallel_for`, on a pool thread through `kama_fiber_switch`. `bench/jobs`' `BENCH_THREAD`
    arm (`run.py:63`) uses the clause to mean a thread a chunk, so its meaning is restated then.
 
 Precedent, named in the 2026-11-28 session and not re-read for this map: Rayon's `scope`, TBB's `task_group`, OpenMP's `task`, Cilk's
 `cilk_spawn`, Go and Swift's `TaskGroup` start at the spawn; only the batch calls (Rayon's `join`, .NET's `Parallel.Invoke`) take every child at once.
+
+#### Decision 17's split: which spelling, briefed 2026-12-02, rulings owed
+
+Decision 17 (ruled 2026-11-05) lets a view go to a scope child and gives a safe split that makes two. It left the split's spelling to this
+brief. The program it is for, today refused at the `spawn job` line (`xfail/spawn_job_view`):
+
+```kama fragment
+fn void sortPar(View<int32> v) {
+    if (v.length() < 4096) { sortUnstable(v: v); return; }
+    isize m = partition(v: v);
+    match (v.splitAt(at: m)) {                                   // the recommended spelling, S1
+        case At(before: l, after: r): {
+            scope { spawn job sortPar(v: l); sortPar(v: r); }    // one half handed out, the other run here
+        }
+    };
+}
+```
+
+**Two corrections to decision 17's text, from probing 0.9.1049.** `View.slice` is an `unsafe fn` in its body only; safe code calls it, and two
+overlapping `slice`s of one view pass to one call today (`both(a: v.slice(…), b: v.slice(…))` builds and runs), which one thread may do. So what
+is missing is not a safe way to make two views but a way for the compiler to know they are **disjoint** when they go to two threads. And
+"`borrow v.before(at: m) as l, v.after(at: m) as r`" breaks two window rules, not one: a mint takes no arguments, and one storage takes one
+name. It also writes `m` twice, so two different values of it would overlap.
+
+| | what makes two parts | why the two cannot overlap |
+|---|---|---|
+| Rust | `split_at_mut(mid)`, a pair | an `unsafe` body behind a safe signature |
+| C++ | `span.first(m)`, `span.subspan(m)` | nothing checks |
+| C# | `Span.Slice` | nothing checks |
+| Zig | `s[0..m]`, `s[m..]` | nothing checks |
+
+(Recalled, not re-read for this brief. Rayon's `join` over `split_at_mut` is the shape this decision copies.)
+
+**S1 (recommended): a method that answers both halves, taken apart by `match`.** `View<T>.splitAt(at:)` and `ConstView<T>.splitAt(at:)` answer
+an enum of two views, `At(before:, after:)`, as `TcpStream.split` answers `Halves(reader:, writer:)`. It traps past the end, as `slice` does.
+*Probed:* an enum whose payloads are two views, returned and matched, builds and recurses today, so it needs no grammar and no window rule.
+What the compiler learns is that the payloads of **this** std type are disjoint, by the type's identity, as it knows `Atomic`.
+**Sacrifice:** one `match` and one indent per split, and a trusted std type, where a program's own split of its own view cannot be told so.
+
+**S2: `borrow v.splitAt(at: m) as l, r { … }`.** A window that mints two names from one host. **Sacrifice:** a grammar change (four artifacts and the
+pins) for a form the `match` already spells, and a third kind of `borrow` host.
+
+**S3: a view of two views with accessors** (`Halves<int32> h = v.splitAt(at: m); … h.before() … h.after()`). *Probed:* it runs today; a view's
+fields are always private, so each half is a call. **Sacrifice:** the same trust in a std type, and a call's result is no place, so the
+prefix rule has nothing to name; the compiler would have to know the two methods.
+
+**S4: an attribute any enum of views may carry** (`@disjoint`), so a package's own split counts. It is S1 with the trust written down, and an
+`unsafe` claim. **Verdict: not now;** S1's type can become the first to carry it. It is a surface item, so it wants a row if S1 is ruled.
+
+**The rules either way, each one a child's, not a new kind.**
+1. A view argument of a scope child is allowed for every `spawn` form, its element `Sendable`; a held child takes none, as it takes no `ref`.
+2. Two children's views are disjoint when their hosts are disjoint places, or when they are the two halves of one split. Two `ConstView`s share.
+3. While a child holds a view, the scope's body may not use that view, the view it was split from, or their host, until the brace; the other
+   half stays usable. This is `parallel_for`'s "reach it only through the element" (`emitParallelFor`), whose alias walk it reuses.
+4. A view made by `slice` inside a window carries its window's host and nothing finer, so two slices of one view never go to two children.
+
+**GOALS.** #1: the split is std code and the proof the compiler's, as the pool's is. #3: nothing shared is new. #4: one way to make two views, the
+way std already takes one value apart. #5: the split is written at the place it happens, with its index.
+
+**Decisions owed.** 17a: S1, S2 or S3. 17b: the enum's and variant's names (`SplitView<T>` and `At`, or others). 17c: whether `ConstView` gets `splitAt`
+in the same commit (recommended: yes, the read half of one method).
 
 <a id="s6-chunk-on-fiber"></a>
 

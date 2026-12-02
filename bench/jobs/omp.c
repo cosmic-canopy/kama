@@ -1,7 +1,8 @@
 // omp.c — the OpenMP arm of KR-3's pool benchmark, with gcc's libgomp: a team that stays alive between regions, which is the
 // fastest barrier in common use, and what its workers burn to be that fast (OMP_WAIT_POLICY, GOMP_SPINCOUNT). The shapes and
 // the usage are jobs.kama's. Built only where the compiler has OpenMP: Apple's clang does not, so this arm runs in the Linux
-// image. BENCH_CALLERS=2 runs the loop on two threads, each of which libgomp gives a team of its own; BENCH_BLOCKERS=b adds a
+// image. BENCH_OMP=task makes a chunk an `omp task` in one team's `single` rather than an iteration of `omp for`: tasks that
+// differ, what `spawn job` is. BENCH_CALLERS=2 runs the loop on two threads, each of which libgomp gives a team of its own; BENCH_BLOCKERS=b adds a
 // thread whose regions of b iterations each sleep BENCH_BLOCK_MS in the OS, until the caller is done.
 #include <pthread.h>
 #include <stdatomic.h>
@@ -24,10 +25,19 @@ static int cmp64(const void* a, const void* b) {
 
 // One caller: `calls` barriers over its own `xs`, each one's time in `t`.
 typedef struct { uint32_t* xs; int64_t* t; int calls, elems, workers, rounds, frame; int64_t slot; } drive_arg;
+static void part(uint32_t* xs, int from, int to, int rounds) {
+    for (int i = from; i < to; ++i) {
+        uint32_t x = xs[i] + 1u;
+        for (int r = 0; r < rounds; ++r) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; }
+        xs[i] = x;
+    }
+}
 static void* drive(void* p) {
     drive_arg* a = (drive_arg*)p;
     uint32_t* xs = a->xs;
     int elems = a->elems, rounds = a->rounds;
+    const char* how = getenv("BENCH_OMP");
+    const int tasks = how && !strcmp(how, "task");
     // libgomp starts a caller's team at its first region, so one runs before the clock does, as pool.c's `pool_start` does.
 #pragma omp parallel num_threads(a->workers)
     { }
@@ -35,11 +45,21 @@ static void* drive(void* p) {
     for (int c = 0; c < a->calls; ++c) {
         if (a->frame) { next += a->slot; while (now_ns() < next) { } }
         int64_t t0 = now_ns();
+        if (tasks) {
+            const int each = (elems + a->workers - 1) / a->workers;
+#pragma omp parallel num_threads(a->workers)
+#pragma omp single
+            for (int from = 0; from < elems; from += each) {
+#pragma omp task firstprivate(from)
+                part(xs, from, from + each < elems ? from + each : elems, rounds);
+            }
+        } else {
 #pragma omp parallel for num_threads(a->workers) schedule(static)
-        for (int i = 0; i < elems; ++i) {
-            uint32_t x = xs[i] + 1u;
-            for (int r = 0; r < rounds; ++r) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; }
-            xs[i] = x;
+            for (int i = 0; i < elems; ++i) {
+                uint32_t x = xs[i] + 1u;
+                for (int r = 0; r < rounds; ++r) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; }
+                xs[i] = x;
+            }
         }
         a->t[c] = now_ns() - t0;
     }

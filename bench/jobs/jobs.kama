@@ -16,6 +16,9 @@
 //                     until the caller is done: pool threads held by a wait on the OS, as a read that blocks holds one. The
 //                     row is the caller's.
 //   BENCH_THREAD=1    the loop states `stack:`, which keeps a thread per chunk: what a `parallel_for` cost before the pool.
+// and one reshapes tight, frame and nested:
+//   BENCH_FORM=job    the hand-out is `spawn job`: three jobs in one scope, whatever BENCH_WORKERS is, over the thirds a
+//                     `parallel_for` of three chunks takes; in nested, a fork hands one half out and runs the other itself.
 //
 // Usage: BENCH_SHAPE=tight|frame|nested BENCH_WORKERS=<k> BENCH_CALLS=<n> BENCH_ELEMS=<n> BENCH_ROUNDS=<n> ./jobs
 // Prints one TSV row: shape, workers, calls, elems, total ns in the barriers, p50 ns, p99 ns, checksum.
@@ -93,6 +96,29 @@ fn void block(const ref DynamicArray<uint32> held, ref Atomic<bool> done, int64 
     }
 }
 
+fn void part(ref DynamicArray<uint32> xs, int32 rounds) {
+    foreach (ref uint32 e in xs) { step(e: ref e, rounds: rounds); }
+}
+// `drive`, as three jobs in one scope, each over a third of the elements.
+fn void driveJobs(ref DynamicArray<uint32> a, ref DynamicArray<uint32> b, ref DynamicArray<uint32> c, ref DynamicArray<int64> t, Loop l) {
+    int32 rounds = l.rounds;
+    Instant start = monotonicNow();
+    int64 next = 0i64;
+    for (int32 k = 0; k < l.calls; k = k + 1) {
+        if (l.frame) {
+            next = next + l.slot;
+            while (monotonicNow().since(earlier: start).asNanos() < next) { }
+        }
+        Instant t0 = monotonicNow();
+        scope {
+            spawn job part(xs: ref a, rounds: rounds);
+            spawn job part(xs: ref b, rounds: rounds);
+            spawn job part(xs: ref c, rounds: rounds);
+        }
+        t.add(item: monotonicNow().since(earlier: t0).asNanos());
+    }
+}
+
 fn int64 fibSeq(int32 n) {
     if (n < 2) { return cast<int64>(n); }
     return fibSeq(n: n - 1) + fibSeq(n: n - 2);
@@ -103,6 +129,17 @@ fn int64 fib(int32 n, int32 leaf) {
     InlineArray<int64>#(2) r = [cast<int64>(n - 1), cast<int64>(n - 2)];
     parallel_for (ref int64 e in r, chunks: 2) { e = fib(n: cast<int32>(e), leaf: leaf); }
     return r[0] + r[1];
+}
+
+// The same, each fork one job and one call: the shape a recursion on `spawn job` takes.
+fn void fibJob(int32 n, int32 leaf, ref int64 to) {
+    if (n < leaf) { to = fibSeq(n: n); return; }
+    int64 a = 0i64; int64 b = 0i64;
+    scope {
+        spawn job fibJob(n: n - 1, leaf: leaf, to: ref a);
+        fibJob(n: n - 2, leaf: leaf, to: ref b);
+    }
+    to = a + b;
 }
 
 fn DynamicArray<uint32> zeros(int32 n) {
@@ -129,6 +166,7 @@ fn uint8 main() {
     int64 blockMs = setting(name: "BENCH_BLOCK_MS", dflt: "2");
     int32 leaf = cast<int32>(setting(name: "BENCH_LEAF", dflt: "10"));
     bool thread = setting(name: "BENCH_THREAD", dflt: "0") == 1i64;
+    bool job = envOr(name: "BENCH_FORM", dflt: "for") == "job";
     Loop l = Loop.make(frame: shape == "frame", thread: thread, chunks: workers, calls: calls, rounds: rounds, slot: slot);
 
     // The first hand-out starts the pool, so one runs before the clock does, as pool.c's `pool_start` and Rayon's `build` do.
@@ -140,9 +178,20 @@ fn uint8 main() {
     if (shape == "nested") {
         for (int32 c = 0; c < calls; c = c + 1) {
             Instant t0 = monotonicNow();
-            check = check + fib(n: elems, leaf: leaf);
+            if (job) {
+                int64 got = 0i64;
+                fibJob(n: elems, leaf: leaf, to: ref got);
+                check = check + got;
+            } else { check = check + fib(n: elems, leaf: leaf); }
             t.add(item: monotonicNow().since(earlier: t0).asNanos());
         }
+    } else if (job) {
+        int32 third = (elems + 2) / 3;
+        DynamicArray<uint32> a = zeros(n: third);
+        DynamicArray<uint32> b = zeros(n: third);
+        DynamicArray<uint32> c = zeros(n: elems - third * 2);
+        driveJobs(a: ref a, b: ref b, c: ref c, t: ref t, l: l);
+        check = sum(xs: a) + sum(xs: b) + sum(xs: c);
     } else if (callers == 2) {
         DynamicArray<uint32> a = zeros(n: elems);
         DynamicArray<uint32> b = zeros(n: elems);
