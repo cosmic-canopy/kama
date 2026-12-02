@@ -2,7 +2,8 @@
 # check-opaque-leak.sh — a synthetic OPAQUE TYPE PARAMETER must never outlive the walk that minted it.
 #
 # What this is about. `checkTemplatesAsWritten` checks a generic nobody instantiates by binding each
-# type parameter to a synthetic type — `__opq_<template>_<param>` — whose methods are exactly what that
+# type parameter to a synthetic type — `__opq_<template>_<param>` for a function, `__opq_s<id>_<position>` for a
+# generic type, shared by every type with the same signature (KR-451) — whose methods are exactly what that
 # parameter's bounds promise. That makes `T` a real type, so `View<T>` is an ordinary instance and the
 # whole rule set reaches inside the body. The cost is that the walk REGISTERS real things: classes,
 # generic-type instances, contract instances, collections.
@@ -18,7 +19,7 @@
 # turns an opaque back into the parameter's source name. Both are invisible when they work, which is
 # exactly the kind of thing that rots — hence a guard rather than a comment.
 #
-# Three assertions, one per escape route. ⚠️ THEY ARE NOT EQUALLY PROVEN, and saying so is the point of
+# Three assertions, one per escape route, and a fourth for opaques two templates share. ⚠️ THEY ARE NOT EQUALLY PROVEN, and saying so is the point of
 # this paragraph — a guard that cannot fail reads as coverage while providing none. Each was checked by
 # BREAKING the mechanism it guards and confirming what happened:
 #
@@ -110,4 +111,30 @@ if ! printf '%s' "$dout" | grep -q 'DynamicArray<T>'; then
     exit 1
 fi
 
-echo "check-opaque-leak: PASS (diagnostics name the parameter; C + query index clean — see the header on which of these can fail)"
+# ---- 4. one shared opaque, two spellings ----------------------------------------------------------------
+# Two generic types with one signature share their opaques (KR-451), so `K` and `T` below are ONE synthetic type.
+# Each diagnostic must still name the parameter as its own template spells it: the display name is rebound for each
+# template walked. REAL: binding it once per opaque (the first template's spelling) makes Beta's message say
+# `DynamicArray<K>`, which is not a type Beta can even name.
+cat > "$tmp/two.kama" <<'EOF'
+import { std::collections::DynamicArray };
+type resource Alpha<K> {
+    DynamicArray<K> items;
+    public fn void first() { K x = this.items.get(index: 0); }
+}
+type resource Beta<T> {
+    DynamicArray<T> items;
+    public fn void second() { T y = this.items.get(index: 0); }
+}
+fn uint8 main() { return 0; }
+EOF
+tout=$("$KAMA" check "$tmp/two.kama" 2>&1 || true)
+alpha=$(printf '%s\n' "$tout" | grep 'two.kama:4' || true)
+beta=$(printf '%s\n' "$tout" | grep 'two.kama:8' || true)
+if ! printf '%s' "$alpha" | grep -q 'DynamicArray<K>' || ! printf '%s' "$beta" | grep -q 'DynamicArray<T>'; then
+    echo "check-opaque-leak: FAIL — two templates sharing an opaque must each name it as they spell it:" >&2
+    printf '%s\n' "$tout" | grep -E 'two.kama:(4|8)' | head -4 | sed 's|^|  |' >&2
+    exit 1
+fi
+
+echo "check-opaque-leak: PASS (diagnostics name the parameter, per template when shared; C + query index clean — see the header on which of these can fail)"

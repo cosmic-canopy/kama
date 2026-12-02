@@ -1849,7 +1849,9 @@ private:
     // `typeParams` — empty for a const param, which stands for a VALUE and has no type to synthesize.
     // Two passes internally: every parameter is registered bare before any bound is projected, because a
     // bound may name a sibling parameter (`<T, C: Order<T>>`) and `Order<T>` cannot mangle until `T` is
-    // a type.
+    // a type. A generic function's opaques are its own (`__opq_<template>_<param>`); a generic type's are its
+    // canonical signature's (`__opq_s<id>_<position>`, with `_opaqueShareKey` set), shared by every template that
+    // has that signature, and their display name is rebound for each template walked (KR-451).
     std::vector<std::string> buildOpaqueParams(const std::string& templateKey,
                                                SharedStringList typeParams,
                                                SharedBoundsList typeBounds,
@@ -1875,8 +1877,15 @@ private:
     };
     ProbeSnapshot _probeSnap;
     long _probeDeferBy[DK_Count] = {0};
+    // Counted only at a BODY site, the column's meaning: a decision made while registering an instance (a derive over an
+    // opaque field) is a fact about the instance, made once per registration, so counted it measured the probe's
+    // registration volume rather than its reach (KR-451, where sharing opaques changed one and not the other).
     bool deferUnknownWhileProbing(DeferKind k)
-    { if (!_probingTemplate) return false; ++_probeDeferred; ++_probeDeferBy[k]; return true; }
+    {
+        if (!_probingTemplate) return false;
+        if (_registeringInst.empty()) { ++_probeDeferred; ++_probeDeferBy[k]; }
+        return true;
+    }
     // Which bucket a deferred call on `recv` belongs to — the DK_Recv* split above. Reads the receiver's
     // declared kama type NODE (`receiverTypeNode`), never its C type: `Foo<T>` and `T` lower to nothing
     // distinguishable once the parameter is unbound, and the distinction is the whole measurement.
@@ -3975,19 +3984,28 @@ private:
     // to `emitClassDefinitions` failed 628 of 641 corpus fixtures when it was tried. What turns a shape
     // into a class is `registerGenericTypeInst`, and that needs real arguments; distinct synthetic ones
     // are exactly what an opaque parameter is. So this registers a probe instance and hands it to
-    // `emitGenericTypeInst`, the very function a real instantiation goes through.
+    // `emitGenericTypeInst`, the very function a real instantiation goes through. Templates with one canonical
+    // signature share their opaques (probeSignature), so a family that names itself registers once (KR-451).
     void checkTypeTemplatesAsWritten();
     SharedIdentifier probeConstArg();   // the placeholder a probe puts in a `const N: int32` slot
     SharedIdentifier constValueArg(int64_t v);   // a nameless comptime argument carrying `v`
-    ClassInfo* opaqueParamOf(const SharedIdentifier& el);   // the opaque a probe bound to a bare type param, or null
-    void markValueParams(const std::string& key, const SharedIdentifier& t);   // a param the signature makes a value
     long _probeTypesWalked = 0;    // generic types given a probe instance
     // The probe's volume, printed as `--probe-templates`' `probe-total` line (KR-451): instances it registered,
     // registrations it asked for (a dedup hit included), and member-body scans it ran.
     long _probeRegistered = 0, _probeRequests = 0, _probeBodyScans = 0;
     // Set by the type half of the probe just before it registers a template's own instance, the one instance whose
-    // member bodies a probe checks, and so the one whose bodies registration scans while probing. Consumed on entry.
+    // member bodies a probe checks, and so the one whose bodies registration scans while probing. Consumed on entry;
+    // the name that registration gives it lands in `_probeRootInst`, whether it registered it or found it registered.
     bool _probeRootNext = false;
+    std::string _probeRootInst;
+    std::set<std::string> _probeUnscanned;     // instances a probe registered without scanning their member bodies
+    std::map<std::string, int> _probeSigIds;   // a generic type's canonical signature -> its shared opaques' id
+    std::string _opaqueShareKey;               // set around buildOpaqueParams: name the opaques by that id
+    std::set<std::string> valueParams(const std::string& key, const std::vector<std::string>& params,
+                                      const std::vector<SharedIdentifier>& types);
+    std::string probeSignature(const std::string& tmpl, const std::vector<std::string>& params,
+                               const std::set<std::string>& values);
+    void scanInstanceBodies(const ClassInfo& ci, const std::string& mangled);
     // THE FILE RUNG, one predicate for every position: a reference to a symbol declared in ANOTHER file
     // requires that file to have `export`ed it. See the definition for the three deliberate blind spots.
     // True when `refFile` may name `key`; `quiet` answers without reporting (checkBindingName asks it).

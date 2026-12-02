@@ -12,8 +12,9 @@
 #   1. member-body scans == the `probe-type` rows: a probe scans only the bodies it checks, the probed template's own
 #      instance's (registerGenericTypeInst). EXACT, because it is a rule rather than a measurement. Scanning every
 #      instance's bodies again, as before 0.9.1042, makes it fail with over a thousand.
-#   2. registrations <= REG_CEILING and 3. requests <= REQ_CEILING. CEILINGS, with headroom over what 0.9.1042 measured
-#      (1,058 and 4,528), so a new member of the family passes and a family registered per member again does not.
+#   2. registrations <= REG_CEILING and 3. requests <= REQ_CEILING. CEILINGS, with headroom over what 0.9.1043 measured
+#      (470 and 2,022, after templates with one signature share their opaques; 1,058 and 4,528 before), so a new member
+#      of the family passes and a family registered per member again does not.
 #      A legitimate growth of `std::collections` past them raises the ceiling in the same commit, with the new count
 #      in its message.
 set -eu
@@ -23,8 +24,8 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 if [ ! -x "$KAMA" ]; then echo "check-probe-volume: $KAMA not built" >&2; exit 1; fi
 
-REG_CEILING=1250
-REQ_CEILING=5400
+REG_CEILING=550
+REQ_CEILING=2350
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

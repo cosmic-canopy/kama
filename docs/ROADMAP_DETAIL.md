@@ -929,6 +929,15 @@ So nothing in the corpus was being checked only through the capture.
 checks its arguments as the turbofish arm does; then the gate: zero new diagnostics over the corpus on bodies that
 compile, with `--probe-templates` counting the sites it moves from deferred to resolved.
 
+**The direction both halves are on** (recorded `0.9.1043`, when the probe's type half began sharing its opaques). rustc and Swift check a generic body
+once, with no instance. A parameter is identified by its position: rustc's `TyKind::Param` "index fully defines the
+`Ty`", and Swift uses depth and index. Its bounds travel beside it, in rustc's `ParamEnv` and Swift's generic
+signature. kama's probe registers a real instance over opaque stand-ins, and its type half now names them the same way:
+by canonical signature and position, so templates with one signature share one family of instances. A generic
+function's opaques are still its own. Checking with no instance at all would replace kama's instance-in-`_classes`
+representation with type terms and on-demand member substitution. This row is where that would start: an inner call
+solved over rigid parameters is exactly such a term.
+
 <a id="s2-quoted-format"></a>
 
 ### A quoted, structural rendering — `${x:?}` (KR-222)
@@ -7994,121 +8003,6 @@ is one kama ships or one of C's own (emitIncludes). Measured with zig's mingw-w6
 `std::net` TU preprocesses to 77,037 lines against 81,765 and parses in 200.6 ms against 204.0 (min of 15,
 interleaved): about 3 ms per seam TU. A program with any C header of its own keeps the full `<windows.h>`.
 `tools/check-header-scan.sh` stays: the no-heap verdict reads these bodies where they are.
-
-<a id="s9-probe-volume"></a>
-
-### The as-written probe re-registers each template's family of instances (KR-451)
-
-kama checks a generic type's members as written by registering one probe instance of it over opaque parameters and
-checking that instance's bodies (`checkTypeTemplatesAsWritten`). Each template gets opaque parameters of its own, so
-probing a family of types that name each other registers the whole family again for every member of it.
-
-This is a cost row: no language surface moves, and the acceptance test is that no diagnostic and no `--probe-templates`
-row changes.
-
-**First measured 2026-11-27 on `0.9.1033`** (callgrind over `kama query` of a program whose only import is
-`std::collections::SortedMap`): the probe was 85% of 17.8G instructions. Two fixes made each name resolution cheap
-(`0.9.1034`). That left the volume of registration as the cost.
-
-**Measured again 2026-11-28 on `0.9.1040`.** The tools were throwaway counters in a scratch WSL worktree: a log of every
-opaque's facts and every registration made while probing, and two switches. The probes were `SortedMap` alone, `SortedSet`
-alone, `Map` alone (the control), and `tests/alloc_sorted_map_default.kama`, which uses `SortedMap` for real.
-- **The 2026-11-27 count was calls, not registrations.** `SortedMap`'s probe makes 3,868 calls one level down, and 688 of
-  them register something. The rest find the instance already registered. The whole probe registers **1,058** instances
-  (`SortedSet` 1,138, `Map` 144). 961 of them come from the signature closure, 97 are the probed templates' own, and none
-  is new from a member-body scan.
-- **The largest single cost is not the probe's.** Every call runs the contract-boxing test before its dedup: does this
-  template box a contract argument, either as a `HeapOwner` or as the weak partner some `HeapOwner` returns? The test
-  walks *every* generic template and resolves its interface and return names: 187,623 resolutions, 1.0G of `SortedMap`'s
-  6.37G. Its answer depends only on declarations. Computed once per template (a cache whose every answer was compared
-  against the computed one, aborting on a difference), `SortedMap` falls to 4.81G (−24%). The real program falls from
-  11.70G to 9.34G (−20%). Every program that instantiates generics pays this today.
-- **The probe scans member bodies it never checks.** Registration scans an instance's member bodies, so a type named only
-  inside a method gets its C struct. A probe emits no C, and it checks only the probed template's own instance.
-  Skipping the body scan for every other instance in a probe saves another 0.75G (`SortedMap` 4.81G → 4.06G). The
-  `--probe-templates` report stays byte-identical on all three probes.
-- **What is left of `SortedMap`'s 4.06G:** the check of the member bodies is 1.67G (the work itself), registration 1.0G,
-  and the rest is the program around it.
-- **Sharing stand-ins.** Rename every opaque by its facts (kind, copyability, the members its bounds promise) and its
-  place among its template's parameters. 129 opaques become 24–26 distinct stand-ins, and the 1,058 registrations become
-  336–347 (`SortedSet` 1,138 → 404). This is counted from the log. It was not built.
-- **Wall time** (WSL, analysis only, best of 7, threads not pinned on the hybrid Ryzen AI 9 465):
-
-  | program | `0.9.1040` | the cache | no body scan | both |
-  |---|---|---|---|---|
-  | `SortedMap` only | 469 ms | 354 | 397 | 307 (−35%) |
-  | `alloc_sorted_map_default` | 835 ms | 681 | 768 | 635 (−24%) |
-  | `Map` only | 129 ms | 124 | 127 | 121 |
-
-**What production compilers do** (primary sources read 2026-11-28):
-- **rustc** names a parameter by position: "Each `TyKind::Param` contains two things: the name of the parameter and an
-  index. The index fully defines the `Ty`" (rustc-dev-guide, *ty-module/param-ty-const-regions*). Types are interned, so
-  one is "unique" (*memory*). The bounds are not in the type: "The ParamEnv is a list of in-scope where-clauses" and is
-  used "everywhere" while checking the item (*typing-parameter-envs*). Monomorphization "is the first step in the backend"
-  (*backend/monomorph*).
-- **Swift** does the same: a generic parameter is "uniquely identified by a pair of integers, the depth and index … the
-  name only has significance when printed in diagnostics". In a body it is an archetype, which "packages a type parameter
-  together with a generic signature" (*Compiling Swift Generics*, swift.org).
-- **C++** instantiating a class template specialization instantiates "the declarations, but not … the definitions" of its
-  members, and a member's definition only "when the specialization is referenced in a context that requires the member
-  definition to exist" ([temp.inst]/3, /4, /12). It checks nothing before an instance, which is the counter-example to
-  the probe as a whole.
-- **Go**'s type checker expands an instance lazily: "After instantiating, we lazily expand the underlying type and
-  methods", and "methods are individually expanded when they are first accessed" (`go/types/named.go`).
-
-So the production model has two parts. A parameter's identity is its position, and its facts travel beside it. An
-instance's member bodies are expanded only when something needs them. kama's opaque has the facts inside the class, so the
-kama form of the first part is a stand-in keyed by position *and* facts. Two templates whose parameter at that position
-promises the same things then share one type, and one family of instances.
-
-**What sharing has to get right**, read from the code:
-1. The facts must be known before the stand-in is named. Today `markValueParams` and the `type value` rule write them
-   after the opaque exists. They become a pure function of the declaration, and the name is computed from what it returns.
-2. A diagnostic must name the parameter as the probed template spells it: `K` in one template, `T` in another, on one
-   shared stand-in. Today `_opaqueDisplay` maps a name to one spelling. It is rebound for each template walked, since
-   diagnostics render eagerly. `tools/check-opaque-leak.sh` holds the display.
-3. The probe finds its template's own instance as "registered after this point". With sharing, another template's family
-   may already have registered it. The probe looks it up by name instead.
-4. An instance carries the site that first registered it (`_instSites`, `_attrSite`). A refusal raised while it registers
-   is a consequence of an opaque argument, and the probe defers it. That has to stay true when the first registration came
-   from another template's walk.
-5. The function half keys deferrals by the parameter's spelled name (`_probeTypeParams`, `_probeParamBounds`). Shared
-   stand-ins there need the same rebinding as 2.
-
-**Checking with no instance at all** (rustc's and Swift's whole design) would mean a type term with on-demand member
-substitution in place of kama's instance-in-`_classes` representation. That is a rewrite of how the emitter represents
-types, not this row. Both changes below are on its road: per-declaration facts are its first step, and lazy bodies are
-how it behaves.
-
-**Recommended, in order, each its own commit and VERSION:**
-1. **The contract-boxing answer is computed once per template**, resolving the names in the template's own scope (as
-   `checkBounds` and `markValueParams` do), and read on every call. Today they resolve in the use site's scope, which is a
-   latent context-dependence. The proof: a verify switch computes both answers on every call over the whole native suite,
-   xfail included, and aborts on a difference.
-2. **In a probe, an instance other than the probed template's own registers its shape and signatures but not its member
-   bodies**: C++'s declarations-not-definitions, and Go's lazy methods. Real instantiation keeps its body scan, since that
-   is how a struct gets emitted. The proof: the suite, plus `kama check --probe-templates` on every fixture with and
-   without the change, diffed.
-3. **Stand-ins are shared by position and facts**, with the five points above. The proof: a verify switch probes each
-   template under both namings and compares its diagnostics and its `--probe-templates` row, over the whole suite. Its
-   expected yield is most of the 1.0G of registration that 1 and 2 leave. It is built only after 1 and 2 are measured
-   together. If what is left is not worth points 1–5, that is reported, and the row closes on 1 and 2.
-4. **A count guard instead of a timing guard.** `--probe-templates` gains a total line (registrations made while
-   probing), and a `tools/check-*.sh` holds `SortedMap`'s total under a ceiling. Instruction and time counts vary by host;
-   a count does not.
-5. **Checking with no instance is recorded here as the direction, not filed as a row.** It is an internal
-   representation, not surface, and KR-286 (the function side) is where it would start.
-
-**Ruled 2026-12-01 as recommended** (the maintainer, on the condition that it is production grade and changes neither
-functionality nor correctness, which the proofs below are for).
-- **1 built `0.9.1041`.** `boxingTemplates()` is read once the instance gate opens. Its verify switch compared it with
-  the old per-call answer on every call over the whole native suite (3,384 passed) and never fired.
-- **2 and 4 built `0.9.1042`.** A probe scans only its own template's bodies, and `probe-total` and
-  `tools/check-probe-volume.sh` hold the volume. `kama check --probe-templates` on all 3,211 fixtures matched
-  `0.9.1040` byte for byte with 1 and 2 together. The guard was proved by breaking 2: it failed with 1,058 body scans
-  for 50 probed types.
-- **What 3 starts from:** `SortedMap` alone registers 1,058 instances from 4,528 requests, and registration is now about
-  1.0G of its 4.06G.
 
 <a id="s10"></a>
 

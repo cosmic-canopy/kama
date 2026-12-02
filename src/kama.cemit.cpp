@@ -17061,7 +17061,36 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
         }
 
     const std::string mangled = instanceOf(tmpl, concrete);
-    if (_genericTypeInsts.count(mangled)) return;               // dedup
+    if (probeRoot) _probeRootInst = mangled;
+    if (_genericTypeInsts.count(mangled)) {                    // dedup
+        // ...but a probe's own instance may have been registered by another template's family, whose bodies a probe
+        // does not scan (below). The bodies this walk checks are scanned now, under the instance's own binding.
+        if (probeRoot && _probeUnscanned.erase(mangled)) {
+            const GenericTypeInst& gi = _genericTypeInsts[mangled];
+            const std::vector<std::string>& ps = _genericTypeParams[gi.templateKey];
+            NsCtx savedCtx = _nsCtx;
+            std::map<std::string, SharedIdentifier> savedSubst = _typeSubst;
+            std::map<std::string, ConstBinding> savedComptime = _comptimeSubst;
+            _nsCtx = _genericTypeCtx[gi.templateKey];
+            _typeSubst.clear();
+            for (size_t i = 0; i < ps.size() && i < gi.typeArgs.size(); ++i) _typeSubst[ps[i]] = gi.typeArgs[i];
+            _comptimeSubst = foldInstConstParams(gi.templateKey, gi.typeArgs, false);
+            {   // attributed as registration attributes the same scan (the AttrSiteScope below)
+                const InstSite savedAttr = _attrSite;
+                auto site = _instSites.find(mangled);
+                if (site != _instSites.end() && _attrSite.file.empty()) _attrSite = site->second;
+                const std::string& home = _genericTypeCtx[gi.templateKey].unitPath;
+                ScopedStr _tf(_collectingUnitPath, home.empty() ? _collectingUnitPath : home);
+                ScopedStr _ri(_registeringInst, mangled);
+                scanInstanceBodies(_classes[mangled], mangled);
+                _attrSite = savedAttr;
+            }
+            _typeSubst = savedSubst;
+            _comptimeSubst = savedComptime;
+            _nsCtx = savedCtx;
+        }
+        return;
+    }
     // ...and a name already registered as a built-in SMART POINTER. A `Shared<Contract>` registers its `Weak`
     // partner that way (below), over the same concrete args, and never as a generic instance — so a later
     // `Weak<Shape>` missed the dedup above and overwrote the type-erased partner with the library class, whose
@@ -17347,32 +17376,10 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     // so no struct depends on the scan, and an instance its closure merely reaches keeps its shape and signatures but is
     // never walked: what C++ does when it instantiates a class template's member declarations but not their
     // definitions ([temp.inst]), and Go when it expands an instance's methods only as they are used. Scanned anyway, the
-    // bodies of `SortedMap`'s family were 0.75G of a 4.8G analysis and registered nothing the probe read.
-    if (!_probingTemplate || probeRoot) {
-        if (_probingTemplate) ++_probeBodyScans;
-        ScopedStr _ts(_thisType, mangled);
-        std::map<std::string, SharedIdentifier> savedLocals = _scanLocalTys;
-        std::map<std::string, int64_t> savedConsts = _constLocalVals;
-        std::map<std::string, CTValue> savedCtLocals = _comptimeLocalVals;
-        auto scanBody = [&](SharedParameterList params, SharedStatement body) {
-            _scanLocalTys.clear();
-            _constLocalVals.clear(); _comptimeLocalVals.clear();
-            if (params) for (auto& p : *params)
-                if (p && p->type && p->identifier && p->identifier->value) _scanLocalTys[*p->identifier->value] = p->type;
-            scanStmtForCollections(body);
-        };
-        for (auto& kv : ci.methods) if (kv.second.node) scanBody(kv.second.node->params, kv.second.node->body);
-        for (auto& kv : ci.ctors) if (kv.second.node)
-            scanBody(kv.second.node->declarator ? kv.second.node->declarator->params : SharedParameterList(),
-                     kv.second.node->body);
-        if (ci.dtorNode) scanBody(SharedParameterList(), ci.dtorNode->body);
-        if (ci.node && ci.node->members) for (auto& m : *ci.node->members)   // `comptime` members, per instance
-            if (dynamic_cast<ClassConstDeclarationNode*>(m.get()) || dynamic_cast<ComptimeAssertNode*>(m.get()))
-                scanBody(SharedParameterList(), m);
-        _scanLocalTys = savedLocals;
-        _constLocalVals = savedConsts;
-        _comptimeLocalVals = savedCtLocals;
-    }
+    // bodies of `SortedMap`'s family were 0.75G of a 4.8G analysis and registered nothing the probe read. One that is
+    // left unscanned is remembered: another template with the same signature may probe it as its own (the dedup above).
+    if (!_probingTemplate || probeRoot) scanInstanceBodies(ci, mangled);
+    else _probeUnscanned.insert(mangled);
     }
     // A view in a tagged-union PAYLOAD (`Optional<View>`) would let the borrow be stored or returned via
     // the wrapper — the plain-field reject (emitClassStruct) doesn't see a union payload, so catch it here
@@ -17443,6 +17450,36 @@ const std::set<std::string>& CEmitter::boxingTemplates()
         }
     }
     return _boxingTemplates;
+}
+
+// Scan a generic instance's member BODIES for the instances they name, under the binding already in place (its
+// template's scope, its parameters bound to `ci`'s arguments). See registerGenericTypeInst for why, and for when a probe
+// does not.
+void CEmitter::scanInstanceBodies(const ClassInfo& ci, const std::string& mangled)
+{
+    if (_probingTemplate) ++_probeBodyScans;
+    ScopedStr _ts(_thisType, mangled);
+    std::map<std::string, SharedIdentifier> savedLocals = _scanLocalTys;
+    std::map<std::string, int64_t> savedConsts = _constLocalVals;
+    std::map<std::string, CTValue> savedCtLocals = _comptimeLocalVals;
+    auto scanBody = [&](SharedParameterList params, SharedStatement body) {
+        _scanLocalTys.clear();
+        _constLocalVals.clear(); _comptimeLocalVals.clear();
+        if (params) for (auto& p : *params)
+            if (p && p->type && p->identifier && p->identifier->value) _scanLocalTys[*p->identifier->value] = p->type;
+        scanStmtForCollections(body);
+    };
+    for (auto& kv : ci.methods) if (kv.second.node) scanBody(kv.second.node->params, kv.second.node->body);
+    for (auto& kv : ci.ctors) if (kv.second.node)
+        scanBody(kv.second.node->declarator ? kv.second.node->declarator->params : SharedParameterList(),
+                 kv.second.node->body);
+    if (ci.dtorNode) scanBody(SharedParameterList(), ci.dtorNode->body);
+    if (ci.node && ci.node->members) for (auto& m : *ci.node->members)   // `comptime` members, per instance
+        if (dynamic_cast<ClassConstDeclarationNode*>(m.get()) || dynamic_cast<ComptimeAssertNode*>(m.get()))
+            scanBody(SharedParameterList(), m);
+    _scanLocalTys = savedLocals;
+    _constLocalVals = savedConsts;
+    _comptimeLocalVals = savedCtLocals;
 }
 
 // Build every instance asked for while the gate was closed, in the order asked, each under the context it was
@@ -19961,6 +19998,9 @@ void CEmitter::probeSandboxEnd()
     eraseNew(_callInst,               _probeSnap.callInsts);
     _genericContractInsts = _probeSnap.contractInsts;
     _opaqueDisplay.clear();          // diagnostics render eagerly, so nothing needs this past the walk
+    _probeSigIds.clear();            // ...nor the opaques' names, nor what the walk left unscanned
+    _probeUnscanned.clear();
+    _probeRootInst.clear();
     // The two ORDER vectors are append-only registration logs; a probe can only have pushed onto the end.
     if (_genericTypeInstOrder.size() > _probeSnap.typeInstOrder)
         _genericTypeInstOrder.resize(_probeSnap.typeInstOrder);
@@ -20028,7 +20068,10 @@ std::vector<std::string> CEmitter::buildOpaqueParams(const std::string& template
         SharedString p = (*typeParams)[i];
         bool isComptimeParam = constTypes && i < constTypes->size() && (*constTypes)[i];
         if (!p || isComptimeParam) { names.push_back(std::string()); continue; }   // a const param stands for a VALUE
-        std::string on = "__opq_" + templateKey + "_" + *p;
+        // A generic TYPE's opaques are its signature's, shared by every template with that signature (probeSignature);
+        // a generic function's stay its own.
+        std::string on = _opaqueShareKey.empty() ? "__opq_" + templateKey + "_" + *p
+                                                 : "__opq_" + _opaqueShareKey + "_" + std::to_string(i);
         ClassInfo ci;
         ci.name          = on;
         ci.isOpaqueParam = true;
@@ -20188,44 +20231,85 @@ std::vector<std::string> CEmitter::buildOpaqueParams(const std::string& template
 // real type argument — so the probe invents one, an OPAQUE PARAMETER standing for `T` and promising exactly
 // what `T`'s bounds promise. That is the whole difference from `emitGenericInst`, and it is what makes the
 // walk answer `x.compareTo(…)` and `d.length()` instead of stepping around them.
-// The opaque type a probe bound to a bare type parameter `el`, or null.
-ClassInfo* CEmitter::opaqueParamOf(const SharedIdentifier& el)
-{
-    if (!el || !el->value || el->genericArg || el->genericArgs) return nullptr;
-    auto sub = _typeSubst.find(*el->value);
-    if (sub == _typeSubst.end() || !sub->second || !sub->second->value) return nullptr;
-    auto c = _classes.find(*sub->second->value);
-    return c != _classes.end() && c->second.isOpaqueParam ? &c->second : nullptr;
-}
-
 // A parameter a template's SIGNATURE puts where only a value may stand is a value at every legal instantiation, so a
-// probe makes its opaque type one: an `InlineArray`'s or a `Simd`'s element (one over a resource is refused), and a
-// parameter a `type value` generic HOLDS (a value owns nothing, so `Box<R>` for a resource `R` is refused).
+// probe makes its opaque type one: a `Simd`'s element (a numeric primitive), and a parameter a `type value` generic
+// HOLDS (a value owns nothing, so `Box<R>` for a resource `R` is refused, and so is an `InlineArray` of one).
 // `fn T headOf<T>(InlineArray<T>#(N) a) { return a[0]; }` and `fn T unwrap<T>(Box<T> b) { return b.v; }` copy, as each
 // instance does. Both halves of the probe read it: a function's parameters and return, a type's fields and member
-// signatures. `key` is the template, whose scope a generic's name resolves in.
-void CEmitter::markValueParams(const std::string& key, const SharedIdentifier& t)
+// signatures. A fact of the DECLARATION, read off `types` before any opaque exists, because the type half names its
+// opaques by their facts (probeSignature). `key` is the template, whose scope a generic's name resolves in; `params` are
+// its TYPE parameters (a comptime one stands for a value already).
+std::set<std::string> CEmitter::valueParams(const std::string& key, const std::vector<std::string>& params,
+                                            const std::vector<SharedIdentifier>& types)
 {
-    if (!t || !t->value) return;
-    if (t->genericArgs) {
-        if (*t->value == "Simd") {   // a lane batch's element is a numeric primitive; an `InlineArray`'s may own (0.9.678)
-            if (ClassInfo* oc = opaqueParamOf((*t->genericArgs)[0])) { oc->kind = TypeKind::Value; oc->copyable = true; }
-        } else {
-            std::string g;
-            { BoundCtxScope bc(this, key); g = resolveUserName(*t->value, t->qualifier); }
-            auto gt = _genericTypes.find(g);
-            auto gp = _genericTypeParams.find(g);
-            if (gt != _genericTypes.end() && gt->second.kind == TypeKind::Value && gp != _genericTypeParams.end())
-                for (size_t i = 0; i < t->genericArgs->size() && i < gp->second.size(); ++i) {
-                    ClassInfo* oc = opaqueParamOf((*t->genericArgs)[i]);
-                    if (!oc) continue;
-                    for (const FieldInfo& f : gt->second.fields)
-                        if (typeHoldsParam(f.type, gp->second[i])) { oc->kind = TypeKind::Value; oc->copyable = true; break; }
-                }
+    std::set<std::string> values;
+    auto bare = [&](const SharedIdentifier& a) -> std::string {
+        if (!a || !a->value || a->genericArg || a->genericArgs) return std::string();
+        return std::find(params.begin(), params.end(), *a->value) != params.end() ? *a->value : std::string();
+    };
+    std::function<void(const SharedIdentifier&)> walk = [&](const SharedIdentifier& t) {
+        if (!t || !t->value) return;
+        if (t->genericArgs) {
+            if (*t->value == "Simd") {   // a lane batch's element is a numeric primitive; an `InlineArray`'s may own (0.9.678)
+                const std::string p = bare((*t->genericArgs)[0]);
+                if (!p.empty()) values.insert(p);
+            } else {
+                std::string g;
+                { BoundCtxScope bc(this, key); g = resolveUserName(*t->value, t->qualifier); }
+                auto gt = _genericTypes.find(g);
+                auto gp = _genericTypeParams.find(g);
+                if (gt != _genericTypes.end() && gt->second.kind == TypeKind::Value && gp != _genericTypeParams.end())
+                    for (size_t i = 0; i < t->genericArgs->size() && i < gp->second.size(); ++i) {
+                        const std::string p = bare((*t->genericArgs)[i]);
+                        if (p.empty()) continue;
+                        for (const FieldInfo& f : gt->second.fields)
+                            if (typeHoldsParam(f.type, gp->second[i])) { values.insert(p); break; }
+                    }
+            }
+            for (auto& a : *t->genericArgs) walk(a);
         }
-        for (auto& a : *t->genericArgs) markValueParams(key, a);
+        if (t->genericArg) walk(t->genericArg);
+    };
+    for (auto& t : types) walk(t);
+    return values;
+}
+
+// The canonical SIGNATURE of a generic type template as its probe's opaques see it (KR-451): per parameter, its comptime
+// slot or else whether the declaration makes it a value and its bounds, a sibling parameter written as its position.
+// Two templates with one signature get the same opaques, so a family of templates that name each other (SortedMap's
+// B-tree, its walks and iterators) registers its instances once instead of once per member. That is how Swift
+// identifies a generic parameter (by depth and index, its constraints in the generic signature) and rustc (`TyKind::Param`
+// by index, its bounds in the `ParamEnv`). A name never matters, only what the parameter promises and where it stands.
+std::string CEmitter::probeSignature(const std::string& tmpl, const std::vector<std::string>& params,
+                                     const std::set<std::string>& values)
+{
+    BoundCtxScope bc(this, tmpl);   // a bound names a contract visible where the template was written
+    std::function<std::string(const SharedIdentifier&)> text = [&](const SharedIdentifier& t) -> std::string {
+        if (!t) return "?";
+        if (t->constArgValue) return "#";
+        if (!t->value) return "?";
+        if (!t->genericArg && !t->genericArgs) {
+            auto at = std::find(params.begin(), params.end(), *t->value);
+            if (at != params.end()) return "$" + std::to_string(at - params.begin());
+        }
+        std::string s = t->builtInVal ? *t->value : resolveUserName(*t->value, t->qualifier);
+        if (t->genericArgs) { s += "<"; for (auto& a : *t->genericArgs) s += text(a) + ","; s += ">"; }
+        return s;
+    };
+    auto ct = _genericTypeConstTypes.find(tmpl);
+    auto bt = _genericTypeBounds.find(tmpl);
+    std::string sig;
+    for (size_t i = 0; i < params.size(); ++i) {
+        sig += "|";
+        if (ct != _genericTypeConstTypes.end() && i < ct->second.size() && ct->second[i]) {
+            sig += "#" + std::to_string(ct->second[i]->builtInVal);
+            continue;
+        }
+        if (values.count(params[i])) sig += "V";
+        if (bt != _genericTypeBounds.end() && bt->second && i < bt->second->size() && (*bt->second)[i])
+            for (auto& b : *(*bt->second)[i]) sig += (b && isValueBound(b)) ? std::string("value;") : text(b) + ";";
     }
-    if (t->genericArg) markValueParams(key, t->genericArg);
+    return sig;
 }
 
 void CEmitter::checkTemplatesAsWritten()
@@ -20285,9 +20369,21 @@ void CEmitter::checkTemplatesAsWritten()
         // A comptime parameter is a VALUE no one has passed yet. It is bound to a placeholder, as a generic TYPE's
         // probe instance binds `probeConstArg` into its `N` slot, so `InlineArray<T>#(N + 1)` folds to a type and
         // `"${F:x}"` reads an integer; marked `probe`, so nothing judges by the value (readsProbeConst).
-        // A parameter the SIGNATURE puts where only a value may stand is a value here (markValueParams).
-        if (tmpl->parameters) for (auto& p : *tmpl->parameters) if (p) markValueParams(key, p->type);
-        markValueParams(key, tmpl->returnType);
+        // A parameter the SIGNATURE puts where only a value may stand is a value here (valueParams).
+        {
+            std::vector<std::string> typeNames;
+            for (size_t i = 0; i < tmpl->typeParams->size(); ++i) {
+                const bool comptimeSlot = tmpl->constTypes && i < tmpl->constTypes->size() && (*tmpl->constTypes)[i];
+                if ((*tmpl->typeParams)[i] && !comptimeSlot) typeNames.push_back(*(*tmpl->typeParams)[i]);
+            }
+            std::vector<SharedIdentifier> sigTypes{ tmpl->returnType };
+            if (tmpl->parameters) for (auto& p : *tmpl->parameters) if (p) sigTypes.push_back(p->type);
+            for (const std::string& v : valueParams(key, typeNames, sigTypes)) {
+                auto s = _typeSubst.find(v);
+                auto c = (s != _typeSubst.end() && s->second && s->second->value) ? _classes.find(*s->second->value) : _classes.end();
+                if (c != _classes.end() && c->second.isOpaqueParam) { c->second.kind = TypeKind::Value; c->second.copyable = true; }
+            }
+        }
         auto savedComptime = _comptimeSubst;
         _comptimeSubst.clear();
         if (tmpl->constTypes)
@@ -20415,36 +20511,48 @@ void CEmitter::checkTypeTemplatesAsWritten()
         auto gtc = _genericTypeCtx.find(tmpl);
         _nsCtx = (gtc != _genericTypeCtx.end()) ? gtc->second : savedCtx;
 
-        std::map<std::string, SharedIdentifier> savedSubst = _typeSubst;
-        _typeSubst.clear();
-        std::vector<std::string> opq = buildOpaqueParams(tmpl, sp, bounds, SharedIdentifierList());
-        // A `type value` owns nothing, so an instance whose field holds a resource is refused (`Box<R>` for a
-        // `type value Box<T> { T v; }`). A parameter a value's field holds — directly or inside another value,
-        // not behind a raw pointer, which holds anything — is therefore a value at every legal instantiation, and
-        // the probe treats it as one: `public fn T get() { return this.v; }` copies, as each instance does.
-        if (_genericTypes[tmpl].kind == TypeKind::Value)
-            for (size_t i = 0; i < opq.size() && i < params.size(); ++i) {
-                if (opq[i].empty() || !_classes.count(opq[i])) continue;
-                bool held = false;
-                for (const FieldInfo& f : _genericTypes[tmpl].fields)
-                    if (typeHoldsParam(f.type, params[i])) { held = true; break; }
-                if (held) { _classes[opq[i]].kind = TypeKind::Value; _classes[opq[i]].copyable = true; }
-            }
-        // And, for every kind, a parameter a member's signature makes a value — the element of an `InlineArray`
-        // field of a `type resource Pool<T> comptime(int32 N)` is one, now that its `N` forms the type (KR-137).
+        // Which parameters the declaration makes values, read before any opaque exists: the opaques are named by it.
+        std::set<std::string> values;
         {
             const ClassInfo& shape = _genericTypes[tmpl];
-            for (const FieldInfo& f : shape.fields) markValueParams(tmpl, f.type);
-            for (auto& v : shape.variants) for (const FieldInfo& f : v.payload) markValueParams(tmpl, f.type);
+            std::vector<std::string> typeNames;
+            for (size_t i = 0; i < params.size(); ++i) if (!isConstSlot[i]) typeNames.push_back(params[i]);
+            // A `type value` owns nothing, so an instance whose field holds a resource is refused (`Box<R>` for a
+            // `type value Box<T> { T v; }`). A parameter a value's field holds — directly or inside another value,
+            // not behind a raw pointer, which holds anything — is therefore a value at every legal instantiation, and
+            // the probe treats it as one: `public fn T get() { return this.v; }` copies, as each instance does.
+            if (shape.kind == TypeKind::Value)
+                for (const std::string& p : typeNames)
+                    for (const FieldInfo& f : shape.fields)
+                        if (typeHoldsParam(f.type, p)) { values.insert(p); break; }
+            // And, for every kind, a parameter a member's signature makes a value — the element of an `InlineArray`
+            // field of a `type resource Pool<T> comptime(int32 N)` is one, now that its `N` forms the type (KR-137).
+            std::vector<SharedIdentifier> sigTypes;
+            for (const FieldInfo& f : shape.fields) sigTypes.push_back(f.type);
+            for (auto& v : shape.variants) for (const FieldInfo& f : v.payload) sigTypes.push_back(f.type);
             for (auto& kv : shape.methods) {
-                markValueParams(tmpl, kv.second.returnType);
+                sigTypes.push_back(kv.second.returnType);
                 if (kv.second.node && kv.second.node->params)
-                    for (auto& p : *kv.second.node->params) if (p) markValueParams(tmpl, p->type);
+                    for (auto& p : *kv.second.node->params) if (p) sigTypes.push_back(p->type);
             }
             for (auto& kv : shape.ctors)
                 if (kv.second.node && kv.second.node->declarator && kv.second.node->declarator->params)
-                    for (auto& p : *kv.second.node->declarator->params) if (p) markValueParams(tmpl, p->type);
+                    for (auto& p : *kv.second.node->declarator->params) if (p) sigTypes.push_back(p->type);
+            for (const std::string& v : valueParams(tmpl, typeNames, sigTypes)) values.insert(v);
         }
+
+        // The opaques are this template's SIGNATURE's, shared with every template that has the same one (probeSignature).
+        auto sid = _probeSigIds.emplace(probeSignature(tmpl, params, values), (int)_probeSigIds.size()).first;
+        std::map<std::string, SharedIdentifier> savedSubst = _typeSubst;
+        _typeSubst.clear();
+        _opaqueShareKey = "s" + std::to_string(sid->second);
+        std::vector<std::string> opq = buildOpaqueParams(tmpl, sp, bounds, SharedIdentifierList());
+        _opaqueShareKey.clear();
+        for (size_t i = 0; i < opq.size() && i < params.size(); ++i)
+            if (!opq[i].empty() && values.count(params[i])) {
+                _classes[opq[i]].kind = TypeKind::Value;
+                _classes[opq[i]].copyable = true;
+            }
 
         auto args = std::make_shared<IdentifierList>();
         bool ok = true;
@@ -20454,7 +20562,6 @@ void CEmitter::checkTypeTemplatesAsWritten()
             args->push_back(synthId(opq[i]));
         }
         if (ok) {
-            const size_t before   = _genericTypeInstOrder.size();
             const int  errsBefore = _unsupported;
             const long defBefore  = _probeDeferred;
             const long resBefore  = _probeResolved;
@@ -20467,17 +20574,14 @@ void CEmitter::checkTypeTemplatesAsWritten()
             // bodies are out of the whole-program scan, and this is past the pipeline's two passes that give an array its
             // `view()`, `viewMut()` and `bytes()`. Without this the check refused a generic for no instance having it.
             if (_collections.size() != collsBefore) registerIntrinsicViews();
-            // The instance this template just got — the transitive scan appends others behind it, so
-            // match on the template rather than taking the last entry.
-            for (size_t i = before; i < _genericTypeInstOrder.size(); ++i) {
-                auto oit = _genericTypeInstOf.find(_genericTypeInstOrder[i]);
-                if (oit == _genericTypeInstOf.end() || oit->second != tmpl) continue;
-                auto git = _genericTypeInsts.find(_genericTypeInstOrder[i]);
-                if (git == _genericTypeInsts.end()) continue;
+            // The instance this template just got, by the name registration gave it: another template with the same
+            // signature may have registered it already, as one of its own family.
+            auto git = _probeRootInst.empty() ? _genericTypeInsts.end() : _genericTypeInsts.find(_probeRootInst);
+            _probeRootInst.clear();
+            if (git != _genericTypeInsts.end() && git->second.templateKey == tmpl) {
                 ++_probeTypesWalked;
                 ScopedStr _ig(_indexGeneric, tmpl);   // its own `T`/`N` in the bodies index as its parameters (KR-134)
                 emitGenericTypeInst(git->second, 2);   // phase 2 = vtables + member BODIES, the rules
-                break;
             }
             // Same columns as a function row, under a `probe-type` tag so the two halves can be told
             // apart in one run — they close different halves of the same gap and are sized separately.
