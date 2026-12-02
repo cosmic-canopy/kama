@@ -1,0 +1,41 @@
+// What a child may still hold beside an earlier one, across scopes (the refusals are xfail/scope_borrow_outer_child*,
+// scope_child_ref_by_value and parallel_spawn_{then,capture}_*): a nested scope's child takes a disjoint field, readers share
+// in either scope, a value is read beside a child that only reads, and the body locks a `Locked` that a `const ref` child,
+// or a `parallel_spawn`'s workers, copy the handle of. Returns 42.
+import { std::concurrent::Isolate, std::concurrent::Atomic, std::concurrent::Locked, std::collections::DynamicArray };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+type value Pair implements Sendable { public Cell x; public Cell y; public ctor make() { this.x = Cell.make(n: 0); this.y = Cell.make(n: 0); } }
+fn void bump(ref Cell c) { c.n = c.n + 1; }
+fn void look(const ref Cell c, ref Atomic<int32> sum) { sum.fetchAdd(delta: c.n); }
+fn void num(int32 n, ref Atomic<int32> sum) { sum.fetchAdd(delta: n); }
+fn void lockAdd(const ref Locked<int32> m, int32 by) { Locked<int32> t = copy m; borrow t.lock().value() as v { v = v + by; } }
+
+fn uint8 main() {
+    Pair p = Pair.make();
+    scope {
+        spawn bump(c: ref p.x);
+        scope { spawn bump(c: ref p.y); }
+        p.y.n = p.y.n + 1;                // the inner brace joined its child
+        spawn bump(c: ref p.y);           // so a later one may take the place again
+    }
+    int32 fields = p.x.n + p.y.n;         // 1 + 3
+    Atomic<int32> sum = Atomic.make(value: 0);
+    scope {
+        spawn look(c: ref p.x, sum: ref sum);
+        scope { spawn look(c: ref p.x, sum: ref sum); }
+        spawn num(n: p.x.n, sum: ref sum);
+    }
+    int32 reads = sum.load();             // 1 + 1 + 1
+    Locked<int32> m = Locked.make(value: 0);
+    DynamicArray<Cell> xs = DynamicArray.empty();
+    xs.add(item: Cell.make(n: 10)); xs.add(item: Cell.make(n: 20));
+    int32 extra = 1;
+    scope {
+        parallel_spawn (ref Cell c in xs) { Locked<int32> t = copy m; borrow t.lock().value() as v { v = v + c.n + extra; } }
+        spawn lockAdd(m: ref m, by: 2);
+        borrow m.lock().value() as v { v = v + extra; }
+    }
+    int32 locked = 0;
+    borrow m.lock().value() as v { locked = v; }   // 11 + 21 + 2 + 1
+    return cast<uint8>(fields + reads + locked);
+}

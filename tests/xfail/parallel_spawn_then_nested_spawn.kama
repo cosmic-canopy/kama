@@ -1,0 +1,13 @@
+// As parallel_spawn_then_spawn, from a nested scope. Must fail.
+import { std::concurrent::Isolate, std::collections::DynamicArray };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn void grow(ref DynamicArray<Cell> d) { d.add(item: Cell.make(n: 1)); }
+fn uint8 main() {
+    DynamicArray<Cell> xs = DynamicArray.empty();
+    xs.add(item: Cell.make(n: 1));
+    scope {
+        parallel_spawn (ref Cell c in xs) { c.n = c.n + 1; }
+        scope { spawn grow(d: ref xs); }  // ERROR: the workers hold `xs` past this brace
+    }
+    return 0;
+}

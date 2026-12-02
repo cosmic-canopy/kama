@@ -8362,6 +8362,15 @@ is refused <!-- xfail: scope_borrow_nested_prefix --> and so is the same local t
 <!-- xfail: scope_borrow_same_root --> An `Atomic<T>` is exempt — it is the sanctioned shared-mutable
 cell, so several children may share one.
 
+**A child holds its place until its own `scope`'s brace,** so everything that starts before that brace is judged against it:
+a later child of the same scope, a child of a nested `scope`, isolate or fiber, <!-- xfail: scope_borrow_outer_child, scope_borrow_outer_child_reader, scope_borrow_outer_child_fiber -->
+and the value a later `spawn` hands over, bare or held, which is read at the `spawn`. <!-- xfail: scope_child_ref_by_value, scope_child_ref_held_arg -->
+A `parallel_spawn`'s workers hold the collection they split, and read what their body captures, for as long: a later child <!-- xfail: parallel_spawn_then_spawn, parallel_spawn_then_nested_spawn, parallel_spawn_then_spawn_value -->
+may not take the one, and neither a child nor the scope's body may write the other. <!-- xfail: parallel_spawn_capture_write, parallel_spawn_capture_spawn -->
+Through `0.9.1044` a child was judged against its own scope's `ref` children alone. What only reads is shared, as below, and
+a `Locked<T>`, a `ReadWriteLocked<T>`, a `ConcurrentMap` or a `Waker` that a child reads to `copy` its handle may be used by <!-- test: scope_nested_children -->
+the body beside it, since their methods synchronize; replacing the handle is a write. <!-- xfail: parallel_spawn_capture_handle -->
+
 **Readers share.** Children whose entries take a place `const ref` may all hold it at once, and a reader of `w` may sit
 beside a reader of `w.bodies`. <!-- test: scope_shared_readers --> <!-- test: fiber_shared_readers --> The spawn still
 writes `ref`, as every call to a `const ref` parameter does; the signature says the child only reads. A writer beside a

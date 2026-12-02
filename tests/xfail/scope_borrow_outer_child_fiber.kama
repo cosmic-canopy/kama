@@ -1,0 +1,12 @@
+// As scope_borrow_outer_child: an isolate child, and a fiber of a nested scope on the thread beside it. Must fail.
+import { std::concurrent::Isolate, std::concurrent::Fiber };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn void bump(ref Cell c) { c.n = c.n + 1; }
+fn uint8 main() {
+    Cell w = Cell.make(n: 0);
+    scope {
+        spawn bump(c: ref w);
+        scope { spawn fiber bump(c: ref w); }   // ERROR: the isolate still holds `w`
+    }
+    return cast<uint8>(w.n);
+}

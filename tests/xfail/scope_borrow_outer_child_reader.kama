@@ -1,0 +1,13 @@
+// As scope_borrow_outer_child, with a nested child that only reads what the outer one writes. Must fail.
+import { core::println, std::concurrent::Isolate };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn void bump(ref Cell c) { c.n = c.n + 1; }
+fn void look(const ref Cell c) { println(s: "${c.n}"); }
+fn uint8 main() {
+    Cell w = Cell.make(n: 0);
+    scope {
+        spawn bump(c: ref w);
+        scope { spawn look(c: ref w); }   // ERROR: the first child writes `w` meanwhile
+    }
+    return 0;
+}

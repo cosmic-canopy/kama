@@ -1,0 +1,14 @@
+// As parallel_spawn_capture_write, with a later child that writes the capture. Must fail.
+import { std::concurrent::Isolate, std::collections::DynamicArray };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn void bump(ref Cell c) { c.n = c.n + 1; }
+fn uint8 main() {
+    Cell w = Cell.make(n: 0);
+    DynamicArray<Cell> xs = DynamicArray.empty();
+    xs.add(item: Cell.make(n: 1));
+    scope {
+        parallel_spawn (ref Cell c in xs) { c.n = w.n; }
+        spawn bump(c: ref w);             // ERROR: the workers read `w`
+    }
+    return 0;
+}

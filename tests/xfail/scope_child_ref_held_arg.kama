@@ -1,0 +1,13 @@
+// As scope_child_ref_by_value, with the second child held: an initializer, where a bare `spawn` is a statement. Must fail.
+import { core::println, std::concurrent::Isolate };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn void bump(ref Cell c) { c.n = c.n + 1; }
+fn void num(int32 n) { println(s: "${n}"); }
+fn uint8 main() {
+    Cell w = Cell.make(n: 0);
+    scope {
+        spawn bump(c: ref w);
+        Isolate h = spawn num(n: w.n);    // ERROR: reads `w.n` here, beside the child writing it
+    }
+    return 0;
+}

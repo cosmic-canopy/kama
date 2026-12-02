@@ -1,0 +1,14 @@
+// A `parallel_spawn`'s workers read what its body captures until the scope's brace, so the scope's body may not write it
+// meanwhile. Accepted through 0.9.1044. Must fail.
+import { std::concurrent::Isolate, std::collections::DynamicArray };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn uint8 main() {
+    Cell w = Cell.make(n: 0);
+    DynamicArray<Cell> xs = DynamicArray.empty();
+    xs.add(item: Cell.make(n: 1));
+    scope {
+        parallel_spawn (ref Cell c in xs) { c.n = w.n; }
+        w.n = 5;                          // ERROR: the workers read `w`
+    }
+    return 0;
+}

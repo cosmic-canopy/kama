@@ -1,0 +1,13 @@
+// A nested `scope`'s child beside a child of the scope around it, which runs past the inner brace: both would write `w`.
+// Accepted through 0.9.1044, which judged a child against its own scope's children alone. Must fail.
+import { std::concurrent::Isolate };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn void bump(ref Cell c) { c.n = c.n + 1; }
+fn uint8 main() {
+    Cell w = Cell.make(n: 0);
+    scope {
+        spawn bump(c: ref w);
+        scope { spawn bump(c: ref w); }   // ERROR: the first child still holds `w`
+    }
+    return cast<uint8>(w.n);
+}

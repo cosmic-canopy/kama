@@ -1,0 +1,14 @@
+// A captured `Locked` may be locked by the scope's body while the workers copy its handle (tests/scope_nested_children),
+// and replacing the handle is still a write of what they copy. Must fail.
+import { std::concurrent::Isolate, std::concurrent::Locked, std::collections::DynamicArray };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn uint8 main() {
+    Locked<int32> m = Locked.make(value: 0);
+    DynamicArray<Cell> xs = DynamicArray.empty();
+    xs.add(item: Cell.make(n: 1));
+    scope {
+        parallel_spawn (ref Cell c in xs) { Locked<int32> t = copy m; borrow t.lock().value() as v { v = v + c.n; } }
+        m = Locked.make(value: 3);        // ERROR: drops the handle the workers copy
+    }
+    return 0;
+}

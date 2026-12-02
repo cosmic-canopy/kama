@@ -2630,7 +2630,8 @@ private:
                                         // Its holder only reads the place — a `const ref` child, a window over a
                                         // `ConstView`, a `foreach` that writes nothing — so a child that only reads
                                         // it too shares it (KR-288).
-                                        bool reads = false; };
+                                        bool reads = false;
+                                        std::string who = "the child `spawn`ed"; };   // whose hold it is, when `fromChild`
                    std::vector<FrozenPlace> frozen;
                    // A `borrow` whose host makes a view that closes its window (KR-226): the region its body is in the
                    // emitted C, between `/*kama:lw+N*/` and `/*kama:lw-N*/`. 0 for any other scope.
@@ -3608,6 +3609,7 @@ private:
     bool fieldTypeDeeplyImmutable(const SharedIdentifier& type) const;  // is a field/payload type immutable?
     bool isSharedOrWeakClass(const std::string& cls) const;   // an intrinsic/triad Shared or Weak (not Owned)
     bool isAtomicClass(const std::string& cls) const;         // an `Atomic<T>` instance (std::concurrent, M6)
+    bool isSyncHandle(const std::string& cls) const;          // a `Locked<T>`, its kin, or a `Waker`: its methods synchronize
     // The fields a backend actually sees, in WIRE order — ascending `serId`, `@skip` dropped, and
     // `@deprecated` dropped too when writing (it is read when present, never written).
     //
@@ -4808,7 +4810,7 @@ private:
     int contractObjectDepth(SharedExpression e, const std::string& iface);   // where a contract value's object lives
     bool checkContractObject(const std::string& name, SharedExpression rhs, bool isStore, int line);   // true: a temporary, refused
     SharedIdentifier mintReturnTypeNode(SharedExpression host, std::map<std::string, SharedIdentifier>& localTys);
-    bool rejectFrozenWrite(SharedExpression target, int line, bool reader = false);
+    bool rejectFrozenWrite(SharedExpression target, int line, bool reader = false, bool handle = false);
     // Every PLACE a statement uses — `c`, `c.f`, a method's receiver, an element's container — at its widest
     // nameable extent, so a disjoint sibling field is told apart (see emitScope's child-borrow check).
     // `writesOnly`: just the places the statement WRITES — an assignment or `++`/`--` target, a non-`const fn`

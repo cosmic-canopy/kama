@@ -1284,11 +1284,17 @@ packed_takes_no_arguments	packed_takes_no_arguments.kama:3:0
 panic_handler_hosted	panic_handler_hosted.kama:3:14
 panic_handler_old_signature	panic_handler_old_signature.kama:5:27
 parallel_spawn_body_use	parallel_spawn_body_use.kama:10:0 parallel_spawn_body_use.kama:9:0
+parallel_spawn_capture_handle	parallel_spawn_capture_handle.kama:11:8
+parallel_spawn_capture_spawn	parallel_spawn_capture_spawn.kama:11:8
+parallel_spawn_capture_write	parallel_spawn_capture_write.kama:11:8
 parallel_spawn_chunk	parallel_spawn_chunk.kama:9:8
 parallel_spawn_chunks	parallel_spawn_chunks.kama:15:8
 parallel_spawn_in_loop	parallel_spawn_in_loop.kama:12:12
 parallel_spawn_nested_block	parallel_spawn_nested_block.kama:16:12
 parallel_spawn_no_scope	parallel_spawn_no_scope.kama:13:4
+parallel_spawn_then_nested_spawn	parallel_spawn_then_nested_spawn.kama:10:16
+parallel_spawn_then_spawn	parallel_spawn_then_spawn.kama:11:8
+parallel_spawn_then_spawn_value	parallel_spawn_then_spawn_value.kama:10:0
 parfor_break	parfor_break.kama:7:21
 parfor_chunk_const_operand	parfor_chunk_const_operand.kama:6:4
 parfor_chunk_mismatch	parfor_chunk_mismatch.kama:8:4
@@ -1545,6 +1551,9 @@ result_given_element	result_given_element.kama:3:33 result_given_element.kama:4:
 scope_borrow_element	scope_borrow_element.kama:20:0 scope_borrow_element.kama:20:8
 scope_borrow_escape	scope_borrow_escape.kama:27:12
 scope_borrow_nested_prefix	scope_borrow_nested_prefix.kama:26:8
+scope_borrow_outer_child	scope_borrow_outer_child.kama:10:16
+scope_borrow_outer_child_fiber	scope_borrow_outer_child_fiber.kama:9:16
+scope_borrow_outer_child_reader	scope_borrow_outer_child_reader.kama:10:16
 scope_borrow_reader_field_writer	scope_borrow_reader_field_writer.kama:16:8
 scope_borrow_reader_window	scope_borrow_reader_window.kama:9:16
 scope_borrow_reader_writer	scope_borrow_reader_writer.kama:11:8
@@ -1552,6 +1561,8 @@ scope_borrow_same_root	scope_borrow_same_root.kama:25:8
 scope_borrow_through_shared	scope_borrow_through_shared.kama:29:0 scope_borrow_through_shared.kama:29:8 scope_borrow_through_shared.kama:30:0 scope_borrow_through_shared.kama:30:8
 scope_borrow_writer_reader	scope_borrow_writer_reader.kama:11:8
 scope_child_constref_write	scope_child_constref_write.kama:18:28
+scope_child_ref_by_value	scope_child_ref_by_value.kama:11:0
+scope_child_ref_held_arg	scope_child_ref_held_arg.kama:10:0
 scope_child_ref_use	scope_child_ref_use.kama:18:0
 scope_child_ref_whole	scope_child_ref_whole.kama:18:0
 scope_op_field_leak	scope_op_field_leak.kama:8:36

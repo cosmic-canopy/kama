@@ -1,0 +1,14 @@
+// A second child's argument handed over by value is read at its `spawn`, while the first child writes the place it reads.
+// Accepted through 0.9.1044, which skipped a `spawn`'s arguments. Must fail.
+import { core::println, std::concurrent::Isolate };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn void bump(ref Cell c) { c.n = c.n + 1; }
+fn void num(int32 n) { println(s: "${n}"); }
+fn uint8 main() {
+    Cell w = Cell.make(n: 0);
+    scope {
+        spawn bump(c: ref w);
+        spawn num(n: w.n);                // ERROR: reads `w.n` here, beside the child writing it
+    }
+    return 0;
+}

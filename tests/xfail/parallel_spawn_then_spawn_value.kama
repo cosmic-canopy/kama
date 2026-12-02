@@ -1,0 +1,13 @@
+// As parallel_spawn_then_spawn, for an argument by value: the element is read while its worker writes it. Must fail.
+import { core::println, std::concurrent::Isolate, std::collections::DynamicArray };
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn void num(int32 n) { println(s: "${n}"); }
+fn uint8 main() {
+    DynamicArray<Cell> xs = DynamicArray.empty();
+    xs.add(item: Cell.make(n: 1));
+    scope {
+        parallel_spawn (ref Cell c in xs) { c.n = c.n + 1; }
+        spawn num(n: xs[0].n);            // ERROR: reads an element a worker is writing
+    }
+    return 0;
+}

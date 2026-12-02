@@ -1,0 +1,1 @@
+a child of this `scope` and one of a scope around it borrow overlapping places (`w` and `w`)
