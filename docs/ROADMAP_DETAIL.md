@@ -5640,7 +5640,8 @@ Each with fixtures on native, san, TSan and wasm, mutation-tested, behind a meas
 2. Done: `Atomic.wait` and `notify` (`0.9.871`), then the pool in `std::concurrent` and `parallel_for` on it, `chunks:`, decision 16's chunk binding, the
    `@noheap` proof and the `@onPanic` refusal (`0.9.884` to `0.9.891`, and the wake in `0.9.898`), behind the gate in step 2's build map, item 5.
 3. `spawn job`: four artifacts and the pins, the walk, statics, `@noparks fnptr`, a fiber's park at the brace; then decision 17's views; then `stack:`.
-4. KR-298; KR-315's element places; the held `Job<R>`.
+   Its build map, with the two rulings it needed (2026-11-28), is below step 2's.
+4. KR-326's design; KR-298; KR-315's element places; the held `Job<R>`.
 5. Rerun `skew:12` with the burst offloaded, which closes KR-255, in its new shape: `scope { spawn job mix(b: ref buf, into: ref h); }`.
 6. Then step 7, 10, KR-297, KR-296, 11, as ruled. KR-296 inherits a constraint: a cancelled fiber still waits at its brace, since
    a job holds its frame.
@@ -6270,6 +6271,88 @@ Linux arm64 in the container (native, ASan with LeakSanitizer, TSan) and wasm un
 **Found by the probe and fixed in `0.9.888`:** a wasm program that spawned, and whose own C used an atomic or a thread-local, failed to link.
 `-pthread` reached the link alone, and a `csources` file compiles as a job of its own (`tests/csources_threaded.d`).
 
+#### Step 3's build map: `spawn job`, prepared 2026-12-02
+
+Prepared on `0.9.1043` for the session that builds it; every anchor below is a line of that version. The 17 decisions are ruled and this
+changes none of them. Two things they left open are ruled here.
+
+**R1, ruled 2026-11-28: a `spawn job` child starts at its own line, and the brace waits for it.** Preparing this found that `jobRun` blocks
+until every chunk has run (`lib/std/concurrent/jobs.kama:73`, `handOut` `:278`), so the pool has no way to start a child now and join it
+later. The other answer was to hand every child of a scope out together at the brace. Why not:
+1. **The caller's own share stays parallel.** In `scope { spawn job sortPar(v: l); sortPar(v: r); }` the caller sorts one half while a
+   worker sorts the other, the core of every recursive split. Started at the brace, the caller would finish `r` first and then run `l`
+   itself, since a batch of one runs on its caller (`:285`): a serial program, with nothing at the call site to say so. GOALS #5.
+2. **One meaning for `spawn`.** `spawn` and `spawn fiber` start their child at its line. GOALS #4.
+3. **Code after a spawn is real work,** so a scope takes the longer of caller and child, not their sum.
+4. A caller that waits in the OS on what its child produces (a pipe) never returns if the child starts at the brace. *Corrected
+   2026-12-02: this is weaker than it was put.* A child starts at its line only if a worker is free to take it, so with every worker
+   busy such a program waits for one, and with every worker blocked it hangs. It joins decision 5's stated residuals. A child whose
+   pool has no workers runs at its line, on its caller, so this program runs there and its mirror image (a child waiting on its
+   caller) hangs. R1 rests on reasons 1 to 3.
+
+**What R1 costs:** each child is posted alone, one lock and one wake, where a batch pays those once a scope. *Unmeasured*; the gate (commit 3)
+measures it. A gap found there is closed inside the pool (consecutive children posted together), never by moving when a child starts.
+
+**R2, ruled 2026-11-28: KR-326's design comes after the scope form and before the held `Job<R>`.** Until then `spawn job` refuses an
+arena-backed store, as `spawn` does.
+
+**What is there today.**
+- **The word.** `contextualWord` (`src/kama.l:661`) reads `spawn`, looks past it and sets `fiberAt` (`:684`); the identifier rule (`:399`)
+  returns `FIBER` at that byte. Four grammar rules take it (`src/kama.y:1478-1479` held, `:1579-1580` bare), with a hint at `:3238`. No kama file
+  in `tests`, `lib`, `examples` or `bench` spells `spawn job` or declares a function named `job`.
+- **The node.** `IsolateNode` (`src/kama.ast.h:550`) has `bool fiber`, read in 11 places in `src/kama.cemit.cpp`.
+- **The lowering.** `emitIsolate` (`:23922`) forwards a fiber to `emitFiber` (`:24091`), refuses a spawn that is not a direct statement of
+  its scope, and puts handle and record on the frame. `spawnArgs` (`:23786`) and `bundleBorrow` (`:23579`) hold every argument rule.
+- **The brace.** `emitScopeCleanup` (`:7284`) waits for the scope's fibers, then joins `Scope::taskChildren` (`src/kama.cemit.h:2593`). Every
+  exit path calls it, and a child is registered after it is emitted, so a `return` between two spawns joins only the first.
+- **The pool's records are already visible to every unit:** the project's `.gen.h` defines `JobGroup` and `JobTask` in full and declares
+  `jobRun` (read in the emitted C of a `parallel_for`). So a caller's frame can hold a record with no new mechanism.
+- **Every walk that names the hand-out** (`kJobHandOut`, `:8392`): `notePoolBeforeMain` (`:40308`), `@noheap`'s reverse edges (`:40379`),
+  `checkLockWindows` (`:40606`, worded at `:40619`), `parkSeam` (`:40651`), `checkOnPanicRegions` (`:40805`, `:40821`, `:40853`),
+  `checkForeignEntryStatics` (`:41182`) and `checkJobChunks` (`:41256`). **Every one that knows a chunk by prefix:** `checkParkWindows`
+  (`:40683`), `checkOnPanicRegions` (`:40811`) and `checkJobChunks` (`:41254-41263`).
+
+**What preparing it found.**
+- **`isolatePrep` (`:23858`) cannot be reused whole.** Its first two checks refuse bare metal and demand an import of the isolate seam. A job
+  wants neither: bare metal runs it on the core, as a `parallel_for` there, and the loader brings the pool (`jobForm`, `src/kama.y:638`;
+  `jobPoolImport`, `src/kama.driver.cpp:1382`, `:2235`). So it needs a prep of its own, as `fiberPrep` is, over the shared `spawnArgs`.
+- **The pool needs no new structure.** `jobPost` from outside the pool is a `JobGroup` of one chunk, listed, with one wake; `jobJoin` is
+  `groupChunks`, which takes the child if nobody did, then `jobBarrier`. A fiber skips `groupChunks` and parks. On a worker, a post is one
+  `JobTask` pushed on its deque (run on the spot if the deque is full, as `split` does) and a join is `workUntil`, which already takes only
+  its own tree. Pops need not come in spawn order: what is on the deque is all one tree's. With no workers, the post runs the child.
+- **`jobPost` is a hand-out to the walks as much as `jobJoin` is:** a post may run the child, and starts the pool. So both names join
+  `kJobHandOut` in every place above, and `@noheap`'s before-`main` start follows from the post.
+- **The order at the brace: fibers, then jobs, then isolates.** Fibers first, since a thread waiting on a job runs none of them; jobs before
+  isolates, so the caller takes what no worker has before it blocks.
+- **The trampoline is named per entry, `__kama_job_<sym>(void* rec, int32_t i)`,** unlike a chunk's, so `_jobRoots` (`src/kama.cemit.h:2197`) holds
+  one row an entry, at its first spawn's line, and `checkJobChunks` must skip the trampoline as the subject, where it skips a chunk's two bodies.
+- **The word's other homes:** the VS Code grammar (`editor/vscode/syntaxes/kama.tmLanguage.json`, held by `tools/check-syntax.sh:158`) and
+  `tree-sitter-kama/queries/highlights.scm`, beside `grammar.js:811` and `:980`. `docs/KEYWORDS.md` gives `fiber` no row and the "nine contextual"
+  count leaves it out, so `job` follows it: `spawn`'s row and SPEC's contextual paragraph (`docs/SPEC.md:9257`).
+
+**The commits, in order.** Each code commit bumps VERSION and carries fixtures on native, san and wasm, with `./dev test tsan` for the pool.
+1. **`spawn job` in a scope.** The four grammar artifacts, `jobPost` and `jobJoin`, the lowering, the walks, the docs. `parallel_for`'s path
+   stays byte-identical. The held form (`Job<R> j = spawn job …`) stays a refusal that names step 4, and `stack:` one that names commit 5.
+   - **Positives:** the brief's frame phase, readers sharing, several places, `give`, a job's own scope, from a fiber (it parks),
+     `setJobThreads(count: 1)` in order, an early `return` and `break`, `@noheap`, a generic entry, `contextual_job_name`,
+     `job_entry_named_job`, and a bare-metal run in `check-mcu`.
+   - **xfails:** in a loop, in a nested block, outside a scope, held, a bare entry that returns a value, each task wait reached (`recv`,
+     `send`, a join, `spawn fiber`, `Atomic.wait`), a `static` read and written, a plain `fnptr`, `@onPanic`, a lock window, a view argument
+     (until commit 4), and `spawn_named_job`.
+   - Every new leaf, prefix and cut is mutation-tested, as step 2's were.
+   - **Docs:** SPEC *Concurrency*, with an xfail marker on every negative claim; KEYWORDS; `agents/AGENTS.md`; `docs/ENGINE_READINESS.md`'s
+     four mentions of `spawn job` as the next step.
+2. **The Zed and Helix pins,** as after every `tree-sitter-kama/` change.
+3. **The gate.** A `tasks` shape in `bench/jobs`: the brief's three tasks in one scope at the two phase sizes, kama's `spawn job` against Rayon's
+   `scope` and `join`, OpenMP's `task`, Go's goroutines with a `WaitGroup`, and kama's own `parallel_for` at `chunks: 3`, interleaved, on the M4
+   and Linux arm64. `parallel_for`'s own numbers must not move. Windows reruns it on the Windows box.
+4. **Decision 17's views.** The split's spelling is briefed for a ruling first; then a view parameter on a scope child of every `spawn` form.
+5. **Decision 8's `stack:`,** for `spawn job` and `parallel_for`, on a pool thread through `kama_fiber_switch`. `bench/jobs`' `BENCH_THREAD`
+   arm (`run.py:63`) uses the clause to mean a thread a chunk, so its meaning is restated then.
+
+Precedent, named in the 2026-11-28 session and not re-read for this map: Rayon's `scope`, TBB's `task_group`, OpenMP's `task`, Cilk's
+`cilk_spawn`, Go and Swift's `TaskGroup` start at the spawn; only the batch calls (Rayon's `join`, .NET's `Parallel.Invoke`) take every child at once.
+
 <a id="s6-pool-size"></a>
 
 ### Sizing the job pool of a program that starts it before `main` (KR-356)
@@ -6761,8 +6844,8 @@ in O(1), is the case that wants it.
 
 **Two shapes, by whether a task allocates while it runs.** An atomic bump lets tasks allocate, and an uncontended bump pays an atomic add, so it wants its own type rather than a
 slower `BumpAllocator`. A frozen handle, made once a region's stores are sized, may only free (a no-op), which makes it `Sendable` and costs nothing, and a task can never
-allocate through it. **Verdict: scheduled, design first,** with the question to the engine that reported it: which shape does its work need? Before `spawn job`, whose `ref`
-parameters meet the same gate.
+allocate through it. **Verdict: scheduled, design first,** with the question to the engine that reported it: which shape does its work need? **Ruled
+2026-11-28: after `spawn job`'s scope form and before the held `Job<R>`.** Its `ref` parameters meet the same gate, and refuse such a store until then.
 
 **The engine's answer (2026-11-05): both, each for a case it has decided.** A frozen handle for tables sized when a region loads and never grown, each run as its own task;
 an atomic bump for per-entity data and lists that spill past their capacity, in chunks that grow inside a worker, and later cells generated off the simulation. The second
