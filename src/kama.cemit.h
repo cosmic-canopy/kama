@@ -2184,8 +2184,8 @@ private:
     bool _lockGroupPending = false;            // the region's begin marker waits for the group's end
     void noteParksBlind(int line, bool noParks);
     void checkLockWindows();
-    // KR-3 decisions 5 and 7, the job walk: a `parallel_for` chunk, and every function bound to a `@noparks` signature,
-    // may wait on no other task, call through no `fnptr` that is not `@noparks`, and read or write no module `static`.
+    // KR-3 decisions 5 and 7, the job walk: a `parallel_for` chunk, a `spawn job`'s entry, and every function bound to a
+    // `@noparks` signature, may wait on no other task, call through no `fnptr` that is not `@noparks`, and read or write no module `static`.
     // KR-3 decision 4: the job pool starts before `main` when the program's `@noheap` code reaches a hand-out
     // (notePoolBeforeMain), in the call `main` makes (`_entryPending` until the entry unit's stream is known, `_entryOut`).
     bool _poolBeforeMain = false;
@@ -2591,6 +2591,9 @@ private:
                    // `length()`). `count` empty means the single-handle form.
                    struct TaskChild { std::string handle; std::string count; };
                    bool isTaskScope = false; std::vector<TaskChild> taskChildren;
+                   // KR-3 step 3: the C names of its `spawn job`s' records (`JobChild`), in spawn order; its brace joins them
+                   // newest first, after its fibers and before its isolates.
+                   std::vector<std::string> jobChildren;
                    // KR-3: the C name of a task scope's `kama_fiber_scope`, its live fiber children, when its
                    // body spawns any (`spawn fiber`, anywhere in it); its closing brace waits for the list to empty.
                    std::string fiberScope;
@@ -4326,6 +4329,9 @@ private:
     const FuncSig* fiberPrep(IsolateNode* iso, bool held, SpawnArgs& args);
     const FuncSig* spawnEntry(IsolateNode* iso, InvocationNode* inv);
     std::map<std::string, FuncSig> _instSigs;   // a generic instance a `spawn` starts -> its signature (spawnEntry)
+    const FuncSig* jobPrep(IsolateNode* iso, SpawnArgs& args);
+    void emitJob(IsolateNode* iso, int depth);       // `spawn job step(a: ref w.ai);` — a job child of its `scope`, on the pool
+    bool isBareMetal() const;
     void emitFiber(IsolateNode* iso, int depth);     // `spawn fiber work(job: give j);` — a child of its `scope`
     std::string emitFiberExpr(IsolateNode* iso);     // `Fiber<R> f = spawn fiber work(…);` — the held form
     bool spawnArgReads(IsolateNode* iso, const ArgumentNode* a);   // that argument's parameter is a `const ref`

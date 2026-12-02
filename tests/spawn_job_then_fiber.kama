@@ -1,0 +1,35 @@
+// A thread that becomes fiber-running between a post and its brace: whether the caller is a fiber is asked at the brace. Both
+// jobs wait for a flag a held fiber sets, and the fiber runs only once its thread parks. Asked at the post, `main` was a thread,
+// ran the second job itself at the brace, and neither the job nor the fiber ever ended. The flag is in a `Locked`, since a held
+// fiber takes no `ref`. Returns 42.
+import { std::concurrent::Fiber, std::concurrent::Locked, std::concurrent::Atomic, std::concurrent::setJobThreads };
+
+fn bool isSet(const ref Locked<int32> flag) {
+    Locked<int32> f = copy flag;
+    int32 v = 0;
+    borrow f.lock().value() as x { v = x; }
+    return v != 0;
+}
+fn void held(Locked<int32> flag, ref Atomic<int32> started, ref int32 to) {
+    _ = started.fetchAdd(delta: 1);
+    while (!isSet(flag: ref flag)) { }
+    to = 20;
+}
+fn int32 setter(Locked<int32> flag) {
+    borrow flag.lock().value() as x { x = 1; }
+    return 2;
+}
+
+fn uint8 main() {
+    match (setJobThreads(count: 2)) { case Ok(value: u): { } case Err(error: e): { return 1; } };
+    Locked<int32> flag = Locked.make(value: 0);
+    Atomic<int32> started = Atomic.make(value: 0);
+    int32 a = 0; int32 b = 0;
+    scope {
+        spawn job held(flag: copy flag, started: ref started, to: ref a);
+        while (started.load() == 0) { }             // the one worker has it
+        spawn job held(flag: copy flag, started: ref started, to: ref b);
+        Fiber<int32> f = spawn fiber setter(flag: copy flag);
+    }
+    return cast<uint8>(a + b + 2);
+}

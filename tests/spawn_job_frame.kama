@@ -1,0 +1,51 @@
+// A frame phase on `spawn job` (KR-3 step 3): jobs that differ, each writing its own field of one world, two of them sharing
+// `vel` as readers. A job starts at its own line and the scope's brace waits for it. Beside them: several places in one job,
+// a value copied in and one moved in, an entry with no arguments, one `ref` and no record, a generic entry, a scope inside a
+// job, and a `parallel_for` in the scope's body. Returns 42.
+import { std::concurrent::Atomic, std::collections::DynamicArray };
+
+type value Cell implements Sendable { public int32 n; public ctor make(int32 n) { this.n = n; } }
+type value World implements Sendable {
+    public Cell pos; public Cell vel; public Cell ai; public Cell noise;
+    public ctor make() { this.pos = Cell.make(n: 0); this.vel = Cell.make(n: 3); this.ai = Cell.make(n: 0); this.noise = Cell.make(n: 0); }
+}
+
+fn void integrate(ref Cell p, const ref Cell v, int32 dt) { p.n = p.n + v.n * dt; }   // 6
+fn void steer(ref Cell a, const ref Cell v) { a.n = v.n + 1; }                        // 4
+fn void mix(ref Cell e) { e.n = 5; }                                                  // one place: no record
+fn void idle() { }                                                                    // nothing: no record
+fn void owned(DynamicArray<int32> xs, ref Atomic<int32> sum) { foreach (int32 x in xs) { sum.fetchAdd(delta: x); } }
+fn void put<T: Sendable + Copyable<T>>(ref T to, T from) { to = from; }
+fn void inner(ref Cell a, ref Cell b) {
+    scope {                                                                           // a job's own scope: on its worker's deque
+        spawn job mix(e: ref a);
+        spawn job mix(e: ref b);
+    }
+    a.n = a.n + b.n;                                                                  // 10
+}
+
+fn uint8 main() {
+    World w = World.make();
+    Atomic<int32> sum = Atomic.make(value: 0);
+    DynamicArray<int32> given = DynamicArray.empty();
+    given.add(item: 1); given.add(item: 2);
+    Cell g = Cell.make(n: 0);
+    Cell x = Cell.make(n: 0);
+    Cell y = Cell.make(n: 0);
+    DynamicArray<int32> split = DynamicArray.empty();
+    split.add(item: 1); split.add(item: 2); split.add(item: 3);
+    int32 body = 0;
+    scope {
+        spawn job integrate(p: ref w.pos, v: ref w.vel, dt: 2);
+        spawn job steer(a: ref w.ai, v: ref w.vel);
+        spawn job mix(e: ref w.noise);
+        spawn job idle();
+        spawn job owned(xs: give given, sum: ref sum);                                // 3
+        spawn job put(to: ref g, from: Cell.make(n: 4));
+        spawn job inner(a: ref x, b: ref y);
+        parallel_for (ref int32 e in split, chunks: 3) { e = e + 1; }                 // beside them, on the same pool
+        body = split[0] + split[1] + split[2];                                        // 9
+        body = body + w.vel.n;                                                        // a reader's place may be read: 12
+    }
+    return cast<uint8>(w.pos.n + w.ai.n + w.noise.n + sum.load() + g.n + x.n + body - 2);   // 6 + 4 + 5 + 3 + 4 + 10 + 12 - 2
+}

@@ -159,12 +159,19 @@ deny "$EXT/syntaxes/kama.tmLanguage.json" "using|" \
 # coloured it as nothing from kama 0.9.741 until 0.9.6 of the extension, where tree-sitter already had it.
 FB="$FIX/fibers.kama.snap"
 awk '/^>    scope \{ spawn fiber bump/{f=1; next} f && /^>/{exit} f && /keyword\.control\.kama/{n++} END{exit !(n >= 2)}' "$FB" \
-    || note "the 'fiber' in 'spawn fiber' is not scoped keyword.control.kama (KR-248): the '\\bspawn\\s+(fiber)' rule must stay ahead of the bare keyword.control alternation."
+    || note "the 'fiber' in 'spawn fiber' is not scoped keyword.control.kama (KR-248): the '\\bspawn\\s+(fiber|job)' rule must stay ahead of the bare keyword.control alternation."
 awk '/^>    int32 fiber = 20;/{f=1; next} f && /^>/{exit} f && /keyword\.(control|other)/{bad=1} END{exit bad}' "$FB" \
     || note "'fiber' as a local name is scoped as a keyword: it is a keyword ONLY directly after 'spawn' (kama.l)."
+
+# The same for the contextual `job` (KR-3 step 3): `spawn job step(…)`, twice on the line.
+JB="$FIX/jobs.kama.snap"
+awk '/^>    scope \{ spawn job bump/{f=1; next} f && /^>/{exit} f && /keyword\.control\.kama/{n++} END{exit !(n >= 4)}' "$JB" \
+    || note "the 'job' in 'spawn job' is not scoped keyword.control.kama: the '\\bspawn\\s+(fiber|job)' rule must stay ahead of the bare keyword.control alternation."
+awk '/^>    int32 job = 20;/{f=1; next} f && /^>/{exit} f && /keyword\.(control|other)/{bad=1} END{exit bad}' "$JB" \
+    || note "'job' as a local name is scoped as a keyword: it is a keyword ONLY directly after 'spawn' (kama.l)."
 
 if [ "$fails" -ne 0 ]; then
     echo "FAIL syntax ($fails problem(s))" >&2
     exit 1
 fi
-echo "PASS syntax (TextMate scopes match the committed snapshots; fixtures agree with the compiler; 16 defect invariants hold)"
+echo "PASS syntax (TextMate scopes match the committed snapshots; fixtures agree with the compiler; 18 defect invariants hold)"

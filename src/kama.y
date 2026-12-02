@@ -321,8 +321,8 @@ struct LexerInstanceData {
       what makes the emitter define KAMA_FIBERS. */
    bool spawnsFiber = false;
 
-   /* The line of this file's first `parallel_for`, moved onto the CompilationUnit as `spawnsFiber` is: the loader adds the
-      job pool's file to a program that holds one (KR-3 decision 14). */
+   /* The line of this file's first `parallel_for` or `spawn job`, moved onto the CompilationUnit as `spawnsFiber` is: the
+      loader adds the job pool's file to a program that holds one (KR-3 decision 14). */
    int jobForm = 0;
 
    /* Reserved-word spellings already reported in this file (RESERVED_CHECK in kama.l). kama reserves
@@ -337,11 +337,12 @@ struct LexerInstanceData {
    std::string parenWord;
    int parenWordLine = 0;
 
-   /* `fiber` directly after `spawn` is the FIBER token (KR-3), and anywhere else a name: the lexer, reading `spawn`,
-      looks past it and keeps where a following `fiber` starts in the one flex buffer, and the identifier rule returns
-      FIBER at exactly that byte. `fiberLine` is its line, for the hint when the spawn does not parse. */
-   const char* fiberAt = nullptr;
-   int fiberLine = 0;
+   /* `fiber` and `job` directly after `spawn` are the FIBER and JOB tokens (KR-3), and anywhere else names: the lexer,
+      reading `spawn`, looks past it and keeps where the word starts in the one flex buffer, and the identifier rule returns
+      the token at exactly that byte. `taskWord` and `taskLine` are for the hint when the spawn does not parse. */
+   const char* taskAt = nullptr;
+   std::string taskWord;
+   int taskLine = 0;
    /* Where the last `.` ended, in the same buffer: a `spawn` with only blanks between is a member's name (KR-337). */
    const char* dotEnd = nullptr;
    /* The line of the last `->`, which the lexer hands on as `-` then `>`, for the hint when it does not parse. */
@@ -453,6 +454,7 @@ struct kamayystype {
    lexer's keyword table, case-folded — would never recognise the word and would drop its note. */
 %token <string> FILE_KW "file"
 %token <string> FIBER "fiber"
+%token <string> JOB "job"
 /* `copy`, `give`, `truncate` and `spawn` used as a NAME: the lexer's own decision (contextualWord in kama.l), so the
    keyword tokens COPY/GIVE/TRUNCATE/SPAWN mean only the hand-off, the conversion and the spawn, and never begin a name.
    Admitted exactly where SLOT is. Aliased for FILE_KW's reason: a diagnostic names the word, and reservedWordNote
@@ -1477,6 +1479,8 @@ variable_initializer
   | SPAWN spawn_stack invocation_expression   { auto n = std::make_shared<IsolateNode>(SCANNER_CODEGENCONTEXT, $3); n->stack = $2; $$ = n; }
   | SPAWN FIBER invocation_expression   { auto n = std::make_shared<IsolateNode>(SCANNER_CODEGENCONTEXT, $3); n->fiber = true; yyget_extra(scanner)->spawnsFiber = true; $$ = n; }
   | SPAWN FIBER spawn_stack invocation_expression   { auto n = std::make_shared<IsolateNode>(SCANNER_CODEGENCONTEXT, $4); n->stack = $3; n->fiber = true; yyget_extra(scanner)->spawnsFiber = true; $$ = n; }
+  | SPAWN JOB invocation_expression   { auto n = std::make_shared<IsolateNode>(SCANNER_CODEGENCONTEXT, $3); n->job = true; if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }
+  | SPAWN JOB spawn_stack invocation_expression   { auto n = std::make_shared<IsolateNode>(SCANNER_CODEGENCONTEXT, $4); n->stack = $3; n->job = true; if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }
   ;
 local_constant_declaration
   : CONST type constant_declarators   { $$ = std::make_shared<ConstLocalVariableDeclaration>(SCANNER_CODEGENCONTEXT, $2, $3); }
@@ -1578,6 +1582,9 @@ spawn_statement
   /* `spawn fiber handle(conn: give c);` — a fiber child of the enclosing `scope` (KR-3, fibers.md decision 9). */
   | SPAWN FIBER invocation_expression SEMICOLON   { auto n = std::make_shared<IsolateNode>(SCANNER_CODEGENCONTEXT, $3); n->fiber = true; yyget_extra(scanner)->spawnsFiber = true; $$ = n; }
   | SPAWN FIBER spawn_stack invocation_expression SEMICOLON   { auto n = std::make_shared<IsolateNode>(SCANNER_CODEGENCONTEXT, $4); n->stack = $3; n->fiber = true; yyget_extra(scanner)->spawnsFiber = true; $$ = n; }
+  /* `spawn job step(a: ref w.ai);` — a job child of the enclosing `scope`, on the job pool (KR-3, ROADMAP_DETAIL s6-pools). */
+  | SPAWN JOB invocation_expression SEMICOLON   { auto n = std::make_shared<IsolateNode>(SCANNER_CODEGENCONTEXT, $3); n->job = true; if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }
+  | SPAWN JOB spawn_stack invocation_expression SEMICOLON   { auto n = std::make_shared<IsolateNode>(SCANNER_CODEGENCONTEXT, $4); n->stack = $3; n->job = true; if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }
   ;
   /* `spawn(stack: n) worker(…)`: the isolate's stack in bytes, where the default (stated in
      kama_isolate.h and the SPEC) is not enough. Written at the spawn, the one place the depth that needs it
@@ -3235,9 +3242,12 @@ static int yyreport_syntax_error(const yypcontext_t* ctx, yyscan_t scanner)
         const YYLTYPE* at = yypcontext_location(ctx);
         if (tok == YYSYMBOL_GT && data && at && at->first_line == data->arrowLine)
             msg += " (kama has no `->`: a raw pointer's pointee is its element zero, `p[0]`, so `p->x` is `p[0].x`)";
-        else if (data && data->fiberLine && at && at->first_line == data->fiberLine)
-            msg += " (after `spawn`, `fiber` starts a fiber — `spawn fiber handle(conn: give c);` — so a function "
-                   "named `fiber` is never spawned as an isolate)";
+        else if (data && data->taskLine && at && at->first_line == data->taskLine)
+            msg += data->taskWord == "fiber"
+                ? " (after `spawn`, `fiber` starts a fiber — `spawn fiber handle(conn: give c);` — so a function "
+                  "named `fiber` is never spawned as an isolate)"
+                : " (after `spawn`, `job` starts a job on the pool — `spawn job step(a: ref w.ai);` — so a function "
+                  "named `job` is never spawned as an isolate)";
         else if (data && !data->parenWord.empty() && at && at->first_line == data->parenWordLine)
             msg += data->parenWord == "truncate"
                 ? " (`truncate(` calls something named `truncate` — the conversion is written `truncate<uint8>(n)`)"

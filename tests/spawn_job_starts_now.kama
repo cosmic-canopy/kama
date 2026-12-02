@@ -1,0 +1,24 @@
+// A `spawn job` starts at its own line (R1): with a worker asleep, the caller spins until its job has begun, before the brace.
+// A post that woke nobody, or that no worker could pin, would leave the job to the brace and the caller here for good; the
+// spin is bounded so that a miss is a wrong answer. Each post comes after the worker is asleep. Returns 42.
+import { std::concurrent::setJobThreads, std::concurrent::Atomic, std::time::sleep, std::time::Duration,
+         std::time::monotonicNow, std::time::Instant };
+
+fn void begin(ref Atomic<int32> started) { started.store(value: 1); }
+
+fn uint8 main() {
+    match (setJobThreads(count: 2)) { case Ok(value: u): { } case Err(error: e): { return 1; } };
+    int32 began = 0;
+    for (int32 r = 0; r < 20; r = r + 1) {
+        sleep(d: Duration.fromMillis(ms: 3));                                // past the worker's 50 us look for work
+        Atomic<int32> started = Atomic.make(value: 0);
+        scope {
+            spawn job begin(started: ref started);
+            Instant by = monotonicNow() + Duration.fromMillis(ms: 20000);
+            while (started.load() == 0 && monotonicNow() < by) { }
+            if (started.load() == 0) { return 2; }                          // the brace still waits for it
+            began = began + 1;
+        }
+    }
+    return began == 20 ? 42 : cast<uint8>(began);
+}

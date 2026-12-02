@@ -6241,8 +6241,8 @@ arena-backed store, as `spawn` does.
   its own tree. Pops need not come in spawn order: what is on the deque is all one tree's. With no workers, the post runs the child.
 - **`jobPost` is a hand-out to the walks as much as `jobJoin` is:** a post may run the child, and starts the pool. So both names join
   `kJobHandOut` in every place above, and `@noheap`'s before-`main` start follows from the post.
-- **The order at the brace: fibers, then jobs, then isolates.** Fibers first, since a thread waiting on a job runs none of them; jobs before
-  isolates, so the caller takes what no worker has before it blocks.
+- **The order at the brace: fibers, then jobs, then isolates.** Jobs before isolates, so the caller takes what no worker has before it
+  blocks. Fibers first is only a choice: a root that runs fibers parks at a job's join, which runs them.
 - **The trampoline is named per entry, `__kama_job_<sym>(void* rec, int32_t i)`,** unlike a chunk's, so `_jobRoots` (`src/kama.cemit.h:2197`) holds
   one row an entry, at its first spawn's line, and `checkJobChunks` must skip the trampoline as the subject, where it skips a chunk's two bodies.
 - **The word's other homes:** the VS Code grammar (`editor/vscode/syntaxes/kama.tmLanguage.json`, held by `tools/check-syntax.sh:158`) and
@@ -6250,7 +6250,7 @@ arena-backed store, as `spawn` does.
   count leaves it out, so `job` follows it: `spawn`'s row and SPEC's contextual paragraph (`docs/SPEC.md:9257`).
 
 **The commits, in order.** Each code commit bumps VERSION and carries fixtures on native, san and wasm, with `./dev test tsan` for the pool.
-1. **`spawn job` in a scope.** The four grammar artifacts, `jobPost` and `jobJoin`, the lowering, the walks, the docs. `parallel_for`'s path
+1. **`spawn job` in a scope. Shipped `0.9.1049`;** the record is SPEC's *Tasks that differ*. The four grammar artifacts, `jobPost` and `jobJoin`, the lowering, the walks, the docs. `parallel_for`'s path
    stays byte-identical. The held form (`Job<R> j = spawn job …`) stays a refusal that names step 4, and `stack:` one that names commit 5.
    - **Positives:** the brief's frame phase, readers sharing, several places, `give`, a job's own scope, from a fiber (it parks),
      `setJobThreads(count: 1)` in order, an early `return` and `break`, `@noheap`, a generic entry, `contextual_job_name`,
@@ -6261,6 +6261,19 @@ arena-backed store, as `spawn` does.
    - Every new leaf, prefix and cut is mutation-tested, as step 2's were.
    - **Docs:** SPEC *Concurrency*, with an xfail marker on every negative claim; KEYWORDS; `agents/AGENTS.md`; `docs/ENGINE_READINESS.md`'s
      four mentions of `spawn job` as the next step.
+   - **What building it found,** against this map:
+     - **A defect in the rule it inherits, fixed first (`0.9.1048`):** a child was judged against its own scope's `ref` children alone, so a
+       nested scope's child, a later `spawn`'s by-value argument, and what a `parallel_spawn` splits or captures could each race with it.
+     - **The brace joins newest first,** where the map said nothing. Workers take groups oldest first, so a caller joining oldest first waited
+       on a taken job while its own later ones stood untaken: with one worker, `spawn_job_newest_first` hangs.
+     - **A job posted from outside the pool is its own tree.** The thread's tree, as a hand-out's, brings back `0.9.904`'s hang inside one
+       isolate, since the caller now runs on beside its child: `spawn_job_wait_own_tree` hangs on every run of that mutant. A worker's child inherits
+       its tree. The cost, a worker waiting in one job's tree that cannot take its sibling, is the gate's to measure.
+     - **The record is a `JobChild` of 112 bytes** (its pool, a `JobGroup`, a `JobTask`), and keeps the pool it was posted to: in a fork's child
+       `jobPool()` is another, and unlisting from it would corrupt it.
+     - **Whether the caller is a fiber is asked at the join:** a `spawn fiber` after the post makes it one (`spawn_job_then_fiber`).
+     - **KR-458,** a chunk run by its caller on a fiber, came out of checking the park rule's cut, and is `parallel_for`'s as well.
+     - `parallel_for`'s emitted C is unchanged but for `JobThreadsError`'s text.
 2. **The Zed and Helix pins,** as after every `tree-sitter-kama/` change.
 3. **The gate.** A `tasks` shape in `bench/jobs`: the brief's three tasks in one scope at the two phase sizes, kama's `spawn job` against Rayon's
    `scope` and `join`, OpenMP's `task`, Go's goroutines with a `WaitGroup`, and kama's own `parallel_for` at `chunks: 3`, interleaved, on the M4
@@ -6271,6 +6284,23 @@ arena-backed store, as `spawn` does.
 
 Precedent, named in the 2026-11-28 session and not re-read for this map: Rayon's `scope`, TBB's `task_group`, OpenMP's `task`, Cilk's
 `cilk_spawn`, Go and Swift's `TaskGroup` start at the spawn; only the batch calls (Rayon's `join`, .NET's `Parallel.Invoke`) take every child at once.
+
+<a id="s6-chunk-on-fiber"></a>
+
+### A chunk its caller runs on a fiber may park (KR-458)
+
+**Found 2026-12-02** checking the park rule's cut at a job's entry. `setJobThreads(count: 1)` leaves the pool no worker, so a hand-out runs its
+chunks on its caller, and on an isolate that runs fibers that caller is a fiber. There a wait in a chunk parks the fiber, though decision 6 says a
+job never runs on one. The park rule (KR-3 step 4) reads a chunk as another thread's code, so a chunk that holds a window over its own `Shared`
+value across a `sleep` compiles; with 4 threads it runs, and with 1 the runtime's check panics, *"a park inside an open access to a `Shared` value
+(the park rule missed it)"*. Three fibers, each running `parallel_for (…, chunks: 1)` over such a body, do it on every run (`0.9.1048`). Nothing is
+corrupted, since the check is the second line. Bare metal runs no fibers, and a full deque is a worker's, so this is the one way in.
+
+**Why not refuse it.** The thread count is a run-time value, so refusing every such chunk would refuse programs that are right with workers.
+**Recommended:** such a chunk blocks its thread instead of parking, so it means the same at every thread count: the pool hides the thread's
+scheduler for the chunk's duration (`kama__fibers.sched`), which is what every wait asks before it parks. Unbuilt: a notify that wakes a fiber of
+the hidden scheduler must reach it through the remote queue, and the chunk runs on the fiber's stack (256 KiB), which is a residual to state. The
+sacrifice: that thread's other fibers stall for the chunk's duration, which is what `count: 1` asks for.
 
 <a id="s6-pool-size"></a>
 

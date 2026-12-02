@@ -1,0 +1,8 @@
+// `Atomic.wait` ends only when another task changes the cell (KR-3 decision 5). Must fail.
+import { std::concurrent::Atomic };
+fn void sleeper(ref Atomic<int32> n) { _ = n.wait(whileEquals: 0); }
+fn uint8 main() {
+    Atomic<int32> n = Atomic.make(value: 0);
+    scope { spawn job sleeper(n: ref n); }   // ERROR
+    return 0;
+}

@@ -7,7 +7,8 @@
 //                    followed by — or before a string or number literal. `give x`, `copy this.items`.
 //   `out`            the modifier, by the same rule: `out T x` (a parameter), `q: out x` (an argument). KR-430.
 //   `truncate`       the conversion, before `<`, a name and `>`. `truncate<uint8>(n)`.
-//   `spawn`          a spawn, before a name or `(stack:`. `spawn f(…)`, `spawn fiber f(…)`, `spawn(stack: n) f(…)`.
+//   `spawn`          a spawn, before a name or `(stack:`. `spawn f(…)`, `spawn fiber f(…)`, `spawn job f(…)`,
+//                    `spawn(stack: n) f(…)`.
 //                    The compiler also makes it a name directly after a `.`; here the parse wants a member's name
 //                    there, where the keyword is never valid, so the scanner is not asked.
 //

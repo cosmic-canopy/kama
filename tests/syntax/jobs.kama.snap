@@ -1,0 +1,140 @@
+>// `job` is a keyword only directly after `spawn`; anywhere else it is a name, and must colour like one.
+#^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.kama comment.line.double-slash.kama
+>import { std::concurrent::Atomic };
+#^^^^^^ source.kama keyword.other.kama
+#      ^^^^^^ source.kama
+#            ^^ source.kama punctuation.accessor.kama
+#              ^^^^^^^^^^ source.kama
+#                        ^^ source.kama punctuation.accessor.kama
+#                          ^^^^^^ source.kama entity.name.type.kama
+#                                ^^^^ source.kama
+>
+>type value Holder {
+#^^^^ source.kama storage.type.kama
+#    ^ source.kama
+#     ^^^^^ source.kama storage.modifier.kind.kama
+#          ^ source.kama
+#           ^^^^^^ source.kama entity.name.type.kama
+#                 ^^^ source.kama
+>    public int32 job;
+#^^^^ source.kama
+#    ^^^^^^ source.kama keyword.other.modifier.kama
+#          ^ source.kama
+#           ^^^^^ source.kama storage.type.primitive.kama
+#                ^^^^^^ source.kama
+>    public ctor of(int32 job) { this.job = job; }
+#^^^^ source.kama
+#    ^^^^^^ source.kama keyword.other.modifier.kama
+#          ^ source.kama
+#           ^^^^ source.kama keyword.other.kama
+#               ^ source.kama
+#                ^^ source.kama entity.name.function.kama
+#                  ^ source.kama
+#                   ^^^^^ source.kama storage.type.primitive.kama
+#                        ^^^^^^^^ source.kama
+#                                ^^^^ source.kama variable.language.kama
+#                                    ^^^^^ source.kama
+#                                         ^ source.kama keyword.operator.assignment.kama
+#                                          ^^^^^^^^ source.kama
+>}
+#^^ source.kama
+>
+>fn void bump(ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
+#^^ source.kama keyword.other.kama
+#  ^ source.kama
+#   ^^^^ source.kama storage.type.primitive.kama
+#       ^ source.kama
+#        ^^^^ source.kama entity.name.function.kama
+#            ^ source.kama
+#             ^^^ source.kama keyword.other.modifier.kama
+#                ^ source.kama
+#                 ^^^^^^ source.kama entity.name.type.kama
+#                       ^ source.kama keyword.operator.relational.kama
+#                        ^^^^^ source.kama storage.type.primitive.kama
+#                             ^ source.kama keyword.operator.relational.kama
+#                              ^^^^^^^^ source.kama
+#                                      ^^^^^^^^ source.kama entity.name.function.kama
+#                                              ^^^^^^^^ source.kama
+#                                                      ^ source.kama constant.numeric.integer.kama
+#                                                       ^^^^^ source.kama
+>
+>fn uint8 main() {
+#^^ source.kama keyword.other.kama
+#  ^ source.kama
+#   ^^^^^ source.kama storage.type.primitive.kama
+#        ^ source.kama
+#         ^^^^ source.kama entity.name.function.kama
+#             ^^^^^ source.kama
+>    int32 job = 20;
+#^^^^ source.kama
+#    ^^^^^ source.kama storage.type.primitive.kama
+#         ^^^^^ source.kama
+#              ^ source.kama keyword.operator.assignment.kama
+#               ^ source.kama
+#                ^^ source.kama constant.numeric.integer.kama
+#                  ^^ source.kama
+>    Holder h = Holder.of(job: 1);
+#^^^^ source.kama
+#    ^^^^^^ source.kama entity.name.type.kama
+#          ^^^ source.kama
+#             ^ source.kama keyword.operator.assignment.kama
+#              ^ source.kama
+#               ^^^^^^ source.kama entity.name.type.kama
+#                     ^ source.kama
+#                      ^^ source.kama entity.name.function.kama
+#                        ^^^^^^ source.kama
+#                              ^ source.kama constant.numeric.integer.kama
+#                               ^^^ source.kama
+>    Atomic<int32> n = Atomic.make(value: 0);
+#^^^^ source.kama
+#    ^^^^^^ source.kama entity.name.type.kama
+#          ^ source.kama keyword.operator.relational.kama
+#           ^^^^^ source.kama storage.type.primitive.kama
+#                ^ source.kama keyword.operator.relational.kama
+#                 ^^^ source.kama
+#                    ^ source.kama keyword.operator.assignment.kama
+#                     ^ source.kama
+#                      ^^^^^^ source.kama entity.name.type.kama
+#                            ^ source.kama
+#                             ^^^^ source.kama entity.name.function.kama
+#                                 ^^^^^^^^ source.kama
+#                                         ^ source.kama constant.numeric.integer.kama
+#                                          ^^^ source.kama
+>    scope { spawn job bump(n: ref n); spawn  job bump(n: ref n); }
+#^^^^ source.kama
+#    ^^^^^ source.kama keyword.other.kama
+#         ^^^ source.kama
+#            ^^^^^ source.kama keyword.control.kama
+#                 ^ source.kama
+#                  ^^^ source.kama keyword.control.kama
+#                     ^ source.kama
+#                      ^^^^ source.kama entity.name.function.kama
+#                          ^^^^ source.kama
+#                              ^^^ source.kama keyword.other.modifier.kama
+#                                 ^^^^^ source.kama
+#                                      ^^^^^ source.kama keyword.control.kama
+#                                           ^^ source.kama
+#                                             ^^^ source.kama keyword.control.kama
+#                                                ^ source.kama
+#                                                 ^^^^ source.kama entity.name.function.kama
+#                                                     ^^^^ source.kama
+#                                                         ^^^ source.kama keyword.other.modifier.kama
+#                                                            ^^^^^^^ source.kama
+>    return cast<uint8>(job + h.job + n.load());
+#^^^^ source.kama
+#    ^^^^^^ source.kama keyword.control.kama
+#          ^ source.kama
+#           ^^^^ source.kama keyword.other.kama
+#               ^ source.kama keyword.operator.relational.kama
+#                ^^^^^ source.kama storage.type.primitive.kama
+#                     ^ source.kama keyword.operator.relational.kama
+#                      ^^^^^ source.kama
+#                           ^ source.kama keyword.operator.arithmetic.kama
+#                            ^^^^^^^ source.kama
+#                                   ^ source.kama keyword.operator.arithmetic.kama
+#                                    ^^^ source.kama
+#                                       ^^^^ source.kama entity.name.function.kama
+#                                           ^^^^^ source.kama
+>}
+#^^ source.kama
+>

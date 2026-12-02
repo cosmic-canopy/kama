@@ -728,6 +728,8 @@ variable_initializer
   | SPAWN spawn_stack invocation_expression
   | SPAWN FIBER invocation_expression
   | SPAWN FIBER spawn_stack invocation_expression
+  | SPAWN JOB invocation_expression
+  | SPAWN JOB spawn_stack invocation_expression
   ;
 local_constant_declaration
   : CONST type constant_declarators
@@ -829,6 +831,9 @@ spawn_statement
   /* `spawn fiber handle(conn: give c);` — a fiber child of the enclosing `scope` (KR-3, fibers.md decision 9). */
   | SPAWN FIBER invocation_expression SEMICOLON
   | SPAWN FIBER spawn_stack invocation_expression SEMICOLON
+  /* `spawn job step(a: ref w.ai);` — a job child of the enclosing `scope`, on the job pool (KR-3, ROADMAP_DETAIL s6-pools). */
+  | SPAWN JOB invocation_expression SEMICOLON
+  | SPAWN JOB spawn_stack invocation_expression SEMICOLON
   ;
   /* `spawn(stack: n) worker(…)`: the isolate's stack in bytes, where the default (stated in
      kama_isolate.h and the SPEC) is not enough. Written at the spawn, the one place the depth that needs it

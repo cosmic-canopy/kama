@@ -1,0 +1,1 @@
+the job `outer` may not read or write a module `static`

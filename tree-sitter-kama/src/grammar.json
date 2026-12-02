@@ -3923,8 +3923,17 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "STRING",
-              "value": "fiber"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "fiber"
+                },
+                {
+                  "type": "STRING",
+                  "value": "job"
+                }
+              ]
             },
             {
               "type": "BLANK"
@@ -4838,8 +4847,17 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "STRING",
-              "value": "fiber"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "fiber"
+                },
+                {
+                  "type": "STRING",
+                  "value": "job"
+                }
+              ]
             },
             {
               "type": "BLANK"

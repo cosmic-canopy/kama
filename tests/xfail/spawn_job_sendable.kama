@@ -1,0 +1,8 @@
+// A job runs on another thread, so what it is handed meets the `Sendable` gate, a `ref` one too. Must fail.
+type resource Cell { public ctor make() { } }
+fn void look(const ref Cell c) { }
+fn uint8 main() {
+    Cell w = Cell.make();
+    scope { spawn job look(c: ref w); }      // ERROR: `Cell` does not implement Sendable
+    return 0;
+}

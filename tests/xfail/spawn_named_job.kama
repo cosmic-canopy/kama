@@ -1,0 +1,6 @@
+// `spawn job(` always starts a job, so a function named `job` is never an isolate's entry: `job` is a keyword only after
+// `spawn`, and there it keeps `spawn job` a grep that finds jobs and only jobs.
+import { std::concurrent::Isolate };
+type resource Box implements Sendable { int32 n; public ctor make() { this.n = 1; } }
+fn void job(Box stack) { }
+fn uint8 main() { scope { spawn job(stack: Box.make()); } return 0; }

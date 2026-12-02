@@ -1,0 +1,27 @@
+// A job that posts more jobs than its worker's deque holds (1,024): the rest run where they are posted, as fork-join always
+// allows, and each is run once. The outer job is held on the one worker until it has begun there. Returns 42.
+import { std::concurrent::setJobThreads, std::concurrent::Atomic };
+
+fn void leaf(ref Atomic<int32> sum) { _ = sum.fetchAdd(delta: 1); }
+fn void down(int32 left, ref Atomic<int32> sum) {
+    if (left == 0) { return; }
+    scope {
+        spawn job leaf(sum: ref sum);
+        down(left: left - 1, sum: ref sum);
+    }
+}
+fn void outer(ref Atomic<int32> started, ref Atomic<int32> sum) {
+    started.store(value: 1);
+    down(left: 1500, sum: ref sum);
+}
+
+fn uint8 main() {
+    match (setJobThreads(count: 2)) { case Ok(value: u): { } case Err(error: e): { return 1; } };
+    Atomic<int32> started = Atomic.make(value: 0);
+    Atomic<int32> sum = Atomic.make(value: 0);
+    scope {
+        spawn job outer(started: ref started, sum: ref sum);
+        while (started.load() == 0) { }
+    }
+    return sum.load() == 1500 ? 42 : 2;
+}

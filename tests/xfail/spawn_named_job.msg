@@ -1,0 +1,1 @@
+so a function named `job` is never spawned as an isolate

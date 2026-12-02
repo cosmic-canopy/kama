@@ -622,6 +622,39 @@ fn void main()
           (integer_literal))))))
 
 ===============================================================================
+Job spawns — `job` is a keyword only after `spawn`
+===============================================================================
+
+fn void main()
+{
+    scope { spawn job step(a: ref w); }
+    int32 job = 1;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (void_type)
+    (identifier)
+    (parameter_list)
+    (block
+      (scope_statement
+        (block
+          (spawn_statement
+            (call_expression
+              (identifier)
+              (argument_list
+                (argument
+                  (identifier)
+                  (identifier)))))))
+      (local_variable_declaration
+        (primitive_type)
+        (variable_declarator
+          (identifier)
+          (integer_literal))))))
+
+===============================================================================
 parallel_spawn — a worker pool inside a scope
 ===============================================================================
 

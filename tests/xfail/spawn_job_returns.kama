@@ -1,0 +1,6 @@
+// A bare `spawn job` takes a `void` entry. Must fail.
+fn int32 one() { return 1; }
+fn uint8 main() {
+    scope { spawn job one(); }               // ERROR
+    return 0;
+}

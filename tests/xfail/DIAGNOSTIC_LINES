@@ -1014,6 +1014,7 @@ lock_window_parks_chain	lock_window_parks_chain.kama:9:0
 lock_window_println	lock_window_println.kama:7:0
 lock_window_scope_join	lock_window_scope_join.kama:8:0
 lock_window_sleep	lock_window_sleep.kama:6:0
+lock_window_spawn_job	lock_window_spawn_job.kama:9:0
 lock_window_with_closing_view	lock_window_with_closing_view.kama:19:0
 locked_payload_not_sendable	locked_payload_not_sendable.kama:7:11
 locked_shared_value_write	locked_shared_value_write.kama:6:41
@@ -1243,6 +1244,7 @@ onpanic_parallel_for	onpanic_parallel_for.kama:10:0
 onpanic_park_channel	onpanic_park_channel.kama:11:0 onpanic_park_channel.kama:13:0
 onpanic_park_join	onpanic_park_join.kama:13:0 onpanic_park_join.kama:9:0
 onpanic_park_socket	onpanic_park_socket.kama:12:0 onpanic_park_socket.kama:14:0
+onpanic_spawn_job	onpanic_spawn_job.kama:8:0
 op_compare_usize	op_compare_usize.kama:1:51
 op_compound	op_compound.kama:1:47
 op_int_float	op_int_float.kama:1:52
@@ -1345,6 +1347,7 @@ park_window_root	park_window_root.kama:13:0
 park_window_scope_close	park_window_scope_close.kama:8:0
 park_window_sleep	park_window_sleep.kama:13:0
 park_window_socket_read	park_window_socket_read.kama:16:0
+park_window_spawn_job	park_window_spawn_job.kama:12:0
 parks_on_contract_member	parks_on_contract_member.kama:3:43
 parks_on_extern	parks_on_extern.kama:3:7
 parks_on_fnptr	parks_on_fnptr.kama:2:7
@@ -1679,7 +1682,28 @@ spawn_generic_no_inference	spawn_generic_no_inference.kama:8:24
 spawn_held_ref_arg	spawn_held_ref_arg.kama:9:16
 spawn_in_if_block	spawn_in_if_block.kama:12:22
 spawn_in_nested_block	spawn_in_nested_block.kama:25:12
+spawn_job_atomic_wait	spawn_job_atomic_wait.kama:6:0
+spawn_job_body_use	spawn_job_body_use.kama:9:0
+spawn_job_fiber	spawn_job_fiber.kama:7:0
+spawn_job_fiber_join	spawn_job_fiber_join.kama:7:0
+spawn_job_fnptr	spawn_job_fnptr.kama:8:0
+spawn_job_held	spawn_job_held.kama:5:16
+spawn_job_in_block	spawn_job_in_block.kama:7:29
+spawn_job_in_loop	spawn_job_in_loop.kama:8:46
+spawn_job_isolate_join	spawn_job_isolate_join.kama:8:0
+spawn_job_no_scope	spawn_job_no_scope.kama:5:4
+spawn_job_overlap	spawn_job_overlap.kama:8:8
+spawn_job_receiver	spawn_job_receiver.kama:5:12
+spawn_job_recv	spawn_job_recv.kama:9:0
+spawn_job_returns	spawn_job_returns.kama:4:12
+spawn_job_send	spawn_job_send.kama:6:0
+spawn_job_sendable	spawn_job_sendable.kama:6:0
+spawn_job_stack	spawn_job_stack.kama:5:12
+spawn_job_static_read	spawn_job_static_read.kama:7:0
+spawn_job_static_write	spawn_job_static_write.kama:6:0
+spawn_job_view	spawn_job_view.kama:7:16
 spawn_named_fiber	spawn_named_fiber.kama:6:56
+spawn_named_job	spawn_named_job.kama:6:54
 spawn_needs_concurrent	spawn_needs_concurrent.kama:10:12
 spawn_outside_scope	spawn_outside_scope.kama:11:38 spawn_outside_scope.kama:15:4
 spawn_ref_bad_label	spawn_ref_bad_label.kama:8:12

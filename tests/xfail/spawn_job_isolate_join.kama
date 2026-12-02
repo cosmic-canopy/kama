@@ -1,0 +1,10 @@
+// A `scope` that joins an isolate waits on another task (KR-3 decision 5); one that joins jobs does not, since its caller takes
+// their work (tests/spawn_job_frame). Must fail.
+import { std::concurrent::Isolate };
+fn void bump(ref int32 n) { n = n + 1; }
+fn void outer(ref int32 n) { scope { spawn bump(n: ref n); } }
+fn uint8 main() {
+    int32 n = 0;
+    scope { spawn job outer(n: ref n); }     // ERROR
+    return cast<uint8>(n);
+}

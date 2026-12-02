@@ -1,0 +1,43 @@
+// Every way out of a scope waits for the jobs it has posted, and only those: a `return`, a `break` and a `continue` between
+// two spawns, and the brace. Each pass reuses the frame the last one's records were on, on two isolates at once. Returns 42.
+import { std::concurrent::Isolate, std::concurrent::Atomic };
+
+type value Cell implements Sendable { public int32 n; public ctor make() { this.n = 0; } }
+fn void add(ref Cell c, int32 by) { c.n = c.n + by; }
+
+fn int32 early(int32 k) {
+    Cell a = Cell.make(); Cell b = Cell.make();
+    scope {
+        spawn job add(c: ref a, by: 1);
+        if (k % 2 == 0) { return k; }                 // the first job only, which writes this frame
+        spawn job add(c: ref b, by: 2);
+    }
+    return a.n + b.n - 3;                             // 0
+}
+
+fn void run(int32 rounds, ref Atomic<int32> sum) {
+    int32 total = 0;
+    for (int32 r = 0; r < rounds; r = r + 1) {
+        if (early(k: r) == (r % 2 == 0 ? r : 0)) { total = total + 1; }
+        Cell c = Cell.make(); Cell d = Cell.make();
+        for (int32 k = 0; k < 3; k = k + 1) {
+            scope {
+                spawn job add(c: ref c, by: 1);
+                if (k == 1) { continue; }             // waits for the first job alone
+                if (k == 2) { break; }
+                spawn job add(c: ref d, by: 10);
+            }
+        }
+        if (c.n == 3 && d.n == 10) { total = total + 1; }
+    }
+    _ = sum.fetchAdd(delta: total);
+}
+
+fn uint8 main() {
+    Atomic<int32> sum = Atomic.make(value: 0);
+    scope {
+        spawn run(rounds: 2000, sum: ref sum);
+        spawn run(rounds: 2000, sum: ref sum);
+    }
+    return sum.load() == 8000 ? 42 : 1;
+}

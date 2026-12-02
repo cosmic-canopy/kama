@@ -1,0 +1,11 @@
+// A `spawn job` in a loop would post one job for each pass, and the scope's brace waits for one record for each written. Work
+// whose count is known only at run time is `parallel_for`. Must fail.
+import { std::concurrent::Atomic };
+fn void bump(ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
+fn uint8 main() {
+    Atomic<int32> n = Atomic.make(value: 0);
+    scope {
+        for (int32 i = 0; i < 4; i = i + 1) { spawn job bump(n: ref n); }   // ERROR
+    }
+    return cast<uint8>(n.load());
+}

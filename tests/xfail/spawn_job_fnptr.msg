@@ -1,0 +1,1 @@
+the job `apply` may not call through a pointer whose target the compiler cannot see

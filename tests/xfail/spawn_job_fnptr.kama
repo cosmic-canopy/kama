@@ -1,0 +1,10 @@
+// A job may not call through a `fnptr` whose type is not `@noparks` (KR-3 decision 5). Must fail.
+fnptr int32 Op(int32 x);
+fn int32 dbl(int32 x) { return x * 2; }
+fn void apply(Op f, ref int32 n) { n = f(x: 3); }
+fn uint8 main() {
+    int32 n = 0;
+    Op g = dbl;
+    scope { spawn job apply(f: g, n: ref n); }   // ERROR
+    return cast<uint8>(n);
+}

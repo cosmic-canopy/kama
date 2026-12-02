@@ -1,0 +1,13 @@
+// A `spawn job` in a lock window (KR-226): its scope's brace waits for the job, and one that takes the same lock would never
+// finish, nor would the window. Must fail.
+import { std::concurrent::Locked };
+fn void bump(ref int32 n) { n = n + 1; }
+fn uint8 main() {
+    Locked<int32> c = Locked.make(value: 0);
+    int32 n = 0;
+    borrow c.lock().value() as m {
+        scope { spawn job bump(n: ref n); }  // ERROR
+        m = n;
+    }
+    return cast<uint8>(n);
+}

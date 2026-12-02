@@ -3,8 +3,8 @@
 // millisecond each time it is read, since this harness arms no timer interrupt; a real board's SysTick handler calls
 // `tick()` on it through `global::<T>()`. It is the boot clock too (`@bootClock`, KR-373), since this board never
 // suspends, and one resource that is several clocks is one instance. `sleep` and `Atomic.waitUntil` spin on it, a
-// collection and the math run with no C library, a `parallel_for` runs its chunks on the core in order (KR-3 step 2), and
-// `main` returns 42.
+// collection and the math run with no C library, a `parallel_for` runs its chunks on the core in order (KR-3 step 2), a
+// `spawn job` runs there at its line (step 3), and `main` returns 42.
 import { std::time::MonotonicClock, std::time::monotonicNow, std::time::sleep, std::time::Duration, std::time::Instant,
          std::time::BootInstant, std::time::bootNow,
          std::concurrent::Atomic, std::concurrent::cpuCount, std::collections::InlineDynamicArray, std::math::sqrt };
@@ -15,6 +15,8 @@ type resource ReadClock implements MonotonicClock {
     public fn uint64 nanos() { return cast<uint64>(this.reads.fetchAdd(delta: 1ui32)) * 1000000ui64; }
     public fn uint32 count() { return this.reads.load(); }
 }
+
+fn void step(ref int32 n, ref Atomic<int32> next) { n = next.fetchAdd(delta: 1); }
 
 fn uint8 main() {
     Instant start = monotonicNow();
@@ -37,5 +39,12 @@ fn uint8 main() {
     Atomic<int32> next = Atomic.make(value: 0);
     parallel_for (ref int32 x in xs, chunks: 3) { x = x * 10 + next.fetchAdd(delta: 1); }   // chunks of 2, 2 and 1
     if (xs[0] != 10 || xs[1] != 21 || xs[2] != 32 || xs[3] != 43 || xs[4] != 54) { return 5; }
+    int32 a = 0; int32 b = 0; int32 between = 0;
+    scope {
+        spawn job step(n: ref a, next: ref next);                       // after the chunks' five
+        between = next.load();
+        spawn job step(n: ref b, next: ref next);
+    }
+    if (a != 5 || between != 6 || b != 6) { return 7; }
     return 42;
 }

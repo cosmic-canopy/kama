@@ -1,0 +1,43 @@
+// What a job may reach (KR-3 decision 5), as a `parallel_for` chunk (parfor_job_reach): a wait on the OS, output, an
+// allocation, a `Locked` window, an `Atomic`, `tryRecv`, a nested `parallel_for` or `spawn job`, and a call through a
+// `@noparks fnptr`. Refusals: xfail/spawn_job_*. Returns 42.
+import { core::println, std::collections::DynamicArray, std::concurrent::Atomic, std::concurrent::Locked,
+         std::concurrent::Channel, std::concurrent::Receiver, std::fs::readFile, std::time::sleep, std::time::Duration };
+
+@noparks fnptr int32 Scale(int32 x);
+fn int32 twice(int32 x) { return x * 2; }
+fn int64 sizeOf(string path) {
+    return match (readFile(path: path)) { case Ok(value: b): cast<int64>(b.length()); case Err(error: e): -1i64; };
+}
+fn void bump(ref int32 n) { n = n + 1; }
+fn void work(int32 x, Scale f, Locked<int32> total, ref Atomic<int32> seen) {
+    sleep(d: Duration.fromMillis(ms: 1));
+    int64 n = sizeOf(path: "/nonexistent/kama-spawn-job-reach");         // -1
+    Channel<int32> c = Channel.bounded(capacity: 1);
+    Receiver<int32> r = c.receiver();
+    match (r.tryRecv()) { case Ok(value: v): { } case Err(error: e): { } };
+    DynamicArray<int32> ys = DynamicArray.empty();
+    ys.add(item: x);
+    parallel_for (ref int32 y in ys, chunks: 1) { y = y + 1; }
+    int32 k = 0;
+    scope { spawn job bump(n: ref k); }
+    _ = seen.fetchAdd(delta: 1);
+    int32 got = f(x: ys[0]) + k + cast<int32>(n + 1i64);                 // 2(x + 1) + 1
+    borrow total.lock().value() as t { t = t + got; }
+}
+
+fn uint8 main() {
+    Locked<int32> total = Locked.make(value: 0);
+    Atomic<int32> seen = Atomic.make(value: 0);
+    Scale f = twice;
+    scope {
+        spawn job work(x: 3, f: f, total: copy total, seen: ref seen);   // 9
+        spawn job work(x: 5, f: f, total: copy total, seen: ref seen);   // 13
+        spawn job work(x: 7, f: f, total: copy total, seen: ref seen);   // 17
+    }
+    int32 s = 0;
+    borrow total.lock().value() as t { s = t; }
+    int32 k = seen.load();
+    println(s: "seen ${k} total ${s}");
+    return cast<uint8>(s + k);
+}

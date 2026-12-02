@@ -1,0 +1,23 @@
+// The park rule (KR-3 step 4) at a scope's brace over a job: on an isolate that runs fibers it parks, so a lasting access to
+// `Shared` storage may not make one. Must fail.
+import { std::concurrent::Fiber, std::memory::Shared, std::collections::DynamicArray };
+fn void work(ref int32 n) { n = n + 1; }
+type resource Crew {
+    DynamicArray<int32> shifts;
+    public ctor make() { this.shifts = DynamicArray::<int32>.empty(); this.shifts.add(item: 1); }
+    public fn int32 run() {
+        int32 total = 0;
+        foreach (int32 s in this.shifts) {
+            int32 n = s;
+            scope { spawn job work(n: ref n); }   // ERROR: a park, inside the window
+            total = total + n;
+        }
+        return total;
+    }
+}
+fn int32 walk(Shared<Crew> c) { return c.run(); }
+fn uint8 main() {
+    Shared<Crew> c = new Crew.make();
+    Fiber<int32> w = spawn fiber walk(c: copy c);
+    return cast<uint8>(give w.join());
+}

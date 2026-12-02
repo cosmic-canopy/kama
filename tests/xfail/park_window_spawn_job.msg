@@ -1,0 +1,1 @@
+reaches the brace of a `scope` holding jobs, where a fiber parks

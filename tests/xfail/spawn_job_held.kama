@@ -1,0 +1,7 @@
+// A held job, `Job<R>`, is a later step of KR-3. Must fail.
+import { std::concurrent::Isolate };
+fn void work(int32 n) { }
+fn uint8 main() {
+    Isolate h = spawn job work(n: 1);        // ERROR
+    return 0;
+}

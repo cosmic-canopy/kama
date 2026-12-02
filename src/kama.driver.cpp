@@ -1377,7 +1377,7 @@ std::vector<std::string> closureOfModule(const std::vector<std::string>& files,
     return out;
 }
 
-// The import a file holding a `parallel_for` makes without writing it (loadProgramUnits): `std::concurrent::{jobRun}`, the
+// The import a file holding a `parallel_for` or a `spawn job` makes without writing it (loadProgramUnits): `std::concurrent::{jobRun}`, the
 // pool's hand-out, which loads the pool's file and what it names. At the form's line, for a message about the import.
 static SharedImportDeclaration jobPoolImport(const std::string& file, int line)
 {
@@ -2226,10 +2226,9 @@ bool loadProgramUnits(const std::vector<std::string>& cliInputs, const char* arg
     for (size_t i = 0;;) {
         for (; i < units.size(); ++i) {          // grows as imports are discovered (BFS)
             // Phase D: graph serde is a compiler intrinsic now — no std::serialization::graph runtime to inject.
-            // A `parallel_for` runs on the job pool, which is std's code (KR-3 decision 14), so a file that holds one
-            // also imports the pool's file, as an import no source writes. It binds no name in that file: only this
-            // loop sees it. Not on bare metal, where a `parallel_for` runs every chunk on its caller and the pool's
-            // file is gated out.
+            // A `parallel_for` and a `spawn job` run on the job pool, which is std's code (KR-3 decision 14), so a file
+            // that holds one also imports the pool's file, as an import no source writes. It binds no name in that file:
+            // only this loop sees it. Not on bare metal, where each runs on its caller and the pool's file is gated out.
             ImportDeclarationList imports;
             if (units[i]->importDeclarationList) imports = *units[i]->importDeclarationList;
             if (units[i]->jobForm && !bareMetalBuild()) imports.push_back(jobPoolImport(paths[i], units[i]->jobForm));

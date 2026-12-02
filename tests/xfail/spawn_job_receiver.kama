@@ -1,0 +1,7 @@
+// A job's entry is a bare top-level function, as an isolate's is: a method would carry its receiver in. Must fail.
+type value Box implements Sendable { public int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } }
+fn uint8 main() {
+    Box b = Box.make();
+    scope { spawn job b.bump(); }            // ERROR
+    return cast<uint8>(b.n);
+}

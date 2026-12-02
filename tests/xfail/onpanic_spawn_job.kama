@@ -1,0 +1,12 @@
+// No `spawn job` inside an `@onPanic` region (KR-3 decision 9): the job holds pointers into the frame that started it, and a
+// recovered panic is a longjmp past its scope's brace, which would leave another thread still running it. Must fail.
+@noheap fn void half(ref int32 n) { n = n + 1; }
+@noheap fn void phase(ref int32 n) {
+    scope { spawn job half(n: ref n); }
+}
+@noheap @onPanic(recover: 0)
+fn int32 region(ref int32 n) { phase(n: ref n); return 1; }   // ERROR: region -> phase -> a `spawn job`
+fn uint8 main() {
+    int32 n = 0;
+    return cast<uint8>(region(n: ref n));
+}

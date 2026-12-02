@@ -1,0 +1,7 @@
+// A `spawn job` outside a `scope { }` has no brace to wait for it. Must fail.
+fn void bump(ref int32 n) { n = n + 1; }
+fn uint8 main() {
+    int32 n = 0;
+    spawn job bump(n: ref n);                // ERROR
+    return cast<uint8>(n);
+}

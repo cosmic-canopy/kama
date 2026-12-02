@@ -2,9 +2,10 @@ file @compileFor(HOSTED);
 import { Atomic, MemoryOrder, cpuCount };
 export { setJobThreads, JobThreadsError };
 
-// The job pool (KR-3 step 2; ROADMAP_DETAIL `s6-pools`, decisions 4, 6, 9 and 14): the threads a `parallel_for`'s chunks
-// run on. One per process, started at the first hand-out with a thread for each CPU the process may use, counting the
-// caller, or earlier and sized by `setJobThreads`. A program that never reaches a hand-out at run time starts nothing.
+// The job pool (KR-3 steps 2 and 3; ROADMAP_DETAIL `s6-pools`, decisions 2, 4, 6, 9 and 14): the threads a `parallel_for`'s
+// chunks and a `spawn job` run on. One per process, started at the first hand-out with a thread for each CPU the process may
+// use, counting the caller, or earlier and sized by `setJobThreads`. A program that never reaches a hand-out at run time
+// starts nothing.
 //
 // A hand-out allocates nothing: every record is on a frame that outlives the chunks it hands out. The compiler writes a
 // `parallel_for` as a record of what its chunks share and one call to `jobRun`, which returns once every chunk has run:
@@ -17,13 +18,22 @@ export { setJobThreads, JobThreadsError };
 //     taking meanwhile only work of its own tree: what the hand-out its chunk descends from led to. A chunk of another tree
 //     may wait in the OS on the very caller this worker's chunk belongs to (a read of a socket that caller writes once its
 //     `parallel_for` returns), and would hang both. An idle worker takes any work.
+//
+// A `spawn job` is a hand-out in two calls, since its caller runs on: `jobPost` at the spawn's line, `jobJoin` at the
+// scope's brace, both on one `JobChild` on the caller's frame. Posted from outside the pool it is a group of one chunk, and
+// its caller, at the brace, runs it if nobody has taken it. Posted from a worker it is one task on that worker's deque, and
+// the brace works on its own tree until it is done. With no workers the post runs it, in order. A scope joins its jobs newest
+// first: workers take the oldest first, so the first one a caller finds taken has every older one taken too, and it never
+// waits on one while another of its own stands untaken.
+//
 // A barrier polls 50 µs, then sleeps in `Atomic.wait`; an idle worker spins 50 µs, then sleeps on the pool's epoch, which a
 // hand-out moves. No knob: on the numbers in `s6-pools` a longer spin loses everywhere. A group wakes no more workers than
 // it can use: all of them at once from its caller when that is JOB_WAKE_ALL or fewer, and otherwise two, which wake more as
 // they pin it (step 2's gate, `s6-pools`).
 //
-// What this file may do that a chunk may not is the reason the compiler's walks stop at `jobRun`: it keeps per-thread
-// state in module `static`s on purpose and sleeps in `Atomic.wait`, and each chunk it runs is a root of its own walk.
+// What this file may do that a job may not is the reason the compiler's walks stop at `jobRun`, `jobPost` and `jobJoin`: it
+// keeps per-thread state in module `static`s on purpose and sleeps in `Atomic.wait`, and each chunk and each `spawn job` it
+// runs is a root of its own walk.
 //
 // ⚠️ Every top-level name here starts with `job` or `Job`. Closure pruning loads a sibling file of `std::concurrent` that
 // names an identifier this file declares, and a program that imports only `Atomic` must not compile the pool.
@@ -36,7 +46,8 @@ extern fn int32     kama_pool_on_fiber();
 extern fn void      kama_pool_spawn(JobEntry entry, UnsafePtr arg);
 extern fn void      kama_pool_forks();
 
-// Chunk `i` of a hand-out, given the record its chunks share: what the compiler writes for each `parallel_for`.
+// Chunk `i` of a hand-out, given the record its chunks share: what the compiler writes for each `parallel_for`, and for each
+// entry a `spawn job` starts, whose record is its arguments and whose `i` is 0.
 fnptr void JobChunk(UnsafePtr ctx, int32 i);
 // A worker's start, handed to the seam: it runs on a thread the seam started.
 @foreignEntry fnptr void JobEntry(UnsafePtr arg);
@@ -52,7 +63,7 @@ type enum JobThreadsError implements Error {
     Started, BelowOne;
     public const fn string message() {
         return match (this) {
-            case Started:  "the job pool has already started: size it before the first `parallel_for` runs";
+            case Started:  "the job pool has already started: size it before the first `parallel_for` or `spawn job` runs";
             case BelowOne: "a job pool needs at least one thread, the caller's";
         };
     }
@@ -73,6 +84,20 @@ fn Result<Unit, JobThreadsError> setJobThreads(int32 count) {
 unsafe fn void jobRun(JobChunk run, UnsafePtr ctx, int32 count) {
     UnsafePtr<JobPool> p = jobPool();
     p[0].handOut(run: run, ctx: ctx, count: count);
+}
+
+// A `spawn job`: start `run` on `ctx` now, beside its caller. `c` is the caller's, uninitialized, and stays where it is until
+// `jobJoin` returns. The compiler's call, as `jobRun` is.
+unsafe fn void jobPost(UnsafePtr<JobChild> c, JobChunk run, UnsafePtr ctx) {
+    UnsafePtr<JobPool> p = jobPool();
+    p[0].post(c: c, run: run, ctx: ctx);
+}
+
+// The wait for it, at the scope's brace and on every other way out. On the pool it was posted to, which in a fork's child is
+// not the current one: taking it off that one's list would corrupt it.
+unsafe fn void jobJoin(UnsafePtr<JobChild> c) {
+    UnsafePtr<JobPool> p = c[0].owner();
+    if (p != null) { p[0].join(c: c); }
 }
 
 // The pool, started now if no hand-out has started it. A program whose `@noheap` code reaches a hand-out calls this before
@@ -243,6 +268,16 @@ type resource JobGroup {
     }
 }
 
+// A `spawn job`, on its caller's frame from its post to its join. The compiler declares it and writes nothing there; a post
+// writes the part its caller needs.
+type resource JobChild {
+    friend JobPool[...];
+    UnsafePtr<JobPool> pool;   // where it was posted; null when it ran at its own line
+    JobGroup group;            // from outside the pool; on a worker only its `remaining`, the task's `left`
+    JobTask task;              // on a worker: what its deque holds
+    public unsafe fn UnsafePtr<JobPool> owner() { return this.pool; }
+}
+
 // The pool. Made zeroed (kama_pool_block), which is every field's empty state, and never freed: its workers are never
 // joined, and a process ends with them asleep.
 type resource JobPool {
@@ -301,6 +336,43 @@ type resource JobPool {
         this.wake(more: wakes);
         if (!fiber) { this.groupChunks(g: gp); }
         jobBarrier(cell: addr(of: gp[0].remaining), spin: !fiber);
+    }
+
+    // A `spawn job`, started beside its caller.
+    public unsafe fn void post(UnsafePtr<JobChild> c, JobChunk run, UnsafePtr ctx) {
+        c[0].pool = cast<UnsafePtr<JobPool>>(null);
+        if (this.workers == 0) { run(ctx: ctx, i: 0); return; }   // `setJobThreads(count: 1)`: at its own line
+        UnsafePtr<JobGroup> g = addr(of: c[0].group);
+        if (jobHere == addr(of: this)) {
+            UnsafePtr<JobDeque> mine = jobMine;
+            g[0].remaining.storeExplicit(value: 1ui32, order: MemoryOrder::Relaxed);   // published by the push
+            UnsafePtr<JobTask> t = addr(of: c[0].task);
+            t[0] = JobTask.make(run: run, ctx: ctx, from: 0, to: 1, left: addr(of: g[0].remaining), tree: mine[0].tree);
+            if (!mine[0].push(t: t)) { run(ctx: ctx, i: 0); return; }   // a full deque runs it here, as `split` does
+            c[0].pool = addr(of: this);
+            if (this.sleepers.load() > 0) { this.wake(more: 1); }
+            return;
+        }
+        // A tree of its own, on a thread as on a fiber: it runs beside its caller, whose later hand-outs may be what it waits
+        // for in the OS, so a worker waiting in one of those must not take its work.
+        g[0] = JobGroup.make(run: run, ctx: ctx, count: 1, others: 1, woken: 1, tree: cast<UnsafePtr>(g));
+        c[0].pool = addr(of: this);
+        this.lockTake();
+        g[0].prev = this.tail;
+        if (this.tail != null) { this.tail[0].after = g; }
+        else { this.head.storeExplicit(value: cast<UnsafePtr>(g), order: MemoryOrder::Relaxed); }
+        this.tail = g;
+        this.lockGive();
+        this.wake(more: 1);
+    }
+
+    // Its wait. Whether the caller is a fiber is asked here, not at the post: a `spawn fiber` in between makes it one.
+    public unsafe fn void join(UnsafePtr<JobChild> c) {
+        UnsafePtr<Atomic<uint32>> left = addr(of: c[0].group.remaining);
+        if (jobHere == addr(of: this)) { this.workUntil(cell: left, mine: jobMine); return; }
+        const bool fiber = kama_pool_on_fiber() != 0;
+        if (!fiber) { this.groupChunks(g: addr(of: c[0].group)); }
+        jobBarrier(cell: left, spin: !fiber);
     }
 
     // A worker's life: its own deque, then a listed group, then a steal; then a 50 µs look for work; then a sleep on the

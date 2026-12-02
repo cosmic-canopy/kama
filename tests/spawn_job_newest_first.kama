@@ -1,0 +1,28 @@
+// A scope's brace waits for its jobs newest first. One worker beside the caller: it takes the oldest job, which cannot finish
+// until the newest one has run, and nobody but the caller can run that. Joined oldest first the caller waited on the job the
+// worker held, and the program hung. The caller reaches the brace once the worker has started, so it is the worker's. Returns 42.
+import { std::concurrent::setJobThreads, std::concurrent::Atomic };
+
+fn void oldest(ref Atomic<int32> started, ref Atomic<int32> go, ref int32 done) {
+    _ = started.fetchAdd(delta: 1);
+    while (go.load() == 0) { }
+    done = done + 1;
+}
+fn void newest(ref Atomic<int32> go, ref int32 done) { go.store(value: 1); done = done + 1; }
+
+fn uint8 main() {
+    match (setJobThreads(count: 2)) { case Ok(value: u): { } case Err(error: e): { return 1; } };
+    int32 total = 0;
+    for (int32 r = 0; r < 200; r = r + 1) {
+        Atomic<int32> started = Atomic.make(value: 0);
+        Atomic<int32> go = Atomic.make(value: 0);
+        int32 a = 0; int32 b = 0;
+        scope {
+            spawn job oldest(started: ref started, go: ref go, done: ref a);
+            while (started.load() == 0) { }
+            spawn job newest(go: ref go, done: ref b);
+        }
+        total = total + a + b;
+    }
+    return total == 400 ? 42 : 2;
+}

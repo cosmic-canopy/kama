@@ -1,0 +1,9 @@
+// A job may run on its caller or on any worker, so what it found in a module `static` would depend on which (KR-3 decision 7).
+// Must fail.
+static int32 hits = 0;
+fn void look(ref int32 n) { n = hits; }
+fn uint8 main() {
+    int32 n = 0;
+    scope { spawn job look(n: ref n); }      // ERROR
+    return cast<uint8>(n);
+}

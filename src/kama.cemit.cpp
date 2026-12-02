@@ -7281,10 +7281,33 @@ bool CEmitter::refuseUnreachable(const SharedStatement& prev, const SharedStatem
     return true;
 }
 
+// The job pool's hand-outs and its start (lib/std/concurrent/jobs.kama, private to that file): a `parallel_for` lowers to
+// the first, a `spawn job` to the second at its line and the third at its scope's brace, and a program whose `@noheap` code
+// reaches a hand-out calls the start before `main`. Every walk over the call graph stops at the three (KR-3).
+static const char* const kJobHandOut = "std__concurrent__kF_jobs__jobRun";
+static const char* const kJobPost    = "std__concurrent__kF_jobs__jobPost";
+static const char* const kJobJoin    = "std__concurrent__kF_jobs__jobJoin";
+static const char* const kJobChild   = "std__concurrent__kF_jobs__JobChild";   // a `spawn job`'s record on its caller's frame
+static const char* const kJobStart   = "std__concurrent__kF_jobs__jobPool";
+static bool isJobHandOut(const std::string& f) { return f == kJobHandOut || f == kJobPost || f == kJobJoin; }
+// A hand-out said in the program's words, where a chain ends at one.
+static std::string jobHandOutText(const std::string& f)
+{
+    return f == kJobPost ? "a `spawn job`" : f == kJobJoin ? "the brace of a `scope` holding jobs" : "a `parallel_for`'s brace";
+}
+// A `spawn`, as it is written.
+static std::string spawnText(const IsolateNode* iso) { return iso->fiber ? "spawn fiber" : iso->job ? "spawn job" : "spawn"; }
+
 void CEmitter::emitScopeCleanup(const Scope& s, int depth)
 {
-    // KR-3: a scope's fibers end first (on the root its wait runs them), then its isolates are joined.
+    // KR-3: a scope's fibers end first (on the root its wait runs them), then its jobs, then its isolates are joined: a
+    // caller that takes a job nobody started does it before it blocks on a thread.
     if (!s.fiberScope.empty()) { indent(depth); *_out << "kama_sched_scopeWait(&" << s.fiberScope << ");\n"; }
+    // Newest first, which is not a matter of taste (jobs.kama): workers take the oldest first, so the first job this finds
+    // taken has every older one taken too, and the caller never waits on one while another of its own stands untaken.
+    for (auto it = s.jobChildren.rbegin(); it != s.jobChildren.rend(); ++it) {
+        indent(depth); *_out << kJobJoin << "(&" << *it << ");\n";
+    }
     // M4 barrier: JOIN every child `spawn`ed in this task scope BEFORE dropping any local. This runs
     // from every exit path — fall-through here, and the return/break/continue unwinds (emitUnwindAll /
     // emitUnwindToLoop both call this) — so a borrowed scope-local is guaranteed to outlive its child on
@@ -8394,11 +8417,6 @@ bool CEmitter::parforReads(ParallelForNode* pf)
 //       `foreach (ref T e in slice) { <body> }` — captures thread in as `ref` params (deref via _refParams);
 //   (e) a per-site arg struct + trampoline to cross the isolate ABI's single void*;
 //   (f) at the call site: split into K disjoint slices, spawn K, join all at the brace.
-// The job pool's hand-out and its start (lib/std/concurrent/jobs.kama, private to that file): the lowering of a
-// `parallel_for` calls the first, a program whose `@noheap` code reaches it calls the second before `main`, and every walk
-// over the call graph stops at the first (KR-3 step 2).
-static const char* const kJobHandOut = "std__concurrent__kF_jobs__jobRun";
-static const char* const kJobStart   = "std__concurrent__kF_jobs__jobPool";
 
 void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
 {
@@ -8508,7 +8526,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     // it the spawn/join calls would not compile. The message names an import that exists: kama has no whole-module
     // `import std::concurrent;`, which is what it used to recommend. A pooled `parallel_for` needs none: the loader adds
     // the pool's file to a program that holds one, and the pool brings the seam (loadProgramUnits).
-    const bool bareMetal = std::find(_activeFlags.begin(), _activeFlags.end(), "OS_NONE") != _activeFlags.end();
+    const bool bareMetal = isBareMetal();
     if (!pooled && !externsHeader("kama_isolate.h"))
         unsupported(("`" + KW + "` runs on the isolate seam, `std::concurrent` — import it: "
                      "`import { std::concurrent::Isolate };`").c_str(), pf);
@@ -23597,7 +23615,7 @@ std::string CEmitter::isolateStackArg(SharedExpression stack, int line, bool fib
 // `void*` the child is started with, or "" after a diagnostic.
 bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const ParamSig& p, const std::string& fname)
 {
-    const std::string kw = iso->fiber ? "`spawn fiber`" : "`spawn`";
+    const std::string kw = "`" + spawnText(iso) + "`";
     const std::string& cls = p.className;
     // The argument must be `ref <place>`. A `give`/`copy` (HandoffNode) or a bare value would not
     // match the `ref T` parameter.
@@ -23620,7 +23638,7 @@ bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const Param
                                                        : std::vector<std::string>();
     if (!isRef || place.empty()) {
         unsupported((kw + " to `" + fname + "` borrows — pass a local or one of its fields by `ref` "
-                     "(e.g. `" + (iso->fiber ? "spawn fiber " : "spawn ") + fname + "(b: ref myBundle)` or "
+                     "(e.g. `" + spawnText(iso) + " " + fname + "(b: ref myBundle)` or "
                      "`ref myWorld.bodies`). An element "
                      "(`a[i]`) or a call result names no place a static disjointness rule can pin — "
                      "split a buffer with `parallel_for` instead").c_str(), iso);
@@ -23666,7 +23684,7 @@ bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const Param
     const int ti = innermostTaskScopeIndex();
     if (di >= 0 && di > ti) {
         unsupported((kw + " may not borrow `" + root + "` — it is declared inside a block nested in the `scope`, "
-                     "so it is destroyed before the scope " + (iso->fiber ? "waits for" : "joins") + " this "
+                     "so it is destroyed before the scope " + (iso->fiber || iso->job ? "waits for" : "joins") + " this "
                      "child; declare it in the `scope` itself or an outer scope").c_str(), iso);
         return false;
     }
@@ -23740,11 +23758,12 @@ bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const Param
         if (p.isConst) {
             Scope::FrozenPlace fp;
             fp.place = place; fp.line = iso->line; fp.fromBorrow = false; fp.fromChild = true; fp.reads = true;
+            if (iso->job) fp.who = "the job spawned";
             ts->frozen.push_back(fp);
         } else {
             const bool nested = innermostTaskScopeIndex() != (int)_scopes.size() - 1;
             ts->childBorrows.push_back(Scope::ChildBorrow{ place, iso->line,
-                iso->fiber ? "the fiber spawned" : "the child `spawn`ed", nested ? iso : nullptr });
+                iso->fiber ? "the fiber spawned" : iso->job ? "the job spawned" : "the child `spawn`ed", nested ? iso : nullptr });
         }
     }
 
@@ -23777,7 +23796,7 @@ const FuncSig* CEmitter::spawnEntry(IsolateNode* iso, InvocationNode* inv)
     const std::string key = resolveFunc(fname, inv->identifier->qualifier);
     auto it = _funcs.find(key);
     if (it == _funcs.end()) {
-        unsupported(((iso->fiber ? "`spawn fiber` entry `" : "`spawn` entry `") + fname
+        unsupported(("`" + spawnText(iso) + "` entry `" + fname
                      + "` names no known top-level function").c_str(), iso);
         return nullptr;
     }
@@ -23809,7 +23828,7 @@ const FuncSig* CEmitter::spawnEntry(IsolateNode* iso, InvocationNode* inv)
 bool CEmitter::spawnArgs(IsolateNode* iso, InvocationNode* inv, const FuncSig& sig, bool held, SpawnArgs& out)
 {
     const std::string fname = *inv->identifier->value;
-    const std::string kw = iso->fiber ? "`spawn fiber`" : "`spawn`";
+    const std::string kw = "`" + spawnText(iso) + "`";
     std::map<std::string, ArgumentNode*> byName;
     if (inv->args) for (auto& a : *inv->args) if (a && a->name && a->name->value) byName[*a->name->value] = a.get();
     bool ok = true, heldRef = false;
@@ -23945,6 +23964,7 @@ std::string CEmitter::isolateTrampoline(const FuncSig& sig, const SpawnArgs& arg
 void CEmitter::emitIsolate(IsolateNode* iso, int depth)
 {
     if (iso->fiber) { emitFiber(iso, depth); return; }
+    if (iso->job) { emitJob(iso, depth); return; }
     if (!innermostTaskScope()) {
         unsupported("a bare `spawn` must appear inside a `scope { }` (which owns the join) — outside a "
                     "scope use the handle form `Isolate h = spawn worker(...)`", iso);
@@ -24005,6 +24025,11 @@ void CEmitter::emitIsolate(IsolateNode* iso, int depth)
 std::string CEmitter::emitIsolateExpr(IsolateNode* iso)
 {
     if (iso->fiber) return emitFiberExpr(iso);
+    if (iso->job) {
+        unsupported("a held job (`Job<R>`) is not built yet (KR-3) — spawn it bare inside a `scope { }`, whose closing brace "
+                    "waits for it: `scope { spawn job work(…); }`", iso);
+        return "0";
+    }
     SpawnArgs args;
     const FuncSig* sig = isolatePrep(iso, /*held=*/true, args);   // a held child may outlive the scope: no `ref`
     if (!sig) return "0";   // prep already reported
@@ -24023,6 +24048,104 @@ std::string CEmitter::emitIsolateExpr(IsolateNode* iso)
     noteThreadSpawn();
     return "({ " + box + iso_t + "__fromRaw(kama_isolate_spawn_boxed" + (stk.empty() ? "" : "_sized") + "(&" + tramp
          + ", " + arg + (stk.empty() ? "" : ", " + stk) + ")); })";
+}
+
+// ── KR-3 step 3: `spawn job` ─────────────────────────────────────────────────────────────────────────────────────────
+// Its front half: the pool, the entry — a bare top-level `void` fn — and its arguments, which meet an isolate's rules
+// (spawnArgs), since a job runs on another thread. Neither the isolate seam nor the target is asked: the loader brings the
+// pool, and on bare metal a job runs on the core, as a `parallel_for` does. Null after a diagnostic.
+const FuncSig* CEmitter::jobPrep(IsolateNode* iso, SpawnArgs& args)
+{
+    if (iso->stack) {
+        unsupported("`spawn job(stack: …)` is not built yet (KR-3 decision 8): a job runs on its pool thread's own stack, and "
+                    "`spawn(stack: …)` runs on an isolate's, of the size it states", iso);
+        return nullptr;
+    }
+    if (!isBareMetal() && !_funcs.count(kJobPost)) {
+        unsupported("`spawn job` runs on the job pool, `std::concurrent`'s jobs.kama, and this build did not load it — the "
+                    "loader adds it to every program that holds a `spawn job`", iso);
+        return nullptr;
+    }
+    auto* inv = dynamic_cast<InvocationNode*>(iso->call.get());
+    if (!inv || !inv->identifier || !inv->identifier->value || inv->expression || callsThroughLocal(inv)) {
+        unsupported("`spawn job` entry must be a bare top-level function call, e.g. `spawn job step(a: ref w.ai)`", iso);
+        return nullptr;
+    }
+    const std::string fname = *inv->identifier->value;
+    const FuncSig* entry = spawnEntry(iso, inv);
+    if (!entry) return nullptr;
+    const FuncSig& sig = *entry;
+    if (sig.retCType != "void") {
+        unsupported(("a `spawn job` takes a `void` entry, and `" + fname + "` returns a value nobody would read — hand the "
+                     "result back through a `ref` argument").c_str(), iso);
+        return nullptr;
+    }
+    for (const ParamSig& p : sig.params)
+        if (p.className.empty()) {
+            unsupported(("`spawn job` entry `" + fname + "`'s parameter `" + p.name + "` names no known type — an argument "
+                         "must be of a type this unit can see").c_str(), iso);
+            return nullptr;
+        }
+    return spawnArgs(iso, inv, sig, /*held=*/false, args) ? &sig : nullptr;
+}
+
+// `spawn job step(a: ref w.ai);` — a job child of the enclosing `scope`, started at its line on the pool (R1, ROADMAP_DETAIL
+// `s6-pools`) and joined at the scope's closing brace. A direct statement of its scope, as an isolate's spawn is, so its record
+// and its arguments' sit on the frame and nothing is allocated; a count known only at run time is `parallel_for`. On bare metal
+// the job is a call.
+void CEmitter::emitJob(IsolateNode* iso, int depth)
+{
+    if (!innermostTaskScope()) {
+        unsupported("a `spawn job` must be inside a `scope { }`, whose closing brace waits for it", iso);
+        return;
+    }
+    if (innermostTaskScopeIndex() != (int)_scopes.size() - 1) {
+        if (loopInsideTaskScope())
+            unsupported("a `spawn job` must be a direct statement of its `scope { }` — this one is in a loop, and the scope's "
+                        "brace waits for one job for each `spawn job` written in it, not one for each pass. Work whose count is "
+                        "known only at run time is `parallel_for`; work a pass at a time is a `scope` inside the loop", iso);
+        else
+            unsupported("a `spawn job` must be a direct statement of its `scope { }` — this one is inside a nested block, whose "
+                        "record the scope's brace cannot name. Write it directly in the `scope`; a conditional one puts its "
+                        "`if` around the whole `scope`", iso);
+        return;
+    }
+    SpawnArgs args;
+    const FuncSig* sig = jobPrep(iso, args);
+    if (!sig) return;   // prep already reported
+    const std::string sym = symbolOf(*sig), tramp = "__kama_job_" + sym;
+    const std::string head = "static inline void " + tramp + "(void* __p, int32_t __i)";
+    std::string body = "    (void)__i;\n";
+    if (args.kind == SpawnArgs::None)
+        body += "    (void)__p;\n    " + sym + "();\n";
+    else if (args.kind == SpawnArgs::Place)
+        body += "    " + sym + "((" + sig->params[0].className + "*)__p);   /* borrow: __p IS the place */\n";
+    else
+        body += "    " + args.rec + " __r = *(" + args.rec + "*)__p;   /* the arguments, out of their record */\n"
+                "    " + spawnRecordCall(sym, sig->params.size(), "__r") + ";   /* the entry owns what was moved in */\n";
+    addFileScopeHelper("job:" + sym, head + ";\n", head + " {\n" + body + "}\n");
+    // The entry is a job's root (checkJobChunks), judged once however many lines spawn it, and reported at the first.
+    if (!_probingTemplate)
+        _jobRoots.emplace(tramp, JobRoot{ "the job `" + *dynamic_cast<InvocationNode*>(iso->call.get())->identifier->value + "`",
+                                          iso->line, diagFile() });
+    line(iso->line);
+    flushHoisted(depth);   // emitReorderedCall may have hoisted argument temps
+    const std::string n = std::to_string(_tempCounter++);
+    std::string arg = args.kind == SpawnArgs::None ? "(void*)0" : args.val;
+    if (args.kind == SpawnArgs::Record) {
+        const std::string r = "kama_kama_job_rec" + n;
+        indent(depth); *_out << args.rec << " " << r << " = " << args.val << ";\n";
+        arg = "&" + r;
+    }
+    if (isBareMetal()) {
+        indent(depth); *_out << tramp << "(" << arg << ", 0);\n";
+        return;
+    }
+    noteThreadSpawn();   // the pool may start threads: a wasm build is a threaded one
+    const std::string c = "kama_kama_job" + n;
+    indent(depth); *_out << kJobChild << " " << c << ";\n";
+    indent(depth); *_out << kJobPost << "(&" << c << ", &" << tramp << ", " << arg << ");\n";
+    innermostTaskScope()->jobChildren.push_back(c);   // after emission: an exit above this line has no job to wait for
 }
 
 // ── KR-3: `spawn fiber` ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -24052,11 +24175,14 @@ std::string CEmitter::fiberTargetRefusal() const
 // plain C global (KAMA_ISOLATE_LOCAL is empty there), so one core is one isolate and a second would share every static
 // the first owns. `parallel_for` comes back with KR-3's job pool, whose one thread there is the core itself, so its
 // chunks run on the caller; a second core is KR-346.
+bool CEmitter::isBareMetal() const
+{
+    return std::find(_activeFlags.begin(), _activeFlags.end(), "OS_NONE") != _activeFlags.end();
+}
+
 std::string CEmitter::threadTargetRefusal(const std::string& form) const
 {
-    bool bare = false;
-    for (const auto& f : _activeFlags) bare = bare || f == "OS_NONE";
-    if (!bare) return "";
+    if (!isBareMetal()) return "";
     if (form == "parallel_for (…, stack: …)")
         return "`parallel_for (…, stack: …)` runs each chunk on a thread with a stack of that size, and a bare-metal target "
                "runs one, its core; without `stack:` the chunks run on the core in order, on its own stack";
@@ -40341,9 +40467,10 @@ bool CEmitter::isUserBody(const std::string& declFile, const std::string& displa
 // program whose no-heap code never hands out starts nothing early. With no `main` there is no "before", and that is refused.
 void CEmitter::notePoolBeforeMain(const std::map<std::string, std::vector<std::string>>& callers)
 {
-    if (!_callEdges.count(kJobHandOut)) return;
-    std::set<std::string> toHandOut{ kJobHandOut };
-    std::vector<std::string> work{ kJobHandOut };
+    std::set<std::string> toHandOut;
+    std::vector<std::string> work;
+    for (const char* f : { kJobHandOut, kJobPost }) if (_callEdges.count(f)) { toHandOut.insert(f); work.push_back(f); }
+    if (work.empty()) return;
     while (!work.empty()) {
         const std::string f = work.back(); work.pop_back();
         auto it = callers.find(f);
@@ -40362,8 +40489,8 @@ void CEmitter::notePoolBeforeMain(const std::map<std::string, std::vector<std::s
         if (kv.second.fromFlag || !toHandOut.count(kv.first) || !reached.count(kv.first)) continue;
         if (!_funcs.count("kama_main")) {
             ScopedStr _f(_emitDeclFile, kv.second.file);
-            unsupported(("`" + kv.second.display + "` is `@noheap` and reaches a `parallel_for`, whose job pool starts with "
-                         "an allocation, so a program starts it before `main` — and this build has no `main`. Call "
+            unsupported(("`" + kv.second.display + "` is `@noheap` and reaches a `parallel_for` or a `spawn job`, whose job pool starts "
+                         "with an allocation, so a program starts it before `main` — and this build has no `main`. Call "
                          "`setJobThreads` from the host before the no-heap code runs, outside it").c_str(), kv.second.line);
             return;
         }
@@ -40410,7 +40537,7 @@ void CEmitter::checkNoHeapTransitive()
     // reaches a hand-out cannot start the pool, so the program starts it before `main` (below).
     std::map<std::string, std::vector<std::string>> callers;
     for (auto& kv : _callEdges)
-        if (kv.first != kJobHandOut)
+        if (!isJobHandOut(kv.first))
             for (auto& e : kv.second) callers[e.first].push_back(kv.first);
     notePoolBeforeMain(callers);
 
@@ -40637,7 +40764,9 @@ void CEmitter::checkLockWindows()
             if (kRuntimeWaits.count(f))  { hit = f; why = f == "kama_isolate_join" ? "waits for the isolate to finish"
                                                          : f == "kama_sched_scopeWait" ? "waits for the scope's fibers"
                                                                                         : "waits on the log's sink"; break; }
-            if (f == kJobHandOut)        { hit = f; why = "waits for the chunks other threads took"; break; }
+            if (isJobHandOut(f))         { hit = f; why = f == kJobHandOut ? "waits for the chunks other threads took"
+                                                         : f == kJobPost ? "starts a job, which may run right there"
+                                                                         : "waits for the scope's jobs"; break; }
 
             if (_parksBlind.count(f))    { hit = f; why = "calls through a `fnptr` or a slot whose target the compiler cannot see"; break; }
             for (auto& e : callees(f)) if (seen.insert(e.first).second) { parent[e.first] = f; q.push_back(e.first); }
@@ -40650,7 +40779,7 @@ void CEmitter::checkLockWindows()
             const std::string d = kAcquire.count(*it) ? std::string("the runtime's lock")
                                 : *it == "kama_isolate_join" ? std::string("an isolate's join")
                                 : *it == "kama_isolate_join_chunks" ? std::string("a `parallel_for`'s join")
-                                : *it == kJobHandOut ? std::string("a `parallel_for`'s brace")
+                                : isJobHandOut(*it) ? jobHandOutText(*it)
                                 : *it == "kama_log_dispatch" ? std::string("a log line") : displayBody(*it);
             path += (path.empty() ? "`" : " -> `") + d + "`";
         }
@@ -40682,7 +40811,8 @@ static std::string parkSeam(const std::string& f)
     if (f == "kama__channel_park") return "a fiber's wait on a channel";
     if (f == "kama__isolate_park") return "an isolate's join";
     if (f == "kama_isolate_join_chunks") return "a `parallel_for`'s join";
-    if (f == kJobHandOut) return "a `parallel_for`'s brace, where a fiber parks";
+    if (f == kJobHandOut || f == kJobJoin) return jobHandOutText(f) + ", where a fiber parks";
+    if (f == kJobPost) return jobHandOutText(f);
     if (f == "kama_fiber_switch" || f.compare(0, 11, "kama_sched_") == 0 || f.compare(0, 12, "kama__sched_") == 0)
         return "the scheduler's switch";
     return std::string();
@@ -40712,10 +40842,10 @@ void CEmitter::checkParkWindows()
     if (!anyAccess) return;
     static const std::string kSwitch = "kama_fiber_switch", kSpawn = "kama_sched_spawn";
     auto startsWith = [](const std::string& f, const std::string& p) { return f.compare(0, p.size(), p) == 0; };
-    // A pooled chunk counts as another thread's: on an isolate that runs fibers the hand-out's caller takes no chunk.
+    // A pooled chunk, and a job, counts as another thread's: on an isolate that runs fibers the hand-out's caller takes none.
     auto threadEntry = [&](const std::string& f) {
         return startsWith(f, "__kama_iso_") || startsWith(f, "__kama_isoh_") || startsWith(f, "kama_kama_pf_tramp")
-            || startsWith(f, "kama_kama_pf_chunk"); };
+            || startsWith(f, "kama_kama_pf_chunk") || startsWith(f, "__kama_job_"); };
     auto fiberEntry  = [&](const std::string& f) { return startsWith(f, "__kama_fib_") || startsWith(f, "__kama_fibv_"); };
     auto eachCallee = [&](const std::string& f, const std::function<void(const std::string&, const CallEdge&)>& visit) {
         auto it = _callEdges.find(f);
@@ -40836,7 +40966,7 @@ void CEmitter::checkOnPanicRegions()
         std::string hit;
         for (size_t qi = 0; qi < q.size() && hit.empty(); ++qi) {
             const std::string f = q[qi];
-            if (f == "kama_fiber_switch" || f == kJobHandOut) { hit = f; break; }
+            if (f == "kama_fiber_switch" || isJobHandOut(f)) { hit = f; break; }
             for (auto* edges : { &_callEdges, &_parksSlotEdges }) {
                 auto it = edges->find(f);
                 if (it == edges->end()) continue;
@@ -40844,24 +40974,30 @@ void CEmitter::checkOnPanicRegions()
                     const std::string& c = e.first;
                     if (c.compare(0, 11, "__kama_fib_") == 0 || c.compare(0, 12, "__kama_fibv_") == 0
                         || c.compare(0, 11, "__kama_iso_") == 0 || c.compare(0, 12, "__kama_isoh_") == 0
-                        || c.compare(0, 18, "kama_kama_pf_tramp") == 0 || c.compare(0, 18, "kama_kama_pf_chunk") == 0) continue;
+                        || c.compare(0, 18, "kama_kama_pf_tramp") == 0 || c.compare(0, 18, "kama_kama_pf_chunk") == 0
+                        || c.compare(0, 11, "__kama_job_") == 0) continue;
                     if (seen.insert(c).second) { parent[c] = f; q.push_back(c); }
                 }
             }
         }
         if (hit.empty()) continue;
-        // Decision 9: a `parallel_for` hands its chunks pointers into this frame, and a recovered panic is a longjmp past
-        // its brace, which would leave workers holding them.
-        if (hit == kJobHandOut) {
+        // Decision 9: a `parallel_for` hands its chunks, and a `spawn job` its job, pointers into this frame, and a recovered
+        // panic is a longjmp past the brace that waits for them, which would leave workers holding them.
+        if (isJobHandOut(hit)) {
+            const bool chunks = hit == kJobHandOut;
             std::string path;
             for (std::string n = parent.count(hit) ? parent[hit] : std::string(); !n.empty() && n != kv.first;
                  n = parent.count(n) ? parent[n] : std::string())
                 path = "`" + displayBody(n) + "`" + (path.empty() ? "" : " -> ") + path;
             ScopedStr _f(_emitDeclFile, kv.second.file);
             unsupported(("`" + kv.second.display + "` is `@onPanic`, but " + (path.empty() ? std::string("it holds")
-                         : "it reaches " + path + ", which holds") + " a `parallel_for` — its chunks hold pointers into the "
-                         "frame that handed them out, and a recovered panic is a longjmp past the loop's brace, which would "
-                         "leave other threads still running them. Run the loop outside the region").c_str(), kv.second.line);
+                         : "it reaches " + path + ", which holds")
+                         + (chunks ? " a `parallel_for` — its chunks hold pointers into the frame that handed them out, and a "
+                                     "recovered panic is a longjmp past the loop's brace, which would leave other threads still "
+                                     "running them. Run the loop outside the region"
+                                   : " a `spawn job` — the job holds pointers into the frame that started it, and a recovered "
+                                     "panic is a longjmp past its `scope`'s brace, which would leave another thread still "
+                                     "running it. Start it outside the region")).c_str(), kv.second.line);
             continue;
         }
         std::vector<std::string> chain;
@@ -40884,7 +41020,7 @@ void CEmitter::checkOnPanicRegions()
         std::vector<std::string> queue{ root };
         std::set<std::string> region{ root };
         for (size_t qi = 0; qi < queue.size(); ++qi) {
-            if (queue[qi] == kJobHandOut) continue;   // refused above; the pool's own frames are not the region's
+            if (isJobHandOut(queue[qi])) continue;   // refused above; the pool's own frames are not the region's
             auto it = _callEdges.find(queue[qi]);
             if (it == _callEdges.end()) continue;
             for (auto& e : it->second)
@@ -41210,10 +41346,10 @@ void CEmitter::checkForeignEntryStatics()
         std::map<std::string, std::string> parent;
         std::vector<std::string> queue{ root };
         std::set<std::string> region{ root };
-        // A `parallel_for` in the region hands its chunks to the job pool, whose statics are each thread's own on purpose:
-        // the walk stops at the hand-out, and reaches each chunk through the edge its caller names.
+        // A `parallel_for` or a `spawn job` in the region hands work to the job pool, whose statics are each thread's own on
+        // purpose: the walk stops at the hand-out, and reaches each chunk and job through the edge its caller names.
         for (size_t qi = 0; qi < queue.size(); ++qi) {
-            if (queue[qi] == kJobHandOut) continue;
+            if (isJobHandOut(queue[qi])) continue;
             auto it = _callEdges.find(queue[qi]);
             if (it == _callEdges.end()) continue;
             for (auto& e : it->second)
@@ -41266,28 +41402,27 @@ static std::string jobWait(const std::string& f)
     return std::string();
 }
 
-// KR-3 decisions 5 and 7, ruled 2026-11-05: what a job may reach. Today the jobs are `parallel_for`'s chunks, and each is
-// a thread of its own, so a chunk that waits on another chunk happens to finish; on a pool sized to the machine it hangs
-// once chunks outnumber threads, and a chunk the caller runs sees the caller's statics where today each worker has a
-// copy. So the rule lands before the pool, and turns SPEC's unchecked "an element may not wait on another element's
-// progress" into a compile error.
+// KR-3 decisions 5 and 7, ruled 2026-11-05: what a job may reach. The jobs are `parallel_for`'s chunks and `spawn job`'s
+// entries. On a pool sized to the machine one that waits on another hangs once jobs outnumber threads, and one the caller
+// runs sees the caller's statics. The rule came before the pool (0.9.885) and turned SPEC's unchecked "an element may not
+// wait on another element's progress" into a compile error.
 // - The ROOTS are each chunk's entry (recorded at its lowering, since `parallel_spawn`'s workers share the prefix and
-//   are isolates, not jobs) and every function bound to a `@noparks` signature (noteNoParksBind).
+//   are isolates, not jobs), each `spawn job` entry's trampoline (emitJob), and every function bound to a `@noparks`
+//   signature (noteNoParksBind).
 // - The walk follows the graph the other walks read, a contract call to every implementer, and stops at another
-//   isolate or fiber, which runs elsewhere, and at a nested `parallel_for`'s join, whose waiter takes work on a pool.
+//   isolate, fiber or job, which runs elsewhere, and at the pool's hand-outs, whose waiter takes work.
 // - It refuses, at the first it meets: a task wait (jobWait), a module `static` read or written, and a call through a
 //   `fnptr` or bound function whose signature is not `@noparks`.
 void CEmitter::checkJobChunks()
 {
     if (_jobRoots.empty()) return;
     auto startsWith = [](const std::string& f, const std::string& p) { return f.compare(0, p.size(), p) == 0; };
-    // A nested `parallel_for` is no wait: its caller takes work on the pool. The walk stops at the pool's hand-out, whose
-    // per-thread statics and sleeps are the pool's own, and reaches the nested chunk, a root of its own, through the edge
-    // its caller names.
+    // A nested `parallel_for` or `spawn job` is no wait: its caller takes work on the pool. The walk stops at the pool's
+    // hand-outs, whose per-thread statics and sleeps are the pool's own; the nested chunk or job is a root of its own.
     auto elsewhere = [&](const std::string& f) {
         return startsWith(f, "__kama_iso_") || startsWith(f, "__kama_isoh_") || startsWith(f, "kama_kama_pf_tramp")
             || startsWith(f, "__kama_fib_") || startsWith(f, "__kama_fibv_") || f == "kama_isolate_join_chunks"
-            || f == kJobHandOut || startsWith(f, "kama_kama_pf_chunk");
+            || isJobHandOut(f) || startsWith(f, "kama_kama_pf_chunk") || startsWith(f, "__kama_job_");
     };
     auto chunkHop = [&](const std::string& f) {
         return startsWith(f, "kama_kama_pf_tramp") || startsWith(f, "kama_kama_pf_chunk") || startsWith(f, "kama_kama_pf_body");
@@ -41295,6 +41430,7 @@ void CEmitter::checkJobChunks()
     for (auto& kv : _jobRoots) {
         const std::string& root = kv.first;
         const bool chunk = startsWith(root, "kama_kama_pf_tramp") || startsWith(root, "kama_kama_pf_chunk");
+        const bool job = startsWith(root, "__kama_job_");   // a `spawn job`'s entry, through its trampoline
         std::map<std::string, std::string> parent;
         std::map<std::string, int> edgeLine;   // the line of the call into each body, in its caller
         std::vector<std::string> q{ root };
@@ -41340,8 +41476,9 @@ void CEmitter::checkJobChunks()
         std::vector<std::string> chain;
         for (std::string n = hit; !n.empty(); n = parent.count(n) ? parent[n] : std::string()) chain.push_back(n);
         std::reverse(chain.begin(), chain.end());
-        // The subject is not a hop: a bound function, or a chunk's own two bodies (its trampoline and the loop's body).
-        size_t from = chunk ? 0 : 1;
+        // The subject is not a hop: a bound function, a job's trampoline and entry, or a chunk's own two bodies (its trampoline
+        // and the loop's body).
+        size_t from = chunk ? 0 : job ? 2 : 1;
         if (chunk) while (from < chain.size() && chunkHop(chain[from])) ++from;
         std::string path;
         for (size_t i = from; i < chain.size(); ++i) {
@@ -41360,16 +41497,18 @@ void CEmitter::checkJobChunks()
             "may not call through a pointer whose target the compiler cannot see" };
         static const char* const kCure[] = {
             "a job runs beside others it cannot see, and once there are more of them than threads to run them, one waiting "
-            "on work queued behind it never wakes. Hand results back through the element, a captured `Atomic` or a `Locked` "
-            "collection",
+            "on work queued behind it never wakes. Hand results back through ",
             "a job may run on any thread, its caller's included, so what it found there would depend on which thread ran it. "
-            "Carry the state in the element, or in a captured `Atomic`",
+            "Carry the state in ",
             "the target could wait on another task or touch a `static`. Mark the `fnptr` type `@noparks`, which holds every "
             "function bound to it to this rule, or call a named function; a `BindableFunctionPtr` is made and dropped "
-            "outside the loop" };
+            "outside the " };
         ScopedStr _f(_emitDeclFile, kv.second.file);
+        const std::string with = kind == Blind ? (job ? "job" : "loop")
+                               : std::string(job ? "a `ref` argument, an `Atomic`" : "the element, a captured `Atomic`")
+                                 + (kind == Wait ? " or a `Locked` collection" : job ? " or a `Locked`" : "");
         unsupported(((chunk ? std::string("a `parallel_for` chunk") : kv.second.subject) + " " + kRule[kind] + ", and "
-                     + reach + " — " + kCure[kind]).c_str(), at);
+                     + reach + " — " + kCure[kind] + with).c_str(), at);
     }
 }
 

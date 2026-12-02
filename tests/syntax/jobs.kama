@@ -1,0 +1,17 @@
+// `job` is a keyword only directly after `spawn`; anywhere else it is a name, and must colour like one.
+import { std::concurrent::Atomic };
+
+type value Holder {
+    public int32 job;
+    public ctor of(int32 job) { this.job = job; }
+}
+
+fn void bump(ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
+
+fn uint8 main() {
+    int32 job = 20;
+    Holder h = Holder.of(job: 1);
+    Atomic<int32> n = Atomic.make(value: 0);
+    scope { spawn job bump(n: ref n); spawn  job bump(n: ref n); }
+    return cast<uint8>(job + h.job + n.load());
+}

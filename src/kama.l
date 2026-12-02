@@ -396,7 +396,7 @@ identifier                  ({letter_char}|"_"){ident_char}*
      the parser attaches this STRING_TAG to the resulting node. `foo "x"` (with a space) is NOT a tag. Placed
      before the plain {identifier} rule so it wins the same-length tie on quote-adjacency. */
 {identifier}/\"                                 { int leng = yyleng; SAVE_TOKEN(yytext, leng, leng); RESERVED_CHECK(yytext); RECORD_IDENT(yytext, leng); return STRING_TAG; }
-{identifier}                                   { int leng = yyleng; SAVE_TOKEN(yytext, leng, leng); if (yyextra && yyextra->fiberAt == yytext) { yyextra->fiberAt = nullptr; yyextra->fiberLine = yyextra->codeGenContext->line; return FIBER; } int t = contextualWord(getToken(yytext), yyg->yy_hold_char, yyg->yy_c_buf_p, yyextra); if (t == IDENTIFIER) { RESERVED_CHECK(yytext); RECORD_IDENT(yytext, leng); } else if (t == COPY_NAME || t == GIVE_NAME || t == TRUNCATE_NAME || t == SPAWN_NAME || t == OUT_NAME || t == WHEN) RECORD_IDENT(yytext, leng); return t; }
+{identifier}                                   { int leng = yyleng; SAVE_TOKEN(yytext, leng, leng); if (yyextra && yyextra->taskAt == yytext) { yyextra->taskAt = nullptr; yyextra->taskLine = yyextra->codeGenContext->line; yyextra->taskWord = yytext; return *yytext == 'f' ? FIBER : JOB; } int t = contextualWord(getToken(yytext), yyg->yy_hold_char, yyg->yy_c_buf_p, yyextra); if (t == IDENTIFIER) { RESERVED_CHECK(yytext); RECORD_IDENT(yytext, leng); } else if (t == COPY_NAME || t == GIVE_NAME || t == TRUNCATE_NAME || t == SPAWN_NAME || t == OUT_NAME || t == WHEN) RECORD_IDENT(yytext, leng); return t; }
 
 ","     { RETURN_TOKEN(COMMA, 1); }
 "["     { RETURN_TOKEN(LEFT_BRACKET, 1); }
@@ -654,7 +654,7 @@ unsigned decodeUTF8Codepoint(const char* bytes, int len)
    The decision needs the text after the word, and the whole source is one flex buffer: `hold` is the character flex
    swapped a NUL over at the match's end, and `after` points at that NUL, so the text continues at after[1]. Blanks
    and comments are skipped, as the parser skips them. */
-/* `spawn` (KR-337) is the keyword where a spawn can start: before a name (`spawn f(…)`, `spawn fiber …`) or before its
+/* `spawn` (KR-337) is the keyword where a spawn can start: before a name (`spawn f(…)`, `spawn fiber …`, `spawn job …`) or before its
    one clause (`spawn(stack: …) f(…)`). Anywhere else, and always directly after a `.`, it is SPAWN_NAME, so a method
    is free to be called `spawn`, as engines name creating an entity (Bevy's `commands.spawn`). The one spelling that
    cannot be a name is a call of a `spawn` with `stack:` as its first label, which reads as the clause. */
@@ -680,8 +680,9 @@ static int contextualWord(int t, char hold, const char* after, struct LexerInsta
     blank();
     const char c = at(k);
     if (std::isalpha((unsigned char)c) || c == '_') {
-      if (k > 0 && std::strncmp(after + k, "fiber", 5) == 0 && !(std::isalnum((unsigned char)after[k + 5]) || after[k + 5] == '_'))
-        data->fiberAt = after + k;   /* `spawn fiber …`: the identifier rule returns FIBER at exactly that byte */
+      auto word = [&](const char* w, size_t n) { return std::strncmp(after + k, w, n) == 0 && !(std::isalnum((unsigned char)after[k + n]) || after[k + n] == '_'); };
+      if (k > 0 && (word("fiber", 5) || word("job", 3)))
+        data->taskAt = after + k;   /* `spawn fiber …`, `spawn job …`: the identifier rule returns FIBER or JOB at exactly that byte */
       return t;
     }
     if (c != '(') return SPAWN_NAME;

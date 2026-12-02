@@ -1,0 +1,10 @@
+// A `spawn job` inside a nested block of its scope: the record would be gone by the scope's brace. Must fail.
+import { std::concurrent::Atomic };
+fn void bump(ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
+fn uint8 main() {
+    Atomic<int32> n = Atomic.make(value: 0);
+    scope {
+        if (n.load() == 0) { spawn job bump(n: ref n); }   // ERROR
+    }
+    return cast<uint8>(n.load());
+}

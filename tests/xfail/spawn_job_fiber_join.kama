@@ -1,0 +1,9 @@
+// A held fiber's join is a wait on another task too (KR-3 decision 5). Must fail.
+import { std::concurrent::Fiber };
+fn int32 one() { return 1; }
+fn void outer(ref int32 n) { Fiber<int32> f = spawn fiber one(); n = give f.join(); }
+fn uint8 main() {
+    int32 n = 0;
+    scope { spawn job outer(n: ref n); }     // ERROR
+    return cast<uint8>(n);
+}

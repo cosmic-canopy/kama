@@ -1,0 +1,8 @@
+// As spawn_job_static_read, written, and through a helper. Must fail.
+static int32 hits = 0;
+fn void count() { hits = 1; }
+fn void outer() { count(); }
+fn uint8 main() {
+    scope { spawn job outer(); }             // ERROR: outer -> count writes `hits`
+    return 0;
+}

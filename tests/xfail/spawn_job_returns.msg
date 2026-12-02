@@ -1,0 +1,1 @@
+a `spawn job` takes a `void` entry, and `one` returns a value nobody would read

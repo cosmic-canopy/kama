@@ -1,0 +1,23 @@
+// `spawn job` in `@noheap` code: a post allocates nothing, since its record and its arguments are on the frame, and the pool's
+// start, which does allocate, happens before `main` (KR-3 decision 4), which is what `setJobThreads` sees. Returns 42.
+import { std::concurrent::setJobThreads, std::concurrent::JobThreadsError };
+
+@noheap fn void half(int32 from, int32 to, ref int64 sum) {
+    for (int32 i = from; i < to; i = i + 1) { sum = sum + cast<int64>(i); }
+}
+@noheap fn int64 total(int32 n) {
+    int64 a = 0i64; int64 b = 0i64;
+    scope {
+        spawn job half(from: 0, to: n / 2, sum: ref a);
+        half(from: n / 2, to: n, sum: ref b);
+    }
+    return a + b;
+}
+
+fn uint8 main() {
+    match (setJobThreads(count: 2)) {
+        case Ok(value: u): { return 1; }
+        case Err(error: e): { if (e != JobThreadsError::Started) { return 2; } }
+    };
+    return total(n: 1000) == 499500i64 ? 42 : 3;
+}

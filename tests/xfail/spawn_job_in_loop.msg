@@ -1,0 +1,1 @@
+a `spawn job` must be a direct statement of its `scope { }` — this one is in a loop

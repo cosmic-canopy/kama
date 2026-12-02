@@ -9979,6 +9979,10 @@
     "named": false
   },
   {
+    "type": "job",
+    "named": false
+  },
+  {
     "type": "line_comment",
     "named": true,
     "extra": true

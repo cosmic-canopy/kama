@@ -1,0 +1,1 @@
+the job `outer` may not wait on another task

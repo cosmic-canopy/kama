@@ -1,0 +1,32 @@
+// Fork-join recursion on `spawn job`: each level hands one half out and runs the other itself, from outside the pool, on
+// workers, and with a nested `parallel_for` between a post and its brace. Checked against the serial answer. Returns 42.
+import { std::concurrent::Atomic, std::collections::DynamicArray };
+
+fn int32 serial(int32 n) { return n < 2 ? n : serial(n: n - 1) + serial(n: n - 2); }
+fn void fib(int32 n, ref int32 to) {
+    if (n < 6) { to = serial(n: n); return; }
+    int32 a = 0; int32 b = 0;
+    scope {
+        spawn job fib(n: n - 1, to: ref a);
+        fib(n: n - 2, to: ref b);
+    }
+    to = a + b;
+}
+fn void mixed(int32 n, ref Atomic<int32> sum) {
+    if (n == 0) { _ = sum.fetchAdd(delta: 1); return; }
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1); xs.add(item: 2); xs.add(item: 3);
+    scope {
+        spawn job mixed(n: n - 1, sum: ref sum);
+        parallel_for (ref int32 x in xs, chunks: 3) { _ = sum.fetchAdd(delta: x); }   // 6, between the post and the brace
+        spawn job mixed(n: n - 1, sum: ref sum);
+    }
+}
+
+fn uint8 main() {
+    int32 got = 0;
+    fib(n: 20, to: ref got);
+    Atomic<int32> sum = Atomic.make(value: 0);
+    mixed(n: 8, sum: ref sum);                       // 2^8 leaves, and 6 for each of the 2^8 - 1 nodes above them
+    return got == serial(n: 20) && sum.load() == 256 + 6 * 255 ? 42 : 2;
+}

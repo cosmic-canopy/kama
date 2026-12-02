@@ -1,0 +1,1 @@
+the job `look` may not read or write a module `static`

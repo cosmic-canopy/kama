@@ -1,0 +1,9 @@
+// A job runs no fiber (KR-3 decision 5): its `scope` would wait for one on a thread with no scheduler of its own. Must fail.
+import { std::concurrent::Fiber };
+fn void bump(ref int32 n) { n = n + 1; }
+fn void outer(ref int32 n) { scope { spawn fiber bump(n: ref n); } }
+fn uint8 main() {
+    int32 n = 0;
+    scope { spawn job outer(n: ref n); }     // ERROR
+    return cast<uint8>(n);
+}

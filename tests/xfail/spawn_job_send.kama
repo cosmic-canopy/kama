@@ -1,0 +1,8 @@
+// A bounded `send` waits for room another task makes (KR-3 decision 5). Must fail.
+import { std::concurrent::Channel, std::concurrent::Sender };
+fn void put(Sender<int32> tx) { _ = tx.send(item: 1); }
+fn uint8 main() {
+    Channel<int32> c = Channel.bounded(capacity: 1);
+    scope { spawn job put(tx: c.sender()); }   // ERROR
+    return 0;
+}

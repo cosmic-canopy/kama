@@ -8063,17 +8063,18 @@ nothing to prove — and where several isolates must change one value, a `Locked
 window that holds the lock and can neither wait nor take another. There is no `async`, no `await`, and therefore no function colouring: an ordinary
 function is the only kind of function.
 
-Four forms start work, and every one reuses the ownership rules already in this document. Which one is a question of
+Five forms start work, and every one reuses the ownership rules already in this document. Which one is a question of
 what the work waits on:
 
 | you want | reach for | runs on | may wait on | what it costs |
 |---|---|---|---|---|
 | many things waiting at once: connections, timers | `spawn fiber` | this isolate's thread, taking turns | anything; a wait parks only the fiber | a pooled stack |
 | one even split of a container | `parallel_for` | the job pool | the OS, never another task | nothing allocated; 2–9 µs a hand-out |
+| a few different CPU tasks, or a recursion | `spawn job` | the job pool | the OS, never another task | nothing allocated |
 | a thread of its own: a service, its own statics, a scheduler | `spawn` | a new thread | anything | a thread start |
 | one thread per worker, running beside the code after it | `parallel_spawn` | a new thread each | anything | a thread start each |
 
-<!-- test: fiber_scope_basic, parfor_job_reach, isolate_basic, parallel_spawn_pool -->
+<!-- test: fiber_scope_basic, parfor_job_reach, spawn_job_frame, isolate_basic, parallel_spawn_pool -->
 `scope { }` is every child's barrier, and between them sit `Channel`, `Atomic`, `Locked`, `ReadWriteLocked` and
 `ConcurrentMap`.
 
@@ -8331,7 +8332,7 @@ scope {
 }                                 // BARRIER: both joined here, before anything below runs
 ```
 
-A bare isolate `spawn` must be a **direct statement of its scope**; one inside a nested block or a loop is rejected. <!-- xfail: spawn_in_if_block, spawn_in_nested_block -->
+A bare isolate `spawn` and a `spawn job` must each be a **direct statement of its scope**; one inside a nested block or a loop is rejected. <!-- xfail: spawn_in_if_block, spawn_in_nested_block, spawn_job_in_block, spawn_job_in_loop -->
 So a scope's isolates are exactly the `spawn`s written in it, and can be counted by reading the
 block. That matches the coarse-isolate model above: roughly one isolate per core, not one per work
 item. A conditional child puts the `if` *outside* the scope <!-- test: scope_spawn_conditional -->,
@@ -8482,9 +8483,9 @@ writes its operand, which must then be writable, a `ConstView<T>` chunk only rea
 begins follows `chunks:`, so a body whose answer depends on it gives one that depends on `chunks:` too. `parallel_spawn`
 gives each worker one element and binds no chunk. <!-- xfail: parallel_spawn_chunk -->
 
-**The job pool** runs the chunks (KR-3, `std::concurrent`). It is one per process, with a thread for each CPU the process
-may use, counting the caller, and starts at the first `parallel_for` that runs: a program that never reaches one starts
-nothing. A hand-out allocates nothing — the chunks share one record on the frame that waits for them — and costs no thread
+**The job pool** runs the chunks, and every `spawn job` (below; KR-3, `std::concurrent`). It is one per process, with a thread for
+each CPU the process may use, counting the caller, and starts at the first hand-out that runs: a program that never reaches one
+starts nothing. A hand-out allocates nothing — the chunks share one record on the frame that waits for them — and costs no thread
 start once the pool runs: on an Apple M4 with 10 cores a hand-out with no work takes 2.6 µs at 2 chunks and 8.5 at 40, where a
 thread per chunk took 23 and 242, and a 56 µs phase split 4 ways takes 28 µs (`bench/jobs`, ROADMAP_DETAIL `s6-pools`).
 `setJobThreads(count: n)` sizes it before it starts and starts it then, which is where a program
@@ -8499,7 +8500,7 @@ Once a pool runs it is not resized: `Err(Started)`, and `Err(BelowOne)` for a co
 - **What it costs to wait.** The brace polls for 50 µs, then sleeps until the last chunk wakes it; an idle worker looks for
   work for 50 µs, then sleeps until a `parallel_for` wakes it. A `parallel_for` wakes no more workers than its chunks can use:
   all of them at once when that is three or fewer, and otherwise two, which wake more as they start. There is no knob.
-- **`@noheap`.** Starting the pool allocates, so a program whose `@noheap` code reaches a `parallel_for` starts it before
+- **`@noheap`.** Starting the pool allocates, so a program whose `@noheap` code reaches a hand-out starts it before
   `main`, and `setJobThreads` then answers `Err(Started)`; a build with no `main` refuses such a body. <!-- test: parfor_noheap -->
 - **`@onPanic`.** A `parallel_for` in a region is refused: its chunks hold pointers into the frame, and a recovered panic <!-- xfail: onpanic_parallel_for -->
   is a longjmp past the brace.
@@ -8531,6 +8532,52 @@ The rule is stated where it bites hardest: a body that blocks until *all* elemen
 forever. When you genuinely need all N running at once — a pool whose members rendezvous — that is `parallel_spawn`
 below, whose workers are isolates and not jobs, which is also why `parallel_for` cannot build one.
 <!-- test: parallel_spawn_oversubscribed -->
+
+### Tasks that differ — `spawn job` ✅
+
+`spawn job f(…);` starts `f` on the job pool, and the enclosing `scope`'s brace waits for it. It is the form for a few different
+CPU tasks and for a recursion, where `parallel_for` is one even split.
+
+```kama fragment
+fn void step(ref World w, float32 dt) {
+    scope {
+        spawn job integrate(p: ref w.pos, v: ref w.vel, dt: dt);   // writes pos, reads vel (`const ref` in its signature)
+        spawn job steer(a: ref w.ai, v: ref w.vel);                // reads vel too: two readers share it
+        spawn job mix(e: ref w.emitters);
+    }                                                              // BARRIER: all three have run
+}
+```
+<!-- test: spawn_job_frame -->
+
+**It starts at its own line,** beside the code after it, so a recursion hands one half out and runs the other itself: <!-- test: spawn_job_starts_now -->
+`scope { spawn job fib(n: n - 1, to: ref a); fib(n: n - 2, to: ref b); }`. <!-- test: spawn_job_recursion -->
+Nothing is allocated: the job's record and its arguments sit on the frame that waits for it, so it is a direct statement of its <!-- test: spawn_job_noheap -->
+`scope`, as an isolate's `spawn` is, and work whose count is known only at run time is `parallel_for`. <!-- xfail: spawn_job_in_loop, spawn_job_in_block, spawn_job_no_scope -->
+Every way out of the scope waits for the jobs posted so far. <!-- test: spawn_job_exits -->
+
+**What it may be given is what an isolate's `spawn` may** (*What a child may borrow*, above): any number of arguments, each `ref` a place
+disjoint from every other child's, readers sharing, each type `Sendable`. <!-- xfail: spawn_job_overlap, spawn_job_body_use, spawn_job_sendable -->
+Its entry is a bare top-level function that returns nothing; a result comes back through a `ref` argument. <!-- xfail: spawn_job_receiver, spawn_job_returns -->
+A view is refused for now, and so are a held job and `stack:` (KR-3). <!-- xfail: spawn_job_view, spawn_job_held, spawn_job_stack -->
+
+**A job is held to a chunk's rule** (above), over everything its entry reaches: it may wait on the OS, output, allocate, take a <!-- test: spawn_job_reach -->
+`Locked` window, hand out again, and wait on no other task, <!-- xfail: spawn_job_recv, spawn_job_send, spawn_job_isolate_join, spawn_job_fiber, spawn_job_fiber_join, spawn_job_atomic_wait -->
+touch no module `static` and call through no `fnptr` that is not `@noparks`. <!-- xfail: spawn_job_static_read, spawn_job_static_write, spawn_job_fnptr -->
+Nor may one be started inside a lock window, an `@onPanic` region, or, on an isolate that runs fibers, a window over `Shared` storage. <!-- xfail: lock_window_spawn_job, onpanic_spawn_job, park_window_spawn_job -->
+
+**Who runs it.** Any worker, from its line on; the brace takes whatever nobody has.
+- A thread outside the pool waits for its jobs **newest first** and runs each one no worker has taken. Workers take the oldest <!-- test: spawn_job_newest_first -->
+  first, so it never waits on one while another of its own stands untaken.
+- A fiber takes none, and parks at the brace. Whether the caller is a fiber is asked there, so one that started fibers after its <!-- test: spawn_job_fiber, spawn_job_then_fiber -->
+  jobs parks too.
+- A job that opens a `scope` of its own posts on its worker's deque, and while it waits that worker takes only work of the same <!-- test: spawn_job_deep -->
+  tree. A job posted from outside the pool is a tree of its own: its caller runs on beside it, and a worker waiting in the <!-- test: spawn_job_wait_own_tree -->
+  caller's next `parallel_for` must not take what waits in the OS on that caller.
+- `setJobThreads(count: 1)` runs each job at its line, in order, and so does a bare-metal target, whose core is its one thread. <!-- test: spawn_job_order -->
+
+**What hangs, stated.** A job that waits in the OS on its own caller (a pipe, a socket) needs a worker free to take it: with no worker,
+`count: 1` included, it runs at its line, before the caller can answer. So does one whose other end is another job of the same tree. A
+child process made by `fork` between a spawn and its brace must `exec` or exit, since the parent's workers are not in it.
 
 ### Worker pools — `parallel_spawn` ✅
 
@@ -9363,7 +9410,8 @@ the word is not an identifier anywhere in kama's own sources, so this arm exists
 kind words `value` / `resource` / `view` / `contract` / `intrinsic`, and `adapter`, are not keywords at all —
 they lex as identifiers. **`fiber`** is a keyword only directly after `spawn` (`spawn fiber work(…)`, KR-3), and a <!-- test: contextual_fiber_name, fiber_entry_named_fiber -->
 name of any kind anywhere else — a fiber's entry included — except an isolate's entry: `spawn fiber(` always starts <!-- xfail: spawn_named_fiber -->
-a fiber, so `spawn fiber` is a grep that finds fibers and only fibers.
+a fiber, so `spawn fiber` is a grep that finds fibers and only fibers. **`job`** is the same word beside it: a keyword only <!-- test: contextual_job_name, job_entry_named_job -->
+directly after `spawn`, a name anywhere else, and never an isolate's entry. <!-- xfail: spawn_named_job -->
 
 **Which words are reserved — the greppability rule** (maintainer, 2026-09-22). A word is reserved everywhere
 unless every KEYWORD use of it has a fixed neighbouring token that a one-line grep anchors on, so the keyword

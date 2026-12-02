@@ -1,0 +1,11 @@
+// A job may not wait on another task (KR-3 decision 5): a receive waits for a send that may be queued behind it. Reached through a
+// helper, so the refusal names the chain. A wait on the OS is fine: tests/spawn_job_reach.kama. Must fail.
+import { std::concurrent::Channel, std::concurrent::Receiver };
+fn int32 next(Receiver<int32> r) { return match (r.recv()) { case Some(value: v): v; case None: 0; }; }
+fn void drain(Receiver<int32> r, ref int32 to) { to = next(r: give r); }
+fn uint8 main() {
+    Channel<int32> c = Channel.bounded(capacity: 1);
+    int32 n = 0;
+    scope { spawn job drain(r: c.receiver(), to: ref n); }   // ERROR: drain -> next -> recv
+    return cast<uint8>(n);
+}

@@ -1,0 +1,1 @@
+the brace of a `scope` holding jobs`, which waits for the scope's jobs

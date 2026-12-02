@@ -1,0 +1,22 @@
+// `job` is a keyword only directly after `spawn` (KR-3): anywhere else it is a name — a local, a field, a method, a parameter —
+// so it costs no program a name. What it cannot be is an isolate's entry, since `spawn job(` always starts a job
+// (xfail/spawn_named_job), which keeps `spawn job` a grep that finds jobs and only jobs; a job's entry may be named `job`
+// (tests/job_entry_named_job).
+import { std::concurrent::Atomic };
+
+type value Holder {
+    public int32 job;
+    public ctor of(int32 job) { this.job = job; }
+    public const fn int32 doubled() { return this.job * 2; }
+}
+type value Spool { public ctor make() { } public const fn int32 job() { return 2; } }
+fn void jobs(ref Atomic<int32> n) { n.fetchAdd(delta: 1); }
+
+fn uint8 main() {
+    int32 job = 20;
+    Holder h = Holder.of(job: 5);
+    Spool s = Spool.make();
+    Atomic<int32> n = Atomic.make(value: 0);
+    scope { spawn job jobs(n: ref n); }
+    return cast<uint8>(job + h.doubled() + s.job() + n.load() * 10);   // 20 + 10 + 2 + 10
+}

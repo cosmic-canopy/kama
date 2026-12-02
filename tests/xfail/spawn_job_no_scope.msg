@@ -1,0 +1,1 @@
+a `spawn job` must be inside a `scope { }`

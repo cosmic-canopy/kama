@@ -1,0 +1,38 @@
+// From a fiber: a job is posted to the pool and the fiber parks at the brace, taking no job itself, so the isolate's other
+// fibers run meanwhile: `waker` sets what the job waits for, and could not while `asker` blocked the thread. A job is another
+// thread's code there: `walk` holds a window over its own `Shared` value across a sleep, which a fiber may not. Returns 42.
+import { std::concurrent::Fiber, std::concurrent::Atomic, std::concurrent::setJobThreads, std::memory::Shared,
+         std::collections::DynamicArray, std::time::sleep, std::time::Duration };
+
+type resource Crew {
+    DynamicArray<int32> shifts;
+    public ctor make() { this.shifts = DynamicArray::<int32>.empty(); this.shifts.add(item: 1); }
+    public fn int32 run() {
+        int32 total = 0;
+        foreach (int32 s in this.shifts) { sleep(d: Duration.fromMillis(ms: 1i64)); total = total + s; }
+        return total;
+    }
+}
+fn void walk(ref int32 to) { Shared<Crew> c = new Crew.make(); to = c.run(); }   // 1
+
+fn void held(ref Atomic<int32> go, ref int32 to) { while (go.load() == 0) { } to = 40; }
+fn void asker(ref Atomic<int32> go, ref Atomic<int32> sum) {
+    int32 a = 0; int32 b = 0;
+    scope {
+        spawn job held(go: ref go, to: ref a);
+        spawn job walk(to: ref b);
+    }
+    _ = sum.fetchAdd(delta: a + b);
+}
+fn void waker(ref Atomic<int32> go) { go.store(value: 1); }
+
+fn uint8 main() {
+    match (setJobThreads(count: 2)) { case Ok(value: u): { } case Err(error: e): { return 1; } };
+    Atomic<int32> go = Atomic.make(value: 0);
+    Atomic<int32> sum = Atomic.make(value: 1);
+    scope {
+        spawn fiber asker(go: ref go, sum: ref sum);
+        spawn fiber waker(go: ref go);
+    }
+    return cast<uint8>(sum.load());                 // 1 + 40 + 1
+}

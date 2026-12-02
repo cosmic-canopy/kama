@@ -1,0 +1,1 @@
+`spawn job` entry must be a bare top-level function call

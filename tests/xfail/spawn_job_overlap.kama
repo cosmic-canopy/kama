@@ -1,0 +1,11 @@
+// Two jobs that write one place race, as two isolates would. Must fail.
+type value Cell implements Sendable { public int32 n; public ctor make() { this.n = 0; } }
+fn void bump(ref Cell c) { c.n = c.n + 1; }
+fn uint8 main() {
+    Cell w = Cell.make();
+    scope {
+        spawn job bump(c: ref w);
+        spawn job bump(c: ref w);            // ERROR
+    }
+    return cast<uint8>(w.n);
+}

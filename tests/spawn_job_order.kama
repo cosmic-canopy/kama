@@ -1,0 +1,21 @@
+// `setJobThreads(count: 1)`: every job runs at its own line, on its caller, in order, and the brace has nothing to wait for,
+// so one binary runs serial or parallel. Each job records when it ran, and the caller checks between the lines. Returns 42.
+import { std::concurrent::setJobThreads, std::concurrent::Atomic };
+
+fn void step(ref Atomic<int32> clock, ref int32 at) { at = clock.fetchAdd(delta: 1); }
+
+fn uint8 main() {
+    match (setJobThreads(count: 1)) { case Ok(value: u): { } case Err(error: e): { return 1; } };
+    Atomic<int32> clock = Atomic.make(value: 0);
+    int32 a = -1; int32 b = -1; int32 c = -1;
+    int32 seen = 0;
+    scope {
+        spawn job step(clock: ref clock, at: ref a);
+        seen = seen + clock.load();                      // 1
+        spawn job step(clock: ref clock, at: ref b);
+        seen = seen + clock.load();                      // 2
+        spawn job step(clock: ref clock, at: ref c);
+        seen = seen + clock.load();                      // 3
+    }
+    return a == 0 && b == 1 && c == 2 && seen == 6 ? 42 : 2;
+}
