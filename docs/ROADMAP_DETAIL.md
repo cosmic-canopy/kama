@@ -6303,14 +6303,14 @@ arena-backed store, as `spawn` does.
    - **Not explained, and owed a rerun:** on Linux at 100 µs the C prototype leads both kama forms alike (0.753, over a spread of 0.68–1.08), where
      the M4 shows none and step 2's gate had kama level with it at 4 chunks. One run in a VM; rerun on bare metal before a row is filed.
    - Go's and OpenMP's arms run on Linux only: Apple's clang has no OpenMP, and `bench/jobs/go` uses `syscall.Nanosleep`, which Darwin lacks.
-4. **Decision 17's views.** The split's spelling is briefed for a ruling first (*Decision 17's split*, below, 2026-12-02); then a view parameter on a scope child of every `spawn` form.
+4. **Decision 17's views.** The split's spelling ruled 2026-12-03 (S1: `splitAt(index:)` answers `ViewHalves<T>`, taken apart by `match`; *Decision 17's split*, below); with it a view parameter on a scope child of every `spawn` form.
 5. **Decision 8's `stack:`,** for `spawn job` and `parallel_for`, on a pool thread through `kama_fiber_switch`. `bench/jobs`' `BENCH_THREAD`
    arm (`run.py:63`) uses the clause to mean a thread a chunk, so its meaning is restated then.
 
 Precedent, named in the 2026-11-28 session and not re-read for this map: Rayon's `scope`, TBB's `task_group`, OpenMP's `task`, Cilk's
 `cilk_spawn`, Go and Swift's `TaskGroup` start at the spawn; only the batch calls (Rayon's `join`, .NET's `Parallel.Invoke`) take every child at once.
 
-#### Decision 17's split: which spelling, briefed 2026-12-02, rulings owed
+#### Decision 17's split: which spelling, briefed 2026-12-02, ruled 2026-12-03
 
 Decision 17 (ruled 2026-11-05) lets a view go to a scope child and gives a safe split that makes two. It left the split's spelling to this
 brief. The program it is for, today refused at the `spawn job` line (`xfail/spawn_job_view`):
@@ -6319,8 +6319,8 @@ brief. The program it is for, today refused at the `spawn job` line (`xfail/spaw
 fn void sortPar(View<int32> v) {
     if (v.length() < 4096) { sortUnstable(v: v); return; }
     isize m = partition(v: v);
-    match (v.splitAt(at: m)) {                                   // the recommended spelling, S1
-        case At(before: l, after: r): {
+    match (v.splitAt(index: m)) {                                // the ruled spelling, S1
+        case Halves(before: l, after: r): {
             scope { spawn job sortPar(v: l); sortPar(v: r); }    // one half handed out, the other run here
         }
     };
@@ -6342,8 +6342,9 @@ name. It also writes `m` twice, so two different values of it would overlap.
 
 (Recalled, not re-read for this brief. Rayon's `join` over `split_at_mut` is the shape this decision copies.)
 
-**S1 (recommended): a method that answers both halves, taken apart by `match`.** `View<T>.splitAt(at:)` and `ConstView<T>.splitAt(at:)` answer
-an enum of two views, `At(before:, after:)`, as `TcpStream.split` answers `Halves(reader:, writer:)`. It traps past the end, as `slice` does.
+**S1 (ruled): a method that answers both halves, taken apart by `match`.** `View<T>.splitAt(index:)` and `ConstView<T>.splitAt(index:)` answer
+an enum of two views, `ViewHalves<T>` and `ConstViewHalves<T>`, each `Halves(before:, after:)`, as `TcpStream.split` answers `TcpHalves`'s
+`Halves(reader:, writer:)`. It traps past the end, as `slice` does. (Briefed as `splitAt(at:)` answering `SplitView<T>`'s `At`; see the ruling.)
 *Probed:* an enum whose payloads are two views, returned and matched, builds and recurses today, so it needs no grammar and no window rule.
 What the compiler learns is that the payloads of **this** std type are disjoint, by the type's identity, as it knows `Atomic`.
 **Sacrifice:** one `match` and one indent per split, and a trusted std type, where a program's own split of its own view cannot be told so.
@@ -6356,7 +6357,7 @@ fields are always private, so each half is a call. **Sacrifice:** the same trust
 prefix rule has nothing to name; the compiler would have to know the two methods.
 
 **S4: an attribute any enum of views may carry** (`@disjoint`), so a package's own split counts. It is S1 with the trust written down, and an
-`unsafe` claim. **Verdict: not now;** S1's type can become the first to carry it. It is a surface item, so it wants a row if S1 is ruled.
+`unsafe` claim. **Verdict: scheduled, KR-459,** after decision 17's views; S1's two types become the first to carry it.
 
 **The rules either way, each one a child's, not a new kind.**
 1. A view argument of a scope child is allowed for every `spawn` form, its element `Sendable`; a held child takes none, as it takes no `ref`.
@@ -6368,8 +6369,31 @@ prefix rule has nothing to name; the compiler would have to know the two methods
 **GOALS.** #1: the split is std code and the proof the compiler's, as the pool's is. #3: nothing shared is new. #4: one way to make two views, the
 way std already takes one value apart. #5: the split is written at the place it happens, with its index.
 
-**Decisions owed.** 17a: S1, S2 or S3. 17b: the enum's and variant's names (`SplitView<T>` and `At`, or others). 17c: whether `ConstView` gets `splitAt`
-in the same commit (recommended: yes, the read half of one method).
+**Ruled 2026-12-03, as recommended, with 17b's names corrected first.** The maintainer asked whether the recommendation was the production
+answer and ruled it if so. Checked against std's own spellings, two names were not, and were corrected before the ruling:
+- **17a: S1.** `match` is already the one way std takes a value apart into two owners (`TcpStream.split`), so the split adds no grammar and
+  no window rule. The trust in a std type is Rust's `unsafe` body behind `split_at_mut`'s safe signature, stated as a type, and S4 (KR-459)
+  writes it down for a package's own split.
+- **17b: `splitAt(index:)` answering `ViewHalves<T>` / `ConstViewHalves<T>`, each `Halves(before:, after:)`.** std names a position in a
+  collection `index:` (`DynamicArray.insertAt(index:, item:)`, `remove(index:)`), where `splitAt(at:)` said "at" twice. And `TcpStream.split`
+  answers `TcpHalves::Halves`, so every split in std is taken apart by `case Halves(…)`. Two enums may share a variant name
+  (`TcpHalves::Halves` and `TcpUnjoined::Halves`, both in `std::net`).
+- **17c: yes,** `ConstView.splitAt` in the same commit: the read half of one method. Two `ConstView` halves share in any case (rule 2), so it is
+  for symmetry and for a reader recursing over halves, never needed for the proof.
+
+<a id="s6-disjoint"></a>
+
+### A package's own split of a view (KR-459)
+
+Filed 2026-12-03 with decision 17's ruling (S4 above). S1 lets std's `ViewHalves<T>` say its two views never overlap, by the type's
+identity. A package that splits its own storage (a matrix by rows, a grid by tiles, a ring buffer's two runs) can build the same enum,
+but the compiler cannot tell its halves apart, so they never go to two children. Rust lets any crate do it: `split_at_mut` is an `unsafe`
+body behind a safe signature, and `ndarray`'s `split_at` of a mutable view is written the same way outside std (recalled, not re-read).
+
+**Verdict: scheduled,** after decision 17's views, with std's two types the first to carry it. It is a surface item and an `unsafe` claim,
+so its spelling is briefed for a ruling first: which declaration carries the claim (the enum, as S4 has it, or the method that makes it);
+how its `unsafe` is written and found (`kama query` should list every such claim, as it lists `unsafe fn`); and whether a variant of
+more than two views, or a fixed array of them, is covered (an N-way split, where std's answer today is `parallel_for`'s chunks).
 
 <a id="s6-chunk-on-fiber"></a>
 
