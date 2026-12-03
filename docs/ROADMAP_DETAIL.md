@@ -6381,6 +6381,66 @@ answer and ruled it if so. Checked against std's own spellings, two names were n
 - **17c: yes,** `ConstView.splitAt` in the same commit: the read half of one method. Two `ConstView` halves share in any case (rule 2), so it is
   for symmetry and for a reader recursing over halves, never needed for the proof.
 
+#### Decision 17's views: the build map, prepared 2026-12-03 on `0.9.1049`
+
+Read from the code on `0.9.1049`, not run; every claim marked *probe* is checked before the commit that leans on it. Anchors are function
+names, since line numbers drift.
+
+**What exists.**
+- `spawnArgs` refuses a view or a contract parameter for every `spawn` form (`isViewCType(p.className) || isInterface(…)`): `xfail/spawn_view_arg`,
+  `spawn_fiber_view_bundle`, `spawn_job_view`.
+- A `ref` child's place is `bundleBorrow`'s: `placePath` of the argument; the escape check (`findScopeBinding` against the task scope); the
+  moved check; `rejectFrozenWrite` for a reader; disjointness over every enclosing scope's `borrowedPlaces`; then a writer joins `childBorrows`,
+  which `emitScope` holds against every use in the statements that follow, and a reader is a `frozen` write-freeze.
+- A view's storage: `viewRootPlaces` (a `borrow` alias is the place its window froze, `frozenAliasRoot`; a view parameter roots nowhere here,
+  `_viewParams`; a call roots at its receiver) and its lifetime, `viewDepthOf` / `aliasWindowDepth`.
+- A `match` arm binding a view payload (`emitMatchSwitch`, where an arm binding a view becomes a window): a view local at the subject's depth; a subject nothing bounds makes the
+  arm a window (`fromMatchWindow`).
+- `parallel_for`'s alias walk (`emitParallelFor`, its `held` list): the operand's roots plus the host of each window alias among them, and every
+  use of either in the body refused. Rule 3 is this walk, applied to a child.
+
+**The one new idea: a view's place is a path from its storage, and a split is a step in it.** A child's view argument is given a canonical
+place:
+- a `borrow` alias: the host its window froze (`borrow xs.viewMut() as v` is `xs`);
+- a view parameter: its own name, `{v}`, standing for storage only the caller can name;
+- a payload of a `ViewHalves` or `ConstViewHalves` arm: the subject receiver's canonical place, plus a split step naming that split (its line
+  and column) and the half, recorded where `emitMatchSwitch` binds the payload, in a map on the arm's scope;
+- a view local made by `slice` or any other call: its roots' canonical place and nothing finer (rule 4), so two slices of one view overlap;
+- anything else (a mint written in the argument, `spawn job f(v: d.viewMut())`) refused, naming `borrow d.viewMut() as v` as the spelling.
+
+`placesConflict` learns one thing: two split steps of **different** splits overlap from there on; of **one** split, the two halves are disjoint.
+So `l` and `r` are disjoint, two `l`s are not, a second split of `v` overlaps the first, and `v` or `xs` is a prefix of both. `placeText` writes a
+split step as "the `before` half of the split at line N".
+
+**Commits.**
+1. **std, the next free version:** `type enum ViewHalves<T> { Halves(View<T> before, View<T> after); }` and `ConstViewHalves<T>`
+   beside `View` in `lib/std/collections/view.kama`, exported; `View.splitAt(index:)` and `ConstView.splitAt(index:)`, `@trackCaller`, trapping
+   past the end as `slice` does. *Probe P1 first:* the brief probed a non-generic enum of two views; a generic one in std, returned and matched
+   in a generic and a plain caller, is unproven. A one-thread fixture (split, recurse, sum both halves) and an xfail for `index` past the end.
+2. **compiler, the next number:**
+   - `spawnArgs`: a view parameter passes for a bare child of every form; a held child still takes none, as it takes no `ref`. A contract
+     value stays refused, with its own text (decision 17 is views).
+   - `childViewPlace(expr)`, the canonical place above; `bundleBorrow`'s tail (moved, frozen, disjointness, then the record) split out so a
+     `ref` argument and a view argument run one function, never a copy. A `View` is a writer (`childBorrows`), a `ConstView` a reader that
+     shares (`frozen`, `reads`).
+   - The escape check, for a view: a window or arm opened inside the task scope closes before the brace, so its alias or payload is refused,
+     as `bundleBorrow`'s `di > ti` refuses a binding nested in the scope.
+   - The body walk (`emitScope`'s `use`, and `rejectFrozenWrite`) canonicalizes a used view name through the same map, so a use of `v`, `l`
+     or the host is caught and `r` is not. *Probe P3:* that `forEachPlaceUse` reports a payload binding's uses by its own name.
+   - An isolate's `Sendable` gate (`_spawnBundles`) takes the view's ELEMENT type, as `parallel_for`'s chunk does.
+   - Lowering: by value in the record, two words, as any by-value argument; the trampolines are unchanged.
+   - A child in a loop: a `View` is refused as a `ref` is; a `ConstView` passes when the loop writes none of its place, as a `const ref`.
+3. **docs:** SPEC *What a child may borrow* gains views and the split, with the xfail markers; KEYWORDS if a word changes; `agents/AGENTS.md`
+   (its 200-line cap); this map replaced by what shipped. Then KR-459's brief.
+
+**Fixtures.** Positives: the brief's `sortPar` on a million `int32`s, checked against `sortUnstable` (`spawn_job_split_sort`); a window's view to
+a job, a fiber and an isolate (`ConstView` of a `Sendable` element); two `ConstView` readers of one view; a split split again, three children
+(`l`, `r1`, `r2`). Xfails: the body using `v`, `l` or the host after `spawn job f(v: l)`; `l` to two children; two splits of one view to two
+children; a slice and its view; a `View` and a `ConstView` child of one view; a window opened inside the scope; a held `Isolate`/`Fiber` with a
+view; an isolate's view of a non-`Sendable` element; a `View` child in a loop; a `parallel_spawn` of a view a child holds.
+**Mutants:** drop the different-splits rule in `placesConflict` (two splits pass), drop the canonicalization in the body walk (a use of `v`
+passes), drop the escape check (a nested window's alias passes).
+
 <a id="s6-disjoint"></a>
 
 ### A package's own split of a view (KR-459)
