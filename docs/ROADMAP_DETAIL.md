@@ -4764,6 +4764,69 @@ the watchOS SDK and a CPU kama does not build for. What a brief has to settle, n
   project kama writes (decision 8), signed per target (decision 9).
 - *The leg.* A watchOS simulator, beside the iOS one.
 
+<a id="s5-msvc-silent"></a>
+
+### `--target x86_64-windows-msvc` builds the mingw ABI without a word (KR-461)
+
+**Filed 2026-12-03 on `0.9.1047`, from the Windows box (msys2 UCRT64, no Visual Studio).** A two-line program built
+with `--target x86_64-windows-msvc` and `--cc "echo CC:"` prints a command identical, byte for byte, to the host build's:
+no target flag, mingw's `-Wl,--stack,8388608` and import libraries. Built for real, the default route and `--cc clang`
+each say "built", and the executable carries mingw-w64's runtime strings and GCC 16.2's. targets.md says "An MSVC-ABI
+build (`x86_64-windows-msvc`) needs the MSVC headers and libraries, so build it on Windows", so a reader expects the
+ABI they named. They get the other one, and the reason to name it, linking a library Visual Studio built, fails at
+the link instead. `aarch64-windows-msvc` is refused correctly on the default route (no toolchain); with an explicit
+`--cc` kama trusts the compiler it was handed, as it does for every target.
+
+**The fix:** refuse an `msvc` ABI by name, pointing at KR-462, until that row makes it a target. Correct the
+targets.md sentence in the same commit.
+
+<a id="s5-windows-msvc"></a>
+
+### A Windows target on the MSVC ABI (KR-462)
+
+**Filed 2026-12-03.** `WINDOWS` is `<arch>-windows-gnu`, mingw-w64, which zig covers and msys2 builds. The MSVC ABI
+is the other Windows ABI: Visual Studio's, which a `.lib` built by Visual Studio needs, which the Microsoft GDK takes,
+and which a console built on Windows requires (KR-463). It is language reach, not an engine's need: a kama program on
+Windows links what that platform's libraries were built with.
+
+What is there: the driver names an `msvc` ABI only when kama itself was compiled by MSVC (`hostTarget()`), and
+`kama_runtime.h` has two `_MSC_VER` branches. Nothing builds, links or tests the target (KR-461). clang reaches it as
+`--target=x86_64-pc-windows-msvc` with `lld-link`, given Visual Studio's headers and libraries (or as `clang-cl`).
+
+**A brief first:**
+- *The compiler.* clang with an MSVC triple, or `clang-cl`, and how kama finds Visual Studio (`vswhere`, as Rust's
+  `cc` crate and CMake do).
+- *The CRT.* The static or the DLL runtime, against `WINDOWS`' static linkage (targets.md, *Runtime linkage*).
+- *The seams.* What in `kama_os.h` and the std modules leans on mingw (`winpthread`, the `-Wl,` flags).
+- *The leg.* The Windows box needs Visual Studio Build Tools, and CI's Windows runner has them.
+
+<a id="s5-xbox"></a>
+
+### An Xbox target (KR-463)
+
+**Filed 2026-12-03, at the maintainer's ask:** the first console, for a game engine built on kama. On 2026-12-02 Xbox
+announced that an ID@Xbox developer can activate a retail console as a devkit, and that the up-front concept approval
+is gone ("Making It Easier to Build and Ship Games on XBOX", news.xbox.com). The post did not say the console side of
+the GDK left its NDA.
+
+**The line, ruled 2026-12-03: kama carries only what the language requires; what a game or an engine requires is the
+engine's.** So kama's part:
+- the target (a triple, the derived flags, the layout model) and its toolchain, on the MSVC ABI (KR-462);
+- the runtime's OS seam: a console is a subset of Win32, so what std uses and the console lacks (starting a process,
+  the AFD polling under `Poller`, a terminal, arbitrary paths, by the guess before the brief) is refused by name, as
+  iOS refuses child processes;
+- each std module's Xbox arm, or its refusal by name, `std::app` included;
+- packaging with the GDK's own tools (the standing rule for Android and iOS), and `kama run` on a devkit.
+
+The engine's part: graphics (Direct3D 12 through the GDK), input, audio, and platform services (achievements, the
+store, certification).
+
+**The brief's first question is the NDA line.** kama is public, so nothing from the console-only GDK lands in this
+repository. Engines keep console support in private modules that licensed developers receive (Godot's documentation
+says its console ports exist only through third parties, for this reason). The brief decides which public seam lets a
+private package supply the target, its toolchain, its runtime arm and its packaging step, without kama naming an NDA
+API, and how much of the target is public (the PC GDK is).
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)
