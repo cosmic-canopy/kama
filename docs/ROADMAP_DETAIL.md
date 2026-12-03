@@ -419,6 +419,51 @@ read it differently. curl's answer was one parser for every decision in a progra
 Size M. What remains to decide at build time is the surface (`Url`'s accessors, reference resolution per RFC 3986 §5
 for redirects, normalization per §6), which follows from the above.
 
+**Claimed by the Windows box 2026-12-02. What the code holds today** (read at `0.9.1045`, to be checked again when the
+session opens):
+- `std::encoding` is three modules, one directory each: `base64`, `hex`, `utf8`. `hex` is the shape to copy
+  (`lib/std/encoding/hex/hex.kama`): free `encode`/`decode`, a `@nonExhaustive` `DecodeError implements Error` whose
+  `InvalidCharacter(isize at)` carries the offset, `@compileFor(!NOHEAP)` on both since they allocate, and the result a
+  `Result`, never an `Optional`. Percent-encoding would be `std::encoding::percent` beside it.
+- `WsConnection.connect(const ref string url)` (`lib/std/net/web/ws.kama:34`), and `WtConnection.connect` and
+  `connectPinned` (`lib/std/net/web/wt.kama:36`, `:47`). All three are `file @compileFor(HOSTED)` and hand
+  `url.cstr()` to the JS glue unchecked, answering `IoErrorKind::Other` for any refusal. Callers in the corpus: three,
+  `tests/net_ws_smoke.kama:7`, `tests/net_wt_smoke.kama:8` and `tests/net_wt_loopback.kama:58`, so decision 5 breaks
+  only fixtures. It is source-breaking all the same (the last break was `0.9.429`, ROADMAP's 1.0 line), so whether the
+  string form stays beside it is a decision.
+- A host that is an IP literal reuses `std::net::parseIp` (`lib/std/net/addr.kama:160`, exported, `Optional<IpAddr>`),
+  with `[…]` around IPv6 per RFC 3986 §3.2.2. `IpAddr` carries no zone, so RFC 6874's `%25` zone is a decision too.
+- `Parseable` (`lib/std/fmt/parse.kama:108`) is `for intrinsic`, so `Url` cannot implement it: the parse is a ctor
+  of its own, `Url.parse(text:)`, returning `Result<Url, UrlError>`.
+- `examples/httpd` decodes no query and no percent-encoding (its README says so). It could become the positive
+  consumer of the decode half.
+
+**The brief owes these decisions** (prior art from primary sources: Go `net/url`, Zig `std.Uri`, Boost.URL, Swift
+`URLComponents`, curl's URL API, .NET `System.Uri`):
+1. **Storage.** One owned string with component offsets (Boost.URL, curl, Zig's slices), or a string per component
+   (Go). The offsets keep "a component is kept as written" free.
+2. **Accessors.** Which components (`scheme`, `userinfo`, `host`, `port`, `path`, `query`, `fragment`). An absent
+   component and an empty one are distinct (`http://h?` has an empty query), so the accessors return `Optional`.
+3. **References.** Whether `Url` holds only an absolute URI or also a relative reference, and §5's `resolve`
+   (`base.resolve(reference:)`) for redirects and links.
+4. **Normalization (§6).** Case, percent-encoding and dot segments in one explicit `normalized()`, or one call each.
+   Comparison is then of normalized forms, never implicit.
+5. **The encode sets.** One function taking a set (`encode(text:, set: PercentSet::PathSegment)`) or one function per
+   set, and whether `decode` refuses a `%` not followed by two hex digits (strict, as `hex` does) and invalid UTF-8.
+6. **Form encoding.** `std::encoding::form` for `application/x-www-form-urlencoded`, decoding into pairs in order
+   (a key may repeat), or a type over them as Go's `Values` is.
+7. **Building.** A builder that encodes each component it is given (Swift's `URLComponents`, Boost.URL's setters),
+   or only parsing in this row.
+8. **The transports.** `connect(url: Url)` only, or the string form kept beside it, with which `IoErrorKind` a scheme
+   the transport does not speak (`http:` to `WsConnection`) answers.
+9. **IPv6 zones** (RFC 6874): refused, or carried.
+10. **Where `Url` lives.** `std::net` (Go's `net/url`), or a module of its own (`std::url`), since a `file:` URL and a
+    connection string are not networking.
+
+**Size of the build** once ruled: `lib/std/encoding/percent/`, `lib/std/net/url.kama` (or `std::url`, decision 10),
+the three connects, SPEC sections, positive fixtures for each component and for §5's examples (RFC 3986 §5.4 lists 42
+reference resolutions, a ready-made table), xfails for each refused byte, and a `tests/idioms_kama_way.kama` example.
+
 <a id="s1-freebsd-balance"></a>
 
 #### FreeBSD's `balance` (KR-227)
