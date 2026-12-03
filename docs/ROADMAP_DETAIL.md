@@ -419,8 +419,8 @@ read it differently. curl's answer was one parser for every decision in a progra
 Size M. What remains to decide at build time is the surface (`Url`'s accessors, reference resolution per RFC 3986 §5
 for redirects, normalization per §6), which follows from the above.
 
-**Claimed by the Windows box 2026-12-02. What the code holds today** (read at `0.9.1045`, to be checked again when the
-session opens):
+**Claimed by the Windows box 2026-12-02. What the code holds today** (read at `0.9.1045`, and again 2026-12-03,
+unchanged):
 - `std::encoding` is three modules, one directory each: `base64`, `hex`, `utf8`. `hex` is the shape to copy
   (`lib/std/encoding/hex/hex.kama`): free `encode`/`decode`, a `@nonExhaustive` `DecodeError implements Error` whose
   `InvalidCharacter(isize at)` carries the offset, `@compileFor(!NOHEAP)` on both since they allocate, and the result a
@@ -428,41 +428,153 @@ session opens):
 - `WsConnection.connect(const ref string url)` (`lib/std/net/web/ws.kama:34`), and `WtConnection.connect` and
   `connectPinned` (`lib/std/net/web/wt.kama:36`, `:47`). All three are `file @compileFor(HOSTED)` and hand
   `url.cstr()` to the JS glue unchecked, answering `IoErrorKind::Other` for any refusal. Callers in the corpus: three,
-  `tests/net_ws_smoke.kama:7`, `tests/net_wt_smoke.kama:8` and `tests/net_wt_loopback.kama:58`, so decision 5 breaks
-  only fixtures. It is source-breaking all the same (the last break was `0.9.429`, ROADMAP's 1.0 line), so whether the
-  string form stays beside it is a decision.
+  `tests/net_ws_smoke.kama:7`, `tests/net_wt_smoke.kama:8` and `tests/net_wt_loopback.kama:58`; outside this repo,
+  two `WsConnection.connect` call sites in one downstream project. It is source-breaking all the same (the last break
+  was `0.9.429`, ROADMAP's 1.0 line), so whether the string form stays beside it is a decision.
 - A host that is an IP literal reuses `std::net::parseIp` (`lib/std/net/addr.kama:160`, exported, `Optional<IpAddr>`),
-  with `[…]` around IPv6 per RFC 3986 §3.2.2. `IpAddr` carries no zone, so RFC 6874's `%25` zone is a decision too.
+  with `[…]` around IPv6 per RFC 3986 §3.2.2. `IpAddr` carries no zone (the scope is `SocketAddr.scopeId`), so RFC
+  6874's `%25` zone is a decision too.
+- A `string` slices only by copying (`substring`): an accessor costs one allocation, however a `Url` is stored.
 - `Parseable` (`lib/std/fmt/parse.kama:108`) is `for intrinsic`, so `Url` cannot implement it: the parse is a ctor
   of its own, `Url.parse(text:)`, returning `Result<Url, UrlError>`.
 - `examples/httpd` decodes no query and no percent-encoding (its README says so). It could become the positive
   consumer of the decode half.
 
-**The brief owes these decisions** (prior art from primary sources: Go `net/url`, Zig `std.Uri`, Boost.URL, Swift
-`URLComponents`, curl's URL API, .NET `System.Uri`):
-1. **Storage.** One owned string with component offsets (Boost.URL, curl, Zig's slices), or a string per component
-   (Go). The offsets keep "a component is kept as written" free.
-2. **Accessors.** Which components (`scheme`, `userinfo`, `host`, `port`, `path`, `query`, `fragment`). An absent
-   component and an empty one are distinct (`http://h?` has an empty query), so the accessors return `Optional`.
-3. **References.** Whether `Url` holds only an absolute URI or also a relative reference, and §5's `resolve`
-   (`base.resolve(reference:)`) for redirects and links.
-4. **Normalization (§6).** Case, percent-encoding and dot segments in one explicit `normalized()`, or one call each.
-   Comparison is then of normalized forms, never implicit.
-5. **The encode sets.** One function taking a set (`encode(text:, set: PercentSet::PathSegment)`) or one function per
-   set, and whether `decode` refuses a `%` not followed by two hex digits (strict, as `hex` does) and invalid UTF-8.
-6. **Form encoding.** `std::encoding::form` for `application/x-www-form-urlencoded`, decoding into pairs in order
-   (a key may repeat), or a type over them as Go's `Values` is.
-7. **Building.** A builder that encodes each component it is given (Swift's `URLComponents`, Boost.URL's setters),
-   or only parsing in this row.
-8. **The transports.** `connect(url: Url)` only, or the string form kept beside it, with which `IoErrorKind` a scheme
-   the transport does not speak (`http:` to `WsConnection`) answers.
-9. **IPv6 zones** (RFC 6874): refused, or carried.
-10. **Where `Url` lives.** `std::net` (Go's `net/url`), or a module of its own (`std::url`), since a `file:` URL and a
-    connection string are not networking.
+**The brief (2026-12-03): eleven decisions, rulings owed.** Each library read in its own source or documentation: Go's
+`net/url` source, .NET's `System.Uri` reference, Zig's `std/Uri.zig`, curl's URL API pages, Boost.URL's headers and
+docs, swift-foundation's `URLComponents.swift` and `URLParser.swift`, Rust's `url`, `percent-encoding` and
+`form_urlencoded`, and Python's `urllib.parse`. A dash is none, or not stated.
 
-**Size of the build** once ruled: `lib/std/encoding/percent/`, `lib/std/net/url.kama` (or `std::url`, decision 10),
-the three connects, SPEC sections, positive fixtures for each component and for §5's examples (RFC 3986 §5.4 lists 42
-reference resolutions, a ready-made table), xfails for each refused byte, and a `tests/idioms_kama_way.kama` example.
+| | storage | absent vs empty | references, §5 | parse normalizes | `==` | encode | `%zz` | IPv6 zone |
+|---|---|---|---|---|---|---|---|---|
+| Go `net/url` | a string per component; `Path` decoded, `RawPath` a hint | query (`ForceQuery`), userinfo; not a fragment | one type; `ResolveReference`, §5.2 | the scheme's case | — | one function per component | error | accepted |
+| .NET `Uri` | — | an empty port dropped | `UriKind`; `Uri(base, relative)` | case, default port, unreserved, dot segments | ignores userinfo and fragment | `EscapeDataString` alone | — | scope id removed |
+| Zig `std.Uri` | slices into the input | yes (`?Component`); an empty port refused | `parse` absolute only; `resolveInPlace`, §5 | nothing | — | one function per component | passed through | accepted |
+| curl's URL API | a handle of part strings | query and fragment, under `CURLU_GET_EMPTY` (8.8.0) | a relative URL set onto a handle | dot segments, IPv4 forms | — | a flag per part | — | `CURLUPART_ZONEID` |
+| Boost.URL | one buffer, "stored in its serialized form" | `has_*` for each | one type, five `parse_*`; `resolve` needs a scheme | nothing | "as if normalized" | `encode(s, charset, opts)` | error | `zone_id()` |
+| Swift `URLComponents` | the source text and a range per component | optionals; an empty port dropped | `URL(string:relativeTo:)` | nothing (`standardized` is explicit) | the encoded components | a set per component | `nil` | `%25` accepted |
+| Rust `url` (WHATWG) | one serialization | `Option` | `join` | WHATWG's repairs | the serialization | an `AsciiSet` parameter | — | refused |
+
+**RFC 6874 is obsolete.** RFC 9844 (August 2025) obsoletes it and "reverts the change that it made to the URI syntax
+defined by RFC 3986"; its successor draft, rfc6874bis, died in 2023 (IESG: Dead); WHATWG's URL Standard says "Support
+for `<zone_id>` is intentionally omitted". Every library above that accepts a zone was written to 6874.
+
+1. **Storage. Recommended: one owned `string`, the text exactly as parsed, and the byte offset of each component**,
+   absent ones marked: Boost.URL, Rust's `url`, Swift, Zig. `${url}`, `==` and `hash` are the written bytes, there is
+   one allocation, and nothing is ever re-serialized. *Option B: a string per component* (Go, curl). *Sacrifice:* a URL
+   is reassembled to be printed, and Go, which also decodes `Path` at parse, carries `RawPath` to get the original
+   back.
+2. **Accessors. Recommended: each component as written, absent distinct from empty** (Boost's `has_*`, Zig's and
+   Swift's optionals, Rust's `Option`; Go keeps it for a query, not a fragment).
+   - `scheme()`, `userinfo()`, `query()`, `fragment()`: `Optional<string>`. `path()`: `string`, since RFC 3986 always
+     has one, possibly empty.
+   - `host()`: `Optional<UrlHost>`, with `type enum UrlHost { Name(string name), Ip(IpAddr ip), Future(string text) }`
+     (Rust's `Host`, Boost's `host_type`). `Ip` comes through `parseIp`, whose IPv4 rule is RFC 3986's `dec-octet`
+     exactly. No authority (`mailto:a@b`) is `None`; `file:///p` is `Name("")`.
+   - `port()`: `Optional<uint16>`, `None` when absent or empty (`http://h:/`, a port §3.2.3 tells producers to omit;
+     Swift and .NET drop it too).
+   - **2a.** A port above 65535 is refused at parse (`InvalidPort(at:)`), as curl, Zig and WHATWG refuse it. That is
+     stricter than RFC 3986's `*DIGIT`, which leaves the range to the scheme. *Option B: keep the digits beside a
+     number* (Boost). *Sacrifice:* every caller re-checks a range no scheme it speaks allows.
+   - No decoded accessor: decoding is `percent::decode` of what an accessor returns. In particular no decoded path,
+     since decoding before splitting turns `%2F` into a separator (§2.4), which is why Go carries `RawPath`. A caller
+     splits `path()` on `/` and decodes each segment.
+3. **References. Recommended: one `Url` holds an absolute URI or a relative reference** (Boost, Go, .NET, Swift; Zig
+   and curl parse only absolute ones).
+   - `Url.parse(text:)` takes RFC 3986's `URI`, a scheme required: what a transport or a config value wants.
+     `Url.parseReference(text:)` takes `URI-reference`: a `Location` header, an `href`, an HTTP request target
+     (`/a?b`).
+   - `base.resolve(reference: const ref Url) -> Result<Url, UrlError>` is §5.2, strict: a reference with a scheme is
+     taken whole (`http:g` stays `http:g`, §5.4.2's strict reading), dot segments go by §5.2.4, and a base without a
+     scheme is `NotABase` (Boost's `not_a_base`). §5.4's 42 examples (23 normal and 19 abnormal, against
+     `http://a/b/c/d;p?q`) are the fixture.
+   - *Option B: two types,* an absolute `Url` and a reference. *Sacrifice:* a type no peer has, for a check a transport
+     makes anyway, since it reads the scheme's name.
+4. **Normalization and comparison. Recommended: one `normalized() -> Url` doing all of §6.2.2:** scheme and host to
+   lowercase, percent-encoding hex to uppercase, unreserved octets decoded, dot segments removed (Boost's
+   `normalize()`).
+   - Every one of those steps keeps the meaning, so Boost's per-component pieces (`normalize_path`, …) are genuinely
+     optional.
+   - §6.2.3's scheme-based steps (a default port dropped, an empty path read as `/`) need the scheme's own knowledge,
+     so they are its consumer's: an HTTP package knows 80. Genuinely optional in std.
+   - Parse normalizes nothing. Go lowercases the scheme there, .NET canonicalizes everything, curl removes dot segments.
+   - `==` and `hash` compare the text as written, §6.2.1's comparison and the one rung the RFC calls safe; equivalence
+     is `a.normalized() == b.normalized()`. *Option B: Boost's `==`, "as if normalized"*, or .NET's, which also ignores
+     the fragment and userinfo. *Sacrifice:* an implicit comparison, which the verdict refused.
+5. **Percent-encoding. Recommended: `encode(bytes: ConstView<uint8>, set: PercentSet) -> string` and
+   `decode(text:) -> Result<DynamicArray<uint8>, DecodeError>` in `std::encoding::percent`**, `hex`'s shape.
+   - One function and a set (Rust's `percent-encoding`, Boost's `encode(s, charset)`, Python's `quote(safe=)`, Swift),
+     since it is one algorithm with a parameter and decoding needs no set. *Option B: one function per component*
+     (Go's `PathEscape` and `QueryEscape`, Zig's `formatPath`, …). *Sacrifice:* five names for one algorithm.
+   - `PercentSet` is closed and RFC 3986's: `Component` (all but unreserved, right in any component, as .NET's
+     `EscapeDataString` and `curl_easy_escape` are), `PathSegment`, `Query`, `Fragment`, `Userinfo`. Not a set the
+     caller builds (Rust's): each component's set is the RFC's, and data with delimiters of its own (`&`, `=`) takes
+     `Component`.
+   - Hex digits are written uppercase (§2.1) and read in either case.
+   - Decoding is strict, as `hex` and `base64` are. A `%` without two hex digits is `InvalidEscape(at:)`: Go, Boost and
+     Swift refuse it, WHATWG, Python and Zig pass it through. A byte RFC 3986 allows nowhere (a space, `"`, `<`, `\`, a
+     control, any byte past 0x7F) is `InvalidCharacter(at:)`.
+   - The result is bytes, as `hex`'s and `base64`'s are, and text goes through `utf8::decode`, the checked conversion:
+     a query can carry binary (a BitTorrent tracker's `info_hash`).
+6. **Form encoding. Recommended: `std::encoding::form`, `decode(text:) -> Result<DynamicArray<FormField>,
+   DecodeError>` and `encode(fields: ConstView<FormField>) -> string`**, a `FormField` holding a `name` and a `value`.
+   - An ordered list with repeats kept: WHATWG §5's own model ("a list of name-value tuples"), Rust's
+     `form_urlencoded`, Python's `parse_qsl`, Swift's `queryItems`, Boost's `params()`. A `Map` is the caller's to
+     build. *Option B: a map type, Go's `Values`.* *Sacrifice:* the order (Go's `Encode` sorts by key), and a second
+     type.
+   - Decoding splits on `&` alone (WHATWG; Python since CVE-2021-23336), so `;` is data, and reads `+` as a space.
+     Otherwise it is as strict as `percent::decode`, and checks UTF-8 (`InvalidUtf8(at:)`), since a name and a value
+     are text. WHATWG's parser never fails; strictness is kama's decoder rule, and Go's `ParseQuery` also errors on a
+     bad escape.
+   - Encoding uses WHATWG's form set (all but ASCII alphanumerics and `*-._`) and writes a space as `+`.
+7. **Building.** Every library surveyed builds: Boost's and Swift's setters, Go's fields and `String()`, .NET's
+   `UriBuilder`, `curl_url_set`, Rust's setters. **Recommended: `Url.make(parts: const ref UrlParts) -> Result<Url,
+   UrlError>`, and `url.parts()` back**, each part as written and checked against its own component's grammar (Boost's
+   `set_encoded_*`, Swift's `percentEncoded*`), so a part can never change the URL's shape: a host of `a.com/@b.com` is
+   refused. Data is encoded first, explicitly, by `percent::encode` or `form::encode`.
+   - *Option B: text, interpolation and `Url.parse`*, no new surface. *Sacrifice:* `"https://${host}/x"` with that
+     host parses, as a different URL: the injection class.
+   - *Option C: Boost's setters, decoded and encoded for each component.* *Sacrifice:* fourteen spellings, and a
+     second way to encode.
+8. **The transports. Recommended: `connect(url: const ref Url)` and `connectPinned(url:, certificateHashes:)`, the
+   string forms gone.**
+   - Source-breaking: the three fixtures here, and two call sites downstream. ROADMAP's 1.0 line moves its last break
+     from `0.9.429` to this version. *Option B: keep the string forms beside them.* *Sacrifice:* two ways, one of them
+     unchecked.
+   - Each refuses with `InvalidInput`, std's kind for an argument the call cannot use, before the browser sees it: a
+     reference without a scheme; a scheme it does not speak (`ws` and `wss` for WebSocket, RFC 6455 §3; `https` for
+     WebTransport, whose constructor throws a `SyntaxError` on any other); a fragment (RFC 6455 §3: "MUST NOT be
+     used"; WebTransport throws on one); a `Future` host. Today each answers `Other`, after the browser refuses.
+   - The browser parses the text again, with WHATWG's parser. A strict URL reads the same there, except a host of
+     digits that is not a dotted quad (`127.1`): WHATWG reads it as an address, `Url` as a name (RFC 3986 §3.2.2), and
+     std's own `resolve` disagrees with itself on it (KR-457).
+9. **IPv6 zones and IPvFuture. Recommended: a zone is refused** (`InvalidHost(at:)`, at the `%`): RFC 9844 took it
+   back out of the URI syntax, and WHATWG omits it. Go, Zig, Boost, curl and Swift accept one, each written to 6874;
+   .NET drops it. The scope stays on `SocketAddr.scopeId`, where `parseIp` already leaves it. *Option B: carry it*
+   (Boost's `zone_id()`). *Sacrifice:* a syntax its own standard withdrew. **IPvFuture (`[v1.x]`) is accepted and
+   carried** as `UrlHost::Future`, since it is RFC 3986's grammar (Boost carries it; curl and WHATWG refuse it), and a
+   transport refuses it.
+10. **Where `Url` lives. Recommended: `std::url`** (`Url`, `UrlHost`, `UrlParts`, `UrlError`), a module of its own as
+    `std::uuid` and `std::path` are, since a `file:` URL and a connection string are not networking. Zig's `std.Uri`,
+    .NET's `System.Uri`, Python's `urllib.parse` and Boost.URL stand alone; Go's `net/url` is a package of its own
+    under `net/`. *Option B: `std::net::url`.* *Sacrifice:* a `file:` URL imports networking's module.
+11. **Contracts** (the prep listed ten decisions; the survey added this one). **Recommended:** `Formattable` (the text as
+    written); `Equatable`, `Hashable` and `Comparable` by the written bytes (Rust's `url` orders by its serialization);
+    `Serializable` and `Deserializable<This>` as its text, as `Uuid` is, so text that is not a URL fails the read as
+    `Malformed`; and `Sendable`.
+    - **11a.** `redacted() -> string`, the text with a password replaced by `xxxxx`: Go's `Redacted`, added in 1.15
+      after credentials kept reaching logs. RFC 3986 §3.2.1 deprecates `user:password`, and a connection string still
+      carries one.
+
+**`UrlError`** (`@nonExhaustive`, `implements Error`; the verdict names the byte and its offset): `InvalidCharacter(at)`,
+`InvalidEscape(at)`, `InvalidHost(at)`, `InvalidPort(at)`, `MissingScheme`, `NotABase`.
+
+**The build, once ruled** (M): `lib/std/encoding/percent/`, `lib/std/encoding/form/`, `lib/std/url/`, the three
+connects and their fixtures. SPEC: *Encoding* gains percent and form, a new *URLs* section, and `std::net::web`'s
+connect lines; a `tests/idioms_kama_way.kama` example. Positive fixtures for each component, absent against empty,
+§5.4's 42 resolutions, `normalized()`, each set, a form round trip, and `make` and `parts`; an xfail for each refused
+byte or form, beside each negative claim in SPEC; the connects' refusals, native and wasm. A VERSION bump, and
+ROADMAP's 1.0 line.
 
 <a id="s1-freebsd-balance"></a>
 
@@ -490,6 +602,34 @@ random bytes find. **Design first.** The questions:
 - toolchain reach: clang's `-fsanitize=fuzzer` needs a clang with the libFuzzer runtime. Linux's and Homebrew's
   LLVM have one, and Apple's clang does not;
 - how a corpus and crashes are kept in a project.
+
+<a id="s1-resolve-numeric"></a>
+
+### `resolve` answers an address `parseIp` refuses (KR-457)
+
+**Filed 2026-12-03, found writing KR-204's brief.** `resolve(host:, port:)` (`lib/std/net/addr_os.kama`) answers a
+numeric host through `parseIp`, under its strict rules, and hands any other text to `getaddrinfo`
+(`kama_resolve_host`, `include/kama_os.h`). glibc's `getaddrinfo` then reads the text as `inet_aton` does, the rules
+`parseV4`'s comment refuses by name. A program printing `parseIp` and then `resolve` (port 80) for five hosts:
+
+| host | `parseIp` | `resolve` on Linux (glibc 2.43, `0.9.1035`) | `resolve` on Windows (`0.9.1045`) |
+|---|---|---|---|
+| `127.0.0.1` | 127.0.0.1 | 127.0.0.1 | 127.0.0.1 |
+| `127.1` | None | 127.0.0.1 | not found |
+| `010.0.0.1` | None | 8.0.0.1 | not found |
+| `0x7f.1` | None | 127.0.0.1 | not found |
+| `2130706433` | None | 127.0.0.1 | not found |
+
+`resolve` and `kama_resolve_host` are unchanged between those versions; macOS is unmeasured. One call holds two parsers
+that disagree, which is the CVE-2021-29922 class `parseV4` was made strict to close: a check that refuses 127.0.0.1 as
+an `IpAddr` passes `127.1` as a name, and `resolve` hands back 127.0.0.1. And the same program connects on Linux and
+fails on Windows. KR-204's `Url` keeps `127.1` as a host name, as RFC 3986 §3.2.2 says it is, so `resolve` is where it
+must not become an address.
+
+**The fix to decide.** Refuse with `InvalidInput` a host that the system would read as a number and `parseIp` does not:
+asked of the system itself (`getaddrinfo` with `AI_NUMERICHOST` succeeding where `parseIp` failed), or by kama's own
+rule (WHATWG's: a host whose last label is numeric is an IPv4 attempt). Unmeasured: what Go's and Rust's resolvers
+answer for these five.
 
 <a id="s1-float-parse"></a>
 
