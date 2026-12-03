@@ -13,6 +13,13 @@ a change that never touched the editor. Compiler changes are in the
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are
 [Semantic Versioning](https://semver.org/) — the Marketplace requires a strict `major.minor.patch`.
 
+## [0.9.12] — 2026-12-03
+
+### Changed
+
+- **`spawn job` is highlighted.** kama 0.9.1049 starts a task on the job pool with `spawn job step(…)`, and the editor colours
+  `job` there as a keyword, as it does `fiber` in `spawn fiber`. Anywhere else `job` is an ordinary name, as before.
+
 ## [0.9.11] — 2026-11-26
 
 ### Changed
