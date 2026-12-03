@@ -5,7 +5,7 @@
 // lets the asynchronous session and the round trip complete; on the web `run` never returns, so the app quits.
 import { std::app::App, std::app::Lifecycle, std::app::run, std::app::quit, std::app::Pace,
          std::net::web::WtConnection, std::net::web::WtState, std::io::IoError, std::io::IoErrorKind,
-         std::collections::DynamicArray, std::encoding::hex::decode, core::env::args };
+         std::collections::DynamicArray, std::encoding::hex::decode, core::env::args, std::url::Url };
 
 type resource Echo implements App {
     WtConnection conn;
@@ -54,10 +54,14 @@ fn uint8 main() {
     };
     DynamicArray<InlineArray<uint8>#(32)> hashes = DynamicArray.empty();
     hashes.add(item: hash);
-    string url = "https://127.0.0.1:47680/echo";
-    match (WtConnection.connectPinned(url: url, certificateHashes: hashes.view())) {
-        case Ok(value: conn): { Owned<App> app = new Echo.make(conn: give conn); run(app: give app, pace: Pace::EveryRefresh); }   // never returns on the web
-        case Err(error: e): { return 60; }
+    match (Url.parse(text: "https://127.0.0.1:47680/echo")) {
+        case Ok(value: url): {
+            match (WtConnection.connectPinned(url: url, certificateHashes: hashes.view())) {
+                case Ok(value: conn): { Owned<App> app = new Echo.make(conn: give conn); run(app: give app, pace: Pace::EveryRefresh); }   // never returns on the web
+                case Err(error: e): { return 60; }
+            };
+        }
+        case Err(error: e): { return 62; }
     };
     return 1;
 }

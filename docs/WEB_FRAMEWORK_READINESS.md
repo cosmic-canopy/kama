@@ -35,8 +35,12 @@ Related: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md) §1 (std foundations, and the ro
 - **Concurrency.** Isolates (`spawn`), ownership-moving channels, `scope`, `Atomic<T>` and `parallel_for`, native
   (OS threads) and wasm (Web Workers). A `TcpStream` is `Sendable`, so an accepted connection can move to a worker.
 - **Time.** `std::time`: a monotonic `Instant`/`Duration`, sleep, and the wall clock.
+- **URLs (`std::url`).** A strict RFC 3986 `Url`: components as written, §5 resolution for a redirect or a link,
+  §6 normalization asked for, a host that is a name or an address. Percent-encoding with a set per component
+  (`std::encoding::percent`) and form encoding, ordered with repeats kept (`std::encoding::form`), for a query or a
+  form body. The WebSocket and WebTransport connects take a `Url`.
 - **Bytes and text.** `string`, `DynamicArray<uint8>`, views; `std::encoding` (base64 with the URL-safe pair, hex,
-  UTF-8); `std::fmt` formatting and `${…}` interpolation; tagged strings (`html"…"` escapes its holes, `sql"…"` sends
+  UTF-8, percent, form); `std::fmt` formatting and `${…}` interpolation; tagged strings (`html"…"` escapes its holes, `sql"…"` sends
   its values out of band).
 - **Hashing.** `std::digest`: SHA-1, SHA-256, SHA-512, HMAC and PBKDF2 (enough for `Sec-WebSocket-Accept` and signed
   cookies), and `constantTimeEquals` to check a tag, a token or a cookie against the expected one without leaking
@@ -57,7 +61,6 @@ Related: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md) §1 (std foundations, and the ro
 | Need | Status | Row |
 |---|---|---|
 | A DNS lookup a loop can poll, with a deadline | ❌ `resolve` blocks | KR-202 |
-| Percent-encoding and a URL type | ❌ ruled for std (strict RFC 3986, plus form encoding); not yet built | KR-204 |
 | Compression for `Content-Encoding` and permessage-deflate | ❌ ruled for std: deflate/zlib/gzip both ways, decoders with a required limit; zstd and brotli later | KR-5, KR-212, KR-213 |
 | Coverage-guided fuzzing | ❌ design first | KR-205 |
 | A pipe in the `Poller` on Windows, and a fiber's pipe read there | ❌ a pipe parks on a fiber on POSIX since `0.9.786`; Windows with KR-3 step 8 | KR-3 |
@@ -68,8 +71,7 @@ Related: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md) §1 (std foundations, and the ro
 
 HTTP/1.1 parsing and serving, keep-alive, chunked and streamed bodies with a per-route limit, routing and
 middleware, server-sent events, the native WebSocket (RFC 6455, on std's SHA-1 and base64), the browser's `fetch`
-and `EventSource`, and HTTPS through `@kama/tls`. Form and multipart body codecs belong there too (percent-encoding
-waits on KR-204), and regex is a package of its own.
+and `EventSource`, and HTTPS through `@kama/tls`. A form body is std's `std::encoding::form`; multipart belongs to the package, and regex is a package of its own.
 
 ## Native vs wasm
 

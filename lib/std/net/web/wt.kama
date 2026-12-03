@@ -7,6 +7,7 @@ import {
     std::net::SocketAddr,
     std::net::IpAddr,
     std::net::RecvFrom,
+    std::url::Url, std::url::UrlHost,
 };
 
 export { WtConnection, WtState };
@@ -20,6 +21,23 @@ extern fn int32 kama_wt_send(int32 h, UnsafeConstPtr<uint8> buf, usize n);
 extern fn int32 kama_wt_recv(int32 h, UnsafePtr<uint8> buf, usize n);
 extern fn void  kama_wt_close(int32 h);
 
+// Whether WebTransport can open `url`: `https` (either case), a host that names something, no fragment. The browser's
+// constructor refuses the rest with a `SyntaxError`; here it is `InvalidInput`. ws.kama's `webUrl` makes the same check
+// for WebSocket's two schemes; a name leaves its file only by `export`, which would make it std's, so each file has one.
+fn bool webUrl(const ref Url url, const ref string plain, const ref string secure) {
+    bool scheme = false;
+    match (url.scheme()) {
+        case Some(value: s): { scheme = s.equalsIgnoringAsciiCase(other: plain) || s.equalsIgnoringAsciiCase(other: secure); }
+        case None: { }
+    };
+    bool host = false;
+    match (url.host()) {
+        case Some(value: h): { bool named = match (h) { case Name(name: n): !n.isEmpty(); case Ip(ip: a): true; case Future(text: t): false; }; host = named; }
+        case None: { }
+    };
+    return scheme && host && url.fragment().isNone();
+}
+
 type enum WtState { Connecting, Connected, Closed }
 
 // A WebTransport session's DATAGRAM channel — unreliable, unordered: the UDP-equivalent on the web, and the
@@ -31,10 +49,12 @@ type resource WtConnection implements DatagramSocket<SocketAddr> {
     int32 handle;
     private ctor make(int32 handle) { this.handle = handle; }
 
-    // Open a session to an https:// URL (HTTP/3) whose certificate the browser's trust store accepts. Returns
-    // immediately; poll state() until Connected.
-    public unsafe ctor Result<WtConnection, IoError> connect(const ref string url) {
-        int32 h = kama_wt_connect(url: url.cstr(), hashes: null, count: 0);
+    // Open a session to an `https` URL (HTTP/3) whose certificate the browser's trust store accepts. Returns
+    // immediately; poll state() until Connected. Another scheme, no host or a fragment is `InvalidInput`.
+    public unsafe ctor Result<WtConnection, IoError> connect(const ref Url url) {
+        if (!webUrl(url: url, plain: "https", secure: "https")) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
+        string text = "${url}";
+        int32 h = kama_wt_connect(url: text.cstr(), hashes: null, count: 0);
         if (h < 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::Other)); }
         return Result::Ok(value: WtConnection.make(handle: h));
     }
@@ -43,11 +63,15 @@ type resource WtConnection implements DatagramSocket<SocketAddr> {
     // store: WebTransport's `serverCertificateHashes`, the way a page reaches a server holding a short-lived self-signed
     // certificate (a game's match server, a development server). Each hash is `sha256` of a certificate's DER; more than
     // one lets the server rotate. The browser takes such a certificate only when it is valid for at most 14 days and is
-    // ECDSA. No hash at all is Err(InvalidInput): that is `connect`. Returns immediately; poll state() until Connected.
-    public unsafe ctor Result<WtConnection, IoError> connectPinned(const ref string url,
+    // ECDSA. No hash at all is Err(InvalidInput): that is `connect`; so is a URL `connect` refuses. Returns immediately;
+    // poll state() until Connected.
+    public unsafe ctor Result<WtConnection, IoError> connectPinned(const ref Url url,
                                                                  ConstView<InlineArray<uint8>#(32)> certificateHashes) {
-        if (certificateHashes.length() == 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
-        int32 h = kama_wt_connect(url: url.cstr(), hashes: cast<UnsafeConstPtr<uint8>>(certificateHashes.dataPtr()),
+        if (certificateHashes.length() == 0 || !webUrl(url: url, plain: "https", secure: "https")) {
+            return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput));
+        }
+        string text = "${url}";
+        int32 h = kama_wt_connect(url: text.cstr(), hashes: cast<UnsafeConstPtr<uint8>>(certificateHashes.dataPtr()),
                                   count: cast<int32>(certificateHashes.length()));
         if (h < 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::Other)); }
         return Result::Ok(value: WtConnection.make(handle: h));

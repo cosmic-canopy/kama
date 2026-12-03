@@ -1,0 +1,89 @@
+// std::url — `page.resolve(reference:)` is RFC 3986 §5.2, the strict reading. These are §5.4's 42 examples against
+// its base, `http://a/b/c/d;p?q`: the 23 normal (§5.4.1) and the 19 abnormal (§5.4.2), where `http:g` stays `http:g`.
+// A base needs a scheme (`NotABase`), and a path that would start `//` with no authority goes behind `/.`, so the
+// result keeps its shape (`a:/b` and `..//x` are `a:/.//x`, not a URL with the authority `x`).
+import { core::print, std::url::Url, std::url::UrlError };
+
+fn string resolved(const ref Url page, const ref string text) {
+    Url r = match (Url.parseReference(text: text)) { case Ok(value: x): give x; case Err(error: e): { return "unparsed"; } };
+    return match (page.resolve(reference: r)) {
+        case Ok(value: t): "${t}";
+        case Err(error: e): failure(e: e);
+    };
+}
+
+fn string failure(const ref UrlError e) {
+    return match (e) { case NotABase: "notabase"; case _: "error"; };
+}
+
+fn int32 check(const ref Url page, const ref string reference, const ref string want) {
+    string got = resolved(page: page, text: reference);
+    if (got == want) { return 1; }
+    print(s: "resolve(${reference}): got ${got}, want ${want}\n");
+    return 0;
+}
+
+fn uint8 main() {
+    int32 n = 0;
+    match (Url.parse(text: "http://a/b/c/d;p?q")) {
+        case Ok(value: b): {
+            // §5.4.1, normal examples
+            n = n + check(page: b, reference: "g:h", want: "g:h");
+            n = n + check(page: b, reference: "g", want: "http://a/b/c/g");
+            n = n + check(page: b, reference: "./g", want: "http://a/b/c/g");
+            n = n + check(page: b, reference: "g/", want: "http://a/b/c/g/");
+            n = n + check(page: b, reference: "/g", want: "http://a/g");
+            n = n + check(page: b, reference: "//g", want: "http://g");
+            n = n + check(page: b, reference: "?y", want: "http://a/b/c/d;p?y");
+            n = n + check(page: b, reference: "g?y", want: "http://a/b/c/g?y");
+            n = n + check(page: b, reference: "#s", want: "http://a/b/c/d;p?q#s");
+            n = n + check(page: b, reference: "g#s", want: "http://a/b/c/g#s");
+            n = n + check(page: b, reference: "g?y#s", want: "http://a/b/c/g?y#s");
+            n = n + check(page: b, reference: ";x", want: "http://a/b/c/;x");
+            n = n + check(page: b, reference: "g;x", want: "http://a/b/c/g;x");
+            n = n + check(page: b, reference: "g;x?y#s", want: "http://a/b/c/g;x?y#s");
+            n = n + check(page: b, reference: "", want: "http://a/b/c/d;p?q");
+            n = n + check(page: b, reference: ".", want: "http://a/b/c/");
+            n = n + check(page: b, reference: "./", want: "http://a/b/c/");
+            n = n + check(page: b, reference: "..", want: "http://a/b/");
+            n = n + check(page: b, reference: "../", want: "http://a/b/");
+            n = n + check(page: b, reference: "../g", want: "http://a/b/g");
+            n = n + check(page: b, reference: "../..", want: "http://a/");
+            n = n + check(page: b, reference: "../../", want: "http://a/");
+            n = n + check(page: b, reference: "../../g", want: "http://a/g");
+            // §5.4.2, abnormal examples
+            n = n + check(page: b, reference: "../../../g", want: "http://a/g");
+            n = n + check(page: b, reference: "../../../../g", want: "http://a/g");
+            n = n + check(page: b, reference: "/./g", want: "http://a/g");
+            n = n + check(page: b, reference: "/../g", want: "http://a/g");
+            n = n + check(page: b, reference: "g.", want: "http://a/b/c/g.");
+            n = n + check(page: b, reference: ".g", want: "http://a/b/c/.g");
+            n = n + check(page: b, reference: "g..", want: "http://a/b/c/g..");
+            n = n + check(page: b, reference: "..g", want: "http://a/b/c/..g");
+            n = n + check(page: b, reference: "./../g", want: "http://a/b/g");
+            n = n + check(page: b, reference: "./g/.", want: "http://a/b/c/g/");
+            n = n + check(page: b, reference: "g/./h", want: "http://a/b/c/g/h");
+            n = n + check(page: b, reference: "g/../h", want: "http://a/b/c/h");
+            n = n + check(page: b, reference: "g;x=1/./y", want: "http://a/b/c/g;x=1/y");
+            n = n + check(page: b, reference: "g;x=1/../y", want: "http://a/b/c/y");
+            n = n + check(page: b, reference: "g?y/./x", want: "http://a/b/c/g?y/./x");
+            n = n + check(page: b, reference: "g?y/../x", want: "http://a/b/c/g?y/../x");
+            n = n + check(page: b, reference: "g#s/./x", want: "http://a/b/c/g#s/./x");
+            n = n + check(page: b, reference: "g#s/../x", want: "http://a/b/c/g#s/../x");
+            n = n + check(page: b, reference: "http:g", want: "http:g");
+            // dot segments in a reference with its own authority
+            n = n + check(page: b, reference: "//g/./h/../i", want: "http://g/i");
+        }
+        case Err(error: e): { }
+    };
+    match (Url.parse(text: "a:/b")) {
+        case Ok(value: b): { n = n + check(page: b, reference: "..//x", want: "a:/.//x"); }
+        case Err(error: e): { }
+    };
+    match (Url.parseReference(text: "/b/c")) {
+        case Ok(value: b): { n = n + check(page: b, reference: "g", want: "notabase"); }
+        case Err(error: e): { }
+    };
+    if (n != 45) { print(s: "url_resolve passed ${n} of 45\n"); return 1; }
+    return 42;
+}

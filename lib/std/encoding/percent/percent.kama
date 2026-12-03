@@ -1,0 +1,134 @@
+import { std::collections::DynamicArray, std::collections::ConstView };
+export { encode, decode, PercentSet, DecodeError };
+
+// Percent-encoding — RFC 3986 §2.1: a byte as `%` and two hex digits, so data can sit inside a URL component
+// whose grammar would otherwise read it as a delimiter. Bytes to text and back, the shape of `hex` and `base64`.
+//
+// ONE ALGORITHM, A SET PER COMPONENT. Which bytes may stay as they are depends on where the text goes: RFC 3986
+// allows `/` in a query but not inside a path segment, `@` in a segment but not in userinfo. So `encode` takes a
+// `PercentSet`, one per component of the grammar — the shape of Rust's `percent-encoding` (an `AsciiSet`
+// parameter), Boost.URL's `encode(s, charset)` and Python's `quote(safe=)`, rather than one function per component
+// (Go's `PathEscape`/`QueryEscape`). The set is CLOSED: each component's set is the RFC's, not the caller's, and
+// data that carries delimiters of its own (`&` and `=` inside a query value) takes `Component`, which leaves only
+// the unreserved bytes and so is right anywhere (.NET's `EscapeDataString`, `curl_easy_escape`).
+//
+// Hex digits are written UPPERCASE (RFC 3986 §2.1: "URI producers and normalizers should use uppercase") and read
+// in either case. Decoding needs no set — `%41` is `A` in every component — and is STRICT, as `hex` and `base64`
+// are: a `%` without two hex digits after it is `InvalidEscape`, where WHATWG, Python and Zig pass it through, and
+// a byte RFC 3986 allows nowhere in a URL (a space, `"`, `<`, `\`, a control, anything past 0x7F) is
+// `InvalidCharacter`. Each says where. The result is BYTES, as `hex::decode`'s is: a component may carry binary,
+// and text is `std::encoding::utf8::decode`, the checked conversion, away.
+//
+// `application/x-www-form-urlencoded` (space as `+`) is a different format with its own set: `std::encoding::form`.
+
+extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+
+// What a component of RFC 3986 lets stand unencoded. Every set keeps the unreserved bytes (ALPHA, DIGIT, `-._~`).
+type enum PercentSet implements Sendable {
+    Component,      // the unreserved bytes alone: data, anywhere, whatever delimiters it holds
+    PathSegment,    // `segment`: unreserved, sub-delims, `:` and `@` — so `/` is encoded
+    Query,          // `query`: a segment's bytes, `/` and `?`
+    Fragment,       // `fragment`: the same bytes as a query
+    Userinfo;       // `userinfo`: unreserved, sub-delims and `:` — so `@` is encoded
+}
+
+@nonExhaustive
+type enum DecodeError implements Error {
+    InvalidEscape(isize at), InvalidCharacter(isize at);
+
+    public const fn string message() {
+        return match (this) {
+            case InvalidEscape(at: a):    "a `%` without two hex digits at byte ${a}";
+            case InvalidCharacter(at: a): "a byte no URL may hold at byte ${a}";
+        };
+    }
+}
+
+// ALPHA / DIGIT / "-" / "." / "_" / "~"
+fn bool unreserved(uint8 c) {
+    return (c >= 65ui8 && c <= 90ui8) || (c >= 97ui8 && c <= 122ui8) || (c >= 48ui8 && c <= 57ui8)
+        || c == 45ui8 || c == 46ui8 || c == 95ui8 || c == 126ui8;
+}
+
+// "!" / "$" / "&" / "'" / "(" / ")" / "*" / "+" / "," / ";" / "="
+fn bool subDelim(uint8 c) {
+    return c == 33ui8 || c == 36ui8 || c == 38ui8 || c == 39ui8 || c == 40ui8 || c == 41ui8 || c == 42ui8
+        || c == 43ui8 || c == 44ui8 || c == 59ui8 || c == 61ui8;
+}
+
+// ":" / "/" / "?" / "#" / "[" / "]" / "@"
+fn bool genDelim(uint8 c) {
+    return c == 58ui8 || c == 47ui8 || c == 63ui8 || c == 35ui8 || c == 91ui8 || c == 93ui8 || c == 64ui8;
+}
+
+fn bool keeps(PercentSet set, uint8 c) {
+    if (unreserved(c: c)) { return true; }
+    return match (set) {
+        case Component:   false;
+        case PathSegment: subDelim(c: c) || c == 58ui8 || c == 64ui8;
+        case Query:       subDelim(c: c) || c == 58ui8 || c == 64ui8 || c == 47ui8 || c == 63ui8;
+        case Fragment:    subDelim(c: c) || c == 58ui8 || c == 64ui8 || c == 47ui8 || c == 63ui8;
+        case Userinfo:    subDelim(c: c) || c == 58ui8;
+    };
+}
+
+// One nibble to its UPPERCASE digit.
+fn uint8 digit(uint8 v) {
+    if (v < 10ui8) { return 48ui8 + v; }        // '0'..'9'
+    return 55ui8 + v;                           // 'A' is 65 = 55 + 10
+}
+
+// One digit to its nibble, either case; 255 for anything that is not one.
+fn uint8 nibble(uint8 c) {
+    if (c >= 48ui8 && c <= 57ui8)  { return c - 48ui8; }
+    if (c >= 97ui8 && c <= 102ui8) { return c - 87ui8; }
+    if (c >= 65ui8 && c <= 70ui8)  { return c - 55ui8; }
+    return 255ui8;
+}
+
+// Every byte `set` does not keep, as `%XX`. Any bytes at all, so a string's UTF-8 goes in as `s.bytes()`.
+@compileFor(!NOHEAP)
+unsafe fn string encode(ConstView<uint8> bytes, PercentSet set) {
+    isize n = bytes.length();
+    if (n == 0) { return ""; }
+    DynamicArray<uint8> text = DynamicArray::<uint8>.withCapacity(capacity: n);
+    isize i = 0;
+    while (i < n) {
+        uint8 b = bytes[i];
+        if (keeps(set: set, c: b)) {
+            text.add(item: b);
+        } else {
+            text.add(item: 37ui8);                    // '%'
+            text.add(item: digit(v: b >> 4));
+            text.add(item: digit(v: b & 15ui8));
+        }
+        i = i + 1;
+    }
+    return kama_string_from_raw(src: addr(of: text[0]), start: 0, len: text.length());
+}
+
+// Each `%XX` to its byte; every other byte must be one a URL may hold, and stands for itself.
+@compileFor(!NOHEAP)
+fn Result<DynamicArray<uint8>, DecodeError> decode(const ref string text) {
+    isize n = text.length();
+    DynamicArray<uint8> bytes = DynamicArray::<uint8>.withCapacity(capacity: n);
+    isize i = 0;
+    while (i < n) {
+        uint8 c = text[i];
+        if (c == 37ui8) {                             // '%'
+            if (i + 2 >= n) { return Result::Err(error: DecodeError::InvalidEscape(at: i)); }
+            uint8 hi = nibble(c: text[i + 1]);
+            uint8 lo = nibble(c: text[i + 2]);
+            if (hi == 255ui8 || lo == 255ui8) { return Result::Err(error: DecodeError::InvalidEscape(at: i)); }
+            bytes.add(item: (hi << 4) | lo);
+            i = i + 3;
+        } else {
+            if (!unreserved(c: c) && !subDelim(c: c) && !genDelim(c: c)) {
+                return Result::Err(error: DecodeError::InvalidCharacter(at: i));
+            }
+            bytes.add(item: c);
+            i = i + 1;
+        }
+    }
+    return Result::Ok(value: bytes);
+}

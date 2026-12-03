@@ -1,0 +1,35 @@
+// std::url — `normalized()` is RFC 3986 §6.2.2 entire: scheme and host to lowercase (a decoded host letter too), the
+// hex of every remaining escape to uppercase, an escaped unreserved octet decoded, dot segments removed. Nothing
+// else: userinfo keeps its case, a port is kept as written (a default port is the scheme's business, §6.2.3), and a
+// relative path reference keeps its dot segments, which are its meaning. `==` reads the text as written, so
+// equivalence is asked for: `a.normalized() == b.normalized()`.
+import { core::print, std::url::Url };
+
+fn string norm(const ref string text) {
+    Url u = match (Url.parseReference(text: text)) { case Ok(value: x): give x; case Err(error: e): { return "unparsed"; } };
+    Url n = u.normalized();
+    return "${n}";
+}
+
+fn bool is(const ref string text, const ref string want) {
+    string got = norm(text: text);
+    if (got != want) { print(s: "normalized(${text}): got ${got}, want ${want}\n"); }
+    return got == want;
+}
+
+fn uint8 main() {
+    int32 r = 0;
+    if (is(text: "HTTP://User@Example.COM:080/%7e/a/./b/../c/%2f%41?Q=%3a#F%7E",
+           want: "http://User@example.com:080/~/a/c/%2FA?Q=%3A#F~")) { r = r + 1; }
+    if (is(text: "http://%45x.COM/", want: "http://ex.com/")) { r = r + 2; }                 // a decoded host letter
+    if (is(text: "http://[FE80::A]/", want: "http://[fe80::a]/")) { r = r + 4; }
+    if (is(text: "http://h:/", want: "http://h:/") && is(text: "http://h:80/", want: "http://h:80/")
+        && is(text: "http://h", want: "http://h")) { r = r + 8; }                           // no scheme-based steps
+    if (is(text: "../a/./b", want: "../a/./b") && is(text: "/a/../b", want: "/b")) { r = r + 16; }
+    if (is(text: "a:/.//x", want: "a:/.//x")) { r = r + 32; }                                 // keeps its shape
+    Url a = match (Url.parse(text: "http://example.com/a%2Db")) { case Ok(value: x): give x; case Err(error: e): { return 2; } };
+    Url b = match (Url.parse(text: "HTTP://EXAMPLE.COM/a-b")) { case Ok(value: x): give x; case Err(error: e): { return 3; } };
+    if (!a.equals(other: b) && a.normalized().equals(other: b.normalized())) { r = r + 64; }
+    if (r != 127) { print(s: "url_normalize flags=${r}, want 127\n"); return 1; }
+    return 42;
+}

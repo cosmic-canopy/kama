@@ -1,0 +1,72 @@
+// std::encoding::percent — RFC 3986 percent-encoding. `encode` leaves what its set allows (each set is a component's
+// grammar), writes every other byte as `%XX` in UPPERCASE, and takes any bytes; `decode` reads either case and is
+// STRICT: a `%` without two hex digits, and a byte no URL may hold, are errors that say where. `+` is a plus here
+// (a form's space is `std::encoding::form`). Every byte value round-trips through `Component`.
+import { core::print, std::encoding::percent::encode, std::encoding::percent::decode, std::encoding::percent::PercentSet,
+         std::encoding::percent::DecodeError, std::collections::DynamicArray };
+
+fn bool enc(const ref string text, PercentSet set, const ref string want) {
+    string got = encode(bytes: text.bytes(), set: set);
+    if (got != want) { print(s: "encode: got ${got}, want ${want}\n"); }
+    return got == want;
+}
+
+fn bool decodesTo(const ref string text, const ref string want) {
+    return match (decode(text: text)) {
+        case Ok(value: b): sameBytes(b: b, s: want);
+        case Err(error: e): false;
+    };
+}
+
+fn bool sameBytes(const ref DynamicArray<uint8> b, const ref string s) {
+    if (b.length() != s.length()) { return false; }
+    isize i = 0;
+    while (i < s.length()) {
+        if (b[i] != s[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// -1 decoded; otherwise the offset an `InvalidEscape` names, or 1000 + the offset an `InvalidCharacter` names.
+fn isize failsAt(const ref string text) {
+    return match (decode(text: text)) {
+        case Ok(value: b): -1;
+        case Err(error: e): match (e) {
+            case InvalidEscape(at: a): a;
+            case InvalidCharacter(at: a): 1000 + a;
+            case _: -2;
+        };
+    };
+}
+
+fn uint8 main() {
+    int32 r = 0;
+    string s = "a b/c?d#e&f=g~h_i.j-k";
+    if (enc(text: s, set: PercentSet::Component, want: "a%20b%2Fc%3Fd%23e%26f%3Dg~h_i.j-k")) { r = r + 1; }
+    if (enc(text: s, set: PercentSet::PathSegment, want: "a%20b%2Fc%3Fd%23e&f=g~h_i.j-k")) { r = r + 2; }
+    if (enc(text: s, set: PercentSet::Query, want: "a%20b/c?d%23e&f=g~h_i.j-k")) { r = r + 4; }
+    if (enc(text: s, set: PercentSet::Fragment, want: "a%20b/c?d%23e&f=g~h_i.j-k")) { r = r + 8; }
+    if (enc(text: "us@r:p/w", set: PercentSet::Userinfo, want: "us%40r:p%2Fw")) { r = r + 16; }
+    if (enc(text: "\u{E9}\u{20AC}", set: PercentSet::Component, want: "%C3%A9%E2%82%AC")) { r = r + 32; }   // UTF-8, uppercase
+    if (enc(text: "", set: PercentSet::Query, want: "")) { r = r + 64; }
+    if (decodesTo(text: "%c3%A9+x", want: "\u{E9}+x")) { r = r + 128; }                                  // either case; `+` stays
+    if (failsAt(text: "a%2") == 1 && failsAt(text: "a%zz") == 1 && failsAt(text: "%") == 0) { r = r + 256; }
+    if (failsAt(text: "a b") == 1001 && failsAt(text: "x\\y") == 1001 && failsAt(text: "\u{E9}") == 1000) { r = r + 512; }
+    // Every byte, through the strictest set and back.
+    DynamicArray<uint8> all = DynamicArray.empty();
+    int32 v = 0;
+    while (v < 256) { all.add(item: cast<uint8>(v)); v = v + 1; }
+    string wire = encode(bytes: all.view(), set: PercentSet::Component);
+    match (decode(text: wire)) {
+        case Ok(value: back): {
+            bool same = back.length() == 256;
+            isize i = 0;
+            while (same && i < 256) { if (back[i] != all[i]) { same = false; } i = i + 1; }
+            if (same) { r = r + 1024; }
+        }
+        case Err(error: e): { }
+    };
+    if (r != 2047) { print(s: "encoding_percent flags=${r}, want 2047\n"); return 1; }
+    return 42;
+}

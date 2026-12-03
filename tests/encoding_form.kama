@@ -1,0 +1,69 @@
+// std::encoding::form — `application/x-www-form-urlencoded` (WHATWG URL §5). Decoding yields the fields IN ORDER with
+// a repeated name kept, splits on `&` alone (so `;` is data), skips an empty piece, splits a piece at its first `=`
+// (none is an empty value), and reads `+` as a space; a bad escape, a byte no query holds and bad UTF-8 are errors
+// that say where. Encoding writes WHATWG's set: all but ASCII alphanumerics and `*-._` as `%XX`, a space as `+`.
+import { core::print, std::encoding::form::encode, std::encoding::form::decode, std::encoding::form::FormField,
+         std::encoding::form::DecodeError, std::collections::DynamicArray };
+
+fn bool field(const ref DynamicArray<FormField> fs, isize i, const ref string name, const ref string value) {
+    return i < fs.length() && fs[i].name() == name && fs[i].value() == value;
+}
+
+// The fields of `text` as `name=value;` pairs, or the error's kind and offset.
+fn string read(const ref string text) {
+    return match (decode(text: text)) {
+        case Ok(value: fs): describe(fs: fs);
+        case Err(error: e): failure(e: e);
+    };
+}
+
+fn string describe(const ref DynamicArray<FormField> fs) {
+    string out = "";
+    isize i = 0;
+    while (i < fs.length()) {
+        string n = copy fs[i].name();
+        string v = copy fs[i].value();
+        out = out + "${n}=${v};";
+        i = i + 1;
+    }
+    return out;
+}
+
+fn string failure(const ref DecodeError e) {
+    return match (e) {
+        case InvalidEscape(at: a): "escape@${a}";
+        case InvalidCharacter(at: a): "char@${a}";
+        case InvalidUtf8(at: a): "utf8@${a}";
+        case _: "other";
+    };
+}
+
+fn bool reads(const ref string text, const ref string want) {
+    string got = read(text: text);
+    if (got != want) { print(s: "decode(${text}): got ${got}, want ${want}\n"); }
+    return got == want;
+}
+
+fn uint8 main() {
+    int32 r = 0;
+    if (reads(text: "a=1&b=x+y%21&a=2", want: "a=1;b=x y!;a=2;")) { r = r + 1; }      // order and a repeat
+    if (reads(text: "&&a&=v&k=", want: "a=;=v;k=;")) { r = r + 2; }                   // empty pieces, no `=`, empty name
+    if (reads(text: "a=1;b=2", want: "a=1;b=2;")) { r = r + 4; }                      // `;` is data
+    if (reads(text: "q=a=b", want: "q=a=b;")) { r = r + 8; }                          // the FIRST `=` splits
+    if (reads(text: "", want: "")) { r = r + 16; }
+    if (reads(text: "n=%C3%A9", want: "n=\u{E9};")) { r = r + 32; }
+    if (reads(text: "a=%2", want: "escape@2") && reads(text: "a=%zz", want: "escape@2")) { r = r + 64; }
+    if (reads(text: "a=b c", want: "char@3") && reads(text: "a#b", want: "char@1")) { r = r + 128; }
+    if (reads(text: "x=ok&y=a%FFb", want: "utf8@8")) { r = r + 256; }                // the escape that starts it
+    DynamicArray<FormField> fs = DynamicArray.empty();
+    fs.add(item: FormField.make(name: "q", value: "a b&c=d/\u{E9}~"));
+    fs.add(item: FormField.make(name: "x*y", value: ""));
+    string wire = encode(fields: fs.view());
+    if (wire == "q=a+b%26c%3Dd%2F%C3%A9%7E&x*y=") { r = r + 512; } else { print(s: "encode: ${wire}\n"); }
+    match (decode(text: wire)) {
+        case Ok(value: back): { if (field(fs: back, i: 0, name: "q", value: "a b&c=d/\u{E9}~") && field(fs: back, i: 1, name: "x*y", value: "")) { r = r + 1024; } }
+        case Err(error: e): { }
+    };
+    if (r != 2047) { print(s: "encoding_form flags=${r}, want 2047\n"); return 1; }
+    return 42;
+}

@@ -1,0 +1,176 @@
+import { std::collections::DynamicArray, std::collections::ConstView,
+         std::encoding::utf8::decode as utf8Decode, std::encoding::utf8::Utf8Error };
+export { encode, decode, FormField, DecodeError };
+
+// `application/x-www-form-urlencoded` — the WHATWG URL Standard §5: name-value pairs joined by `&` and `=`, a space
+// written as `+`, everything else outside a small set percent-encoded. It is what an HTML form posts and what most
+// query strings hold, and it is NOT RFC 3986's percent-encoding (`std::encoding::percent`), which reads `+` as `+`.
+//
+// A form is an ORDERED LIST, and a name may repeat (`?tag=a&tag=b`): WHATWG's own model ("a list of name-value
+// tuples"), Rust's `form_urlencoded`, Python's `parse_qsl`, Swift's `queryItems`. Go's `Values` is a map, which
+// loses the order (its `Encode` sorts by name); a map is the caller's to build from the list.
+//
+// Decoding splits on `&` alone — not `;`, which Python split on too until CVE-2021-23336 — skips an empty piece,
+// and splits a piece at its FIRST `=` (no `=` is an empty value). Then each side is read as `percent::decode` reads
+// a component, with `+` as a space, and is checked as UTF-8, since a name and a value are text. WHATWG's parser
+// never fails: it passes `%zz` through and replaces bad UTF-8 with U+FFFD. Here each is an error that says where,
+// kama's rule for every decoder (Go's `ParseQuery` errors on a bad escape too); a browser never sends either.
+// Binary in a query (a BitTorrent tracker's `info_hash`) is not form data: split it and `percent::decode` it.
+//
+// Encoding is WHATWG's serializer: every byte but ASCII alphanumerics and `*-._` as `%XX` (uppercase), a space as `+`.
+
+extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+
+// One field: its name and its value, decoded. A resource, since it owns two strings.
+type resource FormField implements Copyable<This>(bare: give), Sendable {
+    string fieldName;
+    string fieldValue;
+
+    public ctor make(string name, string value) { this.fieldName = give name; this.fieldValue = give value; }
+    public ctor copy(ref FormField source) { this.fieldName = copy source.fieldName; this.fieldValue = copy source.fieldValue; }
+
+    public const fn const ref string name() { return this.fieldName; }
+    public const fn const ref string value() { return this.fieldValue; }
+}
+
+@nonExhaustive
+type enum DecodeError implements Error {
+    InvalidEscape(isize at), InvalidCharacter(isize at), InvalidUtf8(isize at);
+
+    public const fn string message() {
+        return match (this) {
+            case InvalidEscape(at: a):    "a `%` without two hex digits at byte ${a}";
+            case InvalidCharacter(at: a): "a byte no query may hold at byte ${a}";
+            case InvalidUtf8(at: a):      "invalid UTF-8 from byte ${a}";
+        };
+    }
+}
+
+// One digit to its nibble, either case; 255 for anything that is not one.
+fn uint8 nibble(uint8 c) {
+    if (c >= 48ui8 && c <= 57ui8)  { return c - 48ui8; }
+    if (c >= 97ui8 && c <= 102ui8) { return c - 87ui8; }
+    if (c >= 65ui8 && c <= 70ui8)  { return c - 55ui8; }
+    return 255ui8;
+}
+
+fn uint8 digit(uint8 v) {
+    if (v < 10ui8) { return 48ui8 + v; }
+    return 55ui8 + v;
+}
+
+// A byte RFC 3986 lets a query hold as itself: unreserved, sub-delims, `:`, `@`, `/` and `?` (`%` is an escape).
+fn bool queryByte(uint8 c) {
+    return (c >= 65ui8 && c <= 90ui8) || (c >= 97ui8 && c <= 122ui8) || (c >= 48ui8 && c <= 57ui8)
+        || c == 45ui8 || c == 46ui8 || c == 95ui8 || c == 126ui8                                     // -._~
+        || c == 33ui8 || c == 36ui8 || c == 38ui8 || c == 39ui8 || c == 40ui8 || c == 41ui8          // !$&'()
+        || c == 42ui8 || c == 43ui8 || c == 44ui8 || c == 59ui8 || c == 61ui8                        // *+,;=
+        || c == 58ui8 || c == 64ui8 || c == 47ui8 || c == 63ui8;                                     // :@/?
+}
+
+// What the serializer leaves as itself: ASCII alphanumerics and `*-._`.
+fn bool formByte(uint8 c) {
+    return (c >= 65ui8 && c <= 90ui8) || (c >= 97ui8 && c <= 122ui8) || (c >= 48ui8 && c <= 57ui8)
+        || c == 42ui8 || c == 45ui8 || c == 46ui8 || c == 95ui8;
+}
+
+// The text offset of the `k`-th decoded byte of `[from, to)` — only for the error, so a second walk.
+fn isize sourceOf(const ref string text, isize from, isize to, isize k) {
+    isize i = from;
+    isize seen = 0;
+    while (i < to) {
+        if (seen == k) { return i; }
+        if (text[i] == 37ui8) { i = i + 3; } else { i = i + 1; }
+        seen = seen + 1;
+    }
+    return i;
+}
+
+// `[from, to)` decoded: `+` a space, `%XX` its byte, then checked as UTF-8.
+fn Result<string, DecodeError> piece(const ref string text, isize from, isize to) {
+    DynamicArray<uint8> bytes = DynamicArray::<uint8>.withCapacity(capacity: to - from);
+    isize i = from;
+    while (i < to) {
+        uint8 c = text[i];
+        if (c == 43ui8) {                                        // '+'
+            bytes.add(item: 32ui8);
+            i = i + 1;
+        } else if (c == 37ui8) {                                 // '%'
+            if (i + 2 >= to) { return Result::Err(error: DecodeError::InvalidEscape(at: i)); }
+            uint8 hi = nibble(c: text[i + 1]);
+            uint8 lo = nibble(c: text[i + 2]);
+            if (hi == 255ui8 || lo == 255ui8) { return Result::Err(error: DecodeError::InvalidEscape(at: i)); }
+            bytes.add(item: (hi << 4) | lo);
+            i = i + 3;
+        } else {
+            if (!queryByte(c: c)) { return Result::Err(error: DecodeError::InvalidCharacter(at: i)); }
+            bytes.add(item: c);
+            i = i + 1;
+        }
+    }
+    return match (utf8Decode(bytes: bytes.view())) {
+        case Ok(value: s): Result::Ok(value: give s);
+        case Err(error: e): match (e) {
+            case Invalid(at: k): Result::Err(error: DecodeError::InvalidUtf8(at: sourceOf(text: text, from: from, to: to, k: k)));
+        };
+    };
+}
+
+// The fields of a form, in order, a repeated name kept each time.
+@compileFor(!NOHEAP)
+fn Result<DynamicArray<FormField>, DecodeError> decode(const ref string text) {
+    DynamicArray<FormField> fields = DynamicArray.empty();
+    isize n = text.length();
+    isize start = 0;
+    while (start <= n) {
+        isize end = start;
+        while (end < n && text[end] != 38ui8) { end = end + 1; }        // '&'
+        if (end > start) {
+            isize eq = start;
+            while (eq < end && text[eq] != 61ui8) { eq = eq + 1; }      // the first '='
+            string name = "";
+            string value = "";
+            match (piece(text: text, from: start, to: eq)) {
+                case Ok(value: s): { name = give s; }
+                case Err(error: e): { return Result::Err(error: e); }
+            };
+            if (eq < end) {
+                match (piece(text: text, from: eq + 1, to: end)) {
+                    case Ok(value: s): { value = give s; }
+                    case Err(error: e): { return Result::Err(error: e); }
+                };
+            }
+            fields.add(item: FormField.make(name: give name, value: give value));
+        }
+        start = end + 1;
+    }
+    return Result::Ok(value: give fields);
+}
+
+fn void put(ref DynamicArray<uint8> out, const ref string s) {
+    isize n = s.length();
+    isize i = 0;
+    while (i < n) {
+        uint8 b = s[i];
+        if (formByte(c: b)) { out.add(item: b); }
+        else if (b == 32ui8) { out.add(item: 43ui8); }                   // ' ' as '+'
+        else { out.add(item: 37ui8); out.add(item: digit(v: b >> 4)); out.add(item: digit(v: b & 15ui8)); }
+        i = i + 1;
+    }
+}
+
+// `name=value` for each field, joined by `&`.
+@compileFor(!NOHEAP)
+unsafe fn string encode(ConstView<FormField> fields) {
+    DynamicArray<uint8> out = DynamicArray.empty();
+    isize i = 0;
+    while (i < fields.length()) {
+        if (i > 0) { out.add(item: 38ui8); }
+        put(out: ref out, s: fields[i].name());
+        out.add(item: 61ui8);
+        put(out: ref out, s: fields[i].value());
+        i = i + 1;
+    }
+    if (out.length() == 0) { return ""; }
+    return kama_string_from_raw(src: addr(of: out[0]), start: 0, len: out.length());
+}

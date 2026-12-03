@@ -3785,6 +3785,10 @@ holds the directory itself to is in [targets.md](targets.md#android-apps). Not `
 file. <!-- test: asset_read -->
 
 **`std::net::web`** is the browser half of `std::net`, for a wasm program talking to a server:
+- **The URL is a `Url`** (*URLs*, `std::url`), and a connect refuses with `Err(InvalidInput)`, before the browser <!-- test: net_web_url -->
+  sees it, one it cannot open: a scheme it does not speak (`ws`/`wss`, `https`; either case), no host or an empty or
+  IPvFuture one, and a fragment (RFC 6455 §3: "MUST NOT be used"; WebTransport's constructor throws on one). Until
+  `0.9.1047` each connect took a `string` and answered `Other` for whatever the browser refused.
 - **`WsConnection`** — a WebSocket, `connect(url:)`, with `state()` (`WsState { Connecting, Open, Closing,
   Closed }`). It is a `Reader`/`Writer`, so a serializer or `pump` streams over it as over a `TcpStream`;
   `write` sends one binary message and `read` returns the next message's bytes. Non-blocking only — the
@@ -4038,6 +4042,88 @@ fn void demo(ConstView<uint8> v) {
 Both directions allocate their result, so they are `@compileFor(!NOHEAP)` and absent from a `--no-heap`
 build, as `sort` is. The byte substrate is `ConstView<uint8>` in and `DynamicArray<uint8>` out; a `string`'s
 bytes reach `encode` through a `DynamicArray<uint8>` built by `foreach (uint8 b in s)`.
+
+**Percent-encoding (`std::encoding::percent`)** is RFC 3986 §2.1, a byte as `%XX` so data can sit inside a URL <!-- test: encoding_percent -->
+component: `encode(bytes:, set: PercentSet) -> string` and `decode(text:) -> Result<DynamicArray<uint8>, DecodeError>`,
+the same pair.
+- **One function, a set per component.** Which bytes stand as themselves depends on the component the text goes into,
+  so `encode` takes RFC 3986's set for it: `PercentSet::PathSegment` (`/` encoded), `Query`, `Fragment`, `Userinfo`
+  (`@` encoded), or `Component`, which leaves only the unreserved bytes and so is right anywhere, and is the set for
+  data with delimiters of its own (`&` and `=` inside a query value). The sets are closed, where Rust's
+  `percent-encoding` lets a caller build one; Go spells a function per component (`PathEscape`, `QueryEscape`).
+- **Uppercase hex**, as §2.1 asks, read in either case.
+- **Decoding is strict.** A `%` without two hex digits is `InvalidEscape(at:)`, where WHATWG, Python and Zig pass it
+  through, and a byte no URL may hold (a space, `"`, `\`, a control, anything past 0x7F) is `InvalidCharacter(at:)`.
+  `+` is a plus. The result is bytes, since a component may carry binary; text is `utf8::decode`.
+
+**Forms (`std::encoding::form`)** are `application/x-www-form-urlencoded`, the WHATWG URL Standard's §5: what an HTML <!-- test: encoding_form -->
+form posts and most query strings hold. `decode(text:) -> Result<DynamicArray<FormField>, DecodeError>` yields the
+fields **in order, a repeated name kept** — WHATWG's own list of name-value tuples, where Go's `Values` is a map and
+loses the order — and `encode(fields: ConstView<FormField>) -> string` writes them back. A `FormField` is
+`FormField.make(name:, value:)`, read through `name()` and `value()`.
+- **Decoding** splits on `&` alone, so `;` is data (Python split on it too, until CVE-2021-23336), skips an empty
+  piece, splits a piece at its first `=` (none is an empty value), and reads `+` as a space. It is as strict as
+  `percent::decode`, and checks UTF-8, since a name and a value are text: `InvalidUtf8(at:)` names the escape that
+  starts the bad sequence. WHATWG's parser never fails; a browser never sends what this one refuses.
+- **Encoding** leaves ASCII alphanumerics and `*-._`, writes a space as `+`, and every other byte as `%XX`.
+
+### URLs (`std::url`) ✅
+
+`import { std::url::Url, std::url::UrlHost, std::url::UrlParts, std::url::UrlError };` — a `Url` is **strict RFC
+3986**: text the grammar does not allow is refused with the offending byte's offset, and nothing is ever repaired. <!-- test: url_parse -->
+The WHATWG URL Standard, which browsers and Rust's `url` follow, repairs instead (it encodes a space, reads `\` as `/`,
+lowercases the host), and two parsers that read one URL differently are an attack class (Orange Tsai, "A New Era of
+SSRF", Black Hat 2017), so std has one grammar, the one HTTP uses (RFC 9110). Text a person typed becomes part of a URL
+through `std::encoding::percent`; an internationalized host (IDNA) is a later, explicit conversion.
+
+```kama
+import { std::url::Url };
+fn uint8 main() {
+    Url page = match (Url.parse(text: "https://example.com/docs/a/b?q=caf%C3%A9#top")) {
+        case Ok(value: u): give u;
+        case Err(error: e): { return 1; }
+    };
+    Optional<string> query = page.query();                  // Some("q=caf%C3%A9"): as written
+    Url link = match (Url.parseReference(text: "../c")) { case Ok(value: u): give u; case Err(error: e): { return 2; } };
+    Url next = match (page.resolve(reference: link)) { case Ok(value: u): give u; case Err(error: e): { return 3; } };
+    string shown = "${next}";                               // "https://example.com/docs/c"
+    return 0;
+}
+```
+
+**Eight answers:**
+1. **The text as parsed, and an offset per component** (Boost.URL's and Rust `url`'s layout). `${u}` writes those
+   bytes and nothing is re-serialized. A `Url` is a `Copyable` resource: `copy u` is explicit.
+2. **Each component as written, absent apart from empty.** `scheme()`, `userinfo()`, `query()` and `fragment()` are <!-- test: url_parse -->
+   `Optional<string>`, and `path()` is a `string`, always there and possibly empty: `http://h?` has an empty query,
+   `http://h` none. `host()` is an `Optional<UrlHost>`: `Name(name)` as written, `Ip(ip)` for a dotted quad (`parseIp`'s
+   strict one, so `127.1` is a name, as §3.2.2 says) or a bracketed IPv6 address, and `Future(text)` for IPvFuture;
+   `mailto:a@b` has no host and `file:///p` the empty name. `port()` is an `Optional<uint16>`, `None` for an empty one
+   (`http://h:/`), and a port above 65535 is `InvalidPort(at:)`. Nothing is decoded: `percent::decode` takes what an
+   accessor returns, and a path is split on `/` before its segments are decoded, since decoding first turns `%2F` into a
+   separator (§2.4).
+3. **An absolute URL or a relative reference.** `Url.parse(text:)` wants a scheme (`MissingScheme`), as a transport or a <!-- test: url_resolve -->
+   setting does; `Url.parseReference(text:)` also takes a relative reference: a `Location` header, an `href`, an HTTP
+   request target such as `/a?b`. `page.resolve(reference:)` is §5.2, the strict reading (`http:g` stays `http:g`),
+   and all 42 of §5.4's examples hold; a page with no scheme is `NotABase`. A result that would start its path with
+   `//` and has no authority writes it behind `/.` (the WHATWG serializer's answer), so it keeps its shape.
+4. **Comparison is never implicit.** `equals`, `compareTo` and `hash` read the text as written, §6.2.1's comparison. <!-- test: url_normalize -->
+   `normalized()` is §6.2.2 entire: scheme and host to lowercase, escape hex to uppercase, an escaped unreserved
+   octet decoded, and dot segments removed, except from a relative path reference, where they are its meaning. So
+   equivalence is asked for: `a.normalized().equals(other: b.normalized())`. A scheme's own rules (§6.2.3: a default
+   port, an empty path as `/`) are left to the code that knows the scheme.
+5. **No IPv6 zone.** `http://[fe80::1%25en0]/` is `InvalidHost(at:)`, at the `%`: RFC 9844 (2025) withdrew RFC 6874's
+   zone syntax, and the scope belongs to `SocketAddr.scopeId`.
+6. **Building checks each part against its own component.** `Url.make(parts:)` takes a `UrlParts`: `UrlParts.empty()`, <!-- test: url_make -->
+   then `scheme(text:)`, `userinfo(text:)`, `host(text:)`, `port(number:)`, `path(text:)`, `query(text:)` and
+   `fragment(text:)`, each part as written and `Optional::None` to remove one. `url.parts()` goes the other way. A
+   host of `a.com/@b.com` is refused at the `/`, where interpolating it into text parses as another URL; a userinfo <!-- test: url_make -->
+   or a port with no host is `MissingHost`.
+7. **`redacted()`** is the text with a password replaced by `xxxxx`, for a log line (Go's `Redacted`).
+8. **On the wire, its text.** A `Url` serializes as a string, and text that is not one fails the read as `Malformed`.
+
+Every refusal names its byte: a space, `\`, a byte past 0x7F, a bad escape, a second `@`, a colon in a relative
+path's first segment, a port that is not digits.
 
 ### Command-line arguments + environment ✅
 

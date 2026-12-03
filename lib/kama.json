@@ -80,7 +80,13 @@
         "base64": {
           "visibility": "public"
         },
+        "form": {
+          "visibility": "public"
+        },
         "hex": {
+          "visibility": "public"
+        },
+        "percent": {
           "visibility": "public"
         },
         "utf8": {
@@ -154,6 +160,9 @@
       "visibility": "public"
     },
     "unicode": {
+      "visibility": "public"
+    },
+    "url": {
       "visibility": "public"
     },
     "uuid": {

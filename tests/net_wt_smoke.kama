@@ -1,10 +1,15 @@
 // std::net::web WebTransport build/link smoke — WtConnection::connect is callable and the DatagramSocket
 // conformance compiles + links. Under Node (no WebTransport) connect returns Err cleanly; in a browser it
 // returns Ok. Either way the API is sound -> exit 55. Real datagram E2E is net_wt_loopback (browser).
-import { std::net::web::WtConnection, std::net::web::WtState, std::io::IoError };
+import { std::net::web::WtConnection, std::net::web::WtState, std::io::IoError, std::url::Url };
 
 fn uint8 main() {
-    string url = "https://127.0.0.1:47681/nope";
-    Result<WtConnection, IoError> r = WtConnection.connect(url: url);
-    return match (r) { case Ok(value: c): 55; case Err(error: e): 55; };
+    match (Url.parse(text: "https://127.0.0.1:47681/nope")) {
+        case Ok(value: url): {
+            Result<WtConnection, IoError> r = WtConnection.connect(url: url);
+            return match (r) { case Ok(value: c): 55; case Err(error: e): 55; };
+        }
+        case Err(error: e): { }
+    };
+    return 41;
 }

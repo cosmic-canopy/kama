@@ -1,0 +1,680 @@
+import { std::net::IpAddr, std::net::parseIp, std::collections::DynamicArray };
+export { Url, UrlHost, UrlParts, UrlError };
+
+// URLs — RFC 3986 (STD 66), STRICT: what the grammar does not allow is refused, naming the byte and its offset, and
+// nothing is ever repaired. The WHATWG URL Standard, which browsers and Rust's `url` follow, repairs instead — it
+// encodes a space, reads `\` as `/`, lowercases the host — and two parsers that read one URL differently are an
+// attack class ("A New Era of SSRF", Black Hat 2017), not a style difference. RFC 3986 is also the grammar HTTP uses
+// (RFC 9110). A URL with a raw space or a non-ASCII byte is not one here: encoding text a person typed is an explicit
+// `std::encoding::percent::encode`, and an internationalized host (IDNA) is a later, explicit conversion.
+//
+// A `Url` is the text EXACTLY AS PARSED, plus the offset of each component — Boost.URL's and Rust `url`'s layout. So
+// `${url}` prints those bytes, `==`, `hash` and `compareTo` read them, and nothing is re-serialized. Each accessor
+// returns its component as written (still percent-encoded) and keeps ABSENT apart from EMPTY: `http://h?` has an
+// empty query, `http://h` none. Decoding is `percent::decode` of what an accessor returns, and there is no decoded
+// path: decoding before splitting turns `%2F` into a separator (RFC 3986 §2.4), so split `path()` on `/` first.
+//
+// One type holds an absolute URL or a RELATIVE REFERENCE: `parse` wants a scheme (a transport's or a setting's URL),
+// `parseReference` takes either (a `Location` header, an `href`, an HTTP request target like `/a?b`), and
+// `base.resolve(reference:)` is §5.2's resolution, the strict reading (`http:g` stays `http:g`).
+//
+// Comparison is never implicit. `normalized()` is §6.2.2 entire — scheme and host to lowercase, percent-encoding hex
+// to uppercase, unreserved octets decoded, dot segments removed — so equivalence is `a.normalized() ==
+// b.normalized()`. A scheme's own rules (§6.2.3: a default port, an empty path as `/`) are that scheme's consumer's,
+// which knows them; std does not.
+//
+// The HOST is a name, an address or IPvFuture (`UrlHost`). An address is RFC 3986's `IPv4address` (`parseIp`'s
+// strict dotted quad, so `127.1` is a NAME, as §3.2.2 says) or an `IPv6address` in brackets. An IPv6 zone
+// (`[fe80::1%25en0]`) is refused: RFC 9844 (2025) withdrew RFC 6874's zone syntax, and the scope is
+// `SocketAddr.scopeId`. A port above 65535 is refused, which no scheme anyone speaks allows; an empty port
+// (`http://h:/`) is none.
+//
+// BUILDING is `Url.make(parts:)`, each part as written and checked against its OWN component's grammar, so a part
+// cannot change the URL's shape (a host of `a.com/@b.com` is refused, where interpolating it into text parses as
+// another URL). `url.parts()` goes the other way.
+
+extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+
+type enum UrlHost implements Sendable {
+    Name(string name),      // a `reg-name`, as written: percent-encoding and case kept
+    Ip(IpAddr ip),          // an `IPv4address`, or an `IPv6address` from inside its brackets
+    Future(string text);    // `IPvFuture` (`v1.x`), from inside its brackets
+}
+
+// The components to build a `Url` from, each AS WRITTEN (percent-encoded already), set one by one as a `Command`'s
+// are: `Optional::None` removes a part. A host makes an authority: a reg-name, a dotted quad, or a bracketed IPv6 or
+// IPvFuture literal. `empty()` is every part absent and an empty path; `url.parts()` is a URL's own.
+type resource UrlParts implements Copyable<This>(bare: give), Sendable {
+    Optional<string> schemePart;
+    Optional<string> userinfoPart;
+    Optional<string> hostPart;
+    Optional<uint16> portPart;
+    string pathPart;
+    Optional<string> queryPart;
+    Optional<string> fragmentPart;
+
+    friend Url::make[schemePart, userinfoPart, hostPart, portPart, pathPart, queryPart, fragmentPart];
+
+    public ctor empty() { this.pathPart = ""; }
+    public ctor copy(ref UrlParts source) {
+        this.schemePart = copy source.schemePart; this.userinfoPart = copy source.userinfoPart;
+        this.hostPart = copy source.hostPart; this.portPart = source.portPart; this.pathPart = copy source.pathPart;
+        this.queryPart = copy source.queryPart; this.fragmentPart = copy source.fragmentPart;
+    }
+
+    public fn void scheme(Optional<string> text)   { this.schemePart = give text; }
+    public fn void userinfo(Optional<string> text) { this.userinfoPart = give text; }
+    public fn void host(Optional<string> text)     { this.hostPart = give text; }
+    public fn void port(Optional<uint16> number)   { this.portPart = number; }
+    public fn void path(string text)               { this.pathPart = give text; }
+    public fn void query(Optional<string> text)    { this.queryPart = give text; }
+    public fn void fragment(Optional<string> text) { this.fragmentPart = give text; }
+}
+
+@nonExhaustive
+type enum UrlError implements Error {
+    InvalidCharacter(isize at), InvalidEscape(isize at), InvalidHost(isize at), InvalidPort(isize at),
+    MissingScheme, MissingHost, NotABase;
+
+    public const fn string message() {
+        return match (this) {
+            case InvalidCharacter(at: a): "a byte the URL grammar does not allow there, at byte ${a}";
+            case InvalidEscape(at: a):    "a `%` without two hex digits at byte ${a}";
+            case InvalidHost(at: a):      "an IP literal that is not an IPv6 address or IPvFuture, at byte ${a}";
+            case InvalidPort(at: a):      "a port above 65535 at byte ${a}";
+            case MissingScheme:           "no scheme: a relative reference is `Url.parseReference`";
+            case MissingHost:             "a userinfo or a port with no host";
+            case NotABase:                "a base URL needs a scheme to resolve a reference against";
+        };
+    }
+}
+
+// Where each component sits in the text. -1 is absent; the path is always there, possibly empty.
+type value Spans implements Sendable {
+    public isize schemeEnd;     // the ':' after the scheme
+    public isize authStart;     // one past the "//"
+    public isize userEnd;       // the '@' after the userinfo
+    public isize hostEnd;       // one past the host
+    public isize portStart;     // one past the ':' before the port
+    public isize pathStart;
+    public isize queryStart;    // the '?'
+    public isize fragStart;     // the '#'
+
+    public ctor none() {
+        this.schemeEnd = -1; this.authStart = -1; this.userEnd = -1; this.hostEnd = -1;
+        this.portStart = -1; this.pathStart = 0; this.queryStart = -1; this.fragStart = -1;
+    }
+}
+
+fn isize hostStartOf(const ref Spans s) {
+    if (s.userEnd >= 0) { return s.userEnd + 1; }
+    return s.authStart;
+}
+
+fn isize pathEndOf(const ref Spans s, isize n) {
+    if (s.queryStart >= 0) { return s.queryStart; }
+    if (s.fragStart >= 0) { return s.fragStart; }
+    return n;
+}
+
+fn isize queryEndOf(const ref Spans s, isize n) {
+    if (s.fragStart >= 0) { return s.fragStart; }
+    return n;
+}
+
+// ---- the character classes of RFC 3986 §2 --------------------------------------------------------------------------
+
+fn bool alpha(uint8 c) { return (c >= 65ui8 && c <= 90ui8) || (c >= 97ui8 && c <= 122ui8); }
+fn bool decimal(uint8 c) { return c >= 48ui8 && c <= 57ui8; }
+fn bool hexDigit(uint8 c) { return decimal(c: c) || (c >= 65ui8 && c <= 70ui8) || (c >= 97ui8 && c <= 102ui8); }
+
+// ALPHA / DIGIT / "-" / "." / "_" / "~"
+fn bool unreserved(uint8 c) { return alpha(c: c) || decimal(c: c) || c == 45ui8 || c == 46ui8 || c == 95ui8 || c == 126ui8; }
+
+// "!" / "$" / "&" / "'" / "(" / ")" / "*" / "+" / "," / ";" / "="
+fn bool subDelim(uint8 c) {
+    return c == 33ui8 || c == 36ui8 || c == 38ui8 || c == 39ui8 || c == 40ui8 || c == 41ui8 || c == 42ui8
+        || c == 43ui8 || c == 44ui8 || c == 59ui8 || c == 61ui8;
+}
+
+type enum Part { Userinfo, RegName, Path, Query }
+
+// What a component lets stand as itself, beside unreserved, sub-delims and an escape. A fragment is a query's set.
+fn bool allowed(Part part, uint8 c) {
+    if (unreserved(c: c) || subDelim(c: c)) { return true; }
+    return match (part) {
+        case Userinfo: c == 58ui8;                                               // ':'
+        case RegName:  false;
+        case Path:     c == 58ui8 || c == 64ui8 || c == 47ui8;                   // ':' '@' '/'
+        case Query:    c == 58ui8 || c == 64ui8 || c == 47ui8 || c == 63ui8;     // ':' '@' '/' '?'
+    };
+}
+
+// ---- checking: one grammar, used by `parse` and `make` alike -------------------------------------------------------
+
+fn Optional<UrlError> checkPart(const ref string text, isize from, isize to, Part part) {
+    isize i = from;
+    while (i < to) {
+        uint8 c = text[i];
+        if (c == 37ui8) {                                                        // '%'
+            if (i + 2 >= to || !hexDigit(c: text[i + 1]) || !hexDigit(c: text[i + 2])) {
+                return Optional::Some(value: UrlError::InvalidEscape(at: i));
+            }
+            i = i + 3;
+        } else {
+            if (!allowed(part: part, c: c)) { return Optional::Some(value: UrlError::InvalidCharacter(at: i)); }
+            i = i + 1;
+        }
+    }
+    return Optional::None;
+}
+
+// ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), ending at `end`.
+fn Optional<UrlError> checkScheme(const ref string text, isize end) {
+    if (end == 0 || !alpha(c: text[0])) { return Optional::Some(value: UrlError::InvalidCharacter(at: 0)); }
+    isize i = 1;
+    while (i < end) {
+        uint8 c = text[i];
+        if (!alpha(c: c) && !decimal(c: c) && c != 43ui8 && c != 45ui8 && c != 46ui8) {
+            return Optional::Some(value: UrlError::InvalidCharacter(at: i));
+        }
+        i = i + 1;
+    }
+    return Optional::None;
+}
+
+// A reg-name (or dotted quad), or "[" ( IPv6address / IPvFuture ) "]".
+fn Optional<UrlError> checkHost(const ref string text, isize from, isize to) {
+    if (from == to || text[from] != 91ui8) { return checkPart(text: text, from: from, to: to, part: Part::RegName); }
+    if (to - from < 3 || text[to - 1] != 93ui8) { return Optional::Some(value: UrlError::InvalidHost(at: from)); }
+    isize last = to - 1;                                                         // the ']'
+    isize i = from + 1;
+    if (text[i] == 118ui8 || text[i] == 86ui8) {                                 // "v" 1*HEXDIG "." 1*( unreserved / sub-delims / ":" )
+        i = i + 1;
+        isize digits = i;
+        while (i < last && hexDigit(c: text[i])) { i = i + 1; }
+        if (i == digits || i >= last || text[i] != 46ui8) { return Optional::Some(value: UrlError::InvalidHost(at: i)); }
+        i = i + 1;
+        if (i == last) { return Optional::Some(value: UrlError::InvalidHost(at: i)); }
+        while (i < last) {
+            uint8 c = text[i];
+            if (!unreserved(c: c) && !subDelim(c: c) && c != 58ui8) { return Optional::Some(value: UrlError::InvalidHost(at: i)); }
+            i = i + 1;
+        }
+        return Optional::None;
+    }
+    // An IPv6address holds hex digits, ':' and '.' (a dotted tail) and nothing else, so a zone's '%' stops here.
+    bool colon = false;
+    while (i < last) {
+        uint8 c = text[i];
+        if (c == 58ui8) { colon = true; }
+        else if (!hexDigit(c: c) && c != 46ui8) { return Optional::Some(value: UrlError::InvalidHost(at: i)); }
+        i = i + 1;
+    }
+    if (!colon) { return Optional::Some(value: UrlError::InvalidHost(at: from + 1)); }
+    if (parseIp(text: text.substring(start: from + 1, end: last)).isNone()) {
+        return Optional::Some(value: UrlError::InvalidHost(at: from + 1));
+    }
+    return Optional::None;
+}
+
+// *DIGIT, at most 65535.
+fn Optional<UrlError> checkPort(const ref string text, isize from, isize to) {
+    uint32 v = 0ui32;
+    isize i = from;
+    while (i < to) {
+        uint8 c = text[i];
+        if (!decimal(c: c)) { return Optional::Some(value: UrlError::InvalidCharacter(at: i)); }
+        v = v * 10ui32 + cast<uint32>(c - 48ui8);
+        if (v > 65535ui32) { return Optional::Some(value: UrlError::InvalidPort(at: from)); }
+        i = i + 1;
+    }
+    return Optional::None;
+}
+
+// Every component against its own grammar, then the rules between them (§3, §4.2).
+fn Optional<UrlError> validate(const ref string text, const ref Spans s) {
+    isize n = text.length();
+    Optional<UrlError> bad = Optional::None;
+    if (s.schemeEnd >= 0) {
+        bad = checkScheme(text: text, end: s.schemeEnd);
+        if (bad.isSome()) { return bad; }
+    }
+    if (s.authStart >= 0) {
+        if (s.userEnd >= 0) {
+            bad = checkPart(text: text, from: s.authStart, to: s.userEnd, part: Part::Userinfo);
+            if (bad.isSome()) { return bad; }
+        }
+        bad = checkHost(text: text, from: hostStartOf(s: s), to: s.hostEnd);
+        if (bad.isSome()) { return bad; }
+        if (s.portStart >= 0) {
+            bad = checkPort(text: text, from: s.portStart, to: s.pathStart);
+            if (bad.isSome()) { return bad; }
+        }
+    }
+    isize pathEnd = pathEndOf(s: s, n: n);
+    bad = checkPart(text: text, from: s.pathStart, to: pathEnd, part: Part::Path);
+    if (bad.isSome()) { return bad; }
+    if (s.authStart >= 0) {
+        // path-abempty: after an authority, a path is empty or starts with '/'
+        if (pathEnd > s.pathStart && text[s.pathStart] != 47ui8) {
+            return Optional::Some(value: UrlError::InvalidCharacter(at: s.pathStart));
+        }
+    } else {
+        // without one, a path cannot start "//", which would read as an authority
+        if (pathEnd - s.pathStart >= 2 && text[s.pathStart] == 47ui8 && text[s.pathStart + 1] == 47ui8) {
+            return Optional::Some(value: UrlError::InvalidCharacter(at: s.pathStart + 1));
+        }
+        // path-noscheme: without a scheme either, its first segment holds no ':', which would read as one
+        if (s.schemeEnd < 0) {
+            isize i = s.pathStart;
+            while (i < pathEnd && text[i] != 47ui8) {
+                if (text[i] == 58ui8) { return Optional::Some(value: UrlError::InvalidCharacter(at: i)); }
+                i = i + 1;
+            }
+        }
+    }
+    if (s.queryStart >= 0) {
+        bad = checkPart(text: text, from: s.queryStart + 1, to: queryEndOf(s: s, n: n), part: Part::Query);
+        if (bad.isSome()) { return bad; }
+    }
+    if (s.fragStart >= 0) {
+        bad = checkPart(text: text, from: s.fragStart + 1, to: n, part: Part::Query);
+        if (bad.isSome()) { return bad; }
+    }
+    return Optional::None;
+}
+
+// Where the components of a URI-reference begin and end: the delimiters of §3, before anything is checked.
+fn Result<Spans, UrlError> split(const ref string text) {
+    Spans s = Spans.none();
+    isize n = text.length();
+    isize i = 0;
+    if (n > 0 && alpha(c: text[0])) {
+        isize j = 1;
+        while (j < n && (alpha(c: text[j]) || decimal(c: text[j]) || text[j] == 43ui8 || text[j] == 45ui8 || text[j] == 46ui8)) {
+            j = j + 1;
+        }
+        if (j < n && text[j] == 58ui8) { s.schemeEnd = j; i = j + 1; }
+    }
+    if (i + 1 < n && text[i] == 47ui8 && text[i + 1] == 47ui8) {                 // "//" authority
+        s.authStart = i + 2;
+        isize end = s.authStart;
+        while (end < n && text[end] != 47ui8 && text[end] != 63ui8 && text[end] != 35ui8) { end = end + 1; }
+        isize k = s.authStart;
+        while (k < end) {
+            if (text[k] == 64ui8) { s.userEnd = k; break; }                      // the first '@'
+            k = k + 1;
+        }
+        isize h = hostStartOf(s: s);
+        isize he = h;
+        if (h < end && text[h] == 91ui8) {                                       // '[' … ']'
+            while (he < end && text[he] != 93ui8) { he = he + 1; }
+            if (he == end) { return Result::Err(error: UrlError::InvalidHost(at: h)); }
+            he = he + 1;
+        } else {
+            while (he < end && text[he] != 58ui8) { he = he + 1; }
+        }
+        s.hostEnd = he;
+        if (he < end) {
+            if (text[he] != 58ui8) { return Result::Err(error: UrlError::InvalidCharacter(at: he)); }
+            s.portStart = he + 1;
+        }
+        i = end;
+    }
+    s.pathStart = i;
+    while (i < n && text[i] != 63ui8 && text[i] != 35ui8) { i = i + 1; }
+    if (i < n && text[i] == 63ui8) {
+        s.queryStart = i;
+        while (i < n && text[i] != 35ui8) { i = i + 1; }
+    }
+    if (i < n) { s.fragStart = i; }
+    return Result::Ok(value: s);
+}
+
+// ---- resolution and normalization ----------------------------------------------------------------------------------
+
+fn bool startsAt(const ref string s, isize i, const ref string p) {
+    isize m = p.length();
+    if (i + m > s.length()) { return false; }
+    isize k = 0;
+    while (k < m) {
+        if (s[i + k] != p[k]) { return false; }
+        k = k + 1;
+    }
+    return true;
+}
+
+// The output buffer's last segment and the '/' before it, gone (§5.2.4, rule C).
+fn void dropSegment(ref DynamicArray<uint8> out) {
+    while (out.length() > 0 && out[out.length() - 1] != 47ui8) { out.pop(); }
+    if (out.length() > 0) { out.pop(); }
+}
+
+unsafe fn string fromAscii(const ref DynamicArray<uint8> bytes) {
+    if (bytes.length() == 0) { return ""; }
+    return kama_string_from_raw(src: addr(of: bytes[0]), start: 0, len: bytes.length());
+}
+
+// RFC 3986 §5.2.4, rule by rule.
+fn string removeDotSegments(const ref string path) {
+    isize n = path.length();
+    DynamicArray<uint8> out = DynamicArray::<uint8>.withCapacity(capacity: n);
+    isize i = 0;
+    while (i < n) {
+        if (startsAt(s: path, i: i, p: "../")) { i = i + 3; }                                         // A
+        else if (startsAt(s: path, i: i, p: "./")) { i = i + 2; }
+        else if (startsAt(s: path, i: i, p: "/./")) { i = i + 2; }                                    // B
+        else if (i + 2 == n && startsAt(s: path, i: i, p: "/.")) { out.add(item: 47ui8); i = n; }
+        else if (startsAt(s: path, i: i, p: "/../")) { dropSegment(out: ref out); i = i + 3; }        // C
+        else if (i + 3 == n && startsAt(s: path, i: i, p: "/..")) { dropSegment(out: ref out); out.add(item: 47ui8); i = n; }
+        else if ((i + 1 == n && path[i] == 46ui8) || (i + 2 == n && startsAt(s: path, i: i, p: ".."))) { i = n; }   // D
+        else {                                                                                        // E
+            if (path[i] == 47ui8) { out.add(item: 47ui8); i = i + 1; }
+            while (i < n && path[i] != 47ui8) { out.add(item: path[i]); i = i + 1; }
+        }
+    }
+    return fromAscii(bytes: out);
+}
+
+fn uint8 nibble(uint8 c) {
+    if (c <= 57ui8) { return c - 48ui8; }
+    if (c >= 97ui8) { return c - 87ui8; }
+    return c - 55ui8;
+}
+
+fn uint8 upper(uint8 c) { if (c >= 97ui8 && c <= 122ui8) { return c - 32ui8; } return c; }
+fn uint8 lower(uint8 c) { if (c >= 65ui8 && c <= 90ui8) { return c + 32ui8; } return c; }
+
+// §6.2.2.2: an escape of an unreserved octet is the octet, every other escape has uppercase hex. `toLower` also
+// lowercases each letter, decoded ones included (§6.2.2.1, for a case-insensitive host).
+fn string percentNormal(const ref string text, bool toLower) {
+    isize n = text.length();
+    DynamicArray<uint8> out = DynamicArray::<uint8>.withCapacity(capacity: n);
+    isize i = 0;
+    while (i < n) {
+        uint8 c = text[i];
+        if (c == 37ui8) {
+            uint8 b = (nibble(c: text[i + 1]) << 4) | nibble(c: text[i + 2]);
+            if (unreserved(c: b)) {
+                out.add(item: toLower ? lower(c: b) : b);
+            } else {
+                out.add(item: 37ui8); out.add(item: upper(c: text[i + 1])); out.add(item: upper(c: text[i + 2]));
+            }
+            i = i + 3;
+        } else {
+            out.add(item: toLower ? lower(c: c) : c);
+            i = i + 1;
+        }
+    }
+    return fromAscii(bytes: out);
+}
+
+// §5.3, keeping the shape: with no authority, a path that starts "//" (dot segments removed from `/.//x`) would read
+// as one, so it goes behind "/." — the WHATWG serializer's answer. A relative path reference never reaches here with
+// its dot segments gone, so its first segment cannot have become one that reads as a scheme.
+fn string compose(const ref Optional<string> scheme, const ref Optional<string> authority, const ref string path,
+                  const ref Optional<string> query, const ref Optional<string> fragment) {
+    Formatter f = Formatter.make();
+    match (scheme) { case Some(value: v): { f.writeStr(s: v); f.writeStr(s: ":"); } case None: { } };
+    match (authority) {
+        case Some(value: v): { f.writeStr(s: "//"); f.writeStr(s: v); }
+        case None: { if (path.startsWith(prefix: "//")) { f.writeStr(s: "/."); } }
+    };
+    f.writeStr(s: path);
+    match (query) { case Some(value: v): { f.writeStr(s: "?"); f.writeStr(s: v); } case None: { } };
+    match (fragment) { case Some(value: v): { f.writeStr(s: "#"); f.writeStr(s: v); } case None: { } };
+    return f.finish();
+}
+
+type resource Url implements Copyable<This>(bare: give), Equatable<This>, Comparable<This>, Hashable, Formattable,
+                             Serializable, Deserializable<This>, Sendable {
+    string text;
+    Spans at;
+
+    ctor of(string text, Spans at) { this.text = give text; this.at = at; }
+    public ctor copy(ref Url source) { this.text = copy source.text; this.at = source.at; }
+
+    // An absolute URL: RFC 3986's `URI`, a scheme required.
+    public ctor Result<Url, UrlError> parse(const ref string text) { return Url.scan(text: text, reference: false); }
+
+    // A `URI-reference`: an absolute URL or a relative reference.
+    public ctor Result<Url, UrlError> parseReference(const ref string text) { return Url.scan(text: text, reference: true); }
+
+    ctor Result<Url, UrlError> scan(const ref string text, bool reference) {
+        Spans s = Spans.none();
+        match (split(text: text)) {
+            case Ok(value: v): { s = v; }
+            case Err(error: e): { return Result::Err(error: e); }
+        };
+        Optional<UrlError> bad = validate(text: text, s: s);
+        match (bad) { case Some(value: e): { return Result::Err(error: e); } case None: { } };
+        if (!reference && s.schemeEnd < 0) { return Result::Err(error: UrlError::MissingScheme); }
+        return Result::Ok(value: Url.of(text: copy text, at: s));
+    }
+
+    // A URL from its parts, each as written and each checked against its own component's grammar.
+    public ctor Result<Url, UrlError> make(const ref UrlParts parts) {
+        Spans s = Spans.none();
+        Formatter f = Formatter.make();
+        isize pos = 0;
+        match (parts.schemePart) {
+            case Some(value: v): { f.writeStr(s: v); s.schemeEnd = v.length(); f.writeStr(s: ":"); pos = v.length() + 1; }
+            case None: { }
+        };
+        match (parts.hostPart) {
+            case Some(value: h): {
+                f.writeStr(s: "//"); pos = pos + 2; s.authStart = pos;
+                match (parts.userinfoPart) {
+                    case Some(value: u): { f.writeStr(s: u); pos = pos + u.length(); s.userEnd = pos; f.writeStr(s: "@"); pos = pos + 1; }
+                    case None: { }
+                };
+                f.writeStr(s: h); pos = pos + h.length(); s.hostEnd = pos;
+                match (parts.portPart) {
+                    case Some(value: p): { string d = "${p}"; f.writeStr(s: ":"); pos = pos + 1; s.portStart = pos; f.writeStr(s: d); pos = pos + d.length(); }
+                    case None: { }
+                };
+            }
+            case None: {
+                if (parts.userinfoPart.isSome() || parts.portPart.isSome()) { return Result::Err(error: UrlError::MissingHost); }
+            }
+        };
+        s.pathStart = pos;
+        f.writeStr(s: parts.pathPart);
+        pos = pos + parts.pathPart.length();
+        match (parts.queryPart) {
+            case Some(value: q): { s.queryStart = pos; f.writeStr(s: "?"); f.writeStr(s: q); pos = pos + 1 + q.length(); }
+            case None: { }
+        };
+        match (parts.fragmentPart) {
+            case Some(value: g): { s.fragStart = pos; f.writeStr(s: "#"); f.writeStr(s: g); }
+            case None: { }
+        };
+        string text = f.finish();
+        Optional<UrlError> bad = validate(text: text, s: s);
+        match (bad) { case Some(value: e): { return Result::Err(error: e); } case None: { } };
+        return Result::Ok(value: Url.of(text: give text, at: s));
+    }
+
+    const fn string cut(isize from, isize to) { return this.text.substring(start: from, end: to); }
+
+    public const fn Optional<string> scheme() {
+        if (this.at.schemeEnd < 0) { return Optional::None; }
+        return Optional::Some(value: this.cut(from: 0, to: this.at.schemeEnd));
+    }
+
+    public const fn Optional<string> userinfo() {
+        if (this.at.userEnd < 0) { return Optional::None; }
+        return Optional::Some(value: this.cut(from: this.at.authStart, to: this.at.userEnd));
+    }
+
+    public const fn Optional<UrlHost> host() {
+        if (this.at.authStart < 0) { return Optional::None; }
+        isize from = hostStartOf(s: this.at);
+        isize to = this.at.hostEnd;
+        if (to > from && this.text[from] == 91ui8) {
+            string inner = this.cut(from: from + 1, to: to - 1);
+            if (inner[0] == 118ui8 || inner[0] == 86ui8) { return Optional::Some(value: UrlHost::Future(text: give inner)); }
+            return match (parseIp(text: inner)) {
+                case Some(value: ip): Optional::Some(value: UrlHost::Ip(ip: ip));
+                case None: { panic(msg: "Url.host: a bracketed host the parse accepted is not an address"); }
+            };
+        }
+        string name = this.cut(from: from, to: to);
+        match (parseIp(text: name)) {
+            case Some(value: ip): { return Optional::Some(value: UrlHost::Ip(ip: ip)); }
+            case None: { }
+        };
+        return Optional::Some(value: UrlHost::Name(name: give name));
+    }
+
+    // `None` when there is no port or an empty one (`http://h:/`).
+    public const fn Optional<uint16> port() {
+        if (this.at.portStart < 0 || this.at.portStart == this.at.pathStart) { return Optional::None; }
+        uint32 v = 0ui32;
+        isize i = this.at.portStart;
+        while (i < this.at.pathStart) { v = v * 10ui32 + cast<uint32>(this.text[i] - 48ui8); i = i + 1; }
+        return Optional::Some(value: cast<uint16>(v));
+    }
+
+    public const fn string path() { return this.cut(from: this.at.pathStart, to: pathEndOf(s: this.at, n: this.text.length())); }
+
+    public const fn Optional<string> query() {
+        if (this.at.queryStart < 0) { return Optional::None; }
+        return Optional::Some(value: this.cut(from: this.at.queryStart + 1, to: queryEndOf(s: this.at, n: this.text.length())));
+    }
+
+    public const fn Optional<string> fragment() {
+        if (this.at.fragStart < 0) { return Optional::None; }
+        return Optional::Some(value: this.cut(from: this.at.fragStart + 1, to: this.text.length()));
+    }
+
+    const fn Optional<string> authority() {
+        if (this.at.authStart < 0) { return Optional::None; }
+        return Optional::Some(value: this.cut(from: this.at.authStart, to: this.at.pathStart));
+    }
+
+    // §5.2.3: the base path up to its last '/', then the reference's path.
+    const fn string merge(const ref string path) {
+        string basePath = this.path();
+        if (this.at.authStart >= 0 && basePath.isEmpty()) { return "/" + path; }
+        isize k = basePath.length();
+        while (k > 0 && basePath[k - 1] != 47ui8) { k = k - 1; }
+        return basePath.substring(start: 0, end: k) + path;
+    }
+
+    // RFC 3986 §5.2.2, strict: a reference with a scheme is taken whole. This URL is the base, and needs a scheme.
+    public const fn Result<Url, UrlError> resolve(const ref Url reference) {
+        Optional<string> scheme = this.scheme();
+        if (scheme.isNone()) { return Result::Err(error: UrlError::NotABase); }
+        Optional<string> authority = Optional::None;
+        string path = "";
+        Optional<string> query = Optional::None;
+        if (reference.at.schemeEnd >= 0) {
+            scheme = reference.scheme();
+            authority = reference.authority();
+            path = removeDotSegments(path: reference.path());
+            query = reference.query();
+        } else if (reference.at.authStart >= 0) {
+            authority = reference.authority();
+            path = removeDotSegments(path: reference.path());
+            query = reference.query();
+        } else {
+            string rel = reference.path();
+            if (rel.isEmpty()) {
+                path = this.path();
+                query = reference.query();
+                if (query.isNone()) { query = this.query(); }
+            } else {
+                if (rel[0] == 47ui8) { path = removeDotSegments(path: rel); }
+                else { path = removeDotSegments(path: this.merge(path: rel)); }
+                query = reference.query();
+            }
+            authority = this.authority();
+        }
+        return Url.parse(text: compose(scheme: scheme, authority: authority, path: path, query: query,
+                                       fragment: reference.fragment()));
+    }
+
+    // RFC 3986 §6.2.2, all of it. Dot segments go from a URL with a scheme or a path from the root; in a relative
+    // path reference they are its meaning (`../a` resolves somewhere `a` does not), and stay.
+    public const fn Url normalized() {
+        Optional<string> scheme = Optional::None;
+        if (this.at.schemeEnd >= 0) { scheme = Optional::Some(value: this.cut(from: 0, to: this.at.schemeEnd).toLower()); }
+        Optional<string> authority = Optional::None;
+        if (this.at.authStart >= 0) {
+            Formatter f = Formatter.make();
+            if (this.at.userEnd >= 0) {
+                f.writeStr(s: percentNormal(text: this.cut(from: this.at.authStart, to: this.at.userEnd), toLower: false));
+                f.writeStr(s: "@");
+            }
+            f.writeStr(s: percentNormal(text: this.cut(from: hostStartOf(s: this.at), to: this.at.hostEnd), toLower: true));
+            if (this.at.portStart >= 0) { f.writeStr(s: ":"); f.writeStr(s: this.cut(from: this.at.portStart, to: this.at.pathStart)); }
+            authority = Optional::Some(value: f.finish());
+        }
+        string path = percentNormal(text: this.path(), toLower: false);
+        if (scheme.isSome() || path.startsWith(prefix: "/")) { path = removeDotSegments(path: path); }
+        Optional<string> query = Optional::None;
+        match (this.query()) { case Some(value: q): { query = Optional::Some(value: percentNormal(text: q, toLower: false)); } case None: { } };
+        Optional<string> fragment = Optional::None;
+        match (this.fragment()) { case Some(value: g): { fragment = Optional::Some(value: percentNormal(text: g, toLower: false)); } case None: { } };
+        return match (Url.parseReference(text: compose(scheme: scheme, authority: authority, path: path, query: query, fragment: fragment))) {
+            case Ok(value: u): give u;
+            case Err(error: e): { panic(msg: "Url.normalized: the normal form did not parse"); }
+        };
+    }
+
+    // The text with a password replaced by `xxxxx` (Go's `Redacted`): for a log line. RFC 3986 §3.2.1 deprecates
+    // `user:password`, and a connection string still carries one.
+    public const fn string redacted() {
+        if (this.at.userEnd < 0) { return copy this.text; }
+        isize k = this.at.authStart;
+        while (k < this.at.userEnd && this.text[k] != 58ui8) { k = k + 1; }
+        if (k == this.at.userEnd) { return copy this.text; }
+        return this.cut(from: 0, to: k + 1) + "xxxxx" + this.cut(from: this.at.userEnd, to: this.text.length());
+    }
+
+    // Each component as written, for `Url.make`. An empty port is `None`, as `port()` says.
+    public const fn UrlParts parts() {
+        UrlParts p = UrlParts.empty();
+        p.scheme(text: this.scheme());
+        p.userinfo(text: this.userinfo());
+        if (this.at.authStart >= 0) { p.host(text: Optional::Some(value: this.cut(from: hostStartOf(s: this.at), to: this.at.hostEnd))); }
+        p.port(number: this.port());
+        p.path(text: this.path());
+        p.query(text: this.query());
+        p.fragment(text: this.fragment());
+        return give p;
+    }
+
+    // Byte for byte, as written: §6.2.1's comparison. Equivalence is `normalized()`, asked for.
+    public const fn bool equals(const ref Url other) { return this.text == other.text; }
+
+    public const fn Ordering compareTo(const ref Url other) {
+        Comparable<string> c = this.text;
+        return c.compareTo(other: other.text);
+    }
+
+    public const fn uint64 hash() {
+        Hashable h = this.text;
+        return h.hash();
+    }
+
+    public const fn void format(ref Formatter f) { f.writeStr(s: this.text); }
+
+    // On the wire a URL is its text, and text that is not one fails the read as `Malformed`.
+    public const fn Result<Unit, Owned<Error>> serialize(ref Serializer w) {
+        w.writeString(v: this.text);
+        if (w.failed()) { SerError e = w.errorCode(); return Result::Err(error: e); }
+        return Result::Ok(value: Unit::Unit);
+    }
+
+    public ctor Result<Url, Owned<Error>> deserialize(Deserializer r) {
+        string text = r.readString();
+        if (r.failed()) { return Result::Err(error: DeError.make(kind: r.errorKind())); }
+        return match (Url.parseReference(text: text)) {
+            case Ok(value: u): Result::Ok(value: give u);
+            case Err(error: pe): { r.failWith(kind: DeErrorKind::Malformed); return Result::Err(error: DeError.make(kind: DeErrorKind::Malformed)); }
+        };
+    }
+}

@@ -1,9 +1,14 @@
 // std::net::web WebSocket build/link smoke — connect() reaches the JS glue and returns a handle (proving
 // the --js-library wiring + handle table). The async connection outcome is irrelevant here; we exit at once.
-import { std::net::web::WsConnection, std::net::web::WsState, std::io::IoError };
+import { std::net::web::WsConnection, std::net::web::WsState, std::io::IoError, std::url::Url };
 
 fn uint8 main() {
-    string url = "ws://127.0.0.1:47670";
-    Result<WsConnection, IoError> r = WsConnection.connect(url: url);
-    return match (r) { case Ok(value: c): 55; case Err(error: e): 40; };
+    match (Url.parse(text: "ws://127.0.0.1:47670")) {
+        case Ok(value: url): {
+            Result<WsConnection, IoError> r = WsConnection.connect(url: url);
+            return match (r) { case Ok(value: c): 55; case Err(error: e): 40; };
+        }
+        case Err(error: e): { }
+    };
+    return 41;
 }

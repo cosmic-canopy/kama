@@ -1,0 +1,128 @@
+// std::url — parsing, strict RFC 3986. Each component comes back AS WRITTEN, and absent stays apart from empty
+// (`http://h?` has an empty query, `http://h` none). The host is a name, an address or IPvFuture, and `127.1` is a
+// NAME (§3.2.2: not an IPv4address). A port above 65535 is refused and an empty one is none. `parse` wants a scheme;
+// `parseReference` takes a relative reference too. Every refusal names its byte's offset: a space, a backslash, a
+// non-ASCII byte, a bad escape, a second `@`, an IPv6 zone (RFC 9844 withdrew RFC 6874), a colon in a relative path's
+// first segment. `${u}` is the text exactly as given; `equals`, `compareTo` and `hash` read those bytes.
+import { core::print, std::url::Url, std::url::UrlHost, std::url::UrlError };
+
+fn string opt(const ref Optional<string> o) { return match (o) { case Some(value: v): "[${v}]"; case None: "-"; }; }
+
+fn string hostOf(const ref Url u) {
+    return match (u.host()) {
+        case Some(value: h): kind(h: h);
+        case None: "-";
+    };
+}
+
+fn string kind(const ref UrlHost h) {
+    return match (h) {
+        case Name(name: n): "name(${n})";
+        case Ip(ip: a): "ip(${a})";
+        case Future(text: t): "future(${t})";
+    };
+}
+
+fn string portOf(const ref Url u) { return match (u.port()) { case Some(value: p): "${p}"; case None: "-"; }; }
+
+fn string describe(const ref Url u) {
+    string s = opt(o: u.scheme());
+    string ui = opt(o: u.userinfo());
+    string h = hostOf(u: u);
+    string p = portOf(u: u);
+    string path = u.path();
+    string q = opt(o: u.query());
+    string f = opt(o: u.fragment());
+    return "${s} ${ui} ${h} ${p} ${path} ${q} ${f}";
+}
+
+fn string failure(const ref UrlError e) {
+    return match (e) {
+        case InvalidCharacter(at: a): "char@${a}";
+        case InvalidEscape(at: a): "escape@${a}";
+        case InvalidHost(at: a): "host@${a}";
+        case InvalidPort(at: a): "port@${a}";
+        case MissingScheme: "noscheme";
+        case _: "other";
+    };
+}
+
+fn string absolute(const ref string text) {
+    return match (Url.parse(text: text)) { case Ok(value: u): describe(u: u); case Err(error: e): failure(e: e); };
+}
+
+fn string reference(const ref string text) {
+    return match (Url.parseReference(text: text)) { case Ok(value: u): describe(u: u); case Err(error: e): failure(e: e); };
+}
+
+fn bool is(const ref string got, const ref string want) {
+    if (got != want) { print(s: "got  ${got}\nwant ${want}\n"); }
+    return got == want;
+}
+
+fn uint8 main() {
+    int32 r = 0;
+    if (is(got: absolute(text: "http://user:pw@example.com:8080/a/b?q=1#top"),
+           want: "[http] [user:pw] name(example.com) 8080 /a/b [q=1] [top]")) { r = r + 1; }
+    // Absent against empty, component by component.
+    if (is(got: absolute(text: "http://h"), want: "[http] - name(h) -  - -")
+        && is(got: absolute(text: "http://h?#"), want: "[http] - name(h) -  [] []")
+        && is(got: absolute(text: "http://@h"), want: "[http] [] name(h) -  - -")
+        && is(got: absolute(text: "http://h:/"), want: "[http] - name(h) - / - -")) { r = r + 2; }
+    // Hosts: a dotted quad, a name that only looks numeric, IPv6, IPvFuture, the empty host of `file:///`, none.
+    if (is(got: absolute(text: "http://127.0.0.1/"), want: "[http] - ip(127.0.0.1) - / - -")
+        && is(got: absolute(text: "http://127.1/"), want: "[http] - name(127.1) - / - -")
+        && is(got: absolute(text: "http://[::1]:80/"), want: "[http] - ip(::1) 80 / - -")
+        && is(got: absolute(text: "http://[v1.fe:x]/"), want: "[http] - future(v1.fe:x) - / - -")
+        && is(got: absolute(text: "file:///etc/hosts"), want: "[file] - name() - /etc/hosts - -")
+        && is(got: absolute(text: "mailto:a@b.c"), want: "[mailto] - - - a@b.c - -")) { r = r + 4; }
+    // Ports: the range, leading zeros, a non-digit.
+    if (is(got: absolute(text: "http://h:65535/"), want: "[http] - name(h) 65535 / - -")
+        && is(got: absolute(text: "http://h:00080/"), want: "[http] - name(h) 80 / - -")
+        && is(got: absolute(text: "http://h:65536/"), want: "port@9")
+        && is(got: absolute(text: "http://h:8x/"), want: "char@10")) { r = r + 8; }
+    // A scheme or not.
+    if (is(got: absolute(text: "/a/b?c"), want: "noscheme")
+        && is(got: reference(text: "/a/b?c"), want: "- - - - /a/b [c] -")
+        && is(got: reference(text: "//h/p"), want: "- - name(h) - /p - -")
+        && is(got: reference(text: "a:b/c"), want: "[a] - - - b/c - -")
+        && is(got: reference(text: "1a:b"), want: "char@2")
+        && is(got: reference(text: ""), want: "- - - -  - -")) { r = r + 16; }
+    // Refused, never repaired, each at its byte.
+    if (is(got: absolute(text: "http://EXAMPLE.com/a b\\c"), want: "char@20")
+        && is(got: absolute(text: "http://EXAMPLE.com/a\\c"), want: "char@20")
+        && is(got: absolute(text: "http://h/\u{E9}"), want: "char@9")
+        && is(got: absolute(text: "ht tp://x"), want: "char@2")) { r = r + 32; }
+    if (is(got: absolute(text: "http://a/%zz"), want: "escape@9")
+        && is(got: absolute(text: "http://a@b@c/"), want: "char@10")
+        && is(got: absolute(text: "http://h/#a#b"), want: "char@11")
+        && is(got: absolute(text: "http://h/a b"), want: "char@10")) { r = r + 64; }
+    if (is(got: absolute(text: "http://[fe80::1%25en0]/"), want: "host@15")
+        && is(got: absolute(text: "http://[::1/"), want: "host@7")
+        && is(got: absolute(text: "http://[::1]x/"), want: "char@12")
+        && is(got: absolute(text: "http://[1.2.3.4]/"), want: "host@8")
+        && is(got: absolute(text: "http://[v1]/"), want: "host@10")) { r = r + 128; }
+    // The text as written, and the contracts over it.
+    match (Url.parse(text: "HTTP://User@Example.COM:080/%7e?x#y")) {
+        case Ok(value: u): {
+            string shown = "${u}";
+            Url twin = copy u;
+            if (shown == "HTTP://User@Example.COM:080/%7e?x#y" && twin.equals(other: u) && twin.hash() == u.hash()) { r = r + 256; }
+        }
+        case Err(error: e): { }
+    };
+    match (Url.parse(text: "http://a/")) {
+        case Ok(value: a): {
+            match (Url.parse(text: "http://b/")) {
+                case Ok(value: b): {
+                    bool ordered = match (a.compareTo(other: b)) { case Less: true; case _: false; };
+                    if (ordered && !a.equals(other: b)) { r = r + 512; }
+                }
+                case Err(error: e): { }
+            };
+        }
+        case Err(error: e): { }
+    };
+    if (r != 1023) { print(s: "url_parse flags=${r}, want 1023\n"); return 1; }
+    return 42;
+}

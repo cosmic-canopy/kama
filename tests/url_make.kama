@@ -1,0 +1,93 @@
+// std::url — building. `Url.make(parts:)` takes each part as written and checks it against its OWN component's
+// grammar, so a part cannot change the URL's shape: a host of `a.com/@b.com` is refused at the `/`, where text with
+// that host interpolated parses as another URL. `url.parts()` gives a URL's parts back, so one can be changed or
+// removed. `redacted()` hides a password (Go's `Redacted`), and a `Url` on the wire is its text, a bad one `Malformed`.
+import { core::print, std::url::Url, std::url::UrlParts, std::url::UrlError,
+         std::encoding::percent::encode, std::encoding::percent::PercentSet,
+         std::serialization::text::json::serializeJsonBuffer, std::serialization::text::json::deserializeJsonBuffer };
+
+fn string made(const ref UrlParts p) {
+    return match (Url.make(parts: p)) {
+        case Ok(value: u): "${u}";
+        case Err(error: e): failure(e: e);
+    };
+}
+
+fn string failure(const ref UrlError e) {
+    return match (e) {
+        case InvalidCharacter(at: a): "char@${a}";
+        case InvalidHost(at: a): "host@${a}";
+        case MissingHost: "nohost";
+        case _: "other";
+    };
+}
+
+fn bool is(const ref string got, const ref string want) {
+    if (got != want) { print(s: "got  ${got}\nwant ${want}\n"); }
+    return got == want;
+}
+
+fn UrlParts https(const ref string host) {
+    UrlParts p = UrlParts.empty();
+    p.scheme(text: Optional::Some(value: "https"));
+    p.host(text: Optional::Some(value: copy host));
+    return give p;
+}
+
+fn uint8 main() {
+    int32 r = 0;
+    UrlParts p = https(host: "example.com");
+    p.port(number: Optional::Some(value: 8443ui16));
+    string segment = "a b";
+    p.path(text: "/" + encode(bytes: segment.bytes(), set: PercentSet::PathSegment));
+    p.query(text: Optional::Some(value: "q=1"));
+    p.fragment(text: Optional::Some(value: "top"));
+    if (is(got: made(p: p), want: "https://example.com:8443/a%20b?q=1#top")) { r = r + 1; }
+
+    // Round trip, then a part removed.
+    Url u = match (Url.parse(text: "http://u@h:8080/p?q#f")) { case Ok(value: x): give x; case Err(error: e): { return 2; } };
+    UrlParts back = u.parts();
+    if (is(got: made(p: back), want: "http://u@h:8080/p?q#f")) { r = r + 2; }
+    back.userinfo(text: Optional::None);
+    back.fragment(text: Optional::None);
+    if (is(got: made(p: back), want: "http://h:8080/p?q")) { r = r + 4; }
+
+    // A part that would change the shape is refused where it would.
+    if (is(got: made(p: https(host: "a.com/@b.com")), want: "char@13")
+        && is(got: made(p: https(host: "h:80")), want: "char@9")
+        && is(got: made(p: https(host: "[fe80::1%25x]")), want: "host@16")) { r = r + 8; }
+    UrlParts q = https(host: "h");
+    q.path(text: "x");
+    UrlParts f = https(host: "h");
+    f.query(text: Optional::Some(value: "a#b"));
+    if (is(got: made(p: q), want: "char@9") && is(got: made(p: f), want: "char@11")) { r = r + 16; }
+    UrlParts loose = UrlParts.empty();
+    loose.port(number: Optional::Some(value: 80ui16));
+    UrlParts scheme = UrlParts.empty();
+    scheme.scheme(text: Optional::Some(value: "1x"));
+    UrlParts colon = UrlParts.empty();
+    colon.path(text: "a:b");
+    UrlParts slashes = UrlParts.empty();
+    slashes.scheme(text: Optional::Some(value: "a"));
+    slashes.path(text: "//x");
+    if (is(got: made(p: loose), want: "nohost") && is(got: made(p: scheme), want: "char@0")
+        && is(got: made(p: colon), want: "char@1") && is(got: made(p: slashes), want: "char@3")) { r = r + 32; }
+
+    // redacted(): the password, and only it.
+    Url db = match (Url.parse(text: "postgres://user:secret@db:5432/app")) { case Ok(value: x): give x; case Err(error: e): { return 3; } };
+    Url bare = match (Url.parse(text: "http://user@h/")) { case Ok(value: x): give x; case Err(error: e): { return 4; } };
+    Url blank = match (Url.parse(text: "http://user:@h/")) { case Ok(value: x): give x; case Err(error: e): { return 5; } };
+    if (is(got: db.redacted(), want: "postgres://user:xxxxx@db:5432/app") && is(got: bare.redacted(), want: "http://user@h/")
+        && is(got: blank.redacted(), want: "http://user:xxxxx@h/")) { r = r + 64; }
+
+    // On the wire, its text; text that is not a URL fails the read.
+    Result<string, Owned<Error>> jr = serializeJsonBuffer(v: db);
+    string j = match (give jr) { case Ok(value: x): give x; case Err(error: e): { return 6; } };
+    if (j == "\"postgres://user:secret@db:5432/app\"") { r = r + 128; }
+    Result<Url, Owned<Error>> jb = deserializeJsonBuffer::<Url>(src: give j, strict: false);
+    match (jb) { case Ok(value: x): { if (x.equals(other: db)) { r = r + 256; } } case Err(error: e): { } };
+    Result<Url, Owned<Error>> bad = deserializeJsonBuffer::<Url>(src: "\"http://a b/\"", strict: false);
+    if (bad.isErr()) { r = r + 512; }
+    if (r != 1023) { print(s: "url_make flags=${r}, want 1023\n"); return 1; }
+    return 42;
+}

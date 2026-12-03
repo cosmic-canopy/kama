@@ -4,6 +4,7 @@ import {
     std::io::IoError, std::io::IoErrorKind,
     std::collections::View, std::collections::ConstView,
     std::net::ReliableStream,
+    std::url::Url, std::url::UrlHost,
 };
 
 export { WsConnection, WsState };
@@ -17,6 +18,28 @@ extern fn int32 kama_ws_send(int32 h, UnsafeConstPtr<uint8> buf, usize n);
 extern fn int32 kama_ws_recv(int32 h, UnsafePtr<uint8> buf, usize n);
 extern fn void  kama_ws_close(int32 h);
 
+// Whether a transport can open `url`: one of its two schemes (either case, as RFC 3986 reads a scheme), a host that
+// names something (not empty, not IPvFuture), and no fragment, which RFC 6455 §3 forbids a WebSocket URL ("MUST NOT
+// be used") and WebTransport's constructor refuses. Anything else is the caller's `InvalidInput`, said here, where
+// the browser would throw a `SyntaxError` that comes back as `Other`.
+fn bool webUrl(const ref Url url, const ref string plain, const ref string secure) {
+    bool scheme = false;
+    match (url.scheme()) {
+        case Some(value: s): { scheme = s.equalsIgnoringAsciiCase(other: plain) || s.equalsIgnoringAsciiCase(other: secure); }
+        case None: { }
+    };
+    bool host = false;
+    match (url.host()) {
+        case Some(value: h): { host = hostNamesSomething(h: h); }
+        case None: { }
+    };
+    return scheme && host && url.fragment().isNone();
+}
+
+fn bool hostNamesSomething(const ref UrlHost h) {
+    return match (h) { case Name(name: n): !n.isEmpty(); case Ip(ip: a): true; case Future(text: t): false; };
+}
+
 // WebSocket connection state (poll after connect until Open, or to detect Closed).
 type enum WsState { Connecting, Open, Closing, Closed }
 
@@ -29,10 +52,12 @@ type resource WsConnection implements ReliableStream {   // a `Reader` and a `Wr
     int32 handle;
     private ctor make(int32 handle) { this.handle = handle; }
 
-    // Open a ws:// or wss:// connection. Returns immediately; the handshake completes asynchronously —
-    // poll state() until Open before sending.
-    public unsafe ctor Result<WsConnection, IoError> connect(const ref string url) {
-        int32 h = kama_ws_connect(url: url.cstr());
+    // Open a `ws` or `wss` connection. Returns immediately; the handshake completes asynchronously —
+    // poll state() until Open before sending. Another scheme, no host or a fragment is `InvalidInput`.
+    public unsafe ctor Result<WsConnection, IoError> connect(const ref Url url) {
+        if (!webUrl(url: url, plain: "ws", secure: "wss")) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
+        string text = "${url}";
+        int32 h = kama_ws_connect(url: text.cstr());
         if (h < 0) { return Result::Err(error: IoError.make(kind: IoErrorKind::Other)); }
         return Result::Ok(value: WsConnection.make(handle: h));
     }

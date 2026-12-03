@@ -1,0 +1,60 @@
+// std::net::web — the WebSocket and WebTransport connects take a `Url` and refuse, as `InvalidInput`, one they cannot
+// open, before the browser sees it: a scheme they do not speak, a reference with none, no host (or an empty one, or
+// IPvFuture), and a fragment (RFC 6455 §3: "MUST NOT be used"; WebTransport's constructor throws on one). Before
+// 0.9.1047 each took a string and answered `Other` for whatever the browser refused. A scheme is read in either case.
+import { core::print, std::net::web::WsConnection, std::net::web::WtConnection, std::io::IoError, std::url::Url,
+         std::collections::DynamicArray };
+
+fn bool invalid(const ref IoError e) { return match (e.kind()) { case InvalidInput: true; case _: false; }; }
+
+fn bool wsRefuses(const ref string text) {
+    match (Url.parseReference(text: text)) {
+        case Ok(value: url): {
+            Result<WsConnection, IoError> r = WsConnection.connect(url: url);
+            return match (r) { case Ok(value: c): false; case Err(error: e): invalid(e: e); };
+        }
+        case Err(error: e): { }
+    };
+    return false;
+}
+
+fn bool wtRefuses(const ref string text) {
+    match (Url.parseReference(text: text)) {
+        case Ok(value: url): {
+            Result<WtConnection, IoError> r = WtConnection.connect(url: url);
+            return match (r) { case Ok(value: c): false; case Err(error: e): invalid(e: e); };
+        }
+        case Err(error: e): { }
+    };
+    return false;
+}
+
+fn bool pinnedRefuses(const ref string text) {
+    DynamicArray<InlineArray<uint8>#(32)> hashes = DynamicArray.empty();
+    InlineArray<uint8>#(32) h = [0; 32];
+    hashes.add(item: h);
+    match (Url.parseReference(text: text)) {
+        case Ok(value: url): {
+            Result<WtConnection, IoError> r = WtConnection.connectPinned(url: url, certificateHashes: hashes.view());
+            return match (r) { case Ok(value: c): false; case Err(error: e): invalid(e: e); };
+        }
+        case Err(error: e): { }
+    };
+    return false;
+}
+
+fn uint8 main() {
+    int32 r = 0;
+    if (wsRefuses(text: "http://127.0.0.1:1/"))     { r = r + 1; }      // not a WebSocket scheme
+    if (wsRefuses(text: "ws://127.0.0.1:1/#top"))   { r = r + 2; }      // a fragment
+    if (wsRefuses(text: "//127.0.0.1:1/"))          { r = r + 4; }      // a reference: no scheme
+    if (wsRefuses(text: "ws:/p"))                   { r = r + 8; }      // no host
+    if (wsRefuses(text: "ws:///p"))                 { r = r + 16; }     // an empty host
+    if (wsRefuses(text: "ws://[v1.x]/"))            { r = r + 32; }     // IPvFuture names nothing yet
+    if (wtRefuses(text: "wss://127.0.0.1:1/"))      { r = r + 64; }     // WebTransport is https alone
+    if (wtRefuses(text: "https://127.0.0.1:1/#x"))  { r = r + 128; }
+    if (pinnedRefuses(text: "ws://127.0.0.1:1/"))   { r = r + 256; }
+    if (!wsRefuses(text: "WS://127.0.0.1:1/"))      { r = r + 512; }    // either case: reaches the host's transport
+    if (r != 1023) { print(s: "net_web_url flags=${r}, want 1023\n"); return 1; }
+    return 42;
+}
