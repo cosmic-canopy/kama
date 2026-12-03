@@ -638,6 +638,32 @@ moves the buffer, and `unsafe from_utf8_unchecked`; Go's `string(b)` copies and 
 mechanism inside it since `0.9.779` (a `StringWriter`'s consuming `finish` adopts its buffer); this row is the public
 surface: a moving constructor that validates and hands the bytes back in its error, and an `unsafe` one that does not.
 
+<a id="s1-assign-drop"></a>
+
+#### Assigning a call's result to an owning enum leaks what it held (KR-460)
+
+**Found 2026-12-03** on the Mac's sanitizer leg, rebased onto `0.9.1047`: `url_resolve` (std's `Url.resolve`, RFC 3986 §5.4) leaks
+32 bytes under LeakSanitizer, the base URL's scheme. `resolve` writes `Optional<string> scheme = this.scheme();` and, for a reference
+with its own scheme, `scheme = reference.scheme();`; the first string is never freed. Neither Windows nor macOS has LeakSanitizer,
+and CI runs no sanitizer leg, so only the Mac's container leg sees it. The C emitted for the fixture is byte-identical on `0.9.1047`
+and `0.9.1049`.
+
+It is the compiler's, not std's. Each line below, in `main`, and what it lowers to:
+
+| kama | emitted C | |
+|---|---|---|
+| `s = mkS(n: 4);` (a `string`) | a temporary, `kama_string__kama_dtor(&k_s)`, then the store | dropped |
+| `o = Optional::Some(value: mkS(n: 5));` | a temporary, the `Optional` dtor, then the store | dropped |
+| `o2 = mkO(n: 6);` (`Optional<string>`) | `(k_o2 = kF_g__mkO(6));` | **leaks** |
+| `r = mkR(n: 8);` (`Result<string, E>`) | `(k_r = kF_g__mkR(8));` | **leaks** |
+| `od = mkD();` (`Optional<DynamicArray<int32>>`) | `(k_od = kF_g__mkD());` | **leaks a heap buffer** |
+
+The smallest program, which LeakSanitizer reports as 5 bytes: `Optional<string> o = cutOf(s: "http://a/b", n: 4); o = cutOf(s: "g:hh",
+n: 2);`. So an enum whose payload owns memory, assigned from a CALL, skips the drop that a variant written in place and a `string` both
+get: the assignment lowering's call path never asks whether the destination's type has a destructor. **To check while fixing:** a
+user `enum` with an owning payload, a field (`this.o = f()`), a `ref` parameter, and a compound place; whether the same path loses a
+`resource` assigned from a call. The fixture runs every shape on the sanitizer leg; `url_resolve` passes there again with it.
+
 <a id="s2"></a>
 
 ## 2. Deferred language bits (tracked)
