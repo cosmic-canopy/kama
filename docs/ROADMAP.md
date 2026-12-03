@@ -46,7 +46,6 @@ table's length is the regression signal, and a session starts by fixing what it 
 | id | defect | size | detail |
 |---|---|---|---|
 | KR-455 | *The Mac's: only Apple's toolchain can prove it.* **A macOS build for the other arch ignores `MACOSX_DEPLOYMENT_TARGET`** — `--target x86_64-macos-none` on Apple Silicon hands the C compiler kama's own triple, with no `apple` vendor and no version, so zig stamps `minos 13.0` and Apple's clang the Mac's own version, whatever the variable says. A binary whose `minos` is newer than asked does not start on the older macOS, and nothing warns; the host build and kama's Swift both honour the variable. Spell macOS as iOS already is, `<arch>-apple-macos<version>` | S | [§5](ROADMAP_DETAIL.md#s5-macos-deployment) |
-| KR-457 | **`resolve` answers an address `parseIp` refuses, on Linux** — `resolve(host:)` checks numeric text with strict `parseIp` and hands any other to `getaddrinfo`, and glibc reads `127.1`, `0x7f.1` and `2130706433` as 127.0.0.1 and `010.0.0.1` as octal, 8.0.0.1 (measured 2026-12-03); Windows answers *not found* for all four. One call holds two parsers that disagree, the class `parseV4` was made strict to close (CVE-2021-29922), and one program connects on Linux and fails on Windows. Refuse what the system would read as a number and `parseIp` does not | S | [§1](ROADMAP_DETAIL.md#s1-resolve-numeric) |
 
 ## NOW — the next features, in build order
 

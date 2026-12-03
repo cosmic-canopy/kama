@@ -2875,7 +2875,12 @@ trip behind the caller's back, so a name is resolved by a function that says so,
 is `Err(InvalidInput)`. `parseIp` is the strict numeric parser under every text-taking call: exactly four
 decimal octets, no leading zero on a multi-digit part (C's `inet_addr` reads `010.0.0.1` as octal and `127.1`
 as a packed number — the CVE-2021-29922 shape). `inet_addr` is gone from the socket seam, so `connect(host:
-"010.0.0.1")`, which reached 8.0.0.1 before `0.9.375`, is now `Err(InvalidInput)`.
+"010.0.0.1")`, which reached 8.0.0.1 before `0.9.375`, is now `Err(InvalidInput)`. And `resolve` never hands the
+system resolver text **shaped like an address** that `parseIp` refused — a colon, or a last label that is a number
+(all digits, or `0x` and hex digits; one trailing `.` ignored), the WHATWG URL Standard's "ends in a number" — since
+the resolver would read it as one: until `0.9.1046` glibc's turned `127.1` into 127.0.0.1 and `010.0.0.1` into <!-- test: net_resolve_numeric -->
+8.0.0.1, and Windows' and glibc's both turned `127.0.0.1.` and `fe80::1%1` into addresses. Each is
+`Err(InvalidInput)`; a link-local scope is `SocketAddr.scopeId`.
 
 **Sockets and families (`std::net`).** A socket's family is its address's, for its whole life. The text forms
 (`TcpStream.connect`/`connectNonBlocking`, `TcpListener.bind`, `UdpSocket.bind`/`connect`) each have an address

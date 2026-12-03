@@ -547,7 +547,7 @@ for `<zone_id>` is intentionally omitted". Every library above that accepts a zo
      used"; WebTransport throws on one); a `Future` host. Today each answers `Other`, after the browser refuses.
    - The browser parses the text again, with WHATWG's parser. A strict URL reads the same there, except a host of
      digits that is not a dotted quad (`127.1`): WHATWG reads it as an address, `Url` as a name (RFC 3986 §3.2.2), and
-     std's own `resolve` disagrees with itself on it (KR-457).
+     `resolve` refuses it since `0.9.1046` (SPEC, *Names*), where glibc's resolver read it as 127.0.0.1 before.
 9. **IPv6 zones and IPvFuture. Recommended: a zone is refused** (`InvalidHost(at:)`, at the `%`): RFC 9844 took it
    back out of the URI syntax, and WHATWG omits it. Go, Zig, Boost, curl and Swift accept one, each written to 6874;
    .NET drops it. The scope stays on `SocketAddr.scopeId`, where `parseIp` already leaves it. *Option B: carry it*
@@ -602,34 +602,6 @@ random bytes find. **Design first.** The questions:
 - toolchain reach: clang's `-fsanitize=fuzzer` needs a clang with the libFuzzer runtime. Linux's and Homebrew's
   LLVM have one, and Apple's clang does not;
 - how a corpus and crashes are kept in a project.
-
-<a id="s1-resolve-numeric"></a>
-
-### `resolve` answers an address `parseIp` refuses (KR-457)
-
-**Filed 2026-12-03, found writing KR-204's brief.** `resolve(host:, port:)` (`lib/std/net/addr_os.kama`) answers a
-numeric host through `parseIp`, under its strict rules, and hands any other text to `getaddrinfo`
-(`kama_resolve_host`, `include/kama_os.h`). glibc's `getaddrinfo` then reads the text as `inet_aton` does, the rules
-`parseV4`'s comment refuses by name. A program printing `parseIp` and then `resolve` (port 80) for five hosts:
-
-| host | `parseIp` | `resolve` on Linux (glibc 2.43, `0.9.1035`) | `resolve` on Windows (`0.9.1045`) |
-|---|---|---|---|
-| `127.0.0.1` | 127.0.0.1 | 127.0.0.1 | 127.0.0.1 |
-| `127.1` | None | 127.0.0.1 | not found |
-| `010.0.0.1` | None | 8.0.0.1 | not found |
-| `0x7f.1` | None | 127.0.0.1 | not found |
-| `2130706433` | None | 127.0.0.1 | not found |
-
-`resolve` and `kama_resolve_host` are unchanged between those versions; macOS is unmeasured. One call holds two parsers
-that disagree, which is the CVE-2021-29922 class `parseV4` was made strict to close: a check that refuses 127.0.0.1 as
-an `IpAddr` passes `127.1` as a name, and `resolve` hands back 127.0.0.1. And the same program connects on Linux and
-fails on Windows. KR-204's `Url` keeps `127.1` as a host name, as RFC 3986 §3.2.2 says it is, so `resolve` is where it
-must not become an address.
-
-**The fix to decide.** Refuse with `InvalidInput` a host that the system would read as a number and `parseIp` does not:
-asked of the system itself (`getaddrinfo` with `AI_NUMERICHOST` succeeding where `parseIp` failed), or by kama's own
-rule (WHATWG's: a host whose last label is numeric is an IPv4 attempt). Unmeasured: what Go's and Rust's resolvers
-answer for these five.
 
 <a id="s1-float-parse"></a>
 

@@ -1,0 +1,35 @@
+// std::net — `resolve` never hands the system resolver text shaped like an address that `parseIp` refused. Before
+// 0.9.1046 it did, and the resolver read it as one: glibc's turned `127.1`, `0x7f.1` and `2130706433` into
+// 127.0.0.1 and `010.0.0.1` into octal 8.0.0.1, and Windows' and glibc's both turned `127.0.0.1.` and a `%zone`
+// into addresses. A check that refused 127.0.0.1 as an `IpAddr` then passed it as a name. Each is `InvalidInput`
+// now, on every platform; a name and a strict address still resolve. Twelve flags sum to 4095.
+import { core::print, std::net::SocketAddr, std::net::resolve, std::io::IoError, std::collections::DynamicArray };
+
+fn bool refused(const ref string host) {
+    return match (resolve(host: host, port: 80ui16)) {
+        case Ok(value: list): false;
+        case Err(error: e): match (e.kind()) { case InvalidInput: true; case _: false; };
+    };
+}
+
+fn bool resolves(const ref string host) {
+    return match (resolve(host: host, port: 80ui16)) { case Ok(value: list): list.length() >= 1; case Err(error: e): false; };
+}
+
+fn uint8 main() {
+    int32 r = 0;
+    if (refused(host: "127.1"))        { r = r + 1; }      // a packed IPv4
+    if (refused(host: "010.0.0.1"))    { r = r + 2; }      // octal
+    if (refused(host: "0x7f.1"))       { r = r + 4; }      // hex
+    if (refused(host: "2130706433"))   { r = r + 8; }      // one number
+    if (refused(host: "127.0.0.1."))   { r = r + 16; }     // a trailing dot
+    if (refused(host: "1.2.3.4.5"))    { r = r + 32; }     // too many parts: still a number last
+    if (refused(host: "a.0x"))         { r = r + 64; }     // `0x` alone is a number to WHATWG
+    if (refused(host: "fe80::1%1"))    { r = r + 128; }    // a zone: the scope is `SocketAddr.scopeId`
+    if (refused(host: "::1%1"))        { r = r + 256; }
+    if (resolves(host: "127.0.0.1"))   { r = r + 512; }    // strict text still answers, without a lookup
+    if (resolves(host: "::1"))         { r = r + 1024; }
+    if (resolves(host: "localhost"))   { r = r + 2048; }   // and a name still goes to the resolver
+    if (r != 4095) { print(s: "net_resolve_numeric flags=${r}, want 4095\n"); return 1; }
+    return 42;
+}

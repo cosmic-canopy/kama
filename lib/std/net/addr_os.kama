@@ -1,7 +1,7 @@
 file @compileFor(HOSTED);
 // Resolving a host name and looking up a network interface, which ask the operating system: hosted targets only
 // (KR-341). The address types themselves are addr.kama's, and build everywhere.
-import { IpAddr, SocketAddr, parseIp, std::io::IoError, std::io::lastError,
+import { IpAddr, SocketAddr, parseIp, std::io::IoError, std::io::IoErrorKind, std::io::lastError,
          std::collections::DynamicArray, std::collections::FixedArray };
 
 export { resolve, resolveOne, interfaceIndexOf };
@@ -24,13 +24,45 @@ unsafe fn Result<uint32, IoError> interfaceIndexOf(const ref string name) {
 // balancer's round-robin, and a caller trying them in order will have succeeded long before the sixteenth.
 comptime int32 RESOLVE_MAX = 16;
 
+// Is this text an ADDRESS by its shape, whatever `parseIp` made of it? A colon is never in a host name, and a
+// last label that is a number is never a top-level domain (RFC 3696 §2): all digits, or `0x` and hex digits, with
+// one trailing `.` ignored — the WHATWG URL Standard's "ends in a number", the test a browser makes before it reads
+// a host as IPv4. Text of that shape which `parseIp` refused is an address in a form kama does not read, and the
+// system resolver must not read it either: glibc's takes `127.1` as 127.0.0.1 and `010.0.0.1` as octal 8.0.0.1,
+// and Windows' and glibc's both take `127.0.0.1.` and a `%zone` — one call with two parsers that disagree.
+fn bool addressShaped(const ref string text) {
+    isize n = text.length();
+    isize i = 0;
+    while (i < n) {
+        if (text[i] == 58ui8) { return true; }                       // ':'
+        i = i + 1;
+    }
+    isize end = n;
+    if (end > 0 && text[end - 1] == 46ui8) { end = end - 1; }       // one trailing '.'
+    isize start = end;
+    while (start > 0 && text[start - 1] != 46ui8) { start = start - 1; }
+    if (start == end) { return false; }
+    bool hex = end - start >= 2 && text[start] == 48ui8 && (text[start + 1] == 120ui8 || text[start + 1] == 88ui8);
+    isize k = start;
+    if (hex) { k = start + 2; }
+    while (k < end) {
+        uint8 c = text[k];
+        bool digit = c >= 48ui8 && c <= 57ui8;
+        bool hexLetter = (c >= 97ui8 && c <= 102ui8) || (c >= 65ui8 && c <= 70ui8);
+        if (!digit && !(hex && hexLetter)) { return false; }
+        k = k + 1;
+    }
+    return true;
+}
+
 // Resolve a host NAME (or a numeric address) to every endpoint it names, IPv4 and IPv6, at `port`.
 //
 // The list comes back in the RESOLVER's order, which is already RFC 6724 destination-address selection —
 // try them in order and take the first that connects, which `TcpStream.connectHost` does. It is NOT
 // filtered: on macOS `localhost` is `::1` first, so a server listening on `127.0.0.1` alone is not the first
 // address here. A numeric host is answered without a lookup at all, through `parseIp` and therefore under
-// its strict rules; a name goes to the system resolver. A link-local answer carries its `scopeId`.
+// its strict rules; text shaped like an address that `parseIp` refuses is `InvalidInput` (`addressShaped`);
+// a name goes to the system resolver. A link-local answer carries its `scopeId`.
 //
 // ⚠️ It BLOCKS, possibly for seconds, and cannot be given a timeout — `getaddrinfo` takes none and the
 // asynchronous spellings are per-platform. Resolve on another isolate if the stall is not affordable.
@@ -44,6 +76,7 @@ unsafe fn Result<DynamicArray<SocketAddr>, IoError> resolve(const ref string hos
         }
         case None: { }
     };
+    if (addressShaped(text: host)) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
     FixedArray<int32> families = FixedArray.make(size: cast<isize>(RESOLVE_MAX));
     FixedArray<uint8> bytes = FixedArray.make(size: cast<isize>(RESOLVE_MAX * 16));
     FixedArray<uint32> scopes = FixedArray.make(size: cast<isize>(RESOLVE_MAX));
