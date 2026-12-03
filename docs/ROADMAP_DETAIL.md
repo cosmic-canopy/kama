@@ -4905,6 +4905,8 @@ Studio Enterprise 2022 17.14, the same SDK and LLVM 20.1.8. The probes are in th
     - The job lands with decision 4, since before it the concurrency fixtures cannot build.
     - **Recommended.**
 
+**Ruled 2026-12-03: all ten as recommended.**
+
 **Build order, once ruled:** decision 4 (both ABIs, on the existing legs), then 1, 2, 5 and 6 with the refusal
 lifted, then 3, 7, 8 and 9, then 10. **Size: L.**
 
@@ -5016,6 +5018,31 @@ certification) are the engine's, in its own private platform package if they nee
 
 **Order:** KR-462 first, since this target sits on its ABI. Then decisions 2–5 as public hooks, with the PC GDK
 target as their test (decision 6). The private package itself is the engine's owner's to write. **Size: L.**
+
+**Ruled 2026-12-03: decisions 1–6 as recommended**, after the maintainer asked for the production answer and the
+split. The production answer is Rust's and Godot's.
+- Rust's tier policy counts "non-disclosure requirements" among the "onerous legal/licensing terms" an in-tree target
+  may not impose. Each console target it carries says it is "not derived from nor used with any official … SDK".
+- Godot's console "export templates … can only be shared privately with approved developers".
+
+The split:
+- **kama, public:** the target, its flags, the capability flags and the hooks.
+- **The private platform package:** the language's console port (toolchain, runtime arm, std arms, packaging and
+  run).
+- **kyoten and its own private module:** graphics, input, audio and platform services.
+
+The app lifecycle's mechanism (std::app learning the console suspended it) is the package's. What a game does on
+suspend is kyoten's.
+
+**Decision 7:** the leg is the maintainer's Xbox Series X, activated as a devkit once in ID@Xbox. The 2026-12-02 post
+lets a member "activate a retail XBOX console as a devkit", so no separate devkit hardware is needed.
+
+**Distribution needs no change to kama.** The private package is a private git repository named as a git dependency
+(`{ "git": "git@github.com:<owner>/kama-xbox.git", "version": "^0.1.0" }`). kama fetches it with the system `git`,
+which hands the URL on untouched, so the developer's own git credentials decide access. This is the model of Cargo's
+git dependencies and Go's private modules. The public registry never lists it.
+- Read from the code, not yet tried against a private repository; that is a first step of the build.
+- The build also refuses `x86_64-xbox-msvc` by name when no package supplies it.
 
 <a id="s5-stack-bound"></a>
 
