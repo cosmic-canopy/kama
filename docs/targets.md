@@ -62,6 +62,10 @@ kama build firmware.kama --target thumbv7em-none-eabihf --cc "arm-none-eabi-gcc"
 kama build app.kama      --target riscv64-linux-musl
 ```
 
+Exact means all three parts. A triple on the host's own arch and OS with another ABI (`x86_64-linux-musl` on a glibc
+Linux) is a cross build, so it goes to zig or the `cc` you name, never to the host's compiler, which would build the
+host's ABI under the name you asked for.
+
 Four components are `<arch>-<vendor>-<os>-<abi>`, and the vendor is dropped. The three-part spelling clang
 and gcc often use puts a vendor in the middle (`aarch64-apple-darwin`, `x86_64-w64-mingw32`), and kama
 refuses it rather than misreading it: a middle `apple`, `pc`, `unknown` or `w64` is an error naming kama's
@@ -1723,8 +1727,9 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
 - **anything → macOS**: needs the macOS SDK, which Apple's licence keeps on Apple hardware. Practical
   answer: build macOS artifacts on a Mac (or a Mac CI runner).
 - **→ Windows**: the runtime links statically, so the `.exe` is distributable as-is — see
-  [Runtime linkage](#runtime-linkage). `WINDOWS` targets the **mingw-w64** ABI (`-gnu`), which zig covers. An MSVC-ABI build
-  (`x86_64-windows-msvc`) needs the MSVC headers and libraries, so build it on Windows.
+  [Runtime linkage](#runtime-linkage). `WINDOWS` targets the **mingw-w64** ABI (`-gnu`), which zig covers. The MSVC ABI
+  (`x86_64-windows-msvc`) is not a target yet, and kama refuses it by name: the runtime and the link are mingw's
+  (KR-462 in the roadmap).
 - **→ wasm**: uses Emscripten (`emcc`), not zig — it emits an `.html` + `.js` + `.wasm` harness, and
   `$EMCC` or `--cc` overrides which `emcc`. `kama run` runs the page in a browser
   ([§ `kama run` in a browser](#kama-run-in-a-browser)). Builds pass **`-msimd128`** (both debug and release, so the

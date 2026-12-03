@@ -4764,22 +4764,6 @@ the watchOS SDK and a CPU kama does not build for. What a brief has to settle, n
   project kama writes (decision 8), signed per target (decision 9).
 - *The leg.* A watchOS simulator, beside the iOS one.
 
-<a id="s5-msvc-silent"></a>
-
-### `--target x86_64-windows-msvc` builds the mingw ABI without a word (KR-461)
-
-**Filed 2026-12-03 on `0.9.1047`, from the Windows box (msys2 UCRT64, no Visual Studio).** A two-line program built
-with `--target x86_64-windows-msvc` and `--cc "echo CC:"` prints a command identical, byte for byte, to the host build's:
-no target flag, mingw's `-Wl,--stack,8388608` and import libraries. Built for real, the default route and `--cc clang`
-each say "built", and the executable carries mingw-w64's runtime strings and GCC 16.2's. targets.md says "An MSVC-ABI
-build (`x86_64-windows-msvc`) needs the MSVC headers and libraries, so build it on Windows", so a reader expects the
-ABI they named. They get the other one, and the reason to name it, linking a library Visual Studio built, fails at
-the link instead. `aarch64-windows-msvc` is refused correctly on the default route (no toolchain); with an explicit
-`--cc` kama trusts the compiler it was handed, as it does for every target.
-
-**The fix:** refuse an `msvc` ABI by name, pointing at KR-462, until that row makes it a target. Correct the
-targets.md sentence in the same commit.
-
 <a id="s5-windows-msvc"></a>
 
 ### A Windows target on the MSVC ABI (KR-462)
@@ -4790,7 +4774,8 @@ and which a console built on Windows requires (KR-463). It is language reach, no
 Windows links what that platform's libraries were built with.
 
 What is there: the driver names an `msvc` ABI only when kama itself was compiled by MSVC (`hostTarget()`), and
-`kama_runtime.h` has two `_MSC_VER` branches. Nothing builds, links or tests the target (KR-461). clang reaches it as
+`kama_runtime.h` has two `_MSC_VER` branches. Nothing builds, links or tests the target, and since `0.9.1050` a triple
+naming the ABI is refused by name (before that it built mingw's ABI under the name, without a word). clang reaches it as
 `--target=x86_64-pc-windows-msvc` with `lld-link`, given Visual Studio's headers and libraries (or as `clang-cl`).
 
 **A brief first:**

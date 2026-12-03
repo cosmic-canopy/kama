@@ -629,11 +629,43 @@ vendorRefused aarch64-linux-android aarch64-linux-android29 "$FIXTURE" --target 
 sed 's/"MAC": { "triple": "aarch64-apple-darwin" }/"QUEST": { "triple": "x86_64-linux-android" }/' "$vt/kama.json" > "$tmp/vq.json"
 mkdir -p "$tmp/vq"; mv "$tmp/vq.json" "$tmp/vq/kama.json"; cp -r "$vt/src" "$tmp/vq/src"
 vendorRefused "x86_64-linux-android (in kama.json)" x86_64-linux-android29 "$tmp/vq/kama.json" --target QUEST
+# The MSVC ABI is refused by name until it is a target (KR-462): the runtime and the link tail are mingw's, so the
+# build it got was a mingw one under the name the user asked for (KR-461).
+vendorRefused x86_64-windows-msvc  x86_64-windows-gnu  "$FIXTURE" --target x86_64-windows-msvc
+vendorRefused aarch64-windows-msvc aarch64-windows-gnu "$FIXTURE" --target aarch64-windows-msvc
+sed 's/"MAC": { "triple": "aarch64-apple-darwin" }/"WIN": { "triple": "x86_64-windows-msvc" }/' "$vt/kama.json" > "$tmp/vm.json"
+mkdir -p "$tmp/vm"; mv "$tmp/vm.json" "$tmp/vm/kama.json"; cp -r "$vt/src" "$tmp/vm/src"
+vendorRefused "x86_64-windows-msvc (in kama.json)" x86_64-windows-gnu "$tmp/vm/kama.json" --target WIN
 # kama's own spelling derives OS_MACOS, and a four-part triple drops its vendor, as it always has.
 for t in aarch64-macos-none aarch64-apple-macos-none; do
     "$KAMA" transpile "$vt/src/app.kama" --target "$t" -o "$tmp/vt.c" >"$tmp/vt.out" 2>&1 || {
         echo "check-target: FAIL — --target $t did not derive OS_MACOS:" >&2; sed 's/^/    /' "$tmp/vt.out" >&2; exit 1; }
 done
+
+# 8c. A TRIPLE'S ABI IS PART OF THE TARGET (KR-461). Crossing compared arch and OS only, so the host's own arch and OS
+#     with another ABI got the host's command, no -target and the host's libraries: `x86_64-linux-musl` built a glibc
+#     binary on a glibc host, and `x86_64-windows-gnullvm` a mingw one under msys2, each without a word. The host's
+#     triple is the one kama builds with no -target (probed, as the cross arch above is); the same arch and OS with
+#     any other ABI is a cross build.
+HOST_TRIPLE=
+for _t in x86_64-linux-gnu aarch64-linux-gnu x86_64-linux-musl aarch64-linux-musl \
+          x86_64-windows-gnu aarch64-windows-gnu aarch64-macos-none x86_64-macos-none; do
+    _l=$(tryline hostprobe build "$FIXTURE" --target "$_t" --cc "echo zig cc" -o "$tmp/hp")
+    case "$_l" in *"zig cc "*) printf '%s' "$_l" | grep -qF -- "-target " || { HOST_TRIPLE=$_t; break; } ;; esac
+done
+[ -n "$HOST_TRIPLE" ] || { echo "check-target: could not find the triple this kama builds as the host's" >&2; exit 1; }
+case "$HOST_TRIPLE" in
+    *-linux-gnu)  OTHER_ABI="${HOST_TRIPLE%-gnu}-musl" ;;
+    *-linux-musl) OTHER_ABI="${HOST_TRIPLE%-musl}-gnu" ;;
+    *-windows-gnu) OTHER_ABI="${HOST_TRIPLE%-gnu}-gnullvm" ;;
+    *)            OTHER_ABI="${HOST_TRIPLE%-none}-gnu" ;;
+esac
+abiline=$(tryline abi build "$FIXTURE" --target "$OTHER_ABI" --cc "echo zig cc" -o "$tmp/ab")
+if ! printf '%s' "$abiline" | grep -qF -- "-target $OTHER_ABI"; then
+    echo "check-target: FAIL — $OTHER_ABI, the host's ($HOST_TRIPLE) arch and OS with another ABI, was not handed -target" >&2
+    why abi
+    exit 1
+fi
 
 # 9. TARGET SPECS — a target declared in kama.json carries its own toolchain, so a team shares one
 #    checked-in cross setup instead of each developer remembering flags.

@@ -2901,8 +2901,10 @@ static const TargetSpec& hostTarget()
         t.abi = "msvc";
 #elif defined(__APPLE__)
         t.abi = "none";                          // Darwin has no separate ABI field in practice
+#elif defined(__linux__) && !defined(__GLIBC__) && !defined(__ANDROID__)
+        t.abi = "musl";                          // the libc this kama was built against, as rustc's host triple is
 #else
-        t.abi = "gnu";                           // glibc/mingw; a musl host spells its triple explicitly
+        t.abi = "gnu";                           // glibc/mingw
 #endif
         return t;
     }();
@@ -2965,6 +2967,13 @@ static bool parseTriple(const std::string& s, TargetSpec& out, std::string& err)
     else if (parts.size() == 3) { out.arch = parts[0]; out.os = parts[1]; out.abi = parts[2]; }
     else if (parts.size() == 4) { out.arch = parts[0]; out.os = parts[2]; out.abi = parts[3]; }  // drop vendor
     else { err = "target triple '" + s + "' must be <arch>-<os>[-<abi>] (2 to 4 components)"; return false; }
+    // The MSVC ABI is not a target yet: the runtime threads through winpthreads and the link tail speaks GNU ld, so a
+    // build for it was mingw's under another name (KR-461). Refused whatever `--cc` says, until KR-462 makes it one.
+    if (out.abi == "msvc") {
+        err = "target triple '" + s + "': the MSVC ABI is not a kama target yet (KR-462); kama's Windows target is "
+              "mingw-w64 — write `" + out.arch + "-windows-gnu`";
+        return false;
+    }
     // Android's API level is the abi's suffix (`aarch64-linux-android29`), the one spelling clang takes: the NDK's
     // own headers refuse an unversioned triple ("Unversioned target triples are not supported!"), so kama does first.
     if (out.isAndroid() && (out.abi.size() == 7 || out.abi.find_first_not_of("0123456789", 7) != std::string::npos)) {
@@ -18121,11 +18130,14 @@ static int kamaMain(int argc, char** argv)
         // the host's own arch (`-ffreestanding -nostdlib -c`, stopping at an object) is something the
         // host clang does perfectly well — which is what has always made bare-metal builds
         // triple-agnostic, and `--no-heap --target embedded` regressed when this was got wrong.
-        // Android always crosses: its libc is bionic, so even `x86_64-linux-android29` on an x86_64 Linux host needs
-        // the NDK's clang handed the triple (the abi is otherwise not compared: a musl triple keeps the host's rule).
+        // A hosted target's ABI is part of what the host compiler builds, so a different one crosses too: the host's
+        // clang, handed no triple, makes the host's ABI whatever the triple said. `x86_64-linux-musl` on a glibc host
+        // built a glibc binary, and `x86_64-windows-gnullvm` on msys2 a mingw one, both without a word (KR-461), while a
+        // triple is exact (targets.md). Android is the same rule: its libc is bionic, so `x86_64-linux-android29` on an
+        // x86_64 Linux host needs the NDK's clang handed the triple. A freestanding target keeps the host's rule.
         const bool crossing = !wasm
             && (g_target.arch != hostTarget().arch || g_target.isAndroid()
-                || (g_target.hosted() && g_target.os != hostTarget().os));
+                || (g_target.hosted() && (g_target.os != hostTarget().os || g_target.abi != hostTarget().abi)));
 
         // Does this compiler take the triple as a FLAG? Two shapes, needing opposite treatment:
         //   * multi-target driver — `clang`, `zig cc` — one binary for every target, `-target <triple>`.
