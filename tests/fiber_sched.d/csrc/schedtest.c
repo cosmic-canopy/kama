@@ -884,12 +884,11 @@ int fiber_sched_selftest(void) {
     chanEnd(chA, 0, 1); chanEnd(chB, 1, 1);
 
     chR = chanOf(1);
-    pthread_t rs;
-    CHECK(240, pthread_create(&rs, NULL, chanRemoteSender, NULL) == 0);
+    kama_isolate_t rs = kama_isolate_spawn(chanRemoteSender, NULL);   // another thread, through kama's own seam
     kama_sched_detach(kama_sched_spawn(chanRemoteWaiter, 0, 0));
     kama_sched_detach(kama_sched_spawn(chanTicker, 0, 0));
     kama_sched_run();
-    pthread_join(rs, NULL);
+    kama_isolate_join(rs);
     CHECK(24, remoteGot == 24 && chanTicks > 0);
     chanEnd(chR, 1, 1);
 
@@ -916,11 +915,10 @@ int fiber_sched_selftest(void) {
     chanEnd(chC, 0, 1);
 
     chS = chanOf(1);
-    pthread_t se;
-    CHECK(280, pthread_create(&se, NULL, chanSlowEater, NULL) == 0);
+    kama_isolate_t se = kama_isolate_spawn(chanSlowEater, NULL);
     kama_sched_detach(kama_sched_spawn(chanStuffer, 0, 0));
     kama_sched_run();
-    pthread_join(se, NULL);
+    kama_isolate_join(se);
     CHECK(28, stuffed >= 3 && undelivered);
     chanEnd(chS, 1, 0);
 

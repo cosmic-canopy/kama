@@ -98,7 +98,7 @@ HDR=$(awk '
 # DEFENSIVE names (LocalAlloc, SetEntriesInAclW, … — Win32 calls that always allocate and that no header
 # calls yet, KR-92): they are exempt from the stale half by construction, since their point is to be listed
 # BEFORE a header reaches them. tools/check-header-scan.sh proves a defensive name is enough.
-for n in getaddrinfo GetEnvironmentStringsW opendir pthread_create CreateThread CreateProcessW; do
+for n in getaddrinfo GetEnvironmentStringsW opendir pthread_create _beginthreadex CreateThread CreateProcessW; do
     reached=$(printf '%s\n' "$HDR" | grep -cE "(^|[^A-Za-z0-9_.>])$n[[:space:]]*\(" || true)
     known=$(printf '%s\n' "$FOREIGN" | grep -cx "$n" || true)
     if [ "$reached" -gt 0 ] && [ "$known" -eq 0 ]; then

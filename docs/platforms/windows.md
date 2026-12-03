@@ -394,8 +394,14 @@ Worth knowing before debugging, because each of these produced a confident wrong
   machine. The binary then dies at process start with `STATUS_DLL_NOT_FOUND` (`0xC0000135`), before
   `main`, so no build-time check and no `try` catches it. `-Wl,-Bstatic -lfoo -Wl,-Bdynamic` pins one
   library without the blast radius of a blanket `-static` (which would also re-bind `-lglfw3` and
-  break `--webgpu`). This is what `kama build` now does for its own runtime; `docs/targets.md`
-  § *Runtime linkage* is the user-facing half.
+  break `--webgpu`). `kama build` did that for winpthreads until `0.9.1052`, when isolates, the job pool
+  and channels moved onto Win32's own threads and locks and the library went; the C++ runtime's tail
+  (`-static-libgcc -Wl,-Bstatic`) is the same lesson. `docs/targets.md` § *Runtime linkage* is the
+  user-facing half.
+- **winpthreads committed a thread's whole stack.** Through `0.9.1051` an isolate started through
+  winpthreads with its 8 MiB stated stack, and Windows took the size as what to commit, not reserve: 64
+  idle isolates held 514.6 MB of private memory. `_beginthreadex` with
+  `STACK_SIZE_PARAM_IS_A_RESERVATION` (kama_isolate.h) reserves it instead, and the same 64 hold 4.4 MB.
 - **There is no AddressSanitizer, and no sanitizer runtime of any kind.** mingw-w64's `compiler-rt`
   package ships `builtins`, `profile`, and the three `fuzzer` archives — measured with `pacman -Fl`,
   asan files: **0** on all three of ucrt64 / mingw64 / clangarm64. It is not a package you forgot: the

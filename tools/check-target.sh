@@ -128,31 +128,26 @@ want   LINUX   -Wl,--gc-sections "GNU ld/lld spell section GC --gc-sections"
 want   WINDOWS -Wl,--gc-sections "a mingw target links with a GNU-style linker"
 
 # 2b. RUNTIME LINKAGE — a Windows program must not depend on a runtime DLL it cannot ship.
-#     mingw-w64 installs BOTH libpthread.a and libpthread.dll.a and the linker prefers the import library,
-#     so a bare `-lpthread` bound libwinpthread-1.dll out of the msys2 tree. Measured before this was
-#     written: tests/isolate_basic.kama built on Windows imported it and exited 0xC0000135
-#     (STATUS_DLL_NOT_FOUND) from a plain PowerShell — on the very machine that built it.
-#
-#     Only ONE library is wrapped, not a blanket `-static`: the rule is "link non-system runtime
-#     statically, system components dynamically", and libraries the USER names (--link, --webgpu) stay
-#     their choice. A blanket -static would also re-bind -lglfw3 and break --webgpu, whose libwgpu_native.a
-#     needs -lntdll/-luserenv/-lbcrypt that this tail never emits.
+#     Windows' threads, locks and condvars are Win32's own (KR-462 decision 4, 0.9.1052), so a threaded
+#     Windows program links no thread library at all. Through 0.9.1051 they were mingw's winpthreads, and a
+#     bare `-lpthread` bound libwinpthread-1.dll out of the msys2 tree (mingw-w64 installs libpthread.dll.a
+#     beside libpthread.a and the linker prefers the import library): tests/isolate_basic.kama built on
+#     Windows exited 0xC0000135 (STATUS_DLL_NOT_FOUND) from a plain PowerShell, on the machine that built it.
+#     A `-lpthread` coming back, static or not, is the winpthreads seam coming back.
 THREADED="$ROOT/tests/isolate_basic.kama"
 if [ ! -f "$THREADED" ]; then echo "check-target: missing $THREADED" >&2; exit 1; fi
 
-want   WINDOWS "-Wl,-Bstatic -lpthread -Wl,-Bdynamic" \
-       "a Windows program must not need libwinpthread-1.dll to start" "$THREADED"
-#     ...and the wrapper closes, or -lws2_32 and the target's own ldflags below it change meaning.
-want   WINDOWS "-Wl,-Bdynamic" "the static wrapper must restore the linker default" "$THREADED"
-#     Keyed on the TARGET: -static on Linux would statically link glibc, which is not the intent, and on
+want   WINDOWS "-lws2_32"     "the threaded Windows line is assembled (an empty one passes every reject below)" "$THREADED"
+reject WINDOWS "-lpthread"    "a Windows program threads on Win32 and links no pthread library" "$THREADED"
+reject WINDOWS "-Wl,-Bstatic" "a C-only Windows program has no non-system runtime to make static" "$THREADED"
+#     Keyed on the TARGET: Linux links its pthreads (and -static there would statically link glibc), and on
 #     macOS pthreads live in libc so there is nothing to choose. This is the half that fails if someone
 #     "fixes" it with a host #ifdef.
 want   LINUX   " -lpthread " "Linux links pthreads dynamically, as it should" "$THREADED"
 reject LINUX   "-Wl,-Bstatic" "static linkage on Linux would swallow glibc" "$THREADED"
 reject MACOS   "-Wl,-Bstatic" "macOS pthreads live in libc — nothing to link statically" "$THREADED"
-#     Pay-for-what-you-use survives: a program that never touches the isolate seam links no pthread at
-#     all, so it gets no wrapper either.
-reject WINDOWS "-Wl,-Bstatic" "a non-threaded program links no pthread to make static"
+#     Pay-for-what-you-use survives: a program that never touches the isolate seam links no pthread.
+reject LINUX   "-lpthread" "a non-threaded program links no pthread"
 
 # 2b-ii. THE C++ RUNTIME, the same rule reached through a C++ `csources` entry. Measured verifying KR-71 on
 #     the Windows box: tests/csources_cxx.d built there imported libstdc++-6.dll and libgcc_s_seh-1.dll from
@@ -200,41 +195,55 @@ want   WASM "PROXY_TO_PTHREAD" "…and main on a worker, so it may block on join
 reject WASM "-pthread"        "importing Atomic creates no thread" "$ATOMIC_ONLY"
 reject WASM "PROXY_TO_PTHREAD" "importing Atomic must not move main to a worker" "$ATOMIC_ONLY"
 
-#     The opt-IN to the DLL, both spellings. `--shared` was already taken (it picks the OUTPUT kind), so
-#     this is its own switch — and it has to be a real one, because the target's `ldflags` escape hatch
-#     cannot cleanly UNDO a -Bstatic the driver already emitted.
+#     The opt-IN to the dynamic runtime, both spellings. `--shared` was already taken (it picks the OUTPUT
+#     kind), so this is its own switch — and it has to be a real one, because the target's `ldflags` escape
+#     hatch cannot cleanly UNDO a -Bstatic the driver already emitted. On Windows it now decides only the
+#     C++ runtime (2b-ii): a threaded C program links no pthread either way.
 dynline=$(tryline dynrt build --release --cc "echo" "$THREADED" --target WINDOWS --dynamic-runtime -o "$tmp/dyn")
+if ! printf '%s' "$dynline" | grep -qF -- "-lws2_32"; then
+    echo "check-target: FAIL — --dynamic-runtime produced no Windows link line to judge" >&2
+    why dynrt; exit 1
+fi
 if printf '%s' "$dynline" | grep -qF -- "-Wl,-Bstatic"; then
     echo "check-target: FAIL — --dynamic-runtime still linked the runtime statically" >&2
     why dynrt; exit 1
 fi
-if ! printf '%s' "$dynline" | grep -qF -- " -lpthread "; then
-    echo "check-target: FAIL — --dynamic-runtime dropped -lpthread entirely" >&2
+if printf '%s' "$dynline" | grep -qF -- "-lpthread"; then
+    echo "check-target: FAIL — --dynamic-runtime linked a pthread library into a Windows program, which threads on Win32" >&2
     why dynrt; exit 1
 fi
 
 #     The same choice per-project, as a target property in kama.json — it belongs beside cc/sysroot/cflags
 #     rather than in a select group, because linkage is a toolchain fact and `@compileFor` has no business
 #     branching on it. (A RUNTIME select group would also collide with OUTPUT=STATIC: the flag namespace
-#     is flat.)
-rt="$tmp/rt"; mkdir -p "$rt/src"
+#     is flat.) What it decides on Windows is the C++ runtime, so both spellings are judged on the C++
+#     fixture, where the default links it statically (2b-ii).
+cxxdyn=$("$KAMA" build --release --cc "echo" --cxx "echo" "$CXXFIXTURE" --target WINDOWS --dynamic-runtime -o "$tmp/out" 2>/dev/null || true)
+if ! printf '%s' "$cxxdyn" | grep -qF -- "-lws2_32" || printf '%s' "$cxxdyn" | grep -qF -- "-static-libgcc"; then
+    echo "check-target: FAIL — --dynamic-runtime did not keep a Windows C++ build's runtime dynamic" >&2
+    printf '%s\n' "$cxxdyn" | sed 's/^/    /' >&2
+    exit 1
+fi
+rt="$tmp/rt"; mkdir -p "$rt"
+cp -r "$ROOT/tests/csources_cxx.d/src" "$ROOT/tests/csources_cxx.d/csrc" "$rt/"
 cat > "$rt/kama.json" <<'JSON'
-{ "name": "rtdemo", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama",
+{ "name": "rtdemo", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+  "csources": ["csrc/count.c", "csrc/count.cpp"],
   "select": { "TARGET": { "WINDOWS": { "runtime": "dynamic" } } },
   "modules": { ".": { "visibility": "internal" } } }
 JSON
-cp "$THREADED" "$rt/src/app.kama"
-rtline=$("$KAMA" build --release --cc "echo" "$rt/kama.json" --target WINDOWS -o "$rt/app" 2>/dev/null || true)
-if printf '%s' "$rtline" | grep -qF -- "-Wl,-Bstatic"; then
+rtline=$("$KAMA" build --release --cc "echo" --cxx "echo" "$rt/kama.json" --target WINDOWS -o "$rt/app" 2>/dev/null || true)
+if ! printf '%s' "$rtline" | grep -qF -- "-lws2_32" || printf '%s' "$rtline" | grep -qF -- "-static-libgcc"; then
     echo "check-target: FAIL — a target's \"runtime\": \"dynamic\" did not reach the link tail" >&2
     printf '%s\n' "$rtline" | sed 's/^/    /' >&2
     exit 1
 fi
 #     A typo must not read as "not dynamic" and silently hand back the default it was trying to change.
-printf '%s\n' '{ "name": "rtdemo", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama",
+printf '%s\n' '{ "name": "rtdemo", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+  "csources": ["csrc/count.c", "csrc/count.cpp"],
   "modules": { ".": { "visibility": "internal" } },
   "select": { "TARGET": { "WINDOWS": { "runtime": "shared" } } } }' > "$rt/kama.json"
-if "$KAMA" build --release --cc "echo" "$rt/kama.json" --target WINDOWS -o "$rt/app" >/dev/null 2>"$rt/err"; then
+if "$KAMA" build --release --cc "echo" --cxx "echo" "$rt/kama.json" --target WINDOWS -o "$rt/app" >/dev/null 2>"$rt/err"; then
     echo "check-target: FAIL — an unknown \"runtime\" value was accepted" >&2
     exit 1
 fi

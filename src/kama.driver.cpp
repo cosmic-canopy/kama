@@ -2792,8 +2792,9 @@ struct TargetSpec {
     std::string cc, ar, sysroot;                 // toolchain override (empty -> the default resolution)
     // How the language's OWN runtime is linked: "" (unset -> the target's default) | "static" | "dynamic".
     // A toolchain property, which is why it lives here beside cc/ar/sysroot rather than in a select group —
-    // Rust's model. Only Windows has a default worth overriding today (see the -lpthread arm of the link
-    // tail); elsewhere libc IS the system, so there is no non-system runtime to make a choice about.
+    // Rust's model. Only Windows and Android have a default worth overriding today: the C++ runtime a C++
+    // `csources` entry brings (see that arm of the link tail); elsewhere libc IS the system, so there is no
+    // non-system runtime to make a choice about.
     std::string runtime;
     // Which Windows SUBSYSTEM the PE declares: "" (unset -> "console") | "console" | "windows".
     // A GUI program linked console-subsystem gets a stray console window Windows opens for it, on top of
@@ -2967,8 +2968,8 @@ static bool parseTriple(const std::string& s, TargetSpec& out, std::string& err)
     else if (parts.size() == 3) { out.arch = parts[0]; out.os = parts[1]; out.abi = parts[2]; }
     else if (parts.size() == 4) { out.arch = parts[0]; out.os = parts[2]; out.abi = parts[3]; }  // drop vendor
     else { err = "target triple '" + s + "' must be <arch>-<os>[-<abi>] (2 to 4 components)"; return false; }
-    // The MSVC ABI is not a target yet: the runtime threads through winpthreads and the link tail speaks GNU ld, so a
-    // build for it was mingw's under another name (KR-461). Refused whatever `--cc` says, until KR-462 makes it one.
+    // The MSVC ABI is not a target yet: the link tail speaks GNU ld and nothing finds Visual Studio, so a build for it
+    // was mingw's under another name (KR-461). Refused whatever `--cc` says, until KR-462 makes it one.
     if (out.abi == "msvc") {
         err = "target triple '" + s + "': the MSVC ABI is not a kama target yet (KR-462); kama's Windows target is "
               "mingw-w64 — write `" + out.arch + "-windows-gnu`";
@@ -19005,27 +19006,12 @@ static int kamaMain(int argc, char** argv)
                 if (emCompileTimeSetting(e.key)) cmd << emSettingArg(e.key, e.value) << " ";
         if (needsPthread && wasm) cmd << "-pthread ";
         else if (needsPthread && !stopsAtObject) {
-            if (g_target.isWindows() && g_target.runtime != "dynamic") {
-                // mingw-w64 installs BOTH libpthread.a and libpthread.dll.a, and the linker prefers the
-                // IMPORT LIBRARY — so a bare `-lpthread` binds libwinpthread-1.dll out of the msys2 tree
-                // and the program dies at process start with STATUS_DLL_NOT_FOUND (0xC0000135) anywhere
-                // that DLL is absent. That is *every* machine including the one that built it, unless the
-                // launcher happens to be an msys2 shell. Measured, not reasoned: tests/isolate_basic.kama
-                // built here imported libwinpthread-1.dll and exited 0xC0000135 from PowerShell.
-                //
-                // `-Bstatic` around this ONE library, not a blanket `-static`, because the rule is "link
-                // non-system runtime statically, system components dynamically" — and the libraries a user
-                // names (`--link`, `--webgpu`) are their choice, not ours. Go and Rust draw the same line.
-                // A blanket -static would also silently re-bind -lglfw3 and break --webgpu outright:
-                // libwgpu_native.a needs -lntdll/-luserenv/-lbcrypt, which this tail never emits.
-                //
-                // -Bdynamic restores the linker default so nothing downstream (-lws2_32, the target's own
-                // ldflags) changes meaning. Opt back into the DLL with --dynamic-runtime or a target's
-                // "runtime": "dynamic" — see docs/targets.md.
-                link << "-Wl,-Bstatic -lpthread -Wl,-Bdynamic ";
-            } else if (!g_target.isAndroid()) {         // bionic keeps pthreads in libc, and the NDK has no libpthread
-                link << "-lpthread ";
-            }
+            // Windows links no thread library: its threads, locks and condvars are Win32's own, on both ABIs (KR-462
+            // decision 4, `0.9.1052`). Through `0.9.1051` they were mingw's winpthreads, linked as
+            // `-Wl,-Bstatic -lpthread -Wl,-Bdynamic` since a bare `-lpthread` bound libwinpthread-1.dll from the msys2
+            // tree, and a program died with STATUS_DLL_NOT_FOUND on any machine without it. Bionic keeps pthreads in
+            // libc, and the NDK has no libpthread.
+            if (!g_target.isWindows() && !g_target.isAndroid()) link << "-lpthread ";
             // (KAMA_PARFOR_WORKERS lived here — a build-time pin for parallel_for's worker count, back
             // when that count had no spelling in the source. `chunks:` is mandatory now, so the override
             // had nothing left to override: a knob that silently loses to every call site is worse than
@@ -19049,11 +19035,11 @@ static int kamaMain(int argc, char** argv)
         // GetTokenInformation, Set/GetKernelObjectSecurity — which live in advapi32.dll. Both toolchains link it
         // by default today; said anyway, like shell32, so the rule does not rest on a default.
         if (!wasm && !stopsAtObject && g_target.isWindows()) link << "-ladvapi32 ";
-        // The C++ RUNTIME, by the same rule as -lpthread above: link non-system runtime statically, so a
-        // binary depends only on what the target OS already has. Measured on the Windows box verifying
+        // The C++ RUNTIME: link non-system runtime statically, so a binary depends only on what the target OS
+        // already has (the rule winpthreads followed while kama linked it). Measured on the Windows box verifying
         // KR-71: tests/csources_cxx.d built here imported libstdc++-6.dll AND libgcc_s_seh-1.dll out of
         // the msys2 tree and exited 0xC0000135 (STATUS_DLL_NOT_FOUND) from a plain PowerShell — the exact
-        // failure the pthread wrapper exists to prevent, reached through a C++ `csources` entry instead.
+        // failure the pthread wrapper existed to prevent, reached through a C++ `csources` entry instead.
         //
         // ⚠️ `-static-libstdc++` is NOT the fix, and measuring is the only way to see why: it makes
         // libstdc++ static, and mingw's static libstdc++ then needs winpthread, which the C++ DRIVER
@@ -19064,8 +19050,7 @@ static int kamaMain(int argc, char** argv)
         // covers libgcc_s_seh-1.dll, which the wrapper cannot reach because the driver spells it `-lgcc_s`.
         //
         // Not a blanket `-static`: this sits at the END of the link, so the libraries a USER names
-        // (--link, --webgpu) are already bound and keep their dynamic linkage. Same line the pthread rule
-        // draws. Measured clean on both clang++ and g++ (no non-system DLL imports; the program still runs).
+        // (--link, --webgpu) are already bound and keep their dynamic linkage. Measured clean on both clang++ and g++ (no non-system DLL imports; the program still runs).
         if (!wasm && !stopsAtObject && g_target.isWindows() && cxxLinks && g_target.runtime != "dynamic")
             link << "-static-libgcc -Wl,-Bstatic ";
         // Android, by the same rule: the NDK's clang++ links libc++_shared.so, which no device carries ("library

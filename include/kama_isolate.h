@@ -17,17 +17,39 @@
 static inline int kama_parfor_workers(void) { return 1; }
 #else
 
+// Windows threads are Win32's own on both ABIs (KR-462 decision 4), as Rust's std, Go and libuv start theirs: winpthreads
+// is mingw's alone, so the MSVC ABI has none, and on mingw it committed an isolate's whole stated stack (64 idle isolates
+// held 514.6 MB of private memory, and 4.4 MB once the size is a reservation). `_beginthreadex` is the CRT's start,
+// which Microsoft names for a thread that calls the CRT.
+#if defined(_WIN32)
+#include <process.h>       /* _beginthreadex */
+#else
 #include <pthread.h>
-#include <limits.h>        /* PTHREAD_STACK_MIN */
+#endif
+#include <limits.h>        /* PTHREAD_STACK_MIN, UINT_MAX */
 #include "kama_runtime.h"   /* kama_panic, kama_string_lit */
-#include "kama_fiber.h"     /* the stack-overflow handler an isolate's thread arms as it starts */
+#include "kama_fiber.h"     /* the stack-overflow handler an isolate's thread arms as it starts; on Windows, CloseHandle */
+
+#if defined(_WIN32)
+// Declared rather than included, as below: <windows.h> belongs to kama_os.h. It matches its <windows.h> declaration.
+__declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void* handle, unsigned long ms);
+// Start `run(arg)` on a new thread whose stack RESERVES `stack` bytes (STACK_SIZE_PARAM_IS_A_RESERVATION): without the
+// flag the size is what the thread commits up front. The thread's handle, or NULL when it could not start.
+static inline void* kama__thread_start(unsigned (__stdcall *run)(void*), void* arg, size_t stack) {
+    return (void*)_beginthreadex(NULL, (unsigned)stack, run, arg, 0x10000u /* STACK_SIZE_PARAM_IS_A_RESERVATION */, NULL);
+}
+#endif
 
 // A spawned isolate: its thread, what the thread runs, and how its end reaches a fiber parked in its join (KR-3 step 6).
 // The spawn allocates it and the join frees it, so its address is the handle — a held `Isolate` keeps it as its
 // `UnsafePtr` — and the thread reads it to its last instruction, which is safe because the join frees it only once
-// `pthread_join` has seen the thread exit.
+// it has seen the thread exit.
 typedef struct kama__isolate {
+#if defined(_WIN32)
+    void*     th;        /* the thread's HANDLE */
+#else
     pthread_t th;
+#endif
     void*   (*entry)(void*);
     void*     arg;
     size_t    stack;
@@ -79,26 +101,49 @@ static void* kama__isolate_run(void* p) {
     return r;
 }
 #endif
+#if defined(_WIN32)
+static unsigned __stdcall kama__isolate_run_win(void* p) { (void)kama__isolate_run(p); return 0; }
+#endif
 
-// Start `entry` on a new thread with `arg` (the moved bundle pointer), with a `stack`-byte stack when `sized`. A
-// size is rounded up to a multiple of 64 KiB, the largest page any target uses (macOS refuses a size that is not
-// a page multiple), and never below the platform's own thread minimum — 128 KiB on Linux arm64, where glibc's
-// `PTHREAD_STACK_MIN` is larger than one 64 KiB unit and a smaller size is refused. Panics on failure — spawn is
-// not a recoverable condition in the M2 surface (no channel to report back over yet).
+// The stack a `stack`-byte request is given: rounded up to a multiple of 64 KiB, the largest page any target uses (macOS
+// refuses a size that is not a page multiple, and it is Windows' allocation granularity), and never below the platform's
+// own thread minimum — 128 KiB on Linux arm64, where glibc's `PTHREAD_STACK_MIN` is larger than one 64 KiB unit and a
+// smaller size is refused. 0 when the request is too large to round.
+static inline size_t kama__isolate_size(size_t stack) {
+    const size_t unit = (size_t)64 << 10;
+    size_t least = unit;
+#if defined(PTHREAD_STACK_MIN)
+    if ((size_t)PTHREAD_STACK_MIN > least) least = (size_t)PTHREAD_STACK_MIN;   /* a sysconf call on newer glibc */
+#endif
+    size_t want = stack < least ? least : stack;
+    return want > (size_t)-1 - (unit - 1) ? 0 : (want + unit - 1) & ~(unit - 1);
+}
+
+// Start `entry` on a new thread with `arg` (the moved bundle pointer), with a `stack`-byte stack when `sized`, rounded
+// as above. Panics on failure — spawn is not a recoverable condition in the M2 surface (no channel to report back over
+// yet).
+#if defined(_WIN32)
+static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* arg, int sized, size_t stack) {
+    static const char big[] = "isolate spawn failed: the stack size was refused";
+    (void)sized;   /* always sized off wasm */
+    const size_t given = kama__isolate_size(stack);
+    if (!given || given > UINT_MAX) kama_panic(kama_string_lit(big, sizeof big - 1));   /* the start takes 32 bits */
+    kama__isolate* c = (kama__isolate*)kama_alloc(sizeof *c, _Alignof(kama__isolate));
+    if (!c) kama_panic(kama_string_lit("isolate spawn failed", 20));
+    c->entry = entry; c->arg = arg; c->stack = given; c->done = 0; c->joiner = NULL;
+    c->th = kama__thread_start(kama__isolate_run_win, c, given);
+    if (!c->th) { kama_free(c, sizeof *c, _Alignof(kama__isolate)); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
+    return c;
+}
+#else
 static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* arg, int sized, size_t stack) {
     static const char big[] = "isolate spawn failed: the stack size was refused";
     size_t given = stack;
     pthread_attr_t attr;
     if (pthread_attr_init(&attr) != 0) kama_panic(kama_string_lit("isolate spawn failed", 20));
     if (sized) {
-        const size_t unit = (size_t)64 << 10;
-        size_t least = unit;
-#if defined(PTHREAD_STACK_MIN)
-        if ((size_t)PTHREAD_STACK_MIN > least) least = (size_t)PTHREAD_STACK_MIN;   /* a sysconf call on newer glibc */
-#endif
-        size_t want = stack < least ? least : stack;
-        given = (want + unit - 1) & ~(unit - 1);
-        if (want > (size_t)-1 - (unit - 1) || pthread_attr_setstacksize(&attr, given) != 0) {
+        given = kama__isolate_size(stack);
+        if (!given || pthread_attr_setstacksize(&attr, given) != 0) {
             pthread_attr_destroy(&attr);
             kama_panic(kama_string_lit(big, sizeof big - 1));
         }
@@ -115,6 +160,7 @@ static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* ar
     if (rc != 0) { kama_free(c, sizeof *c, _Alignof(kama__isolate)); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
     return c;
 }
+#endif
 
 // The stated size (above). Its own entry rather than a reserved value of `stack`, so no size a program can write —
 // a `stack:` expression that comes to 0 at run time included — means "the default".
@@ -132,12 +178,17 @@ static inline kama_isolate_t kama_isolate_spawn_sized(void* (*entry)(void*), voi
 
 // Wait until the isolate finishes, and free its handle. Its result is dropped inside the trampoline, so there is
 // nothing to hand back; the join is the RAII/structured-lifetime barrier. On an isolate that runs fibers the joining
-// fiber parks until the isolate has ended, and the `pthread_join` after it is then the thread's last instructions.
+// fiber parks until the isolate has ended, and the thread's join after it is then the thread's last instructions.
 static inline void kama_isolate_join(kama_isolate_t h) {
 #if defined(KAMA__ISOLATE_FIBERS)
     kama__isolate_park(h);
 #endif
+#if defined(_WIN32)
+    (void)WaitForSingleObject(h->th, 0xFFFFFFFFul /* INFINITE */);
+    CloseHandle(h->th);
+#else
     pthread_join(h->th, NULL);
+#endif
     kama_free(h, sizeof *h, _Alignof(kama__isolate));
 }
 

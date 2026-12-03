@@ -4910,102 +4910,67 @@ Studio Enterprise 2022 17.14, the same SDK and LLVM 20.1.8. The probes are in th
 **Build order, once ruled:** decision 4 (both ABIs, on the existing legs), then 1, 2, 5 and 6 with the refusal
 lifted, then 3, 7, 8 and 9, then 10. **Size: L.**
 
-**Decision 4's build map (prepared 2026-12-03, read at `2f590b38`).** One native Win32 threads arm, on mingw now and
-MSVC later. Every other target keeps its pthreads, and wasm keeps emscripten's.
+**Decision 4, built `0.9.1052` (2026-12-03).** One native Win32 threads arm, on mingw now and on the MSVC ABI once
+decisions 1, 2, 5 and 6 land. Every other target keeps its pthreads, and wasm keeps emscripten's.
+- `kama_isolate.h`: on `_WIN32` a thread starts through `kama__thread_start`, which is `_beginthreadex` with
+  `STACK_SIZE_PARAM_IS_A_RESERVATION` (libuv's call), from a `__stdcall` trampoline, and the join is
+  `WaitForSingleObject` then `CloseHandle`. `<pthread.h>` is included off Windows only. The 64 KiB rounding is shared
+  (`kama__isolate_size`), and a size past 32 bits is refused with the existing "stack size was refused".
+- `kama_pool.h`: the same start, with the handle closed at once, since a worker is detached.
+- `kama_channel.h`: `kama__chan_mutex`/`kama__chan_cond` are `SRWLOCK`/`CONDITION_VARIABLE` on Windows. The timed wait
+  is `SleepConditionVariableSRW` for the milliseconds left on `kama_now_mono_ns`, rounded up. There is no wall clock,
+  no 50 ms slice and no `clock_gettime` on that path. **The map missed one thing:** `<windows.h>` (through
+  `kama_time.h`) has to come before the struct, and `kama_sched.h`'s `#error` lets it come only after the fiber half's
+  hooks are asked for. So those defines and prototypes moved above the struct.
+- The driver links no thread library for a Windows target, under either runtime, so `runtime` on Windows now decides
+  only the C++ runtime. `_beginthreadex` joined the `--no-heap` leaves (`foreignAllocators`, `check-alloc-funnel`).
+- `check-target` §2b is inverted. Its `runtime` checks moved onto the C++ fixture, the one build whose line the key
+  still changes; on a C program they would have passed vacuously.
+- `tests/fiber_sched.d`'s C started two threads with pthreads and had `<pthread.h>` only through kama's headers. It
+  now starts them through `kama_isolate_spawn`, as its check 29 already did.
 
-*What is on the Windows path today.* Only three headers reach winpthreads on Windows:
-- **`kama_isolate.h`**
-  - `#include <pthread.h>` is unconditional (`:20`).
-  - `kama__isolate` holds a `pthread_t` (`:30`).
-  - `kama__isolate_start` sizes the stack with `pthread_attr_setstacksize` and starts `kama__isolate_run` with
-    `pthread_create` (`:88-117`).
-  - `kama_isolate_join` is `pthread_join` (`:136-142`).
-  - The trampoline's signature is `void* (void*)` (`:71-84`).
-- **`kama_pool.h`**: `kama_pool_spawn` makes a detached worker with `pthread_attr_setdetachstate` and the isolate
-  stack (`:59-83`). Its signal mask and `pthread_once`/`pthread_atfork` are already `!_WIN32`.
-- **`kama_channel.h`**
-  - `pthread_mutex_t mu` and two `pthread_cond_t` (`:78-80`); wait, signal and broadcast (`:171-194`).
-  - `kama__channel_cond_init` keeps Windows off the monotonic clock (`:212`), since winpthreads refuses
-    `pthread_condattr_setclock(CLOCK_MONOTONIC)`.
-  - So `kama__channel_wait_until` (`:241`) waits in 50 ms wall-clock slices, from `clock_gettime(CLOCK_REALTIME)`.
-    That is the call an MSVC link cannot resolve.
-  - Init and destroy are at `:273-275` and `:313-315`.
+*Measured* on the Windows box (Ryzen AI 9 465, msys2 clang 23.1.3), with the old compiler laid out as an install:
 
-Everything else is Win32 already, or not on Windows:
-- **Win32 already:** `kama_locked.h` (SRWLOCK, its prototypes hand-declared), `kama_wait.h` (WaitOnAddress),
-  `kama_fiber.h` (Win32 fibers), `kama_app.h`'s watcher (`_beginthreadex`, the precedent) and `kama_time.h` (its
-  `<windows.h>` and `kama_now_mono_ns`).
-- **Not on Windows:** `kama_android_app.h`, and the pthread branches of `kama_wait.h`, `kama_fiber.h` and `kama_app.h`.
-- **Through an include only:** `kama_wait.h:100` includes `kama_isolate.h`, for `kama_parfor_workers` alone, so
-  `<pthread.h>` reaches `Atomic` and `std::app` that way.
-- **Linking:** the driver links `-Wl,-Bstatic -lpthread -Wl,-Bdynamic` for a threaded Windows program, or a bare
-  `-lpthread` under `runtime: "dynamic"` (`kama.driver.cpp:19007-19025`).
-- **The C++ runtime's trailing `-static-libgcc -Wl,-Bstatic`** is a separate arm and stays: mingw's libstdc++ still
-  needs winpthread for a C++ `csources` file.
+| | `0.9.1051` (winpthreads) | `0.9.1052` (Win32) |
+|---|---|---|
+| M1, `isolate_basic`'s imports, static | `KERNEL32` + UCRT | `KERNEL32` + UCRT |
+| M1, the same with `--dynamic-runtime` | + `libwinpthread-1.dll` | `KERNEL32` + UCRT, the same binary as static |
+| M2, private bytes with 64 idle isolates (with none) | **514.6 MB** (0.8) | **4.4 MB** (0.5) |
+| M3, `recvTimeout` overshoot p50 at 1 / 10 / 100 ms (30 each) | +14.6 / +5.6 / +8.8 ms | +14.6 / +5.5 / +8.3 ms |
+| M4, a thread per chunk, 4 chunks a call: p50 | 372 µs | 277 µs (−26%) |
+| M4, a `frame` phase of 4 chunks on the pool: p50 | 39.6 µs | 40.1 µs (noise) |
+| M4, `tight` hand-outs: p50 | 0.9 µs | 0.7 µs |
+| M5, `isolate_basic` release, static | 52,224 B | 16,384 B |
 
-*The change.*
-1. **`kama_isolate.h`.** On `_WIN32`:
-   - a `HANDLE` thread;
-   - an `unsigned __stdcall` trampoline around the same body;
-   - `_beginthreadex(NULL, given, run, c, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL)` from `<process.h>`, the CRT's own
-     (libuv's call; Microsoft's CreateThread page says a thread that calls the CRT should use it);
-   - the join as `WaitForSingleObject(h, INFINITE)` then `CloseHandle`.
+- **M2 confirmed the suspicion.** winpthreads passed Windows the stated 8 MiB without the reservation flag, so every
+  isolate and pool worker committed its whole stack, and each 8 MiB counted against the system's commit limit whether
+  it was touched or not. That was a defect on mingw for as long as isolates have stated their stack.
+- **M3:** Windows' 15.6 ms timer bounds both versions alike, so the change is no worse.
+- **M4:** `bench/jobs/jobs.kama` was built by each compiler and run in 7 interleaved rounds, pinned to the four fast
+  cores (LPs 0–7) while another session's builds ran on the box. The table gives the median of the rounds' p50s.
 
-   The 64 KiB rounding stays, as Windows' allocation granularity. `<pthread.h>` is included off `_WIN32` only.
-2. **`kama_pool.h`.** The same start, with `CloseHandle` straight away for a detached worker.
-3. **`kama_channel.h`.** On `_WIN32`:
-   - an `SRWLOCK` and two `CONDITION_VARIABLE`s, both zero-initialized, with nothing to destroy;
-   - `SleepConditionVariableSRW(c, &mu, INFINITE, 0)` for a wait;
-   - a timed wait that sleeps the milliseconds left to the monotonic deadline, rounded up (`kama_now_mono_ns`), then
-     looks again. The wall clock and its 50 ms slices go.
+*Proof:*
+- Native here: the 205 fixtures that reach a threading seam (`isolate`, `spawn`, `channel`, `parfor`, `scope`,
+  `fiber_*`, `atomic*`, `app_*`, `locked`, `net_*` to isolates and the rest) all pass.
+- wasm here: 124 of the 125 that run there pass. `parallel_spawn_oversubscribed` aborts with an out-of-memory error,
+  and does so identically on `0.9.1051`: it starts 3× the host's CPUs, and on this box 60 threads' stacks overflow
+  wasm's fixed 16 MiB. CI's smaller runners fit.
+- WSL Linux: the `-Werror` build, 201 of 201 of the same fixtures, and `check-header-order`, `check-target` and
+  `check-alloc-funnel`.
+- A pairwise header-order check of the threading headers under Windows, plain, with `KAMA_FIBERS` and with
+  `KAMA_OWN_HEADERS_ONLY`: 440 of 440 compile, as before.
+- The whole `./dev check`: 123 passed, 0 failed.
 
-   The types come from the `<windows.h>` `kama_time.h` already includes there, not from new hand-declared prototypes:
-   those must match `<windows.h>` exactly or an MSVC build conflicts (the `kama_isolate.h:183` enum case).
-4. **The driver** links no pthread for a Windows target, under either runtime.
-   - `runtime`/`--dynamic-runtime` on mingw then decides only the C++ runtime's linkage, since nothing else
-     non-system remains. targets.md *Runtime linkage* says so, and the CRT's half is decision 3's.
-   - A package's own C that calls pthreads on Windows names `pthread` in its own `link`, as it would anywhere it is
-     not libc.
-5. **Docs and guards.**
-   - check-target §2b inverts: a threaded Windows program links no `-lpthread`, static or dynamic. Linux and Android
-     keep their assertions.
-   - targets.md *Runtime linkage* gets the winpthread paragraph rewritten.
-   - Also `docs/platforms/windows.md:393`, SPEC's "natively, `-lpthread`" (`:8117`), `concurrent.kama:5`, and
-     `kama_os.h:244` ("winpthreads inherits SizeOfStackReserve").
-   - A VERSION bump.
-
-*Measure before and after.* The RED half runs the old compiler directly, laid out as `bin/` + `include/` + `lib/` so
-it reads its own headers, not the worktree's.
-- **M1, imports.** `objdump -p` on `tests/isolate_basic`, built static and with `--dynamic-runtime`. Today the
-  second names `libwinpthread-1.dll`; after, neither does.
-- **M2, commit per isolate.** Private bytes with 64 idle isolates. kama's comment says an isolate's 8 MiB is "RESERVED,
-  not committed". If winpthreads passes the size without `STACK_SIZE_PARAM_IS_A_RESERVATION`, each one commits it
-  today, and the flag is the fix. Unmeasured.
-- **M3, a timed receive's precision.** `recvTimeout` of 1, 10 and 100 ms, timed. Windows' timer resolution
-  (15.6 ms by default) bounds both versions, so the bar is no worse, minus the 50 ms slices.
-- **M4, spawn/join and the pool.** `bench/` timings for a spawn/join round trip and for KR-3's dozen short
-  `parallel_for` phases, before and after. Name the cores: this box is hybrid.
-- **M5, size.** The size of a threaded executable.
-
-*Proof.*
-- Here: every concurrency fixture, native and wasm. That means the `isolate`, `spawn`, `channel`, `parallel`,
-  `pool`, `jobs`, `scope`, `fiber_*` and `atomic_wait*` families, `app_*`, and the job-pool and bench probes.
-- Then the whole `./dev check`, since check-target changes. Ask before the full suite.
-- WSL Linux: a concurrency subset, since the non-Windows branches only move behind `#if`.
-- CI's macOS, iOS and wasm legs judge the rest; the Android leg's pthread path is untouched.
-- Once this lands, decisions 1, 2, 5 and 6 build an MSVC program that uses isolates, and `.scratch/kr462/p2.sh` is
-  the probe that showed `<pthread.h>` stopping them.
+*Left for the MSVC leg (decision 10):* two fixtures' own C still calls pthreads on Windows (`tests/app_event_wait.d`
+and `tests/app_event_wait_fiber.d`, `fakewin.c`). They build on mingw, whose clang supplies winpthreads to C that
+includes `<pthread.h>` itself, and need a Win32 arm before they can pass on MSVC.
 
 *Prior art, read 2026-12-03:*
-- **Rust std:** `CreateThread` with `STACK_SIZE_PARAM_IS_A_RESERVATION`, joined by `WaitForSingleObject`; its
-  Windows `Mutex`/`Condvar` are futex-based (SRWLOCK and `CONDITION_VARIABLE` only on its win7 target).
-- **libuv:** `_beginthreadex` (with the reservation flag when a size is set), `CRITICAL_SECTION`,
-  `CONDITION_VARIABLE`. Its timed wait is `SleepConditionVariableCS` in milliseconds, `ERROR_TIMEOUT` on expiry.
-- **Microsoft:** `SleepConditionVariableSRW` takes milliseconds, "subject to spurious wakeups", and returns `FALSE`
-  with `ERROR_TIMEOUT`. UCRT's `timespec_get` supports only `TIME_UTC`, so it is no monotonic clock;
-  `kama_now_mono_ns` stays the one.
-- **So the ruling's "wall clock from `timespec_get`" is not needed:** once the slices go, nothing on the Windows path
-  reads the wall clock.
+- Rust's std uses `CreateThread` with the reservation flag and a futex-based `Mutex`/`Condvar` (SRWLOCK and
+  `CONDITION_VARIABLE` only on its win7 target).
+- libuv uses `_beginthreadex`, `CRITICAL_SECTION` and `CONDITION_VARIABLE`.
+- UCRT's `timespec_get` supports only `TIME_UTC`, so the ruling's "wall clock from `timespec_get`" was not needed:
+  nothing on the Windows path reads the wall clock now.
 
 <a id="s5-xbox"></a>
 

@@ -14,7 +14,7 @@
 //   - a pause for a spin, the clock the spin reads, and whether the caller is a fiber.
 // Hosted only: on bare metal a `parallel_for` runs every chunk on its caller, and this is never read.
 #include "kama_runtime.h"   /* kama_alloc_zeroed, kama_panic */
-#include "kama_isolate.h"   /* <pthread.h>, KAMA_ISOLATE_STACK, and kama_fiber.h's kama__stack_isolate */
+#include "kama_isolate.h"   /* <pthread.h> or kama__thread_start, KAMA_ISOLATE_STACK, and kama_fiber.h's kama__stack_isolate */
 #include "kama_wait.h"      /* KAMA__WAIT_PAUSE, kama_now_mono_ns, and on an isolate that runs fibers kama__park_here */
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #include <signal.h>
@@ -56,6 +56,17 @@ static inline void* kama__pool_go_run(void* p) {
 }
 
 // Start a worker running `entry(arg)`. It is never joined. Panics if the thread cannot start, as a `spawn` does.
+#if defined(_WIN32)
+static unsigned __stdcall kama__pool_go_win(void* p) { (void)kama__pool_go_run(p); return 0; }
+static inline void kama_pool_spawn(void (*entry)(void*), void* arg) {
+    static const char msg[] = "the job pool could not start a thread";
+    kama__pool_go* go = (kama__pool_go*)kama_pool_block(sizeof *go, _Alignof(kama__pool_go));
+    go->entry = entry; go->arg = arg;
+    void* t = kama__thread_start(kama__pool_go_win, go, KAMA_ISOLATE_STACK);
+    if (!t) kama_panic(kama_string_lit(msg, sizeof msg - 1));
+    CloseHandle(t);   /* detached: the thread runs on without its handle */
+}
+#else
 static inline void kama_pool_spawn(void (*entry)(void*), void* arg) {
     static const char msg[] = "the job pool could not start a thread";
     kama__pool_go* go = (kama__pool_go*)kama_pool_block(sizeof *go, _Alignof(kama__pool_go));
@@ -65,8 +76,6 @@ static inline void kama_pool_spawn(void (*entry)(void*), void* arg) {
     (void)pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
 #if !defined(__EMSCRIPTEN__)
     (void)pthread_attr_setstacksize(&a, KAMA_ISOLATE_STACK);
-#endif
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
     sigset_t async, was;
     sigfillset(&async);
     sigdelset(&async, SIGSEGV); sigdelset(&async, SIGBUS); sigdelset(&async, SIGFPE);
@@ -75,12 +84,13 @@ static inline void kama_pool_spawn(void (*entry)(void*), void* arg) {
 #endif
     pthread_t t;
     const int rc = pthread_create(&t, &a, kama__pool_go_run, go);
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)
     (void)pthread_sigmask(SIG_SETMASK, &was, NULL);
 #endif
     pthread_attr_destroy(&a);
     if (rc != 0) kama_panic(kama_string_lit(msg, sizeof msg - 1));
 }
+#endif
 
 // By the pool's start: a fork's child begins with no pool. Registered once; a child inherits the registration.
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)

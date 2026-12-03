@@ -241,7 +241,7 @@ static inline void kama__wfree(void* p) { int e = errno; kama__sized_free(p); er
 // is a heap fact whether or not it is taken, so a fallback would forfeit the whole point.
 //
 // Measured on this seam before it was written (Windows, `0.9.408`): main and every worker thread
-// (`pthread_create(&t, NULL, …)` in kama_isolate.h — winpthreads inherits SizeOfStackReserve) get 2 MB,
+// (`pthread_create(&t, NULL, …)` in kama_isolate.h then — winpthreads inherits SizeOfStackReserve) get 2 MB,
 // so one buffer is 3% of a stack and kama_rename's two are 6%. And it is not merely affordable, it is
 // CHEAPER than what it replaces: 22 ns/op against 61 ns for the malloc/free pair, same run, `___chkstk_ms`
 // present in the disassembly — 2.7x. Every Windows fs call gets that, not only a `--no-heap` build.

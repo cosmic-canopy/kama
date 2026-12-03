@@ -1344,7 +1344,7 @@ static inline void kama__park_wake(void* fiber) { (void)fiber; }
 // body, for the reasons the channel's does. The joiner publishes itself and then looks at `done`; the isolate's thread sets `done` and then takes
 // the joiner. All four are sequentially consistent, so at least one side sees the other: the joiner sees the end and
 // never parks, or the thread sees the joiner and wakes it. A wake that lands after the joiner saw the end is a stale
-// one, which every park tolerates, and the joiner is alive through it because the join's `pthread_join` waits for the
+// one, which every park tolerates, and the joiner is alive through it because the join's wait on the thread waits for the
 // thread to exit.
 #if defined(KAMA__SCHED_BODY)
 #if defined(KAMA__ISOLATE_FIBERS) && !defined(KAMA__SCHED_ISOLATE)

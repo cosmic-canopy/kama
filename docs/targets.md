@@ -1569,19 +1569,21 @@ or per-project, since linkage is a toolchain property like `cc` and `sysroot`:
 
 `--dynamic-runtime` wins over the manifest, the same way `--target` beats a declared `"default": true`.
 
-**In practice this only bites on Windows, and on Android for C++ (its libc++ ships with the NDK, not the
+**In practice this only bites for C++, on Windows and on Android (its libc++ ships with the NDK, not the
 device).** On Linux and macOS libc *is* the system — glibc and
 libSystem ship with the OS and pthreads live inside libc — so there is no non-system runtime to make a
 choice about, and the flag is an accepted no-op there (one build script, no branching). Going further
 would be actively wrong: static glibc breaks `dlopen`/NSS, and Apple does not support a static
 libSystem at all.
 
-On Windows it matters, because mingw-w64's winpthread ships with your *compiler*, not with Windows.
-A program using `isolate` / `parfor` / `channel` used to bind `libwinpthread-1.dll` out of the msys2
-tree and die at process start with `STATUS_DLL_NOT_FOUND` (`0xC0000135`) on any machine without it —
-including the machine that built it, unless an msys2 shell launched it.
+kama's own runtime needs nothing beyond the OS on Windows either: isolates, the job pool and channels run on
+Win32's threads, SRW locks and condition variables (since `0.9.1052`), as Rust's std, Go and libuv do, so a
+program that spawns links no thread library and imports only `KERNEL32` and the UCRT. Before that they ran on
+mingw-w64's winpthreads, which ships with your *compiler*, not with Windows: linked statically by default, and
+under `--dynamic-runtime` a `libwinpthread-1.dll` from the msys2 tree that no other machine has. A C file of your
+own that calls pthreads on Windows names `pthread` in its own `link`, as it would anywhere pthreads are not libc.
 
-**The C++ runtime follows the same rule**, and it reaches a program through a C++/Objective-C++
+**The C++ runtime follows the rule**, and it reaches a program through a C++/Objective-C++
 `csources` entry. mingw's `libstdc++-6.dll` and `libgcc_s_seh-1.dll` ship with your *compiler*, so a
 Windows C++ build used to die the same way (measured `0.9.383`: `tests/csources_cxx.d` exited
 `0xC0000135` from a plain PowerShell on the machine that built it). A Windows link that holds C++ now
@@ -1764,8 +1766,10 @@ exposed. The same narrowness in `ld`/`ar` is why kama hands them 8.3 aliases for
 
 **My Windows `.exe` dies immediately with `0xC0000135` / "the code execution cannot proceed".**
 That is `STATUS_DLL_NOT_FOUND` at process start — a DLL the binary imports is not on the machine.
-`objdump -p app.exe | grep 'DLL Name'` names it. If it is `libwinpthread-1.dll`, you built with
-`--dynamic-runtime` or a `"runtime": "dynamic"` target; drop it and the runtime links in statically.
+`objdump -p app.exe | grep 'DLL Name'` names it. If it is `libstdc++-6.dll`, `libgcc_s_seh-1.dll` or
+`libwinpthread-1.dll`, the program holds C++ and you built with `--dynamic-runtime` or a `"runtime": "dynamic"`
+target; drop it and the C++ runtime links in statically. (A kama compiler older than `0.9.1052` also linked
+`libwinpthread-1.dll` that way for any program that spawns.)
 If it is a library **you** named (`--link`, `--webgpu`), ship that DLL beside the `.exe` — kama does
 not decide linkage for your dependencies. See [Runtime linkage](#runtime-linkage).
 

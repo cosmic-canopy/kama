@@ -39964,6 +39964,7 @@ const std::set<std::string>& CEmitter::foreignAllocators()
         "GetEnvironmentStringsW",   // kama_os.h: kama_envp_build
         "opendir",                  // kama_os.h: kama_diropen (POSIX) — the DIR* is libc-owned
         "pthread_create",           // kama_isolate.h: kama__isolate_start — the thread's stack
+        "_beginthreadex",           // kama_isolate.h: kama__thread_start (Win32) — the thread's stack
         "CreateThread",             // kama_os.h: kama_capture2 (Win32)
         "CreateProcessW",           // kama_os.h: kama_proc_spawn (Win32)
         "malloc", "calloc", "realloc", "strdup", "_strdup", "strndup",

@@ -8114,7 +8114,7 @@ give h.join();                               // explicit join, consuming `h`; `~
 ```
 
 `spawn` is the language's, and it runs on the isolate seam `std::concurrent` brings in (its <!-- xfail: spawn_needs_concurrent -->
-header and, natively, `-lpthread`), so a program that uses it imports from it — `import { std::concurrent::Isolate };`
+header and, natively off Windows, `-lpthread`), so a program that uses it imports from it — `import { std::concurrent::Isolate };`
 when it names nothing else there. A `parallel_for` needs no import: its chunks run on the job pool, `std::concurrent`'s, <!-- test: parfor_no_import -->
 which the compiler loads into a program that holds one.
 

@@ -4,7 +4,7 @@
 // The native channel seam — a typed, blocking pipe between isolates. ONE heap queue is co-owned by
 // a Sender and a Receiver living on different threads; it is the first sanctioned cross-isolate
 // shared object in the concurrency model (M3). All thread-safety lives HERE, in C: a single
-// pthread_mutex serializes every state transition (send, recv, endpoint-drop), so no atomics are
+// mutex serializes every state transition (send, recv, endpoint-drop), so no atomics are
 // needed — the mutex also serializes liveness + free, so the second endpoint to drop frees the queue
 // race-free. The kama side stays a thin `UnsafePtr`-handle library (Channel/Sender/Receiver), exactly like
 // the Isolate handle wraps kama_isolate.h.
@@ -13,9 +13,11 @@
 // `extern "kama_channel.h";`'s (std::concurrent's channel.kama) — NOT folded into kama_runtime.h,
 // which must stay usable on the freestanding/MCU path where <pthread.h> does not exist.
 
+#if !defined(_WIN32)
 #include <pthread.h>
-#include <string.h>   /* memcpy */
 #include <time.h>     /* clock_gettime, for the timed receive */
+#endif
+#include <string.h>   /* memcpy */
 #include <errno.h>    /* ETIMEDOUT */
 #include "kama_runtime.h"   /* kama_panic, kama_string_lit */
 
@@ -23,8 +25,10 @@
 // always does (every channel fixture failed to compile on the wasm leg at 0.9.475). kama_time.h's convention, and its
 // id table: declare the one libc symbol, and name the ids (stable kernel ABI constants), which a condvar's clock needs.
 // The monotonic id is kama_time.h's: CLOCK_UPTIME_RAW on Apple, the clock that leaves a sleep out as Linux's does.
-// Windows has no such id: its monotonic clock is kama_time.h's reader itself (KR-372), included below the fiber half.
-#ifdef CLOCK_MONOTONIC
+// Windows has no such id: its monotonic clock is kama_time.h's reader itself (KR-372), and the id only names it.
+#if defined(_WIN32)
+#  define KAMA__CHANNEL_MONO 1
+#elif defined(CLOCK_MONOTONIC)
 #  if defined(__APPLE__)
 #    define KAMA__CHANNEL_MONO CLOCK_UPTIME_RAW
 #  else
@@ -41,6 +45,51 @@ extern int clock_gettime(int clk_id, struct timespec* ts);
 #    define KAMA__CHANNEL_MONO 1      /* glibc, musl (and so emscripten) */
 #  endif
 #  define KAMA__CHANNEL_WALL 0
+#endif
+
+// ---- the fiber half (KR-3 step 6, fibers.md decision 8) -----------------------------------------------------------
+// In a program that runs fibers, a wait on an isolate with a scheduler parks the running fiber — the root included,
+// whose park runs the isolate's other fibers — instead of blocking the thread, so two fibers on one isolate can talk
+// over a channel. The scheduler's half is defined in kama_sched.h, which this header includes at its end. On an isolate
+// with no scheduler every wait is the condvar's, as before, and a program with no fibers compiles none of this.
+#if defined(KAMA_FIBERS) && !defined(__EMSCRIPTEN__)
+#define KAMA__CHANNEL_FIBERS 1
+#define KAMA__PARK_FIBERS 1   /* the scheduler's park hooks, which kama_wait.h shares (kama_sched.h defines them) */
+static inline int      kama__park_here(void);             // this isolate runs a scheduler
+static inline void*    kama__park_self(void);             // the running fiber, the root included
+static inline uint64_t kama__park_by(int64_t nanos);      // the deadline `nanos` from now, on the scheduler's clock
+static inline int      kama__park_switch(uint64_t by);    // park until woken (1) or until `by` passes (0); 0 for none
+static inline void     kama__park_wake(void* fiber);      // make a parked fiber ready, from any isolate
+#endif
+
+// Windows' lock, condvars and monotonic clock come from kama_time.h's <windows.h>. Included here, once the fiber half has
+// asked for the park hooks, since under KAMA_FIBERS kama_time.h reads kama_sched.h, whose `#error` must find them asked
+// for (kama_wait.h orders it the same way). Its <windows.h> may precede kama_os.h's <winsock2.h>: both define
+// WIN32_LEAN_AND_MEAN, so <windows.h> pulls no winsock.h (compiled both ways, 0.9.918).
+#if defined(_WIN32)
+#  include "kama_time.h"
+#endif
+
+// The lock and the two condvars: Win32's own on Windows, on both ABIs (KR-462 decision 4: winpthreads is mingw's alone),
+// and pthreads elsewhere. Neither Windows primitive holds anything to release.
+#if defined(_WIN32)
+typedef SRWLOCK            kama__chan_mutex;
+typedef CONDITION_VARIABLE kama__chan_cond;
+static inline void kama__chan_lock(kama__chan_mutex* m)   { AcquireSRWLockExclusive(m); }
+static inline void kama__chan_unlock(kama__chan_mutex* m) { ReleaseSRWLockExclusive(m); }
+static inline void kama__chan_cond_wait(kama__chan_cond* c, kama__chan_mutex* m) {
+    (void)SleepConditionVariableSRW(c, m, INFINITE, 0);
+}
+static inline void kama__chan_cond_signal(kama__chan_cond* c)    { WakeConditionVariable(c); }
+static inline void kama__chan_cond_broadcast(kama__chan_cond* c) { WakeAllConditionVariable(c); }
+#else
+typedef pthread_mutex_t kama__chan_mutex;
+typedef pthread_cond_t  kama__chan_cond;
+static inline void kama__chan_lock(kama__chan_mutex* m)   { pthread_mutex_lock(m); }
+static inline void kama__chan_unlock(kama__chan_mutex* m) { pthread_mutex_unlock(m); }
+static inline void kama__chan_cond_wait(kama__chan_cond* c, kama__chan_mutex* m) { pthread_cond_wait(c, m); }
+static inline void kama__chan_cond_signal(kama__chan_cond* c)    { pthread_cond_signal(c); }
+static inline void kama__chan_cond_broadcast(kama__chan_cond* c) { pthread_cond_broadcast(c); }
 #endif
 
 // A fiber waiting on a channel (KR-3 step 6, fibers.md decision 8): the record lives on the waiting fiber's own stack,
@@ -75,9 +124,9 @@ typedef struct { kama__chan_waiter* head; kama__chan_waiter* tail; } kama__chan_
 // is open only while the factory that could claim it exists, and the queue is freed by whichever of the
 // senders, the receivers and the factory lets go last (`kama__channel_unheld`).
 typedef struct {
-    pthread_mutex_t mu;
-    pthread_cond_t  notEmpty;   /* a blocked recv waits here; a send / last-sender-drop signals it */
-    pthread_cond_t  notFull;    /* a blocked send waits here; a recv / last-receiver-drop signals it */
+    kama__chan_mutex mu;
+    kama__chan_cond  notEmpty;  /* a blocked recv waits here; a send / last-sender-drop signals it */
+    kama__chan_cond  notFull;   /* a blocked send waits here; a recv / last-receiver-drop signals it */
     unsigned char*  buf;        /* cap * elemSize bytes */
     size_t          elemSize;
     size_t          kama_cap;
@@ -115,20 +164,8 @@ static inline int kama__channel_unheld(kama_channel_t* ch) {
     return ch->senders == 0 && ch->receivers == 0 && !ch->factoryLive;
 }
 
-// ---- the fiber half (KR-3 step 6, fibers.md decision 8) -----------------------------------------------------------
-// In a program that runs fibers, a wait on an isolate with a scheduler parks the running fiber — the root included,
-// whose park runs the isolate's other fibers — instead of blocking the thread, so two fibers on one isolate can talk
-// over a channel. The scheduler's half is defined in kama_sched.h, which this header includes at its end. On an isolate
-// with no scheduler every wait is the condvar's, as before, and a program with no fibers compiles none of this.
-#if defined(KAMA_FIBERS) && !defined(__EMSCRIPTEN__)
-#define KAMA__CHANNEL_FIBERS 1
-#define KAMA__PARK_FIBERS 1   /* the scheduler's park hooks, which kama_wait.h shares (kama_sched.h defines them) */
-static inline int      kama__park_here(void);             // this isolate runs a scheduler
-static inline void*    kama__park_self(void);             // the running fiber, the root included
-static inline uint64_t kama__park_by(int64_t nanos);      // the deadline `nanos` from now, on the scheduler's clock
-static inline int      kama__park_switch(uint64_t by);    // park until woken (1) or until `by` passes (0); 0 for none
-static inline void     kama__park_wake(void* fiber);      // make a parked fiber ready, from any isolate
-
+// The fiber half's waits (its hooks are asked for above).
+#if defined(KAMA__CHANNEL_FIBERS)
 static inline void kama__channel_link(kama__chan_waitq* q, kama__chan_waiter* w) {
     w->next = NULL; w->prev = q->tail; w->linked = 1;
     if (q->tail) q->tail->next = w; else q->head = w;
@@ -146,9 +183,9 @@ static inline int kama__channel_park(kama_channel_t* ch, kama__chan_waitq* q, ui
     kama__chan_waiter w;
     w.fiber = kama__park_self();
     kama__channel_link(q, &w);
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
     const int woke = kama__park_switch(by);
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     if (!w.linked) return 1;   // a waker took it off: what it was woken for is this fiber's to look at
     kama__channel_unlink(q, &w);
     return woke;
@@ -168,49 +205,40 @@ static inline int kama__channel_wakeOne(kama__chan_waitq* q) {
 // A wait, a signal and a broadcast, each on a condvar and the fiber list beside it; callers hold `mu`. A signal wakes
 // one waiter, a fiber when one waits, else a thread: whichever it is looks at the channel again when it runs, so one
 // signal never needs both.
-static inline void kama__channel_wait(kama_channel_t* ch, pthread_cond_t* c, kama__chan_waitq* q) {
+static inline void kama__channel_wait(kama_channel_t* ch, kama__chan_cond* c, kama__chan_waitq* q) {
 #if defined(KAMA__CHANNEL_FIBERS)
     if (kama__park_here()) { (void)kama__channel_park(ch, q, 0); return; }
 #else
     (void)q;
 #endif
-    pthread_cond_wait(c, &ch->mu);
+    kama__chan_cond_wait(c, &ch->mu);
 }
-static inline void kama__channel_signal(pthread_cond_t* c, kama__chan_waitq* q) {
+static inline void kama__channel_signal(kama__chan_cond* c, kama__chan_waitq* q) {
 #if defined(KAMA__CHANNEL_FIBERS)
     if (kama__channel_wakeOne(q)) return;
 #else
     (void)q;
 #endif
-    pthread_cond_signal(c);
+    kama__chan_cond_signal(c);
 }
-static inline void kama__channel_broadcast(pthread_cond_t* c, kama__chan_waitq* q) {
+static inline void kama__channel_broadcast(kama__chan_cond* c, kama__chan_waitq* q) {
 #if defined(KAMA__CHANNEL_FIBERS)
     while (kama__channel_wakeOne(q)) { }
 #else
     (void)q;
 #endif
-    pthread_cond_broadcast(c);
+    kama__chan_cond_broadcast(c);
 }
-
-// Windows' monotonic clock is kama_time.h's reader, since winpthreads' CLOCK_MONOTONIC is the performance counter, which
-// counts a sleep. Included here, after the fiber half has asked for the park hooks, since under KAMA_FIBERS kama_time.h
-// reads kama_sched.h, whose `#error` must find them asked for (kama_wait.h orders it the same way). Its <windows.h> may
-// precede kama_os.h's <winsock2.h>: both define WIN32_LEAN_AND_MEAN, so <windows.h> pulls no winsock.h (compiled both
-// ways, 0.9.918).
-#if defined(_WIN32)
-#  include "kama_time.h"
-#endif
 
 // A timed receive (`Receiver.recvTimeout`) must not be stretched or cut short by the wall clock moving, so the
 // condvar a receiver waits on is put on CLOCK_MONOTONIC where the platform lets a condvar choose its clock. Apple
-// does not (no pthread_condattr_setclock); it has a RELATIVE timed wait instead, used below. Windows' winpthreads
-// refuses the monotonic clock (EINVAL, measured with msys2's, 2026-11-11), and is never asked: its CLOCK_MONOTONIC is
-// not the clock a deadline is taken on. Anywhere a condvar has no monotonic clock, `monotonic` stays 0 and the wait
-// runs in wall-clock slices of at most KAMA__CHANNEL_SLICE_NS, each recomputed from the monotonic clock — so a
-// wall-clock jump costs at most one slice, never the deadline.
+// does not (no pthread_condattr_setclock); it has a RELATIVE timed wait instead, used below, and so does Windows, whose
+// relative timeouts count the time kama_now_mono_ns does. Anywhere else a condvar has no monotonic clock, `monotonic`
+// stays 0 and the wait runs in wall-clock slices of at most KAMA__CHANNEL_SLICE_NS, each recomputed from the monotonic
+// clock — so a wall-clock jump costs at most one slice, never the deadline.
+#if !defined(_WIN32)
 static inline int kama__channel_cond_init(pthread_cond_t* c) {
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__)
     pthread_cond_init(c, NULL);
     return 0;
 #else
@@ -226,13 +254,16 @@ static inline int kama__channel_cond_init(pthread_cond_t* c) {
     return mono;
 #endif
 }
+#endif
 static inline int64_t kama__channel_now_ns(int clk) {
 #if defined(_WIN32)
-    if (clk == KAMA__CHANNEL_MONO) return (int64_t)kama_now_mono_ns();
-#endif
+    (void)clk;
+    return (int64_t)kama_now_mono_ns();
+#else
     struct timespec t;
     clock_gettime(clk, &t);
     return (int64_t)t.tv_sec * 1000000000LL + (int64_t)t.tv_nsec;
+#endif
 }
 #define KAMA__CHANNEL_SLICE_NS 50000000LL   /* 50 ms: the most a wall-clock jump can stretch a fallback wait */
 // Wait on `notEmpty` until `deadline` (monotonic ns). Returns ETIMEDOUT, without waiting, once the deadline has
@@ -241,11 +272,16 @@ static inline int64_t kama__channel_now_ns(int clk) {
 static inline int kama__channel_wait_until(kama_channel_t* ch, int64_t deadline) {
     int64_t left = deadline - kama__channel_now_ns(KAMA__CHANNEL_MONO);
     if (left <= 0) return ETIMEDOUT;
+#if defined(_WIN32)
+    // In whole milliseconds, rounded up so a wait short of one still sleeps rather than spins, and short of INFINITE.
+    const int64_t ms = (left + 999999LL) / 1000000LL;
+    (void)SleepConditionVariableSRW(&ch->notEmpty, &ch->mu, ms < 0xFFFFFFFELL ? (DWORD)ms : 0xFFFFFFFEul, 0);
+#elif defined(__APPLE__)
     struct timespec ts;
-#if defined(__APPLE__)
     ts.tv_sec = (time_t)(left / 1000000000LL); ts.tv_nsec = (long)(left % 1000000000LL);
     (void)pthread_cond_timedwait_relative_np(&ch->notEmpty, &ch->mu, &ts);
 #else
+    struct timespec ts;
     if (!ch->monotonic && left > KAMA__CHANNEL_SLICE_NS) left = KAMA__CHANNEL_SLICE_NS;
     int64_t at = ch->monotonic ? deadline : kama__channel_now_ns(KAMA__CHANNEL_WALL) + left;
     ts.tv_sec = (time_t)(at / 1000000000LL); ts.tv_nsec = (long)(at % 1000000000LL);
@@ -270,9 +306,16 @@ static inline void* kama_channel_new(size_t elemSize, size_t cap) {
         kama_panic(kama_string_lit("capacity overflow: the channel's ring of capacity elements does not fit an isize", 80));
     ch->buf = (unsigned char*)kama_alloc(slots * elemSize, _Alignof(max_align_t));
     if (!ch->buf) kama_panic(kama_string_lit("channel alloc failed", 20));
+#if defined(_WIN32)
+    InitializeSRWLock(&ch->mu);
+    InitializeConditionVariable(&ch->notEmpty);
+    InitializeConditionVariable(&ch->notFull);
+    ch->monotonic = 1;   /* its timed wait is relative, on the monotonic clock */
+#else
     pthread_mutex_init(&ch->mu, NULL);
     ch->monotonic = kama__channel_cond_init(&ch->notEmpty);
     pthread_cond_init(&ch->notFull, NULL);
+#endif
     ch->elemSize = elemSize;
     ch->kama_cap = cap;
     ch->count = ch->head = ch->tail = 0;
@@ -290,18 +333,18 @@ static inline void* kama_channel_new(size_t elemSize, size_t cap) {
 // is wrapped, so the count is up before the endpoint can be moved to another isolate and dropped there.
 static inline void kama_channel_add_sender(void* h) {
     kama_channel_t* ch = (kama_channel_t*)h;
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     ch->senders++;
     ch->senderClaimed = 1;
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
 }
 
 static inline void kama_channel_add_receiver(void* h) {
     kama_channel_t* ch = (kama_channel_t*)h;
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     ch->receivers++;
     ch->receiverClaimed = 1;
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
 }
 
 // Free the queue + its buffer + sync primitives. Precondition: called by the queue's LAST holder
@@ -310,9 +353,11 @@ static inline void kama_channel_add_receiver(void* h) {
 // this frees the raw buffer without touching element contents.
 static inline void kama_channel_free(kama_channel_t* ch) {
     if (ch->waker) kama_waker_call_release(ch->waker);
+#if !defined(_WIN32)   /* an SRWLOCK and a CONDITION_VARIABLE hold nothing to release */
     pthread_mutex_destroy(&ch->mu);
     pthread_cond_destroy(&ch->notEmpty);
     pthread_cond_destroy(&ch->notFull);
+#endif
     kama_free(ch->buf, (ch->kama_cap ? ch->kama_cap : 1) * ch->elemSize, _Alignof(max_align_t));
     kama_free(ch, sizeof(kama_channel_t), _Alignof(kama_channel_t));
 }
@@ -327,11 +372,11 @@ static inline void kama_channel_free(kama_channel_t* ch) {
 // actually received, not merely buffered. `count` doubles as the slot-full flag (0/1); head/tail unused.
 static inline int kama_channel_send(void* h, const void* elem) {
     kama_channel_t* ch = (kama_channel_t*)h;
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     if (ch->kama_cap == 0) {                                       /* rendezvous */
         while (ch->count != 0 && kama_channel_recv_open(ch)) /* wait for a free slot (prior hand-off done) */
             kama__channel_wait(ch, &ch->notFull, &ch->sendq);
-        if (!kama_channel_recv_open(ch)) { pthread_mutex_unlock(&ch->mu); return -1; }
+        if (!kama_channel_recv_open(ch)) { kama__chan_unlock(&ch->mu); return -1; }
         memcpy(ch->buf, elem, ch->elemSize);
         ch->count = 1;
         /* The sender blocks below until the item is taken, so the loop must hear of it NOW, under the lock. */
@@ -349,12 +394,12 @@ static inline int kama_channel_send(void* h, const void* elem) {
         if (!taken) ch->count = 0;                           /* receiver died: DISOWN the stale copy in buf[0] —
                                                                 the caller keeps ownership (SendResult::Undelivered),
                                                                 so teardown-drain must not drop it too (double-free) */
-        pthread_mutex_unlock(&ch->mu);
+        kama__chan_unlock(&ch->mu);
         return taken ? 0 : -1;                               /* receiver died before taking → not delivered */
     }
     while (ch->count == ch->kama_cap && kama_channel_recv_open(ch))
         kama__channel_wait(ch, &ch->notFull, &ch->sendq);
-    if (!kama_channel_recv_open(ch)) { pthread_mutex_unlock(&ch->mu); return -1; }
+    if (!kama_channel_recv_open(ch)) { kama__chan_unlock(&ch->mu); return -1; }
     memcpy(ch->buf + ch->tail * ch->elemSize, elem, ch->elemSize);
     ch->tail = (ch->tail + 1) % ch->kama_cap;
     ch->count++;
@@ -363,7 +408,7 @@ static inline int kama_channel_send(void* h, const void* elem) {
        The reference is taken under the lock and the wake made after it, so no sender waits behind a system call. */
     void* w = (ch->count == 1 && ch->waker) ? ch->waker : NULL;
     if (w) kama_waker_call_retain(w);
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
     if (w) { (void)kama_waker_call_wake(w); kama_waker_call_release(w); }
     return 0;
 }
@@ -379,14 +424,14 @@ static inline int kama__channel_take(kama_channel_t* ch, void* out) {
            is free" (before placing) and "my sequence moved" (after) — and a signal may wake the wrong
            one, which then re-waits while the sender that could proceed never runs. */
         kama__channel_broadcast(&ch->notFull, &ch->sendq);
-        pthread_mutex_unlock(&ch->mu);
+        kama__chan_unlock(&ch->mu);
         return 0;
     }
     memcpy(out, ch->buf + ch->head * ch->elemSize, ch->elemSize);
     ch->head = (ch->head + 1) % ch->kama_cap;
     ch->count--;
     kama__channel_signal(&ch->notFull, &ch->sendq);
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
     return 0;
 }
 
@@ -395,10 +440,10 @@ static inline int kama__channel_take(kama_channel_t* ch, void* out) {
 // senders dropped and no buffered elements remain) — the receiver's None.
 static inline int kama_channel_recv(void* h, void* out) {
     kama_channel_t* ch = (kama_channel_t*)h;
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     while (ch->count == 0 && kama_channel_send_open(ch))
         kama__channel_wait(ch, &ch->notEmpty, &ch->recvq);
-    if (ch->count == 0) { pthread_mutex_unlock(&ch->mu); return -1; }   /* drained + senders gone */
+    if (ch->count == 0) { kama__chan_unlock(&ch->mu); return -1; }   /* drained + senders gone */
     return kama__channel_take(ch, out);
 }
 
@@ -406,8 +451,8 @@ static inline int kama_channel_recv(void* h, void* out) {
 // buffered but a sender is live (Empty), -1 = drained and every sender gone (Closed).
 static inline int kama_channel_try_recv(void* h, void* out) {
     kama_channel_t* ch = (kama_channel_t*)h;
-    pthread_mutex_lock(&ch->mu);
-    if (ch->count == 0) { int open = kama_channel_send_open(ch); pthread_mutex_unlock(&ch->mu); return open ? 1 : -1; }
+    kama__chan_lock(&ch->mu);
+    if (ch->count == 0) { int open = kama_channel_send_open(ch); kama__chan_unlock(&ch->mu); return open ? 1 : -1; }
     return kama__channel_take(ch, out);
 }
 
@@ -421,25 +466,25 @@ static inline int kama_channel_recv_timeout(void* h, void* out, int64_t nanos) {
            the condvar's clock below. */
         const uint64_t by = kama__park_by(nanos);
         int late = nanos <= 0;
-        pthread_mutex_lock(&ch->mu);
+        kama__chan_lock(&ch->mu);
         while (ch->count == 0 && kama_channel_send_open(ch)) {
-            if (late) { pthread_mutex_unlock(&ch->mu); return 1; }
+            if (late) { kama__chan_unlock(&ch->mu); return 1; }
             late = !kama__channel_park(ch, &ch->recvq, by);
         }
-        if (ch->count == 0) { pthread_mutex_unlock(&ch->mu); return -1; }
+        if (ch->count == 0) { kama__chan_unlock(&ch->mu); return -1; }
         return kama__channel_take(ch, out);
     }
 #endif
     const int64_t now = kama__channel_now_ns(KAMA__CHANNEL_MONO);
     const int64_t deadline = nanos > INT64_MAX - now ? INT64_MAX : now + (nanos > 0 ? nanos : 0);
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     while (ch->count == 0 && kama_channel_send_open(ch)) {
         if (kama__channel_wait_until(ch, deadline) == ETIMEDOUT) {   /* still empty, still open: not yet */
-            pthread_mutex_unlock(&ch->mu);
+            kama__chan_unlock(&ch->mu);
             return 1;
         }
     }
-    if (ch->count == 0) { pthread_mutex_unlock(&ch->mu); return -1; }
+    if (ch->count == 0) { kama__chan_unlock(&ch->mu); return -1; }
     return kama__channel_take(ch, out);
 }
 
@@ -449,12 +494,12 @@ static inline int kama_channel_recv_timeout(void* h, void* out, int64_t nanos) {
 // relocated out (memcpy) exactly like recv — the caller (kama, which knows T) then drops it.
 static inline int kama_channel_try_pop(void* h, void* out) {
     kama_channel_t* ch = (kama_channel_t*)h;
-    pthread_mutex_lock(&ch->mu);
-    if (ch->count == 0) { pthread_mutex_unlock(&ch->mu); return 0; }
+    kama__chan_lock(&ch->mu);
+    if (ch->count == 0) { kama__chan_unlock(&ch->mu); return 0; }
     memcpy(out, ch->buf + ch->head * ch->elemSize, ch->elemSize);
     if (ch->kama_cap != 0) ch->head = (ch->head + 1) % ch->kama_cap;
     ch->count--;
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
     return 1;
 }
 
@@ -467,7 +512,7 @@ static inline int kama_channel_try_pop(void* h, void* out) {
 // observe "last": whichever lets go last sees the others already gone → exactly one frees.
 static inline int kama_channel_close_sender(void* h) {
     kama_channel_t* ch = (kama_channel_t*)h;
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     ch->senders--;
     /* Broadcast — not signal: EVERY blocked receiver must observe the closure, or the ones not woken
        park forever on a channel that will never deliver again. That is the whole point of a worker pool. */
@@ -475,7 +520,7 @@ static inline int kama_channel_close_sender(void* h) {
     /* The last sender's close is news to a waiting loop too: its next tryRecv answers Closed. */
     if (ch->senders == 0 && ch->waker) (void)kama_waker_call_wake(ch->waker);
     int last = kama__channel_unheld(ch);
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
     return last;
 }
 
@@ -484,12 +529,12 @@ static inline int kama_channel_close_sender(void* h) {
 // any buffered items and frees the queue, exactly as a last endpoint does.
 static inline int kama_channel_close_factory(void* h) {
     kama_channel_t* ch = (kama_channel_t*)h;
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     ch->factoryLive = 0;
     kama__channel_broadcast(&ch->notEmpty, &ch->recvq);
     kama__channel_broadcast(&ch->notFull, &ch->sendq);
     int last = kama__channel_unheld(ch);
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
     return last;
 }
 
@@ -500,22 +545,22 @@ static inline int kama_channel_close_factory(void* h) {
 static inline void kama_channel_set_waker(void* h, void* w) {
     kama_channel_t* ch = (kama_channel_t*)h;
     kama_waker_call_retain(w);
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     void* old = ch->waker;
     ch->waker = w;
     int queued = ch->count > 0;
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
     if (old) kama_waker_call_release(old);
     if (queued) (void)kama_waker_call_wake(w);
 }
 
 static inline int kama_channel_close_receiver(void* h) {
     kama_channel_t* ch = (kama_channel_t*)h;
-    pthread_mutex_lock(&ch->mu);
+    kama__chan_lock(&ch->mu);
     ch->receivers--;
     if (ch->receivers == 0) kama__channel_broadcast(&ch->notFull, &ch->sendq);
     int last = kama__channel_unheld(ch);
-    pthread_mutex_unlock(&ch->mu);
+    kama__chan_unlock(&ch->mu);
     return last;
 }
 
