@@ -5,7 +5,7 @@ import { std::time::Duration };
 export { Channel, Sender, Receiver, Undelivered, RecvError, Waker };
 
 // A typed, blocking channel for moving values BETWEEN isolates — the first sanctioned cross-isolate
-// shared object in the concurrency model (M3). `Channel<T>::bounded(capacity:)` creates the queue and
+// shared object in the concurrency model (M3). `Channel.bounded(capacity:)` creates the queue and
 // hands out a move-only `Sender<T>` / `Receiver<T>` pair; the sender moves into a spawned isolate's
 // bundle while the receiver stays (or vice-versa):
 //

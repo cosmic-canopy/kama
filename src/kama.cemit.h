@@ -3911,6 +3911,7 @@ private:
     std::string fatPointer(const std::string& iface, const std::string& concrete, const std::string& addrExpr);
     // `site` is the method-NAME identifier at the call, for the reference index (M6 B3c) — the same
     // defaulted-trailing-parameter idiom emitDispatch/emitSmartPtrCall use.
+    bool contractDeclares(const std::string& iface, const std::string& method);   // a member of the contract's own table
     std::string emitInterfaceDispatch(const std::string& fatExpr, const std::string& iface,
                                       const std::string& method, SharedArgumentList args, int srcLine,
                                       const std::string& recvCType = "",

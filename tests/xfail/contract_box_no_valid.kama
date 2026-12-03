@@ -1,0 +1,11 @@
+// KR-464: a box over a contract answers std's members of the same name and no others, so the box's own `valid()`, which
+// std's `Shared` never had, is gone. The message names the box and the contract it holds.
+type contract Shape for resource { const fn int32 sides(); }
+type resource Square implements Shape {
+    public ctor make() { }
+    public const fn int32 sides() { return 4; }
+}
+fn uint8 main() {
+    Shared<Shape> s = new Square.make();
+    return s.valid() ? 0 : 1;
+}

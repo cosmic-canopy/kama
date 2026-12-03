@@ -1,0 +1,12 @@
+// KR-464: `sameObject` compares two `Shared`s or two `Weak`s; an `Owned` owns its object alone, so two never hold one.
+import { std::memory::sameObject };
+type contract Shape for resource { const fn int32 sides(); }
+type resource Square implements Shape {
+    public ctor make() { }
+    public const fn int32 sides() { return 4; }
+}
+fn uint8 main() {
+    Owned<Shape> a = new Square.make();
+    Owned<Shape> b = new Square.make();
+    return sameObject(a: a, b: b) ? 1 : 0;
+}

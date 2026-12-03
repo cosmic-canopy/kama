@@ -1,0 +1,12 @@
+// KR-464: `deref()` on a box over a contract is the object as its contract, and a contract local may not borrow the
+// object behind a handle (KR-235), however it is reached: reseating `s` would free what `d` points at.
+type contract Shape for resource { const fn int32 sides(); }
+type resource Square implements Shape {
+    public ctor make() { }
+    public const fn int32 sides() { return 4; }
+}
+fn uint8 main() {
+    Shared<Shape> s = new Square.make();
+    Shape d = s.deref();
+    return cast<uint8>(d.sides());
+}

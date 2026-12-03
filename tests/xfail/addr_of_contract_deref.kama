@@ -1,0 +1,13 @@
+// KR-464: a box's object as its contract is its object and vtable, not a place, so `addr(of:)` refuses it, and names
+// the question it is nearly always asked for: whether two handles hold one object.
+type contract Shape for resource { const fn int32 sides(); }
+type resource Square implements Shape {
+    public ctor make() { }
+    public const fn int32 sides() { return 4; }
+}
+unsafe fn bool same(Shared<Shape> a, Shared<Shape> b) { return addr(of: a.deref()) == addr(of: b.deref()); }
+unsafe fn uint8 run() {
+    Shared<Shape> one = new Square.make();
+    return same(a: copy one, b: copy one) ? 0 : 1;
+}
+fn uint8 main() { return run(); }

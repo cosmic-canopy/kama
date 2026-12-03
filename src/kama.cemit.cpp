@@ -16696,11 +16696,17 @@ void CEmitter::registerSmartPtr(CollKind kind, SharedIdentifier elem, const std:
         // reseats the receiver, so all are callable on a const smart pointer.
         mi.isIntrinsic = true; mi.isConst = true; ci.methods[m] = mi;
     };
-    // Intrinsics (not auto-deref forwarded): Owned has none; Shared has valid();
-    // Weak has tryUpgrade() (-> Optional<Shared<T>>) and expired().
-    if (kind == CollKind::Shared) addM("valid", {});
+    // Intrinsics (not auto-deref forwarded): the members std's `Owned`/`Shared`/`Weak` of the same name declare, and no
+    // others (KR-464). Over a contract, `deref()`/`derefMut()` hand out the contract value, a borrow of the object, where
+    // std's hand out a `ref T`; a `Weak` reaches its object only through tryUpgrade() (-> Optional<Shared<T>>).
+    if (elemIface && kind != CollKind::Weak) {
+        addM("deref", {}); addM("derefMut", {});
+        ci.methods["deref"].returnType = elem;
+        ci.methods["derefMut"].returnType = elem;
+        ci.methods["derefMut"].isConst = false;   // the writable half, as std's `derefMut()` is
+    }
     if (kind == CollKind::Weak) {
-        addM("tryUpgrade", {}); addM("expired", {});
+        addM("tryUpgrade", {});
         // record that tryUpgrade returns Optional<Shared<elem>> so exprClass can class a
         // `w.tryUpgrade()` call result — enabling `match(w.tryUpgrade())` without a local binding.
         if (_genericTypeParams.count(preludeName("Optional"))) {
@@ -21003,6 +21009,14 @@ void CEmitter::emitIfaceHandleFuncs(CollectionInfo& info, bool alloc)
         : "kama_free(kama_head_block(self->kama_obj, sizeof(kama_ctrl), kama_a), kama_head_bytes(sizeof(kama_ctrl), kama_n, kama_a), "
           "kama_head_align(_Alignof(kama_ctrl), kama_a))";
 
+    // `deref()`/`derefMut()` over a contract (KR-464): the box's object as the contract value, `{obj, vtbl}`, as a handle
+    // passed to a contract parameter lends it (contractBorrowOf).
+    auto derefs = [&]() {
+        if (!info.elemIsInterface) return;
+        for (const char* m : { "deref", "derefMut" })
+            *_out << "static inline " << info.elemCType << " " << N << "__" << m << "(" << N << "* self) { return ("
+                  << info.elemCType << "){ self->kama_obj, self->kama_vtbl }; }\n";
+    };
     if (info.kind == CollKind::Owned) {
         *_out << "static inline void " << kamaMember(N, "dtor") << "(" << N << "* self) {\n";
         indent(1); *_out << "if (self->kama_obj) {\n";
@@ -21011,6 +21025,7 @@ void CEmitter::emitIfaceHandleFuncs(CollectionInfo& info, bool alloc)
         indent(2); *_out << freeBlock << ";\n";
         indent(2); *_out << "self->kama_obj = NULL;\n";
         indent(1); *_out << "}\n}\n";
+        derefs();
         return;
     }
     if (info.kind == CollKind::Shared) {
@@ -21026,7 +21041,7 @@ void CEmitter::emitIfaceHandleFuncs(CollectionInfo& info, bool alloc)
         indent(2); *_out << "}\n";
         indent(2); *_out << "self->kama_obj = NULL; self->kama_ctrl = NULL;\n";
         indent(1); *_out << "}\n}\n";
-        *_out << "static inline bool " << N << "__valid(" << N << "* self) { return self->kama_obj != NULL; }\n";
+        derefs();
         // `copy h` — a retained duplicate (strong++). The emitter spells every deep copy `copyFn(NAME)(&x)`;
         // a fat handle's copy is a retain, exactly what the library `Shared<T>::copy` does for a thin one.
         *_out << "static inline " << N << " " << kamaMember(N, "copy") << "(" << N << "* self) { if (self->kama_ctrl) "
@@ -21045,8 +21060,6 @@ void CEmitter::emitIfaceHandleFuncs(CollectionInfo& info, bool alloc)
     indent(2); *_out << "}\n";
     indent(2); *_out << "self->kama_obj = NULL; self->kama_ctrl = NULL;\n";
     indent(1); *_out << "}\n}\n";
-    *_out << "static inline bool " << N << "__expired(" << N << "* self) {\n";
-    indent(1); *_out << "return self->kama_ctrl == NULL || !kama_ctrl_alive(self->kama_ctrl);\n}\n";
     const std::string& S = info.ifacePartner;
     *_out << "static inline " << S << " " << kamaMember(N, "upgrade") << "(" << N << "* self) {\n";
     indent(1); *_out << S << " s = {0};\n";
@@ -24331,6 +24344,16 @@ std::string CEmitter::emitSmartPtrCall(const std::string& cls, const std::string
     // An intrinsic on the pointer itself (lock/expired/valid)?
     if (_classes[cls].methods.count(method))
         return emitDispatch(cls, "&(" + recvExpr + ")", method, args, srcLine, site);
+    // std's `Owned.release()` hands out an `UnsafePtr<T>`, and a contract has no layout for one to point at (Rust's
+    // `Box::into_raw` on a `dyn` hands out a fat pointer, which kama has none of): refused by name (KR-464), where the
+    // contract has no `release` of its own for the call to reach.
+    if (method == "release" && smartKind(cls) == CollKind::Owned && isInterface(_classes[cls].collElemClass)
+        && !contractDeclares(_classes[cls].collElemClass, method)) {
+        unsupported(("`" + demangleForDisplay(cls) + "` has no `release()` — it would hand out an `UnsafePtr` to a "
+                     "contract, which has no layout to point at. The object goes when the `Owned` is dropped, or moves "
+                     "with it (`give`)").c_str(), srcLine);
+        return "0";
+    }
     // an owned INTERFACE handle dispatches polymorphically through its own {obj, vtbl}.
     if (isInterface(_classes[cls].collElemClass) && smartKind(cls) != CollKind::Weak)
         return emitInterfaceDispatch(recvExpr, _classes[cls].collElemClass, method, args, srcLine, cls, site, recvAst);
@@ -38536,9 +38559,22 @@ std::string CEmitter::emitInvocation(InvocationNode* call)
         // unreachable `addr` handler below for its whole life — the guard above it was identical and
         // returned first — so it had never once fired, and `emitPlace`'s user-`operator[]` /
         // place-returning-method awareness was bypassed with it.)
-        if (!isNamedValue(a.get()))
-            unsupported("`addr(of: …)` needs a place — a field, local, or element (not a temporary)",
-                        call);
+        if (!isNamedValue(a.get())) {
+            // A box's object as its contract is `{object, vtable}`, not a place; the question asked of it is nearly
+            // always "is this the same object", which has its own spelling (KR-464).
+            auto* inv = dynamic_cast<InvocationNode*>(a.get());
+            auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
+            const std::string rc = ma && ma->expression ? exprClass(ma->expression) : "";
+            const bool boxDeref = ma && ma->identifier && ma->identifier->value
+                && (*ma->identifier->value == "deref" || *ma->identifier->value == "derefMut")
+                && isSmartPtrClass(rc) && isInterface(_classes[rc].collElemClass);
+            if (boxDeref)
+                unsupported(("`addr(of: …)` needs a place, and `" + unparseExpr(a) + "` is a contract value, its object "
+                             "and vtable, not a place. Whether two handles hold one object is "
+                             "`std::memory::sameObject(a:, b:)`").c_str(), call);
+            else
+                unsupported("`addr(of: …)` needs a place — a field, local, or element (not a temporary)", call);
+        }
         // An element or field IS a place, but not when its ROOT is a temporary: `addr(of: f.view()[0])`
         // indexes a view minted by a call and dropped at the end of the statement, so the pointer would
         // dangle — and until 0.9.231 it escaped the front end and died in clang ("cannot take the address
@@ -38796,6 +38832,30 @@ std::string CEmitter::emitInvocation(InvocationNode* call)
         if (!_currentClass || !_currentClass->useAtomicRefcount) return "0";
         noteAtomicCell("size_t", "a `Shared` of a deeply immutable value, whose handle count is atomic,");
         return "1";
+    }
+    // `__kama_same_object(a:, b:)` — the body of `std::memory::sameObject` (KR-464): two handles of one kind hold one
+    // object when their objects' addresses are equal, the vtable aside, as Rust's `Rc::ptr_eq`. Over a contract that is
+    // the box's `kama_obj`, over a type std's own `p`. Not user-facing (leading `__`); only std names it.
+    if (name == "__kama_same_object" && bareCall && call->args && call->args->size() == 2) {
+        SharedExpression ea = (*call->args)[0]->expression, eb = (*call->args)[1]->expression;
+        const std::string c = exprClass(ea);
+        auto ci = _classes.find(c);
+        auto gi = _genericTypeInstOf.find(c);
+        const bool box = ci != _classes.end() && ci->second.isIntrinsicColl
+                         && (ci->second.collKind == CollKind::Shared || ci->second.collKind == CollKind::Weak);
+        const bool lib = gi != _genericTypeInstOf.end() && (gi->second == _sharedTmpl || gi->second == _weakTmpl);
+        if (_probingTemplate || (ci != _classes.end() && ci->second.isOpaqueParam)) return "0";   // the body as written
+        if (!box && !lib) {
+            const bool owned = (ci != _classes.end() && ci->second.isIntrinsicColl && ci->second.collKind == CollKind::Owned)
+                               || (gi != _genericTypeInstOf.end() && gi->second == _ownedTmpl);
+            unsupported(owned ? ("`sameObject` compares two `Shared`s or two `Weak`s, and `" + demangleForDisplay(c)
+                                 + "` owns its object alone, so two of it never hold one").c_str()
+                              : ("`sameObject` compares two `Shared`s or two `Weak`s, and `" + demangleForDisplay(c)
+                                 + "` is neither").c_str(), call);
+            return "0";
+        }
+        const std::string f = box ? std::string("kama_obj") : ci != _classes.end() ? kMember(ci->second, "p") : std::string("p");
+        return "((const void*)(" + emitExpression(ea) + ")." + f + " == (const void*)(" + emitExpression(eb) + ")." + f + ")";
     }
 
     // (A bare function name is a value — its C function pointer — so `FunctionPtr<Sig> c = fn;`
@@ -42474,8 +42534,23 @@ std::string CEmitter::emitInterfaceDispatch(const std::string& fatExpr, const st
         return placeWrap(emitReorderedCall(iface + "." + method, slot, "(" + recv + ").kama_obj",
                                            params, args, srcLine), m.isPlaceReturn);
     }
-    unsupported("unknown contract method", srcLine);
+    // Named, with the box when the call came through one: "unknown contract method" left a reader to guess which of the
+    // two the name was looked up on (KR-464).
+    const std::string shown = demangleForDisplay(iface);
+    if (!recvCType.empty() && recvCType != iface)
+        unsupported(("`" + demangleForDisplay(recvCType) + "` has no method `" + method + "`, and neither has the contract `"
+                     + shown + "` it holds").c_str(), srcLine);
+    else
+        unsupported(("the contract `" + shown + "` has no method `" + method + "`").c_str(), srcLine);
     return "0";
+}
+
+bool CEmitter::contractDeclares(const std::string& iface, const std::string& method)
+{
+    auto it = _interfaces.find(iface);
+    if (it == _interfaces.end()) return false;
+    for (auto& m : it->second.methods) if (m.name == method) return true;
+    return false;
 }
 
 void CEmitter::emitClassPrototypes(ClassInfo& ci)

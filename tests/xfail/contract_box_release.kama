@@ -1,0 +1,13 @@
+// KR-464: std's `Owned.release()` hands out an `UnsafePtr<T>`, and over a contract there is no layout for one to point
+// at, so an `Owned` of a contract has no `release()`. Refused by name, where it used to read "unknown contract method".
+type contract Shape for resource { const fn int32 sides(); }
+type resource Square implements Shape {
+    public ctor make() { }
+    public const fn int32 sides() { return 4; }
+}
+unsafe fn uint8 run() {
+    Owned<Shape> o = new Square.make();
+    o.release();
+    return 0;
+}
+fn uint8 main() { return run(); }

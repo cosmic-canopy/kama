@@ -1,0 +1,14 @@
+// Whether two handles hold one object (KR-464): two `Shared`s, or two `Weak`s, compared by the address of the object
+// they hold, the vtable aside. Rust's `Rc::ptr_eq`, which is an associated function so that it hides no method of the
+// object; a box's members resolve before its object's here too, and a static on a generic type spells its arguments
+// (`Shared::<Material>::…`), so it is a free function that infers them. Not `==`: Rust's `==` on two `Rc`s compares
+// the values, and a reader could not tell which one a line meant. Not on `Owned`, which owns its object alone.
+//
+// A `Weak` keeps its object's block until the last one goes, so two `Weak`s to an object that has dropped still
+// compare equal, and its address cannot be reused while either holds it.
+//
+// The handles come by value: a parameter borrows an object, never a handle (a `ref` to one is refused), and a named
+// `Shared` or `Weak` passed bare is a copy, one count up for the call and down after it.
+export { sameObject };
+
+fn bool sameObject<H>(H a, H b) { return __kama_same_object(a: a, b: b); }

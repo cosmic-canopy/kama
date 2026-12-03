@@ -1,0 +1,52 @@
+// KR-464: a box over a contract answers std's own members (`deref()`, `derefMut()`), and `std::memory::sameObject`
+// tells two handles to one object from handles to two objects — over a contract and over a type, `Shared` and `Weak`.
+import { std::memory::sameObject };
+
+type contract Shape for resource { const fn int32 sides(); fn void grow(); }
+
+type resource Square implements Shape {
+    int32 n = 4;
+    public ctor make() { }
+    public const fn int32 sides() { return this.n; }
+    public fn void grow() { this.n = this.n + 1; }
+}
+
+fn int32 count(Shape s) { return s.sides(); }
+
+// A `Weak` whose object has dropped: its block stays while a `Weak` holds it, so two still compare equal.
+fn Weak<Shape> orphan() { Shared<Shape> s = new Square.make(); return s.downgrade(); }
+
+fn uint8 main() {
+    int32 code = 0;
+    Shared<Shape> one = new Square.make();
+    Shared<Shape> two = new Square.make();
+    Shared<Shape> also = one;
+    if (!sameObject(a: one, b: also)) { code = 1; }
+    if (sameObject(a: one, b: two)) { code = 2; }
+    if (one.deref().sides() != 4) { code = 3; }       // `deref()`: the object as its contract
+    if (count(s: two.deref()) != 4) { code = 4; }
+    one.derefMut().grow();                             // the writable half
+    if (also.sides() != 5) { code = 5; }
+
+    Weak<Shape> w1 = one.downgrade();
+    Weak<Shape> w2 = also.downgrade();
+    Weak<Shape> w3 = two.downgrade();
+    if (!sameObject(a: w1, b: w2)) { code = 6; }
+    if (sameObject(a: w1, b: w3)) { code = 7; }
+    Weak<Shape> g1 = orphan();
+    Weak<Shape> g2 = g1;
+    if (!sameObject(a: g1, b: g2) || sameObject(a: g1, b: w1)) { code = 8; }
+
+    Owned<Shape> o = new Square.make();
+    o.derefMut().grow();
+    if (o.deref().sides() != 5) { code = 9; }
+
+    Shared<Square> q = new Square.make();             // std's own types, over a type
+    Shared<Square> r = q;
+    Shared<Square> t = new Square.make();
+    if (!sameObject(a: q, b: r) || sameObject(a: q, b: t)) { code = 10; }
+    Weak<Square> wq = q.downgrade();
+    Weak<Square> wr = r.downgrade();
+    if (!sameObject(a: wq, b: wr)) { code = 11; }
+    return code == 0 ? 42 : cast<uint8>(code);
+}

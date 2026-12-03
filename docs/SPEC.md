@@ -1813,6 +1813,24 @@ A `Shared` given where a `Weak` is wanted (`Weak<Tex> w = s;`, an argument, a re
 Boxing and upcasts change what a handle owns; this would change whether it owns, which is written down. An `Owned`
 has no weak handle.
 
+**A handle over a contract answers the same members.** Over a contract, `Owned`, `Shared` and `Weak` are a box the
+compiler builds, its object and vtable beside the counts, and the box answers exactly the members std's type of the
+same name declares. Its `deref()` and `derefMut()` hand out the object as its contract (`s.deref().sides()`, or
+straight to a contract parameter), where over a type they hand out a `ref T`. <!-- test: box_identity -->
+- A contract local may not hold what `deref()` hands out, just as it may not hold the handle (`Shape d =
+  s.deref();`). <!-- xfail: contract_local_over_box_deref -->
+- An `Owned` over a contract has no `release()`, since nothing can point at a contract with an `UnsafePtr`. <!-- xfail: contract_box_release -->
+- The box has nothing std's type lacks. <!-- xfail: contract_box_no_valid -->
+
+**Whether two handles hold one object** is `std::memory::sameObject(a:, b:)`. It takes two `Shared`s or two `Weak`s,
+over a contract or a type, and compares the addresses of their objects, the vtable aside (Rust's `Rc::ptr_eq`).
+- It is a free function rather than a method, since a handle's members resolve before its object's and a method would
+  hide one of the object's.
+- It is not `==`, which on Rust's `Rc` compares the values.
+- Two `Weak`s to an object that has dropped still compare equal: the block stays while either holds it.
+- An `Owned` owns its object alone, so it has no `sameObject`. <!-- xfail: same_object_owned -->
+- `addr(of: s.deref())` is refused and points here, because a contract value is not a place. <!-- xfail: addr_of_contract_deref -->
+
 **No null (safe surface) — see GOALS §3b.** A value, `Owned`/`Shared`, `ref`/`out` borrow, or contract value
 is always valid: there is nothing to null-check. `null` is only for `UnsafePtr<T>` at the FFI boundary, and
 that holds in **both directions** and for **every** other type — a safe type can neither be *compared* to
