@@ -729,6 +729,100 @@ method `downgrade`".
 3. **Recovery from the allocation.** Possible if the object sits in its `Shared`'s block, but it needs a mark for an
    object that does not, or it reads a control block that is not there.
 
+<a id="s2-box-identity"></a>
+
+### A contract box answers its own members, and two handles can be told apart by identity (KR-464)
+
+**Filed 2026-12-03 from a downstream report; reproduced on `0.9.1047`.** A scene keeps each instance's draw and must
+tell whether a material written to an instance is the one it holds, and a material is a `Shared` of a contract. The
+natural spelling is refused:
+
+```kama
+unsafe fn bool same(Shared<Shape> a, Shared<Shape> b) { return addr(of: a.deref()) == addr(of: b.deref()); }
+// error: unknown contract method                       (at each `deref()`)
+// error: `addr(of: …)` needs a place — a field, local, or element (not a temporary)
+```
+
+The same function over `Shared<Square>` compiles and answers. The workaround compares the address of something each
+object hands out by `ref`, which works only for a contract that happens to declare such a method.
+
+**What the code holds.** A box over a concrete type is std's own `Owned`/`Shared`/`Weak` (`lib/std/memory/*.kama`).
+A box over a contract is the compiler's: `registerSmartPtr` (`kama.cemit.cpp`) makes an intrinsic `{obj, vtbl[, ctrl]}`
+with its own member list, and `emitSmartPtrCall` tries that list and then dispatches every other name to the contract.
+The two lists disagree in both directions (measured on `0.9.1050`, `kama check`):
+
+| member | over `Square` (std's type) | over `Shape` (the compiler's box) |
+|---|---|---|
+| `Shared.deref()` / `derefMut()` | yes | **no**: "cannot bind" / "unknown contract method" |
+| `Owned.deref()` | yes | **no**: "cannot bind" |
+| `Owned.release()` | yes | **no**: "unknown contract method" |
+| `Shared.downgrade()`, `Weak.tryUpgrade()` | yes | yes |
+| `Shared.valid()` | **no**: "has no method `valid`" | yes |
+| `Weak.expired()` | **no**: "has no method `expired`" | yes |
+
+`valid()` and `expired()` have no caller in `lib/` or `tests/`. No box can compare its object with another's.
+
+**What others do:**
+- **Rust** ([`Rc`](https://doc.rust-lang.org/std/rc/struct.Rc.html), [`Weak`](https://doc.rust-lang.org/std/rc/struct.Weak.html)):
+  - `Rc::ptr_eq(this: &Rc<T>, other: &Rc<T>) -> bool` is an associated function. The type's own reason: "The
+    inherent methods of `Rc` are all associated functions … This avoids conflicts with methods of the inner type."
+  - It "ignores the metadata of `dyn Trait` pointers": it compares the data address, not the vtable.
+  - `Weak::ptr_eq(&self, …)` is a method, since a `Weak` does not deref. Two `Weak::new()` compare equal.
+  - `==` on two `Rc`s compares the **values**.
+- **C++** ([`operator==`](https://en.cppreference.com/w/cpp/memory/shared_ptr/operator_cmp)): `==` on two
+  `shared_ptr`s compares `get()`, the stored pointer. `owner_before` and, since C++26, `owner_equal` compare
+  ownership, which differs from `get()` only under the aliasing constructor (kama has none).
+- **Swift**: `===` asks whether two class references are the same instance.
+- **Go**: two interface values are equal when their dynamic types match and their values are equal, so a pointer
+  inside an interface compares as an address.
+- **.NET**: `Object.ReferenceEquals(a, b)`.
+
+So identity compares the object's address. It is safe, because it reads no object. A language whose handle `==`
+could mean either identity or value equality names the identity question separately: Rust and .NET do, and C++ takes
+`==` for it only because `shared_ptr` has no value comparison.
+
+**The decisions:**
+1. **One surface per name.** The compiler's box answers the members std's type of the same name declares, with the
+   same meaning, and no others:
+   - **1a.** `deref()` / `derefMut()` answer the contract value, a borrow of the pointee: Rust's `&dyn Trait` from
+     `Rc<dyn Trait>`, C++'s `*p`.
+   - **1b.** `Owned.release()` is refused by name on a contract box. An `UnsafePtr` to a contract has no layout:
+     Rust's `Box::into_raw` gives a fat `*mut dyn T`, and kama has no fat raw pointer.
+   - **1c.** `valid()` (a null test of the object pointer) and `expired()` (a read of the strong count) are deleted
+     from the box. Neither has a caller, std's types have neither, and `tryUpgrade()` already answers whether a
+     `Weak`'s object is gone. The alternative is to add both to std's types, which gives a second spelling of
+     `tryUpgrade()`'s answer.
+   - **Recommended:** 1a, 1b and 1c.
+2. **Identity on `Shared` and `Weak`, not `Owned`.** It compares the object's address and ignores the vtable,
+   as Rust and C++ do.
+   - Not on `Owned`, which owns alone, so two of them never share an object; Rust's `Box` has no `ptr_eq` either.
+   - Two `Weak`s to one object stay equal after it drops. A `Weak` keeps the block until the last one goes, so the
+     address cannot be reused meanwhile.
+   - **Recommended.**
+3. **The spelling.**
+   - **(a)** Free functions in `std::memory`, `sameObject(a:, b:)`, one for two `Shared`s and one for two `Weak`s,
+     with `T` inferred. They shadow no member of the pointee. This is Rust's associated-function answer in kama's
+     terms: a static on a generic type needs its arguments spelled (`Channel<T>::bounded`), so the free function is
+     the form that infers. It has a neighbour in `std::memory::replace(place:, with:)`.
+   - **(b)** A method, `a.sameAs(other: b)`. This is C++'s and Rust-`Weak`'s shape. A box's members resolve before
+     the pointee's, so it would hide any pointee member of the same name, which is the conflict Rust's design
+     avoids.
+   - **(c)** `==` on the handles. C++'s spelling, but Rust's `==` on `Rc` compares the values, so a reader cannot
+     tell which comparison a line means. Refuse it.
+   - **Recommended: (a).**
+4. **`addr(of:)` of a contract value** stays refused: a contract value is `{obj, vtbl}`, not a place. The message
+   gains a pointer to decision 2's function when the operand is a box's `deref()`. **Recommended.**
+
+**Ruled 2026-12-03, all four as recommended:** 1a–1c, 2, 3 (a) and 4.
+- 3 was asked as "is this the production answer, and why not a method?". The answers: Rust's `Rc::ptr_eq` is an
+  associated function so it cannot hide the object's methods, and kama's boxes reach their object the same way.
+- A static is not Rust's form here because kama refuses an inferred static call on a generic type ("`Cell` is
+  generic — a static needs its type arguments: `Cell::<...>::both(...)`", measured), while a free function infers.
+
+**Size:** S. Decision 1 is the box's member list plus one dispatch rule. Decision 2 is two intrinsic comparisons on
+the box and two kama-level ones on std's types, with fixtures over a concrete and a contract element, native and wasm.
+Each refusal gets an xfail.
+
 <a id="s2-gate-names"></a>
 
 ### A gate takes no `||`; a name for what the targets share answers it (KR-384, KR-385)
@@ -4778,12 +4872,135 @@ What is there: the driver names an `msvc` ABI only when kama itself was compiled
 naming the ABI is refused by name (before that it built mingw's ABI under the name, without a word). clang reaches it as
 `--target=x86_64-pc-windows-msvc` with `lld-link`, given Visual Studio's headers and libraries (or as `clang-cl`).
 
-**A brief first:**
-- *The compiler.* clang with an MSVC triple, or `clang-cl`, and how kama finds Visual Studio (`vswhere`, as Rust's
-  `cc` crate and CMake do).
-- *The CRT.* The static or the DLL runtime, against `WINDOWS`' static linkage (targets.md, *Runtime linkage*).
-- *The seams.* What in `kama_os.h` and the std modules leans on mingw (`winpthread`, the `-Wl,` flags).
-- *The leg.* The Windows box needs Visual Studio Build Tools, and CI's Windows runner has them.
+**The brief (2026-12-03).** Measured on the Windows box with Visual Studio Build Tools 2026 (18.12, MSVC toolset
+14.52.37025, Windows SDK 10.0.26100) and msys2's clang 23.1.3. CI's `windows-2025` image (20261124) carries Visual
+Studio Enterprise 2022 17.14, the same SDK and LLVM 20.1.8. The probes are in this session's scratchpad, recorded here.
+
+- **P1, finding Visual Studio.**
+  - msys2's clang on `--target=x86_64-pc-windows-msvc` does not find it ("unable to find a Visual Studio
+    installation"): msys2's LLVM is built without the setup API.
+  - Given the toolset in `VCToolsInstallDir`, the path `vswhere` answers, it finds the Windows SDK itself through the
+    registry. It then links with Visual Studio's `link.exe` and the program runs.
+  - msys2 ships no lld, so there is no `lld-link` on this box.
+- **P2, kama's own C on that triple, with flags unchanged** (15 fixtures):
+  - Everything outside the concurrency runtime compiled. The link failed on one flag: `-Wl,--stack,8388608` reaches
+    `link.exe` as `/-stack` plus an input named `8388608.obj`.
+  - With the stack size spelled `/STACK:8388608`, every such fixture ran to its `.expect`: `arith`, `string_basic`,
+    `map_basic`, `json_number_grammar`, `fs_create_new`, `fs_current_dir`, `net_tcp_options`. The eighth,
+    `proc_capture_stdout`, needs the harness's helper program, so it answers the same on any ABI.
+  - Every program that touches isolates, channels, `Atomic.wait`, fibers or `std::app` stops at `<pthread.h>`
+    (`kama_isolate.h:20`, `kama_channel.h:16`; `kama_wait.h` includes the first).
+  - The only other noise is 382 CRT deprecation warnings (`sscanf`, `_wopen`, `_snwprintf`), which
+    `_CRT_SECURE_NO_WARNINGS` silences.
+- **P3, the CRT,** for a two-line program:
+
+  | build | size | imports |
+  |---|---|---|
+  | kama's mingw `arith` today | 50 KB | `api-ms-win-crt-*` (the UCRT) + `KERNEL32` |
+  | MSVC static (`/MT`, the clang driver's default) | 140 KB | `KERNEL32` |
+  | MSVC `-fms-runtime-lib=dll` alone | 140 KB | `KERNEL32`: clang's link step adds `-defaultlib:libcmt` whatever the flag says (LNK4098) |
+  | MSVC `-fms-runtime-lib=dll` + `/NODEFAULTLIB:libcmt.lib` (`/MD`) | — | `VCRUNTIME140.dll` + `api-ms-win-crt-*` + `KERNEL32` |
+  | MSVC hybrid: `/MT`, then `/NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib` | 18 KB | `api-ms-win-crt-*` + `KERNEL32` |
+
+- **The code (read 2026-12-03).**
+  - Nothing in `include/` tests `__MINGW*`. Every Windows branch keys on `_WIN32`, so the target inherits the whole
+    Windows path.
+  - The two `_MSC_VER` arms in `kama_runtime.h` are dead under clang, which defines `__clang__` first.
+  - cl.exe is out, since the emitted C uses statement expressions, `__auto_type`, `__attribute__((cleanup))` and GNU
+    inline asm.
+  - Other seams to meet:
+    - `kama_isolate.h:183` hand-declares a kernel32 prototype with an `unsigned int` where MSVC's `<windows.h>` has
+      an enum.
+    - `__GNUC__` is undefined there, which turns `__builtin_expect` off in `kama_libm.h`.
+    - `max_align_t` is 8 rather than 16.
+    - The layout model has no ABI axis.
+  - Link-tail arms to respell:
+    - `--subsystem,windows`, which MSVC pairs with `/ENTRY:mainCRTStartup`;
+    - `--gc-sections -s`;
+    - `-Bstatic -lpthread`, `-static-libgcc` and `-lm`;
+    - `ar` and `lib*.a`;
+    - `-fPIC` on `--shared`, and a DLL's import library.
+  - Debug info is CodeView there. clang's manual: "MSVC-style targets default to CodeView debug information".
+
+**What others do:**
+- **Rust** ([linkage](https://doc.rust-lang.org/reference/linkage.html), [cc's
+  find-msvc-tools](https://github.com/rust-lang/cc-rs/blob/main/find-msvc-tools/src/find_tools.rs)):
+  - `x86_64-pc-windows-msvc` "typically come[s] with both runtimes and the user selects": dynamic by default,
+    `-C target-feature=+crt-static` for `/MT`.
+  - It finds Visual Studio from a developer prompt's environment (`VCINSTALLDIR`) first, then the setup COM API, then
+    `vswhere.exe` (which "on ARM64 … [is] the last resort"), then the registry.
+  - The toolset version comes from `Microsoft.VCToolsVersion.default.txt` unless `VCToolsVersion` says otherwise.
+- **clang:** `/winsysroot`, `/vctoolsdir` and the environment (`VCToolsInstallDir`, `VCINSTALLDIR`), then the setup
+  API when it was built with it, then the registry.
+- **CMake** "queries the Visual Studio Installer" and honours a `VS##0COMNTOOLS` environment variable.
+- **Microsoft's Windows App SDK** builds every DLL and EXE with the **hybrid CRT**
+  ([HybridCRT.md](https://github.com/microsoft/WindowsAppSDK/blob/main/docs/Coding-Guidelines/HybridCRT.md)): "the
+  Universal CRT AND the static CRT … without the overhead of the static CRT or the external dependency of the
+  dynamic CRT".
+  - Microsoft Learn: "The Universal CRT (UCRT) is a Microsoft Windows operating system component … in Windows 10 or
+    later".
+- **Go** links no CRT at all.
+- **Rust std, Go and libuv** use native Win32 threads on Windows, whatever the ABI.
+
+**The decisions:**
+1. **The compiler.** Use clang with `--target=<arch>-pc-windows-msvc`, the GNU-style driver, so kama's flags pass
+   through as they are (measured, P2). clang-cl would need every flag respelled, and cl.exe cannot compile the
+   emitted C. **Recommended.**
+2. **Finding Visual Studio.** Follow `cc`'s order:
+   - a developer prompt's environment (`VCINSTALLDIR`, `VCToolsInstallDir`);
+   - else `vswhere.exe` at its fixed path under the Visual Studio Installer (the setup API's own front end, present
+     since VS 2017), latest instance with the VC tools, toolset from `Microsoft.VCToolsVersion.default.txt`.
+   - kama hands clang the toolset through `VCToolsInstallDir` (measured), and clang finds the SDK itself.
+   - A target's `cc` or `sysroot` in kama.json overrides all of it, as it does elsewhere.
+   - No Visual Studio means a refusal naming the Build Tools, as Android's names the NDK.
+   - **Recommended.**
+3. **The CRT.** Use the **hybrid CRT** by default: `/MT` with the UCRT taken from the system. That is kama's rule
+   for every target ("link non-system runtime statically, system components dynamically", targets.md *Runtime
+   linkage*) spelled for MSVC, and it is what kama's mingw executables already import (P3).
+   - `runtime: "dynamic"` and `--dynamic-runtime` mean `/MD`, with the VC redistributable.
+   - One choice per build, applied to kama's C, a package's C and C++ `csources` and its prebuilt `.lib`s, since a
+     mix fails at link (LNK2038).
+   - Rust's default is the dynamic CRT. The hybrid beats it here because it keeps a kama program free of the
+     redistributable on both ABIs.
+   - The driver spells each choice out at link, since clang's own link step adds `libcmt` regardless (P3).
+   - **Recommended.**
+4. **Threads: one native Win32 arm on both Windows ABIs.**
+   - Isolates and the job pool on `_beginthreadex`; channels on SRWLOCK and `CONDITION_VARIABLE` with
+     `SleepConditionVariableSRW`'s millisecond timeout; the wall clock from `timespec_get`.
+   - It replaces winpthreads on mingw too, so `-Wl,-Bstatic -lpthread` and winpthreads' quirks go (it refuses
+     `pthread_condattr_setclock(CLOCK_MONOTONIC)`, hence channels' 50 ms wall-clock slices).
+   - This is what Rust std, Go and libuv do on Windows. `Locked`, `Atomic.wait` and fibers are Win32 already.
+   - The two existing Windows legs prove the mingw half the day it lands.
+   - **Recommended:** the arm first, since it is most of the target's work and it pays on mingw by itself.
+5. **The link tail per ABI.**
+   - Visual Studio's `link.exe` by default (measured, and the linker cl.exe and Rust use there); `lld-link` only when
+     a target names it.
+   - Respelled: `/STACK:8388608`, `/SUBSYSTEM:WINDOWS` with `/ENTRY:mainCRTStartup`, `/OPT:REF` for a release's
+     section GC.
+   - Dropped: `-lm`, `-lpthread`, `-static-libgcc` and `-Bstatic`.
+   - `-l<lib>` works as it is (clang maps it to `<lib>.lib`).
+   - **Recommended.**
+6. **The triple and its flags.**
+   - `<arch>-windows-msvc`, deriving `ABI_MSVC`, joins the catalog so its gates are known everywhere.
+   - The layout model gains the ABI axis, with `max_align_t` 8, and the emitted layout asserts guard the rest at
+     build time.
+   - `kama_libm.h`'s guard learns `__clang__`.
+   - `_CRT_SECURE_NO_WARNINGS` is defined by the driver for this ABI.
+   - **Recommended.**
+7. **Debug info.** CodeView and a PDB, the platform's own and clang's default there. `#line` maps work with both,
+   lldb reads PDBs, and DWARF stays mingw's. **Recommended.**
+8. **Libraries.** A static library is `<name>.lib` through `llvm-lib` or `lib.exe`. `--shared` writes the `.dll`
+   with its import `.lib`, without `-fPIC`. **Recommended.**
+9. **Prebuilt dependencies.** A package's link inputs are gated by `ABI_MSVC`/`ABI_GNU` with the gates that exist;
+   wgpu's msvc flavour is already a switch in `tools/fetch-webgpu.sh`. **Recommended.**
+10. **The leg.**
+    - A `windows-msvc` CI job on `windows-2025`, beside `windows-x64`, running the whole suite on the target.
+    - This box has the Build Tools since 2026-12-03.
+    - The job lands with decision 4, since before it the concurrency fixtures cannot build.
+    - **Recommended.**
+
+**Build order, once ruled:** decision 4 (both ABIs, on the existing legs), then 1, 2, 5 and 6 with the refusal
+lifted, then 3, 7, 8 and 9, then 10. **Size: L.**
 
 <a id="s5-xbox"></a>
 
@@ -4806,11 +5023,93 @@ engine's.** So kama's part:
 The engine's part: graphics (Direct3D 12 through the GDK), input, audio, and platform services (achievements, the
 store, certification).
 
-**The brief's first question is the NDA line.** kama is public, so nothing from the console-only GDK lands in this
-repository. Engines keep console support in private modules that licensed developers receive (Godot's documentation
-says its console ports exist only through third parties, for this reason). The brief decides which public seam lets a
-private package supply the target, its toolchain, its runtime arm and its packaging step, without kama naming an NDA
-API, and how much of the target is public (the PC GDK is).
+**The brief (2026-12-03), from primary sources.**
+
+**Where the NDA line is.**
+- **Microsoft's GDK** ([github.com/microsoft/GDK](https://github.com/microsoft/GDK)):
+  - The PC half is public: "The GDK is available to all developers free of charge", for "Win32 games for PC Game Pass
+    on Windows 10/11".
+  - The console half is not: "A version of the GDK with Xbox Extensions (GDKX) to target Xbox consoles is only
+    available to licensed partners", "currently only available under confidential license within an NDA Xbox
+    program (e.g. ID@Xbox)".
+  - What GDKX adds: "The Xbox developer environment APIs and Tools" and "The Xbox graphics driver and related DirectX
+    12 components (e.g. Shader Compiler)".
+  - Learn's console-tool pages answer "Access to this topic requires membership in a non-disclosure agreement (NDA)
+    Xbox developer program", and the page listing the console's API subset is not public.
+- **The 2026-12-02 post** ([news.xbox.com](https://news.xbox.com/en-us/2026/12/02/making-easier-build-and-ship-games-xbox/)):
+  - "Developers can now activate a retail XBOX console as a devkit".
+  - Concept approval is removed, while "Required identity, legal, safety, and release certification checks remain".
+  - It says nothing about the GDKX licence.
+- **SDL**, zlib-licensed ([README-gdk.md](https://github.com/libsdl-org/SDL/blob/main/docs/README-gdk.md)):
+  - "Windows (GDK) and Xbox One/Xbox Series (GDKX) are both supported and all the required code is included in this
+    public SDL release. However, only licensed Xbox developers have access to the GDKX libraries".
+  - Its Xbox shader blobs come from a pre-build step "due to NDA and version compatibility reasons".
+  - It names the packaging tools in public: `makepkg pack …` and `xbapp install`.
+- **Godot** ([godotengine.org/consoles](https://godotengine.org/consoles/)):
+  - Consoles "are bound by strict NDAs", so "the Godot Foundation does not maintain official console ports".
+  - Its "export templates must be built with official SDKs and can only be shared privately with approved
+    developers", through third-party vendors.
+- **Rust** has no Xbox or GDK target. Its custom target specification ([custom
+  targets](https://doc.rust-lang.org/rustc/targets/custom.html)) is "JSON" passed as `--target`, "not stable" (pin the
+  compiler), and its std is built for it with cargo's unstable `build-std`. That is the seam a private console port of
+  Rust uses.
+
+So a public toolchain may name the platform and keep code that calls public APIs. Two of the three precedents keep
+everything that needs the GDKX in a private piece that licensed developers receive: Godot's export templates, and
+Rust's custom target plus `build-std`. SDL goes further and publishes Xbox code that builds only against GDKX
+libraries. The ruling of 2026-12-03 keeps kama on the conservative side: nothing from the GDKX in this repository.
+
+**The decisions:**
+1. **The seam is a platform package.** A private kama package, which a licensed developer receives, supplies what
+   needs the GDKX:
+   - the target's toolchain (paths into the GDKX, `cc`/`sysroot`/flags: what a kama.json target already carries);
+   - a runtime arm, a header directory searched before kama's `include/`, for the OS seams the console answers
+     differently;
+   - the std arms the console needs beyond the public Win32 ones;
+   - the packaging and run steps.
+
+   kama's half, all public:
+   - the target's name and derived flags (decision 2);
+   - the capability flags std refuses by (decision 3);
+   - the points where a package may hook the runtime, packaging and `kama run`.
+
+   This is Rust's custom-target shape and Godot's private templates. A platform package lets a game call GDKX-only
+   APIs, as any package's `csources` would. kama names none of them. **Recommended.** The other answers are an SDL-style
+   public arm, which the 2026-12-03 ruling excludes, and no console at all.
+2. **The target.**
+   - `x86_64-xbox-msvc`: os `xbox`, the MSVC ABI (KR-462). It derives `OS_XBOX`, `ABI_MSVC` and `HOSTED`.
+   - A name, not an API: SDL's public `Gaming.Xbox.Scarlett.x64` and the platform's own branding say as much.
+   - A console generation (One, Series) is a target the package declares on that triple, a flag of its own (a
+     declared target's name already becomes one).
+   - **Recommended.**
+3. **What std refuses there, by capability flag.** The console's API subset is NDA material, so kama cannot list it.
+   - kama defines the capabilities publicly, as `CHILD_PROCESSES` already is: a positive list that `xbox` is left
+     out of until the package's owner has run each one there.
+   - So `std::process`'s child half is refused by name, as on iOS. A terminal and a file watcher follow the same
+     pattern if the console lacks them (`FILE_WATCH` exists).
+   - A new capability flag is added only when a std module needs it, never from a guess here.
+   - **Recommended.**
+4. **The runtime arm's hook.** `kama_os.h` and the other headers stay as they are for Windows. A platform package's
+   header directory comes first on the include path, and the runtime includes `kama_platform.h` from it when the
+   target names one.
+   - That gives one documented hook rather than a header-by-header override.
+   - What the hook must cover (the `Poller`'s AFD path, sockets, paths) is found by the package's owner with the
+     GDKX, and reported back as public capability flags (decision 3).
+   - **Recommended.**
+5. **Packaging and `kama run`.** The step is the package's: `makepkg` to package, `xbapp` to install and launch on a
+   devkit. kama provides the hook, which runs after the link with the artifact's path and the build's `assets`, as
+   Android's and iOS's steps run inside kama today. **Recommended.**
+6. **What is public and testable here.** The PC GDK target (`Gaming.Desktop.x64`) is `x86_64-windows-msvc` plus the
+   public GDK, and needs no NDA material. So a public package for it can prove the hooks of decisions 1, 4 and 5
+   (its `makepkg /pc` step is public), on this box, once KR-462 lands. **Recommended.**
+7. **The console leg.** It needs an ID@Xbox membership, the GDKX and a console activated as a devkit. Running it is
+   the maintainer's call, and so is where the private package lives. **For the maintainer.**
+
+**The engine's share, unchanged:** Direct3D 12, input, audio and the platform services (achievements, the store,
+certification) are the engine's, in its own private platform package if they need the GDKX.
+
+**Order:** KR-462 first, since this target sits on its ABI. Then decisions 2–5 as public hooks, with the PC GDK
+target as their test (decision 6). The private package itself is the engine's owner's to write. **Size: L.**
 
 <a id="s5-stack-bound"></a>
 
