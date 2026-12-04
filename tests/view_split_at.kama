@@ -1,0 +1,42 @@
+// `View.splitAt` and `ConstView.splitAt`: a view in two at an index, taken apart by `match`, recursed over by a plain
+// caller and a generic one, on one thread. Every element is counted once, a write through one half lands in the buffer,
+// and the split at either end gives an empty half.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView,
+         std::collections::ViewHalves, std::collections::ConstViewHalves };
+
+fn int64 sum(ConstView<int32> v) {
+    if (v.length() <= 2) { int64 s = 0; foreach (int32 e in v) { s = s + cast<int64>(e); } return s; }
+    return match (v.splitAt(index: v.length() / 2)) { case Halves(before: l, after: r): sum(v: l) + sum(v: r); };
+}
+fn isize count<T>(View<T> v) {
+    if (v.length() <= 1) { return v.length(); }
+    return match (v.splitAt(index: v.length() / 2)) { case Halves(before: l, after: r): count(v: l) + count(v: r); };
+}
+fn void bump(View<int32> v) {   // every element once, through the halves
+    if (v.length() == 1) { v[0] = v[0] + 1; return; }
+    if (v.length() == 0) { return; }
+    match (v.splitAt(index: v.length() / 2)) { case Halves(before: l, after: r): { bump(v: l); bump(v: r); } };
+}
+
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 101; i = i + 1) { xs.add(item: i); }
+    borrow xs.viewMut() as v { bump(v: v); }
+    int64 s = 0;
+    borrow xs.view() as c { s = sum(v: c); }
+    if (s != 5151i64) { return 1; }                        // 0..100 is 5050, each bumped once
+    isize n = 0;
+    borrow xs.viewMut() as v { n = count(v: v); }
+    if (n != 101) { return 2; }
+    isize a = -1;
+    isize b = -1;
+    borrow xs.viewMut() as v {
+        match (v.splitAt(index: 0)) { case Halves(before: l, after: r): { a = l.length(); b = r.length(); } };
+    }
+    if (a != 0 || b != 101) { return 3; }
+    borrow xs.view() as c {
+        match (c.splitAt(index: c.length())) { case Halves(before: l, after: r): { a = l.length(); b = r.length(); } };
+    }
+    if (a != 101 || b != 0) { return 4; }
+    return 42;
+}

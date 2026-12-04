@@ -1,5 +1,5 @@
 import { std::ptr::relocate, DynamicArray };
-export { View, ConstView, ViewIter, ViewIterMut, ViewIterConst };
+export { View, ConstView, ViewIter, ViewIterMut, ViewIterConst, ViewHalves, ConstViewHalves };
 
 // A by-value iterator (the `foreach (T x in view)` protocol): yields each element by value. A view is a
 // FIXED borrow, so — unlike the growable containers — there is no `mods` counter to snapshot (nothing
@@ -96,7 +96,18 @@ type view ConstView<T> implements Iterable<T> when [T: Copyable<T>], IterableCon
         if (count == 0) { return ConstView::<T>.over(at: this.data, count: 0); }
         return ConstView::<T>.over(at: addr(of: this.data[from]), count: count);
     }
+
+    // This view in two at `index`, `[0, index)` and `[index, length())`, taken apart by `match` as every split in std
+    // is: `case Halves(before: l, after: r)`. Traps past either end, as `slice` does. The read half of `View.splitAt`.
+    @trackCaller
+    public const fn ConstViewHalves<T> splitAt(isize index) {
+        if (index < 0 || index > this.len) { panic(msg: "ConstView.splitAt out of bounds"); }
+        return ConstViewHalves::Halves(before: this.slice(from: 0, count: index), after: this.slice(from: index, count: this.len - index));
+    }
 }
+
+// A `ConstView` split in two (`splitAt`): what comes before the index and what comes from it on.
+type enum ConstViewHalves<T> { Halves(ConstView<T> before, ConstView<T> after); }
 
 // The MUTATE-THROUGH window over a contiguous run of `T` — a slice / span (= C++ `std::span`, Rust
 // `&mut [T]`, C# `Span<T>`). It holds a raw `UnsafePtr<T>` it BORROWS plus a length; it owns nothing and has
@@ -239,4 +250,17 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
         if (count == 0) { return View::<T>.over(at: this.data, count: 0); }
         return View::<T>.over(at: addr(of: this.data[from]), count: count);
     }
+
+    // This view in two at `index`, `[0, index)` and `[index, length())`, taken apart by `match` as every split in std
+    // is: `case Halves(before: l, after: r)`. The two never overlap, and std says so by this type's identity, so they
+    // may go to two children of one `scope` where two `slice`s of one view may not (SPEC, *What a child may borrow*).
+    // Traps past either end, as `slice` does.
+    @trackCaller
+    public fn ViewHalves<T> splitAt(isize index) {
+        if (index < 0 || index > this.len) { panic(msg: "View.splitAt out of bounds"); }
+        return ViewHalves::Halves(before: this.slice(from: 0, count: index), after: this.slice(from: index, count: this.len - index));
+    }
 }
+
+// A `View` split in two (`splitAt`): what comes before the index and what comes from it on, which never overlap.
+type enum ViewHalves<T> { Halves(View<T> before, View<T> after); }

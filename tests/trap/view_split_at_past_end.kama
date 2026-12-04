@@ -1,0 +1,10 @@
+// `View.splitAt` past the end traps before making either half, naming the caller's line (`@trackCaller`), as `slice` does.
+import { std::collections::View, std::collections::ViewHalves };
+fn uint8 main() {
+    InlineArray<int32>#(4) xs = [1, 2, 3, 4];
+    isize n = 0;
+    borrow xs.viewMut() as v {
+        match (v.splitAt(index: 5)) { case Halves(before: l, after: r): { n = l.length() + r.length(); } };
+    }
+    return cast<uint8>(n);
+}

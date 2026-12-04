@@ -404,6 +404,10 @@ either end traps. Two windows of one buffer, one written (`buf.sliceMut(…).cop
 refused, naming the overlap and this method. `capacity()` answers how
 many elements fit before the next append moves the buffer: `reserve(n:)` raises it to exactly `n`, and
 `add`/`addAll` raise it geometrically (double, or straight to what a large `addAll` needs).
+**`View.splitAt(index:)` makes two views of one**, `[0, index)` and `[index, length())`, answered as a `ViewHalves<T>` <!-- test: view_split_at -->
+and taken apart by `match`, as every split in std is: `case Halves(before: l, after: r)`. `ConstView.splitAt` answers a
+`ConstViewHalves<T>`. The two halves never overlap, and a recursion over them needs no index arithmetic of its own; an <!-- test: view_split_at_past_end -->
+index past either end traps, as `slice` does.
 **A capacity whose bytes do not fit an `isize` traps `capacity overflow`** before any allocator is asked, in every <!-- test: dynamic_array_capacity_overflow, deque_capacity_overflow, slot_map_capacity_overflow, map_capacity_overflow, ordered_map_capacity_overflow, fixed_array_capacity_overflow, channel_capacity_overflow -->
 collection that grows and in a channel's ring, as Rust's `Layout::array` bounds every array. Through `0.9.994` the byte
 count wrapped instead: `reserve` of 2^61 `int64`s asked for 0 bytes and recorded 2^61 as the capacity. A negative
@@ -621,9 +625,9 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
 - Obtain one from a container: `DynamicArray`/`FixedArray`/`InlineArray` expose **`view()`** (whole) and
   **`slice(from:, count:)`** (bounds-checked sub-range), both `const fn`, minting the read-only
   **`ConstView<T>`** — so a `const ref` container can open a window — and **`viewMut()`**/**`sliceMut()`**,
-  minting the writable `View<T>`. `View<T>` has `slice` (writable), `length()`, `isEmpty()`, `operator[]`
+  minting the writable `View<T>`. `View<T>` has `slice` (writable), `splitAt`, `length()`, `isEmpty()`, `operator[]`
   (a mutate-through place), `swap`/`reverse`, and `iterator()`/`iterMut()`; `ConstView<T>` has `slice`
-  (read-only), `length()`, `isEmpty()`, a **`const ref T operator[]`** — the read-only place, which indexes
+  (read-only), `splitAt`, `length()`, `isEmpty()`, a **`const ref T operator[]`** — the read-only place, which indexes
   any element, copyable or not, without copying it, so there is no `get(index:)` — `iterator()`, and
   `dataPtr()` (the `UnsafeConstPtr<T>` for C). `InlineArray` is built in, so its `view()`/`viewMut()` exist
   only in a program that has the view types; without them the call is refused with the import it needs. <!-- xfail: inline_array_view_no_constview -->
