@@ -1526,7 +1526,7 @@ any `os=none` triple on the host arch.
 ```sh
 kama build app.kama                            # EXE (default)  -> app
 kama build app.kama --shared                   # SHARED  -> app.dylib / app.so / app.dll
-kama build app.kama --select OUTPUT=STATIC     # STATIC  -> libapp.a
+kama build app.kama --select OUTPUT=STATIC     # STATIC  -> libapp.a (app.lib on the MSVC ABI)
 kama build app.kama --select OUTPUT=OBJECT     # OBJECT  -> app.o
 kama build kama.json --target aarch64-linux-android29 --select OUTPUT=AAB   # an Android app's App Bundle -> game.aab
 ```
@@ -1535,8 +1535,13 @@ The extension follows the **target**, so a Windows build from a Mac produces `.d
 bare-metal target defaults to `OBJECT` (there is no OS to link against); the board's startup object and
 linker script own the final image, which is your link step.
 
+On the MSVC ABI a static library is `app.lib`, Visual Studio's name. `--shared` writes the DLL's import library beside
+it as `app.dll.lib`, rustc's name, so the two never collide: GNU ld's own convention splits the same pair as `libapp.a`
+and `libapp.dll.a`. A kama program links them by `link: ["app"]` and `link: ["app.dll"]`.
+
 `SHARED` exports only functions marked `expose` (everything else is hidden), so the library's surface
-is exactly what you declared.
+is exactly what you declared. On Windows only a DLL exports them: an executable's `expose fn` stays out of its export
+table, so `link.exe` writes no import library for an `.exe`.
 
 A library needs no `main`: a C or Objective-C host links `STATIC`, `OBJECT` or `SHARED` output and calls its
 `expose`d functions through the header kama writes beside it (`<name>.kama.h`). The runtime's own process-wide state
@@ -1754,8 +1759,9 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
   `vswhere.exe` from the Visual Studio Installer. A target's `cc` (or `--cc`) skips the search, and with none found
   the build is refused naming where kama looked. It links the hybrid CRT ([Runtime linkage](#runtime-linkage)). A debug
   build writes its debug info as CodeView into `<out>.pdb` beside the binary, and the binary names it by file name
-  alone, as rustc's does, so no path from the building machine is inside; lldb reads it. Still to come (KR-462 in the
-  roadmap): `--shared` and static libraries, and a CI leg.
+  alone, as rustc's does, so no path from the building machine is inside; lldb reads it. Libraries take Visual Studio's
+  names ([Output kinds](#output-kinds)), and a static one is archived by the toolset's `lib.exe`. Still to come (KR-462
+  in the roadmap): a CI leg.
 - **→ wasm**: uses Emscripten (`emcc`), not zig — it emits an `.html` + `.js` + `.wasm` harness, and
   `$EMCC` or `--cc` overrides which `emcc`. `kama run` runs the page in a browser
   ([§ `kama run` in a browser](#kama-run-in-a-browser)). Builds pass **`-msimd128`** (both debug and release, so the

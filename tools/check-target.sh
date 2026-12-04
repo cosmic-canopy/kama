@@ -688,7 +688,13 @@ ml=$(msvcline msvcmath "$MATHFIXTURE" --target x86_64-windows-msvc)
 msvcreject msvcmath "$ml" " -lm "
 ml=$(msvcline msvcgui "$FIXTURE" --target x86_64-windows-msvc --subsystem windows)
 msvcwant   msvcgui "$ml" "-Wl,/SUBSYSTEM:WINDOWS" "-Wl,/ENTRY:mainCRTStartup" "-DKAMA_SUBSYSTEM_WINDOWS=1"
-msvcreject msvcgui "$ml" "--subsystem"
+msvcreject msvcgui "$ml" "--subsystem" "KAMA_OUTPUT_SHARED" "/IMPLIB"
+#      A DLL (decision 8) gets no `-fPIC`, which clang refuses on this ABI, and no subsystem or entry point, which are an
+#      executable's. Its import library is `<name>.dll.lib`. KAMA_OUTPUT_SHARED makes an `expose fn` `dllexport`, here only:
+#      an executable that exported one made `link.exe` write a `.lib` and `.exp` beside it.
+ml=$(msvcline msvcdll.dll "$FIXTURE" --target x86_64-windows-msvc --shared --subsystem windows)
+msvcwant   msvcdll.dll "$ml" "-shared" "-DKAMA_OUTPUT_SHARED" "-Wl,/IMPLIB:" "msvcdll.dll.lib"
+msvcreject msvcdll.dll "$ml" "-fPIC" "/SUBSYSTEM" "/ENTRY" "KAMA_SUBSYSTEM_WINDOWS"
 #      The C runtime (decision 3): the hybrid CRT, `/MT` with the UCRT taken from the system, and `/MD` under
 #      `--dynamic-runtime`. Every compile names it, a C++ `csources` entry's too, since the MSVC STL's headers pick their
 #      runtime by it, and none of mingw's `-static-libgcc`/`-Bstatic` reaches `link.exe` (it warned `LNK4044`).

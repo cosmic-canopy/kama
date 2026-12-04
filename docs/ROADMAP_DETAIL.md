@@ -5138,7 +5138,6 @@ host with Visual Studio. Decisions 3, 7, 8 and 9 come next, then 10.
   syntax check with the NDK's clang. 79 of 79 mingw fixtures over the touched headers pass.
 
 *Left:*
-- `--shared` and static libraries are decision 8's, and CodeView with a PDB decision 7's.
 - `app_event_wait*.d`'s `fakewin.c` waits for the leg (decision 10).
 
 **Decisions 3, 7, 8 and 9's build map (prepared 2026-12-04, read and measured at `0.9.1064`).** The Windows box, with
@@ -5187,25 +5186,53 @@ Visual Studio Build Tools 2026 (toolset 14.52.37025) and msys2's clang 23.1.3, l
    - A debug link on msvc adds `-Wl,/INCREMENTAL:NO`, since kama never relinks incrementally, and
      `-Wl,/PDBALTPATH:%_PDB%`, rustc's rule. cmd leaves an unset `%_PDB%` as written.
    - `kama run` removes `<exe>.pdb` with the exe.
-   - Under the non-ASCII stand-in, the PDB keeps the stand-in's name, and the binary names its PDB by that name. The
-     stand-in is therefore named by a hash of the output's name (`kama-out-<fnv64>`), not the pid. A pid name left
-     another PDB beside the output on every rebuild.
    - *Measured* (the `check-debug-info` probe, `-j 1` and `-j 2`): a debug build writes `app.exe` and `app.pdb` and
      nothing else. `objdump -p` shows the CodeView record naming `app.pdb` alone. msys2's lldb resolves
      `br set -f probe.kama -l 6` from the PDB. A release writes no PDB. A msvc `kama run` exits with the program's code and
-     leaves no run directory. Two builds of `-o 日本語.exe` leave one `kama-out-<hash>.pdb`, and lldb breaks on that exe.
+     leaves no run directory.
+   - Under the non-ASCII stand-in, the PDB kept the stand-in's name, and the binary named its PDB by it. `0.9.1066` named
+     the stand-in by a hash rather than the pid, so rebuilds stopped leaving another PDB each. Decision 8 then took msvc off
+     the stand-in altogether (below).
    - Guard: `check-debug-info` has an msvc case on a host with Visual Studio (the files, the PDB's name, the breakpoint,
      no PDB from a release). Its mingw half now runs lldb on `app.exe`: it named `app_1`, which never existed there.
    - The VS Code extension's name layer declines the binary (`nm -U`: "no symbols", since they are in the PDB). Filed as
      KR-472.
-3. **Decision 8, libraries.**
-   - STATIC is `<stem>.lib`, archived by the toolset's `lib.exe` (beside `link.exe`), spelled `/NOLOGO /OUT:` for a `lib`
-     or `llvm-lib`. A target's `ar` still wins.
-   - SHARED: no `-fPIC`, the import library `/IMPLIB:<stem>.dll.lib`, and no `/SUBSYSTEM` or `/ENTRY` for a DLL.
-   - `KAMA_EXPORT` exports only from a `--shared` build on Windows, as an ELF executable exports nothing without
-     `-rdynamic` and rustc exports nothing from one. That holds on both ABIs.
-   - Guards: check-target line cases; `expose_shared_check.sh`'s msvc leg (a DLL through its `.dll.lib`, a STATIC
-     `.lib`, both consumed and run).
+3. **Decision 8, libraries: built `0.9.1067`.**
+   - STATIC is `<stem>.lib`, archived by the toolset's `lib.exe` (`<toolset>\bin\Host<host>\<arch>`, beside `link.exe`),
+     spelled `/NOLOGO /OUT:` for a `lib` or `llvm-lib`. A target's `ar` still wins.
+   - SHARED: no `-fPIC`, the import library `/IMPLIB:<stem>.dll.lib`, and no `/SUBSYSTEM` or `/ENTRY` for a DLL. A DLL
+     takes no subsystem on mingw either, as rustc ignores `windows_subsystem` on anything but an executable.
+   - `KAMA_EXPORT` is `dllexport` only under `KAMA_OUTPUT_SHARED`, which the driver defines for a `--shared` build, on
+     both ABIs. An ELF executable exports nothing without `-rdynamic`, and rustc's export nothing.
+   - msvc links under the output's own name, never the non-ASCII stand-in. `link.exe` and `lib.exe` read a Unicode
+     command line, which cmd passes on intact under kama's UTF-8 code page. A stand-in's name stayed where no rename
+     reaches: in the PDB name the binary records, in a DLL's own export name, and in its import library. The stand-in is
+     mingw's alone again, named by the pid as before `0.9.1066`.
+   - *Measured on `0.9.1066`, before:*
+     - STATIC wrote `libsmod.a` by binutils `ar`, so a msvc program's `link: ["smod"]` failed with LNK1181 on `smod.lib`.
+     - `--shared` failed on `-fPIC`.
+     - An `.exe` with an `expose fn` wrote `x.lib` and `x.exp` on msvc and carried an export table on mingw.
+     - Under the stand-in, `-o 日本語.dll`'s export name and import library both named `kama-out-<hash>.dll`.
+     - `lib.exe` takes `.o` objects and a response file of quoted `/` paths, and `/OUT` replaces an existing library
+       where `ar r` adds to it.
+   - *Measured after* (`-j 1` and `-j 4`, debug and release):
+     - `smod.lib`, rebuilt in place. A msvc kama program links it through `link: ["smod"]` with `ldflags: ["-L…"]` and
+       exits 42.
+     - `mod.dll`, `mod.dll.lib` and `mod.dll.exp`, exporting `mod_add`. A msvc program links it through
+       `link: ["mod.dll"]`, imports `mod.dll` and exits 42.
+     - An `.exe` with an `expose fn` writes no `.lib` or `.exp` (msvc) and has no export table (mingw), and still exits
+       42. A mingw `--shared` still exports.
+     - `-o 日本語.exe` writes `日本語.exe` and `日本語.pdb`, whose record names `日本語.pdb`, and lldb breaks there at
+       `-j 1` and `-j 4`. `-o 日本語.lib` builds.
+     - `-o 日本語.dll` is named `日本語.dll` inside, and `link.exe` warns LNK4232 that such a name may not load under
+       another ANSI code page. A program cannot import from it (LNK1307: a PE import table names its DLL in ANSI), so
+       it loads only by `LoadLibraryW`. That is the platform's limit, and the warning says it; the stand-in had hidden
+       it behind a name that did not exist.
+   - Guards:
+     - `check-target` §8b': a DLL's line (no `-fPIC`, `/IMPLIB:<name>.dll.lib`, `-DKAMA_OUTPUT_SHARED`, no subsystem or
+       entry), and neither of the last two on an executable.
+     - `expose_shared_check.sh` on a Windows host: a mingw `.exe` exports nothing. With Visual Studio, both libraries are
+       built, linked by a kama program and run, and a msvc `.exe` writes no import library.
 4. **Decision 9, prebuilt dependencies.**
    - Measured: `ABI_MSVC` already validates, since the catalog lists `windows/msvc`. The 2026-09-18 ruling, that a
      package ships no prebuilt archive (targets.md), stands.

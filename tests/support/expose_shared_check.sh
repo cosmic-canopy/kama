@@ -127,4 +127,57 @@ if [ "$ogot" != 42 ] || [ "$oout" != "static 1" ]; then
     echo "FAIL expose_shared_check (object: got $ogot and \"$oout\", expected 42 and \"static 1\")"
     exit 1
 fi
-echo "PASS expose_shared_check (dlsym mod_add/mod_mul/renamed -> $got; a C host and a kama program link the static library -> $sgot; a C host links the object -> $ogot)"
+msvc="no MSVC ABI"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+    # An executable exports nothing on Windows, as on ELF without `-rdynamic`: `KAMA_EXPORT` is `dllexport` in a `--shared`
+    # build alone. Before, every `.exe` with an `expose fn` carried an export table.
+    cat > "$tmp/xexe.kama" <<'KAMA'
+expose fn int32 add(int32 a, int32 b) { return a + b; }
+fn uint8 main() { return cast<uint8>(add(a: 40, b: 2)); }
+KAMA
+    "$KAMA" build "$tmp/xexe.kama" -o "$tmp/xexe.exe"
+    if objdump -p "$tmp/xexe.exe" | grep -q 'Export Table'; then
+        echo "FAIL expose_shared_check (an executable with an \`expose fn\` exports it)"; exit 1
+    fi
+
+    # --- The MSVC ABI (KR-462 decision 8), on a host with Visual Studio ---------------------------------------------
+    # A DLL and its import library `<name>.dll.lib`, and a static library `<name>.lib` archived by `lib.exe`, each linked
+    # by a kama program through a manifest's `link` and run. `link: ["mod.dll"]` is `mod.dll.lib` to `link.exe`.
+    m="$tmp/msvc"; mkdir -p "$m/dll" "$m/lib" "$m/exe"
+    if "$KAMA" build --shared "$tmp/mod.kama" --target x86_64-windows-msvc -o "$m/dll/mod.dll" > "$m/out" 2>&1; then
+        for f in mod.dll mod.dll.lib; do
+            [ -f "$m/dll/$f" ] || { echo "FAIL expose_shared_check (msvc --shared wrote no $f)"; ls "$m/dll"; exit 1; }
+        done
+        cp "$tmp/smod.kama" "$m/lib/"
+        "$KAMA" build "$m/lib/smod.kama" --target x86_64-windows-msvc --select OUTPUT=STATIC
+        [ -f "$m/lib/smod.lib" ] || { echo "FAIL expose_shared_check (msvc OUTPUT=STATIC wrote no smod.lib)"; ls "$m/lib"; exit 1; }
+        consume() {   # consume <dir> <link name> <header> <symbol> -> the exit code of a kama program linking it
+            p="$m/p_$2"; mkdir -p "$p/src"; cp "$1/$3" "$p/src/"
+            printf '{ "name": "app", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama", "source": "src",\n  "link": ["%s"], "ldflags": ["-L%s"], "modules": { ".": { "visibility": "internal" } } }\n' \
+                "$2" "$(cygpath -m "$1")" > "$p/kama.json"
+            printf 'extern "%s";\nextern fn int32 %s(int32 a, int32 b);\nunsafe fn int32 via() { return %s(a: 40, b: 2); }\nfn uint8 main() { return cast<uint8>(via()); }\n' \
+                "$3" "$4" "$4" > "$p/src/app.kama"
+            "$KAMA" build "$p/kama.json" --target x86_64-windows-msvc -o "$p/app.exe"
+            cp "$1"/*.dll "$p/" 2>/dev/null || true
+            set +e; "$p/app.exe"; r=$?; set -e
+            echo "$r"
+        }
+        dgot=$(consume "$m/dll" mod.dll mod.kama.h mod_add | tail -1)
+        lgot=$(consume "$m/lib" smod smod.kama.h smod_add | tail -1)
+        if [ "$dgot" != 42 ] || [ "$lgot" != 42 ]; then
+            echo "FAIL expose_shared_check (msvc: a kama program through mod.dll.lib -> $dgot, through smod.lib -> $lgot, expected 42)"
+            exit 1
+        fi
+        "$KAMA" build "$tmp/xexe.kama" --target x86_64-windows-msvc -o "$m/exe/xexe.exe"
+        if [ -e "$m/exe/xexe.lib" ] || [ -e "$m/exe/xexe.exp" ]; then
+            echo "FAIL expose_shared_check (msvc: an executable with an \`expose fn\` wrote an import library)"; exit 1
+        fi
+        msvc="msvc: through mod.dll.lib -> $dgot, through smod.lib -> $lgot"
+    elif grep -qF 'no Visual Studio' "$m/out"; then
+        msvc="no Visual Studio"
+    else
+        cat "$m/out"; echo "FAIL expose_shared_check (msvc --shared did not build)"; exit 1
+    fi
+    ;;
+esac
+echo "PASS expose_shared_check (dlsym mod_add/mod_mul/renamed -> $got; a C host and a kama program link the static library -> $sgot; a C host links the object -> $ogot; $msvc)"

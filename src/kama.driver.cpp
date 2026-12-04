@@ -18183,6 +18183,11 @@ static int kamaMain(int argc, char** argv)
                     toolchainRefusal = "kama: cannot build for " + g_target.triple() + " — no Visual Studio: " + why + ".\n"
                                        "      Install the Build Tools for Visual Studio with the C++ workload, run kama from\n"
                                        "      a developer prompt, or give the target a `cc`.\n";
+                // A static library is archived by the toolset's `lib.exe`, beside its `link.exe` (decision 8).
+                const std::string lib = msvcTools + "\\bin\\Host" + (hostTarget().arch == "aarch64" ? "arm64" : "x64") + "\\"
+                                      + (g_target.arch == "aarch64" ? "arm64" : g_target.arch == "x86_64" ? "x64" : "x86")
+                                      + "\\lib.exe";
+                if (g_target.ar.empty() && !msvcTools.empty() && fileExists(lib)) g_target.ar = "\"" + lib + "\"";
                 compiler = "clang";
                 ccIsExplicit = true;
             } else if (g_target.isMacOS() && hostTarget().isMacOS()) {
@@ -18305,8 +18310,10 @@ static int kamaMain(int argc, char** argv)
                                ? (manifestOutStem.empty() ? stripExtension(input)
                                                           : dirName(stripExtension(input)) + "/" + outBase)
                                : projectOutDir + "/" + outBase;
+        // A static library on the MSVC ABI is `<name>.lib`, Visual Studio's and rustc's name, which a consumer's `-l<name>`
+        // finds there (KR-462 decision 8); a DLL's import library is `<name>.dll.lib` beside it, below.
         std::string defaultOut = wasm      ? (stem + ".html")
-                               : outStatic ? (dirName(stem) + "/lib" + baseName(stem) + ".a")
+                               : outStatic ? (g_target.isMsvc() ? stem + ".lib" : dirName(stem) + "/lib" + baseName(stem) + ".a")
                                : outObject ? (stem + ".o")
                                : outShared ? (stem + sharedExt)
                                            : stem;
@@ -18660,7 +18667,9 @@ static int kamaMain(int argc, char** argv)
         // dynamic symbol table, so a host `dlopen`+`dlsym`s exactly the declared entry points. `used`
         // also keeps them past -dead_strip/--gc-sections. (native-only — rejected with --target wasm.)
         // `-shared` itself is the link's (below): on every `-c` compile clang warned it was unused, once per unit.
-        if (outShared) cmd << "-fPIC -fvisibility=hidden ";
+        // PE code is position-independent without it, and clang refuses `-fPIC` on the MSVC ABI. KAMA_OUTPUT_SHARED is what
+        // turns `KAMA_EXPORT` into `dllexport` on Windows: only a DLL exports (kama_runtime.h).
+        if (outShared) cmd << (g_target.isMsvc() ? "" : "-fPIC ") << "-fvisibility=hidden -DKAMA_OUTPUT_SHARED ";
         // wasm SIMD (v128) is OPT-IN in emscripten, and without this flag NOTHING on the wasm target
         // vectorizes — not the auto-vectorized std::math path, not an explicit vector type. Measured
         // 2026-08-30: a `--release --target wasm` build held ZERO v128 instructions, and the SAME
@@ -19196,7 +19205,8 @@ static int kamaMain(int argc, char** argv)
         // `%_PDB%` as written, and link.exe expands it.
         if (!wasm && !stopsAtObject && g_target.isMsvc() && !release)
             link << "-Wl,/INCREMENTAL:NO -Wl,/PDBALTPATH:%_PDB% ";
-        if (!wasm && !stopsAtObject && g_target.isWindows() && g_target.subsystem == "windows") {
+        // A DLL has no subsystem and no `main` to enter at: rustc ignores `windows_subsystem` on anything but an executable.
+        if (!wasm && !stopsAtObject && !outShared && g_target.isWindows() && g_target.subsystem == "windows") {
             link << (g_target.isMsvc() ? "-Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:mainCRTStartup " : "-Wl,--subsystem,windows ");
             cmd  << "-DKAMA_SUBSYSTEM_WINDOWS=1 ";
         }
@@ -19376,24 +19386,23 @@ static int kamaMain(int argc, char** argv)
         // none — so GNU ld would be asked to create `???.exe` and refuse. Link under an ASCII stand-in in
         // the SAME directory (its alias covers the path, and the move into place stays on one volume),
         // then rename. Everywhere else `linkOut` IS `linkDest`.
+        // Not on the MSVC ABI: `link.exe` and `lib.exe` read a Unicode command line, which cmd passes on intact under
+        // kama's UTF-8 code page (kama.manifest), and a stand-in's name stayed where no rename reaches it: in the PDB name
+        // the binary records, in a DLL's own name and in its import library (KR-462 decision 8, measured).
         // `linkDest` is where the link's product lands: the output, or what a project's run launches, linked into the
         // run's own directory while everything else it built stays in `out/` (KR-433).
         const std::string linkDest = runShares ? runOut : outPath;
         std::string linkOut = linkDest;
 #if defined(_WIN32)
-        for (unsigned char c : baseName(linkDest)) if (c >= 0x80) {
-            // Named by the output's own name, not by the process: on the MSVC ABI a debug build's PDB keeps the stand-in's
-            // name and the binary names its PDB by it (`/PDBALTPATH`, below), so a name that changed per build left another
-            // `kama-out-<pid>.pdb` beside the output on every rebuild.
-            uint64_t h = 1469598103934665603ULL;   // FNV-1a 64
-            for (unsigned char b : baseName(linkDest)) { h ^= b; h *= 1099511628211ULL; }
-            char hex[17];
-            snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
-            linkOut = dirName(linkDest) + "/kama-out-" + hex
+        for (unsigned char c : baseName(linkDest)) if (c >= 0x80 && !g_target.isMsvc()) {
+            linkOut = dirName(linkDest) + "/kama-out-" + std::to_string((long)getpid())
                     + linkDest.substr(stripExtension(linkDest).size());       // keep the extension
             break;
         }
 #endif
+        // A DLL's import library (decision 8) is `<name>.dll.lib`, rustc's name, so it cannot be mistaken for the static
+        // library `<name>.lib`, as GNU ld's `lib<name>.dll.a` is kept from `lib<name>.a`. `link.exe` writes its `.exp` beside.
+        if (outShared && g_target.isMsvc()) link << "-Wl,/IMPLIB:\"" << toolPath(stripExtension(linkOut)) << ".dll.lib\" ";
         int rc;
         const std::string base = cmd.str();
         // The same command at an input's own level (CcInput::level): a release build's `-O3 `/`-Oz ` swapped (KR-332), or
@@ -19536,7 +19545,15 @@ static int kamaMain(int argc, char** argv)
                                         "PATH, or name one as the target's `ar` in kama.json\n", g_target.triple().c_str());
                         return 1;
                     }
-                    ar << failedTool << " rcs \"" << toolPath(linkOut) << "\"";
+                    // Visual Studio's `lib.exe`, and `llvm-lib` after it, take the output as an option; `/OUT` replaces
+                    // what was there, where `ar r` adds to it.
+                    std::string prog = failedTool.substr(failedTool[0] == '"' ? 1 : 0);
+                    prog = baseName(prog.substr(0, prog.find('"')));
+                    for (char& c : prog) c = (char)tolower((unsigned char)c);
+                    if (prog == "lib.exe" || prog == "lib" || prog == "llvm-lib.exe" || prog == "llvm-lib")
+                        ar << failedTool << " /NOLOGO /OUT:\"" << toolPath(linkOut) << "\"";
+                    else
+                        ar << failedTool << " rcs \"" << toolPath(linkOut) << "\"";
                     SpillList arObjs; arObjs.rsp = stripExtension(outPath) + ".objects.rsp";
                     for (auto& o : objs) arObjs.add(" \"" + toolPath(o) + "\"");
                     ar << arObjs.text;

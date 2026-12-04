@@ -205,7 +205,8 @@ yesterday's binary and no diagnostic. `-o` still overrides everything.
 filename-safe), or `entry`'s stem for a manifest with no name. Until 0.9.127 it took the stem of the
 alphabetically *first source file*, so `name` and `entry` were both ignored: a project named `tests` with
 `entry: src/main.kama` built a binary called `engine_test`, and adding a source that sorted earlier
-silently **renamed the shipped executable**. A library is `lib<name>.a` by the same rule.
+silently **renamed the shipped executable**. A static library is `lib<name>.a` by the same rule, or `<name>.lib` on the
+MSVC ABI.
 
 A loose `.kama` file with **no manifest** is unchanged: `kama build hello.kama` still writes `./hello`
 beside it. `out/` is a project's concept, and one file is not a project — and with no manifest to name
