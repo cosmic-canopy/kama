@@ -1,0 +1,62 @@
+// Generic inference types a value reached through a box or a contract as emission does. Each of these was "cannot infer
+// generic type parameter … not a literal or a locally-typed value" while a local holding the same value inferred:
+// - a method's result, called through `Shared<T>` or a `Shared` over a contract, or on a contract value;
+// - a field read through `Shared<T>` or `Owned<T>`, and a field of that field;
+// - a `match` binding over a call whose type has a defaulted parameter: `Weak<T>` is `Weak<T, GlobalAllocator>`, and
+//   `tryUpgrade()`'s `Optional<Shared<T, A>>` kept its `A` open.
+import { std::memory::sameObject };
+
+fn T ident<T>(T x) { return x; }
+
+type resource Box { int32 v = 1; public ctor make() { } }
+type value Pair { public int32 a = 5; public ctor make() { } }
+
+type contract Node for resource { const fn const ref Part part(); const fn int32 weight(); }
+
+type resource Part {
+    Shared<Box> held;
+    Pair pair;
+    public ctor make(Shared<Box> held) { this.held = held; this.pair = Pair.make(); }
+    public const fn bool sameAs(Shared<Node> other)        { return sameObject(a: copy this.held, b: copy other.part().held); }
+    public const fn bool sameAsNode(Node other)            { return sameObject(a: copy this.held, b: copy other.part().held); }
+    public const fn bool sameAsHolder(Shared<Holder> other) { return sameObject(a: copy this.held, b: copy other.part().held); }
+    public const fn bool sameAsPart(Shared<Part> other)    { return sameObject(a: copy this.held, b: copy other.held); }
+    public const fn bool sameAsOwned(Owned<Part> other)   { return sameObject(a: copy this.held, b: copy other.held); }
+    public const fn int32 pairOf(Shared<Part> other)       { return ident(x: other.pair.a); }
+    public const fn bool upgradeIs(Weak<Box> w) {
+        return match (w.tryUpgrade()) {
+            case Some(value: up): sameObject(a: copy up, b: copy this.held);
+            case None: false;
+        };
+    }
+}
+
+type resource Holder implements Node {
+    Part p;
+    public ctor make(Shared<Box> b) { this.p = Part.make(held: b); }
+    public const fn const ref Part part() { return this.p; }
+    public const fn int32 weight() { return 7; }
+}
+
+fn int32 weigh(Shared<Node> n) { return ident(x: n.weight()); }
+
+fn uint8 main() {
+    Shared<Box> b = new Box.make();
+    Shared<Box> elsewhere = new Box.make();
+    Part mine = Part.make(held: b);
+    Shared<Node> other = new Holder.make(b: b);
+    Shared<Holder> holder = new Holder.make(b: b);
+    Shared<Part> part = new Part.make(held: b);
+    Shared<Part> far = new Part.make(held: elsewhere);
+    Owned<Part> owned = new Part.make(held: b);
+    int32 r = 0;
+    if (mine.sameAs(other: other))                { r = r + 1; }
+    if (mine.sameAsNode(other: other.deref()))    { r = r + 2; }
+    if (mine.sameAsHolder(other: holder))         { r = r + 4; }
+    if (mine.sameAsPart(other: part) && !mine.sameAsPart(other: far)) { r = r + 8; }
+    if (mine.sameAsOwned(other: give owned))         { r = r + 16; }
+    if (mine.pairOf(other: part) == 5 && weigh(n: other) == 7) { r = r + 32; }
+    Weak<Box> w = b.downgrade();
+    if (mine.upgradeIs(w: w) && !mine.upgradeIs(w: elsewhere.downgrade())) { r = r + 64; }
+    return r == 127 ? 42 : cast<uint8>(r);
+}

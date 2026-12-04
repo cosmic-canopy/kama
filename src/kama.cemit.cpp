@@ -18462,8 +18462,15 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
     // a locally-typed value" while a local holding the same value inferred.
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
         SharedIdentifier rt = ma->identifier && ma->identifier->value ? exprTypeNode(ma->expression, localTys) : nullptr;
-        const std::string rc = rt ? cType(rt) : std::string();
+        std::string rc = rt ? cType(rt) : std::string();
         if (rc.empty() || !_classes.count(rc)) return nullptr;
+        // A field reached through a box (`sp.held`, `sp` a `Shared<Part>` or any `Deref<T>`) is its object's, as
+        // emission reads it.
+        if (!findFieldOwner(&_classes[rc], *ma->identifier->value)) {
+            const std::string dt = isSmartPtrClass(rc) ? _classes[rc].collElemClass : derefTarget(rc);
+            if (dt.empty() || !_classes.count(dt)) return nullptr;
+            rc = dt;
+        }
         if (ClassInfo* owner = findFieldOwner(&_classes[rc], *ma->identifier->value))
             for (auto& f : owner->fields)
                 if (f.name == *ma->identifier->value && f.type) return absolutizeType(deepSubstInInstance(rc, f.type));
@@ -18585,6 +18592,42 @@ SharedIdentifier CEmitter::findMethodReturn(ClassInfo& ci, const std::string& me
     return (mi && mi->returnType) ? mi->returnType : SharedIdentifier();
 }
 
+// The declared return type of `recv.method()` where the method is not the receiver type's own: reached through a box
+// (`Shared<Holder>`, a `Shared<Node>` over a contract, any `Deref<T>`) or declared by a contract. The node twin of
+// callReturnTypeRaw's method arm, read in the declaring type's or contract's own scope, so discovery types the call as
+// emission does. Without it `same(a: h.part().held)` with `h` a `Shared<Node>` was "not a literal or a locally-typed
+// value", while the same call on a `const ref Holder` inferred. Null when nothing declares the method.
+SharedIdentifier CEmitter::forwardedReturnNode(std::string cls, const std::string& method)
+{
+    if (isSmartPtrClass(cls)) {                                // a box over a contract: its own members, else the object's
+        auto mit = _classes[cls].methods.find(method);
+        if (mit != _classes[cls].methods.end()) return mit->second.returnType;
+        cls = _classes[cls].collElemClass;
+    } else if (_classes.count(cls) && !findMethod(&_classes[cls], method, nullptr)) {
+        const std::string dt = derefTarget(cls);
+        if (!dt.empty()) cls = dt;
+    }
+    if (_classes.count(cls)) {
+        ClassInfo* owner = nullptr;
+        MethodInfo* mi = findMethod(&_classes[cls], method, &owner);
+        if (!mi || !mi->returnType || !mi->returnType->value) return nullptr;
+        const std::string home = owner ? owner->name : cls;
+        if (*mi->returnType->value == "This") return synthId(home);
+        ScopedClassHome h(*this, home);
+        return absolutizeType(deepSubstType(mi->returnType));
+    }
+    if (!isInterface(cls)) return nullptr;
+    InterfaceInfo& ii = _interfaces[cls];
+    for (auto& m : ii.methods) {
+        if (m.name != method || !m.returnType || !m.returnType->value) continue;
+        if (*m.returnType->value == "This") return nullptr;   // the implementer, which a contract value does not name
+        ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii);
+        ContractSubst _cs(*this, ii);
+        return absolutizeType(deepSubstType(m.returnType));
+    }
+    return nullptr;
+}
+
 // The type a `borrow` alias names: the mint's declared return type, with the HOST's generic arguments
 // substituted in (`DynamicArray<int32>.view()` -> `View<int32>`).
 //
@@ -18629,16 +18672,21 @@ SharedIdentifier CEmitter::mintReturnTypeNode(SharedExpression host,
     if (!shape) {
         auto c = _classes.find(cType(recvTy));
         if (c != _classes.end() && c->second.isIntrinsicColl) return findMethodReturn(c->second, mint);
+        return forwardedReturnNode(cType(recvTy), mint);   // a contract value (`n.part()`)
     }
-    if (!shape) return nullptr;
     MethodInfo* mi = findMethod(shape, mint, nullptr);
-    if (!mi || !mi->returnType) return nullptr;
+    if (!mi || !mi->returnType) return forwardedReturnNode(cType(recvTy), mint);   // through a box, or `Deref<T>`
     if (!tps || !recvTy->genericArgs) return mi->returnType;   // non-generic host — nothing to substitute
 
+    // Every argument, a defaulted one included, is the receiver's registered instance's: `Weak<Box>` is
+    // `Weak<Box, GlobalAllocator>`. Binding only the written ones left `tryUpgrade()`'s `Optional<Shared<T, A>>`
+    // with `A` open, so `match (w.tryUpgrade())` bound nothing and `case Some(value: up): f(x: up)` was refused.
+    std::vector<SharedIdentifier> args(recvTy->genericArgs->begin(), recvTy->genericArgs->end());
+    auto inst = _genericTypeInsts.find(cType(recvTy));
+    if (inst != _genericTypeInsts.end() && inst->second.typeArgs.size() > args.size()) args = inst->second.typeArgs;
     std::map<std::string, SharedIdentifier> saved = _typeSubst;
     _typeSubst.clear();
-    for (size_t i = 0; i < tps->size() && i < recvTy->genericArgs->size(); ++i)
-        _typeSubst[(*tps)[i]] = (*recvTy->genericArgs)[i];
+    for (size_t i = 0; i < tps->size() && i < args.size(); ++i) _typeSubst[(*tps)[i]] = args[i];
     SharedIdentifier out = deepSubstType(mi->returnType);
     _typeSubst = saved;
     // The return type is spelled as the HOST's file spells it — `ConstView<T>` in dynamic_array.kama — and

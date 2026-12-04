@@ -4817,6 +4817,7 @@ private:
     int contractObjectDepth(SharedExpression e, const std::string& iface);   // where a contract value's object lives
     bool checkContractObject(const std::string& name, SharedExpression rhs, bool isStore, int line);   // true: a temporary, refused
     SharedIdentifier mintReturnTypeNode(SharedExpression host, std::map<std::string, SharedIdentifier>& localTys);
+    SharedIdentifier forwardedReturnNode(std::string cls, const std::string& method);   // through a box, Deref<T>, a contract
     bool rejectFrozenWrite(SharedExpression target, int line, bool reader = false, bool handle = false);
     // Every PLACE a statement uses — `c`, `c.f`, a method's receiver, an element's container — at its widest
     // nameable extent, so a disjoint sibling field is told apart (see emitScope's child-borrow check).
