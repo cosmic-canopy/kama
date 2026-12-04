@@ -5122,6 +5122,69 @@ host with Visual Studio. Decisions 3, 7, 8 and 9 come next, then 10.
 - `--shared` and static libraries are decision 8's, and CodeView with a PDB decision 7's.
 - `app_event_wait*.d`'s `fakewin.c` waits for the leg (decision 10).
 
+**Decisions 3, 7, 8 and 9's build map (prepared 2026-12-04, read and measured at `0.9.1064`).** The Windows box, with
+Visual Studio Build Tools 2026 (toolset 14.52.37025) and msys2's clang 23.1.3, lldb and llvm-tools.
+
+*Measured* (`arith`, `isolate_basic` and `tests/csources_cxx.d`, each in a directory of its own):
+
+| | mingw | msvc |
+|---|---|---|
+| `arith`, release, either runtime | 11,776 B, `KERNEL32` + UCRT | 109,056 B, `KERNEL32` alone |
+| `--dynamic-runtime` | the same binary (C) | **the same binary: the flag is ignored** |
+| `csources_cxx.d` | runs; dynamic adds `libstdc++-6.dll`, `libgcc_s_seh-1.dll` | runs, `KERNEL32` alone; `-static-libgcc` unused, `LNK4044: unrecognized option '/Bstatic'` |
+| a debug build writes | `arith.exe` (DWARF inside) | `arith.exe`, `arith.pdb`, **`arith.ilk`**; the exe embeds the PDB's absolute path |
+| lldb on it | (not run) | breaks at `arith.kama:5` and prints `k_a = 20`, `k_b = 22` |
+| `--shared` | `mod.dll` | **fails**: `unsupported option '-fPIC' for target 'x86_64-unknown-windows-msvc'` |
+| `OUTPUT=STATIC` | `libmod.a` | `libmod.a`, by binutils `ar` |
+| an EXE with an `expose fn` | exports the symbol (an export table) | **writes `expose_basic.lib` and `.exp` beside it** |
+
+*What others do* (read at their source, 2026-12-04):
+- rustc's `MsvcLinker` (`compiler/rustc_codegen_ssa/src/back/linker.rs`):
+  - a DLL links with `/DLL` and `/IMPLIB:<out>.dll.lib` (`out_filename.with_extension("dll.lib")`);
+  - a static library is `<name>.lib` (`windows_msvc.rs`: `staticlib_prefix: ""`, `staticlib_suffix: ".lib"`);
+  - a debug build links with `/DEBUG` and `/PDBALTPATH:%_PDB%`, "only the file name of the PDB … the full path may leak
+    private information (such as user names)";
+  - `/OPT:REF,NOICF` unoptimized, which also turns incremental linking off;
+  - an executable exports nothing: `export_symbols` returns early unless the unstable `export_executable_symbols` is set.
+- GNU ld's own Windows layout (the ld manual, *WIN32*): `libxxx.dll.a` is a DLL's import library and `libxxx.a` a
+  static one, and `-lxxx` looks for `libxxx.dll.a` first. rustc's `.dll.lib` is the same split in MSVC's extension.
+- Meson avoids the same clash the other way: "import libraries are also called `foo.lib`", so it names an MSVC static
+  library `libfoo.a`. That contradicts decision 8's `<name>.lib`, so it is not taken.
+
+*The change, in order (each its own VERSION):*
+1. **Decision 3, the CRT.**
+   - Compile: msvc adds `-fms-runtime-lib=static`, or `=dll` under `runtime: "dynamic"`, beside
+     `_CRT_SECURE_NO_WARNINGS` (`kama.driver.cpp`, the `isMsvc()` define). That prefix reaches kama's C, a package's C and
+     C++ (`prefixFor`), both link lines and the object cache's key.
+   - Always the release CRT. The MSVC STL's headers then pick `libcpmt` or `msvcprt` to match.
+   - Link tail:
+     - hybrid: `-Wl,/NODEFAULTLIB:libucrt.lib -Wl,/DEFAULTLIB:ucrt.lib`;
+     - dynamic: `-Wl,/NODEFAULTLIB:libcmt.lib`, since clang's link step names `libcmt` regardless (P3).
+   - The C++ arm's `-static-libgcc -Wl,-Bstatic` is mingw's alone.
+   - Guard: `check-target` §8b' runtime cases on the C and the C++ fixture.
+2. **Decision 7, the PDB.**
+   - A debug link on msvc adds `-Wl,/INCREMENTAL:NO`, which kama never uses, and `-Wl,/PDBALTPATH:%_PDB%`, rustc's rule.
+     Check that cmd leaves `%_PDB%` as written.
+   - `kama run` and the non-ASCII stand-in rename take the PDB with the exe.
+   - Guard: `check-debug-info` gets an msvc case (a PDB, no `.ilk`, no path in the exe, none in a release, lldb's
+     breakpoint).
+   - The VS Code extension's name layer gates on `nm -U` (`extension.js`). Measure it on a link.exe image.
+3. **Decision 8, libraries.**
+   - STATIC is `<stem>.lib`, archived by the toolset's `lib.exe` (beside `link.exe`), spelled `/NOLOGO /OUT:` for a `lib`
+     or `llvm-lib`. A target's `ar` still wins.
+   - SHARED: no `-fPIC`, the import library `/IMPLIB:<stem>.dll.lib`, and no `/SUBSYSTEM` or `/ENTRY` for a DLL.
+   - `KAMA_EXPORT` exports only from a `--shared` build on Windows, as an ELF executable exports nothing without
+     `-rdynamic` and rustc exports nothing from one. That holds on both ABIs.
+   - Guards: check-target line cases; `expose_shared_check.sh`'s msvc leg (a DLL through its `.dll.lib`, a STATIC
+     `.lib`, both consumed and run).
+4. **Decision 9, prebuilt dependencies.**
+   - Measured: `ABI_MSVC` already validates, since the catalog lists `windows/msvc`. The 2026-09-18 ruling, that a
+     package ships no prebuilt archive (targets.md), stands.
+   - Guard: `check-buildsettings` cases for `link` gated on `ABI_MSVC` and on `["OS_WINDOWS", "ABI_GNU"]`.
+   - targets.md's derived facts name `ABI_<abi>`.
+   - `--webgpu`'s drop is keyed on the host (`resolveWgpuDir`, `tools/fetch-webgpu.sh`): an msvc target reads
+     `<platform>-msvc`, so both flavours sit side by side.
+
 <a id="s5-xbox"></a>
 
 ### An Xbox target (KR-463)
