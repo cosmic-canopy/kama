@@ -13,9 +13,13 @@ $Prefix = if ($env:KAMA_HOME) { $env:KAMA_HOME } else { "$env:USERPROFILE\.kama"
 $Ver    = if ($env:KAMA_VERSION) { $env:KAMA_VERSION } else { 'latest' }
 $arch   = if ([Environment]::Is64BitOperatingSystem) { 'x64' } else { throw 'kama-install: unsupported arch' }
 
-$hasCC  = @('cl','clang','gcc') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue }
+# A slim kama runs `clang`, and its WINDOWS target is the mingw-w64 ABI, so only a clang that targets it will do (msys2's
+# UCRT64 clang is x86_64-w64-windows-gnu). Visual Studio's cl cannot compile kama's C, and Visual Studio's own clang targets
+# the MSVC ABI: with either, a slim install could not build. Anything else gets the bundled zig, which needs nothing here.
+$clang  = Get-Command clang -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$hasCC  = [bool]($clang -and ((& $clang.Source -dumpmachine 2>$null) -match 'windows-gnu'))
 $flavor = if ($hasCC) { '' } else { '-bundled' }
-Write-Host "kama-install: $(if ($hasCC) {'C compiler found - slim build'} else {'no compiler - self-contained build (bundled zig cc)'})"
+Write-Host "kama-install: $(if ($hasCC) {'a mingw-w64 clang found - slim build'} else {'no mingw-w64 clang - self-contained build (bundled zig cc)'})"
 
 if ($Ver -eq 'latest') { $Ver = (Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest").tag_name }
 $asset = "kama-windows-$arch$flavor-$Ver.tar.gz"

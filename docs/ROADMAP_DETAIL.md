@@ -8880,24 +8880,6 @@ gets the same, since XCTest runs on a device signed for development. Probes firs
 generates the app's project (decision 8), its cost per run, and whether events reach a `CAMetalLayer` view as a
 person's do. Unscoped until then.
 
-<a id="s10-installer-compiler"></a>
-
-### An installer counts a C compiler kama does not run (KR-471)
-
-**Found 2026-12-04 on the Windows box, reading KR-466's bundled route.** Both installers choose the slim build (no zig)
-when they find "a C compiler", but a slim kama runs one: `clang` (`resolveCCompiler`, `src/kama.driver.cpp`), and on
-Windows one that targets mingw-w64, the `WINDOWS` target's ABI.
-- `install.sh` counts `cc`, `clang` or `gcc`. In WSL Ubuntu-26.04 with only `cc` on PATH it picks the slim build, and
-  `kama build` there fails `clang: not found` (`0.9.1056`; the compiler choice is unchanged since).
-- `install.ps1` counts `cl`, `clang` or `gcc`. With Visual Studio's `cl` alone on PATH (a developer prompt with no
-  clang) it picks the slim build, and `kama build` fails `'clang' is not recognized` (`0.9.1064`). Visual Studio's own
-  clang (`x86_64-pc-windows-msvc`) and msys2's gcc are counted too, and kama runs neither.
-- `docs/GETTING_STARTED.md` says kama hands its C to "`clang`, `gcc` or `cc` on your PATH".
-
-The fix: each installer counts what kama runs, `clang`, and on Windows a `clang` whose `-dumpmachine` names
-`windows-gnu`; anything else installs the bundled build, whose zig needs nothing on the machine. GETTING_STARTED says so.
-Whether kama should fall back to `gcc` or `cc` is a separate question: no leg builds kama's C with gcc today.
-
 <a id="s10-release-signing"></a>
 
 ### Signed releases (KR-135)

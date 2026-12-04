@@ -53,8 +53,9 @@ make
 ./kama --version
 ```
 
-> kama emits C and hands it to a C compiler: `clang`, `gcc` or `cc` on your PATH, or the `zig cc` the
-> bundled package carries. For the WebAssembly target you need **Emscripten** (`emcc`).
+> kama emits C and hands it to a C compiler: the `zig cc` the bundled package carries, else `clang` on your PATH
+> (on Windows, msys2's, which targets mingw-w64). `--cc` or a target's `cc` names another. The installer picks the
+> bundled package unless it finds that `clang`. For the WebAssembly target you need **Emscripten** (`emcc`).
 
 ## 2. Write a program
 

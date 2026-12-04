@@ -30,10 +30,12 @@ case "$(uname -m)" in
 esac
 [ "$OS" = macos ] && ARCH=universal        # macOS ships a universal2 binary
 
-if need cc || need clang || need gcc; then
-  FLAVOR=""; say "C compiler found — installing the slim build"
+# A slim kama runs `clang`, so only clang counts: with `cc` or `gcc` alone a slim install could not build. Anything else
+# gets the bundled zig, which needs nothing here.
+if need clang; then
+  FLAVOR=""; say "clang found — installing the slim build"
 else
-  FLAVOR="-bundled"; say "no C compiler found — installing the self-contained build (bundled zig cc)"
+  FLAVOR="-bundled"; say "no clang found — installing the self-contained build (bundled zig cc)"
 fi
 
 if [ "$VERSION" = latest ]; then
