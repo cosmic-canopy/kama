@@ -3020,8 +3020,10 @@ private:
                                 const std::string& recvPtr, SharedArgumentList args, int srcLine);
     // Const generics: the compile-time integer value of a const argument/param expression (an
     // integer literal, or a const-param identifier bound in the current instantiation via _comptimeSubst).
-    bool constValue(SharedExpression e, int64_t& out);   // returns false if not a resolvable const int
-    std::string constFoldCType(const SharedExpression& e);   // the C type `constValue` folds an operation at, "lit", or "" (KR-357)
+    // false if not a resolvable const int; `foldType`, when asked, gets constFoldCType's answer for `e`, carried up the
+    // recursion so a chain of N operations is typed in N steps (asking constFoldCType at each was quadratic).
+    bool constValue(SharedExpression e, int64_t& out, std::string* foldType = nullptr);
+    std::string constFoldCType(const SharedExpression& e);   // a leaf's C type for `constValue`'s fold, "lit", or "" (KR-357)
     // Bake a named compile-time size into a declared type, at COLLECT time, so a reader never has to
     // import the constant. See the definition for why it is not done at the read site.
     void bakeConstSizes(SharedIdentifier t, const SharedStringList& shadowed);

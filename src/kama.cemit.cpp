@@ -14868,10 +14868,13 @@ bool CEmitter::primIntRange(SharedIdentifier type, int64_t& lo, int64_t& hi)
     }
 }
 
-bool CEmitter::constValue(SharedExpression e, int64_t& out)
+bool CEmitter::constValue(SharedExpression e, int64_t& out, std::string* foldType)
 {
     if (!e) return false;
     ASTNode* n = e.get();
+    auto* unary = dynamic_cast<SimpleUnaryExpressionNode*>(n);
+    auto* binary = dynamic_cast<BinaryExpressionNode*>(n);
+    if (foldType && !unary && !binary) *foldType = constFoldCType(e);   // a leaf's, in one step; an operation's below
     if (auto* v = dynamic_cast<Int8Node*>(n))   { out = v->value; return true; }
     if (auto* v = dynamic_cast<Int16Node*>(n))  { out = v->value; return true; }
     if (auto* v = dynamic_cast<Int32Node*>(n))  { out = v->value; return true; }
@@ -14921,9 +14924,11 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out)
     // route here — module/type/local `comptime`, a const-generic argument (via constArgN), an InlineArray size,
     // a `[v; N]` fill count — and the binary recursion below gives `sizeof(Header) * 8` for free.
     if (auto* s = dynamic_cast<SizeofNode*>(n)) return foldLayout(s, out, nullptr);
-    if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
+    if (auto* u = unary) {
         int64_t v;
-        if (!constValue(u->expression, v)) return false;
+        std::string ft;
+        if (!constValue(u->expression, v, &ft)) return false;
+        if (foldType) *foldType = ft;
         switch (u->token) {
             case PLUS:  out = v;   return true;
             case MINUS: out = -v;  return true;
@@ -14935,7 +14940,6 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out)
                 // out of range. A signed complement stays in range at any width, and an operand with no stated
                 // width (an unsuffixed literal) keeps the unbounded fold its destination judges. A `usize` on a
                 // target this build does not model has no width to complement within: not folded.
-                const std::string ft = constFoldCType(u->expression);
                 const int bits = cNumFloat(ft) ? 0 : (cNumBits(ft) ? cNumBits(ft) : targetIntBits(ft));
                 if (cNumSigned(ft) || bits >= 64) { out = ~v; return true; }
                 if (bits) { out = (int64_t)(~(uint64_t)v & ((1ULL << bits) - 1)); return true; }
@@ -14946,9 +14950,15 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out)
             default:    return false;   // `!` etc. — not an integer fold
         }
     }
-    if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) {
+    if (auto* b = binary) {
         int64_t l, r;
-        if (!constValue(b->LHS, l) || !constValue(b->RHS, r)) return false;
+        std::string fl, fr;
+        if (!constValue(b->LHS, l, &fl) || !constValue(b->RHS, r, &fr)) return false;
+        // constFoldCType's rule, from the operands' answers: a shift at its left operand's type, else an unsuffixed
+        // literal takes the other side's, and two different types have none.
+        const std::string ft = b->token == LTLT || b->token == GTGT ? fl
+                             : fl == "lit" ? fr : fr == "lit" ? fl : fl == fr ? fl : std::string();
+        if (foldType) *foldType = ft;
         // The folder is an ESCAPE HATCH from the emit walk, and this measures how wide it is. A module
         // `comptime`/`static` initializer is baked from this fold and never reaches `emitBinaryOperator`,
         // so an operand rule that lives only there would be silent on `comptime int32 A = 1i8 + 2i32;`.
@@ -14962,7 +14972,6 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out)
         // which names the overflow, as a division by zero already goes. An operand of an unknown or literal-only
         // type keeps the unbounded fold, which the destination's range check judges.
         if (b->token == PLUS || b->token == MINUS || b->token == STAR || b->token == SLASH || b->token == PERCENT) {
-            const std::string ft = constFoldCType(e);
             const int bits = cNumFloat(ft) ? 0 : (cNumBits(ft) ? cNumBits(ft) : targetIntBits(ft));
             if (bits) {
                 const bool sg = cNumSigned(ft);
@@ -15042,9 +15051,9 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out)
 }
 
 // The C type the emitted C computes a folded integer expression in (D-arith), so `constValue` can fold at that width:
-// a suffixed literal's own, a typed name's, a cast's, `sizeof`'s `size_t`; an operation's from its operands, where an
-// unsuffixed literal takes the other side's type and a shift its left operand's. "lit" for an unsuffixed literal and
-// arithmetic on literals alone, whose type the destination decides; "" when it cannot say (KR-357).
+// a suffixed literal's own, a typed name's, a cast's, `sizeof`'s `size_t`. "lit" for an unsuffixed literal, whose type
+// the destination decides; "" when it cannot say (KR-357). An operation's comes from its operands', and constValue
+// works it out as it folds them, so a chain is typed once and not again at every link.
 std::string CEmitter::constFoldCType(const SharedExpression& e)
 {
     if (!e) return "";
@@ -15064,13 +15073,6 @@ std::string CEmitter::constFoldCType(const SharedExpression& e)
     }
     if (auto* c = dynamic_cast<CastNode*>(n)) return classifierCType(c->type);
     if (dynamic_cast<SizeofNode*>(n)) return "size_t";
-    if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n)) return constFoldCType(u->expression);
-    if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) {
-        const std::string l = constFoldCType(b->LHS);
-        if (b->token == LTLT || b->token == GTGT) return l;
-        const std::string r = constFoldCType(b->RHS);
-        return l == "lit" ? r : r == "lit" ? l : l == r ? l : std::string();
-    }
     return "";
 }
 
@@ -30978,10 +30980,12 @@ static bool cTextCalls(const std::string& c)
     return false;
 }
 
+// The walk is one classifier query (KR-78), so each operand under `e` is classified once and not once per level.
 bool CEmitter::operandMayAct(const SharedExpression& e)
 {
     ASTNode* n = e.get();
     if (!n || argIsPlainRead(e)) return false;
+    ClassifierQuery q(_clsMemo);
     if (auto* c = dynamic_cast<CastNode*>(n)) return c->isTry || operandMayAct(c->unaryExpression);   // `try cast` traps
     if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n))
         return !exprClass(u->expression).empty() || operandMayAct(u->expression);   // a class operand: a user operator
@@ -30998,9 +31002,9 @@ bool CEmitter::operandMayAct(const SharedExpression& e)
 bool CEmitter::leftOperandTakesTemp(const SharedExpression& e)
 {
     ASTNode* n = e.get();
-    if (!n || _scopes.empty() || _ctCheck || argIsConstant(e) || isUnsuffixedLiteralTree(n) || _chainTemps.count(n))
+    if (!n || _scopes.empty() || _ctCheck || _chainTemps.count(n) || !bareCtorClass(e).empty() || exprIsString(e))
         return false;
-    if (!bareCtorClass(e).empty() || exprIsString(e)) return false;
+    if (argIsConstant(e) || isUnsuffixedLiteralTree(n)) return false;   // last: the tree walk is as deep as the operand
     if (auto* iv = dynamic_cast<InvocationNode*>(n)) if (invocationReturnsPlace(iv)) return false;
     const std::string ty = typeOfExpr(e), cls = exprClass(e);
     if (ownsByValue(ty) || ownsByValue(cls)) return false;
@@ -31035,7 +31039,10 @@ std::string CEmitter::placeBeforeValue(const std::vector<std::string*>& parts, c
 std::string CEmitter::emitBinaryInOrder(int token, SharedExpression lhs, SharedExpression rhs, int line)
 {
     // The call rule for two: the left operand goes first when the right one may act, and also when it acts itself and
-    // the right one reads something it may have changed (`s.put(a: ref w) + w`).
+    // the right one reads something it may have changed (`s.put(a: ref w) + w`). A link already held in a C temporary
+    // (emitLongChain), file scope and compile-time code take none, and are told in one step: the walks below are as deep
+    // as the operand, and at every link of a 10,000-link chain of names `kama check` took 170 s where it took 68 (0.9.1056).
+    if (_scopes.empty() || _ctCheck || _chainTemps.count(lhs.get())) return emitBinaryOperator(token, lhs, rhs, line);
     const bool rightReads = !argIsConstant(rhs) && !isUnsuffixedLiteralTree(rhs.get());
     if (!(operandMayAct(rhs) || (rightReads && operandMayAct(lhs))) || !leftOperandTakesTemp(lhs))
         return emitBinaryOperator(token, lhs, rhs, line);
