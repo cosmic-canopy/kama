@@ -8203,7 +8203,8 @@ comes back. Each `ref` argument is its own child to the scope's rules (*What a c
 one spawn may not overlap when either may write, <!-- xfail: spawn_args_overlap -->
 and a later child is judged against every argument of an earlier one. <!-- xfail: spawn_args_sibling_overlap -->
 A held `Isolate` takes no `ref` argument, beside a moved one or not, since it may outlive the place. <!-- xfail: spawn_held_ref_arg -->
-A view or a bare contract value, which borrows for a window the child could outlive, is refused as an argument. <!-- xfail: spawn_view_arg, spawn_fiber_view_bundle -->
+A bare contract value, which may borrow for a window the child could outlive, is refused as an argument; <!-- xfail: spawn_contract_arg -->
+a view is held by its storage (*What a child may borrow*).
 
 **How state reaches an isolate — the whole surface, in four rows.**
 
@@ -8414,6 +8415,27 @@ and the only safe interior mutability is `Atomic<T>` and `Locked<T>`, both safe 
 write — a `Shared` count — is answered by the `Sendable` gate, which a `const ref` argument meets too. <!-- xfail: sendable_undeclared_spawn_ref -->
 Rust needs a second trait for this (`Sync`), because its safe code can mutate through `&`; kama's cannot.
 
+**A view is held by its storage** (KR-3 decision 17). A child of every `spawn` form may take a `View` or a `ConstView`, <!-- test: spawn_view_children -->
+given by a name whose storage the compiler can tell apart: a `borrow` alias, which stands for its window's host; a view
+parameter, which stands for the caller's storage; or a half of `splitAt` (`case Halves(before: l, after: r)`), which
+stands for its receiver's storage narrowed by that split, so the two halves of one split are disjoint and go to two
+children: <!-- test: spawn_job_split_sort -->
+
+```kama fragment
+match (v.splitAt(index: m)) {
+    case Halves(before: l, after: r): { scope { spawn job sortPar(v: l); sortPar(v: r); } }
+};
+```
+
+A `View` writes what it covers and a `ConstView` reads and shares, by the rules above: one half to two writers, halves of <!-- xfail: spawn_job_view_half_twice, spawn_job_view_two_splits -->
+two different splits of one view, and a writer beside a reader of one half are refused, <!-- xfail: spawn_job_view_writer_reader -->
+and while a child holds a half the scope's body may not use it, the view it was split from, or their host; the other half <!-- xfail: spawn_job_view_body_use -->
+stays usable. A view made by `slice` or another call is refused: it names no storage the compiler tells apart from the <!-- xfail: spawn_job_view_slice -->
+view it came from, and any range of a view is two `splitAt`s away. The name must outlive the wait, so a window opened <!-- xfail: spawn_fiber_view_bundle -->
+inside the `scope` is refused; a held child takes no view, as it takes no `ref`; a `View` child in a loop is refused as a <!-- xfail: spawn_view_held, spawn_fiber_view_loop -->
+`ref` one is; and an isolate's view meets the `Sendable` gate on its element, as a `parallel_for` chunk's does. <!-- xfail: spawn_view_not_sendable -->
+Only std's own `ViewHalves` and `ConstViewHalves` are trusted to split: a program's enum of two views is not (KR-459).
+
 This needs no lifetime analysis, and that is the point. A field's storage is **inside** its root's
 storage, so it is created and destroyed exactly with the root; bounding the root bounds the field.
 The prefix test is the same `placesConflict` the `borrow` window uses, so one rule serves both.
@@ -8592,7 +8614,7 @@ Every way out of the scope waits for the jobs posted so far. <!-- test: spawn_jo
 **What it may be given is what an isolate's `spawn` may** (*What a child may borrow*, above): any number of arguments, each `ref` a place
 disjoint from every other child's, readers sharing, each type `Sendable`. <!-- xfail: spawn_job_overlap, spawn_job_body_use, spawn_job_sendable -->
 Its entry is a bare top-level function that returns nothing; a result comes back through a `ref` argument. <!-- xfail: spawn_job_receiver, spawn_job_returns -->
-A view is refused for now, and so are a held job and `stack:` (KR-3). <!-- xfail: spawn_job_view, spawn_job_held, spawn_job_stack -->
+A held job and `stack:` are refused for now (KR-3). <!-- xfail: spawn_job_held, spawn_job_stack -->
 
 **A job is held to a chunk's rule** (above), over everything its entry reaches: it may wait on the OS, output, allocate, take a <!-- test: spawn_job_reach -->
 `Locked` window, hand out again, and wait on no other task, <!-- xfail: spawn_job_recv, spawn_job_send, spawn_job_isolate_join, spawn_job_fiber, spawn_job_fiber_join, spawn_job_atomic_wait -->

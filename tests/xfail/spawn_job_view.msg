@@ -1,1 +1,0 @@
-is a view or a contract value, which borrows for a window the child could outlive

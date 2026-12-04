@@ -1,0 +1,9 @@
+// A bare contract value may borrow for a window the child could outlive, so a `spawn` refuses one as an argument; a view
+// is held by its storage instead (decision 17, spawn_view_children). Must fail.
+import { std::concurrent::Isolate };
+fn void show(Formattable v) { }
+fn uint8 main() {
+    int32 n = 5;
+    scope { spawn show(v: n); }   // ERROR: `v` is a contract value
+    return 0;
+}

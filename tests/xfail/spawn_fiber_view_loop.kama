@@ -1,0 +1,12 @@
+// A `View` child in a loop: every fiber the loop starts would write the one view at once (decision 17, as a `ref` child
+// in a loop is refused). Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Fiber };
+fn void fill(View<int32> v, int32 with) { foreach (ref int32 e in v) { e = with; } }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { d.add(item: 1); }
+    borrow d.viewMut() as v {
+        scope { for (int32 i = 0; i < 2; i = i + 1) { spawn fiber fill(v: v, with: i); } }   // ERROR
+    }
+    return cast<uint8>(d[0]);
+}

@@ -1,0 +1,14 @@
+// A view made by `slice` names no storage the compiler tells apart from the view it came from, so a child may not hold
+// it: `splitAt` is the way to hand out part of a view (decision 17, rule 4). Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::collections::ViewHalves };
+fn void fill(View<int32> v, int32 with) { foreach (ref int32 e in v) { e = with; } }
+fn void total(ConstView<int32> v, ref int64 out) { int64 s = 0; foreach (int32 e in v) { s = s + cast<int64>(e); } out = s; }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { d.add(item: 1); }
+    borrow d.viewMut() as v {
+        View<int32> s = v.slice(from: 0, count: 4);
+        scope { spawn job fill(v: s, with: 2); }   // ERROR
+    }
+    return cast<uint8>(d[0]);
+}

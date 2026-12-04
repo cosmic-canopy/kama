@@ -7843,10 +7843,10 @@ void CEmitter::emitScope(ScopeNode* sc, int depth)
             for (size_t b = before; b < _scopes[ti].childBorrows.size(); ++b) {
                 const Scope::ChildBorrow cb = _scopes[ti].childBorrows[b];
                 auto use = [&](const std::vector<std::string>& p, int ln) {
-                    if (placesConflict(cb.place, p)) {
+                    if (placesConflict(cb.place, canonPlace(p))) {
                         const std::string held = placeText(cb.place), used = placeText(p);
                         unsupported(("`" + used + "`" + (used == held ? std::string() : " overlaps `" + held + "`, which")
-                                     + " is held by `ref` by " + cb.who + " at line " + std::to_string(cb.line)
+                                     + " is held " + cb.how + " by " + cb.who + " at line " + std::to_string(cb.line)
                                      + " until this `scope` joins it — using it here, read or write, races with "
                                        "the child. Use it before the `spawn` or after the `scope`; a DISJOINT "
                                        "sibling field stays usable").c_str(), ln);
@@ -7902,8 +7902,13 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             for (auto& a : *inv->args) if (a) {
                 const bool byRef = a->modifier && a->modifier->value
                                 && (*a->modifier->value == "ref" || *a->modifier->value == "out");
+                // A view is held as a `ref` is (decision 17, childView): judged by the children's rule, and a `View`
+                // child writes its storage.
+                const std::string vc = byRef ? std::string() : exprClass(a->expression);
+                const bool view = isViewCType(vc);
                 if (byRef && writesOnly && !spawnArgReads(iso, a.get())) wrote(a->expression, ln);
-                if (!byRef || writesOnly) E(a->expression, ln);
+                if (view && writesOnly && !isConstViewCType(vc)) wrote(a->expression, ln);
+                if ((!byRef && !view) || writesOnly) E(a->expression, ln);
             }
         E(iso->stack, ln);
     };
@@ -23825,6 +23830,41 @@ std::string CEmitter::isolateStackArg(SharedExpression stack, int line, bool fib
 // sibling overlapping it, and kept from the scope's body until the closing brace. A fiber may also be spawned in a
 // loop (decision 10), whose every pass starts one, so there its place must outlive every pass as well. Returns the
 // `void*` the child is started with, or "" after a diagnostic.
+// Decision 17: a view handed to a scope child. It names storage, not a place, so it is given the place of that storage
+// (childViewPlace): a `borrow` alias's host, a view parameter's own name, a `splitAt` half's receiver plus the split
+// step. Two halves of one split are then disjoint and everything else that reaches the buffer is not, by placesConflict,
+// and the child is held to the scope's rules as a `ref` child is (childHold): a `View` writes, a `ConstView` reads and
+// shares. A view made by `slice` or any other call names no storage the compiler tells apart, so it is refused; any
+// range of a view is two `splitAt`s away (ROADMAP_DETAIL `s6-pools`, rule 4).
+bool CEmitter::childView(IsolateNode* iso, ArgumentNode* argNode, const ParamSig& p, const std::string& fname)
+{
+    const std::string kw = "`" + spawnText(iso) + "`";
+    SharedExpression e = argNode->expression;
+    if (auto* h = dynamic_cast<HandoffNode*>(e.get())) e = h->value;
+    auto* id = dynamic_cast<IdentifierNode*>(e.get());
+    const std::string name = (id && id->value && !(id->qualifier && !id->qualifier->empty())) ? *id->value : "";
+    const std::vector<std::string> place = childViewPlace(name);
+    if (place.empty()) {
+        unsupported((kw + " hands `" + fname + "` a view as `" + p.name + "`, and a child may hold a view only by a name "
+                     "whose storage the compiler can tell apart: a `borrow` alias (`borrow d.viewMut() as v { … " + kw + " "
+                     + fname + "(" + p.name + ": v) … }`), a view parameter, or a half of `splitAt` (`case Halves(before: l, "
+                     "after: r)`). A view made by `slice` or another call is none of them — split the view with `splitAt` "
+                     "instead").c_str(), iso);
+        return false;
+    }
+    // The name must outlive the join: a window, an arm or a parameter opened inside the scope closes first.
+    const int di = findScopeBinding(name);
+    const int ti = innermostTaskScopeIndex();
+    if (di >= 0 && di > ti) {
+        unsupported((kw + " may not hold the view `" + name + "` — it is bound inside a block nested in the `scope`, so it "
+                     "closes before the scope " + (iso->fiber || iso->job ? "waits for" : "joins") + " this child; open "
+                     "the window or take the split apart outside the `scope`").c_str(), iso);
+        return false;
+    }
+    const bool reads = isConstViewCType(p.className);
+    return childHold(iso, place, reads, false, nullptr, reads ? "as a `ConstView`" : "as a `View`");
+}
+
 bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const ParamSig& p, const std::string& fname)
 {
     const std::string kw = "`" + spawnText(iso) + "`";
@@ -23900,23 +23940,34 @@ bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const Param
                      "child; declare it in the `scope` itself or an outer scope").c_str(), iso);
         return false;
     }
+    return childHold(iso, place, p.isConst, isAtomicClass(cls), p.isConst ? argNode->expression : nullptr, "by `ref`");
+}
+
+bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place, bool reads, bool atomic,
+                         SharedExpression readerArg, const std::string& how)
+{
+    const std::string kw = "`" + spawnText(iso) + "`";
+    const int ti = innermostTaskScopeIndex();
+    const bool view = how != "by `ref`";
     // A fiber spawned in a LOOP starts a child on every pass, and every one borrows this one place.
     int loopAt = -1;
     for (int k = ti + 1; k < (int)_scopes.size() && loopAt < 0; ++k) if (_scopes[k].isLoopBoundary) loopAt = k;
-    if (loopAt >= 0 && !isAtomicClass(cls)) {
-        if (!p.isConst) {
-            unsupported((kw + " in a loop borrows `" + placeText(place) + "` by `ref`, so every fiber the loop "
-                         "starts would hold that one place at once — borrow it `const ref`, make it an "
-                         "`Atomic<T>`, or move a value in").c_str(), iso);
+    if (loopAt >= 0 && !atomic) {
+        if (!reads) {
+            unsupported((kw + " in a loop borrows `" + placeText(place) + "` " + how + ", so every fiber the loop "
+                         "starts would hold that one place at once — " + (view ? "hand it a `ConstView`, or split the "
+                         "view with `splitAt` and start one child per half" : "borrow it `const ref`, make it an "
+                         "`Atomic<T>`, or move a value in")).c_str(), iso);
             return false;
         }
         // `const ref`: the children only read it, but a later pass of the loop could write it while they do.
         int wroteAt = 0;
         if (auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(_scopes[loopAt].loopNode)))
             forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& w, int ln) {
-                if (!wroteAt && placesConflict(place, w)) wroteAt = ln; }, /*writesOnly=*/true);
+                if (!wroteAt && placesConflict(place, canonPlace(w))) wroteAt = ln; }, /*writesOnly=*/true);
         if (wroteAt) {
-            unsupported((kw + " in a loop borrows `" + placeText(place) + "` `const ref`, and the loop writes it at "
+            unsupported((kw + " in a loop borrows `" + placeText(place) + "` " + (view ? "as a `ConstView`" : "`const ref`")
+                         + ", and the loop writes it at "
                          "line " + std::to_string(wroteAt) + " — a later pass would write it while the fibers "
                          "already started read it. Write it before the loop, or after the `scope`").c_str(), iso);
             return false;
@@ -23939,7 +23990,7 @@ bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const Param
     // any other — the direct call `grow(d: ref a)` is rejected inside a window, and routing the same
     // call through `spawn` must not launder it. A mutable one is caught with the call's other rules, at
     // the lowering below; a read-only child is refused here, past every freeze whose holder only reads (KR-288).
-    if (p.isConst) rejectFrozenWrite(argNode->expression, iso->line, /*reader=*/true);
+    if (readerArg) rejectFrozenWrite(readerArg, iso->line, /*reader=*/true);
     // Disjointness: no two children of one scope may borrow OVERLAPPING places (they would race on the
     // shared storage). Two places overlap iff one is a prefix of the other — which is the exact
     // statement, not an approximation, so `w.bodies` and `w.springs` are admitted while `w` beside
@@ -23948,13 +23999,13 @@ bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const Param
     // does write — a `Shared` count, through `unsafe` — the bundle's `Sendable` gate answers, as for `parallel_for`.
     // EXEMPTION (M6): an `Atomic<T>` is the sanctioned shared-mutable cell — its ops are race-free, so
     // several children borrowing the SAME atomic place is exactly the intended use, not a data race.
-    if (!isAtomicClass(cls)) {
+    if (!atomic) {
         // Every ENCLOSING scope's children too: they run until their own scope's brace, past this one's (0.9.1044 asked
         // the innermost scope alone, and a nested `scope` could start a second writer of a place).
         Scope* ts = innermostTaskScope();
         for (auto& sc : _scopes)
             for (auto& prev : sc.borrowedPlaces)
-                if (placesConflict(prev.place, place) && !(prev.reads && p.isConst)) {
+                if (placesConflict(prev.place, place) && !(prev.reads && reads)) {
                     unsupported(((&sc == ts ? "two children in this `scope` borrow overlapping places (`"
                                             : "a child of this `scope` and one of a scope around it borrow overlapping places (`")
                                  + placeText(prev.place) + "` and `" + placeText(place) + "`), and one of them may write, "
@@ -23962,20 +24013,21 @@ bool CEmitter::bundleBorrow(IsolateNode* iso, ArgumentNode* argNode, const Param
                                  "in every child that only reads it, or use an `Atomic<T>`").c_str(), iso);
                     return false;   // one fault, one report: the lowering below would call the same overlap a write
                 }
-        ts->borrowedPlaces.push_back({ place, p.isConst });
+        ts->borrowedPlaces.push_back({ place, reads });
         // ...and against the scope BODY, which runs beside the child until the closing brace joins it. A
         // `ref` child may write the place, so the body may not use it at all (checked by emitScope over
         // the statements that follow); a `const ref` child only reads it, so the body may read it too and
         // is frozen against writes only — the same freeze a `borrow` window applies to its host.
-        if (p.isConst) {
+        if (reads) {
             Scope::FrozenPlace fp;
             fp.place = place; fp.line = iso->line; fp.fromBorrow = false; fp.fromChild = true; fp.reads = true;
             if (iso->job) fp.who = "the job spawned";
             ts->frozen.push_back(fp);
         } else {
             const bool nested = innermostTaskScopeIndex() != (int)_scopes.size() - 1;
-            ts->childBorrows.push_back(Scope::ChildBorrow{ place, iso->line,
-                iso->fiber ? "the fiber spawned" : iso->job ? "the job spawned" : "the child `spawn`ed", nested ? iso : nullptr });
+            Scope::ChildBorrow cb{ place, iso->line,
+                iso->fiber ? "the fiber spawned" : iso->job ? "the job spawned" : "the child `spawn`ed", how, nested ? iso : nullptr };
+            ts->childBorrows.push_back(cb);
         }
     }
 
@@ -24043,13 +24095,23 @@ bool CEmitter::spawnArgs(IsolateNode* iso, InvocationNode* inv, const FuncSig& s
     const std::string kw = "`" + spawnText(iso) + "`";
     std::map<std::string, ArgumentNode*> byName;
     if (inv->args) for (auto& a : *inv->args) if (a && a->name && a->name->value) byName[*a->name->value] = a.get();
-    bool ok = true, heldRef = false;
+    bool ok = true, heldRef = false, heldView = false;
     for (const ParamSig& p : sig.params) {
-        if (isViewCType(p.className) || isInterface(p.className)) {
-            unsupported(("`" + fname + "`'s parameter `" + p.name + "` is a view or a contract value, which borrows for a "
-                         "window the child could outlive — a " + kw + " takes a value it owns, or a `ref` to a place its "
-                         "`scope` outlives").c_str(), iso);
+        if (isInterface(p.className)) {
+            unsupported(("`" + fname + "`'s parameter `" + p.name + "` is a contract value, which may borrow for a window "
+                         "the child could outlive — a " + kw + " takes a value it owns, a `ref` to a place its `scope` "
+                         "outlives, or a view").c_str(), iso);
             ok = false;
+            continue;
+        }
+        if (isViewCType(p.className)) {   // decision 17: a view, held to its storage as a `ref` is to its place
+            if (held) { heldView = true; continue; }
+            auto f = byName.find(p.name);
+            if (f != byName.end() && !childView(iso, f->second, p, fname)) ok = false;
+            auto vi = _genericTypeInsts.find(p.className);   // an isolate shares the ELEMENTS, as a chunk does
+            if (!iso->fiber && !_probingTemplate && vi != _genericTypeInsts.end() && !vi->second.typeArgs.empty())
+                _spawnBundles.push_back(SpawnBundle{ cType(vi->second.typeArgs[0]), iso->line, diagFile(),
+                                                     "as the element of the view `" + p.name + "`" });
             continue;
         }
         // An isolate's argument crosses into another isolate exactly as a channel element does, so it faces the same
@@ -24061,6 +24123,12 @@ bool CEmitter::spawnArgs(IsolateNode* iso, InvocationNode* inv, const FuncSig& s
         if (held) { heldRef = true; continue; }
         auto f = byName.find(p.name);   // a missing or mistyped label is the call's to report, below
         if (f != byName.end() && !bundleBorrow(iso, f->second, p, fname)) ok = false;
+    }
+    if (heldView) {
+        unsupported(("a held `" + std::string(iso->fiber ? "Fiber<R>" : "Isolate") + "` may outlive the `scope` it was "
+                     "started in, and a view borrows storage only that `scope` holds still — a view argument is for a "
+                     "bare `" + spawnText(iso) + "` inside a `scope { }`").c_str(), iso);
+        return false;
     }
     if (heldRef) {
         unsupported(iso->fiber
@@ -32301,7 +32369,16 @@ bool CEmitter::placesConflict(const std::vector<std::string>& a, const std::vect
     if (a.empty() || b.empty()) return false;
     const size_t n = std::min(a.size(), b.size());
     for (size_t i = 0; i < n; ++i)
-        if (a[i] != b[i]) return false;
+        if (a[i] != b[i]) {
+            // A range of one buffer (decision 17): a `splitAt` half, or some element (`[]`, elemPlaces). The two halves of
+            // ONE split are disjoint, which is the split's point; anything else that ranges over the same buffer may
+            // overlap: two different splits of it, or an element beside a half. Two fields stay disjoint, as before.
+            const bool ra = isSplitStep(a[i]) || a[i] == "[]", rb = isSplitStep(b[i]) || b[i] == "[]";
+            if (!ra || !rb) return false;
+            if (isSplitStep(a[i]) && isSplitStep(b[i]))
+                return a[i].substr(0, a[i].rfind('/')) != b[i].substr(0, b[i].rfind('/'));
+            return true;
+        }
     return true;
 }
 
@@ -32310,10 +32387,36 @@ std::string CEmitter::placeText(const std::vector<std::string>& p)
     std::string s;
     for (size_t i = 0; i < p.size(); ++i) {
         if (p[i] == "[]") { s += "[…]"; continue; }   // some element (see elemPlaces)
+        if (isSplitStep(p[i])) {   // `%<line>#<id>/<half>`: "xs (the `before` half of the split at line 12)"
+            const size_t hash = p[i].find('#'), slash = p[i].rfind('/');
+            s += " (the `" + p[i].substr(slash + 1) + "` half of the split at line " + p[i].substr(1, hash - 1) + ")";
+            continue;
+        }
         if (i) s += ".";
         s += p[i];
     }
     return s;
+}
+
+std::vector<std::string> CEmitter::childViewPlace(const std::string& name) const
+{
+    if (name.empty()) return {};
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+        auto it = _scopes[i].viewPlaces.find(name);
+        if (it != _scopes[i].viewPlaces.end()) return it->second;
+    }
+    if (const std::vector<std::string>* r = frozenAliasRoot(name)) return *r;
+    if (_viewParams.count(name)) return { name };
+    return {};
+}
+
+std::vector<std::string> CEmitter::canonPlace(const std::vector<std::string>& p) const
+{
+    if (p.empty()) return p;
+    std::vector<std::string> c = childViewPlace(p[0]);
+    if (c.empty() || (c.size() == 1 && c[0] == p[0])) return p;
+    c.insert(c.end(), p.begin() + 1, p.end());
+    return c;
 }
 
 // The arguments of a call that its callee takes by reference (`ref`, `const ref`, `out`), by argument name — read off
@@ -32812,7 +32915,8 @@ const CEmitter::Scope::FrozenPlace* CEmitter::frozenWriteConflict(const std::vec
     if (w.empty()) return nullptr;
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
         for (auto& f : _scopes[i].frozen)
-            if (!(reader && f.reads) && ((f.fromChild || f.fromMatch) ? placesConflict(f.place, w) : writeHits(f.place, w)))
+            if (!(reader && f.reads) && (f.fromChild ? placesConflict(f.place, canonPlace(w))
+                                         : f.fromMatch ? placesConflict(f.place, w) : writeHits(f.place, w)))
                 return &f;
     return nullptr;
 }
@@ -37448,6 +37552,26 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                 // that binds a view: the subject is reachable only through the arm's own bindings, so `case None: {
                 // s.put(…) }` may change `s` — Rust's NLL accepts the same lookup-or-insert. Through 0.9.728 the arm was
                 // refused, and a container lookup returning an `Optional` view could be declared but not taken apart.
+                // Decision 17: a half of `<view>.splitAt(index: …)`, std's own `ViewHalves` or `ConstViewHalves`, is its
+                // receiver's storage narrowed by THIS split (`%<line>#<id>/<half>`), so the other half is disjoint from it
+                // and a second split of the receiver is not (placesConflict). Only std's types: their two halves never
+                // overlap because std says so, by the type's identity, as it knows `Atomic` (KR-459 writes that down).
+                if (!discard && isViewCType(bcty))
+                    if (auto* sinv = dynamic_cast<InvocationNode*>(m->subject.get()))
+                        if (auto* sma = dynamic_cast<MemberAccessNode*>(sinv->expression.get()))
+                            if (sma->identifier && sma->identifier->value && *sma->identifier->value == "splitAt") {
+                                auto of = _genericTypeInstOf.find(subjCls);
+                                auto* rid = dynamic_cast<IdentifierNode*>(sma->expression.get());
+                                if (of != _genericTypeInstOf.end() && rid && rid->value
+                                    && (of->second == "std__collections__ViewHalves" || of->second == "std__collections__ConstViewHalves")) {
+                                    std::vector<std::string> place = childViewPlace(*rid->value);
+                                    if (!place.empty()) {
+                                        std::ostringstream id; id << (const void*)m;
+                                        place.push_back("%" + std::to_string(m->line) + "#" + id.str() + "/" + pf.name);
+                                        _scopes.back().viewPlaces[bn] = place;
+                                    }
+                                }
+                            }
                 if (!discard && isViewCType(bcty) && !closesWindowCType(bcty)) {
                     const int sd = viewDepthOf(m->subject);
                     if (sd == kViewUnbounded && !armWindow) {

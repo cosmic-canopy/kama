@@ -1,0 +1,17 @@
+// While a job holds a split half, the scope body may not use the view it was split from (decision 17, rule 3); the other
+// half stays usable. Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView, std::collections::ViewHalves };
+fn void fill(View<int32> v, int32 with) { foreach (ref int32 e in v) { e = with; } }
+fn void total(ConstView<int32> v, ref int64 out) { int64 s = 0; foreach (int32 e in v) { s = s + cast<int64>(e); } out = s; }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { d.add(item: 1); }
+    borrow d.viewMut() as v {
+        match (v.splitAt(index: 4)) {
+            case Halves(before: l, after: r): {
+                scope { spawn job fill(v: l, with: 2); fill(v: r, with: 3); v[0] = 9; }   // ERROR: `v` holds `l`
+            }
+        };
+    }
+    return cast<uint8>(d[0]);
+}

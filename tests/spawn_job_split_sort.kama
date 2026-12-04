@@ -1,0 +1,45 @@
+// Decision 17's program: a parallel quicksort that hands one `splitAt` half to a job and sorts the other itself, split
+// again past the pivot, over a million `int32`s, checked element by element against `sortUnstable`. Returns 42.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ViewHalves,
+         std::collections::sortUnstable };
+
+fn isize partition(View<int32> v) {   // Lomuto over the middle element: the pivot ends at the index answered
+    isize last = v.length() - 1;
+    v.swap(i: v.length() / 2, j: last);
+    int32 pivot = v[last];
+    isize store = 0;
+    for (isize i = 0; i < last; i = i + 1) {
+        if (v[i] < pivot) { v.swap(i: i, j: store); store = store + 1; }
+    }
+    v.swap(i: store, j: last);
+    return store;
+}
+
+fn void sortPar(View<int32> v) {
+    if (v.length() < 4096) { sortUnstable(items: v); return; }
+    isize m = partition(v: v);
+    match (v.splitAt(index: m)) {
+        case Halves(before: l, after: rest): {
+            match (rest.splitAt(index: 1)) {           // the pivot stays where it is
+                case Halves(before: _, after: r): {
+                    scope { spawn job sortPar(v: l); sortPar(v: r); }
+                }
+            };
+        }
+    };
+}
+
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray::<int32>.empty();
+    DynamicArray<int32> b = DynamicArray::<int32>.empty();
+    uint32 x = 2463534242ui32;
+    for (int32 i = 0; i < 1000000; i = i + 1) {
+        x = x ^ (x << 13); x = x ^ (x >> 17); x = x ^ (x << 5);
+        a.add(item: cast<int32>(x >> 1));
+        b.add(item: cast<int32>(x >> 1));
+    }
+    borrow a.viewMut() as v { sortPar(v: v); }
+    borrow b.viewMut() as v { sortUnstable(items: v); }
+    for (isize i = 0; i < a.length(); i = i + 1) { if (a[i] != b[i]) { return 1; } }
+    return 42;
+}

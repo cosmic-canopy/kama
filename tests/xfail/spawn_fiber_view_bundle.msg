@@ -1,1 +1,1 @@
-is a view or a contract value
+it is bound inside a block nested in the `scope`

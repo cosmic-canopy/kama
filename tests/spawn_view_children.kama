@@ -1,0 +1,39 @@
+// Decision 17: a view goes to a child of every form. A window's view to a job, a fiber and an isolate; two `ConstView`
+// readers of one view at once; a split split again, three writers, one per range. Returns 42.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView,
+         std::collections::ViewHalves, std::concurrent::Isolate, std::concurrent::Fiber };
+
+fn void fill(View<int32> v, int32 with) { foreach (ref int32 e in v) { e = with; } }
+fn void total(ConstView<int32> v, ref int64 out) {
+    int64 s = 0;
+    foreach (int32 e in v) { s = s + cast<int64>(e); }
+    out = s;
+}
+
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 12; i = i + 1) { d.add(item: 1); }
+    int64 a = 0;
+    int64 b = 0;
+    int64 c = 0;
+    borrow d.viewMut() as v { scope { spawn job fill(v: v, with: 2); } }                 // a job writes through it
+    borrow d.view() as cv { scope { spawn fiber total(v: cv, out: ref a); } }            // a fiber reads it
+    borrow d.view() as cv { scope { spawn total(v: cv, out: ref b); } }                  // an isolate reads it
+    if (a != 24i64 || b != 24i64) { return 1; }
+    borrow d.view() as cv { scope { spawn job total(v: cv, out: ref a); spawn job total(v: cv, out: ref b); } }
+    if (a != 24i64 || b != 24i64) { return 2; }                                          // two readers share
+    borrow d.viewMut() as v {
+        match (v.splitAt(index: 4)) {
+            case Halves(before: l, after: rest): {
+                match (rest.splitAt(index: 4)) {
+                    case Halves(before: r1, after: r2): {
+                        scope { spawn job fill(v: l, with: 1); spawn job fill(v: r1, with: 2); spawn job fill(v: r2, with: 3); }
+                    }
+                };
+            }
+        };
+    }
+    borrow d.view() as cv { scope { spawn job total(v: cv, out: ref c); } }
+    if (c != 24i64 || d[0] != 1 || d[4] != 2 || d[11] != 3) { return 3; }                // 4·1 + 4·2 + 4·3
+    return 42;
+}

@@ -2654,6 +2654,7 @@ private:
                    // write-freeze in `frozen` instead.
                    struct ChildBorrow { std::vector<std::string> place; int line = 0;
                                         std::string who = "the child `spawn`ed";
+                                        std::string how = "by `ref`";   // or "as a `View`" (decision 17)
                                         // a fiber spawned inside a block of the scope's statement: the rest of
                                         // that statement, after it, runs beside the child too (emitScope)
                                         const ASTNode* nestedSpawn = nullptr; };
@@ -2663,6 +2664,9 @@ private:
                    // DEPTH, the innermost window open where it was declared (`kViewCaller` when none was), which
                    // is what every later store into it is judged against (viewDepthOf, checkViewStore).
                    std::map<std::string, int> viewDepths;
+                   // A `splitAt` half bound by this arm -> its place: its receiver's, then the split step naming that
+                   // split and the half (childViewPlace). What lets two halves go to two children (decision 17).
+                   std::map<std::string, std::vector<std::string>> viewPlaces;
                    // LSP (M3.4), analysis mode only: the bindings this scope declares, with the index key
                    // each was given. Deliberately PARALLEL to `declaredNames` rather than folded into it —
                    // that vector drives the shadowing rules, and it also (by design) excludes `foreach` and
@@ -4778,6 +4782,16 @@ private:
     std::vector<std::string> placePath(SharedExpression e);
     static bool placesConflict(const std::vector<std::string>& a, const std::vector<std::string>& b);
     static std::string placeText(const std::vector<std::string>& p);   // "this.inner.buf", for diagnostics
+    // Decision 17: the storage a view NAME stands for — a `borrow` alias's host, a view parameter's own name, a `splitAt`
+    // half's receiver plus its split step — or empty for any other view. canonPlace maps a used place through it.
+    std::vector<std::string> childViewPlace(const std::string& name) const;
+    std::vector<std::string> canonPlace(const std::vector<std::string>& p) const;
+    static bool isSplitStep(const std::string& s) { return !s.empty() && s[0] == '%'; }   // `%<line>#<id>/<half>`
+    // A child's hold on a place, once it is known to outlive the scope: the loop rule, the moved check, the scope's
+    // disjointness and the record the body is held to. A `ref` argument and a view argument share it (bundleBorrow).
+    bool childView(IsolateNode* iso, ArgumentNode* argNode, const ParamSig& p, const std::string& fname);
+    bool childHold(IsolateNode* iso, const std::vector<std::string>& place, bool reads, bool atomic,
+                   SharedExpression readerArg, const std::string& how);
     // The innermost enclosing `borrow` whose frozen host overlaps `p`, or null. Walks `_scopes` back to
     // front, exactly as `markMoved` does for its own scope-shaped question.
     const Scope::FrozenPlace* frozenConflict(const std::vector<std::string>& p) const;

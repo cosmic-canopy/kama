@@ -141,9 +141,9 @@ These are the ones that actually cost time. kama is deliberately stricter; the s
 - **Integer overflow traps** in debug rather than wrapping; `std::num`'s `wrapping*` are the opt-in.
 - **Data parallelism is `parallel_for`, not a thread per item.** `parallel_for (ref T e in xs, chunks: cpuCount()) { … }`
   runs its chunks on one job pool sized to the machine, its closing brace the barrier; `chunks:` is always written, and
-  `View<T> part` in place of `ref T e` runs the body once per chunk. <!-- test: parfor_chunk --> Tasks that differ and recursions are
-  `scope { spawn job f(a: ref w.ai); … }`, on the same pool. <!-- test: spawn_job_frame --> A chunk or a job may read a file or print,
-  but may not wait on another task (a channel, a join, `Atomic.wait`) nor touch a module `static`. <!-- xfail: parfor_job_recv, parfor_job_atomic_wait, parfor_job_static_read, spawn_job_recv -->
+  `View<T> part` in place of `ref T e` runs the body once per chunk. <!-- test: parfor_chunk --> Tasks that differ are `scope { spawn job
+  f(a: ref w.ai); … }`, on the same pool; a recursion hands a child one half of `v.splitAt(index: m)`. <!-- test: spawn_job_frame, spawn_job_split_sort -->
+  A chunk or a job may read a file or print, but may not wait on another task (a channel, a join, `Atomic.wait`) nor touch a module `static`. <!-- xfail: parfor_job_recv, parfor_job_atomic_wait, parfor_job_static_read, spawn_job_recv -->
 - **A module is a FOLDER, and a file says nothing about which one it is in.** There is no `namespace`
   declaration — a file's module is its directory under the source root, and `kama.json`'s `modules` map
   is what gives that directory a name. A folder with no entry there is not a module: its files belong to

@@ -1666,6 +1666,7 @@ source_utf8_verbatim	source_utf8_verbatim.kama:5:18
 spawn_args_overlap	spawn_args_overlap.kama:13:12
 spawn_args_sibling_overlap	spawn_args_sibling_overlap.kama:11:8
 spawn_bundle_shared	spawn_bundle_shared.kama:13:0
+spawn_contract_arg	spawn_contract_arg.kama:7:12
 spawn_fiber_constref_loop_write	spawn_fiber_constref_loop_write.kama:11:12
 spawn_fiber_handle_borrow	spawn_fiber_handle_borrow.kama:7:21
 spawn_fiber_handle_result	spawn_fiber_handle_result.kama:4:35
@@ -1680,6 +1681,7 @@ spawn_fiber_ref_match_binding	spawn_fiber_ref_match_binding.kama:9:35
 spawn_fiber_stack_zero	spawn_fiber_stack_zero.kama:4:26
 spawn_fiber_use_after_give	spawn_fiber_use_after_give.kama:8:23
 spawn_fiber_view_bundle	spawn_fiber_view_bundle.kama:7:35
+spawn_fiber_view_loop	spawn_fiber_view_loop.kama:9:54
 spawn_fiber_void_handle	spawn_fiber_void_handle.kama:4:35
 spawn_generic_fiber_type	spawn_generic_fiber_type.kama:7:21
 spawn_generic_no_inference	spawn_generic_no_inference.kama:8:24
@@ -1705,7 +1707,11 @@ spawn_job_sendable	spawn_job_sendable.kama:6:0
 spawn_job_stack	spawn_job_stack.kama:5:12
 spawn_job_static_read	spawn_job_static_read.kama:7:0
 spawn_job_static_write	spawn_job_static_write.kama:6:0
-spawn_job_view	spawn_job_view.kama:7:16
+spawn_job_view_body_use	spawn_job_view_body_use.kama:12:16
+spawn_job_view_half_twice	spawn_job_view_half_twice.kama:11:55
+spawn_job_view_slice	spawn_job_view_slice.kama:11:16
+spawn_job_view_two_splits	spawn_job_view_two_splits.kama:13:63
+spawn_job_view_writer_reader	spawn_job_view_writer_reader.kama:12:55
 spawn_named_fiber	spawn_named_fiber.kama:6:56
 spawn_named_job	spawn_named_job.kama:6:54
 spawn_needs_concurrent	spawn_needs_concurrent.kama:10:12
@@ -1715,7 +1721,8 @@ spawn_ref_const	spawn_ref_const.kama:10:43 spawn_ref_const.kama:11:43 spawn_ref_
 spawn_ref_shared_handle	spawn_ref_shared_handle.kama:16:12 spawn_ref_shared_handle.kama:16:43
 spawn_ref_wrong_type	spawn_ref_wrong_type.kama:15:12 spawn_ref_wrong_type.kama:16:12
 spawn_stack_zero	spawn_stack_zero.kama:7:12
-spawn_view_arg	spawn_view_arg.kama:9:16
+spawn_view_held	spawn_view_held.kama:8:28
+spawn_view_not_sendable	spawn_view_not_sendable.kama:10:0
 split_missing_separator	split_missing_separator.kama:7:29
 split_wrong_label	split_wrong_label.kama:7:29
 static_call_nonstatic	static_call_nonstatic.kama:8:23
