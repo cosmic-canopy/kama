@@ -5117,8 +5117,6 @@ host with Visual Studio. Decisions 3, 7, 8 and 9 come next, then 10.
   syntax check with the NDK's clang. 79 of 79 mingw fixtures over the touched headers pass.
 
 *Left:*
-- The CRT is the static one today (`KERNEL32` alone, clang's `/MT`), and decision 3's hybrid is next.
-- C++ `csources` still get `-static-libgcc -Wl,-Bstatic` (decision 3).
 - `--shared` and static libraries are decision 8's, and CodeView with a PDB decision 7's.
 - `app_event_wait*.d`'s `fakewin.c` waits for the leg (decision 10).
 
@@ -5152,16 +5150,18 @@ Visual Studio Build Tools 2026 (toolset 14.52.37025) and msys2's clang 23.1.3, l
   library `libfoo.a`. That contradicts decision 8's `<name>.lib`, so it is not taken.
 
 *The change, in order (each its own VERSION):*
-1. **Decision 3, the CRT.**
-   - Compile: msvc adds `-fms-runtime-lib=static`, or `=dll` under `runtime: "dynamic"`, beside
-     `_CRT_SECURE_NO_WARNINGS` (`kama.driver.cpp`, the `isMsvc()` define). That prefix reaches kama's C, a package's C and
-     C++ (`prefixFor`), both link lines and the object cache's key.
-   - Always the release CRT. The MSVC STL's headers then pick `libcpmt` or `msvcprt` to match.
-   - Link tail:
-     - hybrid: `-Wl,/NODEFAULTLIB:libucrt.lib -Wl,/DEFAULTLIB:ucrt.lib`;
-     - dynamic: `-Wl,/NODEFAULTLIB:libcmt.lib`, since clang's link step names `libcmt` regardless (P3).
-   - The C++ arm's `-static-libgcc -Wl,-Bstatic` is mingw's alone.
-   - Guard: `check-target` §8b' runtime cases on the C and the C++ fixture.
+1. **Decision 3, the CRT: built `0.9.1065`.**
+   - Every compile on msvc names `-fms-runtime-lib=static`, or `=dll` under `runtime: "dynamic"`, beside
+     `_CRT_SECURE_NO_WARNINGS`, so kama's C and a package's C and C++ agree.
+   - The link tail is `/NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib` (hybrid) or `/NODEFAULTLIB:libcmt.lib` (`/MD`).
+   - mingw's `-static-libgcc -Wl,-Bstatic` no longer reaches `link.exe`.
+   - *Measured* (`arith`, `isolate_basic`, `math_chain`, `csources_cxx.d`; debug, release, both runtimes, `-j 4`): every
+     one runs to its `.expect` with no warning.
+     - The hybrid imports `KERNEL32` + `api-ms-win-crt-*`; a release `arith` is 17,920 B, against 109,056 B with `KERNEL32`
+       alone before.
+     - `--dynamic-runtime`, which changed nothing before, adds `VCRUNTIME140.dll`, and `MSVCP140.dll` with C++
+       (`arith` 9,728 B).
+   - Guard: `check-target` §8b' asserts both runtimes' flags on the C and the C++ fixture.
 2. **Decision 7, the PDB.**
    - A debug link on msvc adds `-Wl,/INCREMENTAL:NO`, which kama never uses, and `-Wl,/PDBALTPATH:%_PDB%`, rustc's rule.
      Check that cmd leaves `%_PDB%` as written.

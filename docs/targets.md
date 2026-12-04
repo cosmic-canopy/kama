@@ -1593,6 +1593,15 @@ static, and mingw's static libstdc++ then needs winpthread — which the C++ dri
 argument you pass, so the binary swaps one msys2 DLL for another. The flags are trailing, so libraries
 you named are already bound and keep their linkage.
 
+**On the MSVC ABI** (`<arch>-windows-msvc`) the rule decides every program's C runtime, not only C++'s: kama links
+the **hybrid CRT**, Visual Studio's runtime (`libvcruntime`, and for C++ the STL's `libcpmt`) statically and the
+Universal CRT from Windows, which every Windows 10 and later carries. That is how Microsoft builds the Windows App SDK.
+A release `arith` is 17,920 bytes and imports `KERNEL32` and `api-ms-win-crt-*`, as it does on mingw. `--dynamic-runtime`
+(or `"runtime": "dynamic"`) is `/MD` instead, and the binary then imports `VCRUNTIME140.dll` (and `MSVCP140.dll` with
+C++), which come with Visual Studio's redistributable, not with Windows. Every object of a build is compiled for the
+same one, a package's C and C++ included, since a mix fails at link (`LNK2038`), and a prebuilt `.lib` you link must
+match it. Either is the release CRT, as Rust links it, in a debug build too.
+
 This is the same stance Go, Rust and Zig take: static runtime on Windows, dynamic libc elsewhere.
 Libraries **you** name (`--link`, `--webgpu`) are untouched and remain your choice to ship or link —
 kama makes the decision only about its own runtime.
@@ -1743,8 +1752,8 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
   so it builds on a Windows host with the Build Tools for Visual Studio and their C++ workload. kama finds them as
   Rust's `cc` does: a developer prompt's `VCToolsInstallDir`, else its `VCINSTALLDIR` and default toolset, else
   `vswhere.exe` from the Visual Studio Installer. A target's `cc` (or `--cc`) skips the search, and with none found
-  the build is refused naming where kama looked. Still to come (KR-462 in the roadmap): the CRT choice (the static
-  CRT until then), debug info as a PDB, `--shared` and static libraries, a package's C++ sources, and a CI leg.
+  the build is refused naming where kama looked. It links the hybrid CRT ([Runtime linkage](#runtime-linkage)). Still to
+  come (KR-462 in the roadmap): debug info as a PDB, `--shared` and static libraries, and a CI leg.
 - **→ wasm**: uses Emscripten (`emcc`), not zig — it emits an `.html` + `.js` + `.wasm` harness, and
   `$EMCC` or `--cc` overrides which `emcc`. `kama run` runs the page in a browser
   ([§ `kama run` in a browser](#kama-run-in-a-browser)). Builds pass **`-msimd128`** (both debug and release, so the

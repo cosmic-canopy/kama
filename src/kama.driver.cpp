@@ -2793,8 +2793,8 @@ struct TargetSpec {
     // How the language's OWN runtime is linked: "" (unset -> the target's default) | "static" | "dynamic".
     // A toolchain property, which is why it lives here beside cc/ar/sysroot rather than in a select group —
     // Rust's model. Only Windows and Android have a default worth overriding today: the C++ runtime a C++
-    // `csources` entry brings (see that arm of the link tail); elsewhere libc IS the system, so there is no
-    // non-system runtime to make a choice about.
+    // `csources` entry brings (see that arm of the link tail), and on the MSVC ABI the VC runtime of every program
+    // (the hybrid CRT, or `/MD`); elsewhere libc IS the system, so there is no non-system runtime to make a choice about.
     std::string runtime;
     // Which Windows SUBSYSTEM the PE declares: "" (unset -> "console") | "console" | "windows".
     // A GUI program linked console-subsystem gets a stray console window Windows opens for it, on top of
@@ -18624,6 +18624,10 @@ static int kamaMain(int argc, char** argv)
         // The MSVC ABI's headers deprecate the C library's portable names (`sscanf`, `_wopen`), 382 warnings for kama's
         // own C (KR-462 decision 6), for `_s` forms nothing else has.
         if (g_target.isMsvc()) cmd << "-D_CRT_SECURE_NO_WARNINGS ";
+        // The MSVC ABI's C runtime, one choice per build (KR-462 decision 3): every object kama compiles, its own C and a
+        // package's C and C++, names the same one, since the MSVC STL's headers pick `libcpmt` or `msvcprt` by it and a mix
+        // fails at link (LNK2038). Always the release CRT, as Rust links it. The link tail takes the UCRT from the system.
+        if (g_target.isMsvc()) cmd << (g_target.runtime == "dynamic" ? "-fms-runtime-lib=dll " : "-fms-runtime-lib=static ");
         // `-fno-math-errno`: kama never reads `errno` after a libm call (a domain error is a NaN, and
         // `std::io::lastError` is for OS calls), so the side effect only costs — with it live, a per-lane
         // `sqrtf` loop over a `Simd<float32>#(4)` cannot fold to `fsqrt.4s` and a scalar `sqrt` cannot
@@ -19152,8 +19156,16 @@ static int kamaMain(int argc, char** argv)
         //
         // Not a blanket `-static`: this sits at the END of the link, so the libraries a USER names
         // (--link, --webgpu) are already bound and keep their dynamic linkage. Measured clean on both clang++ and g++ (no non-system DLL imports; the program still runs).
-        if (!wasm && !stopsAtObject && g_target.isWindows() && cxxLinks && g_target.runtime != "dynamic")
+        if (!wasm && !stopsAtObject && g_target.isWindows() && !g_target.isMsvc() && cxxLinks && g_target.runtime != "dynamic")
             link << "-static-libgcc -Wl,-Bstatic ";
+        // The MSVC ABI by the same rule (KR-462 decision 3), for every program, C++ or not: the HYBRID CRT, the VC runtime
+        // static and the UCRT from the system, which is what a kama program on mingw already imports and how Microsoft's
+        // Windows App SDK builds every binary. `/MT` alone linked the UCRT statically too (`KERNEL32` alone, 109 KB for
+        // `arith` against 12 KB on mingw). `runtime: "dynamic"` is `/MD`, which needs the VC redistributable, and clang's
+        // link step names `libcmt` whatever the objects asked for, so that arm turns it off by name.
+        if (!wasm && !stopsAtObject && g_target.isMsvc())
+            link << (g_target.runtime == "dynamic" ? "-Wl,/NODEFAULTLIB:libcmt.lib "
+                                                   : "-Wl,/NODEFAULTLIB:libucrt.lib -Wl,/DEFAULTLIB:ucrt.lib ");
         // Android, by the same rule: the NDK's clang++ links libc++_shared.so, which no device carries ("library
         // "libc++_shared.so" not found", measured on API 34), and `-static-libstdc++` is the NDK's own spelling of
         // libc++_static for an executable.

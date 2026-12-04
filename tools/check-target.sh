@@ -675,7 +675,7 @@ msvcreject() {   # msvcreject <label> <line> <flag...> — each flag absent (a n
     [ -n "$_line" ] || { echo "check-target: FAIL — the MSVC-ABI build ($_ml) produced no command line" >&2; why "$_ml"; exit 1; }
     for _f in "$@"; do
         printf '%s' "$_line" | grep -qF -- "$_f" || continue
-        echo "check-target: FAIL — the MSVC-ABI build ($_ml) passed GNU ld's $_f, which link.exe misreads" >&2; why "$_ml"; exit 1
+        echo "check-target: FAIL — the MSVC-ABI build ($_ml) passed $_f, which it must not" >&2; why "$_ml"; exit 1
     done
 }
 for _a in x86_64 aarch64; do
@@ -689,6 +689,22 @@ msvcreject msvcmath "$ml" " -lm "
 ml=$(msvcline msvcgui "$FIXTURE" --target x86_64-windows-msvc --subsystem windows)
 msvcwant   msvcgui "$ml" "-Wl,/SUBSYSTEM:WINDOWS" "-Wl,/ENTRY:mainCRTStartup" "-DKAMA_SUBSYSTEM_WINDOWS=1"
 msvcreject msvcgui "$ml" "--subsystem"
+#      The C runtime (decision 3): the hybrid CRT, `/MT` with the UCRT taken from the system, and `/MD` under
+#      `--dynamic-runtime`. Every compile names it, a C++ `csources` entry's too, since the MSVC STL's headers pick their
+#      runtime by it, and none of mingw's `-static-libgcc`/`-Bstatic` reaches `link.exe` (it warned `LNK4044`).
+for _rt in static dynamic; do
+    if [ "$_rt" = static ]; then
+        _fl=; _want="-fms-runtime-lib=static -Wl,/NODEFAULTLIB:libucrt.lib -Wl,/DEFAULTLIB:ucrt.lib"; _not="-fms-runtime-lib=dll libcmt.lib"
+    else
+        _fl=--dynamic-runtime; _want="-fms-runtime-lib=dll -Wl,/NODEFAULTLIB:libcmt.lib"; _not="-fms-runtime-lib=static ucrt.lib"
+    fi
+    ml=$(msvcline "msvccrt$_rt" "$FIXTURE" --target x86_64-windows-msvc $_fl)
+    msvcwant   "msvccrt$_rt" "$ml" $_want
+    msvcreject "msvccrt$_rt" "$ml" $_not
+    ml=$(tryline "msvccxx$_rt" build --release --cc "echo" --cxx "echo" "$CXXFIXTURE" --target x86_64-windows-msvc $_fl -o "$tmp/msvccxx")
+    msvcwant   "msvccxx$_rt" "$ml" $_want
+    msvcreject "msvccxx$_rt" "$ml" $_not "-static-libgcc" "-Bstatic"
+done
 sed 's/"MAC": { "triple": "aarch64-apple-darwin" }/"WIN": { "triple": "x86_64-windows-msvc" }/' "$vt/kama.json" > "$tmp/vm.json"
 mkdir -p "$tmp/vm/src"; mv "$tmp/vm.json" "$tmp/vm/kama.json"; cp "$FIXTURE" "$tmp/vm/src/app.kama"
 ml=$(msvcline msvcjson "$tmp/vm/kama.json" --target WIN)
