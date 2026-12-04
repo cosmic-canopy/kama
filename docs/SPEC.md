@@ -2098,6 +2098,8 @@ A generic call infers from any argument whose type is known, including another g
 `?:` infer the same way, and so do `this` and its fields in a member body (`cos(x: this.yaw)`). An operator
 expression is its operator's result, which need not be either operand's type: where `A * B` is a `B`,
 `same(v: a * b)` is `same<B>`. <!-- test: generic_nested_inference, infer_this_field, operator_result_generic_infer -->
+A `match` payload binding infers as its payload's type, in a generic body too, where `case One(x: y): weight(x: y)` <!-- test: generic_payload_infer -->
+over a `Box<T>` subject is `weight<T>`: a generic recursion over a split's halves needs no turbofish.
 One limit worth knowing: a `ref` parameter may not name a smart pointer, so a contract instantiated at <!-- xfail: ref_handle -->
 `Owned<T>` — e.g. `Order<Owned<T>>` — is not expressible; sort or compare the resources themselves.
 Methods + operators (one `operator*` per type: matrices/quaternions **compose**, vector transform / rotate

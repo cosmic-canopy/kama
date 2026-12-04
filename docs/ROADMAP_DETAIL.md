@@ -868,7 +868,9 @@ type, so the body is checked without a type argument. A generic call inside it i
 turbofish (`ident::<Optional<T>>(x: a)`, solved on demand by `explicitGenericInst`). An inferred one (`ident(x: a)`) is
 never solved, so its arguments, its arity and the use of its result are checked only per instantiation. Since `0.9.804`
 its result reads as an open type, a name nothing declares, and the probe defers on it. Before that, the callee's `T` was
-read as the caller's (fixed in `0.9.804`). Rust and Swift check a generic body this way: the outer parameters are rigid
+read as the caller's (fixed in `0.9.804`). Since `0.9.1060` a `match` whose subject is such a call is deferred whole, arms
+included, as a method call on the result is; through `0.9.1059` it was refused ("the subject's type could not be
+resolved") in a body every instance compiled, so `fn count<T>` recursing over `match (split(v: v, …))` did not build. Rust and Swift check a generic body this way: the outer parameters are rigid
 type variables, and `ident(x: a)` with `a: Optional<T>` types as `Optional<T>`.
 
 **Measured 2026-11-01.** In `genericCallReturnNode`, solving the call on demand while probing (`inferGenericInst` over

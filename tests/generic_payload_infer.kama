@@ -1,0 +1,64 @@
+// A `match` payload binding in a generic body drives a generic call's inference, as a parameter or a local does: the
+// binding is the payload's type with the enum's parameters read as the subject's own arguments (KR-465). Through
+// 0.9.1059 each call below was refused, "not a literal or a locally-typed value", and only a turbofish got past.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+
+type enum Box<T> { One(T x), Zero }
+type enum Pair<K, V> { Both(K key, V value), Neither }
+type enum Wrap<T> { W(Optional<T> o) }
+type enum Halves<T> { Halves(View<T> before, View<T> after) }
+type enum ConstHalves<T> { Halves(ConstView<T> before, ConstView<T> after) }
+
+fn int32 weight<T>(T x) { return 1; }
+fn int32 present<T>(Optional<T> o) { return match (give o) { case Some(value: v): weight(x: give v); case None: 0; }; }
+
+fn int32 viaPayload<T>(T x) {
+    Box<T> b = Box::One(x: give x);
+    return match (give b) { case One(x: y): weight(x: give y); case Zero: 0; };
+}
+// two parameters, read in the order the enum declares them, not the order the arm names them
+fn int32 viaPair<K, V>(K k, V v) {
+    Pair<K, V> p = Pair::Both(key: give k, value: give v);
+    return match (give p) { case Both(value: b, key: a): weight(x: give a) + weight(x: give b); case Neither: 0; };
+}
+// the parameter nested in the payload's type
+fn int32 viaWrap<T>(T x) {
+    Wrap<T> w = Wrap::W(o: Optional::Some(value: give x));
+    return match (give w) { case W(o: o): present(o: give o); };
+}
+
+fn Halves<T> split<T>(View<T> v, isize index) {
+    return Halves::Halves(before: v.slice(from: 0, count: index), after: v.slice(from: index, count: v.length() - index));
+}
+fn ConstHalves<T> csplit<T>(ConstView<T> v, isize index) {
+    return ConstHalves::Halves(before: v.slice(from: 0, count: index), after: v.slice(from: index, count: v.length() - index));
+}
+// a generic recursion over a split's halves: the subject is a call, its type an instance over the open `T`
+fn isize count<T>(View<T> v) {
+    if (v.length() <= 1) { return v.length(); }
+    return match (split(v: v, index: v.length() / 2)) { case Halves(before: l, after: r): count(v: l) + count(v: r); };
+}
+fn isize ccount<T>(ConstView<T> v) {
+    if (v.length() <= 1) { return v.length(); }
+    return match (csplit(v: v, index: v.length() / 2)) { case Halves(before: l, after: r): ccount(v: l) + ccount(v: r); };
+}
+
+fn uint8 main() {
+    if (viaPayload(x: 5) != 1) { return 1; }
+    if (viaPayload(x: 2.5) != 1) { return 2; }
+    if (viaPair(k: 3, v: 1.5) != 2) { return 3; }
+    if (viaWrap(x: 9) != 1) { return 4; }
+    if (viaWrap(x: 7i64) != 1) { return 5; }
+    DynamicArray<int32> xs = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 101; i = i + 1) { xs.add(item: i); }
+    DynamicArray<string> ss = DynamicArray::<string>.empty();
+    for (int32 i = 0; i < 7; i = i + 1) { ss.add(item: "${i}"); }
+    isize a = 0;
+    isize b = 0;
+    borrow xs.viewMut() as v { a = count(v: v); }
+    borrow ss.viewMut() as v { b = count(v: v); }
+    if (a != 101 || b != 7) { return 6; }
+    borrow xs.view() as c { a = ccount(v: c); }
+    if (a != 101) { return 7; }
+    return 42;
+}

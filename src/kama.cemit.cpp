@@ -19630,10 +19630,27 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
         // is the same resolution `emitMatchSwitch` does for `_localTypeNodes`.
         const ClassInfo* subjCi = nullptr;
         std::string subjCls;
+        // A generic body's own walk meets a subject over its still-open parameter (`Box<T>` in `fn f<T>`), an instance
+        // nothing names until each instantiation walks the body again (registerInstGenerics). Its bindings are typed from
+        // the enum's template, the template's parameters standing for the subject's own arguments, so `case One(x: y):
+        // g(x: y)` reads `y` as that open `T` and the call defers to the instance walk (bindGenericArg), as an argument
+        // declared `T` does. Through 0.9.1057 they were left untyped there, and the call was refused as "not a literal or a
+        // locally-typed value", which only a turbofish got past (KR-465).
+        std::map<std::string, SharedIdentifier> openArgs;
         if (SharedIdentifier subjTy = exprTypeNode(mm->subject, localTys)) {
             subjCls = cType(subjTy);
             auto cit = _classes.find(subjCls);
             if (cit != _classes.end() && cit->second.isVariant) subjCi = &cit->second;
+            else if (subjTy->value && subjTy->genericArgs && argCarriesUnboundParam(subjTy)) {
+                const std::string tmpl = resolveUserName(*subjTy->value, subjTy->qualifier);
+                auto git = _genericTypes.find(tmpl);
+                auto pit = _genericTypeParams.find(tmpl);
+                if (git != _genericTypes.end() && git->second.isVariant && pit != _genericTypeParams.end()
+                    && pit->second.size() == subjTy->genericArgs->size()) {
+                    subjCi = &git->second;
+                    for (size_t i = 0; i < pit->second.size(); ++i) openArgs[pit->second[i]] = (*subjTy->genericArgs)[i];
+                }
+            }
         }
         if (mm->arms) for (auto& a : *mm->arms) if (a) {
             // Per-arm COPY: two arms bind different names for the same slot, and an arm's bindings and
@@ -19647,7 +19664,13 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
                     if (!(*a->bindings)[i] || !(*a->labels)[i]) continue;
                     for (auto& pf : vc->payload)
                         if (pf.name == *(*a->labels)[i]) {
-                            armTys[*(*a->bindings)[i]] = deepSubstInInstance(subjCls, pf.type);
+                            if (openArgs.empty()) armTys[*(*a->bindings)[i]] = deepSubstInInstance(subjCls, pf.type);
+                            else {   // the template's payload type, its parameters read as the subject's arguments
+                                std::map<std::string, SharedIdentifier> outer = _typeSubst;
+                                _typeSubst = openArgs;
+                                armTys[*(*a->bindings)[i]] = deepSubstType(pf.type);
+                                _typeSubst = outer;
+                            }
                             break;      // an unknown/duplicate label is emitMatchSwitch's to report
                         }
                 }
@@ -37063,6 +37086,17 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
             unsupported(("`match` subject has type `" + subjCls + "`, which is neither an enum nor a "
                          "tagged union").c_str(), m);
         else {
+            // A template walked as written leaves an inferred generic call unsolved (KR-286), so a subject that is one
+            // (`match (split(v: v, index: 1))` in `fn count<T>`) has no class there: each instance's walk types it and
+            // checks the arms. Deferred whole, as a method call on such a result is. Through 0.9.1059 it was refused,
+            // "the subject's type could not be resolved", in a body that every instance compiled (KR-465).
+            ASTNode* subj = m->subject.get();
+            if (auto* h = dynamic_cast<HandoffNode*>(subj)) subj = h->value.get();
+            auto* inv = dynamic_cast<InvocationNode*>(subj);
+            if (inv && inv->identifier && inv->identifier->value
+                && _generics.count(resolveFunc(*inv->identifier->value, inv->identifier->qualifier))
+                && deferUnknownWhileProbing(DK_RecvGeneric))
+                return;
             // A downcast whose TARGET does not resolve is why its type is unknown — name that name, not the
             // shape of the `match`.
             const auto before = _unsupported;
