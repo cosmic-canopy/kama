@@ -6690,7 +6690,8 @@ arena-backed store, as `spawn` does.
      - **The record is a `JobChild` of 112 bytes** (its pool, a `JobGroup`, a `JobTask`), and keeps the pool it was posted to: in a fork's child
        `jobPool()` is another, and unlisting from it would corrupt it.
      - **Whether the caller is a fiber is asked at the join:** a `spawn fiber` after the post makes it one (`spawn_job_then_fiber`).
-     - **KR-458,** a chunk run by its caller on a fiber, came out of checking the park rule's cut, and is `parallel_for`'s as well.
+     - **A chunk its caller runs on a fiber,** which could park there, came out of checking the park rule's cut, and is `parallel_for`'s
+       as well; fixed `0.9.1058` (SPEC *Data parallelism*, `count: 1` on a fiber).
      - `parallel_for`'s emitted C is unchanged but for `JobThreadsError`'s text.
 2. **The Zed and Helix pins,** as after every `tree-sitter-kama/` change.
 3. **The gate.** A `tasks` shape in `bench/jobs`: the brief's three tasks in one scope at the two phase sizes, kama's `spawn job` against Rayon's
@@ -6872,23 +6873,6 @@ body behind a safe signature, and `ndarray`'s `split_at` of a mutable view is wr
 so its spelling is briefed for a ruling first: which declaration carries the claim (the enum, as S4 has it, or the method that makes it);
 how its `unsafe` is written and found (`kama query` should list every such claim, as it lists `unsafe fn`); and whether a variant of
 more than two views, or a fixed array of them, is covered (an N-way split, where std's answer today is `parallel_for`'s chunks).
-
-<a id="s6-chunk-on-fiber"></a>
-
-### A chunk its caller runs on a fiber may park (KR-458)
-
-**Found 2026-12-02** checking the park rule's cut at a job's entry. `setJobThreads(count: 1)` leaves the pool no worker, so a hand-out runs its
-chunks on its caller, and on an isolate that runs fibers that caller is a fiber. There a wait in a chunk parks the fiber, though decision 6 says a
-job never runs on one. The park rule (KR-3 step 4) reads a chunk as another thread's code, so a chunk that holds a window over its own `Shared`
-value across a `sleep` compiles; with 4 threads it runs, and with 1 the runtime's check panics, *"a park inside an open access to a `Shared` value
-(the park rule missed it)"*. Three fibers, each running `parallel_for (…, chunks: 1)` over such a body, do it on every run (`0.9.1048`). Nothing is
-corrupted, since the check is the second line. Bare metal runs no fibers, and a full deque is a worker's, so this is the one way in.
-
-**Why not refuse it.** The thread count is a run-time value, so refusing every such chunk would refuse programs that are right with workers.
-**Recommended:** such a chunk blocks its thread instead of parking, so it means the same at every thread count: the pool hides the thread's
-scheduler for the chunk's duration (`kama__fibers.sched`), which is what every wait asks before it parks. Unbuilt: a notify that wakes a fiber of
-the hidden scheduler must reach it through the remote queue, and the chunk runs on the fiber's stack (256 KiB), which is a residual to state. The
-sacrifice: that thread's other fibers stall for the chunk's duration, which is what `count: 1` asks for.
 
 <a id="s6-pool-size"></a>
 

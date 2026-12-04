@@ -43,6 +43,8 @@ extern fn UnsafePtr kama_pool_block(usize n, usize align);
 extern fn void      kama_pool_pause();
 extern fn uint64    kama_pool_now();
 extern fn int32     kama_pool_on_fiber();
+extern fn UnsafePtr kama_pool_hide_fibers();
+extern fn void      kama_pool_show_fibers(UnsafePtr s);
 extern fn void      kama_pool_spawn(JobEntry entry, UnsafePtr arg);
 extern fn void      kama_pool_forks();
 
@@ -311,8 +313,10 @@ type resource JobPool {
     }
 
     public unsafe fn void handOut(JobChunk run, UnsafePtr ctx, int32 count) {
-        if (this.workers == 0) {   // `setJobThreads(count: 1)`: every chunk on its caller, in order
+        if (this.workers == 0) {   // `setJobThreads(count: 1)`: every chunk on its caller, in order, blocking where it waits
+            UnsafePtr hidden = kama_pool_hide_fibers();
             for (int32 i = 0; i < count; i = i + 1) { run(ctx: ctx, i: i); }
+            kama_pool_show_fibers(s: hidden);
             return;
         }
         if (jobHere == addr(of: this)) { this.split(run: run, ctx: ctx, from: 0, to: count, mine: jobMine); return; }
@@ -341,7 +345,12 @@ type resource JobPool {
     // A `spawn job`, started beside its caller.
     public unsafe fn void post(UnsafePtr<JobChild> c, JobChunk run, UnsafePtr ctx) {
         c[0].pool = cast<UnsafePtr<JobPool>>(null);
-        if (this.workers == 0) { run(ctx: ctx, i: 0); return; }   // `setJobThreads(count: 1)`: at its own line
+        if (this.workers == 0) {   // `setJobThreads(count: 1)`: at its own line, blocking where it waits
+            UnsafePtr hidden = kama_pool_hide_fibers();
+            run(ctx: ctx, i: 0);
+            kama_pool_show_fibers(s: hidden);
+            return;
+        }
         UnsafePtr<JobGroup> g = addr(of: c[0].group);
         if (jobHere == addr(of: this)) {
             UnsafePtr<JobDeque> mine = jobMine;

@@ -1,0 +1,44 @@
+// A job its caller runs on a fiber blocks its thread rather than parking it (KR-458). Under `setJobThreads(count: 1)` the
+// pool has no worker, so a `parallel_for` chunk or a `spawn job` started on a fiber runs on that fiber, in order. A job is
+// another thread's code to the park rule (KR-3 step 4), which lets `walk` hold a window over its own `Shared` value across a
+// `sleep`; with workers that holds a worker, and through 0.9.1051 with none it parked the fiber inside the window, and the
+// runtime's check panicked: "a park inside an open access to a `Shared` value". Five fibers, each running one such job.
+// Returns 42: 37 and one per job.
+import { std::concurrent::Atomic, std::concurrent::Fiber, std::concurrent::setJobThreads, std::memory::Shared, std::collections::DynamicArray,
+         std::time::sleep, std::time::Duration };
+
+type resource Crew {
+    DynamicArray<int32> shifts;
+    public ctor make() { this.shifts = DynamicArray::<int32>.empty(); this.shifts.add(item: 1); }
+    public fn int32 run() {
+        int32 total = 0;
+        foreach (int32 s in this.shifts) { sleep(d: Duration.fromMillis(ms: 1i64)); total = total + s; }
+        return total;
+    }
+}
+fn void walk(ref int32 to) { Shared<Crew> c = new Crew.make(); to = c.run(); }   // 1
+
+fn void chunk(ref Atomic<int32> sum) {
+    DynamicArray<int32> xs = DynamicArray::<int32>.empty();
+    xs.add(item: 0);
+    parallel_for (ref int32 x in xs, chunks: 1) { walk(to: ref x); }
+    _ = sum.fetchAdd(delta: xs[0]);
+}
+fn void job(ref Atomic<int32> sum) {
+    int32 a = 0;
+    scope { spawn job walk(to: ref a); }
+    _ = sum.fetchAdd(delta: a);
+}
+
+fn uint8 main() {
+    match (setJobThreads(count: 1)) { case Ok(value: u): { } case Err(error: e): { return 1; } };
+    Atomic<int32> sum = Atomic.make(value: 37);
+    scope {
+        spawn fiber chunk(sum: ref sum);
+        spawn fiber chunk(sum: ref sum);
+        spawn fiber chunk(sum: ref sum);
+        spawn fiber job(sum: ref sum);
+        spawn fiber job(sum: ref sum);
+    }
+    return cast<uint8>(sum.load());
+}

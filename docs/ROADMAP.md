@@ -46,7 +46,6 @@ table's length is the regression signal, and a session starts by fixing what it 
 | id | defect | size | detail |
 |---|---|---|---|
 | KR-455 | *Claimed: Mac, 2026-12-03; only Apple's toolchain can prove it.* **A macOS build for the other arch ignores `MACOSX_DEPLOYMENT_TARGET`** — `--target x86_64-macos-none` on Apple Silicon hands the C compiler kama's own triple, with no `apple` vendor and no version, so zig stamps `minos 13.0` and Apple's clang the Mac's own version, whatever the variable says. A binary whose `minos` is newer than asked does not start on the older macOS, and nothing warns; the host build and kama's Swift both honour the variable. Spell macOS as iOS already is, `<arch>-apple-macos<version>` | S | [§5](ROADMAP_DETAIL.md#s5-macos-deployment) |
-| KR-458 | *Claimed: Mac, 2026-12-03.* **A chunk its caller runs on a fiber may park, and a park inside its own `Shared` window panics** — under `setJobThreads(count: 1)` the pool has no worker, so a `parallel_for` chunk or a `spawn job` started on a fiber runs there, where a wait parks the fiber; the park rule reads a chunk as another thread's code, so a window over the chunk's own `Shared` value across a `sleep` compiles, runs with 4 threads and panics with 1 (`0.9.1048`) | S-M | [§6](ROADMAP_DETAIL.md#s6-chunk-on-fiber) |
 
 ## NOW — the next features, in build order
 

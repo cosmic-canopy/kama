@@ -8522,6 +8522,9 @@ Once a pool runs it is not resized: `Err(Started)`, and `Err(BelowOne)` for a co
   isolate's or one fiber's `parallel_for`s led to: a chunk of another tree may wait in the OS on the very isolate this one <!-- test: parfor_wait_own_tree -->
   serves, a read of a socket that isolate writes once its loop returns, and the two would hang (`0.9.904`). An idle worker
   takes any work.
+- **`count: 1` on a fiber.** With no worker, a fiber runs its own chunks, and a chunk that waits blocks the thread as it would <!-- test: job_inline_fiber -->
+  on a worker; it never parks the fiber, so a chunk means the same at every thread count. That thread's other fibers wait until
+  the chunks return, and the chunks run on the fiber's stack (256 KiB unless it stated another). A `spawn job` there does the same.
 - **What it costs to wait.** The brace polls for 50 µs, then sleeps until the last chunk wakes it; an idle worker looks for
   work for 50 µs, then sleeps until a `parallel_for` wakes it. A `parallel_for` wakes no more workers than its chunks can use:
   all of them at once when that is three or fewer, and otherwise two, which wake more as they start. There is no knob.

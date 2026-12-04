@@ -44,6 +44,29 @@ static inline int32_t kama_pool_on_fiber(void) {
 #endif
 }
 
+// A job its caller runs itself (`setJobThreads(count: 1)` leaves the pool no worker) runs with this thread's fiber scheduler
+// hidden, so it blocks the thread where it waits, as on a worker, and never parks its caller's fiber (KR-458): the park rule
+// reads a job as another thread's code, which may wait inside a window over its own `Shared` value where a fiber may not.
+// Every wait asks `kama__fibers.sched` before it parks. A wake meant for one of this thread's fibers takes the remote queue
+// meanwhile, as another thread's does, and the scheduler drains it once the job returns; a socket of this thread's poller
+// that the job reaches is taken off it, as a worker takes it, and registered again by the next fiber to wait on it.
+static inline void* kama_pool_hide_fibers(void) {
+#if defined(KAMA__PARK_FIBERS)
+    void* s = kama__fibers.sched;
+    kama__fibers.sched = NULL;
+    return s;
+#else
+    return NULL;
+#endif
+}
+static inline void kama_pool_show_fibers(void* s) {
+#if defined(KAMA__PARK_FIBERS)
+    kama__fibers.sched = s;
+#else
+    (void)s;
+#endif
+}
+
 typedef struct { void (*entry)(void*); void* arg; } kama__pool_go;
 static inline void* kama__pool_go_run(void* p) {
     const kama__pool_go go = *(kama__pool_go*)p;
