@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-472**
+**Next id: KR-474**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -49,6 +49,8 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-468 | *Claimed: Mac, 2026-12-04.* **A function passed to an imported contract member's `fnptr` parameter is refused through a generic bound** — with `Cb`, `Dev` and `D` declared in a dependency, `d.open(cb: hello)` compiles on `ref D d` and is refused on `ref T d`, `T: Dev` ("`hello` is a function, and argument `cb` wants a value"), unless the caller's file imports `Cb` too: the member's parameter type is resolved in the caller's scope, not the contract's | S | [§2](ROADMAP_DETAIL.md#s2-bound-member-param-scope) |
 | KR-469 | *Claimed: Mac, 2026-12-04.* **A method call on an element indexed out of a call's raw-pointer result cannot resolve its receiver** — `pointerTo(p: p)[0].get()` is refused, "cannot resolve the receiver of `get`", where a local in between compiles, a field read (`pointerTo(p: p)[0].x`) compiles, and an array a call returns indexes and calls fine | S | [§2](ROADMAP_DETAIL.md#s2-indexed-call-receiver) |
 | KR-466 | **A bundled install's host build on Linux may not run on an older CPU of its own arch** — the install's `zig cc` is handed no `-target` for a host build, and zig untold builds for the machine it runs on: measured on a Mac (an M4's BF16 and FRINT, where Apple's clang builds for every Apple Silicon Mac), fixed there in `0.9.1059`, and on Windows (a Zen 5's AVX-512, 142 `zmm` instructions in a loop), fixed there in `0.9.1064`; Linux takes the same path, unmeasured, and there the triple also moves the glibc floor | S | [§5](ROADMAP_DETAIL.md#s5-zig-native-cpu) |
+| KR-472 | **The VS Code extension's name layer declines an MSVC-ABI binary** — it takes a binary for kama's only if `nm -U` lists a kama symbol, and a `link.exe` image has no symbol table (they are in its PDB): a debug `x86_64-windows-msvc` build answers "no symbols", so its session shows C names though lldb stops on the `.kama` line (measured `0.9.1065`) | S? | [§10](ROADMAP_DETAIL.md#s10-ext-msvc-names) |
+| KR-473 | **A source file whose name is not ASCII cannot be built** — a file's stem folds each byte outside `[A-Za-z0-9_]` to `_` in its C names, and since `0.9.829` a joined name may not start or end with `_` or hold `__`, so `日本語.kama` is refused as "the file name `_________` starts with `_`", naming neither the file nor the cause (measured `0.9.1065`); the fold was never injective either | S? | [§2](ROADMAP_DETAIL.md#s2-nonascii-file-name) |
 
 ## NOW — the next features, in build order
 

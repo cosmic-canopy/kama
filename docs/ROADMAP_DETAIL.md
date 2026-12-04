@@ -725,6 +725,27 @@ So the receiver typing of a method call handles an index over a call's array and
 not a method over a call's pointer. Fixture: the method and the primitive method on an element of a call's
 `UnsafePtr<T>`, beside the shapes that already compile.
 
+<a id="s2-nonascii-file-name"></a>
+
+### A source file whose name is not ASCII cannot be built (KR-473)
+
+**Found 2026-12-04 on the Windows box** (`0.9.1065`), building a debug binary with a non-ASCII name for KR-462 decision 7.
+A file's private names are `kF_<stem>__<name>`, and `privateScopeFor` (`kama.cemit.cpp`) folds every byte of the stem
+outside `[A-Za-z0-9_]` to `_`. Since `0.9.829`, a name kama joins with `__` may not start or end with `_` or hold `__`, so
+every stem with a non-ASCII character is refused:
+- `kama build 日本語.kama`: "the file name `_________` starts with `_` … rename the file". The message names the folded
+  stem, not the file, and blames a `_` the author never wrote.
+- `café.kama` folds to `caf__`, which ends with `_`.
+
+The driver still documents `kama build 日本語.kama` as the case its non-ASCII output path exists for (the stand-in link,
+`kama.driver.cpp`), and `tools/check-compiler-path.sh` covers a non-ASCII directory and output name, never a source
+name. The comment says such a file once built (unmeasured here); the fold was never injective in any case: `café.kama` and
+`cafè.kama` fold to one C name.
+
+Wanted: an injective spelling of a byte outside the C identifier set (each one as two hex digits behind a marker that
+cannot otherwise occur), or, if non-ASCII file names are not to be supported, a refusal that names the file and says so.
+Which of the two is a ruling.
+
 <a id="s2-placement-box-value"></a>
 
 ### A value already made has no spelling into a box drawn from an allocator (KR-470)
@@ -8942,6 +8963,21 @@ point, typed text and hardware keys (`XCUIDevice` has a few), and no mouse or pe
 gets the same, since XCTest runs on a device signed for development. Probes first: a runner bundle generated as kama
 generates the app's project (decision 8), its cost per run, and whether events reach a `CAMetalLayer` view as a
 person's do. Unscoped until then.
+
+<a id="s10-ext-msvc-names"></a>
+
+### The VS Code extension's name layer declines an MSVC-ABI binary (KR-472)
+
+**Found 2026-12-04 on the Windows box**, building KR-462 decision 7. The extension rewrites kama's C names in a debug
+session only once the launched binary is known to be kama's, and it asks `nm -U` (`symbolNames`, `editor/vscode/extension.js`):
+no kama symbol means a foreign binary, and the session is left alone. A binary `link.exe` writes carries no COFF symbol
+table, since its symbols are in the PDB. On a debug `arith` built at `0.9.1065`, binutils' `nm -U` found 2 kama symbols in
+the mingw build and "no symbols" in the `x86_64-windows-msvc` one. So a session on the MSVC ABI shows C names
+(`k_a`, `kF_…`) though lldb reads the PDB and stops on the `.kama` line.
+
+The gate has to read the PDB's public symbols for such a binary: `llvm-pdbutil` is not on every machine, so whether lldb
+itself (the session is already running it) or `kama demangle` answers the question is the brief's. The extension is
+published from the Mac.
 
 <a id="s10-release-signing"></a>
 
