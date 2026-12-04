@@ -6666,7 +6666,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                                 v);
             }
         }
-        return emitBinaryOperator(v->token, v->LHS, v->RHS, v->line);   // user operand → dispatch, else raw C
+        return emitBinaryInOrder(v->token, v->LHS, v->RHS, v->line);   // user operand → dispatch, else raw C
     }
 
     if (auto* v = dynamic_cast<LogicalAndOrNode*>(n)) {
@@ -6828,26 +6828,39 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         if (auto* ea = dynamic_cast<ElementAccessNode*>(v->unaryExpression.get())) {
             std::string coll, recvExpr, idx;
             if (collectionElemAccess(ea, coll, recvExpr, idx)) {
+                std::string rp = "&(" + recvExpr + ")";
+                const size_t h0 = _hoisted.size();
                 std::string rhs = emitExpression(v->expression);
-                if (v->token == EQ)
-                    return coll + "__set(&(" + recvExpr + "), " + idx + ", " + rhs + ", " + trapLoc(v->line) + ")";
+                std::string pre;   // the place's temporaries, when the value may act (placeBeforeValue)
+                auto inOrder = [&](const std::string& call) { return pre.empty() ? call : "({ " + pre + call + "; })"; };
+                if (v->token == EQ) {
+                    pre = placeBeforeValue({ &rp, &idx }, v->expression, h0);
+                    return inOrder(coll + "__set(" + rp + ", " + idx + ", " + rhs + ", " + trapLoc(v->line) + ")");
+                }
                 // Compound (a[i] += x): mutate the element in place through the bounds-checked `*__at`
                 // place — the index is evaluated ONCE (no double `__get`+`__set`), and a nested
                 // `a[i][j] += x` works because `recvExpr` is itself a place.
                 // An arithmetic compound goes through the place operator with the `__at` POINTER — the
                 // index is evaluated once, the sub-`int` result is range-checked, `/=` checks its divisor.
-                if (*placeOpMacro(v->token))
-                    return std::string(placeOpMacro(v->token)) + "(" + coll + "__at((" + coll + "*)&(" + recvExpr + "), " + idx
-                         + ", " + trapLoc(v->line) + "), (" + rhs + "), " + trapLoc(v->line) + ")";
+                if (*placeOpMacro(v->token)) {
+                    std::string at = coll + "__at((" + coll + "*)" + rp + ", " + idx + ", " + trapLoc(v->line) + ")";
+                    pre = placeBeforeValue({ &at }, v->expression, h0);
+                    return inOrder(std::string(placeOpMacro(v->token)) + "(" + at + ", (" + rhs + "), " + trapLoc(v->line) + ")");
+                }
                 return "((*" + coll + "__at((" + coll + "*)&(" + recvExpr + "), " + idx + ", " + trapLoc(v->line) + ")) "
                             + assignmentOperator(v->token) + " (" + rhs + "))";
             }
             // A user place-returning `operator[]`: assign/compound-assign THROUGH the place.
             if (indexesUserOp(ea)) {
                 std::string place = emitPlace(v->unaryExpression);
+                const size_t h0 = _hoisted.size();
                 std::string rhs = emitExpression(v->expression);
-                if (*placeOpMacro(v->token))
-                    return std::string(placeOpMacro(v->token)) + "(&(" + place + "), (" + rhs + "), " + trapLoc(v->line) + ")";
+                if (*placeOpMacro(v->token)) {
+                    std::string at = "&(" + place + ")";
+                    const std::string pre = placeBeforeValue({ &at }, v->expression, h0);
+                    const std::string call = std::string(placeOpMacro(v->token)) + "(" + at + ", (" + rhs + "), " + trapLoc(v->line) + ")";
+                    return pre.empty() ? call : "({ " + pre + call + "; })";
+                }
                 return "(" + place + " " + assignmentOperator(v->token) + " (" + rhs + "))";
             }
             // Raw pointer store `p[i] = v` — only inside an `unsafe fn`.
@@ -6862,9 +6875,14 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             }
             // (not during a poisoned instance's re-walk — the user's spelling was reported already)
             if (_typeSubst.empty() && rawElemIsCChar(v->unaryExpression)) { rejectBareCChar(synthId("cchar", IDENTIFIER_CCHAR_VAL), "an element written through the pointer", ea->line); return "0"; }
-            if (*placeOpMacro(v->token))
-                return std::string(placeOpMacro(v->token)) + "(&((" + emitExpression(recv) + ")[" + ridx + "]), ("
-                     + emitExpression(v->expression) + "), " + trapLoc(v->line) + ")";
+            if (*placeOpMacro(v->token)) {
+                std::string at = "&((" + emitExpression(recv) + ")[" + ridx + "])";
+                const size_t h0 = _hoisted.size();
+                const std::string rhs = emitExpression(v->expression);
+                const std::string pre = placeBeforeValue({ &at }, v->expression, h0);
+                const std::string call = std::string(placeOpMacro(v->token)) + "(" + at + ", (" + rhs + "), " + trapLoc(v->line) + ")";
+                return pre.empty() ? call : "({ " + pre + call + "; })";
+            }
             return "((" + emitExpression(recv) + ")[" + ridx + "] "
                        + assignmentOperator(v->token) + " " + emitExpression(v->expression) + ")";
         }
@@ -6873,7 +6891,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         int binTok = compoundToBinary(v->token);
         if (binTok && userOperandType(exprClass(v->unaryExpression), _classes))
             return "(" + emitExpression(v->unaryExpression) + " = "
-                       + emitBinaryOperator(binTok, v->unaryExpression, v->expression, v->line) + ")";
+                       + emitBinaryInOrder(binTok, v->unaryExpression, v->expression, v->line) + ")";
         // A COMPOUND assignment on primitives is an operand pair — `x += y` is `x = x <op> y` — and it is
         // the one shape the assignment hand-off at `emitStatement` deliberately excludes (it is not a
         // hand-off: the destination's type is already the result's). So the operand rule is what covers
@@ -6888,9 +6906,14 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         }
         // Arithmetic and shift compounds on a primitive place: `KAMA_ADDEQ(&(x), y)` — see placeOpMacro.
         // A `hardware` (volatile) static and a `ref` parameter (already a pointer, so `&(*p)`) both work.
-        if (*placeOpMacro(v->token))
-            return std::string(placeOpMacro(v->token)) + "(&(" + emitExpression(v->unaryExpression) + "), ("
-                 + emitExpression(v->expression) + "), " + trapLoc(v->line) + ")";
+        if (*placeOpMacro(v->token)) {
+            std::string at = "&(" + emitExpression(v->unaryExpression) + ")";
+            const size_t h0 = _hoisted.size();
+            const std::string rhs = emitExpression(v->expression);
+            const std::string pre = placeBeforeValue({ &at }, v->expression, h0);
+            const std::string call = std::string(placeOpMacro(v->token)) + "(" + at + ", (" + rhs + "), " + trapLoc(v->line) + ")";
+            return pre.empty() ? call : "({ " + pre + call + "; })";
+        }
         std::string lhs = emitExpression(v->unaryExpression);
         std::string rhs = emitExpression(v->expression);
         if (v->token == EQ) rhs = narrowViewValue(lvalueCType(v->unaryExpression), v->expression, rhs, v->line);
@@ -12992,6 +13015,17 @@ void CEmitter::readLayoutAttr(const AttributeNode& at, int& alignN, bool& packed
     alignN = (int)n;
 }
 
+// An enumeration constant is an `int` in ISO C (C11 6.7.2.2). A wider one is a GNU extension the MSVC ABI does not take:
+// clang there truncates it to `int` without a word, so an `: int64` member past 32 bits read as its low half (KR-462's
+// proof). An enum whose members do not all fit spells them as macros of its own type, which are integer constant
+// expressions wherever an enumerator is one (a `case` label, a static initializer).
+static bool enumMembersFitInt(const EnumInfo& ei)
+{
+    for (const EnumMember& m : ei.members)
+        if (m.folded < INT_MIN || m.folded > INT_MAX) return false;
+    return true;
+}
+
 // enum Name { Name__M0, Name__M1 = <expr>, … }
 void CEmitter::emitEnum(EnumInfo& ei)
 {
@@ -13012,20 +13046,16 @@ void CEmitter::emitEnum(EnumInfo& ei)
     // underlying type, so emit `typedef <ctype> Name;` + an anonymous enum carrying the constants.
     if (!ei.underlyingCType.empty()) {
         *_out << "typedef " << ei.underlyingCType << " " << ei.name << ";\n";
+        if (!enumMembersFitInt(ei)) {
+            for (auto& m : ei.members)
+                *_out << "#define " << enumConst(ei.name, m.name) << " ((" << ei.underlyingCType << ")"
+                      << cSignedLiteral(m.folded) << ")\n";
+            *_out << "\n";
+            return;
+        }
         *_out << "enum {\n";
         for (auto& m : ei.members) {
             indent(1);
-// An enumeration constant is an `int` in ISO C (C11 6.7.2.2). A wider one is a GNU extension the MSVC ABI does not take:
-// clang there truncates it to `int` without a word, so an `: int64` member past 32 bits read as its low half (KR-462's
-// proof). An enum whose members do not all fit spells them as macros of its own type, which are integer constant
-// expressions wherever an enumerator is one (a `case` label, a static initializer).
-static bool enumMembersFitInt(const EnumInfo& ei)
-{
-    for (const EnumMember& m : ei.members)
-        if (m.folded < INT_MIN || m.folded > INT_MAX) return false;
-    return true;
-}
-
             *_out << enumConst(ei.name, m.name);
             if (m.value && m.hasFolded) *_out << " = " << cSignedLiteral(m.folded);   // the FOLDED value — see EnumMember
             *_out << ",\n";
@@ -13046,13 +13076,6 @@ static bool enumMembersFitInt(const EnumInfo& ei)
 // bind `_thisType` (what `This` resolves to) for a scope, restoring on exit (survives early
 // returns / loop `continue`s). Used across signature collection and class/interface emission.
 namespace {
-        if (!enumMembersFitInt(ei)) {
-            for (auto& m : ei.members)
-                *_out << "#define " << enumConst(ei.name, m.name) << " ((" << ei.underlyingCType << ")"
-                      << cSignedLiteral(m.folded) << ")\n";
-            *_out << "\n";
-            return;
-        }
 // Bind `This` as an ordinary entry in `_typeSubst` for a scope. That is the whole claim this campaign
 // rests on: `This` IS a type parameter, so binding it where a conformance is resolved makes every existing
 // substitution path — cType, mangleElem, deepSubstType — resolve it with no new special case. Needed
@@ -30754,6 +30777,103 @@ static bool argIsPlainRead(const SharedExpression& e)
     if (auto* m = dynamic_cast<MemberAccessNode*>(n)) return m->expression && argIsPlainRead(m->expression);
     return false;
 }
+
+// OPERAND ORDER. An operator's operands run left to right, as a call's arguments do (above). C does not promise it: a
+// debug build lowers `a + b` to a call (`kama_add_i32(a, b, …)`), a user operator and `string + string` are calls, and C
+// leaves a call's argument order unspecified. clang on the MSVC ABI evaluates right to left, and so does gcc, so
+// `step(1) + step(2)` called `step(2)` first, and `s.forEach() + s.spawned()` read what `spawned()` had already changed.
+// Only clang on the Itanium ABI, which every leg used until KR-462, happened to go left to right.
+//
+// So when the right operand may act, the left one is evaluated first into a temporary the lowering reads in its place
+// (`_chainTemps`, as emitLongChain's links are). It stays where it was written, in a statement expression, unless the
+// right operand hoists statements of its own: then it is hoisted just ahead of them. An operator whose operands are only
+// reads emits the C it always did.
+//
+// May an operand act — call, assign, move, or run a user operator? Plain reads, constants and casts of them do not, and
+// neither does a built-in operator over operands that do not.
+// Does emitted C call something? A name followed by `(`: a function, or a macro over one. A cast's `(`, `&(` and `({`
+// follow no name.
+static bool cTextCalls(const std::string& c)
+{
+    for (size_t i = 1; i < c.size(); ++i)
+        if (c[i] == '(' && (isalnum((unsigned char)c[i - 1]) || c[i - 1] == '_')) return true;
+    return false;
+}
+
+bool CEmitter::operandMayAct(const SharedExpression& e)
+{
+    ASTNode* n = e.get();
+    if (!n || argIsPlainRead(e)) return false;
+    if (auto* c = dynamic_cast<CastNode*>(n)) return c->isTry || operandMayAct(c->unaryExpression);   // `try cast` traps
+    if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n))
+        return !exprClass(u->expression).empty() || operandMayAct(u->expression);   // a class operand: a user operator
+    if (auto* b = dynamic_cast<BinaryExpressionNode*>(n))
+        return !exprClass(b->LHS).empty() || !exprClass(b->RHS).empty() || exprIsString(b->LHS)
+            || operandMayAct(b->LHS) || operandMayAct(b->RHS);
+    return true;
+}
+
+// Can a left operand be read into a C temporary ahead of the right one? Not a constant, which nothing can change, nor an
+// unsuffixed literal tree, which the other operand types. Not a `string`, an owning or destructible value, a view or a
+// place: a copy of one is not that value (an owner frees what the copy still points at; a place is written through).
+// And not an inline constructor, which the lowering already hoists to a statement of its own.
+bool CEmitter::leftOperandTakesTemp(const SharedExpression& e)
+{
+    ASTNode* n = e.get();
+    if (!n || _scopes.empty() || _ctCheck || argIsConstant(e) || isUnsuffixedLiteralTree(n) || _chainTemps.count(n))
+        return false;
+    if (!bareCtorClass(e).empty() || exprIsString(e)) return false;
+    if (auto* iv = dynamic_cast<InvocationNode*>(n)) if (invocationReturnsPlace(iv)) return false;
+    const std::string ty = typeOfExpr(e), cls = exprClass(e);
+    if (ownsByValue(ty) || ownsByValue(cls)) return false;
+    auto c = _classes.find(cls.empty() ? ty : cls);
+    return c == _classes.end() || (!c->second.destructible && !c->second.isBorrow);
+}
+
+// A store's place, read before its value. A store through a collection (`__set(&xs, i, v)`) or a place operator
+// (`KAMA_ADDEQ(p, v)`) is a call, so on the MSVC ABI C evaluated the value first, where every other leg reads the place
+// first. When the value may act, each piece of the place in `parts` (C, in written order) that calls something or reads
+// a name is evaluated into a temporary first, and rewritten to name it. The temporaries come back as a statement
+// expression's prefix, or go into `_hoisted` just ahead of what the value hoisted from `h0` on. An address of a named
+// place with no index and no call reads the same whenever it is read, and stays.
+std::string CEmitter::placeBeforeValue(const std::vector<std::string*>& parts, const SharedExpression& value, size_t h0)
+{
+    if (_scopes.empty() || _ctCheck || !operandMayAct(value)) return "";
+    std::vector<std::string> decls;
+    for (std::string* p : parts) {
+        const std::string& c = *p;
+        if (c.empty() || (!cTextCalls(c) && (isdigit((unsigned char)c[0]) || (c[0] == '&' && c.find('[') == std::string::npos))))
+            continue;
+        const std::string t = "kama_plc" + std::to_string(_tempCounter++);
+        decls.push_back("__auto_type " + t + " = " + c + ";");
+        *p = t;
+    }
+    if (_hoisted.size() > h0) { _hoisted.insert(_hoisted.begin() + (long)h0, decls.begin(), decls.end()); return ""; }
+    std::string pre;
+    for (const std::string& d : decls) pre += d + " ";
+    return pre;
+}
+
+std::string CEmitter::emitBinaryInOrder(int token, SharedExpression lhs, SharedExpression rhs, int line)
+{
+    // The call rule for two: the left operand goes first when the right one may act, and also when it acts itself and
+    // the right one reads something it may have changed (`s.put(a: ref w) + w`).
+    const bool rightReads = !argIsConstant(rhs) && !isUnsuffixedLiteralTree(rhs.get());
+    if (!(operandMayAct(rhs) || (rightReads && operandMayAct(lhs))) || !leftOperandTakesTemp(lhs))
+        return emitBinaryOperator(token, lhs, rhs, line);
+    const std::string left = emitExpression(lhs);
+    const std::string t = "kama_opl" + std::to_string(_tempCounter++);
+    const size_t h0 = _hoisted.size();
+    _chainTemps[lhs.get()] = t;
+    const std::string body = emitBinaryOperator(token, lhs, rhs, line);
+    _chainTemps.erase(lhs.get());
+    const std::string decl = "__auto_type " + t + " = " + left + ";";
+    if (_hoisted.size() > h0) {   // the right side hoisted a statement: the left one runs ahead of it
+        _hoisted.insert(_hoisted.begin() + (long)h0, decl);
+        return body;
+    }
+    return "({ " + decl + " " + body + "; })";
+}
 // The C type a sequenced argument's temporary takes: the parameter's own, as `paramListC` spells it. `constRaw`: the
 // type is already a read-only raw pointer (CEmitter::isConstRawCType), which the caller asks.
 static std::string seqArgCType(const ParamSig& p, bool constRaw)
@@ -31037,6 +31157,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         for (size_t i = 0; i < params.size(); ++i) if (!placed[i]) order.push_back(i);
     }
     std::vector<bool> sequence(params.size(), false);   // evaluated into a temporary where it is written
+    bool argActs = false;                               // some argument may act, so the receiver goes first
     {
         auto argOf = [&](size_t w) -> SharedExpression {
             auto f = byName.find(params[order[w]].name);
@@ -31050,6 +31171,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         long last = -1;                                    // the last argument that may act
         for (size_t w = 0; w < order.size(); ++w) if (argOf(w) && !argIsPlainRead(argOf(w))) last = (long)w;
         if (last >= 0) {
+            argActs = true;
             bool readAfter = false;
             for (size_t w = last + 1; w < order.size(); ++w) if (needsTemp(w)) readAfter = true;
             for (long w = 0; w < last; ++w) if (needsTemp(w)) sequence[order[w]] = true;
@@ -31058,6 +31180,16 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     }
     std::vector<std::string> argC(params.size());      // each argument's C, assembled in DECLARED order below
     std::vector<std::string> unhoisted;                 // the temporaries, where nothing may be hoisted
+    // The receiver is written before every argument, so it runs first when an argument may act (OPERAND ORDER, at
+    // argIsConstant): `boxed().add(d: step(v: 2))` called `step` first on the MSVC ABI. It arrives here as C, so one that
+    // calls something is told by a call in its text; a name, a field or `self` reads the same whenever it is read.
+    std::string leadC = leadArg;
+    if (argActs && cTextCalls(leadArg) && !_scopes.empty() && !_ctCheck) {
+        const std::string t = "kama_recv" + std::to_string(_tempCounter++);
+        const std::string decl = "__auto_type " + t + " = " + leadArg + ";";
+        if (_hoistOK) _hoisted.push_back(decl); else unhoisted.push_back(decl);
+        leadC = t;
+    }
     for (size_t pi : order) {
         const ParamSig& p = params[pi];
         std::string& s = argC[pi];
@@ -31554,7 +31686,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     // KR-211: a call handed a field's interior — its receiver, a `ref`/`const ref` argument — is an access for the
     // call's length. Every argument is evaluated first, as written, then the accesses begin (receiver first), and the
     // `cleanup` attribute ends each as the statement expression closes, once the call's value is taken.
-    std::string lead = leadArg;
+    std::string lead = leadC;
     std::string accessSeq;
     std::string heldShown;   // what the first access this call holds is to — set only when one is emitted
     if (!_probingTemplate && !_inNamedCtorBody && !_inDtorBody && !_loweringBundle) {

@@ -4454,6 +4454,11 @@ private:
     bool chainLowersFlat(const std::vector<SharedExpression>& spine);
     bool chainLinkIsFreshValue(ASTNode* n);
     std::string emitLongChain(const std::vector<SharedExpression>& spine);
+    // An operator's operands left to right, whatever C's argument order (see argIsConstant's OPERAND ORDER).
+    bool operandMayAct(const SharedExpression& e);
+    bool leftOperandTakesTemp(const SharedExpression& e);
+    std::string emitBinaryInOrder(int token, SharedExpression lhs, SharedExpression rhs, int line);
+    std::string placeBeforeValue(const std::vector<std::string*>& parts, const SharedExpression& value, size_t h0);
     std::string emitInterpolation(InterpolatedStringNode* is);   // `"a ${x} b"` -> a hoisted Formatter build
     std::string emitTaggedInterpolation(InterpolatedStringNode* is);   // `tag"a ${x} b"` -> a Template + a `<tag>(ref Template)` call
     std::string emitInvocation(InvocationNode* call);

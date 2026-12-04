@@ -1883,7 +1883,9 @@ fn uint8 main() { return cast<uint8>(add(b: 20, a: 10)); }   // named args; reor
 declared in: `add(b: f(), a: g())` calls `f` first. An enum variant's payload is evaluated the same way. So
 `both(a: copy s, b: give s)` copies `s` before it moves, and a `give s` written BEFORE a `copy s` leaves
 nothing for the copy to read, which is refused. <!-- xfail: arg_order_give_first -->
-C leaves a call's argument order unspecified; kama does not.
+C leaves a call's argument order unspecified; kama does not. The same order holds for an operator's operands, a <!-- test: operand_order -->
+method's receiver and a compound assignment: `a() + b()` calls `a` first, `make().scale(by: f())` calls `make`
+before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with any C compiler.
 
 `ref` and `out` parameters both pass by pointer, but they are **different promises**:
 

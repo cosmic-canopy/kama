@@ -5019,14 +5019,23 @@ host with Visual Studio. Decisions 3, 7, 8 and 9 come next, then 10.
   Each ran in its own directory with the harness's `procutil` built for its ABI, and a C warning counted as a failure.
   - 1,324 ran to their `.expect` on mingw and 1,319 on msvc. Neither ABI warned.
   - The 9 that build on neither are browser-only: `net_ws_*`, `net_wt_*`, `net_rtc_*` and `net_web_url`.
-  - The 5 that ran wrong on msvc alone are two defects in kama, each reached by a C compiler that does not follow
-    clang's Itanium-ABI choices. Fixed in the next two commits:
+  - The 5 that ran wrong on msvc alone were two defects in kama, each reached by a C compiler that does not follow
+    clang's Itanium-ABI choices:
     - `comptime_int64_min`: an enumerator outside `int` is a GNU extension, and the MSVC ABI truncates it with no
-      warning.
+      warning. Fixed `0.9.1055`: such an enum's constants are macros of its type.
     - `expr_chain_flat`, `generic_body_parallel`, `contract_generic_value_ref_param` and `into_handle_every_position`:
       a debug build lowers an operator to a call (`kama_add_i32(a, b, …)`), and C leaves a call's argument order
       unspecified. clang on the MSVC ABI evaluates right to left, and so does msys2's gcc 16 on mingw, so
-      `step(1) + step(2)` called `step(2)` first. kama's operands run left to right.
+      `step(1) + step(2)` called `step(2)` first. A probe found the same at a method's receiver and at a compound
+      assignment's place. Fixed `0.9.1056` with the call rule kama already had (KR-151's, at `argIsConstant`):
+      - an operator's left operand is evaluated into a temporary when the right one may act, or when it acts itself
+        and the right one reads;
+      - a receiver that calls something goes ahead of acting arguments;
+      - a call-shaped store reads its place before its value.
+
+      `tests/operand_order` holds each site, and SPEC states the rule.
+  - Rerun with both fixes: 1,325 of 1,334 ran to their `.expect` on each ABI, the same 9 browser-only fixtures built on
+    neither, and nothing failed on msvc alone.
 - The smoke test: `arith`, `isolate_basic` (threads, through the new prototype) and `math_chain` (no `-lm`) run on
   msvc, and the binary imports `KERNEL32` alone. The GUI subsystem, a release build, both developer-prompt variables
   and a refused bad one were checked too. An `ABI_MSVC` gate answers 42 on msvc and 7 on mingw.

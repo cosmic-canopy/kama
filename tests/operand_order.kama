@@ -1,0 +1,36 @@
+// What is written first runs first, wherever kama lowers to a C call: C leaves a call's argument order unspecified, and
+// clang on the MSVC ABI and gcc both evaluate right to left, where clang elsewhere goes left to right. Each line logs
+// two calls and checks they ran in the order written:
+// - an operator's operands, which a debug build lowers to a call (`kama_add_i32(a, b, …)`), a comparison, a product;
+// - a method's receiver before its argument;
+// - an index before what it is added to, and an array literal's elements;
+// - a compound assignment's place before its value (`KAMA_ADDEQ(&place, value)`).
+// Returns 127, one bit a line.
+import { std::collections::DynamicArray };
+
+static uint32 log = 0ui32;
+fn int32 step(int32 v) { log = log * 31ui32 + cast<uint32>(v); return v; }
+
+type value Box {
+    public int32 n = 0;
+    public ctor make() { }
+    public fn int32 add(int32 d) { this.n = this.n + d; return this.n; }
+}
+static Box held = Box.make();
+fn ref Box boxed() { step(v: 1); return held; }
+
+fn uint8 main() {
+    int32 bits = 0;
+    log = 0ui32; int32 a = step(v: 1) + step(v: 2);                              if (log == 33ui32) { bits = bits | 1; }
+    log = 0ui32; int32 b = boxed().add(d: step(v: 2));                            if (log == 33ui32) { bits = bits | 2; }
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 7);
+    xs.add(item: 8);
+    log = 0ui32; int32 c = xs[step(v: 1) - 1] + step(v: 2);                      if (log == 33ui32) { bits = bits | 4; }
+    log = 0ui32; InlineArray<int32>#(2) arr = [step(v: 1), step(v: 2)];          if (log == 33ui32) { bits = bits | 8; }
+    log = 0ui32; xs[step(v: 1)] += step(v: 2);                                    if (log == 33ui32) { bits = bits | 16; }
+    log = 0ui32; int32 d = step(v: 1) * step(v: 2);                              if (log == 33ui32) { bits = bits | 32; }
+    log = 0ui32; bool e = step(v: 1) < step(v: 2);                               if (log == 33ui32) { bits = bits | 64; }
+    if (a != 3 || b != 2 || c != 9 || arr[1] != 2 || xs[1] != 10 || d != 2 || !e) { return 0; }
+    return cast<uint8>(bits);   // 127
+}
