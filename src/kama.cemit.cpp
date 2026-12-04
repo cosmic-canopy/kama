@@ -13015,6 +13015,17 @@ void CEmitter::emitEnum(EnumInfo& ei)
         *_out << "enum {\n";
         for (auto& m : ei.members) {
             indent(1);
+// An enumeration constant is an `int` in ISO C (C11 6.7.2.2). A wider one is a GNU extension the MSVC ABI does not take:
+// clang there truncates it to `int` without a word, so an `: int64` member past 32 bits read as its low half (KR-462's
+// proof). An enum whose members do not all fit spells them as macros of its own type, which are integer constant
+// expressions wherever an enumerator is one (a `case` label, a static initializer).
+static bool enumMembersFitInt(const EnumInfo& ei)
+{
+    for (const EnumMember& m : ei.members)
+        if (m.folded < INT_MIN || m.folded > INT_MAX) return false;
+    return true;
+}
+
             *_out << enumConst(ei.name, m.name);
             if (m.value && m.hasFolded) *_out << " = " << cSignedLiteral(m.folded);   // the FOLDED value — see EnumMember
             *_out << ",\n";
@@ -13035,6 +13046,13 @@ void CEmitter::emitEnum(EnumInfo& ei)
 // bind `_thisType` (what `This` resolves to) for a scope, restoring on exit (survives early
 // returns / loop `continue`s). Used across signature collection and class/interface emission.
 namespace {
+        if (!enumMembersFitInt(ei)) {
+            for (auto& m : ei.members)
+                *_out << "#define " << enumConst(ei.name, m.name) << " ((" << ei.underlyingCType << ")"
+                      << cSignedLiteral(m.folded) << ")\n";
+            *_out << "\n";
+            return;
+        }
 // Bind `This` as an ordinary entry in `_typeSubst` for a scope. That is the whole claim this campaign
 // rests on: `This` IS a type parameter, so binding it where a conformance is resolved makes every existing
 // substitution path — cType, mangleElem, deepSubstType — resolve it with no new special case. Needed
@@ -30430,10 +30448,17 @@ std::string CEmitter::hostBaseType(HostHeader& h, const std::string& base)
                       + "` would both be `" + name + "` in the host header — rename one";
         }
         if (h.declared.insert(base).second) {
-            h.decls << "typedef " << ei.underlyingCType << " " << name << ";\nenum {";
-            for (size_t i = 0; i < ei.members.size(); ++i)
-                h.decls << (i ? ", " : " ") << name << "_" << ei.members[i].name << " = " << ei.members[i].folded;
-            h.decls << " };\n";
+            h.decls << "typedef " << ei.underlyingCType << " " << name << ";\n";
+            if (!enumMembersFitInt(ei)) {   // as the program's own C spells them (emitEnum)
+                for (auto& m : ei.members)
+                    h.decls << "#define " << name << "_" << m.name << " ((" << ei.underlyingCType << ")"
+                            << cSignedLiteral(m.folded) << ")\n";
+            } else {
+                h.decls << "enum {";
+                for (size_t i = 0; i < ei.members.size(); ++i)
+                    h.decls << (i ? ", " : " ") << name << "_" << ei.members[i].name << " = " << ei.members[i].folded;
+                h.decls << " };\n";
+            }
         }
         return name;
     }
