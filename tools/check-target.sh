@@ -530,8 +530,16 @@ if ! printf '%s' "$zigline" | grep -qF -- "-target $CROSS_WINDOWS"; then
     why zig
     exit 1
 fi
+# A same-host build is left alone, but for one: on a Mac zig is handed the macOS it stamps (KR-455), since it reads no
+# MACOSX_DEPLOYMENT_TARGET and, untold, stamps the running macOS and tunes for this Mac's CPU (check-macos-minos.sh).
 hostline=$(tryline zighost build "$FIXTURE" --cc "echo zig cc" -o "$tmp/z2")
-if printf '%s' "$hostline" | grep -qF -- "-target "; then
+if [ "$(uname -s)" = Darwin ]; then
+    if ! printf '%s' "$hostline" | grep -qE -- "-target [a-z0-9_]+-macos\.[0-9.]+-none( |$)"; then
+        echo "check-target: FAIL — a same-host zig build on macOS was not handed the macOS it stamps (<arch>-macos.<version>-none)" >&2
+        why zighost
+        exit 1
+    fi
+elif printf '%s' "$hostline" | grep -qF -- "-target "; then
     echo "check-target: FAIL — a same-host build passed -target (it should be left alone)" >&2
     why zighost
     exit 1
@@ -700,13 +708,13 @@ done
 # 8c. A TRIPLE'S ABI IS PART OF THE TARGET (KR-461). Crossing compared arch and OS only, so the host's own arch and OS
 #     with another ABI got the host's command, no -target and the host's libraries: `x86_64-linux-musl` built a glibc
 #     binary on a glibc host, and `x86_64-windows-gnullvm` a mingw one under msys2, each without a word. The host's
-#     triple is the one kama builds with no -target (probed, as the cross arch above is); the same arch and OS with
-#     any other ABI is a cross build.
+#     triple is the one kama builds with no -target (probed, as the cross arch above is, through clang: zig is handed a
+#     macOS host's own triple too, section 8); the same arch and OS with any other ABI is a cross build.
 HOST_TRIPLE=
 for _t in x86_64-linux-gnu aarch64-linux-gnu x86_64-linux-musl aarch64-linux-musl \
           x86_64-windows-gnu aarch64-windows-gnu aarch64-macos-none x86_64-macos-none; do
-    _l=$(tryline hostprobe build "$FIXTURE" --target "$_t" --cc "echo zig cc" -o "$tmp/hp")
-    case "$_l" in *"zig cc "*) printf '%s' "$_l" | grep -qF -- "-target " || { HOST_TRIPLE=$_t; break; } ;; esac
+    _l=$(tryline hostprobe build "$FIXTURE" --target "$_t" --cc "echo clang" -o "$tmp/hp")
+    case "$_l" in *"clang "*) printf '%s' "$_l" | grep -qF -- "-target " || { HOST_TRIPLE=$_t; break; } ;; esac
 done
 [ -n "$HOST_TRIPLE" ] || { echo "check-target: could not find the triple this kama builds as the host's" >&2; exit 1; }
 case "$HOST_TRIPLE" in
@@ -716,7 +724,11 @@ case "$HOST_TRIPLE" in
     *)            OTHER_ABI="${HOST_TRIPLE%-none}-gnu" ;;
 esac
 abiline=$(tryline abi build "$FIXTURE" --target "$OTHER_ABI" --cc "echo zig cc" -o "$tmp/ab")
-if ! printf '%s' "$abiline" | grep -qF -- "-target $OTHER_ABI"; then
+case "$OTHER_ABI" in   # zig spells a macOS triple with the version it stamps (section 8)
+    *-macos-*) want_abi="-target ${OTHER_ABI%%-macos-*}-macos\.[0-9.]+-${OTHER_ABI##*-macos-}( |$)" ;;
+    *)         want_abi="-target $OTHER_ABI( |$)" ;;
+esac
+if ! printf '%s' "$abiline" | grep -qE -- "$want_abi"; then
     echo "check-target: FAIL — $OTHER_ABI, the host's ($HOST_TRIPLE) arch and OS with another ABI, was not handed -target" >&2
     why abi
     exit 1

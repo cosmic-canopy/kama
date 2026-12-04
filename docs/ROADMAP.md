@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-466**
+**Next id: KR-467**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -45,6 +45,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 
 | id | defect | size | detail |
 |---|---|---|---|
+| KR-466 | **A bundled install's host build on Linux or Windows may not run on an older CPU of its own arch** — the install's `zig cc` is handed no `-target` for a host build, and zig untold builds for the machine it runs on: measured on a Mac (an M4's BF16 and FRINT, where Apple's clang builds for every Apple Silicon Mac), fixed there in `0.9.1059`; Linux and Windows take the same path, unmeasured | S | [§5](ROADMAP_DETAIL.md#s5-zig-native-cpu) |
 
 ## NOW — the next features, in build order
 

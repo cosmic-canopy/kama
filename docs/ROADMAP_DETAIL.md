@@ -4697,6 +4697,24 @@ Two mechanisms are known:
 Owed: a brief (what SwiftPM, Xcode, Bazel's `rules_swift` and `swift-rs` do; which headers a package states; one
 package's Swift module against another's), then the ruling.
 
+<a id="s5-zig-native-cpu"></a>
+
+### A bundled install's host build is tuned for the machine that built it (KR-466)
+
+**Found 2026-12-03 fixing the macOS `minos` stamp, measured on the Mac.** A bundled install (`kama-<os>-bundled`, release.yml) ships `zig cc` as
+its host compiler, and kama hands a C compiler `-target` only when the build crosses. zig with no target builds for the
+machine it runs on, its CPU included: on an M4, `zig cc -dM -E` defines 33 `__ARM_FEATURE_*` macros (BF16, FRINT, BTI, …),
+against 24 for `-target aarch64-macos.12.0-none` and 26 for Apple's clang, which builds for every Apple Silicon Mac. A
+binary built that way may use an instruction an older CPU of the same arch lacks, and dies there with SIGILL. On macOS,
+`0.9.1059` hands zig the macOS triple with its minimum on every build, so the CPU is the triple's baseline.
+
+**Not yet measured on Linux or Windows,** which take the same path. A Linux host's zig untold also links the host's own
+glibc version; handed `-target x86_64-linux-gnu` it links zig's default glibc instead, so the fix there changes the
+binary's glibc floor too, which is why it was not folded into `0.9.1059`. The candidates: the host triple with an explicit
+baseline CPU (`-mcpu=baseline`), or the triple with the host's glibc version spelled in it (`x86_64-linux-gnu.2.39`).
+Measure both in the container: the feature macros, `objdump` for an instruction past the baseline, and the glibc symbol
+versions the binary needs.
+
 <a id="s5-watchos"></a>
 
 ### A watchOS target (KR-453)
