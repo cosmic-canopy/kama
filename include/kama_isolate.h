@@ -226,12 +226,19 @@ static inline int kama_parfor_workers(void) { int n = emscripten_num_logical_cor
 // `pthread_num_processors_np` answered 1 then; this answers every processor instead.
 //
 // Declared rather than included: headers are emitted in name order, and <windows.h> belongs to kama_os.h (as in
-// kama_fiber.h). Each matches its <windows.h> declaration, so a unit that sees both compiles: the job's class is an
-// enum there, which is an `unsigned int` here since no value is negative.
+// kama_fiber.h). Each matches its <windows.h> declaration, so a unit that sees both compiles. The job's class is the
+// enum `JOBOBJECTINFOCLASS` there, which is compatible with its own integer: an `int` on the MSVC ABI, an `unsigned int`
+// under GCC's rules on mingw's, since no value is negative (KR-462). Naming the enum by its tag instead, as
+// kama_locked.h names `struct _RTL_SRWLOCK`, is refused on mingw (a cast to an incomplete type) and warned on MSVC.
+#if defined(_MSC_VER)
+typedef int kama__job_class;
+#else
+typedef unsigned int kama__job_class;
+#endif
 __declspec(dllimport) void* __stdcall GetCurrentProcess(void);
 __declspec(dllimport) int __stdcall GetProcessAffinityMask(void* process, kama__win_size* mask, kama__win_size* system);
 __declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount(unsigned short group);
-__declspec(dllimport) int __stdcall QueryInformationJobObject(void* job, unsigned int cls, void* info, unsigned long size,
+__declspec(dllimport) int __stdcall QueryInformationJobObject(void* job, kama__job_class cls, void* info, unsigned long size,
                                                               unsigned long* got);
 static inline int kama__usableCpus(void) {
     long all = (long)GetActiveProcessorCount(0xffff);               /* ALL_PROCESSOR_GROUPS */

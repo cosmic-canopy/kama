@@ -2846,6 +2846,9 @@ struct TargetSpec {
     // target were always the same machine, and the one hard blocker to cross-compiling.
     bool isMacOS()     const { return os == "macos"; }
     bool isWindows()   const { return os == "windows"; }
+    // Visual Studio's ABI (KR-462): clang on `<arch>-windows-msvc`, linked by `link.exe`, so the link tail is spelled as
+    // that linker reads it. `isWindows()` covers both ABIs; this names the one that is not mingw's.
+    bool isMsvc()      const { return abi == "msvc"; }
     // Android's abi carries its API level as clang spells it, `android29` (parseTriple holds the level there); the
     // flag it derives is `ABI_ANDROID`, and the triple reaches clang whole (KR-280).
     bool isAndroid()   const { return abi.compare(0, 7, "android") == 0; }
@@ -2968,11 +2971,9 @@ static bool parseTriple(const std::string& s, TargetSpec& out, std::string& err)
     else if (parts.size() == 3) { out.arch = parts[0]; out.os = parts[1]; out.abi = parts[2]; }
     else if (parts.size() == 4) { out.arch = parts[0]; out.os = parts[2]; out.abi = parts[3]; }  // drop vendor
     else { err = "target triple '" + s + "' must be <arch>-<os>[-<abi>] (2 to 4 components)"; return false; }
-    // The MSVC ABI is not a target yet: the link tail speaks GNU ld and nothing finds Visual Studio, so a build for it
-    // was mingw's under another name (KR-461). Refused whatever `--cc` says, until KR-462 makes it one.
-    if (out.abi == "msvc") {
-        err = "target triple '" + s + "': the MSVC ABI is not a kama target yet (KR-462); kama's Windows target is "
-              "mingw-w64 — write `" + out.arch + "-windows-gnu`";
+    // The MSVC ABI is Visual Studio's, built and linked by its toolset (KR-462), which builds for Windows alone.
+    if (out.abi == "msvc" && out.os != "windows") {
+        err = "target triple '" + s + "': the MSVC ABI is Windows' — write `" + out.arch + "-windows-msvc`";
         return false;
     }
     // Android's API level is the abi's suffix (`aarch64-linux-android29`), the one spelling clang takes: the NDK's
@@ -3285,6 +3286,7 @@ static const std::vector<TargetSpec>& catalogTargets()
         for (const char* arch : { "x86_64", "aarch64" }) {
             mk(arch, "macos",   "none");
             mk(arch, "windows", "gnu");
+            mk(arch, "windows", "msvc");   // so `ABI_MSVC`'s gates are known, and covered, on every build (KR-462)
             mk(arch, "linux",   "gnu");
             mk(arch, "linux",   "android29");   // ABI_ANDROID's gates are known, and covered, on every build (KR-280)
             mk(arch, "none",    "none");   // bare metal — a real board triple gets the same OS_NONE
@@ -3715,6 +3717,55 @@ static std::string findXcodeClang(const TargetSpec& t, std::string& sdk, std::st
         return "";
     }
     return "\"" + clang + "\"";
+}
+
+// Visual Studio's C toolset for an MSVC-ABI target (KR-462 decision 2), found in the order Rust's `cc` looks: a developer
+// prompt's environment (`VCToolsInstallDir`, else `VCINSTALLDIR` and its default toolset), then `vswhere.exe`, the Visual
+// Studio Installer's own front end, at the path it has had since VS 2017. The answer is the toolset's directory
+// (`…\VC\Tools\MSVC\14.52.37025`), which clang takes as `-Xmicrosoft-visualc-tools-root`; it finds the Windows SDK and
+// `link.exe` from there itself. msys2's clang, built without the setup API, finds neither alone. "" with `why` naming the
+// place it looked.
+static std::string findVisualStudio(const TargetSpec& t, std::string& why)
+{
+    if (!hostTarget().isWindows()) { why = "Visual Studio's toolset runs only on Windows"; return ""; }
+    auto env = [](const char* n) { const char* v = getenv(n); return std::string(v ? v : ""); };
+    auto bare = [](std::string s) {   // no trailing separator, which would escape the closing quote on cmd's line
+        while (!s.empty() && (s.back() == '\\' || s.back() == '/' || isspace((unsigned char)s.back()))) s.pop_back();
+        return s;
+    };
+    auto toolset = [&](const std::string& vc) {   // `VCToolsVersion`, else the default the installation records
+        std::string ver = bare(env("VCToolsVersion"));
+        if (ver.empty()) ver = bare(readFileText(vc + "\\Auxiliary\\Build\\Microsoft.VCToolsVersion.default.txt"));
+        return ver.empty() ? std::string() : vc + "\\Tools\\MSVC\\" + ver;
+    };
+    std::string dir = bare(env("VCToolsInstallDir"));
+    if (!dir.empty()) {
+        if (dirExists(dir)) return dir;
+        why = "$VCToolsInstallDir, " + dir + ", is not a directory";
+        return "";
+    }
+    const std::string vc = bare(env("VCINSTALLDIR"));
+    if (!vc.empty()) {
+        dir = toolset(vc);
+        if (!dir.empty() && dirExists(dir)) return dir;
+        why = "$VCINSTALLDIR, " + vc + ", has no toolset in Tools\\MSVC";
+        return "";
+    }
+    const std::string vswhere = env("ProgramFiles(x86)") + "\\Microsoft Visual Studio\\Installer\\vswhere.exe";
+    if (!fileExists(vswhere)) {
+        why = "neither $VCToolsInstallDir nor $VCINSTALLDIR is set, and there is no " + vswhere;
+        return "";
+    }
+    const std::string component = std::string("Microsoft.VisualStudio.Component.VC.Tools.")
+                                + (t.arch == "aarch64" ? "ARM64" : "x86.x64");
+    int rc = 0;
+    const std::string inst = bare(runCmdCapture("\"" + vswhere + "\" -latest -products * -requires " + component +
+                                                " -property installationPath", &rc));
+    if (rc != 0 || inst.empty()) { why = "vswhere finds no Visual Studio with " + component; return ""; }
+    dir = toolset(inst + "\\VC");
+    if (!dir.empty() && dirExists(dir)) return dir;
+    why = "the Visual Studio at " + inst + " has no toolset in VC\\Tools\\MSVC";
+    return "";
 }
 
 // The Android SDK: $ANDROID_HOME, else Android Studio's default — the NDK's search without its first rung, which names
@@ -18083,6 +18134,7 @@ static int kamaMain(int argc, char** argv)
         std::string compiler = cc;
         bool ccIsExplicit = !compiler.empty();
         std::string iosSdk;                            // the SDK xcrun found for an iOS triple, for `-isysroot`
+        std::string msvcTools;                         // Visual Studio's toolset for an MSVC-ABI triple
         // A target whose toolchain is not on this machine (no NDK, no Xcode, no libc for a cross triple) is refused once
         // the program has been analyzed and emitted, not before: its own errors come first, as `kama check` gives them
         // with no toolchain at all, so a machine without Xcode still reports why an iOS program is wrong.
@@ -18106,6 +18158,15 @@ static int kamaMain(int argc, char** argv)
                 compiler = findXcodeClang(g_target, iosSdk, why);
                 if (compiler.empty())
                     toolchainRefusal = "kama: cannot build for " + g_target.triple() + ": " + why + ", or give the target a `cc`.\n";
+                ccIsExplicit = true;
+            } else if (g_target.isMsvc()) {            // clang over Visual Studio's toolset (KR-462 decisions 1 and 2)
+                std::string why;
+                msvcTools = findVisualStudio(g_target, why);
+                if (msvcTools.empty())
+                    toolchainRefusal = "kama: cannot build for " + g_target.triple() + " — no Visual Studio: " + why + ".\n"
+                                       "      Install the Build Tools for Visual Studio with the C++ workload, run kama from\n"
+                                       "      a developer prompt, or give the target a `cc`.\n";
+                compiler = "clang";
                 ccIsExplicit = true;
             } else {
                 compiler = resolveCCompiler(argv[0]);   // bundled `zig cc` if the install shipped one, else clang
@@ -18197,6 +18258,7 @@ static int kamaMain(int argc, char** argv)
         std::string crossFlags;   // appended right after the compiler name
         if (crossing && takesTargetFlag(compiler)) crossFlags = " -target " + g_target.ccTriple();
         if (!iosSdk.empty()) crossFlags += " -isysroot \"" + iosSdk + "\"";
+        if (!msvcTools.empty()) crossFlags += " -Xmicrosoft-visualc-tools-root \"" + msvcTools + "\"";
 
         // Default output: native -> bare exe name (or lib<name>.<so|dylib|dll> for --shared);
         // wasm -> an HTML harness (emcc also emits the .js + .wasm alongside it). Inside a project the
@@ -18526,6 +18588,9 @@ static int kamaMain(int argc, char** argv)
         // them its own way in the last bit. On wasm too: emscripten links different `pow`, `log` and
         // `log2` into a release build than into a debug one.
         if (g_target.reproFloat) cmd << "-ffp-contract=off -DKAMA_REPRODUCIBLE_FLOAT ";
+        // The MSVC ABI's headers deprecate the C library's portable names (`sscanf`, `_wopen`), 382 warnings for kama's
+        // own C (KR-462 decision 6), for `_s` forms nothing else has.
+        if (g_target.isMsvc()) cmd << "-D_CRT_SECURE_NO_WARNINGS ";
         // `-fno-math-errno`: kama never reads `errno` after a libm call (a domain error is a NaN, and
         // `std::io::lastError` is for OS calls), so the side effect only costs — with it live, a per-lane
         // `sqrtf` loop over a `Simd<float32>#(4)` cannot fold to `fsqrt.4s` and a scalar `sqrt` cannot
@@ -18593,8 +18658,10 @@ static int kamaMain(int argc, char** argv)
                 // Into `linkGc`, NOT `cmd`: `cmd` is the prefix of every per-TU `-c` job too, and clang
                 // says "-Wl,-dead_strip: 'linker' input unused" once per compile-only job — 121 lines
                 // for a package vendoring libsodium (ROADMAP row 3). The link line appends it below.
-                if (g_target.isMacOS()) linkGc = "-Wl,-dead_strip ";
-                else                    linkGc = "-Wl,--gc-sections -s ";
+                // `link.exe` drops unreferenced sections with `/OPT:REF`, and writes no symbols to strip without `/DEBUG`.
+                if (g_target.isMacOS())     linkGc = "-Wl,-dead_strip ";
+                else if (g_target.isMsvc()) linkGc = "-Wl,/OPT:REF ";
+                else                        linkGc = "-Wl,--gc-sections -s ";
             }
         } else {
             // A no-heap or bare-metal DEBUG object gets the release tier's sections too. `--no-heap` proves the
@@ -18975,8 +19042,9 @@ static int kamaMain(int argc, char** argv)
             for (const auto& lib : links)         link << shellArg("-l" + lib) << " ";   // --link (FFI)
         }
         // Pay-for-what-you-use: link libm only when the program pulls in <math.h> (std::math or any libm
-        // FFI). Native only — wasm/emscripten bundles libm. (--gc-sections still prunes unused code.)
-        if (needsLibm && !wasm && !stopsAtObject) link << "-lm ";
+        // FFI). Native only — wasm/emscripten bundles libm. (--gc-sections still prunes unused code.) The MSVC ABI's
+        // maths is in its C runtime, and it has no `m.lib`.
+        if (needsLibm && !wasm && !stopsAtObject && !g_target.isMsvc()) link << "-lm ";
         // Pay-for-what-you-use: wire up threads only when the program uses the isolate seam (std::concurrent's
         // kama_isolate.h / kama_channel.h). Native: link libpthread (harmless on macOS — pthreads live in libc;
         // required on Linux). Wasm: emscripten pthreads = Web Workers over a shared SharedArrayBuffer, so the
@@ -19073,9 +19141,11 @@ static int kamaMain(int argc, char** argv)
         // The main thread's stack is 8 MiB, the size Linux and macOS give it, rather than Windows' 1 MiB
         // default. An isolate's stack is stated as the main thread's own (kama_isolate.h), so a recursion that
         // works on one works on the other — on every target, which until `0.9.529` it did not.
-        if (!wasm && !stopsAtObject && g_target.isWindows()) link << "-Wl,--stack,8388608 ";
+        // `link.exe` spells both its own way, and its GUI subsystem enters at `WinMain` unless told kama's `main` is there.
+        if (!wasm && !stopsAtObject && g_target.isWindows())
+            link << (g_target.isMsvc() ? "-Wl,/STACK:8388608 " : "-Wl,--stack,8388608 ");
         if (!wasm && !stopsAtObject && g_target.isWindows() && g_target.subsystem == "windows") {
-            link << "-Wl,--subsystem,windows ";
+            link << (g_target.isMsvc() ? "-Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:mainCRTStartup " : "-Wl,--subsystem,windows ");
             cmd  << "-DKAMA_SUBSYSTEM_WINDOWS=1 ";
         }
         // ---- The emscripten settings, in ONE place. Most `-s<KEY>=<value>` are emcc LINK settings, and the

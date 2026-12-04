@@ -56,6 +56,7 @@ accepted isize_ovf x86_64-linux-gnu
 
 printf 'comptime clong L = 2147483647;\ncomptime clong L2 = L + 1;\nfn uint8 main() { clong l = L2; return 0; }\n' > "$tmp/clong_ovf.kama"
 refused  clong_ovf x86_64-windows-gnu "overflows the 32-bit signed type"
+refused  clong_ovf x86_64-windows-msvc "overflows the 32-bit signed type"   # LLP64 on both Windows ABIs (KR-462)
 accepted clong_ovf x86_64-linux-gnu
 
 printf 'comptime usize Big = 4294967295;\ncomptime usize Half = (Big + 1) / 2;\nfn uint8 main() { usize h = Half; return 0; }\n' > "$tmp/usize_half.kama"

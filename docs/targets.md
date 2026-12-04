@@ -1729,9 +1729,14 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
 - **anything → macOS**: needs the macOS SDK, which Apple's licence keeps on Apple hardware. Practical
   answer: build macOS artifacts on a Mac (or a Mac CI runner).
 - **→ Windows**: the runtime links statically, so the `.exe` is distributable as-is — see
-  [Runtime linkage](#runtime-linkage). `WINDOWS` targets the **mingw-w64** ABI (`-gnu`), which zig covers. The MSVC ABI
-  (`x86_64-windows-msvc`) is not a target yet, and kama refuses it by name: the runtime and the link are mingw's
-  (KR-462 in the roadmap).
+  [Runtime linkage](#runtime-linkage). `WINDOWS` targets the **mingw-w64** ABI (`-gnu`), which zig covers.
+  `<arch>-windows-msvc` is **Visual Studio's** ABI, the one a `.lib` Visual Studio built links against. It derives
+  `ABI_MSVC`. kama compiles it with clang over Visual Studio's own toolset and links it with Visual Studio's `link.exe`,
+  so it builds on a Windows host with the Build Tools for Visual Studio and their C++ workload. kama finds them as
+  Rust's `cc` does: a developer prompt's `VCToolsInstallDir`, else its `VCINSTALLDIR` and default toolset, else
+  `vswhere.exe` from the Visual Studio Installer. A target's `cc` (or `--cc`) skips the search, and with none found
+  the build is refused naming where kama looked. Still to come (KR-462 in the roadmap): the CRT choice (the static
+  CRT until then), debug info as a PDB, `--shared` and static libraries, a package's C++ sources, and a CI leg.
 - **→ wasm**: uses Emscripten (`emcc`), not zig — it emits an `.html` + `.js` + `.wasm` harness, and
   `$EMCC` or `--cc` overrides which `emcc`. `kama run` runs the page in a browser
   ([§ `kama run` in a browser](#kama-run-in-a-browser)). Builds pass **`-msimd128`** (both debug and release, so the

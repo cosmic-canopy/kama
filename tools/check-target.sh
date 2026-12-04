@@ -638,13 +638,59 @@ vendorRefused aarch64-linux-android aarch64-linux-android29 "$FIXTURE" --target 
 sed 's/"MAC": { "triple": "aarch64-apple-darwin" }/"QUEST": { "triple": "x86_64-linux-android" }/' "$vt/kama.json" > "$tmp/vq.json"
 mkdir -p "$tmp/vq"; mv "$tmp/vq.json" "$tmp/vq/kama.json"; cp -r "$vt/src" "$tmp/vq/src"
 vendorRefused "x86_64-linux-android (in kama.json)" x86_64-linux-android29 "$tmp/vq/kama.json" --target QUEST
-# The MSVC ABI is refused by name until it is a target (KR-462): the runtime and the link tail are mingw's, so the
-# build it got was a mingw one under the name the user asked for (KR-461).
-vendorRefused x86_64-windows-msvc  x86_64-windows-gnu  "$FIXTURE" --target x86_64-windows-msvc
-vendorRefused aarch64-windows-msvc aarch64-windows-gnu "$FIXTURE" --target aarch64-windows-msvc
+# The MSVC ABI is Visual Studio's, which builds for Windows alone (KR-462).
+vendorRefused x86_64-linux-msvc    x86_64-windows-msvc "$FIXTURE" --target x86_64-linux-msvc
+
+# 8b'. THE MSVC ABI LINKS WITH `link.exe`, which reads none of GNU ld's spellings (KR-462 decision 5): `--stack,N` reached
+#      it as `/-stack` and an input named `8388608.obj`, and `-lm` as an `m.lib` that does not exist. `--cc "echo"` names
+#      the compiler, so Visual Studio is not looked for and every host checks the line, as a kama.json `triple` too.
+MATHFIXTURE="$ROOT/tests/math_chain.kama"
+msvcline() {   # msvcline <label> <args...> — the stubbed MSVC-ABI line, its build's errors kept for `why`
+    _ml=$1; shift
+    tryline "$_ml" build --release --cc "echo" "$@" -o "$tmp/$_ml"
+}
+msvcwant() {   # msvcwant <label> <line> <flag...> — each flag present
+    _ml=$1; _line=$2; shift 2
+    for _f in "$@"; do
+        printf '%s' "$_line" | grep -qF -- "$_f" && continue
+        echo "check-target: FAIL — the MSVC-ABI build ($_ml) did not pass $_f" >&2; why "$_ml"; exit 1
+    done
+}
+msvcreject() {   # msvcreject <label> <line> <flag...> — each flag absent (a non-empty line, so the check is not vacuous)
+    _ml=$1; _line=$2; shift 2
+    [ -n "$_line" ] || { echo "check-target: FAIL — the MSVC-ABI build ($_ml) produced no command line" >&2; why "$_ml"; exit 1; }
+    for _f in "$@"; do
+        printf '%s' "$_line" | grep -qF -- "$_f" || continue
+        echo "check-target: FAIL — the MSVC-ABI build ($_ml) passed GNU ld's $_f, which link.exe misreads" >&2; why "$_ml"; exit 1
+    done
+}
+for _a in x86_64 aarch64; do
+    ml=$(msvcline "msvc$_a" "$FIXTURE" --target "$_a-windows-msvc")
+    msvcwant   "msvc$_a" "$ml" "-Wl,/STACK:8388608" "-Wl,/OPT:REF" "-D_CRT_SECURE_NO_WARNINGS" "-lws2_32"
+    msvcreject "msvc$_a" "$ml" "--stack" "--gc-sections" " -s " "--subsystem" "-Bstatic"
+done
+want LINUX " -lm " "a program using std::math links libm" "$MATHFIXTURE"
+ml=$(msvcline msvcmath "$MATHFIXTURE" --target x86_64-windows-msvc)
+msvcreject msvcmath "$ml" " -lm "
+ml=$(msvcline msvcgui "$FIXTURE" --target x86_64-windows-msvc --subsystem windows)
+msvcwant   msvcgui "$ml" "-Wl,/SUBSYSTEM:WINDOWS" "-Wl,/ENTRY:mainCRTStartup" "-DKAMA_SUBSYSTEM_WINDOWS=1"
+msvcreject msvcgui "$ml" "--subsystem"
 sed 's/"MAC": { "triple": "aarch64-apple-darwin" }/"WIN": { "triple": "x86_64-windows-msvc" }/' "$vt/kama.json" > "$tmp/vm.json"
-mkdir -p "$tmp/vm"; mv "$tmp/vm.json" "$tmp/vm/kama.json"; cp -r "$vt/src" "$tmp/vm/src"
-vendorRefused "x86_64-windows-msvc (in kama.json)" x86_64-windows-gnu "$tmp/vm/kama.json" --target WIN
+mkdir -p "$tmp/vm/src"; mv "$tmp/vm.json" "$tmp/vm/kama.json"; cp "$FIXTURE" "$tmp/vm/src/app.kama"
+ml=$(msvcline msvcjson "$tmp/vm/kama.json" --target WIN)
+msvcwant   msvcjson "$ml" "-Wl,/STACK:8388608"
+msvcreject msvcjson "$ml" "--stack"
+#      With no compiler named, kama finds Visual Studio itself (decision 2), and a host with none is refused naming
+#      where it looked: no developer prompt's variables, and no Installer under an empty `ProgramFiles(x86)`.
+mkdir -p "$tmp/novs"
+vsnone=$(env -u VCToolsInstallDir -u VCINSTALLDIR "ProgramFiles(x86)=$(kama_native_path "$tmp/novs")" \
+         "$KAMA" build "$FIXTURE" --target x86_64-windows-msvc -o "$tmp/vsnone" 2>&1 || true)
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) vswant="vswhere.exe" ;; *) vswant="runs only on Windows" ;; esac
+for _w in "no Visual Studio" "$vswant"; do
+    printf '%s' "$vsnone" | grep -qF -- "$_w" && continue
+    echo "check-target: FAIL — a host with no Visual Studio was not refused naming \`$_w\`:" >&2
+    printf '%s\n' "$vsnone" | sed 's/^/    /' >&2; exit 1
+done
 # kama's own spelling derives OS_MACOS, and a four-part triple drops its vendor, as it always has.
 for t in aarch64-macos-none aarch64-apple-macos-none; do
     "$KAMA" transpile "$vt/src/app.kama" --target "$t" -o "$tmp/vt.c" >"$tmp/vt.out" 2>&1 || {

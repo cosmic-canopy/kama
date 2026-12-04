@@ -85,7 +85,7 @@ double scalbn(double, int);
 // musl's <math.h> spelling: a strict C11 <math.h> defines no M_ constant.
 #define kama__musl_M_PI_2 1.57079632679489661923
 
-#ifdef __GNUC__
+#if defined(__GNUC__) || defined(__clang__)   // clang on the MSVC ABI defines no __GNUC__ (KR-462)
 #define kama__musl_predict_true(x) __builtin_expect(!!(x), 1)
 #define kama__musl_predict_false(x) __builtin_expect(x, 0)
 #else

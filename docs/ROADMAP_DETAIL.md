@@ -4972,119 +4972,72 @@ includes `<pthread.h>` itself, and need a Win32 arm before they can pass on MSVC
 - UCRT's `timespec_get` supports only `TIME_UTC`, so the ruling's "wall clock from `timespec_get`" was not needed:
   nothing on the Windows path reads the wall clock now.
 
-**Decisions 1, 2, 5 and 6's build map (prepared 2026-12-03, read at `88b7dfb8`).** These are the four that make
-`x86_64-windows-msvc` build a program on a Windows host with Visual Studio. Decisions 3, 7, 8 and 9 come after, then 10.
+**Decisions 1, 2, 5 and 6, built `0.9.1054` (2026-12-03).** `x86_64-windows-msvc` builds and runs a program on a Windows
+host with Visual Studio. Decisions 3, 7, 8 and 9 come next, then 10.
+- **The triple (6).** `parseTriple`'s refusal is gone, and an msvc ABI on another OS is refused naming
+  `<arch>-windows-msvc`. `catalogTargets()` lists `windows`/`msvc` for both arches, so `ABI_MSVC` is a known gate on every
+  build. `TargetSpec::isMsvc()` sits beside `isWindows()`. The driver defines `_CRT_SECURE_NO_WARNINGS` for the ABI.
+  clang takes kama's three-part triple as written, so `ccTriple()` is unchanged.
+- **The toolchain (1, 2).** `findVisualStudio` sits beside `findXcodeClang`. It reads `VCToolsInstallDir`, else
+  `VCINSTALLDIR` plus `VCToolsVersion` or the installation's `Microsoft.VCToolsVersion.default.txt`, else `vswhere.exe`
+  under `%ProgramFiles(x86)%` with the VC tools component for the arch.
+  - The compiler is `clang`, never the bundled zig.
+  - The toolset reaches clang as `-Xmicrosoft-visualc-tools-root "<dir>"` in the cross flags, so it is on the command
+    line and in the object cache's key. Measured: it replaces the environment variable entirely, and clang finds the
+    SDK and `link.exe` from it.
+  - A trailing separator is dropped, since it would escape cmd's closing quote.
+  - `--cc` or a target's `cc` skips the search. Finding nothing is a refusal naming where kama looked.
+- **The link tail (5).**
+  - `/STACK:8388608`, `/SUBSYSTEM:WINDOWS` with `/ENTRY:mainCRTStartup`, and a release's `/OPT:REF`.
+  - No `-lm`: there is no `m.lib` (`LNK1181`, measured).
+  - `-l<lib>` and `-mno-incremental-linker-compatible` link as they are (measured).
+- **The prototype.** `QueryInformationJobObject`'s class is `kama__job_class`: `int` under `_MSC_VER`, `unsigned int`
+  elsewhere, each compatible with `JOBOBJECTINFOCLASS` on its ABI. It compiles quietly under `-Wall` on both ABIs, with
+  `<windows.h>` before, after or absent. The map's other two options were measured and refused:
+  - (a), the enum by its tag: on mingw a call casts to an incomplete type wherever `<windows.h>` comes later, and clang
+    on MSVC warns `-Wmicrosoft-enum-forward-reference`.
+  - (b): a hand-declared `GetProcAddress` returning `void*` conflicts with `<windows.h>`'s `FARPROC`.
 
-*Where it stands, measured (P2c, `.scratch/kr462/p2c.sh`).* Every single-file threading fixture was built at
-`0.9.1052` through `clang-msvc.cmd`, which is msys2's clang on `--target=x86_64-pc-windows-msvc` with the stack flag
-respelled:
-- 37 ran to their `.expect`.
-- 2 `proc_*` fixtures ran wrong because they need the harness's helper program (P2b's `proc_capture_stdout` did the
-  same).
-- **140 did not build, all on one line:** `kama_isolate.h`'s hand-declared `QueryInformationJobObject` takes
-  `unsigned int` for the class, where the SDK's `jobapi2.h` has the enum `JOBOBJECTINFOCLASS`, which is `int` on the
-  MSVC ABI and `unsigned int` under GCC's rules on mingw.
-
-So winpthreads is gone, and the next wall is this prototype.
-
-*What the code holds* (`src/kama.driver.cpp` unless named):
-- **The refusal** is in `parseTriple` (`:2971-2977`), which kama.json's `triple` also reaches (`:5026`).
-  `tools/check-target.sh:641-647` pins it: three `vendorRefused` cases expect "write `…-windows-gnu`". There is no
-  fixture.
-- **The ABI flag:** `derivedTargetFlags` (`:3040`) already inserts `ABI_<abi>`, so an msvc triple derives `ABI_MSVC`
-  with no new code. The gate validator (`kama.cemit.cpp:51063`) refuses an `ABI_` name that no known target produces,
-  and the known set is built from `catalogTargets()` (`:3275-3301`), which lists `windows`/`gnu` only. **So
-  `ABI_MSVC` is refused as a gate today, and joining the catalog is what admits it.**
-- **Choosing the compiler** (`:18083-18112`): `--cc`, then the target's `cc`, then emcc, then the NDK
-  (`findNdkClang`, `:3653-3689`, the model to copy), then Xcode (`findXcodeClang`, `:3705`), then
-  `resolveCCompiler`. **An msvc target on this mingw-built kama counts as crossing** (`:18139-18141`: another ABI), so
-  with zig on PATH it is handed `zig cc` (`:18166-18178`). The Visual Studio branch has to come before that
-  substitution, as the NDK's does. The triple reaches clang as `-target <ccTriple()>` (`:18197-18199`).
-- **The link tail**, every arm GNU-spelled and keyed on `isWindows()`:
-  - `-Wl,--stack,8388608` (`:19076`);
-  - `-Wl,--subsystem,windows` (`:19077-19079`), with no entry point named;
-  - a release's `-Wl,--gc-sections -s` (`:18596-18597`);
-  - `-lm` whenever `<math.h>` is pulled in (`:18979`). There is no `m.lib` on the MSVC ABI.
-  - `-static-libgcc -Wl,-Bstatic` for C++ (`:19054`), which is decision 3's;
-  - `-mno-incremental-linker-compatible` (`:18923-18926`), an object stamp, unmeasured with `link.exe`.
-
-  Library outputs (`lib<stem>.a` through `ar`, `.o` objects, `.dll` with no import library, `:18213-18216`,
-  `:19415`) are decision 8's.
-- **The layout model** (`kama.cemit.h:3484`, `targetLayoutModel` at `kama.cemit.cpp:26140-26161`) is
-  `{ ptr, clong, vecCap, atomicMax }`, read from `ARCH_*` and `OS_WINDOWS` alone. **`max_align_t` is not in it:** only
-  the runtime headers use it (`kama_runtime.h:169-242`, `kama_os.h:47,63`, `kama_channel.h`). The brief's "the layout
-  model gains the ABI axis" is therefore to be measured, not assumed. `clong` is 4 on both ABIs. The questions are
-  whether `max_align_t` (8 on MSVC, 16 on mingw) and `long double` reach any layout kama states, or only the
-  runtime's own allocations.
-- **Compiler tests in `include/`:**
-  - clang on the MSVC triple turns on `-fms-compatibility` and does not define `__GNUC__`. So `kama_libm.h:88-94`'s
-    `#ifdef __GNUC__` loses `__builtin_expect`.
-  - `kama_runtime.h`'s `KAMA_NORETURN`/`KAMA_NOINLINE` ladders (`:53-83`) and the `cold` attribute (`:2417-2462`)
-    test GNUC or clang first, so they hold.
-  - There is no `__MINGW*` test anywhere.
-  - The only prototype that swaps an enum for an integer is the one P2c hit. `kama_os.h:5023` and `:5259` do it in
-    function-pointer typedefs, which cannot conflict.
-- **Host-keyed spots** that stay right on a Windows host: `.exe` for `kama run` (`:18062`), the non-ASCII rename
-  (`:19261`), and the `zig version` probe (`:18170`).
-- **CI:** `windows-test` (`.github/workflows/ci.yml:73-124`) runs on `windows-2025` under msys2 UCRT64. That image
-  carries Visual Studio Enterprise 2022 (the brief's note), so a leg beside it needs no install. That is decision
-  10's.
-
-*The change, in order:*
-1. **The prototype** (`kama_isolate.h`), first, since it alone holds back 140 fixtures. Measure before choosing:
-   - **(a)** Declare the class by its tag, `enum _JOBOBJECTINFOCLASS`, as `kama_locked.h` declares
-     `struct _RTL_SRWLOCK`, so a later `<windows.h>` agrees on both ABIs. A forward-declared enum is an extension in
-     C, so check both clangs quietly accept it.
-   - **(b)** Look the function up through `GetProcAddress`, as `kama_now_mono_ns` does.
-   - **(c)** Take `<windows.h>` through `kama_time.h`, as `kama_channel.h` now does. Its order against
-     `kama_sched.h`'s isolate half needs the care decision 4's channel move did.
-
-   Recommend (a) if it compiles quietly, since it is the established pattern.
-2. **Decisions 1 and 2, the toolchain.** A `findVisualStudio(why)` beside `findNdkClang` follows `cc`'s order:
-   - `VCToolsInstallDir` (a developer prompt);
-   - else `VCINSTALLDIR`, plus `Auxiliary/Build/Microsoft.VCToolsVersion.default.txt` unless `VCToolsVersion` says
-     otherwise;
-   - else `vswhere.exe` at `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\`, with
-     `-latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64` (`.ARM64` for an aarch64
-     target) `-property installationPath`.
-
-   The result:
-   - It hands the toolset to clang as P1 measured, through `VCToolsInstallDir` in the child's environment. clang's
-     `-Xmicrosoft-visualc-tools-root` would put it on the command line and in the object cache's key; it is
-     unmeasured, so measure it and prefer it if it works.
-   - Its branch sits in the compiler choice after the NDK's, and it keeps the zig substitution off the target.
-   - A target's `cc` or `sysroot` skips it.
-   - Finding nothing is a refusal naming the Build Tools and where it looked, as the NDK's names its variables.
-   - Off a Windows host, the msvc target is refused unless the target names `cc` and `sysroot`. Cross-building it
-     (xwin, `lld-link`) is a later question, not this row's.
-3. **Decision 5, the link tail per ABI**, behind one `isMsvc()` beside `isWindows()`:
-   - `-Wl,/STACK:8388608`;
-   - `-Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:mainCRTStartup`;
-   - a release's `-Wl,/OPT:REF` in place of `--gc-sections -s` (`link.exe` writes no PDB without `/DEBUG`, so there
-     is nothing to strip);
-   - no `-lm`;
-   - measure the object stamp flag with `link.exe`.
-
-   `-l<lib>` stays as it is (clang maps it to `<lib>.lib`, P2).
-4. **Decision 6, the triple and its flags:**
-   - The refusal goes. `catalogTargets()` gains `windows`/`msvc` for x86_64 and aarch64, so `ABI_MSVC` is known
-     everywhere.
-   - The driver defines `_CRT_SECURE_NO_WARNINGS` for the ABI.
-   - `kama_libm.h`'s guard learns `__clang__`.
-   - The layout question above is measured (a `sizeof`/`alignof` probe of `max_align_t` and `long double` on both
-     triples) before the model is touched.
-   - `check-target`'s three refusal cases become assertions on the msvc link line, through `--cc "echo"`, which skips
-     discovery: `/STACK:`, `/SUBSYSTEM:` with `/ENTRY:`, `/OPT:REF`, and none of `-lm`, `--gc-sections`, `-s` or
-     `--stack`.
-   - `check-layout-model` and `check-comptime-width` gain the msvc triple (`:59-60`, `:58`).
-   - A refusal fixture or guard case covers a host with no Visual Studio, if one can be made without a new knob.
+  `kama_libm.h`'s guard learned `__clang__`.
+- **The layout model needs no ABI axis.** Measured:
+  - `max_align_t` is 8/8 on MSVC against 32/16 on mingw, and `long double` 8/8 against 16/16.
+  - kama has no `long double`. `max_align_t` reaches only the runtime's own allocate/free pairs, and each pair tests the
+    same alignment, so both ABIs stay consistent.
+  - check-layout-model now builds `comptime_layout` on the msvc triple, and the build agrees with the model.
+- **Guards.**
+  - check-target: the three refusal cases became assertions on the msvc link line through `--cc "echo"`. They cover
+    both arches, the GUI subsystem, a `std::math` program and a kama.json `triple`, with Linux's `-lm` as the control.
+    The guard also expects a refusal naming `vswhere.exe` on a Windows host with no Visual Studio (`ProgramFiles(x86)`
+    pointed at an empty directory), and naming Windows on any other host.
+  - check-comptime-width: `clong` overflows on msvc as it does on mingw.
+  - check-layout-model: builds the msvc triple through kama on a host with Visual Studio, and elsewhere skips on kama's
+    own refusal.
 
 *Proof:*
-- P2c rerun with `--target x86_64-windows-msvc` and no wrapper, over every positive fixture rather than only the
-  threading ones. The bar is that everything that runs on mingw runs, apart from what needs the harness's helper.
-- `app_event_wait*.d`'s `fakewin.c` (pthreads) is the known exception until it has a Win32 arm (decision 4's note).
-- `./dev check`, and the WSL leg for the driver's `-Werror` build.
-- A VERSION bump per commit that changes `src/` or `include/`.
+- **P2d** (`.scratch/kr462/p2d.sh`) built every positive single-file fixture, 1,333 of them, for
+  `x86_64-windows-msvc`, with no wrapper, no `--cc` and no Visual Studio variables. It built each for mingw beside it.
+  Each ran in its own directory with the harness's `procutil` built for its ABI, and a C warning counted as a failure.
+  - 1,324 ran to their `.expect` on mingw and 1,319 on msvc. Neither ABI warned.
+  - The 9 that build on neither are browser-only: `net_ws_*`, `net_wt_*`, `net_rtc_*` and `net_web_url`.
+  - The 5 that ran wrong on msvc alone are two defects in kama, each reached by a C compiler that does not follow
+    clang's Itanium-ABI choices. Fixed in the next two commits:
+    - `comptime_int64_min`: an enumerator outside `int` is a GNU extension, and the MSVC ABI truncates it with no
+      warning.
+    - `expr_chain_flat`, `generic_body_parallel`, `contract_generic_value_ref_param` and `into_handle_every_position`:
+      a debug build lowers an operator to a call (`kama_add_i32(a, b, …)`), and C leaves a call's argument order
+      unspecified. clang on the MSVC ABI evaluates right to left, and so does msys2's gcc 16 on mingw, so
+      `step(1) + step(2)` called `step(2)` first. kama's operands run left to right.
+- The smoke test: `arith`, `isolate_basic` (threads, through the new prototype) and `math_chain` (no `-lm`) run on
+  msvc, and the binary imports `KERNEL32` alone. The GUI subsystem, a release build, both developer-prompt variables
+  and a refused bad one were checked too. An `ABI_MSVC` gate answers 42 on msvc and 7 on mingw.
+- check-target, check-comptime-width and check-layout-model pass here. The driver and emitter pass a Linux `-Werror`
+  syntax check with the NDK's clang. 79 of 79 mingw fixtures over the touched headers pass.
+
+*Left:*
+- The CRT is the static one today (`KERNEL32` alone, clang's `/MT`), and decision 3's hybrid is next.
+- C++ `csources` still get `-static-libgcc -Wl,-Bstatic` (decision 3).
+- `--shared` and static libraries are decision 8's, and CodeView with a PDB decision 7's.
+- `app_event_wait*.d`'s `fakewin.c` waits for the leg (decision 10).
 
 <a id="s5-xbox"></a>
 

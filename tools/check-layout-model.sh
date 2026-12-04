@@ -32,7 +32,11 @@ compile() {
     if ! "$KAMA" transpile "$FIXTURE" --target "$t" -o "$c" > "$tmp/$t.kama.log" 2>&1; then
         echo "check-layout-model: FAIL — kama could not transpile for $t" >&2; sed -n '1,5p' "$tmp/$t.kama.log" >&2; fail=1; return
     fi
-    if [ "$how" = zig ]; then
+    if [ "$how" = kama ]; then   # kama's own toolchain discovery; a host it finds none on skips, by its own refusal
+        mkdir -p "$tmp/$t"
+        "$KAMA" build "$FIXTURE" --target "$t" -o "$tmp/$t/app" > "$tmp/$t.cc.log" 2>&1 && rc=0 || rc=$?
+        if [ "$rc" -ne 0 ] && grep -q "$ct" "$tmp/$t.cc.log"; then skipped="$skipped $t($ct)"; return; fi
+    elif [ "$how" = zig ]; then
         zig cc -target "$ct" "$@" -I"$ROOT/include" -c -o "$tmp/$t.o" "$c" > "$tmp/$t.cc.log" 2>&1 && rc=0 || rc=$?
     else
         clang -target "$ct" -ffreestanding -DKAMA_TARGET_EMBEDDED -isystem "$tmp/stub" \
@@ -63,6 +67,9 @@ if command -v zig > /dev/null 2>&1; then
 else
     skipped="$skipped hosted-triples(no zig)"
 fi
+# The MSVC ABI (KR-462): zig needs Visual Studio's own headers for it, so kama builds it with the toolset it finds itself,
+# on a Windows host that has one. The third argument is the refusal that means it found none.
+compile x86_64-windows-msvc kama "no Visual Studio"
 if command -v clang > /dev/null 2>&1; then
     for t in thumbv7em-none-eabihf thumbv6m-none-eabi aarch64-none-none x86_64-none-none riscv32-none-elf xtensa-none-elf; do
         if printf 'int x;\n' | clang -target "$t" -ffreestanding -fsyntax-only -x c - > /dev/null 2>&1; then
