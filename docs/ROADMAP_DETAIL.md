@@ -671,6 +671,99 @@ language-completeness residual is **closed**; what remains here is genuinely lat
   on `0.9.542`: a member depending on `audio`, which path-depends on `voice` (C sources included), builds without
   naming `voice`. A consumer that imports `voice` itself must declare it.
 
+<a id="s2-array-literal-element"></a>
+
+### An array literal's elements are not judged by their element type (KR-467)
+
+Reported 2026-12-03 by an audio library on kama, as a false refusal; reproduced on `0.9.1063`, where probing found the
+wrong answer beside it (`.scratch/peer23/lit/`). A literal is typed by its destination, and an element's destination is
+the array's element type, but the elements of `[…]` are judged as if nothing said which width to use:
+
+- **A wrong answer.** `InlineArray<uint8>#(2) m = [300, 1]` passes `kama check`; the C stores 44 (clang warns, kama does
+  not), and `InlineArray<int8>#(1) n = [200]` stores −56. `uint8 x = 300` is refused, "that is not a conversion but a
+  different number" (`rejectConstOutOfRange`).
+- **A false refusal.** `InlineArray<int64>#(2) m = [4611686018427387904, 1]` is refused, "does not fit `int32`, the
+  width of an unsuffixed literal", where `int64 x = 4611686018427387904` compiles. The same at every destination
+  probed: an argument, a `return`, a reassignment, `[v; N]`, a nested `[[v]]`; `uint64`'s `[18446744073709551615]` too.
+  A suffix (`…i64`) is the workaround.
+
+Present on `0.9.940`, `0.9.1026`, `0.9.1045` and `0.9.1063`. The fix: each element takes the element type as its
+destination, through the same range check and literal typing a local's initializer gets, nested literals and `[v; N]`
+included. A fixture for both halves at each destination, and an xfail for the out-of-range element.
+
+<a id="s2-bound-member-param-scope"></a>
+
+### An imported contract member's parameter type is resolved in the caller's file (KR-468)
+
+Reported 2026-12-03 by an audio library on kama; reproduced on `0.9.1063` (`.scratch/peer23/kaud12/`). A dependency
+declares `fnptr void Cb(int32 x);`, `type contract Dev for resource { fn void open(Cb cb); }` and `D implements Dev`.
+A program importing `Dev` and `D` (not `Cb`) writes `fn void hello(int32 x) { }`, then:
+
+- `fn void direct(ref D d) { d.open(cb: hello); }` compiles;
+- `fn void viaBound<T: Dev>(ref T d) { d.open(cb: hello); }` is refused, "`hello` is a function, and argument `cb`
+  wants a value — … a function is a value only where a `fnptr` is wanted".
+
+Importing `Cb` into the program makes it compile, and the same declarations in one file compile, so the member's
+parameter type is read through the bound in the caller's scope, where `Cb` names nothing, and the parameter is not
+seen as an `fnptr`. A name is judged by the declaration it resolves to (`0.9.1033`): this is that rule for a contract
+member reached through a generic bound. Fixture: the two-package shape, through a bound and on the concrete type,
+with the `fnptr` type not imported.
+
+<a id="s2-indexed-call-receiver"></a>
+
+### A method on an element of a call's raw-pointer result cannot resolve its receiver (KR-469)
+
+Reported 2026-12-03 by an audio library on kama; reproduced on `0.9.940` through `0.9.1063` (`.scratch/peer23/idx/`).
+With `unsafe fn UnsafePtr<V> pointerTo(UnsafePtr<V> p)` and `V` a value type with `const fn int32 get()`:
+
+- `pointerTo(p: p)[0].get()` is refused, "cannot resolve the receiver of `get` — its type is not known here", and so is
+  `pointerTo(p: p)[0].abs()` over `UnsafePtr<int32>`;
+- `UnsafePtr<V> q = pointerTo(p: p); q[0].get()` compiles, `pointerTo(p: p)[0].x` compiles, `V v = pointerTo(p: p)[0]`
+  compiles, and an `InlineArray<V>` a call returns indexes and calls (`arr()[0].get()`).
+
+So the receiver typing of a method call handles an index over a call's array and a field read over a call's pointer, but
+not a method over a call's pointer. Fixture: the method and the primitive method on an element of a call's
+`UnsafePtr<T>`, beside the shapes that already compile.
+
+<a id="s2-placement-box-value"></a>
+
+### A value already made has no spelling into a box drawn from an allocator (KR-470)
+
+Reported 2026-12-03 by an audio library on kama; reproduced on `0.9.1063` (`.scratch/peer23/kaud15/`). The library
+takes any implementation `D` of its device contract and must hold it in memory the program injects (a stateful
+allocator `Mem`), as `Owned<Dev, Mem>`. Each spelling is refused:
+
+- `Owned<Dev, Mem> b = give device;` — "`Owned<Dev, Mem>` frees through `Mem`, and a value boxed where it is written comes
+  from the global heap — build it with `new(allocator: …)`". Right, and SPEC says the same (*a handle with its own
+  allocator is filled with `new(allocator: …)` instead*, `xfail/into_handle_arena_box`);
+- `new(allocator: m) give device` — a parse error: the placement form takes a constructor call only;
+- a generic constructor, `public ctor make<D: Dev>(D device)` — a parse error. **Not this row:** a member that
+  introduces a type parameter its type lacks is a ruled non-goal (*A METHOD and a CTOR cannot take type or `comptime`
+  parameters*, below: 2026-09-07, reaffirmed 2026-09-30; a `static fn` the same), and the idiom is a free generic function. Probed on
+  `0.9.1063`: `fn Holder holderOf<D: Dev>(D device) { Owned<Dev> b = give device; return Holder.make(device: give b); }`
+  compiles and runs. So this row is the box alone: given it, the free function boxes into `Mem` the same way.
+
+**The working route today** (`workaround.kama`, which the library ships as an `unsafe fn`): draw `sizeof(D)` from the
+allocator, store the value with a raw `p[0] = give device`, adopt the block with `Owned::<D, Mem>.adoptIn(raw:,
+allocator:)` and widen to `Owned<Dev, Mem>`; with no room, answer `None` and drop the value. It runs clean (0 blocks out
+after each drop, the no-room case refused with 0 out), but it is `unsafe` code for what kama already does safely on the
+global heap.
+
+**Elsewhere:** Rust's `Box::new_in(value, alloc)` (allocator API) beside `Box::new(value)`; C++'s
+`std::allocate_shared<T>(alloc, std::move(v))` and placement `new (block) T(std::move(v))`; Zig's
+`const p = try a.create(T); p.* = v;`. Each takes a value already made; none needs a constructor at the box.
+
+**The verdict: scheduled, design first.** The brief settles:
+1. The spelling. `new(allocator: a) give v` (and `copy v`) beside `new(allocator: a) T.make(…)` keeps one way into an
+   allocator's box; a std member (`Owned.boxIn(value:, allocator:)`) is the other candidate.
+2. `try new(allocator: a) give v` with no room: the value dropped, as a `try new` that answers `None` drops what it was
+   given (`0.9.971`), or handed back, as a full collection hands its item back (`CapacityFull<T>`, `0.9.999`).
+3. Whether the form also boxes into a handle over the value's own type (`Owned<D, Mem>`, `Shared<D, Mem>`), which a
+   bare value may not be converted into today (`xfail/heap_handle_bare_value`); `new` makes it explicit.
+4. `Shared` and `Weak`: one block with the counts (`0.9.973`), as the ctor form.
+
+A grammar change, if the spelling is `new`: `src/kama.y`, `docs/grammar.bnf`, `tree-sitter-kama/`, then the editor pins.
+
 <a id="s2-shared-self"></a>
 
 ### A method cannot reach the `Shared` that holds its object (KR-395)
