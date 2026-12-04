@@ -5027,7 +5027,7 @@ host with Visual Studio. Decisions 3, 7, 8 and 9 come next, then 10.
       a debug build lowers an operator to a call (`kama_add_i32(a, b, …)`), and C leaves a call's argument order
       unspecified. clang on the MSVC ABI evaluates right to left, and so does msys2's gcc 16 on mingw, so
       `step(1) + step(2)` called `step(2)` first. A probe found the same at a method's receiver and at a compound
-      assignment's place. Fixed `0.9.1056` with the call rule kama already had (KR-151's, at `argIsConstant`):
+      assignment's place. Fixed `0.9.1056` with the rule kama already had for a call's arguments (SPEC's argument order, at `argIsConstant`):
       - an operator's left operand is evaluated into a temporary when the right one may act, or when it acts itself
         and the right one reads;
       - a receiver that calls something goes ahead of acting arguments;
