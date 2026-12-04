@@ -1728,6 +1728,12 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
 - **macOS → anything**: fine with zig or a sysroot.
 - **anything → macOS**: needs the macOS SDK, which Apple's licence keeps on Apple hardware. Practical
   answer: build macOS artifacts on a Mac (or a Mac CI runner).
+- **Mac → either Mac arch**: `--target x86_64-macos-none` on Apple Silicon, or the reverse, builds with the host build's
+  own compiler, never a zig found on PATH: Apple's clang, whose SDK carries both arches, or a bundled install's zig. Both
+  stamp the binary with the minimum macOS it loads on (its `minos`): `$MACOSX_DEPLOYMENT_TARGET` when set, else the
+  running macOS's major version (`26.0`), which is Apple's clang's own default. zig reads no such variable, so kama hands
+  it the version in its triple, on the host's arch too. `--cc "zig cc"` picks zig. `tools/check-macos-minos.sh` holds
+  every route to it.
 - **→ Windows**: the runtime links statically, so the `.exe` is distributable as-is — see
   [Runtime linkage](#runtime-linkage). `WINDOWS` targets the **mingw-w64** ABI (`-gnu`), which zig covers.
   `<arch>-windows-msvc` is **Visual Studio's** ABI, the one a `.lib` Visual Studio built links against. It derives

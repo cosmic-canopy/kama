@@ -45,7 +45,6 @@ table's length is the regression signal, and a session starts by fixing what it 
 
 | id | defect | size | detail |
 |---|---|---|---|
-| KR-455 | *Claimed: Mac, 2026-12-03; only Apple's toolchain can prove it.* **A macOS build for the other arch ignores `MACOSX_DEPLOYMENT_TARGET`** — `--target x86_64-macos-none` on Apple Silicon hands the C compiler kama's own triple, with no `apple` vendor and no version, so zig stamps `minos 13.0` and Apple's clang the Mac's own version, whatever the variable says. A binary whose `minos` is newer than asked does not start on the older macOS, and nothing warns; the host build and kama's Swift both honour the variable. Spell macOS as iOS already is, `<arch>-apple-macos<version>` | S | [§5](ROADMAP_DETAIL.md#s5-macos-deployment) |
 
 ## NOW — the next features, in build order
 

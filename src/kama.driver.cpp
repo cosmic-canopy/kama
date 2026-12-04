@@ -2858,10 +2858,16 @@ struct TargetSpec {
     // LLVM's `isOSDarwin()` names it.
     bool isDarwin()    const { return os == "macos" || os == "ios"; }
     // The triple a C compiler that takes `-target` is handed. kama's own is Zig's <arch>-<os>-<abi>, which passes
-    // straight through, except iOS's: Apple's clang reads `arm64-apple-ios17.0-simulator`, its vendor included.
-    std::string ccTriple() const {
-        if (isIOS()) return (arch == "aarch64" ? std::string("arm64") : arch) + "-apple-ios" + osVersion
-                            + (abi == "simulator" ? "-simulator" : "");
+    // straight through, except an Apple OS's, whose minimum the binary is stamped with (its `minos`, which decides whether
+    // dyld loads it at all): Apple's clang reads `arm64-apple-ios17.0-simulator` and `x86_64-apple-macos12.0`, vendor and
+    // minimum included, and zig `x86_64-macos.12.0-none`. A macOS minimum is `macosMin` (macosMinimum). Through 0.9.1058 a
+    // macOS cross build was handed `x86_64-macos-none`, so zig stamped 13.0 and Apple's clang the Mac's own version,
+    // whatever MACOSX_DEPLOYMENT_TARGET said (KR-455).
+    std::string ccTriple(bool zig, const std::string& macosMin) const {
+        const std::string apple = arch == "aarch64" ? std::string("arm64") : arch;
+        if (isIOS()) return apple + "-apple-ios" + osVersion + (abi == "simulator" ? "-simulator" : "");
+        if (isMacOS()) return zig ? (macosMin.empty() ? triple() : arch + "-macos." + macosMin + "-" + abi)
+                                  : apple + "-apple-macos" + macosMin;
         return triple();
     }
     const char* sharedLibExt() const {
@@ -3699,6 +3705,17 @@ static std::string hostMacosMajor()
     if (sysctlbyname("kern.osproductversion", v, &n, NULL, 0) == 0) return std::string(v).substr(0, std::string(v).find('.'));
 #endif
     return "";
+}
+
+// The minimum macOS a build is stamped with: $MACOSX_DEPLOYMENT_TARGET, as Apple's clang reads it on the host build, else
+// the macOS this runs on, which is clang's own default; "" off macOS with the variable unset. The C of a macOS target and a
+// package's Swift (swiftc does not read the variable) are both handed it, so every object of one link agrees (KR-455).
+static std::string macosMinimum()
+{
+    const char* env = getenv("MACOSX_DEPLOYMENT_TARGET");
+    if (env && *env) return env;
+    const std::string major = hostMacosMajor();
+    return major.empty() ? major : major + ".0";
 }
 
 // Apple's clang and the SDK for an iOS triple (KR-281 decision 2): `xcrun` finds both, as Xcode's own build does and as
@@ -18168,6 +18185,13 @@ static int kamaMain(int argc, char** argv)
                                        "      a developer prompt, or give the target a `cc`.\n";
                 compiler = "clang";
                 ccIsExplicit = true;
+            } else if (g_target.isMacOS() && hostTarget().isMacOS()) {
+                // The Mac's other arch is built by the host build's own compiler, never swapped for a zig on PATH (step 3):
+                // Apple's clang, whose SDK carries both arches and which a package's Swift and Xcode's universal builds
+                // use too (ruled 2026-12-03, KR-455), or a bundled install's zig, which is that install's host compiler
+                // and may be all the Mac has. zig stays one `--cc "zig cc"` away.
+                compiler = resolveCCompiler(argv[0]);
+                ccIsExplicit = true;
             } else {
                 compiler = resolveCCompiler(argv[0]);   // bundled `zig cc` if the install shipped one, else clang
             }
@@ -18254,9 +18278,12 @@ static int kamaMain(int argc, char** argv)
         }
 
         // (4) Our triple is already Zig's 3-part <arch>-<os>-<abi> form (chosen in part for this), so it
-        // passes straight through to either driver.
+        // passes straight through to either driver. zig is handed a macOS target's triple on the host's arch too: it
+        // reads no MACOSX_DEPLOYMENT_TARGET and, untold, stamps the running macOS (`minos 26.7.3`) and tunes for this
+        // Mac's CPU, where Apple's clang reads the variable and builds for every Apple Silicon Mac (KR-455).
         std::string crossFlags;   // appended right after the compiler name
-        if (crossing && takesTargetFlag(compiler)) crossFlags = " -target " + g_target.ccTriple();
+        if ((crossing || (g_target.isMacOS() && isZig(compiler))) && takesTargetFlag(compiler))
+            crossFlags = " -target " + g_target.ccTriple(isZig(compiler), g_target.isMacOS() ? macosMinimum() : std::string());
         if (!iosSdk.empty()) crossFlags += " -isysroot \"" + iosSdk + "\"";
         if (!msvcTools.empty()) crossFlags += " -Xmicrosoft-visualc-tools-root \"" + msvcTools + "\"";
 
@@ -19383,12 +19410,7 @@ static int kamaMain(int argc, char** argv)
             const std::string lvl = in.level.empty() ? (release ? relLevel : std::string()) : in.level;
             const std::string swiftLevel = lvl.empty() ? "-Onone -g " : lvl == "-Oz" ? "-Osize " : "-O ";
             const std::string sdk = g_target.isIOS() ? (g_target.abi == "simulator" ? "iphonesimulator" : "iphoneos") : "macosx";
-            std::string target = g_target.ccTriple();
-            if (g_target.isMacOS()) {
-                const char* env = getenv("MACOSX_DEPLOYMENT_TARGET");
-                target = (g_target.arch == "aarch64" ? std::string("arm64") : g_target.arch) + "-apple-macos"
-                       + (env && *env ? std::string(env) : hostMacosMajor() + ".0");
-            }
+            const std::string target = g_target.ccTriple(false, macosMinimum());
             return "xcrun --sdk " + sdk + " swiftc -parse-as-library -swift-version 6 -wmo -c "
                  + swiftLevel + "-target " + target + " -module-name " + in.module
                  + " -module-cache-path \"" + toolPath(swiftModules) + "\" " + in.tok;

@@ -4695,34 +4695,6 @@ Two mechanisms are known:
 Owed: a brief (what SwiftPM, Xcode, Bazel's `rules_swift` and `swift-rs` do; which headers a package states; one
 package's Swift module against another's), then the ruling.
 
-<a id="s5-macos-deployment"></a>
-
-### A macOS build for the other arch ignores `MACOSX_DEPLOYMENT_TARGET` (KR-455)
-
-**Filed 2026-12-02 on `0.9.1044`, from the Windows box.** A macOS binary's `minos` (its `LC_BUILD_VERSION`) decides
-whether dyld loads it at all: a slice stamped 13.0 does not start on macOS 12. Measurements reported on an Apple
-Silicon Mac with `MACOSX_DEPLOYMENT_TARGET=12.0` exported, building a two-line program that prints and returns 0. The
-Mac should reproduce them before anything is built:
-- a host build (`kama build hello.kama`): `minos 12.0`;
-- `--target x86_64-macos-none` (zig 0.16, picked because the build crosses): `minos 13.0`;
-- `--target x86_64-macos-none --cc clang`: `minos 26.0`, the Mac's own version, and clang warns
-  `-Wincompatible-sysroot` ("targeting 'x86_64-unknown-macosx26.0.0-none'") twice per file;
-- the same C through Apple's clang with `-arch x86_64` and the variable, or with `-target x86_64-apple-macos12.0`:
-  `minos 12.0`, byte-identical outputs. `-target x86_64-apple-macos` with no version is 26.0 again, so the version
-  has to be in the triple, or the target left to `-arch`.
-
-**Kama's half, read in the code on the Windows box:** `TargetSpec::ccTriple()` (`src/kama.driver.cpp`) spells iOS as
-Apple's clang reads it, `arm64-apple-ios17.0`, and hands every other target kama's own Zig-shaped triple, so macOS
-crosses as `x86_64-macos-none`: no vendor and no version, and the variable reaches neither driver. kama already reads
-the variable on the host route and for Swift (`swiftc` is handed `$MACOSX_DEPLOYMENT_TARGET`), so it is a fact kama
-knows; only the cross route drops it.
-
-**The fix to decide on the Mac.** Spell a macOS triple as iOS's is, `<arch>-apple-macos<version>`, with the version
-from the variable, or the OS's when it is unset, as Swift's route does. Zig takes the version in its own spelling
-(`x86_64-macos.12.0-none`). A further question: whether a macOS host should cross to the other Mac arch with Apple's
-clang and SDK, which carry both arches, rather than zig. Prove it with `otool -l` on both arches, in a guard that
-runs on the macOS leg.
-
 <a id="s5-watchos"></a>
 
 ### A watchOS target (KR-453)
