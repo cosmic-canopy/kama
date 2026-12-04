@@ -5183,13 +5183,21 @@ Visual Studio Build Tools 2026 (toolset 14.52.37025) and msys2's clang 23.1.3, l
      - `--dynamic-runtime`, which changed nothing before, adds `VCRUNTIME140.dll`, and `MSVCP140.dll` with C++
        (`arith` 9,728 B).
    - Guard: `check-target` §8b' asserts both runtimes' flags on the C and the C++ fixture.
-2. **Decision 7, the PDB.**
-   - A debug link on msvc adds `-Wl,/INCREMENTAL:NO`, which kama never uses, and `-Wl,/PDBALTPATH:%_PDB%`, rustc's rule.
-     Check that cmd leaves `%_PDB%` as written.
-   - `kama run` and the non-ASCII stand-in rename take the PDB with the exe.
-   - Guard: `check-debug-info` gets an msvc case (a PDB, no `.ilk`, no path in the exe, none in a release, lldb's
-     breakpoint).
-   - The VS Code extension's name layer gates on `nm -U` (`extension.js`). Measure it on a link.exe image.
+2. **Decision 7, the PDB: built `0.9.1066`.**
+   - A debug link on msvc adds `-Wl,/INCREMENTAL:NO`, since kama never relinks incrementally, and
+     `-Wl,/PDBALTPATH:%_PDB%`, rustc's rule. cmd leaves an unset `%_PDB%` as written.
+   - `kama run` removes `<exe>.pdb` with the exe.
+   - Under the non-ASCII stand-in, the PDB keeps the stand-in's name, and the binary names its PDB by that name. The
+     stand-in is therefore named by a hash of the output's name (`kama-out-<fnv64>`), not the pid. A pid name left
+     another PDB beside the output on every rebuild.
+   - *Measured* (the `check-debug-info` probe, `-j 1` and `-j 2`): a debug build writes `app.exe` and `app.pdb` and
+     nothing else. `objdump -p` shows the CodeView record naming `app.pdb` alone. msys2's lldb resolves
+     `br set -f probe.kama -l 6` from the PDB. A release writes no PDB. A msvc `kama run` exits with the program's code and
+     leaves no run directory. Two builds of `-o 日本語.exe` leave one `kama-out-<hash>.pdb`, and lldb breaks on that exe.
+   - Guard: `check-debug-info` has an msvc case on a host with Visual Studio (the files, the PDB's name, the breakpoint,
+     no PDB from a release). Its mingw half now runs lldb on `app.exe`: it named `app_1`, which never existed there.
+   - The VS Code extension's name layer declines the binary (`nm -U`: "no symbols", since they are in the PDB). Filed as
+     KR-472.
 3. **Decision 8, libraries.**
    - STATIC is `<stem>.lib`, archived by the toolset's `lib.exe` (beside `link.exe`), spelled `/NOLOGO /OUT:` for a `lib`
      or `llvm-lib`. A target's `ar` still wins.

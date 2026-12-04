@@ -19189,6 +19189,13 @@ static int kamaMain(int argc, char** argv)
         // `link.exe` spells both its own way, and its GUI subsystem enters at `WinMain` unless told kama's `main` is there.
         if (!wasm && !stopsAtObject && g_target.isWindows())
             link << (g_target.isMsvc() ? "-Wl,/STACK:8388608 " : "-Wl,--stack,8388608 ");
+        // A debug build's PDB (KR-462 decision 7): `-g` makes clang's link step pass `/DEBUG`, and `link.exe` writes CodeView
+        // into `<out>.pdb` beside the output. `/DEBUG` also turned on incremental linking, which kama never uses, and left an
+        // `<out>.ilk` beside it. The binary named its PDB by absolute path; `/PDBALTPATH:%_PDB%` embeds the file name alone,
+        // rustc's rule, since the full path "may leak private information (such as user names)". cmd leaves an unset
+        // `%_PDB%` as written, and link.exe expands it.
+        if (!wasm && !stopsAtObject && g_target.isMsvc() && !release)
+            link << "-Wl,/INCREMENTAL:NO -Wl,/PDBALTPATH:%_PDB% ";
         if (!wasm && !stopsAtObject && g_target.isWindows() && g_target.subsystem == "windows") {
             link << (g_target.isMsvc() ? "-Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:mainCRTStartup " : "-Wl,--subsystem,windows ");
             cmd  << "-DKAMA_SUBSYSTEM_WINDOWS=1 ";
@@ -19375,7 +19382,14 @@ static int kamaMain(int argc, char** argv)
         std::string linkOut = linkDest;
 #if defined(_WIN32)
         for (unsigned char c : baseName(linkDest)) if (c >= 0x80) {
-            linkOut = dirName(linkDest) + "/kama-out-" + std::to_string((long)getpid())
+            // Named by the output's own name, not by the process: on the MSVC ABI a debug build's PDB keeps the stand-in's
+            // name and the binary names its PDB by it (`/PDBALTPATH`, below), so a name that changed per build left another
+            // `kama-out-<pid>.pdb` beside the output on every rebuild.
+            uint64_t h = 1469598103934665603ULL;   // FNV-1a 64
+            for (unsigned char b : baseName(linkDest)) { h ^= b; h *= 1099511628211ULL; }
+            char hex[17];
+            snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+            linkOut = dirName(linkDest) + "/kama-out-" + hex
                     + linkDest.substr(stripExtension(linkDest).size());       // keep the extension
             break;
         }
@@ -19801,6 +19815,8 @@ static int kamaMain(int argc, char** argv)
             // If it somehow never clears, let the temp file go: the run already has the child's exit code,
             // and failing `kama run` over a leftover file in the temp directory would be the worse trade.
             for (int i = 0; i < 20000; ++i) if (remove(osp(linkDest).c_str()) == 0) break;
+            // On the MSVC ABI a debug build's symbols are a PDB beside the binary, as macOS's are a `.dSYM` (below).
+            if (g_target.isMsvc()) remove(osp(stripExtension(linkDest) + ".pdb").c_str());
 #else
             remove(osp(linkDest).c_str());
             // macOS's clang writes a debug build's symbols beside the binary it links, as a `.dSYM` bundle, and every

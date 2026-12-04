@@ -44,8 +44,12 @@ fn uint8 main() { return cast<uint8>(work(seed: 7)); }
 KAMA
 BPLINE=6        # `int32 total = 0;` — a statement, so it carries a #line of its own
 
+# A Windows build of `-o app` writes `app.exe`, and lldb is handed the file that exists: before lldb was on a Windows
+# host this half never ran there, and the first one that had it failed on `app_1` "does not exist".
+exe=
 case "$(uname -s 2>/dev/null || echo unknown)" in
     Darwin) host=macos ;;
+    MINGW*|MSYS*|CYGWIN*) host=windows; exe=.exe ;;
     *)      host=other ;;
 esac
 have_lldb=no
@@ -68,7 +72,7 @@ one_build() {
     fi
 
     if [ "$have_lldb" = yes ]; then
-        lldb -b -o "br set -f probe.kama -l $BPLINE" "$out" > "$tmp/lldb" 2>&1 || true
+        lldb -b -o "br set -f probe.kama -l $BPLINE" "$out$exe" > "$tmp/lldb" 2>&1 || true
         if ! grep -q "probe.kama:$BPLINE" "$tmp/lldb"; then
             fail "$label: a breakpoint on probe.kama:$BPLINE did not resolve to a location" "$tmp/lldb"
         fi
@@ -86,6 +90,41 @@ one_build "per-TU (-j 2)"            2
 if [ "$host" = macos ]; then
     [ -d "$tmp/rel.dSYM" ] && fail "a --release build produced a .dSYM; release is deliberately without debug info"
     ok "release: no .dSYM"
+fi
+
+# The MSVC ABI (KR-462 decision 7), on a Windows host with Visual Studio: debug info is CodeView in a PDB beside the
+# binary. link.exe wrote an incremental `.ilk` there too, which kama never relinks, and the binary named its PDB by the
+# absolute path it was built at, a user's name inside it; it names the file alone (rustc's `/PDBALTPATH:%_PDB%`).
+msvc=no
+if [ "$host" = windows ]; then
+    for jobs in 1 2; do
+        d="$tmp/msvc_$jobs"; mkdir -p "$d"
+        if ! "$KAMA" build "$tmp/probe.kama" --target x86_64-windows-msvc -j "$jobs" -o "$d/app.exe" > "$tmp/out" 2>&1; then
+            if grep -qF 'no Visual Studio' "$tmp/out"; then echo "  skip: the MSVC ABI — no Visual Studio on this host"; break; fi
+            fail "the msvc -j $jobs debug build failed" "$tmp/out"
+        fi
+        msvc=yes
+        if grep -qi 'warning' "$tmp/out"; then fail "the msvc -j $jobs debug build warned" "$tmp/out"; fi
+        files=$(cd "$d" && ls -A | grep -v '^\.kama-cache$' | tr '\n' ' ')
+        [ "$files" = "app.exe app.pdb " ] || fail "msvc -j $jobs: a debug build wrote '$files', not the binary and its PDB alone"
+        objdump -p "$d/app.exe" > "$tmp/pe" 2>&1 || true
+        grep -q 'RSDS.* pdb app\.pdb)' "$tmp/pe" \
+            || fail "msvc -j $jobs: the binary does not name its PDB by file name alone" "$tmp/pe"
+        ok "msvc -j $jobs: app.exe and app.pdb, named by file name alone"
+        if [ "$have_lldb" = yes ]; then
+            lldb -b -o "br set -f probe.kama -l $BPLINE" "$d/app.exe" > "$tmp/lldb" 2>&1 || true
+            grep -q "probe.kama:$BPLINE" "$tmp/lldb" \
+                || fail "msvc -j $jobs: a breakpoint on probe.kama:$BPLINE did not resolve from the PDB" "$tmp/lldb"
+            ok "msvc -j $jobs: br set -f probe.kama -l $BPLINE resolves from the PDB"
+        fi
+    done
+    if [ "$msvc" = yes ]; then
+        d="$tmp/msvc_rel"; mkdir -p "$d"
+        "$KAMA" build "$tmp/probe.kama" --target x86_64-windows-msvc --release -o "$d/app.exe" > "$tmp/out" 2>&1 \
+            || fail "the msvc release build failed" "$tmp/out"
+        [ -e "$d/app.pdb" ] && fail "an msvc --release build wrote a PDB; release is deliberately without debug info"
+        ok "msvc release: no PDB"
+    fi
 fi
 
 if [ "$have_lldb" = no ]; then
