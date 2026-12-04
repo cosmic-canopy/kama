@@ -5484,6 +5484,11 @@ while (true) {
 }
 ```
 
+**A `for` clause means what the same statement means in the body.** A counter that owns (`for (string s = first(); …; …)`) <!-- test: assign_owning_drop -->
+is dropped when the loop is left, by any exit; an update that stores into a place that owns drops what the place held, and
+one that discards a value that owns drops it; `continue` runs the update. A store anywhere does the same: a `match` arm
+written without braces, `case None: s = next();`, is the statement a braced arm would hold.
+
 In a `parallel_for` body, `continue` ends that element's pass. `break` and `return` are errors there: the <!-- test: parfor_continue -->
 elements run on several workers at once, so there is no rest of the loop to skip, and the body does not run <!-- xfail: parfor_break, parfor_return -->
 in the enclosing function. A loop nested in the body is an ordinary loop.

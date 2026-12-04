@@ -1,0 +1,194 @@
+// A store into a place that owns something drops what the place held, wherever the store is written. Through 0.9.1051
+// four shapes lowered to a bare C store and leaked the old value:
+//   - an owning enum (`Optional`, `Result`, a user enum) assigned from a call, a field (`this.o = f()`), through a
+//     `ref` parameter, and a `resource` or an enum assigned from a ternary;
+//   - a store written as a statement `match` arm without braces (`case None: s = f();`), even into a `string`, where
+//     `s = give t` was refused as "not a bare sub-expression";
+//   - a store in a `for` loop's update clause;
+//   - a `for` loop's owning counter, which was never dropped at all.
+// LeakSanitizer found the first in std's `Url.resolve` (32 bytes).
+//
+// Every shape here counts a `Probe`'s constructions and drops, which must agree; the `string` twins are the sanitizer
+// leg's. Exit code 42 iff every check holds, otherwise the number of the first that failed (1–15, never 42).
+
+import { std::collections::DynamicArray };
+
+static int32 made = 0;
+static int32 drops = 0;
+
+type resource Probe {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; made = made + 1; return this; }
+    public const fn int32 tag() { return this.id; }
+    ~Probe() { drops = drops + 1; }
+}
+type enum E implements Error { Bad; public const fn string message() { return "bad"; } }
+type enum Tok { Held(Probe p), Empty }
+type enum Side { Left, Right }
+
+type resource Holder {
+    Optional<Probe> o;
+    public ctor make() { this.o = mkO(id: 1); return this; }
+    public fn void refresh(int32 id) { this.o = mkO(id: id); }
+}
+
+fn Optional<Probe> mkO(int32 id) { return Optional::Some(value: Probe.make(id: id)); }
+fn Result<Probe, E> mkR(int32 id) { return Result::Ok(value: Probe.make(id: id)); }
+fn Tok mkT(int32 id) { return Tok::Held(p: Probe.make(id: id)); }
+fn Probe mkP(int32 id) { return Probe.make(id: id); }
+fn bool yes() { return true; }
+fn void refill(ref Optional<Probe> o, int32 id) { o = mkO(id: id); }
+fn int32 idOf(const ref Optional<Probe> o) { return match (o) { case Some(value: p): p.tag(); case None: 0; }; }
+fn void consume(Optional<Probe> o) { }
+
+fn void begin() { made = 0; drops = 0; }
+fn bool settled(int32 n) { return made == n && drops == n; }
+
+fn bool fromCall() {
+    begin();
+    { Optional<Probe> o = mkO(id: 1); o = mkO(id: 2); o = mkO(id: 3); if (idOf(o: o) != 3) { return false; } }
+    return settled(n: 3);
+}
+fn bool resultFromCall() {
+    begin();
+    { Result<Probe, E> r = mkR(id: 1); r = mkR(id: 2); r = mkR(id: 3); }
+    return settled(n: 3);
+}
+fn bool userEnum() {
+    begin();
+    { Tok t = mkT(id: 1); t = mkT(id: 2); t = mkT(id: 3); }
+    return settled(n: 3);
+}
+fn bool field() {
+    begin();
+    { Holder h = Holder.make(); h.refresh(id: 2); h.refresh(id: 3); }
+    return settled(n: 3);
+}
+fn bool throughRef() {
+    begin();
+    { Optional<Probe> o = mkO(id: 1); refill(o: o, id: 2); refill(o: o, id: 3); if (idOf(o: o) != 3) { return false; } }
+    return settled(n: 3);
+}
+fn bool ternaries() {
+    begin();
+    {
+        Optional<Probe> o = mkO(id: 1);
+        o = yes() ? mkO(id: 2) : mkO(id: 9);
+        Probe p = mkP(id: 1);
+        p = yes() ? mkP(id: 2) : mkP(id: 9);
+        if (idOf(o: o) != 2 || p.tag() != 2) { return false; }
+    }
+    return settled(n: 4);
+}
+fn bool armTagged() {
+    begin();
+    {
+        Optional<Probe> o = mkO(id: 1);
+        Optional<int32> sel = Optional::Some(value: 1);
+        match (sel) { case Some(value: _): o = mkO(id: 2); case None: o = mkO(id: 9); };
+        Optional<Probe> other = mkO(id: 3);
+        match (sel) { case Some(value: _): o = give other; case None: o = give other; };
+        if (idOf(o: o) != 3) { return false; }
+    }
+    return settled(n: 3);
+}
+fn bool armPlain() {
+    begin();
+    {
+        Optional<Probe> o = mkO(id: 1);
+        Side s = Side::Right;
+        match (s) { case Left: o = mkO(id: 9); case Right: o = mkO(id: 2); };
+        if (idOf(o: o) != 2) { return false; }
+    }
+    return settled(n: 2);
+}
+fn bool forUpdate() {
+    begin();
+    {
+        Optional<Probe> o = mkO(id: 0);
+        int32 passes = 0;
+        // `continue` reaches the update: four passes, four stores.
+        for (int32 i = 0; i < 4; o = mkO(id: i)) { i = i + 1; passes = passes + 1; if (i == 2) { continue; } }
+        if (passes != 4 || idOf(o: o) != 4) { return false; }
+    }
+    return settled(n: 5);
+}
+fn bool forCounter() {
+    begin();
+    int32 n = 0;
+    for (Optional<Probe> c = mkO(id: 1); n < 3; c = mkO(id: n)) { n = n + 1; }
+    for (Optional<Probe> c = mkO(id: 1); n < 100; c = mkO(id: n)) { n = n + 1; if (n == 5) { break; } }
+    return n == 5 && settled(n: 6);
+}
+fn int32 leaveEarly() {
+    int32 n = 0;
+    for (Optional<Probe> c = mkO(id: 1); n < 10; c = mkO(id: n)) { n = n + 1; if (n == 2) { return n; } }
+    return 0;
+}
+fn bool forReturn() {
+    begin();
+    return leaveEarly() == 2 && settled(n: 2);
+}
+fn bool forGiveRearmed() {
+    begin();
+    int32 n = 0;
+    // The update gives the counter a value again after the body gave it away, on the fall-through path and on the
+    // `continue`'s alike.
+    for (Optional<Probe> c = mkO(id: 1); n < 3; c = mkO(id: n)) {
+        n = n + 1;
+        if (n == 2) { consume(o: give c); continue; }
+        consume(o: give c);
+    }
+    return settled(n: 4);
+}
+fn bool forDiscard() {
+    begin();
+    for (int32 i = 0; i < 3; mkP(id: i)) { i = i + 1; }
+    return settled(n: 3);
+}
+
+fn string mkS(isize n) { return "abcdefghij".substring(start: 0, end: n); }
+fn Optional<string> mkOS(isize n) { return Optional::Some(value: mkS(n: n)); }
+fn Result<string, E> mkRS(isize n) { return Result::Ok(value: mkS(n: n)); }
+fn Optional<DynamicArray<int32>> mkD(int32 v) {
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    d.add(item: v);
+    return Optional::Some(value: give d);
+}
+fn isize lenOf(const ref Optional<string> o) { return match (o) { case Some(value: s): s.length(); case None: 0; }; }
+
+// The `string` twins: nothing to count, so the sanitizer leg is their check; each answers the length it ends with.
+fn bool strings() {
+    Optional<string> o = mkOS(n: 3);
+    o = mkOS(n: 4);
+    Result<string, E> r = mkRS(n: 2);
+    r = mkRS(n: 5);
+    Optional<DynamicArray<int32>> d = mkD(v: 1);
+    d = mkD(v: 2);
+    Optional<int32> sel = Optional::Some(value: 1);
+    string s = mkS(n: 1);
+    match (sel) { case Some(value: _): s = mkS(n: 6); case None: s = mkS(n: 1); };
+    if (lenOf(o: o) != 4 || s.length() != 6) { return false; }
+    for (int32 i = 0; i < 2; s = mkS(n: 7)) { i = i + 1; }
+    isize grown = 0;
+    for (string c = mkS(n: 1); c.length() < 3; c = "${c}a") { grown = c.length(); }
+    return s.length() == 7 && grown == 2;
+}
+
+fn uint8 main() {
+    if (!fromCall())       { return 1; }
+    if (!resultFromCall()) { return 2; }
+    if (!userEnum())       { return 3; }
+    if (!field())          { return 4; }
+    if (!throughRef())     { return 5; }
+    if (!ternaries())      { return 6; }
+    if (!armTagged())      { return 7; }
+    if (!armPlain())       { return 8; }
+    if (!forUpdate())      { return 9; }
+    if (!forCounter())     { return 10; }
+    if (!forReturn())      { return 11; }
+    if (!forGiveRearmed()) { return 12; }
+    if (!forDiscard())     { return 13; }
+    if (!strings())        { return 14; }
+    return 42;
+}

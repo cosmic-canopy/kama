@@ -7450,6 +7450,69 @@ void CEmitter::popScope()
 // only ever borrowed, so this is a no-op filter for strings, but the guards keep it sound now that
 // arbitrary `ref`-arg class temps can hoist here. The full [preLoc,end) range is ALWAYS erased, even
 // when a dtor was skipped, so a skipped temp isn't double-visited at real scope exit.
+// A loop body's scope closes; a `for` whose update is lowered as statements (the ForNode arm) runs it next. The body's
+// bindings are gone by then, so the update names only what its clause could name, and the pass's back-edge check and
+// exit settlement move to after the update, which may be what gives a moved local its value again.
+void CEmitter::popLoopBody(int depth)
+{
+    const ForNode* f = _scopes.back().forTail;
+    if (!f) { popScope(); return; }
+    const Scope loop = _scopes.back();
+    _scopes.back().rearm.clear();   // judged after the update (emitForUpdate)
+    popScope();
+    emitForUpdate(f, loop, depth);
+}
+
+// A `for`'s update, after its body, as the statements it reads as: a store into a place that owns drops the old value,
+// and a discarded value that owns is dropped, as anywhere else. It is reached from the body's end and from each
+// `continue` (a jump to its label), so it starts from their merged move states. It runs in a loop scope of its own,
+// carrying the body's re-arm record, so `popScope` judges the pass's back edge and the loop's exits once it has run.
+void CEmitter::emitForUpdate(const ForNode* f, const Scope& loop, int depth)
+{
+    if (!loop.continueStates.empty()) {
+        const std::map<std::string, MoveState> before = _moveState;
+        std::vector<std::map<std::string, MoveState>> ends{ before };
+        std::vector<bool> divs{ loop.bodyDiverges };
+        for (const auto& c : loop.continueStates) { ends.push_back(c); divs.push_back(false); }
+        mergeMatchMoveStates(before, ends, divs);
+    }
+    *_out << "\n";
+    if (!loop.continueLabel.empty()) { indent(depth); *_out << loop.continueLabel << ": ;\n"; }
+    Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = loop.loopNode;
+    sc.rearm = loop.rearm; sc.condMoved = loop.condMoved; sc.breakStates = loop.breakStates;
+    sc.exitsNormally = loop.exitsNormally;
+    sc.bodyDiverges = loop.bodyDiverges && loop.continueStates.empty();   // nothing reaches the update
+    _scopes.push_back(sc);
+    indent(depth); *_out << "{\n";
+    for (auto& st : *f->iteratorStatements) emitStatement(st, depth + 1);
+    emitScopeCleanup(_scopes.back(), depth + 1);
+    indent(depth); *_out << "}";
+    popScope();
+}
+
+// Does a `for` clause hold what one C expression cannot: a counter or a store whose place owns or drops something, or
+// a discarded value that owns? Such a clause is lowered as the statements it reads as (the ForNode arm). A discarded
+// `Result` is not one: it stays refused as a statement's is (inlineStatement).
+bool CEmitter::forClauseOwns(SharedStatementList list)
+{
+    if (!list) return false;
+    auto drops = [&](const std::string& c) {
+        auto ci = _classes.find(c);
+        return !c.empty() && (ownsByValue(c) || isSmartPtrClass(c) || (ci != _classes.end() && ci->second.destructible));
+    };
+    for (auto& st : *list) {
+        if (auto* d = dynamic_cast<LocalVariableDeclaration*>(st.get())) {
+            if (drops(cType(d->type))) return true;
+        } else if (auto* as = dynamic_cast<AssignmentNode*>(st.get())) {
+            if (as->token == EQ && (drops(lvalueCType(as->unaryExpression)) || drops(exprClass(as->unaryExpression))))
+                return true;
+        } else if (auto e = std::dynamic_pointer_cast<ExpressionNode>(st)) {
+            if (!isDiscardedResult(e) && !discardedOwningType(e).empty()) return true;
+        }
+    }
+    return false;
+}
+
 void CEmitter::dropCondTemps(size_t preLoc, int depth)
 {
     if (_scopes.empty()) return;
@@ -7560,14 +7623,23 @@ void CEmitter::emitLoopJump(int srcLine, bool isBreak, int depth)
         return;
     }
     if (isBreak && _scopes[li].loopNode) _loopsBroken.insert(_scopes[li].loopNode);
-    // Re-arming: a `continue` is a back edge; a `break` carries its move states out of the loop.
-    if (!isBreak) checkRearmed(_scopes[li], srcLine, "this `continue`");
+    // Re-arming: a `continue` is a back edge; a `break` carries its move states out of the loop. A `continue` into a
+    // `for`'s update is judged there instead, its state merged with the body's end (emitForUpdate): the update may be
+    // what gives a moved local its value again.
+    if (!isBreak) { if (!_scopes[li].forTail) checkRearmed(_scopes[li], srcLine, "this `continue`"); }
     else if (!_scopes[li].rearm.empty()) {
         std::map<std::string, MoveState> st;
         for (const auto& r : _scopes[li].rearm) { auto ms = _moveState.find(r.first); if (ms != _moveState.end()) st[r.first] = ms->second; }
         _scopes[li].breakStates.push_back(st);
     }
     emitUnwindToLoop(depth);   // dtors must run before the jump
+    if (!isBreak && _scopes[li].forTail) {
+        std::string& label = _scopes[li].continueLabel;
+        if (label.empty()) label = "kama_cont" + std::to_string(_loopExitCounter++);
+        _scopes[li].continueStates.push_back(_moveState);
+        indent(depth); *_out << "goto " << label << ";\n";
+        return;
+    }
     if (isBreak && _switchDepth > _scopes[li].switchDepth) {
         std::string& label = _scopes[li].exitLabel;
         if (label.empty()) label = "kama_brk" + std::to_string(_loopExitCounter++);
@@ -7660,6 +7732,7 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
 {
     Scope sc; sc.isLoopBoundary = loopBoundary; sc.isFunctionRoot = functionRoot; sc.switchDepth = _switchDepth;
     if (loopBoundary) { sc.exitsNormally = _nextLoopExitsNormally; _nextLoopExitsNormally = true; sc.loopNode = _nextLoopNode; _nextLoopNode = nullptr;
+                           sc.forTail = _nextLoopForTail; _nextLoopForTail = nullptr;
                            sc.rearm.insert(_nextLoopCondMoves.begin(), _nextLoopCondMoves.end());
                            for (auto& cm : _nextLoopCondMoves) sc.condMoved.insert(cm.first); _nextLoopCondMoves.clear(); }
     _scopes.push_back(sc);
@@ -7687,7 +7760,7 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
 
     indent(depth);
     *_out << "}";
-    popScope();
+    popLoopBody(depth);
 }
 
 // The nearest enclosing `scope { }` on the scope stack, or null. A bare `spawn` registers its join
@@ -10799,39 +10872,58 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // counter stayed typed to the end of the enclosing block — `for (int32 i …) {}` followed by
         // `foreach (E i in xs)` handed the second `i` the first one's `int32_t`.
         _scopes.push_back(Scope());
-        std::string init = emitForClause(f->initializerStatements);
+        // A clause that holds what one C expression cannot — a counter that owns (`for (string s = …; …)`), a store
+        // into a place that owns (`…; s = next(s: s))`), a discarded value that owns — is lowered as the statements it
+        // reads as, so it means what the same statement in the body would: an owning counter is a local of the
+        // wrapper, dropped when the loop is left by any exit, and the update runs after the body, where a `continue`
+        // jumps to it (emitForUpdate). Through 0.9.1051 both were one C expression: the counter was never dropped,
+        // and the store leaked what its place held. Every other `for` keeps the C header it always had.
+        const bool ownInit = forClauseOwns(f->initializerStatements);
+        std::string init;
+        if (ownInit) {
+            indent(depth); *_out << "{\n";
+            for (auto& st : *f->initializerStatements) emitStatement(st, depth + 1);
+        } else {
+            init = emitForClause(f->initializerStatements);
+        }
+        const int d = ownInit ? depth + 1 : depth;
+        const bool tail = ownInit || forClauseOwns(f->iteratorStatements);
         size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
         const std::map<std::string, MoveState> preCond = _moveState;
         std::string cond = emitCondition(f->booleanExpression, "a `for` condition");
         std::map<std::string, int> forCondMoves = condMoves(preCond, f->line);
-        std::string iter = emitForClause(f->iteratorStatements);
+        std::string iter = tail ? std::string() : emitForClause(f->iteratorStatements);
         _nextLoopCondMoves = forCondMoves;
         _nextLoopExitsNormally = f->booleanExpression && !alwaysTrue(f->booleanExpression);   // for settleLoopExit
         _nextLoopNode = f;
-        if (_hoisted.empty()) {                                   // fast path — unchanged
-            indent(depth);
+        if (tail && f->iteratorStatements && !f->iteratorStatements->empty()) _nextLoopForTail = f;
+        if (_hoisted.empty() && !tail) {                          // fast path — unchanged
+            indent(d);
             *_out << "for (" << init << "; " << cond << "; " << iter << ") ";
-            emitBody(f->body, depth, /*loopBoundary=*/true);
+            emitBody(f->body, d, /*loopBoundary=*/true);
             *_out << "\n";
-            placeLoopExit(depth);
-        } else {                                                  // loop-and-a-half; iter stays in the C header
+            placeLoopExit(d);
+        } else {                                                  // loop-and-a-half; iter in the C header or after the body
             bool drop = !_scopes.empty() && _scopes.back().locals.size() > preLoc;
-            indent(depth); *_out << "for (" << init << "; ; " << iter << ") {\n";
-            flushHoisted(depth + 1);                              // condition temps — re-run each iteration
+            indent(d); *_out << "for (" << init << "; ; " << iter << ") {\n";
+            flushHoisted(d + 1);                                  // condition temps — re-run each iteration
             if (drop) {                                           // owned condition temp: eval, drop, then break
                 std::string lc = "kama_loopcond" + std::to_string(_tempCounter++);
-                indent(depth + 1); *_out << "bool " << lc << " = (" << cond << ");\n";
-                dropCondTemps(preLoc, depth + 1);                // drop before the body — cond doesn't bind into it
-                indent(depth + 1); *_out << "if (!" << lc << ") break;\n";
-            } else {
-                indent(depth + 1); *_out << "if (!(" << cond << ")) break;\n";
+                indent(d + 1); *_out << "bool " << lc << " = (" << cond << ");\n";
+                dropCondTemps(preLoc, d + 1);                    // drop before the body — cond doesn't bind into it
+                indent(d + 1); *_out << "if (!" << lc << ") break;\n";
+            } else if (f->booleanExpression) {
+                indent(d + 1); *_out << "if (!(" << cond << ")) break;\n";
             }
-            emitBody(f->body, depth + 1, /*loopBoundary=*/true);
+            emitBody(f->body, d + 1, /*loopBoundary=*/true);
             *_out << "\n";
-            indent(depth); *_out << "}\n";
-            placeLoopExit(depth);
+            indent(d); *_out << "}\n";
+            placeLoopExit(d);
         }
-        {   // hand any temps the wrapper collected back to the enclosing scope, then retire the counter
+        if (ownInit) {   // the counters die with the loop, on every way out of it (a `return` unwinds this scope too)
+            emitScopeCleanup(_scopes.back(), depth + 1);
+            indent(depth); *_out << "}\n";
+        } else {   // hand any temps the wrapper collected back to the enclosing scope, then retire the counter
             Scope& wrap = _scopes.back();
             if (_scopes.size() >= 2 && !wrap.locals.empty()) {
                 auto& outer = _scopes[_scopes.size() - 2].locals;
@@ -11420,34 +11512,31 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (!mv.empty()) markMoved(mv);
                 return;
             }
-            // A FRESH owned rvalue — a ctor/fn CALL returning this resource by value (`this.inPipe =
-            // File.make(0)`, `this.buf = Buffer.make(…)`) — reassigned to a `resource` lvalue. The NAMED
-            // path above releases the old value; a fresh-rvalue reassignment MUST too, else the old resource
-            // LEAKS (a reassigned fd/handle stays open, a heap buffer leaks). Drop-only-if-live keeps the
-            // ctor field-first-write correct: a fresh `{0}` slot is marked Moved, so its non-live dtor is
-            // skipped — the fd-`close(0)` invariant is untouched. Restricted to (a) a real `resource` kind
-            // (a tagged-union Optional/Result reassignment threads the LHS type via the value-producing path
-            // below — don't preempt it), (b) a call RHS with no give/copy marker (bare `Type(args)`/generic
-            // ctors already returned via the in-place path at ~2806; match/variant/array RHS aren't
-            // InvocationNodes). Hoist the RHS into a temp FIRST (it may read the old lvalue), then drop, then
-            // assign — mirroring the collection fresh-rvalue path.
-            if (handoff == 0 && dynamic_cast<InvocationNode*>(rhs.get())) {
+            // A FRESH owned value — a call (`this.inPipe = File.make(0)`, `o = lookup(k)`), a ternary of calls, any
+            // right side that is no named place — stored into a move-only place: a `resource`, or an enum whose
+            // payload owns (`Optional<string>`, `Result<Probe, E>`, a user enum). The NAMED path above releases
+            // the old value; a fresh one MUST too, else the old value LEAKS (a reassigned fd stays open, a heap
+            // buffer leaks). Drop-only-if-live keeps the ctor field-first-write correct: a fresh `{0}` slot is
+            // marked Moved, so its non-live dtor is skipped — the fd-`close(0)` invariant is untouched.
+            //
+            // Every right side the value-producing path below takes is left to it, since it threads the place's
+            // type into the value and drops there too: a `match`, a variant (`Optional::Some(…)`, or a ternary
+            // yielding one), an array literal, and a dot-ctor on a generic TEMPLATE (`b = Box.make(…)`), whose callee
+            // only the place's instance names. This gate used to read "a call, into a `resource`": an enum was
+            // left to the path below on the claim that it threads Optional/Result, which it does only for those
+            // shapes, so `o = f()` into an `Optional<string>` fell through both into a bare store and leaked the
+            // string (std's `Url.resolve`, LeakSanitizer, through 0.9.1051), as `r = c ? f() : g()` leaked a
+            // `resource`. The same exclusion once held back a generic instance and leaked 503 MB over 2,000
+            // iterations (tests/generic_reassign_drop.kama); tests/assign_owning_drop.kama holds every shape.
+            ASTNode* rv0 = rhs.get();
+            if (handoff == 0 && !needsTargetType(rv0) && !isVariantCtorExpr(rv0)
+                && !dynamic_cast<ArrayLiteralNode*>(rv0) && !isGenericDotCtorCall(rv0)) {
                 std::string lty = exprClass(as->unaryExpression);
                 auto ci = _classes.find(lty);
-                // A dot-ctor on a generic TEMPLATE (`b = Box.make(…)`, `this.m = SortedMap.withAllocator(…)`)
-                // must resolve its callee from the LHS instance — the value-producing path further down
-                // threads that type and drops the old value; don't preempt it. Every OTHER call returning a
-                // resource by value is emitted here, generic instance or not: this gate used to exclude any
-                // generic instance (`_genericTypeInstOf`) on the claim that the path below would drop, but
-                // that path fires for exactly the dot-ctor shape, so `b = fresh()` on a `Box<int32>` or an
-                // `Owned<Probe>` fell through both into a plain store and LEAKED the old value — 503 MB over
-                // 2,000 iterations in safe kama, against 1.8 MB for the non-generic twin. The `__kama_dtor` below
-                // is right for an instance too: `lty` IS its mangled name. tests/generic_reassign_drop.kama.
-                if (ci != _classes.end() && ci->second.kind == TypeKind::Resource
-                    && !isGenericDotCtorCall(rhs.get())) {
+                if (ci != _classes.end() && (ci->second.kind == TypeKind::Resource || ci->second.destructible)) {
                     checkConstWrite(as->unaryExpression, n->line);
                     std::string lname = lvalueMoveKey(as->unaryExpression);
-                    std::string b = emitExpression(as->unaryExpression);
+                    std::string b = emitPlace(as->unaryExpression);
                     bool ph = _hoistOK; _hoistOK = true;
                     std::string rv = emitExpression(rhs);
                     _hoistOK = ph;
@@ -11808,6 +11897,7 @@ void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
     } else {
         Scope sc; sc.isLoopBoundary = loopBoundary; sc.switchDepth = _switchDepth;
         if (loopBoundary) { sc.exitsNormally = _nextLoopExitsNormally; _nextLoopExitsNormally = true; sc.loopNode = _nextLoopNode; _nextLoopNode = nullptr;
+                           sc.forTail = _nextLoopForTail; _nextLoopForTail = nullptr;
                            sc.rearm.insert(_nextLoopCondMoves.begin(), _nextLoopCondMoves.end());
                            for (auto& cm : _nextLoopCondMoves) sc.condMoved.insert(cm.first); _nextLoopCondMoves.clear(); }
         _scopes.push_back(sc);
@@ -11818,7 +11908,7 @@ void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
         _scopes.back().bodyDiverges = bodyDiverges(stmt);
         indent(depth);
         *_out << "}";
-        popScope();
+        popLoopBody(depth);
     }
 }
 
@@ -11866,14 +11956,11 @@ std::string CEmitter::inlineStatement(SharedStatement stmt)
 
     if (dynamic_cast<ExpressionStatementNode*>(n)) {
         auto e = std::dynamic_pointer_cast<ExpressionNode>(stmt);
-        // A `for` clause is one C expression with no statement after it to drop in, so a value it would discard
-        // cannot be dropped there — refused rather than leaked, as every discarded owning value is dropped.
+        // A discarded value that owns never reaches here: such a clause is lowered as statements (forClauseOwns). A
+        // discarded `Result` is refused, as a statement's is.
         if (isDiscardedResult(e))
             unsupported("a `for` clause would discard the `Result` this call returns — call it in the loop body and "
                         "handle it with `match`, or drop it with `_ = …;`", n);
-        else if (!discardedOwningType(e).empty())
-            unsupported("a `for` clause cannot drop the value this call returns, because it owns memory — call it in "
-                        "the loop body, where the end of the statement drops it", n);
         return discardPlace(e, emitExpression(e));
     }
 
@@ -37528,6 +37615,8 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         } else if (resultTemp && !exprDiverges(a->body.get())) {   // a `panic(…)` arm has no value: emitted as a statement
             emitOwnedValueInto(*resultTemp, _matchTargetCType, a->body, a->line, depth + 2, kMatchArm);   // `case X: give x;`
             emitScopeCleanup(_scopes.back(), depth + 2);   // drop owned sub-expr temps (e.g. concat intermediates)
+        } else if (emitArmStore(a->body, depth + 2)) {   // `case X: s = f();` is the statement it reads as
+            emitScopeCleanup(_scopes.back(), depth + 2);
         } else if (emitDiscardedValue(a->body, depth + 2)) {   // an arm whose value owns: dropped as a statement's is
             emitScopeCleanup(_scopes.back(), depth + 2);
         } else {
@@ -37650,6 +37739,19 @@ std::string CEmitter::emitMatch(MatchNode* m)
     _out = savedOut;
     _hoisted.push_back(buf.str());
     return t;
+}
+
+// A statement `match`'s arm written without braces, `case None: s = f();`, is the assignment statement a braced arm would
+// hold, so it is lowered by `emitStatement`, every store handler with it. Through 0.9.1051 it was lowered as an
+// expression, a bare C store: the place's old value leaked (a `string` as much as an `Optional<string>`), and
+// `s = give t` was refused as "not a bare sub-expression". Its own typed context, as a braced arm's statement has.
+bool CEmitter::emitArmStore(SharedExpression body, int depth)
+{
+    auto st = std::dynamic_pointer_cast<AssignmentNode>(body);
+    if (!st) return false;
+    ScopedStr mt(_matchTargetCType, std::string()), vt(_variantTargetType, std::string());
+    emitStatement(st, depth);
+    return true;
 }
 
 void CEmitter::emitMatchStatement(MatchNode* m, int depth)
@@ -37863,6 +37965,8 @@ void CEmitter::emitMatchPlainEnum(MatchNode* m, const std::string& enumTy, const
         } else if (resultTemp && !exprDiverges(a->body.get())) {   // a `panic(…)` arm has no value: emitted as a statement
             emitOwnedValueInto(*resultTemp, _matchTargetCType, a->body, a->line, depth + 2, kMatchArm);   // `case X: give x;`
             emitScopeCleanup(_scopes.back(), depth + 2);   // drop owned sub-expr temps (e.g. concat intermediates)
+        } else if (emitArmStore(a->body, depth + 2)) {   // `case X: s = f();` is the statement it reads as
+            emitScopeCleanup(_scopes.back(), depth + 2);
         } else if (emitDiscardedValue(a->body, depth + 2)) {   // an arm whose value owns: dropped as a statement's is
             emitScopeCleanup(_scopes.back(), depth + 2);
         } else {

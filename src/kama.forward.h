@@ -23,6 +23,7 @@ class BlockNode;
 class IsolateNode;
 class ScopeNode;
 class ParallelForNode;
+class ForNode;
 class BorrowBindingNode;
 class BorrowNode;
 class AsmNode;

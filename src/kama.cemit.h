@@ -2578,6 +2578,10 @@ private:
                    std::vector<std::map<std::string, MoveState>> breakStates;
                    bool exitsNormally = true, bodyDiverges = false;
                    const ASTNode* loopNode = nullptr;   // the `while`/`do`/`for`/`foreach` this body belongs to (see _loopsBroken)
+                   // A `for` whose update clause is lowered as statements after the body (emitForUpdate): a `continue`
+                   // jumps to `continueLabel` there, carrying its move state for the update to merge.
+                   const ForNode* forTail = nullptr; std::string continueLabel;
+                   std::vector<std::map<std::string, MoveState>> continueStates;
                    // Structured concurrency (M4): a `scope { }` is a task scope. `taskChildren` are the C
                    // names of the `kama_isolate_t` handles `spawn`ed inside it; emitScopeCleanup joins them
                    // ALL before dropping any local (join-before-drop), on every exit path. `borrowedPlaces`
@@ -4372,6 +4376,10 @@ private:
     const ASTNode* _writeTarget = nullptr;                     // the bare local an `=` is storing to — a write, not a read
     bool _nextLoopExitsNormally = true;                        // the loop site says whether its condition can end it
     const ASTNode* _nextLoopNode = nullptr;                     // ...and which loop it is
+    const ForNode* _nextLoopForTail = nullptr;                  // ...and the `for` whose update follows its body
+    void popLoopBody(int depth);                                // popScope, then a `for`'s update after its body
+    void emitForUpdate(const ForNode* f, const Scope& loop, int depth);
+    bool forClauseOwns(SharedStatementList list);               // a `for` clause one C expression cannot hold
     // ...and what its CONDITION moved: the condition runs before every pass, so a value it gives away must be given a
     // new value on every path back to the top, as a move in the body must (the body scope's `rearm`).
     std::map<std::string, int> _nextLoopCondMoves;
@@ -4503,6 +4511,7 @@ private:
     // the end of a statement drops any temporary. Emits the statement and answers true, or answers false
     // and emits nothing (no value, a place, or a value that owns nothing).
     bool        emitDiscardedValue(SharedExpression e, int depth, bool explicitDiscard = false);
+    bool        emitArmStore(SharedExpression body, int depth);   // a brace-less statement arm `case X: s = f();`
     // Is `e` a call whose `Result` a statement throws away, and the `_ = expr;` statement that may.
     bool        isDiscardedResult(SharedExpression e);
     bool        isDiscardTarget(SharedExpression lhs) const;

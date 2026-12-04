@@ -666,7 +666,6 @@ fnptr_name_to_ref	fnptr_name_to_ref.kama:9:4
 fnptr_null_check	fnptr_null_check.kama:4:8
 fnptr_static_receiver_sig	fnptr_static_receiver_sig.kama:11:4
 fnptr_turbofish_plain_fn	fnptr_turbofish_plain_fn.kama:7:4
-for_clause_discards_owning	for_clause_discards_owning.kama:12:29
 for_on_type	for_on_type.kama:1:0
 foreach_char_over_string	foreach_char_over_string.kama:12:4
 foreach_closing_const_receiver	foreach_closing_const_receiver.kama:14:67
