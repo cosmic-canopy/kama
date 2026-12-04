@@ -35,7 +35,21 @@ if command -v "${EMCC:-emcc}" >/dev/null 2>&1; then
     said="$said; the wasm smoke linked"
 fi
 
-wgpu=${KAMA_WGPU_DIR:-$ROOT/third_party/wgpu/$(sh "$ROOT/tools/platform.sh")}   # per platform, as the driver reads it
+# The MSVC ABI's drop sits beside the host's as `<platform>-msvc` (KR-462 decision 9) and links through its DLL's import
+# library. PE has no rpath, so the DLL goes beside the program, as a shipped one's does.
+leaf=$(sh "$ROOT/tools/platform.sh")
+wm=$ROOT/third_party/wgpu/$leaf-msvc
+if [ -z "${KAMA_WGPU_DIR:-}" ] && [ -f "$wm/include/webgpu/webgpu.h" ]; then
+    mkdir -p "$tmp/msvc"
+    "$KAMA" build "$ROOT/tests/webgpu/smoke.kama" --target "${leaf##*-}-windows-msvc" --webgpu -o "$tmp/msvc/smoke.exe" \
+        > "$tmp/log" 2>&1 || fail "the smoke does not build against the MSVC drop"
+    cp "$wm/lib/wgpu_native.dll" "$tmp/msvc/"
+    "$tmp/msvc/smoke.exe" > "$tmp/log" 2>&1 || fail "the msvc smoke exited non-zero"
+    grep -q 'kama webgpu smoke:' "$tmp/log" || fail "the msvc smoke printed nothing it promises"
+    said="$said; the msvc smoke built and ran"
+fi
+
+wgpu=${KAMA_WGPU_DIR:-$ROOT/third_party/wgpu/$leaf}   # per platform, as the driver reads it
 if [ ! -f "$wgpu/include/webgpu/webgpu.h" ]; then
     echo "check-webgpu: PASS ($said; no wgpu-native SDK — builds skipped, tools/fetch-webgpu.sh fetches it)"
     exit 0

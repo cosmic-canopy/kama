@@ -664,14 +664,16 @@ static const std::map<std::string, SrcRange>& builtinDocIndex()
 //
 // The drop is per PLATFORM, like `out/<os>-<arch>/` (the leaf is tools/platform.sh's, passed in by the Makefile): it
 // is a host library, so a macOS archive under one shared `third_party/wgpu/` was what a Linux container build of
-// the same checkout tried to link ("archive has no index").
+// the same checkout tried to link ("archive has no index"). A Windows host holds two, since the import library has to
+// match the toolchain that links it: an MSVC-ABI build reads `<platform>-msvc`, which `WGPU_WINDOWS_ABI=msvc
+// tools/fetch-webgpu.sh` fills (KR-462 decision 9).
 #ifndef KAMA_PLATFORM
 #define KAMA_PLATFORM "unknown"
 #endif
-std::string resolveWgpuDir()
+std::string resolveWgpuDir(bool msvc)
 {
     if (const char* d = getenv("KAMA_WGPU_DIR")) return d;
-    return std::string("third_party/wgpu/") + KAMA_PLATFORM;
+    return std::string("third_party/wgpu/") + KAMA_PLATFORM + (msvc ? "-msvc" : "");
 }
 
 // The native C compiler. A "-bundled" install ships a static zig at
@@ -18578,12 +18580,12 @@ static int kamaMain(int argc, char** argv)
         // rather than a raw "webgpu/webgpu.h not found" from the C compiler.
         std::string wgpuDir;
         if (!wasm && webgpu) {
-            wgpuDir = resolveWgpuDir();
+            wgpuDir = resolveWgpuDir(g_target.isMsvc());
             if (!fileExists(wgpuDir + "/include/webgpu/webgpu.h")) {
                 fprintf(stderr,
                     "kama: native --webgpu needs the wgpu-native SDK, not found at '%s'.\n"
-                    "      Run tools/fetch-webgpu.sh, or set $KAMA_WGPU_DIR to a drop with include/ + lib/.\n",
-                    wgpuDir.c_str());
+                    "      Run %stools/fetch-webgpu.sh, or set $KAMA_WGPU_DIR to a drop with include/ + lib/.\n",
+                    wgpuDir.c_str(), g_target.isMsvc() ? "WGPU_WINDOWS_ABI=msvc " : "");
                 return 2;
             }
         }
@@ -19075,7 +19077,10 @@ static int kamaMain(int argc, char** argv)
         // Native --webgpu: link wgpu-native, with an rpath so the .dylib/.so is found at run time (dev
         // loop — a shipped app would bundle it). The link stays out of the wasm path (emcc port covers it).
         if (!wasm && webgpu && !stopsAtObject) {
-            link << "-L\"" << wgpuDir << "/lib\" -lwgpu_native ";
+            // The shared library, as `ld` takes a `.so`/`.dylib` over the archive beside it. The MSVC drop names its DLL's
+            // import library `wgpu_native.dll.lib` (decision 8's split), and `wgpu_native.lib` there is the static Rust
+            // archive, which needs the system libraries rustc lists for it: linked bare, five of `ntdll`'s were unresolved.
+            link << "-L\"" << wgpuDir << "/lib\" -lwgpu_native" << (g_target.isMsvc() ? ".dll " : " ");
             if (!g_target.isWindows())   // no rpath concept in PE/COFF
                 link << "-Wl,-rpath,\"" << absolutePath(wgpuDir) << "/lib\" ";
         }

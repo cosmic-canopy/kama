@@ -5233,13 +5233,23 @@ Visual Studio Build Tools 2026 (toolset 14.52.37025) and msys2's clang 23.1.3, l
        entry), and neither of the last two on an executable.
      - `expose_shared_check.sh` on a Windows host: a mingw `.exe` exports nothing. With Visual Studio, both libraries are
        built, linked by a kama program and run, and a msvc `.exe` writes no import library.
-4. **Decision 9, prebuilt dependencies.**
-   - Measured: `ABI_MSVC` already validates, since the catalog lists `windows/msvc`. The 2026-09-18 ruling, that a
-     package ships no prebuilt archive (targets.md), stands.
-   - Guard: `check-buildsettings` cases for `link` gated on `ABI_MSVC` and on `["OS_WINDOWS", "ABI_GNU"]`.
-   - targets.md's derived facts name `ABI_<abi>`.
-   - `--webgpu`'s drop is keyed on the host (`resolveWgpuDir`, `tools/fetch-webgpu.sh`): an msvc target reads
-     `<platform>-msvc`, so both flavours sit side by side.
+4. **Decision 9, prebuilt dependencies: built `0.9.1068`.**
+   - `ABI_MSVC` already validated, since the catalog lists `windows/msvc`. The 2026-09-18 ruling, that a package ships
+     no prebuilt archive (targets.md), stands.
+   - Guard: `check-buildsettings` resolves `link` entries gated on `ABI_MSVC` and on `["OS_WINDOWS", "ABI_GNU"]` per
+     triple. targets.md shows the pair, which a DLL's two link names need.
+     - On msvc the entry is `app.dll` (its `app.dll.lib`).
+     - Under GNU ld it is `app`: measured, `-lmod` links a kama `mod.dll` with no import library, and the program
+       runs.
+     - `ABI_GNU` alone holds on glibc Linux too.
+   - `--webgpu`: an msvc build reads the drop at `<platform>-msvc`, which `WGPU_WINDOWS_ABI=msvc tools/fetch-webgpu.sh`
+     fills beside the mingw one. The driver's message names the variable.
+     - wgpu-native's msvc release holds `wgpu_native.dll`, `wgpu_native.dll.lib` (decision 8's split, by its own
+       authors), a 54 MB static `wgpu_native.lib`, and a PDB.
+     - `-lwgpu_native` took the static Rust archive and failed on five of `ntdll`'s symbols. msvc now links
+       `-lwgpu_native.dll`, the DLL, as `ld` takes a `.so`/`.dylib` over its archive elsewhere.
+     - The smoke builds, imports `wgpu_native.dll` and runs. `check-webgpu` does that wherever the msvc drop exists,
+       with the DLL beside the program, since PE has no rpath.
 
 <a id="s5-xbox"></a>
 

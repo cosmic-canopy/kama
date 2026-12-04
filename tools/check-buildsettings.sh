@@ -611,6 +611,25 @@ printf '%s' "$line" | grep -qF -- '-DKR446_SEL' \
 cmdline gein | grep -qF -- '-DKR446_SEL' \
     && ok "...which an active edge's package does add" \
     || bad "an active dependency's select value added no flags"
+# The two Windows ABIs by their facts (KR-462 decision 9): a DLL's import library is `x.dll.lib` to `link.exe` and is
+# found by `-lx` under GNU ld, so a package names each for the ABI that reads it. `ABI_GNU` alone holds for glibc Linux
+# too, so the mingw entry states `OS_WINDOWS` with it. Resolved per triple through the stubbed compiler.
+app gabi <<'JSON'
+{ "name": "gabi", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama", "source": "src",
+  "link": [{ "name": "kr462dll.dll", "compileFor": ["ABI_MSVC"] }, { "name": "kr462dll", "compileFor": ["OS_WINDOWS", "ABI_GNU"] }],
+  "modules": { ".": { "visibility": "internal" } } }
+JSON
+"$KAMA" pkg install "$tmp/gabi/kama.json" >"$tmp/o" 2>"$tmp/e" || { bad "gabi did not install"; cat "$tmp/e" >&2; }
+for spec in "x86_64-windows-msvc -lkr462dll.dll" "x86_64-windows-gnu -lkr462dll" "x86_64-linux-gnu -"; do
+    set -- $spec
+    line=$("$KAMA" build "$tmp/gabi/kama.json" --cc "echo CC:" --target "$1" -o "$tmp/gabi/app_$1" 2>"$tmp/e" || true)
+    got=$(printf '%s' "$line" | tr ' ' '\n' | tr -d '"' | grep -E '^-lkr462' | tr '\n' ' ')
+    if [ "$got" = "${2%-} " ] || { [ "$2" = - ] && [ -z "$got" ]; }; then
+        ok "an ABI-gated \`link\` entry resolves on $1 (${got:-none})"
+    else
+        bad "an ABI-gated \`link\` entry on $1 linked '${got}', not '$2'"; head -3 "$tmp/e" >&2
+    fi
+done
 # Closed like every other manifest object: a key a dependency entry does not take, or a known key of the wrong
 # shape, used to be skipped — `"compileFor"` itself was accepted and ignored before this.
 depkey() {   # depkey <name> <entry JSON> <want> <what>

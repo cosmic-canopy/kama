@@ -782,7 +782,9 @@ bare-metal build reads.)
 
 **`webgpu`** is the `--webgpu` flag as a project property. It is also a *linking* decision, which is the
 class `link` exists for. It is the platform API and nothing more: natively it finds the wgpu-native SDK
-(`tools/fetch-webgpu.sh` puts it in `third_party/wgpu/<os>-<arch>/`, one per platform as `out/` is; or `$KAMA_WGPU_DIR`) and adds its include path, library and rpath; on wasm it selects
+(`tools/fetch-webgpu.sh` puts it in `third_party/wgpu/<os>-<arch>/`, one per platform as `out/` is, and with
+`WGPU_WINDOWS_ABI=msvc` the MSVC ABI's beside it as `<os>-<arch>-msvc/`; or `$KAMA_WGPU_DIR`) and adds its include path,
+its shared library (on the MSVC ABI through the DLL's import library) and an rpath where the platform has one; on wasm it selects
 emscripten's WebGPU port and links as C++ (`-sDEFAULT_TO_CXX`), since the port's releases since Dawn v20260423 are
 C++ inside and refuse a C link; a manifest's `emSettings` may still set it. A window, an event loop or a safe binding is the project's — a platform layer in its own
 `csources`, linked by its manifest, as [examples/webgpu](../examples/webgpu/kama.json) does, or a package.
@@ -1131,6 +1133,11 @@ one gated out takes along the dependencies only it needed. A gated-out dependenc
 lock is the same on every platform), and its modules can still be imported: gate the code that uses them, as
 the code calling a gated `csources` entry is gated. What it would add to the C command line — sources,
 include paths, libraries, flags — stays out.
+
+The two Windows ABIs are facts too, for a library whose name differs by toolchain. A DLL kama built links through
+`app.dll.lib` on the MSVC ABI ([Output kinds](#output-kinds)), while GNU ld links `app.dll` itself by `-lapp`, so a
+package writes `[{ "name": "app.dll", "compileFor": ["ABI_MSVC"] }, { "name": "app", "compileFor": ["OS_WINDOWS",
+"ABI_GNU"] }]`. `ABI_GNU` alone would hold for glibc Linux too.
 
 **So does a build-flag entry**, in `cflags`, `ldflags`, `cxxflags` and `objcflags` alike, wherever the list sits —
 the project, a dependency, a target entry, a `select` value (`0.9.651`):

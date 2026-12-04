@@ -12,8 +12,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-# Per platform, as `out/` is: the SDK is a host library, and one checkout serves a host and a container build.
-DEST="${KAMA_WGPU_DIR:-$ROOT/third_party/wgpu/$(sh "$HERE/platform.sh")}"
+# Per platform, as `out/` is: the SDK is a host library, and one checkout serves a host and a container build. The
+# MSVC flavour sits beside the mingw one as `<platform>-msvc`, where an `x86_64-windows-msvc` build reads it.
+DEST="${KAMA_WGPU_DIR:-$ROOT/third_party/wgpu/$(sh "$HERE/platform.sh")$([ "${WGPU_WINDOWS_ABI:-gnu}" = msvc ] && echo -msvc)}"
 
 os="$(uname -s)"; arch="$(uname -m)"
 case "$os" in
@@ -31,7 +32,8 @@ esac
 # Windows prebuilts come in msvc/gnu flavors, and the choice is not a preference — an import library
 # has to match the toolchain doing the link. kama on Windows is built with mingw-w64 clang under msys2
 # (see the CI job and the Makefile's -static), so `gnu` is the one that links; `msvc` was the default
-# here and produces an archive mingw's linker cannot read. Overridable for anyone building with MSVC.
+# here and produces an archive mingw's linker cannot read. `WGPU_WINDOWS_ABI=msvc` fetches the one an
+# `x86_64-windows-msvc` build links, into its own directory (above).
 if [ "$plat" = windows ]; then
   ASSET="wgpu-${plat}-${cpu}-${WGPU_WINDOWS_ABI:-gnu}-release.zip"
 else
