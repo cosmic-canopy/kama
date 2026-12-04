@@ -14,7 +14,9 @@
 #      instance's bodies again, as before 0.9.1042, makes it fail with over a thousand.
 #   2. registrations <= REG_CEILING and 3. requests <= REQ_CEILING. CEILINGS, with headroom over what 0.9.1043 measured
 #      (470 and 2,022, after templates with one signature share their opaques; 1,058 and 4,528 before), so a new member
-#      of the family passes and a family registered per member again does not.
+#      of the family passes and a family registered per member again does not. Raised at 0.9.1061, when `ViewHalves<T>`
+#      and `ConstViewHalves<T>` joined `std::collections`: 555 and 2,279, and checking this program took 244 ms against
+#      245 without them (median of 15, interleaved), so the counts moved and the time did not.
 #      A legitimate growth of `std::collections` past them raises the ceiling in the same commit, with the new count
 #      in its message.
 set -eu
@@ -24,8 +26,8 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 if [ ! -x "$KAMA" ]; then echo "check-probe-volume: $KAMA not built" >&2; exit 1; fi
 
-REG_CEILING=550
-REQ_CEILING=2350
+REG_CEILING=640
+REQ_CEILING=2600
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
