@@ -1736,6 +1736,8 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
   every route to it.
 - **→ Windows**: the runtime links statically, so the `.exe` is distributable as-is — see
   [Runtime linkage](#runtime-linkage). `WINDOWS` targets the **mingw-w64** ABI (`-gnu`), which zig covers.
+  A bundled install's zig is handed that triple on the host's own build too, so the `.exe` runs on any CPU of its arch:
+  untold, zig builds for the machine it runs on, and on a Zen 5 that is AVX-512, which most x86-64 CPUs lack.
   `<arch>-windows-msvc` is **Visual Studio's** ABI, the one a `.lib` Visual Studio built links against. It derives
   `ABI_MSVC`. kama compiles it with clang over Visual Studio's own toolset and links it with Visual Studio's `link.exe`,
   so it builds on a Windows host with the Build Tools for Visual Studio and their C++ workload. kama finds them as

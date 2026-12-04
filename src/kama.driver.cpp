@@ -18278,11 +18278,17 @@ static int kamaMain(int argc, char** argv)
         }
 
         // (4) Our triple is already Zig's 3-part <arch>-<os>-<abi> form (chosen in part for this), so it
-        // passes straight through to either driver. zig is handed a macOS target's triple on the host's arch too: it
-        // reads no MACOSX_DEPLOYMENT_TARGET and, untold, stamps the running macOS (`minos 26.7.3`) and tunes for this
-        // Mac's CPU, where Apple's clang reads the variable and builds for every Apple Silicon Mac (KR-455).
+        // passes straight through to either driver. zig untold builds for the machine it runs on, its CPU included,
+        // so a same-host build hands it the triple too, and the CPU is the triple's baseline:
+        //   * macOS: zig reads no MACOSX_DEPLOYMENT_TARGET and, untold, stamps the running macOS (`minos 26.7.3`) and
+        //     tunes for this Mac's CPU, where Apple's clang reads the variable and builds for every Apple Silicon Mac
+        //     (KR-455).
+        //   * Windows: untold, on a Zen 5 it defines the whole AVX-512 family and a loop came out in `zmm` registers,
+        //     which no CPU without AVX-512 runs; the triple changes nothing else (`_WIN32_WINNT` and the UCRT are the
+        //     same), as msys2's clang builds for the baseline already.
+        //   * Linux is not handed it yet: there the triple also moves the glibc floor (KR-466).
         std::string crossFlags;   // appended right after the compiler name
-        if ((crossing || (g_target.isMacOS() && isZig(compiler))) && takesTargetFlag(compiler))
+        if ((crossing || ((g_target.isMacOS() || g_target.isWindows()) && isZig(compiler))) && takesTargetFlag(compiler))
             crossFlags = " -target " + g_target.ccTriple(isZig(compiler), g_target.isMacOS() ? macosMinimum() : std::string());
         if (!iosSdk.empty()) crossFlags += " -isysroot \"" + iosSdk + "\"";
         if (!msvcTools.empty()) crossFlags += " -Xmicrosoft-visualc-tools-root \"" + msvcTools + "\"";

@@ -530,12 +530,18 @@ if ! printf '%s' "$zigline" | grep -qF -- "-target $CROSS_WINDOWS"; then
     why zig
     exit 1
 fi
-# A same-host build is left alone, but for one: on a Mac zig is handed the macOS it stamps (KR-455), since it reads no
-# MACOSX_DEPLOYMENT_TARGET and, untold, stamps the running macOS and tunes for this Mac's CPU (check-macos-minos.sh).
+# A same-host zig build is handed its triple on macOS and Windows: untold, zig tunes for the machine it runs on (on a
+# Zen 5, AVX-512), and on a Mac it also stamps the running macOS, since it reads no MACOSX_DEPLOYMENT_TARGET (KR-455,
+# check-macos-minos.sh). Linux is left alone until its half of KR-466, where the triple also moves the glibc floor.
 hostline=$(tryline zighost build "$FIXTURE" --cc "echo zig cc" -o "$tmp/z2")
-if [ "$(uname -s)" = Darwin ]; then
-    if ! printf '%s' "$hostline" | grep -qE -- "-target [a-z0-9_]+-macos\.[0-9.]+-none( |$)"; then
-        echo "check-target: FAIL — a same-host zig build on macOS was not handed the macOS it stamps (<arch>-macos.<version>-none)" >&2
+case "$(uname -s)" in
+    Darwin) hostwant="-target [a-z0-9_]+-macos\.[0-9.]+-none( |$)"; hostwhat="the macOS it stamps (<arch>-macos.<version>-none)" ;;
+    MINGW*|MSYS*|CYGWIN*) hostwant="-target [a-z0-9_]+-windows-gnu( |$)"; hostwhat="its triple (<arch>-windows-gnu), so it builds for the baseline CPU" ;;
+    *) hostwant= ;;
+esac
+if [ -n "$hostwant" ]; then
+    if ! printf '%s' "$hostline" | grep -qE -- "$hostwant"; then
+        echo "check-target: FAIL — a same-host zig build was not handed $hostwhat" >&2
         why zighost
         exit 1
     fi
