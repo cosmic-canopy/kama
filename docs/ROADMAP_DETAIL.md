@@ -681,7 +681,24 @@ outside `[A-Za-z0-9_]` to `_`. Since `0.9.829`, a name kama joins with `__` may 
 every stem with a non-ASCII character is refused:
 - `kama build 日本語.kama`: "the file name `_________` starts with `_` … rename the file". The message names the folded
   stem, not the file, and blames a `_` the author never wrote.
-- `café.kama` folds to `caf__`, which ends with `_`.
+- `café.kama` folds to `caf__`, which ends with `_`, and the refusal prints it as "the file name `caf::` ends with `_`"
+  (measured `0.9.1068`): the message goes through the display demangler, which reads the folded `__` as `::`. So it is
+  wrong twice.
+
+**The neighbours are guarded (measured 2026-12-05, `0.9.1068`).** Only a source file's stem goes unguarded:
+- Two files in one module whose ASCII stems fold to one (`my-app.kama`, `my_app.kama`) are refused by name:
+  they "would both generate 'fold__my_app.c'".
+- A module directory that is not ASCII (`src/データ/`) is refused clearly: "`データ` is not a legal kama identifier, so
+  it cannot be a segment of a module name — give that node a `name`".
+
+The stem has three readers:
+- `privateScopeFor` folds it.
+- `checkDeclaredNames` refuses the joined name.
+- `hostQualified` prefixes a host header's names with it.
+
+`demangleForDisplay` reads a registry of minted scopes, not a pattern, so a C spelling need not be readable to be
+displayed. Prior art for the brief: Swift's private discriminator (a hash of the file name), Rust's v0 mangling
+(Punycode identifiers), Zig's file-as-struct names, and C11's UTF-8 identifiers.
 
 The driver still documents `kama build 日本語.kama` as the case its non-ASCII output path exists for (the stand-in link,
 `kama.driver.cpp`), and `tools/check-compiler-path.sh` covers a non-ASCII directory and output name, never a source
