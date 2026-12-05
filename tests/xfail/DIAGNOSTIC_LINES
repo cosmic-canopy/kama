@@ -67,6 +67,12 @@ arg_order_give_first	arg_order_give_first.kama:8:39
 arg_str_bare	arg_str_bare.kama:3:54
 arg_unknown	arg_unknown.kama:3:37
 arith_unbounded	arith_unbounded.kama:4:28
+array_literal_comptime_out_of_range	array_literal_comptime_out_of_range.kama:3:36
+array_literal_element_conversion	array_literal_element_conversion.kama:5:31
+array_literal_element_kind	array_literal_element_kind.kama:4:31
+array_literal_element_out_of_range	array_literal_element_out_of_range.kama:4:31
+array_literal_fill_out_of_range	array_literal_fill_out_of_range.kama:4:4
+array_literal_nested_out_of_range	array_literal_nested_out_of_range.kama:3:39
 as_downcast_uncopyable	as_downcast_uncopyable.kama:11:23 as_downcast_uncopyable.kama:11:86
 asm_outside_unsafe	asm_outside_unsafe.kama:4:4
 asset_select_both	-

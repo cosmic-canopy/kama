@@ -1,0 +1,6 @@
+// An array literal's element is typed by the element type, and one that does not fit it is refused as `uint8 x = 300`
+// is. Through 0.9.1068 the elements were judged by nothing: this passed `kama check` and the array held 44.
+fn uint8 main() {
+    InlineArray<uint8>#(2) m = [300, 1];
+    return m[0];
+}

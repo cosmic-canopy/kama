@@ -22139,6 +22139,17 @@ std::string CEmitter::emitArrayLiteral(ArrayLiteralNode* al, const std::string* 
     // (`Fixed<Fixed<int32,2>,2> = [[1,2],[3,4]]`) resolves each inner `[…]` to the element Fixed.
     std::string elemCType = _collections[ty].elemCType;
     ScopedStr _tm(_matchTargetCType, elemCType), _tv(_variantTargetType, elemCType);
+    // Each element is a hand-off into the element type, judged as an argument is: its literals take that type
+    // (`[4611686018427387904]` into `int64`), one that does not fit is refused (`[300]` into `uint8` stored 44),
+    // and nothing converts implicitly (`[v]` with `v` an `int64`, `["x"]`, into `int32`). Judged on the unwrapped
+    // value, ahead of its emission, which a wide literal's own rule (5b-B) reads.
+    auto judgeElement = [&](const SharedExpression& el) {
+        SharedExpression v = el;
+        if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+        const int line = v && v->line ? v->line : al->line;
+        if (!isInterface(elemCType)) rejectValueKindMismatch(elemCType, v, "an element", line);
+        else rejectContractNonConformance(elemCType, v, "an element", line);
+    };
     if (al->elements) {
         size_t count = al->elements->size();
         if ((int64_t)count != n) {
@@ -22155,7 +22166,7 @@ std::string CEmitter::emitArrayLiteral(ArrayLiteralNode* al, const std::string* 
         const bool owning = !isSimd && isOwningFixed(ty);
         for (size_t i = 0; i < al->elements->size(); ++i) {
             const SharedExpression& el = (*al->elements)[i];
-            if (isLiteralExpr(el.get())) claimFloatLiterals(el, elemCType, "an element", false, al->line);
+            judgeElement(el);
             s += (i ? ", " : " ") + (owning ? arrayElemHandoff(el, elemCType, al->line) : emitOperandByValue(el));
         }
         s += isSimd ? " }" : " } }";
@@ -22174,7 +22185,7 @@ std::string CEmitter::emitArrayLiteral(ArrayLiteralNode* al, const std::string* 
     }
     // `[v; N]` on a lane batch IS a splat — the same literal, and the operation every SIMD API names
     // separately. One spelling covers both because they mean the same thing: N copies of one value.
-    if (isLiteralExpr(al->fillValue.get())) claimFloatLiterals(al->fillValue, elemCType, "an element", false, al->line);
+    judgeElement(al->fillValue);
     // An owning element is COPIED into every place, never blitted: `[s; 3]` over a `string` made three owners of one
     // buffer. The value is read where it lies (a named one stays live) or built once into a temporary the scope
     // drops, and each element is its own deep copy — so the element has to copy.

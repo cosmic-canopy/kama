@@ -1,0 +1,37 @@
+// An array literal's element crosses into the element type, as a local's initializer crosses into the local's type:
+// its unsuffixed literals take that type, at every position the literal can stand. Through 0.9.1068 the elements
+// were judged by nothing, so `[4611686018427387904]` into `int64` elements was refused as too wide for `int32`
+// (the width of a literal nothing types), and `[300, 1]` into `uint8` elements stored 44
+// (xfail/array_literal_element_out_of_range).
+type value Table {
+    public InlineArray<int64>#(2) big = [4611686018427387904, -4611686018427387904];   // a field initializer
+    public ctor make() { }
+}
+
+fn int64 first(InlineArray<int64>#(2) xs) { return xs[0]; }
+fn InlineArray<uint64>#(1) top() { return [18446744073709551615]; }   // a `return`
+
+fn uint8 main() {
+    InlineArray<int64>#(2) a = [4611686018427387904, 1];                 // a local
+    int64 b = first(xs: [4611686018427387904, 2]);                        // an argument
+    InlineArray<int64>#(2) c = [0; (2)];
+    c = [4611686018427387904, 3];                                         // a reassignment
+    InlineArray<int64>#(2) d = [4611686018427387904; (2)];                // a fill
+    InlineArray<InlineArray<int64>#(1)>#(1) e = [[4611686018427387904]]; // a nested literal
+    comptime InlineArray<int64>#(1) f = [4611686018427387904];           // a compile-time local
+    InlineArray<int8>#(2) g = [-128, 127];                                // the boundaries still fit
+    InlineArray<uint8>#(2) h = [255, 0];
+    Table t = Table.make();
+    const int64 q = 4611686018427387904i64;
+    uint8 fails = 0;
+    if (a[0] != q || a[1] != 1i64) { fails = fails + 1; }
+    if (b != q) { fails = fails + 1; }
+    if (c[0] != q || c[1] != 3i64) { fails = fails + 1; }
+    if (d[0] != q || d[1] != q) { fails = fails + 1; }
+    if (e[0][0] != q) { fails = fails + 1; }
+    if (f[0] != q) { fails = fails + 1; }
+    if (top()[0] != 18446744073709551615ui64) { fails = fails + 1; }
+    if (g[0] != -128i8 || g[1] != 127i8 || h[0] != 255ui8 || h[1] != 0ui8) { fails = fails + 1; }
+    if (t.big[0] != q || t.big[1] != -q) { fails = fails + 1; }
+    return fails == 0 ? 42 : fails;
+}

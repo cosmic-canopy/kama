@@ -1,0 +1,6 @@
+// A fill `[v; N]` copies `v` into every element, so `v` is typed by the element type and must fit it: 200 is no
+// `int8`. Through 0.9.1068 this passed `kama check` and every element held -56.
+fn uint8 main() {
+    InlineArray<int8>#(2) m = [200; (2)];
+    return cast<uint8>(m[0]);
+}

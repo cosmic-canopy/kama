@@ -1,0 +1,6 @@
+// An element of another kind is refused by the kind rule every hand-off answers to. Through 0.9.1068 a `string`
+// element of an `int32` array passed `kama check` and reached clang.
+fn uint8 main() {
+    InlineArray<int32>#(1) m = ["x"];
+    return cast<uint8>(m[0]);
+}

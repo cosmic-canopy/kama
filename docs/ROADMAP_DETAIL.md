@@ -671,26 +671,6 @@ language-completeness residual is **closed**; what remains here is genuinely lat
   on `0.9.542`: a member depending on `audio`, which path-depends on `voice` (C sources included), builds without
   naming `voice`. A consumer that imports `voice` itself must declare it.
 
-<a id="s2-array-literal-element"></a>
-
-### An array literal's elements are not judged by their element type (KR-467)
-
-Reported 2026-12-03 by an audio library on kama, as a false refusal; reproduced on `0.9.1063`, where probing found the
-wrong answer beside it (`.scratch/peer23/lit/`). A literal is typed by its destination, and an element's destination is
-the array's element type, but the elements of `[…]` are judged as if nothing said which width to use:
-
-- **A wrong answer.** `InlineArray<uint8>#(2) m = [300, 1]` passes `kama check`; the C stores 44 (clang warns, kama does
-  not), and `InlineArray<int8>#(1) n = [200]` stores −56. `uint8 x = 300` is refused, "that is not a conversion but a
-  different number" (`rejectConstOutOfRange`).
-- **A false refusal.** `InlineArray<int64>#(2) m = [4611686018427387904, 1]` is refused, "does not fit `int32`, the
-  width of an unsuffixed literal", where `int64 x = 4611686018427387904` compiles. The same at every destination
-  probed: an argument, a `return`, a reassignment, `[v; N]`, a nested `[[v]]`; `uint64`'s `[18446744073709551615]` too.
-  A suffix (`…i64`) is the workaround.
-
-Present on `0.9.940`, `0.9.1026`, `0.9.1045` and `0.9.1063`. The fix: each element takes the element type as its
-destination, through the same range check and literal typing a local's initializer gets, nested literals and `[v; N]`
-included. A fixture for both halves at each destination, and an xfail for the out-of-range element.
-
 <a id="s2-bound-member-param-scope"></a>
 
 ### An imported contract member's parameter type is resolved in the caller's file (KR-468)

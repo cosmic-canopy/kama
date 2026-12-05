@@ -1,0 +1,7 @@
+// An element is a hand-off into the element type, and kama has no implicit numeric conversion there either: an
+// `int64` is not an `int32` element, as `int32 w = v;` is refused. Through 0.9.1068 it passed `kama check`.
+fn uint8 main() {
+    int64 v = 1;
+    InlineArray<int32>#(1) m = [v];
+    return cast<uint8>(m[0]);
+}

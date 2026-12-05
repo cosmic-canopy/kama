@@ -1,0 +1,4 @@
+// A compile-time array's elements answer to the same rule as a run-time array's (KR-102): one value that does not
+// fit its element type is refused, where through 0.9.1068 it was baked as its low bits.
+comptime InlineArray<uint8>#(2) T = [1, 300];
+fn uint8 main() { return T[1]; }

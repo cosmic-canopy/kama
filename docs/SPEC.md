@@ -2343,6 +2343,12 @@ are all conversions. What is **not** a conversion, and needs no cast:
 A **named** constant is not a literal: `comptime int32 N = 5;` states a type, so `int8 x = N;` wants a <!-- test: literal_destinations -->
 cast. A constant that does not *fit* its destination is rejected for that instead (`int8 a = 300;`). <!-- xfail: lit_oob_local, lit_oob_constref_argument -->
 
+**An array literal's element is such a crossing too, into the element type** — written out or a fill, nested, at <!-- test: array_literal_element_type -->
+compile time as at run time. So `[4611686018427387904, 1]` builds an `InlineArray<int64>`, and `[300, 1]` is no
+`InlineArray<uint8>`, as `uint8 x = 300;` is no `uint8`; an `int64` local is no `int32` element. Through `0.9.1068` <!-- xfail: array_literal_element_out_of_range, array_literal_fill_out_of_range, array_literal_nested_out_of_range, array_literal_comptime_out_of_range -->
+the elements were judged by nothing: `[300, 1]` built and held 44, and the wide literal was refused as too wide for <!-- xfail: array_literal_element_conversion, array_literal_element_kind -->
+`int32`.
+
 **A float literal is typed the same way.** Beside a `float32` — an operand, a ternary's other arm, a destination, <!-- test: float32_literal_typed -->
 a `cast<float32>` — an unsuffixed `0.319` *is* a `float32`, so `x == 0.319` compares two `float32`s and `x * 0.1`
 is `float32` arithmetic, exactly as `x == 0.319f32` and `x * 0.1f32` are. Its value is the decimal rounded once, to
