@@ -1,0 +1,44 @@
+// A method on an element of a raw pointer finds its receiver wherever the pointer came from: a local, a call, a
+// method, a `const` pointer, a computed index (KR-469). Through 0.9.1070 a pointer a CALL returned left its
+// element untyped: `pointerTo(p: p)[0].get()` was refused, "cannot resolve the receiver of `get`", while the same
+// call through a local compiled; and a bounded `T`'s method on any raw pointer's element (`p[0].abs()` under
+// `T: Real<T>`) was refused the same way, through a local pointer too.
+import { std::math::Real };
+
+type value Gain {
+    public int32 level = 0;
+    public ctor make(int32 level) { this.level = level; }
+    public const fn int32 get() { return this.level; }
+}
+
+type value Bank {
+    UnsafePtr<Gain> gains;
+    public unsafe ctor make(UnsafePtr<Gain> gains) { this.gains = gains; }
+    public unsafe fn UnsafePtr<Gain> all() { return this.gains; }
+}
+
+unsafe fn UnsafePtr<Gain> pointerTo(UnsafePtr<Gain> p) { return p; }
+unsafe fn UnsafeConstPtr<Gain> readOnly(UnsafePtr<Gain> p) { return p; }
+unsafe fn UnsafePtr<T> same<T>(UnsafePtr<T> p) { return p; }
+
+// The primitive half, reachable through a bound: a sample buffer's element is a `T`.
+unsafe fn T firstMagnitude<T: Real<T>>(UnsafePtr<T> samples) { return samples[0].abs(); }
+unsafe fn T secondMagnitude<T: Real<T>>(UnsafePtr<T> samples) { return same(p: samples)[1].abs(); }
+
+unsafe fn int32 run() {
+    InlineArray<Gain>#(2) gains = [Gain.make(level: 3), Gain.make(level: 4)];
+    UnsafePtr<Gain> p = addr(of: gains[0]);
+    int32 i = 1;
+    Bank bank = Bank.make(gains: p);
+    int32 sum = pointerTo(p: p)[0].get()          // 3: a call's pointer
+              + pointerTo(p: p)[i].get()          // 4: a computed index
+              + readOnly(p: p)[1].get()           // 4: a `const` pointer, a `const fn`
+              + bank.all()[0].get()               // 3: a method's pointer
+              + pointerTo(p: p)[1].level;         // 4: a field, as before
+    InlineArray<float64>#(2) samples = [-2.5, -1.5];
+    UnsafePtr<float64> s = addr(of: samples[0]);
+    float64 m = firstMagnitude(samples: s) + secondMagnitude(samples: s);   // 2.5 + 1.5
+    return m == 4.0 ? sum : 0;
+}
+
+fn uint8 main() { return cast<uint8>(run()); }   // 18

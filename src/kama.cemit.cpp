@@ -29935,6 +29935,14 @@ std::string CEmitter::ptrElemType(SharedExpression e)
 // element.
 std::string CEmitter::rawPtrIndexPointee(SharedExpression e)
 {
+    const std::string ct = rawPtrIndexElem(e);
+    return _classes.count(ct) ? ct : "";
+}
+
+// The same element's C type whatever it is — a class or a scalar — and whatever made the pointer: a call's or a
+// method's result as much as a name (`pointerTo(p: p)[0]`, KR-469). "" when the base is no typed raw pointer.
+std::string CEmitter::rawPtrIndexElem(SharedExpression e)
+{
     auto* ea = dynamic_cast<ElementAccessNode*>(e.get());
     if (!ea) return "";
     SharedExpression recv = ea->expression ? ea->expression
@@ -29945,7 +29953,7 @@ std::string CEmitter::rawPtrIndexPointee(SharedExpression e)
     while (!ct.empty() && ct.back() == ' ') ct.pop_back();
     const std::string cq = " const";
     if (ct.size() > cq.size() && ct.compare(ct.size() - cq.size(), cq.size(), cq) == 0) ct.erase(ct.size() - cq.size());
-    return _classes.count(ct) ? ct : "";
+    return ct == "void" ? std::string() : ct;
 }
 
 // The POINTEE C type of an expression whose own type is a raw `UnsafePtr<T>` — "" if it is not one.
@@ -48768,6 +48776,13 @@ std::string CEmitter::receiverClass(SharedExpression e)
             const std::string r = receiverClass(ma->expression);
             if (!r.empty()) return memberFieldClass(r, ma);
         }
+    // ...and an element of a raw pointer no NAME holds: a call's or a method's result (`pointerTo(p: p)[0].get()`,
+    // `bank.all()[0].get()`), which nothing above types, so the call could not find its method and a field read off
+    // it was spelled blind, an unknown field included (KR-469).
+    if (dynamic_cast<ElementAccessNode*>(e.get())) {
+        const std::string rp = rawPtrIndexPointee(e);
+        if (!rp.empty()) return rp;
+    }
     // `X.f[i]` where `f` is a raw pointer FIELD: its element is the pointee, whatever types `X` — so a second hop,
     // `c[0].world[0].step()` with `world: UnsafePtr<World>`, reaches `World` through the class of `c[0]` (KR-138).
     // ptrElemType answers only `this.f[i]`, from the class being emitted.
@@ -50597,6 +50612,7 @@ std::string CEmitter::receiverScalarCType(SharedExpression e)
         // an element's method — and why the hop then collides with the rule that a `ref` parameter may not
         // name a smart pointer, gating serde for `DynamicArray<Owned<X>>`/`<Shared<X>>`.
         std::string et = indexElemTypeRaw(e);
+        if (et.empty()) et = rawPtrIndexElem(e);   // an element of a raw pointer, a named one or a call's (KR-469)
         return isClass(et) ? std::string() : et;   // a class element is exprClass's job, not this one
     }
     // ...and a CALL's result: `plain(x: 4).toString()`, `sin(x: t).abs()`. A scalar receiver is passed by value,

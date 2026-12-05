@@ -4360,7 +4360,9 @@ A method is reached the same way: `p[0].get()`, and `p.get()` is refused with th
 and `nd[i] = od[i]` is a bitwise relocate — which is exactly what a collection's own buffer needs, and why
 the emitter does not resolve a class for a raw element in a **store**. A **method call** on a raw element
 (`p[0].m()`) is not a store: it borrows the element in place, so it resolves, through a local pointer as <!-- test: unsafe_ptr_elem_method -->
-through a field one or a module `static` one. Nor is a **member** of the element (`p[0].x`, `p[0].inner.x`): <!-- test: raw_elem_pointee -->
+through a field one, a module `static` one, or one a call or a method returns (`pointerTo(p: p)[0].get()`), and a <!-- test: raw_ptr_element_receiver -->
+bounded `T`'s method on a `T` element (`samples[0].abs()` under `T: Real<T>`) the same. Nor is a **member** of the <!-- test: raw_elem_pointee -->
+element (`p[0].x`, `p[0].inner.x`), and one the pointee does not have is refused, a call's pointer too: <!-- xfail: raw_ptr_call_element_unknown_field -->
 it names the pointee's field, spelled the way the pointee's type spells it — a `type extern value`'s fields
 are the header's — and private to that type as it is anywhere else. What stays <!-- xfail: raw_elem_private_field -->
 refused is a **`drop`** of the element: it takes the POINTER, not the element — `drop(ptr: p)` destroys `*p` and <!-- test: drop_raw_pointee -->

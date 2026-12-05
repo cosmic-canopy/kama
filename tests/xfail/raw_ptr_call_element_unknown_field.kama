@@ -1,0 +1,13 @@
+// An element of a pointer a call returns has its pointee's type, so a field the type does not have is refused here.
+// Through 0.9.1070 nothing typed it: `pointerTo(p: p)[0].gain` passed `kama check` and failed in the C compiler.
+type value Gain {
+    public int32 level = 0;
+    public ctor make(int32 level) { this.level = level; }
+}
+unsafe fn UnsafePtr<Gain> pointerTo(UnsafePtr<Gain> p) { return p; }
+unsafe fn int32 run() {
+    Gain g = Gain.make(level: 3);
+    UnsafePtr<Gain> p = addr(of: g);
+    return pointerTo(p: p)[0].gain;
+}
+fn uint8 main() { return cast<uint8>(run()); }

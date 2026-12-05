@@ -671,22 +671,6 @@ language-completeness residual is **closed**; what remains here is genuinely lat
   on `0.9.542`: a member depending on `audio`, which path-depends on `voice` (C sources included), builds without
   naming `voice`. A consumer that imports `voice` itself must declare it.
 
-<a id="s2-indexed-call-receiver"></a>
-
-### A method on an element of a call's raw-pointer result cannot resolve its receiver (KR-469)
-
-Reported 2026-12-03 by an audio library on kama; reproduced on `0.9.940` through `0.9.1063` (`.scratch/peer23/idx/`).
-With `unsafe fn UnsafePtr<V> pointerTo(UnsafePtr<V> p)` and `V` a value type with `const fn int32 get()`:
-
-- `pointerTo(p: p)[0].get()` is refused, "cannot resolve the receiver of `get` — its type is not known here", and so is
-  `pointerTo(p: p)[0].abs()` over `UnsafePtr<int32>`;
-- `UnsafePtr<V> q = pointerTo(p: p); q[0].get()` compiles, `pointerTo(p: p)[0].x` compiles, `V v = pointerTo(p: p)[0]`
-  compiles, and an `InlineArray<V>` a call returns indexes and calls (`arr()[0].get()`).
-
-So the receiver typing of a method call handles an index over a call's array and a field read over a call's pointer, but
-not a method over a call's pointer. Fixture: the method and the primitive method on an element of a call's
-`UnsafePtr<T>`, beside the shapes that already compile.
-
 <a id="s2-nonascii-file-name"></a>
 
 ### A source file whose name is not ASCII cannot be built (KR-473)

@@ -1,0 +1,8 @@
+// A primitive's contract method is reached through a bound or a contract value, and an element of a raw pointer is
+// told so as a local of its type is. Through 0.9.1070 it was told only that its receiver could not be resolved.
+unsafe fn uint64 run() {
+    int32 f = 2;
+    UnsafePtr<int32> q = addr(of: f);
+    return q[0].hash();
+}
+fn uint8 main() { return cast<uint8>(run() & 1ui64); }
