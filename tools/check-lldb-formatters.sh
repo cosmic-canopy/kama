@@ -15,8 +15,9 @@
 #   * a summary REPLACES a value's children unless it is added with `-e`, so `len=2` with no elements
 #     under it was strictly worse than the raw struct it replaced.
 #
-# ⚠️ Skips where there is no debugger. ROADMAP_DETAIL §10 records that the Windows box has no lldb, and
-# a guard that cannot run must say so rather than pass silently.
+# ⚠️ Skips where there is no debugger that runs Python, and says so, as a guard that cannot run must rather than
+# pass silently. msys2's lldb (23.1.3) is built without it: it sets breakpoints, and `command script import` answers
+# "This script interpreter does not support importing modules", so the formatters cannot load there at all.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -25,6 +26,11 @@ if [ ! -x "$KAMA" ]; then echo "check-lldb-formatters: $KAMA not built" >&2; exi
 
 if ! command -v lldb >/dev/null 2>&1; then
     echo "check-lldb-formatters: SKIP (no lldb on this host)"
+    exit 0
+fi
+# Only an lldb that SAYS so is skipped; any other runs the guard, so a misjudged one fails here rather than skipping.
+if lldb -b -o 'script print(6*7)' 2>&1 | grep -qF 'built without scripting language support'; then
+    echo "check-lldb-formatters: SKIP (this host's lldb was built without Python, which the formatters are written in)"
     exit 0
 fi
 

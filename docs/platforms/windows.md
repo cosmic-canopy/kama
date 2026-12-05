@@ -224,6 +224,10 @@ Worth knowing before debugging, because each of these produced a confident wrong
   as a broken install. The failure names the program the OS resolved (`kama: clang
   (C:/…/emsdk/upstream/bin/clang.exe) failed (exit 1)`, since `0.9.811`). Put emsdk after msys2 on `PATH`,
   or name the compiler with `--cc`.
+- **msys2's `lldb` has no Python.** `pacman -S mingw-w64-ucrt-x86_64-lldb` (23.1.3) is built without scripting: it
+  stops on a `.kama` line of a debug build on either ABI, but `kama demangle --lldb-init`'s module cannot load in it
+  ("This script interpreter does not support importing modules"), so values show as their C lowering.
+  `check-lldb-formatters` skips such an lldb by that message, and `check-debug-info` uses it for breakpoints.
 - **`long` is 32-bit** (LLP64). `strtol` silently saturates above `INT32_MAX`; use `strtoll`.
 - **Every path handed to the OS is converted, and the conversion lives on the STACK** (`kama__wpathbuf`
   in `include/kama_os.h` — a `wchar_t[32776]`, 64 KB, one per fs wrapper and two in `kama_rename`). POSIX
