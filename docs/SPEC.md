@@ -1094,6 +1094,8 @@ Optional<Owned<Shape, BumpAllocator>> s = try new(allocator: arena.handle()) Cir
 
 When the box has no room the constructor never runs (as in C++, where a null allocation evaluates no initializer),
 and a local `give`n to it is dropped there, since nothing else holds it. <!-- test: try_new_given_arg -->
+So is a value `try new give v` boxes: the answer is `None`, and `v` is dropped there (Rust's `Box::try_new_in` the
+same). <!-- test: new_value_allocator -->
 Nor does its argument list: an argument built inline, `Big.make(t: Tok.make(id: 1))`, is made only once the box is
 drawn, so a box with no room makes no `Tok`, and one bound to a `const ref` parameter is dropped with the statement. <!-- test: try_new_inline_arg -->
 `try new` covers the box, and the box is one allocation: a `Shared`'s counts share its object's block (*Smart pointers*), <!-- test: try_new_shared_arena -->
@@ -1431,6 +1433,24 @@ fn uint8 main() {
     return 0;
 }
 ```
+
+**A value already made is boxed with `new give v` or `new copy v`** — moved in, or copied — where a constructor's <!-- test: new_value_global, new_value_allocator -->
+result would be, with the placement list and under `try` as the constructor form is:
+
+```kama fragment
+Owned<Device, Mem> d = new(allocator: m) give device;      // any `D: Device`, in the program's memory
+Optional<Owned<Device, Mem>> t = try new(allocator: m) give device;
+Owned<Point> p = new copy origin;                          // a plain value is boxed as a copy
+```
+
+It fills every box the constructor form fills: a handle over the value's own type or over a contract it implements, an
+`Owned` or a `Shared` (one block with its counts), on the global heap or from an allocator; a primitive or a `string`
+into a contract handle as where it is handed. A plain value is copied in (`new give p` is refused for `new copy p`), a <!-- xfail: new_value_plain_give, new_value_not_copyable, new_value_wrong_element -->
+move-only one moved (its source is then gone, as after any `give`), and a field is not given out of its owner here <!-- xfail: new_value_use_after_move, new_value_give_field -->
+either. The marker is what tells a value from a type, so a call's result is bound to a local first:
+`new(allocator: m) makeDevice()` reads as the constructor form. Rust writes `Box::new_in(v, a)`, C++
+`std::allocate_shared<T>(a, std::move(v))`, Odin `new_clone(v, allocator)`; through `0.9.1072` kama had no spelling
+for it, and a library holding any implementation of its contract in a program's allocator did it in an `unsafe fn`.
 
 The allocator must be spelled on the box type (`Owned<T, A>` / `Shared<T, A>`, explicit over implicit — a
 `new(allocator: BumpAllocator)` into a box spelled `Shared<T>` is a compile error). Any `A` but `GlobalAllocator` <!-- xfail: new_alloc_shared -->
@@ -5771,13 +5791,15 @@ the mistake, the receiver of a method call included ("cannot tell which `Tag` to
 (and `new Geo::Point()` for a payload-less one). <!-- test: new_enum_variant --> A value is never converted into
 a heap handle over its own type: `Shared<Pt> p = Pt.make(x: 1)` and `Shared<Geo> g = Geo::Circle(r: 4)` are
 compile errors that name `new`, in every position a handle is bound, a named value handed with `give` included <!-- xfail: heap_handle_bare_value, heap_handle_give_value_init, heap_handle_give_value_init_shared -->
-(`Owned<Probe> o = give p;`, which through `0.9.1071` reached clang as a local's initializer).
+(`Owned<Probe> o = give p;`, which through `0.9.1071` reached clang as a local's initializer). A value already made is
+boxed with `new give p`, or `new copy p` for a plain value (*Allocator-aware `new`*).
 (Boxing a value into a handle over a **contract** — `Owned<Hashable> h = 20`, `Owned<Error> e = ParseError.of(at: 3)`
 — is a different operation, and legal: the value moves onto the heap, or is copied there, as any by-value hand-off
 moves or copies it, and the handle drops it. It happens wherever a handle is bound — a local, an assignment, a
 `return`, a `match` or `?:` arm, a field initializer, an argument, a variant payload. <!-- test: into_handle_every_position -->
 A `?:` arm may not move a named value into the box, as no arm may move one. <!-- xfail: into_handle_ternary_move -->
-A handle with its own allocator is filled with `new(allocator: …)` instead, since a value boxed in place comes from the
+A handle with its own allocator is filled with `new(allocator: …)` instead — `new(allocator: a) give v` for a value already
+made, <!-- xfail: new_value_bare_stateful --> since a value boxed in place comes from the
 global heap. <!-- xfail: into_handle_arena_box -->)
 
 A type that owns a heap resource (a collection, an `Owned`/`Shared`/`Weak`, or another `resource`) is

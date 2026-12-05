@@ -1208,9 +1208,15 @@ module.exports = grammar({
           'new',
           // `new(allocator: a) T(...)` — placement.
           optional(field('placement', $.argument_list)),
-          field('type', choice($._type, $.turbofish_name)),
-          optional(seq('.', field('constructor', $.identifier))),
-          field('arguments', $.argument_list),
+          choice(
+            seq(
+              field('type', choice($._type, $.turbofish_name)),
+              optional(seq('.', field('constructor', $.identifier))),
+              field('arguments', $.argument_list),
+            ),
+            // `new give v` / `new copy v` — a value already made, boxed.
+            field('value', $.handoff_expression),
+          ),
         ),
       ),
 

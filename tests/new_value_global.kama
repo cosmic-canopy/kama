@@ -1,0 +1,60 @@
+// `new give v` / `new copy v` box a value already made (KR-470): into a handle over its own type, into a contract
+// handle, into a `Shared`, under `try`, and in an argument and a `return` — every box `new T.make(…)` fills. A plain
+// value is boxed as a copy; a move-only one is moved, and dropped once, by the box. A primitive boxes into a contract
+// handle as it does where it is handed. Through 0.9.1072 none of it had a spelling: `Owned<Probe> o = give p;` is a
+// value, not a box, and `new` took a constructor call only.
+import { std::memory::Owned, std::memory::Shared };
+
+static int32 drops = 0;
+
+type contract Device for resource { fn int32 start(); }
+type resource Native implements Device {
+    int32 rate = 0;
+    public ctor make(int32 rate) { this.rate = rate; }
+    public fn int32 start() { return this.rate; }
+    ~Native() { drops = drops + 1; }
+}
+type value Point { public int32 x = 0; public ctor make(int32 x) { this.x = x; } }
+
+type contract Doubled for value, intrinsic { fn int32 doubled(); }
+type adapter <int32> implements Doubled { public fn int32 doubled() { return this * 2; } }
+type contract Sized for value, intrinsic { fn isize size(); }
+type adapter <string> implements Sized { public fn isize size() { return this.length(); } }
+
+fn int32 run(Owned<Device> d) { return d.start(); }
+fn Owned<Device> boxed<D: Device>(D device) { return new give device; }   // any implementation, boxed
+
+fn uint8 main() {
+    int32 fails = 0;
+    {
+        Native a = Native.make(rate: 1);
+        Owned<Native> own = new give a;                       // its own type
+        Native b = Native.make(rate: 2);
+        Owned<Device> dev = new give b;                       // a contract
+        Native c = Native.make(rate: 3);
+        Shared<Native> shared = new give c;
+        Shared<Native> again = shared;
+        Point p = Point.make(x: 4);
+        Owned<Point> pp = new copy p;                         // a plain value is copied in
+        Shared<Point> sp = new copy p;
+        p.x = 40;                                             // the boxes hold copies
+        int32 n = 5;
+        Owned<Doubled> dn = new copy n;                       // a primitive, into a contract handle
+        string text = "boxed".concat(other: " twice");
+        Owned<Sized> copied = new copy text;                  // a `string`: a deep copy...
+        Owned<Sized> moved = new give text;                   // ...and the bytes themselves
+        if (copied.size() + moved.size() != 22) { fails = fails + 8; }
+        Native d = Native.make(rate: 6);
+        Optional<Owned<Native>> tried = try new give d;       // the global heap has room
+        int32 t = match (give tried) { case Some(value: x): x.start(); case None: 0; };
+        Native e = Native.make(rate: 7);
+        int32 viaArg = run(d: new give e);                    // an argument
+        Owned<Device> viaRet = boxed(device: Native.make(rate: 8));   // a `return`, generic
+        int32 sum = own.start() + dev.start() + shared.start() + again.start() + pp.x + sp.x + dn.doubled() + t
+                  + viaArg + viaRet.start();
+        if (sum != 1 + 2 + 3 + 3 + 4 + 4 + 10 + 6 + 7 + 8) { fails = fails + 1; }
+        if (drops != 2) { fails = fails + 2; }                // the two dropped already: `tried`'s and `run`'s
+    }
+    if (drops != 6) { fails = fails + 4; }                    // each Native once, by its box
+    return fails == 0 ? 47 : cast<uint8>(fails);
+}

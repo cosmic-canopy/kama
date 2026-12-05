@@ -1,0 +1,73 @@
+// `new(allocator: a) give v` boxes a value already made into memory a program owns (KR-470): a library handed any
+// implementation `D` of its contract holds it in the program's allocator, with no `unsafe` code. Each box is one
+// block from `a` (a `Shared` with its counts), released through `a`; under `try` with no room the answer is `None`
+// and the value is dropped there, as a `try new` drops what it was given. Through 0.9.1072 the library drew
+// `sizeof(D)` itself, stored the value through a raw pointer and adopted the block, in an `unsafe fn`.
+import { std::memory::Owned, std::memory::Shared };
+
+static int32 drops = 0;
+
+type contract Device for resource { fn int32 start(); }
+type resource Native implements Device {
+    int32 rate = 0;
+    public ctor make(int32 rate) { this.rate = rate; }
+    public fn int32 start() { return this.rate; }
+    ~Native() { drops = drops + 1; }
+}
+
+// [0] blocks out, [1] bytes out, [3] a cap on bytes out (-1: none).
+type value Counted implements Allocator {
+    UnsafePtr<int64> cells;
+    public unsafe ctor make(UnsafePtr<int64> cells) { this.cells = cells; }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        if (this.cells[3] >= 0 && this.cells[1] + cast<int64>(bytes) > this.cells[3]) { return Optional::None; }
+        this.cells[0] = this.cells[0] + 1;
+        this.cells[1] = this.cells[1] + cast<int64>(bytes);
+        return GlobalAllocator.make().allocate(bytes: bytes, align: align);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        return Optional::None;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        this.cells[0] = this.cells[0] - 1;
+        this.cells[1] = this.cells[1] - cast<int64>(bytes);
+        GlobalAllocator.make().deallocate(pointer: pointer, bytes: bytes, align: align);
+    }
+}
+
+// The library's whole job, now one line: any `D`, boxed in the program's memory, `None` with no room.
+fn Optional<Owned<Device, Counted>> hold<D: Device>(Counted a, D device) { return try new(allocator: a) give device; }
+
+unsafe fn uint8 run() {
+    InlineArray<int64>#(4) cells = [0; (4)];
+    cells[3] = -1;
+    Counted a = Counted.make(cells: addr(of: cells[0]));
+    int32 fails = 0;
+    {
+        Native x = Native.make(rate: 1);
+        Owned<Native, Counted> own = new(allocator: a) give x;          // its own type
+        Native y = Native.make(rate: 2);
+        Owned<Device, Counted> dev = new(allocator: a) give y;          // a contract
+        Native z = Native.make(rate: 3);
+        Shared<Native, Counted> shared = new(allocator: a) give z;      // one block, the counts in it
+        Shared<Native, Counted> again = shared;
+        if (cells[0] != 3i64) { fails = fails + 1; }
+        if (own.start() + dev.start() + shared.start() + again.start() != 9) { fails = fails + 2; }
+    }
+    if (cells[0] != 0i64 || drops != 3) { fails = fails + 4; }
+    {
+        Optional<Owned<Device, Counted>> held = hold(a: a, device: Native.make(rate: 5));
+        int32 r = match (give held) { case Some(value: d): d.start(); case None: 0; };
+        if (r != 5) { fails = fails + 8; }
+    }
+    cells[3] = 0;                                                        // no room
+    {
+        Native w = Native.make(rate: 6);
+        Optional<Owned<Device, Counted>> none = try new(allocator: a) give w;
+        if (!none.isNone() || drops != 5) { fails = fails + 16; }      // `w` dropped where the box was refused
+    }
+    if (cells[0] != 0i64 || drops != 5) { fails = fails + 32; }
+    return fails == 0 ? 53 : cast<uint8>(fails);
+}
+
+fn uint8 main() { return run(); }

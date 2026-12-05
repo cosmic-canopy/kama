@@ -586,7 +586,7 @@ struct kamayystype {
 %type <matcharmlist> match_arms
 %type <argumentlist> match_bindings
 %type <argument> match_binding
-%type <expressionstatement> object_creation_expression new_expression new_tail post_increment_expression post_decrement_expression
+%type <expressionstatement> object_creation_expression new_expression new_tail new_value post_increment_expression post_decrement_expression
 %type <expressionstatement> pre_increment_expression pre_decrement_expression
    /* %type <unaryexpression> unary_expression */
    /*%type <binaryexpression>*/
@@ -1879,6 +1879,15 @@ expression
         }
     }
   | COPY variable_reference   { $$ = std::make_shared<HandoffNode>(SCANNER_CODEGENCONTEXT, false, $2); }   // duplicate
+    /* `new give v` / `new copy v` (KR-470): a value already made, boxed — at the hand-off's own level, since the value
+       runs to the end of the expression as `give v`'s does (at a postfix level `new give a.b` would read as
+       `(new give a).b`). The marker is what tells a value from a type (`new(allocator: m) p.inner` reads as
+       `new(allocator: m) P.make(…)` until the `(`), and it says what happens to the source, as at every hand-off. */
+  | NEW new_value                                         { $$ = $2; }
+  | NEW LPAREN argument_list RPAREN new_value             { std::static_pointer_cast<ObjectCreationNode>($5)->placement = $3; $$ = $5; }
+  | TRY NEW new_value                                     { std::static_pointer_cast<ObjectCreationNode>($3)->isTry = true; $$ = $3; }
+  | TRY NEW LPAREN argument_list RPAREN new_value         { auto n = std::static_pointer_cast<ObjectCreationNode>($6);
+                                                            n->placement = $4; n->isTry = true; $$ = n; }
   ;
 assignment
   : unary_expression assignment_operator expression   { $$ = std::make_shared<AssignmentNode>(SCANNER_CODEGENCONTEXT, $1, $2, $3); }
@@ -2196,6 +2205,19 @@ new_tail
         auto n = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT, $1, $5);
         n->ctorName = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3);
         STAMP_LOC(n->ctorName, @3);
+        $$ = n;
+    }
+  ;
+new_value
+  : GIVE variable_reference   {
+        auto n = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT, SharedIdentifier(), SharedArgumentList());
+        if (auto inv = std::dynamic_pointer_cast<InvocationNode>($2)) { inv->consumesReceiver = true; n->value = inv; }
+        else n->value = std::make_shared<HandoffNode>(SCANNER_CODEGENCONTEXT, true, $2);
+        $$ = n;
+    }
+  | COPY variable_reference   {
+        auto n = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT, SharedIdentifier(), SharedArgumentList());
+        n->value = std::make_shared<HandoffNode>(SCANNER_CODEGENCONTEXT, false, $2);
         $$ = n;
     }
   ;

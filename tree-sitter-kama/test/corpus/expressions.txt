@@ -415,6 +415,101 @@ fn void main()
                 (integer_literal)))))))))
 
 ================================================================================
+new with a value already made
+================================================================================
+
+fn void main()
+{
+    Owned<T> a = new give t;
+    Owned<T> b = new copy t;
+    Owned<T, A> c = new(allocator: arena) give t;
+    Optional<Owned<T>> d = try new give t;
+    Optional<Owned<T, A>> e = try new(allocator: arena) copy t;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (void_type)
+    (identifier)
+    (parameter_list)
+    (block
+      (local_variable_declaration
+        (type_name
+          (identifier)
+          (type_arguments
+            (type_name
+              (identifier))))
+        (variable_declarator
+          (identifier)
+          (object_creation_expression
+            (handoff_expression
+              (identifier)))))
+      (local_variable_declaration
+        (type_name
+          (identifier)
+          (type_arguments
+            (type_name
+              (identifier))))
+        (variable_declarator
+          (identifier)
+          (object_creation_expression
+            (handoff_expression
+              (identifier)))))
+      (local_variable_declaration
+        (type_name
+          (identifier)
+          (type_arguments
+            (type_name
+              (identifier))
+            (type_name
+              (identifier))))
+        (variable_declarator
+          (identifier)
+          (object_creation_expression
+            (argument_list
+              (argument
+                (identifier)
+                (identifier)))
+            (handoff_expression
+              (identifier)))))
+      (local_variable_declaration
+        (type_name
+          (identifier)
+          (type_arguments
+            (type_name
+              (identifier)
+              (type_arguments
+                (type_name
+                  (identifier))))))
+        (variable_declarator
+          (identifier)
+          (object_creation_expression
+            (handoff_expression
+              (identifier)))))
+      (local_variable_declaration
+        (type_name
+          (identifier)
+          (type_arguments
+            (type_name
+              (identifier)
+              (type_arguments
+                (type_name
+                  (identifier))
+                (type_name
+                  (identifier))))))
+        (variable_declarator
+          (identifier)
+          (object_creation_expression
+            (argument_list
+              (argument
+                (identifier)
+                (identifier)))
+            (handoff_expression
+              (identifier))))))))
+
+================================================================================
 match is both a statement and an expression
 ================================================================================
 

@@ -1,0 +1,15 @@
+// A plain value is copied on assignment, so `new` boxes a copy of it: `new give p` is refused for `new copy p`, not
+// told to drop the `give` (which leaves `new p`, no spelling at all).
+import { std::memory::Owned };
+type contract Device for resource { fn int32 start(); }
+type resource Native implements Device {
+    int32 rate = 0;
+    public ctor make(int32 rate) { this.rate = rate; }
+    public fn int32 start() { return this.rate; }
+}
+type value Point { public int32 x = 0; public ctor make(int32 x) { this.x = x; } }
+fn uint8 main() {
+    Point p = Point.make(x: 1);
+    Owned<Point> boxed = new give p;
+    return 0;
+}

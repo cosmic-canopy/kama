@@ -1076,6 +1076,15 @@ expression
   | GIVE variable_reference
 
   | COPY variable_reference      // duplicate
+    /* `new give v` / `new copy v` (KR-470): a value already made, boxed — at the hand-off's own level, since the value
+       runs to the end of the expression as `give v`'s does (at a postfix level `new give a.b` would read as
+       `(new give a).b`). The marker is what tells a value from a type (`new(allocator: m) p.inner` reads as
+       `new(allocator: m) P.make(…)` until the `(`), and it says what happens to the source, as at every hand-off. */
+  | NEW new_value
+  | NEW LPAREN argument_list RPAREN new_value
+  | TRY NEW new_value
+  | TRY NEW LPAREN argument_list RPAREN new_value
+
   ;
 assignment
   : unary_expression assignment_operator expression
@@ -1341,6 +1350,12 @@ new_tail
   | LPAREN argument_list RPAREN type LPAREN argument_list_opt RPAREN
   | LPAREN argument_list RPAREN type DOT IDENTIFIER LPAREN argument_list_opt RPAREN
   | generic_turbofish_name DOT IDENTIFIER LPAREN argument_list_opt RPAREN
+
+  ;
+new_value
+  : GIVE variable_reference
+
+  | COPY variable_reference
 
   ;
 unary_expression

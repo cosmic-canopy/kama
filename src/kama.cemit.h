@@ -4258,6 +4258,11 @@ private:
     // (`new Geo::Point()`), which has no ctor name. Every heap destination asks HERE: the contract-handle
     // branches once asked `oc->ctorName` alone and left a variant's box uninitialized.
     bool        newBuildsValue(const std::string& cls, ObjectCreationNode* oc);
+    std::string newElemCType(ObjectCreationNode* oc);      // the type a `new` boxes (KR-470: a value's own)
+    std::string newValueUntyped(ObjectCreationNode* oc);
+    std::string newShown(ObjectCreationNode* oc, const std::string& cls);
+    std::string newValueText(ObjectCreationNode* oc);
+    std::string newContractVtbl(const std::string& cls, const std::string& T, ObjectCreationNode* oc);
     void        emitNewFactoryMove(const std::string& cls, const std::string& slotPtr,  // new Type.name(...) construct
                                    ObjectCreationNode* oc, int lineNo, int depth);
     bool        ctorIsFallible(ObjectCreationNode* oc);                                 // new Type.name(...) ctor returns Result?

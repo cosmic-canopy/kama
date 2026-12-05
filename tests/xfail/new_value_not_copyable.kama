@@ -1,0 +1,15 @@
+// `new copy v` copies the value into the box, so its type must copy: a `resource` without `Copyable` is moved in
+// with `new give v`.
+import { std::memory::Owned };
+type contract Device for resource { fn int32 start(); }
+type resource Native implements Device {
+    int32 rate = 0;
+    public ctor make(int32 rate) { this.rate = rate; }
+    public fn int32 start() { return this.rate; }
+}
+type value Point { public int32 x = 0; public ctor make(int32 x) { this.x = x; } }
+fn uint8 main() {
+    Native n = Native.make(rate: 1);
+    Owned<Native> boxed = new copy n;
+    return 0;
+}

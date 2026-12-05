@@ -961,6 +961,10 @@ public:
     SharedArgumentList placement;   // null for bare `new`; carries the placement `allocator: expr` list
     SharedIdentifier ctorName;      // null for `new Type(...)`; the named ctor for `new Type.name(...)` (M4)
     bool isTry = false;             // `try new T(...)` (M-step5): non-panic construction -> Optional<Owned<T>> (None on OOM)
+    // `new give v` / `new copy v` (KR-470): a value already made, boxed. The hand-off as the expression rule builds it
+    // (a HandoffNode, or a consuming call); `type`, `args` and `ctorName` are then null, and the box's element is the
+    // value's own type, asked where the box is built (a generic body's `v` is a different type in each instance).
+    SharedExpression value;
     ObjectCreationNode(CodeGenContext& context, SharedIdentifier type, SharedArgumentList args,
                        SharedArgumentList placement = SharedArgumentList())
         : ASTNode(context),  ExpressionStatementNode(context)

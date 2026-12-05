@@ -2843,10 +2843,14 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
         const std::string vc = src.empty() ? typeOfExpr(value) : src;
         if (!owned.empty() && !vc.empty() && !isInterface(owned) && (vc == owned || isBaseOf(owned, vc))) {
             const bool isEnum = (_classes.count(vc) && _classes[vc].isVariant) || _enums.count(vc);
+            // A value already made is boxed as it is (KR-470): moved, or copied when it is a plain value.
+            const std::string w = isNamedValue(value.get()) ? unparseExpr(value) : std::string();
+            const bool moves = isMoveOnlyValue(vc) || ownsByValue(vc);
             unsupported((std::string(what) + " expects a `" + demangleForDisplay(dstCType) + "`, a heap handle, "
                          "and a `" + demangleForDisplay(vc) + "` value is not one — build it on the heap with `new` ("
-                         + (isEnum ? "`new " + demangleForDisplay(vc) + "::Variant(…)`"
-                                   : "`new " + demangleForDisplay(vc) + ".make(…)`") + ")").c_str(), line);
+                         + (!w.empty() ? std::string("`new ") + (moves ? "give " : "copy ") + w + "`"
+                            : isEnum ? "`new " + demangleForDisplay(vc) + "::Variant(…)`"
+                                     : "`new " + demangleForDisplay(vc) + ".make(…)`") + ")").c_str(), line);
             return;
         }
     }
@@ -7962,6 +7966,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
         } else if (auto* h = dynamic_cast<HandoffNode*>(n)) { if (writesOnly && h->isGive) wrote(h->value, ln); E(h->value, ln);
         } else if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
             if (oc->args) for (auto& a : *oc->args) if (a) E(a->expression, ln);
+            E(oc->value, ln);   // `new give v` (KR-470)
         } else if (auto* al = dynamic_cast<ArrayLiteralNode*>(n)) {
             if (al->elements) for (auto& x : *al->elements) E(x, ln);
             E(al->fillValue, ln);
@@ -8856,6 +8861,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         } else if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
             if (oc->args) for (auto& a : *oc->args) if (a) scanE(a->expression);
             if (oc->placement) for (auto& a : *oc->placement) if (a) scanE(a->expression);
+            if (oc->value) scanE(oc->value);   // `new give v` (KR-470)
         }
         // literals / other leaves: nothing to capture.
     };
@@ -10240,7 +10246,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     // hoisted-temp string) in tryHoistInlineValue for return/arg/payload positions —
                     // keep the two in sync. Both draw a `Shared`'s counts in the object's own block (boxLayout,
                     // KR-399): the iface path sets them, the library-adopt path lets `adopt` set them.
-                    std::string octy = cType(oc->type);
+                    std::string octy = newElemCType(oc);
+                    if (octy.empty()) { unsupported(newValueUntyped(oc).c_str(), n); return; }
                     { std::string ve = newVariantEnum(oc, !heapOwnerTarget(ty).empty() ? heapOwnerTarget(ty) : std::string());
                       if (!ve.empty()) octy = ve; }
                     // `try new T(...)` (M-step5): the non-panic entry — build `Optional<Owned<T>>`, `None` on
@@ -10282,11 +10289,11 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         else if (isInterface(T)) {
                             // box a concrete class that implements interface T into an owned
                             // interface handle — malloc the concrete, ctor it, set {obj, vtbl}.
-                            const bool implementsT = classDeclaresContract(octy, T);   // or inherits it (KR-406)
-                            if (!implementsT)
-                                unsupported(("`new " + octy + "` does not implement `" + T + "` — `" + ty
+                            const std::string vtbl = newContractVtbl(octy, T, oc);   // or inherits it (KR-406)
+                            if (vtbl.empty())
+                                unsupported(("`" + newShown(oc, octy) + "` does not implement `" + T + "` — `" + ty
                                              + "` owns a class that satisfies the contract").c_str(), n);
-                            else if (_classes[octy].isAbstractClass)
+                            else if (_classes.count(octy) && _classes[octy].isAbstractClass)
                                 unsupported(("cannot instantiate abstract class '" + octy + "'").c_str(), n);
                             else {
                                 // Placement `new(allocator: a)` (M11d): draw the block — for a Shared, the counts and
@@ -10306,7 +10313,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                 indent(depth); *_out << "if (!" << kName(nm) << ".kama_obj) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
                                 if (newBuildsValue(octy, oc))
                                     emitNewFactoryMove(octy, "(" + octy + "*)" + kName(nm) + ".kama_obj", oc, n->line, depth);
-                                indent(depth); *_out << kName(nm) << ".kama_vtbl = &" << kamaMember(octy, "as_" + T) << ";\n";
+                                indent(depth); *_out << kName(nm) << ".kama_vtbl = &" << vtbl << ";\n";
                                 if (useAlloc) {
                                     indent(depth); *_out << kName(nm) << ".kama_alloc = " << ap << ";\n";
                                 }
@@ -10330,8 +10337,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         bool upcastNew = (octy != T) && isClass(octy) && isBaseOf(T, octy);
                         std::string C = upcastNew ? octy : T;              // the concrete actually built
                         if (octy != T && !upcastNew)
-                            unsupported(("`" + ty + "` owns `" + T + "`, but got `new " + octy
-                                         + "(...)` — name the element type or a derived of it, not the owner").c_str(), n);
+                            unsupported(("`" + ty + "` owns `" + T + "`, but got `" + newShown(oc, octy)
+                                         + (oc->value ? "`, " + aOrAn(demangleForDisplay(octy)) : std::string("`"))
+                                         + " — name the element type or a derived of it, not the owner").c_str(), n);
                         else if (isClass(C) && _classes[C].isAbstractClass)
                             unsupported(("cannot instantiate abstract class '" + C + "'").c_str(), n);
                         else {
@@ -10343,9 +10351,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                             // A bare `new` default-constructs the box's allocator — safe only for a STATELESS
                             // one (no fields, e.g. GlobalAllocator). A stateful `Owned<T, A>` needs the handle,
                             // so require the placement form (else the block would leak on a no-op deallocate).
+                            bool refused = false;   // said once: the box's `adopt` it then lacks is the same mistake
                             if (!placed) {
-                                const std::string why = bareNewRefusal(boxAllocatorArg(ty), "new", "T");
-                                if (!why.empty()) unsupported(why.c_str(), n);
+                                const std::string why = bareNewRefusal(boxAllocatorArg(ty), "new", oc->value ? newValueText(oc) : "T(...)");
+                                if (!why.empty()) { unsupported(why.c_str(), n); refused = true; }
                             } else {
                                 // The box's declared allocator type must match the `new(allocator: …)` handle —
                                 // there is no inference axis; spell it (e.g. `Shared<T, BumpAllocator>`).
@@ -10357,7 +10366,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                             const char* adoptName = placed ? "adoptIn" : "adopt";
                             ClassInfo* ao = nullptr;
                             MethodInfo* adoptM = findMethod(&_classes[ty], adoptName, &ao);
-                            if (placed && !adoptM)
+                            if (refused) {
+                            } else if (placed && !adoptM)
                                 unsupported(("allocator-aware `new(allocator: …)` needs an `adoptIn(raw, allocator)` on `"
                                              + ty + "`").c_str(), n);
                             else if (!adoptM) { unsupported(("`" + ty + "` implements HeapOwner but has no `adopt` method").c_str(), n); }
@@ -10396,7 +10406,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     } else {
                         unsupported(("`new` allocates on the heap — wrap it in `Owned<" + octy
                                      + ">`/`Shared<" + octy + ">`, or drop `new` for a stack value "
-                                     "(`" + ty + " v = " + octy + ".<ctor>(...)`)").c_str(), n);
+                                     "(`" + ty + " v = " + (oc->value ? newValueText(oc) : octy + ".<ctor>(...)")
+                                     + "`)").c_str(), n);
                     }
                 } else if (stackCtor) {
                     declare();
@@ -18165,6 +18176,7 @@ void CEmitter::scanExprForCollections(SharedExpression e)
     if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
         scanTypeForCollections(oc->type);
         if (oc->args) for (auto& a : *oc->args) if (a) scanExprForCollections(a->expression);
+        scanExprForCollections(oc->value);   // `new give v` (KR-470)
     } else if (auto* c = dynamic_cast<CastNode*>(n)) {
         scanTypeForCollections(c->type);
         scanExprForCollections(c->unaryExpression);
@@ -19516,6 +19528,7 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
     ASTNode* n = e.get();
     if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
         if (oc->args) for (auto& a : *oc->args) if (a) scanExprForGenerics(a->expression, localTys);
+        if (oc->value) scanExprForGenerics(oc->value, localTys);   // `new give v` (KR-470)
     } else if (auto* c = dynamic_cast<CastNode*>(n)) {
         scanExprForGenerics(c->unaryExpression, localTys);
     } else if (auto* bc = dynamic_cast<BitcastNode*>(n)) {
@@ -22622,7 +22635,8 @@ std::string CEmitter::boxValueExpr(const std::string& dstC, const std::string& c
     const std::string a = _collections.count(dstC) ? _collections[dstC].allocType : std::string();
     if (!a.empty() && a != preludeName("GlobalAllocator"))
         unsupported(("`" + demangleForDisplay(dstC) + "` frees through `" + demangleForDisplay(a) + "`, and a value "
-                     "boxed where it is written comes from the global heap — build it with `new(allocator: …)`").c_str(), line);
+                     "boxed where it is written comes from the global heap — build it with `new(allocator: …)`, a value "
+                     "already made with `new(allocator: …) give v`").c_str(), line);
     if (smartKind(dstC) == CollKind::Shared) {   // one block, the counts and then the value (KR-399)
         const std::string o = "kama_bv" + std::to_string(_tempCounter++);
         return "({ void* " + o + " = kama_box_shared((" + cty + "[]){ " + val + " }, " + layoutOf(cty) + "); (" + dstC
@@ -29846,7 +29860,7 @@ std::string CEmitter::bareNewRefusal(const std::string& boxAlloc, const std::str
 {
     if (boxAlloc.empty() || boxAlloc == preludeName("GlobalAllocator")) return "";
     return "this box releases through its allocator `" + boxAlloc + "`, but a bare `" + verb + "` draws from the global "
-           "allocator — construct it with `" + verb + "(allocator: …) " + what + "(...)`";
+           "allocator — construct it with `" + verb + "(allocator: …) " + what + "`";
 }
 
 bool CEmitter::ifaceNewAllocator(const std::string& ty, ObjectCreationNode* oc, int line, const char* verb)
@@ -29865,7 +29879,7 @@ bool CEmitter::ifaceNewAllocator(const std::string& ty, ObjectCreationNode* oc, 
                 : "the box's allocator type `" + allocType + "` does not match the `" + V + "(allocator: …)` "
                   "handle `" + pa.second + "` — spell the box's allocator explicitly").c_str(), line);
     } else if (boxStateful) {
-        unsupported(bareNewRefusal(allocType, verb, "T").c_str(), line);
+        unsupported(bareNewRefusal(allocType, verb, oc->value ? newValueText(oc) : "T(...)").c_str(), line);
     }
     return boxStateful;   // a matched, non-Global placement drives the `_ALLOC_` emission path
 }
@@ -34305,6 +34319,7 @@ void CEmitter::scanOwningReads(SharedExpression e, ClassInfo& owner, const std::
     auto rec = [&](SharedExpression x){ scanOwningReads(x, owner, owning, assigned, locals, bad, badLine); };
     if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
         if (oc->args) for (auto& a : *oc->args) if (a) rec(a->expression);
+        if (oc->value) rec(oc->value);   // `new give v` (KR-470)
     } else if (auto* c = dynamic_cast<CastNode*>(n)) { rec(c->unaryExpression);
     } else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) { rec(b->LHS); rec(b->RHS);
     } else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) { rec(l->LHS); rec(l->RHS);
@@ -35312,6 +35327,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
         auto rec = [&](SharedExpression x){ scan(x); };
         if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
             if (oc->args) for (auto& a : *oc->args) if (a) rec(a->expression);
+            if (oc->value) rec(oc->value);   // `new give v` (KR-470)
         } else if (auto* c = dynamic_cast<CastNode*>(n)) { rec(c->unaryExpression);
         } else if (auto* h = dynamic_cast<HandoffNode*>(n)) { rec(h->value);   // give/copy x
         } else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) { rec(b->LHS); rec(b->RHS);
@@ -38254,7 +38270,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
     // no-heap gate — value-position `new` (return/arg/payload). `try new` still ALLOCATES (it reports OOM
     // as `None` rather than trapping), so it is gated too — under the name the user wrote.
     if (newDrawsFromHeap(oc)) rejectIfNoHeap(oc->isTry ? "try new" : "new", srcLine);   // see the statement arm
-    std::string octy = cType(oc->type);
+    std::string octy = newElemCType(oc);
     { std::string ve = newVariantEnum(oc, heapOwnerTarget(targetCType)); if (!ve.empty()) octy = ve; }
     // one precise diagnostic + a declared degenerate temp (see header) — suppresses the caller's gate.
     auto reject = [&](const std::string& msg) -> std::string {
@@ -38263,6 +38279,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
         _hoisted.push_back(targetCType + " " + t + " = {0};");
         return t;
     };
+    if (octy.empty()) return reject(newValueUntyped(oc));
     // `try new T(...)` in a value position — `targetCType` is the `Optional<Owned<T>>`. Same shape as the
     // fallible box just below (wrap-a-box-in-a-sum-type); `emitTryNewBox` assigns the temp on both branches.
     if (oc->isTry) {
@@ -38293,8 +38310,9 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
         bool upcastNew = (octy != T) && isClass(octy) && isBaseOf(T, octy);
         std::string C = upcastNew ? octy : T;                  // the concrete actually built
         if (octy != T && !upcastNew)
-            return reject("`" + targetCType + "` owns `" + T + "`, but got `new " + octy
-                          + "(...)` — name the element type or a derived of it, not the owner");
+            return reject("`" + targetCType + "` owns `" + T + "`, but got `" + newShown(oc, octy)
+                          + (oc->value ? "`, " + aOrAn(demangleForDisplay(octy)) : std::string("`"))
+                          + " — name the element type or a derived of it, not the owner");
         if (isClass(C) && _classes[C].isAbstractClass)
             return reject("cannot instantiate abstract class '" + C + "'");
         // Placement `new(allocator: a)` in arg/return/payload position — thread the allocator identically to
@@ -38303,7 +38321,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
         auto pa = placementAllocator(oc, srcLine, /*emit=*/true);
         bool placed = !pa.second.empty();
         if (!placed) {   // bare `new` into a stateful-allocator box leaks — require the placement form
-            const std::string why = bareNewRefusal(boxAllocatorArg(targetCType), "new", "T");
+            const std::string why = bareNewRefusal(boxAllocatorArg(targetCType), "new", oc->value ? newValueText(oc) : "T(...)");
             if (!why.empty()) return reject(why);
         } else {
             std::string boxA = boxAllocatorArg(targetCType);   // declared box allocator must match the handle
@@ -38346,9 +38364,9 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
                       + ">`/`Shared<" + T + ">` (a `Weak` is a non-owning observer)");
 
     if (isInterface(T)) {   // `new Concrete` into a Shared/Owned<Interface> — fat box {obj, vtbl[, ctrl]}
-        const bool implementsT = classDeclaresContract(octy, T);   // or inherits it (KR-406)
-        if (!implementsT)
-            return reject("`new " + octy + "` does not implement `" + T + "` — `" + targetCType
+        const std::string vtbl = newContractVtbl(octy, T, oc);   // or inherits it (KR-406)
+        if (vtbl.empty())
+            return reject("`" + newShown(oc, octy) + "` does not implement `" + T + "` — `" + targetCType
                           + "` owns a class that satisfies the contract");
         if (_classes[octy].isAbstractClass)
             return reject("cannot instantiate abstract class '" + octy + "'");
@@ -38370,7 +38388,7 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
             std::string st = newFactoryStore(octy, oc, srcLine, "(" + octy + "*)" + t + ".kama_obj");
             if (!st.empty()) box += " " + st + ";";
         }
-        box += " " + t + ".kama_vtbl = &" + kamaMember(octy, "as_" + T) + ";";
+        box += " " + t + ".kama_vtbl = &" + vtbl + ";";
         if (useAlloc)
             box += " " + t + ".kama_alloc = " + ap + ";";
         if (smartKind(targetCType) == CollKind::Shared)   // the counts head the object's block (KR-399)
@@ -49378,9 +49396,73 @@ std::string CEmitter::newFactoryStore(const std::string& cls, ObjectCreationNode
     return into ? cc : "*(" + slotPtr + ") = " + cc;
 }
 
+// `new give v` over a value whose type nothing here knows.
+std::string CEmitter::newValueUntyped(ObjectCreationNode* oc)
+{
+    SharedExpression v = oc->value;
+    if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+    return "`new` boxes `" + unparseExpr(v) + "`, and its type is not known here — bind it to a typed local first";
+}
+
+// How a message shows a `new`: as written for a value (`new give x`), else as its type's construction.
+std::string CEmitter::newShown(ObjectCreationNode* oc, const std::string& cls)
+{
+    if (!oc->value) return "new " + cls + "(...)";
+    return "new " + newValueText(oc);
+}
+
+// `give x` / `copy x` as written after a value form's `new`.
+std::string CEmitter::newValueText(ObjectCreationNode* oc)
+{
+    if (auto* h = dynamic_cast<HandoffNode*>(oc->value.get()))
+        return std::string(h->isGive ? "give " : "copy ") + unparseExpr(h->value);
+    return "give " + unparseExpr(oc->value);   // a consuming call
+}
+
+// The vtable a `new` box over contract `T` points at, "" when `cls` does not conform: a class's own, or for a value
+// (`new copy n`, KR-470) of a `string` or a primitive, the type-intrinsic one the implicit box points at
+// (emitIntoHandle), so `new` boxes into every contract handle the hand-off does.
+std::string CEmitter::newContractVtbl(const std::string& cls, const std::string& T, ObjectCreationNode* oc)
+{
+    if (cls != "kama_string" && classDeclaresContract(cls, T)) return kamaMember(cls, "as_" + T);
+    if (!oc->value) return "";
+    SharedExpression v = oc->value;
+    if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+    if (cls == "kama_string") return classDeclaresContract(cls, T) ? intrinsicContractVtbl(cls, T) : "";
+    const std::string pk = primWidenKey(v, T);
+    return pk.empty() ? "" : intrinsicContractVtbl(pk, T);
+}
+
+// The type a `new` boxes: the type it names, or for `new give v` / `new copy v` (KR-470) the value's own — asked here,
+// where the box is built, since a generic body's `v` is another type in each instance. "" when it has none.
+std::string CEmitter::newElemCType(ObjectCreationNode* oc)
+{
+    if (!oc->value) return cType(oc->type);
+    SharedExpression v = oc->value;
+    if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+    const std::string c = exprClass(v);
+    return c.empty() ? typeOfExpr(v) : c;
+}
+
 std::string CEmitter::newFactoryCall(const std::string& cls, ObjectCreationNode* oc, int lineNo,
                                      const std::string& intoPtr, bool* builtInto)
 {
+    // `new give v` / `new copy v`: the value is handed into the drawn block as an owning array's element is — moved
+    // (the source marked so), copied, or a fresh call's result taken as it is.
+    if (oc->value) {
+        // A plain value is boxed as a copy: `give` would move what is copied on assignment, and the move's own
+        // refusal ("drop the `give`") points at `new p`, which is no spelling. A generic body's `give v` stays the
+        // move a move-only `V` needs (moveOnlySource's exemption).
+        auto* h = dynamic_cast<HandoffNode*>(oc->value.get());
+        if (h && h->isGive && _typeSubst.empty() && isNamedValue(h->value.get()) && !isMoveOnlyValue(cls)
+            && !ownsByValue(cls) && !isSmartPtrClass(cls)) {
+            const std::string w = unparseExpr(h->value);
+            unsupported(("`" + w + "` is a plain value, copied on assignment, so a box takes a copy of it — write `new "
+                         "copy " + w + "`").c_str(), lineNo);
+            return "";
+        }
+        return arrayElemHandoff(oc->value, cls, lineNo);
+    }
     if (!oc->ctorName && ((_classes.count(cls) && _classes[cls].isVariant) || isEnum(cls))) return newVariantValue(cls, oc);
     const std::string cn = (oc->ctorName && oc->ctorName->value) ? *oc->ctorName->value : "";
     // Diagnostics use the SOURCE spelling the user wrote (`Box`), not the mangled `_classes` key.
@@ -49415,7 +49497,7 @@ std::string CEmitter::newFactoryCall(const std::string& cls, ObjectCreationNode*
 // writes through the pointer with no drop; we mirror that discipline.
 bool CEmitter::newBuildsValue(const std::string& cls, ObjectCreationNode* oc)
 {
-    if (oc->ctorName || isEnum(cls)) return true;
+    if (oc->value || oc->ctorName || isEnum(cls)) return true;   // a value already made is stored as a factory's result is
     auto it = _classes.find(cls);
     return it != _classes.end() && it->second.isVariant;
 }
@@ -49577,7 +49659,7 @@ std::string CEmitter::emitFallibleNewBox(const std::string& target, const std::s
     auto pa = placementAllocator(oc, srcLine, /*emit=*/true);
     bool placed = !pa.second.empty();
     if (!placed) {
-        const std::string why = bareNewRefusal(boxAllocatorArg(S), "new", "T");
+        const std::string why = bareNewRefusal(boxAllocatorArg(S), "new", "T(...)");
         if (!why.empty()) { unsupported(why.c_str(), srcLine); return ""; }
     } else {
         std::string boxA = boxAllocatorArg(S);   // no inference axis — the declared box-A must match the handle
@@ -49671,15 +49753,19 @@ std::string CEmitter::tryNewCtorStmt(const std::string& cls, ObjectCreationNode*
 std::string CEmitter::emitTryNewBox(const std::string& target, const std::string& lval,
                                     ObjectCreationNode* oc, int srcLine)
 {
-    std::string cls = cType(oc->type);
-    std::string disp = (oc->type && oc->type->value) ? *oc->type->value : cls;
+    std::string cls = newElemCType(oc);
+    std::string disp = (oc->type && oc->type->value) ? *oc->type->value : demangleForDisplay(cls);
+    if (cls.empty()) { unsupported(newValueUntyped(oc).c_str(), srcLine); return ""; }
     // The constructor and its arguments run only once the box is drawn (tryNewCtorStmt), so when there is no room
     // they never run: as in C++, where a null allocation evaluates no initializer. A local `give`n to it is moved all
     // the same, and nothing else drops it, so the `None` branch does (before 0.9.971 it leaked).
     auto givenDrops = [&]() {
         std::string d;
-        if (oc->args) for (auto& a : *oc->args) {
-            auto* h = a ? dynamic_cast<HandoffNode*>(a->expression.get()) : nullptr;
+        std::vector<SharedExpression> given;   // each argument, and a value `new give v` boxes (KR-470: dropped too)
+        if (oc->args) for (auto& a : *oc->args) if (a) given.push_back(a->expression);
+        if (oc->value) given.push_back(oc->value);
+        for (auto& g : given) {
+            auto* h = dynamic_cast<HandoffNode*>(g.get());
             auto* id = h && h->isGive ? dynamic_cast<IdentifierNode*>(h->value.get()) : nullptr;
             if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) continue;
             for (auto sc = _scopes.rbegin(); sc != _scopes.rend(); ++sc) {
@@ -49726,9 +49812,9 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
                         "`Optional<Owned<…>>`/`Optional<Shared<…>>` and take a `Weak` from that", srcLine);
             return "";
         }
-        const bool implementsT = classDeclaresContract(cls, Tif);   // or inherits it (KR-406)
-        if (!implementsT) {
-            unsupported(("`try new " + disp + "(...)` builds `" + cls + "`, which does not implement `"
+        const std::string vtbl = newContractVtbl(cls, Tif, oc);   // or inherits it (KR-406)
+        if (vtbl.empty()) {
+            unsupported(("`try " + newShown(oc, disp) + "` builds `" + cls + "`, which does not implement `"
                          + Tif + "`").c_str(), srcLine);
             return "";
         }
@@ -49768,7 +49854,7 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
         if (shared) s += "kama_ctrl* " + ctl + " = kama_ctrl_of(" + obj + "); kama_ctrl_init(" + ctl + "); ";
         s += ctorStmt;
         s += S + " " + box + "; " + box + ".kama_obj = " + obj + "; ";
-        s += box + ".kama_vtbl = &" + kamaMember(cls, "as_" + Tif) + "; ";
+        s += box + ".kama_vtbl = &" + vtbl + "; ";
         if (useAlloc) s += box + ".kama_alloc = " + ap + "; ";
         if (shared) s += box + ".kama_ctrl = " + ctl + "; ";
         s += lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "Some") + ", .kama_u.k_Some = { ." + someName + " = "
@@ -49795,7 +49881,7 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
     bool placed = !pa.second.empty();
     std::string boxA = boxAllocatorArg(S);
     if (!placed) {
-        const std::string why = bareNewRefusal(boxA, "try new", disp);
+        const std::string why = bareNewRefusal(boxA, "try new", oc->value ? newValueText(oc) : disp + "(...)");
         if (!why.empty()) { unsupported(why.c_str(), srcLine); return ""; }
     } else if (!boxA.empty() && boxA != pa.second) {   // no inference axis — the declared box-A must match
         unsupported(("the box's allocator type `" + boxA + "` does not match the `try new(allocator: …)` "

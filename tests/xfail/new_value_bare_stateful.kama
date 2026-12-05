@@ -1,0 +1,13 @@
+// A box over a stateful allocator releases through it, so a value is boxed into it from it: a bare `new give v`
+// draws from the global allocator, and is refused for the placement form.
+import { std::memory::Owned, std::collections::Arena, std::collections::BumpAllocator };
+type resource Native {
+    int32 rate = 0;
+    public ctor make(int32 rate) { this.rate = rate; }
+}
+fn uint8 main() {
+    Arena arena = Arena.make(capacity: 4096);
+    Native n = Native.make(rate: 1);
+    Owned<Native, BumpAllocator> boxed = new give n;
+    return 0;
+}

@@ -1182,6 +1182,12 @@ new_dot_fallible_bad_type	new_dot_fallible_bad_type.kama:18:4
 new_plain_value	new_plain_value.kama:3:18
 new_ret_abstract	new_ret_abstract.kama:2:0 new_ret_abstract.kama:3:24
 new_ret_mismatch	new_ret_mismatch.kama:4:20
+new_value_bare_stateful	new_value_bare_stateful.kama:11:4
+new_value_give_field	new_value_give_field.kama:13:37
+new_value_not_copyable	new_value_not_copyable.kama:13:4
+new_value_plain_give	new_value_plain_give.kama:13:4
+new_value_use_after_move	new_value_use_after_move.kama:13:23
+new_value_wrong_element	new_value_wrong_element.kama:12:4
 new_wrapper_syntax	new_wrapper_syntax.kama:4:18
 nn_deref_before_assign	nn_deref_before_assign.kama:9:0
 no_ctor_new	no_ctor_new.kama:5:4

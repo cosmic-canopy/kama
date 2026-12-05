@@ -1,0 +1,15 @@
+// A field is not moved out of its owner, by `new give` as by any `give`: the owner would hold a moved-from value.
+import { std::memory::Owned };
+type contract Device for resource { fn int32 start(); }
+type resource Native implements Device {
+    int32 rate = 0;
+    public ctor make(int32 rate) { this.rate = rate; }
+    public fn int32 start() { return this.rate; }
+}
+type value Point { public int32 x = 0; public ctor make(int32 x) { this.x = x; } }
+type resource Rig {
+    Native inner;
+    public ctor make() { this.inner = Native.make(rate: 1); }
+    public fn Owned<Native> take() { return new give this.inner; }
+}
+fn uint8 main() { Rig r = Rig.make(); Owned<Native> o = r.take(); return 0; }

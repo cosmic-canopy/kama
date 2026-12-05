@@ -2237,6 +2237,7 @@ void CEmitter::collectBindingsExpr(SharedExpression e, std::vector<QueryBinding>
         if (inv->args) for (auto& a : *inv->args) if (a) collectBindingsExpr(a->expression, out);
     } else if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
         if (oc->args) for (auto& a : *oc->args) if (a) collectBindingsExpr(a->expression, out);
+        collectBindingsExpr(oc->value, out);   // `new give v` (KR-470)
     } else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
         collectBindingsExpr(ea->expression, out);
         if (ea->expressionlist) for (auto& x : *ea->expressionlist) collectBindingsExpr(x, out);
