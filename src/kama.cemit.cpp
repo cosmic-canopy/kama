@@ -3179,9 +3179,13 @@ void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpressio
         if (idFamilyOf(srcT) != IdFamily::None)
             rejectTypeIdentityMismatch(classifierCType(declType), init, what, /*isInit*/true, line);
         // ...and the CLASS identity rule, which reads `exprClass` rather than `typeOfExpr` and so cannot
-        // ride the `srcT` gate above: a user class answers "" from `typeOfExpr` and would never reach it.
-        if (plainUserClass(exprClass(init)))
-            rejectClassIdentityMismatch(classifierCType(declType), init, what, line);
+        // ride the `srcT` gate above: a user class answers "" from `typeOfExpr` and would never reach it. Judged on the
+        // value a `give`/`copy` hands, as every other funnel judges it: read off the marker, `Owned<Probe> o = give p;`
+        // was no class at all, passed `kama check`, and clang refused the `Probe` assigned to an `Owned`.
+        SharedExpression iv = init;
+        if (auto* h = dynamic_cast<HandoffNode*>(iv.get())) iv = h->value;
+        if (plainUserClass(exprClass(iv)))
+            rejectClassIdentityMismatch(classifierCType(declType), iv, what, line);
     }
     // Ask the CHEAP, certain side first. Most initializers are `Unknown`, and returning here keeps this
     // rule from calling `cType` on a declared type at all — which matters in `checkDeclaredTypes`, where

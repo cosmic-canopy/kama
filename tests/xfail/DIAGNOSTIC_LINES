@@ -222,6 +222,7 @@ char_cast_const_surrogate	char_cast_const_surrogate.kama:4:13 char_cast_const_su
 chars_extra_label	chars_extra_label.kama:7:23
 class_identity_generic_fn	class_identity_generic_fn.kama:7:24
 class_identity_generic_type	class_identity_generic_type.kama:8:28
+class_identity_give_init	class_identity_give_init.kama:8:4
 class_identity_operator	class_identity_operator.kama:18:13
 class_identity_value	class_identity_value.kama:14:48 class_identity_value.kama:17:4 class_identity_value.kama:19:4 class_identity_value.kama:20:23
 clong_serialize	clong_serialize.kama:3:0 clong_serialize.kama:3:17
@@ -811,6 +812,8 @@ heap_attr_on_body	heap_attr_on_body.kama:4:0
 heap_attr_on_fnptr	heap_attr_on_fnptr.kama:4:6
 heap_attr_on_runtime_symbol	heap_attr_on_runtime_symbol.kama:11:6
 heap_handle_bare_value	heap_handle_bare_value.kama:7:4
+heap_handle_give_value_init	heap_handle_give_value_init.kama:11:4
+heap_handle_give_value_init_shared	heap_handle_give_value_init_shared.kama:10:4
 heap_header_not_owner	heap_header_not_owner.kama:4:0
 heap_header_resource	heap_header_resource.kama:5:0
 hierarchy_word_on_field	hierarchy_word_on_field.kama:5:0 hierarchy_word_on_field.kama:6:0

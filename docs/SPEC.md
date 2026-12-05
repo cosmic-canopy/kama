@@ -2488,7 +2488,7 @@ structurally and is unaffected.
 
 **A user class is not another user class.** Two `type value`/`type resource` declarations are two types
 however alike their fields, and a value of one is never accepted where the other is declared — in a
-local initializer, an assignment, an argument, a `return`, or an operator's operand: <!-- xfail: class_identity_value, class_identity_operator -->
+local initializer (one marked `give` included), an assignment, an argument, a `return`, or an operator's operand: <!-- xfail: class_identity_value, class_identity_operator, class_identity_give_init -->
 
 ```kama fragment
 type value Mat4 { … }   type value Vec4 { … }
@@ -5770,7 +5770,8 @@ the mistake, the receiver of a method call included ("cannot tell which `Tag` to
 `new` builds an **enum** on the heap with the variant's own spelling — `Shared<Geo> g = new Geo::Circle(r: 4);`
 (and `new Geo::Point()` for a payload-less one). <!-- test: new_enum_variant --> A value is never converted into
 a heap handle over its own type: `Shared<Pt> p = Pt.make(x: 1)` and `Shared<Geo> g = Geo::Circle(r: 4)` are
-compile errors that name `new`, in every position a handle is bound. <!-- xfail: heap_handle_bare_value -->
+compile errors that name `new`, in every position a handle is bound, a named value handed with `give` included <!-- xfail: heap_handle_bare_value, heap_handle_give_value_init, heap_handle_give_value_init_shared -->
+(`Owned<Probe> o = give p;`, which through `0.9.1071` reached clang as a local's initializer).
 (Boxing a value into a handle over a **contract** — `Owned<Hashable> h = 20`, `Owned<Error> e = ParseError.of(at: 3)`
 — is a different operation, and legal: the value moves onto the heap, or is copied there, as any by-value hand-off
 moves or copies it, and the handle drops it. It happens wherever a handle is bound — a local, an assignment, a

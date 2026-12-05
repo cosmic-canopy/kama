@@ -1,0 +1,13 @@
+// A handle is not its pointee, and a value handed with `give` to a local declared as a handle over the value's own
+// type is refused as in every other position. Through 0.9.1071 this one position passed `kama check`, and the C
+// assigned a `Probe` to an `Owned<Probe>`, which clang refused; `Shared<Probe>` the same.
+import { std::memory::Owned };
+type resource Probe {
+    int32 rate = 0;
+    public ctor make(int32 rate) { this.rate = rate; }
+}
+fn uint8 main() {
+    Probe p = Probe.make(rate: 48);
+    Owned<Probe> boxed = give p;
+    return 0;
+}

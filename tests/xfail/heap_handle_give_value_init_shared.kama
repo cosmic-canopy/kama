@@ -1,0 +1,12 @@
+// The `Shared` twin of heap_handle_give_value_init: a `give`n value is not a heap handle over its own type in a
+// local's initializer either. Through 0.9.1071 it passed `kama check` and failed in clang.
+import { std::memory::Shared };
+type resource Probe {
+    int32 rate = 0;
+    public ctor make(int32 rate) { this.rate = rate; }
+}
+fn uint8 main() {
+    Probe p = Probe.make(rate: 48);
+    Shared<Probe> held = give p;
+    return 0;
+}

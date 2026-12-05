@@ -1,0 +1,10 @@
+// A local's initializer marked `give` is judged on the value it hands, as an argument's or a `return`'s is. Through
+// 0.9.1071 the class identity rule read the marker, found no class, and let `A a = give b` through `kama check`;
+// clang refused the `B` assigned to an `A`.
+type resource A { int32 x = 0; public ctor make() { } }
+type resource B { int32 x = 0; public ctor make() { } }
+fn uint8 main() {
+    B b = B.make();
+    A a = give b;
+    return 0;
+}
