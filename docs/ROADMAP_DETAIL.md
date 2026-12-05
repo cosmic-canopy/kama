@@ -716,20 +716,59 @@ allocator:)` and widen to `Owned<Dev, Mem>`; with no room, answer `None` and dro
 after each drop, the no-room case refused with 0 out), but it is `unsafe` code for what kama already does safely on the
 global heap.
 
-**Elsewhere:** Rust's `Box::new_in(value, alloc)` (allocator API) beside `Box::new(value)`; C++'s
-`std::allocate_shared<T>(alloc, std::move(v))` and placement `new (block) T(std::move(v))`; Zig's
-`const p = try a.create(T); p.* = v;`. Each takes a value already made; none needs a constructor at the box.
+**The brief (2026-12-04), measured on `0.9.1072`; ruled as recommended 2026-12-05.** What exists today, on both heaps:
 
-**The verdict: scheduled, design first.** The brief settles:
-1. The spelling. `new(allocator: a) give v` (and `copy v`) beside `new(allocator: a) T.make(…)` keeps one way into an
-   allocator's box; a std member (`Owned.boxIn(value:, allocator:)`) is the other candidate.
-2. `try new(allocator: a) give v` with no room: the value dropped, as a `try new` that answers `None` drops what it was
-   given (`0.9.971`), or handed back, as a full collection hands its item back (`CapacityFull<T>`, `0.9.999`).
-3. Whether the form also boxes into a handle over the value's own type (`Owned<D, Mem>`, `Shared<D, Mem>`), which a
-   bare value may not be converted into today (`xfail/heap_handle_bare_value`); `new` makes it explicit.
-4. `Shared` and `Weak`: one block with the counts (`0.9.973`), as the ctor form.
+| | global heap | an allocator's box (`A` stateful) |
+|---|---|---|
+| a type's constructor | `Owned<D> b = new D.make();` | `Owned<D, Mem> b = new(allocator: m) D.make();` |
+| a value already made, into a **contract** handle | `Owned<Dev> b = give device;` (the hand-off boxes it) | **none** (`xfail/into_handle_arena_box`) |
+| a value already made, into its **own type's** handle | **none** (`xfail/heap_handle_bare_value`, `heap_handle_give_value_init`) | **none** |
 
-A grammar change, if the spelling is `new`: `src/kama.y`, `docs/grammar.bnf`, `tree-sitter-kama/`, then the editor pins.
+So the gap is three cells, not one: the library's (a contract handle in an allocator's box), and both own-type cells —
+`Owned<Pt>` from a `Pt` already made has no spelling even on the global heap, where Rust writes `Box::new(p)`. (Probing
+it found `Owned<Probe> o = give p;` passing `kama check` into clang: fixed `0.9.1072`.) Sizes on the Mac: a 16-byte
+`Native` boxes into a 16-byte block; `Owned<Native, Mem>` is 16 bytes, `Owned<Dev, Mem>` 32 (a fat pointer and the
+`Mem`), `Shared<Native, Mem>` 24, its block the counts and the object together.
+
+**Elsewhere** — every language with explicit boxes and allocators boxes a value already made, and in Rust and C++ it is
+the primary form:
+
+| | global heap | an allocator's box | a box is built from |
+|---|---|---|---|
+| Rust | `Box::new(v)` | `Box::new_in(v, a)`, `Box::try_new_in(v, a)` (drops `v` on no room) | always a value |
+| C++ | `make_unique<T>(std::move(v))` | `allocate_shared<T>(a, std::move(v))`, placement `new (p) T(std::move(v))` (on `bad_alloc` `v` is untouched) | constructor arguments; a value is the move constructor's |
+| Zig | — | `p = try a.create(T); p.* = v;` (the caller keeps `v`) | allocate, then store |
+| Odin | `new_clone(v)` | `new_clone(v, allocator) -> (^T, Allocator_Error)` | `new(T)` for a type, `new_clone` for a value |
+| C#, Swift, Go | implicit (`IDev x = d;`, `any Dev`, an interface assignment) | — | garbage-collected |
+
+kama has the constructor form only (C++'s `make_unique<T>(args…)`), and no move constructor to route a value through
+as C++ does, so the hand-off marker is the spelling of "move this in" or "copy this in".
+
+**Decisions, each additive** (`new give v` is a parse error today, `give`/`copy` are reserved and name no type, and the
+implicit contract box stays as it is):
+1. **The spelling: `new give v` and `new copy v`**, with the placement list and under `try`:
+   `Owned<Dev, Mem> b = new(allocator: m) give device;`, `Optional<Owned<Dev, Mem>> t = try new(allocator: m) give
+   device;`, `Owned<Pt> p = new copy origin;`. One boxing verb and its one fallible form; `new_tail` gains the arms once
+   and `try new` shares them, so they cannot drift. The marker is what tells a value from a type
+   (`new(allocator: m) p.inner` reads as `new(allocator: m) P.make(…)` until the `(`), and it says what happens to the
+   source, as at every hand-off. A fresh call result is bound to a local first: `new(allocator: m) makeDevice()` reads
+   as the bare constructor form. *Not chosen:* a std member, `Owned::<Dev, Mem>.boxIn(value:, allocator:)` (Rust's
+   shape) — a second fallible boxing entry beside `try new`, which SPEC rules out by name, and four members.
+2. **`try new … give v` with no room drops the value and answers `None`**, as every `try new` answers and as `try new
+   T.make(x: give v)` drops `v` (`0.9.971`); Rust's `try_new_in` the same. *Not chosen:* handing it back in a
+   `Result<…, NoRoom<D>>` (C++ and Zig leave it with the caller) — `try new` would answer two shapes.
+3. **Every box: own-type and contract handles, either heap.** The explicit form is legal everywhere Rust and C++
+   require it; the implicit box stays where the destination already spells `Owned<…>`, as Rust's `?` boxes an error
+   into `Box<dyn Error>`. *Not chosen:* refusing `new give d` into a global-heap contract handle ("drop the `new`") —
+   it would refuse the explicit form exactly where the explicit languages require it.
+4. **`Shared`/`Weak`: one block with the counts**, as the constructor form since `0.9.973`, every handle carrying its `Mem`.
+
+**Build:** the two grammar arms (`src/kama.y`, `docs/grammar.bnf`, `tree-sitter-kama/` and its parse-error test, then the
+Zed and Helix pins as a second commit); the emitter's `new` path draws the box's block from the allocator (or the global
+heap), moves or copies the value in, and fills the handle's allocator, under `try` answering `None` with the value
+dropped; the three refusals name the new spelling; SPEC's *Allocator-aware `new`*, *`try new`* and heap-handle
+paragraphs; fixtures for each of the three cells on both heaps, `try` with no room (0 blocks out after), `Shared`'s one
+block, and the library's `unsafe fn boxIn` reduced to one safe line.
 
 <a id="s2-shared-self"></a>
 
