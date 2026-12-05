@@ -15,7 +15,7 @@ unsafe fn int32 churn() {
     UnsafePtr<int32> raw = addr(of: probe);     // the raw half — what makes the function legitimately unsafe
     string s = "cccccccccccccccccccccccccccccccccccccccccccccccccccc".concat(other: "dddddd");
     xs[0] = give s;
-    return xs.length() + raw[0] - 7;
+    return cast<int32>(xs.length()) + raw[0] - 7;   // `length()` is an `isize`, the element an `int32`
 }
 
 fn uint8 main() { return cast<uint8>(churn() - 1); }
