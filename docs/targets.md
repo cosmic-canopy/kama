@@ -1767,8 +1767,8 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
   the build is refused naming where kama looked. It links the hybrid CRT ([Runtime linkage](#runtime-linkage)). A debug
   build writes its debug info as CodeView into `<out>.pdb` beside the binary, and the binary names it by file name
   alone, as rustc's does, so no path from the building machine is inside; lldb reads it. Libraries take Visual Studio's
-  names ([Output kinds](#output-kinds)), and a static one is archived by the toolset's `lib.exe`. Still to come (KR-462
-  in the roadmap): a CI leg.
+  names ([Output kinds](#output-kinds)), and a static one is archived by the toolset's `lib.exe`. CI builds and runs the
+  whole fixture suite on `x86_64-windows-msvc` beside mingw's, and `./dev test msvc` runs it on a Windows host.
 - **→ wasm**: uses Emscripten (`emcc`), not zig — it emits an `.html` + `.js` + `.wasm` harness, and
   `$EMCC` or `--cc` overrides which `emcc`. `kama run` runs the page in a browser
   ([§ `kama run` in a browser](#kama-run-in-a-browser)). Builds pass **`-msimd128`** (both debug and release, so the

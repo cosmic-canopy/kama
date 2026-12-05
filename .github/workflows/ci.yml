@@ -123,6 +123,43 @@ jobs:
           Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -gt $since -and $_.ProcessId -ne $PID } |
             Sort-Object CreationDate | Format-Table ProcessId, ParentProcessId, CreationDate, CommandLine -Wrap -AutoSize
 
+  # KR-462 decision 10: every fixture built for `x86_64-windows-msvc` and run (run_tests.sh's KAMA_MSVC), by the same
+  # msys2 clang the leg above uses, over the Visual Studio the image carries, which kama finds through vswhere as it
+  # would on any machine. The image's is Visual Studio 2022, an older toolset than the 2026 Build Tools the Windows box
+  # develops on. The guards run in the leg above, their msvc cases too, so none runs here and no history is needed.
+  windows-msvc:
+    name: build + test (windows-msvc)
+    runs-on: windows-2025
+    defaults:
+      run: { shell: 'msys2 {0}' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make bison flex diffutils git
+            mingw-w64-ucrt-x86_64-clang
+      - run: make -j4   # see the build-test legs
+      - name: Version
+        run: ./kama --version
+      - name: Visual Studio   # the one kama will find, as the iOS job names its Xcode
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property catalog_productDisplayVersion
+      - name: MSVC-ABI suite (every positive fixture built for x86_64-windows-msvc and run)
+        run: KAMA_MSVC=1 ./run_tests.sh
+        timeout-minutes: 180   # see the build-test legs
+      - name: What the job left running   # as the windows-x64 leg
+        if: failure()
+        shell: pwsh
+        run: |
+          $since = (Get-Process Runner.Worker -ErrorAction SilentlyContinue | Select-Object -First 1).StartTime
+          Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -gt $since -and $_.ProcessId -ne $PID } |
+            Sort-Object CreationDate | Format-Table ProcessId, ParentProcessId, CreationDate, CommandLine -Wrap -AutoSize
+
   # KR-281 decision 11c: every fixture built for the iOS simulator and run on a simulator the leg makes (run_tests.sh's
   # KAMA_IOS), with the image's default Xcode, 26.6: the oldest an App Store upload may be built with (the iOS 26 SDK,
   # since 2026-04-28), while the Mac that develops kama builds with the newest. It is also where std's Swift meets an

@@ -227,6 +227,24 @@ print(rs[-1]["identifier"] if rs else "", phones[-1] if phones else "")')
     echo "(ios mode: build every positive fixture for ${ATARGET[1]} + run on the simulator kama-tests-$$, $IDEV)"
 fi
 
+# Opt-in MSVC-ABI pass (KR-462 decision 10): KAMA_MSVC=1 builds every positive (and multi-file) fixture, the trap
+# fixtures and the procutil helper for KAMA_MSVC_TARGET (default: the host's arch on `windows-msvc`), with the Visual
+# Studio toolset kama finds itself, and runs each here, as the native leg runs its own: the host runs both Windows ABIs.
+# Windows hosts only. Mutually exclusive with the sanitizers, KAMA_WASM, KAMA_ANDROID and KAMA_IOS.
+MSVC=0
+if [ "${KAMA_MSVC:-0}" != "0" ]; then
+    if [ ${#SAN_FLAGS[@]} -gt 0 ] || [ "$WASM" = 1 ] || [ "$ANDROID" = 1 ] || [ "$IOS" = 1 ]; then
+        echo "error: KAMA_MSVC is mutually exclusive with the sanitizers, KAMA_WASM, KAMA_ANDROID and KAMA_IOS" >&2; exit 2
+    fi
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) ;;
+        *) echo "error: KAMA_MSVC needs a Windows host with Visual Studio's Build Tools, which build the MSVC ABI" >&2; exit 2 ;;
+    esac
+    MSVC=1
+    ATARGET=(--target "${KAMA_MSVC_TARGET:-$(uname -m)-windows-msvc}")
+    echo "(msvc mode: build every positive fixture for ${ATARGET[1]} + run it here)"
+fi
+
 # (There used to be a `wait -n` capability probe here, for a gate that polled. The gate is a fifo token
 # semaphore now — see `spawn` below — which blocks on a `read` and needs no probe. Worth remembering why
 # the probe had to sit exactly here if one is ever reintroduced: `wait -n` waits for the NEXT job to
@@ -616,6 +634,7 @@ if [ "${KAMA_SKIP_CHECKS:-0}" = 0 ]; then
     [ "${KAMA_WASM:-0}" != 0 ] && leg=wasm
     [ "$ANDROID" = 1 ] && leg=android   # a guard asks for it with `# check-legs:`; none does yet
     [ "$IOS" = 1 ] && leg=ios           # likewise
+    [ "$MSVC" = 1 ] && leg=msvc         # likewise: the guards' msvc cases run on the native leg, where Visual Studio is
     phase_start "check-*.sh guards"
     # $KAMA is NOT passed through: ROOT is "." here, so it is relative, and guards `cd`. The runner
     # resolves an absolute one itself.

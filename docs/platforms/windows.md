@@ -61,6 +61,12 @@ see [Two msys2 environments](#two-msys2-environments-and-why-the-build-system-ca
 `./dev` works as documented. The container legs (`./dev test san|wasm`) need Docker or podman and are
 not usually available on a Windows box, so `./dev test` and `./dev check` are the local gate.
 
+`./dev test msvc` runs the same suite on the other Windows ABI, `x86_64-windows-msvc`. It needs the Build Tools for
+Visual Studio with their C++ workload, which kama finds by itself ([targets.md](../targets.md)), and nothing else:
+msys2's clang compiles for both ABIs. CI runs it as its own job, beside the mingw leg. A fixture's own C that reaches a
+POSIX header (`<pthread.h>`, `<unistd.h>`) builds on mingw, whose headers carry them, and fails here, so such C wants
+a `_WIN32` arm, as `tests/app_event_wait.d` has.
+
 ```sh
 make -j4                    # ~100 s here
 ./run_tests.sh              # ~1819 s; the cost is per-fixture C compilation, not the tests

@@ -25,6 +25,7 @@ Test — each task builds first, so it can never run against a stale compiler
   test wasm         wasm/node fixture suite         (container on macOS)
   test android      Android fixture suite over adb  (host — a booted emulator or an attached device)
   test ios          iOS fixture suite on a simulator (host — a Mac with Xcode; the leg makes its own simulator)
+  test msvc         MSVC-ABI fixture suite          (host — Windows with Visual Studio's Build Tools)
   test linux        the CI Linux leg, exactly       (container on macOS — opt-in, see below)
   test all          native + san + wasm, and ios on a Mac with Xcode
   check             the tools/check-*.sh guard scripts (host)
@@ -146,6 +147,10 @@ case "$task" in
       # iOS (KR-281 decision 11): every fixture built for the simulator and run on one the leg makes and deletes. On a
       # Mac with Xcode it is part of `all`, and so of `matrix` (11a); `KAMA_IOS=1 ./dev fixture <name>…` runs chosen ones.
       ios)    build_host; KAMA_IOS=1 ./run_tests.sh ;;
+      # The MSVC ABI (KR-462 decision 10): every fixture built for `<arch>-windows-msvc` with the Visual Studio kama
+      # finds, and run here. Windows only, and not in `all`, whose other legs a Windows host runs in a container.
+      # `KAMA_MSVC=1 ./dev fixture <name>…` runs chosen fixtures there.
+      msvc)   build_host; KAMA_MSVC=1 ./run_tests.sh ;;
       # The CI Linux leg, run the way CI runs it: plain run_tests.sh on Linux, no KAMA_SAN/KAMA_WASM.
       # NOTHING else here is that. `native` runs it on the host; `san`/`wasm` run a DIFFERENT set on Linux
       # and carry 1 and 0 guards respectively. So a Linux-only guard failure was invisible locally — a
@@ -160,7 +165,7 @@ case "$task" in
         leg KAMA_SAN
         leg KAMA_WASM
         if [ "$(uname -s)" = Darwin ] && xcrun simctl help >/dev/null 2>&1; then KAMA_IOS=1 ./run_tests.sh; fi ;;
-      *) echo "dev test: expected native|linux|san|tsan|msan|wasm|android|ios|all" >&2; exit 2 ;;
+      *) echo "dev test: expected native|linux|san|tsan|msan|wasm|android|ios|msvc|all" >&2; exit 2 ;;
     esac ;;
 
   check)
