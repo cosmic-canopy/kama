@@ -729,7 +729,7 @@ not a method over a call's pointer. Fixture: the method and the primitive method
 
 ### A source file whose name is not ASCII cannot be built (KR-473)
 
-**Found 2026-12-04 on the Windows box** (`0.9.1065`), building a debug binary with a non-ASCII name for KR-462 decision 7.
+**Found 2026-12-04 on the Windows box** (`0.9.1065`), building a debug binary with a non-ASCII name for the MSVC ABI's PDB (`0.9.1066`).
 A file's private names are `kF_<stem>__<name>`, and `privateScopeFor` (`kama.cemit.cpp`) folds every byte of the stem
 outside `[A-Za-z0-9_]` to `_`. Since `0.9.829`, a name kama joins with `__` may not start or end with `_` or hold `__`, so
 every stem with a non-ASCII character is refused:
@@ -4859,398 +4859,6 @@ the watchOS SDK and a CPU kama does not build for. What a brief has to settle, n
   project kama writes (decision 8), signed per target (decision 9).
 - *The leg.* A watchOS simulator, beside the iOS one.
 
-<a id="s5-windows-msvc"></a>
-
-### A Windows target on the MSVC ABI (KR-462)
-
-**Filed 2026-12-03.** `WINDOWS` is `<arch>-windows-gnu`, mingw-w64, which zig covers and msys2 builds. The MSVC ABI
-is the other Windows ABI: Visual Studio's, which a `.lib` built by Visual Studio needs, which the Microsoft GDK takes,
-and which a console built on Windows requires (KR-463). It is language reach, not an engine's need: a kama program on
-Windows links what that platform's libraries were built with.
-
-What is there: the driver names an `msvc` ABI only when kama itself was compiled by MSVC (`hostTarget()`), and
-`kama_runtime.h` has two `_MSC_VER` branches. Nothing builds, links or tests the target, and since `0.9.1050` a triple
-naming the ABI is refused by name (before that it built mingw's ABI under the name, without a word). clang reaches it as
-`--target=x86_64-pc-windows-msvc` with `lld-link`, given Visual Studio's headers and libraries (or as `clang-cl`).
-
-**The brief (2026-12-03).** Measured on the Windows box with Visual Studio Build Tools 2026 (18.12, MSVC toolset
-14.52.37025, Windows SDK 10.0.26100) and msys2's clang 23.1.3. CI's `windows-2025` image (20261124) carries Visual
-Studio Enterprise 2022 17.14, the same SDK and LLVM 20.1.8. The probes are in this session's scratchpad, recorded here.
-
-- **P1, finding Visual Studio.**
-  - msys2's clang on `--target=x86_64-pc-windows-msvc` does not find it ("unable to find a Visual Studio
-    installation"): msys2's LLVM is built without the setup API.
-  - Given the toolset in `VCToolsInstallDir`, the path `vswhere` answers, it finds the Windows SDK itself through the
-    registry. It then links with Visual Studio's `link.exe` and the program runs.
-  - msys2 ships no lld, so there is no `lld-link` on this box.
-- **P2, kama's own C on that triple, with flags unchanged** (15 fixtures):
-  - Everything outside the concurrency runtime compiled. The link failed on one flag: `-Wl,--stack,8388608` reaches
-    `link.exe` as `/-stack` plus an input named `8388608.obj`.
-  - With the stack size spelled `/STACK:8388608`, every such fixture ran to its `.expect`: `arith`, `string_basic`,
-    `map_basic`, `json_number_grammar`, `fs_create_new`, `fs_current_dir`, `net_tcp_options`. The eighth,
-    `proc_capture_stdout`, needs the harness's helper program, so it answers the same on any ABI.
-  - Every program that touches isolates, channels, `Atomic.wait`, fibers or `std::app` stops at `<pthread.h>`
-    (`kama_isolate.h:20`, `kama_channel.h:16`; `kama_wait.h` includes the first).
-  - The only other noise is 382 CRT deprecation warnings (`sscanf`, `_wopen`, `_snwprintf`), which
-    `_CRT_SECURE_NO_WARNINGS` silences.
-- **P3, the CRT,** for a two-line program:
-
-  | build | size | imports |
-  |---|---|---|
-  | kama's mingw `arith` today | 50 KB | `api-ms-win-crt-*` (the UCRT) + `KERNEL32` |
-  | MSVC static (`/MT`, the clang driver's default) | 140 KB | `KERNEL32` |
-  | MSVC `-fms-runtime-lib=dll` alone | 140 KB | `KERNEL32`: clang's link step adds `-defaultlib:libcmt` whatever the flag says (LNK4098) |
-  | MSVC `-fms-runtime-lib=dll` + `/NODEFAULTLIB:libcmt.lib` (`/MD`) | — | `VCRUNTIME140.dll` + `api-ms-win-crt-*` + `KERNEL32` |
-  | MSVC hybrid: `/MT`, then `/NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib` | 18 KB | `api-ms-win-crt-*` + `KERNEL32` |
-
-- **The code (read 2026-12-03).**
-  - Nothing in `include/` tests `__MINGW*`. Every Windows branch keys on `_WIN32`, so the target inherits the whole
-    Windows path.
-  - The two `_MSC_VER` arms in `kama_runtime.h` are dead under clang, which defines `__clang__` first.
-  - cl.exe is out, since the emitted C uses statement expressions, `__auto_type`, `__attribute__((cleanup))` and GNU
-    inline asm.
-  - Other seams to meet:
-    - `kama_isolate.h:183` hand-declares a kernel32 prototype with an `unsigned int` where MSVC's `<windows.h>` has
-      an enum.
-    - `__GNUC__` is undefined there, which turns `__builtin_expect` off in `kama_libm.h`.
-    - `max_align_t` is 8 rather than 16.
-    - The layout model has no ABI axis.
-  - Link-tail arms to respell:
-    - `--subsystem,windows`, which MSVC pairs with `/ENTRY:mainCRTStartup`;
-    - `--gc-sections -s`;
-    - `-Bstatic -lpthread`, `-static-libgcc` and `-lm`;
-    - `ar` and `lib*.a`;
-    - `-fPIC` on `--shared`, and a DLL's import library.
-  - Debug info is CodeView there. clang's manual: "MSVC-style targets default to CodeView debug information".
-
-**What others do:**
-- **Rust** ([linkage](https://doc.rust-lang.org/reference/linkage.html), [cc's
-  find-msvc-tools](https://github.com/rust-lang/cc-rs/blob/main/find-msvc-tools/src/find_tools.rs)):
-  - `x86_64-pc-windows-msvc` "typically come[s] with both runtimes and the user selects": dynamic by default,
-    `-C target-feature=+crt-static` for `/MT`.
-  - It finds Visual Studio from a developer prompt's environment (`VCINSTALLDIR`) first, then the setup COM API, then
-    `vswhere.exe` (which "on ARM64 … [is] the last resort"), then the registry.
-  - The toolset version comes from `Microsoft.VCToolsVersion.default.txt` unless `VCToolsVersion` says otherwise.
-- **clang:** `/winsysroot`, `/vctoolsdir` and the environment (`VCToolsInstallDir`, `VCINSTALLDIR`), then the setup
-  API when it was built with it, then the registry.
-- **CMake** "queries the Visual Studio Installer" and honours a `VS##0COMNTOOLS` environment variable.
-- **Microsoft's Windows App SDK** builds every DLL and EXE with the **hybrid CRT**
-  ([HybridCRT.md](https://github.com/microsoft/WindowsAppSDK/blob/main/docs/Coding-Guidelines/HybridCRT.md)): "the
-  Universal CRT AND the static CRT … without the overhead of the static CRT or the external dependency of the
-  dynamic CRT".
-  - Microsoft Learn: "The Universal CRT (UCRT) is a Microsoft Windows operating system component … in Windows 10 or
-    later".
-- **Go** links no CRT at all.
-- **Rust std, Go and libuv** use native Win32 threads on Windows, whatever the ABI.
-
-**The decisions:**
-1. **The compiler.** Use clang with `--target=<arch>-pc-windows-msvc`, the GNU-style driver, so kama's flags pass
-   through as they are (measured, P2). clang-cl would need every flag respelled, and cl.exe cannot compile the
-   emitted C. **Recommended.**
-2. **Finding Visual Studio.** Follow `cc`'s order:
-   - a developer prompt's environment (`VCINSTALLDIR`, `VCToolsInstallDir`);
-   - else `vswhere.exe` at its fixed path under the Visual Studio Installer (the setup API's own front end, present
-     since VS 2017), latest instance with the VC tools, toolset from `Microsoft.VCToolsVersion.default.txt`.
-   - kama hands clang the toolset through `VCToolsInstallDir` (measured), and clang finds the SDK itself.
-   - A target's `cc` or `sysroot` in kama.json overrides all of it, as it does elsewhere.
-   - No Visual Studio means a refusal naming the Build Tools, as Android's names the NDK.
-   - **Recommended.**
-3. **The CRT.** Use the **hybrid CRT** by default: `/MT` with the UCRT taken from the system. That is kama's rule
-   for every target ("link non-system runtime statically, system components dynamically", targets.md *Runtime
-   linkage*) spelled for MSVC, and it is what kama's mingw executables already import (P3).
-   - `runtime: "dynamic"` and `--dynamic-runtime` mean `/MD`, with the VC redistributable.
-   - One choice per build, applied to kama's C, a package's C and C++ `csources` and its prebuilt `.lib`s, since a
-     mix fails at link (LNK2038).
-   - Rust's default is the dynamic CRT. The hybrid beats it here because it keeps a kama program free of the
-     redistributable on both ABIs.
-   - The driver spells each choice out at link, since clang's own link step adds `libcmt` regardless (P3).
-   - **Recommended.**
-4. **Threads: one native Win32 arm on both Windows ABIs.**
-   - Isolates and the job pool on `_beginthreadex`; channels on SRWLOCK and `CONDITION_VARIABLE` with
-     `SleepConditionVariableSRW`'s millisecond timeout; the wall clock from `timespec_get`.
-   - It replaces winpthreads on mingw too, so `-Wl,-Bstatic -lpthread` and winpthreads' quirks go (it refuses
-     `pthread_condattr_setclock(CLOCK_MONOTONIC)`, hence channels' 50 ms wall-clock slices).
-   - This is what Rust std, Go and libuv do on Windows. `Locked`, `Atomic.wait` and fibers are Win32 already.
-   - The two existing Windows legs prove the mingw half the day it lands.
-   - **Recommended:** the arm first, since it is most of the target's work and it pays on mingw by itself.
-5. **The link tail per ABI.**
-   - Visual Studio's `link.exe` by default (measured, and the linker cl.exe and Rust use there); `lld-link` only when
-     a target names it.
-   - Respelled: `/STACK:8388608`, `/SUBSYSTEM:WINDOWS` with `/ENTRY:mainCRTStartup`, `/OPT:REF` for a release's
-     section GC.
-   - Dropped: `-lm`, `-lpthread`, `-static-libgcc` and `-Bstatic`.
-   - `-l<lib>` works as it is (clang maps it to `<lib>.lib`).
-   - **Recommended.**
-6. **The triple and its flags.**
-   - `<arch>-windows-msvc`, deriving `ABI_MSVC`, joins the catalog so its gates are known everywhere.
-   - The layout model gains the ABI axis, with `max_align_t` 8, and the emitted layout asserts guard the rest at
-     build time.
-   - `kama_libm.h`'s guard learns `__clang__`.
-   - `_CRT_SECURE_NO_WARNINGS` is defined by the driver for this ABI.
-   - **Recommended.**
-7. **Debug info.** CodeView and a PDB, the platform's own and clang's default there. `#line` maps work with both,
-   lldb reads PDBs, and DWARF stays mingw's. **Recommended.**
-8. **Libraries.** A static library is `<name>.lib` through `llvm-lib` or `lib.exe`. `--shared` writes the `.dll`
-   with its import `.lib`, without `-fPIC`. **Recommended.**
-9. **Prebuilt dependencies.** A package's link inputs are gated by `ABI_MSVC`/`ABI_GNU` with the gates that exist;
-   wgpu's msvc flavour is already a switch in `tools/fetch-webgpu.sh`. **Recommended.**
-10. **The leg.**
-    - A `windows-msvc` CI job on `windows-2025`, beside `windows-x64`, running the whole suite on the target.
-    - This box has the Build Tools since 2026-12-03.
-    - The job lands with decision 4, since before it the concurrency fixtures cannot build.
-    - **Recommended.**
-
-**Ruled 2026-12-03: all ten as recommended.**
-
-**Build order, once ruled:** decision 4 (both ABIs, on the existing legs), then 1, 2, 5 and 6 with the refusal
-lifted, then 3, 7, 8 and 9, then 10. **Size: L.**
-
-**Decision 4, built `0.9.1052` (2026-12-03).** One native Win32 threads arm, on mingw now and on the MSVC ABI once
-decisions 1, 2, 5 and 6 land. Every other target keeps its pthreads, and wasm keeps emscripten's.
-- `kama_isolate.h`: on `_WIN32` a thread starts through `kama__thread_start`, which is `_beginthreadex` with
-  `STACK_SIZE_PARAM_IS_A_RESERVATION` (libuv's call), from a `__stdcall` trampoline, and the join is
-  `WaitForSingleObject` then `CloseHandle`. `<pthread.h>` is included off Windows only. The 64 KiB rounding is shared
-  (`kama__isolate_size`), and a size past 32 bits is refused with the existing "stack size was refused".
-- `kama_pool.h`: the same start, with the handle closed at once, since a worker is detached.
-- `kama_channel.h`: `kama__chan_mutex`/`kama__chan_cond` are `SRWLOCK`/`CONDITION_VARIABLE` on Windows. The timed wait
-  is `SleepConditionVariableSRW` for the milliseconds left on `kama_now_mono_ns`, rounded up. There is no wall clock,
-  no 50 ms slice and no `clock_gettime` on that path. **The map missed one thing:** `<windows.h>` (through
-  `kama_time.h`) has to come before the struct, and `kama_sched.h`'s `#error` lets it come only after the fiber half's
-  hooks are asked for. So those defines and prototypes moved above the struct.
-- The driver links no thread library for a Windows target, under either runtime, so `runtime` on Windows now decides
-  only the C++ runtime. `_beginthreadex` joined the `--no-heap` leaves (`foreignAllocators`, `check-alloc-funnel`).
-- `check-target` §2b is inverted. Its `runtime` checks moved onto the C++ fixture, the one build whose line the key
-  still changes; on a C program they would have passed vacuously.
-- `tests/fiber_sched.d`'s C started two threads with pthreads and had `<pthread.h>` only through kama's headers. It
-  now starts them through `kama_isolate_spawn`, as its check 29 already did.
-
-*Measured* on the Windows box (Ryzen AI 9 465, msys2 clang 23.1.3), with the old compiler laid out as an install:
-
-| | `0.9.1051` (winpthreads) | `0.9.1052` (Win32) |
-|---|---|---|
-| M1, `isolate_basic`'s imports, static | `KERNEL32` + UCRT | `KERNEL32` + UCRT |
-| M1, the same with `--dynamic-runtime` | + `libwinpthread-1.dll` | `KERNEL32` + UCRT, the same binary as static |
-| M2, private bytes with 64 idle isolates (with none) | **514.6 MB** (0.8) | **4.4 MB** (0.5) |
-| M3, `recvTimeout` overshoot p50 at 1 / 10 / 100 ms (30 each) | +14.6 / +5.6 / +8.8 ms | +14.6 / +5.5 / +8.3 ms |
-| M4, a thread per chunk, 4 chunks a call: p50 | 372 µs | 277 µs (−26%) |
-| M4, a `frame` phase of 4 chunks on the pool: p50 | 39.6 µs | 40.1 µs (noise) |
-| M4, `tight` hand-outs: p50 | 0.9 µs | 0.7 µs |
-| M5, `isolate_basic` release, static | 52,224 B | 16,384 B |
-
-- **M2 confirmed the suspicion.** winpthreads passed Windows the stated 8 MiB without the reservation flag, so every
-  isolate and pool worker committed its whole stack, and each 8 MiB counted against the system's commit limit whether
-  it was touched or not. That was a defect on mingw for as long as isolates have stated their stack.
-- **M3:** Windows' 15.6 ms timer bounds both versions alike, so the change is no worse.
-- **M4:** `bench/jobs/jobs.kama` was built by each compiler and run in 7 interleaved rounds, pinned to the four fast
-  cores (LPs 0–7) while another session's builds ran on the box. The table gives the median of the rounds' p50s.
-
-*Proof:*
-- Native here: the 205 fixtures that reach a threading seam (`isolate`, `spawn`, `channel`, `parfor`, `scope`,
-  `fiber_*`, `atomic*`, `app_*`, `locked`, `net_*` to isolates and the rest) all pass.
-- wasm here: 124 of the 125 that run there pass. `parallel_spawn_oversubscribed` aborts with an out-of-memory error,
-  and does so identically on `0.9.1051`: it starts 3× the host's CPUs, and on this box 60 threads' stacks overflow
-  wasm's fixed 16 MiB. CI's smaller runners fit.
-- WSL Linux: the `-Werror` build, 201 of 201 of the same fixtures, and `check-header-order`, `check-target` and
-  `check-alloc-funnel`.
-- A pairwise header-order check of the threading headers under Windows, plain, with `KAMA_FIBERS` and with
-  `KAMA_OWN_HEADERS_ONLY`: 440 of 440 compile, as before.
-- The whole `./dev check`: 123 passed, 0 failed.
-
-*Left for the MSVC leg (decision 10):* two fixtures' own C still calls pthreads on Windows (`tests/app_event_wait.d`
-and `tests/app_event_wait_fiber.d`, `fakewin.c`). They build on mingw, whose clang supplies winpthreads to C that
-includes `<pthread.h>` itself, and need a Win32 arm before they can pass on MSVC.
-
-*Prior art, read 2026-12-03:*
-- Rust's std uses `CreateThread` with the reservation flag and a futex-based `Mutex`/`Condvar` (SRWLOCK and
-  `CONDITION_VARIABLE` only on its win7 target).
-- libuv uses `_beginthreadex`, `CRITICAL_SECTION` and `CONDITION_VARIABLE`.
-- UCRT's `timespec_get` supports only `TIME_UTC`, so the ruling's "wall clock from `timespec_get`" was not needed:
-  nothing on the Windows path reads the wall clock now.
-
-**Decisions 1, 2, 5 and 6, built `0.9.1054` (2026-12-03).** `x86_64-windows-msvc` builds and runs a program on a Windows
-host with Visual Studio. Decisions 3, 7, 8 and 9 come next, then 10.
-- **The triple (6).** `parseTriple`'s refusal is gone, and an msvc ABI on another OS is refused naming
-  `<arch>-windows-msvc`. `catalogTargets()` lists `windows`/`msvc` for both arches, so `ABI_MSVC` is a known gate on every
-  build. `TargetSpec::isMsvc()` sits beside `isWindows()`. The driver defines `_CRT_SECURE_NO_WARNINGS` for the ABI.
-  clang takes kama's three-part triple as written, so `ccTriple()` is unchanged.
-- **The toolchain (1, 2).** `findVisualStudio` sits beside `findXcodeClang`. It reads `VCToolsInstallDir`, else
-  `VCINSTALLDIR` plus `VCToolsVersion` or the installation's `Microsoft.VCToolsVersion.default.txt`, else `vswhere.exe`
-  under `%ProgramFiles(x86)%` with the VC tools component for the arch.
-  - The compiler is `clang`, never the bundled zig.
-  - The toolset reaches clang as `-Xmicrosoft-visualc-tools-root "<dir>"` in the cross flags, so it is on the command
-    line and in the object cache's key. Measured: it replaces the environment variable entirely, and clang finds the
-    SDK and `link.exe` from it.
-  - A trailing separator is dropped, since it would escape cmd's closing quote.
-  - `--cc` or a target's `cc` skips the search. Finding nothing is a refusal naming where kama looked.
-- **The link tail (5).**
-  - `/STACK:8388608`, `/SUBSYSTEM:WINDOWS` with `/ENTRY:mainCRTStartup`, and a release's `/OPT:REF`.
-  - No `-lm`: there is no `m.lib` (`LNK1181`, measured).
-  - `-l<lib>` and `-mno-incremental-linker-compatible` link as they are (measured).
-- **The prototype.** `QueryInformationJobObject`'s class is `kama__job_class`: `int` under `_MSC_VER`, `unsigned int`
-  elsewhere, each compatible with `JOBOBJECTINFOCLASS` on its ABI. It compiles quietly under `-Wall` on both ABIs, with
-  `<windows.h>` before, after or absent. The map's other two options were measured and refused:
-  - (a), the enum by its tag: on mingw a call casts to an incomplete type wherever `<windows.h>` comes later, and clang
-    on MSVC warns `-Wmicrosoft-enum-forward-reference`.
-  - (b): a hand-declared `GetProcAddress` returning `void*` conflicts with `<windows.h>`'s `FARPROC`.
-
-  `kama_libm.h`'s guard learned `__clang__`.
-- **The layout model needs no ABI axis.** Measured:
-  - `max_align_t` is 8/8 on MSVC against 32/16 on mingw, and `long double` 8/8 against 16/16.
-  - kama has no `long double`. `max_align_t` reaches only the runtime's own allocate/free pairs, and each pair tests the
-    same alignment, so both ABIs stay consistent.
-  - check-layout-model now builds `comptime_layout` on the msvc triple, and the build agrees with the model.
-- **Guards.**
-  - check-target: the three refusal cases became assertions on the msvc link line through `--cc "echo"`. They cover
-    both arches, the GUI subsystem, a `std::math` program and a kama.json `triple`, with Linux's `-lm` as the control.
-    The guard also expects a refusal naming `vswhere.exe` on a Windows host with no Visual Studio (`ProgramFiles(x86)`
-    pointed at an empty directory), and naming Windows on any other host.
-  - check-comptime-width: `clong` overflows on msvc as it does on mingw.
-  - check-layout-model: builds the msvc triple through kama on a host with Visual Studio, and elsewhere skips on kama's
-    own refusal.
-
-*Proof:*
-- **P2d** (`.scratch/kr462/p2d.sh`) built every positive single-file fixture, 1,333 of them, for
-  `x86_64-windows-msvc`, with no wrapper, no `--cc` and no Visual Studio variables. It built each for mingw beside it.
-  Each ran in its own directory with the harness's `procutil` built for its ABI, and a C warning counted as a failure.
-  - 1,324 ran to their `.expect` on mingw and 1,319 on msvc. Neither ABI warned.
-  - The 9 that build on neither are browser-only: `net_ws_*`, `net_wt_*`, `net_rtc_*` and `net_web_url`.
-  - The 5 that ran wrong on msvc alone were two defects in kama, each reached by a C compiler that does not follow
-    clang's Itanium-ABI choices:
-    - `comptime_int64_min`: an enumerator outside `int` is a GNU extension, and the MSVC ABI truncates it with no
-      warning. Fixed `0.9.1055`: such an enum's constants are macros of its type.
-    - `expr_chain_flat`, `generic_body_parallel`, `contract_generic_value_ref_param` and `into_handle_every_position`:
-      a debug build lowers an operator to a call (`kama_add_i32(a, b, …)`), and C leaves a call's argument order
-      unspecified. clang on the MSVC ABI evaluates right to left, and so does msys2's gcc 16 on mingw, so
-      `step(1) + step(2)` called `step(2)` first. A probe found the same at a method's receiver and at a compound
-      assignment's place. Fixed `0.9.1056` with the rule kama already had for a call's arguments (SPEC's argument order, at `argIsConstant`):
-      - an operator's left operand is evaluated into a temporary when the right one may act, or when it acts itself
-        and the right one reads;
-      - a receiver that calls something goes ahead of acting arguments;
-      - a call-shaped store reads its place before its value.
-
-      `tests/operand_order` holds each site, and SPEC states the rule.
-  - Rerun with both fixes: 1,325 of 1,334 ran to their `.expect` on each ABI, the same 9 browser-only fixtures built on
-    neither, and nothing failed on msvc alone.
-- The smoke test: `arith`, `isolate_basic` (threads, through the new prototype) and `math_chain` (no `-lm`) run on
-  msvc, and the binary imports `KERNEL32` alone. The GUI subsystem, a release build, both developer-prompt variables
-  and a refused bad one were checked too. An `ABI_MSVC` gate answers 42 on msvc and 7 on mingw.
-- check-target, check-comptime-width and check-layout-model pass here. The driver and emitter pass a Linux `-Werror`
-  syntax check with the NDK's clang. 79 of 79 mingw fixtures over the touched headers pass.
-
-*Left:*
-- `app_event_wait*.d`'s `fakewin.c` waits for the leg (decision 10).
-
-**Decisions 3, 7, 8 and 9's build map (prepared 2026-12-04, read and measured at `0.9.1064`).** The Windows box, with
-Visual Studio Build Tools 2026 (toolset 14.52.37025) and msys2's clang 23.1.3, lldb and llvm-tools.
-
-*Measured* (`arith`, `isolate_basic` and `tests/csources_cxx.d`, each in a directory of its own):
-
-| | mingw | msvc |
-|---|---|---|
-| `arith`, release, either runtime | 11,776 B, `KERNEL32` + UCRT | 109,056 B, `KERNEL32` alone |
-| `--dynamic-runtime` | the same binary (C) | **the same binary: the flag is ignored** |
-| `csources_cxx.d` | runs; dynamic adds `libstdc++-6.dll`, `libgcc_s_seh-1.dll` | runs, `KERNEL32` alone; `-static-libgcc` unused, `LNK4044: unrecognized option '/Bstatic'` |
-| a debug build writes | `arith.exe` (DWARF inside) | `arith.exe`, `arith.pdb`, **`arith.ilk`**; the exe embeds the PDB's absolute path |
-| lldb on it | (not run) | breaks at `arith.kama:5` and prints `k_a = 20`, `k_b = 22` |
-| `--shared` | `mod.dll` | **fails**: `unsupported option '-fPIC' for target 'x86_64-unknown-windows-msvc'` |
-| `OUTPUT=STATIC` | `libmod.a` | `libmod.a`, by binutils `ar` |
-| an EXE with an `expose fn` | exports the symbol (an export table) | **writes `expose_basic.lib` and `.exp` beside it** |
-
-*What others do* (read at their source, 2026-12-04):
-- rustc's `MsvcLinker` (`compiler/rustc_codegen_ssa/src/back/linker.rs`):
-  - a DLL links with `/DLL` and `/IMPLIB:<out>.dll.lib` (`out_filename.with_extension("dll.lib")`);
-  - a static library is `<name>.lib` (`windows_msvc.rs`: `staticlib_prefix: ""`, `staticlib_suffix: ".lib"`);
-  - a debug build links with `/DEBUG` and `/PDBALTPATH:%_PDB%`, "only the file name of the PDB … the full path may leak
-    private information (such as user names)";
-  - `/OPT:REF,NOICF` unoptimized, which also turns incremental linking off;
-  - an executable exports nothing: `export_symbols` returns early unless the unstable `export_executable_symbols` is set.
-- GNU ld's own Windows layout (the ld manual, *WIN32*): `libxxx.dll.a` is a DLL's import library and `libxxx.a` a
-  static one, and `-lxxx` looks for `libxxx.dll.a` first. rustc's `.dll.lib` is the same split in MSVC's extension.
-- Meson avoids the same clash the other way: "import libraries are also called `foo.lib`", so it names an MSVC static
-  library `libfoo.a`. That contradicts decision 8's `<name>.lib`, so it is not taken.
-
-*The change, in order (each its own VERSION):*
-1. **Decision 3, the CRT: built `0.9.1065`.**
-   - Every compile on msvc names `-fms-runtime-lib=static`, or `=dll` under `runtime: "dynamic"`, beside
-     `_CRT_SECURE_NO_WARNINGS`, so kama's C and a package's C and C++ agree.
-   - The link tail is `/NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib` (hybrid) or `/NODEFAULTLIB:libcmt.lib` (`/MD`).
-   - mingw's `-static-libgcc -Wl,-Bstatic` no longer reaches `link.exe`.
-   - *Measured* (`arith`, `isolate_basic`, `math_chain`, `csources_cxx.d`; debug, release, both runtimes, `-j 4`): every
-     one runs to its `.expect` with no warning.
-     - The hybrid imports `KERNEL32` + `api-ms-win-crt-*`; a release `arith` is 17,920 B, against 109,056 B with `KERNEL32`
-       alone before.
-     - `--dynamic-runtime`, which changed nothing before, adds `VCRUNTIME140.dll`, and `MSVCP140.dll` with C++
-       (`arith` 9,728 B).
-   - Guard: `check-target` §8b' asserts both runtimes' flags on the C and the C++ fixture.
-2. **Decision 7, the PDB: built `0.9.1066`.**
-   - A debug link on msvc adds `-Wl,/INCREMENTAL:NO`, since kama never relinks incrementally, and
-     `-Wl,/PDBALTPATH:%_PDB%`, rustc's rule. cmd leaves an unset `%_PDB%` as written.
-   - `kama run` removes `<exe>.pdb` with the exe.
-   - *Measured* (the `check-debug-info` probe, `-j 1` and `-j 2`): a debug build writes `app.exe` and `app.pdb` and
-     nothing else. `objdump -p` shows the CodeView record naming `app.pdb` alone. msys2's lldb resolves
-     `br set -f probe.kama -l 6` from the PDB. A release writes no PDB. A msvc `kama run` exits with the program's code and
-     leaves no run directory.
-   - Under the non-ASCII stand-in, the PDB kept the stand-in's name, and the binary named its PDB by it. `0.9.1066` named
-     the stand-in by a hash rather than the pid, so rebuilds stopped leaving another PDB each. Decision 8 then took msvc off
-     the stand-in altogether (below).
-   - Guard: `check-debug-info` has an msvc case on a host with Visual Studio (the files, the PDB's name, the breakpoint,
-     no PDB from a release). Its mingw half now runs lldb on `app.exe`: it named `app_1`, which never existed there.
-   - The VS Code extension's name layer declines the binary (`nm -U`: "no symbols", since they are in the PDB). Filed as
-     KR-472.
-3. **Decision 8, libraries: built `0.9.1067`.**
-   - STATIC is `<stem>.lib`, archived by the toolset's `lib.exe` (`<toolset>\bin\Host<host>\<arch>`, beside `link.exe`),
-     spelled `/NOLOGO /OUT:` for a `lib` or `llvm-lib`. A target's `ar` still wins.
-   - SHARED: no `-fPIC`, the import library `/IMPLIB:<stem>.dll.lib`, and no `/SUBSYSTEM` or `/ENTRY` for a DLL. A DLL
-     takes no subsystem on mingw either, as rustc ignores `windows_subsystem` on anything but an executable.
-   - `KAMA_EXPORT` is `dllexport` only under `KAMA_OUTPUT_SHARED`, which the driver defines for a `--shared` build, on
-     both ABIs. An ELF executable exports nothing without `-rdynamic`, and rustc's export nothing.
-   - msvc links under the output's own name, never the non-ASCII stand-in. `link.exe` and `lib.exe` read a Unicode
-     command line, which cmd passes on intact under kama's UTF-8 code page. A stand-in's name stayed where no rename
-     reaches: in the PDB name the binary records, in a DLL's own export name, and in its import library. The stand-in is
-     mingw's alone again, named by the pid as before `0.9.1066`.
-   - *Measured on `0.9.1066`, before:*
-     - STATIC wrote `libsmod.a` by binutils `ar`, so a msvc program's `link: ["smod"]` failed with LNK1181 on `smod.lib`.
-     - `--shared` failed on `-fPIC`.
-     - An `.exe` with an `expose fn` wrote `x.lib` and `x.exp` on msvc and carried an export table on mingw.
-     - Under the stand-in, `-o 日本語.dll`'s export name and import library both named `kama-out-<hash>.dll`.
-     - `lib.exe` takes `.o` objects and a response file of quoted `/` paths, and `/OUT` replaces an existing library
-       where `ar r` adds to it.
-   - *Measured after* (`-j 1` and `-j 4`, debug and release):
-     - `smod.lib`, rebuilt in place. A msvc kama program links it through `link: ["smod"]` with `ldflags: ["-L…"]` and
-       exits 42.
-     - `mod.dll`, `mod.dll.lib` and `mod.dll.exp`, exporting `mod_add`. A msvc program links it through
-       `link: ["mod.dll"]`, imports `mod.dll` and exits 42.
-     - An `.exe` with an `expose fn` writes no `.lib` or `.exp` (msvc) and has no export table (mingw), and still exits
-       42. A mingw `--shared` still exports.
-     - `-o 日本語.exe` writes `日本語.exe` and `日本語.pdb`, whose record names `日本語.pdb`, and lldb breaks there at
-       `-j 1` and `-j 4`. `-o 日本語.lib` builds.
-     - `-o 日本語.dll` is named `日本語.dll` inside, and `link.exe` warns LNK4232 that such a name may not load under
-       another ANSI code page. A program cannot import from it (LNK1307: a PE import table names its DLL in ANSI), so
-       it loads only by `LoadLibraryW`. That is the platform's limit, and the warning says it; the stand-in had hidden
-       it behind a name that did not exist.
-   - Guards:
-     - `check-target` §8b': a DLL's line (no `-fPIC`, `/IMPLIB:<name>.dll.lib`, `-DKAMA_OUTPUT_SHARED`, no subsystem or
-       entry), and neither of the last two on an executable.
-     - `expose_shared_check.sh` on a Windows host: a mingw `.exe` exports nothing. With Visual Studio, both libraries are
-       built, linked by a kama program and run, and a msvc `.exe` writes no import library.
-4. **Decision 9, prebuilt dependencies: built `0.9.1068`.**
-   - `ABI_MSVC` already validated, since the catalog lists `windows/msvc`. The 2026-09-18 ruling, that a package ships
-     no prebuilt archive (targets.md), stands.
-   - Guard: `check-buildsettings` resolves `link` entries gated on `ABI_MSVC` and on `["OS_WINDOWS", "ABI_GNU"]` per
-     triple. targets.md shows the pair, which a DLL's two link names need.
-     - On msvc the entry is `app.dll` (its `app.dll.lib`).
-     - Under GNU ld it is `app`: measured, `-lmod` links a kama `mod.dll` with no import library, and the program
-       runs.
-     - `ABI_GNU` alone holds on glibc Linux too.
-   - `--webgpu`: an msvc build reads the drop at `<platform>-msvc`, which `WGPU_WINDOWS_ABI=msvc tools/fetch-webgpu.sh`
-     fills beside the mingw one. The driver's message names the variable.
-     - wgpu-native's msvc release holds `wgpu_native.dll`, `wgpu_native.dll.lib` (decision 8's split, by its own
-       authors), a 54 MB static `wgpu_native.lib`, and a PDB.
-     - `-lwgpu_native` took the static Rust archive and failed on five of `ntdll`'s symbols. msvc now links
-       `-lwgpu_native.dll`, the DLL, as `ld` takes a `.so`/`.dylib` over its archive elsewhere.
-     - The smoke builds, imports `wgpu_native.dll` and runs. `check-webgpu` does that wherever the msvc drop exists,
-       with the DLL beside the program, since PE has no rpath.
-
 <a id="s5-xbox"></a>
 
 ### An Xbox target (KR-463)
@@ -5262,7 +4870,7 @@ the GDK left its NDA.
 
 **The line, ruled 2026-12-03: kama carries only what the language requires; what a game or an engine requires is the
 engine's.** So kama's part:
-- the target (a triple, the derived flags, the layout model) and its toolchain, on the MSVC ABI (KR-462);
+- the target (a triple, the derived flags, the layout model) and its toolchain, on the MSVC ABI (`<arch>-windows-msvc`, built `0.9.1052`–`0.9.1068`);
 - the runtime's OS seam: a console is a subset of Win32, so what std uses and the console lacks (starting a process,
   the AFD polling under `Poller`, a terminal, arbitrary paths, by the guess before the brief) is refused by name, as
   iOS refuses child processes;
@@ -5326,7 +4934,7 @@ libraries. The ruling of 2026-12-03 keeps kama on the conservative side: nothing
    APIs, as any package's `csources` would. kama names none of them. **Recommended.** The other answers are an SDL-style
    public arm, which the 2026-12-03 ruling excludes, and no console at all.
 2. **The target.**
-   - `x86_64-xbox-msvc`: os `xbox`, the MSVC ABI (KR-462). It derives `OS_XBOX`, `ABI_MSVC` and `HOSTED`.
+   - `x86_64-xbox-msvc`: os `xbox`, the MSVC ABI (`x86_64-windows-msvc`'s). It derives `OS_XBOX`, `ABI_MSVC` and `HOSTED`.
    - A name, not an API: SDL's public `Gaming.Xbox.Scarlett.x64` and the platform's own branding say as much.
    - A console generation (One, Series) is a target the package declares on that triple, a flag of its own (a
      declared target's name already becomes one).
@@ -5350,14 +4958,14 @@ libraries. The ruling of 2026-12-03 keeps kama on the conservative side: nothing
    Android's and iOS's steps run inside kama today. **Recommended.**
 6. **What is public and testable here.** The PC GDK target (`Gaming.Desktop.x64`) is `x86_64-windows-msvc` plus the
    public GDK, and needs no NDA material. So a public package for it can prove the hooks of decisions 1, 4 and 5
-   (its `makepkg /pc` step is public), on this box, once KR-462 lands. **Recommended.**
+   (its `makepkg /pc` step is public), on this box, now that the MSVC ABI target is in (`0.9.1068`). **Recommended.**
 7. **The console leg.** It needs an ID@Xbox membership, the GDKX and a console activated as a devkit. Running it is
    the maintainer's call, and so is where the private package lives. **For the maintainer.**
 
 **The engine's share, unchanged:** Direct3D 12, input, audio and the platform services (achievements, the store,
 certification) are the engine's, in its own private platform package if they need the GDKX.
 
-**Order:** KR-462 first, since this target sits on its ABI. Then decisions 2–5 as public hooks, with the PC GDK
+**Order:** the MSVC ABI first (built `0.9.1052`–`0.9.1068`), since this target sits on it. Then decisions 2–5 as public hooks, with the PC GDK
 target as their test (decision 6). The private package itself is the engine's owner's to write. **Size: L.**
 
 **Ruled 2026-12-03: decisions 1–6 as recommended**, after the maintainer asked for the production answer and the
@@ -9013,7 +8621,7 @@ person's do. Unscoped until then.
 
 ### The VS Code extension's name layer declines an MSVC-ABI binary (KR-472)
 
-**Found 2026-12-04 on the Windows box**, building KR-462 decision 7. The extension rewrites kama's C names in a debug
+**Found 2026-12-04 on the Windows box**, building the MSVC ABI's PDB (`0.9.1066`). The extension rewrites kama's C names in a debug
 session only once the launched binary is known to be kama's, and it asks `nm -U` (`symbolNames`, `editor/vscode/extension.js`):
 no kama symbol means a foreign binary, and the session is left alone. A binary `link.exe` writes carries no COFF symbol
 table, since its symbols are in the PDB. On a debug `arith` built at `0.9.1065`, binutils' `nm -U` found 2 kama symbols in
