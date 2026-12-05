@@ -1,0 +1,33 @@
+// A contract member's parameter and return types are resolved in the file that declared the contract, on every road
+// to the call: on the concrete type, through a generic bound, and on a contract value (KR-468). Through 0.9.1069 the
+// two roads but the first read them in the CALLER's file, where the dependency's `fnptr Callback` names nothing
+// unless imported: `d.open(callback: count)` through `T: Device` was refused as a function handed to a value,
+// `d.handler()(frames: 0)` as a call of a non-function; and a generic contract's instance the program met first was
+// rendered in the program's file, so even the dependency's own `Tone<V>` was refused as not conforming to
+// `Source<V>` ("takes `Callback` … the contract declares `Callback`").
+import { audio::Device, audio::Native, audio::Source, audio::Tone };
+
+static int32 heard = 0;
+fn void count(int32 frames) { heard = heard + frames; }
+
+fn void direct(ref Native d) { d.open(callback: count); }
+fn void viaBound<T: Device>(ref T d) { d.open(callback: count); d.handler()(frames: 0); }
+fn void viaContract(ref Device d) { d.open(callback: count); d.handler()(frames: 0); }
+fn int16 viaGenericBound<T: Source<int16>>(ref T s) { s.pull(callback: count); return s.level(); }
+fn int16 viaGenericContract(ref Source<int16> s) { s.pull(callback: count); return s.level(); }
+
+fn uint8 main() {
+    Native n = Native.make();
+    direct(d: n);
+    viaBound::<Native>(d: n);
+    Native m = Native.make();
+    Device d = m;
+    viaContract(d: d);
+    Tone<int16> t = Tone::<int16>.make(v: 10i16);
+    int16 a = viaGenericBound::<Tone<int16>>(s: t);
+    Tone<int16> u = Tone::<int16>.make(v: 20i16);
+    Source<int16> s = u;
+    int16 b = viaGenericContract(s: s);
+    // three opens (1 frame each) and two pulls (4 each) = 11; levels 10 + 20 = 30
+    return heard == 11 && a + b == 30i16 ? 41 : cast<uint8>(heard);
+}

@@ -20419,8 +20419,22 @@ std::vector<std::string> CEmitter::buildOpaqueParams(const std::string& template
                 }
                 MethodInfo mi;
                 mi.cName        = names[i] + "__" + m.name;   // never emitted; a probe body is discarded
-                mi.returnType   = inInst(m.returnType);
-                mi.params       = paramSigsOf(m.params);
+                // The member's types are names its CONTRACT's file wrote, so they resolve there (the rule 0.9.1033 made
+                // for a name: judged by the declaration it resolves to), a generic contract's under its instance's
+                // arguments. Read in the generic's own file, a dependency's `fnptr Cb` the caller never imported named
+                // nothing, and `d.open(cb: hello)` through `T: Dev` was refused as a function handed to a value
+                // (KR-468). The return type is resolved later, in whatever scope asks, so it is stored absolute.
+                auto ci = _interfaces.find(contract);
+                if (ci != _interfaces.end()) {
+                    ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ci->second);   // a plain contract's file
+                    ContractSubst _cs(*this, ci->second);                            // a generic one's, and its args
+                    mi.returnType = ci->second.isGenericInst ? absolutizeType(deepSubstType(m.returnType))
+                                                             : absolutizeType(m.returnType);
+                    mi.params     = paramSigsOf(m.params);
+                } else {
+                    mi.returnType = inInst(m.returnType);
+                    mi.params     = paramSigsOf(m.params);
+                }
                 mi.isConst      = m.isConst;
                 mi.isConsuming  = m.isConsuming;
                 mi.isStatic     = m.isStatic;
@@ -20447,7 +20461,7 @@ std::vector<std::string> CEmitter::buildOpaqueParams(const std::string& template
                 // exactly that. A written return type means fallible, the same rule the class path uses.
                 if (m.isCtor)
                     _classes[names[i]].ctors[m.name] =
-                        CtorInfo{ nullptr, mi.params, Visibility::Public, (bool)m.returnType, m.returnType, false };
+                        CtorInfo{ nullptr, mi.params, Visibility::Public, (bool)m.returnType, mi.returnType, false };
             }
         }
         // No bound admits a `resource` => the parameter is a value at every instantiation, so it is
@@ -42577,10 +42591,13 @@ CEmitter::ContractSubst::ContractSubst(CEmitter& e_, const InterfaceInfo& ii)
     : e(e_), savedCtx(e_._nsCtx), savedSubst(e_._typeSubst), active(ii.isGenericInst)
 {
     if (!active) return;
-    // emit under the USE-SITE ctx (where the instance's type args — e.g. a user `Point` — resolve),
-    // falling back to the template's home ctx. Mirrors emitGenericTypeInst's _genericTypeInstCtx.
-    e._nsCtx = e._genericContractInstCtx.count(ii.name) ? e._genericContractInstCtx[ii.name]
-             : e._genericContractCtx.count(ii.templateKey) ? e._genericContractCtx[ii.templateKey] : e._nsCtx;
+    // Render under the TEMPLATE's home ctx, where its members' own names were written (KR-468). The instance's type
+    // args need no ctx of their own: registerGenericContractInst absolutized them where they were written. Rendered
+    // under the ctx of whichever site registered the instance FIRST, a dependency's `fnptr Cb` the program never
+    // imported named nothing when the program was that site — and the dependency's own conformance to its own
+    // contract was refused, "takes `Cb` … the contract declares `Cb`".
+    e._nsCtx = e._genericContractCtx.count(ii.templateKey) ? e._genericContractCtx[ii.templateKey]
+             : e._genericContractInstCtx.count(ii.name) ? e._genericContractInstCtx[ii.name] : e._nsCtx;
     e._typeSubst.clear();
     const std::vector<std::string>& ps = e._genericContractParams[ii.templateKey];
     for (size_t i = 0; i < ps.size() && i < ii.typeArgs.size(); ++i) e._typeSubst[ps[i]] = ii.typeArgs[i];
@@ -43005,7 +43022,10 @@ std::string CEmitter::emitInterfaceDispatch(const std::string& fatExpr, const st
         // in `DatagramSocket<SocketAddr>`, and read bare it reached C as `(A*)`. Only the SIGNATURE — the
         // arguments are the caller's expressions and are emitted in the caller's scope below.
         std::vector<ParamSig> params;
-        { ContractSubst _cs(*this, it->second); params = paramSigsOf(m.params); }
+        // ...and in the contract's own file, where its parameter types were written (a dependency's `fnptr` the caller
+        // never imported, KR-468), as its return type already is.
+        { ScopedContractNs _cns(_nsCtx, _collectingUnitPath, it->second); ContractSubst _cs(*this, it->second);
+          params = paramSigsOf(m.params); }
         // A place-returning slot (`fn ref T m()` / `fn const ref T m()`) yields a `T*` / `T const*`; deref it
         // so the call is an lvalue everywhere, exactly as the class and free-function paths do — a contract
         // place call used to come back as a bare pointer, so `x.at(i: 0).value()` fed a `T const*` to a
@@ -50947,7 +50967,13 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         else if (isInterface(mcls))
             if (const std::vector<InterfaceMethod>* need = contractMethods(mcls))
                 for (auto& nm : *need)
-                    if (nm.name == method) { mutating = !nm.isConst; calleeSigs = paramSigsOf(nm.params); break; }
+                    if (nm.name == method) {
+                        mutating = !nm.isConst;
+                        ScopedContractNs _cns(_nsCtx, _collectingUnitPath, _interfaces[mcls]);   // its file's names
+                        ContractSubst _cs(*this, _interfaces[mcls]);
+                        calleeSigs = paramSigsOf(nm.params);
+                        break;
+                    }
         // The receiver's ELEMENT-AWARE places, judged against a `ref`/`const ref` argument as two arguments are
         // (judgeBorrowPair): `bs[i].collide(other: ref bs[j])` is compared when the call runs, and
         // `this.grow(e: ref this.xs[0])` is refused as `this.grow(e: ref this)` is — through 0.9.860 an element argument

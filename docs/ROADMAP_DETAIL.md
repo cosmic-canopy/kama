@@ -671,24 +671,6 @@ language-completeness residual is **closed**; what remains here is genuinely lat
   on `0.9.542`: a member depending on `audio`, which path-depends on `voice` (C sources included), builds without
   naming `voice`. A consumer that imports `voice` itself must declare it.
 
-<a id="s2-bound-member-param-scope"></a>
-
-### An imported contract member's parameter type is resolved in the caller's file (KR-468)
-
-Reported 2026-12-03 by an audio library on kama; reproduced on `0.9.1063` (`.scratch/peer23/kaud12/`). A dependency
-declares `fnptr void Cb(int32 x);`, `type contract Dev for resource { fn void open(Cb cb); }` and `D implements Dev`.
-A program importing `Dev` and `D` (not `Cb`) writes `fn void hello(int32 x) { }`, then:
-
-- `fn void direct(ref D d) { d.open(cb: hello); }` compiles;
-- `fn void viaBound<T: Dev>(ref T d) { d.open(cb: hello); }` is refused, "`hello` is a function, and argument `cb`
-  wants a value — … a function is a value only where a `fnptr` is wanted".
-
-Importing `Cb` into the program makes it compile, and the same declarations in one file compile, so the member's
-parameter type is read through the bound in the caller's scope, where `Cb` names nothing, and the parameter is not
-seen as an `fnptr`. A name is judged by the declaration it resolves to (`0.9.1033`): this is that rule for a contract
-member reached through a generic bound. Fixture: the two-package shape, through a bound and on the concrete type,
-with the `fnptr` type not imported.
-
 <a id="s2-indexed-call-receiver"></a>
 
 ### A method on an element of a call's raw-pointer result cannot resolve its receiver (KR-469)

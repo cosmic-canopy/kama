@@ -7944,6 +7944,9 @@ has one, say nothing more, as rustc's `use` does.
 **A type the file never names needs no import.** A function's, a ctor's, a method's and an operator's signature is
 read in the file that declares it, so the result of `num(v: 2) * other(v: 5)` is that file's `Other`, and
 `.value()` on it builds in a file that imports only `num` and `other`. <!-- test: ctor_result_foreign_err, operator_result_foreign -->
+A contract member's signature is the contract's file's on every road to it — the concrete type, a generic bound, a <!-- test: contract_member_names_home -->
+contract value, a generic contract's instance wherever it was first met — so a dependency's `fnptr Callback` is what
+`d.open(callback: count)` passes and `d.handler()` returns in a file that imports only `Device`.
 
 **A file's header comes first, in one order:** `file @compileFor(…);` if the file is gated, then its one
 `import { … };`, then its one `export { … };`, then its declarations. An `extern "h.h";` is a declaration, so <!-- xfail: export_after_extern, import_after_decl -->

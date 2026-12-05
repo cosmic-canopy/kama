@@ -1,0 +1,33 @@
+export { Callback, Device, Native, Source, Tone };
+
+// The names a contract member's signature writes are this file's: a program that imports `Device` and not
+// `Callback` still calls `open(callback:)`, as it may call any function whose parameter types it never names.
+fnptr void Callback(int32 frames);
+
+type contract Device for resource {
+    fn void open(Callback callback);
+    fn Callback handler();
+}
+
+type resource Native implements Device {
+    int32 opened = 0;
+    public ctor make() { }
+    public fn void open(Callback callback) { this.opened = this.opened + 1; callback(frames: 1); }
+    public fn Callback handler() { return silence; }
+}
+
+// A generic contract, and a generic implementer the PROGRAM instantiates: its instance `Source<int16>` is first
+// met in the program's file, where `Callback` names nothing.
+type contract Source<V> for resource {
+    fn void pull(Callback callback);
+    fn V level();
+}
+
+type resource Tone<V: value> implements Source<V> {
+    V v;
+    public ctor make(V v) { this.v = v; }
+    public fn void pull(Callback callback) { callback(frames: 4); }
+    public fn V level() { return this.v; }
+}
+
+fn void silence(int32 frames) { }
