@@ -8,8 +8,10 @@
 # reference behind `__builtin_available`: a strong one makes dyld refuse to launch the program on 14.0–14.3 at all,
 # before a line of it runs, and no fixture on this box (macOS 26) would notice.
 #
-# ⚠️ THE GUARD PROVES ITS OWN INSTRUMENT. The same program built at the SDK's own deployment target, above 14.4, must
-# reference the symbol STRONGLY: a pattern that could never tell the two apart fails there instead of passing.
+# ⚠️ THE GUARD PROVES ITS OWN INSTRUMENT. The same program built at deployment target 15.0, above 14.4, must reference
+# the symbol STRONGLY: a pattern that could never tell the two apart fails there instead of passing. Both builds name
+# their target: the release workflow exports MACOSX_DEPLOYMENT_TARGET=14.0 to every step, so a build that leaned on
+# the SDK's default inherited 14.0 there and the instrument failed (the v0.9.1073 release's macOS leg).
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tools/kama-bin.sh"
@@ -30,15 +32,15 @@ mkdir "$tmp/old" "$tmp/new"
 # --no-cache: the deployment target reaches clang through the environment, which the object cache does not key on.
 MACOSX_DEPLOYMENT_TARGET=14.0 "$KAMA" build "$tmp/w.kama" --no-cache -o "$tmp/old/w" >/dev/null 2>"$tmp/err" \
     || { sed 's/^/  /' "$tmp/err" >&2; fail "the program did not build at deployment target 14.0"; }
-"$KAMA" build "$tmp/w.kama" --no-cache -o "$tmp/new/w" >/dev/null 2>"$tmp/err" \
-    || { sed 's/^/  /' "$tmp/err" >&2; fail "the program did not build at the SDK's deployment target"; }
+MACOSX_DEPLOYMENT_TARGET=15.0 "$KAMA" build "$tmp/w.kama" --no-cache -o "$tmp/new/w" >/dev/null 2>"$tmp/err" \
+    || { sed 's/^/  /' "$tmp/err" >&2; fail "the program did not build at deployment target 15.0"; }
 
 nm -m "$tmp/old/w" > "$tmp/old.nm"
 nm -m "$tmp/new/w" > "$tmp/new.nm"
 grep -q '(undefined) weak external _os_sync_wait_on_address' "$tmp/old.nm" \
     || fail "at deployment target 14.0, os_sync_wait_on_address is not a weak reference: the program cannot start on 14.0-14.3"
 grep '_os_sync_wait_on_address' "$tmp/new.nm" | grep -qv 'weak' \
-    || fail "the instrument cannot tell: above 14.4 the reference should be strong, and nm -m shows no strong one"
+    || fail "the instrument cannot tell: at 15.0 the reference should be strong, and nm -m shows no strong one"
 if grep -q 'ulock' "$tmp/old.nm" "$tmp/new.nm"; then
     fail "a binary names a private __ulock symbol: $(grep -h ulock "$tmp/old.nm" "$tmp/new.nm" | head -1)"
 fi
