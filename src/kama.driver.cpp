@@ -18347,12 +18347,15 @@ static int kamaMain(int argc, char** argv)
                                : outShared ? (stem + sharedExt)
                                            : stem;
         std::string outPath    = output.empty() ? defaultOut : output;
-        // A Windows executable with no extension is named `.exe` here, on both ABIs, and never left to the linker
-        // (KR-474). GNU ld appends one and `link.exe` does not, so through 0.9.1073 the MSVC ABI wrote `lone` and `-o
-        // plain` as files cmd could not run, and on mingw `-o 日本語` failed: its stand-in link (below) came out
-        // `kama-out-<pid>.exe` where the rename looked for `kama-out-<pid>`.
-        if (g_target.isWindows() && !outStatic && !outObject && !outShared && stripExtension(outPath) == outPath)
-            outPath += ".exe";
+        // A Windows program or DLL with no extension is named `.exe` or `.dll` here, on both ABIs, and never left to the
+        // linker (KR-474, KR-476). GNU ld appends `.exe` to every image, a DLL's too, and `link.exe` appends nothing:
+        // - through 0.9.1073 the MSVC ABI wrote `lone` and `-o plain` as files cmd could not run;
+        // - through 0.9.1075 `--shared -o lib` wrote a DLL named `lib.exe` on mingw and a bare `lib` on the MSVC ABI, and
+        //   `LoadLibrary("lib")`, which looks for `lib.dll`, found neither;
+        // - on mingw `-o 日本語` failed: its stand-in link (below) came out `kama-out-<pid>.exe` where the rename looked
+        //   for `kama-out-<pid>`.
+        if (g_target.isWindows() && !outStatic && !outObject && stripExtension(outPath) == outPath)
+            outPath += outShared ? ".dll" : ".exe";
         // An Android app's output is its APK, and the link makes the library inside it at the path it has there,
         // `lib/<abi>/lib<name>.so` beside the APK: packaged from there, and kept there for a symbolizer (KR-283).
         std::string apkPath;

@@ -729,6 +729,19 @@ for _t in WINDOWS x86_64-windows-msvc; do
     printf '%s' "$ml" | grep -qF "lone.exe" && continue
     echo "check-target: FAIL — lone.kama built for $_t with no -o is not named lone.exe (KR-474)" >&2; why "dflt$_t"; exit 1
 done
+#      A DLL with no extension is named `.dll` by the same rule (KR-476). Through 0.9.1075, `--shared -o lib` gave mingw a
+#      DLL named `lib.exe` and the MSVC ABI a bare `lib`, and `LoadLibrary("lib")`, which looks for `lib.dll`, found
+#      neither. The link's `-o` is read rather than the whole line, because the MSVC ABI's import library `lib.dll.lib`
+#      holds `lib.dll` either way. Elsewhere the name is kept as given.
+dllout() {   # dllout <target> — the path the stubbed DLL link writes for `-o $tmp/dll<target>`
+    tryline "dll$1" build --release --cc "echo" "$FIXTURE" --shared --target "$1" -o "$tmp/dll$1" \
+        | tr ' ' '\n' | grep -A1 -x -- '-o' | tail -1 | tr -d '"'
+}
+for _t in WINDOWS x86_64-windows-msvc LINUX; do
+    _o=$(dllout "$_t"); _w="dll$_t.dll"; [ "$_t" = LINUX ] && _w="dll$_t"
+    case "$_o" in */"$_w") continue ;; esac
+    echo "check-target: FAIL — a DLL built for $_t with -o dll$_t is linked as \`$_o\`, not $_w (KR-476)" >&2; why "dll$_t"; exit 1
+done
 #      With no compiler named, kama finds Visual Studio itself (decision 2), and a host with none is refused naming
 #      where it looked: no developer prompt's variables, and no Installer under an empty `ProgramFiles(x86)`.
 mkdir -p "$tmp/novs"

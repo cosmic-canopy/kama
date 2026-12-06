@@ -1531,7 +1531,7 @@ any `os=none` triple on the host arch.
 ## Output kinds
 
 ```sh
-kama build app.kama                            # EXE (default)  -> app
+kama build app.kama                            # EXE (default)  -> app (app.exe on Windows)
 kama build app.kama --shared                   # SHARED  -> app.dylib / app.so / app.dll
 kama build app.kama --select OUTPUT=STATIC     # STATIC  -> libapp.a (app.lib on the MSVC ABI)
 kama build app.kama --select OUTPUT=OBJECT     # OBJECT  -> app.o
@@ -1541,6 +1541,11 @@ kama build kama.json --target aarch64-linux-android29 --select OUTPUT=AAB   # an
 The extension follows the **target**, so a Windows build from a Mac produces `.dll`, not `.dylib`. A
 bare-metal target defaults to `OBJECT` (there is no OS to link against); the board's startup object and
 linker script own the final image, which is your link step.
+
+On Windows, kama gives an `-o` name with no extension one, on both ABIs: `-o app` writes a program as `app.exe` and a
+`--shared` library as `app.dll`. Neither is left to the linker. GNU ld appends `.exe` to every image, a DLL's too, and
+`link.exe` appends nothing, so the result was a file cmd cannot run or `LoadLibrary("app")` cannot find. A name that
+already has an extension is kept as given, and so is any name on other targets.
 
 On the MSVC ABI a static library is `app.lib`, Visual Studio's name. `--shared` writes the DLL's import library beside
 it as `app.dll.lib`, rustc's name, so the two never collide: GNU ld's own convention splits the same pair as `libapp.a`

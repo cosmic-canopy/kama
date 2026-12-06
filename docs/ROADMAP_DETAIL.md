@@ -4730,34 +4730,6 @@ baseline CPU (`-mcpu=baseline`), or the triple with the host's glibc version spe
 Measure both in the container: the feature macros, `objdump` for an instruction past the baseline, and the glibc symbol
 versions the binary needs.
 
-<a id="s5-windows-dll-name"></a>
-
-### On Windows, a DLL named with no extension is named by the linker (KR-476)
-
-**Found 2026-12-06 writing `tools/check-build-mark.sh`, measured on the Windows box at `0.9.1075`.** `kama build lib.kama --shared
--o <dir>/lib` for a library with one `expose fn`, then `LoadLibraryA` from a C probe:
-
-| | what is written | what kama reports | `LoadLibrary("<dir>\lib")` |
-|---|---|---|---|
-| mingw, `-o lib` | `lib.exe`, a DLL (PE characteristics `0x2026`) | `built <dir>/lib` | fails, error 126 |
-| MSVC ABI, `-o lib` | `lib`, with `lib.dll.lib`, `lib.dll.exp`, `lib.pdb` | `built <dir>/lib` | fails, error 126 (`"lib."` loads) |
-| either, `-o lib.dll` | `lib.dll` | `built <dir>/lib.dll` | loads |
-
-Given a name with no extension, `LoadLibrary` looks for `<name>.dll`, so neither file loads by the stem it was asked
-for. The two ABIs disagree, and on mingw kama names a path it did not write. Linux and macOS are not affected: `-o lib`
-writes `lib`, which `dlopen` opens by its path.
-
-The cause is the line that `0.9.1074` added (kama.driver.cpp, `outPath += ".exe"`). It stopped leaving an executable's
-name to the linker, where GNU ld appends `.exe` to every PE image and `link.exe` appends nothing, but it excludes `outShared`. So a
-DLL is still named by the linker. A DLL's default output is already `<stem>.dll` (`sharedExt`), so only an explicit `-o`
-with no extension is wrong.
-
-The likely fix extends `0.9.1074`'s rule: a Windows DLL with no extension is `<name>.dll` on both ABIs, with its import
-library `<name>.dll.lib` beside it as now. check-target, which asserts `.exe` on both ABIs, would also assert `.dll`.
-The alternative is to write the name exactly as given and keep GNU ld from appending anything. That leaves a file
-`LoadLibrary` cannot find by its stem, so the brief should hold it to what rustc's `-o`, Go's `-buildmode=c-shared -o`
-and Zig's `-femit-bin` write, measured rather than recalled.
-
 <a id="s5-watchos"></a>
 
 ### A watchOS target (KR-453)

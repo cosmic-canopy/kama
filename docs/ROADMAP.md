@@ -46,7 +46,6 @@ table's length is the regression signal, and a session starts by fixing what it 
 | id | defect | size | detail |
 |---|---|---|---|
 | KR-466 | **A bundled install's host build on Linux may not run on an older CPU of its own arch** — the install's `zig cc` is handed no `-target` for a host build, and zig untold builds for the machine it runs on: measured on a Mac (an M4's BF16 and FRINT, where Apple's clang builds for every Apple Silicon Mac), fixed there in `0.9.1059`, and on Windows (a Zen 5's AVX-512, 142 `zmm` instructions in a loop), fixed there in `0.9.1064`; Linux takes the same path, unmeasured, and there the triple also moves the glibc floor | S | [§5](ROADMAP_DETAIL.md#s5-zig-native-cpu) |
-| KR-476 | **On Windows, `--shared -o <name>` with no extension leaves the DLL's name to the linker** — mingw writes `<name>.exe`, a DLL, while kama reports `built <name>`, a file that is not there; the MSVC ABI writes a bare `<name>`; `LoadLibrary` given either stem looks for `<name>.dll` and fails (measured `0.9.1075`). `0.9.1074` named an executable `.exe` and left the DLL out | S | [§5](ROADMAP_DETAIL.md#s5-windows-dll-name) |
 
 ## NOW — the next features, in build order
 
