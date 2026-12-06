@@ -298,8 +298,9 @@ mkdir -p "$tmp/langs/csrc"; for f in a.c a.cpp b.m c.mm; do : > "$tmp/langs/csrc
 # ⚠️ Match the path the way KAMA WRITES it, not the way this shell spells it: on msys2 `$tmp` is
 # `/tmp/tmp.X` while the driver writes `C:/msys64/tmp/tmp.X`, so every one of these lookups came back
 # empty there (measured 2026-09-17).
-tmpw="$tmp"
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) tmpw=$(cygpath -m "$tmp") ;; esac
+# And the link writes `app.exe` there: kama names a Windows program `.exe` on both ABIs since 0.9.1074.
+tmpw="$tmp"; app=app
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) tmpw=$(cygpath -m "$tmp"); app='app\.exe' ;; esac
 line() { grep -e " -o $tmpw/langs/$1\$" -e " -o $tmpw/langs/$1 " "$tmp/o" | head -1; }
 # `--no-cache`: this case is about the per-language FLAGS, and it finds each command by the object path it
 # writes. The object cache (KR-2) puts objects under `.kama-cache/<binary>/` instead, which would make every
@@ -307,7 +308,7 @@ line() { grep -e " -o $tmpw/langs/$1\$" -e " -o $tmpw/langs/$1 " "$tmp/o" | head
 # cache's own behaviour.
 if "$KAMA" build "$tmp/langs/kama.json" -j 2 --no-cache --cc "$tmp/bin/x86-gcc" -o "$tmp/langs/app" >"$tmp/o" 2>"$tmp/e"; then
     kc=$(line app.o); c=$(line csrc__self__a.c.o); cxx=$(line csrc__self__a.cpp.o)
-    m=$(line csrc__self__b.m.o); mm=$(line csrc__self__c.mm.o); ld=$(line app)
+    m=$(line csrc__self__b.m.o); mm=$(line csrc__self__c.mm.o); ld=$(line "$app")
     case "$kc" in x86-gcc\ *-std=c11*) ok "kama's own C: the C driver, ISO c11" ;; *) bad "kama's own C command: $kc" ;; esac
     case "$c"  in x86-gcc\ *-std=gnu11*"-x c "*) ok "a .c entry: the C driver, gnu11, -x c" ;; *) bad "the .c command: $c" ;; esac
     case "$cxx" in x86-g++\ *-std=gnu++17*"-x c++ -DCXX_ONLY"*) ok "a .cpp entry: the derived C++ driver, gnu++17, cxxflags after -x c++" ;; *) bad "the .cpp command: $cxx" ;; esac

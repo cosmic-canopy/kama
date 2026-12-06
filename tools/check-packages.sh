@@ -1673,6 +1673,8 @@ grep -q "does not declare it" "$tmp/mm.out" \
 # `entry` entirely. A project named `tests` with `entry: src/main.kama` built a binary called
 # `engine_test`, and adding a file that sorted earlier silently RENAMED the shipped executable — a
 # published artifact changing name because someone added `assets.kama`. Libraries had it too.
+# A Windows program is `<name>.exe`, named by kama on both ABIs since 0.9.1074.
+nmexe=; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) nmexe='\.exe' ;; esac
 nm="$tmp/nm"
 mkdir -p "$nm/src"
 cat > "$nm/kama.json" <<'JSON'
@@ -1684,7 +1686,7 @@ printf 'import { namedproj::hv };\nfn uint8 main() { return cast<uint8>(hv()); }
 "$KAMA" build "$nm/kama.json" >"$tmp/nm.out" 2>&1 \
     || { echo "check-packages: FAIL — the named project does not build:" >&2
          sed 's/^/  /' "$tmp/nm.out" >&2; exit 1; }
-grep -q '/namedproj$' "$tmp/nm.out" \
+grep -q "/namedproj$nmexe\$" "$tmp/nm.out" \
     || { echo "check-packages: FAIL — the output is not named for the project (expected .../namedproj):" >&2
          sed 's/^/  /' "$tmp/nm.out" >&2; exit 1; }
 # ...and a file that sorts BEFORE the entry must not rename it. This is the regression itself.
@@ -1693,7 +1695,7 @@ rm -rf "$nm/out"
 "$KAMA" build "$nm/kama.json" >"$tmp/nm.out" 2>&1 \
     || { echo "check-packages: FAIL — rebuild after adding a source failed:" >&2
          sed 's/^/  /' "$tmp/nm.out" >&2; exit 1; }
-grep -q '/namedproj$' "$tmp/nm.out" \
+grep -q "/namedproj$nmexe\$" "$tmp/nm.out" \
     || { echo "check-packages: FAIL — adding an alphabetically-EARLIER source renamed the output." >&2
          echo "                 The binary is named for the project, not for whichever file sorts first." >&2
          sed 's/^/  /' "$tmp/nm.out" >&2; exit 1; }
