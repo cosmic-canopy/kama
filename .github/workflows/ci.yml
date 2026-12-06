@@ -49,6 +49,14 @@ jobs:
           echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
           # The Makefile auto-detects the keg-only bison at /opt/homebrew/opt/bison/bin.
 
+      # The Mac floor, exported to every later step as release.yml exports it to its macOS job, so this leg builds the
+      # compiler and runs the suite and the guards under the environment a release is cut in. Without it a guard that
+      # leaned on the SDK's own deployment target passed here and failed only in the v0.9.1073 release run
+      # (check-wait-weak-link). Keep the value equal to release.yml's.
+      - name: The Mac floor (macOS)
+        if: runner.os == 'macOS'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+
       # -j4: the compiler is ~10 TUs and, since it started building at -O2, a serial build costs ~23 s
       # against ~13 s at -j4. Safe by the same evidence `dev` records — -j and serial builds produce
       # byte-identical objects. Capped at 4 rather than unbounded because the largest TU
