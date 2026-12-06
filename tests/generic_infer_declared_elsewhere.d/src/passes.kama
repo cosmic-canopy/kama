@@ -1,0 +1,17 @@
+// A generic's type argument inferred from a type another file declares, in each place a declared type comes from.
+// `Real` is `inferhome::sim::Real`, which this file never imports. Each call was read in this file's scope, where
+// `Real` names nothing: `kama check` passed, and the call reached C under the template's own name, which clang
+// refused ("call to undeclared function 'eng__advance'", 0.9.1076).
+import { eng::advance, eng::consume, eng::isOk, World, Bag, Pod, fresh };
+export { run };
+
+fn int32 run() {
+    World w = World.make();
+    Bag bag = Bag.make();
+    advance(holder: w.h);                       // a field
+    int32 b = consume(holder: fresh());         // a free function's return
+    int32 c = consume(holder: w.fresh());       // a method's return
+    bool d = isOk(r: Pod.make(n: 1));           // a fallible ctor's return
+    advance(holder: bag[0]);                    // a user `operator[]`
+    return w.h.steps() + b + c + (d ? 1 : 0) + bag[0].steps();   // 1 + 0 + 0 + 1 + 1
+}

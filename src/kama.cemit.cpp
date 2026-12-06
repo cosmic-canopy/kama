@@ -18669,9 +18669,11 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
             if (dt.empty() || !_classes.count(dt)) return nullptr;
             rc = dt;
         }
+        // Read where the type that declares the field was written: `w.held` is a `Holder<Real>` its file imported
+        // `Real` for, and the calling file need not (KR-477).
         if (ClassInfo* owner = findFieldOwner(&_classes[rc], *ma->identifier->value))
             for (auto& f : owner->fields)
-                if (f.name == *ma->identifier->value && f.type) return absolutizeType(deepSubstInInstance(rc, f.type));
+                if (f.name == *ma->identifier->value && f.type) return declaredTypeAtHome(owner->name, f.type);
         return nullptr;
     }
     if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
@@ -18683,7 +18685,7 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
         if (_classes[rc].isIntrinsicColl)                                             // `InlineArray<T>#(N)`
             return rt->genericArgs && !rt->genericArgs->empty() ? (*rt->genericArgs)[0] : nullptr;
         if (MethodInfo* op = userIndexOp(rc))                                         // `ref T operator[]`
-            return op->returnType ? absolutizeType(deepSubstInInstance(rc, op->returnType)) : nullptr;
+            return op->returnType ? declaredTypeAtHome(rc, op->returnType) : nullptr;
         return nullptr;
     }
     // A call's type is its callee's declared return type, which makes a NESTED call inferable
@@ -18700,7 +18702,7 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
             std::string dt;
             if (ma->identifier && ma->identifier->value && isTypeReceiver(ma, dt) && _classes.count(dt)) {
                 if (CtorInfo* ct = _classes[dt].ctorByName(*ma->identifier->value))
-                    return ct->returnType ? ct->returnType : synthId(dt);
+                    return ct->returnType ? declaredTypeAtHome(dt, ct->returnType) : synthId(dt);
             }
             // ...and on a generic TEMPLATE, the instance its own arguments pin (`Box.of(v: x)` is a
             // `Box<int32>`), so a generic callee can infer from it: `take(b: Box.of(v: x))`.
@@ -18715,8 +18717,10 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
             std::string k = resolveFunc(*iv->identifier->value, iv->identifier->qualifier);
             if (!_generics.count(k)) {
                 auto fit = _funcs.find(k);
-                if (fit != _funcs.end() && fit->second.node && fit->second.node->returnType)
-                    return fit->second.node->returnType;
+                if (fit != _funcs.end() && fit->second.node && fit->second.node->returnType) {
+                    ScopedFileHome home(*this, fit->second.declFile);   // as a method's return is read (KR-477)
+                    return absolutizeType(fit->second.node->returnType);
+                }
             } else {
                 return genericCallReturnNode(iv, k);
             }
@@ -18872,9 +18876,12 @@ SharedIdentifier CEmitter::mintReturnTypeNode(SharedExpression host,
         if (c != _classes.end() && c->second.isIntrinsicColl) return findMethodReturn(c->second, mint);
         return forwardedReturnNode(cType(recvTy), mint);   // a contract value (`n.part()`)
     }
-    MethodInfo* mi = findMethod(shape, mint, nullptr);
+    ClassInfo* owner = nullptr;
+    MethodInfo* mi = findMethod(shape, mint, &owner);
     if (!mi || !mi->returnType) return forwardedReturnNode(cType(recvTy), mint);   // through a box, or `Deref<T>`
-    if (!tps || !recvTy->genericArgs) return mi->returnType;   // non-generic host — nothing to substitute
+    // A non-generic host has nothing to substitute, but its file still spells the type (KR-477), as below for a generic.
+    if (!tps) return declaredTypeAtHome(owner ? owner->name : base, mi->returnType);
+    if (!recvTy->genericArgs) return mi->returnType;   // a generic host written bare: nothing bound to substitute
 
     // Every argument, a defaulted one included, is the receiver's registered instance's: `Weak<Box>` is
     // `Weak<Box, GlobalAllocator>`. Binding only the written ones left `tryUpgrade()`'s `Optional<Shared<T, A>>`
@@ -19603,6 +19610,7 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
                 // A refusal of the inference or of a bound is about THIS call, and its checks pass only a line:
                 // the call's span gives it a column (KR-196), on the line the call starts.
                 PosGuard pg(*this, inv);
+                const long said = _diagAttempts;
                 bool ok = tfArgs ? explicitGenericInst(git->second, k, tfArgs, inv->identifier->nTypeArgs,
                                                        inv->args, &localTys, inv->line, gi)
                                  : inferGenericInst(git->second, k, inv->args, localTys, inv->line, gi);
@@ -19611,7 +19619,11 @@ void CEmitter::scanExprForGenerics(SharedExpression e, std::map<std::string, Sha
                     recordInstSite(gi.mangledName, gi.templateKey, gi.typeArgs, inv->line);
                     _callInst[inv][substSig()] = gi.mangledName;   // per call node, per enclosing substitution
                 } else {
-                    _genericInferFailed.insert(inv);   // already diagnosed here — see the emit-side rule
+                    // Diagnosed here, so the emit-side rule stays quiet about it: one mistake, one message. Only when
+                    // something WAS said. An inference that stopped silently, on an argument it read as a template's
+                    // open parameter, said nothing, and was marked as if it had; the emit-side rule then let the call
+                    // reach C under the template's own name, which `kama check` passed and clang refused (KR-477).
+                    if (_diagAttempts != said) _genericInferFailed.insert(inv);
                     if (inv->args) for (auto& a : *inv->args) if (a) noteUntypedByInference(a->expression.get());
                 }
             }
@@ -21755,6 +21767,31 @@ CEmitter::ScopedClassHome::~ScopedClassHome()
 {
     if (!entered) return;
     e._nsCtx = savedCtx; e._typeSubst = savedSubst; e._collectingUnitPath = savedUnit;
+}
+
+CEmitter::ScopedFileHome::ScopedFileHome(CEmitter& em, const std::string& declFile) : e(em)
+{
+    if (declFile.empty()) return;
+    for (auto& kv : e._unitCtx)
+        if (kv.second.unitPath == declFile) {
+            savedCtx = e._nsCtx; savedUnit = e._collectingUnitPath; entered = true;
+            e._nsCtx = kv.second; e._collectingUnitPath = declFile;
+            return;
+        }
+}
+
+CEmitter::ScopedFileHome::~ScopedFileHome()
+{
+    if (!entered) return;
+    e._nsCtx = savedCtx; e._collectingUnitPath = savedUnit;
+}
+
+SharedIdentifier CEmitter::declaredTypeAtHome(const std::string& cls, SharedIdentifier typeNode)
+{
+    if (!typeNode || !typeNode->value) return typeNode;
+    if (*typeNode->value == "This" && !typeNode->genericArgs) return synthId(cls);
+    ScopedClassHome home(*this, cls);
+    return absolutizeType(deepSubstType(typeNode));
 }
 
 // `deepSubstType(typeNode)` in the type-substitution context of a generic-instance class `inCls` — the

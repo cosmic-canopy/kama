@@ -1,0 +1,8 @@
+{
+  "name": "inferhome",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "dependencies": { "eng": { "path": "./vendor/eng" } },
+  "modules": { ".": { "visibility": "internal" }, "sim": { "visibility": "internal" } }
+}

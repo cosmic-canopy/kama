@@ -3182,9 +3182,20 @@ private:
         FieldHome(CEmitter& e, const ClassInfo& ci, const DerivedField& df)
         { if (df.owner != &ci) h.reset(new ScopedClassHome(e, df.owner->name)); }
     };
+    // The twin for what no type declares (a free function): the scope of the file that declared it. Not entered for the
+    // prelude or a file not loaded.
+    struct ScopedFileHome {
+        CEmitter& e; NsCtx savedCtx; std::string savedUnit;
+        bool entered = false;
+        ScopedFileHome(CEmitter& em, const std::string& declFile);
+        ~ScopedFileHome();
+    };
     // The node-returning twin: deepSubstType(typeNode) under `inCls`'s type args, so a caller can scope
     // the binding to one resolution rather than hold it open across a construct.
     SharedIdentifier deepSubstInInstance(const std::string& inCls, SharedIdentifier typeNode);
+    // A type `cls` declares (a field's, a method's return, a ctor's), substituted under its instance's arguments and made
+    // absolute in the file that wrote it, so a caller in any file reads the same type (KR-477). `This` is `cls`.
+    SharedIdentifier declaredTypeAtHome(const std::string& cls, SharedIdentifier typeNode);
     // `ea` indexes a value whose class defines a place-returning `operator[]` (not a built-in collection).
     bool indexesUserOp(ElementAccessNode* ea);
     // `[]` on a declared type with no `operator[]`, or on a primitive: refused by name (true) rather than

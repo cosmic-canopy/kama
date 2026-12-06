@@ -1,0 +1,17 @@
+// A dependency's generics, each called from a file that never names the type that fills them.
+export { Backend, Holder, advance, consume, isOk };
+
+type contract Backend<T is This> for resource { fn void step(); const fn int32 steps(); }
+
+type resource Holder<B: Backend<B>> {
+    B backend;
+    public ctor of(B backend) { this.backend = give backend; }
+    public fn void step() { this.backend.step(); }
+    public const fn int32 steps() { return this.backend.steps(); }
+}
+
+fn void advance<B: Backend<B>>(ref Holder<B> holder) { holder.step(); }
+fn int32 consume<B: Backend<B>>(Holder<B> holder) { return holder.steps(); }
+fn bool isOk<T, E: Error>(Result<T, E> r) {
+    match (give r) { case Ok(value: v): { return true; } case Err(error: e): { return false; } };
+}

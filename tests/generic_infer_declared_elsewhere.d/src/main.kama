@@ -1,0 +1,6 @@
+import { run };
+
+fn uint8 main() {
+    int32 n = run();
+    return cast<uint8>(n == 3 ? 42 : n);
+}

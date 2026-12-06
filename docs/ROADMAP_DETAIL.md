@@ -2106,33 +2106,6 @@ capability, not a defect, since it refuses a sound program and accepts no unsoun
 took:* descend through a borrowing `match` on the field, and let the type that owns the storage return its element's
 place itself (`BTreeEdges.getRefIn`), so every link is one the checker already traces.
 
-<a id="s2-infer-other-module"></a>
-
-### A generic function's type argument, inferred as a type of another module, reaches C uninstantiated (KR-477)
-
-**Found 2026-12-06, measured at `0.9.1076` on Windows.** A path dependency `eng` declares a generic resource and a
-generic function over it:
-
-```kama
-type resource Holder<B: Backend<B>> { B backend; /* … */ public fn void step(float32 dt) { this.backend.step(dt: dt); } }
-fn void advance<B: Backend<B>>(ref Holder<B> holder, float32 dt) { holder.step(dt: dt); }
-```
-
-The program declares `Real implements Backend<This>` in its module `sim`, `World { Holder<Real> world_Holder; }` in
-`src/world.kama`, and in `src/passes.kama` calls `advance(holder: w.world_Holder, dt: 0.016)`, with `B` inferred.
-
-| | `kama check` | `kama run` |
-|---|---|---|
-| `Real` in `sim`, `B` inferred | OK | clang: `call to undeclared function 'eng__advance'` |
-| `Real` in the program's root module, `B` inferred | OK | prints `steps 1` |
-| `Real` in `sim`, `advance::<Real>(…)` (reported at `0.9.1068`) | OK | prints `steps 1` |
-
-The call reaches C under the template's own name, with no instance: the check inferred `B`, and the build did not
-instantiate `advance` for it. A generic processor that a consumer calls with a type from a module of its own is the
-case, so the workaround of naming the argument holds only while the caller knows the order of the type parameters.
-The fix belongs where the call registers its instance; the check and the build must agree, so a fixture holds the
-three-module shape native and wasm.
-
 <a id="s2-import-declare-clash"></a>
 
 ### A file may import a name and declare a type of the same name (KR-478)

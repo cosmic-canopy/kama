@@ -1,0 +1,12 @@
+// The types the generics are filled with, in a module of their own.
+import { eng::Backend };
+export { Real, Oops };
+
+type resource Real implements Backend<This> {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void step() { this.n = this.n + 1; }
+    public const fn int32 steps() { return this.n; }
+}
+
+type enum Oops implements Error { Bad; public const fn string message() { return "bad"; } }

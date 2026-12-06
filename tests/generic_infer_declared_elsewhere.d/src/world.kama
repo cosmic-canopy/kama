@@ -1,0 +1,27 @@
+// Every declaration here names `Real` and `Oops`, which this file imports and passes.kama does not.
+import { eng::Holder, inferhome::sim::Real, inferhome::sim::Oops, run };
+export { World, Bag, Pod, fresh };
+
+type resource World {
+    Holder<Real> h;
+    friend run[h];
+    public ctor make() { this.h = Holder.of(backend: Real.make()); }
+    public fn Holder<Real> fresh() { return Holder.of(backend: Real.make()); }
+}
+
+type resource Bag {
+    Holder<Real> h;
+    public ctor make() { this.h = Holder.of(backend: Real.make()); }
+    public ref Holder<Real> operator[](isize i) { return this.h; }
+}
+
+type resource Pod {
+    int32 n;
+    public ctor Result<Pod, Oops> make(int32 n) {
+        if (n < 0) { return Result::Err(error: Oops::Bad); }
+        return Result::Ok(value: Pod.of(n: n));
+    }
+    ctor of(int32 n) { this.n = n; }
+}
+
+fn Holder<Real> fresh() { return Holder.of(backend: Real.make()); }
