@@ -7989,7 +7989,9 @@ module to a qualified spelling, which was a qualified glob and a second way to n
 for a TYPE's scope (`Color::Blue`, `Ordering::Less`), which names no module; the one other place a module
 path is written is a `friend` grant, a module relation like an import entry rather than a use (§ *Access
 control*). Two imports binding the same bare name is a compile error — disambiguate with `as` — and so is one <!-- xfail: import_repeated -->
-entry written twice. An `as` alias may **not** claim a name that already roots a project <!-- xfail: import_alias_claims_global -->
+entry written twice, and so is an import of a name the file also declares: a file binds a name once, as Rust's <!-- xfail: import_declared_here -->
+`use` and Go's file block do, and `as` keeps both (`std::collections::View as Seq` beside a `type View`). <!-- test: import_as_beside_declared -->
+An `as` alias may **not** claim a name that already roots a project <!-- xfail: import_alias_claims_global -->
 this file can reach, which would leave the original unspellable
 (`tests/xfail/import_alias_shadows_project.kama`). An entry the build refuses (a name its module does not export, <!-- xfail: import_missing_symbol_module, wasm_child_process, bare_metal_isolate -->
 or one a gate keeps out of this build) is one error, at the entry: the file's uses of the name, under its `as` if it

@@ -2106,28 +2106,6 @@ capability, not a defect, since it refuses a sound program and accepts no unsoun
 took:* descend through a borrowing `match` on the field, and let the type that owns the storage return its element's
 place itself (`BTreeEdges.getRefIn`), so every link is one the checker already traces.
 
-<a id="s2-import-declare-clash"></a>
-
-### A file may import a name and declare a type of the same name (KR-478)
-
-**Found 2026-12-06, measured at `0.9.1076`.**
-
-```kama
-import { core::println, std::collections::View };
-type value View { public int32 n; public ctor make(int32 n) { this.n = n; } }
-fn uint8 main() { View v = View.make(n: 3); println(s: "${v.n}"); return 0; }
-```
-
-`kama check` refuses the `main` with "`View` takes a type argument" and "cannot tell which `View` to construct": the
-import wins at the use, and neither message names the file's own `View`. With the declaration in `a.kama`, which also
-imports std's `View`, exported and used from `main.kama`, `kama check` passes and the build fails in clang, the declared
-type's ctor lowered as returning the import's: `unknown type name 'std__collections__View'`. Imported in one file and
-declared in another, the two build and run, so the clash is within one file.
-
-The likely fix: refuse an import whose name the same file declares, naming both, as two declarations of one name are
-refused. Rust refuses the same pair (E0255, "the name is defined multiple times"), and Go declares an import in the
-file block and refuses a package-level name that repeats it.
-
 <a id="s4"></a>
 
 ## 4. Reflection + serialization — remaining follow-ups (1.x)

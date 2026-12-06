@@ -1,0 +1,6 @@
+import { View };
+
+fn uint8 main() {
+    View v = View.make(n: 3);
+    return cast<uint8>(v.n);
+}

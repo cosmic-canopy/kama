@@ -850,6 +850,7 @@ implements_names_a_type	implements_names_a_type.kama:4:24
 import_after_decl	import_after_decl.kama:4:0
 import_alias_claims_global	import_alias_claims_global.kama:6:9
 import_alias_shadows_project	import_alias_shadows_project.kama:6:9
+import_declared_here	view.kama:5:27
 import_empty_braces	import_empty_braces.kama:3:9
 import_gated_out	main.kama:5:9
 import_loose_root	app.kama:1:9 app.kama:2:25

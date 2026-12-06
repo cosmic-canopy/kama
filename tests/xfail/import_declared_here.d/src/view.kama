@@ -1,0 +1,11 @@
+// A file that imports a name and declares one of the same name is refused at the import, naming both. Before
+// 0.9.1079 nothing refused it: the declaration's members were lowered against std's `View`, so `kama check`
+// passed and clang failed on the program's own C (`unknown type name 'std__collections__View'`); with the
+// use in this file instead, it resolved to the import, in refusals that never named this file's type.
+import { std::collections::View };
+export { View };
+
+type value View {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+}

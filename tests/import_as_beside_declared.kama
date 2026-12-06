@@ -1,0 +1,17 @@
+// A file may declare a name it also wants from another module, by importing that one under another name: `as`
+// is how both are kept (a file that imports and declares one name is refused, tests/xfail/import_declared_here.d).
+import { std::collections::View as Seq, std::collections::DynamicArray };
+
+type value View {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+}
+
+fn int32 firstOf(Seq<int32> xs) { return xs[0]; }
+
+fn uint8 main() {
+    View v = View.make(n: 3);
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 7);
+    return cast<uint8>(v.n + firstOf(xs: xs.viewMut()));   // 10
+}

@@ -797,6 +797,26 @@ static std::string privateScopeFor(const std::string& unitPath)
 // There are TWO rungs, not three. A middle one read the file's own `namespace` declaration; phase 2e
 // deleted that declaration from the language along with all 91 of its uses, so a file's identity now comes
 // from where it sits or from nowhere at all.
+//
+// The name node of `unit`'s top-level declaration of `name`, or null: the kinds harvestUnitFacts (kama.ast.h)
+// puts in `topLevelNames`. Null too for a declaration `@compileFor` pruned, which is still in that set.
+static const ASTNode* topLevelDeclOf(const CompilationUnit& unit, const std::string& name)
+{
+    if (!unit.codeDeclarationList) return nullptr;
+    auto is = [&](const SharedIdentifier& id) { return id && id->value && *id->value == name; };
+    for (auto& decl : *unit.codeDeclarationList) {
+        ASTNode* d = decl.get();
+        if      (auto* f = dynamic_cast<FunctionDeclarationNode*>(d)) { if (is(f->name)) return f->name.get(); }
+        else if (auto* c = dynamic_cast<ClassDeclarationNode*>(d))    { if (is(c->name)) return c->name.get(); }
+        else if (auto* e = dynamic_cast<EnumDeclarationNode*>(d))     { if (is(e->identifier)) return e->identifier.get(); }
+        else if (auto* x = dynamic_cast<ExternConstNode*>(d))         { if (is(x->name)) return x->name.get(); }
+        else if (auto* v = dynamic_cast<ModuleVariableDeclaration*>(d)) {
+            if (v->variables) for (auto& var : *v->variables) if (var && is(var->name)) return var->name.get();
+        }
+    }
+    return nullptr;
+}
+
 NsCtx CEmitter::ctxOf(SharedCompilationUnit unit)
 {
     NsCtx ctx;
@@ -875,6 +895,24 @@ NsCtx CEmitter::ctxOf(SharedCompilationUnit unit)
                     else if (it != ctx.symbolAliases.end())
                         unsupported(("`" + local + "` is imported twice — an `import` block names each symbol once; "
                                      "delete the repeated entry").c_str(), imp);
+                    // A name this file both imports and declares (KR-478). Nothing refused it, and the two halves of
+                    // the compiler each took a different one: a use in the file resolved to the import, in refusals
+                    // that never named the file's own type, and the declaration's members were lowered against the
+                    // import, so `kama check` passed a program clang then refused (`unknown type name
+                    // 'std__collections__View'`). A file binds a name once, as Rust (E0255) and Go (the file block)
+                    // hold it; `as` keeps both.
+                    if (unit->topLevelNames.count(local)) {
+                        const ASTNode* decl = topLevelDeclOf(*unit, local);
+                        std::string from;
+                        for (auto& s : *imp->modulePath) from += *s + "::";
+                        from = (from.empty() ? "this module's `" : "`" + from) + *sym->identifier->value + "`";
+                        unsupported(("`" + local + "` is imported here (" + from + ") and declared in this file"
+                                     + (decl ? " at line " + std::to_string(decl->line) : std::string())
+                                     + " — a file binds a name once, so a use could not tell the two apart. Rename one: "
+                                     "the import with `as`, or the declaration").c_str(),
+                                    sym->alias ? sym->alias.get() : sym->identifier.get(), local);
+                        continue;   // the name stays the declaration's, so its uses add no refusal of their own
+                    }
                     ctx.symbolAliases[local] = target;
                 }
         }
