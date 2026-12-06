@@ -39,8 +39,11 @@ if [ "$nsite" -lt 8 ]; then
     exit 1
 fi
 
-# ---- extract: one file per ```kama block, named <n>.kama, with a map line "<n> <doc>:<fence line>" --------
+# ---- extract: one file per ```kama block, named block<n>.kama, with a map line "<n> <doc>:<fence line>" ---
 # A fence may be indented (inside a list item); its body is de-indented by the fence's own indent.
+# ⚠️ NOT `<n>.kama`. A loose file's `expose fn` is exported as `<stem>_<name>`, and since 0.9.1074 a stem that makes
+# no C name, such as one starting with a digit, is refused. The guard's own file name then failed SPEC's and the
+# tour's `expose fn` blocks, which a reader copies into a file of their own name.
 n=0
 for rel in $DOCS; do
     [ -f "$ROOT/$rel" ] || { echo "check-doc-snippets: FAIL — $rel is missing." >&2; exit 1; }
@@ -51,7 +54,7 @@ for rel in $DOCS; do
             info = substr(line, ind + 4); sub(/[[:space:]]+$/, "", info)
             inblk = 1; want = (info == "kama")
             if (info == "kama" || info ~ /^kama[[:space:]]+fragment$/) total++
-            if (want) { k++; f = dir "/" k ".kama"; printf "" > f; print k " " rel ":" NR >> (dir "/map") }
+            if (want) { k++; f = dir "/block" k ".kama"; printf "" > f; print k " " rel ":" NR >> (dir "/map") }
             next
         }
         inblk && /^[[:space:]]*```[[:space:]]*$/ { if (want) close(f); inblk = 0; want = 0; next }
@@ -72,12 +75,12 @@ fi
 # ---- check each -------------------------------------------------------------------------------------------
 fail=0
 while read -r k where; do
-    if ! "$KAMA" check "$tmp/$k.kama" > "$tmp/$k.out" 2>&1; then
+    if ! "$KAMA" check "$tmp/block$k.kama" > "$tmp/$k.out" 2>&1; then
         [ "$fail" -eq 0 ] && echo "check-doc-snippets: FAIL — these \`\`\`kama blocks do not pass \`kama check\`" \
             "(make the block whole, or fence it \`\`\`kama fragment if it is deliberately partial):" >&2
         fail=$((fail + 1))
         echo "  $where" >&2
-        grep -v '^kama: ' "$tmp/$k.out" | sed "s|$tmp/$k.kama|    block|" | head -3 >&2
+        grep -v '^kama: ' "$tmp/$k.out" | sed "s|$tmp/block$k.kama|    block|" | head -3 >&2
     fi
 done < "$tmp/map"
 
