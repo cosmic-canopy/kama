@@ -13,6 +13,14 @@ a change that never touched the editor. Compiler changes are in the
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are
 [Semantic Versioning](https://semver.org/) — the Marketplace requires a strict `major.minor.patch`.
 
+## [0.9.13] — 2026-12-05
+
+### Changed
+
+- **The debugger reads the names of files that are not plain identifiers.** From kama 0.9.1074 a source file may have any
+  name, `日本語.kama` included, and the private names of one that is not a plain identifier (`café.kama`, `my-app.kama`)
+  reach C as `kU_cafZC3ZA9__helper`. The call stack, the variables and the breakpoints show `helper`, as for any file.
+
 ## [0.9.12] — 2026-12-03
 
 ### Changed

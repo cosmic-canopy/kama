@@ -1033,6 +1033,9 @@ public:
     // "a.b" -> "a__b", and a scoped package's head `@s/n` -> `kS_s__n` (KR-291). Public because the driver names a
     // unit's generated file and a package's C objects by the same prefix.
     static std::string mangleNs(const std::string& ns);
+    // A file's name in C, for its private scope and the `.c` it emits to (KR-473): the name itself when C can join it
+    // (`app`), else `kU_` and its bytes escaped (`café` -> `kU_cafZC3ZA9`). Public for the same reason as mangleNs.
+    static std::string fileSegment(const std::string& stem);
     // A dotted module path as a file spells it, its root read through that file's package (KR-291): `nnet.wire` is
     // `@north/net.wire` when `roots` (NsCtx::importRoots) maps `nnet`. Dotted out, for mangleNs.
     static std::string throughRoots(const std::map<std::string, std::string>& roots, const std::string& dotted);
@@ -3847,6 +3850,7 @@ private:
     static bool isExposed(FunctionDeclarationNode* fn);   // `expose fn` — kama→host C-ABI boundary
     std::string exposedSymbol(const std::string& name) const;   // its host symbol: module path + name
     static std::string hostQualified(const std::string& module, const std::string& unitPath, const std::string& name);
+    static std::string hostFilePrefix(const std::string& unitPath);   // a loose file's part of it: the stem, folded
     struct HostHeader;   // the host header under construction — see writeHostHeader
     std::string hostTypeName(HostHeader& h, const std::string& internal, const std::string& declFile);
     std::string hostCType(HostHeader& h, const std::string& ct);
@@ -5042,6 +5046,9 @@ private:
     }
     // The one record every form funnels into, at an explicit span (column 0-based, as the lexer counts; 0s = unknown).
     void unsupportedAt(const char* rawWhat, int srcLine, int column, int endLine, int endColumn, const std::string& subject);
+    // Set around a message that quotes a FILE as written and holds no C name, so it skips the demangling above, which
+    // read `a__b.kama` as `a::b.kama` (KR-473 decision 6).
+    bool _diagVerbatim = false;
     // The statement or expression being EMITTED (null outside emission, never a synthesized node). A line-only
     // diagnostic raised on its line takes its span: it is the construct the emitter is looking at (KR-147).
     const ASTNode* _posNode = nullptr;

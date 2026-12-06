@@ -6471,15 +6471,11 @@ static std::string packageLocationOf(const std::string& unitPath)
 // it by name instead.
 static std::string cStemForUnit(const std::string& unitPath)
 {
-    // Non-identifier characters cannot appear in a C symbol and would be silently dropped by some tools,
-    // so fold them to `_`. That can map two distinct names onto one stem (`my-prog` and `my_prog`), which
-    // is exactly what the caller's duplicate check is for.
-    auto sanitize = [](const std::string& s) {
-        std::string r;
-        for (char c : s) r += (isalnum((unsigned char)c) || c == '_') ? c : '_';
-        return r;
-    };
-    const std::string stem = sanitize(stripExtension(baseName(unitPath)));
+    // The file's name as its private scope spells it (KR-473 decision 4): itself when C can join it, else escaped
+    // (`café` -> `kU_cafZC3ZA9`), so a generated file is never named after a raw name, which GNU ld reads through the
+    // ANSI code page (KR-475). The escape is injective, and the caller's duplicate check still refuses the one way left
+    // to meet: a file named `kU_cafZC3ZA9.kama` beside `café.kama`.
+    const std::string stem = CEmitter::fileSegment(stripExtension(baseName(unitPath)));
     if (unitPath.empty() || unitPath[0] == '<') return stem;   // synthetic: no path to derive from
     std::string mod = moduleIdForFile(unitPath).full();
     if (mod.empty()) return stem;                              // the loose root — basename is all there is
@@ -18126,9 +18122,9 @@ static int kamaMain(int argc, char** argv)
             }
         } else if (runMode && !deviceApp) {
             runOut = runDir + "/" + runStem;
-            // ...under the name the LINKER will actually produce. clang/gcc append `.exe` when the `-o`
-            // name carries no extension, so the `remove()` at the end of runMode was unlinking a path
-            // that never existed and every `kama run` leaked its binary into the temp directory.
+            // ...under the name the build will produce: a Windows executable is `.exe` (KR-474, at `outPath`). Without
+            // it the `remove()` at the end of runMode unlinked a path that never existed and every `kama run` leaked
+            // its binary into the temp directory.
 #ifdef _WIN32
             runOut += ".exe";
 #endif
@@ -18320,6 +18316,12 @@ static int kamaMain(int argc, char** argv)
                                : outShared ? (stem + sharedExt)
                                            : stem;
         std::string outPath    = output.empty() ? defaultOut : output;
+        // A Windows executable with no extension is named `.exe` here, on both ABIs, and never left to the linker
+        // (KR-474). GNU ld appends one and `link.exe` does not, so through 0.9.1073 the MSVC ABI wrote `lone` and `-o
+        // plain` as files cmd could not run, and on mingw `-o 日本語` failed: its stand-in link (below) came out
+        // `kama-out-<pid>.exe` where the rename looked for `kama-out-<pid>`.
+        if (g_target.isWindows() && !outStatic && !outObject && !outShared && stripExtension(outPath) == outPath)
+            outPath += ".exe";
         // An Android app's output is its APK, and the link makes the library inside it at the path it has there,
         // `lib/<abi>/lib<name>.so` beside the APK: packaged from there, and kept there for a symbolizer (KR-283).
         std::string apkPath;
@@ -18497,7 +18499,10 @@ static int kamaMain(int argc, char** argv)
             // genDir, not the input's directory. The multi-file paths below already did this; this one
             // did not, which is why a bare `kama build x.kama` used to drop an `x.c` beside the source
             // (and leave it there whenever the build died before the --keep-c cleanup).
-            std::string cPath = genDir + "/" + baseName(stripExtension(input)) + ".c";
+            // Named as the file's private scope spells it (cStemForUnit), never after the raw name: clang compiles this
+            // `.c` in the link's own command, to an object in %TMP% named after it, and GNU ld read `日本語.c`'s as
+            // `???-6b1135.o` (KR-475).
+            std::string cPath = genDir + "/" + CEmitter::fileSegment(baseName(stripExtension(input))) + ".c";
             // Registered BEFORE the call that writes it. A failed transpile has already emitted a
             // (partial) .c by the time it reports the error, so registering afterwards — as this
             // did — leaves exactly the file the failure path was supposed to clean up.
@@ -18520,7 +18525,9 @@ static int kamaMain(int argc, char** argv)
             // interleaved) in a .wasm 21% larger (2,487 against 1,960 bytes), since binaryen's post-link
             // inlining does not recover what clang never saw. emcc already compiled every unit in ONE
             // invocation (the -j clamp below), so the fold costs no parallelism there.
-            std::string cPath = genDir + "/" + baseName(stripExtension(outPath)) + ".c";
+            // After the output, in the escaped spelling a source name takes, for the single-unit note's reason: `-o
+            // 日本語.exe` failed at GNU ld for any program of two units or more (KR-475).
+            std::string cPath = genDir + "/" + CEmitter::fileSegment(baseName(stripExtension(outPath))) + ".c";
             genFiles.push_back(cPath);       // before the call that writes it — see the single-unit note
             // KR-332: a unit at another level than the build's (`release.speed`/`release.size`) cannot leave the one
             // translation unit without losing the inlining it exists for. So the unit is compiled at -O3, and every unit

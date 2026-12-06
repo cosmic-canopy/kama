@@ -1,0 +1,3 @@
+export { fromEdge };
+fn int32 h() { return 32; }
+fn int32 fromEdge() { return h(); }

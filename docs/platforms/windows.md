@@ -480,6 +480,10 @@ Worth knowing before debugging, because each of these produced a confident wrong
   works, `-fuse-ld=lld` would, and a user whose Windows account name is non-ASCII has exactly this `%TEMP%`.
   It is the toolchain's, not kama's: kama's own intermediates go beside the output, which is why its
   per-TU `-j` path is unaffected; the single-invocation path (one TU, or `-j 1` with several) is not.
+  The same step is why kama never names a generated `.c` after a user's name: the temporary object is named after the
+  `.c`, so `日本語.c`'s reached `ld` as `???-6b1135.o` under an ASCII `%TEMP%`. Through `0.9.1073` a lone source's `.c`
+  took the source's name and a release's single `.c` the output's; both take a source name's C spelling now
+  (`kU_ZE6Z97…`, SPEC *C names*).
 
 - **`std::fs` permissions are an access list here (KR-92, `0.9.448`).** `File.openWith`, `createDirWith` and
   `setPermissions` write the nine Unix bits as a protected DACL — the owner (which always keeps the right to

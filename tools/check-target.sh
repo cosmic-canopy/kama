@@ -716,6 +716,19 @@ mkdir -p "$tmp/vm/src"; mv "$tmp/vm.json" "$tmp/vm/kama.json"; cp "$FIXTURE" "$t
 ml=$(msvcline msvcjson "$tmp/vm/kama.json" --target WIN)
 msvcwant   msvcjson "$ml" "-Wl,/STACK:8388608"
 msvcreject msvcjson "$ml" "--stack"
+#      A Windows executable is named `.exe` by kama, on both ABIs, and never left to the linker (KR-474): GNU ld appends one
+#      to a name with no extension and `link.exe` does not, so through 0.9.1073 the MSVC ABI wrote `lone` and `-o plain`
+#      as files cmd could not run. The default name too, which is the input's stem.
+ml=$(msvcline msvcexe "$FIXTURE" --target x86_64-windows-msvc)
+msvcwant   msvcexe "$ml" "msvcexe.exe"
+want   WINDOWS "out.exe" "kama names a Windows executable .exe, not the linker (KR-474)"
+reject LINUX   "out.exe" "only a Windows executable is named .exe"
+mkdir -p "$tmp/dflt"; cp "$FIXTURE" "$tmp/dflt/lone.kama"
+for _t in WINDOWS x86_64-windows-msvc; do
+    ml=$(tryline "dflt$_t" build --release --cc "echo" "$tmp/dflt/lone.kama" --target "$_t")
+    printf '%s' "$ml" | grep -qF "lone.exe" && continue
+    echo "check-target: FAIL — lone.kama built for $_t with no -o is not named lone.exe (KR-474)" >&2; why "dflt$_t"; exit 1
+done
 #      With no compiler named, kama finds Visual Studio itself (decision 2), and a host with none is refused naming
 #      where it looked: no developer prompt's variables, and no Installer under an empty `ProgramFiles(x86)`.
 mkdir -p "$tmp/novs"

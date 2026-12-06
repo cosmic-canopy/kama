@@ -119,12 +119,13 @@ fn int32 runWait(ref Command c) {
     };
 }
 
-// `kama build <dir>/kama.json -o <exe> -j 2`. 0, or a step code: 3 = could not spawn the compiler,
-// 4 = it exited nonzero, 5 = it said nothing was wrong but the output is not there.
-fn int32 buildAt(const ref string kama, const ref string dir, const ref string exe) {
+// `kama build <dir>/kama.json -o <exe> -j 2`, `--release` when asked. 0, or a step code: 3 = could not spawn the
+// compiler, 4 = it exited nonzero, 5 = it said nothing was wrong but the output is not there.
+fn int32 buildAt(const ref string kama, const ref string dir, const ref string exe, bool release) {
     Command build = Command.make(program: copy kama);
     build.arg(a: "build");
     build.arg(a: join(path: dir, with: "kama.json"));
+    if (release) { build.arg(a: "--release"); }
     build.arg(a: "-o"); build.arg(a: copy exe);
     build.arg(a: "-j"); build.arg(a: "2");
     int32 brc = runWait(c: build);
@@ -144,22 +145,49 @@ fn int32 buildAt(const ref string kama, const ref string dir, const ref string e
 // Windows, and the probe has no platform branch. The second build reads the same manifest and lists the
 // same deep tree, so it proves exactly what running the first one would have.
 fn int32 runCase(const ref string kama, const ref string dir, const ref string outName, int32 caseId,
-                 const ref string runFrom) {
+                 const ref string runFrom, bool release) {
     int32 laid = layProject(dir: dir);
     if (laid != 0) { return caseId + laid; }
 
     string exe = join(path: join(path: dir, with: "out"), with: outName);
-    int32 built = buildAt(kama: kama, dir: dir, exe: exe);
+    int32 built = buildAt(kama: kama, dir: dir, exe: exe, release: release);
     if (built != 0) { return caseId + built; }
 
     string toRun = copy exe;
     if (!runFrom.isEmpty()) {
         match (createDirAll(path: runFrom)) { case Err(error: e): { return caseId + 1; } case Ok(value: u): { } };
         toRun = join(path: runFrom, with: outName);
-        int32 again = buildAt(kama: kama, dir: dir, exe: toRun);
+        int32 again = buildAt(kama: kama, dir: dir, exe: toRun, release: release);
         if (again != 0) { return caseId + again; }
     }
     Command app = Command.make(program: copy toRun);
+    int32 arc = runWait(c: app);
+    if (arc < 0)   { return caseId + 6; }
+    if (arc != 42) { return caseId + 7; }
+    return 0;
+}
+
+// A LONE SOURCE FILE named `name` in `dir`, which holds a private `helper`, built with `-o <dir>/<outName>`: the file
+// written is `outName` + `suffix`, since kama names a Windows executable `.exe` itself (KR-474). Then it is run. The source's
+// name reaches C twice, as its private scope and as the name of the `.c` that clang compiles in the link's own command, to an
+// object GNU ld reads through the ANSI code page (KR-475). 0 or `caseId` + runCase's step codes.
+fn int32 runFileCase(const ref string kama, const ref string dir, const ref string name, const ref string outName,
+                     const ref string suffix, bool release, int32 caseId) {
+    match (createDirAll(path: dir)) { case Err(error: e): { return caseId + 1; } case Ok(value: u): { } };
+    string src = join(path: dir, with: name);
+    if (!put(path: src, text: "fn int32 helper() { return 42; }\nfn uint8 main() { return cast<uint8>(helper()); }\n")) {
+        return caseId + 2;
+    }
+    Command build = Command.make(program: copy kama);
+    build.arg(a: "build"); build.arg(a: copy src);
+    if (release) { build.arg(a: "--release"); }
+    build.arg(a: "-o"); build.arg(a: join(path: dir, with: outName));
+    int32 brc = runWait(c: build);
+    if (brc < 0)  { return caseId + 3; }
+    if (brc != 0) { return caseId + 4; }
+    string exe = join(path: dir, with: outName + suffix);
+    if (!exists(path: exe)) { return caseId + 5; }
+    Command app = Command.make(program: copy exe);
     int32 arc = runWait(c: app);
     if (arc < 0)   { return caseId + 6; }
     if (arc != 42) { return caseId + 7; }
@@ -202,7 +230,7 @@ fn int32 runDepCase(const ref string kama, const ref string dir, const ref strin
 
     match (createDirAll(path: runFrom)) { case Err(error: e): { return caseId + 1; } case Ok(value: u): { } };
     string exe = join(path: runFrom, with: outName);
-    int32 built = buildAt(kama: kama, dir: app, exe: exe);
+    int32 built = buildAt(kama: kama, dir: app, exe: exe, release: false);
     if (built != 0) { return caseId + built; }
 
     Command prog = Command.make(program: copy exe);
@@ -242,16 +270,34 @@ fn uint8 main() {
     print(s: "deplen=${plen}\n");
 
     // (i) runs in place — a program in a non-ASCII directory is an everyday thing to start.
-    int32 r1 = runCase(kama: kama, dir: uni,  outName: outName, caseId: 10, runFrom: "");
+    int32 r1 = runCase(kama: kama, dir: uni,  outName: outName, caseId: 10, runFrom: "", release: false);
     if (r1 != 0) { return cast<uint8>(r1); }
     // (i-b) the same project with a non-ASCII OUTPUT NAME — what `kama build 日本語.kama` asks for by
     // default, and a different ceiling from the directory: a file that does not exist yet has no 8.3
     // alias for the linker to borrow.
-    int32 r1b = runCase(kama: kama, dir: uni,  outName: cjk() + suffix, caseId: 50, runFrom: "");
+    int32 r1b = runCase(kama: kama, dir: uni,  outName: cjk() + suffix, caseId: 50, runFrom: "", release: false);
     if (r1b != 0) { return cast<uint8>(r1b); }
-    int32 r2 = runCase(kama: kama, dir: deep, outName: outName, caseId: 20, runFrom: join(path: work, with: "run2"));
+    // (i-c) a non-ASCII SOURCE name, a lone `日本語.kama`, debug and release (KR-473). From 0.9.829 through 0.9.1073 it
+    // was refused, and before that it failed on mingw at ld, as its `.c` was named after it (KR-475).
+    int32 r1c = runFileCase(kama: kama, dir: join(path: work, with: "src80"), name: cjk() + ".kama", outName: "lone",
+                            suffix: suffix, release: false, caseId: 80);
+    if (r1c != 0) { return cast<uint8>(r1c); }
+    int32 r1d = runFileCase(kama: kama, dir: join(path: work, with: "src90"), name: cjk() + ".kama", outName: "lone",
+                            suffix: suffix, release: true, caseId: 90);
+    if (r1d != 0) { return cast<uint8>(r1d); }
+    // (i-d) a two-unit RELEASE into a non-ASCII OUTPUT name: one `.c`, named after the output, which failed at ld on
+    // mingw through 0.9.1073 while the debug build of the same project passed (KR-475).
+    int32 r1e = runCase(kama: kama, dir: join(path: work, with: "rel100"), outName: cjk() + suffix, caseId: 100,
+                        runFrom: "", release: true);
+    if (r1e != 0) { return cast<uint8>(r1e); }
+    // (i-e) a non-ASCII OUTPUT name with NO suffix, `-o 日本語`: a Windows executable is named `.exe` by kama, and through
+    // 0.9.1073 mingw's stand-in link came out `kama-out-<pid>.exe` where the rename looked for `kama-out-<pid>` (KR-474).
+    int32 r1f = runFileCase(kama: kama, dir: join(path: work, with: "out110"), name: "lone.kama", outName: cjk(),
+                            suffix: suffix, release: false, caseId: 110);
+    if (r1f != 0) { return cast<uint8>(r1f); }
+    int32 r2 = runCase(kama: kama, dir: deep, outName: outName, caseId: 20, runFrom: join(path: work, with: "run2"), release: false);
     if (r2 != 0) { return cast<uint8>(r2); }
-    int32 r3 = runCase(kama: kama, dir: both, outName: outName, caseId: 30, runFrom: join(path: work, with: "run3"));
+    int32 r3 = runCase(kama: kama, dir: both, outName: outName, caseId: 30, runFrom: join(path: work, with: "run3"), release: false);
     if (r3 != 0) { return cast<uint8>(r3); }
 
     // (iv) the CONTROL, and it runs FIRST of the pair on purpose: if a path dependency is broken outright

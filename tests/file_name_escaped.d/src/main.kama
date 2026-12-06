@@ -1,0 +1,11 @@
+// A file's name is no joined name (KR-473): a name C cannot join as it stands is its own escaped scope, `kU_` and its
+// bytes outside `[A-Za-z0-9]` as `Z` and two hex digits (`café` is `kU_cafZC3ZA9`). Each file here keeps a private `h`
+// worth its own bit, so two that met in C would fail to build, or would add up to something other than 42.
+// - `café` and `cafè`, `my-app` and `my_app`: a `_` fold made each pair one name, and the build was refused.
+// - `日本語`, `app_` and `a__b`: names the `0.9.829` rule refused, since the fold left an edge `_` or a `__`.
+// Through 0.9.1073 every file here but `main` and `my_app` was refused.
+import { fromCafeAcute, fromCafeGrave, fromCjk, fromDash, fromUnder, fromEdge, fromInner };
+fn uint8 main() {
+    int32 bits = fromCafeAcute() + fromCafeGrave() + fromCjk() + fromDash() + fromUnder() + fromEdge() + fromInner();
+    return cast<uint8>(bits - 85);   // 127, every bit once
+}

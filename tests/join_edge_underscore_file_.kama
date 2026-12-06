@@ -1,0 +1,6 @@
+// A file's name ending with `_` builds (KR-473). Its private names are joined to the file's name, and beside an edge `_`
+// that join could move (`app_.kama`'s `h` and `app.kama`'s `_h`), so from 0.9.829 through 0.9.1073 this file was refused
+// whatever it declared. A name C cannot join as it stands is now escaped instead: this file's `h` is
+// `kU_joinZ5FedgeZ5FunderscoreZ5FfileZ5F__h`, which no other file's name can spell.
+fn int32 h() { return 1; }
+fn uint8 main() { return cast<uint8>(h()); }

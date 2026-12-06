@@ -8,7 +8,9 @@
 # generated C it writes, and the C compiler command lines it runs. Measured on Windows before the fix
 # (0.9.218): the compiler's argv was ANSI-decoded, so a `日本語` project directory arrived as `???` and the
 # first thing it printed was `kama: cannot create output directory` — the same first ceiling a 300-char
-# directory hit. Both cases are here, plus the two combined.
+# directory hit. Both cases are here, plus the two combined. So is a non-ASCII SOURCE name (KR-473), refused from
+# 0.9.829 through 0.9.1073 and never linked on mingw before that, since its generated `.c` was named after it; and two
+# OUTPUT names that failed on mingw through 0.9.1073: a two-unit release into one (KR-475) and one with no suffix (KR-474).
 #
 # Portable on purpose, same as its two siblings: Linux and macOS take these paths without comment, so
 # this goes green there from the day it is written and the Linux CI leg is the witness that it is not
@@ -109,21 +111,26 @@ if [ "$rc" -ne 0 ]; then
         7[0-9]) echo "  case: a path DEPENDENCY under the >260-character tree — \`.kama/deps/<name>\`, which is" >&2
                 echo "        a junction on Windows (FSCTL_SET_REPARSE_POINT since 0.9.303; \`cmd /c mklink /J\`" >&2
                 echo "        before it, and cmd.exe is MAX_PATH-bound however the path is spelled)" >&2 ;;
+        8[0-9]) echo "  case: a non-ASCII SOURCE name, a lone <CJK>.kama, debug: its private scope and its generated .c (KR-473)" >&2 ;;
+        9[0-9]) echo "  case: the same non-ASCII SOURCE name, --release" >&2 ;;
+        10[0-9]) echo "  case: a two-unit --release into a non-ASCII OUTPUT name: its one .c is named after the output (KR-475)" >&2 ;;
+        11[0-9]) echo "  case: a non-ASCII OUTPUT name with NO suffix (-o .../<CJK>): kama names a Windows executable .exe (KR-474)" >&2 ;;
         *)  echo "  unrecognized probe exit code" >&2 ;;
     esac
-    case "$rc" in
-        ?1) echo "  step: createDirAll (the project's src/, or the short run directory) failed — std::fs, not the compiler" >&2 ;;
-        ?2) echo "  step: writing kama.json / the two modules failed (std::fs — not the compiler)" >&2 ;;
-        ?3) echo "  step: the compiler could not be SPAWNED" >&2 ;;
-        ?4) echo "  step: \`kama build <proj>/kama.json -o … -j 2\` exited nonzero (into the project's out/, or" >&2
+    # The step is the code's last digit, read only past 9: a case id is 10 to 110, and 1 is the probe's own.
+    [ "$rc" -lt 10 ] || case "$rc" in
+        *1) echo "  step: createDirAll (the project's src/, or the short run directory) failed — std::fs, not the compiler" >&2 ;;
+        *2) echo "  step: writing kama.json / the two modules failed (std::fs — not the compiler)" >&2 ;;
+        *3) echo "  step: the compiler could not be SPAWNED" >&2 ;;
+        *4) echo "  step: \`kama build <proj>/kama.json -o … -j 2\` exited nonzero (into the project's out/, or" >&2
             echo "        for the deep cases the second build into a short directory the program is run from)" >&2 ;;
-        ?5) echo "  step: the build reported success but the output does not exist" >&2 ;;
-        ?6) echo "  step: the built program could not be spawned" >&2 ;;
-        ?7) echo "  step: the built program ran but did not return 42 — the WRONG modules were compiled" >&2 ;;
-        ?8) echo "  step: \`kama pkg install <app>/kama.json\` could not be spawned, or exited nonzero." >&2
+        *5) echo "  step: the build reported success but the output does not exist" >&2 ;;
+        *6) echo "  step: the built program could not be spawned" >&2 ;;
+        *7) echo "  step: the built program ran but did not return 42 — the WRONG modules were compiled" >&2 ;;
+        *8) echo "  step: \`kama pkg install <app>/kama.json\` could not be spawned, or exited nonzero." >&2
             echo "        This is what the pre-0.9.303 junction bug looked like: \`The system cannot find the" >&2
             echo "        path specified.\` / \`kama pkg install: cannot link dependency 'helper'\`" >&2 ;;
-        ?9) echo "  step: install reported SUCCESS but .kama/deps/helper is not there — a silent half-install," >&2
+        *9) echo "  step: install reported SUCCESS but .kama/deps/helper is not there — a silent half-install," >&2
             echo "        which the loud ?8 above is not. (A link that exists but does not RESOLVE is ?4" >&2
             echo "        instead: the build through it fails.)" >&2 ;;
     esac

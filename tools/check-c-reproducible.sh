@@ -167,34 +167,47 @@ fi
 # just its NAME. Two rules cover that, and they are NOT the same rule — different populations, different
 # consequences, different commands:
 #
-#   build: two units, one generated `.c` filename. Reachable between units that DO have modules, too
-#          (`b__c.kama` in module `a` collides with `c.kama` in `a::b`), so it cannot be folded into the
-#          scope rule below.
+#   build: two units, one generated `.c` filename. A name C cannot join is escaped, `my-prog.kama` emitting
+#          `kU_myZ2Dprog.c`, and the escape is injective, so the one way left to meet is a file named as
+#          another's escape: `kU_myZ2Dprog.kama` beside `my-prog.kama`.
 #   check: two module-less units, one file-private scope — their private symbols would collide in the
-#          emitted C with nothing to notice, since neither is importable.
+#          emitted C with nothing to notice, since neither is importable. Module-less files share one directory
+#          (a loose operand elsewhere is a module of its directory), and `kF_` keeps a plain name apart from a
+#          `kU_` one, so only two files of one STEM meet here: `x.kama` beside `x.txt`.
 #
 # Both are asserted here rather than as an `xfail` fixture because the xfail leg only ever runs `kama
 # build`, where the filename rule fires first — so the scope rule could not be reached from there at all,
 # and an xfail for it would pass while testing the other rule's message.
 #
-# `my-prog` and `my_prog` are the reachable shape: two files CAN live in one directory under those names,
-# and a `-` is not legal in a C identifier, so both fold to the same stem.
+# Through 0.9.1073 `my-prog` and `my_prog` were the shape of both, since a `-` folded to `_`. A name is
+# escaped rather than folded since 0.9.1074 (KR-473), so the two build together, and that is asserted first.
 mkdir -p "$tmp/clash"
 printf 'fn uint8 main() { return 0; }\n'   > "$tmp/clash/my-prog.kama"
 printf 'fn int32 helper() { return 2; }\n' > "$tmp/clash/my_prog.kama"
+printf 'fn int32 helper() { return 2; }\n' > "$tmp/clash/kU_myZ2Dprog.kama"
+printf 'fn uint8 main() { return 0; }\n'   > "$tmp/clash/x.kama"
+printf 'fn int32 other() { return 2; }\n'  > "$tmp/clash/x.txt"
 
-if "$KAMA" build "$tmp/clash/my-prog.kama" "$tmp/clash/my_prog.kama" -o "$tmp/clash/app" \
-        > "$tmp/clash.log" 2>&1; then
-    echo "check-c-reproducible: FAIL — two units that fold onto one generated filename built clean." >&2
+if ! "$KAMA" build "$tmp/clash/my-prog.kama" "$tmp/clash/my_prog.kama" -o "$tmp/clash/fold" \
+        > "$tmp/fold.log" 2>&1; then
+    echo "check-c-reproducible: FAIL — my-prog.kama and my_prog.kama did not build together, though a name C" >&2
+    echo "  cannot join is escaped rather than folded, so the two no longer meet:" >&2
+    head -4 "$tmp/fold.log" | sed 's/^/  /' >&2
     exit 1
 fi
-if ! grep -qF "would both generate 'my_prog.c'" "$tmp/clash.log"; then
+
+if "$KAMA" build "$tmp/clash/my-prog.kama" "$tmp/clash/kU_myZ2Dprog.kama" -o "$tmp/clash/app" \
+        > "$tmp/clash.log" 2>&1; then
+    echo "check-c-reproducible: FAIL — two units that generate one filename built clean." >&2
+    exit 1
+fi
+if ! grep -qF "would both generate 'kU_myZ2Dprog.c'" "$tmp/clash.log"; then
     echo "check-c-reproducible: FAIL — the filename collision is not reported by name:" >&2
     head -4 "$tmp/clash.log" | sed 's/^/  /' >&2
     exit 1
 fi
 
-if "$KAMA" check "$tmp/clash/my-prog.kama" "$tmp/clash/my_prog.kama" > "$tmp/clash2.log" 2>&1; then
+if "$KAMA" check "$tmp/clash/x.kama" "$tmp/clash/x.txt" > "$tmp/clash2.log" 2>&1; then
     echo "check-c-reproducible: FAIL — two units sharing a file-private scope checked clean." >&2
     exit 1
 fi

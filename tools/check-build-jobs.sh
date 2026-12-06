@@ -244,8 +244,9 @@ esac
 for j in 2 3 10; do
     KAMA_JOBS_NOFAIL=1 "$KAMA" build $MULTI -o "$tmp/s_$j" --cc "$CCNOISE" -j "$j" \
         >"$tmp/s_$j.out" 2>"$tmp/s_$j.err" || true
-    # The final link runs the shim too and names the output binary, which differs per width; drop it.
-    grep '^NOISE ' "$tmp/s_$j.err" | grep -v "NOISE s_$j " >"$tmp/s_$j.blocks"
+    # The final link runs the shim too and names the output binary, which differs per width; drop it. On Windows
+    # kama names it `s_<j>.exe` itself (KR-474).
+    grep '^NOISE ' "$tmp/s_$j.err" | grep -v -e "NOISE s_$j " -e "NOISE s_$j.exe " >"$tmp/s_$j.blocks"
 done
 if cmp -s "$tmp/s_2.blocks" "$tmp/s_3.blocks" && cmp -s "$tmp/s_2.blocks" "$tmp/s_10.blocks"; then
     ok "all-succeed: per-TU diagnostics byte-identical at -j 2, 3 and 10"

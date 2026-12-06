@@ -5304,9 +5304,11 @@ dead-code elimination. **Its C symbol is its module path joined to its name with
 module `game::sim` exports `game_sim_tick`. C has one flat namespace and kama's modules exist to keep names
 apart, so the module travels into the symbol — two modules may each expose `tick`, and neither collides with
 the other or with a libc `open`/`time` in the host's translation unit. A **loose file** is in no module, so its
-file name qualifies it (`gameplay.kama` → `gameplay_update`). Inside kama an exposed function is an ordinary
-function of its module: it is exported, imported and called by its kama name. `_` is the join rather than
-kama's internal `__`, which C++ reserves in any identifier. **`@linkName("symbol")`** is the one way to fix a
+file name qualifies it (`gameplay.kama` → `gameplay_update`), each character C has no letter for written `_`
+(`my-app.kama` → `my_app_update`). A file name that gives no C name a host can use that way (a `_` at its edge, a `__`,
+which every non-ASCII name gives, or a leading digit) is refused for an `expose fn` without `@linkName`. <!-- xfail: expose_loose_file_edge_, 1expose_loose_file_digit -->
+Inside kama an exposed function is an ordinary function of its module: it is exported, imported and called by its
+kama name. `_` is the join rather than kama's internal `__`, which C++ reserves in any identifier. **`@linkName("symbol")`** is the one way to fix a
 symbol verbatim — Rust's `#[export_name]`, the same attribute an `extern fn` uses to bind one (*FFI — calling
 C*) — for a name someone else chose: a plugin API's entry point, an interrupt vector's handler, a host that
 already knows the module by `host_tick`:
@@ -5419,12 +5421,13 @@ macros over the shipped header set on macOS, 21,748 over one Windows TU.
 | `kama_…` | what the **compiler** owns — runtime types and their members, emitted members and temps, the prelude's own scope |
 | `k_…` | what the **user** owns — fields, variant payloads and union members, parameters, locals, bindings, contract/vtable slots |
 | `kF_…` | a file's **private** declarations — `kF_<file>__…`, or `<module>__kF_<file>__…` in a module |
+| `kU_…` | the same, for a file whose name C cannot join as it stands — `café.kama`'s `h` is `kU_cafZC3ZA9__h` (below) |
 | `kS_…` | a **scoped package's** declarations — `@south/net`'s `who` is `kS_south__net__who`, so two scopes' `net` never meet |
 | `<project>__…` | an **unscoped** package's declarations — `geo__area`, `std__collections__DynamicArray…`, `core__println` |
 
 They are disjoint by construction, not by convention: `k_` has `_` at index 1 and `kama_` has `a`, so no
 user name can ever produce a compiler-owned spelling. `k`, an uppercase tag and `_` is a prefix kama
-**builds** (`kF_`, `kS_`), set apart by its second character in turn. A user name that already starts with `k_` becomes
+**builds** (`kF_`, `kU_`, `kS_`), set apart by its second character in turn. A user name that already starts with `k_` becomes
 `k_k_…`, and the mangling stays reversible — strip exactly one `k_`. Two rules close the rest. A project's name
 keeps out of `k`, `kama`, anything starting `k_` or `kama_`, and `k` plus an uppercase letter alone or before
 `_` ([packages.md](packages.md)), since its `<project>__` prefix would open one of the other registers (a
@@ -5432,13 +5435,19 @@ project `k`'s `x` was `k__x`, which a local `_x` also emits; a project `kF_app`'
 private `h`). And **a name may
 start with `__` but not contain one** — `__` is how scopes join in C, so a type `a__b` in `geo` would be <!-- xfail: identifier_inner_double_underscore -->
 `geo__a__b`, module `geo::a`'s `b`. A project's name, a scope and a module segment are held to the same,
-since they are joined the same way. **Nor may a joined name start or end with `_`**: beside an edge `_` the <!-- xfail: join_edge_underscore, join_edge_underscore_member, join_edge_underscore_file_, join_edge_underscore_enum -->
+since they are joined the same way. **Nor may a joined name start or end with `_`**: beside an edge `_` the <!-- xfail: join_edge_underscore, join_edge_underscore_member, join_edge_underscore_enum -->
 join could move, so project `geo_`'s module `x` and project `geo`'s module `_x` would both be `geo___x`, and type
 `T_`'s method `m` and type `T`'s method `_m` both `T___m`. The rule holds for every name kama joins: a project, a
-scope, a module segment, a file's name (its private names are `kF_<file>__<name>`), and a declaration's own
-name — a top-level declaration, a type's or an enum's method, constructor or constant, and an enum's value or
-variant, which is joined as its methods are (`Color__Red`; through `0.9.846` it was `Color_Red`, so `E_A`'s `B`
-and `E`'s `A_B` met). **And a joined name may not start `kama_`**, the compiler's register, which is what keeps a <!-- xfail: reserved_kama_type, reserved_kama_function, reserved_kama_static, reserved_kama_comptime, reserved_kama_method, reserved_kama_ctor, reserved_kama_type_constant, reserved_kama_value, reserved_kama_variant -->
+scope, a module segment and a declaration's own name — a top-level declaration, a type's or an enum's method,
+constructor or constant, and an enum's value or variant, which is joined as its methods are (`Color__Red`; through
+`0.9.846` it was `Color_Red`, so `E_A`'s `B` and `E`'s `A_B` met). **A file's name is not held to it**, since no <!-- test: join_edge_underscore_file_, file_name_escaped -->
+source writes one: a module is its directory, and an import names modules. Its private names are
+`kF_<file>__<name>` when C can join the name as it stands, and otherwise `kU_` and the name with each byte outside
+`[A-Za-z0-9]`, and each `Z`, written `Z` and two uppercase hex digits — `café.kama`'s `h` is `kU_cafZC3ZA9__h`,
+`app_.kama`'s `kU_appZ5F__h` — so any name a file system holds builds, and two names never meet (`café` and `cafè`,
+`my-app` and `my_app`). Through `0.9.1073` every other character was `_`, and from `0.9.829` a name that left an edge
+`_` or a `__` was refused, which every non-ASCII name does.
+**And a joined name may not start `kama_`**, the compiler's register, which is what keeps a <!-- xfail: reserved_kama_type, reserved_kama_function, reserved_kama_static, reserved_kama_comptime, reserved_kama_method, reserved_kama_ctor, reserved_kama_type_constant, reserved_kama_value, reserved_kama_variant -->
 tagged enum's tag type, `<Enum>__kama_tag`, clear of its variants. A local, a parameter, a field and a
 binding are `k_<name>` and joined to nothing, so `__ok`, a field `a_` and a local `kama_x` stay legal. <!-- test: reserved_kama_bindings_ok, enum_c_names_meet -->
 Every name kama chooses on a type is in that register, `<Type>__kama_<what>`: its destructor (`~T()` is

@@ -1,0 +1,4 @@
+// A loose file whose name cannot head an exposed symbol (it ends with `_`, so `f` would be `expose_loose_file_link__f`)
+// exposes a function that names its own symbol with `@linkName`, which is what the refusal offers (KR-473 decision 5).
+@linkName("expose_loose_file_link_probe") expose fn int32 f() { return 40; }
+fn uint8 main() { return cast<uint8>(f() + 2); }

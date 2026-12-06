@@ -8,6 +8,7 @@
 # ⚠️ REGENERATING IS NOT A FIX. A row moves for two reasons: the fixture was edited, or a diagnostic
 # changed where it points. The second is what this file is for — read the diff, satisfy yourself the new
 # line is MORE right than the old one, and commit it with the change that moved it.
+1expose_loose_file_digit	1expose_loose_file_digit.kama:4:0
 access_base_private	access_base_private.kama:2:0 access_base_private.kama:4:60 access_base_private.kama:5:0 access_base_private.kama:5:36
 access_private_ctor	access_private_ctor.kama:3:32
 access_private_field	access_private_field.kama:3:71
@@ -584,6 +585,7 @@ expose_dep_header_drift	-
 expose_enum_missing_value	expose_enum_missing_value.kama:3:42
 expose_enum_on_extern_fn	expose_enum_on_extern_fn.kama:4:0
 expose_generic	expose_generic.kama:2:0
+expose_loose_file_edge_	expose_loose_file_edge_.kama:5:0
 expose_on_method	expose_on_method.kama:3:62
 expose_value_and_extern	expose_value_and_extern.kama:3:0
 expose_value_field_type	expose_value_field_type.kama:6:0
@@ -954,7 +956,6 @@ iter_reserve_slotmap	iter_reserve_slotmap.kama:16:38
 iter_return_over_local	iter_return_over_local.kama:12:4
 join_edge_underscore	join_edge_underscore.kama:5:13 join_edge_underscore.kama:6:9
 join_edge_underscore_enum	join_edge_underscore_enum.kama:3:14 join_edge_underscore_enum.kama:4:14 join_edge_underscore_enum.kama:4:46
-join_edge_underscore_file_	join_edge_underscore_file_.kama:1:0
 join_edge_underscore_member	join_edge_underscore_member.kama:4:11 join_edge_underscore_member.kama:4:38 join_edge_underscore_member.kama:5:75
 kind_argument	kind_argument.kama:6:37
 kind_clause_bound	kind_clause_bound.kama:3:34

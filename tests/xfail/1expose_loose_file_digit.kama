@@ -1,0 +1,5 @@
+// A loose file whose name starts with a digit cannot head an exposed symbol: this file's `f` would be
+// `1expose_loose_file_digit_f`, which is no C identifier. Through 0.9.1073 it reached C and failed there ("expected
+// identifier"); it is refused with decision 5's message now (KR-473), which offers `@linkName`.
+expose fn int32 f() { return 1; }
+fn uint8 main() { return cast<uint8>(f()); }

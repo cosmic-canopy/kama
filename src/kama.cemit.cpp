@@ -621,7 +621,7 @@ void CEmitter::unsupportedAt(const char* rawWhat, int srcLine, int column, int e
     // of the same text is never swallowed as a repeat of one nobody saw.
     if (_indexWalk) return;
     ++_diagAttempts;
-    std::string display = demangleForDisplay(rawWhat);
+    std::string display = _diagVerbatim ? std::string(rawWhat) : demangleForDisplay(rawWhat);
     std::string dfile = reportPath(diagFile());
     {
         const std::string f0 = dfile; const int l0 = srcLine;
@@ -736,21 +736,51 @@ static std::string dottedModule(const std::string& mod)
 // `_F` is kept as the marker (leading `_` + uppercase is reserved to the implementation by C11 §7.1.3, and
 // that is what these are), but it is no longer followed by digits — so `demangleForDisplay` can no longer
 // recognise one by PATTERN and reads a registry of minted scopes instead.
-static std::string privateScopeFor(const std::string& unitPath)
+static std::string fileStem(const std::string& unitPath)
 {
     size_t slash = unitPath.find_last_of("/\\");
     std::string stem = (slash == std::string::npos) ? unitPath : unitPath.substr(slash + 1);
     size_t dot = stem.find_last_of('.');
     if (dot != std::string::npos) stem.erase(dot);
+    return stem;
+}
+
+// A file's name in C (KR-473). No kama source writes a file's name (a module is its directory, and an import names
+// modules), so the name only tells one file's private names from another's, and any name a file system holds builds.
+// A stem C can join as it stands, `[A-Za-z0-9_]` with no edge `_` and no `__` (the rule every joined name keeps), is
+// itself. Any other is `kU_` and the stem with each byte outside `[A-Za-z0-9]`, and each `Z`, written as `Z` and two
+// uppercase hex digits: `café` is `kU_cafZC3ZA9`, `my-app` `kU_myZ2Dapp`, `app_` `kU_appZ5F`. Go's escape (a symbol's
+// package path, `objabi.PathToPrefix`) behind a flag, as Rust's v0 mangling flags a Punycode identifier:
+//   - injective: inside `kU_` every `Z` opens an escape, so `café` and `cafè`, or `my-app` and `my_app`, never meet;
+//   - its alphabet is `[A-Za-z0-9]`, so the joined-name rule holds by construction;
+//   - `kU_` is in the register kama builds (`k`, an uppercase tag, `_`), which no project's or user's name can open.
+// Through 0.9.1073 each byte outside `[A-Za-z0-9_]` folded to `_`, and from 0.9.829 a stem the fold left with an edge `_`
+// or a `__` was refused. Every non-ASCII name folds to one, so `日本語.kama` and `café.kama` could not be built at all.
+std::string CEmitter::fileSegment(const std::string& stem)
+{
+    auto alnum = [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); };
+    bool joins = !hasEdgeUnderscore(stem.c_str()) && !hasInnerDoubleUnderscore(stem.c_str());
+    for (unsigned char c : stem) joins = joins && (alnum(c) || c == '_');
+    if (joins) return stem;
+    static const char hex[] = "0123456789ABCDEF";
+    std::string r = "kU_";
+    for (unsigned char c : stem) {
+        if (alnum(c) && c != 'Z') r += (char)c;
+        else { r += 'Z'; r += hex[c >> 4]; r += hex[c & 15]; }
+    }
+    return r;
+}
+
+static std::string privateScopeFor(const std::string& unitPath)
+{
     // KR-67 stage 4: `_F` is `_`+uppercase, which C reserves to the implementation at every scope —
     // 566 macros sit in that space on macOS alone. It was `k_F` until 0.9.818, inside the user's `k_`
     // register and kept apart only by the rule that no name contains `__`. Now it is `kF_`: `k`, an
     // uppercase tag and `_` is a prefix kama BUILDS (`kS_` is a scoped package's), set apart by its
     // second character from the user's `k_`, the compiler's `kama_` and every project's name
-    // (reservedByCRegister refuses `k` + uppercase + `_` there).
-    std::string r = "kF_";
-    for (char c : stem) r += (std::isalnum((unsigned char)c) || c == '_') ? c : '_';
-    return r;
+    // (reservedByCRegister refuses `k` + uppercase + `_` there). A name C cannot join is its own `kU_` scope.
+    const std::string stem = fileStem(unitPath), seg = CEmitter::fileSegment(stem);
+    return seg == stem ? "kF_" + stem : seg;   // equal exactly when the stem joins as it stands
 }
 
 // Build a file's namespace context: the module its PATH puts it in, or private (`kF_<file>`); collect its
@@ -12265,6 +12295,21 @@ void CEmitter::collectSignatures(SharedCompilationUnit unit)
                             "return has no C-ABI form; return a value or an `UnsafePtr<T>`", fn);
             const std::string exported = link.empty() ? exposedSymbol(*fn->name->value) : link;
             const std::string who = (_nsCtx.module.empty() ? std::string() : _nsCtx.module + "::") + *fn->name->value;
+            // A loose file's name heads the symbol (hostFilePrefix), and only a fold a host can type may (KR-473 decision 5).
+            // Through 0.9.1073 such a file was refused whole for its edge `_` or `__`, and `1app.kama` emitted `1app_f`,
+            // which C rejected. Quoted verbatim: `a__b.kama` is a file's name, not a C one, and no `::` path.
+            if (link.empty() && _nsCtx.module.empty()) {
+                const std::string unit = _nsCtx.unitPath.empty() ? _collectingUnitPath : _nsCtx.unitPath;
+                const std::string prefix = hostFilePrefix(unit);
+                if (!prefix.empty() && (fileSegment(prefix) != prefix || std::isdigit((unsigned char)prefix[0]))) {
+                    ScopedBool verbatim(_diagVerbatim, true);
+                    unsupported(("`expose fn " + who + "` is exported as `" + exported + "`, named after its file `"
+                                 + unit.substr(unit.find_last_of("/\\") + 1) + "`, and that is no C name a host can "
+                                 "use: C++ reserves a name holding `__`, C one starting `_`, and none starts with a "
+                                 "digit. Name the symbol with `@linkName(\"…\")`, or put the file in a project's "
+                                 "module, whose name heads its symbols instead").c_str(), fn);
+                }
+            }
             // The runtime's own symbols are kama's, not a program's to define: through 0.9.880 `@linkName("kama_now_mono_ns")
             // expose fn` compiled, with a C warning, and replaced or collided with the runtime's (KR-341). A board's hook is
             // a declaration (`@monotonicClock`, `@wallClock`, `@bootClock`, `@panicHandler`).
@@ -30568,11 +30613,20 @@ std::string CEmitter::hostQualified(const std::string& module, const std::string
             prefix += (std::isalnum((unsigned char)c) || c == '_') ? c : '_';
         }
     } else if (!unitPath.empty()) {
-        // strip the `kF_` scope marker (KR-67 stage 4; it was `_F`) — the HOST header names a file
-        // by its stem, not by kama's internal mangle.
-        prefix = privateScopeFor(unitPath).substr(3);
+        prefix = hostFilePrefix(unitPath);
     }
     return prefix.empty() ? name : prefix + "_" + name;
+}
+
+// A loose file's name heads its exposed symbols, and a host types them, so the name is folded rather than escaped: each
+// byte C has no letter for is `_` (`my-app.kama`'s `update` is `my_app_update`), never kama's `kU_` spelling (KR-473
+// decision 5). A fold that is not the start of a C name a host can type (an edge `_`, a `__`, which every non-ASCII name
+// gives, or a leading digit) is refused in collectSignatures unless the function names its symbol with `@linkName`.
+std::string CEmitter::hostFilePrefix(const std::string& unitPath)
+{
+    std::string r;
+    for (char c : fileStem(unitPath)) r += (std::isalnum((unsigned char)c) || c == '_') ? c : '_';
+    return r;
 }
 
 // ---- The host header (KR-52) ---------------------------------------------------------------------------
@@ -33494,17 +33548,8 @@ void CEmitter::checkDeclaredNames(const std::vector<SharedCompilationUnit>& unit
                 }
             }
         };
-        // A file's name is a segment too: its private names are `kF_<stem>__<name>`, so `app_.kama`'s `h` and
-        // `app.kama`'s `_h` would both be `kF_app___h`. Judged as C spells it, after privateScopeFor's folding.
-        {
-            const std::string stem = privateScopeFor(*u->name).substr(3);
-            const bool edge = hasEdgeUnderscore(stem.c_str());
-            if (edge || hasInnerDoubleUnderscore(stem.c_str()))
-                unsupportedAt(("the file name `" + stem + "` " + (!edge ? "has `__` inside it" : stem[0] == '_'
-                               ? "starts with `_`" : "ends with `_`") + " — kama joins a file's name into the C names "
-                               "of its private declarations with `__`, so two would meet (`app_.kama`'s `h` and "
-                               "`app.kama`'s `_h` are one C name); rename the file").c_str(), 1, 0, 0, 0, stem);
-        }
+        // A file's name is no joined name: one C cannot join as it stands takes its own escaped scope (fileSegment), so
+        // `app_.kama` and `日本語.kama` build. From 0.9.829 through 0.9.1073 such a file was refused here.
         auto isExternType = [](const ClassDeclarationNode* cd) {
             if (cd->modifiers) for (auto& mod : *cd->modifiers) if (mod->value && *mod->value == "extern") return true;
             return false;
@@ -51994,9 +52039,12 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
         if (ctx.isPublic && !ctx.scope.empty()) _namespaces.insert(ctx.scope);
         // A file-private scope is derived from the file's NAME (§2e.26), so two units can only share one by
         // sharing a name — and then their file-private symbols would collide in the emitted C, silently,
-        // since neither is importable and nothing else would notice. Two files in one directory cannot have
-        // the same name, but two module-less files reached from different directories can, and a name that
-        // is not a legal C identifier folds (`my-prog` and `my_prog` both give `_Fmy_prog`).
+        // since neither is importable and nothing else would notice. Module-less files share one directory (a
+        // loose operand elsewhere is a module of its directory), so they meet only by sharing a STEM, `x.kama`
+        // beside `x.txt`: since 0.9.1074 a name C cannot join is escaped, never folded (fileSegment), so `my-prog`
+        // and `my_prog` no longer meet. Both refusals quote paths, so they skip the demangler (`a__b.kama` is no
+        // `a::b`).
+        ScopedBool verbatim(_diagVerbatim, true);
         if (!ctx.isPublic && !ctx.scope.empty()) {
             auto claimed = privateScopeOwner.emplace(ctx.scope, ctx.unitPath);
             if (!claimed.second && claimed.first->second != ctx.unitPath)

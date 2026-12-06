@@ -1,0 +1,6 @@
+// A loose file's name heads its exposed symbols, folded to `_` where C has no letter (`my-app.kama`'s `f` is `my_app_f`),
+// so a name whose fold a host cannot be handed is refused for an `expose fn` without `@linkName` (KR-473 decision 5).
+// This file's `f` would be `expose_loose_file_edge__f`, holding `__`, which C++ reserves. The message quotes that symbol
+// and the file as written: through the display demangler they read `expose_loose_file_edge::f`.
+expose fn int32 f() { return 1; }
+fn uint8 main() { return cast<uint8>(f()); }
