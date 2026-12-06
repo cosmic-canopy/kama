@@ -8690,6 +8690,9 @@ is `pair.kama`, a debug build of a file-private generic type with two methods an
    - Versions: a VERSION bump, and extension `0.9.14` with its CHANGELOG entry, published from the Mac.
    - **Recommended.**
 
+**Ruled 2026-12-06: decisions 1–5 as recommended.** KR-305's row is widened to cover decision 4's fallbacks in the commit
+that builds them.
+
 **Size: M.** The marker is the emitter, the driver's output kinds and the guard. The table is a mode of `kama demangle`
 over the sink it already fills. The extension work is a section reader for three formats plus a fat Mach-O header, and
 the deletion of the `nm` path behind the fallback. The extension is published from the Mac.
