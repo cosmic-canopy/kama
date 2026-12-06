@@ -2106,6 +2106,55 @@ capability, not a defect, since it refuses a sound program and accepts no unsoun
 took:* descend through a borrowing `match` on the field, and let the type that owns the storage return its element's
 place itself (`BTreeEdges.getRefIn`), so every link is one the checker already traces.
 
+<a id="s2-infer-other-module"></a>
+
+### A generic function's type argument, inferred as a type of another module, reaches C uninstantiated (KR-477)
+
+**Found 2026-12-06, measured at `0.9.1076` on Windows.** A path dependency `eng` declares a generic resource and a
+generic function over it:
+
+```kama
+type resource Holder<B: Backend<B>> { B backend; /* … */ public fn void step(float32 dt) { this.backend.step(dt: dt); } }
+fn void advance<B: Backend<B>>(ref Holder<B> holder, float32 dt) { holder.step(dt: dt); }
+```
+
+The program declares `Real implements Backend<This>` in its module `sim`, `World { Holder<Real> world_Holder; }` in
+`src/world.kama`, and in `src/passes.kama` calls `advance(holder: w.world_Holder, dt: 0.016)`, with `B` inferred.
+
+| | `kama check` | `kama run` |
+|---|---|---|
+| `Real` in `sim`, `B` inferred | OK | clang: `call to undeclared function 'eng__advance'` |
+| `Real` in the program's root module, `B` inferred | OK | prints `steps 1` |
+| `Real` in `sim`, `advance::<Real>(…)` (reported at `0.9.1068`) | OK | prints `steps 1` |
+
+The call reaches C under the template's own name, with no instance: the check inferred `B`, and the build did not
+instantiate `advance` for it. A generic processor that a consumer calls with a type from a module of its own is the
+case, so the workaround of naming the argument holds only while the caller knows the order of the type parameters.
+The fix belongs where the call registers its instance; the check and the build must agree, so a fixture holds the
+three-module shape native and wasm.
+
+<a id="s2-import-declare-clash"></a>
+
+### A file may import a name and declare a type of the same name (KR-478)
+
+**Found 2026-12-06, measured at `0.9.1076`.**
+
+```kama
+import { core::println, std::collections::View };
+type value View { public int32 n; public ctor make(int32 n) { this.n = n; } }
+fn uint8 main() { View v = View.make(n: 3); println(s: "${v.n}"); return 0; }
+```
+
+`kama check` refuses the `main` with "`View` takes a type argument" and "cannot tell which `View` to construct": the
+import wins at the use, and neither message names the file's own `View`. With the declaration in `a.kama`, which also
+imports std's `View`, exported and used from `main.kama`, `kama check` passes and the build fails in clang, the declared
+type's ctor lowered as returning the import's: `unknown type name 'std__collections__View'`. Imported in one file and
+declared in another, the two build and run, so the clash is within one file.
+
+The likely fix: refuse an import whose name the same file declares, naming both, as two declarations of one name are
+refused. Rust refuses the same pair (E0255, "the name is defined multiple times"), and Go declares an import in the
+file block and refuses a package-level name that repeats it.
+
 <a id="s4"></a>
 
 ## 4. Reflection + serialization — remaining follow-ups (1.x)
@@ -4729,6 +4778,52 @@ binary's glibc floor too, which is why it was not folded into `0.9.1059`. The ca
 baseline CPU (`-mcpu=baseline`), or the triple with the host's glibc version spelled in it (`x86_64-linux-gnu.2.39`).
 Measure both in the container: the feature macros, `objdump` for an instruction past the baseline, and the glibc symbol
 versions the binary needs.
+
+<a id="s5-web-datafile-path"></a>
+
+### A web build's JS names its preloaded data file by the path `-o` gave (KR-479)
+
+**Found 2026-12-06, measured at `0.9.1076` with emsdk on Windows.** A project with `"preloadFiles": ["data@/data"]`:
+
+| `kama build kama.json --target WASM --release` | what `x.js` names |
+|---|---|
+| `-o C:/Users/<user>/…/out/abs/deep/x.js` | `addRunDependency("datafile_C:/Users/<user>/…/out/abs/deep/x.data")` |
+| `-o out/rel/deep/x.js` | `datafile_out/rel/deep/x.data` |
+
+The page fetches the file as `locateFile("x.data")`, by its name alone, so it runs. The path is only the run
+dependency's name in emscripten's file packager, which builds it from the link's `-o`. Plain `emcc --preload-file` with
+an absolute `-o` writes the same, and kama's link passes `-o` through. So a release carries its builder's folders, a
+user name among them, and a web build's bytes change with the folder it was built into, which a size budget or a
+reproducible build trips on.
+
+Candidates for the brief: run the link from the output folder with a bare `-o <name>.js`, which is what the name is
+fetched by; or hand the packager the name it should record. Measure each against emcc's own output and a page that
+loads the data.
+
+<a id="s5-csources-iquote"></a>
+
+### A `csources` entry's folder is on every file's include path (KR-480)
+
+**Found 2026-12-06, measured at `0.9.1076` on Windows.** Each `csources` entry's folder is added as `-I` to every C,
+C++ and Objective-C compile, kama's own generated C and every package's included (kama.driver.cpp, `incList`). That is
+on purpose: kama's `extern "shim.h";` finds a header that sits beside its `.c`. But `-I` serves `<…>` too, so a
+header there named like the C library's shadows it for the whole program:
+
+```
+kama.json    "cincludes": ["include"], "csources": ["c/helper.c"]
+c/math.h     #error "c/math.h was included in place of the C library's <math.h>"
+src/main.kama extern "helper.h"; extern "<math.h>"; … sqrt(x: 2.0) …
+```
+
+The build fails in the program's own C at `c/math.h`. On a file system that ignores case (Windows', macOS'), a vendored
+C++ library whose source folders hold `Math/Math.h` or `Core/Memory.h` shadows `<math.h>` and `<memory.h>` the same way.
+A package cannot keep its folders to itself, and the workaround is to name no vendored source as an entry, compiling
+each through a one-line wrapper in a folder that holds no header.
+
+Candidates: put an entry's folder on the path with `-iquote`, so that a quoted `"shim.h"` (which kama's `extern` emits)
+still finds it and `<math.h>` never does; or let an entry say its folder is not an include folder. The first changes
+nothing for a quoted include and needs no new manifest key. The brief measures it on each C toolchain kama drives
+(clang, gcc, zig cc, clang on the MSVC ABI), and notes that Cargo's `cc` and CMake add no source folder implicitly.
 
 <a id="s5-watchos"></a>
 
@@ -8992,6 +9087,30 @@ Two fallbacks keep a pinned compiler's sessions as they were:
 They come out at the second compiler release from `0.9.1075` on. The work is `symbolNames` and `demangleAll` in
 `extension.js` and the tracker's `nm` branch, the fallback's grep in `check-extension-names`, and an extension
 version bump.
+
+<a id="s10-query-contracts"></a>
+
+### `kama query` and contracts across packages (KR-481, KR-482)
+
+**Found 2026-12-06, measured at `0.9.1076`.** Two packages: `eng`, a library declaring `type contract Backend for
+resource { fn int32 answer(); }`, `type resource Holder<B: Backend>` and a `Local implements Backend`; and `game`,
+depending on it by path, declaring `Real implements Backend` and building `Holder<Real>`, which runs (`answer 42`).
+
+- **KR-481, a wrong answer.** `kama query game/kama.json game/.kama/deps/eng/src/eng.kama --impl 3:14`, at `Backend`'s
+  declaration, answers "no implementations". The same question at `game`'s own reference to `Backend` (`--impl 1:31`
+  in `main.kama`) answers `game`'s `Real` and `eng`'s `Local`. So the answer depends on which spelling of one contract
+  is asked about.
+- **KR-482, answers the query does not give.** `--search Real --json` lists `Real` as `"kind":"resource"` and names
+  no contract it implements. `--search Holder --json --deps` lists `Holder` as `"kind":"generic-type"`, with no value
+  or resource kind and no type parameters, and a generic function's `signature` leaves its type parameters out.
+
+Why a tool needs them: a project whose records name a type for a contract (a game's physics backend, say) wants its
+own tool to refuse a type that implements no such contract at the record's line, before kama checks the code generated
+from the record. Today the tool can only leave that to kama's check, whose refusal names the generated file.
+
+The ask, for the brief to shape: a type's entry lists the contracts it implements, by full path; a generic type's entry
+gives its kind; generic types' and functions' entries give their type parameters with their bounds; and `--impl` at a
+declaration answers across the scope it is asked in, a dependency's declaration included.
 
 <a id="s10-api-reference"></a>
 
