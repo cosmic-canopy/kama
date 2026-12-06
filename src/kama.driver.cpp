@@ -3352,6 +3352,7 @@ static void configureEmitter(CEmitter& e)
              + ". No configuration compiles what it gates, so it is a mistake";
     });
     e.setLogDefault(g_logDefault);     // baked `KAMA_LOG` project default (M5), compiled into main
+    e.setCompilerVersion(KAMA_VERSION);   // the build mark beside main (KR-472); see setCompilerVersion for why not there
     e.setAssetNames(g_assetNames);     // the `assets` record std::asset looks names up in, compiled beside main
     e.setForeignRoots({ absolutePath(resolveStdlibDir(g_argv0)), absolutePath(storeDir()) });   // KR-38 attribution
     // The shipped runtime headers, so the no-heap call graph can READ what kama's own C does with the heap
@@ -12204,7 +12205,7 @@ void usage(FILE* out = stderr)
         "                   active is an error. Any configuration flag of `build` (--target, --select,\n"
         "                   --define, --undefine, --release/--debug, --no-heap, --shared) checks exactly\n"
         "                   that one configuration instead)\n"
-        "  kama demangle  <in.kama>... [-- <name>...] | --lldb-init | --lldb-init-path\n"
+        "  kama demangle  <in.kama>... [-- <name>... | --table] | --lldb-init | --lldb-init-path\n"
         "                  render EMITTED C names back to kama — a debugger frame, a local, a type, or a\n"
         "                   whole line of C-compiler output with those spellings buried in it. Every name\n"
         "                   kama owns reaches C in a prefixed register (`k_` yours, `kama_` the\n"
@@ -12213,6 +12214,8 @@ void usage(FILE* out = stderr)
         "                   With `-- <name>...` it answers those and exits; with none it reads stdin and\n"
         "                   answers one line per line until EOF, so one process serves a whole debug\n"
         "                   session (the analysis is paid once, each answer is a lookup).\n"
+        "                  --table prints every name the program emits that reads differently in kama,\n"
+        "                   one `<C name>\\t<kama name>` line each: the editor's table for a session.\n"
         "                  --lldb-init prints the `command script import` line that loads the LLDB VALUE\n"
         "                   formatters shipped with this compiler, so a `string` inspects as its text, an\n"
         "                   `Optional` as `Some(...)`/`None`, a container by its elements and a `Shared`\n"
@@ -16370,6 +16373,7 @@ static int kamaMain(int argc, char** argv)
     // `kama demangle --lldb-init` / `--lldb-init-path`: where the value formatters are, and the command
     // that loads them. Neither analyzes anything — they answer about the INSTALL, not about a program.
     bool        lldbInit = false, lldbInitPath = false;
+    bool        demangleTable = false;     // `kama demangle <operand> --table`: every name the program emits (KR-472)
     const bool  runMode    = (subcommand == "run");   // `kama run`: build to a temp binary, exec it, forward exit
     std::vector<std::string> progArgs;     // args after `--`, forwarded to the run child (run-only)
     std::string device;                    // `--device <serial>`: the Android device `kama run` installs an app on
@@ -16493,6 +16497,7 @@ static int kamaMain(int argc, char** argv)
         else if (a == "--json")                     jsonOut = true;                  // structured output
         else if (a == "--lldb-init")                lldbInit = true;                 // `kama demangle` — see below
         else if (a == "--lldb-init-path")           lldbInitPath = true;
+        else if (a == "--table")                    demangleTable = true;
         else if (!a.empty() && a[0] == '-') {
             fprintf(stderr, "kama: unknown option '%s'\n", a.c_str()); usage(); return 2;
         }
@@ -16503,6 +16508,10 @@ static int kamaMain(int argc, char** argv)
     // answers when it is not being fed over stdin. They mean nothing to build/transpile.
     if (!runMode && subcommand != "demangle" && !progArgs.empty()) {
         fprintf(stderr, "kama: `-- <args>` is only meaningful for `kama run` and `kama demangle`\n");
+        usage(); return 2;
+    }
+    if (demangleTable && (subcommand != "demangle" || !progArgs.empty())) {
+        fprintf(stderr, "kama: --table is `kama demangle <in.kama>... --table`, and takes no `-- <name>`\n");
         usage(); return 2;
     }
 
@@ -17381,8 +17390,30 @@ static int kamaMain(int argc, char** argv)
         if (!loadProgramUnits(inputs, argv[0], units, unitPaths, devBuild, /*strictImports*/ false)) return 1;
         CEmitter idx(input);
         configureEmitter(idx);
-        { Stopwatch sw(&timing().analyze); idx.analyze(units); }
+        std::string emitted;
+        { Stopwatch sw(&timing().analyze); idx.analyze(units, demangleTable ? &emitted : nullptr); }
         timingDump("demangle", input);
+
+        // `--table` (KR-472): every name the program emits, as `<C name>\t<kama name>` lines, which the editor reads once
+        // per debug session. The list comes from the C the analysis just wrote, the same text a build compiles, and not
+        // from the binary. A symbol table holds no types, an MSVC image holds no names at all (they are in its PDB),
+        // and Windows has no `nm` to read either with. A `k_` name is left out, because stripping that one `k_` is
+        // always right. So is every name that demangles to itself.
+        if (demangleTable) {
+            std::set<std::string> seen;
+            for (size_t i = 0; i < emitted.size(); ) {
+                const unsigned char c = (unsigned char)emitted[i];
+                if (!std::isalnum(c) && c != '_') { ++i; continue; }
+                const size_t start = i;
+                while (i < emitted.size() && (std::isalnum((unsigned char)emitted[i]) || emitted[i] == '_')) ++i;
+                if (std::isdigit(c) || c == '_') continue;               // a number, or a name C reserves
+                std::string tok = emitted.substr(start, i - start);
+                if (tok.compare(0, 2, "k_") == 0 || !seen.insert(tok).second) continue;
+                const std::string shown = idx.demangleEmitted(tok);
+                if (shown != tok) printf("%s\t%s\n", tok.c_str(), shown.c_str());
+            }
+            return 0;
+        }
 
         // `-- <name>...` answers those and exits — the shape a human uses on a clang error. With none,
         // read stdin until EOF, one line in and one line out, which is the shape the editor uses.

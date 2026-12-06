@@ -1003,6 +1003,10 @@ public:
     // std::log, `main` seeds it into the process env (overwrite=0), so a shipped binary carries its project
     // default log filter while `--log`/`KAMA_LOG` still override it (M5).
     void setLogDefault(const std::string& spec) { _logDefault = spec; }
+    // The compiler's version, which the hosted `main` writes into the program's build mark (KR-472, emitFunction's entry
+    // arm). Handed over by the driver, not read from `KAMA_VERSION` here: only kama.driver.o rebuilds when the version
+    // changes (the Makefile's stamp), so this TU would carry whichever version last compiled it.
+    void setCompilerVersion(const std::string& v) { _compilerVersion = v; }
     void setAssetNames(const std::vector<std::string>& names) { _assetNames = names; }   // std::asset's record
     // Roots of source the author cannot edit — the stdlib and the package store (realpath'd, no trailing '/'). A
     // diagnostic raised while emitting a generic instance whose template lives under one names the INSTANTIATION
@@ -1100,7 +1104,9 @@ public:
     // ordinary `emit()`/`emitProgram()` path is untouched. Returns the count of un-analyzable nodes
     // (0 == fully understood); structured diagnostics land in T2.
     explicit CEmitter(const std::string& sourcePath = "<analysis>");   // analysis-mode ctor (no real stream)
-    int analyze(const std::vector<SharedCompilationUnit>& units);
+    // `emitted`, when given, receives the C the analysis wrote into its sink: `kama demangle --table` reads every name the
+    // program emits from it (KR-472). Not kept otherwise, since the language server holds an analysis resident.
+    int analyze(const std::vector<SharedCompilationUnit>& units, std::string* emitted = nullptr);
 
     // The semantic diagnostics collected during the last emit()/analyze() run, in encounter order. Every
     // `unsupported()` call (the emitter's single error channel) also lands here as a structured Diagnostic,
@@ -2290,6 +2296,7 @@ private:
                                                                          // configuration" instead of "no such declaration".
     bool                                      _strictFlags   = false;    // a manifest was loaded -> validate `@compileFor`/`--define` names
     std::string                               _logDefault;               // baked `KAMA_LOG` project default (M5), seeded in main
+    std::string                               _compilerVersion;          // the build mark's version (setCompilerVersion)
     std::vector<std::string>                  _assetNames;               // the `assets` record (KR-283), defined beside main
     // std::log v2 (M7): the compile-time strip floor — the lowest level ORDINAL physically dropped at emit
     // time (like `debugAssert`). A recognized facade call is stripped iff `_release && level >= _logCompileMin`.

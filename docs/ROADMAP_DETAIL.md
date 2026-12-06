@@ -8503,200 +8503,6 @@ gets the same, since XCTest runs on a device signed for development. Probes firs
 generates the app's project (decision 8), its cost per run, and whether events reach a `CAMetalLayer` view as a
 person's do. Unscoped until then.
 
-<a id="s10-ext-msvc-names"></a>
-
-### The VS Code extension's name layer reads names through `nm` (KR-472)
-
-**Found 2026-12-04 on the Windows box**, building the MSVC ABI's PDB (`0.9.1066`). The extension rewrites kama's C names in a debug
-session only once the launched binary is known to be kama's, and it asks `nm -U` (`symbolNames`, `editor/vscode/extension.js`):
-no kama symbol means a foreign binary, and the session is left alone. A binary `link.exe` writes carries no COFF symbol
-table, since its symbols are in the PDB. On a debug `arith` built at `0.9.1065`, binutils' `nm -U` found 2 kama symbols in
-the mingw build and "no symbols" in the `x86_64-windows-msvc` one. So a session on the MSVC ABI shows C names
-(`k_a`, `kF_…`) though lldb reads the PDB and stops on the `.kama` line.
-
-**Measured 2026-12-06 at `0.9.1074` on the Windows box: wider than filed.** The layer asks `nm` two questions: whether
-the binary is kama's (the gate, `extension.js:467`), and which names to hand `kama demangle` for the session's table
-(`demangleAll`). On Windows neither question has an answer, and on every OS the second one leaves types out. The probe
-is `pair.kama`, a debug build of a file-private generic type with two methods and a private function.
-
-- **M1: an MSVC image holds no kama names at all.**
-  - **mingw:** `nm -U`, `llvm-nm -U` and lldb's `image lookup -r -s kF_pair` each find all three `kF_pair__…`
-    functions.
-  - **`x86_64-windows-msvc`:** `nm` and `llvm-nm` both say "no symbols", and the image's bytes contain no `kF_` at all.
-    The PDB is named by its file name alone (`/PDBALTPATH:%_PDB%`).
-  - **The PDB holds them, split.** Its publics stream holds only the external `kF_pair__twice`
-    (`llvm-pdbutil dump -publics`). The two methods are `static` and appear only as `S_LPROCREF` in the globals
-    stream.
-  - **lldb reads the PDB** and finds 1 of the 3 by symbol.
-  - Each tool took 150–250 ms.
-- **M2: Windows has no `nm`.**
-  - This box, kama's Windows build machine, has none on its Windows PATH, which holds only `Git\cmd` (msys2 is not on
-    it). Git Bash has none either.
-  - A bundled install, which `install.ps1` gives any machine without a mingw clang, ships zig under `libexec/zig`.
-    zig has no `nm`.
-  - The extension's own `symbolNames` and gate expression (`extension.js:468`), run under that PATH and then with
-    msys2's `bin` prepended:
-
-  | `nm` on PATH | ABI | detected (a `launch.json` in a kama project) | explicit (F5, or `"kama"` set) |
-  |---|---|---|---|
-  | no | mingw | declined: C names | lexical names only, from an empty table |
-  | no | msvc | declined | lexical names only |
-  | yes | mingw | the name layer | the name layer |
-  | yes | msvc | declined | **declined**: `[]` reads as "asked, not kama's" and overrides the opt-in |
-
-  - Linux: the toolchain kama needs brings `nm` (Ubuntu's `clang` depends on `binutils`; checked in WSL).
-  - macOS: `nm` comes with the Command Line Tools a slim install needs. A bundled install on a Mac without them, where
-    `/usr/bin/nm` is a stub, is unmeasured.
-- **M5: the table never covers a type, on any OS.** The list is the symbol table's, and a type is not a symbol.
-  - On the mingw build with `nm` present, the extension's own pipeline (`symbolNames` → `kama demangle` →
-    `names.makeTable`) renders a frame as `std::collections::DynamicArray<int32>::add`.
-  - The local's type, through `table.type` (what the tracker applies to `variables[].type`, `names.js:190`), is
-    `std::collections::DynamicArray<int32, kama::GlobalAllocator>`.
-  - `kama demangle` itself answers `std::collections::DynamicArray<int32>` for that type. So one type has two
-    spellings in one view, on every host.
-  - This was measured through the tracker's functions, not watched in a live session: CodeLLDB is not installed on
-    this box.
-- **M3: a marker kama writes survives every link measured.** The marker is 32 bytes, `0xFF` followed by
-  `kama-mark-…:0.9.1074`, in a `.kama` section that nothing references.
-  - **MSVC ABI:** `used` keeps it in debug, and through release's `/OPT:REF`.
-  - **ELF:** `used, retain` keeps it through GNU ld 2.46's `--gc-sections` in both tiers (WSL, clang 21).
-  - **mingw:** the release link (GNU ld, `--gc-sections`) drops it, whether it is `used` or external, because GNU ld
-    ignores `used` on COFF. Two things keep it: `-Wl,-u,<symbol>`, or one volatile read of its first byte from
-    `main` with no flag and no attribute. The second works in both tiers.
-  - **Unmeasured:** Mach-O (`__DATA,__kama`, where clang turns `used` into `no_dead_strip`) and zig's lld.
-  - **Finding it needs no tool.** A read and a byte search take under 1 ms on these binaries, and 92 ms on the
-    compiler's own 105 MB binary. The compiler does not contain the magic: a `0xFF` byte cannot occur in the C escape
-    text it carries.
-- **M6: the compiler can list every name without reading the binary.**
-  - `kama demangle` runs `analyze()`, which is the build's whole emit path into a sink (`kama.cemit.cpp:49`). Every C
-    name the program emits is therefore a token of text the demangler has already produced.
-  - For `examples/httpd` that is 3,148 distinct names outside `k_`, 1,842 of them generic instances, against the 302
-    that `nm` lists.
-  - One batch answers all 3,148 in 615–655 ms, as fast as it answers the 302 (582–751 ms). The cost is the analysis,
-    not the number of names.
-
-**Prior art**, from primary sources, read 2026-12-06:
-
-- **Go writes its build info into every binary, release included.**
-  - **Format:** the magic `\xff Go buildinf:`, then the Go version and module info inline, 16-aligned. The source
-    explains the first byte: "The \xff is invalid UTF-8, meant to make it less likely to find one of these
-    accidentally" ([data.go](https://github.com/golang/go/blob/master/src/cmd/link/internal/ld/data.go)).
-  - **Where it sits:** `.go.buildinfo` on ELF and `__go_buildinfo` on Mach-O. On PE it goes in the first writable data
-    section, which the reader scans 1 MB at a time for the magic at a 16-aligned offset
-    ([buildinfo.go](https://github.com/golang/go/blob/master/src/debug/buildinfo/buildinfo.go)).
-  - **How it is kept:** a second symbol holds its address, "so that external linking with -Wl,--gc-sections does not
-    delete the build info".
-  - **Who reads it:** `go version -m`. Delve recognises Go by DWARF's `DW_AT_language` instead, and reads the build
-    info only for the build mode and trimpath
-    ([bininfo.go](https://github.com/go-delve/delve/blob/master/pkg/proc/bininfo.go)).
-- **Rust gives gdb its pretty-printers through a `.debug_gdb_scripts` section.**
-  - Every leaf crate with debug info gets one, on ELF only. It is kept by a volatile load of its first byte from the
-    generated `main` ([gdb.rs](https://github.com/rust-lang/rust/blob/master/compiler/rustc_codegen_llvm/src/debuginfo/gdb.rs),
-    [base.rs](https://github.com/rust-lang/rust/blob/master/compiler/rustc_codegen_ssa/src/base.rs)). That is
-    decision 1's keep.
-  - On `*-windows-msvc`, rustc passes link.exe `/NATVIS:` for its visualizers, which embeds them in the PDB
-    ([linker.rs](https://github.com/rust-lang/rust/blob/master/compiler/rustc_codegen_ssa/src/back/linker.rs)).
-  - It names itself in `llvm.ident`, which reaches the binary only on ELF.
-- **CodeLLDB detects no language.** `sourceLanguages` is declared by the user, and only Rust has language support
-  (`lang_support/`). It bundles its own LLDB and Python; on Windows that LLDB is a 22.x MSVC build that reads PDBs
-  ([MANUAL.md](https://github.com/vadimcn/codelldb/blob/master/MANUAL.md)).
-- **Nim also compiles to C, and is the nearest peer.**
-  - `nim-gdb.py` recognises a Nim objfile by its `NimMain` symbol and recovers names by regex
-    ([nim-gdb.py](https://github.com/nim-lang/Nim/blob/devel/tools/debug/nim-gdb.py)).
-  - The user loads the script through a wrapper, `bin/nim-gdb`.
-  - That is kama's design today: a symbol decides, so on an image with no symbol table nothing decides.
-- **C toolchains name themselves in ELF's `.comment`.** GCC writes `GCC: (GNU) <version>`, clang writes its version
-  through `llvm.ident`, and lld appends `Linker: …`. LLVM writes this on ELF only
-  ([AsmPrinter.cpp](https://github.com/llvm/llvm-project/blob/main/llvm/lib/CodeGen/AsmPrinter/AsmPrinter.cpp)).
-  link.exe's Rich header records which tools built a PE. No Microsoft documentation of it was found; the citation is
-  [a third-party parser](https://github.com/gimli-rs/object/blob/master/src/read/pe/rich.rs).
-- **kama cannot use a language tag in the debug info.** lldb takes a unit's language from DWARF's `DW_AT_language` or
-  from the PDB's `S_COMPILE3`, and maps any value outside its list to unknown
-  ([SymbolFileNativePDB.cpp](https://github.com/llvm/llvm-project/blob/main/lldb/source/Plugins/SymbolFile/NativePDB/SymbolFileNativePDB.cpp)).
-  kama's units are C, as clang writes them.
-
-**The decisions:**
-1. **The gate reads a marker kama writes into the binary, not its symbol table.**
-   - The marker is `kama_build_mark`, in the compiler's register: `0xFF`, then `kama build:` and the version that
-     `kama --version` prints, NUL-terminated and 16-aligned.
-   - It sits in a section of its own: `.kama` on PE and ELF, `__DATA,__kama` on Mach-O.
-   - Every executable kama links for a hosted target gets it, in debug and release alike.
-   - Four outputs do not:
-     - wasm, because no lldb session reads it;
-     - a bare-metal image, because a board's linker script places every section, and an orphan `.kama` is a warning
-       there, or an error under `--orphan-handling=error`;
-     - an object or a static library, because kama does not own that link, and the program it ends up in is not
-       kama's;
-     - a shared library, because a session launches its host, which is what the gate reads, and a library has no
-       `main` of kama's to keep the marker.
-   - It is kept alive by one volatile read of its first byte in the `main` kama generates, which every linker honours
-     with no flag (M3). This is how rustc keeps `.debug_gdb_scripts`, and Go keeps its build info by a reference too.
-     The other way is a keep for each linker: `retain` on ELF, `-u` on mingw, `used` on link.exe and ld64, and zig's
-     lld would be a fourth to measure.
-   - The extension finds it by the section's name on every format, PE included. It checks the magic at a 16-aligned
-     offset inside the section, as Go's `debug/buildinfo` finds `.go.buildinfo`. That reads a few headers, not the
-     file. A whole-file search would also find a kama binary that a foreign one carries as a resource, such as an
-     installer's payload, and would read a multi-gigabyte debug binary whole.
-   - Rejected:
-     - a PDB reader: `llvm-pdbutil` is on no user's machine, and its publics miss every `static` function (M1);
-     - asking the session's lldb: the tracker has to decide before the session starts, and lldb finds 1 of 3 names by
-       symbol on MSVC (M1);
-     - keeping `nm`: Windows has none (M2).
-   - **Recommended.**
-2. **The table comes from the compiler's own emission, not from the binary's symbols.**
-   - `kama demangle <operand> --table` prints a line for every distinct identifier in kama's registers that the
-     analysis emitted, except `k_` names, which `lexical` always gets right. Each line is the C name and its kama
-     name, separated by a tab.
-   - The extension reads the table once, in the tracker's async window, as it reads its answers today. It never runs
-     `nm`, and `symbolNames` and `demangleAll` go.
-   - The table covers types, vtables and instance members (M6: 3,148 names against 302). A local's type then reads as
-     its frame does (M5) on every OS, and the MSVC ABI loses nothing for having no symbol table.
-   - It holds to the 2026-09-20 ruling (`kama.driver.cpp:17358`): no record is written beside the build, and the table
-     is derived from source when the session starts, as each answer is today. Suppose the binary was built from older
-     source than the source analyzed: a name the source no longer has gets the lexical fallback, as it does today.
-   - Rejected:
-     - a lazy table, which asks `kama demangle` about each name as the traffic shows it and uses lexical names until
-       the answer arrives: the first stop would show one spelling and the second another;
-     - the binary's symbols (M1, M2, M5).
-   - **Recommended.**
-3. **The marker carries the version, and the extension does nothing with it.**
-   - The version is what a bug report needs about a binary whose compiler is not to hand, and `strings` reads it from
-     a crash dump's binary.
-   - The extension does not compare it with the demangler's version, and that is genuinely optional. The mangling has
-     changed three times (`k_F` to `kF_` in `0.9.818`, instance markers in `0.9.850`, `kU_` in `0.9.1074`), and
-     `lexical` reads every older spelling.
-   - A `kama version <binary>`, Go's `go version -m`, is likewise optional while `strings` answers it.
-   - **Recommended.**
-4. **A binary without the marker, or a compiler without `--table`, falls back to `nm` as today.**
-   - The extension updates itself while a project's compiler is pinned (`names.js:56`), so it meets both.
-   - A binary with no marker is gated by `nm`. When `--table` is refused, the list comes from `nm`.
-   - Both fallbacks come out under KR-305's rule, at the second compiler release that writes the marker. That row is
-     widened to cover them, rather than filing a new one.
-   - Without a fallback, a detected session on a binary from a pinned compiler would lose the name layer on Linux and
-     macOS, where it works today.
-   - **Recommended.**
-5. **What holds it down, and what ships.**
-   - A guard, `tools/check-build-mark.sh`, checks that:
-     - both tiers on the host carry the marker exactly once, and on Windows so does `x86_64-windows-msvc`;
-     - an object, a static library, a shared library and a `--target wasm` build carry none.
-     - It reads the marker with the extension's own section reader, under node, as `check-extension-names` already
-       runs `names.js`.
-     - CI's legs then measure Mach-O and the bundled zig.
-   - `check-extension-names` gains two cases:
-     - the gate on a marker with no `nm` on PATH;
-     - M5's type and frame agreeing through `--table`.
-   - Docs: the marker is a property of every binary, so it is documented in SPEC § *C names*, and
-     `docs/editors.md`'s *Detection alone* paragraph is rewritten.
-   - Versions: a VERSION bump, and extension `0.9.14` with its CHANGELOG entry, published from the Mac.
-   - **Recommended.**
-
-**Ruled 2026-12-06: decisions 1–5 as recommended.** KR-305's row is widened to cover decision 4's fallbacks in the commit
-that builds them.
-
-**Size: M.** The marker is the emitter, the driver's output kinds and the guard. The table is a mode of `kama demangle`
-over the sink it already fills. The extension work is a section reader for three formats plus a fat Mach-O header, and
-the deletion of the `nm` path behind the fallback. The extension is published from the Mac.
-
 <a id="s10-release-signing"></a>
 
 ### Signed releases (KR-135)
@@ -9164,7 +8970,7 @@ buildable blind: it needs a Perforce server to test against.
 
 <a id="s10-ext-old-prefix"></a>
 
-### Retire the extension's `k_F` (KR-305)
+### Retire the extension's paths for older compilers (KR-305)
 
 Kama 0.9.818 moved a file's private names in C from `k_F<stem>__` to `kF_<stem>__`. The extension's demangler and its symbol scan read one spelling at a time, and the extension updates by itself where a
 compiler does not, so extension 0.9.8 showed `Fapp__probe` for a program built by the released compiler and 0.9.7 shows `kF_app::probe` for one built by a newer. 0.9.9 reads both, by the maintainer's
@@ -9173,6 +8979,19 @@ ruling (2026-11-03): for now, and not to stay.
 **The trigger: the second compiler release that writes `kF_`.** By then a project that has moved has had a release to move from, and one pinned to a compiler before 0.9.818 sees `Fapp__probe` again, in the debugger
 alone: it is a cosmetic cost, on a pre-1.0 compiler, and it is what retiring it means. The work is `names.js`'s regex, `extension.js`'s scan, the three assertions in `check-extension-names`, and an extension
 version bump. **`v0.9.841` (2026-11-04) is the first release that writes `kF_`, so the next compiler release is the trigger.**
+
+**`nm`, added 2026-12-06 under the same rule.** `0.9.1075` gave every program whose `main` is kama's a build mark,
+and gave `kama demangle` a `--table` of every name the program emits (SPEC.md § *C names*). Extension 0.9.14 gates
+a session on the mark and takes its names from the table, so it needs no tool. Before that, it read the binary
+through `nm`, which Windows has none of, which an MSVC image cannot answer, and which lists no types.
+
+Two fallbacks keep a pinned compiler's sessions as they were:
+- a binary with no mark is gated by `nm`, as before;
+- a compiler that refuses `--table` gets its list from `nm`.
+
+They come out at the second compiler release from `0.9.1075` on. The work is `symbolNames` and `demangleAll` in
+`extension.js` and the tracker's `nm` branch, the fallback's grep in `check-extension-names`, and an extension
+version bump.
 
 <a id="s10-api-reference"></a>
 

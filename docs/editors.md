@@ -82,10 +82,10 @@ analyze when the manifest is somewhere unusual, and `"kama": false` opts out.
 C++ and Swift session in the window, and a workspace can hold a kama project beside one of those.
 Loading the value formatters is harmless to a foreign session — the type patterns match kama's own
 manglings and nothing else — but renaming is gated a second time on the launched binary actually
-carrying kama symbols, because a lexical demangler would happily rewrite a C++ stack. The gate asks `nm`,
-which Windows usually lacks: a bundled install ships none, and msys2's is not on the Windows PATH. So there a
-detected session shows C names, and F5 gets the lexical names only. A binary built for `x86_64-windows-msvc`
-keeps its symbols in its PDB, so even with `nm` its session shows C names (KR-472 in the roadmap).
+being kama's, because a lexical demangler would happily rewrite a C++ stack. The gate reads the build mark kama writes
+beside every program's `main` (SPEC.md § *C names*). It needs no tool, so it works on Windows, which has no `nm`, and
+on an MSVC binary, whose names are in its PDB. The session's names come from `kama demangle --table`, types included.
+A binary from a compiler before 0.9.1075 has no mark, and is still gated by `nm`.
 
 Outside a debugger, `kama demangle <file> -- <name>` turns one C name back — for a crash log, an
 `objdump`, or a C-compiler error from `--keep-c`. See [SPEC.md](SPEC.md) § *C names* for why a name

@@ -13,6 +13,20 @@ a change that never touched the editor. Compiler changes are in the
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are
 [Semantic Versioning](https://semver.org/) — the Marketplace requires a strict `major.minor.patch`.
 
+## [0.9.14] — 2026-12-06
+
+### Fixed
+
+- **kama names in the debugger on Windows.** The extension used to recognise a kama program by running `nm`, which
+  Windows does not have, so a debug session there showed C names (`kF_app__probe`, `k_near`) on both ABIs. A program
+  built for `x86_64-windows-msvc` showed them even with `nm` installed, and even from F5. From kama 0.9.1075, every
+  program carries a small build mark that the extension reads itself, with no other tool, on Windows, Linux and macOS
+  alike.
+- **A variable's type reads as its stack frame does.** The type column showed
+  `std::collections::DynamicArray<int32, kama::GlobalAllocator>` where the call stack said
+  `std::collections::DynamicArray<int32>::add`, on every OS. The names now come from the compiler, types included (`kama demangle --table`, kama 0.9.1075).
+- A program built by an older kama is recognised and named as before.
+
 ## [0.9.13] — 2026-12-05
 
 ### Changed

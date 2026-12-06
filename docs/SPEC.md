@@ -5499,6 +5499,26 @@ Values are a separate matter from names: `kama demangle --lldb-init` prints the 
 LLDB formatters shipped beside the runtime headers, after which a `string` inspects as its text and an
 `Optional` as `Some(…)`/`None` rather than as the lowering.
 
+**`--table` prints every name at once.** Each name the program emits that reads differently in kama gets one
+`<C name>\t<kama name>` line. An editor reads the table once per debug session, so a local's type shows
+`DynamicArray<int32>`, as its frame does. The list comes from the C the analysis writes, which is the C a build
+compiles, not from a binary's symbol table: a symbol table lists no types, and an MSVC image has none at all.
+
+**The build mark** is how a tool knows a binary is kama's without reading its symbols.
+- **What it is:** every program whose `main` is kama's carries one: `0xFF`, then `kama build:` and the compiler's
+  version as `kama --version` prints it, NUL-terminated and padded to 16 bytes.
+- **Where it sits:** in a section of its own, `.kama` on ELF and PE, and `__kama` in the `__DATA` segment on Mach-O.
+- **How it is read:** by the section's name and the magic, as Go's `debug/buildinfo` finds `.go.buildinfo`. The VS
+  Code extension reads it this way before it rewrites a session's names, and `strings -a <binary> | grep 'kama
+  build:'` reads it by hand.
+- **Why it survives a release build:** `main` reads its first byte, which keeps it through every linker's
+  section GC, so it is in debug and release builds alike.
+- **What has none:**
+  - a library with no `main`, because the program it ends up in is not kama's;
+  - a wasm build;
+  - an Android app, which is a library the OS loads;
+  - a bare-metal image, whose linker script places every section.
+
 **The residual, stated.** kama compiles headers it has never seen, so a user's own `extern "<vendor.h>"`
 could in principle define a macro spelled `k_…`, `kF_…` or `kama_…`. `tools/check-c-names.sh` holds the line for
 the surface kama ships and the system headers its seam pulls in, re-measured wherever the suite runs —

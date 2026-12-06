@@ -58,10 +58,17 @@ grep -q 'resolveDebugConfigurationWithSubstitutedVariables' "$ROOT/editor/vscode
 # stack the lexical fallback would happily rewrite, since most C++ symbols contain `__`.
 grep -q 'syms === null ? !mark.explicit : syms.length === 0' "$ROOT/editor/vscode/extension.js" \
     || { echo "check-extension-names: FAIL — the tracker no longer gates on the binary carrying kama symbols, so a foreign binary in a workspace that merely contains a kama.json would have its stack rewritten" >&2; exit 1; }
+# ...and since kama 0.9.1075 that gate reads the build mark first (KR-472). `nm` is only the fallback for a binary from an
+# older compiler: Windows has no `nm`, and an MSVC image has no symbol table. The table comes from the compiler for the
+# same reasons, and because a symbol table lists no types. tools/check-build-mark.sh reads real binaries.
+grep -q 'names.buildMark(mark.program) === null' "$ROOT/editor/vscode/extension.js" \
+    || { echo "check-extension-names: FAIL — the tracker no longer gates on the build mark, so every session on Windows or the MSVC ABI is back to C names" >&2; exit 1; }
+grep -q "\['demangle', file, '--table'\]" "$ROOT/editor/vscode/extension.js" \
+    || { echo "check-extension-names: FAIL — the session's table no longer comes from \`kama demangle --table\`, so a local's type keeps its defaulted arguments" >&2; exit 1; }
 
 cat > "$tmp/t.js" <<'JS'
 const assert = require('assert');
-const { lexical, makeTable, makeTracker, isCompilerOwned, kamaOperand } = require(process.argv[2]);
+const { lexical, makeTable, makeTracker, isCompilerOwned, kamaOperand, buildMark, parseTable } = require(process.argv[2]);
 let n = 0;
 const eq = (got, want, what) => { assert.deepStrictEqual(got, want, what + ': got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want)); n++; };
 
@@ -107,6 +114,16 @@ eq(older.frame('kF_app__Pair_int32__make'), 'Pair<int32>::make', "an older compi
 eq(older.frame('Pair_int32::make'), 'Pair<int32>::make', '...and its half-demangled one');
 eq(table.type(DA + ' *'), 'DynamicArray<string> *', 'a pointer keeps its decoration');
 eq(table.name('k_near'), 'near', 'a name the table never saw falls back');
+
+// --- `kama demangle --table` (kama 0.9.1075): the session's table, types included ---------------------------------
+const parsed = parseTable(DA + '\tDynamicArray<string>\r\n' + DA + '__add\tDynamicArray<string>::add\n\nno tab here\n');
+eq(parsed.get(DA), 'DynamicArray<string>', 'a CRLF line reads without its CR');
+eq(parsed.size, 2, 'a line with no tab is no entry');
+eq(makeTable(parsed).type(DA), 'DynamicArray<string>', "a local's type drops its default, as its frame does");
+
+// --- the build mark's reader answers null for anything that is not a marked binary --------------------------------
+eq(buildMark(process.argv[2]), null, 'a text file has no mark');
+eq(buildMark(process.argv[2] + '.missing'), null, 'nor has a file that does not exist');
 
 // --- the DAP rewriting ---------------------------------------------------------------------------
 const tr = makeTracker(table);

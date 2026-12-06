@@ -46,12 +46,13 @@ CEmitter::CEmitter(const std::string& sourcePath)
 // collectProgram — so a collectProgram-only pass would silently miss them. Reuses the exact emit path a
 // build runs (so `analyze()` diagnostics == `kama build` diagnostics), just aimed at discarded streams.
 // Returns the number of nodes the pipeline could not handle (0 == fully understood).
-int CEmitter::analyze(const std::vector<SharedCompilationUnit>& units)
+int CEmitter::analyze(const std::vector<SharedCompilationUnit>& units, std::string* emitted)
 {
     if (units.empty()) return _unsupported;
     _units = units;                      // retain for the query facade (URI->unit, outline ownership filter)
     if (units.size() == 1) {
         emit(units[0]);                  // writes to `_analysisSink` (the analysis-mode `_out`)
+        if (emitted) *emitted = _analysisSink.str();
     } else {
         // Multi-file: the same shared-header + per-module emission a build uses, but every stream is the
         // one throwaway sink.
@@ -71,6 +72,7 @@ int CEmitter::analyze(const std::vector<SharedCompilationUnit>& units)
         for (auto& u : units) paths.push_back(u && u->name ? *u->name : _sourcePath);
         emitProgram(units, "<analysis>.h", sink, moduleStreams, paths);
         _out = &_analysisSink;           // restore (emitProgram left `_out` at the now-dying local sink)
+        if (emitted) *emitted = sink.str();
     }
     // Tables are stable after the analysis walk — build the read-only query index over them (T4/T5).
     buildDefSites();
@@ -42412,9 +42414,27 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
              << "}\n";
         // std::app::runner's device half (KR-397) is the glue's, and only a program that reaches the runner carries it.
         if (externsHeader("kama_app_runner.h")) *_out << "#define KAMA_APP_RUNNER 1\n";
+        // The build mark (KR-472), in a hosted program alone: what a tool reads to know that kama built it, and which kama
+        // (SPEC.md § *C names*). It starts with `0xFF`, as Go's build info does, so that no text holds it, then `kama build:`
+        // and the compiler's version. It is padded to 16 bytes in a section of its own, which a reader finds by name on each
+        // format. `main` reads its first byte. That one reference survives every linker's section GC; `used` does not,
+        // since mingw's GNU ld drops it (measured). rustc keeps `.debug_gdb_scripts` the same way.
+        // Not on wasm, which no debugger session reads, and not in an Android app, a library the OS loads.
+        const std::string mark = "\\377kama build:" + cEscapeStringBody(_compilerVersion);
         *_out << "#include \"kama_android_app.h\"\n"
              << "#else\n"
+             << "#if !defined(__wasm__)\n"
+             << "#if defined(__APPLE__)\n"
+             << "__attribute__((section(\"__DATA,__kama\"), aligned(16)))\n"
+             << "#else\n"
+             << "__attribute__((section(\".kama\"), aligned(16)))\n"
+             << "#endif\n"
+             << "const char kama__build_mark[(sizeof(\"" << mark << "\") + 15) / 16 * 16] = \"" << mark << "\";\n"
+             << "#endif\n"
              << "int main(int argc, char** argv) {\n"
+             << "#if !defined(__wasm__)\n"
+             << "    (void)*(volatile const char*)kama__build_mark;\n"
+             << "#endif\n"
              << "    kama_args_init(argc, argv);\n";
         if (externsHeader("kama_pool.h")) *_out << "    kama__pool_before_main();\n";
         // std::log's `--log` runtime flag: bridge it into the process-global KAMA_LOG env here (main is the one

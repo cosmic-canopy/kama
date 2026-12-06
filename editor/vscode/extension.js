@@ -136,12 +136,9 @@ function lldbInitCommands(kama) {
   });
 }
 
-// Every C name in the program, demangled, in ONE `kama demangle` run.
-//
-// The names a debug session shows are whatever the debug info holds, and we cannot enumerate that from
-// here — so the set is taken from the SYMBOLS the compiler knows about (`kama query --symbols` over the
-// file) plus, for locals, the lexical fallback in names.js. The run is a batch over stdin because the
-// analysis costs ~140 ms once and every answer after it is a lookup.
+// The given C names, demangled, in ONE `kama demangle` run: the table for a compiler from before
+// `--table` (see nameTable), asked about the names the binary's symbol table lists. The run is a batch
+// over stdin because the analysis costs ~140 ms once and every answer after it is a lookup.
 //
 // ⚠️ Front-loaded on purpose. The place these are needed (`onDidSendMessage`) is SYNCHRONOUS, so it
 // cannot await a child process; `createDebugAdapterTracker` may return a promise and is therefore the
@@ -163,10 +160,26 @@ function demangleAll(kama, file, mangled) {
   });
 }
 
-// The mangled spellings worth asking about: every symbol `kama query` reports for the file, in the C
-// spelling the emitter would give it. We cannot reconstruct that spelling reliably from the outside —
-// which is the whole reason `kama demangle` exists — so instead we feed the demangler the names the
-// DEBUG INFO will actually contain, harvested from the binary's symbol table.
+// The session's whole table, `C name -> kama name`, from `kama demangle <operand> --table` (kama 0.9.1075, KR-472). The
+// compiler lists every name the program emits, types included, from the same C a build compiles. So the table no
+// longer depends on what a symbol table holds: a type is never a symbol, an MSVC image has none, and Windows has no
+// `nm` to read one with.
+//
+// A compiler from before 0.9.1075 refuses the flag (`unknown option`, exit 2). The extension updates itself and a
+// project's compiler is pinned, so that compiler still gets the old path: the binary's symbols through `nm`, each
+// handed to `kama demangle`. KR-305 retires the fallback.
+function nameTable(kama, file, fallbackSymbols) {
+  return new Promise((resolve) => {
+    cp.execFile(kama, ['demangle', file, '--table'], { maxBuffer: 1 << 26 }, (err, stdout) => {
+      if (!err) { resolve(names.parseTable(stdout)); return; }
+      resolve(demangleAll(kama, file, fallbackSymbols() || []));
+    });
+  });
+}
+
+// The mangled spellings worth asking about, for a compiler from before `--table` (see nameTable), and
+// the gate for a binary from before the build mark (see the tracker): the names the DEBUG INFO will
+// contain, harvested from the binary's symbol table.
 // ⚠️ Returns NULL when the question could not be asked at all (no `nm`, unreadable binary) and an
 // empty array when it was asked and the answer is "no kama symbols". The caller needs those apart:
 // "definitely not a kama binary" is grounds to leave the session alone, and "could not tell" is not.
@@ -429,9 +442,9 @@ function activate(context) {
     // detection alone is not grounds to REWRITE anything. Loading the value formatters is harmless to a
     // foreign session — the type regexes match kama's own manglings and nothing else — but the NAME
     // layer would rewrite a foreign symbol containing `__`. The name half is therefore gated a second
-    // time, in the tracker below, on the binary itself carrying kama symbols.
+    // time, in the tracker below, on the binary itself carrying kama's build mark.
     //
-    // ...WithSubstitutedVariables, because `program` is what the symbol table is read from and it is
+    // ...WithSubstitutedVariables, because `program` is what the build mark is read from and it is
     // still `${workspaceFolder}/…` in the earlier hook.
     vscode.debug.registerDebugConfigurationProvider('lldb', {
       async resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
@@ -458,17 +471,24 @@ function activate(context) {
         const mark = session.configuration && session.configuration.kamaSession;
         if (!mark) return undefined;              // somebody else's lldb session: do not touch it
         // ⚠️ THE SECOND GATE, and what makes detection safe. This runs after the preLaunchTask, so the
-        // binary exists and its symbol table answers "is this kama's" definitively.
-        //   symbols found -> rewrite.
-        //   asked, none   -> a foreign binary in a workspace that merely contains a kama.json. Leave it
-        //                    entirely alone: the lexical fallback would rewrite any symbol containing
-        //                    `__`, which is most of a C++ or Rust stack.
-        //   could not ask -> no `nm`. Honour an explicit opt-in; decline a detected one.
-        const syms = symbolNames(mark.program);
-        if (syms === null ? !mark.explicit : syms.length === 0) return undefined;
+        // binary exists, and the build mark kama writes beside its `main` (names.buildMark, kama 0.9.1075)
+        // answers "is this kama's" with no tool, on every format, an MSVC image included.
+        //   a mark        -> rewrite.
+        //   no mark       -> a foreign binary, or one from a compiler before the mark: ask `nm`, as before.
+        //     symbols found -> rewrite.
+        //     asked, none   -> a foreign binary in a workspace that merely contains a kama.json. Leave it
+        //                      entirely alone: the lexical fallback would rewrite any symbol containing
+        //                      `__`, which is most of a C++ or Rust stack.
+        //     could not ask -> no `nm`. Honour an explicit opt-in; decline a detected one.
+        // The `nm` half goes with KR-305, at the second compiler release that writes the mark.
+        let syms;
+        if (names.buildMark(mark.program) === null) {
+          syms = symbolNames(mark.program);
+          if (syms === null ? !mark.explicit : syms.length === 0) return undefined;
+        }
         // The one async window there is: onDidSendMessage cannot await, so the table is resolved here
         // and every later rewrite is a lookup.
-        return demangleAll(mark.kama, mark.file, syms || [])
+        return nameTable(mark.kama, mark.file, () => (syms !== undefined ? syms : symbolNames(mark.program)))
           .then((answers) => names.makeTracker(names.makeTable(answers)))
           .catch(() => names.makeTracker(names.makeTable(new Map())));
       },
