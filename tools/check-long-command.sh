@@ -2,7 +2,7 @@
 # check-long-command.sh — a legal manifest builds however long its C command lines get.
 #
 # Every C compile and link goes through the host's shell, and cmd.exe stops at 8,191 characters. Each compile
-# carries one `-I` per distinct `csources` DIRECTORY, so a package with enough of them — @kama/sodium has 120
+# carries one `-iquote` per distinct `csources` DIRECTORY, so a package with enough of them — @kama/sodium has 120
 # sources in 78 — could not build on Windows at all: cmd answered "The command line is too long." and kama
 # reported `clang failed (exit 1)`, on a manifest that builds everywhere else. The driver now moves the lists
 # IT generated (includes, inputs, objects) into response files when a command would not fit (fitCommand,
@@ -57,7 +57,7 @@ for jobs in 4 1; do
     if [ "$windows" = 1 ]; then
         [ -f "$out/longcmd.includes.rsp" ] || fail "no response file at -j $jobs — the command was over cmd.exe's limit, so how did it run?"
         # One token per line, double-quoted: the GNU response-file form clang, gcc, zig cc, emcc and ar share.
-        [ "$(grep -c '^"-I' "$out/longcmd.includes.rsp")" -ge "$N" ] || fail "the response file does not hold the include list:" "$out/longcmd.includes.rsp"
+        [ "$(grep -c '^"-iquote"$' "$out/longcmd.includes.rsp")" -ge "$N" ] || fail "the response file does not hold the include list:" "$out/longcmd.includes.rsp"
         # The LINK names every object. Lists leave the line only until it FITS (includes first), so the object
         # list is spilled only when it is over the limit by itself — which is why the source file names above
         # are as long as they are. Both arms: the pool's link line, and the one-invocation command `-j 1` takes.

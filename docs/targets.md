@@ -1038,8 +1038,12 @@ no C++ spelling kama knows, name one: `--cxx <compiler>` beside `--cc`, or `"cxx
 `"cc"`; otherwise the build is refused by name.
 
 Paths are **relative to the manifest that declares them**, and each entry's directory goes on the
-include path, so a header sitting beside the source is found both from that source and from the kama
-file that `extern "adder.h";`s it. A C++ header shared with kama wants the usual `extern "C"` guard.
+quoted include path (`-iquote`), so a header sitting beside the source is found both from that source and
+from the kama file that `extern "adder.h";`s it. So do the entry file's folder and the one the build runs in.
+None of them is searched for `<…>`, so a `math.h` in one never stands in for the C library's, in the package's
+C or anyone else's (`0.9.1078`; Bazel draws the same line). A folder that `<…>` must reach is a
+[`cincludes`](#cincludes--a-packages-include-tree) entry. <!-- test: csources_folder_quoted -->
+A C++ header shared with kama wants the usual `extern "C"` guard.
 
 A dependency's `csources` are compiled too, which is what lets a package that wraps a C library ship
 the shim that binds it. Two packages that both ship `csrc/shim.c` are fine — the object is named after
@@ -1057,7 +1061,7 @@ Its C declares them by including `<name>.kama.h`, the package's name without its
 to `.kama-headers/<package>/` beside the output, with the package's own `expose fn`s and the types they name, and only
 that package's C finds it there, ahead of any header of the same name on the include path, as cgo gives each package
 its own `_cgo_export.h`. A call that has drifted from the kama signature is then the C compiler's error, not a wrong
-answer at run time. <!-- test: expose_dep_own_header --> <!-- xfail: expose_dep_header_drift -->
+answer at run time. <!-- test: expose_dep_own_header, expose_dep_header_program_named --> <!-- xfail: expose_dep_header_drift -->
 A package that is only C (`csources` and `cincludes`, no kama source) has no module to reach. Its C, and everything
 else it adds, goes into every program that depends on it, and the program declares that C with its own `extern fn`s. <!-- test: csources_c_only_dep -->
 
@@ -1157,7 +1161,7 @@ entry stays one argument (`-Wl,-framework,Cocoa`, not `-framework` and `Cocoa`, 
 
 ### `cincludes` — a package's include tree
 
-A header beside its `.c` is found on its own (above). A library whose headers live in their own tree —
+A header beside its `.c` is found on its own by `#include "…"` (above). A library whose headers live in their own tree —
 which is most of them — names the tree:
 
 ```json

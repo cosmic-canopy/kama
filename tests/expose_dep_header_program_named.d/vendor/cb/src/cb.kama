@@ -1,0 +1,9 @@
+// The package's kama face, and the `expose fn` its C calls back into.
+export { run };
+
+extern "cb.h";
+extern fn int32 vcb_c_run();
+
+expose fn int32 tick() { return 4; }
+
+unsafe fn int32 run() { return vcb_c_run(); }

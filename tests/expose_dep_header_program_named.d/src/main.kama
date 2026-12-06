@@ -1,0 +1,13 @@
+// A program named as a package it uses is: both headers are `cb.kama.h`. The package's C includes its own, which is
+// searched ahead of every other folder for that C alone, and the program's C includes the program's. Each side
+// declares a name the other's header must not, so the wrong header found on either side fails to compile.
+import { vcb::run };
+
+extern "app.h";
+extern fn int32 app_c();
+
+expose fn int32 two() { return 2; }   // in the program's header, not in the package's
+
+unsafe fn int32 viaC() { return app_c(); }
+
+fn uint8 main() { return cast<uint8>(run() + viaC()); }   // 40 + 2

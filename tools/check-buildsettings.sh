@@ -322,7 +322,12 @@ if "$KAMA" build "$tmp/langs/kama.json" -j 2 --no-cache --cc "$tmp/bin/x86-gcc" 
         case "$cmdl" in *OBJC_ONLY*) bad "objcflags reached a non-Objective-C TU: $cmdl" ;; esac
     done
     case "$cxx$mm" in *-Werror=incompatible-pointer-types*) bad "a C-only -Werror promotion reached a C++ TU" ;; *) ok "...and the C-only promotions stay off the C++ TUs" ;; esac
-    case "$cxx" in *"-iquote . "*) ok "...and a C++ TU gets \`-iquote .\`, not \`-I.\` (a VERSION file is <version>)" ;; *) bad "a C++ TU still gets -I.: $cxx" ;; esac
+    # The folder a build runs in is on the quote path alone, for every language: on `-I`, a `VERSION` file there is C++'s
+    # `<version>` on a file system that ignores case, and a `math.h` is C's `<math.h>` (KR-480).
+    for cmdl in "$kc" "$c" "$cxx" "$m" "$mm"; do
+        case "$cmdl" in *"-I. "*) bad "a TU puts the build's folder on -I: $cmdl" ;; *"-iquote . "*) ;; *) bad "a TU lost \`-iquote .\`: $cmdl" ;; esac
+    done
+    ok "...and every TU has the build's folder on \`-iquote\`, none on \`-I\`"
 else
     bad "the four-language build failed"; head -3 "$tmp/e" >&2
 fi

@@ -1,0 +1,6 @@
+{
+  "name": "cb", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+  "csources": ["csrc/app.c"],
+  "dependencies": { "vcb": { "package": "@v/cb", "path": "./vendor/cb" } },
+  "modules": { ".": { "visibility": "internal" } }
+}

@@ -18242,6 +18242,8 @@ static int kamaMain(int argc, char** argv)
                 return 2;
             }
             g_csources.push_back({ "android", ndk + "/sources/android/native_app_glue/android_native_app_glue.c", {} });
+            // ...and its folder is an include folder: the runtime writes `#include <android_native_app_glue.h>`.
+            g_cincludes.push_back({ "android", ndk + "/sources/android/native_app_glue", {} });
         }
 
         // (2) "Crossing" means the host compiler genuinely CANNOT do the job — not merely that the
@@ -18826,25 +18828,40 @@ static int kamaMain(int argc, char** argv)
         // `~/.kama` (the documented path) a Windows account named `John Smith` got
         // `no such file or directory: 'Smith/.kama/include'` and could not build hello-world at all.
         // Not Windows-only — `sh -c` word-splits identically. Measured: ROADMAP_DETAIL §2.
-        cmd << "-I\"" << runtimeDir << "\" -I\"" << dirName(absolutePath(input)) << "\" ";
-        const size_t dotIncPos = (size_t)cmd.tellp();   // spliced for C++, see `prefixFor`
-        cmd << "-I. ";
-        if (!headerDir.empty()) cmd << "-I\"" << headerDir << "\" ";   // the shared generated header
+        //
+        // TWO PATHS (KR-480). `-I` serves `#include <…>` as well as `"…"`, so a folder on it can stand in for a
+        // system header: until 0.9.1078 a `math.h` at the project's root (`.`), beside the entry file, or beside
+        // a `csources` entry replaced the C library's `<math.h>` in every file of the program, and on a file system
+        // that ignores case a vendored `Math/Math.h` or a `VERSION` file (C++'s `<version>`) did too. So a folder
+        // kama adds because the program's own headers are in it goes on the QUOTE path, `-iquote`, which only
+        // `"…"` searches: the entry's folder, `.`, the generated headers' folders, and each `csources` entry's
+        // folder (below). `-I` keeps what is an include folder by declaration: kama's runtime, a package's
+        // `cincludes`, std's own folders further down. Bazel draws the same line (a package on `-iquote`, its
+        // declared `includes` on `-I`); Cargo's `cc` and CMake add no source folder at all.
+        //
+        // `-iquote` folders are searched in the order written, so the order is the precedence: a reached
+        // package's own header folder first (spliced in at `quotePos` for that package's C alone, see
+        // `prefixFor`), then the project's folders, then the `csources` folders, so a first-party header still
+        // shadows a dependency's.
+        cmd << "-I\"" << runtimeDir << "\" ";
+        const size_t quotePos = (size_t)cmd.tellp();
+        cmd << "-iquote \"" << dirName(absolutePath(input)) << "\" -iquote . ";
+        if (!headerDir.empty()) cmd << "-iquote \"" << headerDir << "\" ";   // the shared generated header
         if (headerDir != genDir && fileExists(g_hostHeaderPath))
-            cmd << "-I\"" << genDir << "\" ";   // the host header, for the project's own `csources` (KR-52)
-        // Each `csources` entry's own directory, so a header BESIDE the .c is findable — from the .c
-        // itself, and from the kama file that `extern "shim.h";`s it. Deduped, and AFTER the project's
-        // own dirs above so a first-party header still shadows a dependency's.
+            cmd << "-iquote \"" << genDir << "\" ";   // the host header, for the project's own `csources` (KR-52)
+        // Each `csources` entry's own folder, so a header BESIDE the .c is found by the kama file that
+        // `extern "shim.h";`s it. A package whose own `<…>` must reach one names it in `cincludes`.
         SpillList incList;   // the one part of the prefix that grows with a package — see fitCommand
         incList.rsp = stripExtension(outPath) + ".includes.rsp";
         {
             std::set<std::string> seenDirs;
             for (const CSourceRef& cs : g_csources) {
                 std::string d = dirName(cs.path);
-                if (!d.empty() && seenDirs.insert(d).second) incList.add("-I\"" + d + "\" ");
+                if (!d.empty() && seenDirs.insert(d).second) incList.add("-iquote \"" + d + "\" ");
             }
-            // `cincludes` — a package's own include tree, resolved against its manifest. After the
-            // csources dirs, so the shadowing order above still holds. A directory that is not there is
+            seenDirs.clear();   // a folder that is both an entry's and a `cincludes` is on both paths
+            // `cincludes` — a package's own include tree, resolved against its manifest, on `-I`: `"…"` reaches
+            // it after every quote folder above, so the shadowing order holds. A directory that is not there is
             // named by kama (with the package that declared it) rather than silently skipped by the C
             // compiler, which is how a typo'd `include` would otherwise surface: as a missing header,
             // three steps later, in a file the consumer does not own.
@@ -18949,7 +18966,8 @@ static int kamaMain(int argc, char** argv)
         // input never shares a command with kama's C; see `prefixFor` and the single-invocation arm below.
         // `level`: the level this input compiles at when it is not the build's own (`-O3` or `-Oz`), else empty.
         // `module`: a Swift input's module name, the package's (KR-410).
-        struct CcInput { std::string tok, obj; CLang lang = CLang::Kama; std::string level; std::string module; };
+        // `quote`: a reached package's own header folder, for its C alone, first on the quote path (see `prefixFor`).
+        struct CcInput { std::string tok, obj; CLang lang = CLang::Kama; std::string level; std::string module, quote; };
         std::vector<CcInput> ccInputs;
         // KR-128 — the root manifest's `debug.optimize`: a debug build compiles the packages or modules it names at
         // the level a release build gives them. A DSP is ~95x slower at -O0, and a dependency's `cflags` reach the
@@ -19033,12 +19051,12 @@ static int kamaMain(int argc, char** argv)
                     case CLang::ObjCxx: tok = "-x objective-c++ "; flags(g_target.cxxflags); flags(g_target.objcflags); break;
                     default:            tok = "-x c "; break;
                 }
-                // Its package's own header, searched for `#include "…"` before every `-I`: so ahead of the program's
-                // header of the same name, when the program is named as the package is.
-                if (g_packageHeadersWritten.count(cs.owner))
-                    tok += "-iquote \"" + dirName(g_packageHeaders[cs.owner]) + "\" ";
+                // Its package's own header, searched for `#include "…"` before every other folder: so ahead of the
+                // program's header of the same name, when the program is named as the package is.
+                const std::string quote = g_packageHeadersWritten.count(cs.owner)
+                    ? "-iquote \"" + dirName(g_packageHeaders[cs.owner]) + "\" " : std::string();
                 ccInputs.push_back({ tok + "\"" + cs.path + "\" ", obj, lang,
-                                     levelFor(cs.owner.empty() ? rootProject : cs.owner, std::string()) });
+                                     levelFor(cs.owner.empty() ? rootProject : cs.owner, std::string()), std::string(), quote });
             }
         }
 
@@ -19080,15 +19098,11 @@ static int kamaMain(int argc, char** argv)
             return g_target.isWindows() && ccFamily(driver) == CcFamily::Clang
                 ? std::string("-mno-incremental-linker-compatible ") : std::string();
         };
-        auto prefixFor = [&](const std::string& prefix, CLang l) {
+        auto prefixFor = [&](const std::string& prefix, CLang l, const std::string& quote) {
             std::string p = prefix;
             const bool cxxLang = l == CLang::Cxx || l == CLang::ObjCxx;
             // Splices run from the END of the prefix backwards, so each recorded offset is still valid.
-            // ⚠️ `-I.` becomes `-iquote .` for C++: libc++ includes `<version>`, and on a case-insensitive
-            // file system (macOS, Windows) a `VERSION` file in the working directory IS `<version>` —
-            // measured, a C++ csource built from this repo's root compiled `0.9.378` as a header. Quoted
-            // includes still search `.`, so a header there stays findable.
-            if (cxxLang) p.replace(dotIncPos, 4, "-iquote . ");   // the 4 bytes of "-I. "
+            p.insert(quotePos, quote);   // ahead of every quote folder of the prefix, which are searched in order
             p.insert(stdEnd, noStamp(cxxLang ? cxxDriver : compiler));
             if (l != CLang::Kama)
                 p.replace(stdPos, stdEnd - stdPos,
@@ -19534,7 +19548,7 @@ static int kamaMain(int argc, char** argv)
                 const std::string cmdStr = in->lang == CLang::Swift
                     ? swiftCommand(*in) + (useCache ? "-emit-dependencies " : "") + "-o \"" + obj + "\""
                       + " >\"" + obj + ".out\" 2>\"" + obj + ".err\""
-                    : fitCommand(prefixFor(baseAt(in->level), in->lang) + dashC
+                    : fitCommand(prefixFor(baseAt(in->level), in->lang, in->quote) + dashC
                                + (useCache ? "-MMD -MF \"" + toolPath(dep) + "\" " : "")
                                + in->tok + "-o \"" + obj + "\""
                                + " >\"" + obj + ".out\" 2>\"" + obj + ".err\"", { &incList }, genFiles);

@@ -4773,31 +4773,6 @@ Candidates for the brief: run the link from the output folder with a bare `-o <n
 fetched by; or hand the packager the name it should record. Measure each against emcc's own output and a page that
 loads the data.
 
-<a id="s5-csources-iquote"></a>
-
-### A `csources` entry's folder is on every file's include path (KR-480)
-
-**Found 2026-12-06, measured at `0.9.1076` on Windows.** Each `csources` entry's folder is added as `-I` to every C,
-C++ and Objective-C compile, kama's own generated C and every package's included (kama.driver.cpp, `incList`). That is
-on purpose: kama's `extern "shim.h";` finds a header that sits beside its `.c`. But `-I` serves `<…>` too, so a
-header there named like the C library's shadows it for the whole program:
-
-```
-kama.json    "cincludes": ["include"], "csources": ["c/helper.c"]
-c/math.h     #error "c/math.h was included in place of the C library's <math.h>"
-src/main.kama extern "helper.h"; extern "<math.h>"; … sqrt(x: 2.0) …
-```
-
-The build fails in the program's own C at `c/math.h`. On a file system that ignores case (Windows', macOS'), a vendored
-C++ library whose source folders hold `Math/Math.h` or `Core/Memory.h` shadows `<math.h>` and `<memory.h>` the same way.
-A package cannot keep its folders to itself, and the workaround is to name no vendored source as an entry, compiling
-each through a one-line wrapper in a folder that holds no header.
-
-Candidates: put an entry's folder on the path with `-iquote`, so that a quoted `"shim.h"` (which kama's `extern` emits)
-still finds it and `<math.h>` never does; or let an entry say its folder is not an include folder. The first changes
-nothing for a quoted include and needs no new manifest key. The brief measures it on each C toolchain kama drives
-(clang, gcc, zig cc, clang on the MSVC ABI), and notes that Cargo's `cc` and CMake add no source folder implicitly.
-
 <a id="s5-watchos"></a>
 
 ### A watchOS target (KR-453)

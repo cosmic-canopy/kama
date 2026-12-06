@@ -1,0 +1,14 @@
+// The folders kama adds for the program's own headers are not include folders for `<…>`: `root.h` beside its source is
+// found by a quoted include, and neither `math.h` (beside this file, beside root.c, each
+// an #error) stands in for the C library's `<math.h>`, here or in root.c.
+extern "root.h";
+extern "<math.h>";
+extern fn int32 kama_test_root(int32 x);
+extern fn float64 sqrt(float64 x);
+
+unsafe fn int32 fromC() { return kama_test_root(x: 841); }        // 29
+unsafe fn float64 fromLibm() { return sqrt(x: 169.0); }           // 13.0
+
+fn uint8 main() {
+    return cast<uint8>(fromC() + cast<int32>(fromLibm()));        // 42
+}
