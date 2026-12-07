@@ -19479,7 +19479,8 @@ static int kamaMain(int argc, char** argv)
                         && std::find(e.value.list.begin(), e.value.list.end(), "preRun") == e.value.list.end())
                         e.value.list.push_back("preRun");
                 // emcc's check that a later `--pre-js` kept the packed files' `preRun` tasks, where ASSERTIONS is on: by
-                // default in a debug build (`-O0`), and as a project sets it.
+                // default in a debug build (`-O0`), and as a project sets it. Copied from the emsdk CI installs, the
+                // latest (7.0.3: `includes`, where 6.0.13 spelled it `indexOf(task) < 0`); check-web-preload.sh holds it.
                 if (setting("ASSERTIONS", v) ? v != "0" : !release) {
                     const std::string pre = genDir + "/" + stem + ".preload-pre.js";
                     preloadPost = genDir + "/" + stem + ".preload-post.js";
@@ -19492,8 +19493,8 @@ static int kamaMain(int argc, char** argv)
                           "Module['preRun'] = [];\n    var necessaryPreJSTasks = Module['preRun'].slice();\n  " },
                         { preloadPost,
                           "\n    if (!Module['preRun']) throw 'Module.preRun should exist because file support used it; did a "
-                          "pre-js delete it?';\n    necessaryPreJSTasks.forEach((task) => {\n      if (Module['preRun']."
-                          "indexOf(task) < 0) throw 'All preRun tasks that exist before user pre-js code should remain "
+                          "pre-js delete it?';\n    necessaryPreJSTasks.forEach((task) => {\n      if (!Module['preRun']."
+                          "includes(task)) throw 'All preRun tasks that exist before user pre-js code should remain "
                           "after; did you replace Module or modify Module.preRun?';\n    });\n  " },
                     };
                     for (const auto& c : checks) {

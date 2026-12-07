@@ -67,7 +67,11 @@ same() {
     blocks "$tmp/$name/k/x.js" > "$tmp/$name/k.blk"
     [ -s "$tmp/$name/e.blk" ] || fail "$name: emcc's JS marks no --pre-js block, so there is nothing to compare"
     diff "$tmp/$name/e.blk" "$tmp/$name/k.blk" > "$tmp/$name/diff" \
-        || { head -20 "$tmp/$name/diff" >&2; fail "$name: kama's packing differs from emcc's own (< emcc, > kama)"; }
+        || { head -20 "$tmp/$name/diff" >&2
+             fail "$name: kama's packing differs from emcc $("$emcc" --version | head -1 | sed 's/.*) //')'s own (< emcc, > kama).
+      The packer's script is emscripten's own, so a difference there is in what kama hands the packager. The
+      ASSERTIONS check (blocks 2 and last) is a copy in src/kama.driver.cpp that follows the emsdk CI installs, the
+      latest: update the copy when this emsdk is newer, or this emsdk when it is older"; }
 }
 same default ""
 same settings ', "emSettings": { "ENVIRONMENT": ["web"], "LZ4": 1 }, "ldflags": ["--use-preload-cache"]' \
