@@ -658,21 +658,27 @@ cat > "$dep/geo/kama.json" <<'JSON'
 { "name": "geo", "version": "1.0.0", "kind": "library", "modules": { ".": { "visibility": "public" } } }
 JSON
 cat > "$dep/geo/src/geo.kama" <<'KAMA'
-export { Point };
+export { Point, Shape };
 type value Point {
     public int32 x;
     public ctor of(int32 x) { this.x = x; }
 }
+type contract Shape for value { const fn int32 area(); }
 KAMA
 cat > "$dep/app/kama.json" <<'JSON'
 { "name": "app", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama",
   "dependencies": { "geo": { "path": "../geo" } }, "modules": { ".": { "visibility": "internal" } } }
 JSON
 cat > "$dep/app/src/app.kama" <<'KAMA'
-import { geo::Point, std::time::Duration };
+import { geo::Point, geo::Shape, std::time::Duration };
 fn uint8 main() {
     Point p = Point.of(x: 7);
     return cast<uint8>(p.x);
+}
+type value Square implements Shape {
+    public int32 side;
+    public ctor of(int32 side) { this.side = side; }
+    public const fn int32 area() { return this.side * this.side; }
 }
 KAMA
 if (cd "$dep/app" && "$KAMA" pkg install kama.json >/dev/null 2>&1); then
@@ -693,6 +699,22 @@ if (cd "$dep/app" && "$KAMA" pkg install kama.json >/dev/null 2>&1); then
     expect --project --search Point --deps --json -- '"package":"geo","module":"geo"'
     expect --project --search Duration --deps -- "/lib/std/time/time.kama"
     expect --project --search Duration --deps --json -- '"package":"std","module":"std::time"'
+    # Asked AT the dependency's file, in the consumer's scope (KR-481). Its unit is named through the deps view, which
+    # the query's realpath of the asked file resolved away, so every question there answered nothing: the contract's
+    # declaration had "no implementations" while the consumer's `Square` implements it. Asked from `app`'s manifest
+    # (runq's scope would be the nearest one, geo's own), by the deps view's spelling and by the real folder's, and
+    # with the manifest relative, so the answers' paths are checked absolute as the docs promise.
+    for depq in "$dep/app/.kama/deps/geo/src/geo.kama" "$dep/geo/src/geo.kama"; do
+        out=$("$KAMA" query "$dep/app/kama.json" "$depq" --impl 6:16 --refs 2:11 --def 2:11 2>&1)
+        case $out in *"app.kama:6:11"*) ;; *) echo "  FAIL: --impl at the dependency's contract ($depq) misses the consumer's Square:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
+        case $out in *"app.kama:3:4"*) ;; *) echo "  FAIL: --refs at the dependency's Point ($depq) misses the consumer's use:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
+    done
+    out=$(cd "$dep/app" && "$KAMA" query kama.json src/app.kama --def 3:4 --refs 3:4 2>&1)
+    case $out in *"/.kama/deps/geo/src/geo.kama:2:11"*) ;; *) echo "  FAIL: --def from a relative manifest found no dependency declaration:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
+    if printf '%s\n' "$out" | grep -q '^\.kama/'; then
+        echo "  FAIL: a relative manifest answered a dependency's file by a relative path (the docs promise absolute):" >&2
+        printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1
+    fi
 else
     echo "  FAIL: kama pkg install of a path dependency failed, so the installed-dependency checks cannot run" >&2; fail=1
 fi

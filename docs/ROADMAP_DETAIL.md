@@ -9016,27 +9016,21 @@ version bump.
 
 <a id="s10-query-contracts"></a>
 
-### `kama query` and contracts across packages (KR-481, KR-482)
+### What `kama query` says about a type's contracts and type parameters (KR-482)
 
 **Found 2026-12-06, measured at `0.9.1076`.** Two packages: `eng`, a library declaring `type contract Backend for
 resource { fn int32 answer(); }`, `type resource Holder<B: Backend>` and a `Local implements Backend`; and `game`,
 depending on it by path, declaring `Real implements Backend` and building `Holder<Real>`, which runs (`answer 42`).
-
-- **KR-481, a wrong answer.** `kama query game/kama.json game/.kama/deps/eng/src/eng.kama --impl 3:14`, at `Backend`'s
-  declaration, answers "no implementations". The same question at `game`'s own reference to `Backend` (`--impl 1:31`
-  in `main.kama`) answers `game`'s `Real` and `eng`'s `Local`. So the answer depends on which spelling of one contract
-  is asked about.
-- **KR-482, answers the query does not give.** `--search Real --json` lists `Real` as `"kind":"resource"` and names
-  no contract it implements. `--search Holder --json --deps` lists `Holder` as `"kind":"generic-type"`, with no value
-  or resource kind and no type parameters, and a generic function's `signature` leaves its type parameters out.
+`--search Real --json` lists `Real` as `"kind":"resource"` and names no contract it implements. `--search Holder --json
+--deps` lists `Holder` as `"kind":"generic-type"`, with no value or resource kind and no type parameters, and a generic
+function's `signature` leaves its type parameters out.
 
 Why a tool needs them: a project whose records name a type for a contract (a game's physics backend, say) wants its
 own tool to refuse a type that implements no such contract at the record's line, before kama checks the code generated
 from the record. Today the tool can only leave that to kama's check, whose refusal names the generated file.
 
 The ask, for the brief to shape: a type's entry lists the contracts it implements, by full path; a generic type's entry
-gives its kind; generic types' and functions' entries give their type parameters with their bounds; and `--impl` at a
-declaration answers across the scope it is asked in, a dependency's declaration included.
+gives its kind; and generic types' and functions' entries give their type parameters with their bounds.
 
 <a id="s10-api-reference"></a>
 

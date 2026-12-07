@@ -16585,6 +16585,10 @@ static int kamaMain(int argc, char** argv)
     if (!manifestOperand.empty() && !fileExists(manifestOperand)) {
         fprintf(stderr, "kama: %s does not exist\n", manifestOperand.c_str()); return 2;
     }
+    // A query's answers name files by absolute path (docs/agents.md), and a dependency's are found through the
+    // project's folder (`<project>/.kama/deps/<name>/…`), so that folder is spelled absolute too, as its own files
+    // are. A relative operand used to answer `.kama/deps/eng/src/eng.kama:3:14` beside `C:/…/src/main.kama` (KR-481).
+    if (subcommand == "query" && !manifestOperand.empty()) manifestOperand = absolutePath(manifestOperand);
     // Install the driving project for the whole invocation — the deps view, the `out` root, the build
     // configuration and the toolchain all read it from here rather than each walking their own way.
     // Empty for a loose build and for a workspace (whose members each install their own, per re-exec).
@@ -17731,7 +17735,15 @@ static int kamaMain(int argc, char** argv)
         // Every query re-picks the unit by an EXACT name match (CEmitter::unitForUri), and the project
         // enumeration yields absolute paths — so a relative `input` would match nothing. Ask by the same
         // spelling the units were parsed with. (The LSP server is immune: file:// URIs are already absolute.)
-        const std::string queryUri = queryProject ? absolutePath(input) : input;
+        std::string queryUri = queryProject ? absolutePath(input) : input;
+        // ...but a dependency's file is a unit named through the deps view (`<project>/.kama/deps/<name>/…`, kept so
+        // go-to-definition lands where the user can see it; see packageSourceFiles), which `absolutePath`, a realpath,
+        // resolves away. Asked by either spelling it is that unit, matched by the file it is. Every query at a
+        // dependency's file used to answer nothing: "no implementations" at its contract's declaration (KR-481).
+        if (queryProject && std::none_of(units.begin(), units.end(), [&](const SharedCompilationUnit& u) {
+                return u && u->name && *u->name == queryUri; }))
+            for (const auto& u : units)
+                if (u && u->name && absolutePath(*u->name) == queryUri) { queryUri = *u->name; break; }
 
         CEmitter idx(input);
         configureEmitter(idx);
