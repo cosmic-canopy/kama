@@ -23,8 +23,11 @@ struct SrcRange {
     long span() const;                   // width heuristic for "smallest span wins" (points sort largest)
 };
 
-enum class SymKind { Class, Value, Resource, Contract, Enum, EnumMember,
-                     Function, Method, Ctor, Field, GenericType, GenericFn,
+// A declaration's kind is what it IS, generic or not (KR-482): a generic `value` is a `value` with type parameters, as
+// rustdoc, Swift's symbol graph and .NET reflection report one. There was a `generic-type` and a `generic-fn`, which
+// replaced the kind they hid and marked two of the five kinds that can be generic.
+enum class SymKind { Class, Value, Resource, View, Contract, Enum, EnumMember, Adapter,
+                     Function, Method, Ctor, Field,
                      Local, Param,     // M3.4: function-scoped bindings — indexed, but kept OUT of outlines
                      Constant,         // KR-56: `extern const T NAME;`; KR-97: every `comptime` constant
                      Static,           // KR-97: a module `static` (mutable, so never a `constant`)
@@ -39,6 +42,16 @@ const char* symKindName(SymKind k);      // stable lowercase tag ("class", "meth
 // `path` is the type as the declaration it resolved to (`std::time::Duration`), for a tool that must know WHICH `Duration`
 // without repeating module resolution (KR-360); a primitive and a type parameter keep their spelling.
 struct SignatureParam { std::string label, detail, mode, path; };
+
+// KR-482 — a generic's parameters, and the contracts a type satisfies, for a tool that must check a type against a
+// contract without re-implementing kama's conformance rules. Every type is spelled as SignatureParam::path is: the
+// declaration it resolved to, type arguments inline, a primitive and a type parameter as written.
+struct TypeParamInfo { std::string name; std::vector<std::string> bounds; std::string defaultType; bool pinned = false; };
+struct ComptimeParamInfo { std::string name, type; };
+// `type` must satisfy every one of `bounds`: one condition of a conditional conformance.
+struct ConformanceCond { std::string type; std::vector<std::string> bounds; };
+// One contract a type satisfies, and when: `when` is empty for a conformance every instance has.
+struct Conformance { std::string path; std::vector<ConformanceCond> when; };
 
 // A declaration's location + identity. Keyed in `_defSites` by its RESOLVED mangled name (exactly what
 // resolveUserName / resolveFunc return), so a cursor on a reference resolves to it in one map lookup.
@@ -63,15 +76,18 @@ struct DefSite {
     ASTNode*                node = nullptr;      // decl node (null for a node-less table entry)
     std::string             display;             // human name ("Point", "Point.area")
     std::string             container;           // enclosing type for methods/fields ("Point"), else ""
-    // A function's, method's or constructor's declaration as written — `fn void hit(ref Shot written, const ref Shot
-    // read, Shot copied)` — with its parameters and return type apart, for `--type` and `--symbols --json`. Empty
-    // for anything else.
+    // A declaration's head as written — `fn void hit(ref Shot written, const ref Shot read, Shot copied)`,
+    // `fn int32 sizeOf<T: Sized>(T x)`, `type resource Cell<T> implements Copyable<This>(bare: give) when [T: …]` — for
+    // `--type` and `--symbols --json`. A callable's parameters and return type also come apart; empty for anything else.
     std::string             signature;
     std::vector<SignatureParam> params;
     std::string             returns;
     std::string             returnsPath;         // `returns` resolved, as SignatureParam::path (KR-360)
     bool                    exported = false;    // exported from its module: a top-level name its `export` list names, or
                                                  // a public member of one (KR-360)
+    std::vector<TypeParamInfo>     typeParams;      // KR-482: a generic's; empty for anything else
+    std::vector<ComptimeParamInfo> comptimeParams;
+    std::vector<Conformance>       implements;      // KR-482: a type's, an enum's or an adapter block's
 };
 
 // One indexed source position: a declaration NAME, a signature TYPE reference, or (M3) a BODY use-site.
@@ -104,7 +120,9 @@ struct Location   { std::string uri; SrcRange range; };
 struct SymbolInfo { std::string name; SymKind kind; SrcRange range, selectionRange; std::string container;
                     std::string uri;
                     std::string signature; std::vector<SignatureParam> params; std::string returns;
-                    std::string returnsPath; bool exported = false; };   // as DefSite's
+                    std::string returnsPath; bool exported = false;
+                    std::vector<TypeParamInfo> typeParams; std::vector<ComptimeParamInfo> comptimeParams;
+                    std::vector<Conformance> implements; };   // as DefSite's
 
 // ---- completion + signature help (M4) --------------------------------------------------------------------
 //

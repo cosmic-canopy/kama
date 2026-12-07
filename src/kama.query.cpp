@@ -15,6 +15,7 @@
 
 #include "kama.cemit.h"
 #include "kama.ast.h"
+#include "kama.parser.hpp"   // bison token constants: COPY, for a conformance's `(bare: copy)`
 
 #include <cctype>
 #include <functional>   // std::function — the recursive type-spelling lambda (libc++ pulls it
@@ -49,15 +50,15 @@ const char* symKindName(SymKind k)
         case SymKind::Class:       return "class";
         case SymKind::Value:       return "value";
         case SymKind::Resource:    return "resource";
+        case SymKind::View:        return "view";
         case SymKind::Contract:    return "contract";
         case SymKind::Enum:        return "enum";
         case SymKind::EnumMember:  return "enum-member";
+        case SymKind::Adapter:     return "adapter";
         case SymKind::Function:    return "function";
         case SymKind::Method:      return "method";
         case SymKind::Ctor:        return "ctor";
         case SymKind::Field:       return "field";
-        case SymKind::GenericType: return "generic-type";
-        case SymKind::GenericFn:   return "generic-fn";
         case SymKind::Local:       return "local";
         case SymKind::Param:       return "param";
         case SymKind::Constant:    return "constant";
@@ -456,9 +457,12 @@ static std::string labelled(const std::string& name, const std::string& mode, co
 // `Duration` a parameter means without repeating kama's module resolution (KR-360): `std::time::Duration`,
 // `std::collections::DynamicArray<eng::frame::Time>`. Spelled as `kamaTypeText` spells it otherwise; a primitive, a
 // type parameter and a name that resolves to no type keep their spelling, and a size (`#(N)`) is kept as written.
-std::string CEmitter::typePathText(const SharedIdentifier& t)
+std::string CEmitter::typePathText(const SharedIdentifier& t, const std::map<std::string, std::string>* subst)
 {
     if (!t || !t->value) return "";
+    const bool bare = (!t->qualifier || t->qualifier->empty()) && !t->genericArg
+                   && (!t->genericArgs || t->genericArgs->empty());
+    if (subst && bare) { auto s = subst->find(*t->value); if (s != subst->end()) return s->second; }
     std::string out = *t->value;
     if (!t->builtInVal) {
         const std::string key = resolveUserName(*t->value, t->qualifier);   // no `site`: records nothing
@@ -470,11 +474,11 @@ std::string CEmitter::typePathText(const SharedIdentifier& t)
         std::string types, values;
         for (auto& a : *t->genericArgs) {
             if (a && a->constArgValue) values += (values.empty() ? "" : ", ") + unparseExpr(a->constArgValue);
-            else                       types  += (types.empty()  ? "" : ", ") + typePathText(a);
+            else                       types  += (types.empty()  ? "" : ", ") + typePathText(a, subst);
         }
         out += (types.empty() ? "" : "<" + types + ">") + (values.empty() ? "" : "#(" + values + ")");
     } else if (t->genericArg) {
-        out += "<" + typePathText(t->genericArg) + ">";
+        out += "<" + typePathText(t->genericArg, subst) + ">";
     }
     return out;
 }
@@ -485,15 +489,92 @@ void CEmitter::fillDeclSignature(ASTNode* node, DefSite& d)
     NsCtx savedNs = _nsCtx;
     if (d.unit) { auto uc = _unitCtx.find(d.unit); if (uc != _unitCtx.end()) _nsCtx = uc->second; }
     struct Restore { NsCtx& ns; NsCtx saved; ~Restore() { ns = saved; } } restore{ _nsCtx, savedNs };
+    // KR-482 — a generic's parameters, written into the head (`<T: Shape, H = DefaultHasher>`, ` comptime(int32 N)`) and
+    // kept apart, resolved, for `typeParams`/`comptimeParams`. The AST holds both kinds in one list; `constTypes` marks
+    // a comptime one.
+    std::string angle, comptime;
+    auto generics = [&](const SharedStringList& names, const SharedBoundsList& bounds, const SharedIdentifierList& constTypes,
+                        const SharedIdentifierList& defaults, const SharedIdentifierList& pins) {
+        if (!names) return;
+        auto at = [](const SharedIdentifierList& l, size_t i) { return l && i < l->size() ? (*l)[i] : SharedIdentifier(); };
+        for (size_t i = 0; i < names->size(); ++i) {
+            if (!(*names)[i]) continue;
+            const std::string& n = *(*names)[i];
+            if (SharedIdentifier ct = at(constTypes, i)) {
+                d.comptimeParams.push_back(ComptimeParamInfo{ n, kamaTypeText(ct) });
+                comptime += (comptime.empty() ? "" : ", ") + kamaTypeText(ct) + " " + n;
+                continue;
+            }
+            TypeParamInfo tp{ n, {}, "", at(pins, i) != nullptr };
+            std::string text = n + (tp.pinned ? " is " + kamaTypeText(at(pins, i)) : std::string());
+            std::string b;
+            if (bounds && i < bounds->size() && (*bounds)[i])
+                for (auto& bn : *(*bounds)[i]) if (bn) { tp.bounds.push_back(typePathText(bn)); b += (b.empty() ? "" : " + ") + kamaTypeText(bn); }
+            if (!b.empty()) text += ": " + b;
+            if (SharedIdentifier df = at(defaults, i)) { tp.defaultType = typePathText(df); text += " = " + kamaTypeText(df); }
+            d.typeParams.push_back(tp);
+            angle += (angle.empty() ? "" : ", ") + text;
+        }
+        if (!angle.empty()) angle = "<" + angle + ">";
+        if (!comptime.empty()) comptime = " comptime(" + comptime + ")";
+    };
+    auto whenText = [&](const SharedIdentifierList& ps, const SharedIdentifierList& bs) -> std::string {
+        if (!ps || ps->empty()) return "";
+        std::string s;
+        for (size_t i = 0; i < ps->size(); ++i)
+            s += (i ? ", " : "") + kamaTypeText((*ps)[i]) + ": " + (bs && i < bs->size() ? kamaTypeText((*bs)[i]) : "");
+        return " when [" + s + "]";
+    };
+    // An `implements` clause as written: `Copyable<This>(bare: give) when [T: Copyable<T>]`.
+    auto implementsText = [&](const SharedClassBaseDeclaration& bt) -> std::string {
+        if (!bt || !bt->interfaces || bt->interfaces->empty()) return "";
+        std::string s;
+        for (auto& itf : *bt->interfaces) {
+            if (!itf) continue;
+            s += (s.empty() ? "" : ", ") + kamaTypeText(itf)
+               + (itf->bareDefault ? std::string("(bare: ") + (itf->bareDefault == COPY ? "copy" : "give") + ")" : "")
+               + whenText(itf->whenParams, itf->whenBounds);
+        }
+        return " implements " + s;
+    };
+    if (auto* cd = dynamic_cast<ClassDeclarationNode*>(node)) {   // a value, resource, view or contract
+        if (!cd->name || !cd->name->value) return;
+        generics(cd->typeParams, cd->typeBounds, cd->constTypes, cd->typeDefaults, cd->typePins);
+        std::string forKinds;
+        if (cd->forKinds) for (auto& k : *cd->forKinds) if (k) forKinds += (forKinds.empty() ? " for " : ", ") + *k;
+        d.signature = std::string("type ") + (modHas(cd->modifiers, "extern") ? "extern " : "")
+                    + (cd->typeKind ? *cd->typeKind : std::string("value")) + " " + *cd->name->value + angle + comptime
+                    + (cd->kindClause && cd->kindClause->value
+                           ? " " + *cd->kindClause->value + whenText(cd->kindClause->whenParams, cd->kindClause->whenBounds)
+                           : std::string())
+                    + forKinds + implementsText(cd->baseTypes);
+        return;
+    }
+    if (auto* en = dynamic_cast<EnumDeclarationNode*>(node)) {
+        if (!en->identifier || !en->identifier->value) return;
+        generics(en->typeParams, en->typeBounds, en->constTypes, en->typeDefaults, en->typePins);
+        d.signature = "type enum " + *en->identifier->value + angle + comptime
+                    + (en->underlyingType ? " : " + kamaTypeText(en->underlyingType) : std::string())
+                    + implementsText(en->baseTypes);
+        return;
+    }
+    if (auto* ad = dynamic_cast<AdapterNode*>(node)) {
+        std::string targets;
+        if (ad->targets) for (auto& t : *ad->targets) if (t) targets += (targets.empty() ? "" : ", ") + kamaTypeText(t);
+        d.signature = "type adapter <" + targets + ">" + implementsText(ad->baseTypes);
+        return;
+    }
     SharedParameterList params;
-    std::string head, name;
+    std::string head, name, tail;
     if (auto* fn = dynamic_cast<FunctionDeclarationNode*>(node)) {
         if (!fn->name || !fn->name->value) return;
         d.returns = (fn->isConstRef ? "const ref " : fn->isRef ? "ref " : "")
                   + (fn->returnType ? kamaTypeText(fn->returnType) : std::string("void"));
         d.returnsPath = fn->returnType ? typePathText(fn->returnType) : std::string("void");
         head = std::string(fn->isUnsafe ? "unsafe " : "") + (fn->isComptime ? "comptime " : "") + "fn " + d.returns + " ";
-        name = *fn->name->value;
+        generics(fn->typeParams, fn->typeBounds, fn->constTypes, SharedIdentifierList(), fn->typePins);
+        name = *fn->name->value + angle;
+        tail = comptime;
         params = fn->parameters;
     } else if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(node)) {
         if (!md->name || !md->name->value) return;
@@ -512,6 +593,7 @@ void CEmitter::fillDeclSignature(ASTNode* node, DefSite& d)
             d.returnsPath = md->returnType ? typePathText(md->returnType) : std::string("void");
             head = mods + (md->isConsuming ? "give " : "") + (md->isConst ? "const " : "") + "fn " + d.returns + " ";
         }
+        tail = whenText(md->whenParams, md->whenBounds);   // a gated member: `fn T get() when [T: Copyable<T>]`
     } else if (auto* cd = dynamic_cast<ClassConstructorDeclarationNode*>(node)) {
         if (!cd->declarator || !cd->declarator->constructorName || !cd->declarator->constructorName->value) return;
         name = *cd->declarator->constructorName->value;
@@ -527,7 +609,7 @@ void CEmitter::fillDeclSignature(ASTNode* node, DefSite& d)
         list += (list.empty() ? "" : ", ") + std::string(p->isHardware ? "hardware " : "")
               + (mode.empty() ? (p->isConst ? "const " : "") : mode + " ") + type + " " + *p->identifier->value;
     }
-    d.signature = head + name + "(" + list + ")";
+    d.signature = head + name + "(" + list + ")" + tail;
 }
 
 void CEmitter::addDefSite(const std::string& key, SymKind kind, const CompilationUnit* unit,
@@ -558,9 +640,14 @@ void CEmitter::addDefSite(const std::string& key, SymKind kind, const Compilatio
     d.display        = display;
     d.container      = container;
     d.exported       = _exported.count(key) > 0;   // a top-level name: its module's `export` list; a member is set by its owner
-    if (kind == SymKind::Function || kind == SymKind::GenericFn || kind == SymKind::Method || kind == SymKind::Ctor
-        || kind == SymKind::ComptimeFn)
-        fillDeclSignature(declNode, d);
+    switch (kind) {   // a declaration with a head to show: a callable, and since KR-482 a type
+        case SymKind::Function: case SymKind::Method: case SymKind::Ctor: case SymKind::ComptimeFn:
+        case SymKind::Value: case SymKind::Resource: case SymKind::View: case SymKind::Contract: case SymKind::Enum:
+        case SymKind::Adapter:
+            fillDeclSignature(declNode, d);
+            break;
+        default: break;
+    }
     _defSites[key] = d;   // one entry per resolved mangled name (map keys are already unique)
 }
 
@@ -681,14 +768,19 @@ void CEmitter::buildDefSites()
         }
     };
 
+    // What a declared type IS — a `view` codegens as a value (TypeKind::Value) but is its own kind to the reader.
+    auto typeKindOf = [](const ClassInfo& ci) {
+        return ci.isBorrow ? SymKind::View
+             : ci.kind == TypeKind::Value ? SymKind::Value
+             : ci.kind == TypeKind::Resource ? SymKind::Resource
+             : SymKind::Class;
+    };
     // Concrete user types (value/resource). Skip compiler-synthesized entries: generic instances, intrinsic
     // collections, tagged-union backings, extern FFI structs — none is a user `type` declaration.
     for (auto& kv : _classes) {
         ClassInfo& ci = kv.second;
         if (ci.isGenericInst || ci.isIntrinsicColl || ci.isVariant || ci.isExternStruct || !ci.node) continue;
-        SymKind k = ci.kind == TypeKind::Value ? SymKind::Value
-                  : ci.kind == TypeKind::Resource ? SymKind::Resource
-                  : SymKind::Class;
+        const SymKind k = typeKindOf(ci);
         const CompilationUnit* unit = unitOfDecl(ci.node);
         std::string bare = bareOf(ci.node->name, kv.first);
         addDefSite(kv.first, k, unit, ci.node, ci.node->name, bare, "");
@@ -705,7 +797,7 @@ void CEmitter::buildDefSites()
         if (!ci.node) continue;
         const CompilationUnit* unit = unitOfDecl(ci.node);
         std::string bare = bareOf(ci.node->name, kv.first);
-        addDefSite(kv.first, SymKind::GenericType, unit, ci.node, ci.node->name, bare, "");
+        addDefSite(kv.first, typeKindOf(ci), unit, ci.node, ci.node->name, bare, "");
         addMembers(ci, kv.first, unit, bare, builtinFileOfDecl(ci.node));
     }
 
@@ -799,7 +891,7 @@ void CEmitter::buildDefSites()
             std::string targets;
             if (ad->targets) for (auto& t : *ad->targets) if (t) targets += (targets.empty() ? "" : ", ") + kamaTypeText(t);
             const std::string disp = "adapter <" + targets + ">";
-            addDefSite(adapterKey(u.get(), ad, ""), SymKind::Class, u.get(), ad, SharedIdentifier(), disp, "");
+            addDefSite(adapterKey(u.get(), ad, ""), SymKind::Adapter, u.get(), ad, SharedIdentifier(), disp, "");
             auto members = [&](const SharedClassMemberDeclarationList& ms) {
                 if (ms) for (auto& m : *ms)
                     if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m.get()))
@@ -817,8 +909,7 @@ void CEmitter::buildDefSites()
         FuncSig& sig = kv.second;
         if (!sig.node) continue;
         const CompilationUnit* unit = unitOfDecl(sig.node);
-        SymKind k = _generics.count(kv.first) ? SymKind::GenericFn : SymKind::Function;
-        addDefSite(kv.first, k, unit, sig.node, sig.node->name, bareOf(sig.node->name, kv.first), "");
+        addDefSite(kv.first, SymKind::Function, unit, sig.node, sig.node->name, bareOf(sig.node->name, kv.first), "");
     }
 
     // KR-134 — every generic's type and comptime parameters: a declaration each, keyed under its generic and noded on
@@ -937,7 +1028,234 @@ void CEmitter::buildDefSites()
     _localDefs.clear();
     _localDefs.shrink_to_fit();
 
+    buildConformances();
     buildRenameGroups();
+}
+
+// ---- KR-482: what each type satisfies --------------------------------------------------------------------
+//
+// ONE list per type, read by both directions: a type's `implements` and go-to-implementation's table. Computed
+// apart, the two disagreed: `--impl` missed every generic implementer while the bound check took them (fixed in
+// 0.9.1085), and a field computed a third way would have been a third answer.
+//
+// A concrete type's list is the one the bound check reads, `ci.interfaces`: resolved, closed under refinement, a
+// `@generate`d contract and an adapter block's conformance already in it. A template has no such list, since each
+// instance resolves its own (instanceInterfaces), so it is read off the declaration: its `implements` clause, what
+// each contract refines, its `@generate` list and the adapter blocks over it, each with the condition it holds under.
+
+static bool hasConformance(const std::vector<std::pair<std::string, Conformance>>& v, const std::string& key)
+{
+    for (const auto& c : v) if (c.first == key) return true;
+    return false;
+}
+
+// One condition into a `when` list, a type named once with all its bounds: `[{T: [Copyable<T>, Hashable]}]`.
+static void addCondition(std::vector<ConformanceCond>& when, const std::string& type, const std::string& bound)
+{
+    for (auto& c : when)
+        if (c.type == type) {
+            if (!bound.empty() && std::find(c.bounds.begin(), c.bounds.end(), bound) == c.bounds.end()) c.bounds.push_back(bound);
+            return;
+        }
+    when.push_back(ConformanceCond{ type, bound.empty() ? std::vector<std::string>{} : std::vector<std::string>{ bound } });
+}
+
+std::vector<std::string> CEmitter::argPathsOf(const SharedIdentifier& t, const std::map<std::string, std::string>* subst)
+{
+    std::vector<std::string> out;
+    if (!t) return out;
+    if (t->genericArgs) { for (auto& a : *t->genericArgs) if (a && !a->constArgValue) out.push_back(typePathText(a, subst)); }
+    else if (t->genericArg) out.push_back(typePathText(t->genericArg, subst));
+    return out;
+}
+
+// A conformance as its clause states it, in the current scope: `Copyable<Cell<T>>` holding `when [T: Copyable<T>]`.
+Conformance CEmitter::conformanceAsWritten(const SharedIdentifier& itf, const std::map<std::string, std::string>* subst)
+{
+    Conformance c{ typePathText(itf, subst), {} };
+    if (itf->whenParams)
+        for (size_t i = 0; i < itf->whenParams->size(); ++i) {
+            const SharedIdentifier b = itf->whenBounds && i < itf->whenBounds->size() ? (*itf->whenBounds)[i] : SharedIdentifier();
+            addCondition(c.when, typePathText((*itf->whenParams)[i], subst), b ? typePathText(b, subst) : std::string());
+        }
+    return c;
+}
+
+// `This` inside a template: the template over its own parameters, as a use inside it spells them (`Cell<T>`,
+// `Buf<T>#(N)`).
+std::string CEmitter::templateSelfPath(const std::string& key, const ClassInfo& ci)
+{
+    SharedStringList names;
+    SharedIdentifierList constTypes;
+    if (ci.node) { names = ci.node->typeParams; constTypes = ci.node->constTypes; }
+    else if (ci.enumNode) { names = ci.enumNode->typeParams; constTypes = ci.enumNode->constTypes; }
+    std::string types, values;
+    if (names)
+        for (size_t i = 0; i < names->size(); ++i) {
+            if (!(*names)[i]) continue;
+            std::string& into = constTypes && i < constTypes->size() && (*constTypes)[i] ? values : types;
+            into += (into.empty() ? "" : ", ") + *(*names)[i];
+        }
+    return demangleForDisplay(key) + (types.empty() ? "" : "<" + types + ">") + (values.empty() ? "" : "#(" + values + ")");
+}
+
+// A resolved contract key as a path: an instance as its template over its arguments (`Comparable<app::Coin>`).
+std::string CEmitter::contractPathOfKey(const std::string& key)
+{
+    GenericTypeInst gi;
+    if (!contractInstOf(key, gi)) return demangleForDisplay(key);
+    std::string args;
+    for (auto& a : gi.typeArgs) args += (args.empty() ? "" : ", ") + typePathText(a);
+    return demangleForDisplay(gi.templateKey) + "<" + args + ">";
+}
+
+// What `contract` refines, transitively, each a conformance the type has under the same condition. A generic
+// contract's parent is spelled through the conformance's own arguments: `Arithmetic<Cell<T>>` gives `Additive<Cell<T>>`,
+// read off `implements Additive<T>` in the contract's scope with its `T` standing for `Cell<T>`.
+void CEmitter::addRefinedConformances(const std::string& contract, const std::vector<std::string>& argPaths,
+                                      const std::vector<ConformanceCond>& when,
+                                      std::vector<std::pair<std::string, Conformance>>& out)
+{
+    auto gc = _genericContracts.find(contract);
+    if (gc == _genericContracts.end()) {   // a plain contract's parents are resolved already, an instance included
+        if (!_interfaces.count(contract)) return;
+        for (const auto& p : refinedAncestors(contract))
+            if (!hasConformance(out, p)) out.push_back({ p, Conformance{ contractPathOfKey(p), when } });
+        return;
+    }
+    NsCtx saved = _nsCtx;
+    auto ctx = _genericContractCtx.find(contract);
+    if (ctx != _genericContractCtx.end()) _nsCtx = ctx->second;
+    std::map<std::string, std::string> subst;
+    auto ps = _genericContractParams.find(contract);
+    if (ps != _genericContractParams.end())
+        for (size_t i = 0; i < ps->second.size() && i < argPaths.size(); ++i) subst[ps->second[i]] = argPaths[i];
+    for (auto& p : gc->second.refineNodes) {
+        if (!p || !p->value) continue;
+        const std::string pk = resolveUserName(*p->value, p->qualifier);
+        if (hasConformance(out, pk) || (!_interfaces.count(pk) && !_genericContracts.count(pk))) continue;
+        out.push_back({ pk, Conformance{ typePathText(p, &subst), when } });
+        addRefinedConformances(pk, argPathsOf(p, &subst), when, out);
+    }
+    _nsCtx = saved;
+}
+
+void CEmitter::templateConformances(const std::string& key, const ClassInfo& ci,
+                                    std::vector<std::pair<std::string, Conformance>>& out)
+{
+    NsCtx saved = _nsCtx;
+    auto home = _genericTypeCtx.find(key);
+    if (home != _genericTypeCtx.end()) _nsCtx = home->second;
+    const std::string self = templateSelfPath(key, ci);
+    const std::map<std::string, std::string> subst{ { "This", self } };
+    if (ClassBaseDeclarationNode* bt = ci.baseTypesDecl())
+        if (bt->interfaces)
+            for (auto& itf : *bt->interfaces) {
+                if (!itf || !itf->value) continue;
+                const std::string ck = resolveUserName(*itf->value, itf->qualifier);
+                if (!_interfaces.count(ck) && !_genericContracts.count(ck)) continue;
+                const Conformance c = conformanceAsWritten(itf, &subst);
+                if (!hasConformance(out, ck)) out.push_back({ ck, c });
+                addRefinedConformances(ck, argPathsOf(itf, &subst), c.when, out);
+            }
+    // `@generate(…)`: an instance carries it when every field that names a parameter conforms (registerDerives decides
+    // it per instance), so the condition is those fields' types. The same list registerDerives confers; the byte views
+    // are minted per concrete type, late (registerByteViewMembers), and no template has one.
+    std::set<std::string> params;
+    if (SharedStringList ns = ci.node ? ci.node->typeParams : ci.enumNode ? ci.enumNode->typeParams : SharedStringList())
+        for (auto& n : *ns) if (n) params.insert(*n);
+    std::function<bool(const SharedIdentifier&)> namesParam = [&](const SharedIdentifier& t) -> bool {
+        if (!t || !t->value) return false;
+        if ((!t->qualifier || t->qualifier->empty()) && params.count(*t->value)) return true;
+        if (t->genericArgs) for (auto& a : *t->genericArgs) if (namesParam(a)) return true;
+        return namesParam(t->genericArg);
+    };
+    std::vector<const FieldInfo*> fields;
+    for (auto& f : ci.fields) fields.push_back(&f);
+    for (auto& v : ci.variants) for (auto& f : v.payload) fields.push_back(&f);
+    const bool handDe = ci.methods.count("deserialize") != 0;
+    struct Derive { bool on; const char* leaf; bool pinned; };
+    const Derive derives[] = {
+        { ci.genSerialize, "Serializable", false },
+        { ci.genDeserialize, "Deserializable", true },
+        { ci.genDeserialize && !handDe && !ci.isVariant && !ci.isScalarEnum(), "MergeDeserializable", true },
+        { ci.genFormat, "Formattable", false },
+        { ci.genEquatable, "Equatable", true },
+        { ci.genHashable, "Hashable", false },
+        { ci.genComparable, "Comparable", true },
+    };
+    for (const Derive& dv : derives) {
+        if (!dv.on) continue;
+        const std::string ck = preludeKey(dv.leaf);
+        if (hasConformance(out, ck) || (!_interfaces.count(ck) && !_genericContracts.count(ck))) continue;
+        const std::string head = demangleForDisplay(ck);
+        Conformance c{ dv.pinned ? head + "<" + self + ">" : head, {} };
+        for (const FieldInfo* f : fields)
+            if (!f->serSkip && namesParam(f->type)) {
+                const std::string ft = typePathText(f->type);
+                addCondition(c.when, ft, dv.pinned ? head + "<" + ft + ">" : head);
+            }
+        out.push_back({ ck, c });
+        addRefinedConformances(ck, dv.pinned ? std::vector<std::string>{ self } : std::vector<std::string>{}, c.when, out);
+    }
+    _nsCtx = saved;
+}
+
+void CEmitter::buildConformances()
+{
+    _typeConformances.clear();
+    auto isContract = [&](const std::string& k) { return _interfaces.count(k) || _genericContracts.count(k); };
+    NsCtx saved = _nsCtx;
+    for (auto* table : { &_classes, &_genericTypes })
+        for (auto& kv : *table) {
+            const ClassInfo& ci = kv.second;
+            if (ci.isGenericInst || ci.isIntrinsicColl || ci.isExternStruct || ci.isOpaqueParam) continue;
+            auto& out = _typeConformances[kv.first];
+            if (table == &_genericTypes) { templateConformances(kv.first, ci, out); continue; }
+            // An instance argument resolves in the type's own scope, as linkBases resolved the conformance.
+            _nsCtx = NsCtx{}; _nsCtx.scope = ci.scope; _nsCtx.usings = ci.usings; _nsCtx.symbolAliases = ci.symbolAliases;
+            restoreFileRung(_nsCtx, ci.declFile);
+            for (const auto& k : ci.interfaces)
+                if (isContract(k) && !hasConformance(out, k)) out.push_back({ k, Conformance{ contractPathOfKey(k), {} } });
+        }
+    // An adapter block over a generic template (`type adapter <Optional> implements DbParam when [T: DbParam]`) is a
+    // conformance of each instance it admits, which only the block states; one over a concrete type is in that type's
+    // `ci.interfaces` already. One over a single instance (`<DynamicArray<uint8>>`) is that instance's, which has no
+    // entry (KR-482's non-goal): the block's own entry, which lists its contract as written, is where it is read.
+    for (auto& u : _units) {
+        if (!u || !u->codeDeclarationList) continue;
+        auto uc = _unitCtx.find(u.get());
+        if (uc == _unitCtx.end()) continue;
+        for (auto& decl : *u->codeDeclarationList) {
+            auto* ad = dynamic_cast<AdapterNode*>(decl.get());
+            if (!ad || !ad->baseTypes || !ad->baseTypes->interfaces) continue;
+            _nsCtx = uc->second;
+            auto own = _defSites.find(adapterKey(u.get(), ad, ""));
+            for (auto& itf : *ad->baseTypes->interfaces) {
+                if (!itf || !itf->value) continue;
+                const std::string ck = resolveUserName(*itf->value, itf->qualifier);
+                if (!isContract(ck)) continue;
+                if (own != _defSites.end()) own->second.implements.push_back(conformanceAsWritten(itf, nullptr));
+                if (ad->targets)
+                    for (auto& t : *ad->targets) {
+                        if (!t || !t->value || t->genericArg || (t->genericArgs && !t->genericArgs->empty())) continue;
+                        auto gt = _genericTypes.find(resolveUserName(*t->value, t->qualifier));
+                        if (gt == _genericTypes.end()) continue;
+                        const std::map<std::string, std::string> self{ { "This", templateSelfPath(gt->first, gt->second) } };
+                        auto& out = _typeConformances[gt->first];
+                        const Conformance c = conformanceAsWritten(itf, &self);
+                        if (!hasConformance(out, ck)) out.push_back({ ck, c });
+                        addRefinedConformances(ck, argPathsOf(itf, &self), c.when, out);
+                    }
+            }
+        }
+    }
+    _nsCtx = saved;
+    for (const auto& kv : _typeConformances) {
+        auto ds = _defSites.find(kv.first);
+        if (ds != _defSites.end())
+            for (const auto& c : kv.second) ds->second.implements.push_back(c.second);
+    }
 }
 
 // M6 B3c — the contract-method rename GROUP.
@@ -975,59 +1293,42 @@ void CEmitter::buildRenameGroups()
         if (ra != rb) parent[ra] = rb;
     };
 
-    for (auto* table : { &_classes, &_genericTypes }) {
-        for (auto& kv : *table) {
-            ClassInfo& ci = kv.second;
-            if (ci.isGenericInst || ci.isIntrinsicColl || ci.isExternStruct) continue;
-            for (const auto& ifn : ci.interfaces) {
-                auto it = _interfaces.find(ifn);
-                if (it == _interfaces.end()) continue;
-                // An instance (`Sizable<Coin>`) answers through its template's members, which carry the def-sites.
-                const std::string ckey = it->second.isGenericInst ? it->second.templateKey : ifn;
-                for (const auto& im : it->second.methods) {
-                    if (!im.nameId) continue;                 // the operator arm has no name node
-                    ClassInfo* owner = nullptr;
-                    // findMethod, not ci.methods: the implementation may be INHERITED from a base, which
-                    // is the same rule emitClassInterfaceVtables uses to fill the vtbl slot.
-                    MethodInfo* mi = findMethod(&ci, im.name, &owner);
-                    if (!mi) continue;
-                    unite(contractMethodKey(ckey, im.name), mi->cName);
-                }
-            }
-        }
-    }
-
     // KR-134 — what implements what, for go-to-implementation: per contract, the types; per contract member, the
-    // members. Over each type's resolved conformances (its refinement parents included, closeUnderRefinement), a
-    // payload-less enum's and a generic template's too. A generic contract's instance answers as its template.
+    // members. Over the one list a type's `implements` reports (buildConformances, KR-482): its refinement parents, a
+    // payload-less enum's and a generic template's included. A generic contract's instance answers as its template,
+    // whose members carry the def-sites. The rename group is drawn from the same list.
     _implementers.clear();
     auto addImpl = [&](const std::string& of, const std::string& impl) {
         if (of.empty() || impl.empty() || !_defSites.count(impl)) return;
         auto& v = _implementers[of];
         if (std::find(v.begin(), v.end(), impl) == v.end()) v.push_back(impl);
     };
-    for (auto* table : { &_classes, &_genericTypes }) {
-        for (auto& kv : *table) {
-            ClassInfo& ci = kv.second;
-            if (ci.isGenericInst || ci.isIntrinsicColl || ci.isExternStruct || ci.isOpaqueParam) continue;
-            // A template's own list holds the names as written: ask for them resolved (templateInterfaces).
-            const std::vector<std::string> ifaces = table == &_genericTypes ? templateInterfaces(kv.first, ci) : ci.interfaces;
-            for (const auto& ifn : ifaces) {
-                const InterfaceInfo* info = nullptr;
-                std::string ckey = ifn;
-                auto it = _interfaces.find(ifn);
-                if (it != _interfaces.end()) { info = &it->second; if (info->isGenericInst) ckey = info->templateKey; }
-                else {   // a template implementing a generic contract names the contract's template
-                    auto gc = _genericContracts.find(ifn);
-                    if (gc == _genericContracts.end()) continue;
-                    info = &gc->second;
-                }
-                addImpl(ckey, kv.first);
-                for (const auto& im : info->methods) {
-                    ClassInfo* owner = nullptr;
-                    MethodInfo* mi = findMethod(&ci, im.name, &owner);
-                    if (mi && mi->node && !mi->fromAdapter) addImpl(contractMethodKey(ckey, im.name), mi->cName);
-                }
+    for (const auto& kv : _typeConformances) {
+        ClassInfo* ci = nullptr;
+        for (auto* table : { &_classes, &_genericTypes }) {
+            auto f = table->find(kv.first);
+            if (f != table->end()) { ci = &f->second; break; }
+        }
+        if (!ci) continue;
+        for (const auto& conf : kv.second) {
+            const InterfaceInfo* info = nullptr;
+            std::string ckey = conf.first;
+            auto it = _interfaces.find(conf.first);
+            if (it != _interfaces.end()) { info = &it->second; if (info->isGenericInst) ckey = info->templateKey; }
+            else {   // a template's conformance to a generic contract names the contract's template
+                auto gc = _genericContracts.find(conf.first);
+                if (gc == _genericContracts.end()) continue;
+                info = &gc->second;
+            }
+            addImpl(ckey, kv.first);
+            for (const auto& im : info->methods) {
+                ClassInfo* owner = nullptr;
+                // findMethod, not ci->methods: the implementation may be INHERITED from a base, which is the same rule
+                // emitClassInterfaceVtables uses to fill the vtbl slot.
+                MethodInfo* mi = findMethod(ci, im.name, &owner);
+                if (!mi) continue;
+                if (im.nameId) unite(contractMethodKey(ckey, im.name), mi->cName);   // the operator arm has no name node
+                if (mi->node && !mi->fromAdapter) addImpl(contractMethodKey(ckey, im.name), mi->cName);
             }
         }
     }
@@ -1322,8 +1623,8 @@ void CEmitter::buildPositions()
     std::map<const ASTNode*, std::string> genericKeyOf;
     for (const auto& kv : _defSites) {
         const SymKind k = kv.second.kind;
-        if (kv.second.node && (k == SymKind::GenericFn || k == SymKind::GenericType || k == SymKind::Contract
-                               || k == SymKind::Enum))
+        if (kv.second.node && ((k == SymKind::Function && _generics.count(kv.first)) || _genericTypes.count(kv.first)
+                               || k == SymKind::Contract || k == SymKind::Enum))
             genericKeyOf[kv.second.node] = kv.first;
     }
     auto ownParams = [&](std::vector<PosEntry>& out, size_t from, const ASTNode* decl) {
@@ -1906,7 +2207,7 @@ std::vector<SymbolInfo> CEmitter::documentSymbols(const std::string& uri) const
         const DefSite& d = kv.second;
         if (d.unit != unit) continue;
         out.push_back(SymbolInfo{ d.display, d.kind, d.range, d.selectionRange, d.container, uri, d.signature, d.params,
-                                  d.returns, d.returnsPath, d.exported });
+                                  d.returns, d.returnsPath, d.exported, d.typeParams, d.comptimeParams, d.implements });
     }
     std::sort(out.begin(), out.end(), [](const SymbolInfo& a, const SymbolInfo& b) {
         if (a.range.line != b.range.line) return a.range.line < b.range.line;
@@ -1999,7 +2300,8 @@ std::vector<SymbolInfo> CEmitter::workspaceSymbols(const std::string& query) con
             if (hay.find(needle) == std::string::npos) continue;
         }
         out.push_back(SymbolInfo{ d.display, d.kind, d.range, d.selectionRange, d.container, *d.unit->name, d.signature,
-                                  d.params, d.returns, d.returnsPath, d.exported });
+                                  d.params, d.returns, d.returnsPath, d.exported, d.typeParams, d.comptimeParams,
+                                  d.implements });
     }
     std::sort(out.begin(), out.end(), [](const SymbolInfo& a, const SymbolInfo& b) {
         if (a.uri != b.uri) return a.uri < b.uri;

@@ -521,7 +521,7 @@ for spec in \
     # shellcheck disable=SC2086
     out=$("$KAMA" query "$JQ_FIXTURE" $flags --json 2>/dev/null || true)
     ok=1
-    printf '%s' "$out" | grep -qF '"schema":1'        || ok=0
+    printf '%s' "$out" | grep -qF '"schema":2'        || ok=0   # 2 since KR-482's kinds (docs/agents.md)
     printf '%s' "$out" | grep -qF "\"mode\":\"$mode\"" || ok=0
     printf '%s' "$out" | grep -qF '"results":'        || ok=0
     # Exactly one line: the envelope is a record, so a pipeline can read it line by line.
@@ -725,6 +725,21 @@ if (cd "$dep/app" && "$KAMA" pkg install kama.json >/dev/null 2>&1); then
         case $out in *"app.kama:14:26"*) ;; *) echo "  FAIL: --impl at the dependency's Shape.area ($depq) misses Tile.area:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
         case $out in *"app.kama:3:4"*) ;; *) echo "  FAIL: --refs at the dependency's Point ($depq) misses the consumer's use:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
     done
+    # KR-482 — one list read from two ends: the types whose `implements` names `geo::Shape` are exactly what `--impl` at
+    # `Shape` lists: the consumer's plain Square, the library's generic Ring and the consumer's generic Tile. Each
+    # result's position is the last `line`/`column`/`uri` before its `"path":"geo::Shape"`, since nothing nested in a
+    # result carries a `line`.
+    impls=$("$KAMA" query "$dep/app/kama.json" "$dep/app/.kama/deps/geo/src/geo.kama" --impl 6:16 2>&1 | sort)
+    named=$("$KAMA" query "$dep/app/kama.json" "$dep/app/src/app.kama" --search '' --deps --json 2>&1 \
+        | grep -oE '"line":[0-9]+,"column":[0-9]+,"uri":"[^"]*"|"path":"geo::Shape"' \
+        | awk -F'"' '$2 == "line" { l = $3; c = $5; gsub(/[^0-9]/, "", l); gsub(/[^0-9]/, "", c); at = $8 ":" l ":" c; next }
+                     { print at }' | sort -u)
+    if [ "$(printf '%s\n' "$impls" | wc -l | tr -d ' ')" = 3 ] && [ "$impls" = "$named" ]; then
+        echo "  ok: --impl at geo::Shape and the types whose implements names it are the same three"
+    else
+        echo "  FAIL: --impl at geo::Shape and the types whose implements names it differ:" >&2
+        printf '%s\n' "--impl:" "$impls" "implements:" "$named" | sed 's/^/      /' >&2; fail=1
+    fi
     out=$(cd "$dep/app" && "$KAMA" query kama.json src/app.kama --def 3:4 --refs 3:4 2>&1)
     case $out in *"/.kama/deps/geo/src/geo.kama:2:11"*) ;; *) echo "  FAIL: --def from a relative manifest found no dependency declaration:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
     if printf '%s\n' "$out" | grep -q '^\.kama/'; then
@@ -1062,7 +1077,7 @@ expect --def 6:9   -- "no definition"            # ...has nothing to open, as cl
 # survives is above — a module path in an `import`, which is a real token and still navigates.
 # The imported SYMBOL is a real symbol and keeps its own def-site (B3g) — the module key must not
 # swallow it.
-expect --type 6:32 -- "generic-type DynamicArray"
+expect --type 6:32 -- "resource DynamicArray"
 
 # ---------------------------------------------------------------------------------------------------
 # M6 B3c — a contract method and its implementations are ONE renameable name.
@@ -1174,6 +1189,38 @@ expect --impl 35:42 -- "contract_for_clause.kama:25:20"  # through the bound in 
 expect --def 29:20 -- "contract_for_clause.kama:29:20"   # the enum's method is a declaration now
 FIXTURE="$ROOT/tests/box_iface.kama"
 expect --impl 11:32 -- "box_iface.kama:11:14"             # a generic template implementing a generic contract (Deref<T>)
+
+# KR-482 — a declaration's kind is what it IS, generic or not; a type says what it implements and a generic its
+# parameters, each type spelled as `path` is. Measured at 0.9.1084: a view read `value`, an adapter block `class`, a
+# generic resource `generic-type` naming neither its parameter nor its contracts, a generic function's signature had
+# no `<T: Sized>`, and no entry named a contract at all.
+echo "check-query: KR-482 kinds, heads, parameters, conformances"
+expect --search Box --json -- '"kind":"resource","name":"Box"'
+expect --search Box --json -- '"typeParams":[{"name":"T","bounds":[]}],"implements":[{"path":"Deref<T>"},{"path":"DerefMut<T>"},{"path":"HeapOwner<T>"}]'
+expect --type 11:14 -- "resource Box: type resource Box<T> implements Deref<T>, DerefMut<T>, HeapOwner<T>"
+FIXTURE="$ROOT/tests/contract_for_clause.kama"
+expect --symbols --json -- '"kind":"view","name":"Window","exported":false,"signature":"type view Window implements Sized","implements":[{"path":"Sized"}]'
+expect --symbols --json -- '"kind":"adapter","name":"adapter <int8, int16>","exported":false,"signature":"type adapter <int8, int16> implements Sized","implements":[{"path":"Sized"}]'
+expect --symbols --json -- '"kind":"function","name":"sizeOf","exported":false,"signature":"fn int32 sizeOf<T: Sized>(T x)","typeParams":[{"name":"T","bounds":["Sized"]}]'
+expect --symbols --json -- '"signature":"type contract Sized for value, view, enum, intrinsic"'
+expect --type 35:9 -- "function sizeOf: fn int32 sizeOf<T: Sized>(T x)"
+FIXTURE="$ROOT/tests/conditional_copyable.kama"   # a conditional conformance carries its condition
+expect --search Cell --json -- '"signature":"type resource Cell<T> implements Copyable<This>(bare: give) when [T: Copyable<T>]"'
+expect --search Cell --json -- '"implements":[{"path":"Copyable<Cell<T>>","when":[{"type":"T","bounds":["Copyable<T>"]}]}]'
+FIXTURE="$ROOT/tests/generate_generic.kama"   # a `@generate` on a generic holds when the fields naming `T` do
+expect --search Box --json -- '{"path":"Equatable<Box<T>>","when":[{"type":"T","bounds":["Equatable<T>"]}]}'
+expect --search Box --json -- '{"path":"Hashable","when":[{"type":"T","bounds":["Hashable"]}]}'
+FIXTURE="$ROOT/tests/cond_ctor_loop.kama"   # a concrete type's pinned contract names the type
+expect --search V --json -- '"implements":[{"path":"Comparable<V>"}]'
+FIXTURE="$ROOT/tests/constgen_value_type.kama"   # a generic enum, with a comptime parameter, implementing nothing
+expect --search Cap --json -- '"kind":"enum","name":"Cap","exported":false,"signature":"type enum Cap<T> comptime(int32 N)","typeParams":[{"name":"T","bounds":[]}],"comptimeParams":[{"name":"N","type":"int32"}],"implements":[]'
+FIXTURE="$ROOT/tests/adapter_contract_first.kama"   # a contract's `T is This`
+expect --search Codec --json -- '"signature":"type contract Codec<T is This> for intrinsic","typeParams":[{"name":"T","bounds":[],"pinned":true}]'
+# An adapter block over std's template is a conformance of each instance it admits; the one over a single instance
+# (`<DynamicArray<uint8>>`) is not the template's, and stays on its own block's entry.
+FIXTURE="$ROOT/tests/adapter_std_target_own_types.kama"
+expect --search DynamicArray --deps --json -- '{"path":"Arg","when":[{"type":"T","bounds":["Arg"]}]}'
+expect --symbols --json -- '"signature":"type adapter <DynamicArray<uint8>> implements Arg","implements":[{"path":"Arg"}]'
 
 # ---------------------------------------------------------------------------------------------------
 # MANY QUESTIONS, ONE ANALYSIS.

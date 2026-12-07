@@ -70,7 +70,15 @@ for m in $modes; do
     else bad "docs/agents.md documents \`$m\`, but \`kama query $args\` failed"; fi
 done
 "$KAMA" query "$FIX" --symbols --json >"$tmp/j.txt" 2>/dev/null || true
-grep -q '"schema":1' "$tmp/j.txt" && ok "--json carries a schema version" || bad "--json lost its schema"
+schema=$(grep -oE '^\{"schema":[0-9]+' "$tmp/j.txt" | grep -oE '[0-9]+$')
+[ -n "$schema" ] && ok "--json carries a schema version ($schema)" || bad "--json lost its schema"
+# Every envelope the docs show carries the binary's number: two of these files ship inside it, and they taught
+# `"schema":1` to agents after the number moved unless someone remembered them.
+for f in "$DOC" "$ROOT/agents/AGENTS.md" "$ROOT/agents/skill/SKILL.md"; do
+    for n in $(grep -oE '"schema":[0-9]+' "$f" | grep -oE '[0-9]+$' | sort -u); do
+        [ "$n" = "$schema" ] || bad "${f#"$ROOT"/} shows \"schema\":$n, but kama query --json says $schema"
+    done
+done
 
 # ---------------------------------------------------------------------------------------------------
 echo "check-agents: DRY — one copy of the content, everything else a pointer"

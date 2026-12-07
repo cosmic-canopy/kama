@@ -128,7 +128,7 @@ function	midpoint	fn Point midpoint(a: Point, b: Point)
 
 ```console
 $ kama query tests/query/shapes.kama --type 6:11
-value Point
+value Point: type value Point
 
 $ kama query tests/query/shapes.kama --refs 6:11
 tests/query/shapes.kama:6:11
@@ -171,6 +171,35 @@ tests/query/coverage/dispatch.kama:15:20
 tests/query/coverage/dispatch.kama:20:20
 ```
 
+A symbol's `kind` is what the declaration is, generic or not: `value`, `resource`, `view`, `enum`, `contract`,
+`adapter` (a `type adapter` block), `function`, `method`, and so on. A generic one also has `typeParams`, each with
+its `name`, its `bounds` and, if it has them, a `default` and `pinned` (a contract's `T is This`), and
+`comptimeParams`, each a `name` and a `type`. Its `signature` is its head as written, on a type too:
+
+```console
+$ kama query tests/contract_for_clause.kama --type 35:9
+function sizeOf: fn int32 sizeOf<T: Sized>(T x)
+```
+
+Every type, enum and adapter block carries `implements`: each contract it satisfies, as kama's bound check decides
+it. That covers a contract it declares, one a declared contract refines, a `@generate`d one, and one an adapter block
+confers. Each comes as a `path`, and a conformance that only some instances have carries the condition as `when`:
+
+```console
+$ kama query tests/conditional_copyable.kama --search Cell --json
+{"schema":2,"mode":"search","file":"tests/conditional_copyable.kama","query":"Cell","results":[
+  {"line":4,"column":14,"uri":"tests/conditional_copyable.kama","kind":"resource","name":"Cell","exported":false,
+   "signature":"type resource Cell<T> implements Copyable<This>(bare: give) when [T: Copyable<T>]",
+   "typeParams":[{"name":"T","bounds":[]}],
+   "implements":[{"path":"Copyable<Cell<T>>","when":[{"type":"T","bounds":["Copyable<T>"]}]}]}, …]}
+```
+
+A `@generate` on a generic type holds for an instance when every field that names a parameter conforms, so its
+`when` names those fields' types. `--impl` at a contract answers from the same list as `implements`, so the two
+always agree. An instance (`Cell<int32>`) has no entry of its own: its answer is the template's `implements`, read
+through its `when` conditions. An adapter block over one instance, such as `type adapter <DynamicArray<uint8>>`, is
+listed on that block's entry.
+
 ### `--diagnostics` — structured, on stdout
 
 The same list `kama check` prints, but on stdout and **without a pass/fail exit** — `query` reports,
@@ -195,13 +224,16 @@ per-mode parser. `schema` is a version you can pin.
 
 ```console
 $ kama query kama.json src/app.kama --search Widget --json
-{"schema":1,"mode":"search","file":"/abs/src/app.kama","query":"Widget","results":[
+{"schema":2,"mode":"search","file":"/abs/src/app.kama","query":"Widget","results":[
   {"line":12,"column":11,"uri":"/abs/src/widget.kama","kind":"value","name":"Widget","exported":true,
-   "package":"app","module":"app"}]}
+   "signature":"type value Widget","implements":[],"package":"app","module":"app"}]}
 ```
 
-A field is added without bumping `schema` (`exported`, `path` and `returnsPath` arrived in `0.9.897`, a `--search`
-result's `package` and `module` in `0.9.1032`); a field that changes meaning bumps it.
+A new field is added without bumping `schema`. `exported`, `path` and `returnsPath` arrived that way in `0.9.897`, and
+a `--search` result's `package` and `module` in `0.9.1032`. A field whose meaning changes bumps it. `schema` 2
+(`0.9.1086`) is that kind of change: a generic's `kind` became what it is, so `generic-type` and `generic-fn` are
+retired, and a `view` and an adapter block stopped reading as `value` and `class`. The same version added
+`typeParams`, `comptimeParams`, `implements` and a type's `signature`.
 
 A miss is `"results":[]` — never one of the text form's magic strings (`no definition`, `no type`,
 `no references`, `no signature`, `no symbols`, `no diagnostics`). `check --json` adds `ok` and keeps
@@ -220,7 +252,7 @@ $ kama query src/app.kama --def 24:9 --type 24:9 --refs 24:9
 ## --def 24:9
 src/widget.kama:12:11
 ## --type 24:9
-value Widget
+value Widget: type value Widget
 ## --refs 24:9
 src/app.kama:24:9
 src/widget.kama:12:11
@@ -231,9 +263,9 @@ you can pair answers to questions without relying on order:
 
 ```console
 $ kama query src/app.kama --def 24:9 --symbols --json
-{"schema":1,"mode":"batch","file":"src/app.kama","results":[
-  {"schema":1,"mode":"def","file":"src/app.kama","ask":"--def 24:9","results":[…]},
-  {"schema":1,"mode":"symbols","file":"src/app.kama","ask":"--symbols","results":[…]}]}
+{"schema":2,"mode":"batch","file":"src/app.kama","results":[
+  {"schema":2,"mode":"def","file":"src/app.kama","ask":"--def 24:9","results":[…]},
+  {"schema":2,"mode":"symbols","file":"src/app.kama","ask":"--symbols","results":[…]}]}
 ```
 
 **A single question is unchanged** — no `## ` line, no `ask`, the flat per-mode envelope — so

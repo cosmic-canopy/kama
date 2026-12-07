@@ -11534,17 +11534,19 @@ int cmdPublish(const std::string& base, const std::string& registryArg, const st
 // per-mode parser, and an empty result is `[]` rather than one of the magic strings the text form uses
 // ("no definition", "no type", "no references", "no signature", "no symbols", "no diagnostics"):
 //
-//   {"schema":1,"mode":"search","file":"src/app.kama","results":[…]}
+//   {"schema":2,"mode":"search","file":"src/app.kama","results":[…]}
 //
 // `schema` is a version, not decoration: it is the promise a consumer can pin to, so adding a field is
-// safe and changing the shape of one is not. Bump it when an existing field changes meaning.
+// safe and changing the shape of one is not. Bump it when an existing field changes meaning. 2 (KR-482): a
+// symbol's `kind` is what it is, generic or not; `generic-type` and `generic-fn` retired, a `view` and an
+// adapter block stopped reading as `value` and `class`.
 // `results` is deliberately NOT seeded here: members keep insertion order, so seeding it would push every
 // mode-specific key (`query`, `context`, `ok`) after the payload. Each arm sets it last. A mode that
 // forgot would emit no `results` at all, which is why check-query.sh asserts the key on every one.
 Json jsonEnvelope(const char* mode, const std::string& file)
 {
     Json j = Json::object();
-    j.set("schema", 1);
+    j.set("schema", 2);
     j.set("mode", mode);
     j.set("file", file);
     return j;
@@ -11575,12 +11577,64 @@ Json jsonSymbol(const SymbolInfo& s, bool withUri)
     // Whether its module exports it — a top-level name its `export` list names, or a public member of one — so a tool
     // that generates code naming it learns that before the generated import fails (KR-360).
     j.set("exported", s.exported);
-    // A callable's declaration, and each parameter's mode apart from its type: what a function writes (`ref`), reads
-    // in place (`const ref`) or copies ("value"), read off the compiler rather than re-parsed by the tool asking.
-    // `type` is the spelling; `path` the declaration it resolved to (`std::time::Duration`), so a tool need not repeat
-    // module resolution to tell a program's own `Duration` from std's (KR-360). Fields added, so `schema` stays 1.
-    if (!s.signature.empty()) {
-        j.set("signature", s.signature);
+    // A declaration's head as written; for a callable, each parameter's mode apart from its type too: what a function
+    // writes (`ref`), reads in place (`const ref`) or copies ("value"), read off the compiler rather than re-parsed by
+    // the tool asking. `type` is the spelling; `path` the declaration it resolved to (`std::time::Duration`), so a tool
+    // need not repeat module resolution to tell a program's own `Duration` from std's (KR-360).
+    if (!s.signature.empty()) j.set("signature", s.signature);
+    // KR-482: a generic's parameters, and what a type satisfies, so a tool can check a type against a contract
+    // without re-implementing kama's conformance rules. Each type spelled as `path` is.
+    if (!s.typeParams.empty()) {
+        Json ts = Json::array();
+        for (const auto& t : s.typeParams) {
+            Json e = Json::object();
+            e.set("name", t.name);
+            Json bs = Json::array();
+            for (const auto& b : t.bounds) bs.push(Json(b));
+            e.set("bounds", bs);
+            if (!t.defaultType.empty()) e.set("default", t.defaultType);
+            if (t.pinned) e.set("pinned", true);
+            ts.push(e);
+        }
+        j.set("typeParams", ts);
+    }
+    if (!s.comptimeParams.empty()) {
+        Json cs = Json::array();
+        for (const auto& c : s.comptimeParams) {
+            Json e = Json::object();
+            e.set("name", c.name);
+            e.set("type", c.type);
+            cs.push(e);
+        }
+        j.set("comptimeParams", cs);
+    }
+    switch (s.kind) {   // every type answers, an empty list meaning "none" rather than "not asked"
+        case SymKind::Class: case SymKind::Value: case SymKind::Resource: case SymKind::View: case SymKind::Enum:
+        case SymKind::Adapter: {
+            Json is = Json::array();
+            for (const auto& c : s.implements) {
+                Json e = Json::object();
+                e.set("path", c.path);
+                if (!c.when.empty()) {
+                    Json ws = Json::array();
+                    for (const auto& w : c.when) {
+                        Json we = Json::object();
+                        we.set("type", w.type);
+                        Json bs = Json::array();
+                        for (const auto& b : w.bounds) bs.push(Json(b));
+                        we.set("bounds", bs);
+                        ws.push(we);
+                    }
+                    e.set("when", ws);
+                }
+                is.push(e);
+            }
+            j.set("implements", is);
+            break;
+        }
+        default: break;
+    }
+    if (!s.returns.empty()) {   // a callable: a type's head has no return or parameters
         j.set("returns", s.returns);
         if (!s.returnsPath.empty()) j.set("returnsPath", s.returnsPath);
         Json ps = Json::array();

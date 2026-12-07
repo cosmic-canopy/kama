@@ -143,12 +143,12 @@ int symKindToLsp(SymKind k) {
         case SymKind::Class:
         case SymKind::Value:
         case SymKind::Resource:
-        case SymKind::GenericType: return 5;    // Class
+        case SymKind::View:
+        case SymKind::Adapter:     return 5;    // Class
         case SymKind::Contract:    return 11;   // Interface
         case SymKind::Enum:        return 10;   // Enum
         case SymKind::EnumMember:  return 22;   // EnumMember
-        case SymKind::Function:
-        case SymKind::GenericFn:   return 12;   // Function
+        case SymKind::Function:    return 12;   // Function
         case SymKind::Method:      return 6;    // Method
         case SymKind::Ctor:        return 9;    // Constructor
         case SymKind::Field:       return 8;    // Field
@@ -185,13 +185,13 @@ int semTokenType(SymKind k) {
     switch (k) {
         case SymKind::Class:
         case SymKind::Resource:
-        case SymKind::GenericType: return 0;   // class
-        case SymKind::Value:       return 1;   // struct
+        case SymKind::Adapter:     return 0;   // class
+        case SymKind::Value:
+        case SymKind::View:        return 1;   // struct — a view owns nothing, as a value does (KR-482: a generic one too)
         case SymKind::Contract:    return 2;   // interface
         case SymKind::Enum:        return 3;   // enum
         case SymKind::EnumMember:  return 4;   // enumMember
-        case SymKind::Function:
-        case SymKind::GenericFn:   return 5;   // function
+        case SymKind::Function:    return 5;   // function
         case SymKind::Method:
         case SymKind::Ctor:        return 6;   // method
         case SymKind::Field:       return 7;   // property

@@ -630,7 +630,7 @@ expect '"selectionRange":{"start":{"line":0,"character":11}'  "documentSymbol: P
 expect '"name":"mid","kind":12'                               "documentSymbol: mid -> SymbolKind.Function(12)"
 expect '"id":4,"result":{"uri":"file:///shapes.kama"'         "definition: type ref -> file:// Location"
 expect '"range":{"start":{"line":1,"character":11}'           "definition: lands on the Point decl name (LSP 1:11)"
-expect '"id":5,"result":{"contents":{"kind":"plaintext","value":"value Point"}}'  "hover: 'value Point' on a type ref"
+expect '"id":5,"result":{"contents":{"kind":"plaintext","value":"value Point: type value Point"}}'  "hover: 'value Point' and its head on a type ref"
 expect '"id":6,"result":{"contents":{"kind":"plaintext","value":"param a"}}'      "hover: 'param a' on a parameter use-site (M3.4)"
 
 echo "check-lsp: M3 find-references"
@@ -764,8 +764,9 @@ expect '"id":55,"result":{"data":[0,11,1,1,1,1,10,1,7,1,1,16,4,6,1,0,11,1,9,1,0,
 # it, so it changed — which is the whole point. In
 #   type value Box<T> {\n    T v;\n    public fn T get() { return this.v; }\n}\n
 #   fn uint8 main() { slot Box<int32> b; b.v = 7; return b.get(); }
-# the tokens are now L1c11 Box (class+decl), L2c6 v (property+decl), L3c16 get (method+decl), L3c36 v
-# (property, the `this.v` inside the generic BODY), L5c9 main, L5c18 Box, L5c29/32/48 b, L5c34 v, L5c50 get.
+# the tokens are now L1c11 Box (struct+decl: a generic `value` is a value since KR-482), L2c6 v (property+decl),
+# L3c16 get (method+decl), L3c36 v (property, the `this.v` inside the generic BODY), L5c9 main, L5c18 Box,
+# L5c29/32/48 b, L5c34 v, L5c50 get.
 # Before B3 only Box, main, Box and the three `b`s were here: nothing inside a generic body reached the
 # index (instances are emitted from emitHeaderContent, before the loop that sets `_refUnit`), and `b.v`
 # resolved to `field:Box_int32::v`, a key with no def-site behind it.
@@ -775,7 +776,7 @@ expect '"id":55,"result":{"data":[0,11,1,1,1,1,10,1,7,1,1,16,4,6,1,0,11,1,9,1,0,
 # reference to it. It used to yield nothing, read as correct at the time because inside an instance `T` is
 # `int32`; the template's own parameter is what the source spells, whatever the instances. One `v` in the
 # template still yields ONE symbol however many instantiations exist.
-expect '"id":56,"result":{"data":[0,11,3,0,1,0,4,1,10,1,1,4,1,10,0,0,2,1,7,1,0,17,2,6,1,0,3,1,10,0,0,2,1,9,1,0,10,1,7,0,0,4,1,9,0,1,14,1,10,0,0,2,3,6,1,0,20,1,7,0,2,9,4,5,1,0,9,3,0,0,0,11,1,8,1,0,4,3,0,0,0,13,2,6,0,0,3,1,9,0,0,14,1,8,0,0,2,3,6,0]}}' \
+expect '"id":56,"result":{"data":[0,11,3,1,1,0,4,1,10,1,1,4,1,10,0,0,2,1,7,1,0,17,2,6,1,0,3,1,10,0,0,2,1,9,1,0,10,1,7,0,0,4,1,9,0,1,14,1,10,0,0,2,3,6,1,0,20,1,7,0,2,9,4,5,1,0,9,3,1,0,0,11,1,8,1,0,4,3,1,0,0,13,2,6,0,0,3,1,9,0,0,14,1,8,0,0,2,3,6,0]}}' \
        "a generic type's BODY is indexed — declarations, uses, and one symbol per template (M6 B3b)"
 
 echo "check-lsp: M6 B3a renaming a method"
@@ -808,7 +809,7 @@ expect '"id":60,"result":{"changes":{"file:///qualrename.kama":[{"range":{"start
        "renaming an enum rewrites the \`Color::\` qualifier, and only the qualifier (M6 B3f)"
 expect '"id":61,"result":{"uri":"file:///qualrename.kama","range":{"start":{"line":0,"character":10},"end":{"line":0,"character":15}}}' \
        "go-to-definition FROM a qualifier lands on the enum declaration"
-expect '"id":62,"result":{"contents":{"kind":"plaintext","value":"enum Color"}}' \
+expect '"id":62,"result":{"contents":{"kind":"plaintext","value":"enum Color: type enum Color"}}' \
        "hover on a qualifier names the enum"
 # A module PATH is a NAVIGATION target and never a rename target: in kama the namespace is the module path
 # is the DIRECTORY path, so renaming one is a file move, not a symbol rename. `module:` keys name no

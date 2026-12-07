@@ -1368,6 +1368,19 @@ private:
     void buildDefSites();                        // fill _defSites/_declUnit from the tables (T4a)
     void addBuiltinDefSites();                   // ...plus the C++-registered names, from prelude/builtin.kama
     void buildRenameGroups();                    // contract method <-> its implementations (M6 B3c)
+    // KR-482 — the contracts each type satisfies, ONE list per type key (contract key, as reported), which both a
+    // type's `implements` (DefSite) and go-to-implementation (_implementers) read, so the two can never disagree.
+    std::map<std::string, std::vector<std::pair<std::string, Conformance>>> _typeConformances;
+    void buildConformances();
+    void templateConformances(const std::string& key, const ClassInfo& ci,
+                              std::vector<std::pair<std::string, Conformance>>& out);
+    std::string templateSelfPath(const std::string& key, const ClassInfo& ci);   // `Cell<T>`: `This` in a template
+    std::string contractPathOfKey(const std::string& key);   // `Comparable<app::Coin>` for `Comparable_app__Coin`
+    Conformance conformanceAsWritten(const SharedIdentifier& itf, const std::map<std::string, std::string>* subst);
+    std::vector<std::string> argPathsOf(const SharedIdentifier& t, const std::map<std::string, std::string>* subst);
+    void addRefinedConformances(const std::string& contract, const std::vector<std::string>& argPaths,
+                                const std::vector<ConformanceCond>& when,
+                                std::vector<std::pair<std::string, Conformance>>& out);
     // Def-site keys that must be renamed TOGETHER: a contract's method declaration and every
     // implementation of it. Each member maps to the whole sorted group; singletons are absent, so a
     // symbol in no group costs the query paths one failed lookup. Read only by referencesAt /
@@ -1384,7 +1397,7 @@ private:
         ~RefUnitScope() { e->_refUnit = prev; }
     };
     const PosEntry* posAt(const CompilationUnit* unit, int line, int col) const;  // smallest span at cursor
-    void fillDeclSignature(ASTNode* node, DefSite& d);   // a callable's declaration as written (DefSite::signature)
+    void fillDeclSignature(ASTNode* node, DefSite& d);   // a declaration's head as written (DefSite::signature)
     void addDefSite(const std::string& key, SymKind kind, const CompilationUnit* unit,
                     ASTNode* declNode, const SharedIdentifier& nameId,
                     const std::string& display, const std::string& container,
@@ -2948,7 +2961,6 @@ private:
                                  const std::string& what, int line);
     bool methodTrackCaller(ClassMethodDeclarationNode* md, const std::string& cName);   // KR-179, every member kind
     MethodInfo enumMethodInfo(ClassMethodDeclarationNode* md, const std::string& tkey, const std::string& contract);
-    std::vector<std::string> templateInterfaces(const std::string& key, const ClassInfo& ci);   // a template's, as declared
     std::vector<std::string> instanceInterfaces(const ClassInfo& ci, const std::string& mangled,
                                                 const std::vector<std::string>& params,
                                                 const std::vector<SharedIdentifier>& concrete);
@@ -3566,7 +3578,9 @@ private:
     ConfSig contractSigOf(InterfaceInfo& ii, const InterfaceMethod& m);
     ConfSig implSigOf(ClassInfo& tci, ClassInfo* owner, MethodInfo* mi);
     std::string kamaTypeText(SharedIdentifier t);
-    std::string typePathText(const SharedIdentifier& t);   // a type as the declaration it resolved to (KR-360)
+    // A type as the declaration it resolved to (KR-360). `subst` spells an unqualified, argument-less name as given —
+    // a contract's parameter as the conformance's argument, `This` as the implementing type (KR-482).
+    std::string typePathText(const SharedIdentifier& t, const std::map<std::string, std::string>* subst = nullptr);
     void checkConformanceSignature(ClassInfo& tci, const std::string& contract,
                                    const std::string& tkey, int line);
     void checkConformanceSignatures();   // the `_classes` sweep; enums/intrinsics come via checkImplCompleteness

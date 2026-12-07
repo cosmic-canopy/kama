@@ -1,6 +1,6 @@
 4:9 std unresolved
 4:14 collections unresolved
-4:27 ConstView ref:generic-type
+4:27 ConstView ref:view
 5:5 contract -
 5:14 Shape decl:contract
 5:24 value -
@@ -14,7 +14,7 @@
 6:99 area decl:method
 6:120 s ref:field
 6:129 s ref:field
-8:9 f decl:generic-fn
+8:9 f decl:function
 8:11 T decl:type-param
 8:14 Shape ref:contract
 8:22 Copyable ref:contract
@@ -28,10 +28,10 @@
 8:73 T ref:type-param
 8:84 y ref:local
 8:86 area ref:method
-9:9 h decl:generic-fn
+9:9 h decl:function
 9:11 T decl:type-param
 9:14 Shape ref:contract
-9:21 ConstView ref:generic-type
+9:21 ConstView ref:view
 9:31 T ref:type-param
 9:34 xs decl:param
 9:46 t decl:local
@@ -44,7 +44,7 @@
 9:85 area ref:method
 9:102 t ref:local
 10:5 value -
-10:11 Bag decl:generic-type
+10:11 Bag decl:value
 10:15 T decl:type-param
 10:18 Shape ref:contract
 10:40 N decl:comptime-param
@@ -58,7 +58,7 @@
 12:66 k ref:local
 13:20 size decl:method
 13:43 T ref:type-param
-15:9 tally decl:generic-fn
+15:9 tally decl:function
 15:32 M decl:comptime-param
 15:43 a decl:local
 15:47 M ref:comptime-param
@@ -69,11 +69,11 @@
 17:21 q decl:local
 17:25 Sq ref:value
 17:28 make ref:ctor
-17:55 f ref:generic-fn
+17:55 f ref:function
 17:57 x ref:param
 17:60 q ref:local
 21:5 value -
-21:11 Rack decl:generic-type
+21:11 Rack decl:value
 21:16 T decl:type-param
 21:19 Shape ref:contract
 21:41 N decl:comptime-param

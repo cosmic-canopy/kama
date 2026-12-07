@@ -58,7 +58,7 @@
 39:49 y ref:field
 40:27 origin decl:method
 45:5 value -
-45:11 Box decl:generic-type
+45:11 Box decl:value
 45:15 T decl:type-param
 46:11 T ref:type-param
 46:13 v decl:field
@@ -115,14 +115,14 @@
 63:43 r decl:local
 63:47 r ref:local
 63:55 Empty ref:enum-member
-65:4 Box ref:generic-type
+65:4 Box ref:value
 65:15 bi decl:local
-65:20 Box ref:generic-type
+65:20 Box ref:value
 65:33 of ref:ctor
 65:36 v ref:param
-66:4 Box ref:generic-type
+66:4 Box ref:value
 66:15 bb decl:local
-66:20 Box ref:generic-type
+66:20 Box ref:value
 66:32 of ref:ctor
 66:35 v ref:param
 67:10 g decl:local
