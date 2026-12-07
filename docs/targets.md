@@ -1247,6 +1247,13 @@ spelling puts it (`assets` → `/assets`), which is where emcc put it when run f
 As raw `ldflags` these resolved against wherever the build was started, so they built from the manifest's
 own directory only.
 
+kama packs **`preloadFiles`** (and the web's `assets`) itself. It runs emscripten's own file packager, found
+through `em-config EMSCRIPTEN_ROOT`, from the output's folder, so the page names its data file `<name>.data`,
+which is the name it fetches it by. emcc names the file by the path `-o` gave it, so a release carried the
+folders it was built in, a user name among them. A `--preload-file` in `ldflags` is refused, naming
+`preloadFiles`. As with emcc, preloading cannot be combined with `MINIMAL_RUNTIME`, `NODERAWFS` or
+`MODULARIZE=instance`.
+
 A **`select.TARGET` entry takes all five keys**, so one wasm configuration can carry its own page, assets and
 glue. Its lists follow the project's, as its `ldflags` do; it has the last word on `shellFile` and on an
 `emSettings` scalar, and an `emSettings` list unions with the project's.

@@ -46,7 +46,6 @@ table's length is the regression signal, and a session starts by fixing what it 
 | id | defect | size | detail |
 |---|---|---|---|
 | KR-466 | **A bundled install's host build on Linux may not run on an older CPU of its own arch** — the install's `zig cc` is handed no `-target` for a host build, and zig untold builds for the machine it runs on: measured on a Mac (an M4's BF16 and FRINT, where Apple's clang builds for every Apple Silicon Mac), fixed there in `0.9.1059`, and on Windows (a Zen 5's AVX-512, 142 `zmm` instructions in a loop), fixed there in `0.9.1064`; Linux takes the same path, unmeasured, and there the triple also moves the glibc floor | S | [§5](ROADMAP_DETAIL.md#s5-zig-native-cpu) |
-| KR-479 | *Claimed: Windows box, 2026-12-06; brief written, awaiting rulings.* **A web build's JS names its preloaded data file by the path `-o` gave, so a release carries the build machine's folders** — `-o C:/Users/<user>/…/x.js` writes `datafile_C:/Users/<user>/…/x.data` into `x.js`, and a relative `-o` writes its folders; the page fetches the file by its name alone, so it runs, but its bytes depend on where it was built (measured `0.9.1076`) | S | [§5](ROADMAP_DETAIL.md#s5-web-datafile-path) |
 
 ## NOW — the next features, in build order
 

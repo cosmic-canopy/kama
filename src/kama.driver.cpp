@@ -738,6 +738,38 @@ static std::string resolvedProgram(const std::string& cmd)
     return "";
 }
 
+// emscripten's file packager, which kama runs itself for `preloadFiles` (KR-479), when `compiler` is emcc. Found the
+// way emscripten tells another tool where it lives, `em-config EMSCRIPTEN_ROOT`, asked of the em-config beside that
+// emcc. "" with `why` empty when the compiler is not emcc (`--cc "echo emcc"`); "" with `why` said when it is and its
+// packager cannot be found.
+std::string runCmdCapture(const std::string& cmd, int* exitCode = nullptr, bool binary = false);   // defined below, with the other spawns
+static std::string emFilePackager(const std::string& compiler, std::string& why)
+{
+    std::string prog = !compiler.empty() && compiler[0] == '"' ? compiler.substr(1, compiler.find('"', 1) - 1)
+                                                                : compiler.substr(0, compiler.find(' '));
+    const std::string path = prog.find_first_of("/\\") != std::string::npos ? prog : resolvedProgram(prog);
+    std::string name = baseName(path.empty() ? prog : path);
+    for (char& c : name) c = (char)tolower((unsigned char)c);
+    if (name.compare(0, 4, "emcc") != 0 || (name.size() > 4 && name[4] != '.') || path.empty() || !fileExists(path))
+        return "";
+    const std::string emConfig = dirName(path) + "/em-config" + name.substr(4);   // the same launcher: `.exe`, `.bat` or none
+    int rc = -1;
+    std::string root = fileExists(emConfig) ? runCmdCapture("\"" + emConfig + "\" EMSCRIPTEN_ROOT", &rc) : std::string();
+    for (char& c : root) if (c == '\\') c = '/';
+    if (rc != 0 || root.empty()) {
+        why = "`" + emConfig + " EMSCRIPTEN_ROOT` did not name emscripten's folder";
+        return "";
+    }
+#ifdef _WIN32
+    for (const char* ext : { ".exe", ".bat" })
+#else
+    for (const char* ext : { "" })
+#endif
+        if (fileExists(root + "/tools/file_packager" + ext)) return root + "/tools/file_packager" + ext;
+    why = "emscripten at " + root + " has no tools/file_packager";
+    return "";
+}
+
 // The archiver for a static library whose target spec names none: the host's `ar`, unless it cannot write the
 // target's objects. Apple's `ar` keeps only Mach-O members and DROPS every other one, saying nothing but a ranlib
 // warning, so on a Mac a bare-metal archive of a program importing std came out holding no code at all (measured on
@@ -793,8 +825,6 @@ std::string deriveCxxDriver(const std::string& cc)
 // the four (measured: Apple clang 21, Ubuntu clang 18, gcc 13.3, emcc 3.x/clang 23, zig 0.16), and needs no
 // change of directory, which would break a relative `--cc ./mycc`.
 enum class CcFamily { Clang, Gcc, Unknown };
-
-std::string runCmdCapture(const std::string& cmd, int* exitCode = nullptr, bool binary = false);   // defined below, with the other spawns
 
 // The compiler's answer to `-v`, asked once per distinct `cc` string. Two readers: `ccFamily` below, and the
 // object cache, which keys every stamp on it so a toolchain upgrade misses. Empty when the driver could not
@@ -19293,6 +19323,9 @@ static int kamaMain(int argc, char** argv)
         // kama's own settings go in first and declare their own kind (list or scalar). The manifest's
         // merge over them: a LIST unions, a SCALAR is last-wins with the project winning. So a project
         // adds `ccall` to the exported methods rather than replacing the two the stdlib's glue needs.
+        // kama's own packing of `preloadFiles` (KR-479, below): the packager, its command, the data file and the script it
+        // writes, and the `--pre-js` the link takes from them.
+        std::string packager, packCmd, preloadData, preloadScript, preloadPreJs, preloadPost;
         if (wasm && !stopsAtObject) {
             std::vector<EmSetting> em;
             auto setScalar = [&](const std::string& k, const std::string& v) {
@@ -19359,6 +19392,120 @@ static int kamaMain(int argc, char** argv)
             // override that a manifest key could beat would be a knob that silently loses.
             if (const char* pool = getenv("KAMA_PTHREAD_POOL"))
                 if (*pool && needsPthread) setScalar("PTHREAD_POOL_SIZE", pool);
+            // ---- `preloadFiles`, packed by kama itself (KR-479). emcc's file packager names the data file in the JS by
+            // the path the link's `-o` gave it, three times (the run dependency, `PACKAGE_NAME`, the preload cache's key),
+            // while the page fetches it by its name alone: a release carried its builder's folders, a user name among
+            // them, and its bytes changed with the folder it was built in. Run from the output's own folder, the packager
+            // records the name the page fetches. It is emscripten's own `tools/file_packager`, given what emcc gives it
+            // (`package_files`, tools/link.py), and its script goes first among the `--pre-js`, with emcc's ASSERTIONS
+            // check around the rest (`add_files_pre_js`, tools/js_manipulation.py); tools/check-web-preload.sh holds the
+            // result to emcc's own. A compiler that is not emcc (`--cc "echo emcc"`) is handed `--preload-file` as before.
+            for (const FlagArg& f : g_target.ldflags)
+                if (f.text == "--preload-file" || f.text.compare(0, 15, "--preload-file=") == 0) {
+                    fprintf(stderr, "kama: %s passes `--preload-file` in its `ldflags` — name the file in `preloadFiles`,\n"
+                                    "      which kama packs itself, so the page does not record the folder it was built in\n",
+                            f.owner.empty() ? "the project" : ("dependency `" + f.owner + "`").c_str());
+                    return 1;
+                }
+            std::string packWhy;
+            if (!g_preloadFiles.empty()) packager = emFilePackager(compiler, packWhy);
+            if (!packWhy.empty()) { fprintf(stderr, "kama: cannot pack `preloadFiles`: %s\n", packWhy.c_str()); return 1; }
+            if (!packager.empty()) {
+                // A setting as emcc will see it: the merged `emSettings`, then a raw `-s` in `ldflags`, later on the line.
+                auto setting = [&](const std::string& key, std::string& value) {
+                    bool set = false;
+                    for (const auto& e : em) if (e.key == key) {
+                        value = e.value.isList ? std::string() : e.value.scalar;
+                        if (e.value.isList) for (const std::string& v : e.value.list) value += (value.empty() ? "" : ",") + v;
+                        set = true;
+                    }
+                    const auto& fl = g_target.ldflags;
+                    for (size_t i = 0; i < fl.size(); ++i) {
+                        std::string s = fl[i].text;
+                        if (s == "-s" && i + 1 < fl.size()) s = "-s" + fl[++i].text;
+                        if (s.compare(0, 2 + key.size(), "-s" + key) != 0) continue;
+                        const std::string rest = s.substr(2 + key.size());
+                        if (rest.empty())        { value = "1"; set = true; }
+                        else if (rest[0] == '=') { value = rest.substr(1); set = true; }
+                    }
+                    return set;
+                };
+                auto hasFlag = [&](const char* flag) {
+                    for (const FlagArg& f : g_target.ldflags) if (f.text == flag) return true;
+                    return false;
+                };
+                // What emcc refuses beside `--preload-file`, which it no longer sees.
+                std::string v;
+                const char* refused = setting("MINIMAL_RUNTIME", v) && v != "0" ? "MINIMAL_RUNTIME"
+                                    : setting("NODERAWFS", v) && v != "0"       ? "NODERAWFS"
+                                    : setting("MODULARIZE", v) && v == "instance" ? "MODULARIZE=instance" : nullptr;
+                if (refused) {
+                    fprintf(stderr, "kama: `preloadFiles` cannot be used with emscripten's `%s`, as emcc refuses "
+                                    "`--preload-file` with it\n", refused);
+                    return 1;
+                }
+                const std::string dest = runShares ? runOut : outPath;   // where the link's product lands (`linkDest`)
+                const std::string stem = baseName(stripExtension(dest));
+                preloadData = dirName(dest) + "/" + stem + ".data";
+                // Absolute: the packager writes it from the output's folder, and a relative `-o` named `out/…` from here.
+                const std::string& script = preloadScript = absolutePath(genDir) + "/" + stem + ".preload.js";
+                genFiles.push_back(script);
+                // The packager runs in the output's folder, so a source is spelled from here, with emFileArg's `@` escape.
+                std::string cwd = absolutePath(".");
+                for (size_t p = 0; (p = cwd.find('@', p)) != std::string::npos; p += 2) cwd.insert(p, 1, '@');
+                std::ostringstream pk;
+#ifdef _WIN32
+                pk << "cd /d ";
+#else
+                pk << "cd ";
+#endif
+                pk << shellArg(dirName(dest)) << " && \"" << packager << "\" " << shellArg(stem + ".data") << " --from-emcc --preload";
+                for (const CSourceRef& f : g_preloadFiles)
+                    pk << " " << shellArg(isAbsolutePath(f.path) ? f.path : cwd + "/" + f.path);
+                for (size_t i = 0; i + 1 < g_target.ldflags.size(); ++i)
+                    if (g_target.ldflags[i].text == "--exclude-file") pk << " --exclude " << shellArg(g_target.ldflags[i + 1].text);
+                if (hasFlag("--use-preload-cache"))   pk << " --use-preload-cache";
+                if (setting("LZ4", v) && v != "0")    pk << " --lz4";
+                if (hasFlag("--use-preload-plugins")) pk << " --use-preload-plugins";
+                if (setting("ENVIRONMENT", v) && !v.empty() && v.find("node") == std::string::npos) pk << " --no-node";
+                pk << " " << shellArg("--js-output=" + script);
+                packCmd = pk.str();
+                preloadPreJs = "--pre-js \"" + script + "\" ";
+                // What emcc sets for a preload, whatever the manifest says: the file system, and `preRun` among the
+                // module's inputs when a project narrowed them.
+                setScalar("FORCE_FILESYSTEM", "1");
+                for (auto& e : em)
+                    if (e.key == "INCOMING_MODULE_JS_API" && e.value.isList
+                        && std::find(e.value.list.begin(), e.value.list.end(), "preRun") == e.value.list.end())
+                        e.value.list.push_back("preRun");
+                // emcc's check that a later `--pre-js` kept the packed files' `preRun` tasks, where ASSERTIONS is on: by
+                // default in a debug build (`-O0`), and as a project sets it.
+                if (setting("ASSERTIONS", v) ? v != "0" : !release) {
+                    const std::string pre = genDir + "/" + stem + ".preload-pre.js";
+                    preloadPost = genDir + "/" + stem + ".preload-post.js";
+                    const std::pair<std::string, const char*> checks[] = {
+                        { pre,
+                          "\n    // All the pre-js content up to here must remain later on, we need to run\n    // it.\n"
+                          "    if ((typeof ENVIRONMENT_IS_WASM_WORKER !== 'undefined' && ENVIRONMENT_IS_WASM_WORKER) || "
+                          "(typeof ENVIRONMENT_IS_PTHREAD !== 'undefined' && ENVIRONMENT_IS_PTHREAD) || "
+                          "(typeof ENVIRONMENT_IS_AUDIO_WORKLET !== 'undefined' && ENVIRONMENT_IS_AUDIO_WORKLET)) "
+                          "Module['preRun'] = [];\n    var necessaryPreJSTasks = Module['preRun'].slice();\n  " },
+                        { preloadPost,
+                          "\n    if (!Module['preRun']) throw 'Module.preRun should exist because file support used it; did a "
+                          "pre-js delete it?';\n    necessaryPreJSTasks.forEach((task) => {\n      if (Module['preRun']."
+                          "indexOf(task) < 0) throw 'All preRun tasks that exist before user pre-js code should remain "
+                          "after; did you replace Module or modify Module.preRun?';\n    });\n  " },
+                    };
+                    for (const auto& c : checks) {
+                        genFiles.push_back(c.first);
+                        FILE* f = fopen(osp(c.first).c_str(), "wb");
+                        if (!f) { fprintf(stderr, "kama: cannot write %s\n", c.first.c_str()); return 1; }
+                        fwrite(c.second, 1, strlen(c.second), f);
+                        fclose(f);
+                    }
+                    preloadPreJs += "--pre-js \"" + pre + "\" ";
+                }
+            }
             for (const auto& e : em) link << emSettingArg(e.key, e.value) << " ";
             // A plain append list — emcc accumulates these, so there is no collision to resolve. Deduped
             // by resolved path: the root and a dependency naming the same file would otherwise define
@@ -19378,6 +19525,7 @@ static int kamaMain(int argc, char** argv)
             const std::string shell = !g_shellFile.empty() ? g_shellFile
                                     : !runDir.empty() ? runDir + "/page.html" : std::string();
             if (!shell.empty())       link << "--shell-file \"" << shell << "\" ";
+            link << preloadPreJs;   // the packed files' script first among the `--pre-js`, as emcc puts it
             if (!runDir.empty())   link << "--pre-js \"" << runDir << "/pre.js\" ";   // a `kama run` build alone
             // KR-289: a release runs Closure over the JS unless the root says `"release": { "closure": false }`. Measured
             // on examples/webgpu (0.9.965, emscripten 6.0.13): the JS from 15,461 to 8,707 bytes of brotli, the whole
@@ -19385,10 +19533,12 @@ static int kamaMain(int argc, char** argv)
             // external, so kama's own JS quotes the ones that cross a boundary (src/webrun/pre.js's report keys).
             if (release && g_target.closure != 0) link << "--closure=1 ";
             for (const CSourceRef& f : g_embedFiles)   link << "--embed-file \"" << f.path << "\" ";
-            for (const CSourceRef& f : g_preloadFiles) link << "--preload-file \"" << f.path << "\" ";
+            if (packager.empty())
+                for (const CSourceRef& f : g_preloadFiles) link << "--preload-file \"" << f.path << "\" ";
         }
         // The target's own link flags from kama.json, last so they can override anything above.
         if (!stopsAtObject) for (const auto& f : g_target.ldflags) link << shellArg(f.text) << " ";
+        if (!preloadPost.empty()) link << "--pre-js \"" << preloadPost << "\" ";   // emcc's check, after every other pre-js
 
         // ---- How many C compiles may run at once.
         //
@@ -19596,7 +19746,15 @@ static int kamaMain(int argc, char** argv)
             return r;
         };
         std::string failedTool = compiler;   // what a nonzero `rc` below is reported against
-        if (perTU) {
+        // kama packs `preloadFiles` (KR-479) before the command that links its script in. The script ends with the
+        // newline the packager's standard output ends with, which is what emcc links: `--js-output` leaves it off.
+        auto pack = [&]() {
+            const int r = runCmd(packCmd);
+            if (r == 0) if (FILE* f = fopen(osp(preloadScript).c_str(), "ab")) { fputc('\n', f); fclose(f); }
+            return r;
+        };
+        if (!packCmd.empty() && (rc = pack()) != 0) failedTool = packager;
+        else if (perTU) {
             std::vector<std::string> objs;
             std::vector<const CcInput*> all;
             for (auto& in : ccInputs) all.push_back(&in);
@@ -19693,6 +19851,7 @@ static int kamaMain(int argc, char** argv)
             if (ran.empty()) fprintf(stderr, "kama: %s failed (exit %d)\n", failedTool.c_str(), rc);
             else             fprintf(stderr, "kama: %s (%s) failed (exit %d)\n", failedTool.c_str(), ran.c_str(), rc);
             if (linkOut != linkDest) remove(osp(linkOut).c_str());
+            if (!preloadData.empty()) remove(osp(preloadData).c_str());
             return rc;
         }
         if (linkOut != linkDest) {
