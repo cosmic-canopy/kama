@@ -8993,6 +8993,39 @@ They come out at the second compiler release from `0.9.1075` on. The work is `sy
 `extension.js` and the tracker's `nm` branch, the fallback's grep in `check-extension-names`, and an extension
 version bump.
 
+<a id="s10-cc-family-gate"></a>
+
+### A manifest flag gated on the C compiler's family (KR-483)
+
+**Found 2026-12-07, measured at `0.9.1082`** with clang 23.1.3 and gcc 16.2.0 (msys2 UCRT64). A project guards its
+stack frames at 32 KiB, as a game engine on kama does. Each spelling, compiling a 40,000-byte frame:
+
+| spelling | clang | gcc |
+|---|---|---|
+| `-Wframe-larger-than=32768 -Werror=frame-larger-than` | the guard: `stack frame size (40008) exceeds limit` | refused on every unit: `'-Werror=frame-larger-than': no option '-Wframe-larger-than'` |
+| `-Werror=frame-larger-than=32768` | `unknown warning option`, dropped: exit 0, no guard | the guard |
+| `-Wframe-larger-than=32768 -Werror=frame-larger-than=` | the guard | `missing argument to '-Wframe-larger-than='` |
+
+Through `kama.json`'s `cflags`, the first spelling builds with clang and stops at the first unit under `--cc gcc`. A
+native Linux build uses `cc`, which is gcc on most distributions (targets.md), so such a project builds nowhere there.
+The second spelling turns the guard off on clang without an error. kama already asks the compiler its family
+(`ccFamily`, for its own warning promotions). But a flag's gate, `{ "flag": …, "compileFor": [...] }`, names only target
+facts (`ARCH_`, `OS_`, `ABI_`, `HOSTED`, …), and a dependency cannot know its consumer's toolchain.
+
+What others do, to be read from primary sources in the brief:
+- CMake gates a flag on `$<C_COMPILER_ID:GNU>`.
+- Bazel `select()`s on the compiler's config setting (clang, gcc, msvc-cl).
+- Meson asks `cc.get_id()`, and `cc.get_supported_arguments()` keeps only the flags the compiler accepts.
+- Rust's `cc` crate has `is_like_clang()`/`is_like_gnu()` and `flag_if_supported`.
+
+Candidates for the brief:
+- A compiler-family fact a flag's gate can name (`CC_CLANG`, `CC_GCC`), judged from kama's own `ccFamily` answer. The
+  brief also settles whether `@compileFor` in code may name it.
+- A stack-frame limit kama spells itself per family, as a manifest key: one portable form of the one flag found to
+  differ so far.
+- A keep-if-supported flag form, as Meson has. It would have to refuse rather than drop, because a silent drop is what
+  turns clang's guard off.
+
 <a id="s10-query-contracts"></a>
 
 ### What `kama query` says about a type's contracts and type parameters (KR-482)
