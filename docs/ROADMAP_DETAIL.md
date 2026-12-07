@@ -771,6 +771,24 @@ method `downgrade`".
   be `!PTR64` (which a 16-bit target would fall into); a gate naming one on an unmodelled arch is refused naming the
   triple. Rust's `target_pointer_width`/`target_endian`, D's `LittleEndian`/`BigEndian`.
 
+**Where the build lands (read at `0.9.1086`, 2026-12-07; re-read before building).** Both rows are in the code that
+`0.9.1083` (derived facts set only by what derives them) and `0.9.1084` (the `CC_` family gate) changed last.
+- **KR-385's facts** derive in `derivedTargetFlags` (`src/kama.driver.cpp`), beside `SIMD128` and `DARWIN`, from what
+  `CEmitter::targetLayoutModel` (`src/kama.cemit.cpp`) already knows per arch. An unmodelled arch derives neither family,
+  so a gate naming one is refused there, naming the triple.
+- **The derived names are listed twice:** `kamaIsBuildConfigFlag` (`src/kama.cemit.cpp`) and the inline list in
+  `coverGates` (`src/kama.driver.cpp`), which picks the literals that vary by target. Adding five names to both repeats
+  the bug class. The build should fold them into one predicate that both read. `derivedFactSetter` answers "the
+  target" for these names already, so `--define PTR64`, a `select` value, `inherits` and a target named `PTR64` are
+  refused through `0.9.1083`'s path with no new code. Each needs a fixture proving it.
+- **KR-384's `implies`** is one more key in `flagsObject` (the closed key set since `0.9.941`). It needs:
+  - expansion to a fixed point before gates are judged;
+  - a cycle, an unknown name or a derived fact named there refused;
+  - an implied flag turned off by hand refused, naming the flag that implies it;
+  - `coverGates` skipping a configuration the implications rule out.
+- **Docs:** SPEC *reserved namespaces*, `docs/targets.md`'s list of derived facts and `docs/packages.md`'s `flags`
+  entry, each negative claim with its `xfail:` marker.
+
 <a id="s2-reach-properties"></a>
 
 ### Declared reachability properties (KR-79)
