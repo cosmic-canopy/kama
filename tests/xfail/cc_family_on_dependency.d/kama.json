@@ -1,0 +1,5 @@
+{
+  "name": "ccondep", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama",
+  "dependencies": { "dep": { "path": "./vendor/dep", "compileFor": ["CC_GCC"] } },
+  "modules": { ".": { "visibility": "internal" } }
+}

@@ -51773,6 +51773,11 @@ bool kamaIsTripleNamespacedFlag(const std::string& n)
         || n.compare(0, 4, "ABI_")  == 0;
 }
 
+bool kamaIsCcFamilyFlag(const std::string& n)
+{
+    return n.compare(0, 3, "CC_") == 0;
+}
+
 bool kamaIsBuildConfigFlag(const std::string& n)
 {
     // SIMD128, CHILD_PROCESSES, FILE_WATCH and DARWIN join these rather than the namespaced prefixes: each is derived from
@@ -51781,7 +51786,8 @@ bool kamaIsBuildConfigFlag(const std::string& n)
     if (n == "DEBUG" || n == "RELEASE" || n == "HOSTED" || n == "NOHEAP" || n == "SIMD128" || n == "CHILD_PROCESSES"
         || n == "FILE_WATCH" || n == "DARWIN")
         return true;
-    return kamaIsTripleNamespacedFlag(n);
+    // The C compiler's family (KR-483) is kama's too: derived from the driver, never declared or defined.
+    return kamaIsTripleNamespacedFlag(n) || kamaIsCcFamilyFlag(n);
 }
 
 // The nearest `candidates` entry to `name` within a small edit distance, or "" — rendered ready to drop
@@ -51846,6 +51852,14 @@ bool kamaGateLitActive(const std::string& name, bool neg,
                        bool strict,
                        const std::function<void(const std::string&)>& report)
 {
+    // The C compiler's family is a fact of the command a flag lands on, so only a flag entry may test it, and the
+    // driver judges that one when the command is assembled (KR-483): every gate that reaches here is another kind.
+    if (kamaIsCcFamilyFlag(name)) {
+        report("`" + name + "` names the C compiler's family, which only a `cflags`, `cxxflags`, `objcflags` or `ldflags` "
+               "entry may test: kama code, and what a build compiles and links, mean the same under either family, and "
+               "C that differs by family tests `__clang__` or `__GNUC__` itself");
+        return false;
+    }
     if (kamaIsTripleNamespacedFlag(name)) {
         if (!knownTriple.count(name))
             report("no target kama knows has `" + name + "`" + kamaNearestFlag(name, knownTriple) +

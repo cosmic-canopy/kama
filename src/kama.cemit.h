@@ -864,6 +864,11 @@ bool kamaIsBuildConfigFlag(const std::string& name);
 // knows, while DEBUG/RELEASE/HOSTED/NOHEAP/SIMD128/CHILD_PROCESSES/FILE_WATCH/DARWIN are always available. Defined in kama.cemit.cpp.
 bool kamaIsTripleNamespacedFlag(const std::string& name);
 
+// The `CC_` namespace: the C compiler's family (`CC_CLANG`, `CC_GCC`; KR-483). Reserved like the triple components,
+// and testable only by a manifest flag entry's `compileFor`, which the driver judges per command; every other gate
+// refuses it by name. Defined in kama.cemit.cpp.
+bool kamaIsCcFamilyFlag(const std::string& name);
+
 // Does a `@compileFor(...)` attribute list hold for this flag set? The whole gate rule — bare `FLAG`,
 // `!FLAG`, comma = AND, validation of every name — in one place, because it has two callers
 // on two diagnostic channels: the emitter gating a DECLARATION (CEmitter::compileForActive), and the

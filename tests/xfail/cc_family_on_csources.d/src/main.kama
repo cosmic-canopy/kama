@@ -1,0 +1,2 @@
+// A C source gated on the compiler's family: the C tests `__GNUC__` itself instead (KR-483).
+fn uint8 main() { return 0; }

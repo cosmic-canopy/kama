@@ -1,0 +1,10 @@
+// A build flag gated on the C compiler's family (KR-483): `CC_CLANG` and `CC_GCC` on `cflags` entries, judged against
+// the driver that compiles each unit. The C checks the macro each gate passed against its own compiler's.
+extern "family.h";
+extern fn int32 kama_test_family();
+
+unsafe fn int32 family() { return kama_test_family(); }
+
+fn uint8 main() {
+    return cast<uint8>(family());   // 42
+}

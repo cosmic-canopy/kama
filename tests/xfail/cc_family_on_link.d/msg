@@ -1,0 +1,1 @@
+`CC_CLANG` names the C compiler's family, which only a `cflags`, `cxxflags`, `objcflags` or `ldflags` entry may test

@@ -1115,7 +1115,7 @@ A `csources` or `cincludes` entry can be an object carrying a gate:
 ```
 
 `compileFor` holds exactly the literals `@compileFor(...)` takes — flag names and `!FLAG`, all of which
-must hold — and is judged by the same rule, over the same flags: the derived `ARCH_`/`OS_`/`ABI_`/`HOSTED`/`SIMD128`/`CHILD_PROCESSES`/`FILE_WATCH`
+must hold — and is judged by the same rule, over the same flags: the derived `ARCH_`/`OS_`/`ABI_`/`HOSTED`/`SIMD128`/`CHILD_PROCESSES`/`FILE_WATCH`/`DARWIN`
 facts, `DEBUG`/`RELEASE`, a declared `select` value, a `flags` entry. So gate on the fact, never on how
 the build was spelled: `OS_MACOS` holds for a `HOST` build on a Mac, for `--target MACOS` and for a bare
 `aarch64-macos-none`, while a `select.TARGET.MACOS` arm would match only the second. That is also why a
@@ -1158,6 +1158,35 @@ That is how a platform layer says what macOS alone needs: a Homebrew library dir
 `select.TARGET` arm cannot say it, because it matches how the build was spelled, and a plain build on a Mac
 spells no target. A gated-out argument leaves the line, the rest keep the order they were written in, and an
 entry stays one argument (`-Wl,-framework,Cocoa`, not `-framework` and `Cocoa`, so one gate covers it).
+
+**A build-flag entry alone may also gate on the C compiler's family**, `CC_CLANG` or `CC_GCC` (`0.9.1084`), for a <!-- test: flag_cc_family -->
+flag the two families spell differently. The stack-frame guard is the common one: clang wants
+`-Wframe-larger-than=N -Werror=frame-larger-than`, which gcc refuses by name, so every gcc build stopped at its first
+unit; gcc's `-Werror=frame-larger-than=N` is one clang warns it does not know and drops, so the guard was off with no
+error. No single spelling serves both, so a project writes each:
+
+```json
+"cflags": [
+  "-Wframe-larger-than=32768",
+  { "flag": "-Werror=frame-larger-than",       "compileFor": ["CC_CLANG"] },
+  { "flag": "-Werror=frame-larger-than=32768", "compileFor": ["CC_GCC"] }
+]
+```
+
+- **Families, not vendors.** `CC_CLANG` is clang, Apple's clang, emcc and `zig cc`; `CC_GCC` is gcc and its cross and
+  mingw builds. kama reads the family from the driver's `-v` in the C locale (a translated gcc says `gcc-Version`).
+- **Judged per command, against the driver that runs it.** A `cflags` entry reaches kama's C and a C unit through `cc`,
+  and a C++ unit through the C++ driver; `cxxflags` the C++ driver; `objcflags` a `.m` through `cc` and a `.mm` through
+  the C++ driver; `ldflags` the link's driver, which is the C++ driver when C++ links. Under `--cc clang --cxx g++` one
+  entry can hold for one unit and not the next, which is the point: each command gets its own driver's spelling. A
+  build with no family gate asks no compiler anything for it.
+- **A family gate on a driver kama cannot tell refuses the build**, naming the driver and the entry (`tcc`, a wrapper
+  with no `-v`). Negated too: `!CC_GCC` there is still a guess, and a guessed guard is off without a word.
+- **Nowhere else.** `CC_` is reserved like `OS_`, and a `@compileFor`, a `csources`, `cincludes` or `link` entry, a <!-- xfail: cc_family_in_compilefor, cc_family_on_csources, cc_family_on_link, cc_family_on_dependency, cc_family_declared, cc_family_unknown, cc_family_both -->
+  dependency edge, `flags`, a `select` value, a target name and `--define` all refuse it by name. kama code means
+  the same whichever compiler builds it (`check`, `query` and the language server run with none), and C that must
+  differ by family tests `__clang__` or `__GNUC__` itself. A version (`CC_CLANG >= 16`) is not a fact a gate can
+  name: an older compiler fails naming the flag it lacks, and the project picks its floor.
 
 ### `cincludes` — a package's include tree
 

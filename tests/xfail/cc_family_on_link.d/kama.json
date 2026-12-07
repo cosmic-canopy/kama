@@ -1,0 +1,2 @@
+{ "name": "cconlink", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "modules": { ".": { "visibility": "internal" } },
+  "link": [{ "name": "m", "compileFor": ["CC_CLANG"] }] }

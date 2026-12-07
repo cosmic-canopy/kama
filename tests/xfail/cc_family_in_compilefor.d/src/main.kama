@@ -1,0 +1,4 @@
+// The C compiler's family is a fact of a C command, so kama code cannot test it: kama means the same under either
+// family, and `check`, `query` and the language server run with no C compiler at all (KR-483).
+@compileFor(CC_CLANG) fn uint8 viaClang() { return 1; }
+fn uint8 main() { return 0; }

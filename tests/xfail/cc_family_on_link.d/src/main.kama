@@ -1,0 +1,2 @@
+// A library linked by the compiler's family: what a build links means the same under either family (KR-483).
+fn uint8 main() { return 0; }

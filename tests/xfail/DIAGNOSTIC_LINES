@@ -209,6 +209,13 @@ cast_const_oob_unsigned	cast_const_oob_unsigned.kama:3:14 cast_const_oob_unsigne
 cast_enum_rejected	cast_enum_rejected.kama:16:14
 cast_to_contract	cast_to_contract.kama:19:34
 cast_to_struct	cast_to_struct.kama:14:13
+cc_family_both	-
+cc_family_declared	-
+cc_family_in_compilefor	main.kama:3:0
+cc_family_on_csources	-
+cc_family_on_dependency	-
+cc_family_on_link	-
+cc_family_unknown	-
 cchar_adapter_target	cchar_adapter_target.kama:3:0
 cchar_bare_local	cchar_bare_local.kama:2:18
 cchar_elem_read	cchar_elem_read.kama:2:99

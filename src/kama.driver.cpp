@@ -835,21 +835,36 @@ const std::string& ccIdentity(const std::string& cc)
     std::map<std::string, std::string>::iterator it = cache.find(cc);
     if (it != cache.end()) return it->second;
     int rc = 0;
-    std::string out = runCmdCapture(cc + " -v 2>&1", &rc);
+    // In the C locale (KR-483): gcc prints its version line through gettext, so a gcc built with translations
+    // says `gcc-Version` under German, `gcc versión` under Spanish, `gcc バージョン` under Japanese (gcc's po/), and
+    // `ccFamily` would read it as unknown, which refuses a build that gates a flag on the family. clang translates
+    // nothing. Set for this one command only, the way CMake and the go command ask a compiler about itself.
+#ifdef _WIN32
+    const std::string ask = "set \"LC_ALL=C\" && " + cc + " -v 2>&1";
+#else
+    const std::string ask = "LC_ALL=C " + cc + " -v 2>&1";
+#endif
+    std::string out = runCmdCapture(ask, &rc);
     if (rc != 0) out.clear();
     return cache[cc] = out;
 }
 
 CcFamily ccFamily(const std::string& cc)
 {
-    std::string out = ccIdentity(cc);
-    for (size_t i = 0; i < out.size(); ++i) out[i] = (char)tolower((unsigned char)out[i]);
     // A driver that cannot be asked (a missing compiler, a wrapper with no `-v`) is UNKNOWN, and unknown
     // takes the conservative flags below rather than clang's — the failure this row is about is a
     // compiler being handed a spelling it does not have. clang is tested first: `emcc -v` names both.
-    return out.find("clang version") != std::string::npos ? CcFamily::Clang
-         : out.find("gcc version")   != std::string::npos ? CcFamily::Gcc
-         :                                                  CcFamily::Unknown;
+    // Read from the version line alone: `Configured with:` and the `COLLECT_*=` variables carry paths and
+    // vendor strings a build chose, which must not answer for the compiler.
+    bool clang = false, gcc = false;
+    std::istringstream lines(ccIdentity(cc));
+    for (std::string line; std::getline(lines, line); ) {
+        for (char& c : line) c = (char)tolower((unsigned char)c);
+        if (line.compare(0, 16, "configured with:") == 0 || line.find('=') != std::string::npos) continue;
+        clang = clang || line.find("clang version") != std::string::npos;
+        gcc   = gcc   || line.find("gcc version")   != std::string::npos;
+    }
+    return clang ? CcFamily::Clang : gcc ? CcFamily::Gcc : CcFamily::Unknown;
 }
 
 // The `-W` promotions for kama's own C, in the spelling THIS driver has.
@@ -2605,11 +2620,46 @@ static std::string derivedFactSetter(const std::string& name)
 {
     if (name == "DEBUG" || name == "RELEASE") return "`--debug`/`--release` (or `--select BUILD_TYPE=…`)";
     if (name == "NOHEAP")                     return "`--no-heap` or the `no-heap` key";
+    if (kamaIsCcFamilyFlag(name))             return "the C compiler (`--cc`, `--cxx`, or a target's `cc` and `cxx`)";
     return "the target (`--target`)";
 }
 static bool isBuildTypeOwnValue(const std::string& group, const std::string& name)
 {
     return group == "BUILD_TYPE" && (name == "DEBUG" || name == "RELEASE");
+}
+
+// KR-483: a flag entry leaves resolveBuildConfig with its `CC_` literals alone (the rest were judged there), and they are
+// judged here, against the driver that RUNS the command the entry lands on — a `cflags` entry reaches a C unit through
+// `cc` and a C++ unit through the C++ driver, which may be of another family (`--cc clang --cxx g++`). An entry with no
+// family literal holds everywhere and asks no compiler anything, so a build without one runs no extra `-v`.
+static bool flagHoldsFor(const FlagArg& f, const std::string& driver)
+{
+    if (f.gate.empty()) return true;
+    const CcFamily fam = ccFamily(driver);
+    for (const GateLit& l : f.gate) {
+        const bool is = (l.name == "CC_CLANG" && fam == CcFamily::Clang) || (l.name == "CC_GCC" && fam == CcFamily::Gcc);
+        if (is == l.neg) return false;
+    }
+    return true;
+}
+static std::vector<FlagArg> flagsForDriver(const std::vector<FlagArg>& fs, const std::string& driver)
+{
+    std::vector<FlagArg> out;
+    for (const FlagArg& f : fs) if (flagHoldsFor(f, driver)) out.push_back(f);
+    return out;
+}
+// A family gate on a driver kama cannot classify (`tcc`, a wrapper with no `-v`) refuses the build, negated too: `!CC_GCC`
+// on an unknown driver is as much a guess as `CC_CLANG`, and a guess here turns a guard off without a word, the failure
+// KR-483 exists to end. Only a build with such an entry pays (the Linux kernel refuses every unknown compiler). "" if none.
+static std::string familyGateRefusal(const std::vector<FlagArg>& fs, const char* key, const std::string& driver)
+{
+    for (const FlagArg& f : fs)
+        if (!f.gate.empty() && ccFamily(driver) == CcFamily::Unknown)
+            return "kama: the `" + std::string(key) + "` entry '" + f.text + "'"
+                 + (f.owner.empty() ? std::string() : " (declared by dependency `" + f.owner + "`)")
+                 + " is gated on the C compiler's family, and kama cannot tell which family `" + driver + "` is: its `-v`\n"
+                   "      names neither clang nor gcc. Build with a clang or gcc driver (`--cc`/`--cxx`, or a target's `cc`/`cxx`).\n";
+    return "";
 }
 static std::vector<GateLit> gateLiterals(const SharedAttributeList& attrs);   // all three defined with
 static std::string gateContradiction(const std::vector<GateLit>& lits);       // the covering check, below
@@ -6891,7 +6941,8 @@ static bool reservedFlagCheck(const std::string& manifest, const std::set<std::s
 {
     for (const auto& d : declared)
         if (isReservedFlagName(d)) {
-            err = manifest + ": `" + d + "` is a build-configuration name (set by --target/--release) "
+            err = manifest + ": `" + d + "` is a build-configuration name (set by "
+                + (kamaIsBuildConfigFlag(d) ? derivedFactSetter(d) : std::string("--target")) + ") "
                   "and cannot be declared in `flags`";
             return false;
         }
@@ -8265,10 +8316,31 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
                         : list == &g_target.cxxflags ? "cxxflags" : "objcflags";
         std::vector<FlagArg> kept;
         for (FlagArg& f : *list) {
-            bool active = true;
-            if (!judgeGate(f.gate, "`" + std::string(key) + "` entry '" + f.text + "'", universeOfOwner(f.owner), active))
+            // The C compiler's family (KR-483) is a fact of the COMMAND the argument lands on, and which driver runs a
+            // command is known only once the build assembles it: a `cflags` entry reaches a C unit through `cc` and a
+            // C++ unit through the C++ driver. So the family literals are checked here and kept, the rest judged, and
+            // the entry leaves resolve holding its family literals alone (flagsForDriver judges them per command).
+            const std::string here = "`" + std::string(key) + "` entry '" + f.text + "'"
+                                   + (f.owner.empty() ? std::string() : " (declared by dependency `" + f.owner + "`)");
+            std::vector<GateLit> family, rest;
+            for (const GateLit& l : f.gate) (kamaIsCcFamilyFlag(l.name) ? family : rest).push_back(l);
+            for (const GateLit& l : family)
+                if (l.name != "CC_CLANG" && l.name != "CC_GCC") {
+                    err = here + ": no C compiler family is called `" + l.name + "` — kama tells `CC_CLANG` (clang, "
+                          "Apple's clang, emcc, `zig cc`) from `CC_GCC` (gcc and its cross and mingw builds)";
+                    return false;
+                }
+            const std::string never = gateContradiction(family);
+            if (!never.empty()) {
+                err = here + ": `compileFor` " + renderGateLits(f.gate) + " can never be active — " + never
+                    + ". No configuration compiles it, so it is a mistake";
                 return false;
-            if (active) kept.push_back(std::move(f));
+            }
+            bool active = true;
+            if (!judgeGate(rest, here, universeOfOwner(f.owner), active)) return false;
+            if (!active) continue;
+            f.gate = std::move(family);
+            kept.push_back(std::move(f));
         }
         *list = std::move(kept);
     }
@@ -8398,6 +8470,15 @@ static std::string gateContradiction(const std::vector<GateLit>& lits)
                 if (first.empty()) first = l.name;
                 else if (first != l.name)
                     return "`" + first + "` and `" + l.name + "` are two values of one triple component";
+            }
+    }
+    {
+        std::string first;   // KR-483: one command runs under one driver, of one family
+        for (const auto& l : lits)
+            if (!l.neg && kamaIsCcFamilyFlag(l.name)) {
+                if (first.empty()) first = l.name;
+                else if (first != l.name)
+                    return "`" + first + "` and `" + l.name + "` are two families, and one command runs under one compiler";
             }
     }
     const bool hosted = seen.count("HOSTED") != 0, notHosted = hosted && seen["HOSTED"];
@@ -18699,6 +18780,55 @@ static int kamaMain(int argc, char** argv)
         // The program is sound; now the toolchain it needs (see `toolchainRefusal`).
         if (!toolchainRefusal.empty()) { fputs(toolchainRefusal.c_str(), stderr); return 2; }
 
+        // The C++ driver, wanted only when a C++ or Objective-C++ entry is in the build — which is also
+        // the only time the LINK uses it, so a program without one never links a C++ runtime. `--cxx`
+        // pairs with `--cc`, a target's `cxx` with its `cc`; otherwise it is the C driver's own C++
+        // spelling, and a driver that has none is refused by name rather than guessed at. Known before any
+        // command is assembled, because a flag entry gated on the compiler's family (KR-483) is judged against
+        // the driver that runs each command.
+        bool needsCxx = false, hasObjC = false, hasObjCxx = false;
+        for (const CSourceRef& cs : g_csources) {
+            const CLang l = csourceLang(cs.path);
+            if (l == CLang::Cxx || l == CLang::ObjCxx) needsCxx = true;
+            if (l == CLang::ObjC)   hasObjC = true;
+            if (l == CLang::ObjCxx) hasObjCxx = true;
+        }
+        std::string cxxDriver;
+        if (needsCxx) {
+            if (!cxx.empty())                              cxxDriver = cxx;
+            else if (cc.empty() && !g_target.cxx.empty())  cxxDriver = g_target.cxx;
+            else                                           cxxDriver = deriveCxxDriver(compiler);
+            if (cxxDriver.empty()) {
+                fprintf(stderr,
+                        "kama: this build compiles C++ (a `csources` entry), and the C compiler `%s` has no\n"
+                        "      C++ spelling kama knows (clang→clang++, gcc→g++, cc→c++, zig cc→zig c++,\n"
+                        "      emcc→em++). Name the C++ driver: `--cxx <compiler>`, or `cxx` beside the\n"
+                        "      target's `cc` in kama.json.\n", compiler.c_str());
+                return 2;
+            }
+        }
+        // A command that LINKS starts with the C++ driver whenever the build holds C++ — except on wasm,
+        // where `emcc` links C++ objects and their runtime itself, and `em++` cannot take this link: it
+        // compiles kama's C in the same invocation, and emcc's argument handling separates `-x c` from the
+        // file it names, so clang++ read `main.c` as C++ ("-std=c11 not allowed with C++", measured).
+        const bool cxxLinks = needsCxx && !wasm;
+        const std::string& linkDrv = cxxLinks ? cxxDriver : compiler;
+        // Each list against every driver it can reach (KR-483): `cflags` rides every compile, a C++ unit's and, when
+        // C++ links in one invocation, kama's own C under the C++ driver; `objcflags` a `.m` under `cc` and a `.mm` under
+        // the C++ driver; `ldflags` the link. Refused here, before any command runs, rather than mid-build.
+        {
+            std::string why = familyGateRefusal(g_target.cflags, "cflags", compiler);
+            if (why.empty() && needsCxx) why = familyGateRefusal(g_target.cflags, "cflags", cxxDriver);
+            if (why.empty() && needsCxx) why = familyGateRefusal(g_target.cxxflags, "cxxflags", cxxDriver);
+            if (why.empty() && hasObjC)   why = familyGateRefusal(g_target.objcflags, "objcflags", compiler);
+            if (why.empty() && hasObjCxx) why = familyGateRefusal(g_target.objcflags, "objcflags", cxxDriver);
+            if (why.empty() && !stopsAtObject) why = familyGateRefusal(g_target.ldflags, "ldflags", linkDrv);
+            if (!why.empty()) { fputs(why.c_str(), stderr); return 2; }
+        }
+        // `ldflags` reach one driver, the link's, so they are judged once, in place: every later reader — the link
+        // line, emcc's preload checks, Xcode's link list, the APK's library walk — then reads the same list.
+        g_target.ldflags = flagsForDriver(g_target.ldflags, linkDrv);
+
         // Native --webgpu needs the fetched wgpu-native SDK. Fail early with an actionable message
         // rather than a raw "webgpu/webgpu.h not found" from the C compiler.
         std::string wgpuDir;
@@ -18784,8 +18914,18 @@ static int kamaMain(int argc, char** argv)
         // and the `-ffp-contract=off` above is emitted before this point precisely so a raw flag can
         // override it. Appending at the end would silently reverse both. The compile command is therefore
         // byte-for-byte what it always was; only the link-only command has this span cut out.
+        //
+        // The span holds the entries that hold for `cc` (KR-483). A command another driver runs — a C++ unit, or the
+        // single invocation when C++ links — takes the span as that driver's (`cflagsFor`, spliced in `prefixFor`).
+        auto cflagsFor = [&](const std::string& driver) {
+            std::string s;
+            for (const FlagArg& f : flagsForDriver(g_target.cflags, driver)) s += shellArg(f.text) + " ";
+            return s;
+        };
+        const std::string cflagsCc  = cflagsFor(compiler);
+        const std::string cflagsCxx = needsCxx ? cflagsFor(cxxDriver) : cflagsCc;
         const size_t cflagsPos = (size_t)cmd.tellp();
-        for (const auto& f : g_target.cflags) cmd << shellArg(f.text) << " ";
+        cmd << cflagsCc;
         const size_t cflagsEnd = (size_t)cmd.tellp();
         // --shared: emit a position-independent shared library. -fvisibility=hidden hides everything
         // by default; only `expose`d functions (KAMA_EXPORT -> visibility("default"),used) reach the
@@ -19124,11 +19264,14 @@ static int kamaMain(int argc, char** argv)
                 // `cxxflags` wins over the pinned one. The standard itself is spliced in by `prefixFor`.
                 const CLang lang = csourceLang(cs.path);
                 std::string tok;
-                auto flags = [&](const std::vector<FlagArg>& fs) { for (const auto& f : fs) tok += shellArg(f.text) + " "; };
+                // Each judged against the driver that compiles this unit (KR-483): a `.mm` and a `.cpp` under the C++ one.
+                auto flags = [&](const std::vector<FlagArg>& fs, const std::string& driver) {
+                    for (const FlagArg& f : flagsForDriver(fs, driver)) tok += shellArg(f.text) + " ";
+                };
                 switch (lang) {
-                    case CLang::Cxx:    tok = "-x c++ "; flags(g_target.cxxflags); break;
-                    case CLang::ObjC:   tok = "-x objective-c "; flags(g_target.objcflags); break;
-                    case CLang::ObjCxx: tok = "-x objective-c++ "; flags(g_target.cxxflags); flags(g_target.objcflags); break;
+                    case CLang::Cxx:    tok = "-x c++ "; flags(g_target.cxxflags, cxxDriver); break;
+                    case CLang::ObjC:   tok = "-x objective-c "; flags(g_target.objcflags, compiler); break;
+                    case CLang::ObjCxx: tok = "-x objective-c++ "; flags(g_target.cxxflags, cxxDriver); flags(g_target.objcflags, cxxDriver); break;
                     default:            tok = "-x c "; break;
                 }
                 // Its package's own header, searched for `#include "…"` before every other folder: so ahead of the
@@ -19140,26 +19283,6 @@ static int kamaMain(int argc, char** argv)
             }
         }
 
-        // The C++ driver, wanted only when a C++ or Objective-C++ entry is in the build — which is also
-        // the only time the LINK uses it, so a program without one never links a C++ runtime. `--cxx`
-        // pairs with `--cc`, a target's `cxx` with its `cc`; otherwise it is the C driver's own C++
-        // spelling, and a driver that has none is refused by name rather than guessed at.
-        bool needsCxx = false;
-        for (const auto& in : ccInputs) if (in.lang == CLang::Cxx || in.lang == CLang::ObjCxx) needsCxx = true;
-        std::string cxxDriver;
-        if (needsCxx) {
-            if (!cxx.empty())                              cxxDriver = cxx;
-            else if (cc.empty() && !g_target.cxx.empty())  cxxDriver = g_target.cxx;
-            else                                           cxxDriver = deriveCxxDriver(compiler);
-            if (cxxDriver.empty()) {
-                fprintf(stderr,
-                        "kama: this build compiles C++ (a `csources` entry), and the C compiler `%s` has no\n"
-                        "      C++ spelling kama knows (clang→clang++, gcc→g++, cc→c++, zig cc→zig c++,\n"
-                        "      emcc→em++). Name the C++ driver: `--cxx <compiler>`, or `cxx` beside the\n"
-                        "      target's `cc` in kama.json.\n", compiler.c_str());
-                return 2;
-            }
-        }
         // The compile prefix for one language: kama's C keeps `-std=c11`; somebody else's C (and
         // Objective-C) is GNU C, because the C the world writes is GNU C — measured, libsodium's
         // `randombytes.c` uses emscripten's `EM_ASM`, which refuses `-std=c*`; C++ is `gnu++17`, which is
@@ -19183,6 +19306,7 @@ static int kamaMain(int argc, char** argv)
             const bool cxxLang = l == CLang::Cxx || l == CLang::ObjCxx;
             // Splices run from the END of the prefix backwards, so each recorded offset is still valid.
             p.insert(quotePos, quote);   // ahead of every quote folder of the prefix, which are searched in order
+            if (cxxLang && cflagsCxx != cflagsCc) p.replace(cflagsPos, cflagsEnd - cflagsPos, cflagsCxx);   // KR-483
             p.insert(stdEnd, noStamp(cxxLang ? cxxDriver : compiler));
             if (l != CLang::Kama)
                 p.replace(stdPos, stdEnd - stdPos,
@@ -19191,11 +19315,7 @@ static int kamaMain(int argc, char** argv)
             if (cxxLang) p.replace(0, driverEnd, cxxDriver);
             return p;
         };
-        // A command that LINKS starts with the C++ driver whenever the build holds C++ — except on wasm,
-        // where `emcc` links C++ objects and their runtime itself, and `em++` cannot take this link: it
-        // compiles kama's C in the same invocation, and emcc's argument handling separates `-x c` from the
-        // file it names, so clang++ read `main.c` as C++ ("-std=c11 not allowed with C++", measured).
-        const bool cxxLinks = needsCxx && !wasm;
+        // (`cxxLinks`, the C++ driver starting a link, is decided above with the drivers.)
         auto linkDriver = [&](const std::string& command) {
             return cxxLinks ? cxxDriver + command.substr(driverEnd) : command;
         };
@@ -19877,6 +19997,8 @@ static int kamaMain(int argc, char** argv)
                 // `--cc clang --cxx g++`, g++ was handed clang's `-Wno-error=incompatible-function-pointer-types`,
                 // which gcc refuses by name, and no `-j 1` build holding C++ could compile.
                 std::string one = cmd.str();
+                // ...and its `cflags` too (KR-483): an entry gated `CC_GCC` reaches kama's C here under g++, not clang.
+                if (cxxLinks && cflagsCxx != cflagsCc) one.replace(cflagsPos, cflagsEnd - cflagsPos, cflagsCxx);
                 one.insert(stdEnd, noStamp(cxxLinks ? cxxDriver : compiler));
                 if (cxxLinks) one.replace(stdPos, stdEnd - stdPos, " -std=c11 " + ccWarnFlags(cxxDriver));
                 rc = runCmd(fitCommand(linkDriver(one), { &incList, &oneObjs, &oneIns }, genFiles));

@@ -1,0 +1,3 @@
+// kama tells two families, clang's and gcc's; it never drives cl.exe, since a -windows-msvc target compiles with
+// clang, so there is no third to name (KR-483).
+fn uint8 main() { return 0; }

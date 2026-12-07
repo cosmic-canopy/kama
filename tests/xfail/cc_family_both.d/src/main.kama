@@ -1,0 +1,2 @@
+// A gate holding both families holds for no command, so it is refused as the mistake it is (KR-483).
+fn uint8 main() { return 0; }

@@ -1,0 +1,2 @@
+// A dependency taken by the compiler's family: a dependency's kama means the same under either (KR-483).
+fn uint8 main() { return 0; }

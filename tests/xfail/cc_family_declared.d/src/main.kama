@@ -1,0 +1,2 @@
+// `CC_` is kama's namespace, read from the C compiler, like `OS_` from the target (KR-483).
+fn uint8 main() { return 0; }

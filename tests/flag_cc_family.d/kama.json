@@ -1,0 +1,15 @@
+{
+  "name": "flagccfamily",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "source": "src",
+  "csources": ["csrc/family.c"],
+  "cflags": [
+    { "flag": "-DKAMA_TEST_FAM=1", "compileFor": ["CC_CLANG"] },
+    { "flag": "-DKAMA_TEST_FAM=2", "compileFor": ["CC_GCC"] },
+    { "flag": "-DKAMA_TEST_NOT_GCC", "compileFor": ["!CC_GCC"] },
+    { "flag": "-fbracket-depth=4096", "compileFor": ["CC_CLANG"] }
+  ],
+  "modules": { ".": { "visibility": "internal" } }
+}

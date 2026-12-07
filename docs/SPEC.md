@@ -4730,7 +4730,8 @@ Gate on the **derived** flag rather than a target name: `@compileFor(OS_NONE)` h
 build was spelled — which is why built-in target names are not flags at all.
 
 **A derived fact is set only by what derives it.** `OS_LINUX` comes from the target, `RELEASE` from `--release`,
-`NOHEAP` from `no-heap`, and nothing else can switch one on or off: `--define OS_LINUX` and `--undefine` of one are
+`NOHEAP` from `no-heap`, `CC_CLANG` from the C compiler (testable by a build-flag entry alone, [targets.md](targets.md)),
+and nothing else can switch one on or off: `--define OS_LINUX` and `--undefine` of one are
 refused, and so are a `select` value named for one, a value that `inherits` one, and a target named for one <!-- xfail: select_value_derived_name, select_inherits_derived, target_named_derived -->
 (each would hold the fact in every build that chose it, so a Windows build would compile, and run, Linux's code,
 which is what they did until `0.9.1083`). `BUILD_TYPE`'s own `DEBUG` and `RELEASE` are the exception a project
