@@ -1,0 +1,9 @@
+{
+  "name": "flagimpliesselectvalue",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "flags": { "GZIP": { "implies": ["FAST"] } },
+  "modules": { ".": { "visibility": "internal" } },
+  "select": { "SPEED": { "SLOW": { "default": true }, "FAST": {} } }
+}

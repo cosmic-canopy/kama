@@ -4593,7 +4593,14 @@ one level down was refused — one rule holding in one position and not its sibl
   ruling** (KR-281 decision 2): no `||`, `&&` or parentheses, since this is *tagging*, not an expression language.
   `@compileFor(OS_MACOS || OS_IOS)` is refused where it is written, naming what answers each need: a family flag <!-- xfail: compilefor_oror -->
   (`DARWIN`), `!` for every target but one, or a flag the manifest declares and the targets that need it set. One
-  gate is then one search, and a platform's twin declarations sit side by side.
+  gate is then one search, and a platform's twin declarations sit side by side. The case that decides it is the arm
+  for "the rest": with `||` the Apple arm would be `OS_MACOS || OS_IOS`, and every rest arm would have to list
+  `!OS_IOS` too, and again for each Apple OS to come, where one missed still compiles and sends the new OS down the
+  wrong arm. With a name, the rest arm is `!DARWIN` once. Rust has `any()` and still replaced its standard library's
+  five-OS lists with `target_vendor = "apple"`, and D's `version(…)` has refused `||` for two decades. So a family of
+  targets is a flag the target derives (`DARWIN`, `PTR64`), a family of a project's options is a flag the others
+  `implies` (below), and code two gated arms share is an ungated declaration both call. Adding `||` later would break
+  no program, so the verdict can be reopened by the program a name could not express.
 - **Drop is literal** — a gated-out decl's symbol never exists; **no `#ifdef` reaches the emitted C**,
   the Kama compiler does the selection. A reference from kept code to a dropped decl is a normal
   unresolved-symbol error — gate both sides, or provide a same-named fallback for the complementary flag.
@@ -4767,12 +4774,24 @@ name an **`assets`** directory its builds ship beside the root's (KR-432, *Appli
 machine. Precedence: CLI > `kama.local.json` > `kama.json` > the built-in default. The practical
 toolchain setup is in [targets.md](targets.md).
 
+**A flag may turn others on.** `"GZIP": { "implies": ["DEFLATE", "CRC32"] }` puts `DEFLATE` and `CRC32` in every <!-- test: flag_implies -->
+build that has `GZIP`, transitively and before any gate is judged, so the code several options share is gated once
+(`@compileFor(DEFLATE)`) rather than on each option that needs it: Cargo's `gzip = ["deflate"]`. It is how a family of
+a project's options gets the one name that `||` would otherwise spell. An implied name is another entry of the same
+manifest's `flags`: an unknown name, a `select` value (which one `--select` chooses) and a fact kama derives are each <!-- xfail: flag_implies_unknown, flag_implies_select_value, flag_implies_derived -->
+refused, and so is a cycle, since flags that turn each other on are always on together, which is one flag. Turning <!-- xfail: flag_implies_cycle -->
+`DEFLATE` off by hand while `GZIP` is on (`--undefine DEFLATE`) stops the build, naming `GZIP`: turn both off, which
+is also how `kama check` reaches a `!DEFLATE` arm. A gate asking for `GZIP` without `DEFLATE` can never be active, so
+it is refused as the typo it is. A dependency's implications hold in its consumer's build whoever turns the flag on, <!-- xfail: compilefor_implied_never -->
+and even when the program declares the implied name too: they are what the package's own code needs, as Cargo's
+features unify.
+
 **A dependency's flags are the build's.** A library declares its own switches in its own `kama.json` (`"flags": {
 "AUDIO_WORKLET_INSTANCE": {} }`, a `select` group of its own) and gates on them. Each name joins the build's one <!-- test: compilefor_dep_flag, compilefor_dep_flag_program_default -->
 universe, so the consumer's `--define AUDIO_WORKLET_INSTANCE` reaches the library: one name, one value per build,
 however many packages read it. Only the program sets one, in its `kama.json` (`default`), its `kama.local.json` or on
 its command line. The library's own `default` holds when the program says nothing, and no dependency sets another
-package's name. A name two dependencies declare is one switch only when the program declares it too, which says the
+package's name, but for what its own flags `implies` (above). A name two dependencies declare is one switch only when the program declares it too, which says the
 two mean the same thing by it; otherwise the build is refused, naming both manifests and the line to add. A `select` <!-- xfail: compilefor_dep_flag_unshared -->
 group follows the same rules (`--select BACKEND=METAL`) and sets its own values only. A value that `inherits` a name
 outside the group (a flag of its own, which the group's default would then switch on for the program) is refused, <!-- xfail: compilefor_dep_group_inherits -->

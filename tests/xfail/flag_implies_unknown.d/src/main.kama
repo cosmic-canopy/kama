@@ -1,0 +1,3 @@
+// An implied name is one of the manifest's own flags (KR-384): `DEFLAT` is a typo, which would have built with
+// the deflate core off and no word.
+fn uint8 main() { return 0; }

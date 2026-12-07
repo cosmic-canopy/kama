@@ -1,0 +1,1 @@
+`flags.GZIP` implies `DEFLAT`, which is no flag this manifest declares

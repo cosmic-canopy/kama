@@ -1,0 +1,8 @@
+{
+  "name": "flagimpliesderived",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "flags": { "GZIP": { "implies": ["OS_LINUX"] } },
+  "modules": { ".": { "visibility": "internal" } }
+}

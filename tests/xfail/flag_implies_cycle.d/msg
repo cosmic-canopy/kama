@@ -1,0 +1,1 @@
+make a cycle, `CRC32` → `GZIP` → `DEFLATE` → `CRC32`

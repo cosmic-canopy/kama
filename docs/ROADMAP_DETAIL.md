@@ -703,78 +703,6 @@ method `downgrade`".
 3. **Recovery from the allocation.** Possible if the object sits in its `Shared`'s block, but it needs a mark for an
    object that does not, or it reads a control block that is not there.
 
-<a id="s2-gate-names"></a>
-
-### A gate takes no `||`; a name for what the targets share answers it (KR-384)
-
-- **`||` in `@compileFor` is a NON-GOAL (ruled 2026-11-13, with KR-281's decision 2).** It had no verdict before
-  this. The design of 2026-07-24 kept a gate "tagging, not logic": a flag, `!`, and a comma for AND. It deferred
-  `&&`, `||` and parentheses as outside v1's scope, and named the comptime bool evaluator as the way in if they were
-  ever needed. Since then `kama check`'s cover (SPEC, *`kama check` covers every gate*) and the refusal of a gate that can never be active were built on a gate
-  being one conjunction. The cover would survive `||`, with one configuration per alternative.
-- **Why a name, not `||`.** Each `||` in a gate is a set of configurations that share a property, and the rule is to
-  name the property and gate on the name. The case that decides it is the arm for "the rest". std writes each
-  platform split as named arms plus a negated one: `configDirectory`'s XDG arm is `@compileFor(!OS_WINDOWS,
-  !OS_MACOS)`. With `||`, the Apple arm would be `OS_MACOS || OS_IOS`, and every rest arm would have to list
-  `!OS_IOS` too, and again for each Apple OS to come. One missed still compiles, and sends the new OS down the wrong
-  arm. With a name, the rest arm says `!DARWIN` once. Rust has `any()` and still replaced its standard library's
-  five-OS lists with `target_vendor = "apple"` in 2024 (rust-lang/rust #124491 and #124788). A reviewer asked for
-  the vendor form because it also covered visionOS.
-
-  | | `\|\|` in a gate | a name for a family of targets |
-  |---|---|---|
-  | C | `#if defined(A) \|\| defined(B)` | `__APPLE__`, `__LP64__`, `__BYTE_ORDER__` |
-  | Rust | `cfg(any(…))` | `target_vendor = "apple"`, `target_family = "unix"`, `target_pointer_width`, `target_endian` |
-  | Go | `//go:build a \|\| b` | the `darwin` tag, which `ios` satisfies; `unix` |
-  | Swift | `#if os(macOS) \|\| os(iOS)` | `canImport(Darwin)` |
-  | Zig | an `or` in a comptime `if` | `isDarwin()`, `@sizeOf(usize)`, `cpu.arch.endian()` |
-  | D | **none** in `version(…)`, by design; `static if` takes booleans | `Posix`, `D_LP64`, `LittleEndian` |
-  | Kotlin | **none**: a source set per family | `appleMain`, `iosMain` |
-  | **kama** | **none** | `HOSTED`, `SIMD128`, `DARWIN` |
-
-- **D is the closest precedent.** `version(…)` has refused `||` and `&&` for two decades, to keep C's `#ifdef`
-  tangle out (Walter Bright: "Most people read code a hundred times more than they write code, so being a bit verbose
-  to improve reading is a worthwhile tradeoff"). Its users' complaints in the 2023 threads are not about the missing
-  operator. They are about where a combined name lives. A `version = Darwin;` set in one module does not reach
-  another, so "it needs to be repeated in every module that uses e.g. `version(Darwin)`". A misspelled identifier is
-  silently inactive and "could go undetected for years". kama answers both by construction. A name is either derived
-  by the compiler or declared once in the manifest for the whole project, and a project build refuses a name it does
-  not know.
-- **What answers the need instead,** each in one place for the whole program:
-  1. **`!`** for "the rest of the targets".
-  2. **A derived flag** for a family of targets: `HOSTED`, `SIMD128` and `DARWIN` (KR-281's decision 2), and since
-     `0.9.1087` the pointer width (`PTR16`/`PTR32`/`PTR64`) and byte order (`LITTLE_ENDIAN`/`BIG_ENDIAN`), read off the
-     target layout model (SPEC, *`sizeof`*).
-  3. **A manifest flag** for a family of a project's own options. A `select` value already pulls its base in with
-     `inherits`, but a `flags` entry cannot turn on another, so `GZIP` and `ZLIB` cannot both mean `DEFLATE`
-     (KR-384).
-  4. **An ungated declaration** for code two gated arms share. This is also how to write the one shape where `||`
-     would save a copy. The rest of `@compileFor(OS_LINUX, ARCH_X86_64)` takes two arms, `!OS_LINUX` and `OS_LINUX,
-     !ARCH_X86_64`, and both call the shared fallback. std has no split of that shape.
-- **The verdict is reversible in the direction that matters.** Adding `||` later breaks no program; taking it out
-  would. If the names ever fall short, reopen this with the program they could not express.
-- **Fixed `0.9.941`, found by the probe for KR-384:** a `flags` entry skipped a key it did not know, so
-  `"GZIP": { "inherits": "DEFLATE" }` built with `DEFLATE` off and no word. It is refused now, naming the flag
-  (`docs/packages.md`, *The manifest is checked, not skimmed*).
-- **KR-384: a flag implies others.** `"GZIP": { "inherits": "DEFLATE" }` turns on `DEFLATE` whenever `GZIP` is on,
-  so the deflate core is gated `@compileFor(DEFLATE)` once. That is the manifest half of the answer above, and it is
-  Cargo's: a feature enables features (`gzip = ["deflate"]`), and a crate gates on the one it needs. The spelling is
-  owed. It could be `inherits`, as a `select` value takes it (one base, so a chain), or a list (`"implies": [...]`),
-  since a flag may need two. Size S. **Ruled 2026-11-19: `"implies": [...]`,** a list, since gzip needs both deflate
-  and CRC-32 and a flag has no settings to merge (a `select` value keeps its one `inherits` base): transitive, a cycle
-  or an unknown name refused, `kama check`'s cover skipping a configuration the implications rule out, and an implied
-  flag turned off by hand refused naming the flag that implies it.
-
-**Where the build lands (read at `0.9.1086`, 2026-12-07; re-read before building).** The row is in the code that
-`0.9.1083` (derived facts set only by what derives them) and `0.9.1084` (the `CC_` family gate) changed last.
-- **KR-384's `implies`** is one more key in `flagsObject` (the closed key set since `0.9.941`). It needs:
-  - expansion to a fixed point before gates are judged;
-  - a cycle, an unknown name or a derived fact named there refused;
-  - an implied flag turned off by hand refused, naming the flag that implies it;
-  - `coverGates` skipping a configuration the implications rule out.
-- **Docs:** SPEC *reserved namespaces*, `docs/targets.md`'s list of derived facts and `docs/packages.md`'s `flags`
-  entry, each negative claim with its `xfail:` marker.
-
 <a id="s2-reach-properties"></a>
 
 ### Declared reachability properties (KR-79)
@@ -3145,7 +3073,7 @@ since building needs a Mac (Apple licenses its SDK only on Apple hardware). **Th
     `isDarwin()` and Go's `darwin` tag do (`GOOS=ios` satisfies `darwin`). `APPLE`, after C's `__APPLE__` and Rust's
     `target_vendor`, was refused: kama's triples carry no vendor for it to derive from. An `OS_DARWIN` beside
     `OS_MACOS` would break the rule that an `OS_` flag is the triple's os. `||` in a gate was weighed against a
-    family flag and ruled a non-goal ([§2](#s2-gate-names)).
+    family flag and ruled a non-goal ([SPEC](SPEC.md#conditional-compilation--compileforflag-), *Logic*).
   - *The toolchain and the catalog.* kama finds Apple's clang and the SDK itself (`xcrun --sdk
     iphoneos|iphonesimulator --find clang`, `--show-sdk-path`), as it finds the NDK; with no Xcode, the refusal
     names `xcode-select`. The device and simulator triples join `catalogTargets()`, as `android29` did, so `OS_IOS`,

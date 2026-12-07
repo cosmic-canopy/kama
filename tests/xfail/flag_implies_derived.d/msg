@@ -1,0 +1,1 @@
+`flags.GZIP` cannot imply `OS_LINUX`: kama derives `OS_LINUX` from the build

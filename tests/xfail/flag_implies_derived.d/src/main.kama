@@ -1,0 +1,3 @@
+// A fact kama derives is set only by what derives it (KR-384, as 0.9.1083 made it for `inherits`): a flag implying
+// `OS_LINUX` would give a Windows build Linux's code whenever the flag was on.
+fn uint8 main() { return 0; }

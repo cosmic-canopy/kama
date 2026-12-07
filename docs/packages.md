@@ -456,14 +456,18 @@ public surface is about to be declared, so a swallowed key would mean a swallowe
 command that reads the manifest at all validates the whole file, so the typo is caught by whichever one
 you happen to run.
 
-That holds inside an entry too. A `flags` entry is an object whose one key is `default`, a boolean:
+That holds inside an entry too. A `flags` entry is an object whose keys are `default`, a boolean, and `implies`, a list
+of the manifest's other flags that it turns on (`"GZIP": { "implies": ["DEFLATE", "CRC32"] }`; SPEC, *Flags*):
 `"DEFLATE": { "defualt": true }`, `"DEFLATE": { "default": "yes" }` and `"DEFLATE": true` are each refused, naming
-the flag. Until `0.9.941` each was read as a declared flag that is off, with no word.
+the flag, and so is an `implies` naming anything but another of its flags. Until `0.9.941` each was read as a declared
+flag that is off, with no word. `implies` is new in `0.9.1088`, so a published package using it needs
+`"kama": ">=0.9.1088"`.
 
 A library's `flags` and `select` groups are its consumers' too. Each name joins the build's one flag universe at the
 library's own `default`, so a consumer's `--define` reaches it; only the program sets one (its `kama.json`, its
 `kama.local.json`, its command line); and a name two dependencies declare must be declared by the program as well,
-which says the two mean the same thing by it. Each package's own gates may name only what its own manifest declares,
+which says the two mean the same thing by it. A library's `implies` hold in its consumer's build whoever turns the flag
+on, since they are what its own code needs. Each package's own gates may name only what its own manifest declares,
 so a library checks alike on its own and inside its consumer. SPEC has the rules
 ([conditional compilation](SPEC.md#conditional-compilation--compileforflag-)).
 

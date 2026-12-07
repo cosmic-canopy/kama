@@ -1,0 +1,4 @@
+// GZIP implies DEFLATE (KR-384), so no configuration has GZIP on and DEFLATE off: the gate can never be active, and
+// is refused as the mistake it always is.
+@compileFor(GZIP, !DEFLATE) fn int32 never() { return 1; }
+fn uint8 main() { return 0; }

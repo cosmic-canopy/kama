@@ -415,6 +415,87 @@ if ! "$KAMA" check "$dep/vendor/audio/kama.json" >/dev/null 2>"$tmp/depflag.err"
     exit 1
 fi
 
+# 6c. A FLAG IMPLIES FLAGS (KR-384). `implies` turns flags on whenever the flag is on, to a fixed point, before any gate
+#     is judged. A flag turned off by hand that one still on implies is refused, naming that one, and the cover turns
+#     the impliers off with it. A dependency's edge holds in its consumer's build whoever turns the flag on, and when
+#     the program declares the implied name too (tests/flag_implies.d is the plain build; its xfails sit beside it).
+#     One bit per arm: the program's DEFLATE 1, the library's GZIP 2, the library's DEFLATE 4.
+imp="$tmp/implies"
+mkdir -p "$imp/src" "$imp/vendor/zip/src"
+cat > "$imp/kama.json" <<'JSON'
+{ "name": "impliesdemo", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama",
+  "flags": { "ZLIB": { "implies": ["DEFLATE"] }, "DEFLATE": {} },
+  "dependencies": { "zip": { "path": "./vendor/zip" } },
+  "modules": { ".": { "visibility": "internal" } } }
+JSON
+cat > "$imp/src/app.kama" <<'KAMA'
+import { zip::level };
+@compileFor(DEFLATE)  fn int32 d() { return 1; }
+@compileFor(!DEFLATE) fn int32 d() { return 0; }
+fn uint8 main() { return cast<uint8>(d() + level()); }
+KAMA
+cat > "$imp/vendor/zip/kama.json" <<'JSON'
+{ "name": "zip", "version": "0.1.0", "kind": "library",
+  "flags": { "GZIP": { "implies": ["DEFLATE"] }, "DEFLATE": {} },
+  "modules": { ".": { "visibility": "public" } } }
+JSON
+cat > "$imp/vendor/zip/src/level.kama" <<'KAMA'
+export { level };
+@compileFor(GZIP)     fn int32 g() { return 2; }
+@compileFor(!GZIP)    fn int32 g() { return 0; }
+@compileFor(DEFLATE)  fn int32 z() { return 4; }
+@compileFor(!DEFLATE) fn int32 z() { return 0; }
+fn int32 level() { return g() + z(); }
+KAMA
+if ! "$KAMA" pkg install "$imp/kama.json" >/dev/null 2>"$tmp/implies.err"; then
+    echo "check-compilefor: FAIL — the implies project did not install:" >&2
+    sed 's/^/  /' "$tmp/implies.err" >&2
+    exit 1
+fi
+impcase() {   # impcase <expected exit> <why> [build args…]
+    want=$1; why=$2; shift 2
+    if ! "$KAMA" build "$imp/kama.json" "$@" -o "$imp/bin" >/dev/null 2>"$tmp/implies.err"; then
+        echo "check-compilefor: FAIL — implies: $why did not build:" >&2
+        sed 's/^/  /' "$tmp/implies.err" >&2
+        exit 1
+    fi
+    if "$imp/bin"; then rc=0; else rc=$?; fi
+    if [ "$rc" != "$want" ]; then
+        echo "check-compilefor: FAIL — implies: $why gave $rc, expected $want" >&2
+        exit 1
+    fi
+}
+impcase 0 "nothing on"
+impcase 5 "--define ZLIB, the program's flag implying DEFLATE" --define ZLIB
+impcase 7 "--define GZIP, the library's flag implying the DEFLATE the program declares too" --define GZIP
+impcase 5 "--define DEFLATE alone" --define DEFLATE
+for off in "ZLIB" "GZIP"; do
+    if "$KAMA" build "$imp/kama.json" --define "$off" --undefine DEFLATE -o "$imp/bad" >/dev/null 2>"$tmp/implies.err" \
+       || ! grep -qF "\`$off\` is on, and implies \`DEFLATE\`" "$tmp/implies.err"; then
+        echo "check-compilefor: FAIL — --undefine DEFLATE with $off on was not refused naming $off:" >&2
+        sed 's/^/  /' "$tmp/implies.err" >&2
+        exit 1
+    fi
+done
+# The cover: `!DEFLATE` with a default-on flag implying it is admitted by turning both off, and the tag says so.
+cov="$tmp/impliescover"
+mkdir -p "$cov/src"
+cat > "$cov/kama.json" <<'JSON'
+{ "name": "impliescover", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama",
+  "flags": { "ZLIB": { "default": true, "implies": ["DEFLATE"] }, "DEFLATE": {} },
+  "modules": { ".": { "visibility": "internal" } } }
+JSON
+cat > "$cov/src/app.kama" <<'KAMA'
+@compileFor(!DEFLATE) fn int32 rotted(Zork z) { return 0; }
+fn uint8 main() { return 0; }
+KAMA
+if "$KAMA" check "$cov/kama.json" >/dev/null 2>"$tmp/impcov.err" \
+   || ! grep -qF "[--undefine DEFLATE --undefine ZLIB]" "$tmp/impcov.err"; then
+    echo "check-compilefor: FAIL — the cover did not reach \`!DEFLATE\` by turning off ZLIB, which implies it:" >&2
+    sed 's/^/  /' "$tmp/impcov.err" >&2
+    exit 1
+fi
+
 # 6b. THE FILE GATE — `file @compileFor(FLAG);` on a unit's first line.
 #
 # ⚠️ Asserted on the TRANSPILED C, not on an exit code, and for a sharper reason than §1's. A file gate's

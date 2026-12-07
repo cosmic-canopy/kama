@@ -2679,6 +2679,32 @@ static bool g_strictFlags = false;
 // file, and std, whose gates name build-configuration facts only.
 static FlagUniverse g_programUniverse;
 static std::map<std::string, FlagUniverse> g_packageUniverse;
+
+// What each flag turns on whenever it is on (KR-384), every package's edges in one graph: a flag implies `implied`,
+// as the manifest `where` says. A dependency's edges hold in its consumer's build whoever turned the flag on, and
+// whoever else declares the implied name (Cargo's feature unification): the edge is what its own code needs, so
+// `"GZIP": { "implies": ["DEFLATE"] }` lets the deflate core be gated `@compileFor(DEFLATE)` once. Reset and filled
+// by resolveBuildConfig, which expands the active set through it before any gate is judged.
+struct FlagImplication { std::string implied, where; };
+static std::map<std::string, std::vector<FlagImplication>> g_flagImplies;
+
+// Every flag `start` turns on through its implications, transitively, `start` excluded unless a cycle reaches it
+// (resolveBuildConfig refuses a cycle before anything else asks).
+static std::set<std::string> impliedClosure(const std::string& start)
+{
+    std::set<std::string> out;
+    std::vector<std::string> work{ start };
+    while (!work.empty()) {
+        const std::string n = work.back();
+        work.pop_back();
+        auto it = g_flagImplies.find(n);
+        if (it == g_flagImplies.end()) continue;
+        for (const FlagImplication& e : it->second)
+            if (out.insert(e.implied).second) work.push_back(e.implied);
+    }
+    return out;
+}
+
 static const FlagUniverse& universeOfPackageDir(const std::string& dir)
 {
     auto it = g_packageUniverse.find(dir);
@@ -4527,6 +4553,7 @@ struct ManifestReader {
     std::vector<std::string>* publishExcludeOut = nullptr;// set to capture `publish.exclude` (KR-100)
     PackageMeta* metaOut = nullptr;                       // set to capture the registry metadata (description, …)
     std::set<std::string>* topKeysOut = nullptr;          // set to capture every top-level key the manifest uses
+    std::map<std::string, std::vector<std::string>>* impliesOut = nullptr;  // set to capture each flag's `implies` (KR-384)
     std::map<std::string, TargetSpec>* targetsOut = nullptr;  // set to capture `select.TARGET` entries
     std::map<std::string, SelectGroup>* groupsOut = nullptr;  // set to capture the other `select` groups
     // The `select.TARGET` value carrying `"default": true`. TARGET needs its own sink because it is
@@ -5246,9 +5273,25 @@ struct ManifestReader {
                 std::string k; if (!str(k)) return false;
                 ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' in a flag body");
                 ++i; ws();
-                if (k != "default")
-                    return fail("unknown key `" + k + "` in `flags." + name + "` — a flag takes `default`");
-                if      (s.compare(i, 4, "true")  == 0) { defaults.insert(name); i += 4; }
+                // The flags this one turns on whenever it is on (KR-384): `"GZIP": { "implies": ["DEFLATE", "CRC32"] }`,
+                // Cargo's `gzip = ["deflate"]`. Whether each name is one of this package's own flags is judged once the
+                // whole manifest is read (joinImplies); a fact kama derives is refused here, as `inherits` refuses one.
+                if (k == "implies") {
+                    std::vector<std::string> names;
+                    if (!stringArray(names, ("flags." + name + ".implies").c_str())) return false;
+                    for (const std::string& n : names)
+                        if (kamaIsBuildConfigFlag(n))
+                            return fail("`flags." + name + "` cannot imply `" + n + "`: kama derives `" + n
+                                        + "` from the build, and only " + derivedFactSetter(n) + " sets it");
+                    if (impliesOut) {
+                        std::vector<std::string>& into = (*impliesOut)[name];
+                        into.insert(into.end(), names.begin(), names.end());
+                    }
+                    if (topKeysOut) topKeysOut->insert("flags.implies");
+                }
+                else if (k != "default")
+                    return fail("unknown key `" + k + "` in `flags." + name + "` — a flag takes `default` and `implies`");
+                else if (s.compare(i, 4, "true")  == 0) { defaults.insert(name); i += 4; }
                 else if (s.compare(i, 5, "false") == 0) { i += 5; }
                 else return fail("`default` in `flags." + name + "` must be true or false");
                 ws();
@@ -6963,12 +7006,14 @@ static bool reservedFlagCheck(const std::string& manifest, const std::set<std::s
 static bool loadManifestFlags(const std::string& path,
                               std::set<std::string>& declared,
                               std::set<std::string>& defaults,
-                              std::string& err)
+                              std::string& err,
+                              std::map<std::string, std::vector<std::string>>* implies = nullptr)
 {
     std::ifstream in(osp(path), std::ios::binary);
     if (!in) { err = "cannot open '" + path + "'"; return false; }
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     ManifestReader r(src, declared, defaults, path);
+    r.impliesOut = implies;
     if (!r.parse()) { err = r.err.empty() ? "malformed JSON" : r.err; return false; }
     return true;
 }
@@ -7512,6 +7557,61 @@ struct BuildConfigResult {
 // configuration gates out — without every caller threading its own copy of what `main` parsed.
 static BuildConfigRequest g_buildConfigRequest;
 
+// One package's `implies` lists, judged against the names that package declares under `flags`, and joined to
+// g_flagImplies. An implied name is another of the package's own flags: a `select` value is chosen by one `--select`,
+// so a flag cannot pick it, and any other name is a typo. (A fact kama derives was refused as the manifest was read.)
+static bool joinImplies(const std::map<std::string, std::vector<std::string>>& implies, const std::set<std::string>& flags,
+                        const std::map<std::string, SelectGroup>& groups, const std::string& where, std::string& err)
+{
+    for (const auto& kv : implies)
+        for (const std::string& n : kv.second) {
+            if (!flags.count(n)) {
+                std::string group;
+                for (const auto& g : groups) if (g.second.has(n)) group = g.first;
+                err = where + ": `flags." + kv.first + "` implies `" + n + "`, " + (group.empty()
+                    ? std::string("which is no flag this manifest declares — a flag implies other entries of its `flags`")
+                    : "a value of `select." + group + "` — a flag implies flags, and a group's value is chosen by one "
+                      "`--select`");
+                return false;
+            }
+            g_flagImplies[kv.first].push_back({ n, where });
+        }
+    return true;
+}
+
+// A cycle among the implications, refused: flags that turn each other on are always on together, which is one flag.
+static bool impliesAcyclic(std::string& err)
+{
+    std::map<std::string, int> state;   // 1 on the current path, 2 done
+    std::vector<std::string> path;
+    std::function<bool(const std::string&)> visit = [&](const std::string& n) -> bool {
+        state[n] = 1;
+        path.push_back(n);
+        auto it = g_flagImplies.find(n);
+        if (it != g_flagImplies.end())
+            for (const FlagImplication& e : it->second) {
+                if (state[e.implied] == 1) {
+                    std::string chain;
+                    bool on = false;
+                    for (const std::string& p : path) {
+                        on = on || p == e.implied;
+                        if (on) chain += "`" + p + "` → ";
+                    }
+                    err = e.where + ": the flags' `implies` make a cycle, " + chain + "`" + e.implied + "` — flags "
+                          "that turn each other on are always on together, which is one flag";
+                    return false;
+                }
+                if (state[e.implied] == 0 && !visit(e.implied)) return false;
+            }
+        path.pop_back();
+        state[n] = 2;
+        return true;
+    };
+    for (const auto& kv : g_flagImplies)
+        if (state[kv.first] == 0 && !visit(kv.first)) return false;
+    return true;
+}
+
 // What the DEPENDENCIES declare joins the build's one universe (KR-390; SPEC § Flags), read here, ahead of the walk
 // in resolveBuildConfig, so the flag set is still final before a dependency edge's own gate is judged (KR-144). Every
 // package in the view counts, a gated-out one too: it stays installed and importable, and its gates are still judged.
@@ -7553,13 +7653,19 @@ static bool joinDependencyFlags(const BuildConfigRequest& req, std::set<std::str
             const std::string held = packageIdentityOf(dirName(depManifest));
             if (!held.empty() && held != n) continue;
             std::set<std::string> flags, dflts;
+            std::map<std::string, std::vector<std::string>> implies;
             std::map<std::string, TargetSpec> targets;
             std::map<std::string, SelectGroup> groups;
             std::string derr;
-            bool ok = loadManifestFlags(depManifest, flags, dflts, derr);
+            bool ok = loadManifestFlags(depManifest, flags, dflts, derr, &implies);
             if (!ok) derr = depManifest + ": " + derr;
             else ok = reservedFlagCheck(depManifest, flags, derr);
             if (ok && !loadManifestTargets(depManifest, targets, groups, derr)) { derr = depManifest + ": " + derr; ok = false; }
+            // Its edges join the build's one graph, judged against its own `flags`, and hold whoever turns the flag on.
+            if (ok) {
+                const auto before = g_flagImplies;
+                if (!joinImplies(implies, flags, groups, depManifest, derr)) { g_flagImplies = before; ok = false; }
+            }
             if (!ok) { if (req.strictDeps) { err = derr; return false; } continue; }   // lenient for the editor
 
             dirOf[n] = absolutePath(dirName(depManifest));
@@ -7634,6 +7740,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
     // would linger, which is the one failure mode a config switch must not have.
     g_activeFlags.clear();
     g_declaredFlags.clear();
+    g_flagImplies.clear();
     g_programUniverse = FlagUniverse();
     g_packageUniverse.clear();
     g_selectGroups.clear();
@@ -7671,6 +7778,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
     if (!req.manifest.empty()) {
         const std::string& manifest = req.manifest;
         std::set<std::string> declared, defaults;
+        std::map<std::string, std::vector<std::string>> implies, localImplies;   // each flag's `implies` (KR-384)
         std::string dfltTarget;                       // `select.TARGET` value carrying `"default": true`
 
         // `kind` is REQUIRED. A project is a library or an executable, and nothing inferred it before —
@@ -7748,7 +7856,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
             err = manifest + ": " + err; return false;
         }
 
-        if (!loadManifestFlags(manifest, declared, defaults, err)) { err = manifest + ": " + err; return false; }
+        if (!loadManifestFlags(manifest, declared, defaults, err, &implies)) { err = manifest + ": " + err; return false; }
         if (!reservedFlagCheck(manifest, declared, err)) return false;
         if (!loadManifestTargets(manifest, g_manifestTargets, g_selectGroups, err, &dfltTarget)) {
             err = manifest + ": " + err;
@@ -7774,7 +7882,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
         if (std::ifstream(osp(localManifest)).good()) {
             out.localManifest = localManifest;
             std::set<std::string> ldeclared, ldefaults;
-            if (!loadManifestFlags(localManifest, ldeclared, ldefaults, err)) {
+            if (!loadManifestFlags(localManifest, ldeclared, ldefaults, err, &localImplies)) {
                 err = localManifest + ": " + err;
                 return false;
             }
@@ -7840,8 +7948,13 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
         for (const auto& kv : g_selectGroups)
             for (const auto& v : kv.second.values) g_declaredFlags.insert(v);
         for (const auto& kv : g_manifestTargets) g_declaredFlags.insert(kv.first);
+        // The program's implications (KR-384), judged against its own `flags`, kama.local.json's with kama.json's; then
+        // each dependency's join the same graph, and a cycle anywhere in it is refused.
+        if (!joinImplies(implies, declared, g_selectGroups, manifest, err)) return false;
+        if (!joinImplies(localImplies, declared, g_selectGroups, localManifest, err)) return false;
         g_programUniverse.declared = g_declaredFlags;   // the program's own names, before any dependency's join
         if (!joinDependencyFlags(req, defaults, depDirs, err)) return false;
+        if (!impliesAcyclic(err)) return false;
         g_strictFlags   = true;
         for (auto& d : defaults) g_activeFlags.insert(d);
         g_logDefault = logCfg.canonical();
@@ -8022,6 +8135,32 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
             return false;
         }
         g_activeFlags.erase(u);
+    }
+
+    // What the flags now on imply, to a fixed point (KR-384), before any gate is judged: the set is final here. A flag
+    // turned off by hand that one still on implies is refused, naming that one: building without it would compile the
+    // implier's code without the code it needs, and keeping it on would undo what was asked.
+    {
+        std::map<std::string, std::pair<std::string, std::string>> by;   // implied -> { the flag implying it, where }
+        std::vector<std::string> work(g_activeFlags.begin(), g_activeFlags.end());
+        std::set<std::string> closure = g_activeFlags;
+        while (!work.empty()) {
+            const std::string n = work.back();
+            work.pop_back();
+            auto it = g_flagImplies.find(n);
+            if (it == g_flagImplies.end()) continue;
+            for (const FlagImplication& e : it->second)
+                if (closure.insert(e.implied).second) { by[e.implied] = { n, e.where }; work.push_back(e.implied); }
+        }
+        for (const auto& u : req.undefines) {
+            auto b = by.find(u);
+            if (b == by.end()) continue;
+            err = "--undefine `" + u + "`: `" + b->second.first + "` is on, and implies `" + u + "` (`flags." +
+                  b->second.first + ".implies` in " + b->second.second + ") — turn `" + b->second.first +
+                  "` off too, or leave `" + u + "` on";
+            return false;
+        }
+        g_activeFlags = closure;
     }
 
     // A gate as a manifest writes it — on a `csources`/`cincludes`/`link` entry or on a dependency edge — judged by
@@ -8527,6 +8666,14 @@ static std::string gateContradiction(const std::vector<GateLit>& lits)
                          + "` never holds with it";
             }
     }
+    // A flag turns on what it implies (KR-384), so `GZIP, !DEFLATE` never holds when GZIP implies DEFLATE.
+    for (const auto& l : lits) {
+        if (l.neg) continue;
+        const std::set<std::string> on = impliedClosure(l.name);
+        for (const auto& m : lits)
+            if (m.neg && on.count(m.name))
+                return "`" + l.name + "` implies `" + m.name + "`, so `!" + m.name + "` never holds with it";
+    }
     const bool hosted = seen.count("HOSTED") != 0, notHosted = hosted && seen["HOSTED"];
     for (const auto& l : lits)
         if (l.name.compare(0, 3, "OS_") == 0 && !l.neg && hosted) {
@@ -8650,6 +8797,13 @@ static std::vector<CoverConfig> coverGates(const std::vector<std::vector<GateLit
             if (!l.neg && !defaultActive.count(n)) bag.defines.push_back(n);
             if (l.neg && defaultActive.count(n))   bag.undefines.push_back(n);
         }
+        // A flag the default turns on by implying it (KR-384) stays on while its implier is: turning off `DEFLATE` alone
+        // is refused, so the configuration that admits `!DEFLATE` turns its impliers off too.
+        for (size_t u = 0; u < bag.undefines.size(); ++u)
+            for (const auto& f : defaultActive)
+                if (impliedClosure(f).count(bag.undefines[u])
+                    && std::find(bag.undefines.begin(), bag.undefines.end(), f) == bag.undefines.end())
+                    bag.undefines.push_back(f);
 
         std::vector<std::string> targets{ "" };
         if (varyTarget) {
@@ -11070,6 +11224,8 @@ static const struct { const char* key; const char* since; } kManifestKeySince[] 
     { "browser", "0.9.956" }, { "select.TARGET.browser", "0.9.956" },
     // …and a select value's own assets directory, added to the root's (KR-432).
     { "select.value.assets", "0.9.1017" }, { "select.TARGET.assets", "0.9.1017" },
+    // …and the flags a flag turns on (KR-384).
+    { "flags.implies", "0.9.1088" },
 };
 
 // Does the `kama` range `req` exclude every compiler older than each key in `keys` that the table lists? The

@@ -1,0 +1,14 @@
+// A flag turns on the flags it implies (KR-384): `"GZIP": { "implies": ["DEFLATE", "CRC32"] }`, Cargo's
+// `gzip = ["deflate"]`. TARGZ is on by default and implies GZIP, which implies DEFLATE and CRC32, so the chain is
+// followed to its end; ZLIB, off, would imply DEFLATE too. The deflate core is gated on DEFLATE once, whichever flag
+// asked for it. Exit code 42 iff exactly the implied flags are on.
+@compileFor(DEFLATE)  fn int32 deflate() { return 20; }
+@compileFor(!DEFLATE) fn int32 deflate() { return 0; }
+@compileFor(CRC32)    fn int32 crc() { return 20; }
+@compileFor(!CRC32)   fn int32 crc() { return 0; }
+@compileFor(GZIP)     fn int32 gzip() { return 2; }
+@compileFor(!GZIP)    fn int32 gzip() { return 0; }
+@compileFor(ZLIB)     fn int32 zlib() { return 100; }
+@compileFor(!ZLIB)    fn int32 zlib() { return 0; }
+
+fn uint8 main() { return cast<uint8>(deflate() + crc() + gzip() + zlib()); }

@@ -1,0 +1,2 @@
+// Flags that imply each other in a cycle are always on together, which is one flag (KR-384).
+fn uint8 main() { return 0; }

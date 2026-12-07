@@ -1,0 +1,3 @@
+// A flag implies flags (KR-384): `FAST` is a value of a single-select group, which one `--select` chooses, so a flag
+// turning it on would pick a value behind the group's back.
+fn uint8 main() { return 0; }

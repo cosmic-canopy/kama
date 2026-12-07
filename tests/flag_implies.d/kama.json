@@ -1,0 +1,14 @@
+{
+  "name": "flagimplies",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "flags": {
+    "TARGZ": { "default": true, "implies": ["GZIP"] },
+    "GZIP": { "implies": ["DEFLATE", "CRC32"] },
+    "ZLIB": { "implies": ["DEFLATE"] },
+    "DEFLATE": {},
+    "CRC32": {}
+  },
+  "modules": { ".": { "visibility": "internal" } }
+}
