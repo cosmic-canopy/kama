@@ -1597,6 +1597,8 @@ scope_op_on_ctor	scope_op_on_ctor.kama:10:14
 scope_op_on_value	scope_op_on_value.kama:14:21
 scoped_bound_wrong_contract	main.kama:11:11 main.kama:11:4
 section_nonstring	section_nonstring.kama:2:0
+select_inherits_derived	-
+select_value_derived_name	-
 self_local	self_local.kama:8:28
 self_move_owned	self_move_owned.kama:8:4
 self_param	self_param.kama:8:31
@@ -1771,6 +1773,7 @@ tag_ref_template	tag_ref_template.kama:2:0
 tag_template_hole_type	tag_template_hole_type.kama:4:55
 tag_typed_hole_spec	tag_typed_hole_spec.kama:5:20
 tag_unknown	tag_unknown.kama:4:19
+target_named_derived	-
 tcp_half_not_sendable	tcp_half_not_sendable.kama:4:21
 template_escape	template_escape.kama:7:4 template_escape.kama:8:4
 ternary_arm_copy_borrow	ternary_arm_copy_borrow.kama:7:28 ternary_arm_copy_borrow.kama:7:37

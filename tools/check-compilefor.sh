@@ -129,6 +129,23 @@ if ! grep -qF "build-configuration name" "$tmp/reserved.err"; then
     sed 's/^/  /' "$tmp/reserved.err" >&2
     exit 1
 fi
+# ...and a fact kama DERIVES is set only by what derives it (SPEC § *A derived fact is set only by what derives it*):
+# `--define OS_LINUX` switched Linux's code on in a Windows build until 0.9.1083. Loose and manifest builds alike, both
+# directions; a select value, an `inherits` and a target named for one are the xfails beside it.
+for spelling in "--define OS_LINUX" "--undefine HOSTED" "--define RELEASE" "--define NOHEAP"; do
+    for operand in "$ROOT/tests/arith.kama" "$proj/kama.json"; do
+        # shellcheck disable=SC2086  # $spelling is two words on purpose
+        if "$KAMA" check $spelling "$operand" >/dev/null 2>"$tmp/derived.err"; then
+            echo "check-compilefor: FAIL — \`$spelling\` was accepted on $operand: a derived fact is set only by what derives it" >&2
+            exit 1
+        fi
+        if ! grep -qF "kama derives" "$tmp/derived.err"; then
+            echo "check-compilefor: FAIL — \`$spelling\` was refused, but not as a derived fact:" >&2
+            sed 's/^/  /' "$tmp/derived.err" >&2
+            exit 1
+        fi
+    done
+done
 
 # 4c. TARGET RESOLUTION — a bare NAME comes from the built-in catalog (case-insensitively), anything with
 #     a '-' is an anonymous <arch>-<os>-<abi> triple needing no config at all, and an unknown name is a

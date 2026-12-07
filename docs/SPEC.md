@@ -4729,6 +4729,14 @@ Gate on the **derived** flag rather than a target name: `@compileFor(OS_NONE)` h
 *and* for a real board triple like `xtensa-none-elf`, whereas a built-in name describes only how the
 build was spelled — which is why built-in target names are not flags at all.
 
+**A derived fact is set only by what derives it.** `OS_LINUX` comes from the target, `RELEASE` from `--release`,
+`NOHEAP` from `no-heap`, and nothing else can switch one on or off: `--define OS_LINUX` and `--undefine` of one are
+refused, and so are a `select` value named for one, a value that `inherits` one, and a target named for one <!-- xfail: select_value_derived_name, select_inherits_derived, target_named_derived -->
+(each would hold the fact in every build that chose it, so a Windows build would compile, and run, Linux's code,
+which is what they did until `0.9.1083`). `BUILD_TYPE`'s own `DEBUG` and `RELEASE` are the exception a project
+writes on purpose: it extends them, and a value of that group inherits them (`"FAST": { "inherits": "RELEASE" }`).
+rustc refuses `--cfg target_os` for the same reason.
+
 **`kama.json`** (a *user-project* file, named as the build's **operand** — `kama build kama.json`)
 declares the valid user-flag universe and any extra groups, and turns on **strict validation** — an
 undeclared `@compileFor`/`--define` name is then rejected (typo protection). A build that names `.kama`
@@ -4765,7 +4773,7 @@ its command line. The library's own `default` holds when the program says nothin
 package's name. A name two dependencies declare is one switch only when the program declares it too, which says the
 two mean the same thing by it; otherwise the build is refused, naming both manifests and the line to add. A `select` <!-- xfail: compilefor_dep_flag_unshared -->
 group follows the same rules (`--select BACKEND=METAL`) and sets its own values only. A value that `inherits` a name
-outside the group (`RELEASE`, which would make the program's build a release one) is refused, <!-- xfail: compilefor_dep_group_inherits -->
+outside the group (a flag of its own, which the group's default would then switch on for the program) is refused, <!-- xfail: compilefor_dep_group_inherits -->
 and a value that is a name the program declares, which the group's default would set for it, is refused too. <!-- xfail: compilefor_dep_group_program_name -->
 `TARGET`, `BUILD_TYPE` and `OUTPUT` stay the program's: a dependency's values under them are its own for when it is
 built as the root, as its `debug` is.

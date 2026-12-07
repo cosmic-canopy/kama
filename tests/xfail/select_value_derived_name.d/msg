@@ -1,0 +1,1 @@
+`select.MODE` cannot have a value named `OS_LINUX`: kama derives `OS_LINUX` from the build, and only the target

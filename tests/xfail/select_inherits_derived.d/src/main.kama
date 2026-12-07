@@ -1,0 +1,4 @@
+// A value that inherits `RELEASE` outside BUILD_TYPE would make every build choosing it a release one, whatever
+// `--debug` said, and one inheriting `OS_LINUX` gave a Windows build Linux's code. Only BUILD_TYPE's own values may
+// inherit DEBUG or RELEASE (`"FAST": { "inherits": "RELEASE" }` there).
+fn uint8 main() { return 0; }

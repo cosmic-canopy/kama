@@ -1,0 +1,1 @@
+a target cannot be named `OS_LINUX`: kama derives `OS_LINUX` from the build, and only the target

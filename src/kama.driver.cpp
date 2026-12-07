@@ -2596,6 +2596,21 @@ struct SourceEntry { std::string path; std::vector<GateLit> gate; std::string ow
 // reach the command line (`{ "flag": "-L/opt/homebrew/lib", "compileFor": ["OS_MACOS"] }`), judged with the
 // `csources` and `link` gates in resolveBuildConfig. A plain string is an argument with no gate.
 struct FlagArg { std::string text; std::vector<GateLit> gate; std::string owner; };   // `owner` as SourceEntry's
+// A fact kama derives — from the target, the build type or `no-heap` — is set by what derives it and by nothing
+// else: no `--define`, no `select` value, no target and no `inherits` may name one. Each of those used to switch the
+// fact ON whatever the build was: a value named `OS_LINUX` gave a Windows build Linux's code, which then ran, as
+// rustc refuses `--cfg target_os` for. BUILD_TYPE's own two values are the one place a project writes such a name,
+// to extend or inherit them. What sets `name`, for the refusal to point at.
+static std::string derivedFactSetter(const std::string& name)
+{
+    if (name == "DEBUG" || name == "RELEASE") return "`--debug`/`--release` (or `--select BUILD_TYPE=…`)";
+    if (name == "NOHEAP")                     return "`--no-heap` or the `no-heap` key";
+    return "the target (`--target`)";
+}
+static bool isBuildTypeOwnValue(const std::string& group, const std::string& name)
+{
+    return group == "BUILD_TYPE" && (name == "DEBUG" || name == "RELEASE");
+}
 static std::vector<GateLit> gateLiterals(const SharedAttributeList& attrs);   // all three defined with
 static std::string gateContradiction(const std::vector<GateLit>& lits);       // the covering check, below
 static std::string renderGateLits(const std::vector<GateLit>& lits);
@@ -4983,6 +4998,10 @@ struct ManifestReader {
             ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' after a select value name");
             ++i; ws();
             if (i >= s.size() || s[i] != '{') return fail("a `select` value must be an object");
+            // A value is a flag its builds hold, so one named for a derived fact would hold that fact whatever they target.
+            if (kamaIsBuildConfigFlag(name) && !isBuildTypeOwnValue(group, name))
+                return fail("`select." + group + "` cannot have a value named `" + name + "`: kama derives `" + name
+                            + "` from the build, and only " + derivedFactSetter(name) + " sets it");
             if (!g.has(name)) g.values.push_back(name);
             ++i; ws();
             if (i < s.size() && s[i] == '}') ++i;
@@ -4990,7 +5009,13 @@ struct ManifestReader {
                 std::string k; if (!str(k)) return false;
                 ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' in a select value body");
                 ++i; ws();
-                if (k == "inherits") { std::string base; if (!str(base)) return false; g.inherits[name] = base; }
+                if (k == "inherits") {
+                    std::string base; if (!str(base)) return false;
+                    if (kamaIsBuildConfigFlag(base) && !isBuildTypeOwnValue(group, base))
+                        return fail("`select." + group + "." + name + "` cannot inherit `" + base + "`: kama derives `"
+                                    + base + "` from the build, and only " + derivedFactSetter(base) + " sets it");
+                    g.inherits[name] = base;
+                }
                 else if (k == "cflags" || k == "ldflags" || k == "cxxflags" || k == "objcflags") {
                     SelectFlags& f = g.flags[name];
                     std::vector<FlagArg>& into = k == "cflags" ? f.cflags : k == "ldflags" ? f.ldflags
@@ -5035,6 +5060,11 @@ struct ManifestReader {
             ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' after a target name");
             ++i; ws();
             if (i >= s.size() || s[i] != '{') return fail("a `select.TARGET` value must be an object");
+            // A declared target's name becomes a flag of its builds (derivedTargetFlags), so this one would hold the fact
+            // whatever its triple says. A built-in target's name is not a fact, and naming one extends that target.
+            if (kamaIsBuildConfigFlag(name))
+                return fail("a target cannot be named `" + name + "`: kama derives `" + name + "` from the build, and only "
+                            + derivedFactSetter(name) + " sets it");
             TargetSpec t; t.name = name;
             std::string triple;
             ++i; ws();
@@ -6845,9 +6875,9 @@ static bool loadManifestTargets(const std::string& path, std::map<std::string, T
     return true;
 }
 
-// Names the build configuration owns: a user `flags` entry may not claim one, and `--define` of one is
-// always "valid" (it just cannot be declared). Covers the two build types, the synthesized `HOSTED`, the
-// three derived triple-component namespaces, and every built-in target name.
+// Names the build configuration owns: a user `flags` entry may not claim one. Covers the two build types, the
+// synthesized `HOSTED`, the three derived triple-component namespaces, and every built-in target name. `--define` of a
+// derived fact is refused before this is asked (derivedFactSetter); of a built-in target's name it is merely inert.
 static bool isReservedFlagName(const std::string& n)
 {
     return kamaIsBuildConfigFlag(n)          // DEBUG/RELEASE/HOSTED + the OS_/ARCH_/ABI_ namespaces
@@ -7496,8 +7526,9 @@ static bool joinDependencyFlags(const BuildConfigRequest& req, std::set<std::str
                 }
                 // A dependency's group selects its OWN values and nothing else. An `inherits` naming a name outside the
                 // group puts that name in the build whenever the value is chosen, by the group's own default too, so
-                // `"LEAN": { "inherits": "RELEASE", "default": true }` would make the program's build a release one; and
-                // a value the program declares is the program's to set, which the group's default would do for it.
+                // `"LEAN": { "inherits": "AUDIO_WORKLET_INSTANCE", "default": true }` would switch on a flag that is the
+                // program's to set (a base kama derives, `RELEASE`, never gets this far: the manifest reader refuses it in
+                // every package); and a value the program declares is the program's to set, which the default would do.
                 std::string why;
                 for (const auto& iv : g.second.inherits)
                     if (!g.second.has(iv.second)) {
@@ -7910,6 +7941,13 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
 
     // User flags: under strict mode (a manifest was loaded) validate names against the declared
     // universe before applying. `--define` adds; `--undefine` removes (e.g. turning off a default).
+    for (const std::vector<std::string>* names : { &req.defines, &req.undefines })
+        for (const auto& d : *names)
+            if (kamaIsBuildConfigFlag(d)) {
+                err = std::string(names == &req.defines ? "--define" : "--undefine") + " `" + d + "`: kama derives `" + d
+                    + "` from the build, and only " + derivedFactSetter(d) + " sets it";
+                return false;
+            }
     for (const auto& d : req.defines) {
         if (g_strictFlags && !isReservedFlagName(d) && !g_declaredFlags.count(d)) {
             err = "--define references undeclared flag `" + d + "` (add it to the `flags` object in kama.json)";

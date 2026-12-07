@@ -1,0 +1,8 @@
+{
+  "name": "valuederived",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "modules": { ".": { "visibility": "internal" } },
+  "select": { "MODE": { "OS_LINUX": { "default": true }, "PLAIN": {} } }
+}

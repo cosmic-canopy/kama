@@ -1,0 +1,6 @@
+// A declared target's name is a flag of its builds, so a target named `OS_LINUX` held that fact whatever its triple
+// said: this Windows target took the Linux arm below until 0.9.1083. A built-in target's name (`WINDOWS`) is not a
+// fact, and naming one under `select.TARGET` extends that target, as before.
+@compileFor(OS_LINUX)  fn uint8 which() { return 1; }
+@compileFor(!OS_LINUX) fn uint8 which() { return 2; }
+fn uint8 main() { return which(); }

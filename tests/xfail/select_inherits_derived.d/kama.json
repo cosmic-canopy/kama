@@ -1,0 +1,8 @@
+{
+  "name": "inheritsderived",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "modules": { ".": { "visibility": "internal" } },
+  "select": { "PROFILE": { "FULL": {}, "LEAN": { "inherits": "RELEASE", "default": true } } }
+}

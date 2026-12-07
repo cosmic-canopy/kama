@@ -1,0 +1,5 @@
+// A `select` value is a flag its builds hold, so a value named `OS_LINUX` switched that fact on in a build for any
+// target: on Windows this program took the Linux arm below, and ran it, until 0.9.1083. Only the target sets it.
+@compileFor(OS_LINUX)  fn uint8 which() { return 1; }
+@compileFor(!OS_LINUX) fn uint8 which() { return 2; }
+fn uint8 main() { return which(); }
