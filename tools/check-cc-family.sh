@@ -182,4 +182,4 @@ fi
 
 echo "check-cc-family: PASS (a family-gated flag reaches each command by the family of the driver that runs it, at -j 4"
 echo "  and -j 1; an unknown driver refuses a family gate, negated too; the probe reads a translated gcc in the C locale;"
-echo "  real compilers:${HAVE:- none} agree with their gates and hold the frame guard$MIXED)"
+echo "  real compilers checked:${HAVE:- none}, each agreeing with its gates and holding the frame guard$MIXED)"
