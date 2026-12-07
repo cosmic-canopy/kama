@@ -2948,6 +2948,7 @@ private:
                                  const std::string& what, int line);
     bool methodTrackCaller(ClassMethodDeclarationNode* md, const std::string& cName);   // KR-179, every member kind
     MethodInfo enumMethodInfo(ClassMethodDeclarationNode* md, const std::string& tkey, const std::string& contract);
+    std::vector<std::string> templateInterfaces(const std::string& key, const ClassInfo& ci);   // a template's, as declared
     std::vector<std::string> instanceInterfaces(const ClassInfo& ci, const std::string& mangled,
                                                 const std::vector<std::string>& params,
                                                 const std::vector<SharedIdentifier>& concrete);

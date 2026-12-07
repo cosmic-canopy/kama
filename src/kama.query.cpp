@@ -1010,12 +1010,20 @@ void CEmitter::buildRenameGroups()
         for (auto& kv : *table) {
             ClassInfo& ci = kv.second;
             if (ci.isGenericInst || ci.isIntrinsicColl || ci.isExternStruct || ci.isOpaqueParam) continue;
-            for (const auto& ifn : ci.interfaces) {
+            // A template's own list holds the names as written: ask for them resolved (templateInterfaces).
+            const std::vector<std::string> ifaces = table == &_genericTypes ? templateInterfaces(kv.first, ci) : ci.interfaces;
+            for (const auto& ifn : ifaces) {
+                const InterfaceInfo* info = nullptr;
+                std::string ckey = ifn;
                 auto it = _interfaces.find(ifn);
-                if (it == _interfaces.end()) continue;
-                const std::string ckey = it->second.isGenericInst ? it->second.templateKey : ifn;
+                if (it != _interfaces.end()) { info = &it->second; if (info->isGenericInst) ckey = info->templateKey; }
+                else {   // a template implementing a generic contract names the contract's template
+                    auto gc = _genericContracts.find(ifn);
+                    if (gc == _genericContracts.end()) continue;
+                    info = &gc->second;
+                }
                 addImpl(ckey, kv.first);
-                for (const auto& im : it->second.methods) {
+                for (const auto& im : info->methods) {
                     ClassInfo* owner = nullptr;
                     MethodInfo* mi = findMethod(&ci, im.name, &owner);
                     if (mi && mi->node && !mi->fromAdapter) addImpl(contractMethodKey(ckey, im.name), mi->cName);

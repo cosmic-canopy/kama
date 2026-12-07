@@ -664,6 +664,11 @@ type value Point {
     public ctor of(int32 x) { this.x = x; }
 }
 type contract Shape for value { const fn int32 area(); }
+type value Ring<T: value> implements Shape {
+    T v;
+    public ctor of(T v) { this.v = v; }
+    public const fn int32 area() { return 3; }
+}
 KAMA
 cat > "$dep/app/kama.json" <<'JSON'
 { "name": "app", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama",
@@ -679,6 +684,11 @@ type value Square implements Shape {
     public int32 side;
     public ctor of(int32 side) { this.side = side; }
     public const fn int32 area() { return this.side * this.side; }
+}
+type value Tile<T: value> implements Shape {
+    T v;
+    public ctor of(T v) { this.v = v; }
+    public const fn int32 area() { return 4; }
 }
 KAMA
 if (cd "$dep/app" && "$KAMA" pkg install kama.json >/dev/null 2>&1); then
@@ -705,8 +715,14 @@ if (cd "$dep/app" && "$KAMA" pkg install kama.json >/dev/null 2>&1); then
     # (runq's scope would be the nearest one, geo's own), by the deps view's spelling and by the real folder's, and
     # with the manifest relative, so the answers' paths are checked absolute as the docs promise.
     for depq in "$dep/app/.kama/deps/geo/src/geo.kama" "$dep/geo/src/geo.kama"; do
-        out=$("$KAMA" query "$dep/app/kama.json" "$depq" --impl 6:16 --refs 2:11 --def 2:11 2>&1)
+        out=$("$KAMA" query "$dep/app/kama.json" "$depq" --impl 6:16 --impl 6:48 --refs 2:11 --def 2:11 2>&1)
         case $out in *"app.kama:6:11"*) ;; *) echo "  FAIL: --impl at the dependency's contract ($depq) misses the consumer's Square:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
+        # A GENERIC implementer, the library's and the consumer's: a template's `implements` list held the names as
+        # written, and the table matched only resolved keys, so neither was found while the bound check took both.
+        case $out in *"geo.kama:7:11"*) ;; *) echo "  FAIL: --impl at the dependency's contract ($depq) misses the library's generic Ring:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
+        case $out in *"app.kama:11:11"*) ;; *) echo "  FAIL: --impl at the dependency's contract ($depq) misses the consumer's generic Tile:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
+        case $out in *"geo.kama:10:26"*) ;; *) echo "  FAIL: --impl at the dependency's Shape.area ($depq) misses Ring.area:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
+        case $out in *"app.kama:14:26"*) ;; *) echo "  FAIL: --impl at the dependency's Shape.area ($depq) misses Tile.area:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
         case $out in *"app.kama:3:4"*) ;; *) echo "  FAIL: --refs at the dependency's Point ($depq) misses the consumer's use:" >&2; printf '%s\n' "$out" | sed 's/^/      /' >&2; fail=1 ;; esac
     done
     out=$(cd "$dep/app" && "$KAMA" query kama.json src/app.kama --def 3:4 --refs 3:4 2>&1)
@@ -1156,6 +1172,8 @@ expect --impl 7:67 -- "contract_for_clause.kama:29:20"   # Shade.size
 expect --impl 7:67 -- "contract_for_clause.kama:32:62"   # the adapter's size
 expect --impl 35:42 -- "contract_for_clause.kama:25:20"  # through the bound in `sizeOf<T: Sized>`: Window.size
 expect --def 29:20 -- "contract_for_clause.kama:29:20"   # the enum's method is a declaration now
+FIXTURE="$ROOT/tests/box_iface.kama"
+expect --impl 11:32 -- "box_iface.kama:11:14"             # a generic template implementing a generic contract (Deref<T>)
 
 # ---------------------------------------------------------------------------------------------------
 # MANY QUESTIONS, ONE ANALYSIS.

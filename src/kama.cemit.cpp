@@ -17943,6 +17943,35 @@ std::vector<std::string> CEmitter::instanceInterfaces(const ClassInfo& ci, const
     return out;
 }
 
+// A generic TEMPLATE's `implements` list, as its declaration states it: each contract resolved in the template's home
+// scope, a generic contract as its template (`Source`, not `Source_V`), with what each refines. The template's own
+// ClassInfo holds the names as written — linkBases resolves `_classes` alone, and an instance resolves its own copy
+// under its subst (instanceInterfaces) — so a reader of the declaration asks here. Every conformance counts, a
+// conditional one (`… when [T: Copyable]`) included: the template does implement it, for the instances it names.
+// `kama query`'s implementer table reads it; reading `ci.interfaces` instead, it found no generic implementer of a
+// contract another file declared, though the bound check accepted every instance of one.
+std::vector<std::string> CEmitter::templateInterfaces(const std::string& key, const ClassInfo& ci)
+{
+    std::vector<std::string> out;
+    ClassBaseDeclarationNode* bt = ci.baseTypesDecl();
+    if (!bt || !bt->interfaces) return out;
+    NsCtx saved = _nsCtx;
+    auto home = _genericTypeCtx.find(key);
+    if (home != _genericTypeCtx.end()) _nsCtx = home->second;
+    for (auto& itf : *bt->interfaces) {
+        if (!itf || !itf->value) continue;
+        const std::string k = resolveUserName(*itf->value, itf->qualifier);
+        if (!k.empty() && std::find(out.begin(), out.end(), k) == out.end()) out.push_back(k);
+    }
+    _nsCtx = saved;
+    closeUnderRefinement(out);   // a plain contract's parents
+    for (size_t i = 0, n = out.size(); i < n; ++i)   // a generic contract's, as templates
+        if (_genericContracts.count(out[i]))
+            for (const auto& p : refinedTemplates(out[i]))
+                if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+    return out;
+}
+
 // A generic ENUM instance's conformances are checked here, per instance, because an enum has no
 // `ClassDeclarationNode` and so never reaches the class conformance sweep — the concrete-enum path
 // (collectEnumConformances) checks its own the same way. Reported against the template's declaration, in
