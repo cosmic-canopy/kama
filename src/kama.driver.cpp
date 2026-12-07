@@ -3179,6 +3179,16 @@ static std::set<std::string> derivedTargetFlags(const TargetSpec& t, bool nameIs
     // iOS's kqueue (KR-281 decision 15) are built; macOS's FSEvents and FreeBSD's kqueue join when their backends land.
     if (t.os == "linux" || t.os == "windows" || t.os == "ios")
         f.insert("FILE_WATCH");
+    // PTR16/PTR32/PTR64 and LITTLE_ENDIAN/BIG_ENDIAN — the pointer width and the byte order (KR-385), as C's `__LP64__`
+    // and `__BYTE_ORDER__`, Rust's `target_pointer_width` and `target_endian` and D's `LittleEndian` name them. Read
+    // off the layout model `sizeof` folds with, so "64-bit" is a fact rather than `!ARCH_WASM32`, which a declared
+    // armv7 target fell into. An arch the model does not know derives neither family (kamaGateLitActive refuses a gate
+    // naming one there).
+    LayoutModel m;
+    if (kamaLayoutModel(t.arch, t.os == "macos", t.os == "windows", m))
+        for (const auto& n : kamaLayoutFlags(m)) f.insert(n);
+    // Every name inserted here but a declared target's own is one kamaIsTargetFact lists: that is the one list the
+    // reserved names, the derived-fact refusals and the covering check read.
     return f;
 }
 
@@ -8481,6 +8491,42 @@ static std::string gateContradiction(const std::vector<GateLit>& lits)
                     return "`" + first + "` and `" + l.name + "` are two families, and one command runs under one compiler";
             }
     }
+    // A target has one pointer width and one byte order (KR-385): two members of a family never hold at once, and a gate
+    // excluding every member holds on no target that can be judged (an unmodelled arch derives none, and refuses the gate).
+    for (const auto& fam : kamaLayoutFamilies()) {
+        std::string first;
+        std::set<std::string> excluded;
+        for (const auto& l : lits) {
+            if (std::find(fam.members.begin(), fam.members.end(), l.name) == fam.members.end()) continue;
+            if (l.neg) { excluded.insert(l.name); continue; }
+            if (first.empty()) first = l.name;
+            else if (first != l.name)
+                return "`" + first + "` and `" + l.name + "` are two values of the target's " + fam.what + ", and a target has one";
+        }
+        if (excluded.size() == fam.members.size())
+            return "it excludes every " + std::string(fam.what) + ", and a target has one";
+    }
+    // ...and an arch fixes both: `ARCH_WASM32` is `PTR32` and `LITTLE_ENDIAN` wherever it is built, and an arch the layout
+    // model does not know has neither.
+    for (const auto& a : lits) {
+        if (a.neg || a.name.compare(0, 5, "ARCH_") != 0) continue;
+        std::string arch = a.name.substr(5);
+        for (char& c : arch) c = (char)tolower((unsigned char)c);
+        LayoutModel m;
+        const bool modelled = kamaLayoutModel(arch, false, false, m);
+        const std::vector<std::string> has = modelled ? kamaLayoutFlags(m) : std::vector<std::string>();
+        const auto& fams = kamaLayoutFamilies();   // kamaLayoutFlags answers in this order
+        for (const auto& l : lits)
+            for (size_t fi = 0; fi < fams.size(); ++fi) {
+                if (std::find(fams[fi].members.begin(), fams[fi].members.end(), l.name) == fams[fi].members.end()) continue;
+                if (!modelled)
+                    return "kama models no " + std::string(fams[fi].what) + " for `" + a.name + "`, so a gate naming it "
+                           "cannot name `" + l.name + "` too";
+                if ((has[fi] == l.name) == l.neg)
+                    return "`" + a.name + "` derives `" + has[fi] + "`, so `" + (l.neg ? "!" : "") + l.name
+                         + "` never holds with it";
+            }
+    }
     const bool hosted = seen.count("HOSTED") != 0, notHosted = hosted && seen["HOSTED"];
     for (const auto& l : lits)
         if (l.name.compare(0, 3, "OS_") == 0 && !l.neg && hosted) {
@@ -8593,9 +8639,7 @@ static std::vector<CoverConfig> coverGates(const std::vector<std::vector<GateLit
         for (const auto& l : lits) {
             const std::string& n = l.name;
             bool placed = false;
-            if (n.compare(0, 5, "ARCH_") == 0 || n.compare(0, 3, "OS_") == 0 || n.compare(0, 4, "ABI_") == 0
-                || n == "HOSTED" || n == "SIMD128" || n == "CHILD_PROCESSES" || n == "FILE_WATCH" || n == "DARWIN"
-                || declaredTargets.count(n)) { varyTarget = true; placed = true; }
+            if (kamaIsTargetFact(n) || declaredTargets.count(n)) { varyTarget = true; placed = true; }
             if (n == "NOHEAP") { varyNoHeap = true; placed = true; }
             for (const auto& g : groups) {
                 std::set<std::string> space;

@@ -4552,7 +4552,8 @@ and platform (`OS_WINDOWS`/`ARCH_WASM32`/…) are the **same primitive**: a decl
 
 ⚠️ **A platform flag is DERIVED FROM THE TRIPLE, and a built-in target NAME is not a flag.** The
 derived set is `ARCH_<arch>`, `OS_<os>`, `ABI_<abi>`, the synthesized `HOSTED`, `SIMD128`, `CHILD_PROCESSES`,
-`FILE_WATCH` and `DARWIN` (the Apple family: macOS and iOS, as LLVM's `isOSDarwin()` names it), plus the
+`FILE_WATCH` and `DARWIN` (the Apple family: macOS and iOS, as LLVM's `isOSDarwin()` names it), the pointer width
+`PTR16`/`PTR32`/`PTR64` and the byte order `LITTLE_ENDIAN`/`BIG_ENDIAN`, plus the
 name of a target the *project* declared. So `NATIVE`, `WASM`, `EMBEDDED` and `WINDOWS` are **not gates
 — they are undeclared flags**, and this is deliberate: `EMBEDDED` is a
 shortcut for a triple family, so gating on it would gate on how the build was *spelled* and would
@@ -4729,7 +4730,7 @@ Gate on the **derived** flag rather than a target name: `@compileFor(OS_NONE)` h
 *and* for a real board triple like `xtensa-none-elf`, whereas a built-in name describes only how the
 build was spelled — which is why built-in target names are not flags at all.
 
-**A derived fact is set only by what derives it.** `OS_LINUX` comes from the target, `RELEASE` from `--release`,
+**A derived fact is set only by what derives it.** `OS_LINUX` and `PTR64` come from the target, `RELEASE` from `--release`,
 `NOHEAP` from `no-heap`, `CC_CLANG` from the C compiler (testable by a build-flag entry alone, [targets.md](targets.md)),
 and nothing else can switch one on or off: `--define OS_LINUX` and `--undefine` of one are
 refused, and so are a `select` value named for one, a value that `inherits` one, and a target named for one <!-- xfail: select_value_derived_name, select_inherits_derived, target_named_derived -->
@@ -4816,6 +4817,15 @@ be written **in the language** rather than baked into the compiler. Three builti
   them goes to the C compiler, which knows. The values are per build: `sizeof(usize)` is 8 on a 64-bit
   target and 4 on wasm32, so `kama check --target WASM` judges a layout claim for wasm, and C written by
   `kama transpile` is for the target it was transpiled for.
+- **The same model names the width and the order as gates.** A modelled target derives exactly one of `PTR16`, <!-- test: compilefor_ptr_width -->
+  `PTR32`, `PTR64` and one of `LITTLE_ENDIAN`, `BIG_ENDIAN` (every arch above is little-endian but `aarch64_be`), so
+  "64-bit code" is `@compileFor(PTR64)`, and its other arms are named too rather than written `!PTR64`, which a
+  16-bit target would fall into. Before them it was spelled `!ARCH_WASM32`, which a declared armv7 target fell into.
+  Two of one family can never hold (`@compileFor(PTR32, PTR64)`), nor one its arch contradicts <!-- xfail: compilefor_ptr_two_widths, compilefor_ptr_arch_mismatch -->
+  (`ARCH_WASM32, PTR64`), so both are refused as gates that can never be active. On an arch the model does not know,
+  the build has no width or order to judge by, and a gate naming one is refused, naming the target: it is not read as <!-- xfail: compilefor_ptr_unmodelled -->
+  inactive, which would take the other arm on a guess. C has `__LP64__` and `__BYTE_ORDER__`, Rust
+  `target_pointer_width` and `target_endian`, D `D_LP64` and `LittleEndian`.
 - **The three conversion verbs, told apart by what each PRESERVES.** One conversion needs one spelling, so
   the verb is chosen by intent and the compiler holds you to it:
 

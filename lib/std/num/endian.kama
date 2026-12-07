@@ -7,12 +7,11 @@ import { std::collections::ConstView, std::collections::View };
 // same-width bit reinterpret, no value conversion): reinterpret to the integer of equal width, reverse the
 // bytes, reinterpret back — the one correct way to serialize an IEEE-754 float in a chosen byte order.
 //
-// Host-order helpers (`htole`/`htobe`) are deliberately NOT here: whether the host is little- or big-endian
-// is a memory-layout fact that pure kama arithmetic cannot observe, so they need a compile-time endianness
-// flag. Genuinely optional rather than deferred (the consumer-driven audit, 2026-09-07): every target kama ships
-// on is little-endian, so `byteswap*` composed with a known target order IS the serialization primitive; a
-// big-endian target, if one is ever added, brings the `@compileFor` flag with it — a target dependency, not
-// a consumer one.
+// Host-order helpers (`htole`/`htobe`) are deliberately NOT here. Whether the host is little- or big-endian is a
+// memory-layout fact pure kama arithmetic cannot observe, and the target derives it as a gate (`LITTLE_ENDIAN`,
+// `BIG_ENDIAN`; SPEC, *`sizeof`*), so a program that does ask gates on it. Genuinely optional rather than deferred
+// (the consumer-driven audit, 2026-09-07): a format states its order, which the stated-order loads below take as an
+// argument, and that needs no knowledge of the host at all.
 //
 // A STATED order is another matter, and it is here (KR-270): a file format or a protocol says which order its
 // integers are written in, which needs no knowledge of the host at all. `loadU32(from: hdr, at: 4, order:

@@ -1,0 +1,4 @@
+// An arch fixes its pointer width (KR-385): wasm32's pointers are 32 bits wherever it is built, so this gate is never
+// active.
+@compileFor(ARCH_WASM32, PTR64) fn int32 wide() { return 1; }
+fn uint8 main() { return 0; }

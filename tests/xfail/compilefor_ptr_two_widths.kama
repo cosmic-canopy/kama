@@ -1,0 +1,3 @@
+// A target has one pointer width (KR-385), so a gate asking for two is never active: the typo it always is.
+@compileFor(PTR32, PTR64) fn int32 wide() { return 1; }
+fn uint8 main() { return 0; }

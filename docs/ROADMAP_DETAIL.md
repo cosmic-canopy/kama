@@ -705,7 +705,7 @@ method `downgrade`".
 
 <a id="s2-gate-names"></a>
 
-### A gate takes no `||`; a name for what the targets share answers it (KR-384, KR-385)
+### A gate takes no `||`; a name for what the targets share answers it (KR-384)
 
 - **`||` in `@compileFor` is a NON-GOAL (ruled 2026-11-13, with KR-281's decision 2).** It had no verdict before
   this. The design of 2026-07-24 kept a gate "tagging, not logic": a flag, `!`, and a comma for AND. It deferred
@@ -742,8 +742,9 @@ method `downgrade`".
   not know.
 - **What answers the need instead,** each in one place for the whole program:
   1. **`!`** for "the rest of the targets".
-  2. **A derived flag** for a family of targets: `HOSTED`, `SIMD128` and `DARWIN` (KR-281's decision 2). Pointer
-     width and byte order have none yet (KR-385).
+  2. **A derived flag** for a family of targets: `HOSTED`, `SIMD128` and `DARWIN` (KR-281's decision 2), and since
+     `0.9.1087` the pointer width (`PTR16`/`PTR32`/`PTR64`) and byte order (`LITTLE_ENDIAN`/`BIG_ENDIAN`), read off the
+     target layout model (SPEC, *`sizeof`*).
   3. **A manifest flag** for a family of a project's own options. A `select` value already pulls its base in with
      `inherits`, but a `flags` entry cannot turn on another, so `GZIP` and `ZLIB` cannot both mean `DEFLATE`
      (KR-384).
@@ -763,24 +764,9 @@ method `downgrade`".
   and CRC-32 and a flag has no settings to merge (a `select` value keeps its one `inherits` base): transitive, a cycle
   or an unknown name refused, `kama check`'s cover skipping a configuration the implications rule out, and an implied
   flag turned off by hand refused naming the flag that implies it.
-- **KR-385: a flag for pointer width and one for byte order.** Today "64-bit" is spelled `!ARCH_WASM32`, which admits a
-  declared `armv7` or `riscv32` target: the rest-arm hazard again. C, Rust, D and Zig all name both (the table above).
-  kama's target layout model (SPEC, *`sizeof`*) already knows each modelled arch's pointer width, so the flag derives from the
-  triple as `SIMD128` does. The spellings are owed. Size S. **Ruled 2026-11-19:** `PTR16`, `PTR32`, `PTR64` and
-  `LITTLE_ENDIAN`, `BIG_ENDIAN`, exactly one of each family on per target, every value named so a rest arm never has to
-  be `!PTR64` (which a 16-bit target would fall into); a gate naming one on an unmodelled arch is refused naming the
-  triple. Rust's `target_pointer_width`/`target_endian`, D's `LittleEndian`/`BigEndian`.
 
-**Where the build lands (read at `0.9.1086`, 2026-12-07; re-read before building).** Both rows are in the code that
+**Where the build lands (read at `0.9.1086`, 2026-12-07; re-read before building).** The row is in the code that
 `0.9.1083` (derived facts set only by what derives them) and `0.9.1084` (the `CC_` family gate) changed last.
-- **KR-385's facts** derive in `derivedTargetFlags` (`src/kama.driver.cpp`), beside `SIMD128` and `DARWIN`, from what
-  `CEmitter::targetLayoutModel` (`src/kama.cemit.cpp`) already knows per arch. An unmodelled arch derives neither family,
-  so a gate naming one is refused there, naming the triple.
-- **The derived names are listed twice:** `kamaIsBuildConfigFlag` (`src/kama.cemit.cpp`) and the inline list in
-  `coverGates` (`src/kama.driver.cpp`), which picks the literals that vary by target. Adding five names to both repeats
-  the bug class. The build should fold them into one predicate that both read. `derivedFactSetter` answers "the
-  target" for these names already, so `--define PTR64`, a `select` value, `inherits` and a target named `PTR64` are
-  refused through `0.9.1083`'s path with no new code. Each needs a fixture proving it.
 - **KR-384's `implies`** is one more key in `flagsObject` (the closed key set since `0.9.941`). It needs:
   - expansion to a fixed point before gates are judged;
   - a cycle, an unknown name or a derived fact named there refused;
@@ -4755,8 +4741,8 @@ versions the binary needs.
 KR-281 decision 16f, ruled 2026-11-26: a watchOS app is a target, not a second target of an iOS app, since it needs
 the watchOS SDK and a CPU kama does not build for. What a brief has to settle, none of it measured yet:
 - *The triples.* A device is `arm64_32` (arm64 with 32-bit pointers) or `arm64`, by model, and the simulator is
-  `arm64`. kama has no target whose pointers are narrower than its registers, so the target layout model (SPEC, *Writing a collection in kama*) and
-  every `!ARCH_WASM32` that means "64-bit" (KR-385) meet it first.
+  `arm64`. kama has no target whose pointers are narrower than its registers, so the target layout model (SPEC, *Writing a collection in kama*) meets
+  it first, and the `PTR32` it derives from that model (`0.9.1087`) is then the first on a 64-bit-register arch.
 - *The loop.* watchOS has no UIKit and no `UIApplicationMain`: an app's entry is SwiftUI's `App` or WatchKit's, so
   `std::app`'s arm, and what a kama program draws with there, are a design of their own.
 - *The bundle.* A companion app sits in the iOS app's `Watch/`, an independent one ships alone; both come from the

@@ -1116,7 +1116,8 @@ A `csources` or `cincludes` entry can be an object carrying a gate:
 
 `compileFor` holds exactly the literals `@compileFor(...)` takes — flag names and `!FLAG`, all of which
 must hold — and is judged by the same rule, over the same flags: the derived `ARCH_`/`OS_`/`ABI_`/`HOSTED`/`SIMD128`/`CHILD_PROCESSES`/`FILE_WATCH`/`DARWIN`
-facts, `DEBUG`/`RELEASE`, a declared `select` value, a `flags` entry. So gate on the fact, never on how
+facts, the pointer width (`PTR32`, `PTR64`, …) and the byte order (`LITTLE_ENDIAN`, `BIG_ENDIAN`), `DEBUG`/`RELEASE`, a
+declared `select` value, a `flags` entry. So gate on the fact, never on how
 the build was spelled: `OS_MACOS` holds for a `HOST` build on a Mac, for `--target MACOS` and for a bare
 `aarch64-macos-none`, while a `select.TARGET.MACOS` arm would match only the second. That is also why a
 **dependency** can ship a macOS-only source: it cannot know what its consumer calls the target, but it
@@ -1867,7 +1868,9 @@ Gate on the **derived** facts, not on how you spelled the build. `--target EMBED
 a built-in target name describes the invocation rather than the target. The flags a target contributes
 are `ARCH_<arch>`, `OS_<os>`, `ABI_<abi>`, `HOSTED` when the target has an OS, `SIMD128` when its baseline has
 128-bit vectors, `CHILD_PROCESSES` when its programs may start one (Linux, Android, macOS, Windows, FreeBSD), and
-`FILE_WATCH` when std has a file watcher for it (Linux, Android, Windows, iOS).
+`FILE_WATCH` when std has a file watcher for it (Linux, Android, Windows, iOS), and the pointer width
+(`PTR16`/`PTR32`/`PTR64`) and byte order (`LITTLE_ENDIAN`/`BIG_ENDIAN`) of an arch the target layout model knows (SPEC,
+*`sizeof`*). On an arch it does not know, a gate naming either family is refused rather than guessed.
 
 **Two values of one group.**
 `--select CONSOLE=PS5 --select CONSOLE=XBOX` is an error: a `select` group is single-select by

@@ -129,10 +129,21 @@ if ! grep -qF "build-configuration name" "$tmp/reserved.err"; then
     sed 's/^/  /' "$tmp/reserved.err" >&2
     exit 1
 fi
+# ...and the pointer width and byte order the target derives (KR-385) are kama's too.
+for derived in PTR64 BIG_ENDIAN; do
+    sed "s/\"WINDOWS\": {}/\"$derived\": {}/" "$res/kama.json" > "$res/kama.json.tmp" && mv "$res/kama.json.tmp" "$res/kama.json"
+    if "$KAMA" check "$res/kama.json" >/dev/null 2>"$tmp/reserved.err" || ! grep -qF "build-configuration name" "$tmp/reserved.err"; then
+        echo "check-compilefor: FAIL — a manifest declared the derived \`$derived\` as a user flag:" >&2
+        sed 's/^/  /' "$tmp/reserved.err" >&2
+        exit 1
+    fi
+    sed "s/\"$derived\": {}/\"WINDOWS\": {}/" "$res/kama.json" > "$res/kama.json.tmp" && mv "$res/kama.json.tmp" "$res/kama.json"
+done
 # ...and a fact kama DERIVES is set only by what derives it (SPEC § *A derived fact is set only by what derives it*):
 # `--define OS_LINUX` switched Linux's code on in a Windows build until 0.9.1083. Loose and manifest builds alike, both
 # directions; a select value, an `inherits` and a target named for one are the xfails beside it.
-for spelling in "--define OS_LINUX" "--undefine HOSTED" "--define RELEASE" "--define NOHEAP"; do
+for spelling in "--define OS_LINUX" "--undefine HOSTED" "--define RELEASE" "--define NOHEAP" "--define PTR32" \
+                "--undefine LITTLE_ENDIAN"; do
     for operand in "$ROOT/tests/arith.kama" "$proj/kama.json"; do
         # shellcheck disable=SC2086  # $spelling is two words on purpose
         if "$KAMA" check $spelling "$operand" >/dev/null 2>"$tmp/derived.err"; then
@@ -517,7 +528,7 @@ fi
 # inactive — so the documented spelling compiles clean and the declaration is silently GONE. A program
 # built on kama nearly shipped it, off our own examples.
 #
-# The live platform gates are the derived ones (`ARCH_*`/`OS_*`/`ABI_*`, plus `HOSTED`/`SIMD128`/`CHILD_PROCESSES`/`FILE_WATCH`), which
+# The live platform gates are the derived ones (`ARCH_*`/`OS_*`/`ABI_*` and the rest kamaIsTargetFact lists), which
 # is what tests/compilefor_platform.kama uses.
 # ⚠️ Scanned over FENCED ```kama BLOCKS ONLY, not the whole document — the same split
 # check-doc-spelling.sh makes, and for the same reason. Prose that WARNS about a retired name has to be

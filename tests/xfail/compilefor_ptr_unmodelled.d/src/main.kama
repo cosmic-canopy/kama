@@ -1,0 +1,5 @@
+// kama's target layout model does not know mips, so a mips build has no pointer width to judge a gate by (KR-385): a
+// gate naming one is refused there, naming the target, rather than read as inactive and the other arm taken.
+@compileFor(PTR32)  fn int32 width() { return 32; }
+@compileFor(!PTR32) fn int32 width() { return 0; }
+fn uint8 main() { return cast<uint8>(width()); }

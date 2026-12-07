@@ -26569,8 +26569,39 @@ std::string CEmitter::unsendableReason(const std::string& cls)
 // `enum` 4, and a vector at its size up to the arch's cap. Clang caps a vector's alignment at 16 on AArch64 and on
 // Darwin x86_64, at 8 on 32-bit ARM, and not at all elsewhere. The widest lock-free atomic is 8 bytes except on riscv32
 // and xtensa (`__GCC_ATOMIC_LLONG_LOCK_FREE` is 1 there, measured 2026-11-08), which `Atomic<T>` on a hosted target reads
-// (KR-349). An arch outside the table is refused, naming it: a guess would only move the error from kama to the C
-// compiler's assertion.
+// (KR-349). Every arch here is little-endian but `aarch64_be`, as its name says (`armeb`/`thumbeb` are not modelled).
+// An arch outside the table is refused, naming it: a guess would only move the error from kama to the C compiler's
+// assertion. The derived `PTR*` and byte-order flags read this same table (KR-385), so a gate cannot disagree with it.
+bool kamaLayoutModel(const std::string& arch, bool macos, bool windows, LayoutModel& m)
+{
+    auto starts = [&](const char* p) { return arch.rfind(p, 0) == 0; };
+    m = LayoutModel();
+    if (arch == "x86_64")                                              m = { 8, 8, macos ? 16 : 0 };
+    else if (arch == "aarch64" || arch == "arm64")                     m = { 8, 8, 16 };
+    else if (arch == "aarch64_be")                                     m = { 8, 8, 16, 8, true };
+    else if (starts("riscv64") || arch == "wasm64")                    m = { 8, 8, 0 };
+    else if (arch == "arm" || starts("armv") || starts("thumbv"))      m = { 4, 4, 8 };
+    else if (arch == "wasm32")                                         m = { 4, 4, 0 };
+    else if (starts("riscv32") || starts("xtensa"))                    m = { 4, 4, 0, 4 };   // no 8-byte atomic (KR-349)
+    else return false;
+    if (windows) m.clong = 4;   // LLP64: `long` stays 32 bits on 64-bit Windows
+    return true;
+}
+
+const std::vector<LayoutFamily>& kamaLayoutFamilies()
+{
+    static const std::vector<LayoutFamily> f = {
+        { "pointer width", { "PTR16", "PTR32", "PTR64" } },
+        { "byte order",    { "LITTLE_ENDIAN", "BIG_ENDIAN" } },
+    };
+    return f;
+}
+
+std::vector<std::string> kamaLayoutFlags(const LayoutModel& m)
+{
+    return { "PTR" + std::to_string(m.ptr * 8), m.bigEndian ? "BIG_ENDIAN" : "LITTLE_ENDIAN" };
+}
+
 bool CEmitter::targetLayoutModel(LayoutModel& m, std::string& arch) const
 {
     bool windows = false, macos = false;
@@ -26582,16 +26613,7 @@ bool CEmitter::targetLayoutModel(LayoutModel& m, std::string& arch) const
         windows = windows || f == "OS_WINDOWS";
         macos   = macos   || f == "OS_MACOS";
     }
-    auto starts = [&](const char* p) { return arch.rfind(p, 0) == 0; };
-    if (arch == "x86_64")                                              m = { 8, 8, macos ? 16 : 0 };
-    else if (arch == "aarch64" || arch == "arm64" || arch == "aarch64_be") m = { 8, 8, 16 };
-    else if (starts("riscv64") || arch == "wasm64")                    m = { 8, 8, 0 };
-    else if (arch == "arm" || starts("armv") || starts("thumbv"))      m = { 4, 4, 8 };
-    else if (arch == "wasm32")                                         m = { 4, 4, 0 };
-    else if (starts("riscv32") || starts("xtensa"))                    m = { 4, 4, 0, 4 };   // no 8-byte atomic (KR-349)
-    else return false;
-    if (windows) m.clong = 4;   // LLP64: `long` stays 32 bits on 64-bit Windows
-    return true;
+    return kamaLayoutModel(arch, macos, windows, m);
 }
 
 std::string CEmitter::typeLayout(SharedIdentifier type, const LayoutModel& m, LayoutUse use, int64_t& size,
@@ -51778,16 +51800,25 @@ bool kamaIsCcFamilyFlag(const std::string& n)
     return n.compare(0, 3, "CC_") == 0;
 }
 
+bool kamaIsTargetFact(const std::string& n)
+{
+    // SIMD128, CHILD_PROCESSES, FILE_WATCH, DARWIN and the layout families sit beside the namespaced prefixes: each is
+    // derived from the triple like an ARCH_ or OS_ flag, but is a CAPABILITY or a FAMILY rather than a triple component,
+    // so it has no namespace to sit in. Each is a name on every host, active or not: a Linux build reads `DARWIN` in
+    // std's gates, and a 64-bit one reads `PTR16`.
+    if (n == "HOSTED" || n == "SIMD128" || n == "CHILD_PROCESSES" || n == "FILE_WATCH" || n == "DARWIN")
+        return true;
+    for (const auto& fam : kamaLayoutFamilies())
+        for (const auto& m : fam.members)
+            if (n == m) return true;
+    return kamaIsTripleNamespacedFlag(n);
+}
+
 bool kamaIsBuildConfigFlag(const std::string& n)
 {
-    // SIMD128, CHILD_PROCESSES, FILE_WATCH and DARWIN join these rather than the namespaced prefixes: each is derived from
-    // the triple like an ARCH_ or OS_ flag, but is a CAPABILITY or a FAMILY rather than a triple component, so it has no
-    // namespace to sit in. Each is a name on every host, active or not: a Linux build reads `DARWIN` in std's gates.
-    if (n == "DEBUG" || n == "RELEASE" || n == "HOSTED" || n == "NOHEAP" || n == "SIMD128" || n == "CHILD_PROCESSES"
-        || n == "FILE_WATCH" || n == "DARWIN")
-        return true;
+    if (n == "DEBUG" || n == "RELEASE" || n == "NOHEAP") return true;
     // The C compiler's family (KR-483) is kama's too: derived from the driver, never declared or defined.
-    return kamaIsTripleNamespacedFlag(n) || kamaIsCcFamilyFlag(n);
+    return kamaIsTargetFact(n) || kamaIsCcFamilyFlag(n);
 }
 
 // The nearest `candidates` entry to `name` within a small edit distance, or "" — rendered ready to drop
@@ -51859,6 +51890,25 @@ bool kamaGateLitActive(const std::string& name, bool neg,
                "entry may test: kama code, and what a build compiles and links, mean the same under either family, and "
                "C that differs by family tests `__clang__` or `__GNUC__` itself");
         return false;
+    }
+    // A pointer width or a byte order is read off the arch's layout model (KR-385), so a target whose arch kama does not
+    // model has no member of either family, and a gate naming one there could only guess: refused, naming the target.
+    for (const auto& fam : kamaLayoutFamilies()) {
+        if (std::find(fam.members.begin(), fam.members.end(), name) == fam.members.end()) continue;
+        bool derived = false;
+        for (const auto& m : fam.members) derived = derived || active.count(m) != 0;
+        if (derived) break;
+        std::string arch, os, abi;
+        auto lower = [](std::string v) { for (char& c : v) c = (char)tolower((unsigned char)c); return v; };
+        for (const auto& f : active) {
+            if (f.compare(0, 5, "ARCH_") == 0) arch = lower(f.substr(5));
+            else if (f.compare(0, 3, "OS_") == 0) os = lower(f.substr(3));
+            else if (f.compare(0, 4, "ABI_") == 0) abi = lower(f.substr(4));
+        }
+        const std::string target = arch.empty() ? std::string("this build's target") : "`" + arch + "-" + os + "-" + abi + "`";
+        report("`" + name + "` is derived from the target's " + fam.what + ", and kama models none for " + target +
+               ": its arch is outside the target layout model (SPEC, *`sizeof`*), so no gate can name one there");
+        break;
     }
     if (kamaIsTripleNamespacedFlag(name)) {
         if (!knownTriple.count(name))

@@ -1,0 +1,25 @@
+// The pointer width and the byte order are facts kama derives from the target (KR-385): `PTR16`/`PTR32`/`PTR64` and
+// `LITTLE_ENDIAN`/`BIG_ENDIAN`, read off the target layout model that `sizeof` folds with. A modelled target has exactly
+// one member of each family, so each set of arms below is complete and no rest arm is `!PTR64`: a 64-bit native build
+// takes PTR64, the wasm leg PTR32. Before these, "64-bit" was spelled `!ARCH_WASM32`, which a declared armv7 target fell
+// into. Exit code 42 iff the gate and the layout agree.
+import { std::collections::ConstView };
+
+@compileFor(PTR64) comptime usize WIDTH = 8;
+@compileFor(PTR32) comptime usize WIDTH = 4;
+@compileFor(PTR16) comptime usize WIDTH = 2;
+comptime assert(cond: sizeof(usize) == WIDTH, msg: "the pointer-width flag is the width `sizeof` lays out");
+
+@compileFor(LITTLE_ENDIAN) comptime uint8 LOW_BYTE_FIRST = 1;
+@compileFor(BIG_ENDIAN)    comptime uint8 LOW_BYTE_FIRST = 0;
+
+@generate(BytesViewable)
+type value Probe { public uint16 v; public ctor make() { this.v = 1; } }
+
+fn uint8 main() {
+    Probe p = Probe.make();
+    uint8 first = 0;
+    borrow p.bytes() as b { first = b[0]; };
+    if (first != LOW_BYTE_FIRST) { return 1; }
+    return 42;
+}

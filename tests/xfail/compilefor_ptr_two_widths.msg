@@ -1,0 +1,1 @@
+`PTR32` and `PTR64` are two values of the target's pointer width

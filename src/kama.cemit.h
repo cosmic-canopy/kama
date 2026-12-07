@@ -853,16 +853,41 @@ private:
     int  _held = 0;             // how many chars of "#line " are held back, undecided
 };
 
-// True for a name the BUILD CONFIGURATION owns (DEBUG/RELEASE/HOSTED and the OS_/ARCH_/ABI_ namespaces
-// derived from the target triple) rather than a project's own `flags` entry. Shared by the emitter's
+// True for a name the BUILD CONFIGURATION owns (DEBUG/RELEASE/NOHEAP, every fact derived from the target, and the
+// C compiler's family) rather than a project's own `flags` entry. Shared by the emitter's
 // strict `@compileFor` validation and the driver's manifest check, so the rule has one definition.
 // Defined in kama.cemit.cpp. See docs/targets.md.
 bool kamaIsBuildConfigFlag(const std::string& name);
 
+// The names kama derives from the TARGET: the triple components below, and the facts read off the triple — `HOSTED`,
+// `SIMD128`, `CHILD_PROCESSES`, `FILE_WATCH`, `DARWIN`, the pointer width and the byte order (kamaLayoutFamilies).
+// derivedTargetFlags (kama.driver.cpp) produces them, and this is the ONE list of their names: kamaIsBuildConfigFlag
+// reads it, and so does the covering check when it decides that a gate varies the target (coverGates). Two copies of
+// it had to agree before; a name added to one and not the other would be a fact the cover never varies.
+bool kamaIsTargetFact(const std::string& name);
+
 // The three RESERVED namespaces alone — the triple components. Split out of kamaIsBuildConfigFlag
 // (which still answers true for them) because they are the names validated against the targets kama
-// knows, while DEBUG/RELEASE/HOSTED/NOHEAP/SIMD128/CHILD_PROCESSES/FILE_WATCH/DARWIN are always available. Defined in kama.cemit.cpp.
+// knows, while the other build-configuration names are always available. Defined in kama.cemit.cpp.
 bool kamaIsTripleNamespacedFlag(const std::string& name);
+
+// What kama knows of a target's bytes (KR-94): a pointer's and a C `long`'s size, the cap on a vector's alignment, the
+// widest lock-free atomic, and the byte order. The `sizeof` walk reads it (CEmitter::targetLayoutModel), and so do the
+// derived pointer-width and byte-order flags (derivedTargetFlags), so a gate and a `sizeof` cannot disagree.
+struct LayoutModel { int ptr = 8; int clong = 8; int vecCap = 0; int atomicMax = 8; bool bigEndian = false; };
+// The model of `arch` (as a triple spells it, lowercase), or false for an arch kama does not model. Defined in
+// kama.cemit.cpp, beside the measurements it rests on.
+bool kamaLayoutModel(const std::string& arch, bool macos, bool windows, LayoutModel& m);
+
+// The families of derived flags of which a modelled target has exactly one member each (KR-385): its pointer width
+// (`PTR16`, `PTR32`, `PTR64`) and its byte order (`LITTLE_ENDIAN`, `BIG_ENDIAN`). Every value is named, so the arm for
+// "the rest" is never `!PTR64`, which a 16-bit target would fall into. An arch the layout model does not know derives
+// no member of either, and a gate naming one there is refused (kamaGateLitActive). `what` names the family in a
+// diagnostic. Defined in kama.cemit.cpp.
+struct LayoutFamily { const char* what; std::vector<std::string> members; };
+const std::vector<LayoutFamily>& kamaLayoutFamilies();
+// The members of each family `m` derives: its pointer width and its byte order, in kamaLayoutFamilies' order.
+std::vector<std::string> kamaLayoutFlags(const LayoutModel& m);
 
 // The `CC_` namespace: the C compiler's family (`CC_CLANG`, `CC_GCC`; KR-483). Reserved like the triple components,
 // and testable only by a manifest flag entry's `compileFor`, which the driver judges per command; every other gate
@@ -3530,7 +3555,6 @@ private:
     // model) and a byte view's proof (BytesView/Blittable, natural alignment at one pointer width). "" when it has a
     // layout, else why not. `gap` names the first padding found ("3 bytes of padding after `live`"). See typeLayout.
     // vecCap: a vector's alignment cap, 0 = none. atomicMax: the widest lock-free atomic a hosted program may count on (KR-349).
-    struct LayoutModel { int ptr = 8; int clong = 8; int vecCap = 0; int atomicMax = 8; };
     std::set<std::string> _atomicWidthChecked;    // `Atomic<T>` cell types refused for their width (KR-349), once each
     std::set<std::string> _atomicCellsAsserted;   // atomic cell C types whose lock-freedom the C is asked, once each
     void noteAtomicCell(const std::string& ct, const std::string& what);

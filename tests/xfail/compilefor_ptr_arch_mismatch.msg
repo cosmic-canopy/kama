@@ -1,0 +1,1 @@
+`ARCH_WASM32` derives `PTR32`, so `PTR64` never holds with it
