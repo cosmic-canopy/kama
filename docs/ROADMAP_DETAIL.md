@@ -4779,7 +4779,7 @@ git dependencies and Go's private modules. The public registry never lists it.
 - The build also refuses `x86_64-xbox-msvc` by name when no package supplies it.
 
 **Decisions 2–5's build map (prepared 2026-12-08, read at `25b5daac`).** What decision 6's target measured, what the code
-holds for each decision, and five sub-decisions the brief did not settle (A–E), **awaiting rulings**. The probes are in
+holds for each decision, and five sub-decisions the brief did not settle (A–E), **ruled 2026-12-08 as recommended**. The probes are in
 `.scratch/kr463/` (README.md, p1–p3.sh), run with kama 0.9.1088.
 
 *The PC GDK, measured.*
@@ -4973,6 +4973,11 @@ runtime hook, and the packaging and run steps.
 5. **E**: the stub fixture and guard. Then the PC GDK package in its own repository, proven here.
 
 Each is a VERSION bump. **Size** holds at L.
+
+**Ruled 2026-12-08: A–E as recommended.** The family flag is `WIN32`; a program adopts a package's target with
+`"from"`, and an SDK path is an `$env{…}` reference; the header hook is `KAMA_PLATFORM_HEADER` with
+`#ifndef KAMA_PLATFORM_<SEAM>` seams; the step is a kama program in the package, one mechanism with KR-338's; the proof
+is an in-tree stub package, and the PC GDK package lives in its own repository.
 
 <a id="s5-stack-bound"></a>
 
