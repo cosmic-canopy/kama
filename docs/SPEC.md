@@ -2614,7 +2614,7 @@ every OS (Windows moves it for a positioned call, so kama puts it back, as Go do
 position and answers `InvalidInput` <!-- test: fs_random_access --> <!-- test: proc_pipe_seek -->; a lock on the whole file — `lock`/`lockShared` <!-- test: fs_file_lock -->
 wait, `tryLock`/`tryLockShared` answer `WouldBlock` when it is held elsewhere, `unlock` and closing release it, and so
 does the holder's death, so a lock file needs no pid check (Rust's `File::lock`; `flock` on Linux and macOS, advisory;
-`LockFileEx` on Windows, mandatory — another handle's read or write fails while it is held; none on wasm, `Other`); plus free `readFile`/`writeFile`/`readText`/`writeText`/`stat`/`readDir`/`remove`,
+`LockFileEx` on Windows, mandatory — another handle's read or write fails while it is held; none on wasm, `Unsupported`); plus free `readFile`/`writeFile`/`readText`/`writeText`/`stat`/`readDir`/`remove`,
 `createDir`/`createDirAll`/`removeDir`/`removeDirAll`/`rename`/`exists`, `symlink` and `hardLink` <!-- test: fs_links -->
 (`original:`, `link:`; on Windows a symbolic link wants Developer Mode or a privilege, past which it is `PermissionDenied`, and
 wasm's filesystem has no hard links), and a `Metadata` of `size`,
@@ -2748,6 +2748,9 @@ no connection (ENOTCONN, Winsock's `WSAENOTCONN`), such as the peer of a UDP soc
 `InvalidData` is Rust's name for someone else's bytes that the operation cannot accept: text that is not UTF-8, a <!-- test: fs_text -->
 compressed stream that is corrupt or fails its checksum, an archive header that does not parse. `InvalidInput` is the
 caller's own argument. `LimitExceeded` is a bound the caller set being reached, such as a decoder's limit on its output.
+`Unsupported` is Rust's name for a call this platform does not have, such as a file lock on wasm or a file's <!-- test: fs_file_lock -->
+permissions on the Xbox: ENOSYS, ENOTSUP or EOPNOTSUPP (Win32's `ERROR_CALL_NOT_IMPLEMENTED`, Winsock's `WSAEOPNOTSUPP`),
+which `Other` would leave a program unable to tell from a failure it cannot name.
 
 **A write to a peer that has gone is an error, not the end of the program.** Writing to a socket whose peer <!-- test: net_write_closed_peer -->
 closed, or to the stdin of a child that exited, returns an error of kind `BrokenPipe` (or `ConnectionReset` or `NotConnected`, as the <!-- test: proc_write_exited_child -->

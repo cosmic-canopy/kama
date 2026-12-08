@@ -4993,7 +4993,7 @@ is an in-tree stub package, and the PC GDK package lives in its own repository.
   its Windows Store targets (`library/std/src/sys/paths/windows.rs`: `#[cfg(target_vendor = "uwp")] fn home_dir_crt()
   -> Option<PathBuf> { None }`; its UWP hard link answers `Unsupported`). On the console, `setPermissions`, a
   `permissions:` open or `createDirWith`, `symlink`, a token's SIDs, an account's name and a profile's home answer
-  `IoErrorKind::Other` (ENOSYS, as a wasm file lock does). A stat reports no owner and the nine bits from the read-only
+  ENOSYS, as a wasm file lock does (`IoErrorKind::Unsupported` since `0.9.1093`, below). A stat reports no owner and the nine bits from the read-only
   attribute, desktop's answer for an access list it may not read. Whole capabilities stay refused by name (decision 3).
 - *As built.*
   - The driver: `isWin32()`, `WIN32` derived beside `DARWIN`, `x86_64-xbox-msvc` admitted and in the catalog, `xbox`
@@ -5005,6 +5005,13 @@ is an in-tree stub package, and the PC GDK package lives in its own repository.
     console arm.
   - Guards: `tools/check-win32-games.sh` (headers under the partition; a console program run on Windows), plus Xbox cases
     in check-target and check-layout-model.
+- *Then `IoErrorKind::Unsupported`, ruled 2026-12-08 and built in `0.9.1093`.* Rust's own source was read at master:
+  `ErrorKind::Unsupported` is what ENOSYS, ENOTSUP and EOPNOTSUPP map to on Unix and `ERROR_CALL_NOT_IMPLEMENTED` maps to
+  on Windows, and Go has `errors.ErrUnsupported`. kama had no such kind, so each missing call above answered `Other`,
+  which a program cannot tell from a failure nobody named. The kind is `@nonExhaustive`, so adding one breaks no
+  program. Those codes now map to it in every arm, and so does Winsock's `WSAEOPNOTSUPP`, by the table's rule that a
+  Winsock code reads as its POSIX twin. The console's missing calls, a wasm file lock and a wasm process query answer
+  `Unsupported`. `fs_file_lock`, `process_identity` (on wasm) and check-win32-games (on the console) require it.
 
 <a id="s5-stack-bound"></a>
 

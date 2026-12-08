@@ -31,6 +31,9 @@ export { IoError, IoErrorKind, lastError, Unfinished };
 @compileFor(HOSTED) extern fn int32 kama_EMFILE();
 @compileFor(HOSTED) extern fn int32 kama_ENFILE();
 @compileFor(HOSTED) extern fn int32 kama_ENOTCONN();
+@compileFor(HOSTED) extern fn int32 kama_ENOSYS();
+@compileFor(HOSTED) extern fn int32 kama_ENOTSUP();
+@compileFor(HOSTED) extern fn int32 kama_EOPNOTSUPP();
 
 // What KIND of failure an I/O error is: the part a caller branches on, `match (e.kind())`. The named kinds cover
 // the cases callers handle; `Other` is everything else, and the error still carries the OS's code for it.
@@ -48,6 +51,9 @@ export { IoError, IoErrorKind, lastError, Unfinished };
 // is corrupt or fails its checksum, an archive header that does not parse (Rust's name). `InvalidInput` is the caller's
 // argument; this is someone else's bytes. `LimitExceeded` is a bound the caller set being reached: a decoder's limit on
 // the bytes it may produce, so a decompression bomb ends there rather than in memory (std::compress, KR-5).
+// `Unsupported` is a call this platform does not have: a wasm build's file lock, the Xbox's file permissions. The OS
+// says so with ENOSYS, ENOTSUP or EOPNOTSUPP (Win32's ERROR_CALL_NOT_IMPLEMENTED, Winsock's WSAEOPNOTSUPP), as Rust's
+// `Unsupported` reads them; a program falls back on it where `Other` would leave it guessing.
 @nonExhaustive
 type enum IoErrorKind implements Sendable {
     NotFound,
@@ -70,6 +76,7 @@ type enum IoErrorKind implements Sendable {
     NotConnected,
     InvalidData,
     LimitExceeded,
+    Unsupported,
     Other;
 
     public const fn string message() {
@@ -94,6 +101,7 @@ type enum IoErrorKind implements Sendable {
             case NotConnected:      "not connected";
             case InvalidData:       "invalid data";
             case LimitExceeded:     "limit exceeded";
+            case Unsupported:       "unsupported";
             case Other:             "i/o error";
         };
     }
@@ -191,6 +199,8 @@ unsafe fn IoErrorKind kindOf(int32 e) {
     // `TooManyOpenFiles` and its scope (KR-210). `std::process::raiseOpenFileLimit` is the POSIX answer.
     if (e == kama_EMFILE() || e == kama_ENFILE()) { return IoErrorKind::TooManyOpenFiles; }
     if (e == kama_ENOTCONN())     { return IoErrorKind::NotConnected; }
+    // No such call here. Two codes, since Apple gives ENOTSUP and EOPNOTSUPP different numbers.
+    if (e == kama_ENOSYS() || e == kama_ENOTSUP() || e == kama_EOPNOTSUPP()) { return IoErrorKind::Unsupported; }
     return IoErrorKind::Other;
 }
 

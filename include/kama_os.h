@@ -125,7 +125,7 @@ unsigned long __stdcall if_nametoindex(const char* name);
 // builds one, sees the SDK's Games partition, which declares no access lists, security identifiers or tokens, no symbolic
 // links, no registry and no job objects: measured 2026-12-08 against SDK 10.0.26100, those 30 functions are all this
 // runtime calls that the partition lacks. Each helper that needs one is desktop's alone. On the console its call answers
-// ENOSYS, "no such call here", as a wasm build's file lock does, and a stat reports what it reports on desktop for an
+// ENOSYS (`IoErrorKind::Unsupported`), as a wasm build's file lock does, and a stat reports what it reports on desktop for an
 // access list this account may not read: no owner, and the nine bits from the read-only attribute.
 #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
 #  define KAMA__WIN_DESKTOP 1
@@ -178,6 +178,9 @@ static inline int32_t kama_ESRCH(void)        { return (int32_t)ESRCH; }    // n
 static inline int32_t kama_EMFILE(void)       { return (int32_t)EMFILE; }   // this process is out of descriptors (KR-210)
 static inline int32_t kama_ENFILE(void)       { return (int32_t)ENFILE; }   // the whole system is (KR-210)
 static inline int32_t kama_ENOTCONN(void)     { return (int32_t)ENOTCONN; } // a send on a connection that is gone
+static inline int32_t kama_ENOSYS(void)       { return (int32_t)ENOSYS; }   // no such call here: IoErrorKind::Unsupported
+static inline int32_t kama_ENOTSUP(void)      { return (int32_t)ENOTSUP; }  // ...or not on this file or socket
+static inline int32_t kama_EOPNOTSUPP(void)   { return (int32_t)EOPNOTSUPP; } // (Apple numbers the two apart)
 
 // Winsock's code as the uniform errno set — one table, for the call that failed and for a connect's SO_ERROR.
 static inline int kama__wsa_errno(int e) {
@@ -204,6 +207,7 @@ static inline int kama__wsa_errno(int e) {
         case WSAEINVAL:       return EINVAL;
         case WSAEMFILE:       return EMFILE;         // out of sockets: accept() and socket() at the limit (KR-210)
         case WSAENOTCONN:     return ENOTCONN;       // a send on a connection the reset has already torn down
+        case WSAEOPNOTSUPP:   return EOPNOTSUPP;     // not on this kind of socket: IoErrorKind::Unsupported, as on POSIX
         default:              return e;              // carried through as IoErrorKind::Other, with its code
     }
 }
@@ -303,7 +307,7 @@ static inline wchar_t* kama__wpath(const char* utf8, kama__wpathbuf* b) {
 // A Win32 failure on a path, as the uniform errno set. The rows are the file-related part of the CRT's own table
 // (`__acrt_errno_map_os_error`, which `_wopen` applied), so an open answers what it did through the CRT, with two
 // rulings of kama's: a name Windows cannot hold is ENOENT (no such file can exist), where the CRT says EINVAL, and
-// ERROR_DIRECTORY is ENOTDIR. Anything else is EINVAL, as the CRT's default is.
+// ERROR_DIRECTORY is ENOTDIR. ERROR_CALL_NOT_IMPLEMENTED is ENOSYS. Anything else is EINVAL, as the CRT's default is.
 static inline int kama__win_path_errno(DWORD e) {
     switch (e) {
         case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: case ERROR_INVALID_NAME: case ERROR_INVALID_DRIVE:
@@ -316,6 +320,7 @@ static inline int kama__win_path_errno(DWORD e) {
         case ERROR_TOO_MANY_OPEN_FILES:                    return EMFILE;
         case ERROR_DISK_FULL:                              return ENOSPC;
         case ERROR_DIRECTORY:                              return ENOTDIR;
+        case ERROR_CALL_NOT_IMPLEMENTED:                   return ENOSYS;   // IoErrorKind::Unsupported, as Rust reads it
         default:                                           return EINVAL;
     }
 }
@@ -1273,7 +1278,6 @@ static inline ptrdiff_t kama_send(ptrdiff_t fd, const uint8_t* buf, size_t n, in
     return (ptrdiff_t)r;
 }
 // `TcpStream.sendFile` (KR-207): kama_send_file is at the end of this file, beside the fiber waits it parks on.
-static inline int32_t kama_ENOSYS(void) { return (int32_t)ENOSYS; }
 static inline int32_t kama_close_socket(ptrdiff_t fd) { return (int32_t)closesocket((SOCKET)fd); }
 
 // ---- UDP datagrams (Winsock2) ----------------------------------------------
@@ -2163,6 +2167,9 @@ static inline int32_t kama_ESRCH(void)        { return (int32_t)ESRCH; }    // n
 static inline int32_t kama_EMFILE(void)       { return (int32_t)EMFILE; }   // this process is out of descriptors (KR-210)
 static inline int32_t kama_ENFILE(void)       { return (int32_t)ENFILE; }   // the whole system is (KR-210)
 static inline int32_t kama_ENOTCONN(void)     { return (int32_t)ENOTCONN; } // a send on a connection that is gone
+static inline int32_t kama_ENOSYS(void)       { return (int32_t)ENOSYS; }   // no such call here: IoErrorKind::Unsupported
+static inline int32_t kama_ENOTSUP(void)      { return (int32_t)ENOTSUP; }  // ...or not on this file or socket
+static inline int32_t kama_EOPNOTSUPP(void)   { return (int32_t)EOPNOTSUPP; } // (Apple numbers the two apart)
 
 // ---- close-on-exec (KR-174) -------------------------------------------------
 // Every descriptor kama makes is close-on-exec, so a child std::process starts holds the three streams it was
@@ -2926,7 +2933,6 @@ static inline ptrdiff_t kama_send_file(ptrdiff_t sock, int32_t fd, uint64_t offs
     (void)sock; (void)fd; (void)offset; (void)count; errno = ENOSYS; return -1;
 }
 #endif
-static inline int32_t kama_ENOSYS(void) { return (int32_t)ENOSYS; }
 static inline int32_t   kama_close_socket(ptrdiff_t fd) { return (int32_t)close((int)fd); }
 
 // ---- Unix-domain sockets and who is on the other end ---------------------------------------------------------

@@ -8,7 +8,7 @@ file @compileFor(HOSTED);
 // identity IS differs, and each OS's twin keeps its own native form: a numeric uid/gid on Linux and macOS
 // (`raw()`, `of(raw:)`), a security identifier on Windows (`sid()`, `fromSid(bytes:)`, and the account's
 // `domain()`), whose process identity is an access token (`AccessToken`, Windows' own addition). The Xbox has the
-// Windows twin, and its Win32 reads no token and names no account, so those calls answer `Other` there (KR-463).
+// Windows twin, and its Win32 reads no token and names no account, so those calls answer `Unsupported` there (KR-463).
 //
 // The twins are whole types gated by `@compileFor` — a member cannot be gated, by design, so each OS's body
 // lives in that OS's type rather than behind a conditional inside one.

@@ -128,7 +128,7 @@ the platform package's to state, since the console half of the GDK is under NDA.
 std's Win32 arms serve the whole family. A build under the SDK's Games partition (`WINAPI_FAMILY=WINAPI_FAMILY_GAMES`,
 which the console toolchain defines) is missing a few calls, and those answer at run time, as Rust's standard library
 answers on its Windows Store targets. `setPermissions`, a `permissions:` open or `createDirWith`, `symlink`,
-`currentUser()`, an `AccessToken`'s SIDs, and an account's name or profile answer `IoErrorKind::Other` (ENOSYS). A
+`currentUser()`, an `AccessToken`'s SIDs, and an account's name or profile answer `IoErrorKind::Unsupported` (ENOSYS). A
 `Metadata` has no owner, and takes its nine bits from the read-only attribute, as desktop's does for an access list it may
 not read. The Xbox derives neither `CHILD_PROCESSES` nor `FILE_WATCH`, so `Command` and `Watcher` are refused by name.
 `tools/check-win32-games.sh` builds the runtime under the Games partition and runs a console program on a Windows host.

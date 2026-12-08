@@ -1,7 +1,7 @@
 // KR-219: another process's liveness and identity. This process exists; its `ProcessStamp` survives a round trip
 // through text — what a lock file writes and a checker reads back — and compares equal to a fresh one; the wall-clock
 // start and boot times are ordered; a malformed stamp is `InvalidInput`. A wasm target has no processes to ask about
-// and says so (`Other`, ENOSYS).
+// and says so (`Unsupported`, ENOSYS).
 import { std::process::currentProcessId, std::process::ProcessStamp, std::process::processStamp,
          std::process::processExists, std::process::processStarted, std::process::bootTime,
          std::io::IoError, std::io::IoErrorKind, std::time::Timestamp, std::time::unixNow };
@@ -12,7 +12,7 @@ import { std::process::currentProcessId, std::process::ProcessStamp, std::proces
 fn uint8 main() {
     int32 me = currentProcessId();
     Result<bool, IoError> ex = processExists(id: me);
-    if (!HAS_PROCESSES) { return match (ex) { case Ok(value: _): 1; case Err(error: e): 0; }; }
+    if (!HAS_PROCESSES) { return match (ex) { case Ok(value: _): 1ui8; case Err(error: e): match (e.kind()) { case Unsupported: 0ui8; case _: 2ui8; }; }; }
     int32 bad = 0;
     if (match (ex) { case Ok(value: b): !b; case Err(error: e): true; }) { bad = bad | 1; }
     Result<Optional<ProcessStamp>, IoError> r1 = processStamp(id: me);

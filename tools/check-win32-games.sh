@@ -6,14 +6,14 @@
 # `WINAPI_FAMILY=WINAPI_FAMILY_GAMES`, and that partition is public, in the Windows SDK. It declares no access lists, SIDs
 # or tokens, no symbolic links, no registry and no job objects. Measured 2026-12-08 against SDK 10.0.26100, 30 functions
 # kama's runtime called were in none of it, so every console build failed to compile `kama_os.h`. Each helper that needs
-# one is now desktop's (`KAMA__WIN_DESKTOP`): the call answers ENOSYS (`IoErrorKind::Other`), and a stat reports no owner
+# one is now desktop's (`KAMA__WIN_DESKTOP`): the call answers ENOSYS (`IoErrorKind::Unsupported`), and a stat reports no owner
 # and the nine bits from the read-only attribute, which is what desktop reports for an access list it may not read.
 #
 # What this holds, on a Windows host where kama finds Visual Studio (elsewhere it says so and skips):
 #   1. Every runtime header compiles under the Games partition, fibers, the GUI subsystem and a DLL's exports included.
 #      A new Win32 call outside the partition fails here, naming the function.
 #   2. A program built for `x86_64-xbox-msvc` under the partition runs. Its import libraries are desktop's, so it runs
-#      on this host: files, stat, paths and the temp directory work, and what the console lacks answers Other.
+#      on this host: files, stat, paths and the temp directory work, and what the console lacks answers Unsupported.
 #
 # check-legs: native
 set -eu
@@ -71,7 +71,7 @@ import {
     std::process::temporaryDirectory, std::path::join, std::path::separator,
 };
 
-fn bool other(const ref IoError e) { return match (e.kind()) { case Other: true; case _: false; }; }
+fn bool unsupported(const ref IoError e) { return match (e.kind()) { case Unsupported: true; case _: false; }; }
 
 unsafe fn uint8 run() {
     string dir = match (temporaryDirectory()) { case Ok(value: d): give d; case Err(error: e): { return 1ui8; } };
@@ -85,9 +85,9 @@ unsafe fn uint8 run() {
     match (m.owner) { case Some(value: u): { return 7ui8; } case None: {} };     // no descriptor to read on the console
     if (m.permissions.mode() != 0o666ui32) { return 8ui8; }                      // from the read-only attribute
     Permissions ro = match (Permissions.fromMode(mode: 0o444ui32)) { case Ok(value: x): x; case Err(error: e): { return 9ui8; } };
-    match (setPermissions(path: p, permissions: ro)) { case Ok(value: u): { return 10ui8; } case Err(error: e): { if (!other(e: e)) { return 11ui8; } } };
-    match (symlink(original: p, link: l)) { case Ok(value: u): { return 12ui8; } case Err(error: e): { if (!other(e: e)) { return 13ui8; } } };
-    match (currentUser()) { case Ok(value: u): { return 14ui8; } case Err(error: e): { if (!other(e: e)) { return 15ui8; } } };
+    match (setPermissions(path: p, permissions: ro)) { case Ok(value: u): { return 10ui8; } case Err(error: e): { if (!unsupported(e: e)) { return 11ui8; } } };
+    match (symlink(original: p, link: l)) { case Ok(value: u): { return 12ui8; } case Err(error: e): { if (!unsupported(e: e)) { return 13ui8; } } };
+    match (currentUser()) { case Ok(value: u): { return 14ui8; } case Err(error: e): { if (!unsupported(e: e)) { return 15ui8; } } };
     if (separator() != "\\") { return 16ui8; }
     _ = remove(path: p);
     return 0ui8;
