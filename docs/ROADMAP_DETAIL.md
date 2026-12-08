@@ -4778,6 +4778,202 @@ git dependencies and Go's private modules. The public registry never lists it.
 - Read from the code, not yet tried against a private repository; that is a first step of the build.
 - The build also refuses `x86_64-xbox-msvc` by name when no package supplies it.
 
+**Decisions 2–5's build map (prepared 2026-12-08, read at `25b5daac`).** What decision 6's target measured, what the code
+holds for each decision, and five sub-decisions the brief did not settle (A–E), **awaiting rulings**. The probes are in
+`.scratch/kr463/` (README.md, p1–p3.sh), run with kama 0.9.1088.
+
+*The PC GDK, measured.*
+- **The install.** The public October 2026 GDK (2610.0.9661) installs with `winget install Microsoft.Gaming.GDK`, the
+  GDK README's recommended route, in 141 s. It needs a UAC prompt.
+  - It writes 2.12 GB under `C:\Program Files (x86)\Microsoft GDK\`, and free space on C: drops by 5.13 GB.
+  - It installs the simplified layout only: `261000\windows\{include,lib\x64,lib\arm64,bin,redist}`.
+  - `makepkg` and `wdapp` are in its `bin\`.
+  - It sets `GameDK` and `GameDKCoreLatest` and leaves `PATH` alone.
+  - The NuGet packages `Microsoft.GDK.Windows` and `Microsoft.GDK.Core` carry the same tree, tools included, for a
+    build with no install ("BWOI"). Their MSBuild props only set paths.
+- **P1: kama builds a PC GDK program today with no new code.** The target is one the *project* declares:
+  - `x86_64-windows-msvc`;
+  - the GDK's `include` and `lib\x64` in `cflags`/`ldflags`;
+  - `link: ["xgameruntime"]`.
+
+  `XGameRuntimeInit.h` is C++ only (`#error C++11 required`), so the glue is a `.cpp` entry in `csources`. Run without
+  a package, `XGameRuntimeInitialize` answers `S_OK`. Microsoft's own advice for a custom build system is the same
+  (the stock x64 platform, with `INCLUDE`/`LIB` from `%GameDKCoreLatest%windows\…`).
+- **P2: `makepkg genmap` then `makepkg pack /pc` pack it**: a 10.6 MB `.msixvc` in 0.6 s, beside a minimal
+  `MicrosoftGame.config` and four logos.
+  - This makepkg has no `/lt` or `/nogameos`, which older pages name.
+  - It says MSIXVC for PC is deprecated in October 2027 in favour of `/msixvc2`.
+  - It looks for the program's PDB beside the program.
+- **P3: `wdapp` refuses every command, `list` included, without Developer Mode.** Learn says the same.
+  - A PC title needs no registration to run: "You can simply launch your executable directly" (Learn, *Launching on
+    PC*). P1 did exactly that.
+  - `wdapp launch`'s `WaitToExit` "Blocks until the title exits, then returns the title's exit code", which is how a
+    run reads the program's status back.
+
+So the PC GDK is a target any program can declare today. What decisions 2–5 add is a package that supplies it, a
+runtime hook, and the packaging and run steps.
+
+*What the code holds* (`src/kama.driver.cpp` unless named):
+- **The triple is refused.** `parseTriple` (`:3104-3107`) refuses msvc with any os but `windows`.
+  `tools/check-target.sh:663` pins `x86_64-linux-msvc`'s refusal, which stays.
+- **The derived set needs no change.** `derivedTargetFlags` (`:3160-3219`) would give `x86_64-xbox-msvc` `OS_XBOX`,
+  `ABI_MSVC`, `HOSTED`, `ARCH_X86_64`, `SIMD128`, `PTR64` and `LITTLE_ENDIAN`.
+  - It derives neither `CHILD_PROCESSES` nor `FILE_WATCH`, which are positive os lists (`:3200`, `:3206`). So decision 3
+    holds with no code.
+  - An import of a gated-out name is refused naming the flag (`kama.cemit.cpp:52853-52896`). The reason text is written
+    out for wasm and iOS, with a generic one for any other os.
+- **clang does not know the os.** `ccTriple` (`:2989-2995`) passes kama's triple through unchanged. Measured:
+  `clang --target=x86_64-xbox-msvc -dM -E` defines none of `_WIN32`, `_WIN64` and `_MSC_VER`, where
+  `x86_64-windows-msvc` defines all three. As written, every runtime header would take its POSIX arm.
+- **Nothing names the Win32 family.** `OS_WINDOWS` is the triple's os alone, and three parts of the compiler key on it:
+  - **std**: 112 gates in 12 files, half of them negated, so on `OS_XBOX` each `!OS_WINDOWS` arm switches POSIX code on:
+    - `fs` (paths, permissions, listing);
+    - `path` (the `\` separator);
+    - `process/identity` (SIDs or uids) and `process/process` (`ExitStatus`);
+    - `net/unix`, `net/udp`, `asset`, `archive/tar`, and `app` (`quitWindows`).
+  - **the emitter**:
+    - LLP64: `kamaLayoutModel`'s `windows` argument (`kama.cemit.cpp:26589`), fed `OS_WINDOWS` at `:26627` and
+      `os == "windows"` at the driver's `:3214`;
+    - `fn uint32 main` (`:42322`);
+    - the fiber switch (`:24621`).
+  - **the driver**: `isWindows()` (`:2971`, os only) keys the Win32 link libraries (`:19659-19672`), `/STACK`
+    (`:19720`), `/SUBSYSTEM` (`:19730`), `.exe`/`.dll` (`:18781`, `:2997`) and `-mno-incremental-linker-compatible`
+    (`:19561`). `isMsvc()` (abi only) already covers the hybrid CRT, `/OPT:REF`, the PDB and `lib.exe`.
+- **Only the program declares a target.** `targetGroup` (`:5142-5256`) reads `triple`, `cc`, `ar`, `sysroot`,
+  `runtime` and `subsystem` from the root manifest only.
+  - For a dependency, `loadBuildSettings` (`:7361-7388`) takes the matching entry's flag lists and nothing of its
+    toolchain.
+  - The set of known flags is the root's (`:8013-8020`), and targets.md *What a dependency contributes* says so.
+  - So decision 1's "the package supplies the toolchain" has no route today.
+- **The SDK's place.** kama finds the NDK, Xcode and Visual Studio by itself (`findNdkClang`, `findXcodeClang`,
+  `findVisualStudio` at `:3879`). A manifest value is literal text. `kama.local.json` merges over a target field by
+  field (`:7892-7929`).
+- **There is no include hook.**
+  - Only the `cflags` span (`:19181-19190`) sits ahead of `-I runtimeDir` (`:19327`). The root's and every
+    dependency's `cincludes` come after it (`:19349-19358`).
+  - `kama_runtime.h` is the first include of every unit (`kama.cemit.cpp:53930`, `:54126`, `:54197`).
+  - `kama_runtime.h:2979` already expects "a console port" to add its own `kama_program_path` branch.
+  - The macro name `KAMA_PLATFORM` is taken: it is the compiler's own host string (Makefile:29, driver `:670`).
+- **No key runs a command.**
+  - `parseManifest`'s keys are a closed set (`:5750-5989`), and nothing a dependency supplies is ever executed.
+  - The packaging steps that exist run inside kama beside the link: Android's at `:20287-20319` (`packageAndroidApp`,
+    `:14318`) and iOS's at `:20332-20336` (`packageIosApp`, `:15249`). Each is triggered by a project of kind `app` on
+    its target (`:17229-17232`).
+  - `kama run` dispatches at `:20401-20402`. Each target reads the program's status back in its own way; iOS reads a
+    file the runtime writes (`kama_runtime.h:2921-2930`).
+  - Assets are the root's alone (`:8305`), held in `g_assetNames`/`g_assetFrom` (`:3450`).
+
+*Prior art, from primary sources* (quotes and links collected 2026-12-08):
+- **A console keeps its parent family and adds a narrower flag.**
+  - SDL3 defines `SDL_PLATFORM_WINDOWS` on every `_WIN32` build ("This also covers several other platforms, like
+    Microsoft GDK, Xbox"). It adds `SDL_PLATFORM_XBOXSERIES`/`XBOXONE`/`WINGDK`, and keeps `SDL_PLATFORM_WIN32` for
+    desktop alone. Its Xbox build config reuses the Windows threads and time and stubs processes. SDL2 had no umbrella,
+    and its shared code listed every sibling.
+  - Rust's `target_family = "windows"` covers the UWP targets, and std narrows the API with
+    `#[cfg(not(target_vendor = "uwp"))]`.
+  - clang's PlayStation targets keep `__FreeBSD__` and `unix`, and add `__SCE__` plus a per-generation macro.
+  - Microsoft's MIT-licensed console CMake toolchain (`Xbox-GDK-Samples`, `gxdk_xs_toolchain.cmake`) sets
+    `CMAKE_SYSTEM_NAME WINDOWS` with `-D_GAMING_XBOX -D_GAMING_XBOX_SCARLETT -DWINAPI_FAMILY=WINAPI_FAMILY_GAMES`. The
+    `_GAMING_*` macros are documented publicly, and `WINAPI_FAMILY_GAMES` is in the public Windows SDK.
+  - LLVM names the Windows os `Triple::Win32`, and has no Xbox or gaming notion. MSVC defines `_WIN32` for every x64
+    target. Go and Zig name no Windows family: Zig lists `.windows, .uefi` where the two share a fact.
+- **A toolchain is the build's owner's choice.**
+  - Bazel lets a dependency's `MODULE.bazel` `register_toolchains`, but the root's registrations outrank it, and the
+    root's `--platforms` picks the platform.
+  - A Rust custom target is a JSON file the invoker names in `--target`. Cargo reads `.cargo/config.toml` from the
+    invoker's directory chain only. No crate can supply a target.
+  - CMake's toolchain file "may not be changed by project code".
+  - Swift SDKs (SE-0387) are installed per machine and chosen with `--swift-sdk`.
+  - Go's `toolchain` and `replace` directives act only in the main module.
+  - MSBuild props in a NuGet package flow into the consumer, but "must not" set `TargetFramework`.
+  - For the SDK's place: Microsoft's own MSBuild props and CMake toolchains read `GameDKCoreLatest`, and Android's
+    `local.properties` holds `sdk.dir` per machine.
+- **A platform's header is included first and found by include-path order.**
+  - Godot's `core/typedefs.h` says "Include first in case the platform needs to pre-define/include some things" and
+    includes `platform_config.h`, which each platform's `detect.py` prepends to the include path. Per-seam overrides
+    such as `PLATFORM_THREAD_OVERRIDE` are "required in some proprietary platforms". An out-of-tree platform is a
+    folder cloned into `platform/`.
+  - Mbed TLS names a config file by macro (`MBEDTLS_CONFIG_FILE`) and replaces a seam per `_ALT` macro.
+  - FreeRTOS guards each default with `#ifndef` and fails loudly on a missing required one.
+- **A package's code runs in the consumer's build only where the consumer opted in.**
+  - Cargo compiles `build.rs` "for and runs on the host machine" with an environment contract (`OUT_DIR`, `TARGET`,
+    …). Its post-build hook has been an open issue since 2014, and packaging is a `cargo-<cmd>` on `PATH`.
+  - SwiftPM's plugins apply "on-demand by having targets opt into using those plugins", in a sandbox. A command plugin
+    is never invoked automatically, and a plugin writing to the package asks the user.
+  - Go: "neither fetching nor building code will let that code execute". `go generate` is never run by `go build`.
+  - npm 12 (2026-06) stopped running dependencies' install scripts unless they are on an allowlist committed in
+    `package.json`.
+  - Zig runs a dependency's `build.zig` inside the consumer's build; a sandbox for it is an open issue.
+
+*The sub-decisions:*
+- **A. The Win32 family.** **Recommended:** a derived family flag beside the triple's `OS_`, on DARWIN's precedent and
+  the shape of every console port above.
+  - **The name.** **Recommended:** `WIN32`, after C's `_WIN32` (which every Windows compile defines, Xbox included) and
+    LLVM's `Triple::Win32`.
+    - `WINDOWS` would collide with the built-in target name SPEC teaches is not a gate.
+    - SDL3 uses `WIN32` for desktop alone, which a doc line should note.
+  - **`OS_WINDOWS` keeps meaning desktop Windows, and `OS_XBOX` names the console.**
+  - **std**: each of the 112 gates is judged. Where the code is the Win32 API it moves to `WIN32`/`!WIN32`. Where the
+    console may lack the facility, it stays on `OS_WINDOWS` or takes a capability flag (decision 3). It is never
+    guessed.
+  - **The emitter** keys LLP64, `fn uint32 main` and the fiber arm on the family.
+  - **The driver** gains `isWin32()` and judges each `isWindows()` site. The PE and link-tail spellings follow the
+    family. The five desktop link libraries stay desktop's: Microsoft's console toolchain links `xgameplatform.lib`
+    and drops `kernel32.lib`, so the package states its own.
+  - **`ccTriple`** hands clang `x86_64-windows-msvc` for os `xbox`. Which `_GAMING_*` macros apply is the package's
+    to say in its `cflags`.
+- **B. A package supplies a target.** **Recommended:** the program adopts it by name.
+  - The package declares the target under its own `select.TARGET.<name>`: triple, toolchain, flags and `cincludes`.
+  - The program writes `"select": { "TARGET": { "XBOX": { "from": "<dependency>" } } }`, and the package's entry
+    becomes the program's target, as if declared there.
+  - The adoption is the program's explicit choice of toolchain, which is where Bazel, Cargo, CMake, SwiftPM and Go
+    all leave it. A dependency still sets nothing on its own.
+  - `x86_64-xbox-msvc` named with no adopted target behind it is refused, naming the adoption.
+  - **The SDK's place.** **Recommended:** an environment reference in a target's path values (`$env{GameDKCoreLatest}`),
+    as Microsoft's own MSBuild and CMake integrations do. It is refused when unset, naming the variable and the
+    package that reads it.
+    - The alternative is the package's own program (D) answering the toolchain before the build, as a `-sys` crate's
+      `build.rs` does.
+    - That alternative is more general, but it runs code before every build, so it costs a cache and a trust step for
+      paths alone.
+- **C. The `kama_platform.h` hook (decision 4's spelling).** **Recommended:** Godot's shape.
+  - The adopted target names a header directory in the package, and kama puts it on `-I` ahead of `runtimeDir` with
+    `-DKAMA_PLATFORM_HEADER`.
+  - `kama_runtime.h` includes `"kama_platform.h"` first under that macro.
+  - Each seam a platform may replace is one `#ifndef KAMA_PLATFORM_<SEAM>` around kama's own arm (Mbed TLS's `_ALT`,
+    Godot's `PLATFORM_THREAD_OVERRIDE`).
+  - The seams start with two: process start and exit (where `XGameRuntimeInitialize` belongs, under the
+    package-owned lifecycle ruled 2026-12-03), and `kama_program_path` (`kama_runtime.h:2979`). The rest join as the
+    console package's owner reports them (decision 4).
+- **D. The packaging and run step (decision 5's form).** **Recommended:** a kama program in the package, named by the
+  adopted target, which kama builds for the host and runs.
+  - It runs with a fixed argument contract:
+    - `package <artifact> <out>`, with the build type and the assets directory;
+    - `run <artifact-or-package> -- <args>`, answering the program's exit status.
+  - This is KR-338's shape: "the step is a kama program … so it needs no shell". The generate step and this one should
+    be one mechanism.
+  - The program's adoption of the target is its opt-in: SwiftPM's per-target opt-in and npm 12's committed allowlist,
+    not Zig's run-everything.
+  - A step never runs for a target the program did not adopt, and never on `kama check`.
+  - **A sandbox is not proposed.** SwiftPM's needs the host OS's sandbox, and Cargo and Zig run unsandboxed. Its
+    verdict belongs with KR-338's "what a step may read".
+- **E. Where the proof lives.**
+  - **An in-tree stub platform package**, a `vendor/` path dependency in a `tests/*.d` fixture plus a guard, proves A–D
+    on every CI leg. Its stub step needs no SDK.
+  - **The real PC GDK package is first-party, in its own repository**, as `@kama/window` is. It is proven on this box,
+    and could be proven on CI through the NuGet packages with no install.
+  - Its `run` launches the program directly, which needs no Developer Mode. Its `package` runs `makepkg pack /pc`.
+
+*The change, in order, once ruled:*
+1. **A**: the family flag, the std gates, the emitter and driver sites, and `ccTriple`. `parseTriple` admits `xbox` with
+   msvc only.
+2. **B**: target adoption and the environment reference.
+3. **C**: the header hook and its first two seams.
+4. **D**: the step and its contract, and `kama run`'s dispatch for an adopted target.
+5. **E**: the stub fixture and guard. Then the PC GDK package in its own repository, proven here.
+
+Each is a VERSION bump. **Size** holds at L.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)
