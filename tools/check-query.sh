@@ -319,6 +319,17 @@ reject --refs 39:14 -- "scopes.kama:44:20"  # ... and must NOT return the siblin
 expect --refs 43:14 -- "scopes.kama:44:20"
 reject --refs 43:14 -- "scopes.kama:40:20"
 
+# A `parallel_for` body is emitted as a function of its own, whose scopes are its own: the caller's locals it captures are
+# keyed from the caller's (tests/query/captures.kama, a fixture of its own since it needs an import).
+FIXTURE="$ROOT/tests/query/captures.kama"
+if [ ! -f "$FIXTURE" ]; then echo "check-query: missing $FIXTURE" >&2; exit 1; fi
+echo "check-query: a local captured in a parallel_for body"
+expect --refs 8:10 -- "captures.kama:9:58"   # local 'step' -> its use inside the body
+expect --refs 8:10 -- "captures.kama:10:27"  # ... and its use after the loop
+expect --def  9:58 -- "captures.kama:8:10"   # the use in the body -> the declaration
+expect --type 9:58 -- "local step"
+expect --refs 6:22 -- "captures.kama:9:65"   # a parameter captured the same way
+
 # ---------------------------------------------------------------------------------------------------
 # M3.5 — WORKSPACE INDEXING (`--project`).
 #

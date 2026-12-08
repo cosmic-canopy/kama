@@ -9107,6 +9107,13 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         const bool savedConsuming     = _consumingThis;   // a worker has no receiver to consume (KR-261)
         std::string savedRetC         = _currentReturnCType;
         int savedTemp                 = _tempCounter;
+        // The query index's keys for the captures, which name the caller's bindings: the body's scopes start empty below, and
+        // through 0.9.1090 a captured local was then no binding at all to `--refs`, `--def` and `--type`.
+        std::vector<Scope::IndexDecl> capKeys;
+        for (auto& c : caps) {
+            const std::string k = bindingKeyOf(c.name);
+            if (!k.empty()) capKeys.push_back(Scope::IndexDecl{ c.name, k });
+        }
 
         _out = &body;
         _refParams.clear(); _refBindingOperand.clear(); _viewParams.clear(); _viewBindingOperand.clear(); _paramNames.clear();
@@ -9134,6 +9141,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         }
 
         Scope root; root.isFunctionRoot = true; root.isParallelForRoot = true;
+        root.indexDecls = capKeys;
         _scopes.push_back(root);
 
         if (pf->bindsChunk) {

@@ -1,0 +1,13 @@
+// A local captured in a `parallel_for` body is the caller's binding, and the query index answers for it as for any other use:
+// through 0.9.1090 the body, emitted as a function of its own, opened with none of the caller's scopes, so `--refs` missed
+// the use and `--def` and `--type` answered nothing. Positions are tied to tools/check-query.sh.
+import { std::collections::View };
+
+fn int32 scaled(int32 by) {
+    InlineArray<int32>#(2) xs = [1, 2];
+    int32 step = by;
+    parallel_for (ref int32 x in xs, chunks: 2) { x = x * step + by; }
+    return xs[0] + xs[1] + step;
+}
+
+fn uint8 main() { return cast<uint8>(scaled(by: 2)); }
