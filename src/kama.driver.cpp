@@ -2967,6 +2967,9 @@ struct TargetSpec {
     // The folder holding the platform port's `kama_platform.h` (KR-463 decision C), as written, and then resolved
     // against the manifest that declares the target: the program's, or the package's it is adopted from.
     std::string platformInclude;
+    // The folder holding the platform's step program (KR-463 decision D), a kama project kama builds for the host and runs
+    // to package a build and to run it, resolved as `platformInclude` is.
+    std::string step;
     std::string triple() const { return arch + "-" + os + osVersion + "-" + abi; }
     bool hosted()      const { return os != "none"; }         // has an OS and a libc
     bool isWasm()      const { return arch == "wasm32" || arch == "wasm64"; }
@@ -3362,6 +3365,7 @@ static bool resolveTarget(const std::string& selRaw,
         if (!u.cxx.empty()) out.cxx = u.cxx;
         out.from = u.from; out.fromPackage = u.fromPackage;
         if (!u.platformInclude.empty()) out.platformInclude = u.platformInclude;
+        if (!u.step.empty()) out.step = u.step;
         if (u.linkSet)   { out.link   = u.link;   out.linkSet   = true; }   // replace, per the note in the reader
         if (u.webgpuSet) { out.webgpu = u.webgpu; out.webgpuSet = true; }
         if (u.noHeapSet) { out.noHeap = u.noHeap; out.noHeapSet = true; }
@@ -4376,9 +4380,10 @@ static std::string emSettingArg(const std::string& key, const EmValue& v)
 }
 
 // The settings emcc reads at COMPILE time as well as at the link: emscripten's `COMPILE_TIME_SETTINGS` and its
-// `PORTS_SETTINGS`, both in tools/settings.py (read from emsdk 7.0.0). A `csources` file compiles as a job of its
-// own from the compile flags alone, so these go there too; any other setting stays on the link line, since emcc
-// warns "linker setting ignored during compilation" for it. tools/check-em-settings.sh holds this list to the
+// `PORTS_SETTINGS`, both in tools/settings_metadata.py since emsdk 7.0.4 and in tools/settings.py before it (read from
+// emsdk 7.0.0, unchanged through 7.0.4). A `csources` file compiles as a job of its own from the compile flags alone, so
+// these go there too; any other setting stays on the link line, since emcc warns "linker setting ignored during
+// compilation" for it. tools/check-em-settings.sh holds this list to the
 // installed emscripten's, so a setting a later emsdk adds is not missed in silence.
 static bool emCompileTimeSetting(const std::string& key)
 {
@@ -5255,6 +5260,11 @@ struct ManifestReader {
                 else if (k == "platformInclude") {
                     if (!str(t.platformInclude) || !validRelPath(t.platformInclude, "platformInclude")) return false;
                     if (topKeysOut) topKeysOut->insert("select.TARGET.platformInclude");
+                }
+                // The platform's packaging and run (KR-463 decision D): the folder holding its step program's project.
+                else if (k == "step") {
+                    if (!str(t.step) || !validRelPath(t.step, "step")) return false;
+                    if (topKeysOut) topKeysOut->insert("select.TARGET.step");
                 }
                 else if (k == "emSettings") {
                     if (!emSettingsObject(t.emSettings)) return false;
@@ -7806,24 +7816,30 @@ static bool joinDependencyFlags(const BuildConfigRequest& req, std::set<std::str
     return true;
 }
 
-// A target's `platformInclude` (KR-463 decision C), resolved against the manifest that declares it, as `cincludes` is, and
-// refused when the folder holds no `kama_platform.h`: the C compiler would otherwise say so on every unit, naming nothing
-// kama.json says.
-static bool resolvePlatformInclude(TargetSpec& t, const std::string& name, const std::string& manifestPath, std::string& err)
+// A target's two folders, resolved against the manifest that declares it, as `cincludes` is: `platformInclude` (KR-463
+// decision C), refused when it holds no `kama_platform.h`, and `step` (decision D), refused when it holds no `kama.json`.
+// The C compiler, or the step's own build, would otherwise say so naming nothing kama.json says.
+static bool resolveTargetFolders(TargetSpec& t, const std::string& name, const std::string& manifestPath, std::string& err)
 {
-    if (t.platformInclude.empty()) return true;
-    t.platformInclude = joinPathLexical(dirName(manifestPath), t.platformInclude);
-    if (fileExists(t.platformInclude + "/kama_platform.h")) return true;
-    err = "the target `" + name + "` names the `platformInclude` folder '" + t.platformInclude + "', which holds no "
-          "kama_platform.h (" + manifestPath + ")";
-    return false;
+    const struct { std::string* folder; const char* key; const char* holds; } folders[] = {
+        { &t.platformInclude, "platformInclude", "kama_platform.h" }, { &t.step, "step", "kama.json" } };
+    for (const auto& f : folders) {
+        if (f.folder->empty()) continue;
+        *f.folder = joinPathLexical(dirName(manifestPath), *f.folder);
+        if (fileExists(*f.folder + "/" + f.holds)) continue;
+        err = "the target `" + name + "` names the `" + f.key + "` folder '" + *f.folder + "', which holds no " + f.holds
+              + " (" + manifestPath + ")";
+        return false;
+    }
+    return true;
 }
 
 // ...each of a manifest's own targets; an adopted one was resolved against its package (adoptTargets).
-static bool resolvePlatformIncludes(const std::string& manifestPath, std::map<std::string, TargetSpec>& targets, std::string& err)
+static bool resolveManifestTargetFolders(const std::string& manifestPath, std::map<std::string, TargetSpec>& targets,
+                                         std::string& err)
 {
     for (auto& kv : targets)
-        if (kv.second.from.empty() && !resolvePlatformInclude(kv.second, kv.first, manifestPath, err)) return false;
+        if (kv.second.from.empty() && !resolveTargetFolders(kv.second, kv.first, manifestPath, err)) return false;
     return true;
 }
 
@@ -7876,7 +7892,7 @@ static bool adoptTargets(const std::string& manifest, std::map<std::string, Targ
             err = what + ", which names files to ship (" + pkgManifest + ") — the files a build ships are the program's own";
             return false;
         }
-        if (!resolvePlatformInclude(a, kv.first, pkgManifest, err)) return false;
+        if (!resolveTargetFolders(a, kv.first, pkgManifest, err)) return false;
         a.name = kv.first; a.from = t.from; a.fromPackage = pkg;
         // Its gated entries are judged by the package that wrote them, as its other lists are.
         for (auto* l : { &a.cflags, &a.ldflags, &a.cxxflags, &a.objcflags }) for (FlagArg& f : *l) f.owner = pkg;
@@ -8013,7 +8029,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
         if (!loadManifestFlags(manifest, declared, defaults, err, &implies)) { err = manifest + ": " + err; return false; }
         if (!reservedFlagCheck(manifest, declared, err)) return false;
         if (!loadManifestTargets(manifest, g_manifestTargets, g_selectGroups, err, &dfltTarget)
-            || !adoptTargets(manifest, g_manifestTargets, err) || !resolvePlatformIncludes(manifest, g_manifestTargets, err)) {
+            || !adoptTargets(manifest, g_manifestTargets, err) || !resolveManifestTargetFolders(manifest, g_manifestTargets, err)) {
             err = manifest + ": " + err;
             return false;
         }
@@ -8048,7 +8064,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
             std::map<std::string, SelectGroup> lgroups;
             std::string ldfltTarget;
             if (!loadManifestTargets(localManifest, ltargets, lgroups, err, &ldfltTarget)
-                || !adoptTargets(manifest, ltargets, err) || !resolvePlatformIncludes(localManifest, ltargets, err)) {
+                || !adoptTargets(manifest, ltargets, err) || !resolveManifestTargetFolders(localManifest, ltargets, err)) {
                 err = localManifest + ": " + err;
                 return false;
             }
@@ -8083,6 +8099,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
                 if (!l.shellFile.empty())    t.shellFile    = l.shellFile;
                 if (!l.assets.empty())       t.assets       = l.assets;
                 if (!l.platformInclude.empty()) t.platformInclude = l.platformInclude;
+                if (!l.step.empty())            t.step            = l.step;
                 overlayEmSettings(t.emSettings, l.emSettings);
             }
             for (auto& kv : lgroups) {                                            // local extends/wins
@@ -8131,6 +8148,13 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
     // so a relative `-I` in it would read the program's directory.
     if (!expandTargetEnv(g_target, true, "the target `" + g_target.name + "`" + (g_target.from.empty() ? std::string()
                          : " (adopted from `" + g_target.from + "`)"), err)) return false;
+    // A step packages and runs a platform's builds (KR-463 decision D). Android's, iOS's and the web's are kama's own to
+    // package and run, so a step there would be a second way, each answering for the same build.
+    if (!g_target.step.empty() && (g_target.isAndroid() || g_target.isIOS() || g_target.isWasm())) {
+        err = "the target `" + g_target.name + "` names a `step`, but kama packages and runs " +
+              (g_target.isAndroid() ? "an Android" : g_target.isIOS() ? "an iOS" : "a wasm") + " build itself";
+        return false;
+    }
     if (!g_target.from.empty()) {
         const std::string pm = ".kama/deps/" + g_target.fromPackage + "/kama.json";
         for (const auto* l : { &g_target.cflags, &g_target.ldflags, &g_target.cxxflags, &g_target.objcflags })
@@ -11402,6 +11426,8 @@ static const struct { const char* key; const char* since; } kManifestKeySince[] 
     { "select.TARGET.from", "0.9.1094" },
     // …and the folder of a platform port's `kama_platform.h` (KR-463).
     { "select.TARGET.platformInclude", "0.9.1095" },
+    // …and the folder of a platform's step program, which packages a build and runs it (KR-463).
+    { "select.TARGET.step", "0.9.1096" },
 };
 
 // Does the `kama` range `req` exclude every compiler older than each key in `keys` that the table lists? The
@@ -13060,6 +13086,41 @@ static std::string selfExePath(const char* argv0)
     if (_NSGetExecutablePath(buf, &sz) == 0) return buf;
 #endif
     return argv0 ? argv0 : "kama";
+}
+
+// A target's step program (KR-463 decision D), the platform's own packaging and run: a kama project in its `step` folder,
+// built for the host by a kama of its own (the emitter is not re-entrant, as for a workspace's members), into
+// `.kama-step/` in `outDir`, where its object cache makes an unchanged step's rebuild cheap. Its own diagnostics say why a
+// build failed; this names the step they came from.
+static int buildStep(const std::string& self, const std::string& outDir, std::string& exe)
+{
+    exe = outDir + "/.kama-step/" + baseName(g_target.step);
+#ifdef _WIN32
+    exe += ".exe";
+#endif
+    const int rc = runCmd(shellArg(self) + " build " + shellArg(g_target.step + "/kama.json") + " --target HOST -o "
+                          + shellArg(exe));
+    if (rc != 0) fprintf(stderr, "kama: the step '%s' did not build (exit %d)\n", g_target.step.c_str(), rc);
+    return rc;
+}
+
+// ...and run with the contract: the verb and its operands on argv (`package <artifact> <out>`, `run <artifact-or-out>
+// -- <args>`), the build's context in the environment, as Cargo hands a build script its own. The names are not the
+// runtime's (`KAMA_ASSET_DIR`), which the step, a kama program itself, would read for its own assets.
+static int runStep(const std::string& exe, const std::vector<std::string>& args, bool release, const std::string& assets)
+{
+    const std::pair<const char*, std::string> env[] = { { "KAMA_BUILD_TYPE", release ? "release" : "debug" },
+        { "KAMA_TARGET", g_target.name }, { "KAMA_TRIPLE", g_target.triple() }, { "KAMA_STEP_ASSETS", assets } };
+    for (const auto& e : env) {
+#ifdef _WIN32
+        _putenv_s(e.first, e.second.c_str());
+#else
+        setenv(e.first, e.second.c_str(), 1);
+#endif
+    }
+    std::string cmd = shellArg(exe);
+    for (const std::string& a : args) cmd += " " + shellArg(a);
+    return runCmd(cmd);
 }
 
 // The PATH selector: before dispatch, resolve which version this directory wants and re-exec THAT version's
@@ -17406,6 +17467,8 @@ static int kamaMain(int argc, char** argv)
     // On iOS it is an `.app` for the simulator or an `.ipa` for a device (KR-281 decisions 7 to 9): the program as a
     // static library, which the Xcode project kama writes beside it links. OUTPUT=EXE is the program for `simctl spawn`.
     const bool iosApp = projectKind == "app" && g_target.isIOS() && !outputNamed;
+    // On a target with a step (KR-463 decision D) it is what the platform's step program packages from the executable.
+    const bool stepApp = projectKind == "app" && !g_target.step.empty() && !outputNamed;
     // OUTPUT=AAB packages the app as an App Bundle, which Google Play requires of a new app (KR-352, ruled 2026-11-11);
     // the APK stays the default, which Meta's store, sideloading and `kama run` take. A bundle is built, never run.
     const bool aab = g_activeFlags.count("AAB") != 0;
@@ -20530,6 +20593,31 @@ static int kamaMain(int argc, char** argv)
             std::string serr;
             if (!syncAssets(g_assetNames, g_assetFrom, dirName(outPath) + "/assets", serr)) { fprintf(stderr, "kama: %s\n", serr.c_str()); return 1; }
         }
+        // A target's step (KR-463 decision D) packages an app, and `kama run` hands it the run (below). Both are handed the
+        // build's assets as one folder, staged beside what the step is given, and empty when the build has none.
+        std::string stepExe, stepAssets, stepOut;
+        if (!g_target.step.empty() && (stepApp || runMode)) {
+            if (const int src = buildStep(selfExePath(argv[0]), dirName(outPath), stepExe)) return src;
+            stepAssets = dirName(linkDest) + "/assets";
+            std::string serr = "cannot create " + stepAssets;
+            if (!makeDirs(stepAssets) || !syncAssets(g_assetNames, g_assetFrom, stepAssets, serr)) {
+                fprintf(stderr, "kama: %s\n", serr.c_str());
+                return 1;
+            }
+            if (stepApp) {
+                // A fresh folder every time, so the step never finds yesterday's package and takes it for today's.
+                stepOut = dirName(linkDest) + "/" + outBase + ".package";
+                if (dirExists(stepOut)) runCmd(rmRfCmd(stepOut));
+                if (!makeDirs(stepOut)) { fprintf(stderr, "kama: cannot create %s\n", stepOut.c_str()); return 1; }
+                const int prc = runStep(stepExe, { "package", linkDest, stepOut }, release, stepAssets);
+                if (prc != 0) {
+                    fprintf(stderr, "kama: the step '%s' failed (exit %d) packaging %s\n", g_target.step.c_str(), prc,
+                            linkDest.c_str());
+                    return prc;
+                }
+                if (!runMode) outPath = stepOut;
+            }
+        }
         // MACH-O DEBUG INFO: consolidate the debug map into a .dSYM, or a debug build cannot be debugged.
         //
         // On ELF the linker copies DWARF out of each `.o` into the executable and the objects are done
@@ -20588,6 +20676,13 @@ static int kamaMain(int argc, char** argv)
         // are forwarded (quoted) — inert until argv marshaling lands, but wired at the process boundary now.
         // The build is done, so the next kama building this project may go on while the program runs (KR-433).
         if (runMode) { genCleanup.now(); buildLock.release(); }
+        // A target with a step runs a program as its platform does (KR-463 decision D): the step is handed the package it
+        // made, or the program, with the program's arguments, and its status is the run's.
+        if (runMode && !stepExe.empty()) {
+            std::vector<std::string> sa = { "run", stepApp ? stepOut : linkDest, "--" };
+            sa.insert(sa.end(), progArgs.begin(), progArgs.end());
+            return runStep(stepExe, sa, release, stepAssets);
+        }
         if (runMode && androidApp) return runAndroidApp(adbCmd, deviceSdk, outPath, g_app.id, needsAppRunner);
         if (runMode && iosApp) return runIosApp(iosRun, outPath, outBase, g_app.id, progArgs);
         // A wasm build runs in a browser (KR-377): the runner serves the page, opens it, prints what the program prints

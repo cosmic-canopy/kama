@@ -5062,6 +5062,37 @@ the choices made inside it while building:
   program's status plus 40 and its `programPath` saying the run had started; the same program without it answers its
   own; a folder with no header refused in an adopted target) and `tests/xfail/platform_include_no_header`.
 
+**D, built in `0.9.1096`.** The ruling (a kama program in the package, named by the target, built for the host and run
+with `package` and `run`), three choices inside it ruled 2026-12-08 as recommended, and the choices made while building:
+- *Ruled: the contract carries operands on argv and context in the environment*, Cargo's build-script shape: `package
+  <artifact> <out>` and `run <artifact-or-out> -- <args>`, with `KAMA_BUILD_TYPE`, `KAMA_TARGET`, `KAMA_TRIPLE` and
+  `KAMA_STEP_ASSETS`. An addition to the environment breaks no step that reads only what it knows, where a positional
+  argument appended would. The names are not the runtime's `KAMA_ASSET_DIR`, which the step, a kama program, reads for
+  itself.
+- *Ruled: `package` runs for a project of kind `app` only*, Android's and iOS's rule; a plain program is linked, and
+  `kama run` hands the step the program itself.
+- *Ruled: `step` is allowed on a declared target as well as an adopted one*, as `platformInclude` is. The ruling's "never
+  for a target the program did not adopt" is about a dependency's code, and a program's own step is its own code, which
+  is also the shape KR-338's generate step needs. A dependency's entry of the same name contributes none.
+- *The key is a target's `step`*, a folder relative to the declaring manifest holding a kama project, resolved beside
+  `platformInclude` (`resolveTargetFolders`, which replaced `resolvePlatformInclude`) and refused when it holds no
+  `kama.json`.
+- *The step builds in a kama of its own* (`buildStep`), `build <step>/kama.json --target HOST -o
+  <dir>/.kama-step/<folder>`, since the emitter is not re-entrant; its `.kama-cache/` keeps an unchanged rebuild cheap.
+  A run builds it beside the project's `out/` build, so a run and a build share it.
+- *The package folder is `<stem>.package` beside what was linked*, emptied before every package so the step never takes
+  yesterday's for today's. A build then names it as what it built. A run packages into its own temporary directory, so
+  a launched program never holds the project's copy open.
+- *Assets are staged into one folder beside what the step is handed*, the folder a native build syncs to, and the
+  folder is made when the build has none, so the step always reads a folder.
+- *Refused on Android, iOS and wasm* (`resolveBuildConfig`, so `kama check` refuses it too): kama packages and runs those
+  itself, and a step there would be a second way answering for the same build.
+- *Proof:* `tools/check-platform-hooks.sh` (every host) gained the step, on the stub's `HOST` beside its hooks, as a
+  console port has both: `kama check` builds and runs none, an app is packaged with the build's context and assets in a
+  debug and a release build, `kama run` hands the step the package or a plain program with its arguments and exits with
+  the step's status (the program's 3, plus 40 for the hooks' run, plus 100 for the step's), and a failing step ends the
+  build with its status, naming it. Plus `tests/xfail/platform_step_no_manifest` and `platform_step_kama_packaged`.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)
@@ -8716,6 +8747,11 @@ it must not run on every keystroke, what a step may read (only declared inputs, 
 `build.rs` may), and whether a dependency's step runs in its consumer's build. **Not a non-goal:** committing generated
 output works today, but it leaves a generator's users to remember to run it and to review machine-written diffs, and a
 build step is how the languages kama measures itself against answer it. Wanted by the owner as a general-purpose tool.
+
+**Half of the mechanism exists since `0.9.1096`** (KR-463 decision D, ruled to be one mechanism with this): a target's
+`step` names a kama project that kama builds for the host in a kama of its own (`buildStep`) and runs with a verb on argv
+and the build's context in the environment (`runStep`). The generate step would add a verb, its declared inputs and
+output module, and a trigger before analysis.
 
 <a id="s10-trusted-input"></a>
 

@@ -86,7 +86,8 @@ take turns; the second says it is waiting and then finds the cache warm. `--no-c
 directory and writes nothing into the project, and a loose file (`kama run hello.kama`) always builds that way: one
 file is not a project and has no `out/`. It runs on this machine; for an app built for
 Android, on a device over adb ([targets.md § Android apps](targets.md#android-apps)); and for `--target WASM`, in a
-browser, with `--headless` for tests and CI ([targets.md § `kama run` in a browser](targets.md#kama-run-in-a-browser)).
+browser, with `--headless` for tests and CI ([targets.md § `kama run` in a browser](targets.md#kama-run-in-a-browser)); and
+for a target with a `step`, as its platform package runs it ([targets.md § `step`](targets.md#a-platforms-packaging-and-run--step)).
 A bare-metal target emits a freestanding object, with nothing to run; use `kama build --target …` for it. It runs only
 an executable or an app: a library project, or an `OUTPUT` of `STATIC`, `SHARED`, `OBJECT` or `AAB`, is refused before
 anything builds.

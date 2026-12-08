@@ -1479,7 +1479,7 @@ What a dependency **cannot** do is redefine your build:
 
 | it contributes | it does not |
 |---|---|
-| `cflags`, `cxxflags`, `objcflags`, `ldflags`, `link`, `csources`, `cincludes`, `jsLibraries`, `emSettings`, `embedFiles`, `preloadFiles` | `cc`, `cxx`, `ar`, `sysroot`, `runtime`, `subsystem`, `triple`, `platformInclude` — your toolchain, your call, unless you [adopt its target](#a-packages-target-adopted--from) |
+| `cflags`, `cxxflags`, `objcflags`, `ldflags`, `link`, `csources`, `cincludes`, `jsLibraries`, `emSettings`, `embedFiles`, `preloadFiles` | `cc`, `cxx`, `ar`, `sysroot`, `runtime`, `subsystem`, `triple`, `platformInclude`, `step` — your toolchain, your call, unless you [adopt its target](#a-packages-target-adopted--from) |
 | | `shellFile` — the page your program runs in |
 | `reproducible-float` — its own arithmetic and math are what your program runs | `no-heap` — it changes what compiles, program-wide |
 | | `webgpu` — it selects an SDK, and could make your build demand a download |
@@ -1562,6 +1562,41 @@ then declares that seam's function instead of defining it; the package's `csourc
   finds on the same `-I` path.
 - **Seams join as a port needs them.** These two are the first. Elsewhere the runtime takes the arm of the family the
   triple derives (`WIN32` for the Xbox), and a seam is added when a port's owner reports a call that arm cannot make.
+
+### A platform's packaging and run — `step`
+
+A console is packaged and launched with its SDK's own tools (`makepkg`, then a devkit's installer), which kama cannot
+know and the SDK's licence may keep private. So the platform package supplies them as a **step**: a kama program in the
+package, which kama builds for this machine and runs. The target names the folder that holds the step's project:
+
+```json
+"select": { "TARGET": { "XBOX": { "triple": "x86_64-xbox-msvc", "platformInclude": "platform", "step": "step" } } }
+```
+
+The folder is relative to the manifest that declares the target, as `platformInclude` is, and must hold a `kama.json`, or
+the build is refused naming both. <!-- xfail: platform_step_no_manifest --> The step is a project of its own, built for
+the host into `.kama-step/` beside the build's output, where its object cache makes an unchanged step's rebuild cheap.
+It is handed its work on the command line, and the build's context in the environment, as Cargo hands a build script
+its own:
+
+| the step is run as | when |
+|---|---|
+| `<step> package <artifact> <out>` | after the link, for a project of kind `app`: package the program kama built into the empty folder `<out>`, `<stem>.package` beside it. A non-zero status ends the build with it, naming the step |
+| `<step> run <artifact-or-out> -- <args…>` | on `kama run`: run an app from the package it made (`<out>`), or a plain program itself, with the program's arguments. Its status is the run's |
+
+| the environment holds | |
+|---|---|
+| `KAMA_BUILD_TYPE` | `debug` or `release` |
+| `KAMA_TARGET`, `KAMA_TRIPLE` | the target's name, and its triple |
+| `KAMA_STEP_ASSETS` | a folder holding the build's assets, staged beside what the step is handed; empty when the build has none |
+
+- **A step runs only when you chose its target**, declared or [adopted](#a-packages-target-adopted--from). A
+  dependency's entry of the same name contributes none, and `kama check`, `kama query` and the editor never build or run
+  one.
+- **A plain program is not packaged.** `package` runs for a project of kind `app`, as an Android or iOS build becomes an
+  APK or an `.app` only then.
+- **Android, iOS and the web take no step.** kama packages and runs those builds itself, so a target there that names
+  one is refused. <!-- xfail: platform_step_kama_packaged -->
 
 ### 2. You have clang and a sysroot
 

@@ -1,0 +1,3 @@
+// KR-463 decision D: a step packages and runs a platform's builds. Android's, iOS's and the web's are kama's own to
+// package and run, so a target there that names a step is refused: two ways would each answer for the same build.
+fn uint8 main() { return 0; }
