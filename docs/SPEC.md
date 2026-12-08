@@ -8258,21 +8258,38 @@ that worked on the main thread then crashed in an isolate on two of the three.
 Where the stated size is not enough, the spawn site says so — the one place that knows the depth it needs:
 
 ```kama fragment
-scope { spawn(stack: 64 * 1024 * 1024) walk(tree: ref deep); }   // 64 MiB for this isolate
-Isolate h = spawn(stack: 256 * 1024) worker(p: give job);         // or less
-parallel_for (ref Node n in nodes, chunks: cpuCount(), stack: 16 * 1024 * 1024) { … }
+scope { spawn(stack: 64 * 1024 * 1024) walk(tree: ref deep); }      // 64 MiB for this isolate
+Isolate h = spawn(stack: 256 * 1024) worker(p: give job);            // or less
+scope { spawn job(stack: 64 * 1024 * 1024) walk(tree: ref deep); }  // 64 MiB for this job
+parallel_for (ref Node n in nodes, chunks: cpuCount(), stack: 16 * 1024 * 1024) { … }   // and for each chunk
 ```
 
 `stack:` is a `usize` byte count, rounded up to a multiple of 64 KiB, the largest page any target uses, and <!-- test: isolate_stack -->
 never below the platform's thread minimum (64 KiB, or 128 KiB on Linux arm64). A constant `stack: 0` asks for no
-stack and is a compile error. `parallel_for` and <!-- xfail: spawn_stack_zero -->
-`parallel_spawn` take it as a clause beside `chunks:`, applying to each worker, and each clause is said at
+stack and is a compile error, on every form. `parallel_for` and <!-- xfail: spawn_stack_zero, spawn_job_stack_zero -->
+`parallel_spawn` take it as a clause beside `chunks:`, applying to each chunk or worker, and each clause is said at
 most once. <!-- xfail: parfor_clause_twice -->
+
+**A job or a chunk that states `stack:` runs on a stack of that size,** wherever the pool runs it, a worker or the <!-- test: spawn_job_stack, parfor_stack_pool, spawn_job_stack_caller -->
+thread that handed it out. The stack is made as a fiber's is: a reservation rounded up to a page, with a guard page below
+it, mapped the first time a thread runs a task of that size and kept by that thread for the next. The task runs on it to
+its end before the thread goes on, so a stated stack changes where a job's frames live and nothing else: it starts, is
+taken and is waited for as any job is (*Tasks that differ*, below). One that states none runs on its pool thread's own
+stack, which is an isolate's (8 MiB natively). On a target with no stack switch (wasm, until fibers run there, and an <!-- test: job_stack_cross_unit -->
+architecture kama has no switch for) a stated stack is a thread of that size instead, started by the task's caller and
+joined where the pool would join it. Bare metal has neither a switch nor a second thread yet, so both forms are refused <!-- xfail: bare_metal_spawn_job_stack, bare_metal_parallel_for_stack -->
+there (KR-233), and since the stack is mapped, so is `stack:` on either form in `@noheap` code. Before `0.9.1090` a <!-- xfail: noheap_spawn_job_stack, noheap_parallel_for_stack -->
+`parallel_for` that stated `stack:` started a thread per chunk, and `spawn job(stack: …)` was refused.
 
 **An isolate that outgrows its stack says so** and names the clause that raises it, where it was a bare segfault: <!-- test: trap/isolate_stack_overflow -->
 ``kama: isolate stack overflow (256 KiB; `spawn(stack: …)` to raise it)``, then the process aborts. A guard-page hit
 runs on a signal stack of the thread's own on POSIX, and in a vectored exception handler with a stack guarantee on
 Windows (Rust's std reports a thread's overflow the same way there); a fiber's stack is covered by the same handler.
+A job's or a chunk's stated stack names its own clause, ``kama: job stack overflow (256 KiB; `spawn job(stack: …)` to <!-- test: trap/job_stack_overflow, trap/parfor_stack_overflow -->
+raise it)`` or ``kama: parallel_for chunk stack overflow (256 KiB; `parallel_for (…, stack: …)` to raise it)``, and a
+pool thread's own names the clause a task takes, since a pool's threads are no program's to size: ``kama: job stack <!-- test: trap/pool_worker_stack_overflow -->
+overflow (8 MiB, a pool thread's own; `stack:` on its `spawn job` or `parallel_for` to raise it)``. Before `0.9.1090` that
+one named `spawn(stack: …)`, which a job cannot take.
 The main thread is not: covering it would install a handler in every program, isolates or not, and its overflow is
 the platform's own crash. On wasm a stack is emscripten's, and its overflow is emscripten's to report.
 
@@ -8588,7 +8605,7 @@ the mask alone there, and Rust neither).
 It is *exactly* what you asked for, capped only by `length` (more chunks than elements would leave some
 with no element) — not silently reduced to the core count, since oversubscription is the caller's call.
 A literal `chunks: 0` or negative is a compile error. <!-- xfail: parfor_no_chunks --> A second clause,
-`stack:`, sizes each worker's stack (see *The stack* above). The clause was `workers:` until `0.9.884`, a name a
+`stack:`, sizes each chunk's stack (see *The stack* above). The clause was `workers:` until `0.9.884`, a name a
 pool sized to the machine would make a lie, and that spelling is refused with a sentence naming `chunks:`. <!-- xfail: parfor_workers_label -->
 
 Stating it is the point: how many pieces a loop splits into used to be invisible, which is what made the
@@ -8655,7 +8672,8 @@ Once a pool runs it is not resized: `Err(Started)`, and `Err(BelowOne)` for a co
   takes any work.
 - **`count: 1` on a fiber.** With no worker, a fiber runs its own chunks, and a chunk that waits blocks the thread as it would <!-- test: job_inline_fiber -->
   on a worker; it never parks the fiber, so a chunk means the same at every thread count. That thread's other fibers wait until
-  the chunks return, and the chunks run on the fiber's stack (256 KiB unless it stated another). A `spawn job` there does the same.
+  the chunks return, and the chunks run on the fiber's stack (256 KiB unless it stated another), or on their own if the loop states
+  `stack:`. A `spawn job` there does the same.
 - **What it costs to wait.** The brace polls for 50 µs, then sleeps until the last chunk wakes it; an idle worker looks for
   work for 50 µs, then sleeps until a `parallel_for` wakes it. A `parallel_for` wakes no more workers than its chunks can use:
   all of them at once when that is three or fewer, and otherwise two, which wake more as they start. There is no knob.
@@ -8665,8 +8683,8 @@ Once a pool runs it is not resized: `Err(Started)`, and `Err(BelowOne)` for a co
   is a longjmp past the brace.
 - **`fork`.** A child starts with no pool, and its first `parallel_for` starts one of its own; `Atomic.wait`'s table starts <!-- test: pool_fork -->
   empty there too.
-- **`stack:`** keeps a thread of that stack's size per chunk, until a stated stack runs on a pool thread (decision 8 of
-  ROADMAP_DETAIL `s6-pools`). On bare metal, where a `parallel_for` runs on the core, it is refused. <!-- xfail: bare_metal_parallel_for_stack -->
+- **`stack:`** runs each chunk on a stack of that size, on the pool like any other chunk (*The stack*, above); on wasm, each on a <!-- test: parfor_stack_pool -->
+  thread of that size. On bare metal, where a `parallel_for` runs on the core, it is refused. <!-- xfail: bare_metal_parallel_for_stack -->
 - A process ends with its workers asleep; they are never joined.
 - **On wasm** each pool thread is a Web Worker, and a page creates them at its first `parallel_for`: under node the first
   takes 13 ms, and ten take 66–77 ms until all run. A build that sets `KAMA_PTHREAD_POOL` (`docs/targets.md`) has that
@@ -8717,7 +8735,7 @@ Every way out of the scope waits for the jobs posted so far. <!-- test: spawn_jo
 **What it may be given is what an isolate's `spawn` may** (*What a child may borrow*, above): any number of arguments, each `ref` a place
 disjoint from every other child's, readers sharing, each type `Sendable`. <!-- xfail: spawn_job_overlap, spawn_job_body_use, spawn_job_sendable -->
 Its entry is a bare top-level function that returns nothing; a result comes back through a `ref` argument. <!-- xfail: spawn_job_receiver, spawn_job_returns -->
-A held job and `stack:` are refused for now (KR-3). <!-- xfail: spawn_job_held, spawn_job_stack -->
+A held job is refused for now (KR-3). <!-- xfail: spawn_job_held --> `stack:` sizes the job's stack (*The stack*, above). <!-- test: spawn_job_stack -->
 
 **A job is held to a chunk's rule** (above), over everything its entry reaches: it may wait on the OS, output, allocate, take a <!-- test: spawn_job_reach -->
 `Locked` window, hand out again, and wait on no other task, <!-- xfail: spawn_job_recv, spawn_job_send, spawn_job_isolate_join, spawn_job_fiber, spawn_job_fiber_join, spawn_job_atomic_wait -->
@@ -9461,8 +9479,8 @@ operating system is refused by name at the import: `std::fs`, `std::process`, `s
 values, the digests, encodings, compression, serialization, `IoError`, `IpAddr`. `tools/check-embedded.sh` builds every
 std module that way. A form that starts a thread is refused there, as `spawn fiber` is: `spawn` and `parallel_spawn` because <!-- xfail: bare_metal_spawn, bare_metal_parallel_spawn -->
 one core is one isolate, and `cpuCount()` is 1. A `parallel_for` runs its chunks on the core, in order, as a job pool of one
-thread does (`tools/check-mcu.sh` runs one on an emulated Cortex-M3); one that states `stack:` is refused, since that asks for <!-- xfail: bare_metal_parallel_for_stack -->
-a thread of its own per chunk.
+thread does (`tools/check-mcu.sh` runs one on an emulated Cortex-M3); one that states `stack:` is refused, as is `spawn job(stack: …)`, <!-- xfail: bare_metal_parallel_for_stack, bare_metal_spawn_job_stack -->
+since a stack of its own needs a stack switch or a thread, and bare metal has neither yet (KR-233).
 
 **A board's hooks.** What an operating system would supply, a board declares in kama, in the shape of `@globalAllocator`:
 one type each, whose instance is a C global that starts as zero bytes. `@monotonicClock` on a `type resource` implementing

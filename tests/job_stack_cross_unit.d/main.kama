@@ -1,0 +1,4 @@
+// A stated stack used only in a module other than the entry's: that module's C names the stated stack's record and its
+// trampoline (kama_pool.h), and must reach their header itself, since the entry's unit names neither. 4 * 10 + 2 = 42.
+import { lib::run };
+fn uint8 main() { return cast<uint8>(run()); }

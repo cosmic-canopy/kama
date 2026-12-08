@@ -7390,11 +7390,21 @@ static const char* const kJobPost    = "std__concurrent__kF_jobs__jobPost";
 static const char* const kJobJoin    = "std__concurrent__kF_jobs__jobJoin";
 static const char* const kJobChild   = "std__concurrent__kF_jobs__JobChild";   // a `spawn job`'s record on its caller's frame
 static const char* const kJobStart   = "std__concurrent__kF_jobs__jobPool";
-static bool isJobHandOut(const std::string& f) { return f == kJobHandOut || f == kJobPost || f == kJobJoin; }
+// The hand-out `f` is or stands for, or null. On a target with no stack switch a task with a stated stack is a thread its caller
+// starts and joins (kama_pool.h), at the place the pool's own hand-out would be, so every walk reads it as that hand-out.
+static const char* jobSeam(const std::string& f)
+{
+    if (f == kJobHandOut || f == "kama_job_threads_run") return kJobHandOut;
+    if (f == kJobPost || f == "kama_job_thread_start") return kJobPost;
+    if (f == kJobJoin || f == "kama_job_thread_join") return kJobJoin;
+    return nullptr;
+}
+static bool isJobHandOut(const std::string& f) { return jobSeam(f) != nullptr; }
 // A hand-out said in the program's words, where a chain ends at one.
 static std::string jobHandOutText(const std::string& f)
 {
-    return f == kJobPost ? "a `spawn job`" : f == kJobJoin ? "the brace of a `scope` holding jobs" : "a `parallel_for`'s brace";
+    const char* k = jobSeam(f);
+    return k == kJobPost ? "a `spawn job`" : k == kJobJoin ? "the brace of a `scope` holding jobs" : "a `parallel_for`'s brace";
 }
 // A `spawn`, as it is written.
 static std::string spawnText(const IsolateNode* iso) { return iso->fiber ? "spawn fiber" : iso->job ? "spawn job" : "spawn"; }
@@ -7406,9 +7416,7 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
     if (!s.fiberScope.empty()) { indent(depth); *_out << "kama_sched_scopeWait(&" << s.fiberScope << ");\n"; }
     // Newest first, which is not a matter of taste (jobs.kama): workers take the oldest first, so the first job this finds
     // taken has every older one taken too, and the caller never waits on one while another of its own stands untaken.
-    for (auto it = s.jobChildren.rbegin(); it != s.jobChildren.rend(); ++it) {
-        indent(depth); *_out << kJobJoin << "(&" << *it << ");\n";
-    }
+    for (auto it = s.jobChildren.rbegin(); it != s.jobChildren.rend(); ++it) { indent(depth); *_out << *it << "\n"; }
     // M4 barrier: JOIN every child `spawn`ed in this task scope BEFORE dropping any local. This runs
     // from every exit path — fall-through here, and the return/break/continue unwinds (emitUnwindAll /
     // emitUnwindToLoop both call this) — so a borrowed scope-local is guaranteed to outlive its child on
@@ -8607,13 +8615,17 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     line(pf->line);
     // A `parallel_for` runs on the job pool (KR-3 step 2, lib/std/concurrent/jobs.kama): a record of what its chunks share on
     // this frame, and one call that returns once every chunk has run, which allocates nothing. On bare metal, where there is
-    // one core, every chunk runs on it in order. A `parallel_spawn` starts a thread per element, and a `parallel_for` that
-    // states `stack:` keeps a thread per chunk until decision 8 runs a stated stack on a pool thread.
-    const bool pooled = !pf->deferJoin && !pf->stack;
+    // one core, every chunk runs on it in order. One that states `stack:` runs each chunk on a stack of that size, on the
+    // pool (decision 8, kama_pool.h). A `parallel_spawn` starts a thread per element.
+    const bool pooled = !pf->deferJoin;
     if (!pooled) {
-        const std::string bare = threadTargetRefusal(pf->deferJoin ? KW : "parallel_for (…, stack: …)");
+        const std::string bare = threadTargetRefusal(KW);
         if (!bare.empty()) { unsupported(bare.c_str(), pf); return; }
         rejectIfNoHeap((KW + " heaps a per-worker argument bundle").c_str(), pf->line);   // no-heap gate
+    } else if (pf->stack) {
+        const std::string bare = threadTargetRefusal("parallel_for (…, stack: …)");
+        if (!bare.empty()) { unsupported(bare.c_str(), pf); return; }
+        rejectIfNoHeap("`parallel_for (…, stack: …)` maps a chunk's stack the first time a thread runs one", pf->line);
     }
 
     // The chunk count. `parallel_for` REQUIRES it and `parallel_spawn` FORBIDS it, and both halves are
@@ -9066,7 +9078,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     std::string chunkFn = "kama_kama_pf_chunk" + std::to_string(seq);
     std::string ctxTy   = "kama_kama_pf_ctx"   + std::to_string(seq);
     // A `parallel_for` chunk is a job, and held to a job's rule (checkJobChunks); a `parallel_spawn` worker is an isolate.
-    if (!pf->deferJoin && !_probingTemplate) _jobRoots[pooled ? chunkFn : trampFn] = JobRoot{ std::string(), pf->line, diagFile() };
+    if (pooled && !_probingTemplate) _jobRoots[chunkFn] = JobRoot{ std::string(), pf->line, diagFile() };
 
     // ── (d) Synthesize the worker fn into a buffer: iterate the disjoint sub-View over `ref T e`. ─────
     // A worker is a fresh function context, so save/reset/restore ALL enclosing per-function state.
@@ -9171,10 +9183,12 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         helper << ");\n}\n";
         addFileScopeHelper("pf:" + std::to_string(seq), ahead.str(), helper.str());
 
+        // Each chunk's stack, evaluated once for all of them, when the loop states one.
+        const std::string stkExpr = isolateStackArg(pf->stack, pf->line, "each chunk's stack in bytes");
         flushHoisted(depth);
         const std::string sfx = std::to_string(seq);
         const std::string V = "__pfv" + sfx, LEN = "__pflen" + sfx, K = "__pfk" + sfx, CH = "__pfch" + sfx,
-                          X = "__pfx" + sfx, I = "__pfi" + sfx;
+                          X = "__pfx" + sfx, I = "__pfi" + sfx, S = "__pfs" + sfx;
         const int d = depth + 1;
         indent(depth); *_out << "{\n";
         indent(d); *_out << viewCType << " " << V << " = " << viewExpr << ";\n";
@@ -9189,20 +9203,29 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         for (size_t i = 0; i < caps.size(); ++i) *_out << ", " << caps[i].addr;
         *_out << " };\n";
         // As many chunks as it takes `each` elements to cover them, which is K or fewer: none is empty.
+        const std::string count = "(" + LEN + " + " + CH + " - 1) / " + CH;
         if (bareMetal) {
-            indent(d+1); *_out << "for (int32_t " << I << " = 0; " << I << " < (" << LEN << " + " << CH << " - 1) / " << CH
-                               << "; ++" << I << ") " << chunkFn << "(&" << X << ", " << I << ");\n";
+            indent(d+1); *_out << "for (int32_t " << I << " = 0; " << I << " < " << count << "; ++" << I << ") "
+                               << chunkFn << "(&" << X << ", " << I << ");\n";
+        } else if (!stkExpr.empty()) {
+            // A stated stack: the pool runs each chunk through the record, on a stack of that size; a target with no stack
+            // switch runs each on a thread of that size instead (kama_pool.h).
+            noteThreadSpawn();
+            indent(d+1); *_out << "kama_job_stack " << S << " = { &" << chunkFn << ", &" << X << ", " << stkExpr
+                               << ", KAMA__STACK_CHUNK };\n";
+            indent(d+1);
+            if (fiberTargetRefusal().empty()) *_out << kJobHandOut << "(&kama_job_stack_run, &" << S << ", " << count << ");\n";
+            else                              *_out << "kama_job_threads_run(&" << S << ", " << count << ");\n";
         } else {
             noteThreadSpawn();   // the pool may start threads: a wasm build is a threaded one
-            indent(d+1); *_out << kJobHandOut << "(&" << chunkFn << ", &" << X << ", (" << LEN << " + " << CH << " - 1) / "
-                               << CH << ");\n";
+            indent(d+1); *_out << kJobHandOut << "(&" << chunkFn << ", &" << X << ", " << count << ");\n";
         }
         indent(d); *_out << "}\n";
         indent(depth); *_out << "}\n";
         return;
     }
 
-    // ── (e) Arg struct + trampoline (crosses the isolate ABI's single void*). ─────────────────────────
+    // ── (e) `parallel_spawn`: arg struct + trampoline (crosses the isolate ABI's single void*). ──────────
     std::ostringstream ahead, helper;
     const std::string tramp = "static inline void* " + trampFn + "(void* __p)";
     ahead << "typedef struct { " << viewCType << " slice;";
@@ -9216,83 +9239,44 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     helper << ");\n    kama_free(__p, " << layoutOf(argTy) << ");\n    return (void*)0;\n}\n";
     addFileScopeHelper("pf:" + std::to_string(seq), ahead.str(), helper.str());
 
-    // ── (f) Call site: split into K disjoint slices, spawn K workers, join ALL at the brace. ──────────
+    // ── (f) Call site: one worker per element, joined at the enclosing scope's brace. ─────────────────
+    // Its state is declared at the SCOPE's own depth — no wrapper block — because the scope-barrier join has
+    // to be able to name the handle array.
+    const std::string stkExpr = isolateStackArg(pf->stack, pf->line, "each worker's stack in bytes, rounded up to a multiple of 64 KiB");
     flushHoisted(depth);
     std::string sfx = std::to_string(seq);
-    std::string V = "__pfv"+sfx, LEN = "__pflen"+sfx, K = "__pfk"+sfx, CH = "__pfch"+sfx,
-                H = "__pfh"+sfx, SP = "__pfs"+sfx, W = "__pfw"+sfx, F = "__pff"+sfx,
-                C = "__pfc"+sfx, A = "__pfa"+sfx;
-
-    // `parallel_spawn` declares its state at the SCOPE's own depth — no wrapper block — because the
-    // scope-barrier join has to be able to name the handle array. `parallel_for` owns its join, so it
-    // wraps everything and keeps its temporaries out of the enclosing scope.
-    const int d = pf->deferJoin ? depth : depth + 1;
-    if (!pf->deferJoin) { indent(depth); *_out << "{\n"; }
+    std::string V = "__pfv"+sfx, LEN = "__pflen"+sfx, K = "__pfk"+sfx, H = "__pfh"+sfx, SP = "__pfs"+sfx,
+                W = "__pfw"+sfx, A = "__pfa"+sfx;
+    const int d = depth;
 
     indent(d); *_out << viewCType << " " << V << " = " << viewExpr << ";\n";
     indent(d); *_out << "int32_t " << LEN << " = " << lenMi->cName << "(&" << V << ");\n";
     // Each worker's stack, evaluated once for all of them — when the loop says one.
-    const std::string stkExpr = isolateStackArg(pf->stack, pf->line);
     const std::string STK = "__pfstk" + sfx;
     if (!stkExpr.empty()) { indent(d); *_out << "size_t " << STK << " = " << stkExpr << ";\n"; }
     const std::string spawnFn = stkExpr.empty() ? "kama_isolate_spawn(&" : "kama_isolate_spawn_sized(&";
     const std::string spawnTail = stkExpr.empty() ? ");\n" : ", " + STK + ");\n";
-    if (pf->deferJoin) {
-        // ⚠️ K IS `length()` EXACTLY — one long-lived isolate per element, and capping it at the core
-        // count would be a BUG, not a safeguard. A cap does not skip the extras; it gives one isolate
-        // several elements to run SEQUENTIALLY (the chunk arithmetic below). A pool worker blocks — it
-        // sits on a channel until the far end closes — so a chunked worker never starts, and the failure
-        // is silent rather than a hang: the running workers drain the queue, the producer closes, they
-        // exit, and only then do the rest start and immediately see the closed end. The construct
-        // promises "these K run concurrently"; a cap breaks that promise invisibly. That different
-        // guarantee is exactly what makes this a second construct instead of a knob on `parallel_for`,
-        // whose own cap is right because its work is finite and independent.
-        indent(d); *_out << "int " << K << " = (int)" << LEN << ";   /* one isolate per element — NOT capped at core count */\n";
-        // A zero-length VLA is undefined, and an empty container is a legitimate pool of nobody: floor
-        // the ARRAY at 1 while leaving K at 0, so the spawn loop runs zero times and the barrier — which
-        // joins over the spawned COUNT, not the array extent — joins nothing.
-        indent(d); *_out << "kama_isolate_t " << H << "[" << K << " > 0 ? " << K << " : 1];\n";
-        indent(d); *_out << "int " << SP << " = 0;\n";
-        indent(d); *_out << "for (int " << W << " = 0; " << W << " < " << K << "; ++" << W << ") {\n";
-        indent(d+1); *_out << argTy << "* " << A << " = (" << argTy << "*)kama_alloc(" << layoutOf(argTy) << ");\n";
-        indent(d+1); *_out << "if (!" << A << ") kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-        // A one-element slice, so the synthesized worker body — a `foreach` over its slice — runs the
-        // body exactly once, for this element. Identical machinery to parallel_for, chunk size 1.
-        indent(d+1); *_out << A << "->slice = " << sliceMi->cName << "(&" << V << ", " << W << ", 1"
-                          << (sliceMi->trackCaller ? ", " + trapLoc(pf->line) : std::string()) << ");\n";
-        for (size_t i = 0; i < caps.size(); ++i) {
-            indent(d+1); *_out << A << "->c" << i << " = " << caps[i].addr << ";\n";
-        }
-        noteThreadSpawn();
-        indent(d+1); *_out << H << "[" << SP << "++] = " << spawnFn << trampFn << ", " << A << spawnTail;
-        indent(d); *_out << "}\n";
-        // Hand the join to the enclosing `scope`, which runs it on EVERY exit path (fall-through and the
-        // return/break/continue unwinds) before dropping any local — the same join-before-drop guarantee
-        // a bare `spawn` gets, which is what lets a child borrow a scope-local.
-        innermostTaskScope()->taskChildren.push_back({ H, SP });
-        return;
-    }
-
-    // K is exactly what `chunks:` asked for — NOT min'd with the core count. You said a number; silently
-    // substituting a different one is the invisible-K surprise this clause exists to remove, and it is what
-    // every neighbour does too (OpenMP's `num_threads`, .NET's MaxDegreeOfParallelism: neither clamps to
-    // cores). Oversubscription is a mild inefficiency for CPU-bound work and the RIGHT answer for anything
-    // that blocks, so it is the caller's call. Two bounds remain and both are meaningless to exceed:
-    // more chunks than elements would leave chunks with no element, and fewer than one is not a loop.
-    indent(d); *_out << "int " << K << " = (int)(" << emitExpression(pf->chunks) << ");\n";
-    indent(d); *_out << "if (" << K << " > " << LEN << ") " << K << " = " << LEN << ";\n";
-    indent(d); *_out << "if (" << K << " < 1) " << K << " = 1;\n";
-    indent(d); *_out << "int32_t " << CH << " = (" << LEN << " + " << K << " - 1) / " << K << ";\n";
-    indent(d); *_out << "kama_isolate_t " << H << "[" << K << "];   /* VLA: K = core count, small */\n";
+    // ⚠️ K IS `length()` EXACTLY — one long-lived isolate per element, and capping it at the core
+    // count would be a BUG, not a safeguard. A cap does not skip the extras; it gives one isolate
+    // several elements to run SEQUENTIALLY (the chunk arithmetic below). A pool worker blocks — it
+    // sits on a channel until the far end closes — so a chunked worker never starts, and the failure
+    // is silent rather than a hang: the running workers drain the queue, the producer closes, they
+    // exit, and only then do the rest start and immediately see the closed end. The construct
+    // promises "these K run concurrently"; a cap breaks that promise invisibly. That different
+    // guarantee is exactly what makes this a second construct instead of a knob on `parallel_for`,
+    // whose own cap is right because its work is finite and independent.
+    indent(d); *_out << "int " << K << " = (int)" << LEN << ";   /* one isolate per element — NOT capped at core count */\n";
+    // A zero-length VLA is undefined, and an empty container is a legitimate pool of nobody: floor
+    // the ARRAY at 1 while leaving K at 0, so the spawn loop runs zero times and the barrier — which
+    // joins over the spawned COUNT, not the array extent — joins nothing.
+    indent(d); *_out << "kama_isolate_t " << H << "[" << K << " > 0 ? " << K << " : 1];\n";
     indent(d); *_out << "int " << SP << " = 0;\n";
     indent(d); *_out << "for (int " << W << " = 0; " << W << " < " << K << "; ++" << W << ") {\n";
-    indent(d+1); *_out << "int32_t " << F << " = " << W << " * " << CH << ";\n";
-    indent(d+1); *_out << "if (" << F << " >= " << LEN << ") break;\n";
-    indent(d+1); *_out << "int32_t " << C << " = " << LEN << " - " << F << "; if (" << C << " > " << CH
-                       << ") " << C << " = " << CH << ";\n";
     indent(d+1); *_out << argTy << "* " << A << " = (" << argTy << "*)kama_alloc(" << layoutOf(argTy) << ");\n";
     indent(d+1); *_out << "if (!" << A << ") kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-    indent(d+1); *_out << A << "->slice = " << sliceMi->cName << "(&" << V << ", " << F << ", " << C
+    // A one-element slice, so the synthesized worker body — a `foreach` over its slice — runs the
+    // body exactly once, for this element. Identical machinery to parallel_for, chunk size 1.
+    indent(d+1); *_out << A << "->slice = " << sliceMi->cName << "(&" << V << ", " << W << ", 1"
                       << (sliceMi->trackCaller ? ", " + trapLoc(pf->line) : std::string()) << ");\n";
     for (size_t i = 0; i < caps.size(); ++i) {
         indent(d+1); *_out << A << "->c" << i << " = " << caps[i].addr << ";\n";
@@ -9300,8 +9284,10 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     noteThreadSpawn();
     indent(d+1); *_out << H << "[" << SP << "++] = " << spawnFn << trampFn << ", " << A << spawnTail;
     indent(d); *_out << "}\n";
-    indent(d); *_out << "kama_isolate_join_chunks(" << H << ", " << SP << ");\n";
-    indent(depth);   *_out << "}\n";
+    // Hand the join to the enclosing `scope`, which runs it on EVERY exit path (fall-through and the
+    // return/break/continue unwinds) before dropping any local — the same join-before-drop guarantee
+    // a bare `spawn` gets, which is what lets a child borrow a scope-local.
+    innermostTaskScope()->taskChildren.push_back({ H, SP });
 }
 
 // write hoisted temp statements (inline-ctor-in-arg materialization) at `depth`, then clear.
@@ -23973,11 +23959,9 @@ std::string CEmitter::lvalueMoveKey(SharedExpression lhs) const
 // A byte count is a `usize`, as `allocate(bytes:)` takes one, and a constant adapts; a constant is emitted FOLDED,
 // so `64 * 1024 * 1024 * 4` is the number it says rather than C `int` arithmetic that overflows. Zero asks for no
 // stack at all, which is a mistake rather than a size.
-std::string CEmitter::isolateStackArg(SharedExpression stack, int line, bool fiber)
+std::string CEmitter::isolateStackArg(SharedExpression stack, int line, const std::string& whose)
 {
     if (!stack) return "";
-    const std::string whose = fiber ? "the fiber's stack in bytes, rounded up to a page"
-                                    : "the isolate's stack in bytes, rounded up to a multiple of 64 KiB";
     int64_t cv;
     if (constValue(stack, cv)) {
         if (cv > 0) return "((size_t)" + std::to_string(cv) + "ull)";
@@ -24458,7 +24442,7 @@ void CEmitter::emitIsolate(IsolateNode* iso, int depth)
         arg = "&" + r;
     }
     noteThreadSpawn();
-    const std::string stk = isolateStackArg(iso->stack, iso->line);
+    const std::string stk = isolateStackArg(iso->stack, iso->line, "the isolate's stack in bytes, rounded up to a multiple of 64 KiB");
     indent(depth); *_out << hnd << " = kama_isolate_spawn" << (stk.empty() ? "" : "_sized") << "(&" << tramp << ", "
                          << arg << (stk.empty() ? "" : ", " + stk) << ");\n";
     // Register into the innermost scope AFTER emission (re-fetch: isolatePrep may have grown _scopes and
@@ -24491,7 +24475,7 @@ std::string CEmitter::emitIsolateExpr(IsolateNode* iso)
             + "if (!" + arg + ") kama_panic(kama_string_lit(\"out of memory\", 13)); "
             + "*" + arg + " = " + args.val + "; ";
     }
-    const std::string stk = isolateStackArg(iso->stack, iso->line);
+    const std::string stk = isolateStackArg(iso->stack, iso->line, "the isolate's stack in bytes, rounded up to a multiple of 64 KiB");
     noteThreadSpawn();
     return "({ " + box + iso_t + "__fromRaw(kama_isolate_spawn_boxed" + (stk.empty() ? "" : "_sized") + "(&" + tramp
          + ", " + arg + (stk.empty() ? "" : ", " + stk) + ")); })";
@@ -24504,9 +24488,9 @@ std::string CEmitter::emitIsolateExpr(IsolateNode* iso)
 const FuncSig* CEmitter::jobPrep(IsolateNode* iso, SpawnArgs& args)
 {
     if (iso->stack) {
-        unsupported("`spawn job(stack: …)` is not built yet (KR-3 decision 8): a job runs on its pool thread's own stack, and "
-                    "`spawn(stack: …)` runs on an isolate's, of the size it states", iso);
-        return nullptr;
+        const std::string bare = threadTargetRefusal("spawn job(stack: …)");
+        if (!bare.empty()) { unsupported(bare.c_str(), iso); return nullptr; }
+        rejectIfNoHeap("`spawn job(stack: …)` maps the job's stack the first time a thread runs one", iso->line);
     }
     if (!isBareMetal() && !_funcs.count(kJobPost)) {
         unsupported("`spawn job` runs on the job pool, `std::concurrent`'s jobs.kama, and this build did not load it — the "
@@ -24575,6 +24559,7 @@ void CEmitter::emitJob(IsolateNode* iso, int depth)
     if (!_probingTemplate)
         _jobRoots.emplace(tramp, JobRoot{ "the job `" + *dynamic_cast<InvocationNode*>(iso->call.get())->identifier->value + "`",
                                           iso->line, diagFile() });
+    const std::string stk = isolateStackArg(iso->stack, iso->line, "the job's stack in bytes");
     line(iso->line);
     flushHoisted(depth);   // emitReorderedCall may have hoisted argument temps
     const std::string n = std::to_string(_tempCounter++);
@@ -24589,10 +24574,28 @@ void CEmitter::emitJob(IsolateNode* iso, int depth)
         return;
     }
     noteThreadSpawn();   // the pool may start threads: a wasm build is a threaded one
+    // A stated stack (decision 8): the pool runs the job through the record, on a stack of that size, and a target with no
+    // stack switch starts it on a thread of that size, joined at the same brace (kama_pool.h). The record is on the frame
+    // until then.
+    std::string entry = "&" + tramp;
+    if (!stk.empty()) {
+        const std::string s = "kama_kama_job_stack" + n;
+        indent(depth); *_out << "kama_job_stack " << s << " = { " << entry << ", " << arg << ", " << stk << ", KAMA__STACK_JOB };\n";
+        if (!fiberTargetRefusal().empty()) {
+            const std::string t = "kama_kama_job_thread" + n;
+            indent(depth); *_out << "kama_job_thread " << t << ";\n";
+            indent(depth); *_out << "kama_job_thread_start(&" << t << ", &" << s << ", 0);\n";
+            innermostTaskScope()->jobChildren.push_back("kama_job_thread_join(&" + t + ");");
+            return;
+        }
+        entry = "&kama_job_stack_run";
+        arg = "&" + s;
+    }
     const std::string c = "kama_kama_job" + n;
     indent(depth); *_out << kJobChild << " " << c << ";\n";
-    indent(depth); *_out << kJobPost << "(&" << c << ", &" << tramp << ", " << arg << ");\n";
-    innermostTaskScope()->jobChildren.push_back(c);   // after emission: an exit above this line has no job to wait for
+    indent(depth); *_out << kJobPost << "(&" << c << ", " << entry << ", " << arg << ");\n";
+    // After emission: an exit above this line has no job to wait for.
+    innermostTaskScope()->jobChildren.push_back(std::string(kJobJoin) + "(&" + c + ");");
 }
 
 // ── KR-3: `spawn fiber` ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -24630,9 +24633,12 @@ bool CEmitter::isBareMetal() const
 std::string CEmitter::threadTargetRefusal(const std::string& form) const
 {
     if (!isBareMetal()) return "";
-    if (form == "parallel_for (…, stack: …)")
-        return "`parallel_for (…, stack: …)` runs each chunk on a thread with a stack of that size, and a bare-metal target "
-               "runs one, its core; without `stack:` the chunks run on the core in order, on its own stack";
+    // A stated stack is a stack switch's, or a thread's where there is no switch, and bare metal has neither yet (KR-233).
+    const bool chunks = form == "parallel_for (…, stack: …)";
+    if (chunks || form == "spawn job(stack: …)")
+        return "`" + form + "` runs " + (chunks ? "each chunk" : "the job") + " on a stack of that size, and a bare-metal "
+               "target cannot make one yet: it has no stack switch (KR-233) and one thread, its core. Without `stack:` "
+               + (chunks ? "the chunks run on the core in order" : "the job runs on the core") + ", on its own stack";
     return "`" + form + "` starts an isolate, and a bare-metal target runs one, its core: a module `static` is one plain C "
            "global there, so a second isolate would share the first one's (a second core is KR-346)";
 }
@@ -24708,7 +24714,7 @@ void CEmitter::emitFiber(IsolateNode* iso, int depth)
                "    kama_free(__p, " + layoutOf(args.rec) + ");\n"
                "    " + spawnRecordCall(sym, sig->params.size(), "__r") + ";   /* the entry owns what was moved in */\n";
     addFileScopeHelper("fib:" + sym, tramp + ";\n", tramp + " {\n" + body + "}\n");
-    const std::string stk = isolateStackArg(iso->stack, iso->line, /*fiber=*/true);
+    const std::string stk = isolateStackArg(iso->stack, iso->line, "the fiber's stack in bytes, rounded up to a page");
     const std::string start = stk.empty() ? "0" : stk;
     line(iso->line);
     flushHoisted(depth);
@@ -24761,7 +24767,7 @@ std::string CEmitter::emitFiberExpr(IsolateNode* iso)
                        "    *__b.res = " + (rec ? spawnRecordCall(sym, sig->params.size(), "__b.args") : sym + "()")
                        + ";   /* into the cell the handle owns */\n"
                        "}\n");
-    const std::string stk = isolateStackArg(iso->stack, iso->line, /*fiber=*/true);
+    const std::string stk = isolateStackArg(iso->stack, iso->line, "the fiber's stack in bytes, rounded up to a page");
     const std::string n = std::to_string(_tempCounter++), r = "kama_kama_fib_res" + n, a = "kama_kama_fib_arg" + n;
     return "({ " + rc + "* " + r + " = (" + rc + "*)kama_alloc(" + layoutOf(rc) + "); "
          + box + "* " + a + " = (" + box + "*)kama_alloc(" + layoutOf(box) + "); "
@@ -41498,8 +41504,8 @@ void CEmitter::checkLockWindows()
             if (kRuntimeWaits.count(f))  { hit = f; why = f == "kama_isolate_join" ? "waits for the isolate to finish"
                                                          : f == "kama_sched_scopeWait" ? "waits for the scope's fibers"
                                                                                         : "waits on the log's sink"; break; }
-            if (isJobHandOut(f))         { hit = f; why = f == kJobHandOut ? "waits for the chunks other threads took"
-                                                         : f == kJobPost ? "starts a job, which may run right there"
+            if (isJobHandOut(f))         { hit = f; why = jobSeam(f) == kJobHandOut ? "waits for the chunks other threads took"
+                                                         : jobSeam(f) == kJobPost ? "starts a job, which may run right there"
                                                                          : "waits for the scope's jobs"; break; }
 
             if (_parksBlind.count(f))    { hit = f; why = "calls through a `fnptr` or a slot whose target the compiler cannot see"; break; }
@@ -41512,7 +41518,6 @@ void CEmitter::checkLockWindows()
         for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
             const std::string d = kAcquire.count(*it) ? std::string("the runtime's lock")
                                 : *it == "kama_isolate_join" ? std::string("an isolate's join")
-                                : *it == "kama_isolate_join_chunks" ? std::string("a `parallel_for`'s join")
                                 : isJobHandOut(*it) ? jobHandOutText(*it)
                                 : *it == "kama_log_dispatch" ? std::string("a log line") : displayBody(*it);
             path += (path.empty() ? "`" : " -> `") + d + "`";
@@ -41544,9 +41549,8 @@ static std::string parkSeam(const std::string& f)
     if (f == "kama_pipe_park") return "a fiber's wait on an in-memory stream";
     if (f == "kama__channel_park") return "a fiber's wait on a channel";
     if (f == "kama__isolate_park") return "an isolate's join";
-    if (f == "kama_isolate_join_chunks") return "a `parallel_for`'s join";
-    if (f == kJobHandOut || f == kJobJoin) return jobHandOutText(f) + ", where a fiber parks";
-    if (f == kJobPost) return jobHandOutText(f);
+    if (jobSeam(f) == kJobHandOut || jobSeam(f) == kJobJoin) return jobHandOutText(f) + ", where a fiber parks";
+    if (jobSeam(f) == kJobPost) return jobHandOutText(f);
     if (f == "kama_fiber_switch" || f.compare(0, 11, "kama_sched_") == 0 || f.compare(0, 12, "kama__sched_") == 0)
         return "the scheduler's switch";
     return std::string();
@@ -41718,7 +41722,7 @@ void CEmitter::checkOnPanicRegions()
         // Decision 9: a `parallel_for` hands its chunks, and a `spawn job` its job, pointers into this frame, and a recovered
         // panic is a longjmp past the brace that waits for them, which would leave workers holding them.
         if (isJobHandOut(hit)) {
-            const bool chunks = hit == kJobHandOut;
+            const bool chunks = jobSeam(hit) == kJobHandOut;
             std::string path;
             for (std::string n = parent.count(hit) ? parent[hit] : std::string(); !n.empty() && n != kv.first;
                  n = parent.count(n) ? parent[n] : std::string())
@@ -42155,7 +42159,7 @@ void CEmitter::checkJobChunks()
     // hand-outs, whose per-thread statics and sleeps are the pool's own; the nested chunk or job is a root of its own.
     auto elsewhere = [&](const std::string& f) {
         return startsWith(f, "__kama_iso_") || startsWith(f, "__kama_isoh_") || startsWith(f, "kama_kama_pf_tramp")
-            || startsWith(f, "__kama_fib_") || startsWith(f, "__kama_fibv_") || f == "kama_isolate_join_chunks"
+            || startsWith(f, "__kama_fib_") || startsWith(f, "__kama_fibv_")
             || isJobHandOut(f) || startsWith(f, "kama_kama_pf_chunk") || startsWith(f, "__kama_job_");
     };
     auto chunkHop = [&](const std::string& f) {

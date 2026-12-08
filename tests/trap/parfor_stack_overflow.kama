@@ -1,0 +1,14 @@
+// A `parallel_for` chunk whose recursion outgrows its stated stack says so, naming the size and the clause that raises it
+// (KR-3 decision 8). A 256 KiB stack, recursed into without end; one chunk, so one thread reports it.
+import { std::collections::View };
+
+fn int64 down(int64 n) {
+    if (n == 0) { return 0; }
+    return down(n: n - 1) + 1;
+}
+
+fn uint8 main() {
+    InlineArray<int64>#(1) xs = [1000000000];
+    parallel_for (ref int64 x in xs, chunks: 1, stack: 256 * 1024) { x = down(n: x); }
+    return xs[0] == 0 ? 0 : 1;
+}

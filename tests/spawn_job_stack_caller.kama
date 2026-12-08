@@ -1,0 +1,31 @@
+// A stated stack holds where the job runs on its caller: `setJobThreads(count: 1)` leaves the pool no worker, so the caller
+// runs every job at its own line, through the same switch (KR-3 decision 8). Returns 0, or the number of the failed check.
+import { std::concurrent::setJobThreads, std::collections::View };
+
+@compileFor(!ARCH_WASM32) comptime int64 DEEP = 40000;
+@compileFor(ARCH_WASM32) comptime int64 DEEP = 1500;
+@compileFor(!ARCH_WASM32) comptime usize BIG = 256 * 1024 * 1024;
+@compileFor(ARCH_WASM32) comptime usize BIG = 2 * 1024 * 1024;
+
+fn int64 fat(int64 n) {
+    if (n == 0) { return 0; }
+    InlineArray<int64>#(64) pad = [0; 64];
+    pad[0] = n;
+    return fat(n: n - 1) + pad[0] - n + 1;
+}
+fn void deep(ref int64 out) { out = fat(n: DEEP); }
+
+fn uint8 main() {
+    if (setJobThreads(count: 1).isErr()) { return 1; }
+    int64 a = 0;
+    int64 b = 0;
+    scope {
+        spawn job(stack: BIG) deep(out: ref a);
+        spawn job(stack: BIG) deep(out: ref b);
+    }
+    if (a != DEEP || b != DEEP) { return 2; }
+    InlineArray<int64>#(2) xs = [0, 0];
+    parallel_for (ref int64 x in xs, chunks: 2, stack: BIG) { x = fat(n: DEEP); }
+    if (xs[0] != DEEP || xs[1] != DEEP) { return 3; }
+    return 0;
+}

@@ -102,6 +102,7 @@ bare_metal_isolate	main.kama:4:9
 bare_metal_parallel_for_stack	main.kama:5:4
 bare_metal_parallel_spawn	main.kama:4:12
 bare_metal_spawn	main.kama:5:12
+bare_metal_spawn_job_stack	main.kama:6:12
 bare_variant_name	bare_variant_name.kama:5:10
 base_bypasses_private	base_bypasses_private.kama:26:52
 base_class_no_ctor	base_class_no_ctor.kama:5:0
@@ -1242,9 +1243,11 @@ noheap_new	noheap_new.kama:4:25
 noheap_on_static	noheap_on_static.kama:4:0
 noheap_optional_dtor	noheap_optional_dtor.kama:7:0
 noheap_owned_drop	noheap_owned_drop.kama:6:0
+noheap_parallel_for_stack	noheap_parallel_for_stack.kama:6:4
 noheap_pool_resolve	app.kama:67:0
 noheap_spawn	noheap_spawn.kama:14:0
 noheap_spawn_fiber	noheap_spawn_fiber.kama:5:33
+noheap_spawn_job_stack	noheap_spawn_job_stack.kama:4:46
 noheap_string_concat	noheap_string_concat.kama:4:63
 noheap_string_copy	noheap_string_copy.kama:5:38
 noheap_string_method	noheap_string_method.kama:5:49
@@ -1383,6 +1386,7 @@ park_window_scope_close	park_window_scope_close.kama:8:0
 park_window_sleep	park_window_sleep.kama:13:0
 park_window_socket_read	park_window_socket_read.kama:16:0
 park_window_spawn_job	park_window_spawn_job.kama:12:0
+park_window_spawn_job_stack	park_window_spawn_job_stack.kama:13:0
 parks_on_contract_member	parks_on_contract_member.kama:3:43
 parks_on_extern	parks_on_extern.kama:3:7
 parks_on_fnptr	parks_on_fnptr.kama:2:7
@@ -1740,7 +1744,7 @@ spawn_job_recv	spawn_job_recv.kama:9:0
 spawn_job_returns	spawn_job_returns.kama:4:12
 spawn_job_send	spawn_job_send.kama:6:0
 spawn_job_sendable	spawn_job_sendable.kama:6:0
-spawn_job_stack	spawn_job_stack.kama:5:12
+spawn_job_stack_zero	spawn_job_stack_zero.kama:3:26
 spawn_job_static_read	spawn_job_static_read.kama:7:0
 spawn_job_static_write	spawn_job_static_write.kama:6:0
 spawn_job_view_body_use	spawn_job_view_body_use.kama:12:16

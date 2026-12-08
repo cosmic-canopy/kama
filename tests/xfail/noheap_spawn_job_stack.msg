@@ -1,0 +1,1 @@
+heap allocation (`spawn job(stack: …)` maps the job's stack the first time a thread runs one)

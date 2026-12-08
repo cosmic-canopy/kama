@@ -1,0 +1,13 @@
+// A job whose recursion outgrows its stated stack says so, naming the size and the clause that raises it (KR-3 decision 8):
+// the guard page below the stack the switch runs it on, wherever the pool runs it. A 256 KiB stack, recursed into without end.
+fn int64 down(int64 n) {
+    if (n == 0) { return 0; }
+    return down(n: n - 1) + 1;
+}
+fn void deep(ref int64 out) { out = down(n: 1000000000); }
+
+fn uint8 main() {
+    int64 got = 0;
+    scope { spawn job(stack: 256 * 1024) deep(out: ref got); }
+    return got == 0 ? 0 : 1;
+}

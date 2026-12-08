@@ -1,0 +1,21 @@
+// `spawn job(stack: n)` from a fiber: the fiber posts the job and parks at the brace, and a pool thread runs it on a stack of n
+// bytes, through the same switch a fiber's own stack is made by (KR-3 decision 8). Returns 0, or the number of the failed check.
+import { std::concurrent::Fiber };
+
+fn int64 fat(int64 n) {
+    if (n == 0) { return 0; }
+    InlineArray<int64>#(64) pad = [0; 64];
+    pad[0] = n;
+    return fat(n: n - 1) + pad[0] - n + 1;
+}
+fn void deep(ref int64 out) { out = fat(n: 40000); }   // past a pool thread's own 8 MiB
+fn int64 asker() {
+    int64 got = 0;
+    scope { spawn job(stack: 256 * 1024 * 1024) deep(out: ref got); }
+    return got;
+}
+
+fn uint8 main() {
+    Fiber<int64> f = spawn fiber asker();
+    return (give f.join()) == 40000 ? 0 : 1;
+}

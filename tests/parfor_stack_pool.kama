@@ -1,0 +1,36 @@
+// `parallel_for (…, stack: n)` runs every chunk on a stack of n bytes (KR-3 decision 8), on the job pool rather than a thread a
+// chunk: more chunks than the pool has threads, each recursing past a pool thread's own 8 MiB, the caller taking its own;
+// and a stated loop nested in a stated chunk. Returns 0, or the number of the failed check.
+import { std::collections::DynamicArray };
+
+@compileFor(!ARCH_WASM32) comptime int64 DEEP = 40000;
+@compileFor(ARCH_WASM32) comptime int64 DEEP = 1500;
+@compileFor(!ARCH_WASM32) comptime usize BIG = 256 * 1024 * 1024;
+@compileFor(ARCH_WASM32) comptime usize BIG = 2 * 1024 * 1024;
+// More chunks than the pool has threads; on wasm, where each is a thread of its own, a few.
+@compileFor(!ARCH_WASM32) comptime int32 CHUNKS = 64;
+@compileFor(ARCH_WASM32) comptime int32 CHUNKS = 4;
+
+fn int64 fat(int64 n) {
+    if (n == 0) { return 0; }
+    InlineArray<int64>#(64) pad = [0; 64];
+    pad[0] = n;
+    return fat(n: n - 1) + pad[0] - n + 1;
+}
+
+fn int64 inner() {
+    InlineArray<int64>#(2) ys = [0, 0];
+    parallel_for (ref int64 y in ys, chunks: 2, stack: BIG) { y = fat(n: DEEP); }
+    return ys[0] + ys[1];
+}
+
+fn uint8 main() {
+    DynamicArray<int64> xs = DynamicArray.empty();
+    for (int32 i = 0; i < CHUNKS; i = i + 1) { xs.add(item: 0); }
+    parallel_for (ref int64 x in xs, chunks: CHUNKS, stack: BIG) { x = fat(n: DEEP); }
+    foreach (int64 x in xs) { if (x != DEEP) { return 1; } }
+    InlineArray<int64>#(2) outer = [0, 0];
+    parallel_for (ref int64 o in outer, chunks: 2, stack: BIG) { o = inner(); }
+    if (outer[0] != 2 * DEEP || outer[1] != 2 * DEEP) { return 2; }
+    return 0;
+}

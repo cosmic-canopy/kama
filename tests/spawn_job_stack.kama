@@ -1,0 +1,49 @@
+// `spawn job(stack: n)` runs its job on a stack of n bytes (KR-3 decision 8): through the stack switch on whichever thread the
+// pool runs it on, or on a thread of that size where the target has no switch (wasm). A recursion deeper than a pool
+// thread's own 8 MiB, on a stated stack; beside a job with no clause and one whose size is known only at run time; and a job
+// that hands out again from its stated stack, a `parallel_for` and a stated job of its own. Returns 0, or the number of the
+// failed check.
+import { std::collections::View };
+
+// DEEP is past a pool thread's 8 MiB in BYTES (`fat` holds over half a KiB a frame), and BIG holds it; on wasm, whose memory
+// is fixed, a smaller pair past its 256 KiB. Deep in bytes, not calls: ThreadSanitizer's shadow call stack holds 65 536
+// entries a thread (isolate_stack).
+@compileFor(!ARCH_WASM32) comptime int64 DEEP = 40000;
+@compileFor(ARCH_WASM32) comptime int64 DEEP = 1500;
+@compileFor(!ARCH_WASM32) comptime usize BIG = 256 * 1024 * 1024;
+@compileFor(ARCH_WASM32) comptime usize BIG = 2 * 1024 * 1024;
+
+fn int64 fat(int64 n) {
+    if (n == 0) { return 0; }
+    InlineArray<int64>#(64) pad = [0; 64];
+    pad[0] = n;
+    return fat(n: n - 1) + pad[0] - n + 1;
+}
+
+fn void deep(ref int64 out) { out = fat(n: DEEP); }
+fn void shallow(ref int64 out) { out = fat(n: 10); }
+fn void nested(ref int64 out) {
+    InlineArray<int64>#(4) xs = [1, 2, 3, 4];
+    parallel_for (ref int64 x in xs, chunks: 2) { x = x * 10; }
+    int64 inner = 0;
+    scope { spawn job(stack: BIG) deep(out: ref inner); }
+    out = xs[0] + xs[1] + xs[2] + xs[3] + inner;
+}
+
+fn uint8 main() {
+    int64 a = 0;
+    int64 b = 0;
+    int64 c = 0;
+    usize small = 512 * 1024;
+    scope {
+        spawn job(stack: BIG) deep(out: ref a);
+        spawn job shallow(out: ref b);
+        spawn job(stack: small) shallow(out: ref c);
+    }
+    if (a != DEEP) { return 1; }
+    if (b != 10 || c != 10) { return 2; }
+    int64 n = 0;
+    scope { spawn job(stack: BIG) nested(out: ref n); }
+    if (n != 100 + DEEP) { return 3; }
+    return 0;
+}

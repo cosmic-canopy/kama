@@ -24,7 +24,7 @@
 //
 // OVERFLOW. A guard-page hit says which stack overflowed and how to raise it — "fiber stack overflow (256 KiB;
 // `spawn fiber(stack: …)` to raise it)" — where it was a bare segfault, and the same handler serves an isolate's
-// stack (kama_isolate.h). POSIX runs it on a per-thread signal stack; Windows, a vectored handler with a stack
+// stack (kama_isolate.h), a pool thread's, and a job's or a chunk's stated one (kama_pool.h), each naming its own clause. POSIX runs it on a per-thread signal stack; Windows, a vectored handler with a stack
 // guarantee, as Rust's std does there. It covers the guard and 64 KiB below it, where a frame larger than a page
 // lands. The main thread is not covered: that would install a handler in every program, fibers or not.
 //
@@ -37,6 +37,13 @@
 // (CEmitter::emitRuntimeSlotDefinitions, under this header's guard): a `static` here would give every unit its own.
 
 #include "kama_runtime.h"
+
+// What a stack was made for, which its overflow names: the clause that raises it. A fiber's records it, and a thread's
+// what runs on the thread's own stack. Outside the guard below: a stated stack's record (kama_pool.h) carries one on wasm too.
+#define KAMA__STACK_SPAWN 0   /* a `spawn fiber`'s stack, or an isolate's thread */
+#define KAMA__STACK_JOB   1   /* a `spawn job(stack: …)`'s */
+#define KAMA__STACK_CHUNK 2   /* a `parallel_for (…, stack: …)` chunk's */
+#define KAMA__STACK_POOL  3   /* a pool thread's own, where a job or a chunk that states no `stack:` runs */
 
 #if !defined(__EMSCRIPTEN__)   /* fibers on wasm are JSPI (decision 4), a later step; wasm stacks are emscripten's */
 
@@ -118,7 +125,8 @@ typedef struct kama_fiber {
     int32_t refs;                   // its owner, and each remote wake in flight
     int32_t remoteQueued;           // a remote wake is in flight
     int8_t parked, timedOut, detached;
-    void* scope;                    // the `scope` it was spawned into (a kama_fiber_scope), until it ends
+    int8_t stackKind;               // KAMA__STACK_*: a job's or a chunk's stated stack runs as a fiber (kama_pool.h)
+    void* scope;                   // the `scope` it was spawned into (a kama_fiber_scope), until it ends
     struct kama_fiber* scopePrev;   // that scope's list of live children
     struct kama_fiber* scopeNext;
 #if defined(KAMA__FIBER_ASAN)
@@ -152,6 +160,7 @@ typedef struct kama_fiber_thread {
     void* sched;                    // this isolate's fiber scheduler (kama_sched.h), once it has one
     void (*schedEnd)(void);         // lets go of it when the isolate ends (kama_sched.h sets it with the scheduler)
     unsigned colour;                // how many cache lines into its page the next stack's top starts (kama_fiber_new)
+    int8_t stackKind;               // KAMA__STACK_*: what the thread's own stack runs (a pool thread's is POOL)
 } kama_fiber_thread;
 // One per process.
 typedef struct kama_fiber_process {
@@ -237,12 +246,14 @@ __asm__(".text\n.p2align 4\n" KAMA__FSYM(kama__fiber_swap) ":\n"
 // and C library turn them on for the process, a `ret` onto a stack the switch made faults: a correct switch gives each
 // fiber a shadow stack of its own and restores it with a token, which this one does not yet do (KR-238). So it refuses,
 // naming why, rather than crash at the first switch. `rdsspq` reads the shadow stack pointer, and is a no-op that
-// leaves zero where shadow stacks are off.
+// leaves zero where shadow stacks are off. A job's or a chunk's stated stack is made by the same switch (decision 8).
 static inline void kama__fiber_cet(void) {
 #if defined(__CET__) && (__CET__ & 2)
+    static const char msg[] = "fiber: this process runs with CET shadow stacks, which kama's stack switch does not support "
+                              "yet (`spawn fiber`, and `stack:` on a `spawn job` or a `parallel_for`)";
     unsigned long long ssp = 0;
     __asm__ volatile("rdsspq %0" : "+r"(ssp));
-    if (ssp) kama_panic(kama_string_lit("fiber: this process runs with CET shadow stacks, which kama's fiber switch does not support yet", 95));
+    if (ssp) kama_panic(kama_string_lit(msg, sizeof msg - 1));
 #endif
 }
 static inline void* kama__fiber_frame(char* top, kama_fiber* f) {
@@ -374,6 +385,21 @@ static inline void kama__stack_sayIsolate(size_t stated) {
     kama__stack_say("kama: isolate stack overflow ("); kama__stack_saySize(stated);
     kama__stack_say("; `spawn(stack: …)` to raise it)\n");
 }
+// The stack of `kind`, a fiber's when `fiber` and a thread's own when not: each names the clause that raises it. A pool
+// thread's names `stack:` on the task, since a pool's threads are no program's to size (KR-3 decision 8).
+static inline void kama__stack_sayKind(int kind, int fiber, size_t stated) {
+    if (kind == KAMA__STACK_JOB) {
+        kama__stack_say("kama: job stack overflow ("); kama__stack_saySize(stated);
+        kama__stack_say("; `spawn job(stack: …)` to raise it)\n");
+    } else if (kind == KAMA__STACK_CHUNK) {
+        kama__stack_say("kama: parallel_for chunk stack overflow ("); kama__stack_saySize(stated);
+        kama__stack_say("; `parallel_for (…, stack: …)` to raise it)\n");
+    } else if (kind == KAMA__STACK_POOL) {
+        kama__stack_say("kama: job stack overflow ("); kama__stack_saySize(stated);
+        kama__stack_say(", a pool thread's own; `stack:` on its `spawn job` or `parallel_for` to raise it)\n");
+    } else if (fiber) kama__stack_sayFiber(stated);
+    else kama__stack_sayIsolate(stated);
+}
 
 // ---- the overflow handler ---------------------------------------------------------------------------------------
 #if defined(KAMA_FIBER_WIN)
@@ -384,8 +410,8 @@ static long __stdcall kama__stack_onException(struct _EXCEPTION_POINTERS* ep) {
     unsigned long code = **(unsigned long**)ep;   /* ep->ExceptionRecord->ExceptionCode */
     if (code != 0xC00000FDul) return 0;           /* EXCEPTION_CONTINUE_SEARCH */
     kama_fiber* f = kama__fibers.cur;
-    if (f && f->os && f != &kama__fibers.root) kama__stack_sayFiber(f->stated);
-    else if (kama__fibers.stated) kama__stack_sayIsolate(kama__fibers.stated);
+    if (f && f->os && f != &kama__fibers.root) kama__stack_sayKind(f->stackKind, 1, f->stated);
+    else if (kama__fibers.stated) kama__stack_sayKind(kama__fibers.stackKind, 0, kama__fibers.stated);
     return 0;
 }
 static inline void kama__stack_guarantee(void) { unsigned long n = 32u << 10; SetThreadStackGuarantee(&n); }
@@ -408,9 +434,9 @@ static inline void kama__stack_thread(void) {
 static void kama__stack_onFault(int sig, siginfo_t* si, void* uc) {
     char* a = (char*)si->si_addr;
     kama_fiber* f = kama__fibers.cur;
-    if (f && f->map && a >= f->map - KAMA__STACK_SLACK && a < f->lo) { kama__stack_sayFiber(f->stated); abort(); }
+    if (f && f->map && a >= f->map - KAMA__STACK_SLACK && a < f->lo) { kama__stack_sayKind(f->stackKind, 1, f->stated); abort(); }
     if (kama__fibers.guardHi && a >= kama__fibers.guardLo && a < kama__fibers.guardHi) {
-        kama__stack_sayIsolate(kama__fibers.stated); abort();
+        kama__stack_sayKind(kama__fibers.stackKind, 0, kama__fibers.stated); abort();
     }
     (void)uc;
     sigaction(sig, sig == SIGSEGV ? &kama__fiberProc.oldSegv : &kama__fiberProc.oldBus, NULL);   // it repeats there
@@ -631,6 +657,7 @@ static inline kama_fiber* kama_fiber_new(void (*entry)(void*), void* arg, size_t
 #endif
     f->entry = entry; f->arg = arg; f->stated = stated; f->done = 0; f->resumer = NULL; f->next = NULL;
     f->sched = NULL; f->joiner = NULL; f->remoteNext = NULL; f->heapIx = -1; f->refs = 0;   // a reused one's are stale
+    f->stackKind = KAMA__STACK_SPAWN;
     return f;
 }
 

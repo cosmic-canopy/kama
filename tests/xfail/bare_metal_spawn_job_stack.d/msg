@@ -1,0 +1,1 @@
+`spawn job(stack: …)` runs the job on a stack of that size, and a bare-metal target cannot make one yet

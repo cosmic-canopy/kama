@@ -1,0 +1,5 @@
+// `spawn job(stack: …)` maps a stack the first time a thread runs a job of that size, so the `@noheap` gate refuses it; a
+// `spawn job` that states none allocates nothing (spawn_job_noheap).
+fn void tick(ref int32 n) { n = n + 1; }
+@noheap fn int32 run() { int32 n = 0; scope { spawn job(stack: 65536) tick(n: ref n); } return n; }
+fn uint8 main() { return cast<uint8>(run()); }

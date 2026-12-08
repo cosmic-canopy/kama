@@ -1,0 +1,1 @@
+heap allocation (`parallel_for (…, stack: …)` maps a chunk's stack the first time a thread runs one)

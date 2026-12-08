@@ -16,9 +16,10 @@ Usage: bench/jobs/run.py <out.tsv> [rounds]     then: bench/jobs/summarize.py <o
        KAMA_BASE=<compiler>          adds `kama-base`: jobs.kama built by that compiler, to A/B a change to the pool.
        KAMA_BASE_JOBS=<file>         the jobs.kama `kama-base` builds, when this one uses a form that compiler predates.
        SLOTS="kama pool-sleep ..."   narrows the arms. `kama` runs twice, the second as `kama#2`: its gap to itself is the noise
-                                     floor. `kama-thread` is the same loop stating `stack:`, which keeps a thread per chunk: what
-                                     `parallel_for` cost before the pool. An arm whose toolchain is missing is left out with a line
-                                     saying so.
+                                     floor. `kama-stack` and `kama-job-stack` are `kama` and `kama-job` stating `stack:`, each task
+                                     on a stack made for it (KR-3 decision 8); with KAMA_BASE, `kama-base-stack` is the base's, which
+                                     before 0.9.1090 kept a thread per chunk: what `parallel_for` cost before the pool. An arm whose
+                                     toolchain is missing is left out with a line saying so.
 
 Each round runs every arm on every config as a fresh process, in an order rotated by the round, so drift lands on every arm
 alike. The child's user + system CPU comes from the OS, whatever language it is in: `extra` in the table is CPU beyond the one
@@ -63,13 +64,16 @@ exe = ".exe" if sys.platform == "win32" else ""   # cargo writes it, and go and 
 arms = {}
 subprocess.check_call([kama, "build", f"{here}/jobs.kama", "-o", f"{tmp}/kama", "--release"], stdout=subprocess.DEVNULL)
 arms["kama"] = ("kama", {})
-arms["kama-thread"] = ("kama", {"BENCH_THREAD": "1"})
+arms["kama-stack"] = ("kama", {"BENCH_STACK": "1"})
 arms["kama-job"] = ("kama", {"BENCH_FORM": "job"})   # `spawn job`: three jobs in a scope, and nested's fork
+arms["kama-job-stack"] = ("kama", {"BENCH_FORM": "job", "BENCH_STACK": "1"})
 if os.environ.get("KAMA_BASE"):   # the same loop built by another compiler, for an A/B of a change to the pool: arm `kama-base`
     # KAMA_BASE_JOBS: the base's own jobs.kama, when this one uses a form the base compiler predates
     subprocess.check_call([os.environ["KAMA_BASE"], "build", os.environ.get("KAMA_BASE_JOBS", f"{here}/jobs.kama"), "-o", f"{tmp}/kama-base", "--release"],
                           stdout=subprocess.DEVNULL)
     arms["kama-base"] = ("kama-base", {})
+    # Its loop stating `stack:`. A jobs.kama before 0.9.1090 read the knob as BENCH_THREAD, so the arm sets both.
+    arms["kama-base-stack"] = ("kama-base", {"BENCH_STACK": "1", "BENCH_THREAD": "1"})
 
 libs = ["-lpthread"] + (["-lsynchronization"] if sys.platform in ("win32", "msys", "cygwin") else [])
 # The prototype is built by the C compiler kama builds with, clang, so the two compare as code and not as compilers: gcc turns
@@ -130,12 +134,12 @@ if shutil.which("go"):
 else:
     print("run.py: no Go arm (no go here)", file=sys.stderr)
 
-# The nested shape needs a form that forks inside a fork, which only these have. `kama-thread` would start a thread per fork.
-taskOnly = {"kama-job", "rayon-join", "omp-task"}   # written as tasks, three of them: no other shape has a k they mean
+# The nested shape needs a form that forks inside a fork, which only these have. A stated stack is not measured there.
+taskOnly = {"kama-job", "kama-job-stack", "rayon-join", "omp-task"}   # written as tasks, three of them: no other shape has a k they mean
 nestable = {"kama", "kama-base", "kama-job", "pool-sleep", "pool-50us", "pool-tree", "pool-2ms", "pool-any", "rayon-outside", "pool-caller", "pool-A",
             "pool-Atree", "pool-Crun", "pool-Ccaller", "pool-Iso",
             "pool-IsoAll", "pool-IsoParks", "pool-IsoW", "pool-IsoWP"}
-default = ["kama", "kama#2", "kama-job", "kama-job#2", "kama-thread", "pool-sleep", "pool-50us", "pool-tree", "pool-2ms", "rayon-outside", "rayon-inside",
+default = ["kama", "kama#2", "kama-job", "kama-job#2", "kama-stack", "kama-job-stack", "pool-sleep", "pool-50us", "pool-tree", "pool-2ms", "rayon-outside", "rayon-inside",
            "rayon-scope", "rayon-join", "omp", "omp-task", "go"]
 slots = []
 for s in os.environ.get("SLOTS", " ".join(default)).split():

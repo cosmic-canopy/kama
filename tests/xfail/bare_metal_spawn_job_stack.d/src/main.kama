@@ -1,0 +1,8 @@
+// On bare metal a `spawn job` runs on the core, at its line (KR-3 step 3), but one that states `stack:` asks for a stack of
+// that size, which a bare-metal target cannot make yet: no stack switch (KR-233), and one thread, its core.
+fn void bump(ref int32 n) { n = n + 1; }
+fn uint8 main() {
+    int32 n = 0;
+    scope { spawn job(stack: 65536) bump(n: ref n); }
+    return cast<uint8>(n);
+}

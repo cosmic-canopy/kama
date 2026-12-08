@@ -15,7 +15,9 @@
 //   BENCH_BLOCKERS=b  an isolate beside the caller hands out b chunks that each sleep BENCH_BLOCK_MS in the OS, again and again
 //                     until the caller is done: pool threads held by a wait on the OS, as a read that blocks holds one. The
 //                     row is the caller's.
-//   BENCH_THREAD=1    the loop states `stack:`, which keeps a thread per chunk: what a `parallel_for` cost before the pool.
+//   BENCH_STACK=1     every hand-out states `stack:`, the 8 MiB a pool thread has of its own, so each chunk or job runs on a
+//                     stack made for it, through the switch (KR-3 decision 8). Until 0.9.1090 a `parallel_for` that stated it
+//                     started a thread per chunk, which is what a `parallel_for` cost before the pool (run.py's `kama-base-stack`).
 // and one reshapes tight, frame and nested:
 //   BENCH_FORM=job    the hand-out is `spawn job`: three jobs in one scope, whatever BENCH_WORKERS is, over the thirds a
 //                     `parallel_for` of three chunks takes; in nested, a fork hands one half out and runs the other itself.
@@ -47,13 +49,13 @@ fn int64 setting(string name, string dflt) { return parseInt(s: envOr(name: give
 // What one caller's loop does: the settings every caller shares.
 type value Loop implements Sendable {
     public bool frame;
-    public bool thread;
+    public bool stack;
     public int32 chunks;
     public int32 calls;
     public int32 rounds;
     public int64 slot;
-    public ctor make(bool frame, bool thread, int32 chunks, int32 calls, int32 rounds, int64 slot) {
-        this.frame = frame; this.thread = thread; this.chunks = chunks; this.calls = calls; this.rounds = rounds; this.slot = slot;
+    public ctor make(bool frame, bool stack, int32 chunks, int32 calls, int32 rounds, int64 slot) {
+        this.frame = frame; this.stack = stack; this.chunks = chunks; this.calls = calls; this.rounds = rounds; this.slot = slot;
     }
 }
 
@@ -75,7 +77,7 @@ fn void drive(ref DynamicArray<uint32> xs, ref DynamicArray<int64> t, Loop l) {
             while (monotonicNow().since(earlier: start).asNanos() < next) { }
         }
         Instant t0 = monotonicNow();
-        if (l.thread) {
+        if (l.stack) {
             parallel_for (ref uint32 e in xs, chunks: l.chunks, stack: 8388608) { step(e: ref e, rounds: rounds); }
         } else {
             parallel_for (ref uint32 e in xs, chunks: l.chunks) { step(e: ref e, rounds: rounds); }
@@ -85,10 +87,10 @@ fn void drive(ref DynamicArray<uint32> xs, ref DynamicArray<int64> t, Loop l) {
 }
 
 // The caller of the BENCH_BLOCKERS shape, beside it: each of `held`'s elements is a chunk that sleeps `ms` in the OS.
-fn void block(const ref DynamicArray<uint32> held, ref Atomic<bool> done, int64 ms, bool thread) {
+fn void block(const ref DynamicArray<uint32> held, ref Atomic<bool> done, int64 ms, bool stack) {
     int32 k = cast<int32>(held.length());
     while (!done.load()) {
-        if (thread) {
+        if (stack) {
             parallel_for (const ref uint32 h in held, chunks: k, stack: 8388608) { sleep(d: Duration.fromMillis(ms: ms)); }
         } else {
             parallel_for (const ref uint32 h in held, chunks: k) { sleep(d: Duration.fromMillis(ms: ms)); }
@@ -110,10 +112,18 @@ fn void driveJobs(ref DynamicArray<uint32> a, ref DynamicArray<uint32> b, ref Dy
             while (monotonicNow().since(earlier: start).asNanos() < next) { }
         }
         Instant t0 = monotonicNow();
-        scope {
-            spawn job part(xs: ref a, rounds: rounds);
-            spawn job part(xs: ref b, rounds: rounds);
-            spawn job part(xs: ref c, rounds: rounds);
+        if (l.stack) {
+            scope {
+                spawn job(stack: 8388608) part(xs: ref a, rounds: rounds);
+                spawn job(stack: 8388608) part(xs: ref b, rounds: rounds);
+                spawn job(stack: 8388608) part(xs: ref c, rounds: rounds);
+            }
+        } else {
+            scope {
+                spawn job part(xs: ref a, rounds: rounds);
+                spawn job part(xs: ref b, rounds: rounds);
+                spawn job part(xs: ref c, rounds: rounds);
+            }
         }
         t.add(item: monotonicNow().since(earlier: t0).asNanos());
     }
@@ -165,9 +175,9 @@ fn uint8 main() {
     int32 blockers = cast<int32>(setting(name: "BENCH_BLOCKERS", dflt: "0"));
     int64 blockMs = setting(name: "BENCH_BLOCK_MS", dflt: "2");
     int32 leaf = cast<int32>(setting(name: "BENCH_LEAF", dflt: "10"));
-    bool thread = setting(name: "BENCH_THREAD", dflt: "0") == 1i64;
+    bool stack = setting(name: "BENCH_STACK", dflt: "0") == 1i64;
     bool job = envOr(name: "BENCH_FORM", dflt: "for") == "job";
-    Loop l = Loop.make(frame: shape == "frame", thread: thread, chunks: workers, calls: calls, rounds: rounds, slot: slot);
+    Loop l = Loop.make(frame: shape == "frame", stack: stack, chunks: workers, calls: calls, rounds: rounds, slot: slot);
 
     // The first hand-out starts the pool, so one runs before the clock does, as pool.c's `pool_start` and Rayon's `build` do.
     DynamicArray<uint32> warm = zeros(n: 2);
@@ -207,7 +217,7 @@ fn uint8 main() {
         DynamicArray<uint32> held = zeros(n: blockers);
         Atomic<bool> done = Atomic.make(value: false);
         scope {
-            spawn block(held: ref held, done: ref done, ms: blockMs, thread: thread);
+            spawn block(held: ref held, done: ref done, ms: blockMs, stack: stack);
             drive(xs: ref xs, t: ref t, l: l);
             done.store(value: true);
         }

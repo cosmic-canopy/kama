@@ -1,0 +1,9 @@
+// `parallel_for (…, stack: …)` maps a stack the first time a thread runs a chunk of that size, so the `@noheap` gate refuses
+// it; a `parallel_for` that states none allocates nothing.
+import { std::collections::View };
+@noheap fn int32 run() {
+    InlineArray<int32>#(4) xs = [1, 2, 3, 4];
+    parallel_for (ref int32 x in xs, chunks: 2, stack: 65536) { x = x * 2; }
+    return xs[0];
+}
+fn uint8 main() { return cast<uint8>(run()); }

@@ -5598,8 +5598,8 @@ Each with fixtures on native, san, TSan and wasm, mutation-tested, behind a meas
 1. Done: readers sharing a `const ref` (`0.9.858`) and a `spawn` over several places (`0.9.859`), each useful alone.
 2. Done: `Atomic.wait` and `notify` (`0.9.871`), then the pool in `std::concurrent` and `parallel_for` on it, `chunks:`, decision 16's chunk binding, the
    `@noheap` proof and the `@onPanic` refusal (`0.9.884` to `0.9.891`, and the wake in `0.9.898`), behind the gate in step 2's build map, item 5.
-3. `spawn job`: four artifacts and the pins, the walk, statics, `@noparks fnptr`, a fiber's park at the brace; then decision 17's views; then `stack:`.
-   Its build map, with the two rulings it needed (2026-11-28), is below step 2's.
+3. Done: `spawn job` (`0.9.1049`), decision 17's views (`0.9.1061`–`0.9.1062`) and `stack:` (`0.9.1090`). Its build map, with the two rulings
+   it needed (2026-11-28), is below step 2's.
 4. KR-326's design; KR-298; KR-315's element places; the held `Job<R>`.
 5. Rerun `skew:12` with the burst offloaded, which closes KR-255, in its new shape: `scope { spawn job mix(b: ref buf, into: ref h); }`.
 6. Then step 7, 10, KR-297, KR-296, 11, as ruled. KR-296 inherits a constraint: a cancelled fiber still waits at its brace, since
@@ -6291,7 +6291,7 @@ arena-backed store, as `spawn` does.
 
 **The commits, in order.** Each code commit bumps VERSION and carries fixtures on native, san and wasm, with `./dev test tsan` for the pool.
 1. **`spawn job` in a scope. Shipped `0.9.1049`;** the record is SPEC's *Tasks that differ*. The four grammar artifacts, `jobPost` and `jobJoin`, the lowering, the walks, the docs. `parallel_for`'s path
-   stays byte-identical. The held form (`Job<R> j = spawn job …`) stays a refusal that names step 4, and `stack:` one that names commit 5.
+   stays byte-identical. The held form (`Job<R> j = spawn job …`) stays a refusal that names step 4, and `stack:` one that names decision 8.
    - **Positives:** the brief's frame phase, readers sharing, several places, `give`, a job's own scope, from a fiber (it parks),
      `setJobThreads(count: 1)` in order, an early `return` and `break`, `@noheap`, a generic entry, `contextual_job_name`,
      `job_entry_named_job`, and a bare-metal run in `check-mcu`.
@@ -6345,8 +6345,73 @@ arena-backed store, as `spawn` does.
      the M4 shows none and step 2's gate had kama level with it at 4 chunks. One run in a VM; rerun on bare metal before a row is filed.
    - Go's and OpenMP's arms run on Linux only: Apple's clang has no OpenMP, and `bench/jobs/go` uses `syscall.Nanosleep`, which Darwin lacks.
 4. **Decision 17's views, built `0.9.1061`–`0.9.1062`** (*Decision 17's views: as built*, below).
-5. **Decision 8's `stack:`,** for `spawn job` and `parallel_for`, on a pool thread through `kama_fiber_switch`. `bench/jobs`' `BENCH_THREAD`
-   arm (`run.py:63`) uses the clause to mean a thread a chunk, so its meaning is restated then.
+5. **Decision 8's `stack:`, built `0.9.1090`;** the record is SPEC *The stack*. As built:
+   - **One trampoline in the runtime, none in the compiler.** `kama_pool.h`'s `kama_job_stack_run` has the pool's chunk signature, so the site
+     hands `jobRun` or `jobPost` the trampoline and a `kama_job_stack` record on its frame (the task's own entry and context, the stated size,
+     its kind) in place of the task's own pair. Every place the pool runs a task (a worker, the caller's own share, a split, a pool with no
+     workers, a full deque) then runs it on that stack, and `jobs.kama` is unchanged. The stack is a fiber's (`kama_fiber_new`: page-rounded, a
+     guard page, the per-thread idle list), switched to by `kama__fiber_switchFor`, not `kama_fiber_switch`: the park walks read the latter as
+     the scheduler's switch, and this one lets no other fiber in (a worker has no scheduler, a caller running its own task hides its own), so
+     with it a lasting access holding a `spawn job(stack: …)` was refused as reaching "`kama_job_stack_run` -> the scheduler's switch", where
+     the brace is the park (`xfail/park_window_spawn_job_stack` holds the sentence).
+   - **A finished task's stack keeps its touched pages,** waiting on its thread's idle list for the next task of its size, as each pool keeps
+     its threads' own stacks. Handing them back measured on the M4, a 64 MiB stack, the median of many: kept, 39 ns a task untouched and
+     119,520 ns with 8 MiB touched; `MADV_DONTNEED` 24,291 and 621,160 ns; `MADV_FREE` 24,573 and 853,260 ns.
+   - **`parallel_for (…, stack:)` takes the pooled path,** and its thread-per-chunk lowering went, with `kama_isolate_join_chunks`; a
+     `parallel_spawn` keeps its own. The chunk is the job root, as for every `parallel_for`.
+   - **Where there is no switch** (wasm until KR-3 step 10, an arch `kama_fiber.h` has none for), a stated stack is a thread of that size
+     that the task's caller starts (`kama_job_thread_start`, `kama_job_threads_run`) and joins where the pool would join it. Not inside the
+     trampoline: on wasm a thread started from a pool worker is started by the page's main thread, which may be the one blocked at the
+     barrier. Every walk reads the three as the hand-outs they stand for (`jobSeam`), so a nested one is no task wait. The fixtures run
+     alike on both lowerings, so `check-fiber-target` pins which one each target gets.
+   - **Overflow names the clause:** a `kama_fiber` and a thread each carry a `stackKind` (a fiber's or an isolate's, a job's, a chunk's, a
+     pool thread's own). **A defect fixed alongside:** a pool thread was armed as an isolate's, so a job or a chunk that outgrew its 8 MiB
+     said ``isolate stack overflow (8 MiB; `spawn(stack: …)` to raise it)``, a clause no job can take (`trap/pool_worker_stack_overflow`).
+     The CET refusal names both forms, which inherit it (KR-238).
+   - **Refused:** `stack: 0`, `@noheap` (a stated stack is mapped the first time a thread runs one; `spawn fiber` is refused for the same
+     reason), and bare metal, which has neither a switch nor a second thread (KR-233).
+   - **Fixtures:** `spawn_job_stack` (past a pool thread's 8 MiB, beside a job with none and one sized at run time, and a job that hands out
+     again from its stated stack), `spawn_job_stack_fiber`, `spawn_job_stack_caller` (`setJobThreads(count: 1)`), `parfor_stack_pool` (64
+     chunks, nested), `job_stack_cross_unit.d`, three traps, and xfails `spawn_job_stack_zero`, `noheap_{spawn_job,parallel_for}_stack`,
+     `bare_metal_spawn_job_stack` and `park_window_spawn_job_stack`; `xfail/spawn_job_stack` went. The pool's 43 fixtures passed san, TSan
+     and wasm (11 skipped there: fibers, raw sockets, a native stack trap). **Mutants**, each failing what it must: the switch bypassed (all
+     five stack fixtures), a stack's kind and a pool thread's left unset (their traps), the thread lowering on a native target
+     (`check-fiber-target`), the seam names dropped from `jobSeam` (wasm refuses both positives), `kama_fiber_switch` in the trampoline
+     (the park xfail). One survived, a cut for the trampoline in the job walk, which finds nothing there to refuse; it went.
+   - **The gate** (`docs/benchmarks/jobs-stack-{m4,linux}.tsv`; `bench/jobs`' `kama-thread` arm restated as `kama-stack`, with
+     `kama-job-stack`, and `kama-base-stack`, `0.9.1089`'s build of the same loop, which started a thread per chunk). µs a hand-out, the
+     median over rounds, and `stack:` against the same loop without it, paired by round, with kama's second run beside it as the noise floor.
+     The M4, 7 rounds interleaved, 658 runs, no checksum disagreement:
+
+     | | tight k=4 | tight k=16 | frame k=10 | frame k=16 | phase-100us k=16 | phase-1ms k=16 | tasks-100us | tasks-1ms |
+     |---|---|---|---|---|---|---|---|---|
+     | no `stack:` | 3.93 | 5.41 | 3.32 | 3.65 | 42.2 | 280.5 | 38.1 | 412.6 |
+     | its second run | 0.990 | 1.004 | 1.118 | 0.882 | 0.978 | 1.001 | 1.077 | 1.025 |
+     | **`stack:`** | **1.022** | **1.007** | **1.264** | **1.315** | **1.100** | **1.009** | **1.185** (job: 1.072) | **1.007** (job: 1.077) |
+     | a thread a chunk, before | 10.3 | 20.9 | 42.3 | 65.3 | 4.74 | 1.27 | 3.00 | 1.23 |
+
+     - **What `stack:` costs is tens to a few hundred ns a task, inside the noise** wherever the loop carries work. It shows only in the
+       frame rows, whose caller spins 1.4 ms between hand-outs, so each starts cold: on the M4 about 1 µs a hand-out at k=10 and 16, 60–90
+       ns a chunk, and on Linux 270 ns for one chunk at k=1 and 190 at k=10, against the C probe's 26–50 ns a switch on a warm stack.
+     - **A thread a chunk cost 10 to 65 times the loop on the M4's short shapes, and 16 to 180 on Linux's;** a frame's p99 at k=16 fell
+       from 2.8 ms to 10 µs on the M4.
+     - **Not the change, and found by it:** at k=1 on the tight and frame shapes the loop *without* `stack:` measured 0.52 µs against the
+       base's 0.28 in this run. The chunk's instructions are identical in both binaries, and only its address differs (64-byte aligned in
+       the base, 8 bytes past in the new one); built with `-falign-functions=64` the new compiler's binary ran 0.28–0.29. It shows only where
+       a chunk is a four-instruction loop with no work in it.
+     - **Linux arm64** (the bench VM, 6 vCPUs, not nested), 5 rounds interleaved, 470 runs, no checksum disagreement:
+
+       | | tight k=4 | tight k=16 | frame k=1 | frame k=10 | phase-100us k=16 | phase-1ms k=16 | tasks-100us | tasks-1ms |
+       |---|---|---|---|---|---|---|---|---|
+       | no `stack:` | 1.95 | 3.68 | 0.41 | 6.21 | 55.5 | 334.6 | 46.6 | 430.9 |
+       | its second run | 0.978 | 1.154 | 0.944 | 1.102 | 0.904 | 0.997 | 1.072 | 0.964 |
+       | **`stack:`** | **1.039** | **0.986** | **1.447** | **1.393** | **1.016** | **0.961** | **1.036** (job: 1.117) | **0.967** (job: 1.013) |
+       | a thread a chunk, before | 46.8 | 130.1 | 181.5 | 51.3 | 9.78 | 2.61 | 3.85 | 1.36 |
+
+       The plain loop is level with `0.9.1089`'s at every k here, k=1 included (0.37 against 0.39 µs), which is what says the M4's k=1 rows
+       are that binary's layout.
+   - **Owed:** Windows' cost a task, unmeasured: there `kama_fiber_free` deletes the fiber every time (`DeleteFiber`), with no idle list,
+     so each stated task makes one (`CreateFiberEx`). The Windows box runs `kama-stack` and `kama-job-stack` there.
 
 Precedent, named in the 2026-11-28 session and not re-read for this map: Rayon's `scope`, TBB's `task_group`, OpenMP's `task`, Cilk's
 `cilk_spawn`, Go and Swift's `TaskGroup` start at the spawn; only the batch calls (Rayon's `join`, .NET's `Parallel.Invoke`) take every child at once.

@@ -2648,7 +2648,8 @@ private:
                    // `length()`). `count` empty means the single-handle form.
                    struct TaskChild { std::string handle; std::string count; };
                    bool isTaskScope = false; std::vector<TaskChild> taskChildren;
-                   // KR-3 step 3: the C names of its `spawn job`s' records (`JobChild`), in spawn order; its brace joins them
+                   // KR-3 step 3: the C statement that joins each of its `spawn job`s (`jobJoin` on its `JobChild`, or, for a
+                   // stated stack where the target has no switch, its thread's join), in spawn order; its brace runs them
                    // newest first, after its fibers and before its isolates.
                    std::vector<std::string> jobChildren;
                    // KR-3: the C name of a task scope's `kama_fiber_scope`, its live fiber children, when its
@@ -4397,7 +4398,7 @@ private:
     // scope-dtor'd temp (dropped via dropCondTemps at the guard/wrapper it was hoisted into), a literal/lvalue
     // is a borrow temp (no drop). Setup is flushed into `_hoisted` at `depth`.
     std::string logSpanOf(SharedExpression e, int depth);
-    std::string isolateStackArg(SharedExpression stack, int line, bool fiber = false);   // a `stack:` clause, or ""
+    std::string isolateStackArg(SharedExpression stack, int line, const std::string& whose);   // a `stack:` clause, or ""; `whose` says what it sizes
     // KR-313: what a child starts with — nothing, one place's address, or a record of every argument (spawnArgs).
     struct SpawnArgs { enum Kind { None, Place, Record } kind = None; std::string rec, val; };
     bool spawnArgs(IsolateNode* iso, InvocationNode* inv, const FuncSig& sig, bool held, SpawnArgs& out);

@@ -1,0 +1,23 @@
+// A job that outgrows a pool thread's own stack names the clause that raises it, `stack:` on its `spawn job` or
+// `parallel_for`. Through 0.9.1089 a pool thread was armed as an isolate's, and its overflow named `spawn(stack: …)`, which a
+// job cannot take. The caller spins until the job has started, so a pool thread runs it, never the caller at the brace.
+import { std::concurrent::Atomic };
+
+fn int64 down(int64 n) {
+    if (n == 0) { return 0; }
+    return down(n: n - 1) + 1;
+}
+fn void deep(ref Atomic<int32> started, ref int64 out) {
+    started.store(value: 1);
+    out = down(n: 1000000000);
+}
+
+fn uint8 main() {
+    Atomic<int32> started = Atomic.make(value: 0);
+    int64 got = 0;
+    scope {
+        spawn job deep(started: ref started, out: ref got);
+        while (started.load() == 0) { }
+    }
+    return got == 0 ? 0 : 1;
+}

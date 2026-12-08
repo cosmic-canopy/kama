@@ -1,0 +1,3 @@
+// `stack: 0` asks a job for no stack.
+fn void tick(int32 n) { }
+fn uint8 main() { scope { spawn job(stack: 0) tick(n: 1); } return 0; }
