@@ -14,7 +14,7 @@ no hidden allocation.
 A program is a `main` that returns a `uint8`, and that byte is the process exit status — the one byte Linux and
 macOS keep, so a status they would truncate (`return 256;`) is refused where it is written. A status computed in a <!-- xfail: main_status_literal_oob -->
 wider type narrows explicitly, `return cast<uint8>(n);`, which traps if `n` does not fit. Windows keeps 32 bits, and a
-program that wants them says so with a twin, `@compileFor(OS_WINDOWS) fn uint32 main()`.
+program that wants them says so with a twin, `@compileFor(WIN32) fn uint32 main()`.
 
 ```kama
 import { core::println };

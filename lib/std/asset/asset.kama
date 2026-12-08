@@ -189,5 +189,5 @@ fn DynamicArray<string> roots() {
     dirs.add(item: "/assets");
     return dirs;
 }
-@compileFor(OS_WINDOWS)              fn string listSeparator() { return ";"; }
-@compileFor(!OS_WINDOWS, !ARCH_WASM32) fn string listSeparator() { return ":"; }
+@compileFor(WIN32)              fn string listSeparator() { return ";"; }
+@compileFor(!WIN32, !ARCH_WASM32) fn string listSeparator() { return ":"; }

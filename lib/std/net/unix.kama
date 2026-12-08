@@ -649,7 +649,7 @@ type resource UnixListener implements Sendable {
 // machine: systemd's notify socket, syslog's `/dev/log`. Linux and macOS: Windows' AF_UNIX is stream-only,
 // and nothing there is a local datagram socket. It is `UdpSocket`'s shape over a `UnixAddr`, so it is a
 // `DatagramSocket<UnixAddr>`. Closes on drop, removing a socket file it bound. Move-only, `Sendable`.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 type resource UnixDatagram implements DatagramSocket<UnixAddr>, Sendable {
     isize fd = -1;
     string created;   // the path this socket bound and so removes at drop; "" for none
@@ -837,18 +837,18 @@ type resource UnixDatagram implements DatagramSocket<UnixAddr>, Sendable {
 }
 
 // A `UnixDatagram` taken apart (`split`): its receiving half and its sending half, which share one socket.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 type enum UnixDatagramHalves { Halves(UnixDatagramReceiver receiver, UnixDatagramSender sender); }
 
 // `UnixDatagram.reunite` given halves of two different sockets: both handed back.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 type enum UnixDatagramUnjoined implements Error {
     Halves(UnixDatagramReceiver receiver, UnixDatagramSender sender);
     public const fn string message() { return "these halves came from two different sockets, so they were not joined"; }
 }
 
 // The receiving half of a split `UnixDatagram`. The last half to go closes the socket and removes a file it bound.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 type resource UnixDatagramReceiver {
     UnsafePtr<UnixDatagram> cell;
     unsafe ctor make(UnsafePtr<UnixDatagram> cell) { this.cell = cell; }
@@ -875,7 +875,7 @@ type resource UnixDatagramReceiver {
 }
 
 // The sending half. A datagram socket has no FIN to send: the last half to go closes it.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 type resource UnixDatagramSender {
     UnsafePtr<UnixDatagram> cell;
     unsafe ctor make(UnsafePtr<UnixDatagram> cell) { this.cell = cell; }
@@ -905,7 +905,7 @@ type resource UnixDatagramSender {
 // Linux and macOS: each `send` is one whole message to the other end, and neither needs an address. Close-on-exec
 // both, lent in place, and taken apart with `give pair.split()`. macOS caps one datagram at 2048 bytes. Move-only,
 // `Sendable`.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 type resource UnixDatagramPair implements Sendable {
     UnixDatagram a;
     UnixDatagram b;
@@ -926,5 +926,5 @@ type resource UnixDatagramPair implements Sendable {
 }
 
 // A `UnixDatagramPair` taken apart: its two ends, owned (`split`).
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 type enum UnixDatagramEnds { Ends(UnixDatagram first, UnixDatagram second); }

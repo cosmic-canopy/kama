@@ -100,11 +100,11 @@ unsafe fn int32 sharePort(isize fd, UdpPortShare share) {
     };
 }
 // Windows lets a later SO_REUSEADDR socket take a port its holder did not mark exclusive, so `Alone` says so.
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn int32 sharePort(isize fd, UdpPortShare share) {
     return match (share) { case Alone: kama_set_exclusiveaddr(fd: fd); case Group: kama_set_reuseaddr(fd: fd); };
 }
-@compileFor(!OS_LINUX, !OS_WINDOWS)
+@compileFor(!OS_LINUX, !WIN32)
 unsafe fn int32 sharePort(isize fd, UdpPortShare share) {
     return match (share) {
         case Alone: 0;

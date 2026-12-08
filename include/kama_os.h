@@ -119,6 +119,19 @@ unsigned long __stdcall if_nametoindex(const char* name);
 #include <string.h>       // memcpy, strlen, wcslen (⚠️ NOT <wchar.h>: it defines a `stdout` macro that breaks a
                           //   kama parameter of that name in the emitted C)
 #include <stdlib.h>       // malloc, free (dir cursor, wide-path buffers)
+#include <winapifamily.h> // WINAPI_FAMILY_PARTITION, in the Windows SDK and mingw-w64 alike
+
+// The console's Win32 (KR-463). A program built with `WINAPI_FAMILY=WINAPI_FAMILY_GAMES`, as Microsoft's Xbox toolchain
+// builds one, sees the SDK's Games partition, which declares no access lists, security identifiers or tokens, no symbolic
+// links, no registry and no job objects: measured 2026-12-08 against SDK 10.0.26100, those 30 functions are all this
+// runtime calls that the partition lacks. Each helper that needs one is desktop's alone. On the console its call answers
+// ENOSYS, "no such call here", as a wasm build's file lock does, and a stat reports what it reports on desktop for an
+// access list this account may not read: no owner, and the nine bits from the read-only attribute.
+#if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
+#  define KAMA__WIN_DESKTOP 1
+#else
+#  define KAMA__WIN_DESKTOP 0
+#endif
 
 // ---- errno / last-error ----------------------------------------------------
 // Windows splits errors: CRT file ops set `errno`; Winsock ops set WSAGetLastError(). The socket wrappers
@@ -565,6 +578,11 @@ KAMA_NOINLINE static ptrdiff_t kama_realpath(const char* path, uint8_t* out, siz
 // both arms of the `#if`), so a LocalAlloc'd descriptor here would make `File.openWith` a heap fact on Linux
 // too — which is why the MARTA calls (`SetNamedSecurityInfoW`, `GetNamedSecurityInfoW`, `SetEntriesInAclW`)
 // are not used: they allocate, and <aclapi.h> defines `interface`. Every call below fills a caller buffer.
+// The owner and group a file's security descriptor names, for std::fs::Metadata: a SID each, copied
+// into the caller's buffers of SECURITY_MAX_SID_SIZE (68) bytes, UserId's own size. A length of 0 is "unknown",
+// which kama reads as `None`. A stat that reads the descriptor anyway (for the nine bits) fills them for free.
+typedef struct kama__fileids { uint8_t* owner; int32_t* ownerLen; uint8_t* group; int32_t* groupLen; } kama__fileids;
+#if KAMA__WIN_DESKTOP
 // The well-known SIDs the mapping names, in caller storage.
 typedef struct kama__wk { BYTE world[SECURITY_MAX_SID_SIZE], auth[SECURITY_MAX_SID_SIZE],
                                users[SECURITY_MAX_SID_SIZE], system[SECURITY_MAX_SID_SIZE]; } kama__wk;
@@ -603,10 +621,6 @@ static inline uint32_t kama__acl_class(PACL acl, PSID* sids, int nsids)
     return ((allowed & FILE_READ_DATA) ? 4u : 0u) | ((allowed & FILE_WRITE_DATA) ? 2u : 0u)
          | ((allowed & FILE_EXECUTE) ? 1u : 0u);
 }
-// The owner and group a file's security descriptor names, for std::fs::Metadata: a SID each, copied
-// into the caller's buffers of SECURITY_MAX_SID_SIZE (68) bytes, UserId's own size. A length of 0 is "unknown",
-// which kama reads as `None`. A stat that reads the descriptor anyway (for the nine bits) fills them for free.
-typedef struct kama__fileids { uint8_t* owner; int32_t* ownerLen; uint8_t* group; int32_t* groupLen; } kama__fileids;
 static inline void kama__sid_out(PSID s, uint8_t* out, int32_t* len)
 {
     if (!out || !len) return;
@@ -680,6 +694,16 @@ static inline int32_t kama__sd_read_mode(HANDLE h, const wchar_t* w, uint32_t* m
     *mode = kama__sd_mode(sd, groupIsOwner, ids);
     return 0;
 }
+#else
+// The console keeps no descriptor a program may read: the owner and group stay unknown, and the nine bits fall back.
+static inline void kama__sd_read_ids(HANDLE h, const kama__fileids* ids) { (void)h; (void)ids; }
+static inline int32_t kama__sd_read_mode(HANDLE h, const wchar_t* w, uint32_t* mode, int* groupIsOwner,
+                                         const kama__fileids* ids)
+{
+    (void)h; (void)w; (void)mode; (void)groupIsOwner; (void)ids;
+    kama__os_fail(0, ENOSYS); return -1;
+}
+#endif
 // The nine bits of a path: its access list, read back, with a file's DOS read-only attribute clearing every
 // write bit (as the CRT's own `st_mode` does, and Cygwin) — a FILE's: Windows does not honor the attribute on
 // a directory (Explorer sets it there to mark a customized folder), so it clears nothing there. A list this
@@ -808,6 +832,7 @@ static inline int32_t kama_fd_meta(int32_t fd, uint64_t* outSize, int32_t* outKi
 }
 
 // The write side of the mapping above (KR-92): the bits become an access list.
+#if KAMA__WIN_DESKTOP
 #define KAMA__OWNER_KEEPS (READ_CONTROL | WRITE_DAC | WRITE_OWNER | DELETE | FILE_READ_ATTRIBUTES \
                            | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE)
 static inline DWORD kama__acl_allow(uint32_t rwx, int isDir)
@@ -1012,6 +1037,16 @@ KAMA_NOINLINE static int32_t kama_set_permissions(const char* path, uint32_t mod
         && !SetFileAttributesW(w, attrs & ~(DWORD)FILE_ATTRIBUTE_READONLY)) { kama__os_fail(GetLastError(), EACCES); return -1; }
     return 0;
 }
+#else
+// The console keeps no access list to write, so `permissions:` and `setPermissions` answer ENOSYS: `permissions:` promises
+// the bits exactly, and is refused rather than kept loosely, as on a volume that keeps no lists (FAT).
+static inline int32_t kama_open_create_mode(const char* path, uint32_t mode, int32_t how)
+    { (void)path; (void)mode; (void)how; kama__os_fail(0, ENOSYS); return -1; }
+static inline int32_t kama_mkdir_mode(const char* path, uint32_t mode)
+    { (void)path; (void)mode; kama__os_fail(0, ENOSYS); return -1; }
+static inline int32_t kama_set_permissions(const char* path, uint32_t mode)
+    { (void)path; (void)mode; kama__os_fail(0, ENOSYS); return -1; }
+#endif
 
 // Directory creation, rename and existence. `_wmkdir` takes no mode on Windows; `MoveFileExW` with
 // REPLACE_EXISTING is what makes rename overwrite as POSIX's does (plain MoveFileW fails on an existing
@@ -1077,6 +1112,7 @@ KAMA_NOINLINE static int32_t kama_rename(const char* from, const char* to) {
 // `os.Symlink`); one to nothing yet is a file's. `original` is stored as written, so it takes no `\\?\` prefix, and its separators
 // are the ones a link is read with. Developer Mode lets an unprivileged process make one (0x2, which a Windows before 1703 refuses
 // as an invalid parameter, so it is retried without). Past that it is ERROR_PRIVILEGE_NOT_HELD, which is EACCES and quotes the OS's text.
+#if KAMA__WIN_DESKTOP
 KAMA_NOINLINE static int kama__link_target_is_dir(const char* original, const char* at) {
     kama__wpathbuf b;   // this helper's own frame, so kama_symlink's two buffers do not stack a third on it
     const int absolute = original[0] == '/' || original[0] == '\\' || (original[0] != 0 && original[1] == ':');
@@ -1106,6 +1142,11 @@ KAMA_NOINLINE static int32_t kama_symlink(const char* original, const char* at) 
     kama__os_fail(e, e == ERROR_PRIVILEGE_NOT_HELD ? EACCES : kama__win_path_errno(e));
     return -1;
 }
+#else
+// The console's Win32 makes no symbolic link (no CreateSymbolicLinkW); reading one, and a hard link, are as on desktop.
+static inline int32_t kama_symlink(const char* original, const char* at)
+    { (void)original; (void)at; kama__os_fail(0, ENOSYS); return -1; }
+#endif
 KAMA_NOINLINE static int32_t kama_hard_link(const char* original, const char* at) {
     kama__wpathbuf bo, bl;
     wchar_t* wo = kama__wpath(original, &bo); if (!wo) return -1;
@@ -1475,6 +1516,7 @@ static inline ptrdiff_t kama_recv_fds(ptrdiff_t sock, uint8_t* buf, size_t n, pt
     *count = got;
     return (ptrdiff_t)r;
 }
+#if KAMA__WIN_DESKTOP
 // A SID of a token — `which` 0 its user, 1 its primary group, 2+i its i-th group — copied into out[cap].
 // Returns the SID's length (at most SECURITY_MAX_SID_SIZE, 68), 0 past the last group, or -1.
 static inline int32_t kama_token_sid(ptrdiff_t tok, int32_t which, uint8_t* out, size_t cap) {
@@ -1554,6 +1596,17 @@ static inline ptrdiff_t kama_sid_home(const uint8_t* sid, uint8_t* out, size_t c
     kama_free(u, len + 1, 1);
     return (ptrdiff_t)len;
 }
+#else
+// The console's Win32 reads no token's SIDs, names no account and keeps no profile list: who a title runs as is the
+// platform's own user model, not a Windows account.
+static inline int32_t kama_token_sid(ptrdiff_t tok, int32_t which, uint8_t* out, size_t cap)
+    { (void)tok; (void)which; (void)out; (void)cap; kama__os_fail(0, ENOSYS); return -1; }
+static inline int32_t kama_sid_name(const uint8_t* sid, uint8_t* name, size_t ncap, int32_t* nlen,
+                                    uint8_t* dom, size_t dcap, int32_t* dlen)
+    { (void)sid; (void)name; (void)ncap; (void)nlen; (void)dom; (void)dcap; (void)dlen; kama__os_fail(0, ENOSYS); return -1; }
+static inline ptrdiff_t kama_sid_home(const uint8_t* sid, uint8_t* out, size_t cap)
+    { (void)sid; (void)out; (void)cap; kama__os_fail(0, ENOSYS); return -1; }
+#endif
 
 // The three pieces the shared address calls (below the platform split) need from each platform: the native
 // handle type, turning a failed call's error into errno, and the same for a failed connect.
@@ -1807,6 +1860,9 @@ static inline wchar_t* kama__win_program(const char* prog) {
     }
     return full;
 }
+// Starting a process is desktop's: the console's Win32 has no job object, and `CHILD_PROCESSES` keeps `Command` out of a
+// console build, so nothing there calls these two.
+#if KAMA__WIN_DESKTOP
 // `group` (KR-170): 0 the parent's group; 1 a NEW group — the child's own console process group
 // (CREATE_NEW_PROCESS_GROUP: the parent's Ctrl+C no longer reaches it) and a Job Object holding it and everything
 // it starts, killed when the job's last handle closes (the `Process` owns it). The child is created SUSPENDED and
@@ -1929,6 +1985,7 @@ static inline int32_t kama_group_signal(ptrdiff_t job, int32_t pgid, int32_t sig
     if (!TerminateJobObject((HANDLE)job, 1)) { kama__os_fail(GetLastError(), EINVAL); return -1; }
     return 0;
 }
+#endif
 static inline void kama_job_close(ptrdiff_t job) { if (job) CloseHandle((HANDLE)job); }
 // Wait on the process HANDLE. flags&1 (kama_WNOHANG) -> poll (timeout 0). Returns >0 (reaped; exit code in
 // *outStatus + the HANDLE closed), 0 (WNOHANG: still running, HANDLE kept), -1 (error).
@@ -5258,6 +5315,7 @@ static inline ptrdiff_t kama__win_pipe_io(int32_t fd, void** io, void* buf, size
 typedef BOOL (PASCAL *kama__TransmitFile)(SOCKET, HANDLE, DWORD, DWORD, LPOVERLAPPED, void*, DWORD);
 typedef kama__ntstatus (NTAPI *kama__NtQueryInformationFile)(HANDLE, kama__iosb*, PVOID, ULONG, ULONG);
 static inline int kama__win_server(void) {             // IsWindowsServer(), <versionhelpers.h>'s, asked once
+#if KAMA__WIN_DESKTOP
     static int v;                                     // 0 not asked yet, 1 a server edition, -1 a client
     int x = __atomic_load_n(&v, __ATOMIC_RELAXED);
     if (!x) {
@@ -5267,6 +5325,9 @@ static inline int kama__win_server(void) {             // IsWindowsServer(), <ve
         __atomic_store_n(&v, x, __ATOMIC_RELAXED);
     }
     return x == 1;
+#else
+    return 0;                                         // the console is no server edition, and its Win32 cannot ask
+#endif
 }
 static inline int kama__sock_overlapped(SOCKET s) {   // FileModeInformation (16) has no FILE_SYNCHRONOUS_IO_* bit
     static void* q;

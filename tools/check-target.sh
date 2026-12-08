@@ -760,10 +760,30 @@ for _w in "no Visual Studio" "$vswant"; do
     echo "check-target: FAIL — a host with no Visual Studio was not refused naming \`$_w\`:" >&2
     printf '%s\n' "$vsnone" | sed 's/^/    /' >&2; exit 1
 done
+# 8b''. THE XBOX IS THE WIN32 FAMILY ON THE MSVC ABI (KR-463). clang knows no `xbox` os and defines no `_WIN32` for one,
+#       so the C compiler is handed Windows' triple. The image follows the family (`.exe`, `/STACK`), and desktop's five
+#       system libraries are not linked: the console's are a platform package's to name.
+vendorRefused x86_64-xbox      x86_64-xbox-msvc "$FIXTURE" --target x86_64-xbox
+vendorRefused x86_64-xbox-gnu  x86_64-xbox-msvc "$FIXTURE" --target x86_64-xbox-gnu
+ml=$(tryline xbox build --release --cc "echo clang" "$FIXTURE" --target x86_64-xbox-msvc -o "$tmp/xbox")
+msvcwant   xbox "$ml" "-target x86_64-windows-msvc" "-Wl,/STACK:8388608" "-Wl,/OPT:REF" "xbox.exe"
+msvcreject xbox "$ml" "xbox-msvc" "-lws2_32" "-liphlpapi" "-lbcrypt" "-lshell32" "-ladvapi32"
+ml=$(tryline xboxdll build --release --cc "echo clang" "$FIXTURE" --shared --target x86_64-xbox-msvc -o "$tmp/xboxdll")
+msvcwant   xboxdll "$ml" "xboxdll.dll" "-Wl,/IMPLIB:"
 # kama's own spelling derives OS_MACOS, and a four-part triple drops its vendor, as it always has.
 for t in aarch64-macos-none aarch64-apple-macos-none; do
     "$KAMA" transpile "$vt/src/app.kama" --target "$t" -o "$tmp/vt.c" >"$tmp/vt.out" 2>&1 || {
         echo "check-target: FAIL — --target $t did not derive OS_MACOS:" >&2; sed 's/^/    /' "$tmp/vt.out" >&2; exit 1; }
+done
+# WIN32 is the Win32 family (KR-463): both Windows ABIs and the Xbox derive it, and nothing else does (the console's LLP64
+# `long`, folded from the same family, is check-layout-model's).
+printf '@compileFor(WIN32) fn uint8 probe() { return 0; }\nfn uint8 main() { return probe(); }\n' > "$tmp/w32.kama"
+for t in x86_64-windows-gnu x86_64-windows-msvc x86_64-xbox-msvc LINUX MACOS; do
+    _ok=0; "$KAMA" transpile "$tmp/w32.kama" --target "$t" -o "$tmp/w32.c" >"$tmp/w32.out" 2>&1 && _ok=1
+    case "$t" in LINUX|MACOS) _want=0 ;; *) _want=1 ;; esac
+    [ "$_ok" = "$_want" ] && continue
+    echo "check-target: FAIL — --target $t $([ $_want = 1 ] && echo 'did not derive' || echo 'derived') WIN32:" >&2
+    sed 's/^/    /' "$tmp/w32.out" >&2; exit 1
 done
 
 # 8c. A TRIPLE'S ABI IS PART OF THE TARGET (KR-461). Crossing compared arch and OS only, so the host's own arch and OS

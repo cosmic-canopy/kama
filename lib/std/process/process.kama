@@ -35,10 +35,10 @@ extern fn void  kama_job_close(isize job);
 extern fn int32 kama_proc_wait(isize handle, UnsafePtr<int32> outStatus, int32 flags);
 extern fn int32 kama_proc_wait_parked(isize handle, UnsafePtr<int32> outStatus);   // on a fiber: parks (KR-7)
 // The POSIX wait-status accessors (WIFEXITED & co.). Windows has no such encoding: its status IS the exit code.
-@compileFor(!OS_WINDOWS) extern fn int32 kama_proc_exited(int32 st);
-@compileFor(!OS_WINDOWS) extern fn uint8 kama_proc_exit_code(int32 st);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_proc_signaled(int32 st);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_proc_term_signal(int32 st);
+@compileFor(!WIN32) extern fn int32 kama_proc_exited(int32 st);
+@compileFor(!WIN32) extern fn uint8 kama_proc_exit_code(int32 st);
+@compileFor(!WIN32) extern fn int32 kama_proc_signaled(int32 st);
+@compileFor(!WIN32) extern fn int32 kama_proc_term_signal(int32 st);
 extern fn int32 kama_kill(isize handle, int32 sig);
 // Non-blocking release on drop: POSIX reaps-if-exited-else-detaches (waitpid WNOHANG); Windows checks then
 // CloseHandle. One platform-neutral verb so the dtor stays identical (POSIX has no handle to close).
@@ -69,21 +69,21 @@ extern fn int32 kama_EINTR();
 //   Windows — `Inherit`, `New`: its own console group (the parent's Ctrl+C no longer reaches it) and a Job Object
 //             holding the child and everything it starts. The job ends when its last handle closes: dropping the
 //             `Process`, or the program exiting, ends the group — a supervisor's children never outlive it.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 @nonExhaustive
 type enum ProcessGroup implements Sendable { Inherit, New, Join(int32 group), NewSession }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 @nonExhaustive
 type enum ProcessGroup implements Sendable { Inherit, New }
 
 // The seam's encoding of a group: 0 inherit, 1 new, 2 join `groupJoin`, 3 new session.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 fn int32 groupKind(const ref ProcessGroup g) { return match (g) { case Inherit: 0; case New: 1; case Join(group: _): 2; case NewSession: 3; }; }
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 fn int32 groupJoin(const ref ProcessGroup g) { return match (g) { case Join(group: p): p; case _: 0; }; }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn int32 groupKind(const ref ProcessGroup g) { return match (g) { case Inherit: 0; case New: 1; }; }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn int32 groupJoin(const ref ProcessGroup g) { return 0; }
 
 // Where one of a child's streams goes — one value per stream says it all (KR-171):
@@ -104,12 +104,12 @@ type enum Stdio implements Sendable { Inherit, Piped, Null, Handle(Descriptor de
 // a variant and neither needs a sentinel (this used to be `int32 code` with -1 for "signalled"). On Windows a process
 // only exits, with all 32 bits of its code (an installer's 1603 or 3010). Both are `@nonExhaustive`, so portable code
 // reads a code with `case Exited(code: c): …` beside a `case _:`, and `success()` is the same question on both.
-@compileFor(!OS_WINDOWS) @nonExhaustive
+@compileFor(!WIN32) @nonExhaustive
 type enum ExitStatus implements Sendable {
     Exited(uint8 code), Signaled(int32 signal);
     public const fn bool success() { return match (this) { case Exited(code: c): c == 0; case _: false; }; }
 }
-@compileFor(OS_WINDOWS) @nonExhaustive
+@compileFor(WIN32) @nonExhaustive
 type enum ExitStatus implements Sendable {
     Exited(uint32 code);
     public const fn bool success() { return match (this) { case Exited(code: c): c == 0; case _: false; }; }
@@ -143,14 +143,14 @@ type enum OutputParts implements Sendable { Parts(ExitStatus status, DynamicArra
 // Fold a raw wait-status into an ExitStatus (WIF* accessors stay in C; kama sees only the int status). A status that
 // is neither an exit nor a signal is a stopped or continued child, which `kama_proc_wait` never asks to hear about
 // (no WUNTRACED, no WCONTINUED) — so it cannot arrive, and if it does the seam is broken, which is a panic.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn ExitStatus statusOf(int32 st) {
     if (kama_proc_exited(st: st) != 0)   { return ExitStatus::Exited(code: kama_proc_exit_code(st: st)); }
     if (kama_proc_signaled(st: st) != 0) { return ExitStatus::Signaled(signal: kama_proc_term_signal(st: st)); }
     panic(msg: "std::process: a wait status that is neither an exit nor a signal: ${st}");
 }
 // Windows: the status IS the 32-bit exit code `GetExitCodeProcess` answered, carried through the seam's `int32`.
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn ExitStatus statusOf(int32 st) { return ExitStatus::Exited(code: bitcast<uint32>(st)); }
 
 // Build a NULL-terminated argv: [program, args...]. Freed by the caller with kama_argv_free. `None` when

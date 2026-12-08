@@ -1,4 +1,4 @@
-file @compileFor(!OS_WINDOWS);
+file @compileFor(!WIN32);
 // Every other target keeps one byte of a status, so `cast` traps on a wider one rather than lose its bits at exit.
 import { std::app::quit };
 export { forward };

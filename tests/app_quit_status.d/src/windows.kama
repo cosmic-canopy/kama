@@ -1,4 +1,4 @@
-file @compileFor(OS_WINDOWS);
+file @compileFor(WIN32);
 // Windows keeps all 32 bits of a status, so a status too wide for `quit`'s byte goes to `quitWindows`.
 import { std::app::quit, std::app::quitWindows };
 export { forward };

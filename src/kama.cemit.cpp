@@ -24618,7 +24618,7 @@ std::string CEmitter::fiberTargetRefusal() const
             arch = f.substr(5);
             for (char& c : arch) c = (char)tolower((unsigned char)c);
         }
-        windows = windows || f == "OS_WINDOWS";
+        windows = windows || f == "WIN32";
         bare = bare || f == "OS_NONE";
     }
     if (arch.rfind("wasm", 0) == 0) return "fibers on wasm run over JSPI, which kama does not build yet (KR-3)";
@@ -26624,7 +26624,7 @@ bool CEmitter::targetLayoutModel(LayoutModel& m, std::string& arch) const
             arch = f.substr(5);
             for (char& c : arch) c = (char)tolower((unsigned char)c);
         }
-        windows = windows || f == "OS_WINDOWS";
+        windows = windows || f == "WIN32";
         macos   = macos   || f == "OS_MACOS";
     }
     return kamaLayoutModel(arch, macos, windows, m);
@@ -42312,19 +42312,19 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
                     "call it from `main` (calling an `unsafe fn` from safe code is allowed)", fn);
 
     // `main`'s result is the process's exit status, typed as the platform's status is: `uint8` everywhere — the one
-    // byte Linux, macOS and the BSDs keep — and on Windows also `uint32`, the 32 bits `ExitProcess` takes. An `int32`
+    // byte Linux, macOS and the BSDs keep — and on the Win32 family also `uint32`, the 32 bits `ExitProcess` takes. An `int32`
     // status was truncated by the OS at exit with no word: `return 256;` exited 0, success, and `return -962;` exited
     // 62, which is how a fixture hid a failing check behind its expected value for months. Now a literal that does not
     // fit is refused where it is written and a computed status narrows explicitly. Arguments come from `args()`. (A
     // `fn void main()` used to pass `kama check` and then fail in clang on the synthesized `return (int)kama_main();`.)
     if (isEntry) {
         const std::string ret = cType(fn->returnType);
-        const bool windows = _activeFlags.count("OS_WINDOWS") != 0;
+        const bool windows = _activeFlags.count("WIN32") != 0;
         if (fn->parameters && !fn->parameters->empty())
             unsupported("`main` takes no parameters — command-line arguments come from `args()`", fn);
         else if (ret == "uint32_t" && !windows)
             unsupported("`fn uint32 main()` is Windows' exit status, and this target keeps one byte of it — write "
-                        "`fn uint8 main()`, and keep a 32-bit status in a `@compileFor(OS_WINDOWS)` twin", fn);
+                        "`fn uint8 main()`, and keep a 32-bit status in a `@compileFor(WIN32)` twin", fn);
         else if (ret == "int32_t")
             unsupported("`main` returns the exit status in the platform's own type — write `fn uint8 main()` (the one "
                         "byte Linux and macOS keep; `fn uint32 main()` on Windows). An `int32` was truncated at exit "
@@ -51814,11 +51814,11 @@ bool kamaIsCcFamilyFlag(const std::string& n)
 
 bool kamaIsTargetFact(const std::string& n)
 {
-    // SIMD128, CHILD_PROCESSES, FILE_WATCH, DARWIN and the layout families sit beside the namespaced prefixes: each is
-    // derived from the triple like an ARCH_ or OS_ flag, but is a CAPABILITY or a FAMILY rather than a triple component,
+    // SIMD128, CHILD_PROCESSES, FILE_WATCH, DARWIN, WIN32 and the layout families sit beside the namespaced prefixes: each
+    // is derived from the triple like an ARCH_ or OS_ flag, but is a CAPABILITY or a FAMILY rather than a triple component,
     // so it has no namespace to sit in. Each is a name on every host, active or not: a Linux build reads `DARWIN` in
     // std's gates, and a 64-bit one reads `PTR16`.
-    if (n == "HOSTED" || n == "SIMD128" || n == "CHILD_PROCESSES" || n == "FILE_WATCH" || n == "DARWIN")
+    if (n == "HOSTED" || n == "SIMD128" || n == "CHILD_PROCESSES" || n == "FILE_WATCH" || n == "DARWIN" || n == "WIN32")
         return true;
     for (const auto& fam : kamaLayoutFamilies())
         for (const auto& m : fam.members)

@@ -35,7 +35,7 @@ extern "kama_os.h";
                                                        UnsafePtr<int32> nameAt, UnsafePtr<int32> nameLen);
 @compileFor(OS_LINUX) extern fn int32 kama_watch_unreported(UnsafeConstPtr<cchar> path);
 @compileFor(OS_LINUX) extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_file_close(int32 fd, UnsafePtr io);
+@compileFor(!WIN32) extern fn int32 kama_file_close(int32 fd, UnsafePtr io);
 @compileFor(OS_IOS) extern fn int32 kama_watch_kq_open();
 @compileFor(OS_IOS) extern fn int32 kama_watch_kq_add(int32 kq, UnsafeConstPtr<cchar> path, uint32 notes, uint64 stamp);
 @compileFor(OS_IOS) extern fn void kama_watch_kq_rm(int32 fd);
@@ -45,15 +45,15 @@ extern "kama_os.h";
 @compileFor(OS_IOS) extern fn UnsafePtr kama_diropen(UnsafeConstPtr<cchar> path);
 @compileFor(OS_IOS) extern fn int32 kama_dirclose(UnsafePtr dirp);
 @compileFor(OS_IOS) extern fn string kama_watch_kq_dirnext(UnsafePtr dirp, UnsafePtr<uint64> ino, UnsafePtr<int32> kind);
-@compileFor(OS_WINDOWS) extern fn UnsafePtr kama_watch_win_open();
-@compileFor(OS_WINDOWS) extern fn void kama_watch_win_close(UnsafePtr w);
-@compileFor(OS_WINDOWS) extern fn int32 kama_watch_win_add(UnsafePtr w, UnsafeConstPtr<cchar> path, int32 subtree);
-@compileFor(OS_WINDOWS) extern fn void kama_watch_win_remove(UnsafePtr w, int32 slot);
-@compileFor(OS_WINDOWS) extern fn isize kama_watch_win_wait(UnsafePtr w, uint64 by, UnsafePtr<int32> slot);
-@compileFor(OS_WINDOWS) extern fn int32 kama_watch_win_entry(UnsafePtr w, int32 slot, int32 at, UnsafePtr<int32> action,
+@compileFor(WIN32) extern fn UnsafePtr kama_watch_win_open();
+@compileFor(WIN32) extern fn void kama_watch_win_close(UnsafePtr w);
+@compileFor(WIN32) extern fn int32 kama_watch_win_add(UnsafePtr w, UnsafeConstPtr<cchar> path, int32 subtree);
+@compileFor(WIN32) extern fn void kama_watch_win_remove(UnsafePtr w, int32 slot);
+@compileFor(WIN32) extern fn isize kama_watch_win_wait(UnsafePtr w, uint64 by, UnsafePtr<int32> slot);
+@compileFor(WIN32) extern fn int32 kama_watch_win_entry(UnsafePtr w, int32 slot, int32 at, UnsafePtr<int32> action,
                                                              UnsafePtr<int32> dir);
-@compileFor(OS_WINDOWS) extern fn string kama_watch_win_name(UnsafePtr w, int32 slot, int32 at);
-@compileFor(OS_WINDOWS) extern fn int32 kama_watch_win_rearm(UnsafePtr w, int32 slot);
+@compileFor(WIN32) extern fn string kama_watch_win_name(UnsafePtr w, int32 slot, int32 at);
+@compileFor(WIN32) extern fn int32 kama_watch_win_rearm(UnsafePtr w, int32 slot);
 
 // What changed. `root` is the path as `watch` was given it, and every other path is relative to it (`std::path::join`
 // makes it whole); for a watched FILE they are names in its directory, so an editor's save reads `Renamed(f.tmp, f)`.
@@ -544,7 +544,7 @@ type resource Watcher implements Sendable {
 // ---- Windows: ReadDirectoryChangesExW ---------------------------------------------------------------------------------
 // One directory handle per root with a read outstanding, recursive with one handle at the root (`bWatchSubtree`, never a
 // walk: a handle per directory would pin each against rename), and one event every read signals (kama_os.h).
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 type resource Watcher implements Sendable {
     UnsafePtr state = null;             // every root's handle and read, and their event
     uint64 readBy = 0;                  // the read deadline, as a socket's (0: none)

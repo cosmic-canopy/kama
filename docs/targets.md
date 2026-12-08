@@ -117,6 +117,22 @@ kama build app.kama --target aarch64-ios17.0-simulator
 xcrun simctl spawn booted ./app
 ```
 
+**The Xbox** is `x86_64-xbox-msvc`: the console is the Win32 family on Visual Studio's ABI, built with Microsoft's GDK
+(KR-463). It derives `OS_XBOX`, `ABI_MSVC`, `HOSTED`, `SIMD128` and `WIN32`, the family that desktop Windows derives on
+either ABI; `OS_WINDOWS` stays desktop's, and `x86_64-xbox` or `-gnu` is refused naming the MSVC spelling. clang knows no
+`xbox` os and defines no `_WIN32` for one, so the C compiler is handed `x86_64-windows-msvc`, as Microsoft's own console
+toolchain builds it, and a program is an `.exe` linked by `link.exe` with an 8 MiB main stack. Desktop's system libraries
+(`ws2_32`, `bcrypt`, …) are not linked. Which ones the console links, and its `_GAMING_*` and `WINAPI_FAMILY` macros, are
+the platform package's to state, since the console half of the GDK is under NDA.
+
+std's Win32 arms serve the whole family. A build under the SDK's Games partition (`WINAPI_FAMILY=WINAPI_FAMILY_GAMES`,
+which the console toolchain defines) is missing a few calls, and those answer at run time, as Rust's standard library
+answers on its Windows Store targets. `setPermissions`, a `permissions:` open or `createDirWith`, `symlink`,
+`currentUser()`, an `AccessToken`'s SIDs, and an account's name or profile answer `IoErrorKind::Other` (ENOSYS). A
+`Metadata` has no owner, and takes its nine bits from the read-only attribute, as desktop's does for an access list it may
+not read. The Xbox derives neither `CHILD_PROCESSES` nor `FILE_WATCH`, so `Command` and `Watcher` are refused by name.
+`tools/check-win32-games.sh` builds the runtime under the Games partition and runs a console program on a Windows host.
+
 ### Android apps
 
 An app the launcher starts is a project whose kind is `app`. Its `app` block carries the identity a store knows it by,

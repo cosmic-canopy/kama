@@ -36,12 +36,12 @@ export { join, parent, fileName, stem, extension, isAbsolute, separator };
 // what `join` writes. The variance is two tiny `@compileFor` pairs rather than a runtime branch — the
 // platform is known at compile time, so paying for a test on every byte would be pretending otherwise.
 
-@compileFor(OS_WINDOWS)  fn bool isSep(uint8 c) { return c == 47ui8 || c == 92ui8; }   // '/' or '\'
-@compileFor(!OS_WINDOWS) fn bool isSep(uint8 c) { return c == 47ui8; }                 // '/'
+@compileFor(WIN32)  fn bool isSep(uint8 c) { return c == 47ui8 || c == 92ui8; }   // '/' or '\'
+@compileFor(!WIN32) fn bool isSep(uint8 c) { return c == 47ui8; }                 // '/'
 
 // The separator this platform writes. Reading accepts either on Windows; writing picks one.
-@compileFor(OS_WINDOWS)  fn string separator() { return "\\"; }
-@compileFor(!OS_WINDOWS) fn string separator() { return "/"; }
+@compileFor(WIN32)  fn string separator() { return "\\"; }
+@compileFor(!WIN32) fn string separator() { return "/"; }
 
 // The index one past the last non-separator byte — i.e. `text` with its trailing separators removed.
 // A path that is ALL separators keeps one byte, so the root `/` survives as a root rather than emptying.
@@ -66,12 +66,12 @@ fn isize lastSep(const ref string text, isize end) {
 // POSIX: it starts with a separator. Windows: a separator (rooted on the current drive), a drive letter
 // followed by one (`C:\`), or a UNC share (`\\host\share`) — the three forms `GetFullPathName` treats as
 // needing no current directory.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 fn bool isAbsolute(const ref string path) {
     return path.length() > 0 && isSep(c: path[0]);
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn bool isAbsolute(const ref string path) {
     isize n = path.length();
     if (n == 0) { return false; }

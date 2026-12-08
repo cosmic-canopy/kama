@@ -116,8 +116,8 @@ fn bool spells(const ref DynamicArray<uint8> b, const ref string name) {
 }
 
 // A platform's deltas are its own: on any other system those are ordinary names.
-@compileFor(OS_WINDOWS) fn bool refusedHere(const ref string part) { return windowsRefuses(part: part); }
-@compileFor(!OS_WINDOWS) fn bool refusedHere(const ref string part) { return false; }
+@compileFor(WIN32) fn bool refusedHere(const ref string part) { return windowsRefuses(part: part); }
+@compileFor(!WIN32) fn bool refusedHere(const ref string part) { return false; }
 
 // A name split at `/` into `parts`, with `.` and empty components gone. `None` when it is fine.
 fn Optional<TarRefusal> split(ConstView<uint8> name, ref DynamicArray<string> parts) {

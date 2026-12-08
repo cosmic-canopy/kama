@@ -1,4 +1,4 @@
-file @compileFor(OS_WINDOWS);
+file @compileFor(WIN32);
 // `PeerCredentials` on Windows (the POSIX one is unix_posix.kama; see unix.kama). A Windows AF_UNIX socket
 // carries no credentials — only the peer's process id (SIO_AF_UNIX_GETPEERPID) — so who that process runs as
 // is read from its access token when asked. Unlike Linux, which recorded the credentials at connect, this

@@ -1282,10 +1282,10 @@ static std::string fileGateSpelling(const SharedCompilationUnit& unit);   // `@c
 static bool bareMetalBuild();                                              // is `OS_NONE` active?
 static void noteGatedOut(const SharedCompilationUnit& unit, const std::string& path);   // record a gated-out file's names
 // Does a gate as written (`@compileFor(!OS_WINDOWS, HOSTED)`) require an operating system? `CHILD_PROCESSES`,
-// `FILE_WATCH` and `DARWIN` do too: no target without one derives any of them.
+// `FILE_WATCH`, `DARWIN` and `WIN32` do too: no target without one derives any of them.
 static bool requiresHosted(const std::string& gate)
 {
-    for (const char* flag : { "HOSTED", "CHILD_PROCESSES", "FILE_WATCH", "DARWIN" })
+    for (const char* flag : { "HOSTED", "CHILD_PROCESSES", "FILE_WATCH", "DARWIN", "WIN32" })
         for (size_t p = gate.find(flag); p != std::string::npos; p = gate.find(flag, p + 1))
             if (p > 0 && gate[p - 1] != '!' && !isalnum((unsigned char)gate[p - 1]) && gate[p - 1] != '_') return true;
     return false;
@@ -2969,6 +2969,10 @@ struct TargetSpec {
     // target were always the same machine, and the one hard blocker to cross-compiling.
     bool isMacOS()     const { return os == "macos"; }
     bool isWindows()   const { return os == "windows"; }
+    // The Win32 family (KR-463): desktop Windows and the Xbox, whose C compiler defines `_WIN32` and whose image is a PE. It
+    // derives `WIN32`, as `isDarwin()` derives `DARWIN`; what the image and its link tail are follows it, and `isWindows()`
+    // stays desktop's own (its system libraries, its subsystem's console).
+    bool isWin32()     const { return os == "windows" || os == "xbox"; }
     // Visual Studio's ABI (KR-462): clang on `<arch>-windows-msvc`, linked by `link.exe`, so the link tail is spelled as
     // that linker reads it. `isWindows()` covers both ABIs; this names the one that is not mingw's.
     bool isMsvc()      const { return abi == "msvc"; }
@@ -2991,10 +2995,15 @@ struct TargetSpec {
         if (isIOS()) return apple + "-apple-ios" + osVersion + (abi == "simulator" ? "-simulator" : "");
         if (isMacOS()) return zig ? (macosMin.empty() ? triple() : arch + "-macos." + macosMin + "-" + abi)
                                   : apple + "-apple-macos" + macosMin;
+        // clang knows no `xbox` os: handed `x86_64-xbox-msvc` it defines none of `_WIN32`, `_WIN64` and `_MSC_VER` (measured
+        // 2026-12-08, clang 23), so every runtime header would take its POSIX arm. The console is Win32 on the MSVC ABI, and
+        // Microsoft's own console toolchain builds it as Windows (`CMAKE_SYSTEM_NAME WINDOWS`), so clang is handed Windows'
+        // triple; the `_GAMING_*` and `WINAPI_FAMILY` macros are the platform package's to say in its `cflags` (KR-463).
+        if (os == "xbox") return arch + "-windows-" + abi;
         return triple();
     }
     const char* sharedLibExt() const {
-        return isWindows() ? ".dll" : isMacOS() ? ".dylib" : ".so";
+        return isWin32() ? ".dll" : isMacOS() ? ".dylib" : ".so";
     }
 };
 
@@ -3100,9 +3109,14 @@ static bool parseTriple(const std::string& s, TargetSpec& out, std::string& err)
     else if (parts.size() == 3) { out.arch = parts[0]; out.os = parts[1]; out.abi = parts[2]; }
     else if (parts.size() == 4) { out.arch = parts[0]; out.os = parts[2]; out.abi = parts[3]; }  // drop vendor
     else { err = "target triple '" + s + "' must be <arch>-<os>[-<abi>] (2 to 4 components)"; return false; }
-    // The MSVC ABI is Visual Studio's, built and linked by its toolset (KR-462), which builds for Windows alone.
-    if (out.abi == "msvc" && out.os != "windows") {
+    // The MSVC ABI is Visual Studio's, built and linked by its toolset (KR-462), which builds for the Win32 family alone:
+    // Windows and the Xbox (KR-463). The Xbox has no other ABI: Microsoft's GDK builds it with Visual Studio's toolset.
+    if (out.abi == "msvc" && out.os != "windows" && out.os != "xbox") {
         err = "target triple '" + s + "': the MSVC ABI is Windows' — write `" + out.arch + "-windows-msvc`";
+        return false;
+    }
+    if (out.os == "xbox" && out.abi != "msvc") {
+        err = "target triple '" + s + "': the Xbox is built on the MSVC ABI — write `" + out.arch + "-xbox-msvc`";
         return false;
     }
     // Android's API level is the abi's suffix (`aarch64-linux-android29`), the one spelling clang takes: the NDK's
@@ -3183,13 +3197,17 @@ static std::set<std::string> derivedTargetFlags(const TargetSpec& t, bool nameIs
     // false, which is the honest answer rather than an optimistic one.
     //
     // Gate on THIS, never on a target name: the flag is a fact about capability, and a name is not
-    // (tests/xfail/simd128_target_name).
+    // (tools/check-compilefor.sh holds a built-in name out of every gate).
     if (t.arch == "x86_64" || t.arch == "aarch64" || t.arch == "wasm32" || t.arch == "wasm64")
         f.insert("SIMD128");
     // DARWIN — "the Apple family": macOS and iOS (KR-281 decision 2), as LLVM's `isOSDarwin()`, Zig's `isDarwin()` and
     // Go's `darwin` tag name it. An `OS_` flag stays the triple's os, so the family is a flag of its own, and one gate
     // (`@compileFor(DARWIN)`) replaces a copy of each declaration per Apple OS.
     if (t.isDarwin()) f.insert("DARWIN");
+    // WIN32 — "the Win32 family": desktop Windows and the Xbox (KR-463), whose programs call the Win32 API, as C's `_WIN32`,
+    // LLVM's `Triple::Win32` and SDL3's `SDL_PLATFORM_WINDOWS` name it. `OS_WINDOWS` stays desktop's own, so a std arm the
+    // console lacks keeps it, and an arm that is the Win32 API takes the family.
+    if (t.isWin32()) f.insert("WIN32");
     // CHILD_PROCESSES — "a program here may start another program". `std::process`'s `Command` lives in a file
     // gated on it, so a target without it refuses `Command` by name at compile time rather than at link
     // (wasm has no `fork`) or on a device after shipping (an iOS app's sandbox answers `EPERM`).
@@ -3211,7 +3229,7 @@ static std::set<std::string> derivedTargetFlags(const TargetSpec& t, bool nameIs
     // armv7 target fell into. An arch the model does not know derives neither family (kamaGateLitActive refuses a gate
     // naming one there).
     LayoutModel m;
-    if (kamaLayoutModel(t.arch, t.os == "macos", t.os == "windows", m))
+    if (kamaLayoutModel(t.arch, t.os == "macos", t.isWin32(), m))
         for (const auto& n : kamaLayoutFlags(m)) f.insert(n);
     // Every name inserted here but a declared target's own is one kamaIsTargetFact lists: that is the one list the
     // reserved names, the derived-fact refusals and the covering check read.
@@ -3430,6 +3448,9 @@ static const std::vector<TargetSpec>& catalogTargets()
             mk(arch, "linux",   "android29");   // ABI_ANDROID's gates are known, and covered, on every build (KR-280)
             mk(arch, "none",    "none");   // bare metal — a real board triple gets the same OS_NONE
         }
+        // The Xbox (KR-463), so `OS_XBOX` and `WIN32`'s gates are known, and covered, on every build: a library gates on
+        // the console's public name, though only a platform package builds for it.
+        mk("x86_64", "xbox", "msvc");
         mk("wasm32", "emscripten", "none");
         // iOS: the device and both simulators, so `OS_IOS`, `ABI_SIMULATOR` and `DARWIN` gates are known and covered
         // on every build, as `android29` is (KR-281 decision 2). The version is the catalog's; no flag carries one.
@@ -18744,7 +18765,7 @@ static int kamaMain(int argc, char** argv)
         //     `-mcpu=baseline` keeps the host's paths and its glibc versions, and sets the CPU zig names `generic` on
         //     aarch64, `x86-64` on x86-64, `generic-rv64` on riscv64.
         std::string crossFlags;   // appended right after the compiler name
-        if ((crossing || ((g_target.isMacOS() || g_target.isWindows()) && isZig(compiler))) && takesTargetFlag(compiler))
+        if ((crossing || ((g_target.isMacOS() || g_target.isWin32()) && isZig(compiler))) && takesTargetFlag(compiler))
             crossFlags = " -target " + g_target.ccTriple(isZig(compiler), g_target.isMacOS() ? macosMinimum() : std::string());
         else if (!crossing && g_target.os == "linux" && isZig(compiler))
             crossFlags = " -mcpu=baseline";
@@ -18778,7 +18799,7 @@ static int kamaMain(int argc, char** argv)
         //   `LoadLibrary("lib")`, which looks for `lib.dll`, found neither;
         // - on mingw `-o 日本語` failed: its stand-in link (below) came out `kama-out-<pid>.exe` where the rename looked
         //   for `kama-out-<pid>`.
-        if (g_target.isWindows() && !outStatic && !outObject && stripExtension(outPath) == outPath)
+        if (g_target.isWin32() && !outStatic && !outObject && stripExtension(outPath) == outPath)
             outPath += outShared ? ".dll" : ".exe";
         // An Android app's output is its APK, and the link makes the library inside it at the path it has there,
         // `lib/<abi>/lib<name>.so` beside the APK: packaged from there, and kept there for a symbolizer (KR-283).
@@ -19559,7 +19580,7 @@ static int kamaMain(int argc, char** argv)
         // In the prefix (0.9.573–0.9.666) it reached `--cxx g++` beside `--cc clang`, and every Windows build
         // with a `.cpp` csource failed. Placed where the prefix had it, before `cflags`, which may override it.
         auto noStamp = [&](const std::string& driver) {
-            return g_target.isWindows() && ccFamily(driver) == CcFamily::Clang
+            return g_target.isWin32() && ccFamily(driver) == CcFamily::Clang
                 ? std::string("-mno-incremental-linker-compatible ") : std::string();
         };
         auto prefixFor = [&](const std::string& prefix, CLang l, const std::string& quote) {
@@ -19597,7 +19618,7 @@ static int kamaMain(int argc, char** argv)
             // import library `wgpu_native.dll.lib` (decision 8's split), and `wgpu_native.lib` there is the static Rust
             // archive, which needs the system libraries rustc lists for it: linked bare, five of `ntdll`'s were unresolved.
             link << "-L\"" << wgpuDir << "/lib\" -lwgpu_native" << (g_target.isMsvc() ? ".dll " : " ");
-            if (!g_target.isWindows())   // no rpath concept in PE/COFF
+            if (!g_target.isWin32())   // no rpath concept in PE/COFF
                 link << "-Wl,-rpath,\"" << absolutePath(wgpuDir) << "/lib\" ";
         }
         // Link-time libraries (skipped for --target embedded: it stops at `-c`, so its board link — where
@@ -19646,7 +19667,7 @@ static int kamaMain(int argc, char** argv)
             // `-Wl,-Bstatic -lpthread -Wl,-Bdynamic` since a bare `-lpthread` bound libwinpthread-1.dll from the msys2
             // tree, and a program died with STATUS_DLL_NOT_FOUND on any machine without it. Bionic keeps pthreads in
             // libc, and the NDK has no libpthread.
-            if (!g_target.isWindows() && !g_target.isAndroid()) link << "-lpthread ";
+            if (!g_target.isWin32() && !g_target.isAndroid()) link << "-lpthread ";
             // (KAMA_PARFOR_WORKERS lived here — a build-time pin for parallel_for's worker count, back
             // when that count had no spelling in the source. `chunks:` is mandatory now, so the override
             // had nothing left to override: a knob that silently loses to every call site is worse than
@@ -19656,6 +19677,8 @@ static int kamaMain(int argc, char** argv)
         // by --gc-sections) for programs that don't open a socket. POSIX sockets need no extra lib.
         // Keying this on the host was the sharpest example of the cross-compilation blocker: a Windows
         // build produced on Linux silently omitted the socket library.
+        // These five are desktop Windows' libraries, not the Win32 family's (KR-463): Microsoft's console toolchain links
+        // `xgameplatform.lib` and none of `kernel32.lib`'s neighbours, so a platform package names its own in `link`.
         if (!wasm && !stopsAtObject && g_target.isWindows()) link << "-lws2_32 ";
         // ...and `if_nametoindex` (std::net::interfaceIndex) lives in iphlpapi.dll, same rule and same pruning.
         if (!wasm && !stopsAtObject && g_target.isWindows()) link << "-liphlpapi ";
@@ -19717,7 +19740,7 @@ static int kamaMain(int argc, char** argv)
         // default. An isolate's stack is stated as the main thread's own (kama_isolate.h), so a recursion that
         // works on one works on the other — on every target, which until `0.9.529` it did not.
         // `link.exe` spells both its own way, and its GUI subsystem enters at `WinMain` unless told kama's `main` is there.
-        if (!wasm && !stopsAtObject && g_target.isWindows())
+        if (!wasm && !stopsAtObject && g_target.isWin32())
             link << (g_target.isMsvc() ? "-Wl,/STACK:8388608 " : "-Wl,--stack,8388608 ");
         // A debug build's PDB (KR-462 decision 7): `-g` makes clang's link step pass `/DEBUG`, and `link.exe` writes CodeView
         // into `<out>.pdb` beside the output. `/DEBUG` also turned on incremental linking, which kama never uses, and left an
@@ -19727,7 +19750,7 @@ static int kamaMain(int argc, char** argv)
         if (!wasm && !stopsAtObject && g_target.isMsvc() && !release)
             link << "-Wl,/INCREMENTAL:NO -Wl,/PDBALTPATH:%_PDB% ";
         // A DLL has no subsystem and no `main` to enter at: rustc ignores `windows_subsystem` on anything but an executable.
-        if (!wasm && !stopsAtObject && !outShared && g_target.isWindows() && g_target.subsystem == "windows") {
+        if (!wasm && !stopsAtObject && !outShared && g_target.isWin32() && g_target.subsystem == "windows") {
             link << (g_target.isMsvc() ? "-Wl,/SUBSYSTEM:WINDOWS -Wl,/ENTRY:mainCRTStartup " : "-Wl,--subsystem,windows ");
             cmd  << "-DKAMA_SUBSYSTEM_WINDOWS=1 ";
         }

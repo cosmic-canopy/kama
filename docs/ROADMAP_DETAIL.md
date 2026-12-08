@@ -4979,6 +4979,33 @@ Each is a VERSION bump. **Size** holds at L.
 `#ifndef KAMA_PLATFORM_<SEAM>` seams; the step is a kama program in the package, one mechanism with KR-338's; the proof
 is an in-tree stub package, and the PC GDK package lives in its own repository.
 
+**A, built in `0.9.1092`, with a sub-decision ruled 2026-12-08: what std answers where the console's Win32 lacks a call.**
+- *Measured (P4, `.scratch/kr463/p4.sh`).* kama's whole runtime compiled under the Windows SDK's Games partition
+  (`WINAPI_FAMILY=WINAPI_FAMILY_GAMES`, which Microsoft's console CMake toolchain defines; SDK 10.0.26100, public).
+  - 30 functions it calls are not declared there: access lists, SIDs and tokens (`std::fs`'s permissions and owners,
+    `std::process`'s accounts), `CreateSymbolicLinkW`, `RegGetValueW` (a profile's home), the job objects (child
+    processes) and `VerSetConditionMask`.
+  - Winsock with AF_UNIX, files, `ReadDirectoryChangesExW`, known folders, `BCryptGenRandom` and `CommandLineToArgvW`
+    are all declared, so those arms took `WIN32` with no change.
+  - The ruled text ("stays on `OS_WINDOWS`") would have needed Xbox twins of `Metadata`, `UserId` and `GroupId`, since a
+    member cannot be gated, and still could not refuse a `permissions:` open by name.
+- *Ruled: one Win32 std arm for the family, the missing calls answering at run time.* This is Rust's standard library on
+  its Windows Store targets (`library/std/src/sys/paths/windows.rs`: `#[cfg(target_vendor = "uwp")] fn home_dir_crt()
+  -> Option<PathBuf> { None }`; its UWP hard link answers `Unsupported`). On the console, `setPermissions`, a
+  `permissions:` open or `createDirWith`, `symlink`, a token's SIDs, an account's name and a profile's home answer
+  `IoErrorKind::Other` (ENOSYS, as a wasm file lock does). A stat reports no owner and the nine bits from the read-only
+  attribute, desktop's answer for an access list it may not read. Whole capabilities stay refused by name (decision 3).
+- *As built.*
+  - The driver: `isWin32()`, `WIN32` derived beside `DARWIN`, `x86_64-xbox-msvc` admitted and in the catalog, `xbox`
+    with any other ABI refused, and clang handed `x86_64-windows-msvc`. The image and link-tail sites follow the family;
+    desktop's five system libraries stay desktop's.
+  - The emitter: LLP64, `fn uint32 main` and fibers key on `WIN32`.
+  - std: all 112 gates moved to `WIN32`/`!WIN32`.
+  - `kama_os.h`: `KAMA__WIN_DESKTOP`, from the SDK's own partition test, fences each desktop-only helper behind a
+    console arm.
+  - Guards: `tools/check-win32-games.sh` (headers under the partition; a console program run on Windows), plus Xbox cases
+    in check-target and check-layout-model.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)

@@ -43,22 +43,22 @@ extern fn int32  kama_file_close(int32 fd, UnsafePtr io);
 extern fn void   kama_file_settle(int32 fd, UnsafePtr io, UnsafePtr<int32> mode);
 // A stat's owner and group: a uid and gid on Linux and macOS, a SID each on Windows (a length of 0 where the file's
 // security descriptor cannot be read).
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 extern fn int32  kama_path_meta(UnsafeConstPtr<cchar> path, int32 follow, UnsafePtr<uint64> outSize, UnsafePtr<int32> outKind,
                                 UnsafePtr<int64> outMtimeNs, UnsafePtr<uint32> outMode, UnsafePtr<uint32> outUid,
                                 UnsafePtr<uint32> outGid, UnsafePtr<int64> outCtimeNs, UnsafePtr<uint64> outDev,
                                 UnsafePtr<uint64> outIno);
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 extern fn int32  kama_fd_meta(int32 fd, UnsafePtr<uint64> outSize, UnsafePtr<int32> outKind, UnsafePtr<int64> outMtimeNs,
                               UnsafePtr<uint32> outMode, UnsafePtr<uint32> outUid, UnsafePtr<uint32> outGid,
                               UnsafePtr<int64> outCtimeNs, UnsafePtr<uint64> outDev, UnsafePtr<uint64> outIno);
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 extern fn int32  kama_path_meta(UnsafeConstPtr<cchar> path, int32 follow, UnsafePtr<uint64> outSize, UnsafePtr<int32> outKind,
                                 UnsafePtr<int64> outMtimeNs, UnsafePtr<uint32> outMode, UnsafePtr<uint8> outOwner,
                                 UnsafePtr<int32> outOwnerLen, UnsafePtr<uint8> outGroup, UnsafePtr<int32> outGroupLen,
                                 UnsafePtr<int64> outCtimeNs, UnsafePtr<uint64> outVol, UnsafePtr<uint64> outIdLo,
                                 UnsafePtr<uint64> outIdHi);
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 extern fn int32  kama_fd_meta(int32 fd, UnsafePtr<uint64> outSize, UnsafePtr<int32> outKind, UnsafePtr<int64> outMtimeNs,
                               UnsafePtr<uint32> outMode, UnsafePtr<uint8> outOwner, UnsafePtr<int32> outOwnerLen,
                               UnsafePtr<uint8> outGroup, UnsafePtr<int32> outGroupLen, UnsafePtr<int64> outCtimeNs,
@@ -169,10 +169,11 @@ type value Permissions implements Formattable, Sendable {
 // the same file as `permissions` (libpq lets a private key be group-readable only when root owns it).
 // On Linux and macOS they are the stat's `st_uid` and `st_gid`, always known. On Windows they are the SIDs the
 // file's security descriptor names — the descriptor the stat reads for `permissions` anyway — and `None` where
-// this account may not read it (another account's private file, where `permissions` is an approximation). A
+// this account may not read it (another account's private file, where `permissions` is an approximation), and
+// always on the Xbox, whose Win32 reads no descriptor (KR-463). A
 // `symlinkStat` of a link reports the link's own. The twins are whole types, like `UserId`'s: what an owner IS
 // differs by OS, and each keeps its own form.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 @generate(of)
 type value Metadata implements Sendable {
     public usize size;
@@ -189,7 +190,7 @@ type value Metadata implements Sendable {
     public const fn bool isSymlink() { return match (this.kind) { case Symlink: true; case _: false; }; }
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 @generate(of)
 type value Metadata implements Sendable {
     public usize size;
@@ -212,7 +213,7 @@ type value Metadata implements Sendable {
 // time no user tool can set back. Equatable and Hashable, so a cache keys on it. Each OS keeps its own parts: a
 // device and an inode on Linux and macOS; a volume serial and a 128-bit file id on Windows (`FILE_ID_INFO`, which
 // ReFS needs — a filesystem without one, FAT, gives its 64-bit index in the low half).
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 @generate(Equatable, Hashable)
 type value FileId implements Formattable, Sendable {
     uint64 dev;
@@ -224,7 +225,7 @@ type value FileId implements Formattable, Sendable {
     public const fn void format(ref Formatter f) { f.writeU64(v: this.dev); f.writeStr(s: ":"); f.writeU64(v: this.ino); }
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 @generate(Equatable, Hashable)
 type value FileId implements Formattable, Sendable {
     uint64 vol;
@@ -269,7 +270,7 @@ fn FileKind fileKind(int32 code) {
     return FileKind::Other;
 }
 
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<Metadata, IoError> metadataOf(int32 rc, uint64 sz, int32 kind, int64 mtime, uint32 mode, uint32 uid, uint32 gid,
                                                int64 ctime, uint64 dev, uint64 ino) {
     if (rc != 0) { return Result::Err(error: lastError()); }
@@ -279,7 +280,7 @@ unsafe fn Result<Metadata, IoError> metadataOf(int32 rc, uint64 sz, int32 kind, 
                                          owner: UserId.of(raw: uid), group: GroupId.of(raw: gid)));
 }
 
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 @parks
 unsafe fn Result<Metadata, IoError> pathMetadata(const ref string path, int32 follow) {
     uint64 sz = 0ui64;
@@ -297,7 +298,7 @@ unsafe fn Result<Metadata, IoError> pathMetadata(const ref string path, int32 fo
     return metadataOf(rc: rc, sz: sz, kind: kind, mtime: mtime, mode: mode, uid: uid, gid: gid, ctime: ctime, dev: dev, ino: ino);
 }
 
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 @parks
 unsafe fn Result<Metadata, IoError> fdMetadata(int32 fd) {
     uint64 sz = 0ui64;
@@ -316,7 +317,7 @@ unsafe fn Result<Metadata, IoError> fdMetadata(int32 fd) {
 }
 
 // A SID the seam copied out, as an account: `None` for a length of 0 (a descriptor this account may not read).
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn Optional<UserId> sidUser(const ref InlineArray<uint8>#(68) b, int32 len) {
     if (len == 0) { return Optional::None; }
     return match (UserId.fromSid(bytes: b.view().slice(from: 0, count: cast<isize>(len)))) {
@@ -325,7 +326,7 @@ fn Optional<UserId> sidUser(const ref InlineArray<uint8>#(68) b, int32 len) {
     };
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn Optional<GroupId> sidGroup(const ref InlineArray<uint8>#(68) b, int32 len) {
     if (len == 0) { return Optional::None; }
     return match (GroupId.fromSid(bytes: b.view().slice(from: 0, count: cast<isize>(len)))) {
@@ -334,7 +335,7 @@ fn Optional<GroupId> sidGroup(const ref InlineArray<uint8>#(68) b, int32 len) {
     };
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn Result<Metadata, IoError> metadataOf(int32 rc, uint64 sz, int32 kind, int64 mtime, uint32 mode,
                                                const ref InlineArray<uint8>#(68) owner, int32 ownerLen,
                                                const ref InlineArray<uint8>#(68) grp, int32 groupLen,
@@ -346,7 +347,7 @@ unsafe fn Result<Metadata, IoError> metadataOf(int32 rc, uint64 sz, int32 kind, 
                                          owner: sidUser(b: owner, len: ownerLen), group: sidGroup(b: grp, len: groupLen)));
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 @parks
 unsafe fn Result<Metadata, IoError> pathMetadata(const ref string path, int32 follow) {
     uint64 sz = 0ui64;
@@ -369,7 +370,7 @@ unsafe fn Result<Metadata, IoError> pathMetadata(const ref string path, int32 fo
                       grp: grp, groupLen: groupLen, ctime: ctime, vol: vol, idLo: idLo, idHi: idHi);
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 @parks
 unsafe fn Result<Metadata, IoError> fdMetadata(int32 fd) {
     uint64 sz = 0ui64;
@@ -902,13 +903,13 @@ type resource TempDir {
     unsafe ~TempDir() { if (this.dir.length() > 0) { Result<Unit, IoError> r = removeDirAll(path: this.dir); } }
 }
 
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 fn bool hasSeparator(const ref string name) {
     isize i = 0;
     while (i < name.length()) { if (name[i] == 47ui8) { return true; } i = i + 1; }
     return false;
 }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn bool hasSeparator(const ref string name) {
     isize i = 0;
     while (i < name.length()) { if (name[i] == 47ui8 || name[i] == 92ui8) { return true; } i = i + 1; }

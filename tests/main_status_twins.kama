@@ -3,5 +3,5 @@
 // Windows too, the 32 bits `ExitProcess` takes. A program that wants the Windows range says so with a twin; one that
 // does not writes `fn uint8 main()` alone and builds on every target. (tools/check-compilefor-cover.sh builds the
 // Windows twin on every host.)
-@compileFor(!OS_WINDOWS) fn uint8 main()  { return 42; }
-@compileFor(OS_WINDOWS)  fn uint32 main() { return 42; }
+@compileFor(!WIN32) fn uint8 main()  { return 42; }
+@compileFor(WIN32)  fn uint32 main() { return 42; }

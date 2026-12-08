@@ -201,4 +201,4 @@ fn void quit(uint8 code) { exitWith(code: cast<uint32>(code)); }
 // forwards from its child, or an installer's 3010. It exists only on Windows. 259 is `STILL_ACTIVE`, which
 // `GetExitCodeProcess` also reports for a process still running, so a waiter that polls rather than waits cannot
 // tell it from a live process; a waiter that has seen the process end reads it as any other status.
-@compileFor(OS_WINDOWS) fn void quitWindows(uint32 code) { exitWith(code: code); }
+@compileFor(WIN32) fn void quitWindows(uint32 code) { exitWith(code: code); }

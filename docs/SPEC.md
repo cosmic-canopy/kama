@@ -4455,9 +4455,9 @@ a double-close primitive by effect; roughly half the stdlib's extern declaration
 this boundary is a property of the callee's *effect*, which kama cannot see, not of its signature, which it
 can — so a type-based carve-out would look like a rule and behave like a hole.
 
-**`main` returns the process's exit status, in the platform's own type.** `fn uint8 main()` is the one portable signature — the one byte Linux and macOS keep — and on Windows `fn uint32 main()` is accepted too, for the 32 bits it keeps; a program that wants them writes it as a `@compileFor(OS_WINDOWS)` twin. <!-- test: main_status_twins -->
+**`main` returns the process's exit status, in the platform's own type.** `fn uint8 main()` is the one portable signature — the one byte Linux and macOS keep — and on the Win32 family (Windows and the Xbox) `fn uint32 main()` is accepted too, for the 32 bits it keeps; a program that wants them writes it as a `@compileFor(WIN32)` twin. <!-- test: main_status_twins -->
 Any other return type is refused, and `fn int32 main()` names the fix: an `int32` status was truncated by the OS at exit with no word, so `return 256;` exited 0. <!-- xfail: main_int32, main_void -->
-`fn uint32 main()` is refused off Windows, where the status keeps one byte. <!-- xfail: main_uint32_off_windows -->
+`fn uint32 main()` is refused off the Win32 family, where the status keeps one byte. <!-- xfail: main_uint32_off_windows -->
 A literal status that does not fit is refused where it is written. <!-- xfail: main_status_literal_oob -->
 A computed one narrows explicitly: `cast<uint8>(n)` traps in every build when `n` does not fit, and `truncate<uint8>(n)` keeps its low bits on purpose. <!-- test: trap/main_status_cast -->
 Rust (`ExitCode` from a `u8`) and Zig (`fn main() u8`) put the range in the type the same way; every other language
@@ -4465,8 +4465,8 @@ inherits C's `int` and the truncation. `std::process`'s `ExitStatus` is the pare
 
 `std::app::quit` ends the program early with a status in the same terms. `quit(code:)` takes the portable `uint8` on <!-- test: app_quit_status -->
 every target, so a computed status builds everywhere, and Windows' 32 bits have their own name, `quitWindows(code:)`,
-which exists only on Windows, as `fn uint32 main()` does. A launcher forwarding its child's NTSTATUS imports it in a
-file gated `file @compileFor(OS_WINDOWS);`, beside a `!OS_WINDOWS` twin, as `Command` is imported where a target cannot
+which exists only on the Win32 family, as `fn uint32 main()` does. A launcher forwarding its child's NTSTATUS imports it in a
+file gated `file @compileFor(WIN32);`, beside a `!WIN32` twin, as `Command` is imported where a target cannot
 start a process. Rust has the same pair, an `ExitCode` from a `u8` and a Windows-only `from_raw(u32)`. <!-- xfail: quit_windows_off_windows -->
 259 is Windows' `STILL_ACTIVE`, which a parent polling `GetExitCodeProcess` cannot tell from a running process; it is
 documented, not refused, since a parent that has seen the process end reads it as any other status.
@@ -4552,7 +4552,8 @@ and platform (`OS_WINDOWS`/`ARCH_WASM32`/…) are the **same primitive**: a decl
 
 ⚠️ **A platform flag is DERIVED FROM THE TRIPLE, and a built-in target NAME is not a flag.** The
 derived set is `ARCH_<arch>`, `OS_<os>`, `ABI_<abi>`, the synthesized `HOSTED`, `SIMD128`, `CHILD_PROCESSES`,
-`FILE_WATCH` and `DARWIN` (the Apple family: macOS and iOS, as LLVM's `isOSDarwin()` names it), the pointer width
+`FILE_WATCH`, `DARWIN` (the Apple family: macOS and iOS, as LLVM's `isOSDarwin()` names it) and `WIN32` (the Win32
+family: desktop Windows on either ABI, and the Xbox, as C's `_WIN32` names it; `OS_WINDOWS` stays desktop's), the pointer width
 `PTR16`/`PTR32`/`PTR64` and the byte order `LITTLE_ENDIAN`/`BIG_ENDIAN`, plus the
 name of a target the *project* declared. So `NATIVE`, `WASM`, `EMBEDDED` and `WINDOWS` are **not gates
 — they are undeclared flags**, and this is deliberate: `EMBEDDED` is a

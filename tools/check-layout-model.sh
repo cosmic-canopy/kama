@@ -70,6 +70,7 @@ fi
 # The MSVC ABI (KR-462): zig needs Visual Studio's own headers for it, so kama builds it with the toolset it finds itself,
 # on a Windows host that has one. The third argument is the refusal that means it found none.
 compile x86_64-windows-msvc kama "no Visual Studio"
+compile x86_64-xbox-msvc    kama "no Visual Studio"   # the Win32 family's LLP64 (KR-463), on Windows' compiler triple
 if command -v clang > /dev/null 2>&1; then
     for t in thumbv7em-none-eabihf thumbv6m-none-eabi aarch64-none-none x86_64-none-none riscv32-none-elf xtensa-none-elf; do
         if printf 'int x;\n' | clang -target "$t" -ffreestanding -fsyntax-only -x c - > /dev/null 2>&1; then

@@ -7,7 +7,8 @@ file @compileFor(HOSTED);
 // `GroupId` compare with `==`, name their account with `name()` and render with `${…}` everywhere. What an
 // identity IS differs, and each OS's twin keeps its own native form: a numeric uid/gid on Linux and macOS
 // (`raw()`, `of(raw:)`), a security identifier on Windows (`sid()`, `fromSid(bytes:)`, and the account's
-// `domain()`), whose process identity is an access token (`AccessToken`, Windows' own addition).
+// `domain()`), whose process identity is an access token (`AccessToken`, Windows' own addition). The Xbox has the
+// Windows twin, and its Win32 reads no token and names no account, so those calls answer `Other` there (KR-463).
 //
 // The twins are whole types gated by `@compileFor` — a member cannot be gated, by design, so each OS's body
 // lives in that OS's type rather than behind a conditional inside one.
@@ -29,22 +30,22 @@ extern fn int32 kama_proc_exists(int32 pid);
 extern fn int32 kama_proc_stamp(int32 pid, UnsafePtr<uint8> boot16, UnsafePtr<uint64> start);
 extern fn int32 kama_proc_started_ns(int32 pid, UnsafePtr<int64> into);
 extern fn int32 kama_boot_time_ns(UnsafePtr<int64> into);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_pgrp_exists(int32 group);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_nofile_limit(UnsafePtr<uint64> soft, UnsafePtr<uint64> hard);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_nofile_raise();
+@compileFor(!WIN32) extern fn int32 kama_pgrp_exists(int32 group);
+@compileFor(!WIN32) extern fn int32 kama_nofile_limit(UnsafePtr<uint64> soft, UnsafePtr<uint64> hard);
+@compileFor(!WIN32) extern fn int32 kama_nofile_raise();
 extern fn isize kama_getcwd(UnsafePtr<uint8> into, usize cap);
 extern fn int32 kama_chdir(UnsafeConstPtr<cchar> path);
 extern fn isize kama_temp_dir(UnsafePtr<uint8> into, usize cap);
-@compileFor(OS_WINDOWS) extern fn isize kama_known_folder(int32 which, UnsafePtr<uint8> into, usize cap);
-@compileFor(!OS_WINDOWS) extern fn uint32 kama_getuid();
-@compileFor(!OS_WINDOWS) extern fn uint32 kama_getgid();
-@compileFor(!OS_WINDOWS) extern fn isize  kama_id_name(int32 group, uint32 id, UnsafePtr<uint8> into, usize cap);
-@compileFor(OS_WINDOWS)  extern fn isize  kama_token_open(int32 pid);
-@compileFor(OS_WINDOWS)  extern fn void   kama_token_close(isize tok);
-@compileFor(OS_WINDOWS)  extern fn int32  kama_token_sid(isize tok, int32 which, UnsafePtr<uint8> into, usize cap);
-@compileFor(OS_WINDOWS)  extern fn int32  kama_sid_name(UnsafeConstPtr<uint8> sid, UnsafePtr<uint8> name, usize ncap, UnsafePtr<int32> nlen,
+@compileFor(WIN32) extern fn isize kama_known_folder(int32 which, UnsafePtr<uint8> into, usize cap);
+@compileFor(!WIN32) extern fn uint32 kama_getuid();
+@compileFor(!WIN32) extern fn uint32 kama_getgid();
+@compileFor(!WIN32) extern fn isize  kama_id_name(int32 group, uint32 id, UnsafePtr<uint8> into, usize cap);
+@compileFor(WIN32)  extern fn isize  kama_token_open(int32 pid);
+@compileFor(WIN32)  extern fn void   kama_token_close(isize tok);
+@compileFor(WIN32)  extern fn int32  kama_token_sid(isize tok, int32 which, UnsafePtr<uint8> into, usize cap);
+@compileFor(WIN32)  extern fn int32  kama_sid_name(UnsafeConstPtr<uint8> sid, UnsafePtr<uint8> name, usize ncap, UnsafePtr<int32> nlen,
                                                         UnsafePtr<uint8> dom, usize dcap, UnsafePtr<int32> dlen);
-@compileFor(OS_WINDOWS)  extern fn isize  kama_sid_home(UnsafeConstPtr<uint8> sid, UnsafePtr<uint8> into, usize cap);
+@compileFor(WIN32)  extern fn isize  kama_sid_home(UnsafeConstPtr<uint8> sid, UnsafePtr<uint8> into, usize cap);
 
 // This process's id — what `Process.id()` reports for a child, and `PeerCredentials.processId()` for the
 // process on the other end of a Unix socket.
@@ -65,7 +66,7 @@ unsafe fn int32 currentProcessId() { return kama_getpid(); }
 //
 // A process that has exited but not been reaped by its parent still exists on Linux and macOS; on Windows an exited
 // process is gone. A wasm target has no other processes: each call answers `Other` (ENOSYS).
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 @generate(Equatable, Hashable)
 type value ProcessStamp implements Formattable, Sendable {
     uint64 bootHi;   // this boot's UUID, its first 8 bytes big-endian here...
@@ -104,7 +105,7 @@ type value ProcessStamp implements Formattable, Sendable {
     }
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 @generate(Equatable, Hashable)
 type value ProcessStamp implements Formattable, Sendable {
     uint64 created;
@@ -137,7 +138,7 @@ fn int32 hexDigit(uint8 c) {
 fn string hex16(uint64 v) { return "${v:016x}"; }
 
 // The identity of the live process `id`, or `None` when no process has it.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<Optional<ProcessStamp>, IoError> processStamp(int32 id) {
     InlineArray<uint8>#(16) boot = [0ui8; 16];
     uint64 start = 0ui64;
@@ -150,7 +151,7 @@ unsafe fn Result<Optional<ProcessStamp>, IoError> processStamp(int32 id) {
     while (i < 8) { hi = (hi << 8ui64) | cast<uint64>(boot[i]); lo = (lo << 8ui64) | cast<uint64>(boot[i + 8]); i = i + 1; }
     return Result::Ok(value: Optional::Some(value: ProcessStamp.make(bootHi: hi, bootLo: lo, start: start)));
 }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn Result<Optional<ProcessStamp>, IoError> processStamp(int32 id) {
     InlineArray<uint8>#(16) boot = [0ui8; 16];
     uint64 start = 0ui64;
@@ -184,7 +185,7 @@ unsafe fn Result<Timestamp, IoError> bootTime() {
 }
 
 // Does the process group exist (`kill(-group, 0)`)? POSIX only, beside `ProcessGroup`: Windows has job objects.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<bool, IoError> processGroupExists(int32 group) {
     int32 r = kama_pgrp_exists(group: group);
     if (r < 0) { return Result::Err(error: lastError()); }
@@ -202,7 +203,7 @@ unsafe fn Result<bool, IoError> processGroupExists(int32 group) {
 // does not, because the low default protects C code that uses `select()`, which breaks above descriptor 1023, and a
 // `csources` library may be such code. POSIX only: Windows bounds sockets by memory and has no such limit, so the
 // type is absent there rather than faked.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 @generate(of)
 type value OpenFileLimit implements Sendable {
     public uint64 soft;
@@ -210,7 +211,7 @@ type value OpenFileLimit implements Sendable {
 }
 
 // The limit now in force.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<OpenFileLimit, IoError> openFileLimit() {
     uint64 soft = 0ui64;
     uint64 hard = 0ui64;
@@ -219,7 +220,7 @@ unsafe fn Result<OpenFileLimit, IoError> openFileLimit() {
 }
 
 // Take the soft limit to the hard one, and answer the limit then in force. It never lowers the soft limit.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<OpenFileLimit, IoError> raiseOpenFileLimit() {
     if (kama_nofile_raise() != 0) { return Result::Err(error: lastError()); }
     return openFileLimit();
@@ -255,7 +256,7 @@ fn Result<string, IoError> textOf(ConstView<uint8> bytes) {
 
 // The account name of a uid (`group` 0) or gid (1), or a uid's home directory (2): `NotFound` when no account has
 // that id, or records no home directory.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<string, IoError> idName(int32 group, uint32 id) {
     isize cap = 256;
     while (true) {
@@ -267,7 +268,7 @@ unsafe fn Result<string, IoError> idName(int32 group, uint32 id) {
     }
 }
 
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 type value UserId implements Equatable<This>, Formattable, Sendable {
     uint32 uid;
     public ctor of(uint32 raw) { this.uid = raw; }            // a uid is a number, and any number may be asked about
@@ -279,7 +280,7 @@ type value UserId implements Equatable<This>, Formattable, Sendable {
     public const fn void format(ref Formatter f) { f.writeU64(v: cast<uint64>(this.uid)); }
 }
 
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 type value GroupId implements Equatable<This>, Formattable, Sendable {
     uint32 gid;
     public ctor of(uint32 raw) { this.gid = raw; }
@@ -291,14 +292,14 @@ type value GroupId implements Equatable<This>, Formattable, Sendable {
 
 // The account this process runs as, and its primary group. Fallible on every OS because Windows reads them
 // from the process's token; here they cannot fail.
-@compileFor(!OS_WINDOWS) unsafe fn Result<UserId, IoError> currentUser() { return Result::Ok(value: UserId.of(raw: kama_getuid())); }
-@compileFor(!OS_WINDOWS) unsafe fn Result<GroupId, IoError> currentGroup() { return Result::Ok(value: GroupId.of(raw: kama_getgid())); }
+@compileFor(!WIN32) unsafe fn Result<UserId, IoError> currentUser() { return Result::Ok(value: UserId.of(raw: kama_getuid())); }
+@compileFor(!WIN32) unsafe fn Result<GroupId, IoError> currentGroup() { return Result::Ok(value: GroupId.of(raw: kama_getgid())); }
 
 // ---- Windows ------------------------------------------------------------------------------------------------
 
 // A security identifier as the OS hands it over: revision 1, 1..15 sub-authorities, 8 + 4n bytes (at most 68).
 // Anything else is `InvalidInput` — the bytes arrive from outside, so they are checked, not trusted.
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn bool sidValid(ConstView<uint8> bytes) {
     isize n = bytes.length();
     if (n < 8 || n > 68 || bytes[0] != 1ui8) { return false; }
@@ -307,7 +308,7 @@ fn bool sidValid(ConstView<uint8> bytes) {
 
 // The SID's text form, `S-1-5-21-…`: revision, the 48-bit big-endian authority, then each 32-bit little-endian
 // sub-authority — what `ConvertSidToStringSid` prints, written out rather than pulling in <sddl.h>.
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn void sidText(const ref InlineArray<uint8>#(68) b, ref Formatter f) {
     f.writeStr(s: "S-");
     f.writeU64(v: cast<uint64>(b[0]));
@@ -327,7 +328,7 @@ fn void sidText(const ref InlineArray<uint8>#(68) b, ref Formatter f) {
     }
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn bool sidEqual(const ref InlineArray<uint8>#(68) a, int32 alen, const ref InlineArray<uint8>#(68) b, int32 blen) {
     if (alen != blen) { return false; }
     isize i = 0;
@@ -337,7 +338,7 @@ fn bool sidEqual(const ref InlineArray<uint8>#(68) a, int32 alen, const ref Inli
 
 // The account a SID names: `domain` false for its name, true for its domain (`MACHINE` or `DOMAIN`).
 // The profile directory of the account a SID names, asking again with room when the first buffer is short.
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn Result<string, IoError> sidHome(const ref InlineArray<uint8>#(68) b) {
     isize cap = 512;
     while (true) {
@@ -349,7 +350,7 @@ unsafe fn Result<string, IoError> sidHome(const ref InlineArray<uint8>#(68) b) {
     }
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn Result<string, IoError> sidAccount(const ref InlineArray<uint8>#(68) b, bool domain) {
     FixedArray<uint8> name = FixedArray.make(size: 1024);
     FixedArray<uint8> dom = FixedArray.make(size: 1024);
@@ -361,7 +362,7 @@ unsafe fn Result<string, IoError> sidAccount(const ref InlineArray<uint8>#(68) b
                   : textOf(bytes: name.slice(from: 0, count: cast<isize>(nl)));
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 type value UserId implements Equatable<This>, Formattable, Sendable {
     InlineArray<uint8>#(68) sidBytes;
     int32 sidLen;
@@ -382,7 +383,7 @@ type value UserId implements Equatable<This>, Formattable, Sendable {
     public const fn void format(ref Formatter f) { sidText(b: this.sidBytes, f: ref f); }
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 type value GroupId implements Equatable<This>, Formattable, Sendable {
     InlineArray<uint8>#(68) sidBytes;
     int32 sidLen;
@@ -404,7 +405,7 @@ type value GroupId implements Equatable<This>, Formattable, Sendable {
 // A process's access token — who a Windows process runs as: its user, its primary group and every group it
 // belongs to. `current()` is this process's; `ofProcess(id:)` another's, which a less privileged process may
 // be refused (`PermissionDenied`). Closed on drop.
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 type resource AccessToken implements Sendable {
     isize handle = -1;
     ctor adopt(isize handle) { this.handle = handle; }
@@ -457,11 +458,11 @@ type resource AccessToken implements Sendable {
     unsafe ~AccessToken() { if (this.handle >= 0) { kama_token_close(tok: this.handle); } }
 }
 
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn Result<UserId, IoError> currentUser() {
     return match (AccessToken.current()) { case Ok(value: t): t.user(); case Err(error: e): Result::Err(error: e); };
 }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn Result<GroupId, IoError> currentGroup() {
     return match (AccessToken.current()) { case Ok(value: t): t.primaryGroup(); case Err(error: e): Result::Err(error: e); };
 }
@@ -473,9 +474,9 @@ fn Result<GroupId, IoError> currentGroup() {
 // user (`UserId.homeDirectory()`). The variable comes first because a service manager, a container or a test may set
 // it apart from the account, and the program is meant to follow it; the account is what is left when nothing set it.
 // Rust's `std::env::home_dir`, and how libpq finds `~/.pgpass`.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<string, IoError> homeDirectory() { return homeFrom(variable: "HOME"); }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn Result<string, IoError> homeDirectory() { return homeFrom(variable: "USERPROFILE"); }
 
 unsafe fn Result<string, IoError> homeFrom(string variable) {
@@ -503,7 +504,7 @@ unsafe fn Result<string, IoError> homeFrom(string variable) {
 // separator but a root (`/`, `C:\`), and `homeDirectory()` answers the same way. An Android app's runtime
 // sets HOME, TMPDIR and XDG_CACHE_HOME to the app's own directories before `main` (include/kama_android_app.h), so on
 // Android these answer as on Linux; an executable `adb shell` starts has $TMPDIR, and /data/local/tmp otherwise.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<string, IoError> temporaryDirectory() {
     match (setVariable(name: "TMPDIR")) {
         case Some(value: t): { return Result::Ok(value: bareDirectory(dir: give t)); }
@@ -511,12 +512,12 @@ unsafe fn Result<string, IoError> temporaryDirectory() {
     };
     return tempFromOs();
 }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn Result<string, IoError> temporaryDirectory() { return tempFromOs(); }
 
-@compileFor(!OS_WINDOWS, !DARWIN)
+@compileFor(!WIN32, !DARWIN)
 unsafe fn Result<string, IoError> configDirectory() { return xdgDirectory(variable: "XDG_CONFIG_HOME", under: ".config"); }
-@compileFor(!OS_WINDOWS, !DARWIN)
+@compileFor(!WIN32, !DARWIN)
 unsafe fn Result<string, IoError> cacheDirectory() { return xdgDirectory(variable: "XDG_CACHE_HOME", under: ".cache"); }
 // macOS and iOS: under $HOME, which on iOS is the app's container, so these are the container's own `Library`
 // directories (`NSSearchPathForDirectoriesInDomains` answers the same on the iPad: KR-281's P9).
@@ -524,9 +525,9 @@ unsafe fn Result<string, IoError> cacheDirectory() { return xdgDirectory(variabl
 unsafe fn Result<string, IoError> configDirectory() { return underHome(path: "Library/Application Support"); }
 @compileFor(DARWIN)
 unsafe fn Result<string, IoError> cacheDirectory() { return underHome(path: "Library/Caches"); }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn Result<string, IoError> configDirectory() { return shellDirectory(variable: "APPDATA", folder: 0); }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn Result<string, IoError> cacheDirectory() { return shellDirectory(variable: "LOCALAPPDATA", folder: 1); }
 
 // A variable that is set and not empty.
@@ -540,14 +541,14 @@ unsafe fn Optional<string> setVariable(string name) {
 }
 
 // A directory as std answers one: no trailing separator, but for a root, which is one.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 fn string bareDirectory(string dir) {
     isize e = dir.length();
     while (e > 1 && dir[e - 1] == 47ui8) { e = e - 1; }
     if (e == dir.length()) { return give dir; }
     return dir.substring(start: 0, end: e);
 }
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 fn string bareDirectory(string dir) {
     isize e = dir.length();
     while (e > 1 && (dir[e - 1] == 47ui8 || dir[e - 1] == 92ui8) && !(e == 3 && dir[1] == 58ui8)) { e = e - 1; }   // `C:\` stays
@@ -573,7 +574,7 @@ unsafe fn Result<string, IoError> tempFromOs() {
 }
 
 // `$<variable>` when it is set and absolute, else `under` in the home directory.
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<string, IoError> xdgDirectory(string variable, string under) {
     match (setVariable(name: give variable)) {
         case Some(value: d): { if (isAbsolute(path: ref d)) { return Result::Ok(value: bareDirectory(dir: give d)); } }
@@ -581,7 +582,7 @@ unsafe fn Result<string, IoError> xdgDirectory(string variable, string under) {
     };
     return underHome(path: give under);
 }
-@compileFor(!OS_WINDOWS)
+@compileFor(!WIN32)
 unsafe fn Result<string, IoError> underHome(string path) {
     return match (homeDirectory()) {
         case Ok(value: h): Result::Ok(value: join(path: ref h, with: ref path));
@@ -590,7 +591,7 @@ unsafe fn Result<string, IoError> underHome(string path) {
 }
 
 // `%<variable>%` when it is set, else the folder the shell knows (kama_known_folder).
-@compileFor(OS_WINDOWS)
+@compileFor(WIN32)
 unsafe fn Result<string, IoError> shellDirectory(string variable, int32 folder) {
     match (setVariable(name: give variable)) {
         case Some(value: d): { return Result::Ok(value: bareDirectory(dir: give d)); }
