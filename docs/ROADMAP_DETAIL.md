@@ -6529,6 +6529,110 @@ so its spelling is briefed for a ruling first: which declaration carries the cla
 how its `unsafe` is written and found (`kama query` should list every such claim, as it lists `unsafe fn`); and whether a variant of
 more than two views, or a fixed array of them, is covered (an N-way split, where std's answer today is `parallel_for`'s chunks).
 
+**Briefed 2026-12-07 on `0.9.1091`, for rulings.** The program it is for, probed:
+
+```kama fragment
+type enum RowHalves { Halves(View<float32> top, View<float32> bottom); }
+
+type resource Grid {
+    DynamicArray<float32> cells;
+    int32 width;
+    public fn RowHalves rowsAt(int32 at) {                     // rows [0, at) and [at, height)
+        isize split = cast<isize>(at * this.width);
+        isize n = this.cells.length();
+        return RowHalves::Halves(top: this.cells.viewMut().slice(from: 0, count: split),
+                                 bottom: this.cells.viewMut().slice(from: split, count: n - split));
+    }
+}
+
+fn void blur(ref Grid g) {
+    match (g.rowsAt(at: 2)) {
+        case Halves(top: t, bottom: b): {
+            scope { spawn job scale(rows: t); scale(rows: b); }  // refused today
+        }
+    };
+}
+```
+
+**What was measured (`0.9.1091`).**
+- **P1: the split builds today and only the hand-off is refused.** `rowsAt` builds, returns, and `match` binds its halves; the `spawn job`
+  line is refused: "`spawn job` hands `scale` a view as `rows`, and a child may hold a view only by a name whose storage the compiler can
+  tell apart: a `borrow` alias …, a view parameter, or a half of `splitAt` … A view made by `slice` or another call is none of them".
+- **P2: a split that lies builds and runs today.** `RowHalves::Halves(top: this.cells.viewMut(), bottom: this.cells.viewMut())`, both
+  "halves" the whole buffer, passes `kama check` and runs: harmless on one thread, a data race the moment two children take it. So
+  whatever carries the claim, a variant's construction is where it is made true or false, and that place has to be visible.
+- **P3: how std's two types are trusted today** (`emitMatchSwitch`, `src/kama.cemit.cpp`): by name, `std__collections__ViewHalves` and
+  `ConstViewHalves`, and only for `match (<name>.splitAt(…))` whose receiver is a name `childViewPlace` roots (a `borrow` alias, a view
+  parameter, a half). Each half's place is the receiver's plus a step `%<line>#<id>/<payload>`, so two halves of one split are disjoint and
+  a second split of the same receiver overlaps both (`placesConflict`).
+- `View.splitAt` is a safe `fn` today whose body calls `slice`, an `unsafe fn`; in kama `unsafe` marks a body that does what the compiler
+  cannot check, and calling one needs no ceremony (SPEC *`unsafe fn`*). `unsafe` on a type is refused: "nothing there to be unsafe"
+  (`xfail/unsafe_on_type`).
+- **How `unsafe` is found today:** `kama stats` counts `unsafe fn` in its `unsafe` row (beside `extern fn`, `extern header`, `expose
+  fn`, `fnptr`); `kama query` has no listing of them, only `unsafe` in a hover's signature. The filing's "as it lists `unsafe fn`" was
+  wrong.
+
+**What others do** (recalled, not re-read for this brief):
+
+| | where the "these do not overlap" claim lives | what checks it |
+|---|---|---|
+| Rust `split_at_mut`, `chunks_mut`, ndarray's `split_at` | the function's body, an `unsafe` block behind a safe signature; the two `&mut` it returns are unique by type | the author (Miri in tests) |
+| Rust `get_disjoint_mut` (1.86) | N indices, compared at run time | the library: `Err` on an overlap |
+| Swift `MutableSpan` | a sub-span borrows the whole span; two at once go through unsafe pointers | exclusivity, statically |
+| C++ `submdspan`, C# `Span.Slice`, Zig and Go slices | nowhere | nothing; the race is the program's |
+| kama today | std's `ViewHalves` and `ConstViewHalves`, by name | the compiler, for those two only |
+
+Rust needs no claim on the type because a returned `&mut` is unique by construction; a kama view is not (two `viewMut()`s of one array may
+live in one function), so the property has to be stated where the compiler reads it, at the `match`.
+
+**D1 — where the claim lives.**
+- **(a) recommended: `@disjoint` on the enum, and a variant of it is built only inside an `unsafe fn`.** The attribute is what the compiler
+  reads at every `match` (each variant's view payloads are pairwise disjoint), and the obligation sits where a body exists, so P2's lie can
+  only be written in a body already marked as doing what the compiler cannot check. `grep '@disjoint'` lists the claims and `grep 'unsafe
+  fn'` the code that makes them true, as `UnsafePtr` is read today. Building `RowHalves::Halves(…)` in a safe `fn` is refused with a sentence
+  naming the attribute. `rowsAt` becomes `public unsafe fn`; its callers change nothing. **Sacrifice:** a split method is an `unsafe fn` even
+  when its body is all safe calls, as `View.splitAt` is.
+- **(b) `@disjoint` on the enum alone; any code may build a variant.** **Sacrifice:** P2's lie is legal anywhere a variant is built, found
+  only by grepping every construction of every such type.
+- **(c) the claim on the method (`@disjoint fn RowHalves rowsAt(…)`), the type plain.** **Sacrifice:** the same enum is trusted from one
+  method and not from another, so the compiler must ask which call made the subject, and an enum built in a helper and returned through the
+  method loses it; a second way to say what (a) says once.
+
+**D2 — what a split may be called on.**
+- **(a) recommended: any method whose result is a `@disjoint` enum, on any receiver that is a place,** and the subject is the call itself:
+  `match (g.rowsAt(at: 2))`, `match (this.grid.rowsAt(…))`, `match (v.splitAt(…))`. Each payload's place is where the call's views root (the
+  receiver, by the rule that lets a method return a view only of `this` or a `ref` parameter), plus the split step. A call whose views may root
+  at more than one place (`g.rowsOf(other: ref h)`) is refused as a child's argument, as a `slice` is. **Sacrifice:** a split held in a local
+  first (`RowHalves h = g.rowsAt(…); match (h)`) is refused, as `View.splitAt`'s is today: tracking which call made a local needs the store
+  tracking rule 4 refused for `slice`.
+- **(b) only `splitAt`, by name, on any receiver.** **Sacrifice:** a package names every split `splitAt`, though a grid's is by rows.
+
+**D3 — how many parts.**
+- **(a) recommended: every view payload of one variant is disjoint from every other** (`Quads(View a, View b, View c, View d)`), which the
+  per-payload step gives with no other change. A payload that is not a view is an ordinary value. An enum with no variant of two views
+  claims nothing, and `@disjoint` on it is refused. A run-time number of parts (a `FixedArray` of views) is a non-goal: `parallel_for`'s
+  chunk binding (decision 16) already hands each of a run-time count of chunks its own `View`.
+- **(b) two payloads only, as std's halves.** **Sacrifice:** a quadtree's four quadrants are three nested splits.
+
+**D4 — std's two types.**
+- **(a) recommended: `ViewHalves` and `ConstViewHalves` carry `@disjoint`, `View.splitAt` and `ConstView.splitAt` become `unsafe fn`,
+  and the by-name check goes.** One rule for std and a package, as GOALS #1 asks. Their callers change nothing. **Sacrifice:** none
+  found; `ConstViewHalves` needs no claim for readers, who share, but keeps it for symmetry with `ConstView.splitAt` (17c).
+
+**D5 — how the claims are found.**
+- **(a) recommended: `kama stats` counts `@disjoint` types in its `unsafe` row, beside `unsafe fn`,** and SPEC *`unsafe fn`* lists
+  "building a variant of a `@disjoint` enum" in its table of what requires one. The attribute itself is greppable. **Sacrifice:** no
+  `kama query` mode of its own; `--search` already finds the types by name.
+
+**GOALS.** #1: the proof stays the compiler's, from one rule a package uses as std does. #3: nothing shared becomes reachable that was not;
+the new trust is written where a reader finds it. #4: one way to split a view across children, `match` over a `@disjoint` enum. #5: the
+claim and its obligation are both written, the attribute at the type and `unsafe` at the body.
+
+**The build, once ruled:** the attribute (read by name, as `@nonExhaustive` is: no grammar change), the construction check, the `emitMatchSwitch`
+generalisation with `viewRootPlaces` in place of the by-name test, std's two types, `kama stats`, SPEC *What a child may borrow* and *`unsafe
+fn`*; fixtures: P1 as a positive (a grid's rows to two jobs, checked), a four-way variant, and xfails for a safe construction, a split held in
+a local, a call that roots at two places, and `@disjoint` on an enum that claims nothing; mutants on each.
+
 <a id="s6-pool-size"></a>
 
 ### Sizing the job pool of a program that starts it before `main` (KR-356)
