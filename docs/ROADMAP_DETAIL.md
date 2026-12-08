@@ -5013,6 +5013,37 @@ is an in-tree stub package, and the PC GDK package lives in its own repository.
   Winsock code reads as its POSIX twin. The console's missing calls, a wasm file lock and a wasm process query answer
   `Unsupported`. `fs_file_lock`, `process_identity` (on wasm) and check-win32-games (on the console) require it.
 
+**B, built in `0.9.1094`.** The ruling, and the choices made inside it while building:
+- *Adoption happens as each manifest's targets are read* (`adoptTargets`), from the package where the install laid it
+  out (`.kama/deps/<package>`), found by the program's local name for it. Its entry replaces the program's, its gated
+  flags judged by the package that wrote them. `resolveTarget` carries `from` on, and the package's own pass over its
+  `select.TARGET` (`loadBuildSettings`) skips the entry it gave, so its flags reach a command once.
+- *The adopting entry takes `from` and `default` alone.* Any other key beside `from` is refused at parse. That is one way
+  to write it, and an addition of the program's would otherwise read as part of the platform's target. kama.local.json
+  merges over the adopted target field by field, as over a declared one, and may adopt on its own.
+- *The adopted `link` is added to the program's*, where a declared target's replaces it. A target's replacement is the
+  program saying "not on this target" of its own libraries, which a package cannot say for it.
+- *Adopting a package's target reaches the package* (`applyReach`; targets.md *What a dependency contributes*). Found
+  when the first build dropped every adopted flag: the adopted entries are owned by the package, and a program that
+  imports nothing from a package with kama reaches none of it. The platform package's C implements what its target's
+  header asks (decision C), so the choice of its target is the reach, whatever the program's kama imports.
+- *Refused by name:* a `from` naming no dependency, a target the package lacks, a package entry that adopts in turn, a
+  relative path in its toolchain (`cc`, `ar`, `cxx`, `sysroot`) or flags (the dependency rule, judged after expansion),
+  and files to ship (`assets`, `shellFile`, the emcc files), which are the root's alone.
+- *`$env{NAME}`* expands in the selected target's `cc`, `cxx`, `ar`, `sysroot` and flags, declared or adopted, and in
+  the flags each dependency's entry of the same name contributes: a package's entry reads the same whether it is
+  adopted or taken by name. An unset or empty variable is refused naming it and the entry. Unselected targets are not
+  expanded, so a machine without a console's SDK still builds its other targets.
+- *The bare triple's refusal sits with the other missing-toolchain refusals.* A build of `x86_64-xbox-msvc` whose target
+  was not adopted, even handed `--cc`, is refused naming the adoption once the program is analysed, as a missing NDK or
+  Visual Studio is. `kama check` and `transpile` need no toolchain and answer for it, which check-target's `WIN32`
+  derivation and check-layout-model's transpile rely on.
+- *Proof:* `tools/check-target-adopt.sh` (every host: the adopted line with `--cc "echo clang"`, once, expanded, with the
+  program's `link` and without desktop's; the unset variable, adopted and taken by name; the bare and the program's own
+  triple; five malformed adoptions; `default`, and kama.local.json over the adopted target),
+  `tests/xfail/target_adopt_not_a_dependency` and `target_adopt_own_key`. check-win32-games and check-layout-model now
+  reach the Xbox through an adopted stub package.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)

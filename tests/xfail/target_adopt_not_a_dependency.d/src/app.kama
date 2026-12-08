@@ -1,0 +1,4 @@
+// KR-463 decision B: a program adopts a target from one of its own dependencies, by the name it gives that dependency.
+// A `from` naming none is refused in every command, `kama check` included, before any target is chosen: the adopted
+// entry is the target, so there is nothing to build or check against without it.
+fn uint8 main() { return 0; }

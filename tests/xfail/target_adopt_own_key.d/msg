@@ -1,0 +1,1 @@
+the target `XBOX` adopts `gdk`'s, so its `cflags` is the package's to say

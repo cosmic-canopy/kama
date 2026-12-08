@@ -765,11 +765,11 @@ done
 #       system libraries are not linked: the console's are a platform package's to name.
 vendorRefused x86_64-xbox      x86_64-xbox-msvc "$FIXTURE" --target x86_64-xbox
 vendorRefused x86_64-xbox-gnu  x86_64-xbox-msvc "$FIXTURE" --target x86_64-xbox-gnu
-ml=$(tryline xbox build --release --cc "echo clang" "$FIXTURE" --target x86_64-xbox-msvc -o "$tmp/xbox")
-msvcwant   xbox "$ml" "-target x86_64-windows-msvc" "-Wl,/STACK:8388608" "-Wl,/OPT:REF" "xbox.exe"
-msvcreject xbox "$ml" "xbox-msvc" "-lws2_32" "-liphlpapi" "-lbcrypt" "-lshell32" "-ladvapi32"
-ml=$(tryline xboxdll build --release --cc "echo clang" "$FIXTURE" --shared --target x86_64-xbox-msvc -o "$tmp/xboxdll")
-msvcwant   xboxdll "$ml" "xboxdll.dll" "-Wl,/IMPLIB:"
+# Its toolchain is a platform package's, which the program adopts (decision B), so the bare triple builds nothing, even
+# handed a compiler. check-target-adopt.sh holds the adopted route and its command line.
+tryline xbox build --release --cc "echo clang" "$FIXTURE" --target x86_64-xbox-msvc -o "$tmp/xbox" > /dev/null
+grep -qF "Adopt its target" "$tmp/xbox.err" || {
+    echo "check-target: FAIL — the bare x86_64-xbox-msvc was built, or refused without naming the adoption:" >&2; why xbox; exit 1; }
 # kama's own spelling derives OS_MACOS, and a four-part triple drops its vendor, as it always has.
 for t in aarch64-macos-none aarch64-apple-macos-none; do
     "$KAMA" transpile "$vt/src/app.kama" --target "$t" -o "$tmp/vt.c" >"$tmp/vt.out" 2>&1 || {

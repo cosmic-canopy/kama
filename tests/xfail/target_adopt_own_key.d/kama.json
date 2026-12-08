@@ -1,0 +1,9 @@
+{
+  "name": "adoptownkey",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/app.kama",
+  "source": "src",
+  "modules": { ".": { "visibility": "internal" } },
+  "select": { "TARGET": { "XBOX": { "from": "gdk", "cflags": ["-DMINE"] } } }
+}

@@ -123,7 +123,9 @@ either ABI; `OS_WINDOWS` stays desktop's, and `x86_64-xbox` or `-gnu` is refused
 `xbox` os and defines no `_WIN32` for one, so the C compiler is handed `x86_64-windows-msvc`, as Microsoft's own console
 toolchain builds it, and a program is an `.exe` linked by `link.exe` with an 8 MiB main stack. Desktop's system libraries
 (`ws2_32`, `bcrypt`, …) are not linked. Which ones the console links, and its `_GAMING_*` and `WINAPI_FAMILY` macros, are
-the platform package's to state, since the console half of the GDK is under NDA.
+the platform package's to state, since the console half of the GDK is under NDA. So the triple is built only from that
+package's target, which the program [adopts](#a-packages-target-adopted--from); the bare triple, or a target of the
+program's own that names it, is refused naming the adoption, though `kama check` and `kama transpile` answer for it.
 
 std's Win32 arms serve the whole family. A build under the SDK's Games partition (`WINAPI_FAMILY=WINAPI_FAMILY_GAMES`,
 which the console toolchain defines) is missing a few calls, and those answer at run time, as Rust's standard library
@@ -1457,7 +1459,7 @@ A dependency's `cflags`, `ldflags` and `link` apply to your build. A package tha
 repeat the block, and it cannot drift between your copy and theirs.
 
 **Only a dependency your program reaches contributes.** A program reaches a package by importing any of its names,
-used or not. A package it imports nothing from adds nothing: no C, include path, library, flag (its `select` values'
+used or not, or by building with a target it adopts from the package ([below](#a-packages-target-adopted--from)). A package it imports nothing from adds nothing: no C, include path, library, flag (its `select` values'
 included), JS library, emcc file or setting, `reproducible-float`, Android permission or iOS requirement. That is the
 rule for a gated-out dependency too. Go applies a package's `#cgo` flags only when the package is imported, and Rust a
 crate's `#[link]` only when the crate is linked. The package's manifest is still read and checked, so a broken one
@@ -1477,7 +1479,7 @@ What a dependency **cannot** do is redefine your build:
 
 | it contributes | it does not |
 |---|---|
-| `cflags`, `cxxflags`, `objcflags`, `ldflags`, `link`, `csources`, `cincludes`, `jsLibraries`, `emSettings`, `embedFiles`, `preloadFiles` | `cc`, `cxx`, `ar`, `sysroot`, `runtime`, `subsystem`, `triple` — your toolchain, your call |
+| `cflags`, `cxxflags`, `objcflags`, `ldflags`, `link`, `csources`, `cincludes`, `jsLibraries`, `emSettings`, `embedFiles`, `preloadFiles` | `cc`, `cxx`, `ar`, `sysroot`, `runtime`, `subsystem`, `triple` — your toolchain, your call, unless you [adopt its target](#a-packages-target-adopted--from) |
 | | `shellFile` — the page your program runs in |
 | `reproducible-float` — its own arithmetic and math are what your program runs | `no-heap` — it changes what compiles, program-wide |
 | | `webgpu` — it selects an SDK, and could make your build demand a download |
@@ -1496,6 +1498,39 @@ above trees you do not own.)
 ⚠️ Settings are read from the materialized `.kama/deps` view, which is what `kama pkg install` builds
 and what the import path already uses. A stale view is a stale build in exactly the same way it is a
 stale import; re-run `kama pkg install`.
+
+### A package's target, adopted — `from`
+
+A platform's toolchain can come from a package: a console's SDK sits behind a licence, so its compiler, flags and
+system libraries reach a build through the platform package the licensed developer receives. The package declares the
+target under its own `select.TARGET`, and **the program adopts it by name**:
+
+```json
+"dependencies": { "gdk": { "path": "../gdk" } },
+"select": { "TARGET": { "XBOX": { "from": "gdk" } } }
+```
+
+`kama build --target XBOX` then builds with the package's `XBOX` entry, its `triple`, `cc`, `ar`, `sysroot`,
+`runtime`, `subsystem` and flags, as if this project had declared it. The rule above still holds: no package sets your
+toolchain by being your dependency, and adopting its target is you choosing it. Bazel, Cargo, CMake, SwiftPM and Go leave
+the toolchain with the project that is built too.
+
+- **The adopting entry says `from` and `default` alone.** Every other key is the package's, and one written beside <!-- xfail: target_adopt_own_key -->
+  `from` is refused. A machine's own change goes in `kama.local.json`, which merges over the adopted target field by
+  field, as it merges over one you declare.
+- **The adopted `link` is added to yours**, never in place of it: it is the platform's libraries, and only you say
+  "not on this target" of your own.
+- **Adopting a package's target reaches the package**, so what it declares, its C included, joins the build though
+  your kama imports nothing from it.
+- **Refused by name:** a `from` that is not one of your `dependencies`, a target the package does not declare, a package <!-- xfail: target_adopt_not_a_dependency -->
+  entry that adopts in turn, a relative path in its flags or toolchain, and files to ship (`assets`, `shellFile`, the emcc
+  files), which are yours.
+- **An SDK's place on this machine is an environment reference.** A target's `cc`, `cxx`, `ar`, `sysroot` and flags
+  may read `$env{NAME}`, as Microsoft's own MSBuild props and CMake toolchains read `GameDKCoreLatest`:
+  `"cflags": ["-I$env{GameDKCoreLatest}windows/include"]`. Only the target being built is expanded, in its own entry
+  and in the flags a dependency's entry of its name contributes, and a reference to a variable that is unset or empty is
+  refused, naming it and the entry that reads it: a path that expands to nothing
+  would read the wrong directory without a word.
 
 ### 2. You have clang and a sysroot
 

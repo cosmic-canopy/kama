@@ -2961,6 +2961,9 @@ struct TargetSpec {
     std::string shellFile;
     std::string assets;   // a directory of assets this target's builds ship beside the root's (KR-432)
     std::vector<std::pair<std::string, EmValue>> emSettings;
+    // The dependency whose target of this name the program adopts (KR-463 decision B), as the program names it, and the
+    // package that is: `"XBOX": { "from": "gdk" }` makes the package's `XBOX` entry the program's, toolchain and all.
+    std::string from, fromPackage;
     std::string triple() const { return arch + "-" + os + osVersion + "-" + abi; }
     bool hosted()      const { return os != "none"; }         // has an OS and a libc
     bool isWasm()      const { return arch == "wasm32" || arch == "wasm64"; }
@@ -3354,6 +3357,7 @@ static bool resolveTarget(const std::string& selRaw,
         out.cxxflags.insert(out.cxxflags.end(),   u.cxxflags.begin(),  u.cxxflags.end());
         out.objcflags.insert(out.objcflags.end(), u.objcflags.begin(), u.objcflags.end());
         if (!u.cxx.empty()) out.cxx = u.cxx;
+        out.from = u.from; out.fromPackage = u.fromPackage;
         if (u.linkSet)   { out.link   = u.link;   out.linkSet   = true; }   // replace, per the note in the reader
         if (u.webgpuSet) { out.webgpu = u.webgpu; out.webgpuSet = true; }
         if (u.noHeapSet) { out.noHeap = u.noHeap; out.noHeapSet = true; }
@@ -5175,13 +5179,19 @@ struct ManifestReader {
                             + derivedFactSetter(name) + " sets it");
             TargetSpec t; t.name = name;
             std::string triple;
+            std::string ownKey;   // a key beside `from` other than `default`: the adopted target is the package's whole
             ++i; ws();
             if (i < s.size() && s[i] == '}') ++i;
             else while (true) {
                 std::string k; if (!str(k)) return false;
                 ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' in a target body");
                 ++i; ws();
+                if (k != "from" && k != "default" && ownKey.empty()) ownKey = k;
                 if      (k == "triple")  { if (!str(triple))      return false; }
+                else if (k == "from") {
+                    if (!str(t.from)) return false;
+                    if (topKeysOut) topKeysOut->insert("select.TARGET.from");
+                }
                 else if (k == "cc")      { if (!str(t.cc))        return false; }
                 else if (k == "ar")      { if (!str(t.ar))        return false; }
                 else if (k == "sysroot") { if (!str(t.sysroot))   return false; }
@@ -5262,6 +5272,10 @@ struct ManifestReader {
                 if (i < s.size() && s[i] == '}') { ++i; break; }
                 return fail("expected ',' or '}' in a target body");
             }
+            if (!t.from.empty() && !ownKey.empty())
+                return fail("the target `" + name + "` adopts `" + t.from + "`'s, so its `" + ownKey + "` is the package's "
+                            "to say — an adopting entry takes `from` and `default` alone (a machine's own change goes "
+                            "in kama.local.json)");
             if (!triple.empty()) {
                 std::string terr; TargetSpec parsed;
                 if (!parseTriple(triple, parsed, terr)) return fail(terr.c_str());
@@ -7375,6 +7389,34 @@ static bool loadManifestPublishExclude(const std::string& path, std::vector<std:
 // let a DEPENDENCY's `select.TARGET.<T>.link` delete the consumer's `-lm` — i.e. adding a dependency
 // could break your link, which is not what "not that one, here" was ever meant to say.
 
+// `$env{NAME}` in a target entry's toolchain and flags (KR-463 decision B): where an SDK sits on this machine, as
+// Microsoft's own MSBuild props and CMake toolchains read `GameDKCoreLatest`. Read for the target being built alone: in
+// the entry that declares it, the program's or the one it adopted (`toolchain`), and in each dependency's entry of its
+// name. Refused when unset or empty, naming the variable and `who` reads it, since a path that expands to nothing reads
+// the wrong directory without a word.
+static bool expandTargetEnv(TargetSpec& t, bool toolchain, const std::string& who, std::string& err)
+{
+    auto expand = [&](std::string& s) {
+        for (size_t p = 0; (p = s.find("$env{", p)) != std::string::npos; ) {
+            const size_t e = s.find('}', p + 5);
+            if (e == std::string::npos) { err = who + " opens `$env{` and never closes it: `" + s + "`"; return false; }
+            const std::string name = s.substr(p + 5, e - p - 5);
+            const char* v = name.empty() ? nullptr : getenv(name.c_str());
+            if (!v || !*v) {
+                err = who + " reads `$env{" + name + "}`, and " + (name.empty() ? std::string("names no variable") :
+                      name + " is not set on this machine — install what sets it, or set it");
+                return false;
+            }
+            s.replace(p, e + 1 - p, v);
+            p += strlen(v);
+        }
+        return true;
+    };
+    if (toolchain) for (std::string* v : { &t.cc, &t.ar, &t.cxx, &t.sysroot }) if (!expand(*v)) return false;
+    for (auto* l : { &t.cflags, &t.ldflags, &t.cxxflags, &t.objcflags }) for (FlagArg& f : *l) if (!expand(f.text)) return false;
+    return true;
+}
+
 // Resolve one manifest's contribution for target `targetName`. `targetName` is the RESOLVED target's
 // name (g_target.name), which is empty for an anonymous triple — a dep then contributes its project tier
 // only, and cannot contribute a per-target list at all. That is the honest answer rather than a
@@ -7392,9 +7434,11 @@ static bool loadBuildSettings(const std::string& manifestPath, const std::string
             out.selectAssets = "select." + g.first + "." + g.second.assets.begin()->first + ".assets";
     for (const auto& kv : targets)
         if (out.selectAssets.empty() && !kv.second.assets.empty()) out.selectAssets = "select.TARGET." + kv.first + ".assets";
-    if (targetName.empty()) return true;
+    // The entry the program adopted is the program's target now, applied once, there (KR-463).
+    if (targetName.empty() || (!g_target.fromPackage.empty() && out.owner == g_target.fromPackage)) return true;
     auto t = targets.find(targetName);
     if (t == targets.end()) return true;
+    if (!expandTargetEnv(t->second, false, "dependency `" + out.owner + "`'s target `" + targetName + "`", err)) return false;
     out.cflags.insert(out.cflags.end(),   t->second.cflags.begin(),  t->second.cflags.end());
     out.ldflags.insert(out.ldflags.end(), t->second.ldflags.begin(), t->second.ldflags.end());
     out.cxxflags.insert(out.cxxflags.end(),   t->second.cxxflags.begin(),  t->second.cxxflags.end());
@@ -7753,6 +7797,64 @@ static bool joinDependencyFlags(const BuildConfigRequest& req, std::set<std::str
     return true;
 }
 
+// A program's target adopted from a dependency (KR-463 decision B): `"XBOX": { "from": "gdk" }` makes the package's own
+// `XBOX` entry the program's, its triple, toolchain and flags, as if the program had declared it. Choosing a toolchain stays
+// the program's act, where Bazel, Cargo, CMake, SwiftPM and Go all leave it: no package sets one by being a dependency.
+// The package is read where the install laid it out, `.kama/deps/<package>`, as every other part of it is.
+static bool adoptTargets(const std::string& manifest, std::map<std::string, TargetSpec>& targets, std::string& err)
+{
+    std::map<std::string, DepSpec> deps;
+    bool read = false;
+    for (auto& kv : targets) {
+        TargetSpec& t = kv.second;
+        if (t.from.empty()) continue;
+        const std::string what = "the target `" + kv.first + "` adopts `" + t.from + "`'s";
+        if (!read && !loadManifestDeps(manifest, deps, err)) return false;
+        read = true;
+        auto d = deps.find(t.from);
+        if (d == deps.end()) { err = what + ", and `" + t.from + "` is not one of this project's `dependencies`"; return false; }
+        const std::string pkg = d->second.package.empty() ? t.from : d->second.package;
+        const std::string pkgManifest = joinPathLexical(dirName(manifest) + "/.kama/deps", pkg) + "/kama.json";
+        if (!fileExists(pkgManifest)) { err = what + ", and it is not installed — run `kama pkg install`"; return false; }
+        std::map<std::string, TargetSpec> theirs;
+        std::map<std::string, SelectGroup> groups;
+        if (!loadManifestTargets(pkgManifest, theirs, groups, err)) { err = pkgManifest + ": " + err; return false; }
+        auto p = theirs.find(kv.first);
+        if (p == theirs.end()) {
+            std::string names;
+            for (const auto& o : theirs) names += (names.empty() ? "" : ", ") + ("`" + o.first + "`");
+            err = what + ", and `" + t.from + "` declares no target `" + kv.first + "` ("
+                + (names.empty() ? std::string("it declares none") : "it declares " + names) + ")";
+            return false;
+        }
+        TargetSpec a = p->second;
+        if (!a.from.empty()) {
+            err = what + ", which adopts `" + a.from + "`'s in turn — adopt from the package that declares it";
+            return false;
+        }
+        // Its paths are written for wherever it is installed, so a relative one would read the program's directory. An SDK's
+        // place is absolute or an `$env{…}` reference (judged once expanded), and the package's own headers and sources reach
+        // the build through its `cincludes` and `csources`, which resolve against it. Files a build ships are the root's.
+        for (const std::string* v : { &a.cc, &a.ar, &a.cxx, &a.sysroot })
+            if (!v->empty() && !isAbsolutePath(*v) && v->compare(0, 5, "$env{") != 0
+                && v->find_first_of("/\\") != std::string::npos) {
+                err = what + ", which names the relative path `" + *v + "` (" + pkgManifest + ") — a package's toolchain is "
+                      "on PATH, absolute, or an `$env{…}` reference";
+                return false;
+            }
+        if (!a.assets.empty() || !a.shellFile.empty() || !a.jsLibraries.empty() || !a.embedFiles.empty() || !a.preloadFiles.empty()) {
+            err = what + ", which names files to ship (" + pkgManifest + ") — the files a build ships are the program's own";
+            return false;
+        }
+        a.name = kv.first; a.from = t.from; a.fromPackage = pkg;
+        // Its gated entries are judged by the package that wrote them, as its other lists are.
+        for (auto* l : { &a.cflags, &a.ldflags, &a.cxxflags, &a.objcflags }) for (FlagArg& f : *l) f.owner = pkg;
+        for (SourceEntry& e : a.link) e.owner = pkg;
+        t = a;
+    }
+    return true;
+}
+
 static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult& out, std::string& err)
 {
     // RESET first. Four of these accumulate (`insert` / `operator[]`), which never mattered while `main`
@@ -7879,7 +7981,8 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
 
         if (!loadManifestFlags(manifest, declared, defaults, err, &implies)) { err = manifest + ": " + err; return false; }
         if (!reservedFlagCheck(manifest, declared, err)) return false;
-        if (!loadManifestTargets(manifest, g_manifestTargets, g_selectGroups, err, &dfltTarget)) {
+        if (!loadManifestTargets(manifest, g_manifestTargets, g_selectGroups, err, &dfltTarget)
+            || !adoptTargets(manifest, g_manifestTargets, err)) {
             err = manifest + ": " + err;
             return false;
         }
@@ -7913,7 +8016,8 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
             std::map<std::string, TargetSpec> ltargets;
             std::map<std::string, SelectGroup> lgroups;
             std::string ldfltTarget;
-            if (!loadManifestTargets(localManifest, ltargets, lgroups, err, &ldfltTarget)) {
+            if (!loadManifestTargets(localManifest, ltargets, lgroups, err, &ldfltTarget)
+                || !adoptTargets(manifest, ltargets, err)) {
                 err = localManifest + ": " + err;
                 return false;
             }
@@ -7925,7 +8029,8 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
             // declares no `triple`". Local wins per FIELD it actually sets.
             for (auto& kv : ltargets) {
                 auto ex = g_manifestTargets.find(kv.first);
-                if (ex == g_manifestTargets.end()) { g_manifestTargets[kv.first] = kv.second; continue; }
+                // A target this machine adopts is the package's whole, as one kama.json adopts is.
+                if (ex == g_manifestTargets.end() || !kv.second.from.empty()) { g_manifestTargets[kv.first] = kv.second; continue; }
                 TargetSpec& t = ex->second;
                 const TargetSpec& l = kv.second;
                 if (!l.arch.empty())    t.arch    = l.arch;
@@ -7990,8 +8095,20 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
     // An unknown NAME is an error, but anything containing '-' is an anonymous triple, so a one-off
     // cross build needs no config file.
     if (!resolveTarget(selTarget, g_manifestTargets, g_target, err)) return false;
-    // The project's `link` applies to every target that did not override it.
+    // Where its SDK is on this machine, then the rule every dependency's flags keep: an adopted target is the package's,
+    // so a relative `-I` in it would read the program's directory.
+    if (!expandTargetEnv(g_target, true, "the target `" + g_target.name + "`" + (g_target.from.empty() ? std::string()
+                         : " (adopted from `" + g_target.from + "`)"), err)) return false;
+    if (!g_target.from.empty()) {
+        const std::string pm = ".kama/deps/" + g_target.fromPackage + "/kama.json";
+        for (const auto* l : { &g_target.cflags, &g_target.ldflags, &g_target.cxxflags, &g_target.objcflags })
+            if (!depFlagPathIsPortable(*l, g_target.from, pm, err)) return false;
+    }
+    // The project's `link` applies to every target that did not override it. An adopted target's list is the platform's
+    // libraries, and the program's own stay: only the program says "not on this target" of its own.
     if (!g_target.linkSet)   g_target.link   = g_rootSettings.link;
+    else if (!g_target.from.empty())
+        g_target.link.insert(g_target.link.begin(), g_rootSettings.link.begin(), g_rootSettings.link.end());
     // ...and the project's compile/link flags go BEFORE the target's, which resolveTarget has already
     // appended onto the built-in's. One insert at the front, not an append: "project, then target" is
     // the whole rule, and it is the same direction `select.TARGET` appends in.
@@ -8523,11 +8640,13 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
 // with kama that the program imports nothing from adds nothing: no C, include path, library, flag, JS library, emcc
 // file or setting, permission, iOS requirement or `reproducible-float`. Go applies a package's `#cgo` flags only when
 // the package is imported, and Rust a crate's `#[link]` only when the crate is linked. A package that is only C has
-// nothing to reach, and always adds its own. False, with `err`, on an `emSettings` conflict among what remains.
+// nothing to reach, and always adds its own. A program building with a package's adopted target (KR-463 decision B)
+// reaches that package by the choice: the target's flags are its, and its C implements what the target's header asks.
+// False, with `err`, on an `emSettings` conflict among what remains.
 static bool applyReach(std::string& err)
 {
     auto unreached = [](const std::string& owner) {
-        return g_depsWithKama.count(owner) && !g_reachedPackages.count(owner);
+        return g_depsWithKama.count(owner) && !g_reachedPackages.count(owner) && owner != g_target.fromPackage;
     };
     for (std::vector<CSourceRef>* l : { &g_csources, &g_cincludes, &g_jsLibraries, &g_embedFiles, &g_preloadFiles })
         l->erase(std::remove_if(l->begin(), l->end(), [&](const CSourceRef& e) { return unreached(e.owner); }), l->end());
@@ -11247,6 +11366,8 @@ static const struct { const char* key; const char* since; } kManifestKeySince[] 
     { "select.value.assets", "0.9.1017" }, { "select.TARGET.assets", "0.9.1017" },
     // …and the flags a flag turns on (KR-384).
     { "flags.implies", "0.9.1088" },
+    // …and a target the program adopts from a dependency (KR-463).
+    { "select.TARGET.from", "0.9.1094" },
 };
 
 // Does the `kama` range `req` exclude every compiler older than each key in `keys` that the table lists? The
@@ -18748,6 +18869,14 @@ static int kamaMain(int argc, char** argv)
                     g_target.name.c_str(), g_target.triple().c_str(), g_target.name.c_str());
             toolchainRefusal = text;
         }
+        // The Xbox's toolchain, its system libraries and its packaging are its platform package's (KR-463 decision 1), which
+        // the program adopts by name. Any other route, a `--cc` or a target of the program's own, builds a desktop program
+        // under the console's name. `kama check` and `transpile` need no toolchain, and still answer.
+        if (g_target.os == "xbox" && g_target.from.empty())
+            toolchainRefusal = "kama: cannot build for " + g_target.triple() + " — the Xbox is built by its platform package's "
+                               "toolchain. Adopt its target by the name the package gives it:\n"
+                               "      \"select\": { \"TARGET\": { \"<NAME>\": { \"from\": \"<the package>\" } } }\n"
+                               "      and build with --target <NAME>.\n";
 
         // (4) Our triple is already Zig's 3-part <arch>-<os>-<abi> form (chosen in part for this), so it
         // passes straight through to either driver. zig untold builds for the machine it runs on, its CPU included,

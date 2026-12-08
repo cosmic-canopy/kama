@@ -1,0 +1,1 @@
+the target `XBOX` adopts `gdk`'s, and `gdk` is not one of this project's `dependencies`

@@ -55,13 +55,20 @@ if ! clang --target=x86_64-windows-msvc -Xmicrosoft-visualc-tools-root "$(cygpat
     exit 1
 fi
 
-# 2. A console program, run here.
-mkdir -p "$tmp/p/src"
+# 2. A console program, run here. Its target is a platform package's, which it adopts (decision B): this stub names the
+#    partition, and desktop's import libraries so the program runs on this host.
+mkdir -p "$tmp/p/src" "$tmp/plat/src"
+cat > "$tmp/plat/kama.json" <<'EOF'
+{ "name": "plat", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } },
+  "select": { "TARGET": { "XBOX": { "triple": "x86_64-xbox-msvc", "cflags": ["-DWINAPI_FAMILY=WINAPI_FAMILY_GAMES"],
+                                    "link": ["ws2_32", "iphlpapi", "bcrypt", "shell32", "advapi32"] } } } }
+EOF
+printf 'export { plat };\nfn int32 plat() { return 1; }\n' > "$tmp/plat/src/plat.kama"
 cat > "$tmp/p/kama.json" <<'EOF'
 { "name": "games", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
   "modules": { ".": { "visibility": "internal" } },
-  "select": { "TARGET": { "XBOX": { "triple": "x86_64-xbox-msvc", "cflags": ["-DWINAPI_FAMILY=WINAPI_FAMILY_GAMES"],
-                                    "link": ["ws2_32", "iphlpapi", "bcrypt", "shell32", "advapi32"] } } } }
+  "dependencies": { "plat": { "path": "../plat" } },
+  "select": { "TARGET": { "XBOX": { "from": "plat" } } } }
 EOF
 cat > "$tmp/p/src/main.kama" <<'EOF'
 // Each check returns its own status, so a failure names itself.
@@ -95,6 +102,9 @@ unsafe fn uint8 run() {
 
 fn uint8 main() { return run(); }
 EOF
+if ! "$KAMA" pkg install "$tmp/p/kama.json" > "$tmp/install.log" 2>&1; then
+    echo "check-win32-games: FAIL — the stub platform package did not install:" >&2; sed 's/^/    /' "$tmp/install.log" >&2; exit 1
+fi
 if ! "$KAMA" build --target XBOX "$tmp/p/kama.json" -o "$tmp/p/games.exe" > "$tmp/build.log" 2>&1; then
     if grep -q "no Visual Studio" "$tmp/build.log"; then echo "check-win32-games: skipped (kama found no Visual Studio)"; exit 0; fi
     echo "check-win32-games: FAIL — a program for x86_64-xbox-msvc did not build under the Games partition:" >&2
