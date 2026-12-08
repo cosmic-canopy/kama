@@ -1479,7 +1479,7 @@ What a dependency **cannot** do is redefine your build:
 
 | it contributes | it does not |
 |---|---|
-| `cflags`, `cxxflags`, `objcflags`, `ldflags`, `link`, `csources`, `cincludes`, `jsLibraries`, `emSettings`, `embedFiles`, `preloadFiles` | `cc`, `cxx`, `ar`, `sysroot`, `runtime`, `subsystem`, `triple` — your toolchain, your call, unless you [adopt its target](#a-packages-target-adopted--from) |
+| `cflags`, `cxxflags`, `objcflags`, `ldflags`, `link`, `csources`, `cincludes`, `jsLibraries`, `emSettings`, `embedFiles`, `preloadFiles` | `cc`, `cxx`, `ar`, `sysroot`, `runtime`, `subsystem`, `triple`, `platformInclude` — your toolchain, your call, unless you [adopt its target](#a-packages-target-adopted--from) |
 | | `shellFile` — the page your program runs in |
 | `reproducible-float` — its own arithmetic and math are what your program runs | `no-heap` — it changes what compiles, program-wide |
 | | `webgpu` — it selects an SDK, and could make your build demand a download |
@@ -1529,8 +1529,39 @@ the toolchain with the project that is built too.
   may read `$env{NAME}`, as Microsoft's own MSBuild props and CMake toolchains read `GameDKCoreLatest`:
   `"cflags": ["-I$env{GameDKCoreLatest}windows/include"]`. Only the target being built is expanded, in its own entry
   and in the flags a dependency's entry of its name contributes, and a reference to a variable that is unset or empty is
-  refused, naming it and the entry that reads it: a path that expands to nothing
-  would read the wrong directory without a word.
+  refused, naming it and the entry that reads it: a path that expands to nothing would read the wrong directory without
+  a word.
+
+### A platform's runtime hooks — `platformInclude`
+
+A platform kama has no arm for — a console — replaces a few of the runtime's seams in its own C, the way Mbed TLS takes
+an `_ALT` implementation or Godot a platform folder. A target names the folder holding the port's `kama_platform.h`:
+
+```json
+"select": { "TARGET": { "XBOX": { "triple": "x86_64-xbox-msvc", "platformInclude": "platform" } } }
+```
+
+The folder is relative to the manifest that declares the target (in a package, the package's own; a target you adopt
+brings it along), and must hold a `kama_platform.h`, or the build is refused naming both. <!-- xfail: platform_include_no_header -->
+Every unit kama compiles, the package's own C among them, gets the folder on `-I` and `-DKAMA_PLATFORM_HEADER`, and
+`kama_runtime.h` reads the header before anything else. For each seam it replaces, the header defines a macro, and kama
+then declares that seam's function instead of defining it; the package's `csources` define it, with C linkage:
+
+| the header defines | the package defines | kama's own arm |
+|---|---|---|
+| `KAMA_PLATFORM_RUN` | `int kama_platform_run(int argc, char** argv, int (*program)(int, char**))` | `return program(argc, argv);` |
+| `KAMA_PLATFORM_PROGRAM_PATH` | `int kama_program_path(kama_string* out)` — 1 with an owned path, or 0 | the OS's query (`programPath()`) |
+
+- **The run** is the process's start and exit. The generated `main` stashes argv and hands everything else, kama's own
+  start-up and the program, to it, then returns what it returns. A platform whose runtime must start before any code
+  and stop after it wraps the call, as SDL's `SDL_RunApp` wraps `main` on the GDK with `XGameRuntimeInitialize` and
+  `XGameRuntimeUninitialize`. A program that ends through `std::process::exit` leaves through the C runtime instead, so
+  a platform that must stop there registers that with `atexit`.
+- **A seam's C can be C++.** The GDK's runtime headers are C++, so its glue is a `.cpp` defining the run
+  `extern "C"`. A C file that needs kama's types (`kama_string` for the path) includes `kama_runtime.h`, which it
+  finds on the same `-I` path.
+- **Seams join as a port needs them.** These two are the first. Elsewhere the runtime takes the arm of the family the
+  triple derives (`WIN32` for the Xbox), and a seam is added when a port's owner reports a call that arm cannot make.
 
 ### 2. You have clang and a sysroot
 

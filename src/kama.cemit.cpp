@@ -42530,6 +42530,8 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
         // since mingw's GNU ld drops it (measured). rustc keeps `.debug_gdb_scripts` the same way.
         // Not on wasm, which no debugger session reads, and not in an Android app, a library the OS loads.
         const std::string mark = "\\377kama build:" + cEscapeStringBody(_compilerVersion);
+        // The program, kama's own start-up included, is a function the platform's run wraps (KR-463 decision C,
+        // `kama_platform_run` in kama_runtime.h): a console's runtime starts before any of it and stops after.
         *_out << "#include \"kama_android_app.h\"\n"
              << "#else\n"
              << "#if !defined(__wasm__)\n"
@@ -42540,14 +42542,11 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
              << "#endif\n"
              << "const char kama__build_mark[(sizeof(\"" << mark << "\") + 15) / 16 * 16] = \"" << mark << "\";\n"
              << "#endif\n"
-             << "int main(int argc, char** argv) {\n"
-             << "#if !defined(__wasm__)\n"
-             << "    (void)*(volatile const char*)kama__build_mark;\n"
-             << "#endif\n"
-             << "    kama_args_init(argc, argv);\n";
+             << "static int kama__program(int argc, char** argv) {\n"
+             << "    (void)argc; (void)argv;\n";
         if (externsHeader("kama_pool.h")) *_out << "    kama__pool_before_main();\n";
-        // std::log's `--log` runtime flag: bridge it into the process-global KAMA_LOG env here (main is the one
-        // place argv is valid — it is a module-scoped static, not visible to the std::log TU). Only when the
+        // std::log's `--log` runtime flag: bridge it into the process-global KAMA_LOG env here (main's argv, handed on to
+        // this, is the one place it is valid — it is a module-scoped static, not visible to the std::log TU). Only when the
         // program imports std::log (`extern "kama_log.h";`), so non-logging programs stay untouched.
         if (externsHeader("kama_log.h")) {
             *_out << "    kama_log_init_args(argc, argv);\n";
@@ -42558,6 +42557,13 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
         // kama__exit_status (kama_runtime.h) is the status, but for an iOS app under `kama run`, which reads it back from the
         // file the program leaves (KR-281 decision 10c).
         *_out << "    return kama__exit_status((int)kama_main());\n"
+             << "}\n"
+             << "int main(int argc, char** argv) {\n"
+             << "#if !defined(__wasm__)\n"
+             << "    (void)*(volatile const char*)kama__build_mark;\n"
+             << "#endif\n"
+             << "    kama_args_init(argc, argv);\n"
+             << "    return kama_platform_run(argc, argv, kama__program);\n"
              << "}\n"
              << "#endif\n\n";
     }

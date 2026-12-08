@@ -2964,6 +2964,9 @@ struct TargetSpec {
     // The dependency whose target of this name the program adopts (KR-463 decision B), as the program names it, and the
     // package that is: `"XBOX": { "from": "gdk" }` makes the package's `XBOX` entry the program's, toolchain and all.
     std::string from, fromPackage;
+    // The folder holding the platform port's `kama_platform.h` (KR-463 decision C), as written, and then resolved
+    // against the manifest that declares the target: the program's, or the package's it is adopted from.
+    std::string platformInclude;
     std::string triple() const { return arch + "-" + os + osVersion + "-" + abi; }
     bool hosted()      const { return os != "none"; }         // has an OS and a libc
     bool isWasm()      const { return arch == "wasm32" || arch == "wasm64"; }
@@ -3358,6 +3361,7 @@ static bool resolveTarget(const std::string& selRaw,
         out.objcflags.insert(out.objcflags.end(), u.objcflags.begin(), u.objcflags.end());
         if (!u.cxx.empty()) out.cxx = u.cxx;
         out.from = u.from; out.fromPackage = u.fromPackage;
+        if (!u.platformInclude.empty()) out.platformInclude = u.platformInclude;
         if (u.linkSet)   { out.link   = u.link;   out.linkSet   = true; }   // replace, per the note in the reader
         if (u.webgpuSet) { out.webgpu = u.webgpu; out.webgpuSet = true; }
         if (u.noHeapSet) { out.noHeap = u.noHeap; out.noHeapSet = true; }
@@ -5246,6 +5250,11 @@ struct ManifestReader {
                 else if (k == "assets") {   // as on any select value (KR-432)
                     if (!str(t.assets) || !validRelPath(t.assets, "assets")) return false;
                     if (topKeysOut) topKeysOut->insert("select.TARGET.assets");
+                }
+                // A platform port's runtime hooks (KR-463 decision C): the folder holding its `kama_platform.h`.
+                else if (k == "platformInclude") {
+                    if (!str(t.platformInclude) || !validRelPath(t.platformInclude, "platformInclude")) return false;
+                    if (topKeysOut) topKeysOut->insert("select.TARGET.platformInclude");
                 }
                 else if (k == "emSettings") {
                     if (!emSettingsObject(t.emSettings)) return false;
@@ -7797,6 +7806,27 @@ static bool joinDependencyFlags(const BuildConfigRequest& req, std::set<std::str
     return true;
 }
 
+// A target's `platformInclude` (KR-463 decision C), resolved against the manifest that declares it, as `cincludes` is, and
+// refused when the folder holds no `kama_platform.h`: the C compiler would otherwise say so on every unit, naming nothing
+// kama.json says.
+static bool resolvePlatformInclude(TargetSpec& t, const std::string& name, const std::string& manifestPath, std::string& err)
+{
+    if (t.platformInclude.empty()) return true;
+    t.platformInclude = joinPathLexical(dirName(manifestPath), t.platformInclude);
+    if (fileExists(t.platformInclude + "/kama_platform.h")) return true;
+    err = "the target `" + name + "` names the `platformInclude` folder '" + t.platformInclude + "', which holds no "
+          "kama_platform.h (" + manifestPath + ")";
+    return false;
+}
+
+// ...each of a manifest's own targets; an adopted one was resolved against its package (adoptTargets).
+static bool resolvePlatformIncludes(const std::string& manifestPath, std::map<std::string, TargetSpec>& targets, std::string& err)
+{
+    for (auto& kv : targets)
+        if (kv.second.from.empty() && !resolvePlatformInclude(kv.second, kv.first, manifestPath, err)) return false;
+    return true;
+}
+
 // A program's target adopted from a dependency (KR-463 decision B): `"XBOX": { "from": "gdk" }` makes the package's own
 // `XBOX` entry the program's, its triple, toolchain and flags, as if the program had declared it. Choosing a toolchain stays
 // the program's act, where Bazel, Cargo, CMake, SwiftPM and Go all leave it: no package sets one by being a dependency.
@@ -7846,6 +7876,7 @@ static bool adoptTargets(const std::string& manifest, std::map<std::string, Targ
             err = what + ", which names files to ship (" + pkgManifest + ") — the files a build ships are the program's own";
             return false;
         }
+        if (!resolvePlatformInclude(a, kv.first, pkgManifest, err)) return false;
         a.name = kv.first; a.from = t.from; a.fromPackage = pkg;
         // Its gated entries are judged by the package that wrote them, as its other lists are.
         for (auto* l : { &a.cflags, &a.ldflags, &a.cxxflags, &a.objcflags }) for (FlagArg& f : *l) f.owner = pkg;
@@ -7982,7 +8013,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
         if (!loadManifestFlags(manifest, declared, defaults, err, &implies)) { err = manifest + ": " + err; return false; }
         if (!reservedFlagCheck(manifest, declared, err)) return false;
         if (!loadManifestTargets(manifest, g_manifestTargets, g_selectGroups, err, &dfltTarget)
-            || !adoptTargets(manifest, g_manifestTargets, err)) {
+            || !adoptTargets(manifest, g_manifestTargets, err) || !resolvePlatformIncludes(manifest, g_manifestTargets, err)) {
             err = manifest + ": " + err;
             return false;
         }
@@ -8017,7 +8048,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
             std::map<std::string, SelectGroup> lgroups;
             std::string ldfltTarget;
             if (!loadManifestTargets(localManifest, ltargets, lgroups, err, &ldfltTarget)
-                || !adoptTargets(manifest, ltargets, err)) {
+                || !adoptTargets(manifest, ltargets, err) || !resolvePlatformIncludes(localManifest, ltargets, err)) {
                 err = localManifest + ": " + err;
                 return false;
             }
@@ -8051,6 +8082,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
                 if (!l.preloadFiles.empty()) t.preloadFiles = l.preloadFiles;
                 if (!l.shellFile.empty())    t.shellFile    = l.shellFile;
                 if (!l.assets.empty())       t.assets       = l.assets;
+                if (!l.platformInclude.empty()) t.platformInclude = l.platformInclude;
                 overlayEmSettings(t.emSettings, l.emSettings);
             }
             for (auto& kv : lgroups) {                                            // local extends/wins
@@ -11368,6 +11400,8 @@ static const struct { const char* key; const char* since; } kManifestKeySince[] 
     { "flags.implies", "0.9.1088" },
     // …and a target the program adopts from a dependency (KR-463).
     { "select.TARGET.from", "0.9.1094" },
+    // …and the folder of a platform port's `kama_platform.h` (KR-463).
+    { "select.TARGET.platformInclude", "0.9.1095" },
 };
 
 // Does the `kama` range `req` exclude every compiler older than each key in `keys` that the table lists? The
@@ -19474,6 +19508,10 @@ static int kamaMain(int argc, char** argv)
         // package's own header folder first (spliced in at `quotePos` for that package's C alone, see
         // `prefixFor`), then the project's folders, then the `csources` folders, so a first-party header still
         // shadows a dependency's.
+        // A platform port's hooks (KR-463 decision C): its `kama_platform.h`, which kama_runtime.h reads first under the
+        // macro, on every unit kama compiles, the package's own C among them.
+        if (!g_target.platformInclude.empty())
+            cmd << "-I\"" << g_target.platformInclude << "\" -DKAMA_PLATFORM_HEADER ";
         cmd << "-I\"" << runtimeDir << "\" ";
         const size_t quotePos = (size_t)cmd.tellp();
         cmd << "-iquote \"" << dirName(absolutePath(input)) << "\" -iquote . ";

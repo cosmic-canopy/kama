@@ -1402,6 +1402,7 @@ pin_operand_not_this	pin_operand_not_this.kama:7:0
 pin_twice	pin_twice.kama:3:0
 pkg_undeclared_import	-
 place_store_bare	place_store_bare.kama:6:4
+platform_include_no_header	-
 poly_edge_nongenerate	poly_edge_nongenerate.kama:25:0 poly_edge_nongenerate.kama:33:4
 prim_ctor_bare	prim_ctor_bare.kama:8:21
 prim_ctor_bare_user	prim_ctor_bare_user.kama:8:14

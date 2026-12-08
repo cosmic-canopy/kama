@@ -1,0 +1,3 @@
+// KR-463 decision C: a target's `platformInclude` names the folder holding the platform port's kama_platform.h. One
+// that holds none is refused by kama, naming the target and the folder, rather than by the C compiler on every unit.
+fn uint8 main() { return 0; }

@@ -5044,6 +5044,24 @@ is an in-tree stub package, and the PC GDK package lives in its own repository.
   `tests/xfail/target_adopt_not_a_dependency` and `target_adopt_own_key`. check-win32-games and check-layout-model now
   reach the Xbox through an adopted stub package.
 
+**C, built in `0.9.1095`.** The ruling (`KAMA_PLATFORM_HEADER`, `#ifndef KAMA_PLATFORM_<SEAM>`, the first two seams), and
+the choices made inside it while building:
+- *The key is a target's `platformInclude`*, a folder relative to the manifest declaring the target, as `cincludes` is,
+  refused when it holds no `kama_platform.h`. A dependency's entry of the same name contributes none, as it contributes
+  no toolchain: the folder reaches a build only in the target being built, declared or adopted.
+- *A seam is a declaration in kama and a definition in the package's C.* The header comes before kama's types exist, so
+  it carries the macros alone; where kama defines a seam's function, the macro turns that into a declaration, and the
+  package's `csources` define it with C linkage. A C file that needs `kama_string` includes `kama_runtime.h`; the GDK's
+  glue is C++ (P1), so the guard defines the run in a `.cpp`.
+- *Start and exit are one seam, the run*, SDL3's `SDL_RunApp` shape on the GDK (initialize, run `main`, uninitialize,
+  return its status). The generated `main` stashes argv and calls `kama_platform_run(argc, argv, kama__program)`;
+  `kama__program` holds the pool's start, std::log's flags and `kama_main`. Kama's own arm is
+  `return program(argc, argv);`, which a release build inlines, and a debug stack shows two more frames under `main`.
+  An exit through `exit` passes the wrapper by, so a platform that must stop there uses `atexit`.
+- *Proof:* `tools/check-platform-hooks.sh` (every host: a stub package adopted as `HOST`, its run in C++ returning the
+  program's status plus 40 and its `programPath` saying the run had started; the same program without it answers its
+  own; a folder with no header refused in an adopted target) and `tests/xfail/platform_include_no_header`.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)

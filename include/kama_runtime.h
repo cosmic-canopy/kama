@@ -26,6 +26,15 @@
 #  define _DEFAULT_SOURCE 1
 #endif
 
+// A platform port's hooks (KR-463 decision C; docs/targets.md *A platform's runtime hooks*). A target that names a
+// `platformInclude` folder is built with it on `-I` and `-DKAMA_PLATFORM_HEADER`, and its `kama_platform.h` is read here,
+// ahead of everything kama declares. It defines `KAMA_PLATFORM_<SEAM>` for each seam the platform replaces; kama then
+// declares that seam's function instead of defining it, and the platform package's C defines it, with C linkage. Mbed
+// TLS's `_ALT` macros and Godot's per-platform headers have the shape.
+#if defined(KAMA_PLATFORM_HEADER)
+#include <kama_platform.h>
+#endif
+
 #include <stdint.h>    // int32_t … (types only — no callable C functions)
 #include <stdbool.h>   // bool       (type only)
 #include <stddef.h>    // size_t, ptrdiff_t, NULL (types only) — ptrdiff_t IS kama's `isize`, so this is
@@ -2940,6 +2949,16 @@ static inline int kama__exit_status(int code) {
 #else
 #define kama__exit_status(code) (code)
 #endif
+// The process's run, the platform seam `KAMA_PLATFORM_RUN`: the generated `main` stashes argv and hands everything
+// else, kama's own start-up and the program, to this, and returns what it returns. A platform whose runtime must start
+// before any code and stop after it (the GDK's `XGameRuntimeInitialize`) wraps the call, as SDL's `SDL_RunApp` does on
+// the GDK. A program that ends through `exit` (`std::process::exit`) leaves through the C runtime, past the wrapper's
+// return; a platform that must stop there registers it with `atexit`.
+#if defined(KAMA_PLATFORM_RUN)
+int kama_platform_run(int argc, char** argv, int (*program)(int argc, char** argv));
+#else
+static inline int kama_platform_run(int argc, char** argv, int (*program)(int argc, char** argv)) { return program(argc, argv); }
+#endif
 static inline int  kama_args_count(void) { kama__argv_ensure(); return kama_argc > 1 ? kama_argc - 1 : 0; }   // drop argv[0]
 // The i-th user arg (0-based over argv[1..argc)) as a FRESH owned kama_string; out-of-range -> "".
 static inline kama_string kama_args_at(int i) {
@@ -2976,9 +2995,13 @@ static inline int kama_program_name(kama_string* out) {
 // The OS-RESOLVED absolute path to the running executable (NOT argv[0] — that is unreliable: a PATH launch
 // passes a bare name and a caller can spoof it). Reliable on the hosted desktop/server platforms; returns 0
 // (-> None in kama) where there is no such notion or no portable query — wasm (runs in a JS/browser host),
-// bare metal (the embedded stub below), and any platform without a branch here (e.g. a console port adds its
-// own). Models the driver's selfExePath (kama.driver.cpp): _get_pgmptr / readlink /proc/self/exe /
-// _NSGetExecutablePath, each declared at block scope so no platform header leaks.
+// bare metal (the embedded stub below), and any platform without a branch here. Models the driver's selfExePath
+// (kama.driver.cpp): _get_pgmptr / readlink /proc/self/exe / _NSGetExecutablePath, each declared at block scope so no
+// platform header leaks. A platform port answers it itself through the seam `KAMA_PLATFORM_PROGRAM_PATH`: 1 with an
+// owned string in `*out`, or 0 with `*out` empty.
+#if defined(KAMA_PLATFORM_PROGRAM_PATH)
+int kama_program_path(kama_string* out);
+#else
 #if defined(_WIN32)
 struct HINSTANCE__;   // HMODULE's pointee — the tag <windows.h> defines, so a later include agrees with the declaration below
 #endif
@@ -3017,6 +3040,7 @@ static inline int kama_program_path(kama_string* out) {
     (void)out; *out = kama_string_lit("", 0); return 0;   // no portable query on this platform
 #endif
 }
+#endif // KAMA_PLATFORM_PROGRAM_PATH
 // Look up env var `name` (a NUL-terminated C string). Writes an OWNED copy to *out and returns 1 if set,
 // else leaves *out = "" and returns 0.
 static inline int kama_env_lookup(const char* name, kama_string* out) {

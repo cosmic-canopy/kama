@@ -1,0 +1,9 @@
+{
+  "name": "platnohdr",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/app.kama",
+  "source": "src",
+  "modules": { ".": { "visibility": "internal" } },
+  "select": { "TARGET": { "PORT": { "triple": "x86_64-linux-gnu", "platformInclude": "port" } } }
+}
