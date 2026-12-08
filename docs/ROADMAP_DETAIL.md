@@ -4629,39 +4629,6 @@ Two mechanisms are known:
 Owed: a brief (what SwiftPM, Xcode, Bazel's `rules_swift` and `swift-rs` do; which headers a package states; one
 package's Swift module against another's), then the ruling.
 
-<a id="s5-zig-native-cpu"></a>
-
-### A bundled install's host build is tuned for the machine that built it (KR-466)
-
-**Found 2026-12-03 fixing the macOS `minos` stamp, measured on the Mac.** A bundled install (`kama-<os>-bundled`, release.yml) ships `zig cc` as
-its host compiler, and kama hands a C compiler `-target` only when the build crosses. zig with no target builds for the
-machine it runs on, its CPU included: on an M4, `zig cc -dM -E` defines 33 `__ARM_FEATURE_*` macros (BF16, FRINT, BTI, …),
-against 24 for `-target aarch64-macos.12.0-none` and 26 for Apple's clang, which builds for every Apple Silicon Mac. A
-binary built that way may use an instruction an older CPU of the same arch lacks, and dies there with SIGILL. On macOS,
-`0.9.1059` hands zig the macOS triple with its minimum on every build, so the CPU is the triple's baseline.
-
-**Windows, measured and fixed `0.9.1064` (2026-12-04, the Windows box: Ryzen AI 9 465, a Zen 5).** The release's own
-`zig-x86_64-windows-0.16.0.zip` (sha256 matching ziglang.org's index) was laid out as a bundled install around a kama
-built at `0.9.1062`, and a loop over a `DynamicArray<int32>` built with `--release`:
-
-| | untold (`0.9.1062`) | `-target x86_64-windows-gnu` (`0.9.1064`) |
-|---|---|---|
-| `zig cc -dM -E`: macros, and ISA extensions past the baseline | 482; 25, the whole AVX-512 family, AVX2, BMI2, SHA, VAES, GFNI | 425; none |
-| `_WIN32_WINNT`, `__MSVCRT_VERSION__` | `0x0a00`, `0xE00` (the UCRT) | the same |
-| the probe's instructions on `zmm` / `ymm` registers | 142 / 6 | 0 / 0 |
-| its imports | `KERNEL32` + UCRT | the same |
-
-So the binary needed AVX-512, which most x86-64 CPUs lack, and the triple changes nothing else: Windows has no libc floor
-to move, and msys2's clang already builds for the baseline. `0.9.1064` hands zig the triple on a Windows host's own
-build, beside macOS's; check-target §8 asserts it on a Windows host.
-
-**Linux is not yet measured,** and takes the same path. A Linux host's zig untold also links the host's own
-glibc version; handed `-target x86_64-linux-gnu` it links zig's default glibc instead, so the fix there changes the
-binary's glibc floor too, which is why it was not folded into `0.9.1059`. The candidates: the host triple with an explicit
-baseline CPU (`-mcpu=baseline`), or the triple with the host's glibc version spelled in it (`x86_64-linux-gnu.2.39`).
-Measure both in the container: the feature macros, `objdump` for an instruction past the baseline, and the glibc symbol
-versions the binary needs.
-
 <a id="s5-watchos"></a>
 
 ### A watchOS target (KR-453)

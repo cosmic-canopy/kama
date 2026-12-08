@@ -1801,6 +1801,10 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
   running macOS's major version (`26.0`), which is Apple's clang's own default. zig reads no such variable, so kama hands
   it the version in its triple, on the host's arch too. `--cc "zig cc"` picks zig. `tools/check-macos-minos.sh` holds
   every route to it.
+- **Linux, the host's own build**: a bundled install's zig is handed `-mcpu=baseline`, so the program runs on any CPU of
+  its arch, where untold zig builds for the machine it runs on. It gets no triple: given one, zig searches none of the
+  host's library paths, so a system library such as `-lcrypt` would stop linking, and the program would no longer link
+  against the host's glibc. Everything but the CPU stays as the host's compiler would have it.
 - **→ Windows**: the runtime links statically, so the `.exe` is distributable as-is — see
   [Runtime linkage](#runtime-linkage). `WINDOWS` targets the **mingw-w64** ABI (`-gnu`), which zig covers.
   A bundled install's zig is handed that triple on the host's own build too, so the `.exe` runs on any CPU of its arch:

@@ -532,13 +532,20 @@ if ! printf '%s' "$zigline" | grep -qF -- "-target $CROSS_WINDOWS"; then
 fi
 # A same-host zig build is handed its triple on macOS and Windows: untold, zig tunes for the machine it runs on (on a
 # Zen 5, AVX-512), and on a Mac it also stamps the running macOS, since it reads no MACOSX_DEPLOYMENT_TARGET (KR-455,
-# check-macos-minos.sh). Linux is left alone until its half of KR-466, where the triple also moves the glibc floor.
+# check-macos-minos.sh). Linux is handed the baseline CPU alone (KR-466): a triple would put zig in cross mode, which
+# searches none of the host's library paths, so a system library would stop linking.
 hostline=$(tryline zighost build "$FIXTURE" --cc "echo zig cc" -o "$tmp/z2")
 case "$(uname -s)" in
     Darwin) hostwant="-target [a-z0-9_]+-macos\.[0-9.]+-none( |$)"; hostwhat="the macOS it stamps (<arch>-macos.<version>-none)" ;;
     MINGW*|MSYS*|CYGWIN*) hostwant="-target [a-z0-9_]+-windows-gnu( |$)"; hostwhat="its triple (<arch>-windows-gnu), so it builds for the baseline CPU" ;;
+    Linux) hostwant="^zig cc -mcpu=baseline( |$)"; hostwhat="-mcpu=baseline, so it builds for the baseline CPU" ;;
     *) hostwant= ;;
 esac
+if [ "$(uname -s)" = Linux ] && printf '%s' "$hostline" | grep -qF -- "-target "; then
+    echo "check-target: FAIL — a same-host zig build on Linux was handed -target, which leaves the host's library paths" >&2
+    why zighost
+    exit 1
+fi
 if [ -n "$hostwant" ]; then
     if ! printf '%s' "$hostline" | grep -qE -- "$hostwant"; then
         echo "check-target: FAIL — a same-host zig build was not handed $hostwhat" >&2

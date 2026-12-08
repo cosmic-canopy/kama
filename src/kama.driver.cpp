@@ -18737,10 +18737,17 @@ static int kamaMain(int argc, char** argv)
         //   * Windows: untold, on a Zen 5 it defines the whole AVX-512 family and a loop came out in `zmm` registers,
         //     which no CPU without AVX-512 runs; the triple changes nothing else (`_WIN32_WINNT` and the UCRT are the
         //     same), as msys2's clang builds for the baseline already.
-        //   * Linux is not handed it yet: there the triple also moves the glibc floor (KR-466).
+        //   * Linux is handed the baseline CPU alone, `-mcpu=baseline` (KR-466). A triple there would put zig in cross mode:
+        //     it then searches none of the host's library paths, so `-lcrypt` from /usr/lib/<arch>-linux-gnu stops
+        //     linking even with the host's glibc spelled in it (`aarch64-linux-gnu.2.39`), and without one it also lowers
+        //     the glibc zig links against to its default. Measured 2026-12-06 with zig 0.16.0 in the Linux container:
+        //     `-mcpu=baseline` keeps the host's paths and its glibc versions, and sets the CPU zig names `generic` on
+        //     aarch64, `x86-64` on x86-64, `generic-rv64` on riscv64.
         std::string crossFlags;   // appended right after the compiler name
         if ((crossing || ((g_target.isMacOS() || g_target.isWindows()) && isZig(compiler))) && takesTargetFlag(compiler))
             crossFlags = " -target " + g_target.ccTriple(isZig(compiler), g_target.isMacOS() ? macosMinimum() : std::string());
+        else if (!crossing && g_target.os == "linux" && isZig(compiler))
+            crossFlags = " -mcpu=baseline";
         if (!iosSdk.empty()) crossFlags += " -isysroot \"" + iosSdk + "\"";
         if (!msvcTools.empty()) crossFlags += " -Xmicrosoft-visualc-tools-root \"" + msvcTools + "\"";
 
