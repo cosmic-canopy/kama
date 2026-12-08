@@ -6524,10 +6524,15 @@ identity. A package that splits its own storage (a matrix by rows, a grid by til
 but the compiler cannot tell its halves apart, so they never go to two children. Rust lets any crate do it: `split_at_mut` is an `unsafe`
 body behind a safe signature, and `ndarray`'s `split_at` of a mutable view is written the same way outside std (recalled, not re-read).
 
-**Verdict: scheduled,** after decision 17's views, with std's two types the first to carry it. It is a surface item and an `unsafe` claim,
-so its spelling is briefed for a ruling first: which declaration carries the claim (the enum, as S4 has it, or the method that makes it);
-how its `unsafe` is written and found (`kama query` should list every such claim, as it lists `unsafe fn`); and whether a variant of
-more than two views, or a fixed array of them, is covered (an N-way split, where std's answer today is `parallel_for`'s chunks).
+**Verdict: scheduled,** after decision 17's views, with std's two types the first to carry it; its spelling was briefed for a ruling
+first (below).
+
+**Ruled 2026-12-07, every decision as the revised brief recommends:** D1(a) `@disjoint` on the enum, its construction checked pairwise
+when it runs and trapping at that line, no `unsafe`; D2(a) any call whose `this` and `ref` arguments are places, matched directly, and
+any parameter of a `@disjoint` enum; D3(a) every `View` payload of a variant pairwise, and `@disjoint` on an enum that claims nothing
+refused; D4(a) std's `ViewHalves` checked as a package's is, `splitAt` unchanged, `ConstViewHalves` carrying nothing, the by-name test
+gone (the maintainer asked whether this is kama's own std and needs no package: it is, `lib/std/collections/view.kama` and the
+compiler, and it is Rust's answer, whose std splits with nothing a crate lacks); D5 dissolved with D1(a). Next: the build, below.
 
 **Briefed 2026-12-07 on `0.9.1091`, for rulings; revised the same day** after the maintainer asked, of the first draft, what the
 problem is, what the prior art is and whether its recommendation was the production answer. It was not: the first draft trusted an
