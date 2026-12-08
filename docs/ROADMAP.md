@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-485**
+**Next id: KR-486**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -46,6 +46,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | id | defect | size | detail |
 |---|---|---|---|
 | KR-484 | *Claimed: Mac, 2026-12-07.* **`std::app::runner`'s `input` answers `NoRunner` to a `main` running in a worker** — a program that spawns is built threaded, so under `kama run --target WASM` its `main` runs on a worker (`PROXY_TO_PTHREAD`), where `input(steps:)` answers `Err(NoRunner)` at once though the runner is listening; the same program with `main` on the page has its step made (reproduced `0.9.1091`, Firefox 160). The glue asks `Module['kamaRunner']`, which `kama run`'s pre-js sets on the page alone, and none of its calls is proxied to the page | S | [§10](ROADMAP_DETAIL.md#s10-runner-worker) |
+| KR-485 | **CI's Windows test step dies with exit 3840 and no failure** — twice the step's own msys2 bash ended on a SIGTERM partway through the single-file fixtures (CI #561 windows-x64 on `0.9.1074`, 17 min in; #571 windows-msvc on `0.9.1091`, 23 min in) while `run_tests.sh` beneath it ran on, so the leg reads red with every fixture passing so far. Both times 50–63 of the watchdog's `sleep 120`s were alive with their subshells gone. Who sends the TERM is not found | ? | [§10](ROADMAP_DETAIL.md#s10-ci-3840) |
 
 ## NOW — the next features, in build order
 

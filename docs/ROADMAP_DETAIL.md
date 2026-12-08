@@ -8729,6 +8729,47 @@ the page's, so `Done` would no longer mean the page has drawn.
 asking `input` in a debug and a release build on every browser the leg has. A mutant that drops the proxy from
 `begin` must fail it.
 
+<a id="s10-ci-3840"></a>
+
+### CI's Windows test step dies with exit 3840 (KR-485)
+
+**Filed 2026-12-08 from two CI logs** (the Windows box's `ci-watch` saves of jobs 146153624844 and 147143015664).
+
+| run | leg | compiler | step started | died | last phase | `sleep 120`s alive after |
+|---|---|---|---|---|---|---|
+| #561 | windows-x64, `./run_tests.sh` | `0.9.1074` | 16:20:45 | 16:37:48 | single-file fixtures, 5 min after the guards | 63 |
+| #571 | windows-msvc, `KAMA_MSVC=1 ./run_tests.sh` | `0.9.1091` | 02:02:26 | 02:25:50 | single-file fixtures (the guards are skipped there) | 53 |
+
+**What the logs show.**
+- The step ends with `Process completed with exit code 3840`, with no `FAIL` line and no summary before it.
+  3840 is `0x0F00`, which is how an msys2 process started by a native parent reports a death by signal 15.
+- The workflow's post-failure step lists the processes the job started that are still alive. In both runs the step's
+  `bash ./run_tests.sh` (12-06: pid 1984, whose parent 2944 is gone; 12-08: pid 7344, parent 6884 gone) and its
+  workers are still building fixtures. So the TERM reached the step's own shell, the one `msys2.CMD` started, and
+  not the harness.
+- 50–63 `sleep.exe 120` processes are alive, each started in the last 80–120 s before the death, each with a parent
+  that no longer exists. They are `watchdog_run`'s naps, orphaned when the trap that should kill them did not.
+
+**Not yet known.**
+- **Who sends the TERM.** Nothing in the harness, the guards or the fixtures signals a parent, a process group or
+  pid 0 (searched with `git grep`). Every shell `kill` names a pid taken from `$!`, and kama's own kill on Windows is
+  `TerminateProcess` on a handle with exit code 1. The step's shell was alive from the step's start, so a Windows pid
+  reused from a dead nap cannot be its pid. Whether msys2's pid table can still map a stale `$!` onto it is unmeasured.
+- **Whether the orphaned naps are the cause or a symptom.** `watchdog_run`'s comment names the race that orphans one:
+  a fast fixture's TERM lands between `sleep … &` and `nap=$!`. On a runner where a fork costs tens of
+  milliseconds, most fixtures in a minute losing it is plausible. Nothing yet ties an orphan to the step's death.
+- Neither death came from the runner. The log has no cancellation or time-limit line, and the job continued to its
+  post-failure steps.
+
+**What to find first.** The next death should name its sender:
+1. Have the step's shell trap TERM and print `ps -ef`, which gives msys2's pids beside the Windows ones, before
+   exiting.
+2. Have `watchdog_run` log every pid it kills to a file the post-failure step prints.
+
+Then decide between a fix in the watchdog (a nap that cannot outlive its subshell, as `timeout(1)` gives where the
+host has it) and a fix in how the step starts the harness. The fix's proof is a week of pushes with no 3840 on the
+Windows legs. A single green run proves nothing about a fault seen twice in three days.
+
 <a id="s10-device-input"></a>
 
 ### Trusted input on an Android device run (KR-397)
