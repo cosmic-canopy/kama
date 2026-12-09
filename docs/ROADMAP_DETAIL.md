@@ -5155,7 +5155,7 @@ with the chain that exceeds it, as `@noheap` reports a chain. A recursion leaves
 *no recursion*; this is that property with a number on it. It needs each function's frame size, which only the C
 compiler knows: clang's `-fstack-usage` writes it per function (`.su` files), and the call graph kama builds already
 holds the edges. Indirect calls (a `fnptr`, a contract slot) bound only by their targets' maximum, as `--no-heap` treats
-a contract slot. Unscoped: whether it is a property a program declares, a build report, or a target's default, wants
+a contract slot. Open for the design pass: whether it is a property a program declares, a build report, or a target's default, which wants
 KR-79's design pass first.
 
 **What others do.** GCC's `-fstack-usage` writes each function's frame, and `-fcallgraph-info=su` (GCC 10) writes the call
@@ -5169,6 +5169,15 @@ exceeds the stack it was given.
 overcounts it: safe, but pessimistic. Two more questions for the design pass: how an inlined frame is counted (GCC's
 call-graph file says, and clang has none), and that a bound belongs to a build, not to the source, since the sizes change
 with target and optimization level.
+
+**Asked to be scheduled, 2026-12-08, by the engine that reported it.** It now guards each frame at 64 KiB, a quarter of the
+256 KiB stack its web build pins, a size chosen for the developers who will build on it: four frames at the guard fill the
+stack where eight did at the old 32 KiB, and the computed bound is the check that lets a per-frame guard stay roomy.
+
+**Ruled 2026-12-08 (the maintainer): scheduled, in NOW directly after KR-3's step 4, on the Mac.** A brief comes first: KR-79's
+design pass settles the surface (a property a program declares, a build report, or a target's default; per function or per
+build; how a contract slot and a `fnptr` cross it), and this bound is the first property built on it. After step 4 because
+the bound counts each pool job, whose entry points the held `Job<R>` and `stack:` define.
 
 <a id="s5-math-float64"></a>
 
@@ -8747,6 +8756,30 @@ already prints it (`kama.query.cpp:610`), which is the two answers disagreeing.
 
 **Proof owed with the fix.** A check-query case over the three functions above, RED on `0.9.1096`; docs/agents.md's
 mode list gains `const`.
+
+<a id="s10-exported-main"></a>
+
+### Any `EXPORTED_FUNCTIONS` list stops a single-threaded wasm program's `main` (KR-488)
+
+**Reported 2026-12-08 by an audio library on kama, reproduced on `0.9.1100` with emsdk 7.0.4.** A library whose manifest says
+`"emSettings": { "EXPORTED_FUNCTIONS": ["_malloc"] }` (it must name its own entry points for a second build of itself, an
+AudioWorklet's instance) and a program depending on it whose `main` prints a line and returns 42: natively the line prints;
+`kama build --target WASM` passes on emcc's warning, *"`main` is defined in the input files, but `_main` is not in
+`EXPORTED_FUNCTIONS`. Add it to this list if you want `main` to run. [-Wunused-main]"*, reports `built`, and under node
+the program prints nothing and exits 0. It first looked like a hung browser.
+
+**Wider than reported:** the same list in the program's OWN manifest does the same (exit 0, nothing printed). A threaded
+build (`PROXY_TO_PTHREAD`, one `spawn`) still runs `main` and exits 42, under the same warning.
+
+**The cause, read:** emcc exports `_main` by default only while no `EXPORTED_FUNCTIONS` is given. `emSettings` lists are a
+union over the program's manifest and its dependencies' (docs/targets.md, *`jsLibraries` and `emSettings`*), merged at the
+link in `src/kama.driver.cpp` beside the settings kama adds itself, none of which is `_main`.
+
+**Recommended fix:** kama adds `_main` to the merged list whenever there is a list and the program has a `main`; it builds
+the program, so it knows. Not a refusal of the library's list: the library is right to name its own entry points, the
+consumer did nothing wrong, and a refusal would put a kama-internal C name into every library's manifest. Proof: a project
+fixture with a path dependency carrying the list, whose `main` returns 42, so the wasm leg fails on today's compiler; the
+threaded case read again for whether the warning goes too.
 
 <a id="s10-device-input"></a>
 
