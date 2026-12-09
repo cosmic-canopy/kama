@@ -1985,7 +1985,9 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
   whole fixture suite on `x86_64-windows-msvc` beside mingw's, and `./dev test msvc` runs it on a Windows host.
 - **→ wasm**: uses Emscripten (`emcc`), not zig — it emits an `.html` + `.js` + `.wasm` harness, and
   `$EMCC` or `--cc` overrides which `emcc`. `kama run` runs the page in a browser
-  ([§ `kama run` in a browser](#kama-run-in-a-browser)). Builds pass **`-msimd128`** (both debug and release, so the
+  ([§ `kama run` in a browser](#kama-run-in-a-browser)). The `.js` and `.html` end their lines in LF on every host
+  (kama passes emcc `--output-eol linux`), so one program built by one kama and one emcc is the same bytes on Windows
+  as elsewhere. Builds pass **`-msimd128`** (both debug and release, so the
   two tiers share one instruction set), which is what makes `std::math` vectorize here as it does on
   native — without it a `.wasm` holds no vector instruction at all. That sets the **runtime baseline**:
   wasm SIMD needs **node ≥ 16** or any current browser. It is the one place kama does not target the

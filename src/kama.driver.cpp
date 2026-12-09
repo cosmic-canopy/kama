@@ -20396,6 +20396,9 @@ static int kamaMain(int argc, char** argv)
             // download 27.4 KB to 20.7, for about 2 s of link. Closure renames every property name it cannot prove
             // external, so kama's own JS quotes the ones that cross a boundary (src/webrun/pre.js's report keys).
             if (release && g_target.closure != 0) link << "--closure=1 ";
+            // KR-490: emcc writes the .js and .html in the host's line ending unless told, so a Windows build's were CRLF
+            // and the same program differed by host. LF everywhere, as kama writes its own files.
+            link << "--output-eol linux ";
             for (const CSourceRef& f : g_embedFiles)   link << "--embed-file \"" << f.path << "\" ";
             if (packager.empty())
                 for (const CSourceRef& f : g_preloadFiles) link << "--preload-file \"" << f.path << "\" ";

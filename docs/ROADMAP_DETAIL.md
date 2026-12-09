@@ -8893,24 +8893,6 @@ backstop thread so a held core fails instead of hanging. POSIX check 37 (a 20 ms
 isolate) have the same shape with more margin. A long wait with few ticks is the runtime: find why the association
 failed.
 
-<a id="s10-web-eol"></a>
-
-### A web build's JS and page take their line endings from the host (KR-490)
-
-**Reported 2026-12-09 by a game engine on kama, which records each web build's size after brotli; reproduced on
-`0.9.1103` with emsdk 7.0.4 on Windows 11.** A program that prints one line, built `--target WASM -o out/hello.js`:
-1,642 of the JS's 1,642 lines end in CRLF. Built `-o out/page.html`, the `.js` is CRLF in all 2,120 lines and the
-`.html` in all 202. The `.wasm` is the same to the byte on every host. A size recorded on the Mac then fails on the
-Windows box by 66 to 79 B per game, and in the other direction for one library's cube, where the CRLF form came out
-13 B *smaller* after brotli.
-
-**The cause, read:** emcc's `--output-eol` (`windows` or `linux`) defaults to the host's line ending, and kama's link
-in `src/kama.driver.cpp` passes none. A build of one program by one kama and one emcc should be one set of bytes.
-
-**Recommended fix:** kama passes `--output-eol linux` on every web link, so the outputs are LF everywhere, as the
-repository's own text is (`.gitattributes`). Proof: check-buildsettings asserts the flag on the link line on every
-host, and this box measures no CR left in the `.js` or the `.html`, debug and release.
-
 <a id="s10-query-scoped-path"></a>
 
 ### `kama query` names a scoped package's declarations by its identity (KR-491)

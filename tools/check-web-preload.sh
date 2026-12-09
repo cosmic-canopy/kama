@@ -61,7 +61,8 @@ same() {
     mkdir -p "$tmp/$name/k" "$tmp/$name/e"
     "$KAMA" build "$p/kama.json" --target WASM -o "$tmp/$name/k/x.js" >"$tmp/$name/k.log" 2>&1 \
         || { cat "$tmp/$name/k.log" >&2; fail "$name: kama's build failed"; }
-    ( cd "$tmp/$name/e" && "$emcc" "$tmp/m.c" -o x.js --preload-file "$data@/data" "$@" ) >"$tmp/$name/e.log" 2>&1 \
+    # `--output-eol linux` as kama's link passes it, so the two compare on a Windows host too.
+    ( cd "$tmp/$name/e" && "$emcc" "$tmp/m.c" -o x.js --preload-file "$data@/data" --output-eol linux "$@" ) >"$tmp/$name/e.log" 2>&1 \
         || { cat "$tmp/$name/e.log" >&2; fail "$name: emcc's own build failed"; }
     blocks "$tmp/$name/e/x.js" > "$tmp/$name/e.blk"
     blocks "$tmp/$name/k/x.js" > "$tmp/$name/k.blk"

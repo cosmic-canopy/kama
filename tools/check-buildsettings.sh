@@ -827,6 +827,11 @@ case "$(printf '%s' "$line" | tr -d '"')" in
     *".c "*"-sEXIT_RUNTIME"*) ok "the settings are emitted in the link tail, after the inputs" ;;
     *) bad "an -s setting is still emitted among the compile flags" ;;
 esac
+# KR-490: emcc writes its .js and .html in the HOST's line ending unless told, so a Windows build's were CRLF and one
+# program differed by host. The flag goes on every host, so a Linux leg holds a Windows-only output down.
+printf '%s' "$line" | grep -qF -- "--output-eol linux" \
+    && ok "the link asks emcc for LF outputs on every host" \
+    || bad "the link passes emcc no \`--output-eol linux\`, so a Windows build's .js and .html end their lines in CRLF"
 
 # The project beats kama's own default for a scalar.
 app emscalar <<'JSON'
