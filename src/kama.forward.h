@@ -35,6 +35,7 @@ class ModuleVariableDeclaration;
 class ConstVariableDeclarator;
 class ConstLocalVariableDeclaration;
 class ExpressionStatementNode;
+class AssignmentNode;
 class ArgumentNode;
 class AttributeNode;
 class InvocationNode;

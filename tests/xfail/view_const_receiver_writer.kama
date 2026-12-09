@@ -1,0 +1,16 @@
+// KR-487: a `const fn` reads its receiver, so a written view of the receiver's buffer may not ride beside it: the
+// method may hand the view to a child and read `this` meanwhile. Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+type resource Tally implements Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 readBeside(View<Tally> v) { scope { spawn job bumpAll(v: v); } return this.n; }
+}
+fn void bumpAll(View<Tally> v) { foreach (ref Tally t in v) { t.bump(); } }
+fn uint8 main() {
+    DynamicArray<Tally> ts = DynamicArray::<Tally>.empty();
+    ts.add(item: Tally.make());
+    borrow ts.viewMut() as all { all[0].readBeside(v: all); }
+    return 0;
+}

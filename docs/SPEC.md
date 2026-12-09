@@ -8560,6 +8560,17 @@ inside the `scope` is refused; a held child takes no view, as it takes no `ref`;
 `ref` one is; and an isolate's view meets the `Sendable` gate on its element, as a `parallel_for` chunk's does. <!-- xfail: spawn_view_not_sendable -->
 Only std's own `ViewHalves` and `ConstViewHalves` are trusted to split: a program's enum of two views is not (KR-459).
 
+**A call holds the views it is handed apart,** as it holds its `ref` arguments, since its callee may hand two view
+parameters to two children. A written view may share its buffer with no other view, `const ref` argument or `const fn`
+receiver of the call unless the compiler sees them apart: two hosts, two parts of one split, two view parameters of the <!-- test: view_call_exclusive -->
+caller, each held apart by that caller's own call. So one window handed twice, two slices of one window, and a written <!-- xfail: view_call_same_window, view_call_two_slices -->
+view beside a reader of its host are refused, as two windows of one buffer at a receiver are (*Bulk copies*); the parts <!-- xfail: view_call_writer_reader, view_const_receiver_writer -->
+of a `splitAt` never overlap. A view held in a local stands for what it was made from and every view stored into it, <!-- xfail: view_window_overlap_locals -->
+a store later in a loop included, since that runs first on the loop's next pass. A view parameter or a part of a split <!-- xfail: view_call_local_loop -->
+may be narrowed from itself (`v = v.slice(…)`), never pointed at another view, which would name that storage too once <!-- xfail: view_param_repoint, view_half_repoint -->
+the call or the split had held them apart. Through `0.9.1097` only a view beside a mutable `ref` was judged, and one
+window handed twice ran two writers over one buffer.
+
 This needs no lifetime analysis, and that is the point. A field's storage is **inside** its root's
 storage, so it is created and destroyed exactly with the root; bounding the root bounds the field.
 The prefix test is the same `placesConflict` the `borrow` window uses, so one rule serves both.

@@ -1,0 +1,11 @@
+// KR-487: one window handed to one call as two `View` arguments. The callee may give each to a child, and through
+// 0.9.1097 this built and ran two writers over one buffer (lost updates measured). Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+fn void bump(View<int32> v) { foreach (ref int32 e in v) { e = e + 1; } }
+fn void both(View<int32> v, View<int32> w) { scope { spawn job bump(v: v); bump(v: w); } }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { a.add(item: 0); }
+    borrow a.viewMut() as x { both(v: x, w: x); }
+    return 0;
+}

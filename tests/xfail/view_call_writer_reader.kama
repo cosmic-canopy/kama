@@ -1,0 +1,11 @@
+// KR-487: a written view and a `const ref` to its host handed to one call: the callee may hand the view to a child
+// and read the host beside it. Through 0.9.1097 only a mutable `ref` beside the view was refused. Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+fn void bump(View<int32> v) { foreach (ref int32 e in v) { e = e + 1; } }
+fn int32 f(View<int32> v, const ref DynamicArray<int32> d) { scope { spawn job bump(v: v); } return d[0]; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { a.add(item: 0); }
+    borrow a.viewMut() as x { f(v: x, d: ref a); }
+    return 0;
+}

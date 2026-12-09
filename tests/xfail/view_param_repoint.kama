@@ -1,0 +1,6 @@
+// KR-487: a view parameter pointed at another: after the caller held `v` and `w` apart, `v = w` makes them one
+// buffer, then two children write it. Narrowing from itself (`v = v.slice(…)`) stays. Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+fn void bump(View<int32> v) { foreach (ref int32 e in v) { e = e + 1; } }
+fn void both(View<int32> v, View<int32> w) { v = w; scope { spawn job bump(v: v); bump(v: w); } }
+fn uint8 main() { return 0; }

@@ -1,0 +1,14 @@
+// KR-487: a half of a split pointed at the other half: `l = r` makes the two parts one range, then two children
+// write it. Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+fn void bump(View<int32> v) { foreach (ref int32 e in v) { e = e + 1; } }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { a.add(item: 0); }
+    borrow a.viewMut() as x {
+        match (x.splitAt(index: 4)) {
+            case Halves(before: l, after: r): { l = r; scope { spawn job bump(v: l); bump(v: r); } }
+        };
+    }
+    return 0;
+}

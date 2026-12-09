@@ -2721,6 +2721,11 @@ private:
                    // A `splitAt` half bound by this arm -> its place: its receiver's, then the split step naming that
                    // split and the half (childViewPlace). What lets two halves go to two children (decision 17).
                    std::map<std::string, std::vector<std::string>> viewPlaces;
+                   // A view LOCAL -> the storage it may cover (KR-487): what its declaration and every store into it so
+                   // far were views of (viewStoragePlaces). `known` false: one of them named no storage. What tells two
+                   // views handed to one call apart when neither is a name childViewPlace roots.
+                   struct ViewStorage { std::vector<std::vector<std::string>> places; bool known = true; };
+                   std::map<std::string, ViewStorage> viewStorage;
                    // LSP (M3.4), analysis mode only: the bindings this scope declares, with the index key
                    // each was given. Deliberately PARALLEL to `declaredNames` rather than folded into it —
                    // that vector drives the shadowing rules, and it also (by design) excludes `foreach` and
@@ -4861,6 +4866,11 @@ private:
     // half's receiver plus its split step — or empty for any other view. canonPlace maps a used place through it.
     std::vector<std::string> childViewPlace(const std::string& name) const;
     std::vector<std::string> canonPlace(const std::vector<std::string>& p) const;
+    // KR-487: the storage a VIEW expression may cover, as places, for holding a call's borrows apart; false when some of
+    // it names nothing the compiler can tell apart from anything. `_viewStorageResolving` stops a store's own narrowing
+    // (`v = v.slice(…)`, met again while scanning a loop for stores into `v`) from recursing.
+    bool viewStoragePlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);
+    std::set<std::string> _viewStorageResolving;
     static bool isSplitStep(const std::string& s) { return !s.empty() && s[0] == '%'; }   // `%<line>#<id>/<half>`
     // A child's hold on a place, once it is known to outlive the scope: the loop rule, the moved check, the scope's
     // disjointness and the record the body is held to. A `ref` argument and a view argument share it (bundleBorrow).
@@ -4926,9 +4936,11 @@ private:
     // nameable extent, so a disjoint sibling field is told apart (see emitScope's child-borrow check).
     // `writesOnly`: just the places the statement WRITES — an assignment or `++`/`--` target, a non-`const fn`
     // receiver, a `ref`/`out` argument (a `spawn`ed child's included), a `give`n place. `alsoExpr` is walked
-    // after `s`, for a single-expression `match` arm, which need not be a statement node.
+    // after `s`, for a single-expression `match` arm, which need not be a statement node. `onAssign` is handed every
+    // assignment the walk meets, for a caller that needs what was stored as well as where (viewStoragePlaces).
     void forEachPlaceUse(SharedStatement s, const std::function<void(const std::vector<std::string>&, int)>& fn,
-                         bool writesOnly = false, SharedExpression alsoExpr = nullptr, const ASTNode* after = nullptr);
+                         bool writesOnly = false, SharedExpression alsoExpr = nullptr, const ASTNode* after = nullptr,
+                         const std::function<void(AssignmentNode*)>* onAssign = nullptr);
     void rejectSubjectWriteInLoop(SharedStatement armBody, const std::vector<std::string>& subject,
                                   const std::string& alias);
     // View-return escape check (B4): the root a returned view ultimately BORROWS. `viewReturnRoot`

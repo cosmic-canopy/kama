@@ -1,0 +1,13 @@
+// KR-487: two windows of one buffer, one written, as a receiver and its argument, each held in a local first. The
+// two-windows rule held only their roots through 0.9.1097, so the copy ran over overlapping memory. Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { a.add(item: i); }
+    borrow a.viewMut() as w {
+        View<int32> dst = w.slice(from: 0, count: 4);
+        ConstView<int32> src = w.asConst().slice(from: 2, count: 4);
+        dst.copyFrom(source: src);
+    }
+    return 0;
+}

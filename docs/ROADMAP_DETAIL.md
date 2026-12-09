@@ -6871,99 +6871,6 @@ The build map (prepared 2026-12-03 on `0.9.1049`) shipped in two commits, with S
   the escape check. `spawn_view_arg` and `spawn_job_view` compile now, and went. **Mutants**, each failing its xfail:
   the different-splits rule, the use walk's canonicalization, the escape check.
 
-<a id="s6-view-call-exclusive"></a>
-
-### Two borrows of one buffer reach two children through a call's view arguments (KR-487)
-
-**Filed 2026-12-08 on `0.9.1097`, found re-probing KR-459's brief; briefed for rulings.** Decision 17 lets a child hold a
-view by a name whose storage the compiler can tell apart, and gives each name a place: a `borrow` alias its host's, a
-view parameter its own name, a `splitAt` half its receiver's narrowed by the split. Two names with different places are
-taken to be disjoint, and for a parameter that rests on the caller ("the caller is where its aliasing was checked",
-`viewRootPlaces`). The caller checks one pair only, a view beside a mutable `ref` to its host (q6, refused: the callee
-could grow what the view covers). Four programs pass the other pairs, or re-point a name after the check, and each builds
-and runs two threads over one buffer (`.scratch/kr459/`, macOS arm64):
-
-```kama fragment
-fn void both(View<int32> v, View<int32> w) { scope { spawn job bump(v: v); bump(v: w); } }
-borrow a.viewMut() as x { both(v: x, w: x); }                                         // q1: one window, twice
-
-fn void both(View<int32> v, View<int32> w) { v = w; scope { spawn job scale(v: v); scale(v: w); } }   // q2
-
-case Halves(before: l, after: r): { l = r; scope { spawn job scale(v: l); scale(v: r); } }             // q4
-
-fn void f(View<int32> v, const ref DynamicArray<int32> d) { scope { spawn job scale(v: v); int32 z = d[0]; } }
-borrow a.viewMut() as x { f(v: x, d: ref a); }                                         // q7: a writer, a reader
-```
-
-q1 at a million elements, each child adding 1 fifty times, lost updates in 2 of 3 release runs. Sound today: a name
-narrowed from itself (q5, `v = v.slice(from: 1, count: …)`, then a child), a view beside a mutable `ref` to its host
-(q6, refused at the call), and a store into a view parameter, which takes only a view that outlives the caller's frame
-(q8: a window over a `ref` parameter's storage is refused), so a parameter can only ever be re-pointed at the caller's
-storage. KR-459's ruled parameter case ("a parameter's stand for the caller's, as a view parameter's do") rests on the
-same caller check, so this is decided first.
-
-**What others do** (read 2026-12-08; KR-459's Rust and Swift rows, read 2026-12-07, apply too):
-- **Swift, SE-0176** (*Enforce Exclusive Access to Memory*): `swap(&x, &x)` conflicts, "two overlapping write accesses
-  to that variable"; "local variables, inout parameters, and struct properties can generally enforce the rule
-  statically", "class properties and global variables will have to enforce the rule dynamically".
-- **Swift, SE-0467** (`MutableSpan`): declared `~Copyable, ~Escapable`, "non-copyable in order to enforce exclusive
-  access for mutations of its memory … a copy would represent an additional access"; no split yet ("tuples do not
-  support non-copyable or non-escapable values").
-- **Rust**: `&mut` is unique, so two `&mut [T]` parameters never alias and `fn merge(a: &mut [T], b: &mut [T])` may hand
-  each to `rayon::join`; the caller made them with `split_at_mut`.
-- **kama's own rules at a call**: two `ref` arguments of one place are refused, a `const ref` beside a `ref` of one place
-  too, and two elements of one container are compared when the call runs (`kama_args_distinct`), as decision 12 compares
-  a scope's indices (emitReorderedCall's *mutable-borrow uniqueness*). For views, the two-windows rule already refuses "two windows of
-  one buffer, one written" at a method's receiver and its argument (`buf.sliceMut(…).copyFrom(source: buf.slice(…))`,
-  SPEC *Bulk copies*, `xfail/view_window_overlap`), refusing where it cannot tell rather than comparing, and naming
-  `copyWithin` for the one use that wants it; and decision 17 refuses a view made by `slice` as a child, since any range
-  is two `splitAt`s away.
-
-A kama view copies, as `&mut` and `MutableSpan` do not, so two views of one buffer may live in one function, and only
-the call can see that two arguments share it. That is where kama already holds `ref` arguments exclusive.
-
-**D1 — where two borrows of one buffer are caught.**
-- **(a) recommended: at the call, as the two-windows rule holds a receiver and its argument.** A writable view argument may not share
-  a buffer with any other borrow of the same call, view, `ref` or `const ref`, unless the compiler sees them apart: two
-  hosts, two parts of one split, two different parameters of the caller (each held apart by its own caller). One window
-  twice, a view beside a reader of its host, and two slices of one window are refused at the call, naming `splitAt`; no
-  check runs, as none runs for the two-windows rule. View parameters keep their own names as places, so `fn merge(View<T> a, View<T>
-  b)` may hand `a` and `b` to two children, as Rust's may. Readers share as before. **Sacrifice:** a call handed one
-  buffer twice, or a writable view beside a reader of its host, is refused even when its callee runs no child; measured
-  below, none in the corpus.
-- **(b) one place for every view parameter, the caller's storage.** Two never go to two writers; parts the caller split
-  go in as the split (`ViewHalves<T>`, a `@disjoint` enum). **Sacrifice:** q7 still races unless every `const ref`
-  parameter conflicts with every view parameter too, which refuses work over a view beside a shared read-only
-  configuration; and `fn merge(View<T> a, View<T> b)` cannot run its parts in parallel. Not recommended: it is
-  incomplete, and it gives up what Rust offers because the call does not check.
-
-**D2 — a rooted view name re-pointed.** Needed under either D1: a callee's `v = w` makes two parameters alias after the
-caller checked them, and `l = r` makes two parts of a split one.
-- **(a) recommended: narrowed from itself only.** A view parameter or a part of a split may be assigned a view of itself
-  (`v = v.slice(…)`, q5), never another view: `v = w` and `l = r` are refused at that line, as a `borrow` alias's reseat
-  is (`xfail/borrow_alias_reseat`). **Sacrifice:** `v = w` is refused even where nothing runs concurrently; bind a new
-  name instead.
-- **(b) an assigned name stands for nothing:** it may not go to a child, and its uses conflict with every view the
-  function was given. **Sacrifice:** q5's narrowing, then a child, is refused too; the rule is wider and harder to state.
-
-**Measured (2026-12-08, `0.9.1097` with a throwaway count in emitReorderedCall):** every pair of a call's borrows, one
-of them a writable view, that D1(a) would refuse, over `kama check` of every single-file fixture, 91 of the 114 fixture
-projects (the other 23 need `kama pkg install` first), every `examples/` and `bench/` project and `../oriel`: **none**.
-The same count finds q1 and q7, finds q6 as refused today, and stays silent on the two halves of a split. A receiver
-beside a view argument was not counted: the two-windows rule holds that pair already. D2(a)'s refusals, counted over
-the same corpus at the store (a view parameter or a split's part assigned anything but a derive of itself): **none**;
-the count finds q2 and q4 and stays silent on q5.
-
-**GOALS.** #1: the proof stays the compiler's: each name it trusts is made exclusive where it is handed over. #3:
-closes a race in safe kama. #4: one rule for every borrow a call is handed, `ref` or view, at the place kama already
-checks it. #5: nothing implicit is trusted past the call.
-
-**The build, once ruled:** view arguments (and, with KR-459, `@disjoint` enum arguments) join the call's borrows in
-emitReorderedCall beside the view-and-`ref` check there, refused unless placesConflict sees them apart; the same for a
-`spawn`'s arguments; D2's refusal at the store into a parameter or a split's part; q1, q2, q4, q7 and two slices of one
-window as xfails, q5 and two parameters to two children as positives; SPEC *What a child may
-borrow* and the call's exclusivity rule restated.
-
 <a id="s6-disjoint"></a>
 
 ### A package's own split of a view (KR-459)
@@ -6982,8 +6889,9 @@ any parameter of a `@disjoint` enum; D3(a) every `View` payload of a variant pai
 refused; D4(a) std's `ViewHalves` checked as a package's is, `splitAt` unchanged, `ConstViewHalves` carrying nothing, the by-name test
 gone (the maintainer asked whether this is kama's own std and needs no package: it is, `lib/std/collections/view.kama` and the
 compiler, and it is Rust's answer, whose std splits with nothing a crate lacks); D5 dissolved with D1(a). Next: the build, below.
-**2026-12-08:** the parameter case rests on the caller holding a call's view arguments exclusive, which it does not
-yet: [KR-487](#s6-view-call-exclusive) decides that first; the rest of the build does not wait on it.
+**2026-12-08:** the parameter case rests on the caller holding a call's view arguments apart, which it did not through
+`0.9.1097`; `0.9.1098` built that (SPEC *What a child may borrow*), so a `@disjoint` argument joins the call's borrows
+the same way.
 
 **Briefed 2026-12-07 on `0.9.1091`, for rulings; revised the same day** after the maintainer asked, of the first draft, what the
 problem is, what the prior art is and whether its recommendation was the production answer. It was not: the first draft trusted an

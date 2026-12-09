@@ -1,0 +1,34 @@
+// KR-487: what a call's view arguments may share, and what reaches two children through them. Two parameters of one
+// function go to two children when its caller held them apart: two parts of one split, two windows over two hosts.
+// A parameter narrowed from itself stays its own storage; two readers of one buffer share it. Returns 42.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+
+fn void fill(View<int32> v, int32 with) { foreach (ref int32 e in v) { e = with; } }
+fn void both(View<int32> a, View<int32> b, int32 x, int32 y) { scope { spawn job fill(v: a, with: x); fill(v: b, with: y); } }
+fn void tail(View<int32> v) { v = v.slice(from: 1, count: v.length() - 1); scope { spawn job fill(v: v, with: 7); } }
+fn int64 sum(ConstView<int32> v, const ref DynamicArray<int32> d) {
+    int64 s = 0;
+    foreach (int32 e in v) { s = s + cast<int64>(e); }
+    return s + cast<int64>(d[0]);
+}
+
+fn uint8 main() {
+    DynamicArray<int32> p = DynamicArray::<int32>.empty();
+    DynamicArray<int32> q = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { p.add(item: 0); q.add(item: 0); }
+    borrow p.viewMut() as x {
+        match (x.splitAt(index: 4)) { case Halves(before: l, after: r): { both(a: l, b: r, x: 1, y: 2); } };
+    }
+    if (p[0] != 1 || p[3] != 1 || p[4] != 2 || p[7] != 2) { return 1; }
+    borrow p.viewMut() as x, q.viewMut() as y { both(a: x, b: y, x: 3, y: 4); }   // two hosts
+    if (p[0] != 3 || q[7] != 4) { return 2; }
+    borrow q.viewMut() as y {
+        View<int32> mid = y.slice(from: 2, count: 4);                              // a local over one host
+        borrow p.viewMut() as x { both(a: mid, b: x, x: 5, y: 6); }               // beside a window over another
+    }
+    if (q[1] != 4 || q[2] != 5 || q[5] != 5 || q[6] != 4 || p[0] != 6) { return 3; }
+    borrow p.viewMut() as x { tail(v: x); }
+    if (p[0] != 6 || p[1] != 7 || p[7] != 7) { return 4; }
+    borrow p.view() as cv { if (sum(v: cv, d: ref p) != 61i64) { return 5; } }   // two readers of one buffer: 6 + 7·7, then 6
+    return 42;
+}

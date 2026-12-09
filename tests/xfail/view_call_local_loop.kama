@@ -1,0 +1,15 @@
+// KR-487: a view local stored into later in a loop holds that view on the loop's next pass, so the call before the
+// store is judged with it: on the second pass `y` is `x`. Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+fn void bump(View<int32> v) { foreach (ref int32 e in v) { e = e + 1; } }
+fn void both(View<int32> v, View<int32> w) { scope { spawn job bump(v: v); bump(v: w); } }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray::<int32>.empty();
+    DynamicArray<int32> b = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { a.add(item: 0); b.add(item: 0); }
+    borrow a.viewMut() as x, b.viewMut() as z {
+        View<int32> y = z;
+        for (int32 k = 0; k < 2; k = k + 1) { both(v: x, w: y); y = x; }
+    }
+    return 0;
+}

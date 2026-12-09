@@ -1,0 +1,11 @@
+// KR-487: two slices of one window handed to one call. Nothing tells the two ranges apart, so they are refused as two
+// windows of one buffer at a receiver are; the parts of a `splitAt` never overlap. Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+fn void bump(View<int32> v) { foreach (ref int32 e in v) { e = e + 1; } }
+fn void both(View<int32> v, View<int32> w) { scope { spawn job bump(v: v); bump(v: w); } }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { a.add(item: 0); }
+    borrow a.viewMut() as x { both(v: x.slice(from: 0, count: 4), w: x.slice(from: 2, count: 4)); }
+    return 0;
+}

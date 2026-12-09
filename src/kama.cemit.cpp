@@ -7969,7 +7969,8 @@ bool CEmitter::spawnArgReads(IsolateNode* iso, const ArgumentNode* a)
 // any field of `c`), an element uses its container, and an argument, an index or an operand is a use of its own.
 // A nested `spawn`'s `ref` argument is skipped: what a second child borrows is judged by the children's disjointness rule.
 void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const std::vector<std::string>&, int)>& fn_,
-                              bool writesOnly, SharedExpression alsoExpr, const ASTNode* after)
+                              bool writesOnly, SharedExpression alsoExpr, const ASTNode* after,
+                              const std::function<void(AssignmentNode*)>* onAssign)
 {
     std::function<void(SharedExpression, int)> E;
     std::function<void(SharedStatement)> S;
@@ -8031,6 +8032,7 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             if (ea->expressionlist) for (auto& x : *ea->expressionlist) E(x, ln);
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
             if (writesOnly) wrote(as->unaryExpression, ln);
+            if (onAssign && armed) (*onAssign)(as);
             E(as->unaryExpression, ln); E(as->expression, ln);
         } else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) { E(b->LHS, ln); E(b->RHS, ln);
         } else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) { E(l->LHS, ln); E(l->RHS, ln);
@@ -10064,6 +10066,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     // A refused one is recorded too, so its reads do not each repeat it — at this scope, so it is still
                     // no view a return may hand back (that is its own mistake, said where it is made).
                     _scopes.back().viewDepths[nm] = dd != kViewUnbounded ? std::max(innermostWindowDepth(), dd) : (int)_scopes.size() - 1;
+                    Scope::ViewStorage vs;   // ...and the buffer it covers, which every later store widens (KR-487)
+                    vs.known = viewStoragePlaces(d->initializer, vs.places);
+                    _scopes.back().viewStorage[nm] = vs;
                     if (dd == kViewUnbounded)
                         unsupported(("`" + nm + "` is a view of storage that nothing bounds — a view "
                                      "borrows a buffer it does not own, so it may only live where that "
@@ -10073,6 +10078,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                      "window of its own").c_str(), n);
                 } else if (isViewCType(ty)) {
                     _scopes.back().viewDepths[nm] = innermostWindowDepth();   // empty until stored, and judged then
+                    _scopes.back().viewStorage[nm] = Scope::ViewStorage();    // covers nothing until stored
                 }
                 noteScopedBinding(nm);                        // the block owns it: popScope retires every entry below
                 _localTypes[nm] = (cls || iface) ? ty : "";   // record all names (shadow fields)
@@ -31530,6 +31536,36 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     // ...and a mutable argument's ELEMENT-AWARE places, for that comparison only (`elemPlaces`): `h(v: arr[0].view(),
     // d: ref arr[1])` hands the callee a window into an element it may free, which `placePath` cannot see.
     std::vector<std::vector<std::string>> mutableArgElemPlaces;
+    // KR-487: the call's borrows held apart, as the two-windows rule holds a receiver and its argument. A callee may hand
+    // its view parameters to two children, and a parameter stands for its own place there (childViewPlace), so the call
+    // is where two of them are told apart: a written view may share its buffer with no other view and no `const ref`
+    // argument, unless the places say they are apart (two hosts, two parts of a split, two parameters of this caller,
+    // each held apart by its own caller). Through 0.9.1097 only a view beside a mutable `ref` was judged, and one window
+    // passed twice ran two writers over one buffer. Each view's storage is viewStoragePlaces'.
+    struct ViewBorrow { std::vector<std::vector<std::string>> places; bool known = true, writes = false; std::string name, text; };
+    std::vector<ViewBorrow> viewBorrows, readBorrows;
+    auto borrowsApart = [&](const ViewBorrow& x, const ViewBorrow& y) {
+        if (!x.known || !y.known) return false;
+        for (auto& a : x.places) for (auto& b : y.places) if (placesConflict(a, b)) return false;
+        return true;
+    };
+    auto viewBorrowConflict = [&](const ViewBorrow& w, const ViewBorrow& o, bool oIsView) {   // `w` is written
+        std::string shared;
+        for (auto& a : w.places) for (auto& b : o.places)
+            if (shared.empty() && placesConflict(a, b)) shared = placeText(a.size() <= b.size() ? a : b);
+        const std::string why = !shared.empty() ? "both cover `" + shared + "`"
+            : "`" + (w.known ? o.text : w.text) + "` is a view of storage the compiler cannot name, so nothing tells it "
+              "apart from `" + (w.known ? w.text : o.text) + "`";
+        if (oIsView)
+            unsupported(("the view arguments `" + w.name + "` and `" + o.name + "` of one call may share a buffer, and `"
+                         + w.name + "` is written: " + why + ". The callee may hand them to two children, so a call's views "
+                         "are held apart as two windows at a receiver are — pass the parts of a `splitAt` (`case "
+                         "Halves(before: l, after: r)`), which never overlap").c_str(), srcLine);
+        else
+            unsupported(("the view argument `" + w.name + "` writes the buffer the `const ref` argument `" + o.name
+                         + "` reads, in one call: " + why + ". The callee may hand the view to a child and read `" + o.name
+                         + "` beside it — pass the view alone, or a copy of what is read").c_str(), srcLine);
+    };
     auto viewArgConflict = [&](const std::vector<std::string>& a, const std::string& viewName,
                                const std::string& mutName) {
         unsupported(("`" + placeText(a) + "` is borrowed by the view argument `" + viewName + "` and also "
@@ -31673,6 +31709,12 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                     if (!decided.count(seen.pi) && refPairConflict(seen, RefArg{ me, p.name, p.isConst, pi, argExpr }))
                         decided.insert(seen.pi);
             for (auto& me : mes) refArgs.push_back({ me, p.name, p.isConst, pi, argExpr });
+            if (p.isConst) {   // a reader beside a written view of its buffer (KR-487)
+                ViewBorrow rb; rb.places = mes; rb.name = p.name; rb.text = unparseExpr(argExpr);
+                for (auto& vb : viewBorrows)
+                    if (vb.writes && !borrowsApart(vb, rb)) { viewBorrowConflict(vb, rb, false); break; }
+                readBorrows.push_back(rb);
+            }
             if (!p.isConst)
                 for (auto& me : mes) {
                     for (auto& vr : viewArgRoots)     // the other direction: the view argument came first
@@ -31683,6 +31725,16 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             std::vector<std::vector<std::string>> roots;
             viewRootPlaces(argExpr, roots);
             for (auto& r : roots) checkViewArgOverlap(r, p.name);
+            ViewBorrow vb; vb.writes = isMutViewCType(p.className); vb.name = p.name; vb.text = unparseExpr(argExpr);
+            vb.known = viewStoragePlaces(argExpr, vb.places);
+            bool said = false;   // one report per argument (KR-487)
+            for (auto& o : viewBorrows)
+                if (!said && (vb.writes || o.writes) && !borrowsApart(vb, o)) {
+                    viewBorrowConflict(vb.writes ? vb : o, vb.writes ? o : vb, true); said = true; }
+            if (vb.writes)
+                for (auto& o : readBorrows)
+                    if (!said && !borrowsApart(vb, o)) { viewBorrowConflict(vb, o, false); said = true; }
+            viewBorrows.push_back(vb);
         }
         // inline constructor in argument position — `f(x: Counter(start: 5))`. A ctor lowers to
         // `Cls__ctor(&dest, …)`, which needs an lvalue destination, so materialize a HOISTED temp
@@ -32644,6 +32696,84 @@ std::vector<std::string> CEmitter::canonPlace(const std::vector<std::string>& p)
     return c;
 }
 
+// KR-487: the storage a view expression may cover, as places, so a call can hold the views it is handed apart from each
+// other and from its other borrows. viewRootPlaces asks what a view must not outlive, and answers nothing for a view
+// parameter and a view local's own name for a local; this asks what buffer it covers:
+//   a name childViewPlace roots    -> that place: a window's host, a part of a split, a view parameter's own name
+//   a view local                   -> what it was declared from and every view stored into it so far, and every view
+//                                     stored into it in a loop between its declaration and here, which runs first on
+//                                     the loop's next pass
+//   a derive or a mint (`x.slice(…)`, `d.viewMut()`) -> its receiver's, with every view and `ref` argument's: a call's
+//                                     result roots at those (the view-return rule)
+//   a ternary, a `match`           -> every arm's
+//   a container where a view is taken, a field, an element -> its place
+// False when some of it names nothing: such a view is apart from nothing.
+bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std::string>>& out)
+{
+    ASTNode* n = e.get();
+    if (!n) return true;
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) return viewStoragePlaces(h->value, out);
+    if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
+        if (id->qualifier && !id->qualifier->empty()) return true;   // an enum case: no storage
+        if (!id->value) return false;
+        const std::string& nm = *id->value;
+        std::vector<std::string> r = childViewPlace(nm);
+        if (!r.empty()) { out.push_back(r); return true; }
+        for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+            auto it = _scopes[i].viewStorage.find(nm);
+            if (it == _scopes[i].viewStorage.end()) continue;
+            bool known = it->second.known;
+            out.insert(out.end(), it->second.places.begin(), it->second.places.end());
+            if (!_viewStorageResolving.insert(nm).second) return known;   // a store's own narrowing, met again
+            const std::function<void(AssignmentNode*)> stored = [&](AssignmentNode* as) {
+                auto* lid = dynamic_cast<IdentifierNode*>(as->unaryExpression.get());
+                if (lid && lid->value && *lid->value == nm && !(lid->qualifier && !lid->qualifier->empty()))
+                    known = viewStoragePlaces(as->expression, out) && known;
+            };
+            for (int k = i + 1; k < (int)_scopes.size(); ++k)
+                if (_scopes[k].isLoopBoundary && _scopes[k].loopNode)
+                    if (auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(_scopes[k].loopNode)))
+                        forEachPlaceUse(SharedStatement(SharedStatement(), loop), [](const std::vector<std::string>&, int) {},
+                                        /*writesOnly=*/true, nullptr, nullptr, &stored);
+            _viewStorageResolving.erase(nm);
+            return known;
+        }
+        std::vector<std::string> p = placePath(e);
+        if (p.empty()) return false;
+        out.push_back(p);
+        return true;
+    }
+    if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+        bool known = true;
+        auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+        if (ma && ma->expression && !namesViewType(std::dynamic_pointer_cast<IdentifierNode>(ma->expression)))
+            known = viewStoragePlaces(ma->expression, out);
+        const std::set<std::string> byRef = byRefArgNames(inv);
+        if (inv->args)
+            for (auto& a : *inv->args) {
+                if (!a || !a->expression) continue;
+                if (a->name && a->name->value && byRef.count(*a->name->value)) elemPlaces(a->expression, out);
+                else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
+                    known = viewStoragePlaces(a->expression, out) && known;
+            }
+        return known;
+    }
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) {   // both arms, whatever the first answers
+        const bool l = viewStoragePlaces(t->LHS, out);
+        const bool r = viewStoragePlaces(t->RHS, out);
+        return l && r;
+    }
+    if (auto* m = dynamic_cast<MatchNode*>(n)) {
+        elemPlaces(m->subject, out);
+        bool known = true;
+        if (m->arms) for (auto& a : *m->arms) if (a && a->body) known = viewStoragePlaces(a->body, out) && known;
+        return known;
+    }
+    const size_t before = out.size();
+    elemPlaces(e, out);
+    return out.size() > before;
+}
+
 // The arguments of a call that its callee takes by reference (`ref`, `const ref`, `out`), by argument name — read off
 // the resolved signature, since the `ref` marker is optional at a call site; the marker is the fallback for a callee
 // kama cannot see. A view result may root at any of them: `h(w: w, d: arr)` returned `d.view()`.
@@ -32952,12 +33082,53 @@ void CEmitter::checkViewStore(SharedExpression lhs, SharedExpression rhs, bool p
         auto* id = dynamic_cast<IdentifierNode*>(lhs.get());
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return;
         nm = *id->value;
+        // KR-487: a view parameter or a part of a split stands for the storage it was handed or split from, which its
+        // caller held apart from the call's other borrows, or the split from its other parts. Pointed at another view it
+        // would name that storage too, after the check: `v = w` made two parameters one buffer, and `l = r` two halves
+        // one range, each then handed to two children. Narrowed from itself it covers less of the same storage.
+        const std::vector<std::string> rooted = plainStore && aliasWindowDepth(nm) == -2 ? childViewPlace(nm) : std::vector<std::string>();
+        if (!rooted.empty()) {
+            std::function<bool(const SharedExpression&)> narrows = [&](const SharedExpression& x) -> bool {
+                ASTNode* xn = x.get();
+                if (auto* h = dynamic_cast<HandoffNode*>(xn)) return narrows(h->value);
+                if (auto* t = dynamic_cast<TernaryExpressionNode*>(xn)) return narrows(t->LHS) && narrows(t->RHS);
+                if (auto* xid = dynamic_cast<IdentifierNode*>(xn))
+                    return xid->value && *xid->value == nm && !(xid->qualifier && !xid->qualifier->empty());
+                if (auto* inv = dynamic_cast<InvocationNode*>(xn))
+                    if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get()))
+                        return ma->expression && isViewCType(exprClass(ma->expression)) && narrows(ma->expression);
+                return false;
+            };
+            // A parameter handed a view that does not outlive the caller's frame is refused by the depth rule below, which
+            // says the more basic thing: it would dangle.
+            const int got = _viewParams.count(nm) ? viewDepthOf(rhs) : kViewCaller;
+            if (!narrows(rhs) && got <= kViewCaller) {
+                unsupported(("`" + nm + "` " + (_viewParams.count(nm) ? std::string("is a view parameter: it stands for the "
+                             "storage its caller handed in, which the call held apart from its other borrows")
+                             : "is a part of a split of `" + rooted[0] + "`, which the split holds apart from its other parts")
+                             + ", and pointed at another view it would name that storage too. Narrow it from itself (`"
+                             + nm + " = " + nm + ".slice(…)`), or bind a new name for the other view").c_str(), line);
+                return;
+            }
+        }
         auto lt = _localCTypes.find(nm);
         if (lt == _localCTypes.end() || !isViewCType(lt->second) || closesWindowCType(lt->second)) return;
         if (aliasWindowDepth(nm) != -2) return;                // a `borrow` alias is never reseated — refused beside this
         // A `borrow` of a PLACE writes through to that place, so it is judged as that place is.
         auto op = _refBindingOperand.find(nm);
         target = op != _refBindingOperand.end() ? viewDepthOf(op->second) : viewBindingDepth(nm);
+        // A view local covers what it held and what is stored now (viewStoragePlaces).
+        if (plainStore)
+            for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+                auto it = _scopes[i].viewStorage.find(nm);
+                if (it == _scopes[i].viewStorage.end()) continue;
+                std::vector<std::vector<std::string>> now;   // apart from the entry: `y = y.slice(…)` reads it back
+                const bool known = viewStoragePlaces(rhs, now);
+                Scope::ViewStorage& vs = _scopes[i].viewStorage[nm];
+                vs.known = known && vs.known;
+                vs.places.insert(vs.places.end(), now.begin(), now.end());
+                break;
+            }
     }
     if (!plainStore && !isViewCType(exprClass(rhs))) return;   // `v += n`: what is stored is the operator's, not `n`
     if (target == kViewUnbounded) return;                      // its declaration was refused already
@@ -37830,6 +38001,11 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                         windowedHere.push_back(bn);
                     }
                     else _scopes.back().viewDepths[bn] = std::max(innermostWindowDepth(), sd);
+                    // The buffer it covers (KR-487): what a call subject roots at; a payload read out of a value names
+                    // none the compiler can tell apart. A part of a split is rooted by childViewPlace before this is read.
+                    Scope::ViewStorage vs;
+                    vs.known = dynamic_cast<InvocationNode*>(m->subject.get()) && viewStoragePlaces(m->subject, vs.places);
+                    _scopes.back().viewStorage[bn] = vs;
                 }
                 if (inPlaceOk && !discard && !alias && _classes.count(bcty) && !_classes[bcty].isScalarRecv
                     && !_classes[bcty].destructible && !variantNeedsCopyFn(_classes[bcty]) && !isViewCType(bcty)) {
@@ -51281,20 +51457,43 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                 // rule with the receiver as the mutable side — and the receiver never reaches that rule,
                 // which only ever compares arguments with each other.
                 if (ps && !ps->byRef && isViewCType(ps->className)) {
+                    // A WINDOW receiver has a fixed length and grows nothing; what is wrong there is that two windows
+                    // of one buffer, one written, may overlap (KR-217) — and std has the method for that. And a `const
+                    // fn` reads its receiver, so a WRITTEN view of the receiver's buffer may not ride beside it: the
+                    // method may hand the view to a child and read `this` meanwhile (KR-487). Both are judged by the
+                    // buffers the two cover (viewStoragePlaces), as a call's arguments are: through 0.9.1097 the window
+                    // case held only the roots, so two slices of one window held in locals reached `copyFrom`.
+                    const bool recvView = isViewCType(mcls), argWrites = isMutViewCType(ps->className);
+                    if (recvView ? (mutating || argWrites) : (!mutating && argWrites)) {
+                        std::vector<std::vector<std::string>> as, rs;
+                        bool known = viewStoragePlaces(a->expression, as);
+                        if (recvView) known = viewStoragePlaces(receiver, rs) && known;
+                        else for (auto& r : recvRoots) rs.push_back(canonPlace(r));   // `all[0]` lives in `all`'s host
+                        std::string shared;
+                        for (auto& x : as) for (auto& r : rs)
+                            if (shared.empty() && placesConflict(x, r)) shared = placeText(x.size() <= r.size() ? x : r);
+                        if (shared.empty() && known) continue;
+                        const std::string what = !shared.empty()
+                            ? "`" + shared + "` is borrowed by the view argument `" + ps->name + "`"
+                            : "the view argument `" + ps->name + "` is a view of storage the compiler cannot name, so "
+                              "nothing tells it apart from `" + recvText() + "`,";
+                        if (recvView && mutating)
+                            unsupported((what + " while `" + recvText() + "`, a window over the same storage, is the "
+                                         "receiver of non-`const fn` `" + method + "` — two windows of one buffer, one "
+                                         "of them written, may overlap. `copyWithin(from:, to:, count:)` moves elements "
+                                         "inside one buffer").c_str(), call);
+                        else
+                            unsupported((what + " and written, while `" + recvText() + "` is read as the receiver of `"
+                                         + method + "` — the method may hand the view to a child and read `this` beside "
+                                         "it. Pass the view alone, or a copy of what is read").c_str(), call);
+                        continue;
+                    }
                     if (!mutating) continue;   // a `const fn` grows nothing a window views
                     std::vector<std::vector<std::string>> vrs;
                     viewRootPlaces(a->expression, vrs);
                     std::vector<std::string> vr;   // the first that overlaps the receiver, which is what is said
                     for (auto& r : vrs) if (overlapsReceiver(r)) { vr = r; break; }
-                    // A WINDOW receiver has a fixed length and grows nothing; what is wrong there is that two
-                    // windows of one buffer, one written, may overlap (KR-217) — and std has the method for that.
-                    if (!vr.empty() && overlapsReceiver(vr) && isViewCType(mcls))
-                        unsupported(("`" + placeText(vr) + "` is borrowed by the view argument `" + ps->name
-                                     + "` while `" + recvText() + "`, a window over the same storage, is the receiver "
-                                     "of non-`const fn` `" + method + "` — two windows of one buffer, one of them "
-                                     "written, may overlap. `copyWithin(from:, to:, count:)` moves elements inside "
-                                     "one buffer").c_str(), call);
-                    else if (!vr.empty() && overlapsReceiver(vr))
+                    if (!vr.empty() && overlapsReceiver(vr))
                         unsupported(("`" + placeText(vr) + "` is borrowed by the view argument `" + ps->name
                                      + "` while `" + recvText() + "` is the receiver of non-`const "
                                      "fn` `" + method + "` — the method may grow the very storage that "
