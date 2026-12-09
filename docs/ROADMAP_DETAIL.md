@@ -5194,19 +5194,58 @@ and `XGameRuntimeUninitialize` around `main`) and the step (`makepkg`, then the 
   silent. It re-encodes a format that already exists (the config's XML) as JSON. And a game's packaging would then be
   said in two places, the table and whatever files the table names.
 
-**Recommended: (b).** The step's environment gains two kinds of variable:
-- `KAMA_PROJECT_DIR`: the folder of the program's `kama.json`, absolute.
-- For a kind `app` only, the resolved identity: `KAMA_APP_ID`, `KAMA_APP_LABEL` and `KAMA_APP_VERSION`.
+- **(d) Settings the platform package declares and the program sets in its kama.json.** This is how Bazel rule
+  attributes and Gradle plugin extensions work, and GitHub Actions' declared `inputs`. The package's target declares
+  each setting its step takes, with a type and whether it is required. The program sets them on the entry that adopts
+  the target. kama refuses an unknown setting, a missing required one and a missing file when it loads the manifest, so
+  `kama check` and the editor catch a typo before any build. It resolves the paths and hands them to the step.
 
-KR-338's generate step is ruled to be the same mechanism, and it needs the same folder: a generator reads its inputs
-relative to the project, as a `build.rs` reads them relative to `CARGO_MANIFEST_DIR`. Size S: a few lines in the step's
-environment. The proof: check-platform-hooks' stub records the new variables, and check-win32-games' stub reads its
-config from the program's folder. The name echoes Cargo's `CARGO_MANIFEST_DIR`. kama's own docs say "project" for the
-folder that holds a `kama.json`, hence `PROJECT`.
+**Ruled 2026-12-09: (d), and the step reads its whole context from one file.** The maintainer asked for the project's
+setup to stay in kama.json and for no environment variable that is not explicitly listed somewhere discoverable. (b)
+hid the convention outside kama.json, and (c) could not be checked. So D's four variables (`KAMA_BUILD_TYPE`,
+`KAMA_TARGET`, `KAMA_TRIPLE`, `KAMA_STEP_ASSETS`) retire into the same file, one channel for everything a step reads.
+D shipped in `0.9.1096`, and only kama's own guards use it. Decision 4: deferred, as recommended.
 
-**Decision 4, unchanged: deferred (recommended).** A CI proof of the real package through the GDK's NuGet packages
-(`Microsoft.GDK.Windows` on `Microsoft.GDK.Core`, "BWOI") waits until the package exists. It is proven first on the
-Windows box, where the GDK is installed.
+**E3's build map (2026-12-09, read at `0.9.1101`), for rulings.** Sizes M. The code sites, all in `kama.driver.cpp`:
+- *Parsing.* The target-entry parser (the `step`/`platformInclude` arms, ~5260) gains `settings`. An adopting entry
+  takes `from`, `default` and now `settings` (the B ruling's closed list, ~5296). On a declaring entry each setting is
+  an object; on an adopting entry each is a value.
+- *Checking.* `adoptTargets` (~7850) already reads the package's entry for every adopting target at every manifest
+  load, so the check lands there and runs for `check`, `build`, `run` and the editor alike. Each setting the program
+  sets must be one the package declares, and of its type. Each required one must be set. A `file` or `folder` must exist,
+  resolved against the program's kama.json with `validRelPath`'s rules, as `assets` is.
+- *Handing over.* `runStep` (~13113) writes the context file and stops setting the environment. `buildStep` is
+  unchanged.
+- *Proof.* check-platform-hooks' stub step reads the file instead of the environment, and gains the refusals.
+  check-win32-games' stub declares a required `gameConfig` file and its step copies it into the package. New xfails
+  cover an unknown setting, a missing required one and a missing file. docs/targets.md's step section is rewritten
+  around the file.
+
+*Decisions:*
+1. **Spelling.** One key, `settings`, declared where the target is declared and set where it is adopted. Declaring:
+   `"settings": { "gameConfig": { "type": "file", "required": true, "about": "the game's MicrosoftGame.config" } }`.
+   Setting: `"settings": { "gameConfig": "gdk/MicrosoftGame.config" }`. **Recommended:** one concept, one name, as a
+   Bazel attribute is declared by the rule and set by name in the target. The alternative is two names, GitHub Actions'
+   `inputs` and `with`.
+2. **Types: `file`, `folder` and `string`**, plus `required` (default false) and `about`, a line kama prints when it
+   refuses. No default values, since a step decides what an unset setting means. Paths may not leave the program's
+   folder, by the rule `assets` keeps. **Recommended.** Numbers and booleans wait until a platform needs one.
+3. **Discoverable.** A refusal lists every setting the target declares, each with its type, whether it is required,
+   and its `about`. The package's kama.json is the reference. **Recommended.** A `kama query` listing waits for a
+   consumer.
+4. **The file and the command line.** kama writes `<out dir>/.kama-step/context.json` and runs
+   `<step> package <context.json>` after an app's link, or `<step> run <context.json> -- <args…>` for `kama run`.
+   The file holds:
+   - `buildType`, `target`, `triple`;
+   - `artifact` (the program kama built), `package` (the folder to package into, or the one it made), `assets`;
+   - `app` (`id`, `label`, `version`), for a kind `app` only;
+   - `settings`: each set setting by name, a path made absolute.
+   **Recommended:** everything but the program's own arguments in one place. It is JSON, which std reads
+   (`JsonValue`, or a derived `Deserializable`). KR-338's generate step, ruled to be the same mechanism, takes its
+   context the same way.
+5. **A program's own declared target.** A program that declares its own step has no one to set settings for it, so
+   `settings` on its own declaring entry is refused. Its step is its own code. **Recommended**, until a consumer needs
+   it.
 
 <a id="s5-stack-bound"></a>
 
