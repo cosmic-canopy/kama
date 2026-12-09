@@ -5147,6 +5147,67 @@ and `XGameRuntimeUninitialize` around `main`) and the step (`makepkg`, then the 
 (Direct3D 12, GameInput, audio, users, saves, achievements, the store) are the engine's, by the line ruled
 2026-12-03 above. Creating the repository is the maintainer's. Decisions 3 and 4 are still open.
 
+**Decision 3's brief (2026-12-09), for rulings: where a game's own packaging inputs come from.**
+
+*Measured at `0.9.1101`:*
+- *What the step is handed.* `package <artifact> <out>` on the command line, and `KAMA_BUILD_TYPE`, `KAMA_TARGET`,
+  `KAMA_TRIPLE` and `KAMA_STEP_ASSETS` in the environment. Nothing of the program's manifest reaches it, not even the
+  `app.id`, `app.label` and `version` kama validates for Android and iOS.
+- *What a PC package needs (probe P2, makepkg 2610).* The layout's root holds the executable, `MicrosoftGame.config`,
+  and the PNGs the config names (store logo, 150×150, 44×44, splash). The config names the executable by its file name,
+  an `Identity` (`Name`, `Publisher`, a four-part `Version`), and the display strings. Microsoft wants one config per
+  GDK platform (Desktop, Xbox One, Scarlett).
+- *Where the assets go.* The program's assets are staged in `<out dir>/assets`, which the program reads at run time and
+  which kama hands the step as `KAMA_STEP_ASSETS`. A `select.TARGET` entry may name assets of its own.
+
+*What others do:*
+- **The GDK's own projects** keep `MicrosoftGame.config` as a file in the project, one per platform, with its logos
+  beside it. Microsoft's MSBuild rules copy it into the output folder and run `makepkg localize` there
+  ([packaging for PC](https://learn.microsoft.com/gaming/gdk/docs/features/common/packaging/overviews/packaging-getting-started-for-pc),
+  [MicrosoftGame.config](https://learn.microsoft.com/en-us/gaming/gdk/docs/features/common/game-config/microsoftgameconfig-overview)).
+- **Cargo** hands a build script `CARGO_MANIFEST_DIR` (the package's folder) and `CARGO_PKG_NAME`, `CARGO_PKG_VERSION`
+  and the rest, and the script reads its inputs relative to that folder. Its packagers split two ways:
+  - [cargo-wix](https://github.com/volks73/cargo-wix) keeps `wix/main.wxs` in the project. `cargo wix init` writes it
+    once, and from then on it is the project's own file.
+  - [cargo-bundle](https://github.com/burtonageo/cargo-bundle) reads `[package.metadata.bundle]`
+    (`identifier`, `icon`, `resources`), a table Cargo itself ignores. Its README warns that the table's format may
+    change.
+- **.NET's MSIX** keeps `Package.appxmanifest` as a file in the project, and Go's fyne keeps `FyneApp.toml` beside the
+  module. Flutter's `msix` package instead reads an `msix_config` table in `pubspec.yaml`, and writes the manifest from
+  it.
+- **kama itself**, for the platforms it packages: `app` holds the identity kama checks (`id`, `label`, `version`,
+  `orientation`), and anything beyond those keys is a file the block names (`app.ios.plist`, `app.android.manifest`).
+
+*The candidates:*
+- **(a) The files ride in the program's assets.** Then the config and logos ship inside the folder the game reads at
+  run time, on every target unless a `select.TARGET` entry splits them off. The step has to lift them out of it into
+  the layout's root. That mixes packaging inputs with run-time data, and no prior art above does it.
+- **(b) The program's folder, and its identity, in the step's environment.** This is Cargo's shape:
+  `CARGO_MANIFEST_DIR` plus `CARGO_PKG_*`.
+  - The platform package documents its own convention, such as `gdk/MicrosoftGame.config` with the logos beside it.
+    That is cargo-wix's `wix/main.wxs` and the GDK's own project shape, and kama names no GDK file.
+  - The identity kama already validates reaches the step resolved through `select`, `inherits` and a workspace. A step
+    can then check the config's `Version` against `version`, or write a first config from `app` as `cargo wix init`
+    does, without parsing kama.json itself.
+- **(c) A keyed object in the program's manifest that kama does not interpret.** This is Cargo's `package.metadata`
+  and Flutter's `msix_config`. It opens kama.json's closed key set to a table kama cannot check, so a misspelt key is
+  silent. It re-encodes a format that already exists (the config's XML) as JSON. And a game's packaging would then be
+  said in two places, the table and whatever files the table names.
+
+**Recommended: (b).** The step's environment gains two kinds of variable:
+- `KAMA_PROJECT_DIR`: the folder of the program's `kama.json`, absolute.
+- For a kind `app` only, the resolved identity: `KAMA_APP_ID`, `KAMA_APP_LABEL` and `KAMA_APP_VERSION`.
+
+KR-338's generate step is ruled to be the same mechanism, and it needs the same folder: a generator reads its inputs
+relative to the project, as a `build.rs` reads them relative to `CARGO_MANIFEST_DIR`. Size S: a few lines in the step's
+environment. The proof: check-platform-hooks' stub records the new variables, and check-win32-games' stub reads its
+config from the program's folder. The name echoes Cargo's `CARGO_MANIFEST_DIR`. kama's own docs say "project" for the
+folder that holds a `kama.json`, hence `PROJECT`.
+
+**Decision 4, unchanged: deferred (recommended).** A CI proof of the real package through the GDK's NuGet packages
+(`Microsoft.GDK.Windows` on `Microsoft.GDK.Core`, "BWOI") waits until the package exists. It is proven first on the
+Windows box, where the GDK is installed.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)
