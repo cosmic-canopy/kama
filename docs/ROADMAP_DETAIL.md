@@ -7519,10 +7519,10 @@ barrier on Quest, phones and Apple silicon. Not looked at: how a native audio ba
 
 <a id="s6-arena-lifetime"></a>
 
-### A store drawn from an `Arena` outlives it, or is reset under, in safe code (KR-493)
+### A store or a handle drawn from an `Arena` outlives it, or is reset under, in safe code (KR-493)
 
 Found 2026-12-09 writing KR-326's brief; measured on `0.9.1100`, built with `--cc "clang -fsanitize=address,undefined"`.
-None of the three programs writes an `unsafe fn` of its own.
+None of the four programs writes an `unsafe fn` of its own.
 
 ```kama
 import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
@@ -7543,6 +7543,10 @@ fn uint8 main() {
   `xs[0]` reads 100.
 - **Moved with a handle out.** A handle is taken, the `Arena` is moved (`Arena moved = keep(a: give zone);`), then one
   array is drawn from the old handle and one from `moved.handle()`. They share memory, and `xs[0]` reads 100.
+- **A handle with nothing drawn yet.** `fn BumpAllocator leak() { Arena zone = Arena.make(capacity: 4096); return
+  zone.handle(); }`, or `make()` above without its `add`: the arena dies holding no block, and the first `add` through
+  what was returned is a heap use-after-free in `BumpAllocator.allocate`. **Found 2026-12-09, after the first brief**,
+  which counted blocks only: its prototype let this one through (ASan, on the A1 to A4 build).
 
 **The cause.** `BumpAllocator` is a `type value` holding raw pointers to its arena's buffer and to the `offset` field
 of the `Arena` value itself. It is minted by `Arena.handle()`, a `public unsafe fn`, and SPEC (*`unsafe fn`*) makes
@@ -7554,91 +7558,172 @@ bump two cells.
 **Why it comes before KR-326.** KR-326 would let such stores be handed to tasks, and that extends the same unchecked
 rule across threads.
 
-**Briefed 2026-12-09 on the Mac.** Decisions A1 to A4 below await a ruling.
+**Briefed 2026-12-09 on the Mac, and revised the same day** when the maintainer asked whether A1 to A4 were the
+production answer: they were not (the fourth program). A2 is rewritten and A5 is new. Decisions A1 to A5 await a ruling.
 
-*What others do* (read 2026-12-09):
-- **Rust's bumpalo** ties every allocation to a `&'bump Bump` and `reset` takes `&mut self`, so the compiler proves no
-  allocation is live across a reset. `Bump` is `Send` and `!Sync`
-  (https://docs.rs/bumpalo/latest/bumpalo/struct.Bump.html).
-- **C++** `monotonic_buffer_resource` "is not thread-safe", its `do_deallocate` is a "no-op", and `release()` frees
-  "even if `deallocate` has not been called for some of the allocated blocks". Use after release is undefined
-  behaviour (https://en.cppreference.com/w/cpp/memory/monotonic_buffer_resource).
-- **Odin** "does not support freeing individual allocations" in an arena, and Zig's allocators are plain values
-  (https://pkg.odin-lang.org/core/mem/). In both, the programmer keeps the rule.
-- **Swift and Rust's `RefCell`** check aliasing at run time where no lifetime exists.
+*What others do* (each read 2026-12-09; four families):
+
+1. **Proved at compile time, with lifetimes.** Rust's bumpalo ties every allocation to a `&'bump Bump` and `reset`
+   takes `&mut self`, so no allocation is live across a reset and none outlives the arena
+   (https://docs.rs/bumpalo/latest/bumpalo/struct.Bump.html). An error at the line that lets the store escape, and no
+   run-time cost. It needs lifetime parameters on every type that holds such a store.
+2. **Proved at compile time, by keeping the value on the stack.** Swift 6.2's nonescapable types: "It cannot be
+   returned from the current scope", "Stored struct properties and enum payloads can have nonescapable types if the
+   surrounding type is itself nonescapable", and "Nonescapable values cannot be stored as class properties"
+   (https://github.com/swiftlang/swift-evolution/blob/main/proposals/0446-non-escapable.md, "Implemented (Swift 6.2)").
+   C#'s `ref struct`: "they can't escape to the managed heap", and "You can't declare a `ref struct` as the type of a
+   field in a class or a non-`ref struct`"
+   (https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/ref-struct). This is kama's
+   `type view` rule. It covers scratch memory used inside one call; it cannot hold a store in a heap object or hand it
+   to another thread.
+3. **Checked at run time.**
+   - *At each access.* Java's `Arena`: "a memory segment allocated by an arena cannot be accessed after the arena has
+     been closed", the access throwing `IllegalStateException`; closing while segments are held is allowed; a confined
+     arena's segments "can only be accessed (and closed) by the thread that created the arena"; and "The cost of
+     providing this guarantee varies based on the number of threads that have access to the memory segments allocated
+     by the arena"
+     (https://docs.oracle.com/en/java/javase/22/docs/api/java.base/java/lang/foreign/Arena.html).
+   - *By a version the handle carries.* Unity's native containers: each copy of a container "compares its stored version
+     number against the version number in the central record", and disposal "increments the version number on the
+     central record" (https://docs.unity3d.com/2022.3/Documentation/Manual/job-system-copy-nativecontainer.html; the
+     pages read do not say whether a player build keeps the check). Vale's generational references check each
+     dereference the same way and report "10.84% overhead" (https://verdagon.dev/blog/generational-references). Rust's
+     slotmap: "Only when the stored version and version in a key match is a key valid"
+     (https://docs.rs/slotmap/latest/slotmap/).
+   - *At the release, by a count.* Chromium's `raw_ptr` counts the pointers to each allocation and answers a free under
+     a live one by "quarantining the freed memory as long as any dangling `raw_ptr<T>` pointing to it exists", in
+     production ("enabled by default in all non-Renderer processes"), with "no overhead when dereferencing" and, in
+     their words, "on a couple occasions it led to significant memory leaks"
+     (https://chromium.googlesource.com/chromium/src/+/main/base/memory/raw_ptr.md). Its detector that instead "causes
+     Chrome to crash, whenever a raw\_ptr becomes dangling" is on by default on Linux in debug and DCHECK builds, not
+     official ones
+     (https://chromium.googlesource.com/chromium/src/+/main/docs/dangling_ptr.md).
+   - *By unmapping.* Go's arena proposal required "a run-time erro[r]" on any access after `Free`, by never reusing an
+     arena's address range; the package as shipped says "this fault is also not guaranteed"
+     (https://github.com/golang/go/blob/master/src/arena/arena.go), and the proposal is "on hold indefinitely due to
+     serious API concerns" (https://github.com/golang/go/issues/51317).
+4. **Left to the programmer.** C++ `monotonic_buffer_resource` "is not thread-safe", `release()` frees "even if
+   `deallocate` has not been called for some of the allocated blocks", and use after it is undefined behaviour
+   (https://en.cppreference.com/w/cpp/memory/monotonic_buffer_resource). Zig's `ArenaAllocator` has no liveness check
+   in its source (https://github.com/ziglang/zig/blob/master/lib/std/heap/arena_allocator.zig), and Odin "does not
+   support freeing individual allocations" in an arena (https://pkg.odin-lang.org/core/mem/).
+
+*Why kama is in family 3, and where in it.* Family 4 is the defect. Family 1 is the only one that reports the error at
+the line that caused it, and kama has no lifetimes by design. Family 2 kama has, as views, and it is the wrong tool
+here: a view is "never a field of anything but a view" (SPEC *Views compose*), so it would refuse a box allocated in
+an arena that holds an array from the same arena, the `Holder` in `tests/new_fallible_ctor_no_room.kama`, and KR-326's
+`ItemChunk` handed to a task, which is the engine's whole use. Within family 3, a check at each access (Java) puts a
+load and a compare on every `xs[i]`; a count of blocks needs none there, because a live block holds its arena in place.
+That leaves what the count cannot see, a handle with no block out, and for it the version (Unity).
 
 *kama's own precedents:*
-- kama has no lifetimes.
-- A `type view` is stack-only and window-bounded, and "never a field of anything but a view" (SPEC *Views compose*).
 - An overlapping access to a `Shared` value traps at run time, "as Swift does", with `RefCell` cited beside it (SPEC
   *Smart pointers*).
+- `DynamicArrayIter` already carries a version: "a live pointer to the list's mutation counter + the value it saw at
+  creation", compared at every `next()`, trapping "DynamicArray modified during iteration"
+  (`lib/std/collections/dynamic_array.kama`).
+- A module `static` "owns nothing, needs no teardown" (SPEC *Module statics*), so state that must outlive an arena
+  cannot live in one; the job pool's root is a C global for the same reason (`include/kama_pool.h`).
 
-*A prototype, measured.* The count in A1 was built in a scratch worktree over `0.9.1100`, and every fixture naming
-`Arena` or `BumpAllocator` was run on it (`./dev fixture`, 43 of them):
-- The first program above traps at `zone`'s drop, before anything reads freed memory. The reset program traps at
-  `reset()`.
-- **41 of the 43 pass unchanged.** The two that trap are both `unsafe fn` code that takes a raw block and leaves it to
-  the arena: `tests/alloc_frame_arena.kama` calls `allocate` four times and then `reset()`, and `tests/alloc_align.kama`
-  calls `Owned.release()` on an arena box ("the arena reclaims the block").
-- On cost, a loop drawing two 8-element arrays a round and resetting ran no slower (`--release`, 7 interleaved rounds).
-  It ran 10–12 ns a round against 30–34 without the count, but that gap is clang's: it inlined `DynamicArray.add`
-  in one build and called it out of line in the other (`otool -tV`), and the C differs only by the count's own lines.
-  The count's cost is one add per block handed out or back.
+*Two prototypes, measured.* Every fixture naming `Arena` or `BumpAllocator` was run on each (`./dev fixture`).
+- **The count alone (A1, with the state in the buffer's first 16 bytes), over `0.9.1100`:** the first program traps at
+  `zone`'s drop and the reset program at `reset()`. 41 of 43 fixtures passed unchanged, and the two that trapped are
+  `unsafe fn` code that takes a raw block and leaves it to the arena (A3). The fourth program was a heap
+  use-after-free: the count is 0, the drop frees the buffer, and the handle then reads the freed header.
+- **The count and the version (A1, A2, A5), over `0.9.1106`:** the fourth program traps at its `add`, "an allocator
+  used after its Arena was dropped", in both spellings, and still traps when a second arena has taken the dead one's
+  record. An empty store that outlived its arena and is only dropped runs clean, since it never calls its allocator.
+  All 64 fixtures pass with the two A3 edits.
+- *Cost.* `--release`, 15 interleaved rounds on a quiet machine, against `0.9.1106`, which has neither the
+  count nor the compare. A loop of `allocate` and `deallocate` through one handle, 3×10⁸ pairs, ran 1.12 ns a pair
+  before and 1.14 after (medians; the minimums were 1.04 and 1.03): no difference this box can show. clang hoists the
+  compare out of the loop and cancels the paired count. A loop drawing two 8-element arrays a round and resetting ran
+  20 ns a round against 30 before, and that gap is clang's, not the design's: it inlined `DynamicArray.add` in one
+  build and called it out of line 16 times in the other (`otool -tV`). So the cost is one load and compare and one
+  add per allocator call, on the record's cache line, and it does not show.
 
 **A1. The arena counts the blocks it has handed out and not had back, and `reset()` and its drop trap while any is
 live. Recommended.**
 - `allocate` adds one and `deallocate` takes one away. A `reallocate` that moves its block hands the old one back; one
   that grows in place changes nothing.
-- The trap names the count, for example "an Arena dropped while 2 blocks drawn from it are live — drop what was built
-  from it first".
-- It fires before the buffer is freed. So even a program that recovers from the panic (an `@onPanic` region) holds
-  memory that was never freed, and cannot read freed memory.
-- This is kama's own answer for `Shared`: a run-time check where no lifetime exists, as Swift and `RefCell` do.
-- *Sacrifice:* the error comes at the arena's reset or drop, not at the line that let a store escape. Trusted code
-  must hand back the raw blocks it takes (A3).
+- The trap fires before the buffer is freed. So even a program that recovers from the panic (an `@onPanic` region)
+  holds memory that was never freed, and cannot read freed memory.
+- The message is fixed text, since a std panic takes a literal: "an Arena dropped while a block drawn from it is live:
+  an arena must outlive every store built from it".
+- *Sacrifice:* the error comes at the arena's reset or drop, not at the line that let a store escape. A store leaked
+  on purpose makes its arena undroppable. Trusted code must hand back the raw blocks it takes (A3).
 - *Rejected:*
-  - Arena stores as views, place-tied and checked at compile time. A view is never a field of anything but a view,
-    so this would refuse every store held in a type: the `Holder` in `tests/new_fallible_ctor_no_room.kama`, and
-    KR-326's `ItemChunk`, which is the engine's whole use.
+  - Keeping the buffer until the last block comes back (Chromium's quarantine). The escape program would then run,
+    and `reset()` would still have to trap. An arena's point is that its memory goes at a known line, and an escaped
+    8-element array would hold a 64 MB buffer with nothing said; Chromium reports exactly that cost. GOALS #5.
+  - Arena stores as views (family 2 above).
   - Leaving the rule documented, which is unsound in safe code.
 
-**A2. The arena's state, its bump offset and the count, lives in a header at the start of its buffer, which never
-moves. Recommended.** The handle points at the buffer alone, so an `Arena` moves freely with handles out, as any
-resource does. kama has no pinning, by design (fibers.md: "no `Pin`").
-- *Cost:* 16 bytes of each arena's buffer, and the buffer is allocated at the header's alignment.
-- *Rejected:* refusing to move an `Arena` once a handle exists. That is a pin, and kama has none to build on.
+**A2. The arena's state lives in a record apart from its buffer, and a record is never given back to the allocator.
+Recommended. (Rewritten: the first brief put the state in the buffer's first 16 bytes.)**
+- The record is three `isize`: the bump offset, the count, and the generation (A5). A dropped arena's record goes on a
+  list and serves the next arena made. So a handle that outlived its arena reads memory that is still a record.
+- The handle points at the record, so an `Arena` moves freely with handles out, as any resource does. kama has no
+  pinning, by design (fibers.md: "no `Pin`").
+- The list is process-wide and lives in the C runtime, taken under a lock at an arena's `make` and at its drop, never
+  at an allocation. A module `static` cannot hold it: it is per isolate and may own nothing, so an isolate's records
+  would leak when it ends. KR-326 needs the record valid across threads besides.
+- *Cost:* 24 bytes for each arena alive at the program's peak, kept until the process ends; one uncontended lock at
+  `make` and one at drop, beside the buffer's own `allocate` and `deallocate`. The buffer loses its 16-byte header.
+- *Rejected:*
+  - The state in the buffer (the first brief): it is freed with the buffer, which is the fourth program.
+  - Refusing to move an `Arena` once a handle exists. That is a pin, and kama has none to build on.
 
 **A3. A raw block counts like any other: trusted code that takes one hands it back with `deallocate`. Recommended.**
-- The two fixtures above change: the frame arena hands its blocks back before `reset()`, and `alignedV` adopts its
-  block back, as `alignedWide` beside it already does.
+- Two fixtures change: `tests/alloc_frame_arena.kama` hands its four blocks back before `reset()`, and
+  `tests/alloc_align.kama`'s `alignedV` adopts its block back, as `alignedWide` beside it already does.
 - *Rejected:* an unchecked `reset` for trusted code. `unsafe` marks the body, not the caller (SPEC), so such a member
   would be callable from safe code unless its signature named an `UnsafePtr`, and it would be a second reset beside the
   first.
 
 **A4. `BumpAllocator.make(buffer:, offset:, capacity:)`, the constructor over storage a `--no-heap` program owns,
-stays uncounted. Recommended.**
+stays uncounted and unchecked. Recommended.**
 - It takes raw pointers, so only an `unsafe fn` can call it. That storage has no `Arena` to reset or drop, so there is
-  nothing to check.
+  nothing to check, and no record.
 - The counted handle is made only by `Arena.handle()`, through a `friend` grant.
 - Its three callers (`tests/noheap_*bump*`) are unchanged.
 
+**A5. A handle carries the generation its arena's record had when the handle was made, every call through the handle
+compares the two, and a mismatch traps. Recommended. (New.)**
+- A record's generation moves on when its arena drops. `allocate`, `reallocate` and `deallocate` compare first:
+  "an allocator used after its Arena was dropped: an arena must outlive every store built from it".
+- Element access is not checked and needs no check: a store holding a block holds its arena in place (A1).
+- The handle stays 32 bytes: the pointer to the offset becomes the pointer to the record, whose first cell is the
+  offset, and the pointer to the count becomes the generation. `0` marks A4's uncounted handle.
+- A generation is 63 bits and moves once per arena dropped, so it does not come round.
+- *Sacrifice:* one load and compare per allocator call, on the cache line the bump offset is on (measured above).
+- *Rejected:*
+  - Counting handles as blocks are counted. A handle is a `type value`, copied freely with no drop to count, and the
+    allocator contract is `for value`.
+  - The check at each element access (Java's): a cost on every index, for nothing A1 does not already give.
+
 *Against GOALS:*
-- #3a, safety: closes a use-after-free and two aliasing bugs reachable from safe code. The check is on in every build,
-  as a bounds check is.
-- #3, predictable allocation: one add per block and no allocation.
+- #3a, safety: closes a use-after-free three ways and two aliasing bugs reachable from safe code. The checks are on in
+  every build, as a bounds check is.
+- #3, predictable allocation: one add and one compare per block, no allocation; an arena's memory goes at its drop.
 - #4, one way: one `reset`, one handle.
-- #5, explicit: the trap says what is live and what to drop.
+- #5, explicit: each trap says what outlived what.
 
-This is consistent with practice: it is `Shared`'s run-time access check.
+Performance against GOALS, per the standing rule that it outranks them: parity is held (measured above).
 
-**What A1 to A4 mean for KR-326.** The count is a plain integer, like the offset, so a `BumpAllocator` stays
-non-`Sendable`. KR-326's two shapes, the frozen handle and the atomic bump, count atomically in the same header.
+**What A1 to A5 mean for KR-326.** The count and the generation are plain integers, so a `BumpAllocator` stays
+non-`Sendable`. KR-326's two shapes count atomically in the same record. A task's allocation adds to the count first
+and compares the generation second, and the drop moves the generation on first and reads the count second, so one of
+the two always sees the other; that order is KR-326's to prove.
 
 *Proof owed with the build:*
-- the three programs above as fixtures, the escape and the reset as trap fixtures and the move as a passing one;
+- the four programs above as fixtures: the escape, the reset and both spellings of the bare handle as trap fixtures,
+  the move as a passing one, and the recycled record as a trap;
 - the two fixtures above changed per A3;
-- the SPEC allocator section rewritten from "a documented contract" to the check;
-- native, san and wasm.
+- the record list in the C runtime, its root defined once by the emitter beside the job pool's;
+- the SPEC allocator section rewritten from "a documented contract" to the checks;
+- native, san, wasm and iOS, and the Windows legs on CI, since the lock is per platform;
+- an attempt by a reviewer who has not read this brief to break it from safe code.
 
 <a id="s6-arena-task"></a>
 
