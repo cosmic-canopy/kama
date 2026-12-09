@@ -31,7 +31,10 @@ run_it() { "$ENGINE" run --rm -it -v "$ROOT:/work" -w /work "$IMAGE" "$@"; }
 
 cmd="${1:-}"; shift || true
 case "$cmd" in
-  build-image) "$ENGINE" build -t "$IMAGE" "$ROOT" ;;
+  # `--pull`: the Dockerfile is `FROM emscripten/emsdk:latest`, and without it a rebuild reuses whichever `latest` this
+  # machine pulled first. The image sat on emsdk 6.0.13 while CI and the host had moved to 7.0.x, so check-web-preload,
+  # which holds kama's packing to emcc's own, failed in this container alone and stopped `./dev matrix` at the wasm leg.
+  build-image) "$ENGINE" build --pull -t "$IMAGE" "$ROOT" ;;
   build-image-mcu) "$ENGINE" build -t "${KAMA_MCU_IMAGE:-kama-mcu}" -f "$ROOT/tools/Dockerfile.mcu" "$ROOT" ;;
   make)        run_ni make "$@" ;;
   test)        run_ni ./run_tests.sh "$@" ;;
