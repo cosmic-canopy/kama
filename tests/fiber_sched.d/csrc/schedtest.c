@@ -71,8 +71,12 @@ static int pipeUp(void) {
 // 37–38 on Windows (KR-3 step 8, C7): a fiber's `Process.wait()` parks on the child's process handle, through a wait
 // packet into the scheduler's port, where it held the core until the child ended. 37 with a ticker that sleeps; 38 with
 // a fiber always ready, so the wait's record has to count as registered for a turn to poll at all (KR-264).
-static int winStatus = -1, winDone; static long winTicks, winTurns;
-static void winWaiter(void* a) { int32_t st = 0; if (kama_proc_wait_parked((ptrdiff_t)a, &st) > 0) winStatus = st; winDone = 1; }
+static int winStatus = -1, winDone; static long winTicks, winTurns; static uint64_t winWaitNs;
+static void winWaiter(void* a) {
+    const uint64_t t0 = kama_now_mono_ns(); int32_t st = 0;
+    if (kama_proc_wait_parked((ptrdiff_t)a, &st) > 0) winStatus = st;
+    winWaitNs = kama_now_mono_ns() - t0; winDone = 1;
+}
 static void winTicker(void* a) { (void)a; while (!winDone) { winTicks++; kama_sched_sleep(1000000); } }
 static void winBusy(void* a) { (void)a; while (!winDone && winTurns < 100000000L) { winTurns++; kama_sched_yield(); } }
 // 34–36 on Windows (KR-3 step 8, C5 and C6). 34: the parent's end of a child's pipe is an overlapped named pipe, and a
@@ -622,6 +626,10 @@ int fiber_sched_selftest(void) {
         kama_sched_detach(kama_sched_spawn(winTicker, 0, 0));
         kama_sched_run();
         CHECK(37, winStatus == 8 && winTicks >= 3);
+        // A failure says which half: a wait of a few ms is a child gone before the park, a long one with few ticks a wait
+        // that held the core.
+        if (!(winStatus == 8 && winTicks >= 3))
+            fprintf(stderr, "check 37: status %d, %ld ticks over a %.2f ms wait\n", winStatus, winTicks, (double)winWaitNs / 1e6);
         const ptrdiff_t kid2 = winChild();
         CHECK(380, kid2 != 0);
         kama_sched_detach(kama_sched_spawn(winWaiter, (void*)kid2, 0));
