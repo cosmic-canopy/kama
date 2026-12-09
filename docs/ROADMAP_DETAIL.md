@@ -640,7 +640,7 @@ surface: a moving constructor that validates and hands the bytes back in its err
 
 <a id="s1-onpanic-half-done"></a>
 
-#### A recovered panic leaves what the region reached half-done: a destructor runs twice, an `out` is read unfilled (KR-494)
+#### A recovered panic crosses what it may not: a drop in progress, an unfilled `out`, a C library's frames, an interrupt handler (KR-494)
 
 Found 2026-12-09 by an independent review of the arena's checks (`0.9.1107`), then reproduced on `0.9.1106` and `0.9.1107`. Neither
 program writes `unsafe`.
@@ -677,9 +677,31 @@ it fills `h` returns 1 to its caller with `h` unfilled, and the caller reads it:
 recovered panic is a path the proof does not see. The region gate refuses a destructible `out` (an `Arena`) as a
 destructible local; a plain value is let through.
 
-**What is not broken.** `Map`'s growth calls the key's `hash()` while it relocates. It copies each entry into fresh
-buffers and frees the old ones only at the end, so a `hash()` that panics there leaves the old map whole and leaks the
-new buffers. In an arena the leak stays counted, and the arena's drop reports it.
+**Two more, found 2026-12-09 attacking the first brief's O1–O3.** Both cross frames the region's gate never proved.
+- **A C library's frames.** A region that hands `qsort` a `@callerThread` comparator, which divides by zero, recovers
+  with a longjmp through `qsort`'s own frames: it prints `rc 1`, `0.9.1107`. The gate walks the bind as an edge and
+  refuses the comparator's destructible locals, but the C frames between it and the region are abandoned as they stand.
+  macOS's `qsort` keeps no state across the call, so nothing shows here. A C library that holds a lock, a buffer or a
+  C++ destructor across its callback is left half-done.
+- **An interrupt handler, on bare metal.** `KAMA_ISOLATE_LOCAL` is empty on `--target embedded`, so the recovery slot is
+  one plain global that a handler shares with the code it interrupts. In the emitted C, `SysTick_Handler`'s
+  `kama_div_i32` fault reaches the same `kama_try_recover()`. A fault in a handler that fires while `main` is inside a
+  region longjmps from handler mode into thread code, and the exception return never runs. Read from the emitted C;
+  not run on hardware.
+
+**What holds.** Each std path that calls user code (`hash()`, `equals()`, `compareTo()`) in the middle of an update was
+read:
+- Sort and `PriorityQueue` permute by `swap` alone, so every state a panic can stop them in is a whole permutation.
+- `Map`'s growth copies each entry into fresh buffers and frees the old ones only at the end. A `hash()` that panics
+  there leaves the old map whole and leaks the new buffers; in an arena the leak stays counted, and the arena's drop
+  reports it.
+- `OrderedMap`'s `rebuildIndex` hashes after the move, so a panic there leaves the index short. Read, not yet run: a key
+  is then not found and can be put twice, but every position stays below `used`, so it reads logically wrong and memory
+  safe.
+- A path that moves a resource out through a local (a `PriorityQueue` pop, a B-tree removal) owns a destructible local,
+  which the region gate already refuses.
+- A constructor assigned into a `ref` place builds into a temporary first: a region's `p = P.make(…)` that divides by
+  zero leaves `p` whole.
 
 *What others do* (read 2026-12-09):
 - **Rust keeps memory safe across a caught panic, and lets logical invariants break.** `UnwindSafe`'s documentation:
@@ -691,53 +713,134 @@ new buffers. In an arena the leak stays counted, and the arena's drop reports it
   (https://github.com/rust-lang/rust/blob/master/library/alloc/src/vec/mod.rs). The Nomicon calls this "minimal
   exception safety", unsafe code that does not violate memory safety when a panic leaves it midway, where "we need only
   guarantee that it's a *safe* state" (https://doc.rust-lang.org/nomicon/exception-safety.html).
+- **Rust marks the logical half a speed bump, not a contract.** `&mut T` is `!UnwindSafe`, "any mutable state which can be
+  shared across `catch_unwind` is not unwind safe by default", but the trait "is not an unsafe trait, so there is not a
+  succinct contract", "more of a 'speed bump'" (same file).
+- **Rust aborts a panic that would leave through a C frame.** Rust 1.81: "the non-unwind ABIs (e.g., "C") will now
+  abort on uncaught unwinds, closing the longstanding soundness problem"
+  (https://blog.rust-lang.org/2024/09/05/Rust-1.81.0/).
 - **C++ ends the program when a destructor throws during unwinding.** "if this destructor happens to be called during
   [stack unwinding], [std::terminate] is called instead", and implicit destructors are in practice `noexcept`
-  (https://en.cppreference.com/w/cpp/language/destructor).
-- **Rust, a second panic.** A `drop` that panics while the thread is already unwinding "will likely abort the program"
-  (https://doc.rust-lang.org/std/ops/trait.Drop.html).
+  (https://en.cppreference.com/w/cpp/language/destructor). Rust, a second panic: a `drop` that panics while the thread
+  is already unwinding "will likely abort the program" (https://doc.rust-lang.org/std/ops/trait.Drop.html).
+- **PostgreSQL recovers by longjmp too, and has a window where it will not.** Its `ereport(ERROR)` is a longjmp to the
+  transaction's handler. Code that changes shared state it cannot roll back brackets itself with
+  `START_CRIT_SECTION()`/`END_CRIT_SECTION()`, a per-process count, and `errstart` reads it: "If we are inside a critical
+  section, all errors become PANIC errors", which is "a system-wide reset"
+  (https://github.com/postgres/postgres/blob/master/src/backend/utils/error/elog.c,
+  https://github.com/postgres/postgres/blob/master/src/include/miscadmin.h).
 
 *kama's own precedents:*
 - SPEC *Recoverable regions*: "Recovery is a longjmp from the fault to the prologue, which frees nothing and runs no
   destructor; the gate is what makes it sound". The gate refuses a destructible local in the region and in anything it
   reaches, over the no-heap proof's call graph.
-- The lock-window walk already treats "a destructor the window runs" as an edge like any call
-  (`checkLockWindows`, SPEC *Locked*).
+- The region already restores one per-thread record on the way out: `kama_recover_t` saves the open-access list and the
+  landing pad puts it back (SPEC *Shared*, "A region's recovery restores the record as the region found it").
+- The call graph is read off each body's emitted C, so a destructor a body runs is an edge like any call, as the
+  lock-window walk relies on (`checkLockWindows`, SPEC *Locked*).
+
+**The rule the first brief missed.** Recovery abandons every frame between the fault and the prologue and runs nothing
+in them. That is sound only if no abandoned frame owns anything, which the gate proves, and if every place outside the
+region is one its owner can still use and drop. The first brief answered the two places the review found. Four places
+break it: a drop in progress, an unfilled `out`, a foreign frame, and an interrupted thread. The first two are kama code
+the gate sees; the last two are not kama code at all.
 
 **Recommended, three decisions:**
 
-**O1. A panic raised while a destructor runs inside a region is not recovered: the process ends, as it would with no
-region.** C++'s answer and Rust's second-panic answer. A region records the destructor depth when it starts, every
-destructor body counts itself in and out (one add each way, only in a program that declares a region), and the fault
-leaf recovers only when the depth is what the region found.
-- It is total: std's containers, user types that drop in a loop, and the emitter's own drop sequences (a field's drop
-  after a destructor body, an assignment over a `ref` place) are all covered by one check, and no audit can miss a site.
-- *Sacrifice:* a region no longer saves its callback from a fault inside a destructor; that fault ends the process as
-  it does today outside a region. Destructors in a region are rare, since the region owns no destructible local.
+**O1. Recovery crosses only kama frames the region's gate proved, and never a drop in progress. A frame that may not be
+crossed disarms the slot for its extent**, with the save and restore the prologue already does: it keeps
+`kama_recover_top`, sets it to null, and puts it back when it returns. A fault there finds no region and ends the
+process, writing its message, as with no region. The disarm goes in:
+- **every destructor a region can reach** (C++'s `noexcept` destructors, Rust's abort on a panic in a drop while
+  unwinding, PostgreSQL's critical section);
+- **every body C can call**: a function bound to a `@callerThread` or `@foreignEntry` signature, an `expose fn`, an
+  `@interrupt` handler (Rust 1.81's abort at a C frame). A body that is itself a region arms its own slot instead, as
+  regions nest today.
+- *Cost:* a load and two stores of the per-thread slot on entry and exit, only in a program that declares a region,
+  only in those bodies. Not yet measured.
+- *Total:* std's containers, a user type that drops in a loop, the emitter's own drop sequences (a field's drop after a
+  body, an assignment over a `ref` place), any C library and any handler are covered by one rule placed by the compiler.
+  No site is audited. The fault leaf does not change.
+- *Sacrifice:* a region no longer survives a fault inside a destructor, or inside a callback a C library makes. Both now
+  end the process, as they do outside a region today. A callback that must survive its own faults is made a region.
 - *Rejected:*
-  - The gate refusing any region that reaches a destructor: it refuses clearing a store of resources in a callback,
-    a sound program under O1.
-  - Only Rust's length-first ordering, container by container: an audit of every std drop site and of the emitter's
-    drop sequences, which a user's own unsafe code must also follow, with nothing to hold it down.
+  - The gate refusing any region that reaches a destructor or hands C a callback. It refuses sound programs: clearing a
+    store of resources, or sorting through `qsort`.
+  - Rust's length-first ordering, container by container. It audits every std drop site and the emitter's own sequences,
+    binds a user's unsafe code to the same discipline, and has nothing to hold it down. It also cannot reach a C frame.
+  - Real unwinding, Rust's and C++'s other half: recovery runs destructors and guards, so the gate could drop its
+    no-destructible-local rule. C has no unwinding of its own, so kama would emit a cleanup path in every function a
+    region reaches. A region's purpose is a real-time callback, and today its hot path pays nothing for recovery.
 
 **O2. A region's `out` parameter is refused.** A recovered panic returns before the `out` is filled, and its caller reads
 it. A region hands its result back through its return value, which `recover:` fills.
+- It is total once an `out` argument can name only a hole (KR-495). Inside a region every `out` argument then names
+  either the region's own `slot` (abandoned with its frame) or the root's own `out` (refused here).
 - *Sacrifice:* none found; no region in the corpus has an `out`.
 
-**O3. std's containers meet Rust's bar for the panics O1 still recovers, those raised in a `hash()`, an `equals()`,
-a `compareTo()` or another call into user code made in the middle of an update.** A recovered panic may leave a container
-logically wrong and may leak, and must not leave it unsound. `Map`'s growth already meets it. The proof is one fixture
-per container whose update calls user code, panicking there inside a region, with the container used and dropped after.
+**O3. std's trusted code meets Rust's minimal exception safety at every call into user code, with no guard to lean on.**
+O1 still recovers a panic raised in a `hash()`, an `equals()`, a `compareTo()` or any other call into user code made in
+the middle of an update. kama runs no destructor or guard on recovery, so the state must already be safe at the call,
+not restored after it: a stricter bar than Rust's own. A recovered panic may leave a container logically wrong and may
+leak; it must not leave it unsound. The audit above found every path meeting it.
+- *Proof:* one fixture per path that calls user code mid-update and that a region can reach. Each panics in a region,
+  then uses and drops the container: `Map` (put, remove, growth), `OrderedMap` (put, remove, `rebuildIndex`), `Set`,
+  `OrderedSet`, sort and `sortUnstable`, `PriorityQueue.push`, and the `equals`-driven searches of `DynamicArray`,
+  `Deque`, `FixedArray` and `InlineDynamicArray`.
+- *Not proposed:* an `UnwindSafe`-like refusal of a region's `ref` parameters. Rust calls its own a speed bump, not a
+  contract. A region's state behind the callback's pointer is SPEC's stated style, and glitching and degrading is the
+  region's stated purpose.
 
 *Against GOALS:*
-- #3a, safety: closes a double drop reachable from safe code, which an arena turns into a use-after-free.
-- #3, predictable: one add per destructor in programs that declare a region, nothing elsewhere.
-- #4, one way: one rule for every destructor, not one per container.
-- #5, explicit: the fault's message is still written; the process then ends instead of continuing on half-dropped state.
+- #3a, safety: closes a double drop reachable from safe code (a use-after-free in an arena), a longjmp out of an
+  interrupt, and recovery through C frames.
+- #3, predictable: the cost lands only in programs that declare a region, and only in the bodies the rule names.
+- #4, one way: one rule for every frame recovery may not cross, not one per container or per C library.
+- #5, explicit: the fault's message is still written, and the process then ends instead of continuing on half-done state.
 
-*Proof owed with the build:* the double drop and the arena double hand-back as trap fixtures (the process ends at the
-destructor's panic); the `out` refused (`tests/xfail/onpanic_out_param`); a region that clears a store of plain values
-and one that recovers a fault outside any destructor still pass; O3's container fixtures.
+*Proof owed with the build:*
+- The double drop and the arena double hand-back as trap fixtures; the process ends at the destructor's panic.
+- A region calling `qsort` whose comparator faults, as a trap fixture.
+- The `out` refused (`tests/xfail/onpanic_out_param`).
+- A region that clears a store of plain values, and one that recovers a fault outside any destructor, still pass.
+- On `--target embedded`, the emitted handler disarms; this is a transpile guard, since there is no hardware leg.
+- O3's container fixtures.
+
+<a id="s1-out-live-place"></a>
+
+#### An `out` argument that names a live place overwrites it without dropping it (KR-495)
+
+Found 2026-12-09 probing KR-494's O2, on `0.9.1107`. No `unsafe` and no region:
+
+```kama
+static int32 drops = 0;
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { drops = drops + 1; } }
+fn void fill(out R x, int32 n) { x = R.make(v: n); }
+fn void viaRef(ref R p) { fill(x: out p, n: 2); }
+// run(): R r = R.make(v: 7); fill(x: out r, n: 1); viaRef(p: ref r);   r drops at its brace
+```
+
+It prints `made 3, dropped 1`. An `out` parameter's first assignment drops nothing, because it fills a hole. The caller
+handed it a live `R`, and a live `ref` parameter, and neither old value is ever dropped. Over an `Arena`, a box leaked
+this way is a block never handed back, and the arena's drop then traps on it.
+
+*What others do* (read 2026-12-09): C#, whose `out` kama's resembles, lets the caller pass an initialized variable ("The
+calling method doesn't need to initialize the argument"), and its garbage collector makes overwriting it harmless
+(https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/keywords/method-parameters). C++ and Rust have no
+`out`. Writing over a live place there is an assignment, which ends the old value first.
+
+*kama's own precedents:* SPEC *Uninitialized storage*: "Only an `out` argument fills a slot", and "each thing is said
+exactly one way". Writing over a live value is `=`.
+
+**Recommended: an `out` argument must name a hole**, meaning a `slot` not yet filled or the caller's own `out` parameter
+before its fill. A live local, a `ref` parameter, a field or an element is refused, and the message points at `=` or a
+`ref` parameter.
+- *Rejected:* the caller drops the old value before the call. A callee that then panics inside an `@onPanic` region
+  leaves the place dropped while its owner still holds it, the double drop KR-494 closes.
+- *Sacrifice:* a call that refills a live value through an `out` is rewritten as `x = make(…)`, or as a `ref` parameter.
+  How many places in the corpus do this is found by the build.
+- *Proof owed:* `tests/xfail/out_arg_live_local` and `out_arg_ref_param`, and a passing fixture that fills a `slot` and
+  forwards an `out`.
 
 <a id="s2"></a>
 
