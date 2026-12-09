@@ -5093,6 +5093,47 @@ with `package` and `run`), three choices inside it ruled 2026-12-08 as recommend
   the step's status (the program's 3, plus 40 for the hooks' run, plus 100 for the step's), and a failing step ends the
   build with its status, naming it. Plus `tests/xfail/platform_step_no_manifest` and `platform_step_kama_packaged`.
 
+**E's build map (prepared 2026-12-08, read at `14b165a9`), for rulings.** The ruled E is "an in-tree stub platform
+package, a `vendor/` path dependency in a `tests/*.d` fixture plus a guard, proves A–D on every CI leg". Measured, the
+fixture half cannot do that:
+- **A fixture is built for its leg's target.** `build_one` (`run_tests.sh:348`) hands every positive fixture, `.d`
+  included, the leg's `--target`: `wasm`, `x86_64-windows-msvc`, or the Android and iOS triples. An explicit target wins
+  over an adopted `default`. So a fixture adopting a stub's target gets the stub's hooks only on the native legs, and on
+  the msvc leg it builds the bare triple with no hooks at all.
+- **The native legs are covered already.** check-target-adopt (B), check-platform-hooks (C and D) and check-win32-games
+  (A and B on `x86_64-xbox-msvc`) are all `check-legs: native`. They run in `./dev check` and on linux-x64, macos-arm64
+  and windows-x64. The wasm, ios and msvc legs run no guards.
+- **What is proven nowhere:** C's run seam and D's step on the console's own triple and ABI. check-platform-hooks adopts
+  `HOST` (mingw on Windows), and check-win32-games' stub `XBOX` target has no `platformInclude` and no `step`.
+- **Unmeasured:** whether CI's windows-x64 runner finds Visual Studio, so that check-win32-games runs its console
+  program there rather than saying "skipped". The next windows-x64 log answers it, from the guard's own line.
+
+*The decisions:*
+1. **The in-tree proof is check-win32-games, not a fixture.** Its stub `XBOX` target gains a `platformInclude` (the run
+   seam in a `.cpp`, as the GDK's glue must be, wrapping the program the way `XGameRuntimeInitialize` would) and a
+   `step` (package, then run through the package). Then the console's triple builds, packages and runs through every
+   hook on the MSVC ABI wherever Visual Studio is found. **Recommended.** It replaces the ruled fixture, which would
+   repeat check-platform-hooks on the native legs and prove nothing on the msvc leg.
+2. **The PC GDK package's name and repository.** Ruled first-party, in its own repository, as `@kama/window` is. Open:
+   the name (e.g. `@kama/gdk`) and where it lives. Creating a repository and publishing are the maintainer's, and the
+   scope is the registry's. Its contents follow from P1 and P2:
+   - a target on `x86_64-windows-msvc`, with `$env{GameDKCoreLatest}windows/include` and `lib/x64` and `link:
+     ["xgameruntime"]`;
+   - a `platformInclude` whose `KAMA_PLATFORM_RUN` wraps the program in `XGameRuntimeInitialize` and
+     `XGameRuntimeUninitialize`, in a `.cpp`;
+   - a `step` whose `package` runs `makepkg genmap`, then `makepkg pack /pc`, and whose `run` launches the program
+     directly (a PC title needs no registration, so no Developer Mode).
+3. **Where a game's own packaging inputs come from:** its identity, its logos and its `MicrosoftGame.config`. The
+   step's contract carries the artifact, the build's context and the assets folder, and nothing of the program's
+   manifest. iOS has kama write the plist from the program's `app` keys (KR-281 decision 7). Cargo hands a build script
+   `CARGO_MANIFEST_DIR`, and a packaging subcommand reads `[package.metadata.<tool>]` from the manifest. kama.json's keys
+   are a closed set, so there is no metadata table today. Candidates, to brief with prior art before ruling:
+   - (a) the files ride in the program's assets, read through `KAMA_STEP_ASSETS`;
+   - (b) a fifth variable naming the program's project folder;
+   - (c) a keyed object in the program's manifest that the platform's step reads.
+4. **A CI proof of the real package** through the GDK's NuGet packages (no install, "BWOI"). **Deferred** until the
+   package exists: it is proven on this box first, where the GDK is installed.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)
@@ -8861,6 +8902,44 @@ asking `input` in a debug and a release build on every browser the leg has. A mu
 Then decide between a fix in the watchdog (a nap that cannot outlive its subshell, as `timeout(1)` gives where the
 host has it) and a fix in how the step starts the harness. The fix's proof is a week of pushes with no 3840 on the
 Windows legs. A single green run proves nothing about a fault seen twice in three days.
+
+**2026-12-08:** CI #572 (`8baec336`) and #573 (`30eaefdf`) both ran windows-msvc and windows-x64 to the end with no 3840.
+
+<a id="s10-query-const-value"></a>
+
+### `kama query` gives a `const` parameter taken by value the mode of a plain one (KR-486)
+
+**Filed 2026-12-08, reproduced on `0.9.1096`.** Two modules: one declares `type contract Transform for value` and two
+kinds implementing it; the other declares
+
+```kama fragment
+fn void turnValue(Transform transform, float32 by) { transform.rotateY(by: by); }
+fn float32 report(const Transform transform) { return 0.0; }
+fn void reportRef(const ref WorldTransform transform) { }
+```
+
+`kama query kama.json src/sim/sim.kama --modules sim,world --search "" --json` answers `"mode":"value"` for both
+`turnValue`'s and `report`'s `transform`, and `"mode":"const ref"` for `reportRef`'s. Only `report`'s `signature` text,
+`fn float32 report(const Transform transform)`, says `const`, and `--type` at the parameter answers `param transform`.
+The language enforces the difference (a non-`const` method on the `const` parameter is refused), and a tool that
+schedules a reader apart from a writer must see it. Today it has to parse the `signature` text, split at top-level
+commas, to get it.
+
+**The cause.** `paramMode(byRef, isConst, isOut)` (`src/kama.query.cpp:435`) reads `isConst` only beside `byRef`:
+a by-value parameter answers `""`, which the JSON writes as `value`. So the schema's own vocabulary, "its passing mode as
+kama spells it" (`ref`, `const ref`, `out`, `value`), drops a qualifier it keeps for a reference. The text form
+already prints it (`kama.query.cpp:610`), which is the two answers disagreeing.
+
+**The fix, with one decision for it.**
+1. **The mode `const`** for a `const` parameter taken by value, so the mode is the parameter's spelling as written, as
+   `const ref` already is. The hover label follows (`transform: const Transform`). **Recommended**, over a separate
+   `"const": true` field, which would keep a mode for `const ref` and a flag for `const`: two ways to say one thing.
+2. **`schema` 3.** docs/agents.md's rule is that a field whose meaning changes bumps it, and `value` would no longer
+   cover every parameter taken by value. check-agents holds every `"schema":N` in the docs and the two embedded agent
+   files to the binary's.
+
+**Proof owed with the fix.** A check-query case over the three functions above, RED on `0.9.1096`; docs/agents.md's
+mode list gains `const`.
 
 <a id="s10-device-input"></a>
 
