@@ -8763,6 +8763,14 @@ build step is how the languages kama measures itself against answer it. Wanted b
 and the build's context in the environment (`runStep`). The generate step would add a verb, its declared inputs and
 output module, and a trigger before analysis.
 
+**The trust decision goes with this row (2026-12-09).** A step is the one place a dependency's code runs outside the
+program, on the building machine and unsandboxed (docs/packages.md *A package's code at build time*). Today an adopted
+platform step is bounded by its opt-in (the program adopts the target), by the lock's tree hash, and by kama naming it
+the first time it builds into an output folder. A generate step runs before every build, analysis and the editor
+included, so this row's design decides for both kinds whether a step must also be listed by its content hash in the
+program's kama.json (npm 12's committed allowlist), and whether a step is sandboxed (SwiftPM's plugins). The maintainer
+asked for that to be settled before a dependency's generate step can run in its consumer's build.
+
 <a id="s10-trusted-input"></a>
 
 ### Trusted input for a program under `kama run` (KR-378)

@@ -966,6 +966,24 @@ install with nothing entering the store:
 This is the same layer Go's `go.sum`, cargo's index hashes and npm's lockfile integrity provide, and it is
 the guarantee you should rely on.
 
+### A package's code at build time
+
+**Installing a package runs none of its code.** `kama pkg install` fetches, verifies and lays out source, and nothing
+more, so the route npm's install scripts give an attacker does not exist. A package's kama and C run where your program
+runs them, inside your program.
+
+The one exception is a platform package's **step** ([targets.md](targets.md#a-platforms-packaging-and-run--step)): a
+kama program the package carries as source, which kama builds and runs on this machine to package an app and to start
+it under `kama run`. A console's or a store's own tools must run there, so a package can supply that glue. A step runs:
+
+- **only when your program adopts the package's target** (`"from"`) and you build an app for it or `kama run` it. It
+  never runs because the package is a dependency, and never on `kama check`, `kama query` or in the editor;
+- **as the source the lock pinned**, by the tree hash above, so what runs is what you could have read.
+
+It is not sandboxed: it runs with your rights, as Cargo's `build.rs` and Zig's `build.zig` do. kama names it, and the
+package it came from, the first time it builds a step into an output folder. Whether an adopted step must also be listed
+by its hash, as npm 12's allowlist does, is decided with the generate step of KR-338, which would run before every build.
+
 ### Signing (optional, and not yet an identity check)
 
 `kama publish kama.json --key <ssh-key>` signs the tarball with an SSH key (via `ssh-keygen -Y`, the same SSHSIG

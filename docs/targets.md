@@ -1594,7 +1594,8 @@ its own:
 
 - **A step runs only when you chose its target**, declared or [adopted](#a-packages-target-adopted--from). A
   dependency's entry of the same name contributes none, and `kama check`, `kama query` and the editor never build or run
-  one.
+  one. A step is a package's code running on this machine, unsandboxed; kama names it the first time it builds it
+  into an output folder ([packages.md](packages.md#a-packages-code-at-build-time)).
 - **A plain program is not packaged.** `package` runs for a project of kind `app`, as an Android or iOS build becomes an
   APK or an `.app` only then.
 - **Android, iOS and the web take no step.** kama packages and runs those builds itself, so a target there that names

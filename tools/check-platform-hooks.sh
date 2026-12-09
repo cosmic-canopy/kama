@@ -204,6 +204,14 @@ for type in debug release; do
     case "$4" in */assets) ;; *) fail "the step was not handed the assets folder:" "$rec" ;; esac
     [ "$(tr -d '\r' < "$tmp/sout/assets/a.txt")" = here ] || fail "the app's asset is not in the folder the step is handed"
     grep -qF "stepapp.package" "$tmp/sbuild.log" || fail "the build did not name the package as what it built:" "$tmp/sbuild.log"
+    # A step is a package's code running on this machine: the first build into an output folder names it and its
+    # package (the debug build here), and a later one, the step already built there, stays quiet.
+    if [ "$type" = debug ]; then
+        grep -qF "built plat's step for the target \`HOST\`" "$tmp/sbuild.log" \
+            || fail "the first build of the step did not name it and its package:" "$tmp/sbuild.log"
+    elif grep -qF "s step for the target" "$tmp/sbuild.log"; then
+        fail "a build with the step already built named it again:" "$tmp/sbuild.log"
+    fi
 done
 
 # `kama run` hands the step the package it made, with the program's arguments, and exits with the step's status.

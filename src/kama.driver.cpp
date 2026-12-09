@@ -13101,9 +13101,16 @@ static int buildStep(const std::string& self, const std::string& outDir, std::st
 #ifdef _WIN32
     exe += ".exe";
 #endif
+    // A step is a package's code running on this machine at build time, the one place a dependency's code runs outside
+    // the program (docs/packages.md *A package's code at build time*). The first build into an output folder says whose.
+    const bool first = !fileExists(exe);
     const int rc = runCmd(shellArg(self) + " build " + shellArg(g_target.step + "/kama.json") + " --target HOST -o "
                           + shellArg(exe));
     if (rc != 0) fprintf(stderr, "kama: the step '%s' did not build (exit %d)\n", g_target.step.c_str(), rc);
+    else if (first)
+        fprintf(stderr, "kama: built %s's step for the target `%s` ('%s'): it runs on this machine to package and start "
+                        "the program\n", g_target.fromPackage.empty() ? "this project" : g_target.fromPackage.c_str(),
+                g_target.name.c_str(), g_target.step.c_str());
     return rc;
 }
 
