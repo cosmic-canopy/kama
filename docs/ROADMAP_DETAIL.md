@@ -829,11 +829,18 @@ calling method doesn't need to initialize the argument"), and its garbage collec
 (https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/keywords/method-parameters). C++ and Rust have no
 `out`. Writing over a live place there is an assignment, which ends the old value first.
 
-*kama's own precedents:* SPEC *Uninitialized storage*: "Only an `out` argument fills a slot", and "each thing is said
-exactly one way". Writing over a live value is `=`.
+*kama's own precedents: this is the missing half of the `out`/`slot` pairing.*
+- The pairing has two halves, and only one is enforced. SPEC *Uninitialized storage* rule 1, from `c7988d5b`: "Only an
+  `out` argument fills a slot". That says what may fill a slot. Nothing says what an `out` argument may fill.
+- `d4b544b1` made the callee half: an `out` parameter arrives empty, so its first assignment drops nothing. That is
+  right for a slot, and it is exactly what leaks a live argument. Its message says the rule "is what keeps passing an
+  already-live value as `out` from leaking". Its fixture, `tests/out_arg_drops`, passes only a `slot`, and the probe
+  above shows the claim wrong.
+- SPEC *Uninitialized storage* also says "each thing is said exactly one way": writing over a live value is `=`.
 
-**Recommended: an `out` argument must name a hole**, meaning a `slot` not yet filled or the caller's own `out` parameter
-before its fill. A live local, a `ref` parameter, a field or an element is refused, and the message points at `=` or a
+**Recommended: an `out` argument must name a hole**, which completes the pairing: a slot is filled only by an `out`
+argument, and an `out` argument fills only a hole. The hole is a `slot` not yet filled, or the caller's own `out`
+parameter before its fill. A live local, a `ref` parameter, a field or an element is refused, and the message points at `=` or a
 `ref` parameter.
 - *Rejected:* the caller drops the old value before the call. A callee that then panics inside an `@onPanic` region
   leaves the place dropped while its owner still holds it, the double drop KR-494 closes.
