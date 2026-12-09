@@ -8893,6 +8893,59 @@ backstop thread so a held core fails instead of hanging. POSIX check 37 (a 20 ms
 isolate) have the same shape with more margin. A long wait with few ticks is the runtime: find why the association
 failed.
 
+<a id="s10-web-eol"></a>
+
+### A web build's JS and page take their line endings from the host (KR-490)
+
+**Reported 2026-12-09 by a game engine on kama, which records each web build's size after brotli; reproduced on
+`0.9.1103` with emsdk 7.0.4 on Windows 11.** A program that prints one line, built `--target WASM -o out/hello.js`:
+1,642 of the JS's 1,642 lines end in CRLF. Built `-o out/page.html`, the `.js` is CRLF in all 2,120 lines and the
+`.html` in all 202. The `.wasm` is the same to the byte on every host. A size recorded on the Mac then fails on the
+Windows box by 66 to 79 B per game, and in the other direction for one library's cube, where the CRLF form came out
+13 B *smaller* after brotli.
+
+**The cause, read:** emcc's `--output-eol` (`windows` or `linux`) defaults to the host's line ending, and kama's link
+in `src/kama.driver.cpp` passes none. A build of one program by one kama and one emcc should be one set of bytes.
+
+**Recommended fix:** kama passes `--output-eol linux` on every web link, so the outputs are LF everywhere, as the
+repository's own text is (`.gitattributes`). Proof: check-buildsettings asserts the flag on the link line on every
+host, and this box measures no CR left in the `.js` or the `.html`, debug and release.
+
+<a id="s10-query-scoped-path"></a>
+
+### `kama query` names a scoped package's declarations by its identity (KR-491)
+
+**Reported 2026-12-09 by a game engine on kama whose tool reads the query's paths and writes generated code's imports
+from them; reproduced on `0.9.1103`.** A library `@probe/lib` exports `type value Thing`. A program depends on it by
+path, imports `lib::Thing` and declares `fn int32 counted(const ref Thing thing)`. Then `kama query kama.json
+src/app.kama --search counted --json` gives the parameter `"path":"@probe/lib::Thing"`, and `--search Thing --deps`
+gives the type `"package":"@probe/lib","module":"@probe/lib"`. No source can write either: `import {
+@probe/lib::Thing };` is a parse error. docs/agents.md says a `path` is "the declaration it resolved to
+(`std::time::Duration`, or a module's own `app::geo::Duration`)", and both of its examples can be imported as written.
+
+**The cause, read:** `CEmitter::typePathText` (`src/kama.query.cpp`) spells a resolved type with
+`demangleForDisplay(key)`. That gives the package's identity, the name the dependency view, the lock and the C names
+carry (packages.md *Scopes*). The source spelling is the identity's last segment, or the importer's own local name
+(packages.md *A dependency's local name*).
+
+**Why this needs a brief before code.** The importable spelling belongs to the importer: `@south/net` is `net::` inside
+itself and in a library that imports it plainly, but `snet::` in a program that keys it `snet`. And two scopes'
+`net` are two packages that can meet in one program. So no single string is both unique across the graph and
+importable everywhere. The brief measures every case:
+- an unscoped dependency;
+- a scoped dependency;
+- a scoped dependency under a local name;
+- a transitive scoped dependency the root never imports;
+- a query rooted in the scoped package itself.
+
+It sets that against prior art: rust-analyzer's `find_path` (a path from one module's view), Roslyn's
+`ToMinimalDisplayString`, TypeScript's `typeToString` with an enclosing declaration, and Go (where identity *is* the
+import path). The rulings it asks for:
+- which spelling `path` gives;
+- whether a second field carries the other one;
+- what a name the root cannot import answers;
+- whether `schema` moves to 4.
+
 <a id="s10-exported-main"></a>
 
 ### Any `EXPORTED_FUNCTIONS` list stops a single-threaded wasm program's `main` (KR-488)
