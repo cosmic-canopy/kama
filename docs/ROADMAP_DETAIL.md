@@ -638,6 +638,107 @@ moves the buffer, and `unsafe from_utf8_unchecked`; Go's `string(b)` copies and 
 mechanism inside it since `0.9.779` (a `StringWriter`'s consuming `finish` adopts its buffer); this row is the public
 surface: a moving constructor that validates and hands the bytes back in its error, and an `unsafe` one that does not.
 
+<a id="s1-onpanic-half-done"></a>
+
+#### A recovered panic leaves what the region reached half-done: a destructor runs twice, an `out` is read unfilled (KR-494)
+
+Found 2026-12-09 by an independent review of the arena's checks (`0.9.1107`), then reproduced on `0.9.1106` and `0.9.1107`. Neither
+program writes `unsafe`.
+
+```kama
+static int32 drops = 0;
+static int32 booms = 0;
+type resource E {
+    int32 id; bool boom;
+    public ctor make(int32 id, bool boom) { this.id = id; this.boom = boom; }
+    ~E() { drops = drops + 1; if (this.boom && booms == 0) { booms = 1; panic(msg: "element drop panics once"); } }
+}
+@noheap @onPanic(recover: 1)
+fn int32 wipe(ref DynamicArray<E> xs) { xs.clear(); return 0; }
+// main: xs holds E(0, false) and E(1, true); wipe(xs: ref xs); xs drops at its brace
+```
+
+It prints `two elements, 4 destructor runs`. `DynamicArray.clear` drops each element and then sets its length to 0. The
+second element's destructor panics, the region recovers by a longjmp to its prologue, and the length is never set, so
+`xs`'s own drop runs both destructors again.
+
+**The double drop, in an arena, is memory.** A box drawn from an `Arena` hands its block back in its drop, so a
+destructor run twice hands it back twice, and the arena's count of live blocks reads low. The count can then reach 0
+while another store still holds a block:
+- `reset()` succeeds, and a new store is handed the live one's bytes (`s[0]=2222`, written 1111);
+- or the arena drops and frees the buffer under that store (ASan: heap-use-after-free).
+
+The same program over `GlobalAllocator` is refused, since `@noheap` sees its `deallocate`. A destructor with no heap in
+it, like `E`'s above, is allowed and runs twice.
+
+**An `out` parameter.** A region `fn int32 mk(ref Arena zone, out BumpAllocator h, int32 n)` that divides by `n` before
+it fills `h` returns 1 to its caller with `h` unfilled, and the caller reads it: a `BumpAllocator` of zeros, whose first
+`allocate` loads through a null pointer (UBSan, then SEGV). SPEC promises an `out` "proven filled on every path", and a
+recovered panic is a path the proof does not see. The region gate refuses a destructible `out` (an `Arena`) as a
+destructible local; a plain value is let through.
+
+**What is not broken.** `Map`'s growth calls the key's `hash()` while it relocates. It copies each entry into fresh
+buffers and frees the old ones only at the end, so a `hash()` that panics there leaves the old map whole and leaks the
+new buffers. In an arena the leak stays counted, and the arena's drop reports it.
+
+*What others do* (read 2026-12-09):
+- **Rust keeps memory safe across a caught panic, and lets logical invariants break.** `UnwindSafe`'s documentation:
+  "in the absence of `unsafe` code, a panic cannot lead to memory unsafety"
+  (https://github.com/rust-lang/rust/blob/master/library/core/src/panic/unwind_safe.rs). Its own unsafe code is written
+  to that bar: `Vec::truncate` shrinks "the `len` of the vector ... before calling `drop_in_place`, such that no value
+  will be dropped twice in case `drop_in_place` were to panic once (if it panics twice, the program aborts)", and
+  `Vec::clear` sets the length first, "leaking the rest of the elements) instead of dropping some twice"
+  (https://github.com/rust-lang/rust/blob/master/library/alloc/src/vec/mod.rs). The Nomicon calls this "minimal
+  exception safety", unsafe code that does not violate memory safety when a panic leaves it midway, where "we need only
+  guarantee that it's a *safe* state" (https://doc.rust-lang.org/nomicon/exception-safety.html).
+- **C++ ends the program when a destructor throws during unwinding.** "if this destructor happens to be called during
+  [stack unwinding], [std::terminate] is called instead", and implicit destructors are in practice `noexcept`
+  (https://en.cppreference.com/w/cpp/language/destructor).
+- **Rust, a second panic.** A `drop` that panics while the thread is already unwinding "will likely abort the program"
+  (https://doc.rust-lang.org/std/ops/trait.Drop.html).
+
+*kama's own precedents:*
+- SPEC *Recoverable regions*: "Recovery is a longjmp from the fault to the prologue, which frees nothing and runs no
+  destructor; the gate is what makes it sound". The gate refuses a destructible local in the region and in anything it
+  reaches, over the no-heap proof's call graph.
+- The lock-window walk already treats "a destructor the window runs" as an edge like any call
+  (`checkLockWindows`, SPEC *Locked*).
+
+**Recommended, three decisions:**
+
+**O1. A panic raised while a destructor runs inside a region is not recovered: the process ends, as it would with no
+region.** C++'s answer and Rust's second-panic answer. A region records the destructor depth when it starts, every
+destructor body counts itself in and out (one add each way, only in a program that declares a region), and the fault
+leaf recovers only when the depth is what the region found.
+- It is total: std's containers, user types that drop in a loop, and the emitter's own drop sequences (a field's drop
+  after a destructor body, an assignment over a `ref` place) are all covered by one check, and no audit can miss a site.
+- *Sacrifice:* a region no longer saves its callback from a fault inside a destructor; that fault ends the process as
+  it does today outside a region. Destructors in a region are rare, since the region owns no destructible local.
+- *Rejected:*
+  - The gate refusing any region that reaches a destructor: it refuses clearing a store of resources in a callback,
+    a sound program under O1.
+  - Only Rust's length-first ordering, container by container: an audit of every std drop site and of the emitter's
+    drop sequences, which a user's own unsafe code must also follow, with nothing to hold it down.
+
+**O2. A region's `out` parameter is refused.** A recovered panic returns before the `out` is filled, and its caller reads
+it. A region hands its result back through its return value, which `recover:` fills.
+- *Sacrifice:* none found; no region in the corpus has an `out`.
+
+**O3. std's containers meet Rust's bar for the panics O1 still recovers, those raised in a `hash()`, an `equals()`,
+a `compareTo()` or another call into user code made in the middle of an update.** A recovered panic may leave a container
+logically wrong and may leak, and must not leave it unsound. `Map`'s growth already meets it. The proof is one fixture
+per container whose update calls user code, panicking there inside a region, with the container used and dropped after.
+
+*Against GOALS:*
+- #3a, safety: closes a double drop reachable from safe code, which an arena turns into a use-after-free.
+- #3, predictable: one add per destructor in programs that declare a region, nothing elsewhere.
+- #4, one way: one rule for every destructor, not one per container.
+- #5, explicit: the fault's message is still written; the process then ends instead of continuing on half-dropped state.
+
+*Proof owed with the build:* the double drop and the arena double hand-back as trap fixtures (the process ends at the
+destructor's panic); the `out` refused (`tests/xfail/onpanic_out_param`); a region that clears a store of plain values
+and one that recovers a fault outside any destructor still pass; O3's container fixtures.
+
 <a id="s2"></a>
 
 ## 2. Deferred language bits (tracked)
