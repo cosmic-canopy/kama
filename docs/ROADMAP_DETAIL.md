@@ -5306,6 +5306,42 @@ design pass settles the surface (a property a program declares, a build report, 
 build; how a contract slot and a `fnptr` cross it), and this bound is the first property built on it. After step 4 because
 the bound counts each pool job, whose entry points the held `Job<R>` and `stack:` define.
 
+<a id="s5-quat-from-mat"></a>
+
+### A quaternion from a rotation matrix (KR-492)
+
+**Reported 2026-12-09 by a game engine on kama; reproduced on `0.9.1104`.** `Quat.fromMat3(m: Mat3.identity())` is
+refused: *"type `Quat` has no constructor `fromMat3`"*. `Quat` is made by `identity`, `fromAxisAngle`, `fromEuler`, `nlerp`
+and `slerp`, and turns into a matrix with `toMat3` and `toMat4`, but no `Mat3` or `Mat4` turns back. The engine caches a
+child's world place as a matrix and reads the camera's rotation from it, and a glTF node may be written as a matrix. Until
+std has the conversion it keeps its own beside its transform and calls that a stopgap.
+
+**Prior art, read 2026-12-09:**
+- glam's `Quat::from_mat3(&Mat3)` is "from a 3x3 rotation matrix". `from_mat4(&Mat4)` reads "the upper 3x3 rotation matrix
+  inside a homogeneous 4x4 matrix". For both, "if the input matrix contain scales, shears, or other non-rotation
+  transformations then the resulting quaternion will be ill-defined".
+- DirectXMath's `XMQuaternionRotationMatrix` "only uses the upper 3x3 portion" and says the same of scales and shears.
+- .NET's `Quaternion.CreateFromRotationMatrix(Matrix4x4)` states no precondition.
+- None of the three names its algorithm. Shepperd's (1978) branch on the largest of the trace and the three diagonal
+  entries is the standard stable one: it keeps the square root away from zero for a half-turn.
+
+**Decisions, recommended:**
+1. **`Quat.fromMat3(m:)` and `Quat.fromMat4(m:)`**, glam's names beside `fromAxisAngle` and `fromEuler`. The 4×4 one reads the
+   upper 3×3 and ignores translation.
+2. **The input is a pure rotation**, as glam and DirectXMath take it, and the doc comment says a matrix with scale or shear
+   gives no meaningful answer. Use Shepperd's branch and normalize the result, so a rotation whose columns drifted in float
+   still gives a unit quaternion.
+3. **No nearest-rotation fit in this row.** Turning a skewed or scaled matrix into "its" rotation has more than one answer:
+   Gram-Schmidt orthonormalization (Godot's `Basis.orthonormalized`, which depends on the column order) and the polar
+   decomposition (the true nearest) disagree. Which one is the caller's meaning, so the caller fits first and then converts.
+   Verdict: genuinely optional; glam and DirectXMath offer none either.
+4. **Proof:** a fixture that round-trips `Quat.fromMat3(m: q.toMat3())` back to ±`q` through every branch:
+   - a small rotation (trace largest);
+   - a half-turn about x, about y and about z (each diagonal largest);
+   - `fromMat4` of a matrix with a translation, which the result ignores.
+
+   It runs on native and wasm.
+
 <a id="s5-math-float64"></a>
 
 ### `float64` vectors, quaternion and matrices (KR-343)
