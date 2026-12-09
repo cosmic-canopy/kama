@@ -1426,7 +1426,9 @@ shape this avoids.
 user's (`isTrusted`), so the program asks its runner: `std::app::runner`'s `input(steps:)`
 ([SPEC](SPEC.md#application-loop-stdapp-and-web-transports-stdnetweb-)). The runner makes each step over the browser's
 automation protocol and answers once the browser has made the last one; the program hears `Done` after the page has
-drawn a frame since, so what the input changed is on the page. `kama run` of an Android app serves it too (*`kama run`
+drawn a frame since, so what the input changed is on the page. Any thread may ask: a program that spawns is built
+threaded, its `main` runs in a worker, and each of the glue's calls is made on the page while the asking thread waits.
+`kama run` of an Android app serves it too (*`kama run`
 on a device*, under Android apps), and every other host answers `NoRunner` at once: a native run, node, a deployed page,
 an app the launcher started.
 - **Attached only to a program that can ask.** A program that reaches `std::app::runner` is linked with its glue, and

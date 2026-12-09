@@ -12,8 +12,9 @@
 #   - a headless page may start an AudioContext with no gesture, since no user exists to make one;
 #   - a project's `shellFile` page keeps its own hooks beside the runner's, and its `navigator.webdriver` is false;
 #   - a program that asks `std::app::runner` for input gets it, trusted, in order, each answer waking its loop on demand,
-#     in a debug and a release (Closure) build; an unknown key code is refused before anything is made; and what a
-#     browser cannot make (Firefox: a pen) is refused with its reason (KR-378);
+#     in a debug and a release (Closure) build, with `main` on the page and in a worker (a program that spawns); an
+#     unknown key code is refused before anything is made; and what a browser cannot make (Firefox: a pen) is refused
+#     with its reason (KR-378, KR-484);
 #   - an abort ends the run with 134, after emscripten's `Aborted(…)` line;
 #   - a build whose memory is shared (a thread form, or a setting the manifest forces) is served cross-origin isolated,
 #     and any other build is not, as its deployment would be;
@@ -218,6 +219,8 @@ webgpu="WebGPU compared in no browser (kama's pick: $pick_gpu)"
 # every answer heard is the glue's wake. The two families differ only where docs/targets.md says no test may wait:
 # Firefox makes no pen (its refusal's words are Firefox's), measures its first locked move from the pointer it
 # re-centres (by the window's size), and keeps the lock on a made Escape, which reaches the page as a key.
+# Built with `--define MAIN_IN_WORKER` the program spawns, so its build is threaded and `main` runs in a worker
+# (PROXY_TO_PTHREAD), and every request goes through the worker; through 0.9.1095 the first answered NoRunner (KR-484).
 cat > "$tmp/input.kama" <<'EOF'
 import {
     core::println, std::app::App, std::app::Lifecycle, std::app::Pace, std::app::run, std::app::quit,
@@ -295,9 +298,15 @@ type resource Driver implements App {
     }
     public fn void lifecycle(Lifecycle event) { }
 }
-fn uint8 main() { run(app: new Driver.make(), pace: Pace::OnDemand); return 1; }
+@compileFor(MAIN_IN_WORKER)
+fn void spawned() { }
+@compileFor(MAIN_IN_WORKER)
+fn void threaded() { scope { spawn spawned(); } }   // any spawn makes the build threaded, so `main` runs in a worker
+@compileFor(!MAIN_IN_WORKER)
+fn void threaded() { }
+fn uint8 main() { threaded(); run(app: new Driver.make(), pace: Pace::OnDemand); return 1; }
 EOF
-proj input ', "shellFile": "input.html"'
+proj input ', "shellFile": "input.html", "flags": { "MAIN_IN_WORKER": {} }'
 cat > "$tmp/input/input.html" <<'EOF'
 <!doctype html><meta charset=utf-8>
 <style>html, body { margin: 0; height: 100%; } canvas { display: block; width: 400px; height: 300px; touch-action: none; }</style>
@@ -399,10 +408,18 @@ expect_input() {
         || { diff "$tmp/input.want" "$tmp/input.got" | sed 's/^/  /' >&2; fail "$1: the input the program asked for is not what the page saw (< wanted, > seen)"; }
     left "$1, making input" input
 }
+# run_input [OPTIONS…]: the input project's run with kama's OPTIONS, as `run` would leave it.
+run_input() {
+    st=0; $TO "$KAMA" run "$tmp/input/kama.json" --target WASM --headless "$@" >"$tmp/input.out" 2>"$tmp/input.err" || st=$?
+}
 run input
 expect_input "the browser kama picks"
-st=0; $TO "$KAMA" run "$tmp/input/kama.json" --target WASM --headless --release >"$tmp/input.out" 2>"$tmp/input.err" || st=$?
+run_input --release
 expect_input "the browser kama picks, a release build"
+run_input --define MAIN_IN_WORKER
+expect_input "the browser kama picks, \`main\` in a worker"
+run_input --release --define MAIN_IN_WORKER
+expect_input "the browser kama picks, \`main\` in a worker, a release build"
 # Firefox too, when it is here: its command line is the other one the runner writes. The Chromium family's names add
 # nothing to kama's pick, and one of them can fail for its install alone: GitHub's Ubuntu image links a downloaded
 # Chromium build as `chromium`, which cannot start its sandbox where the kernel restricts user namespaces.
@@ -420,6 +437,8 @@ for b in firefox; do
       audio "$b"
       run input
       expect_input "$b"
+      run_input --define MAIN_IN_WORKER
+      expect_input "$b, \`main\` in a worker"
       if [ "$pick_gpu" = hardware ]; then
           gpu "$b"
           [ "$g" = hardware ] || [ "$g" = none ] \

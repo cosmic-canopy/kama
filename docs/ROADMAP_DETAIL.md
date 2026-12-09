@@ -8822,46 +8822,6 @@ and a release build. The brief's measurements and its 11 decisions are in commit
 a key released elsewhere, a drag released outside, a touch drag, pointer lock taken, moved, given back and refused
 again) pass under `kama run`, and its separate driver retires. That is done in its repository; the row closes on it.
 
-<a id="s10-runner-worker"></a>
-
-### `input` answers `NoRunner` to a `main` running in a worker (KR-484)
-
-**Filed 2026-12-07, reproduced on `0.9.1091`** (macOS arm64, Firefox 160 under `kama run --headless`; Chromium not run on
-this Mac, where Chrome for Testing never loads a page under `kama run`). A program that spawns is built threaded, and a threaded web build runs `main` on a worker
-(`-sPROXY_TO_PTHREAD`, so `main` may block on a join). There `std::app::runner`'s `input(steps:)` answers `Err(NoRunner)`
-at once, though `kama run` served the page and its runner is listening. The program:
-
-```kama fragment
-@compileFor(MAIN_IN_WORKER)
-fn void threaded() { scope { spawn spawned(); } }   // any spawn makes the build threaded, so `main` runs in a worker
-
-// in an `App`'s tick, under std::app's loop:
-DynamicArray<Step> steps = DynamicArray.empty();
-steps.add(item: Step::Move(pointer: Pointer::Mouse, x: 10.0, y: 10.0));
-Result<Request, RunnerError> r = input(steps: steps);   // Err(NoRunner) in the worker; Ok, then Done, on the page
-```
-
-`kama run kama.json --target WASM --headless` prints `the step was made`; with `--define MAIN_IN_WORKER` it prints
-`input answered NoRunner` and ends with 1.
-
-**The cause, read.** The glue (`lib/std/app/runner/kama_app_runner.js`) answers -1 from `kama_app_runner_begin` when
-`Module['kamaRunner']` is unset. `kama run`'s pre-js (`src/webrun/pre.js`) sets it only on the page's main thread, and
-returns early anywhere else. No glue function carries `__proxy`, so each runs in the thread that calls it, and a
-worker's `Module` never has the flag. Nothing else in the glue would work there either: its request table, the
-`requestAnimationFrame` behind `Done` ("the page has drawn one frame since"), and the `fetch` to `__kama_input` all
-belong on the page.
-
-**The fix to build.** Proxy each glue call to the page with `__proxy: 'sync'`, as emscripten's own DOM-facing library
-functions are, so the request table, the frame and the post all live on the page whatever thread `main` runs on. The
-pointers the glue reads and writes (a step's text, a refusal's buffer) are in shared memory, and the caller blocks
-until the page has run the call. The wake needs nothing new: `kama_app.h` already proxies `_kama_app_wake` to the
-loop's thread. Setting the flag in the worker instead was considered and is not the answer: a worker's frame is not
-the page's, so `Done` would no longer mean the page has drawn.
-
-**Proof owed with the fix.** A `check-wasm-run.sh` case with a program that spawns, so its `main` runs in a worker,
-asking `input` in a debug and a release build on every browser the leg has. A mutant that drops the proxy from
-`begin` must fail it.
-
 <a id="s10-ci-3840"></a>
 
 ### CI's Windows test step dies with exit 3840 (KR-485)
