@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-493**
+**Next id: KR-496**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -46,7 +46,6 @@ table's length is the regression signal, and a session starts by fixing what it 
 | id | defect | size | detail |
 |---|---|---|---|
 | KR-485 | **CI's Windows test step dies with exit 3840 and no failure** — twice the step's own msys2 bash ended on a SIGTERM partway through the single-file fixtures (CI #561 windows-x64 on `0.9.1074`, 17 min in; #571 windows-msvc on `0.9.1091`, 23 min in) while `run_tests.sh` beneath it ran on, so the leg reads red with every fixture passing so far. Both times 50–63 of the watchdog's `sleep 120`s were alive with their subshells gone. Who sends the TERM is not found | ? | [§10](ROADMAP_DETAIL.md#s10-ci-3840) |
-| KR-488 | *Claimed: Mac, 2026-12-08.* **Any `EXPORTED_FUNCTIONS` list stops a single-threaded wasm program's `main`, silently** — `emSettings` lists union across the program's manifest and its dependencies', and emcc exports `_main` only while no list is given, so one `"EXPORTED_FUNCTIONS": ["_malloc"]`, a library's or the program's own, gives a build whose `main` never runs: emcc warns `-Wunused-main`, kama says built, and node exits 0 having printed nothing (measured `0.9.1100`, emsdk 7.0.4). A threaded build still runs `main` | S | [§10](ROADMAP_DETAIL.md#s10-exported-main) |
 | KR-491 | *Claimed: Windows box, 2026-12-09.* **`kama query` names a scoped package's declarations by a spelling no source can write** — a parameter's `path`, a `returnsPath`, an `implements` entry, a bound and a result's `module` give a declaration of `@probe/lib` as `@probe/lib::Thing`, where the code imports it as `lib::Thing`, or under the importer's local name; `import { @probe/lib::Thing };` is a parse error. A tool that writes imports from the answer must strip the scope itself, knowing a rule the answer never states (measured `0.9.1103`) | S | [§10](ROADMAP_DETAIL.md#s10-query-scoped-path) |
 
 ## NOW — the next features, in build order

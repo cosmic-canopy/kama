@@ -8966,29 +8966,6 @@ string for both.
 
 Proof: check-query asserts the `imports` map for a plain, a scoped and a renamed dependency, and the identity of each
 `path` in the table above.
-<a id="s10-exported-main"></a>
-
-### Any `EXPORTED_FUNCTIONS` list stops a single-threaded wasm program's `main` (KR-488)
-
-**Reported 2026-12-08 by an audio library on kama, reproduced on `0.9.1100` with emsdk 7.0.4.** A library whose manifest says
-`"emSettings": { "EXPORTED_FUNCTIONS": ["_malloc"] }` (it must name its own entry points for a second build of itself, an
-AudioWorklet's instance) and a program depending on it whose `main` prints a line and returns 42: natively the line prints;
-`kama build --target WASM` passes on emcc's warning, *"`main` is defined in the input files, but `_main` is not in
-`EXPORTED_FUNCTIONS`. Add it to this list if you want `main` to run. [-Wunused-main]"*, reports `built`, and under node
-the program prints nothing and exits 0. It first looked like a hung browser.
-
-**Wider than reported:** the same list in the program's OWN manifest does the same (exit 0, nothing printed). A threaded
-build (`PROXY_TO_PTHREAD`, one `spawn`) still runs `main` and exits 42, under the same warning.
-
-**The cause, read:** emcc exports `_main` by default only while no `EXPORTED_FUNCTIONS` is given. `emSettings` lists are a
-union over the program's manifest and its dependencies' (docs/targets.md, *`jsLibraries` and `emSettings`*), merged at the
-link in `src/kama.driver.cpp` beside the settings kama adds itself, none of which is `_main`.
-
-**Recommended fix:** kama adds `_main` to the merged list whenever there is a list and the program has a `main`; it builds
-the program, so it knows. Not a refusal of the library's list: the library is right to name its own entry points, the
-consumer did nothing wrong, and a refusal would put a kama-internal C name into every library's manifest. Proof: a project
-fixture with a path dependency carrying the list, whose `main` returns 42, so the wasm leg fails on today's compiler; the
-threaded case read again for whether the warning goes too.
 
 <a id="s10-device-input"></a>
 

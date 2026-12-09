@@ -892,6 +892,36 @@ printf '%s' "$line" | grep -qF -- "-sSTACK_SIZE=8MB" \
     && ok "...and the project stating it settles the conflict" \
     || { bad "the project's value did not settle the dependency conflict"; printf '%s\n' "$line" | sed 's/^/    /' >&2; }
 
+# A dependency's `EXPORTED_FUNCTIONS` keeps the program's `main` (KR-488). emcc exports `_main` by itself only while no
+# list is given, so up to `0.9.1103` one library naming its own entry points built a program whose `main` never ran,
+# with only emcc's `-Wunused-main` to say so. kama lists `_main` first; a list unions after it.
+app emmain geo <<'JSON'
+{ "name": "emmain", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama", "source": "src",
+  "dependencies": { "geo": { "path": "./vendor/geo" } },
+  "modules": { ".": { "visibility": "internal" } } }
+JSON
+cat > "$tmp/emmain/vendor/geo/kama.json" <<'JSON'
+{ "name": "geo", "version": "1.0.0", "kind": "library", "source": "src",
+  "emSettings": { "EXPORTED_FUNCTIONS": ["_malloc"] }, "modules": { ".": { "visibility": "public" } } }
+JSON
+"$KAMA" pkg install "$tmp/emmain/kama.json" >/dev/null 2>&1 || true
+line=$(emline emmain)
+printf '%s' "$line" | grep -qF -- "-sEXPORTED_FUNCTIONS=_main,_malloc" \
+    && ok "a dependency's EXPORTED_FUNCTIONS keeps \`_main\`, so the program's \`main\` runs" \
+    || { bad "a dependency's EXPORTED_FUNCTIONS dropped \`_main\`"; printf '%s\n' "$line" | tr ' ' '\n' | grep -- '-s' | sed 's/^/    /' >&2; }
+# ...and a single value, which kama could not add `_main` to, is refused, naming who wrote it.
+cat > "$tmp/emmain/vendor/geo/kama.json" <<'JSON'
+{ "name": "geo", "version": "1.0.0", "kind": "library", "source": "src",
+  "emSettings": { "EXPORTED_FUNCTIONS": "_malloc" }, "modules": { ".": { "visibility": "public" } } }
+JSON
+if "$KAMA" build "$tmp/emmain/kama.json" --target wasm --cc "echo emcc" -o "$tmp/emmain/app.html" >"$tmp/o" 2>"$tmp/e"; then
+    bad "a single-value EXPORTED_FUNCTIONS was accepted, and with it a program whose \`main\` never runs"
+elif grep -qF 'EXPORTED_FUNCTIONS' "$tmp/e" && grep -qF 'dependency `geo`' "$tmp/e"; then
+    ok "a single-value EXPORTED_FUNCTIONS is refused, naming the dependency"
+else
+    bad "a single-value EXPORTED_FUNCTIONS was refused without naming the dependency"; head -3 "$tmp/e" >&2
+fi
+
 # `jsLibraries` is a plain append list — emcc accumulates `--js-library`, so there is no collision to
 # resolve. A dependency's reaches the build for the same reason its `csources` does: a package that
 # binds a browser API ships the glue that binds it.

@@ -1,0 +1,9 @@
+{
+  "name": "emsettingsexportedmain",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "source": "src",
+  "dependencies": { "wlib": { "path": "./vendor/wlib" } },
+  "modules": { ".": { "visibility": "internal" } }
+}

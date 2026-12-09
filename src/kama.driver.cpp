@@ -20202,6 +20202,12 @@ static int kamaMain(int argc, char** argv)
             // A kama program is a batch program: `main` returns an exit code and the process is done.
             // (The reasoning, and the node teardown deadlock that made it unconditional, is above.)
             setScalar("EXIT_RUNTIME", "1");
+            // ...whose `main` runs. emcc exports `_main` by itself only while no `EXPORTED_FUNCTIONS` is given, so one list,
+            // a dependency's `["_malloc"]` or the program's own, built a program whose `main` never ran: emcc warned
+            // `-Wunused-main`, kama said built, node exited 0 (up to `0.9.1103`). Listed here first, the manifests' names
+            // union after it. emcc moves a listed `_main` to `EXPORT_IF_DEFINED` (tools/link.py), which is what it does
+            // with no list at all, so a build no manifest lists anything for is unchanged.
+            addList("EXPORTED_FUNCTIONS", "_main");
             // The main thread's stack, which an isolate's is too (kama_isolate.h: an unsized pthread inherits
             // this). 256 KiB — emscripten's own is 64 KiB, which a debug build, keeping every frame in linear memory,
             // exhausts at a few thousand calls — and no more, because every stack is carved out of the module's one
@@ -20235,9 +20241,10 @@ static int kamaMain(int argc, char** argv)
                 for (auto& x : em) if (x.key == e.key) { have = &x; break; }
                 if (!have) { em.push_back(e); continue; }
                 if (have->value.isList != e.value.isList) {
-                    fprintf(stderr, "kama: emSettings `%s` is a %s here and a %s in kama's own settings "
+                    fprintf(stderr, "kama: emSettings `%s` is a %s in %s and a %s in kama's own settings "
                                     "for this build — one shape or the other, not both\n",
                             e.key.c_str(), e.value.isList ? "list" : "single value",
+                            e.owner.empty() ? "this project" : ("dependency `" + e.owner + "`").c_str(),
                             have->value.isList ? "list" : "single value");
                     return 2;
                 }

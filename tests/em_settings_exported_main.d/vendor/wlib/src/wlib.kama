@@ -1,0 +1,5 @@
+// A library that names its own wasm entry points, as one built a second time for an AudioWorklet must: its
+// `EXPORTED_FUNCTIONS` list merges into every consumer's link.
+export { answer };
+
+fn int32 answer() { return 42; }

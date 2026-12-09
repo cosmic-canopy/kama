@@ -1,0 +1,6 @@
+// A program whose dependency lists `EXPORTED_FUNCTIONS` in its `emSettings`. emcc exports `_main` by itself only while
+// no list is given, so up to `0.9.1103` the merged list held `_malloc` alone: emcc warned `-Wunused-main`, kama said
+// built, and under node `main` never ran and the program exited 0. kama lists `_main` itself now. Returns 42.
+import { wlib::answer };
+
+fn uint8 main() { return cast<uint8>(answer()); }

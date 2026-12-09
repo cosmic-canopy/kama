@@ -1320,6 +1320,11 @@ settings when it uses isolates) reached the command line *after* anything you sm
 `"EXPORTED_RUNTIME_METHODS": ["ccall"]` gives you `ccall` **and** the two names the stdlib's own glue
 needs.
 
+**`EXPORTED_FUNCTIONS` always holds `_main`**, which kama lists first. emcc exports `_main` by itself only while no
+list is given, so a library's `["_malloc"]` used to give its consumer a program whose `main` never ran: emcc warned
+`-Wunused-main`, the build succeeded, and the program exited 0 having done nothing (up to `0.9.1103`). So write it as
+a list; a single value is refused, since `_main` could not be added to it.
+
 Two dependencies setting the same scalar to different values is **refused, naming both** — and stating
 that setting in your own `emSettings` settles it, because you merge last. Only the dependencies your program imports
 from merge at all, so `kama build` and `kama run` judge the conflict, once the program has loaded.
