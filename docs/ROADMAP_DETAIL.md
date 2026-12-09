@@ -5365,29 +5365,66 @@ and `slerp`, and turns into a matrix with `toMat3` and `toMat4`, but no `Mat3` o
 child's world place as a matrix and reads the camera's rotation from it, and a glTF node may be written as a matrix. Until
 std has the conversion it keeps its own beside its transform and calls that a stopgap.
 
-**Prior art, read 2026-12-09:**
-- glam's `Quat::from_mat3(&Mat3)` is "from a 3x3 rotation matrix". `from_mat4(&Mat4)` reads "the upper 3x3 rotation matrix
-  inside a homogeneous 4x4 matrix". For both, "if the input matrix contain scales, shears, or other non-rotation
-  transformations then the resulting quaternion will be ill-defined".
-- DirectXMath's `XMQuaternionRotationMatrix` "only uses the upper 3x3 portion" and says the same of scales and shears.
-- .NET's `Quaternion.CreateFromRotationMatrix(Matrix4x4)` states no precondition.
-- None of the three names its algorithm. Shepperd's (1978) branch on the largest of the trace and the three diagonal
-  entries is the standard stable one: it keeps the square root away from zero for a half-turn.
+**Prior art: seventeen libraries, their source or reference docs read 2026-12-09.** Where a reader read only part of a
+long file, the row is marked "summary".
+
+| library | conversion | 4×4 | selection | normalizes | stated input | scaled or sheared input |
+|---|---|---|---|---|---|---|
+| DirectXMath | `XMQuaternionRotationMatrix` (SSE, NEON, scalar) | only, upper 3×3 | sign of m22, then a diagonal difference | the SIMD paths | "ill-defined" otherwise | `XMMatrixDecompose`: fails off a rotation (summary) |
+| glam | `from_mat3`, `from_mat4`, `from_rotation_axes` | upper 3×3 | DirectXMath's ("Based on … XMQuaternionRotationMatrix") | no | "ill-defined" otherwise | none |
+| Unity.Mathematics | `quaternion(float3x3)`, `(float4x4)` | xyz only | branchless sign masks, Shepperd's cases | yes | "must be orthonormal" | `math.rotation(float3x3)`: rescales columns, else SVD |
+| Handmade Math | `HMM_M4ToQ_RH`, `_LH` | upper 3×3 | Mike Day's (Insomniac), per its comment (summary) | no | — | none |
+| PhysX | `PxQuat(PxMat33)` | no | sign of m22, then diagonal | by construction | — | none |
+| O3DE | `CreateFromMatrix3x3`, `CreateFromMatrix4x4` | basis only | sign of m22, then diagonal | by construction | — | none |
+| Eigen | assignment from a 3×3 | no | trace, then the largest diagonal (Shoemake 1987, cited) | yes (default) | guards "non-orthogonal matrices" | none |
+| Ogre3D | `FromRotationMatrix` | no | trace, then the largest diagonal (Shoemake 1987, cited) | no | — | none |
+| DOOM 3 BFG | `idMat3::ToQuat` | no | trace, then the largest diagonal | no | — | none |
+| Bullet | `getRotation` (SIMD and scalar) | no | trace, then the largest diagonal | no | "pure orthogonal … without scaling" | `extractRotation(q, tolerance, maxIter)`: iterative, "R can include both rotation and scaling" |
+| Godot | `Quaternion(Basis)`, `Basis.get_quaternion` | no | trace, then the largest diagonal | no | "must be orthonormalized", else IDENTITY | `get_rotation_quaternion`: Gram-Schmidt, a flip when det < 0; its FIXME says polar decomposition was meant |
+| Jolt | `Mat44::GetQuaternion` | 4×4 | trace, then diagonal (summary) | no | — | `Decompose`: modified Gram-Schmidt (summary) |
+| cglm | `glm_mat4_quat` | upper 3×3 | trace, then the largest diagonal | no | — | none |
+| GLM | `quat_cast(mat3)`, `(mat4)` | yes | not read | not read | "pure rotation" | none |
+| three.js | `setFromRotationMatrix(Matrix4)` | only, upper 3×3 | trace, then the largest diagonal | no | "pure rotation matrix (i.e. unscaled)" | none |
+| nalgebra | `from_rotation_matrix(&Rotation3)` | no | (summary) | — | the type is a rotation | `from_matrix`, `from_matrix_eps`: iterative extraction (Müller et al.) (summary) |
+| .NET | `CreateFromRotationMatrix(Matrix4x4)` | only | not stated | not stated | — | none |
+
+Not read: Unreal's `FQuat` from a matrix (its reference page gave only a table of contents, and its source is
+private), and Mike Day's paper (the URL answered 404). RTM's `quat_from_matrix` body was not found in the files read.
+
+*What it shows:*
+- **Every library has the conversion,** and every one that states a precondition asks for a pure rotation.
+- **The fast libraries select differently.** DirectXMath, glam, PhysX, O3DE and Handmade Math branch on the sign of
+  m22 and then on one diagonal difference. They never compute the trace first, so two comparisons pick the case.
+  DirectXMath vectorizes it. The older engines and Eigen take the trace, then the largest diagonal. Both keep the
+  square root away from zero; the first is fewer instructions and is what a SIMD library chose.
+- **Most read a 4×4's upper 3×3**, and four libraries take only a 4×4.
+- **A quaternion is four numbers in all of them,** a vector part and a scalar, in x, y, z, w storage order. Eigen and
+  GLM take (w, x, y, z) in their constructors. kama's `Quat.of` is labelled, so the order cannot be mistaken at a call.
+  A format that stores three numbers (smallest-three, a rotation vector) is an encoding of a unit quaternion, not a
+  different quaternion.
+- **A scaled or sheared matrix is a separate, named operation** where a library handles it at all. Bullet and
+  nalgebra iterate to the rotational part (Müller et al.), Unity falls back to an SVD, Godot and Jolt orthonormalize by
+  Gram-Schmidt, and DirectXMath refuses. Gram-Schmidt's answer depends on which column goes first, as Godot's own FIXME
+  concedes; the iterative and SVD answers are the polar decomposition's rotation, the nearest one.
 
 **Decisions, recommended:**
-1. **`Quat.fromMat3(m:)` and `Quat.fromMat4(m:)`**, glam's names beside `fromAxisAngle` and `fromEuler`. The 4×4 one reads the
-   upper 3×3 and ignores translation.
-2. **The input is a pure rotation**, as glam and DirectXMath take it, and the doc comment says a matrix with scale or shear
-   gives no meaningful answer. Use Shepperd's branch and normalize the result, so a rotation whose columns drifted in float
-   still gives a unit quaternion.
-3. **No nearest-rotation fit in this row.** Turning a skewed or scaled matrix into "its" rotation has more than one answer:
-   Gram-Schmidt orthonormalization (Godot's `Basis.orthonormalized`, which depends on the column order) and the polar
-   decomposition (the true nearest) disagree. Which one is the caller's meaning, so the caller fits first and then converts.
-   Verdict: genuinely optional; glam and DirectXMath offer none either.
-4. **Proof:** a fixture that round-trips `Quat.fromMat3(m: q.toMat3())` back to ±`q` through every branch:
-   - a small rotation (trace largest);
-   - a half-turn about x, about y and about z (each diagonal largest);
-   - `fromMat4` of a matrix with a translation, which the result ignores.
+1. **`Quat.fromMat3(m:)` and `Quat.fromMat4(m:)`**, glam's names beside `fromAxisAngle` and `fromEuler`. The 4×4 one
+   reads the upper 3×3 and ignores translation.
+2. **The input is a pure rotation**, as every library that says so asks. The selection is the fast libraries': the
+   sign of m22, then one diagonal difference, which is branch-light and the shape a vector unit takes later. The result
+   is normalized, as DirectXMath, Unity and Eigen do, so a rotation whose columns drifted in float still gives a unit
+   quaternion. The doc comment says a matrix with scale or shear gives no meaningful answer.
+3. **The nearest rotation is a second, named constructor,** since a world matrix with scale or shear is the reported
+   case and five of seventeen libraries handle it, three by the nearest rotation. Its name says what it fits:
+   `Quat.nearestTo(m: Mat3)`. It takes the polar decomposition's rotation by Müller et al.'s iteration, as Bullet and
+   nalgebra do, warm-started from `fromMat3` with a fixed cap, so it is the nearest rotation whatever the column order. *Rejected:* Gram-Schmidt (Godot, Jolt),
+   whose answer depends on the column order, and an SVD (Unity), which std does not have and which is more code for
+   the same answer.
+4. **Proof:** a fixture that round-trips `Quat.fromMat3(m: q.toMat3())` back to ±`q` through every case:
+   - a small rotation;
+   - a half-turn about x, about y and about z;
+   - `fromMat4` of a matrix with a translation, which the result ignores;
+   - `nearestTo` of a rotation scaled per axis and sheared, which recovers the rotation.
 
    It runs on native and wasm.
 
@@ -8974,28 +9011,39 @@ own `through`.
 
 `--type` and `--symbols` agree with `--search`: the hover text has no path, and `--symbols` gives the identity.
 
-**Prior art** (general knowledge, not read for this brief):
-- **Go:** identity *is* the import path (`example.com/acme/geo`), and code names the package (`geo.Spot`). `go list -json`
-  gives both, `ImportPath` and `Name`.
-- **Cargo:** `cargo metadata` lists each package's dependencies with the package's name and the `rename` the manifest
-  gives it. rust-analyzer's SCIP symbols carry the crate's name and version, and its `find_path` spells a path from one
-  module's view.
-- **rustc:** a diagnostic names a renamed dependency by its local name, since that is all `--extern` gives it.
-- **TypeScript:** a type text is relative to an enclosing declaration, `import("specifier").T` where it is not in scope.
+**Prior art, read 2026-12-09:**
+- **Cargo.** `cargo metadata` gives every package an `id`, "the Package ID for referring to the package within the
+  document". Each dependency entry carries the package's `name` and a `rename`: "If the dependency is renamed, this is
+  the new name for the dependency as a string. null if it is not renamed." In `resolve.nodes[]`, every package in the
+  graph lists its `deps`, each with a `name` ("If this is a renamed dependency, this is the new name") and a `pkg` (the
+  dependency's Package ID). In code a renamed dependency is named only by its new name (`extern crate bar;` for `bar =
+  { package = "foo" }`).
+- **Go.** `go list -json` gives each package `ImportPath` ("import path of package in dir") and `Name` ("package
+  name"). One is the identity and the other is what code writes.
+- **SCIP**, the code-intelligence index format. A symbol is `<scheme> <package> <descriptor>+`, where the package is
+  `<manager> <package-name> <version>` and the descriptors "should together form a fully qualified name for the
+  symbol". The identity comes first, and the spelling is left to the editor.
+- *From memory, not read:* rustc's diagnostics name a renamed dependency by its local name, the only name `--extern`
+  gives the compiler. TypeScript spells a type relative to an enclosing declaration, as `import("specifier").T` where it
+  is not in scope.
 
-So mature tools keep an *identity* for machines and a spelling *relative to a place* for writing code, and never one
-string for both.
+So a tool's answer carries the identity, and the name each package imports another by is a separate map, kept per
+package, since a rename belongs to one manifest. That is Cargo's model exactly. kama needs no version in the identity:
+a graph holds one package per identity (packages.md *A dependency's local name*).
 
 **Decisions, recommended:**
 1. **`path` is the declaration's identity**, as now: the package's full name, then its module path. That holds for
    `returnsPath`, `implements`, bounds, `module` and `package` alike, unique across the graph and spelled one way
    throughout the answer. A tool asks it which `Duration` a parameter means, which is why the field exists.
    docs/agents.md stops implying it can be imported: it says it is the identity and gives the rule source follows.
-2. **The answer states that rule as data.** Under `--json`, a top-level `imports` object maps each package the queried
-   manifest depends on to the name its files import it by: `{"@probe/lib": "plib", "geo": "geo"}`, the key, which for a
-   scoped package not renamed is its last segment. A tool that writes code in that package swaps an identity's package
-   prefix for its key and needs no rule of its own. A package missing from the map cannot be imported there, which is the
-   transitive case's honest answer. This is `cargo metadata`'s `rename`, carried in the answer that needs it.
+2. **The answer states that rule as data, per package.** Under `--json`, a top-level `imports` object holds, for the
+   queried package and for every package a result names, the name its files import each of its dependencies by. That
+   name is the manifest's key, which for a scoped package not renamed is its last segment:
+   `{"app2": {"@probe/lib": "plib"}, "mid": {"@probe/lib": "lib"}}`. A tool that writes code in a package swaps an
+   identity's package prefix for that package's key, and needs no rule of its own. A package missing from a package's
+   map cannot be imported there, which is the transitive case's honest answer. This is `cargo metadata`'s
+   `resolve.nodes[].deps` (`name` beside `pkg`), carried in the answer that needs it. It is per package because a rename
+   belongs to one manifest: `mid` and `app2` name `@probe/lib` differently.
    *Rejected:*
    - a second string beside every `path`, spelled from the declaring file. It doubles every type in the answer, and
      under `--deps` it is spelled from the dependency's view, not the importer's;
@@ -9006,8 +9054,8 @@ string for both.
 4. **`schema` stays 3.** The `imports` object is new, and no field changes meaning. The docs change is a correction,
    so check-agents' number holds.
 
-Proof: check-query asserts the `imports` map for a plain, a scoped and a renamed dependency, and the identity of each
-`path` in the table above.
+Proof: check-query asserts the `imports` map for a plain, a scoped and a renamed dependency, `mid`'s own entry under
+`--deps`, and the identity of each `path` in the table above.
 
 <a id="s10-device-input"></a>
 
