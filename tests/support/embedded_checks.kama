@@ -1,0 +1,10 @@
+// The run-time checks a program carries, built for bare metal, where every failure is the one weak handler's. Built by
+// tools/check-embedded.sh, not run: two elements of one container handed to one call are compared when it runs
+// (through 0.9.1098 the freestanding runtime never declared the comparison, and this did not compile).
+fn void two(ref int32 a, ref int32 b) { a = b + 1; }
+fn int32 run(int32 i, int32 j) {
+    InlineArray<int32>#(4) xs = [1, 2, 3, 4];
+    two(a: ref xs[i], b: ref xs[j]);
+    return xs[i];
+}
+fn uint8 main() { return cast<uint8>(run(i: 1, j: 2)); }

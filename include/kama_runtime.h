@@ -606,6 +606,13 @@ static inline KAMA_NORETURN void kama_char_fail(long long v, const char* kama_f,
     kama_panic_handler();
     for (;;) {}
 }
+// Two elements of one container handed to one call, at least one written (kama_args_distinct, below): the one handler.
+static inline KAMA_NORETURN void kama_args_alias_fail(const char* a, const char* b, const char* kama_f, int32_t kama_l) {
+    (void)a; (void)b; (void)kama_f; (void)kama_l;
+    kama_try_recover();
+    kama_panic_handler();
+    for (;;) {}
+}
 // On embedded the fatal handler IS the weak `kama_panic_handler` symbol (firmware provides a strong
 // override at link time), so a runtime setter doesn't apply — this stub lets the prelude `setPanicHandler`
 // surface still compile on --target embedded (a no-op; use the weak-symbol mechanism instead).
@@ -688,11 +695,6 @@ static inline KAMA_NORETURN void kama_args_alias_fail(const char* a, const char*
     kama_fail_puts(buf, &p, cap, a);  kama_fail_puts(buf, &p, cap, " and ");  kama_fail_puts(buf, &p, cap, b);
     kama_fail_puts(buf, &p, cap, " name the same element in one call, and the callee may write one of them");
     kama__fail(buf, sizeof buf, 6, p, kama_f, kama_l);
-}
-static inline void kama_args_distinct(const void* a, size_t na, const void* b, size_t nb, const char* an,
-                                      const char* bn, const char* kama_f, int32_t kama_l) {
-    const uintptr_t pa = (uintptr_t)a, pb = (uintptr_t)b;
-    if (pa < pb + nb && pb < pa + na) kama_args_alias_fail(an, bn, kama_f, kama_l);
 }
 // A `cast<T>` whose runtime value does not FIT `T`. Distinct from kama_bounds_fail: nothing is indexed,
 // so the message names the value and the range it missed. Same clean abort, same overridable hook.
@@ -786,6 +788,15 @@ static inline KAMA_NORETURN void kama_char_fail(long long v, const char* kama_f,
     kama__fail(buf, sizeof buf, 6, p, kama_f, kama_l);
 }
 #endif
+
+// The comparisons a call runs over what it is handed, on every target: only how a failure is reported differs, and
+// each branch above defines that. Through 0.9.1098 this one was the hosted branch's alone, so a call handing two
+// elements of one container to a bare-metal build named a function the freestanding runtime never declared.
+static inline void kama_args_distinct(const void* a, size_t na, const void* b, size_t nb, const char* an,
+                                      const char* bn, const char* kama_f, int32_t kama_l) {
+    const uintptr_t pa = (uintptr_t)a, pb = (uintptr_t)b;
+    if (pa < pb + nb && pb < pa + na) kama_args_alias_fail(an, bn, kama_f, kama_l);
+}
 
 // A NARROWING CAST TRAPS. `cast<T>(x)` preserves the VALUE, so a runtime value that does not fit `T` is
 // not a conversion but a different number — the same reasoning that already rejects the constant

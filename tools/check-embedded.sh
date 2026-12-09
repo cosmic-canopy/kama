@@ -140,6 +140,14 @@ if command -v nm >/dev/null 2>&1; then
     fi
 fi
 
+# 5b. The run-time checks a program carries build on bare metal too, failing through the one weak handler: two
+#     elements of one container handed to one call, compared when it runs (tests/support/embedded_checks.kama).
+CHECKS="$ROOT/tests/support/embedded_checks.kama"
+if ! "$KAMA" build "$CHECKS" --target embedded --select OUTPUT=STATIC "$@" -o "$tmp/checks/libchecks.a" >/dev/null 2>"$tmp/checks.err"; then
+    echo "check-embedded: FAIL — a program's run-time checks did not build for bare metal" >&2
+    sed 's/^/  /' "$tmp/checks.err" >&2; exit 1
+fi
+
 # 6 + 7 take a compiler with NO SYSROOT and an Arm backend, which is the bar a bare-metal build is held to (KR-341): a
 #    board toolchain's headers are not kama's to assume. clang has one on every host here; where it is missing, say so.
 BARE="clang --target=thumbv7m-none-eabi -mcpu=cortex-m3"
@@ -289,4 +297,4 @@ elif ! "$KAMA" build "$ROOT/tests/embedded_blink.kama" --target thumbv4t-none-ea
 fi
 fi
 
-echo "PASS check-embedded (--target embedded: guarded freestanding entry + libc-free object; step-4 @interrupt/@section; step-6a inline asm; std::concurrent on bare metal, Atomic.wait polls; a board in kama; every std module on bare metal; Atomic at every width with no libatomic, masked where the chip lacks one, refused by width where kama has no mask)"
+echo "PASS check-embedded (--target embedded: guarded freestanding entry + libc-free object; step-4 @interrupt/@section; step-6a inline asm; std::concurrent on bare metal, Atomic.wait polls; a call's run-time checks on bare metal; a board in kama; every std module on bare metal; Atomic at every width with no libatomic, masked where the chip lacks one, refused by width where kama has no mask)"
