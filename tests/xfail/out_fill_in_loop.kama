@@ -1,0 +1,10 @@
+// KR-495: an `out` parameter forwarded inside a loop is filled again by the next pass, over the value this pass left,
+// which nothing drops. A fill's drop of the old value is decided once, where it is written.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn void loopy(int32 n, out R o) {
+    int32 i = 0;
+    while (i < n) { fill(x: out o, v: i); i = i + 1; }     // ERROR: the next pass fills `o` again
+    o = R.make(v: 9);
+}
+fn uint8 main() { slot R s; loopy(n: 3, o: out s); return 0; }

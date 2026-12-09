@@ -9,14 +9,14 @@ type value Square implements Shape {
     public ctor make(int64 s) { this.s = s; }
     public fn int64 area() { return s * s; }
 }
-fn void swapTo(out Shape sh, Shape other) { sh = other; }   // reseat the caller's handle
+fn void swapTo(ref Shape sh, Shape other) { sh = other; }   // reseat the caller's handle
 fn int64 read(ref Shape sh) { return sh.area(); }
 fn uint8 main() {
     Circle c = Circle.make(r: 6);
     Square q = Square.make(s: 5);
     Shape s = c;
     int64 a = read(sh: ref s);     // 36
-    swapTo(sh: out s, other: q);  // now s holds the square — `out` reseats, so the call site says `out`
+    swapTo(sh: ref s, other: q);  // now s holds the square — reseating a live handle is a write through `ref`; `out` fills only a hole
     int64 b = read(sh: ref s);     // 25
     int64 total = a + b;           // 61
     return cast<uint8>(total);

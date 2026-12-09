@@ -1,0 +1,5 @@
+// `recover:` is the value a `return` of it would be, held to the same rules: through 0.9.1108 `recover: 300` on a `uint8`
+// region was the C compiler's 44, and `recover: true` was accepted on an `int32` one.
+@noheap @onPanic(recover: 300)
+fn uint8 tick(uint8 d) { return 10 / d; }                 // ERROR: 300 is no `uint8`
+fn uint8 main() { return tick(d: 2); }

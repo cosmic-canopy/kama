@@ -1,0 +1,12 @@
+// An `out` parameter, once filled, is a value like any local, and giving it away inside a loop gives it away again on
+// the next pass. Through 0.9.1107 the loop's re-arming rule never saw an `out` parameter, which no scope declares: this
+// program made two values and dropped three, the first twice.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void take(R r) { }
+fn void eat(int32 n, out R o) {
+    o = R.make(v: 1);
+    int32 i = 0;
+    while (i < n) { take(r: give o); i = i + 1; }          // ERROR: the next pass gives `o` away again
+    o = R.make(v: 2);
+}
+fn uint8 main() { slot R s; eat(n: 2, o: out s); return 0; }

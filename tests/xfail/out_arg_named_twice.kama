@@ -1,0 +1,14 @@
+// KR-495: an `out` argument's hole is named by nothing else in the same call. Through the first build of the rule the fill
+// was marked before the other arguments were judged, so `both(o: out s, r: give s)` gave away the value the fill then
+// wrote over: one value dropped twice, another never.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn void take(R r) { }
+fn void both(out R o, R r) { o = R.make(v: 5); }
+fn uint8 main() {
+    slot R s;
+    fill(x: out s, v: 1);
+    take(r: give s);
+    both(o: out s, r: give s);                            // ERROR: `s` is filled and given away by one call
+    return 0;
+}

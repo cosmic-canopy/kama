@@ -1,0 +1,11 @@
+// KR-495: a local given away before a loop is a hole, and assigning it inside the loop fills it on every pass — the
+// second over the first's value, which nothing drops.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void take(R r) { }
+fn uint8 main() {
+    R t = R.make(v: 0);
+    take(r: give t);
+    int32 i = 0;
+    while (i < 3) { t = R.make(v: i); i = i + 1; }        // ERROR: the next pass assigns `t` again
+    return 0;
+}

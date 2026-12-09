@@ -1,0 +1,7 @@
+// KR-494 O2: a recovered panic returns before a region fills its `out`, so the caller would read a hole as the value an
+// `out` promises. Through 0.9.1107 a region's `out BumpAllocator` came back as zeros when a division by zero was
+// recovered, and its first `allocate` loaded through a null pointer. A region hands its result back through its return
+// value, which `recover:` fills.
+@noheap @onPanic(recover: 1)
+fn int32 mk(int32 n, out int32 q) { q = 10 / n; return 0; }      // ERROR: a region may not take an `out`
+fn uint8 main() { slot int32 q; int32 rc = mk(n: 2, q: out q); return cast<uint8>(rc + q); }

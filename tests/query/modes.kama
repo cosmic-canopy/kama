@@ -8,7 +8,7 @@ fn uint8 main() {
     Shot a = Shot.of(n: 1);
     Shot b = Shot.of(n: 2);
     hit(written: ref a, read: b, copied: Shot.of(n: 3));
-    int32 f = 0;
+    slot int32 f;
     fill(into: out f);
     return cast<uint8>(a.n + f + a.doubled(other: b));
 }

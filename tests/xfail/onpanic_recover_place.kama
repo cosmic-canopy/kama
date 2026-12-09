@@ -1,0 +1,5 @@
+// A region returns a value: after a fault there is no place to hand back. Through 0.9.1108 `recover: 0` was written into
+// the C unchecked, and this region handed its caller a null `int32*`, read at once (SEGV).
+@noheap @onPanic(recover: 0)
+fn ref int32 pick(ref int32 a, ref int32 b, int32 d) { int32 q = 10 / d; if (q > 0) { return a; } return b; }   // ERROR
+fn uint8 main() { int32 x = 1; int32 y = 2; int32 got = pick(a: ref x, b: ref y, d: 0); return cast<uint8>(got); }

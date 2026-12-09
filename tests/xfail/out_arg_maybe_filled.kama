@@ -1,0 +1,6 @@
+// KR-495: filled on one path and not the other, `o` may hold a value at the call: an `out` fill there could write over
+// it, and kama keeps no flag to ask at run time.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn void some(bool c, out R o) { if (c) { o = R.make(v: 1); } fill(x: out o, v: 2); }   // ERROR: filled on some paths
+fn uint8 main() { slot R s; some(c: true, o: out s); return 0; }

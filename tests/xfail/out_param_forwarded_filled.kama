@@ -1,0 +1,6 @@
+// KR-495: a function's own `out` parameter may be forwarded as an `out` argument while it is still empty; once it is
+// filled it holds a value like any local.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn void both(out R o) { o = R.make(v: 1); fill(x: out o, v: 2); }      // ERROR: `o` already holds a value
+fn uint8 main() { slot R s; both(o: out s); return 0; }

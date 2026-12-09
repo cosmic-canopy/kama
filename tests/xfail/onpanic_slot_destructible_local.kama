@@ -1,0 +1,9 @@
+// The `@onPanic` gate walks a call through a proven `@noheap` slot like any call. Through 0.9.1108 it read direct calls
+// alone, so a local with a destructor behind a `@noheap fnptr` was let through and a recovery skipped its drop
+// (`made=1 drops=0`), and a closing window there skipped its rollback.
+type resource E { int32 id; public ctor make(int32 id) { this.id = id; } ~E() { } }
+@noheap fnptr int32 Work(int32 d);
+@noheap fn int32 work(int32 d) { E e = E.make(id: 1); return 10 / d; }   // ERROR: the region reaches this local
+@noheap @onPanic(recover: 1)
+fn int32 region(Work w, int32 d) { return w(d: d); }
+fn uint8 main() { Work w = work; return cast<uint8>(region(w: w, d: 0)); }

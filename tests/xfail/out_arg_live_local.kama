@@ -1,0 +1,10 @@
+// KR-495: an `out` argument fills a HOLE. The callee's first assignment to its `out` parameter drops nothing (it
+// arrives empty), so a live local handed in is written over and its value never dropped: through 0.9.1107 this leaked
+// the first `R`. Overwriting a live value is `=`, which drops the old one.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn uint8 main() {
+    R r = R.make(v: 7);
+    fill(x: out r, v: 1);      // ERROR: `r` holds a value
+    return 0;
+}

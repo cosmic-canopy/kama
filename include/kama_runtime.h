@@ -92,6 +92,16 @@ _Static_assert(sizeof(double) == 8, "kama: float64 maps to C double and must be 
 #  endif
 #endif
 
+// A file-scope object a unit may define without referencing: an `@onPanic` program's disarm guards (KR-494) are defined in
+// every unit, and only the unit holding the body reads one, so the rest would be -Wunused-variable under `-Wall`.
+#ifndef KAMA_UNUSED
+#  if defined(__GNUC__) || defined(__clang__)
+#    define KAMA_UNUSED __attribute__((unused))
+#  else
+#    define KAMA_UNUSED
+#  endif
+#endif
+
 // `.as<T>()`'s identity fallback: does a boxed error's vtbl name the type `T`? A byte compare rather than
 // `strcmp` because this header calls no libc (see the includes above). The pointer compare that precedes
 // it is not enough on its own — a prelude enum's vtbl is `static` in the shared header, one copy per unit

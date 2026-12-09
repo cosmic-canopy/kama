@@ -1,0 +1,96 @@
+// KR-494 O3: a key's `hash()` or `equals()` that panics while a `Map` or a `Set` is mid-update, inside an `@onPanic`
+// region, is recovered and leaves the container sound. It may be logically short — the key being put is not in it — but
+// every key it reports is found with its own value, `length()` agrees, it grows again, and it drops whole. kama runs no
+// destructor or guard on recovery, so the state must already be safe at the call into user code: a stricter bar than
+// Rust's "minimal exception safety". `Map`'s growth copies each entry into fresh buffers and frees the old ones only at
+// the end, so a `hash()` that faults there leaves the old map whole and leaks the new buffers: here into storage the
+// program owns (an unchecked `BumpAllocator`, as a `--no-heap` program draws from), which goes with its frame. The san
+// leg holds the memory half.
+import { std::collections::BumpAllocator, std::collections::DynamicArray, std::collections::Map, std::collections::Set };
+static int32 faultHash = -1;
+static int32 faultEq = -1;
+type value K implements Hashable, Equatable<This> {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn uint64 hash() {
+        if (this.id == faultHash) { panic(msg: "hash faults"); }
+        return cast<uint64>(this.id % 3);                    // collisions on purpose: `put` probes through `equals`
+    }
+    public const fn bool equals(const ref K other) {
+        if (this.id == faultEq || other.id == faultEq) { panic(msg: "equals faults"); }
+        return this.id == other.id;
+    }
+}
+@noheap @onPanic(recover: 1)
+fn int32 put(ref Map<K, int32, A: BumpAllocator> m, int32 id) { m.put(key: K.make(id: id), value: id * 10); return 0; }
+@noheap @onPanic(recover: 1)
+fn int32 add(ref Set<K, A: BumpAllocator> s, int32 id) { s.add(key: K.make(id: id)); return 0; }
+@noheap @onPanic(recover: 1)
+fn int32 take(ref Set<K, A: BumpAllocator> s, int32 id) { bool gone = s.remove(key: K.make(id: id)); return gone ? 0 : 2; }
+
+// The map holds exactly the keys `want` says, each with its own value, and `length()` agrees: 0, or a failure code.
+unsafe fn int32 mapWhole(ref Map<K, int32, A: BumpAllocator> m, ref DynamicArray<bool> want) {
+    int32 n = 0; int32 i = 0;
+    while (i < cast<int32>(want.length())) {
+        K k = K.make(id: i);
+        if (m.contains(key: k) != want[i]) { return 10 + i; }
+        if (want[i]) {
+            n = n + 1;
+            match (m.get(key: k)) { case Some(value: v): { if (v != i * 10) { return 60; } } case None: { return 61; } };
+        }
+        i = i + 1;
+    }
+    return n == cast<int32>(m.length()) ? 0 : 62;
+}
+fn int32 setWhole(ref Set<K, A: BumpAllocator> s, ref DynamicArray<bool> want) {
+    int32 n = 0; int32 i = 0;
+    while (i < cast<int32>(want.length())) {
+        if (s.contains(key: K.make(id: i)) != want[i]) { return 70 + i % 20; }
+        if (want[i]) { n = n + 1; }
+        i = i + 1;
+    }
+    return n == cast<int32>(s.length()) ? 0 : 90;
+}
+
+unsafe fn int32 run() {
+    InlineArray<uint8>#(8192) store = [0ui8; 8192];
+    isize used = 0;
+    BumpAllocator bump = BumpAllocator.make(buffer: addr(of: store[0]), offset: addr(of: used), capacity: 8192);
+    int32 faults = 0;
+    DynamicArray<bool> want = DynamicArray.empty();
+    int32 i = 0;
+    while (i < 40) { want.add(item: false); i = i + 1; }
+    {
+        Map<K, int32, A: BumpAllocator> m = Map.withAllocator(allocator: bump);
+        i = 0;
+        while (i < 4) { if (put(m: ref m, id: i) == 0) { want[i] = true; } i = i + 1; }
+        faultHash = 4; if (put(m: ref m, id: 4) == 0) { want[4] = true; } else { faults = faults + 1; } faultHash = -1;
+        faultEq = 1;   if (put(m: ref m, id: 7) == 0) { want[7] = true; } else { faults = faults + 1; } faultEq = -1;
+        // An existing key's `hash()` faults: only growth hashes it, so the put that grows the map is the one recovered.
+        faultHash = 2;
+        i = 10;
+        while (i < 20) { if (put(m: ref m, id: i) == 0) { want[i] = true; } else { faults = faults + 1; } i = i + 1; }
+        faultHash = -1;
+        int32 w = mapWhole(m: ref m, want: ref want);
+        if (w != 0) { return w; }
+        i = 20;
+        while (i < 40) { if (put(m: ref m, id: i) == 0) { want[i] = true; } i = i + 1; }   // it grows again
+        w = mapWhole(m: ref m, want: ref want);
+        if (w != 0) { return w + 100; }
+    }
+    DynamicArray<bool> have = DynamicArray.empty();
+    i = 0;
+    while (i < 40) { have.add(item: false); i = i + 1; }
+    {
+        Set<K, A: BumpAllocator> s = Set.withAllocator(allocator: bump);
+        i = 0;
+        while (i < 12) { if (add(s: ref s, id: i) == 0) { have[i] = true; } i = i + 1; }
+        faultEq = 7;   if (take(s: ref s, id: 7) == 0) { have[7] = false; } else { faults = faults + 1; } faultEq = -1;
+        faultHash = 9; if (add(s: ref s, id: 9) == 0) { have[9] = true; } else { faults = faults + 1; } faultHash = -1;
+        if (take(s: ref s, id: 3) == 0) { have[3] = false; }
+        int32 w = setWhole(s: ref s, want: ref have);
+        if (w != 0) { return w; }
+    }
+    return faults >= 4 ? 42 : 30 + faults;
+}
+fn uint8 main() { return cast<uint8>(run()); }

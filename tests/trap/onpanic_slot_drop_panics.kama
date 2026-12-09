@@ -1,0 +1,24 @@
+// KR-494 O1, through a proven `@noheap` slot: a destructor a region reaches only through a `@noheap fnptr` (or a contract
+// member, or a virtual method) is a destructor the region reaches. Through the first build of this rule the walk read
+// direct calls alone, so this element's panicking destructor was recovered and the array dropped both elements again:
+// two elements, four destructor runs.
+import { std::collections::DynamicArray };
+static int32 drops = 0;
+static int32 booms = 0;
+type resource E {
+    int32 id; bool boom;
+    public ctor make(int32 id, bool boom) { this.id = id; this.boom = boom; }
+    ~E() { drops = drops + 1; if (this.boom && booms == 0) { booms = 1; panic(msg: "element drop panics once"); } }
+}
+@noheap fnptr void Wipe(ref DynamicArray<E> xs);
+@noheap fn void wipeIt(ref DynamicArray<E> xs) { xs.clear(); }
+@noheap @onPanic(recover: 1)
+fn int32 region(ref DynamicArray<E> xs, Wipe w) { w(xs: ref xs); return 0; }
+fn uint8 main() {
+    DynamicArray<E> xs = DynamicArray.empty();
+    xs.add(item: E.make(id: 0, boom: false));
+    xs.add(item: E.make(id: 1, boom: true));
+    Wipe w = wipeIt;
+    int32 r = region(xs: ref xs, w: w);          // ends the process at the second destructor's panic
+    return cast<uint8>(r + drops);
+}

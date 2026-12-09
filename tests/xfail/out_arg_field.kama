@@ -1,0 +1,5 @@
+// KR-495: a field already holds a value — its owner made it — so it is no hole for an `out` argument to fill.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+type resource Pair { R a; public ctor make() { this.a = R.make(v: 1); } public fn void reset() { fill(x: out this.a, v: 2); } }
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn uint8 main() { Pair p = Pair.make(); p.reset(); return 0; }

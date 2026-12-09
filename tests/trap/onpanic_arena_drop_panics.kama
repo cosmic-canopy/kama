@@ -1,0 +1,31 @@
+// KR-494 O1, in an arena: a box drawn from an `Arena` hands its block back in its drop, so a destructor run twice hands it
+// back twice and the arena's count of live blocks reads low. Through 0.9.1107 a recovered panic in an element's
+// destructor did exactly that, the count reached 0 under a live store, and the arena's drop freed the buffer `s` still
+// read (ASan: heap-use-after-free). The panic now ends the process where it is raised.
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator, std::memory::Owned };
+static int32 booms = 0;
+type value B { public int32 v; public ctor make(int32 v) { this.v = v; } }
+type resource E {
+    Owned<B, BumpAllocator> o;
+    bool boom;
+    public ctor make(Owned<B, BumpAllocator> o, bool boom) { this.o = give o; this.boom = boom; }
+    ~E() { if (this.boom && booms == 0) { booms = 1; panic(msg: "element drop panics once"); } }
+}
+@noheap @onPanic(recover: 1)
+fn int32 wipe(ref DynamicArray<E, BumpAllocator> xs) { xs.clear(); return 0; }
+fn DynamicArray<int32, BumpAllocator> escape() {
+    Arena zone = Arena.make(capacity: 4096);
+    DynamicArray<int32, BumpAllocator> s = DynamicArray.withAllocator(allocator: zone.handle());
+    s.add(item: 1111);
+    {
+        DynamicArray<E, BumpAllocator> xs = DynamicArray.withAllocator(allocator: zone.handle());
+        xs.add(item: E.make(o: new(allocator: zone.handle()) B.make(v: 1), boom: false));
+        xs.add(item: E.make(o: new(allocator: zone.handle()) B.make(v: 2), boom: true));
+        int32 r = wipe(xs: ref xs);             // ends the process at the second destructor's panic
+    }
+    return s;
+}
+fn uint8 main() {
+    DynamicArray<int32, BumpAllocator> s = escape();
+    return cast<uint8>(s[0] % 200);
+}

@@ -1,0 +1,9 @@
+// KR-495: a loop's condition runs before every pass, so a hole it fills is filled again by the next test, over the value
+// this one left.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn bool next(out R x, int32 v) { x = R.make(v: v); return v < 3; }
+fn uint8 main() {
+    slot R s;
+    while (next(x: out s, v: 1)) { }                      // ERROR: the condition fills `s` on every pass
+    return 0;
+}

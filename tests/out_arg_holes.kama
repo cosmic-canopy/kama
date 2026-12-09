@@ -1,0 +1,54 @@
+// KR-495: every hole an `out` argument may fill, each value made exactly once and dropped exactly once.
+//   - a `slot`, filled once;
+//   - this function's own `out` parameter, forwarded while it is still empty;
+//   - a slot given away and filled again (a hole again after the `give`);
+//   - a slot declared inside a loop body, a fresh hole each pass;
+//   - an `out` parameter filled inside a loop that returns once it is filled (no pass after the fill);
+//   - an `out` parameter given away and filled again on every pass, so each pass leaves it as it found it;
+//   - a primitive slot.
+// The refusing twins: tests/xfail/out_arg_live_local, out_arg_ref_param, out_arg_field, out_arg_filled_slot,
+// out_param_forwarded_filled, out_arg_maybe_filled, out_fill_in_loop, hole_assign_in_loop, hole_given_assign_in_loop,
+// out_fill_loop_condition.
+static int32 made = 0;
+static int32 drops = 0;
+type resource R {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; made = made + 1; }
+    public const fn int32 get() { return this.v; }
+    ~R() { drops = drops + 1; }
+}
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn void forward(out R o, int32 v) { fill(x: out o, v: v); }
+fn void take(R r) { }
+fn void find(int32 n, out R o) {
+    int32 i = 0;
+    while (true) {
+        if (i == n) { fill(x: out o, v: i); return; }
+        i = i + 1;
+    }
+}
+fn void cycle(int32 n, out R o) {
+    o = R.make(v: 0);
+    int32 i = 0;
+    while (i < n) { take(r: give o); fill(x: out o, v: i); i = i + 1; }
+}
+fn void divmod(int32 a, int32 b, out int32 q, out int32 r) { q = a / b; r = a % b; }
+
+fn int32 run() {
+    int32 sum = 0;
+    slot R a; fill(x: out a, v: 1); sum = sum + a.get();                    // 1
+    slot R b; forward(o: out b, v: 2); sum = sum + b.get();                 // 3
+    slot R c; fill(x: out c, v: 3); take(r: give c); fill(x: out c, v: 4); sum = sum + c.get();   // 7
+    int32 i = 0;
+    while (i < 3) { slot R d; fill(x: out d, v: i); sum = sum + d.get(); i = i + 1; }   // 7 + 0 + 1 + 2 = 10
+    slot R e; find(n: 5, o: out e); sum = sum + e.get();                    // 15
+    slot R f; cycle(n: 3, o: out f); sum = sum + f.get();                   // 15 + 2 = 17
+    slot int32 q; slot int32 r; divmod(a: 17, b: 5, q: out q, r: out r);   // 3, 2
+    return sum + q + r;                                                     // 22
+}
+fn uint8 main() {
+    int32 s = run();
+    // made 12: a 1, b 1, c 2, d 3, e 1, f 4 (the 0 and one a pass); every one dropped once.
+    if (made != 12 || drops != made) { return cast<uint8>(100 + drops); }
+    return cast<uint8>(s + 20);                                             // 42
+}

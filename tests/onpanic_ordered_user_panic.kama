@@ -1,0 +1,82 @@
+// KR-494 O3, for the insertion-ordered kinds: a key's `hash()` or `equals()` that panics while an `OrderedMap` or an
+// `OrderedSet` is mid-update, inside an `@onPanic` region, is recovered and leaves the container sound. Growth compacts the
+// entries and then rebuilds the index by hashing each key, so a `hash()` that faults there leaves the index short: a key
+// it holds may then go unfound — logically wrong, which O3 allows — but nothing it reports is a key it lacks or a wrong
+// value, `length()` covers what it finds, and it keeps working and drops whole. The san leg holds the memory half.
+import { std::collections::Arena, std::collections::BumpAllocator, std::collections::DynamicArray,
+         std::collections::OrderedMap, std::collections::OrderedSet };
+static int32 faultHash = -1;
+static int32 faultEq = -1;
+type value K implements Hashable, Equatable<This> {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn uint64 hash() {
+        if (this.id == faultHash) { panic(msg: "hash faults"); }
+        return cast<uint64>(this.id % 3);
+    }
+    public const fn bool equals(const ref K other) {
+        if (this.id == faultEq || other.id == faultEq) { panic(msg: "equals faults"); }
+        return this.id == other.id;
+    }
+}
+@noheap @onPanic(recover: 1)
+fn int32 put(ref OrderedMap<K, int32, A: BumpAllocator> m, int32 id) { m.put(key: K.make(id: id), value: id * 10); return 0; }
+@noheap @onPanic(recover: 1)
+fn int32 add(ref OrderedSet<K, A: BumpAllocator> s, int32 id) { s.add(key: K.make(id: id)); return 0; }
+@noheap @onPanic(recover: 1)
+fn int32 take(ref OrderedSet<K, A: BumpAllocator> s, int32 id) { bool gone = s.remove(key: K.make(id: id)); return gone ? 0 : 2; }
+
+// Sound: every key the map finds was put, with its own value, and `length()` covers them. 0, or a failure code.
+unsafe fn int32 sound(ref OrderedMap<K, int32, A: BumpAllocator> m, ref DynamicArray<bool> taken) {
+    int32 found = 0; int32 i = 0;
+    while (i < cast<int32>(taken.length())) {
+        K k = K.make(id: i);
+        if (m.contains(key: k)) {
+            if (!taken[i]) { return 10 + i % 40; }
+            match (m.get(key: k)) { case Some(value: v): { if (v != i * 10) { return 60; } } case None: { return 61; } };
+            found = found + 1;
+        }
+        i = i + 1;
+    }
+    return cast<int32>(m.length()) >= found ? 0 : 62;
+}
+
+unsafe fn int32 run() {
+    Arena zone = Arena.make(capacity: 1 << 16);
+    int32 faults = 0;
+    DynamicArray<bool> want = DynamicArray.empty();
+    int32 i = 0;
+    while (i < 60) { want.add(item: false); i = i + 1; }
+    {
+        OrderedMap<K, int32, A: BumpAllocator> m = OrderedMap.withAllocator(allocator: zone.handle());
+        i = 0;
+        while (i < 4) { if (put(m: ref m, id: i) == 0) { want[i] = true; } i = i + 1; }
+        faultHash = 4; if (put(m: ref m, id: 4) == 0) { want[4] = true; } else { faults = faults + 1; } faultHash = -1;
+        faultEq = 1;   if (put(m: ref m, id: 7) == 0) { want[7] = true; } else { faults = faults + 1; } faultEq = -1;
+        // An existing key's `hash()` faults: growth's index rebuild is what hashes it.
+        faultHash = 2;
+        i = 10;
+        while (i < 30) { if (put(m: ref m, id: i) == 0) { want[i] = true; } else { faults = faults + 1; } i = i + 1; }
+        faultHash = -1;
+        int32 w = sound(m: ref m, taken: ref want);
+        if (w != 0) { return w; }
+        i = 30;
+        while (i < 60) { if (put(m: ref m, id: i) == 0) { want[i] = true; } i = i + 1; }   // it keeps working
+        w = sound(m: ref m, taken: ref want);
+        if (w != 0) { return w + 100; }
+        i = 30;
+        while (i < 60) { if (!m.contains(key: K.make(id: i))) { return 99; } i = i + 1; }  // what it took since, it finds
+    }
+    {
+        OrderedSet<K, A: BumpAllocator> s = OrderedSet.withAllocator(allocator: zone.handle());
+        i = 0;
+        while (i < 12) { int32 r = add(s: ref s, id: i); i = i + 1; }
+        faultEq = 7;   if (take(s: ref s, id: 7) != 0) { faults = faults + 1; } faultEq = -1;
+        faultHash = 9; if (add(s: ref s, id: 9) != 0) { faults = faults + 1; } faultHash = -1;
+        if (take(s: ref s, id: 3) != 0) { return 97; }
+        if (s.contains(key: K.make(id: 3))) { return 96; }
+        if (!s.contains(key: K.make(id: 11))) { return 95; }
+    }
+    return faults >= 4 ? 42 : 30 + faults;
+}
+fn uint8 main() { return cast<uint8>(run()); }

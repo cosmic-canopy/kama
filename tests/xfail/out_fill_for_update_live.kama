@@ -1,0 +1,14 @@
+// KR-495: a `for` update clause runs after the body, and its moves are judged there. Through the first build of the rule
+// it was tracked as running before the body, so the body saw `o`, live, as given away already, and its `out` fill wrote
+// over it: two values made, one dropped.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn void take(R r) { }
+fn void f(out R o) {
+    o = R.make(v: 1);
+    for (int32 i = 0; i < 3; take(r: give o)) {
+        fill(x: out o, v: 2);                             // ERROR: `o` holds the value made before the loop
+        break;
+    }
+}
+fn uint8 main() { slot R s; f(o: out s); return 0; }

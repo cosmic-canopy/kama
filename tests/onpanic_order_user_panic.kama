@@ -1,0 +1,83 @@
+// KR-494 O3, for the kinds that order by `compareTo()` and search by `equals()`: a panic there, inside an `@onPanic` region,
+// is recovered and leaves the container sound. `sortUnstable` and `PriorityQueue` permute by `swap` alone, so a fault
+// mid-sort or mid-sift leaves a whole permutation of what was there — maybe out of order, every element once. A search
+// changes nothing. The san leg holds the memory half.
+import { std::collections::DynamicArray, std::collections::Deque, std::collections::PriorityQueue,
+         std::collections::PopOrder, std::collections::CapacityFull, std::collections::sortUnstable };
+static int32 compares = 0;
+static int32 faultAfter = -1;     // the comparison that faults, counted from the last reset
+static int32 faultEq = -1;
+type value P implements Comparable<This>, Equatable<This> {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn int32 get() { return this.id; }
+    public const fn Ordering compareTo(const ref P other) {
+        compares = compares + 1;
+        if (compares == faultAfter) { panic(msg: "compareTo faults"); }
+        return this.id < other.id ? Ordering::Less : this.id > other.id ? Ordering::Greater : Ordering::Equal;
+    }
+    public const fn bool equals(const ref P other) {
+        if (this.id == faultEq || other.id == faultEq) { panic(msg: "equals faults"); }
+        return this.id == other.id;
+    }
+}
+@noheap @onPanic(recover: 1)
+unsafe fn int32 sortIt(ref DynamicArray<P> xs) { borrow xs.viewMut() as v { sortUnstable(items: v); } return 0; }
+@noheap @onPanic(recover: 1)
+fn int32 push(ref PriorityQueue<P> q, int32 id) {
+    Result<Unit, CapacityFull<P>> r = q.pushWithinCapacity(item: P.make(id: id));
+    return r.isOk() ? 0 : 2;
+}
+@noheap @onPanic(recover: -1)
+fn int32 find(ref DynamicArray<P> xs, int32 id) { return cast<int32>(xs.indexOf(item: P.make(id: id))); }
+@noheap @onPanic(recover: -1)
+fn int32 findIn(ref Deque<P> d, int32 id) { return cast<int32>(d.indexOf(item: P.make(id: id))); }
+
+// Every id in 0..n once: the sum and the count of what `xs` holds, against n's.
+fn bool permutation(ref DynamicArray<P> xs, int32 n) {
+    int32 sum = 0; int32 i = 0;
+    while (i < cast<int32>(xs.length())) { sum = sum + xs[i].get(); i = i + 1; }
+    return cast<int32>(xs.length()) == n && sum == n * (n - 1) / 2;
+}
+
+unsafe fn int32 run() {
+    int32 faults = 0;
+    DynamicArray<P> xs = DynamicArray.empty();
+    int32 i = 0;
+    while (i < 40) { xs.add(item: P.make(id: (i * 17) % 40)); i = i + 1; }   // 0..39, shuffled
+    compares = 0; faultAfter = 55;
+    if (sortIt(xs: ref xs) != 0) { faults = faults + 1; }
+    faultAfter = -1;
+    if (!permutation(xs: ref xs, n: 40)) { return 10; }
+    if (sortIt(xs: ref xs) != 0) { return 11; }
+    i = 0;
+    while (i < 40) { if (xs[i].get() != i) { return 12; } i = i + 1; }   // and sorts whole afterwards
+
+    PriorityQueue<P> q = PriorityQueue.withCapacity(order: PopOrder::SmallestFirst, capacity: 16);
+    i = 0;
+    while (i < 8) { if (push(q: ref q, id: 20 - i) != 0) { return 20; } i = i + 1; }
+    compares = 0; faultAfter = 2;
+    if (push(q: ref q, id: 1) != 0) { faults = faults + 1; }              // the sift faults once the item is in
+    faultAfter = -1;
+    int32 count = 0; int32 sum = 0;
+    while (true) {
+        match (q.pop()) { case Some(value: p): { count = count + 1; sum = sum + p.get(); } case None: { break; } };
+    }
+    if (count != 9 || sum != (20 + 19 + 18 + 17 + 16 + 15 + 14 + 13) + 1) { return 21; }
+
+    faultEq = 5;
+    if (find(xs: ref xs, id: 9) != -1) { return 30; }                      // recovered: equals(5, 9) faulted
+    faultEq = -1;
+    if (find(xs: ref xs, id: 9) != 9 || !permutation(xs: ref xs, n: 40)) { return 31; }
+    faults = faults + 1;
+    Deque<P> d = Deque.empty();
+    i = 0;
+    while (i < 6) { d.pushBack(item: P.make(id: i)); i = i + 1; }
+    faultEq = 2;
+    if (findIn(d: ref d, id: 4) != -1) { return 40; }
+    faultEq = -1;
+    if (findIn(d: ref d, id: 4) != 4 || d.length() != 6) { return 41; }
+    faults = faults + 1;
+    return faults == 4 ? 42 : 50 + faults;
+}
+fn uint8 main() { return cast<uint8>(run()); }

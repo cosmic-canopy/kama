@@ -1,0 +1,23 @@
+// KR-494 O1: a panic raised while a destructor runs inside an `@onPanic` region is not recovered — the process ends,
+// as it does with no region. `DynamicArray.clear` drops each element and then sets its length to 0; through 0.9.1107
+// the second element's destructor panicked, the region recovered by a longjmp to its prologue, the length was never
+// set, and `xs`'s own drop ran both destructors again: two elements, four destructor runs, with no `unsafe` written.
+// A destructor in progress is a frame recovery may not cross (C++'s `noexcept` destructors, Rust's abort at a panic
+// in a drop while unwinding).
+import { std::collections::DynamicArray };
+static int32 drops = 0;
+static int32 booms = 0;
+type resource E {
+    int32 id; bool boom;
+    public ctor make(int32 id, bool boom) { this.id = id; this.boom = boom; }
+    ~E() { drops = drops + 1; if (this.boom && booms == 0) { booms = 1; panic(msg: "element drop panics once"); } }
+}
+@noheap @onPanic(recover: 1)
+fn int32 wipe(ref DynamicArray<E> xs) { xs.clear(); return 0; }
+fn uint8 main() {
+    DynamicArray<E> xs = DynamicArray.empty();
+    xs.add(item: E.make(id: 0, boom: false));
+    xs.add(item: E.make(id: 1, boom: true));
+    int32 r = wipe(xs: ref xs);                 // ends the process at the second destructor's panic
+    return cast<uint8>(r + drops);
+}

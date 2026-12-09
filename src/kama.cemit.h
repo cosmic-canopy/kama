@@ -1615,6 +1615,10 @@ private:
                                              // when the name is not a local/param/field/func.
     bool isSigType(const std::string& name) const { return _sigs.count(name) != 0; }
     std::set<std::string> _refParams;        // by-ref params of the function being emitted
+    std::set<std::string> _outParams;        // ...and its `out` params: holes until filled, the one param an `out` argument may name (KR-495)
+    // The holes definite assignment already refused a use of, per body (`<body>\x01<name>`): the emitter's own bookkeeping
+    // then treats the hole as filled, and an `out` fill of it says nothing more — one mistake, one message.
+    std::set<std::string> _holesMisused;
     // A `foreach (ref …)` or borrowing-`match` binding is in `_refParams` too, so its reads go through the
     // alias — but it is no PARAMETER: it borrows its OPERAND. This maps each such binding to that operand, so
     // the `fn ref` return check judges what the alias points into (KR-180: `foreach (ref e in local) { return
@@ -2335,6 +2339,28 @@ private:
     std::string _onPanicRecover;          // the literal the landing pad returns ("" for a `void` region)
     bool        unitsUseOnPanic(const std::vector<SharedCompilationUnit>& units);
     void        emitOnPanicPrologue(int depth);
+    void        checkRecoverValue(const std::string& retCType, bool returnsPlace, SharedExpression value, int line);
+    // KR-494 O1: recovery crosses only kama frames a region's gate proved, never a drop in progress or a C frame. In a
+    // program that declares a region, each destructor, free function and method body opens with a DISARM guarded by
+    // `kama__dg_<body>`: a tentative `static unsigned char` written before the body, defined 1 at the end of its unit
+    // once the call graph says the body is a destructor a region reaches or a body C can call (emitDisarmGuards). A
+    // guard never set is a constant 0 the C compiler folds away, so every other body pays nothing in a release build.
+    std::set<std::string>        _disarmGuards;     // the bodies that carry a guard
+    // A call through a `fnptr` value is no edge in any graph: the no-heap proof trusts the signature instead. A region
+    // reaches whatever such a call can run, which is every function bound to that signature anywhere (each bind passes
+    // noteNoParksBind), so the region walks follow these two maps as edges.
+    std::map<std::string, std::set<std::string>> _sigTargets;   // `fnptr` signature (C name) -> the functions bound to it
+    std::map<std::string, std::set<std::string>> _sigCalls;     // body -> the signatures it calls through
+    void        noteSigCall(const std::string& sigC);
+    template <class F> void forEachRegionCallee(const std::string& f, F visit);   // _callEdges, slot edges, `fnptr` calls
+    std::set<std::string>        _disarmDtors;      // ...of those, the destructors
+    std::set<std::string>        _cCallableFns;     // bodies C can enter: `expose`, `@interrupt`, `@foreignEntry`, a crossing bind
+    std::string                  _disarmGuard;      // the guard of the free fn or method being emitted ("" for none)
+    bool        openDisarm(const std::string& bodyC, bool isDtor);   // the tentative guard; true when a body takes one
+    void        emitDisarmPrologue(const std::string& bodyC, int depth);
+    void        emitDisarmEpilogue(const std::string& bodyC, int depth);
+    std::set<std::string> disarmedBodies();                          // the guards the graph sets
+    void        emitDisarmGuards(const std::set<std::string>& on);   // their definitions, at a unit's end
     void        recordDestructibleOwner(const std::string& cVar, const std::string& className);
     void        checkOnPanicRegions();
     std::function<std::string(const SharedAttributeList&)> _gateContradiction;   // see setGateContradiction
@@ -2635,6 +2661,14 @@ private:
                    // `while (true)`) decides its state after the loop. `bodyDiverges`: the body's end is
                    // unreachable, so it is no back edge.
                    std::map<std::string, int> rearm;
+                   // Re-filling, rearm's mirror (KR-495): an outer HOLE (a `slot`, an `out` parameter, a local given away) filled inside this
+                   // loop body, by an `out` argument or an assignment, by name, with the line of the fill. Every path back to
+                   // the loop's start must find it a hole again, or the next pass would write over a live value without
+                   // dropping it: kama keeps no drop flag, so a fill's drop is decided once, where it is written.
+                   std::map<std::string, int> refill;
+                   // ...of those, the ones whose FIRST event in the pass is the fill: a hole when the pass starts, so the
+                   // back edge must find it a hole again even when the pass then gives it away (`fill`, then `give`).
+                   std::set<std::string> fillFirst;
                    std::set<std::string> condMoved;   // rearm keys the loop's CONDITION moves: its normal exit, a failed test, leaves them moved
                    std::vector<std::map<std::string, MoveState>> breakStates;
                    bool exitsNormally = true, bodyDiverges = false;
@@ -4466,6 +4500,11 @@ private:
     std::string notCopyableReason(const std::string& t, std::set<std::string>& seen);  // …the type that is the cause
     std::set<std::string> _variantCopyVisiting;                //   the enums being judged (a recursive mention copies)
     void checkRearmed(const Scope& loop, int line, const char* where);   // back edge — given locals are live again
+    void checkRefilled(const Scope& loop, int line, const char* where);  // back edge — filled holes are holes again (KR-495)
+    bool holeDrops(const std::string& name);                            // a hole of a type with a drop (what refilling would leak)
+    void noteHoleFill(const std::string& name, int line);               // a hole filled: every loop around it re-checks it
+    bool outArgNamesHole(const ArgumentNode* a, int line);              // an `out` argument names a hole, or is refused (KR-495)
+    void refuseCondFills(const std::map<std::string, MoveState>& before, int line, const char* what);
     void settleLoopExit(Scope& loop);                          // a given local's state after its loop
     const ASTNode* _writeTarget = nullptr;                     // the bare local an `=` is storing to — a write, not a read
     bool _nextLoopExitsNormally = true;                        // the loop site says whether its condition can end it

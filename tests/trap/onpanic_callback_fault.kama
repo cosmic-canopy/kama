@@ -1,0 +1,25 @@
+// KR-494 O1: a fault in a callback C makes is not recovered through C's frames. Through 0.9.1107 a region that handed
+// `qsort` a comparator dividing by zero recovered with a longjmp through `qsort`'s own frames and returned 1: a C library
+// that holds a lock, a buffer or a C++ destructor across its callback is left half-done that way. A function bound to a
+// `@callerThread` or `@foreignEntry` signature is a body C can enter, and it turns recovery off for its extent (Rust
+// 1.81 aborts a panic that would leave through an `extern "C"` frame).
+extern "<stdlib.h>";
+@callerThread fnptr int32 Cmp(const UnsafePtr a, const UnsafePtr b);
+extern fn void qsort(UnsafePtr buf, usize nmemb, usize size, Cmp compar);
+unsafe fn int32 cmp(const UnsafePtr a, const UnsafePtr b) {
+    UnsafeConstPtr<int32> x = cast<UnsafeConstPtr<int32>>(a);
+    int32 z = x[0] - x[0];
+    return x[0] / z;                          // division by zero, inside the callback qsort makes
+}
+@generate(default) type value Quad { public int32 a = 30; public int32 b = 10; public int32 c = 2; public int32 d = 99; }
+@noheap @onPanic(recover: 1)
+unsafe fn int32 sorted(UnsafePtr buf) {
+    Cmp c = cmp;
+    qsort(buf: buf, nmemb: 4, size: 4, compar: c);
+    return 0;
+}
+unsafe fn int32 run() {
+    Quad q = Quad.default();
+    return sorted(buf: cast<UnsafePtr>(addr(of: q)));   // ends the process at the comparator's fault
+}
+fn uint8 main() { return cast<uint8>(run()); }

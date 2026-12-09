@@ -6,8 +6,8 @@ fn void divmod(int32 a, int32 b, out int32 q, out int32 r)
 }
 fn uint8 main()
 {
-    int32 quotient = 0;
-    int32 remainder = 0;
+    slot int32 quotient;       // a hole each: an `out` argument fills only a hole (KR-495)
+    slot int32 remainder;
     divmod(a: 17, b: 5, q: out quotient, r: out remainder);
     return cast<uint8>(quotient * 10 + remainder);   // 3*10 + 2
 }

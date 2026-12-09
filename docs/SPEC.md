@@ -1415,6 +1415,29 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
 - **Regions nest** (each saves the previous slot), and the slot is **per thread**, so a foreign audio
   thread's region never sees another isolate's. A region is a *body*: on a `fnptr` type, a constructor or
   a destructor it is refused. <!-- xfail: onpanic_on_fnptr -->
+- **Recovery crosses only frames the gate proved: never a drop in progress, never C.** A panic raised while a
+  destructor runs inside a region is not recovered, and the process ends as it would with no region. A destructor's <!-- test: onpanic_drop_ok -->
+  owner still counts the value as live, so recovering there would drop it again: through `0.9.1107`, a panic in an <!-- test: trap/onpanic_drop_panics, trap/onpanic_arena_drop_panics -->
+  element's destructor during `xs.clear()` gave two elements four destructor runs, and in an arena a use-after-free.
+  A destructor reached through a `@noheap` `fnptr`, a contract member or a virtual method is reached like any other, as <!-- test: trap/onpanic_slot_drop_panics -->
+  is a local with a destructor there, which the gate refuses. <!-- xfail: onpanic_slot_destructible_local -->
+  The same holds for a body C can enter: an `expose fn` (an `@interrupt` handler is one), a `@foreignEntry` body, and a
+  function bound to a `@callerThread` or `@foreignEntry` signature. Each turns recovery off for its extent, however it <!-- test: trap/onpanic_callback_fault -->
+  is reached. A `qsort` comparator that faulted used to be recovered through `qsort`'s own frames, and an interrupt
+  handler that faulted on bare metal would have left handler mode by a longjmp. The rule is C++'s (destructors are
+  `noexcept`) and Rust's (a panic in a drop while unwinding, or at an `extern "C"` frame, aborts). A destructor that
+  returns turns recovery back on, so a fault after it is recovered as before. The cost lands only in a program that
+  declares a region, and only in the destructors a region reaches and the bodies C can enter: every other body carries
+  a guard the C compiler folds away in a release build (a load and a branch at `-O0`).
+- **A region takes no `out` parameter**, a method no more than a function: a recovered panic returns before the body <!-- xfail: onpanic_out_param, onpanic_method_out_param -->
+  fills it, and the caller would read a hole as a value. The return value, which `recover:` fills, is the region's output
+  on that path. So `recover:` is held to what a `return` of it would be (in range, of the right kind), and a region <!-- xfail: onpanic_recover_range -->
+  returns a value, not a place: after a fault there is no place to hand back. <!-- xfail: onpanic_recover_place -->
+- **std's containers stay sound when user code they call faults mid-update.** A `hash()`, an `equals()` or a `compareTo()`
+  that panics while a `Map`, `Set`, `OrderedMap`, `OrderedSet`, a sort, a `PriorityQueue` or a search is mid-update is <!-- test: onpanic_map_user_panic, onpanic_ordered_user_panic -->
+  recovered like any fault. It may leave the container logically wrong (a key not put, or put but not found) and may <!-- test: onpanic_order_user_panic -->
+  leak, but every element it reports is there, once, and it grows and drops whole. Recovery runs no destructor or guard,
+  so each container is written to be safe at the call itself, a stricter bar than Rust's "minimal exception safety".
 - **The process-level panic hook does not run** for a recovered panic: the region's declared recovery *is*
   the handling, and `setPanicHandler`'s hook keeps its contract of running only when the process is about
   to terminate. <!-- test: onpanic_handler_not_run -->
@@ -1731,6 +1754,15 @@ moved on some paths only. A `while` or `for` condition runs before every pass, s
 same rule, and since the loop ends on a failed test it is moved after the loop (`while (eat(b: give w)) { w = …; }`); <!-- xfail: loop_cond_move_after -->
 a `do … while` condition is a pass's last step, so nothing can give a value it moved a new one before the next. <!-- xfail: loop_cond_move_dowhile -->
 <!-- test: loop_cond_move_rearm -->
+An `out` parameter, once filled, is held to the same rule. <!-- xfail: out_param_given_in_loop -->
+
+**Filling a hole inside a loop is the mirror rule.** A hole is a `slot`, an `out` parameter or a local given away. A fill
+(an `out` argument, or an assignment) drops nothing, since nothing is there, and that is decided once, where the fill is
+written. So a hole of a type with a drop, declared outside a loop and filled inside it, must be a hole again — given
+away — on every path back to the loop's start, or the next pass would fill it over a live value that nothing drops. <!-- xfail: out_fill_in_loop, hole_assign_in_loop, hole_given_assign_in_loop -->
+Leaving the loop after the fill, by `return` or `break`, is the usual shape; filling it and giving it away on every pass <!-- test: out_arg_holes, out_fill_give_loops -->
+is the other. A primitive written on every pass drops nothing and is not held to it. A loop's condition runs on every <!-- xfail: out_fill_loop_condition -->
+pass, so it may fill no hole at all, and a `for` update clause is judged where it runs, after the body. <!-- xfail: out_fill_for_update_live -->
 
 **Shadowing is a compile error — kama has none.** A binding may not take the name of a parameter, an <!-- xfail: shadow_param, shadow_field, shadow_enclosing -->
 enclosing-scope local, or an in-scope field of the enclosing type (C#-aligned; one name = one binding within
@@ -1931,6 +1963,11 @@ before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with 
   The marker is mandatory because both forms lower to the same `T*`: without it neither a reader nor the
   caller's definite-assignment analysis could tell a borrow from a fill. `out` is what lets a
   [`slot`](#uninitialized-storage--slot-) be filled by a callee and counted as assigned afterwards.
+  **The argument names a hole**: a `slot` not yet filled, or the caller's own `out` parameter before its fill. The
+  callee's first assignment drops nothing, since its parameter arrives empty, so a live value handed in would be
+  written over and never dropped: a live local, a `ref` parameter, a field or an element is refused, and so is a <!-- xfail: out_arg_live_local, out_arg_ref_param, out_arg_field -->
+  hole filled already, on every path or on some. Writing over a live value is `=`. Nothing else in the same call may <!-- xfail: out_arg_filled_slot, out_param_forwarded_filled, out_arg_maybe_filled -->
+  name the hole, the receiver included: the callee writes it while the other part reads it or gives it away. <!-- xfail: out_arg_named_twice -->
 
 ```kama
 fn void divmod(int32 a, int32 b, out int32 q, out int32 r) { q = a / b; r = a % b; }
@@ -6428,6 +6465,9 @@ openInto(path: p, dst: out f);        // now it is live, and drops normally from
    not a method call, not `addr(of: x)`. A value that arrives one line late is an ordinary local — `T x = …;` says so with the
    value in hand, and a branch has a stronger spelling still, since `match` and the ternary are
    value-producing and can build a `resource` (`Conn c = match (k) { case A: Conn.tcp(fd: 3); … };`).
+   The pairing runs both ways: **an `out` argument fills only a hole** — a slot not yet filled, or the caller's own `out`
+   parameter before its fill (*`ref` and `out`*). Through `0.9.1107` it filled a live local or a `ref` parameter too,
+   and the value it wrote over was never dropped.
 2. **A slot with no `out` fill anywhere is an error.** A hole nothing fills is a dead declaration, not an <!-- xfail: slot_never_filled -->
    opportunity to elide a drop.
 3. **The fill sits on the same unconditional path as the declaration** — a statement of the declaring

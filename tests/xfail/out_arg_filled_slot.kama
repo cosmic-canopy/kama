@@ -1,0 +1,10 @@
+// KR-495: a `slot` is a hole only until its fill. A second `out` fill would write over the first value, and nothing
+// would drop it.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn uint8 main() {
+    slot R s;
+    fill(x: out s, v: 1);
+    fill(x: out s, v: 2);      // ERROR: `s` already holds a value
+    return 0;
+}

@@ -1,0 +1,6 @@
+// KR-495: a `ref` parameter holds the caller's live value, so filling it through an `out` argument wrote over it and
+// the caller's value was never dropped (0.9.1107). A `ref` parameter is reassigned with `=`.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn void refill(ref R p) { fill(x: out p, v: 2); }      // ERROR: `p` is a `ref` parameter
+fn uint8 main() { R r = R.make(v: 7); refill(p: ref r); return 0; }

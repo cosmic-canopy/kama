@@ -1,0 +1,34 @@
+// KR-495: the loops the hole rule keeps. A hole filled and then given away on every pass ends each pass as it began, a
+// hole, whether it is an `out` parameter or a local given away before the loop; and a primitive written on every pass
+// leaks nothing, so it is no hole the rule watches. Every value made is dropped once. The refusing twins:
+// tests/xfail/out_fill_in_loop, hole_assign_in_loop, hole_given_assign_in_loop.
+static int32 made = 0;
+static int32 drops = 0;
+type resource R {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; made = made + 1; }
+    ~R() { drops = drops + 1; }
+}
+fn void fill(out R x, int32 v) { x = R.make(v: v); }
+fn void take(R r) { }
+fn void each(int32 n, out R o) {
+    int32 i = 0;
+    while (i < n) { fill(x: out o, v: i); take(r: give o); i = i + 1; }
+    o = R.make(v: 9);
+}
+fn void eachLocal(int32 n) {
+    R t = R.make(v: 0);
+    take(r: give t);
+    int32 i = 0;
+    while (i < n) { t = R.make(v: i); take(r: give t); i = i + 1; }
+}
+fn void lastBelow(int32 n, out int32 q) { q = 0; int32 i = 0; while (i < n) { q = i; i = i + 1; } }
+fn void firstFill(int32 n, out int32 q) { int32 i = 0; while (i < n) { q = i; i = i + 1; } q = 7; }
+fn uint8 main() {
+    { slot R s; each(n: 3, o: out s); }                   // 3 + 1 made, all dropped
+    eachLocal(n: 3);                                      // 1 + 3 made, all dropped
+    slot int32 a; lastBelow(n: 5, q: out a);              // 4
+    slot int32 b; firstFill(n: 5, q: out b);              // 7
+    if (made != 8 || drops != 8) { return cast<uint8>(100 + drops); }
+    return cast<uint8>(a + b + 31);                       // 42
+}

@@ -1,0 +1,28 @@
+// KR-494 O1: what a region keeps. A destructor that runs inside a region and returns turns recovery back on, so a fault
+// after it is recovered as before; a region that clears a store whose destructors do not fault is unchanged; and a
+// region's own faults outside any destructor still return its `recover:` value. The refusing twins:
+// tests/trap/onpanic_drop_panics, onpanic_arena_drop_panics, onpanic_callback_fault.
+import { std::collections::DynamicArray };
+static int32 made = 0;
+static int32 drops = 0;
+type resource E {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; made = made + 1; }
+    ~E() { drops = drops + 1; }
+}
+@noheap @onPanic(recover: 7)
+fn int32 wipeThenFault(ref DynamicArray<E> xs, int32 n) { xs.clear(); return 10 / n; }   // the fault comes after two drops
+@noheap @onPanic(recover: 9)
+fn int32 fault(int32 n) { return 10 / n; }
+fn uint8 main() {
+    DynamicArray<E> xs = DynamicArray.empty();
+    xs.add(item: E.make(id: 0));
+    xs.add(item: E.make(id: 1));
+    int32 a = wipeThenFault(xs: ref xs, n: 0);           // 7: recovered after the destructors ran
+    xs.add(item: E.make(id: 2));
+    int32 b = wipeThenFault(xs: ref xs, n: 5);           // 2: no fault
+    int32 c = fault(n: 0);                               // 9
+    int32 d = fault(n: 2);                               // 5
+    if (made != 3 || drops != 3 || xs.length() != 0) { return cast<uint8>(100 + drops); }
+    return cast<uint8>(a + b + c + d + 19);              // 7 + 2 + 9 + 5 + 19 = 42
+}

@@ -840,6 +840,8 @@ heap_handle_give_value_init_shared	heap_handle_give_value_init_shared.kama:10:4
 heap_header_not_owner	heap_header_not_owner.kama:4:0
 heap_header_resource	heap_header_resource.kama:5:0
 hierarchy_word_on_field	hierarchy_word_on_field.kama:5:0 hierarchy_word_on_field.kama:6:0
+hole_assign_in_loop	hole_assign_in_loop.kama:7:4
+hole_given_assign_in_loop	hole_given_assign_in_loop.kama:9:4
 identifier_inner_double_underscore	identifier_inner_double_underscore.kama:6:24
 identity_char_constref_argument	identity_char_constref_argument.kama:10:4
 identity_char_literal	identity_char_literal.kama:12:4 identity_char_literal.kama:13:4
@@ -1280,13 +1282,18 @@ of_on_resource	of_on_resource.kama:2:0
 of_private_field	of_private_field.kama:2:0
 onpanic_destructible_callee	onpanic_destructible_callee.kama:9:0
 onpanic_destructible_local	onpanic_destructible_local.kama:11:0
+onpanic_method_out_param	onpanic_method_out_param.kama:7:0
 onpanic_missing_recover	onpanic_missing_recover.kama:4:0
 onpanic_not_noheap	onpanic_not_noheap.kama:4:0
 onpanic_on_fnptr	onpanic_on_fnptr.kama:2:21
+onpanic_out_param	onpanic_out_param.kama:6:0
 onpanic_parallel_for	onpanic_parallel_for.kama:10:0
 onpanic_park_channel	onpanic_park_channel.kama:11:0 onpanic_park_channel.kama:13:0
 onpanic_park_join	onpanic_park_join.kama:13:0 onpanic_park_join.kama:9:0
 onpanic_park_socket	onpanic_park_socket.kama:12:0 onpanic_park_socket.kama:14:0
+onpanic_recover_place	onpanic_recover_place.kama:4:0
+onpanic_recover_range	onpanic_recover_range.kama:4:0
+onpanic_slot_destructible_local	onpanic_slot_destructible_local.kama:6:0
 onpanic_spawn_job	onpanic_spawn_job.kama:8:0
 op_compare_usize	op_compare_usize.kama:1:51
 op_compound	op_compound.kama:1:47
@@ -1309,10 +1316,21 @@ operator_string_operand	operator_string_operand.kama:10:0 operator_string_operan
 opindex_const_write	opindex_const_write.kama:9:4
 optional_given_element	optional_given_element.kama:12:27 optional_given_element.kama:17:4 optional_given_element.kama:18:4 optional_given_element.kama:19:4 optional_given_element.kama:21:4 optional_given_element.kama:22:4 optional_given_element.kama:23:4 optional_given_element.kama:24:4 optional_given_element.kama:25:4
 optional_resource_unwrap	optional_resource_unwrap.kama:11:4
+out_arg_field	out_arg_field.kama:3:97
+out_arg_filled_slot	out_arg_filled_slot.kama:8:4
+out_arg_live_local	out_arg_live_local.kama:8:4
+out_arg_maybe_filled	out_arg_maybe_filled.kama:5:61
+out_arg_named_twice	out_arg_named_twice.kama:12:4
+out_arg_ref_param	out_arg_ref_param.kama:5:26
 out_call_undeclared	out_call_undeclared.kama:4:14
+out_fill_for_update_live	out_fill_for_update_live.kama:10:8
+out_fill_in_loop	out_fill_in_loop.kama:7:4
+out_fill_loop_condition	out_fill_loop_condition.kama:7:4
 out_local	out_local.kama:4:4
 out_marker_on_ref_param	out_marker_on_ref_param.kama:6:4
 out_missing_marker	out_missing_marker.kama:7:4
+out_param_forwarded_filled	out_param_forwarded_filled.kama:5:42
+out_param_given_in_loop	out_param_given_in_loop.kama:9:4
 out_paren_call	out_paren_call.kama:7:17
 out_read_before_assign	out_read_before_assign.kama:4:0
 out_ref_marker	out_ref_marker.kama:6:4

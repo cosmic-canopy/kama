@@ -9,9 +9,9 @@ fn void pick(bool leaf, out int32 v) {
     v = 20;
 }
 fn uint8 main() {
-    int32 a = 0; classify(n: 0 - 3, kind: out a);    // 1
-    int32 b = 0; classify(n: 5,     kind: out b);    // 2
-    int32 c = 0; pick(leaf: true,   v: out c);       // 10
-    int32 d = 0; pick(leaf: false,  v: out d);       // 20
+    slot int32 a; classify(n: 0 - 3, kind: out a);    // 1
+    slot int32 b; classify(n: 5,     kind: out b);    // 2
+    slot int32 c; pick(leaf: true,   v: out c);       // 10
+    slot int32 d; pick(leaf: false,  v: out d);       // 20
     return cast<uint8>(a + b + c + d);                            // 33
 }

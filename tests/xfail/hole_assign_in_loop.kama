@@ -1,0 +1,10 @@
+// KR-495: an assignment into a HOLE drops nothing, since nothing is there, and inside a loop the next pass makes the same
+// assignment over the value this one left. Through 0.9.1107 the `out` parameter below leaked two of its four values, and
+// a local given away before a loop and assigned inside it leaked the same way.
+type resource R { int32 v; public ctor make(int32 v) { this.v = v; } ~R() { } }
+fn void loopy(out R o) {
+    int32 i = 0;
+    while (i < 3) { o = R.make(v: i); i = i + 1; }        // ERROR: the next pass assigns `o` again
+    o = R.make(v: 9);
+}
+fn uint8 main() { slot R s; loopy(o: out s); return 0; }

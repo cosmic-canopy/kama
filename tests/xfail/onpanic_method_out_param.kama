@@ -1,0 +1,9 @@
+// KR-494 O2 on a method: a region method's `out` is refused as a function's is. The first build of the rule checked
+// free functions alone, and `c.mk(n: 0, q: out q)` handed its caller an unfilled `q`.
+type value Calc {
+    public int32 bs;
+    public ctor make(int32 b) { this.bs = b; }
+    @noheap @onPanic(recover: 1)
+    public fn int32 mk(int32 n, out int32 q) { q = this.bs / n; return 0; }     // ERROR: a region takes no `out`
+}
+fn uint8 main() { Calc c = Calc.make(b: 10); slot int32 q; int32 rc = c.mk(n: 2, q: out q); return cast<uint8>(rc + q); }
