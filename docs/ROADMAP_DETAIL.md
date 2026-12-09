@@ -8946,24 +8946,63 @@ gives the type `"package":"@probe/lib","module":"@probe/lib"`. No source can wri
 carry (packages.md *Scopes*). The source spelling is the identity's last segment, or the importer's own local name
 (packages.md *A dependency's local name*).
 
-**Why this needs a brief before code.** The importable spelling belongs to the importer: `@south/net` is `net::` inside
-itself and in a library that imports it plainly, but `snet::` in a program that keys it `snet`. And two scopes'
-`net` are two packages that can meet in one program. So no single string is both unique across the graph and
-importable everywhere. The brief measures every case:
-- an unscoped dependency;
-- a scoped dependency;
-- a scoped dependency under a local name;
-- a transitive scoped dependency the root never imports;
-- a query rooted in the scoped package itself.
+**Why one string cannot do both.** The importable spelling belongs to the importer: `@south/net` is `net::` inside
+itself and in a library that imports it plainly, but `snet::` in a program that keys it `snet`. And two scopes' `net`
+are two packages that can meet in one program. So no single string is both unique across the graph and importable
+everywhere. A local key renames an unscoped package too (`"mygeo": { "package": "geo" }`), so "`path` can be imported"
+was never true under a rename. A scope only makes the gap visible in every case.
 
-It sets that against prior art: rust-analyzer's `find_path` (a path from one module's view), Roslyn's
-`ToMinimalDisplayString`, TypeScript's `typeToString` with an enclosing declaration, and Go (where identity *is* the
-import path). The rulings it asks for:
-- which spelling `path` gives;
-- whether a second field carries the other one;
-- what a name the root cannot import answers;
-- whether `schema` moves to 4.
+**Measured on `0.9.1104`** (`<scratchpad>/kr491/measure.sh`, `measure2.sh`). A library `@probe/lib` holds `Thing`, a
+contract `Shape` and a submodule `geo` with `Point`; `geo` is unscoped; `mid` is unscoped and names `lib::Thing` in its
+own `through`.
 
+| case | what the answer says | what source writes there |
+|---|---|---|
+| an unscoped dependency, a parameter | `geo::Spot` | `geo::Spot` |
+| a scoped dependency: a parameter, `implements`, a bound | `@probe/lib::Thing`, `@probe/lib::Shape` | `lib::Thing`, `lib::Shape` |
+| its submodule, a `returnsPath` | `@probe/lib::geo::Point` | `lib::geo::Point` |
+| under a local key `plib` | `@probe/lib::Thing` | `plib::Thing` |
+| `--deps` results: `package`, `module` | `@probe/lib`, `@probe/lib::geo` | — |
+| rooted in `@probe/lib` itself | `@probe/lib::Thing`, `module` `@probe/lib` | `lib::Thing` |
+| `mid`'s `through`, from a program that depends on `mid` alone | `@probe/lib::Thing` | `lib::Thing` in `mid`; nothing in the program, which cannot import `@probe/lib` |
+| a diagnostic in the `plib` program | ``a `@probe/lib::Thing` `` | `plib::Thing` |
+
+`--type` and `--symbols` agree with `--search`: the hover text has no path, and `--symbols` gives the identity.
+
+**Prior art** (general knowledge, not read for this brief):
+- **Go:** identity *is* the import path (`example.com/acme/geo`), and code names the package (`geo.Spot`). `go list -json`
+  gives both, `ImportPath` and `Name`.
+- **Cargo:** `cargo metadata` lists each package's dependencies with the package's name and the `rename` the manifest
+  gives it. rust-analyzer's SCIP symbols carry the crate's name and version, and its `find_path` spells a path from one
+  module's view.
+- **rustc:** a diagnostic names a renamed dependency by its local name, since that is all `--extern` gives it.
+- **TypeScript:** a type text is relative to an enclosing declaration, `import("specifier").T` where it is not in scope.
+
+So mature tools keep an *identity* for machines and a spelling *relative to a place* for writing code, and never one
+string for both.
+
+**Decisions, recommended:**
+1. **`path` is the declaration's identity**, as now: the package's full name, then its module path. That holds for
+   `returnsPath`, `implements`, bounds, `module` and `package` alike, unique across the graph and spelled one way
+   throughout the answer. A tool asks it which `Duration` a parameter means, which is why the field exists.
+   docs/agents.md stops implying it can be imported: it says it is the identity and gives the rule source follows.
+2. **The answer states that rule as data.** Under `--json`, a top-level `imports` object maps each package the queried
+   manifest depends on to the name its files import it by: `{"@probe/lib": "plib", "geo": "geo"}`, the key, which for a
+   scoped package not renamed is its last segment. A tool that writes code in that package swaps an identity's package
+   prefix for its key and needs no rule of its own. A package missing from the map cannot be imported there, which is the
+   transitive case's honest answer. This is `cargo metadata`'s `rename`, carried in the answer that needs it.
+   *Rejected:*
+   - a second string beside every `path`, spelled from the declaring file. It doubles every type in the answer, and
+     under `--deps` it is spelled from the dependency's view, not the importer's;
+   - `path` spelled from the declaring file, as rustc's diagnostics do. That loses identity across packages, which is
+     what the field exists for.
+3. **Diagnostics keep the identity.** It is unique, and it is what the programmer's manifest names. A renamed key in a
+   message is a separate question with no report behind it.
+4. **`schema` stays 3.** The `imports` object is new, and no field changes meaning. The docs change is a correction,
+   so check-agents' number holds.
+
+Proof: check-query asserts the `imports` map for a plain, a scoped and a renamed dependency, and the identity of each
+`path` in the table above.
 <a id="s10-exported-main"></a>
 
 ### Any `EXPORTED_FUNCTIONS` list stops a single-threaded wasm program's `main` (KR-488)
