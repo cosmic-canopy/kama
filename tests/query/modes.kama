@@ -12,3 +12,6 @@ fn uint8 main() {
     fill(into: out f);
     return cast<uint8>(a.n + f + a.doubled(other: b));
 }
+fn int32 peek(const Shot seen) { return seen.n; }
+fn int32 peekTwice(const Shot s) { return peek(seen: s); }
+unsafe fn uint32 readReg(const hardware UnsafePtr<uint32> reg) { return 0; }

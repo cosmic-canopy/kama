@@ -8721,42 +8721,6 @@ Windows legs. A single green run proves nothing about a fault seen twice in thre
 
 **2026-12-08:** CI #572 (`8baec336`) and #573 (`30eaefdf`) both ran windows-msvc and windows-x64 to the end with no 3840.
 
-<a id="s10-query-const-value"></a>
-
-### `kama query` gives a `const` parameter taken by value the mode of a plain one (KR-486)
-
-**Filed 2026-12-08, reproduced on `0.9.1096`.** Two modules: one declares `type contract Transform for value` and two
-kinds implementing it; the other declares
-
-```kama fragment
-fn void turnValue(Transform transform, float32 by) { transform.rotateY(by: by); }
-fn float32 report(const Transform transform) { return 0.0; }
-fn void reportRef(const ref WorldTransform transform) { }
-```
-
-`kama query kama.json src/sim/sim.kama --modules sim,world --search "" --json` answers `"mode":"value"` for both
-`turnValue`'s and `report`'s `transform`, and `"mode":"const ref"` for `reportRef`'s. Only `report`'s `signature` text,
-`fn float32 report(const Transform transform)`, says `const`, and `--type` at the parameter answers `param transform`.
-The language enforces the difference (a non-`const` method on the `const` parameter is refused), and a tool that
-schedules a reader apart from a writer must see it. Today it has to parse the `signature` text, split at top-level
-commas, to get it.
-
-**The cause.** `paramMode(byRef, isConst, isOut)` (`src/kama.query.cpp:435`) reads `isConst` only beside `byRef`:
-a by-value parameter answers `""`, which the JSON writes as `value`. So the schema's own vocabulary, "its passing mode as
-kama spells it" (`ref`, `const ref`, `out`, `value`), drops a qualifier it keeps for a reference. The text form
-already prints it (`kama.query.cpp:610`), which is the two answers disagreeing.
-
-**The fix, with one decision for it.**
-1. **The mode `const`** for a `const` parameter taken by value, so the mode is the parameter's spelling as written, as
-   `const ref` already is. The hover label follows (`transform: const Transform`). **Recommended**, over a separate
-   `"const": true` field, which would keep a mode for `const ref` and a flag for `const`: two ways to say one thing.
-2. **`schema` 3.** docs/agents.md's rule is that a field whose meaning changes bumps it, and `value` would no longer
-   cover every parameter taken by value. check-agents holds every `"schema":N` in the docs and the two embedded agent
-   files to the binary's.
-
-**Proof owed with the fix.** A check-query case over the three functions above, RED on `0.9.1096`; docs/agents.md's
-mode list gains `const`.
-
 <a id="s10-exported-main"></a>
 
 ### Any `EXPORTED_FUNCTIONS` list stops a single-threaded wasm program's `main` (KR-488)

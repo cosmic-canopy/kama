@@ -532,7 +532,7 @@ for spec in \
     # shellcheck disable=SC2086
     out=$("$KAMA" query "$JQ_FIXTURE" $flags --json 2>/dev/null || true)
     ok=1
-    printf '%s' "$out" | grep -qF '"schema":2'        || ok=0   # 2 since KR-482's kinds (docs/agents.md)
+    printf '%s' "$out" | grep -qF '"schema":3'        || ok=0   # 3 since KR-486's parameter qualifiers (docs/agents.md)
     printf '%s' "$out" | grep -qF "\"mode\":\"$mode\"" || ok=0
     printf '%s' "$out" | grep -qF '"results":'        || ok=0
     # Exactly one line: the envelope is a record, so a pipeline can read it line by line.
@@ -1468,9 +1468,22 @@ expect --type 4:8 -- "function hit: fn void hit(ref Shot written, const ref Shot
 expect --type 10:4 -- "function hit: fn void hit(ref Shot written"                                     # ...and a call
 expect --type 2:56 -- "method Shot.doubled: const fn int32 doubled(const ref Shot other)"
 expect --symbols --json -- '"signature":"fn void fill(out int32 into)"'
-expect --symbols --json -- '{"name":"read","mode":"const ref","type":"Shot","path":"Shot"}'
-expect --symbols --json -- '{"name":"copied","mode":"value","type":"Shot","path":"Shot"}'
+expect --symbols --json -- '{"name":"read","mode":"ref","const":true,"hardware":false,"type":"Shot","path":"Shot"}'
+expect --symbols --json -- '{"name":"copied","mode":"value","const":false,"hardware":false,"type":"Shot","path":"Shot"}'
 expect --symbols -- "4:8 function hit"   # the text outline is unchanged
+
+# KR-486 — `mode` is how the argument passes (`value`, `ref`, `out`), and the qualifiers `const` and `hardware` are
+# fields of their own, as the grammar writes them apart (`const hardware ref T x`). Through 0.9.1100 the mode folded
+# `const` into `ref` alone: a `const` parameter taken by value read `"mode":"value"` like a plain one, though a
+# contract taken by value borrows the caller's object and `const` is what keeps it read-only. `hardware` was in no
+# structured answer at all, and the declaration's text put it before `const`, an order the grammar refuses.
+expect --symbols --json -- '{"name":"seen","mode":"value","const":true,"hardware":false,"type":"Shot","path":"Shot"}'
+expect --symbols --json -- '{"name":"reg","mode":"value","const":true,"hardware":true,"type":"UnsafePtr<uint32>"'
+expect --sighelp 16:47 -- "sig=peek(seen: const Shot) -> int32"
+expect --sighelp 16:47 --json -- '{"name":"seen","mode":"value","const":true,"hardware":false,"type":"Shot"}'
+expect --complete 16:43 -- "fn int32 peek(seen: const Shot)"
+expect --type 15:10 -- "function peek: fn int32 peek(const Shot seen)"
+expect --type 17:18 -- "function readReg: unsafe fn uint32 readReg(const hardware UnsafePtr<uint32> reg)"
 
 # KR-360 — a query names each type by the declaration it resolved to (`path`, beside the spelling `type`), says
 # whether a symbol is exported, and marks a `default ctor`. A tool generating code from query results had to repeat
@@ -1480,13 +1493,13 @@ expect --symbols -- "4:8 function hit"   # the text outline is unchanged
 echo "check-query: resolved type paths, exported, the default ctor"
 FIXTURE="$ROOT/tests/query/paths/src/app.kama"
 if [ ! -f "$FIXTURE" ]; then echo "check-query: missing $FIXTURE" >&2; exit 1; fi
-expect --project --symbols --json -- '{"name":"s","mode":"ref","type":"Spin","path":"pathsproj::geo::Spin"}'
-expect --project --symbols --json -- '{"name":"d","mode":"const ref","type":"Duration","path":"std::time::Duration"}'
+expect --project --symbols --json -- '{"name":"s","mode":"ref","const":false,"hardware":false,"type":"Spin","path":"pathsproj::geo::Spin"}'
+expect --project --symbols --json -- '{"name":"d","mode":"ref","const":true,"hardware":false,"type":"Duration","path":"std::time::Duration"}'
 expect --project --symbols --json -- '"path":"std::collections::DynamicArray<pathsproj::geo::Spin>"'   # a type argument
 expect --project --symbols --json -- '"returnsPath":"pathsproj::geo::Spin"'
 expect --project --symbols --json -- '"name":"step","exported":false'                                  # no `export` list
 FIXTURE="$ROOT/tests/query/paths/src/geo/geo.kama"
-expect --project --symbols --json -- '{"name":"d","mode":"const ref","type":"Duration","path":"pathsproj::geo::Duration"}'
+expect --project --symbols --json -- '{"name":"d","mode":"ref","const":true,"hardware":false,"type":"Duration","path":"pathsproj::geo::Duration"}'
 expect --project --symbols --json -- '"kind":"value","name":"Spin","exported":true'
 expect --project --symbols --json -- '"kind":"value","name":"Hidden","exported":false'
 expect --project --symbols --json -- '"name":"x","container":"Hidden","exported":false'               # a member of one

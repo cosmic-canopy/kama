@@ -431,23 +431,36 @@ std::string CEmitter::builtinFileOfDecl(const ASTNode* topLevelDecl) const
     return it == _declBuiltinFile.end() ? std::string() : it->second;
 }
 
-// A parameter's passing mode as kama spells it: "ref", "const ref", "out", or "" for one taken by value.
-static std::string paramMode(bool byRef, bool isConst, bool isOut)
+// A parameter's passing mode: "ref", "out", or "" for one taken by value. Its qualifiers are apart (paramWords).
+static std::string paramMode(bool byRef, bool isOut)
 {
     if (isOut) return "out";
-    if (byRef) return isConst ? "const ref" : "ref";
-    return "";
+    return byRef ? "ref" : "";
 }
 static std::string paramMode(const FunctionParameterNode* p)
 {
     const std::string* m = (p && p->modifier && p->modifier->value) ? p->modifier->value.get() : nullptr;
-    return paramMode(m && (*m == "ref" || *m == "out"), p && p->isConst, m && *m == "out");
+    return paramMode(m && (*m == "ref" || *m == "out"), m && *m == "out");
 }
-static std::string paramMode(const ParamSig& p) { return paramMode(p.byRef, p.isConst, p.isOut); }
-// `a: ref Point` — a parameter in a call's label, where the argument is written `a: ref p`.
-static std::string labelled(const std::string& name, const std::string& mode, const std::string& type)
+static std::string paramMode(const ParamSig& p) { return paramMode(p.byRef, p.isOut); }
+// The words before a parameter's type, in the grammar's order (`const_opt hardware_opt parameter_modifier_opt`).
+static std::string paramWords(bool isConst, bool isHardware, const std::string& mode)
 {
-    return name + ": " + (mode.empty() ? type : mode + " " + type);
+    std::string s = isConst ? "const" : "";
+    if (isHardware) s += s.empty() ? "hardware" : " hardware";
+    if (!mode.empty()) s += (s.empty() ? "" : " ") + mode;
+    return s;
+}
+std::string paramWords(const SignatureParam& p) { return paramWords(p.isConst, p.isHardware, p.mode); }
+static std::string paramWords(const FunctionParameterNode* p)
+{
+    return paramWords(p && p->isConst, p && p->isHardware, paramMode(p));
+}
+static std::string paramWords(const ParamSig& p) { return paramWords(p.isConst, p.isHardware, paramMode(p)); }
+// `a: ref Point` — a parameter in a call's label, where the argument is written `a: ref p`.
+static std::string labelled(const std::string& name, const std::string& words, const std::string& type)
+{
+    return name + ": " + (words.empty() ? type : words + " " + type);
 }
 
 // A callable declaration's signature as written (DefSite::signature): `fn void hit(ref Shot written, const ref Shot read,
@@ -604,10 +617,10 @@ void CEmitter::fillDeclSignature(ASTNode* node, DefSite& d)
     std::string list;
     if (params) for (auto& p : *params) {
         if (!p || !p->identifier || !p->identifier->value) continue;
-        const std::string mode = paramMode(p.get()), type = p->type ? kamaTypeText(p->type) : std::string();
-        d.params.push_back(SignatureParam{ *p->identifier->value, type, mode, p->type ? typePathText(p->type) : std::string() });
-        list += (list.empty() ? "" : ", ") + std::string(p->isHardware ? "hardware " : "")
-              + (mode.empty() ? (p->isConst ? "const " : "") : mode + " ") + type + " " + *p->identifier->value;
+        const std::string words = paramWords(p.get()), type = p->type ? kamaTypeText(p->type) : std::string();
+        d.params.push_back(SignatureParam{ *p->identifier->value, type, paramMode(p.get()),
+                                           p->type ? typePathText(p->type) : std::string(), p->isConst, p->isHardware });
+        list += (list.empty() ? "" : ", ") + (words.empty() ? "" : words + " ") + type + " " + *p->identifier->value;
     }
     d.signature = head + name + "(" + list + ")" + tail;
 }
@@ -2917,7 +2930,7 @@ void CEmitter::addMembers(const std::string& clsKey, bool wantStatic, const Quer
             if (m.params) for (size_t i = 0; i < m.params->size(); ++i) {
                 const auto& p = (*m.params)[i];
                 if (!p || !p->identifier || !p->identifier->value) continue;
-                detail += (i ? ", " : "") + labelled(*p->identifier->value, paramMode(p.get()), spellTypeIn(clsKey, p->type));
+                detail += (i ? ", " : "") + labelled(*p->identifier->value, paramWords(p.get()), spellTypeIn(clsKey, p->type));
             }
             out.push_back(CompletionItem{ m.name, CompletionKind::Method, detail + ")", ic->second.name });
         }
@@ -2932,7 +2945,7 @@ void CEmitter::addMembers(const std::string& clsKey, bool wantStatic, const Quer
                             const SharedParameterList& nodes) {
         std::string s = "(";
         for (size_t i = 0; i < ps.size(); ++i) {
-            s += (i ? ", " : "") + labelled(ps[i].name, paramMode(ps[i]),
+            s += (i ? ", " : "") + labelled(ps[i].name, paramWords(ps[i]),
                                             (nodes && i < nodes->size() && (*nodes)[i]) ? spellTypeIn(ownerKey, (*nodes)[i]->type)
                                                                                        : ps[i].className);
         }
@@ -3144,7 +3157,7 @@ void CEmitter::addNamesInScope(const QueryCtx& qc, const std::vector<QueryBindin
         std::string detail = "fn " + (kv.second.node ? spellTypeIn("", kv.second.node->returnType) : std::string())
                            + " " + label + "(";
         for (size_t i = 0; i < kv.second.params.size(); ++i) {
-            detail += (i ? ", " : "") + labelled(kv.second.params[i].name, paramMode(kv.second.params[i]),
+            detail += (i ? ", " : "") + labelled(kv.second.params[i].name, paramWords(kv.second.params[i]),
                                                  (kv.second.node && kv.second.node->parameters
                                                   && i < kv.second.node->parameters->size() && (*kv.second.node->parameters)[i])
                                                      ? spellTypeIn("", (*kv.second.node->parameters)[i]->type)
@@ -3224,14 +3237,15 @@ CEmitter::CalleeSig CEmitter::resolveCallee(const QueryCtx& qc, const std::vecto
         for (size_t i = 0; i < ps.size(); ++i) {
             std::string ty = (nodes && i < nodes->size() && (*nodes)[i])
                                  ? spellTypeIn(ownerKey, (*nodes)[i]->type) : ps[i].className;
-            sig.params.push_back(SignatureParam{ ps[i].name, ty, paramMode(ps[i]) });
+            sig.params.push_back(SignatureParam{ ps[i].name, ty, paramMode(ps[i]), std::string(), ps[i].isConst, ps[i].isHardware });
         }
         sig.found = true;
     };
     auto fromNodes = [&](const SharedParameterList& nodes, const std::string& ownerKey) {
         if (nodes) for (auto& p : *nodes)
             if (p && p->identifier && p->identifier->value)
-                sig.params.push_back(SignatureParam{ *p->identifier->value, spellTypeIn(ownerKey, p->type), paramMode(p.get()) });
+                sig.params.push_back(SignatureParam{ *p->identifier->value, spellTypeIn(ownerKey, p->type), paramMode(p.get()),
+                                                     std::string(), p->isConst, p->isHardware });
         sig.found = true;
     };
 
@@ -3335,7 +3349,7 @@ SignatureHelp CEmitter::signatureAt(const std::string& uri, const CompletionCont
         help.activeParam = ctx.activeParam;
     help.label = sig.display + "(";
     for (size_t i = 0; i < sig.params.size(); ++i)
-        help.label += (i ? ", " : "") + labelled(sig.params[i].label, sig.params[i].mode, sig.params[i].detail);
+        help.label += (i ? ", " : "") + labelled(sig.params[i].label, paramWords(sig.params[i]), sig.params[i].detail);
     help.label += ")";
     if (!sig.ret.empty()) help.label += " -> " + sig.ret;
     return help;
@@ -3377,7 +3391,7 @@ std::vector<CompletionItem> CEmitter::completionsAt(const std::string& uri, cons
             for (auto& f : ctx.filled) if (f == p.label) { used = true; break; }
             // The detail carries the mode, so the label says whether the argument is written `a: ref x`.
             if (!used) out.push_back(CompletionItem{ p.label + ":", CompletionKind::Label,
-                                                     p.mode.empty() ? p.detail : p.mode + " " + p.detail, sig.display });
+                                                     paramWords(p).empty() ? p.detail : paramWords(p) + " " + p.detail, sig.display });
         }
     } else if (ctx.trigger == CompletionTrigger::Bare) {
         addNamesInScope(qc, binds, out);

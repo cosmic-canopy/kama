@@ -144,7 +144,11 @@ A parameter's passing mode is part of the signature everywhere one is shown: `--
 and an argument label's, so the label says whether the argument is written `written: ref a`. On a function, method
 or constructor, at its declaration or at any use, `--type` adds the declaration as written, and `--symbols --json`
 and `--search --json` carry it apart for a tool to read: `signature`, `returns`, and `params`, each with its `name`,
-`type` and `mode` (`ref`, `const ref`, `out` or `value`). Each type comes twice: `type` as the source spells it
+`type`, `mode`, `const` and `hardware`. `mode` is how the argument passes: `value`, `ref` or `out`. `const` and
+`hardware` are the parameter's qualifiers, kept apart from the mode as the grammar writes them apart, so a
+`const ref Shot read` reads `"mode":"ref","const":true`. A `const` parameter taken by value is still read-only to the
+callee: a contract taken that way is a borrow of the caller's object, and `const` is what keeps the callee from writing
+it (`"mode":"value","const":true`). Each type comes twice: `type` as the source spells it
 (`Duration`) and `path` as the declaration it resolved to (`std::time::Duration`, or a module's own
 `app::geo::Duration`), type arguments included (`std::collections::DynamicArray<app::geo::Spin>`); a return's is
 `returnsPath`. A primitive and a type parameter keep their spelling. Every symbol carries `exported`: whether its
@@ -187,7 +191,7 @@ confers. Each comes as a `path`, and a conformance that only some instances have
 
 ```console
 $ kama query tests/conditional_copyable.kama --search Cell --json
-{"schema":2,"mode":"search","file":"tests/conditional_copyable.kama","query":"Cell","results":[
+{"schema":3,"mode":"search","file":"tests/conditional_copyable.kama","query":"Cell","results":[
   {"line":4,"column":14,"uri":"tests/conditional_copyable.kama","kind":"resource","name":"Cell","exported":false,
    "signature":"type resource Cell<T> implements Copyable<This>(bare: give) when [T: Copyable<T>]",
    "typeParams":[{"name":"T","bounds":[]}],
@@ -224,7 +228,7 @@ per-mode parser. `schema` is a version you can pin.
 
 ```console
 $ kama query kama.json src/app.kama --search Widget --json
-{"schema":2,"mode":"search","file":"/abs/src/app.kama","query":"Widget","results":[
+{"schema":3,"mode":"search","file":"/abs/src/app.kama","query":"Widget","results":[
   {"line":12,"column":11,"uri":"/abs/src/widget.kama","kind":"value","name":"Widget","exported":true,
    "signature":"type value Widget","implements":[],"package":"app","module":"app"}]}
 ```
@@ -233,7 +237,9 @@ A new field is added without bumping `schema`. `exported`, `path` and `returnsPa
 a `--search` result's `package` and `module` in `0.9.1032`. A field whose meaning changes bumps it. `schema` 2
 (`0.9.1086`) is that kind of change: a generic's `kind` became what it is, so `generic-type` and `generic-fn` are
 retired, and a `view` and an adapter block stopped reading as `value` and `class`. The same version added
-`typeParams`, `comptimeParams`, `implements` and a type's `signature`.
+`typeParams`, `comptimeParams`, `implements` and a type's `signature`. `schema` 3 (`0.9.1101`) changed a parameter's
+`mode` to say only how it passes. `const ref` is retired as a mode and reads `"mode":"ref","const":true`. A `const`
+parameter taken by value now says so, where it used to read as a plain `value`. A `hardware` parameter says so too.
 
 A miss is `"results":[]` — never one of the text form's magic strings (`no definition`, `no type`,
 `no references`, `no signature`, `no symbols`, `no diagnostics`). `check --json` adds `ok` and keeps
@@ -263,9 +269,9 @@ you can pair answers to questions without relying on order:
 
 ```console
 $ kama query src/app.kama --def 24:9 --symbols --json
-{"schema":2,"mode":"batch","file":"src/app.kama","results":[
-  {"schema":2,"mode":"def","file":"src/app.kama","ask":"--def 24:9","results":[…]},
-  {"schema":2,"mode":"symbols","file":"src/app.kama","ask":"--symbols","results":[…]}]}
+{"schema":3,"mode":"batch","file":"src/app.kama","results":[
+  {"schema":3,"mode":"def","file":"src/app.kama","ask":"--def 24:9","results":[…]},
+  {"schema":3,"mode":"symbols","file":"src/app.kama","ask":"--symbols","results":[…]}]}
 ```
 
 **A single question is unchanged** — no `## ` line, no `ask`, the flat per-mode envelope — so

@@ -96,7 +96,7 @@ One line per identifier in the source, in order, each tagged `decl:<kind>`, `ref
 
 ## Scripting it
 
-Add `--json` to any mode for one envelope — `{"schema":2,"mode":…,"file":…,"results":[…]}` — with
+Add `--json` to any mode for one envelope — `{"schema":3,"mode":…,"file":…,"results":[…]}` — with
 `results` always an array and `[]` for a miss, so you need no per-mode parser. A symbol carries `exported`, and a
 parameter its `type` as spelled beside the `path` it resolved to (`std::time::Duration`).
 

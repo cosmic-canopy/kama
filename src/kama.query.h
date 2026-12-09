@@ -36,12 +36,17 @@ enum class SymKind { Class, Value, Resource, View, Contract, Enum, EnumMember, A
                      ComptimeParam };  // KR-134: a `comptime(int32 N)` parameter, the same way
 const char* symKindName(SymKind k);      // stable lowercase tag ("class", "method", …) for text/JSON output
 
-// One parameter of a signature: label "a", detail "Point" (its type), and its passing mode as kama spells it, "ref",
-// "const ref" or "out", or "" for one taken by value. Without the mode `hit(written: Shot, read: Shot, copied: Shot)`
-// showed three parameters alike, though one is written through, one read in place and one a copy (up to 0.9.860).
+// One parameter of a signature: label "a", detail "Point" (its type), its passing mode, "ref" or "out", or "" for one
+// taken by value, and the qualifiers the grammar writes apart from it (`const hardware ref T x`). Without the mode
+// `hit(written: Shot, read: Shot, copied: Shot)` showed three parameters alike, though one is written through, one read
+// in place and one a copy (up to 0.9.860). Up to 0.9.1100 the mode was "const ref" for a `const ref` parameter and
+// nothing said `const` for one taken by value, though a contract taken by value borrows the caller's object (KR-486).
 // `path` is the type as the declaration it resolved to (`std::time::Duration`), for a tool that must know WHICH `Duration`
 // without repeating module resolution (KR-360); a primitive and a type parameter keep their spelling.
-struct SignatureParam { std::string label, detail, mode, path; };
+struct SignatureParam { std::string label, detail, mode, path; bool isConst = false, isHardware = false; };
+// The words a parameter is written with before its type, in the grammar's order: `const hardware ref`, `const`, `out`,
+// or "" for a plain one. Every text answer (a label, a signature) spells a parameter with these.
+std::string paramWords(const SignatureParam& p);
 
 // KR-482 — a generic's parameters, and the contracts a type satisfies, for a tool that must check a type against a
 // contract without re-implementing kama's conformance rules. Every type is spelled as SignatureParam::path is: the

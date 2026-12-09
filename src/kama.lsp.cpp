@@ -998,7 +998,7 @@ struct Server {
             Json jp = Json::object();
             // A string label, which the client substring-matches in the signature's: so spelled exactly as signatureAt
             // spells the parameter there, mode and all (`read: const ref Shot`).
-            jp.set("label", p.label + ": " + (p.mode.empty() ? p.detail : p.mode + " " + p.detail));
+            jp.set("label", p.label + ": " + (paramWords(p).empty() ? p.detail : paramWords(p) + " " + p.detail));
             ps.push(std::move(jp));
         }
         Json sig = Json::object();

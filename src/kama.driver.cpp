@@ -11936,19 +11936,20 @@ int cmdPublish(const std::string& base, const std::string& registryArg, const st
 // per-mode parser, and an empty result is `[]` rather than one of the magic strings the text form uses
 // ("no definition", "no type", "no references", "no signature", "no symbols", "no diagnostics"):
 //
-//   {"schema":2,"mode":"search","file":"src/app.kama","results":[…]}
+//   {"schema":3,"mode":"search","file":"src/app.kama","results":[…]}
 //
 // `schema` is a version, not decoration: it is the promise a consumer can pin to, so adding a field is
 // safe and changing the shape of one is not. Bump it when an existing field changes meaning. 2 (KR-482): a
 // symbol's `kind` is what it is, generic or not; `generic-type` and `generic-fn` retired, a `view` and an
-// adapter block stopped reading as `value` and `class`.
+// adapter block stopped reading as `value` and `class`. 3 (KR-486): a parameter's `mode` is how it passes, `value`,
+// `ref` or `out`, and `const` and `hardware` are fields of their own; `const ref` retired as a mode.
 // `results` is deliberately NOT seeded here: members keep insertion order, so seeding it would push every
 // mode-specific key (`query`, `context`, `ok`) after the payload. Each arm sets it last. A mode that
 // forgot would emit no `results` at all, which is why check-query.sh asserts the key on every one.
 Json jsonEnvelope(const char* mode, const std::string& file)
 {
     Json j = Json::object();
-    j.set("schema", 2);
+    j.set("schema", 3);
     j.set("mode", mode);
     j.set("file", file);
     return j;
@@ -12044,6 +12045,8 @@ Json jsonSymbol(const SymbolInfo& s, bool withUri)
             Json e = Json::object();
             e.set("name", p.label);
             e.set("mode", p.mode.empty() ? std::string("value") : p.mode);
+            e.set("const", p.isConst);
+            e.set("hardware", p.isHardware);
             e.set("type", p.detail);
             if (!p.path.empty()) e.set("path", p.path);
             ps.push(e);
@@ -18682,6 +18685,8 @@ static int kamaMain(int argc, char** argv)
                                 Json pe = Json::object();
                                 pe.set("name", p.label);
                                 pe.set("mode", p.mode.empty() ? std::string("value") : p.mode);
+                                pe.set("const", p.isConst);
+                                pe.set("hardware", p.isHardware);
                                 pe.set("type", p.detail);
                                 ps.push(pe);
                             }

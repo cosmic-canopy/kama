@@ -25,7 +25,7 @@ kama query <file> --diagnostics               # analysis diagnostics, structured
 put `kama.json` (or `kama_workspace.json`) *before* it and the same question is asked across the whole
 project — which is the only way to reach a symbol you cannot already point at.
 
-Add `--json` to any of them for one stable envelope: `{"schema":2,"mode":…,"file":…,"results":[…]}`.
+Add `--json` to any of them for one stable envelope: `{"schema":3,"mode":…,"file":…,"results":[…]}`.
 Coordinates are **1-based line, 0-based column** — do not assume both are 1-based.
 
 **Ask everything about a file in ONE command.** Modes are repeatable and combinable, answered in order
