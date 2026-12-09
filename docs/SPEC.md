@@ -8403,6 +8403,16 @@ by worker isolates retries `acquire` on one and gives up on the other, which a b
 stretches nor cuts it, and a zero timeout is a `tryRecv`. A lock (`Mutex`/`Condvar`) is still not in `std` — the
 shared-nothing model makes a channel the seam, and this is that seam's missing half.
 
+**So can a send.** `trySend(item:)` moves the item in only if there is room now, and `sendTimeout(item:, timeout:)` <!-- test: channel_try_send -->
+waits at most a `Duration` for room; both answer `Result<Unit, SendError<T>>`, with `SendError<T> { Full(T item),
+Closed(T item) }`, and the item comes back either way. `Full` is "no room, or none before the deadline, while a receiver
+is live"; `Closed` is "every receiver is gone", and it wins over a full ring, since the item could never be delivered.
+`send` waits for room, so it can fail only the second way, and keeps `Undelivered`. A broadcaster with a channel per
+client sends with `trySend`, so a slow reader misses an item instead of holding every other, and `trySend` is the send a
+job has (*A job is held to a chunk's rule*, below). A rendezvous channel has room only for a receive already waiting, as
+in Go and crossbeam: with nobody waiting `trySend` is `Full`, and a `sendTimeout` whose item nobody takes by the deadline
+keeps it.
+
 **Endpoints are counted, so a channel is many-to-many.** `sender()` and `receiver()` may each be
 called any number of times; every call registers another endpoint, and a *side* closes only when its
 last endpoint drops. Several `Receiver`s over one channel is a **worker pool** — each item goes to
@@ -8414,10 +8424,10 @@ is needed: a `Channel<T>` is itself a move-only `resource`, so it can be moved *
 whose worker then mints its own endpoint there. <!-- test: channel_mint_in_isolate -->
 
 **On a fiber, a channel's wait parks the fiber.** A `recv` with nothing queued, a `send` into a full channel — or a <!-- test: fiber_channel_pingpong, fiber_channel_backpressure -->
-rendezvous send, until its value is taken — and a `recvTimeout` park only the fiber that makes them, on an isolate
+rendezvous send, until its value is taken — and a `recvTimeout` or `sendTimeout` park only the fiber that makes them, on an isolate
 that runs fibers, and the core runs its others meanwhile (KR-3, `docs/design/fibers.md` decision 8). So two fibers on
 one isolate can talk over a channel, which deadlocked the core until `0.9.751`. A send from another isolate wakes a
-receiver parked there, <!-- test: fiber_channel_remote --> a timed receive's deadline is the scheduler's timer, <!-- test: fiber_channel_timeout -->
+receiver parked there, <!-- test: fiber_channel_remote --> a timed receive's or send's deadline is the scheduler's timer, <!-- test: fiber_channel_timeout, fiber_channel_send_timeout -->
 and a side's close wakes every fiber parked on the other. <!-- test: fiber_channel_close --> The same calls block the
 thread on an isolate that runs no fibers, so a function is written once for both. A wait that parks is held to the
 park rule: on an isolate that runs fibers, no channel wait inside a lasting access to `Shared` storage or inside an
@@ -8732,10 +8742,10 @@ Once a pool runs it is not resized: `Err(Started)`, and `Err(BelowOne)` for a co
 
 **A chunk is a job, and the compiler holds it to a job's rule,** over everything the body reaches, naming the chain
 when it refuses. A chunk runs beside others it cannot see, and on any thread, its caller's included, so:
-- **It may not wait on another task**: a channel's `send`, `recv` or `recvTimeout`, an isolate's join, a fiber's join or <!-- xfail: parfor_job_recv, parfor_job_isolate_join -->
+- **It may not wait on another task**: a channel's `send`, `sendTimeout`, `recv` or `recvTimeout`, an isolate's join, a fiber's join or <!-- xfail: parfor_job_recv, parfor_job_isolate_join -->
   a `scope` holding fibers, `Atomic.wait`. Once chunks outnumber the threads running them, a chunk waiting on work queued <!-- xfail: parfor_job_fiber, parfor_job_fiber_join, parfor_job_atomic_wait -->
   behind it never wakes. A wait on the OS is allowed: a file, `sleep` or a socket holds one thread until the call <!-- test: parfor_job_reach -->
-  returns. So are output, an allocation, an `Atomic`, a `Locked` window, `tryRecv` and a nested `parallel_for`, whose
+  returns. So are output, an allocation, an `Atomic`, a `Locked` window, `tryRecv`, `trySend` and a nested `parallel_for`, whose
   waiter takes work.
 - **It may not read or write a module `static`**, its own or a library's (`Uuid.v7()` keeps its last tick in one), since <!-- xfail: parfor_job_static_read, parfor_job_static_write, parfor_job_std_static -->
   what it found there would depend on which thread ran it. Per-chunk state is a local of a chunk binding's body (above),
@@ -8778,7 +8788,7 @@ Its entry is a bare top-level function that returns nothing; a result comes back
 A held job is refused for now (KR-3). <!-- xfail: spawn_job_held --> `stack:` sizes the job's stack (*The stack*, above). <!-- test: spawn_job_stack -->
 
 **A job is held to a chunk's rule** (above), over everything its entry reaches: it may wait on the OS, output, allocate, take a <!-- test: spawn_job_reach -->
-`Locked` window, hand out again, and wait on no other task, <!-- xfail: spawn_job_recv, spawn_job_send, spawn_job_isolate_join, spawn_job_fiber, spawn_job_fiber_join, spawn_job_atomic_wait -->
+`Locked` window, hand out again, send with `trySend`, and wait on no other task, <!-- test: spawn_job_try_send --> <!-- xfail: spawn_job_recv, spawn_job_send, spawn_job_send_timeout, spawn_job_isolate_join, spawn_job_fiber, spawn_job_fiber_join, spawn_job_atomic_wait -->
 touch no module `static` and call through no `fnptr` that is not `@noparks`. <!-- xfail: spawn_job_static_read, spawn_job_static_write, spawn_job_fnptr -->
 Nor may one be started inside a lock window, an `@onPanic` region, or, on an isolate that runs fibers, a window over `Shared` storage. <!-- xfail: lock_window_spawn_job, onpanic_spawn_job, park_window_spawn_job -->
 

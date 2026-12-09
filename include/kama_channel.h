@@ -138,7 +138,8 @@ typedef struct {
     int             senderClaimed;   /* has sender()   ever been called (see the "born open" note) */
     int             receiverClaimed; /* has receiver() ever been called */
     unsigned long   takenSeq;        /* rendezvous only: bumped each time a receiver takes the slot */
-    int             monotonic;       /* `notEmpty`'s timed wait runs on CLOCK_MONOTONIC (see kama__channel_cond_init) */
+    int             recvWaiting;     /* receivers waiting in recv/recvTimeout: what a rendezvous trySend hands to */
+    int             monotonic;       /* the condvars' timed waits run on CLOCK_MONOTONIC (see kama__channel_cond_init) */
     int             factoryLive;     /* the `Channel` factory still exists, so an unclaimed side may yet be claimed */
     void*           waker;           /* `Receiver.wakeOnSend`'s waker (a reference held), or NULL (KR-201) */
     kama__chan_waitq recvq;          /* fibers parked where a thread waits on `notEmpty` */
@@ -266,28 +267,57 @@ static inline int64_t kama__channel_now_ns(int clk) {
 #endif
 }
 #define KAMA__CHANNEL_SLICE_NS 50000000LL   /* 50 ms: the most a wall-clock jump can stretch a fallback wait */
-// Wait on `notEmpty` until `deadline` (monotonic ns). Returns ETIMEDOUT, without waiting, once the deadline has
+// Wait on `c` until `deadline` (monotonic ns). Returns ETIMEDOUT, without waiting, once the deadline has
 // passed — the monotonic clock is the only judge of that. Any wait returns 0: a wakeup, a spurious one, or a slice
 // ending early are all "look again", and the caller re-checks its predicate and calls back in.
-static inline int kama__channel_wait_until(kama_channel_t* ch, int64_t deadline) {
+static inline int kama__channel_wait_until(kama_channel_t* ch, kama__chan_cond* c, int64_t deadline) {
     int64_t left = deadline - kama__channel_now_ns(KAMA__CHANNEL_MONO);
     if (left <= 0) return ETIMEDOUT;
 #if defined(_WIN32)
     // In whole milliseconds, rounded up so a wait short of one still sleeps rather than spins, and short of INFINITE.
     const int64_t ms = (left + 999999LL) / 1000000LL;
-    (void)SleepConditionVariableSRW(&ch->notEmpty, &ch->mu, ms < 0xFFFFFFFELL ? (DWORD)ms : 0xFFFFFFFEul, 0);
+    (void)SleepConditionVariableSRW(c, &ch->mu, ms < 0xFFFFFFFELL ? (DWORD)ms : 0xFFFFFFFEul, 0);
 #elif defined(__APPLE__)
     struct timespec ts;
     ts.tv_sec = (time_t)(left / 1000000000LL); ts.tv_nsec = (long)(left % 1000000000LL);
-    (void)pthread_cond_timedwait_relative_np(&ch->notEmpty, &ch->mu, &ts);
+    (void)pthread_cond_timedwait_relative_np(c, &ch->mu, &ts);
 #else
     struct timespec ts;
     if (!ch->monotonic && left > KAMA__CHANNEL_SLICE_NS) left = KAMA__CHANNEL_SLICE_NS;
     int64_t at = ch->monotonic ? deadline : kama__channel_now_ns(KAMA__CHANNEL_WALL) + left;
     ts.tv_sec = (time_t)(at / 1000000000LL); ts.tv_nsec = (long)(at % 1000000000LL);
-    (void)pthread_cond_timedwait(&ch->notEmpty, &ch->mu, &ts);
+    (void)pthread_cond_timedwait(c, &ch->mu, &ts);
 #endif
     return 0;
+}
+
+// A timed wait's deadline, taken once before the lock: on the scheduler's clock for a fiber, whose wait is the
+// scheduler's timer, and on the monotonic clock for a thread. A zero or negative span is already late: a try.
+typedef struct { uint64_t by; int64_t at; int late; } kama__chan_deadline;
+static inline kama__chan_deadline kama__channel_deadline(int64_t nanos) {
+    kama__chan_deadline d;
+    d.by = 0; d.at = 0; d.late = nanos <= 0;
+#if defined(KAMA__CHANNEL_FIBERS)
+    if (kama__park_here()) { d.by = kama__park_by(nanos); return d; }
+#endif
+    const int64_t now = kama__channel_now_ns(KAMA__CHANNEL_MONO);
+    d.at = nanos > INT64_MAX - now ? INT64_MAX : now + (nanos > 0 ? nanos : 0);
+    return d;
+}
+// One timed wait on a side (a condvar and the fiber list beside it); `mu` is held. 0 once the deadline has passed,
+// without waiting, and the caller answers "not yet"; 1 otherwise, and the caller looks again. The timed receive and the
+// timed send both wait here.
+static inline int kama__channel_wait_by(kama_channel_t* ch, kama__chan_cond* c, kama__chan_waitq* q, kama__chan_deadline* d) {
+#if defined(KAMA__CHANNEL_FIBERS)
+    if (kama__park_here()) {
+        if (d->late) return 0;
+        d->late = !kama__channel_park(ch, q, d->by);
+        return 1;
+    }
+#else
+    (void)q;
+#endif
+    return kama__channel_wait_until(ch, c, d->at) != ETIMEDOUT;
 }
 
 // Create a bounded channel over T (elemSize bytes) with `cap` buffered elements (cap >= 1 for M3.1).
@@ -314,7 +344,7 @@ static inline void* kama_channel_new(size_t elemSize, size_t cap) {
 #else
     pthread_mutex_init(&ch->mu, NULL);
     ch->monotonic = kama__channel_cond_init(&ch->notEmpty);
-    pthread_cond_init(&ch->notFull, NULL);
+    (void)kama__channel_cond_init(&ch->notFull);   /* the same clock as notEmpty's: a timed send waits on it */
 #endif
     ch->elemSize = elemSize;
     ch->kama_cap = cap;
@@ -322,6 +352,7 @@ static inline void* kama_channel_new(size_t elemSize, size_t cap) {
     ch->senders = ch->receivers = 0;
     ch->senderClaimed = ch->receiverClaimed = 0;   /* unclaimed == open; see the struct's note */
     ch->takenSeq = 0;
+    ch->recvWaiting = 0;
     ch->factoryLive = 1;
     ch->waker = NULL;
     ch->recvq.head = ch->recvq.tail = NULL;
@@ -362,6 +393,23 @@ static inline void kama_channel_free(kama_channel_t* ch) {
     kama_free(ch, sizeof(kama_channel_t), _Alignof(kama_channel_t));
 }
 
+// Put one element at the ring's tail, then unlock. Precondition: the mutex is held, a receiver is open, and `count <
+// cap`. The one place an element enters a ring — shared by the waiting, the non-blocking and the timed send, as
+// kama__channel_take is by the receives.
+static inline int kama__channel_put(kama_channel_t* ch, const void* elem) {
+    memcpy(ch->buf + ch->tail * ch->elemSize, elem, ch->elemSize);
+    ch->tail = (ch->tail + 1) % ch->kama_cap;
+    ch->count++;
+    kama__channel_signal(&ch->notEmpty, &ch->recvq);
+    /* Empty to non-empty wakes a loop waiting on this channel (KR-201); a queue that already held items has woken it.
+       The reference is taken under the lock and the wake made after it, so no sender waits behind a system call. */
+    void* w = (ch->count == 1 && ch->waker) ? ch->waker : NULL;
+    if (w) kama_waker_call_retain(w);
+    kama__chan_unlock(&ch->mu);
+    if (w) { (void)kama_waker_call_wake(w); kama_waker_call_release(w); }
+    return 0;
+}
+
 // Move one element (elemSize bytes) INTO the channel. Blocks while the ring is full and the receiver
 // is still live. Returns 0 on success, -1 if the receiver has gone (the value is NOT enqueued — the
 // caller still owns the bytes at `elem`). The bytes are memcpy-relocated: the receiver's recv produces
@@ -400,17 +448,59 @@ static inline int kama_channel_send(void* h, const void* elem) {
     while (ch->count == ch->kama_cap && kama_channel_recv_open(ch))
         kama__channel_wait(ch, &ch->notFull, &ch->sendq);
     if (!kama_channel_recv_open(ch)) { kama__chan_unlock(&ch->mu); return -1; }
-    memcpy(ch->buf + ch->tail * ch->elemSize, elem, ch->elemSize);
-    ch->tail = (ch->tail + 1) % ch->kama_cap;
-    ch->count++;
+    return kama__channel_put(ch, elem);
+}
+
+// The send that never waits (`Sender.trySend`, KR-298): 0 = the element was moved in, 1 = no room (Full), -1 = every
+// receiver is gone (Closed), which wins over Full since the element could never be delivered. On a failure nothing was
+// copied and the caller still owns the bytes at `elem`. A rendezvous channel has room only for a receive already
+// waiting (Rust std's, crossbeam's and Go's rule): the element is placed in the slot for it, and since a waiting receiver
+// leaves its wait only through the lock and with the slot looked at, one of them takes it. Two cannot both be handed to
+// one receiver, because a placed element fills the slot until it is taken.
+static inline int kama_channel_try_send(void* h, const void* elem) {
+    kama_channel_t* ch = (kama_channel_t*)h;
+    kama__chan_lock(&ch->mu);
+    if (!kama_channel_recv_open(ch)) { kama__chan_unlock(&ch->mu); return -1; }
+    if (ch->kama_cap == 0) {
+        if (ch->count != 0 || ch->recvWaiting == 0) { kama__chan_unlock(&ch->mu); return 1; }
+        memcpy(ch->buf, elem, ch->elemSize);
+        ch->count = 1;
+        if (ch->waker) (void)kama_waker_call_wake(ch->waker);
+        kama__channel_signal(&ch->notEmpty, &ch->recvq);
+        kama__chan_unlock(&ch->mu);
+        return 0;
+    }
+    if (ch->count == ch->kama_cap) { kama__chan_unlock(&ch->mu); return 1; }
+    return kama__channel_put(ch, elem);
+}
+
+// The send that waits at most `nanos` (`Sender.sendTimeout`), with kama_channel_try_send's three answers: 1 when the
+// deadline passes with no room. A zero or negative span is a try at the room, though a rendezvous still offers its
+// element to a receiver for that instant. A rendezvous waits for its slot, places the element and waits for THIS element
+// to be taken (send's sequence rule, below); not taken by the deadline, the copy in the slot is disowned and the caller
+// keeps the element, exactly as when the last receiver goes.
+static inline int kama_channel_send_timeout(void* h, const void* elem, int64_t nanos) {
+    kama_channel_t* ch = (kama_channel_t*)h;
+    kama__chan_deadline d = kama__channel_deadline(nanos);
+    const size_t room = ch->kama_cap ? ch->kama_cap : 1;
+    kama__chan_lock(&ch->mu);
+    while (ch->count == room && kama_channel_recv_open(ch))
+        if (!kama__channel_wait_by(ch, &ch->notFull, &ch->sendq, &d)) { kama__chan_unlock(&ch->mu); return 1; }
+    if (!kama_channel_recv_open(ch)) { kama__chan_unlock(&ch->mu); return -1; }
+    if (ch->kama_cap != 0) return kama__channel_put(ch, elem);
+    memcpy(ch->buf, elem, ch->elemSize);
+    ch->count = 1;
+    if (ch->waker) (void)kama_waker_call_wake(ch->waker);
+    unsigned long mySeq = ch->takenSeq;
     kama__channel_signal(&ch->notEmpty, &ch->recvq);
-    /* Empty to non-empty wakes a loop waiting on this channel (KR-201); a queue that already held items has woken it.
-       The reference is taken under the lock and the wake made after it, so no sender waits behind a system call. */
-    void* w = (ch->count == 1 && ch->waker) ? ch->waker : NULL;
-    if (w) kama_waker_call_retain(w);
+    while (ch->takenSeq == mySeq && kama_channel_recv_open(ch))
+        if (!kama__channel_wait_by(ch, &ch->notFull, &ch->sendq, &d)) break;
+    if (ch->takenSeq != mySeq) { kama__chan_unlock(&ch->mu); return 0; }
+    ch->count = 0;                                        /* not taken: the slot is free again, for a sender waiting */
+    kama__channel_broadcast(&ch->notFull, &ch->sendq);    /* on it (broadcast: see kama__channel_take) */
+    const int open = kama_channel_recv_open(ch);
     kama__chan_unlock(&ch->mu);
-    if (w) { (void)kama_waker_call_wake(w); kama_waker_call_release(w); }
-    return 0;
+    return open ? 1 : -1;
 }
 
 // Take the element at the head into `out`, then unlock. Precondition: the mutex is held and `count > 0`. The one
@@ -441,8 +531,10 @@ static inline int kama__channel_take(kama_channel_t* ch, void* out) {
 static inline int kama_channel_recv(void* h, void* out) {
     kama_channel_t* ch = (kama_channel_t*)h;
     kama__chan_lock(&ch->mu);
+    ch->recvWaiting++;
     while (ch->count == 0 && kama_channel_send_open(ch))
         kama__channel_wait(ch, &ch->notEmpty, &ch->recvq);
+    ch->recvWaiting--;
     if (ch->count == 0) { kama__chan_unlock(&ch->mu); return -1; }   /* drained + senders gone */
     return kama__channel_take(ch, out);
 }
@@ -460,30 +552,16 @@ static inline int kama_channel_try_recv(void* h, void* out) {
 // kama_channel_try_recv. A zero or negative span is a try. The deadline is monotonic; see kama__channel_cond_init.
 static inline int kama_channel_recv_timeout(void* h, void* out, int64_t nanos) {
     kama_channel_t* ch = (kama_channel_t*)h;
-#if defined(KAMA__CHANNEL_FIBERS)
-    if (kama__park_here()) {
-        /* A fiber's deadline is the scheduler's timer, on kama_now_mono_ns's clock, so it is taken there and not from
-           the condvar's clock below. */
-        const uint64_t by = kama__park_by(nanos);
-        int late = nanos <= 0;
-        kama__chan_lock(&ch->mu);
-        while (ch->count == 0 && kama_channel_send_open(ch)) {
-            if (late) { kama__chan_unlock(&ch->mu); return 1; }
-            late = !kama__channel_park(ch, &ch->recvq, by);
-        }
-        if (ch->count == 0) { kama__chan_unlock(&ch->mu); return -1; }
-        return kama__channel_take(ch, out);
-    }
-#endif
-    const int64_t now = kama__channel_now_ns(KAMA__CHANNEL_MONO);
-    const int64_t deadline = nanos > INT64_MAX - now ? INT64_MAX : now + (nanos > 0 ? nanos : 0);
+    kama__chan_deadline d = kama__channel_deadline(nanos);
     kama__chan_lock(&ch->mu);
-    while (ch->count == 0 && kama_channel_send_open(ch)) {
-        if (kama__channel_wait_until(ch, deadline) == ETIMEDOUT) {   /* still empty, still open: not yet */
+    ch->recvWaiting++;
+    while (ch->count == 0 && kama_channel_send_open(ch))
+        if (!kama__channel_wait_by(ch, &ch->notEmpty, &ch->recvq, &d)) {   /* still empty, still open: not yet */
+            ch->recvWaiting--;
             kama__chan_unlock(&ch->mu);
             return 1;
         }
-    }
+    ch->recvWaiting--;
     if (ch->count == 0) { kama__chan_unlock(&ch->mu); return -1; }
     return kama__channel_take(ch, out);
 }

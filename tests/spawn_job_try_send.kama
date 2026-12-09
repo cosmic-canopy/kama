@@ -1,0 +1,26 @@
+// A job hands its result to a channel with `trySend`, which never waits, so the job rule allows it where `send` is
+// refused (tests/xfail/spawn_job_send): a job may not wait on another task (KR-3 decision 5), and `trySend` was the
+// send a job lacked (KR-298). Two jobs fill a ring of two; a third finds it full and gets its item back.
+import { std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver, std::concurrent::Isolate };
+
+fn void put(ref Sender<int32> tx, int32 v, ref int32 full) {
+    match (tx.trySend(item: v)) {
+        case Ok(value: _): { }
+        case Err(error: e): { match (e) { case Full(item: x): { full = x; } case Closed(item: _): { full = -1; } }; }
+    };
+}
+
+fn uint8 main() {
+    Channel<int32> ch = Channel.bounded(capacity: 2);
+    Receiver<int32> rx = ch.receiver();
+    Sender<int32> a = ch.sender();
+    Sender<int32> b = ch.sender();
+    int32 fa = 0; int32 fb = 0;
+    scope { spawn job put(tx: ref a, v: 10, full: ref fa); spawn job put(tx: ref b, v: 20, full: ref fb); }
+    int32 fc = 0;
+    scope { spawn job put(tx: ref a, v: 12, full: ref fc); }
+    int32 sum = 0;
+    while (true) { match (rx.tryRecv()) { case Ok(value: v): { sum = sum + v; } case Err(error: _): { break; } }; }
+    if (fa != 0 || fb != 0 || fc != 12 || sum != 30) { return 1; }
+    return 42;
+}

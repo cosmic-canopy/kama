@@ -5504,7 +5504,7 @@ this brief's as well, if `spawn job` survives.
 ### The job pool and the offload pool: one brief (KR-3)
 
 **Status: brief written 2026-11-04 on `0.9.845`, revised 2026-11-05 on `0.9.850`, measured on Windows 2026-11-05 on `0.9.852`. Ruled 2026-11-05: all 17 decisions as recommended below, each option named here refused.
-The game engine that asked audited it the same day, on `0.9.852`: nothing in it conflicts with a design the engine has decided, its answers to KR-326 and KR-327 are in those rows, and its needs are added to KR-320, KR-325, KR-298 and KR-79.** It answers what `s6-fibers` left to
+The game engine that asked audited it the same day, on `0.9.852`: nothing in it conflicts with a design the engine has decided, its answers to KR-326 and KR-327 are in those rows, and its needs are added to KR-320, KR-325, `trySend` (built `0.9.1106`) and KR-79.** It answers what `s6-fibers` left to
 it, for
 step 9 (the job pool) and step 7 (the offload pool) together, with readers sharing a `const ref`, a `spawn` over several places and KR-315. Everything marked *measured* comes from
 `bench/jobs/` and can be rerun, the compiler's half from `bench/jobs/probes/` (the readers' scratch patch landed in `0.9.858`); results are in
@@ -5874,7 +5874,7 @@ waiter takes work.
 - **Why any rule, when Rayon has none:** projects report deadlocks from a job waiting on what a waiting worker's frame holds, and Java and C#
   add threads to cover it. kama has a whole-program walk, and a refusal naming the chain beats a hang. It also turns SPEC's unchecked "an
   element may not wait on another element's progress" into a compile error, where today it hangs in silence.
-- **KR-298 `trySend` moves into scope,** as a job's only send. A `Locked` collection is the other way out.
+- **`trySend` moves into scope,** as a job's only send (built `0.9.1106`). A `Locked` collection is the other way out.
 - **A blind call (`fnptr`, a bound function) is refused,** as both existing walks refuse it, with `@noparks fnptr` on the named type as the
   way through. On the model of `@noheap fnptr`, the marker is part of the type and checked where a function is bound to it: a proof,
   not a promise. **Sacrifice:** a table of plain function pointers needs the marker; contracts and generics need nothing.
@@ -6128,7 +6128,7 @@ Each with fixtures on native, san, TSan and wasm, mutation-tested, behind a meas
    `@noheap` proof and the `@onPanic` refusal (`0.9.884` to `0.9.891`, and the wake in `0.9.898`), behind the gate in step 2's build map, item 5.
 3. Done: `spawn job` (`0.9.1049`), decision 17's views (`0.9.1061`–`0.9.1062`) and `stack:` (`0.9.1090`). Its build map, with the two rulings
    it needed (2026-11-28), is below step 2's.
-4. KR-493, the arena's own soundness (ruled ahead of KR-326, 2026-12-09); KR-326's design; KR-298; KR-315's element places; the held `Job<R>`.
+4. KR-493, the arena's own soundness (ruled ahead of KR-326, 2026-12-09); KR-326's design; `trySend` and `sendTimeout`, built `0.9.1106`; KR-315's element places; the held `Job<R>`.
 5. Rerun `skew:12` with the burst offloaded, which closes KR-255, in its new shape: `scope { spawn job mix(b: ref buf, into: ref h); }`.
 6. Then step 7, 10, KR-297, KR-296, 11, as ruled. KR-296 inherits a constraint: a cancelled fiber still waits at its brace, since
    a job holds its frame.
@@ -7906,19 +7906,6 @@ buffered, or a large body to a fast client, runs while every other fiber of its 
 a one-nanosecond `sleep`, a trip through the timer heap where a `yield` would be one run-queue push. Off a fiber it should be
 a no-op. Go preempts; tokio budgets 128 operations per task inside its resources, so no loop has to think about it, and that
 is the larger question to rule: a `yield` alone, or a budget in std's socket calls as well.
-
-<a id="s6-channel-try-send"></a>
-
-### `Sender.trySend` (KR-298)
-
-Filed 2026-11-02. `Receiver` has `tryRecv` and `recvTimeout`; `Sender` has only `send`, which parks (`lib/std/concurrent/channel.kama`,
-no `trySend` on `0.9.811`). A broadcaster with one bounded channel per client therefore waits for its slowest reader. Wanted:
-`trySend(item:)`, which never parks and hands the item back when the channel is full or closed, as `Undelivered` does today.
-Go's `select` with a `default`, tokio's `try_send` answering `Full(value)`, crossbeam's `try_send`. The reported workaround is
-a counter kept by hand on both sides of every channel.
-
-**A second reason (2026-11-05):** a job may not park (KR-3's decision 5), so `send` is refused in one and `trySend` is the only send a job has. A game engine on
-kama needs it for its output phase's hand-off to audio and the network, whenever that phase runs on the pool. It is in KR-3's build order, step 4.
 
 ## 7. 2.0 — dual-mode: compiled + scripting/REPL (flagship)
 

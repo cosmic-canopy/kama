@@ -1,0 +1,109 @@
+// A send that does not wait forever (KR-298): `trySend(item:)` moves the item in only if there is room now, and
+// `sendTimeout(item:, timeout:)` waits at most that long. Each answers `Ok`, `Err(Full(item))` (no room, or none
+// before the deadline, while a receiver is live) or `Err(Closed(item))` (every receiver gone, which wins over a full
+// ring), and the item comes back intact on either failure. Element drops are counted, so a failure is seen to drop
+// nothing and an item handed back is dropped once, by its owner. A rendezvous channel has room only for a receive
+// already waiting: `trySend` with nobody waiting is `Full`, and a `sendTimeout` nobody takes keeps its item.
+import { std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver, std::concurrent::SendError,
+         std::concurrent::Isolate, std::time::Duration, std::time::Instant, std::time::monotonicNow, std::time::sleep };
+
+static int32 g_real = 0;
+static int32 g_zeroed = 0;
+
+type resource Conn implements Sendable {
+    int32 id = -1;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn int32 get() { return this.id; }
+    ~Conn() {
+        if (this.id > 0) { g_real = g_real + 1; }
+        if (this.id == 0) { g_zeroed = g_zeroed + 1; }
+    }
+}
+
+// 1 = sent, 2 = Full, 3 = Closed; the id of an item handed back is added to *back, and the item dropped here.
+fn int32 kind(Result<Unit, SendError<Conn>> r, ref int32 back) {
+    return match (give r) {
+        case Ok(value: _): 1;
+        case Err(error: e): match (give e) {
+            case Full(item: c): { back = back + c.get(); := 2; }
+            case Closed(item: c): { back = back + c.get(); := 3; }
+        };
+    };
+}
+
+fn int32 got(Optional<Conn> v) {
+    return match (give v) { case Some(value: c): c.get(); case None: -1; };
+}
+
+fn void drainLater(Receiver<Conn> rx, ref int32 seen) {
+    sleep(d: Duration.fromMillis(ms: 20i64));
+    seen = got(v: rx.recv()) + got(v: rx.recv());
+}
+
+fn void takeOne(Receiver<int32> rx, ref int32 seen) {
+    match (rx.recv()) { case Some(value: v): { seen = v; } case None: { seen = -1; } };
+}
+
+fn uint8 main() {
+    int32 fails = 0;
+    int32 back = 0;
+
+    // A ring of one: room, then none; the second item comes back. A timed send waits, then comes back too.
+    Channel<Conn> ch = Channel.bounded(capacity: 1);
+    Receiver<Conn> rx = ch.receiver();
+    Sender<Conn> tx = ch.sender();
+    Conn a = Conn.make(id: 1);
+    if (kind(r: tx.trySend(item: give a), back: ref back) != 1) { fails = fails + 1; }
+    Conn b = Conn.make(id: 2);
+    if (kind(r: tx.trySend(item: give b), back: ref back) != 2 || back != 2) { fails = fails + 2; }
+    Instant t0 = monotonicNow();
+    Conn c = Conn.make(id: 4);
+    if (kind(r: tx.sendTimeout(item: give c, timeout: Duration.fromMillis(ms: 15i64)), back: ref back) != 2 || back != 6) {
+        fails = fails + 4;
+    }
+    if (t0.elapsed().asMillis() < 10i64) { fails = fails + 8; }                                // it did wait
+    // A receiver frees the room 20 ms from now, and a timed send with time to spare gets it.
+    int32 seen = 0;
+    scope {
+        spawn drainLater(rx: give rx, seen: ref seen);
+        Conn d = Conn.make(id: 8);
+        if (kind(r: tx.sendTimeout(item: give d, timeout: Duration.fromSecs(s: 5i64)), back: ref back) != 1) { fails = fails + 16; }
+    }
+    if (seen != 9) { fails = fails + 32; }                                                     // 1, then 8
+
+    // Full AND closed answers Closed: the receiver is gone with the ring full.
+    Channel<Conn> gone = Channel.bounded(capacity: 1);
+    Sender<Conn> gtx = gone.sender();
+    {
+        Receiver<Conn> grx = gone.receiver();
+        Conn e = Conn.make(id: 16);
+        if (kind(r: gtx.trySend(item: give e), back: ref back) != 1) { fails = fails + 64; }
+    }
+    Conn f = Conn.make(id: 32);
+    if (kind(r: gtx.trySend(item: give f), back: ref back) != 3 || back != 38) { fails = fails + 128; }
+    Conn g = Conn.make(id: 64);
+    if (kind(r: gtx.sendTimeout(item: give g, timeout: Duration.fromSecs(s: 5i64)), back: ref back) != 3 || back != 102) {
+        fails = fails + 256;
+    }
+
+    // A rendezvous: nobody waiting is Full, and a timed send nobody takes keeps its item.
+    Channel<int32> meet = Channel.bounded(capacity: 0);
+    Receiver<int32> mrx = meet.receiver();
+    Sender<int32> mtx = meet.sender();
+    if (mtx.trySend(item: 5).isOk()) { fails = fails + 512; }
+    if (mtx.sendTimeout(item: 6, timeout: Duration.fromMillis(ms: 10i64)).isOk()) { fails = fails + 1024; }
+    // ...and a receive waiting takes what trySend hands it. The receiver may not be waiting yet, so retry until it is.
+    int32 taken = 0;
+    scope {
+        spawn takeOne(rx: give mrx, seen: ref taken);
+        int32 tries = 0;
+        while (!mtx.trySend(item: 7).isOk() && tries < 5000) { sleep(d: Duration.fromMillis(ms: 1i64)); tries = tries + 1; }
+    }
+    if (taken != 7) { fails = fails + 2048; }
+
+    // Dropped here once each by now: 2, 4, 32 and 64, handed back. 1 and 8 dropped on the draining isolate, whose
+    // statics are its own, and 16 is still in `gone`'s ring.
+    if (g_real != 4 || g_zeroed != 0) { fails = fails + 4096; }
+    if (fails != 0) { return cast<uint8>(43 + fails % 200); }   // never 42
+    return 42;
+}

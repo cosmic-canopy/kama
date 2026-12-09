@@ -2,7 +2,7 @@ file @compileFor(HOSTED);
 // A channel parks, and on bare metal nothing could wake it: an interrupt handler cannot hold a `Sender`. Hosted
 // targets only until fibers run there (KR-233); a bare-metal build refuses the import (KR-341).
 import { std::time::Duration };
-export { Channel, Sender, Receiver, Undelivered, RecvError, Waker };
+export { Channel, Sender, Receiver, Undelivered, SendError, RecvError, Waker };
 
 // A typed, blocking channel for moving values BETWEEN isolates — the first sanctioned cross-isolate
 // shared object in the concurrency model (M3). `Channel.bounded(capacity:)` creates the queue and
@@ -65,6 +65,8 @@ unsafe fn int32 popBufferedInto<T>(UnsafePtr handle, out T item) {
 extern "kama_channel.h";
 extern fn UnsafePtr   kama_channel_new(usize elemSize, usize cap);
 extern fn int32 kama_channel_send(UnsafePtr ch, UnsafePtr elem);
+extern fn int32 kama_channel_try_send(UnsafePtr ch, UnsafePtr elem);                 // 0 sent, 1 full, -1 closed
+extern fn int32 kama_channel_send_timeout(UnsafePtr ch, UnsafePtr elem, int64 nanos); // 0 sent, 1 timed out, -1 closed
 extern fn int32 kama_channel_recv(UnsafePtr ch, UnsafePtr dst);
 extern fn int32 kama_channel_try_recv(UnsafePtr ch, UnsafePtr dst);                 // 0 got, 1 empty, -1 closed
 extern fn int32 kama_channel_recv_timeout(UnsafePtr ch, UnsafePtr dst, int64 nanos); // 0 got, 1 timed out, -1 closed
@@ -127,6 +129,20 @@ type enum Undelivered<T> implements Error {
     public const fn string message() { return "every receiver of the channel is gone, so the item was not delivered"; }
 }
 
+// Why a send that does not wait forever (`trySend`, `sendTimeout`) did not deliver, with the item handed back either
+// way: `Full` — no room (`trySend`), or none before the deadline (`sendTimeout`), while a receiver is live — or
+// `Closed`, every receiver gone, which wins over `Full` since the item could never be delivered. `RecvError`'s two
+// answers from the sending end; `send`, which waits for room, can only fail the second way, so it keeps `Undelivered`.
+type enum SendError<T> implements Error {
+    Full(T item), Closed(T item);
+    public const fn string message() {
+        return match (this) {
+            case Full(item: _): "the channel had no room, or none came before the deadline, so the item was not sent";
+            case Closed(item: _): "every receiver of the channel is gone, so the item was not delivered";
+        };
+    }
+}
+
 // Why a receive that does not block forever (`tryRecv`, `recvTimeout`) has no value: `Empty` — none was there
 // (`tryRecv`) or none arrived before the deadline (`recvTimeout`) while a sender is still live — or `Closed`, every
 // sender gone and the queue drained, which is `recv`'s `None`. Two answers, because "not yet" and "never" want
@@ -168,6 +184,36 @@ type resource Sender<T: Sendable> implements Sendable {
             return Result::Ok(value: Unit::Unit);
         }
         return Result::Err(error: Undelivered::Item(item: give item));
+    }
+
+    // Move `item` into the channel if it has room now, never waiting: the send a job has (KR-3 decision 5), and the one
+    // a broadcaster uses so a slow reader misses an item instead of holding every other reader. `Err(Full(item))` when
+    // the ring is full, `Err(Closed(item))` when every receiver is gone; either way the item comes back, as `send`'s
+    // does. A rendezvous channel (capacity 0) has room only for a receive already waiting, which then takes the item.
+    public unsafe fn Result<Unit, SendError<T>> trySend(T item) {
+        int32 r = kama_channel_try_send(ch: this.handle, elem: cast<UnsafePtr>(addr(of: item)));
+        return this.answer(r: r, item: give item);
+    }
+
+    // Move `item` into the channel, waiting at most `timeout` for room: `recvTimeout`'s mirror, for a producer with a
+    // budget. `Err(Full(item))` when the deadline passes first, `Err(Closed(item))` as for `trySend`. The deadline is
+    // taken on the monotonic clock; a zero or negative `timeout` is a `trySend`. On a fiber the wait parks with the
+    // deadline on the scheduler's timer. A rendezvous send waits for its item to be taken, and keeps it if it is not.
+    @parks
+    public unsafe fn Result<Unit, SendError<T>> sendTimeout(T item, Duration timeout) {
+        int32 r = kama_channel_send_timeout(ch: this.handle, elem: cast<UnsafePtr>(addr(of: item)), nanos: timeout.asNanos());
+        return this.answer(r: r, item: give item);
+    }
+
+    // The C calls' three answers as a `Result`: on `Ok` the bytes now live in the queue, so `item` is forgotten, not
+    // dropped; otherwise nothing was copied and it goes back to the caller.
+    unsafe fn Result<Unit, SendError<T>> answer(int32 r, T item) {
+        if (r == 0) {
+            forget(value: give item);
+            return Result::Ok(value: Unit::Unit);
+        }
+        if (r > 0) { return Result::Err(error: SendError::Full(item: give item)); }
+        return Result::Err(error: SendError::Closed(item: give item));
     }
 
     // Close the sender side. If this was the queue's LAST holder it is now quiescent (no receiver is left, no

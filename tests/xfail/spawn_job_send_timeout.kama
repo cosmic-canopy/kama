@@ -1,0 +1,8 @@
+// A timed send waits for room another task makes, up to its deadline (KR-3 decision 5; KR-298). Must fail.
+import { std::concurrent::Channel, std::concurrent::Sender, std::time::Duration };
+fn void put(Sender<int32> tx) { _ = tx.sendTimeout(item: 1, timeout: Duration.fromMillis(ms: 5i64)); }
+fn uint8 main() {
+    Channel<int32> c = Channel.bounded(capacity: 1);
+    scope { spawn job put(tx: c.sender()); }   // ERROR
+    return 0;
+}

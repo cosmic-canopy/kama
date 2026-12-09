@@ -1755,6 +1755,7 @@ spawn_job_receiver	spawn_job_receiver.kama:5:12
 spawn_job_recv	spawn_job_recv.kama:9:0
 spawn_job_returns	spawn_job_returns.kama:4:12
 spawn_job_send	spawn_job_send.kama:6:0
+spawn_job_send_timeout	spawn_job_send_timeout.kama:6:0
 spawn_job_sendable	spawn_job_sendable.kama:6:0
 spawn_job_stack_zero	spawn_job_stack_zero.kama:3:26
 spawn_job_static_read	spawn_job_static_read.kama:7:0

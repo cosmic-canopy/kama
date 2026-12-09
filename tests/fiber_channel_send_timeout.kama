@@ -1,0 +1,52 @@
+// A timed send on a fiber parks with a deadline (KR-298), as a timed receive does (tests/fiber_channel_timeout): into a
+// full ring it answers `Err(Full)` no earlier than asked, and the isolate's other fibers run while it waits; then it
+// sends once a sibling drains late. And a `trySend` on a rendezvous channel hands its item to a fiber already parked
+// in `recv`. The ticker is spawned after the sender and runs first when the send parks; a send that held the thread
+// would time out before the ticker ever ran. The proof is that it ran, never how often.
+import { std::concurrent::Fiber, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver,
+         std::time::sleep, std::time::Duration, std::time::Instant, std::time::monotonicNow };
+
+static int32 ticks = 0;
+static bool done = false;
+
+fn int32 got(Optional<int32> v) { return match (v) { case Some(value: x): x; case None: -100; }; }
+
+fn int32 timed(Sender<int32> tx) {
+    if (!tx.trySend(item: 1).isOk()) { return 1; }                                             // the ring's one slot
+    Instant t = monotonicNow();
+    if (tx.sendTimeout(item: 2, timeout: Duration.fromMillis(ms: 20i64)).isOk()) { return 2; }   // full: comes back
+    if (t.elapsed().asMillis() < 20i64) { return 3; }                                          // never early
+    if (ticks == 0) { return 4; }                                                              // the core ran the ticker
+    if (!tx.sendTimeout(item: 41, timeout: Duration.fromSecs(s: 5i64)).isOk()) { return 5; }   // drained late
+    done = true;
+    return 0;
+}
+fn int32 late(Receiver<int32> rx) {
+    sleep(d: Duration.fromMillis(ms: 100i64));
+    return got(v: rx.recv()) + got(v: rx.recv());
+}
+fn void ticker(int64 every) {
+    while (!done) { ticks = ticks + 1; sleep(d: Duration.fromMillis(ms: every)); }
+}
+fn int32 takeOne(Receiver<int32> rx) { return got(v: rx.recv()); }
+
+fn uint8 main() {
+    Channel<int32> ch = Channel.bounded(capacity: 1);
+    Fiber<int32> t = spawn fiber timed(tx: ch.sender());
+    Fiber<int32> d = spawn fiber late(rx: ch.receiver());
+    scope { spawn fiber ticker(every: 1); }
+    int32 r = give t.join();
+    if (r != 0) { return cast<uint8>(r); }
+    int32 drained = give d.join();
+    if (drained != 42) { return 6; }
+    // A rendezvous: the receiving fiber parks in `recv`, and the root's `trySend` hands it the item. The root's sleep
+    // parks it, which is when the receiver first runs, so the first tries may find nobody waiting.
+    Channel<int32> meet = Channel.bounded(capacity: 0);
+    Sender<int32> mtx = meet.sender();
+    Fiber<int32> taker = spawn fiber takeOne(rx: meet.receiver());
+    int32 tries = 0;
+    while (!mtx.trySend(item: 7).isOk() && tries < 5000) { sleep(d: Duration.fromMillis(ms: 1i64)); tries = tries + 1; }
+    int32 handed = give taker.join();
+    if (handed != 7) { return 7; }
+    return 42;
+}
