@@ -6128,7 +6128,7 @@ Each with fixtures on native, san, TSan and wasm, mutation-tested, behind a meas
    `@noheap` proof and the `@onPanic` refusal (`0.9.884` to `0.9.891`, and the wake in `0.9.898`), behind the gate in step 2's build map, item 5.
 3. Done: `spawn job` (`0.9.1049`), decision 17's views (`0.9.1061`–`0.9.1062`) and `stack:` (`0.9.1090`). Its build map, with the two rulings
    it needed (2026-11-28), is below step 2's.
-4. KR-326's design; KR-298; KR-315's element places; the held `Job<R>`.
+4. KR-493, the arena's own soundness (ruled ahead of KR-326, 2026-12-09); KR-326's design; KR-298; KR-315's element places; the held `Job<R>`.
 5. Rerun `skew:12` with the burst offloaded, which closes KR-255, in its new shape: `scope { spawn job mix(b: ref buf, into: ref h); }`.
 6. Then step 7, 10, KR-297, KR-296, 11, as ruled. KR-296 inherits a constraint: a cancelled fiber still waits at its brace, since
    a job holds its frame.
@@ -7516,6 +7516,129 @@ sentence older than `Locked`. A bounded channel is a semaphore, and `scope` is a
 
 **The engine that asked (2026-11-05)** needs names for its profiles of frame time per phase, and priority and core class, since a chunk on a slower core holds the
 barrier on Quest, phones and Apple silicon. Not looked at: how a native audio backend's real-time thread calls into kama.
+
+<a id="s6-arena-lifetime"></a>
+
+### A store drawn from an `Arena` outlives it, or is reset under, in safe code (KR-493)
+
+Found 2026-12-09 writing KR-326's brief; measured on `0.9.1100`, built with `--cc "clang -fsanitize=address,undefined"`.
+None of the three programs writes an `unsafe fn` of its own.
+
+```kama
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+fn DynamicArray<int32, BumpAllocator> make() {
+    Arena zone = Arena.make(capacity: 4096);
+    DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: zone.handle());
+    xs.add(item: 7);
+    return xs;                       // `zone` frees its buffer here, and `xs` still points into it
+}
+fn uint8 main() {
+    DynamicArray<int32, BumpAllocator> xs = make();
+    xs.add(item: 9);                 // heap-use-after-free (dynamic_array.kama:191)
+    return cast<uint8>(xs[0] + xs[1]);
+}
+```
+
+- **Reset under a live store.** `xs` takes 7, `zone.reset()` runs, and a second array from the same arena takes 100.
+  `xs[0]` reads 100.
+- **Moved with a handle out.** A handle is taken, the `Arena` is moved (`Arena moved = keep(a: give zone);`), then one
+  array is drawn from the old handle and one from `moved.handle()`. They share memory, and `xs[0]` reads 100.
+
+**The cause.** `BumpAllocator` is a `type value` holding raw pointers to its arena's buffer and to the `offset` field
+of the `Arena` value itself. It is minted by `Arena.handle()`, a `public unsafe fn`, and SPEC (*`unsafe fn`*) makes
+that signature the safe boundary. SPEC's allocator section states the arena's rule, "the arena must **outlive** the
+container", as "a documented contract, not a borrow-checked one". `reset()` is a safe `fn` that "does NOT drop the
+containers living in it". A moved `Arena` carries its own copy of `offset`, so handles taken before and after the move
+bump two cells.
+
+**Why it comes before KR-326.** KR-326 would let such stores be handed to tasks, and that extends the same unchecked
+rule across threads.
+
+**Briefed 2026-12-09 on the Mac.** Decisions A1 to A4 below await a ruling.
+
+*What others do* (read 2026-12-09):
+- **Rust's bumpalo** ties every allocation to a `&'bump Bump` and `reset` takes `&mut self`, so the compiler proves no
+  allocation is live across a reset. `Bump` is `Send` and `!Sync`
+  (https://docs.rs/bumpalo/latest/bumpalo/struct.Bump.html).
+- **C++** `monotonic_buffer_resource` "is not thread-safe", its `do_deallocate` is a "no-op", and `release()` frees
+  "even if `deallocate` has not been called for some of the allocated blocks". Use after release is undefined
+  behaviour (https://en.cppreference.com/w/cpp/memory/monotonic_buffer_resource).
+- **Odin** "does not support freeing individual allocations" in an arena, and Zig's allocators are plain values
+  (https://pkg.odin-lang.org/core/mem/). In both, the programmer keeps the rule.
+- **Swift and Rust's `RefCell`** check aliasing at run time where no lifetime exists.
+
+*kama's own precedents:*
+- kama has no lifetimes.
+- A `type view` is stack-only and window-bounded, and "never a field of anything but a view" (SPEC *Views compose*).
+- An overlapping access to a `Shared` value traps at run time, "as Swift does", with `RefCell` cited beside it (SPEC
+  *Smart pointers*).
+
+*A prototype, measured.* The count in A1 was built in a scratch worktree over `0.9.1100`, and every fixture naming
+`Arena` or `BumpAllocator` was run on it (`./dev fixture`, 43 of them):
+- The first program above traps at `zone`'s drop, before anything reads freed memory. The reset program traps at
+  `reset()`.
+- **41 of the 43 pass unchanged.** The two that trap are both `unsafe fn` code that takes a raw block and leaves it to
+  the arena: `tests/alloc_frame_arena.kama` calls `allocate` four times and then `reset()`, and `tests/alloc_align.kama`
+  calls `Owned.release()` on an arena box ("the arena reclaims the block").
+- On cost, a loop drawing two 8-element arrays a round and resetting ran no slower (`--release`, 7 interleaved rounds).
+  It ran 10–12 ns a round against 30–34 without the count, but that gap is clang's: it inlined `DynamicArray.add`
+  in one build and called it out of line in the other (`otool -tV`), and the C differs only by the count's own lines.
+  The count's cost is one add per block handed out or back.
+
+**A1. The arena counts the blocks it has handed out and not had back, and `reset()` and its drop trap while any is
+live. Recommended.**
+- `allocate` adds one and `deallocate` takes one away. A `reallocate` that moves its block hands the old one back; one
+  that grows in place changes nothing.
+- The trap names the count, for example "an Arena dropped while 2 blocks drawn from it are live — drop what was built
+  from it first".
+- It fires before the buffer is freed. So even a program that recovers from the panic (an `@onPanic` region) holds
+  memory that was never freed, and cannot read freed memory.
+- This is kama's own answer for `Shared`: a run-time check where no lifetime exists, as Swift and `RefCell` do.
+- *Sacrifice:* the error comes at the arena's reset or drop, not at the line that let a store escape. Trusted code
+  must hand back the raw blocks it takes (A3).
+- *Rejected:*
+  - Arena stores as views, place-tied and checked at compile time. A view is never a field of anything but a view,
+    so this would refuse every store held in a type: the `Holder` in `tests/new_fallible_ctor_no_room.kama`, and
+    KR-326's `ItemChunk`, which is the engine's whole use.
+  - Leaving the rule documented, which is unsound in safe code.
+
+**A2. The arena's state, its bump offset and the count, lives in a header at the start of its buffer, which never
+moves. Recommended.** The handle points at the buffer alone, so an `Arena` moves freely with handles out, as any
+resource does. kama has no pinning, by design (fibers.md: "no `Pin`").
+- *Cost:* 16 bytes of each arena's buffer, and the buffer is allocated at the header's alignment.
+- *Rejected:* refusing to move an `Arena` once a handle exists. That is a pin, and kama has none to build on.
+
+**A3. A raw block counts like any other: trusted code that takes one hands it back with `deallocate`. Recommended.**
+- The two fixtures above change: the frame arena hands its blocks back before `reset()`, and `alignedV` adopts its
+  block back, as `alignedWide` beside it already does.
+- *Rejected:* an unchecked `reset` for trusted code. `unsafe` marks the body, not the caller (SPEC), so such a member
+  would be callable from safe code unless its signature named an `UnsafePtr`, and it would be a second reset beside the
+  first.
+
+**A4. `BumpAllocator.make(buffer:, offset:, capacity:)`, the constructor over storage a `--no-heap` program owns,
+stays uncounted. Recommended.**
+- It takes raw pointers, so only an `unsafe fn` can call it. That storage has no `Arena` to reset or drop, so there is
+  nothing to check.
+- The counted handle is made only by `Arena.handle()`, through a `friend` grant.
+- Its three callers (`tests/noheap_*bump*`) are unchanged.
+
+*Against GOALS:*
+- #3a, safety: closes a use-after-free and two aliasing bugs reachable from safe code. The check is on in every build,
+  as a bounds check is.
+- #3, predictable allocation: one add per block and no allocation.
+- #4, one way: one `reset`, one handle.
+- #5, explicit: the trap says what is live and what to drop.
+
+This is consistent with practice: it is `Shared`'s run-time access check.
+
+**What A1 to A4 mean for KR-326.** The count is a plain integer, like the offset, so a `BumpAllocator` stays
+non-`Sendable`. KR-326's two shapes, the frozen handle and the atomic bump, count atomically in the same header.
+
+*Proof owed with the build:*
+- the three programs above as fixtures, the escape and the reset as trap fixtures and the move as a passing one;
+- the two fixtures above changed per A3;
+- the SPEC allocator section rewritten from "a documented contract" to the check;
+- native, san and wasm.
 
 <a id="s6-arena-task"></a>
 
