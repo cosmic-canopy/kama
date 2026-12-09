@@ -87,7 +87,7 @@ directory and writes nothing into the project, and a loose file (`kama run hello
 file is not a project and has no `out/`. It runs on this machine; for an app built for
 Android, on a device over adb ([targets.md § Android apps](targets.md#android-apps)); and for `--target WASM`, in a
 browser, with `--headless` for tests and CI ([targets.md § `kama run` in a browser](targets.md#kama-run-in-a-browser)); and
-for a target with a `step`, as its platform package runs it ([targets.md § `step`](targets.md#a-platforms-packaging-and-run--step)).
+for a target with a `packager`, as its platform package runs it ([targets.md § `packager`](targets.md#a-platforms-packaging-and-run--packager)).
 A bare-metal target emits a freestanding object, with nothing to run; use `kama build --target …` for it. It runs only
 an executable or an app: a library project, or an `OUTPUT` of `STATIC`, `SHARED`, `OBJECT` or `AAB`, is refused before
 anything builds.
@@ -972,17 +972,18 @@ the guarantee you should rely on.
 more, so the route npm's install scripts give an attacker does not exist. A package's kama and C run where your program
 runs them, inside your program.
 
-The one exception is a platform package's **step** ([targets.md](targets.md#a-platforms-packaging-and-run--step)): a
+The one exception is a platform package's **packager** ([targets.md](targets.md#a-platforms-packaging-and-run--packager)): a
 kama program the package carries as source, which kama builds and runs on this machine to package an app and to start
-it under `kama run`. A console's or a store's own tools must run there, so a package can supply that glue. A step runs:
+it under `kama run`. A console's or a store's own tools must run there, so a package can supply that glue. A packager runs:
 
 - **only when your program adopts the package's target** (`"from"`) and you build an app for it or `kama run` it. It
   never runs because the package is a dependency, and never on `kama check`, `kama query` or in the editor;
 - **as the source the lock pinned**, by the tree hash above, so what runs is what you could have read.
 
 It is not sandboxed: it runs with your rights, as Cargo's `build.rs` and Zig's `build.zig` do. kama names it, and the
-package it came from, the first time it builds a step into an output folder. Whether an adopted step must also be listed
-by its hash, as npm 12's allowlist does, is decided with the generate step of KR-338, which would run before every build.
+package it came from, the first time it builds a packager into an output folder. Whether an adopted packager must also
+be listed by its hash, as npm 12's allowlist does, is decided with the generate step of KR-338, which would run before
+every build.
 
 ### Signing (optional, and not yet an identity check)
 

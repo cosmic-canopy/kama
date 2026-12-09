@@ -1325,6 +1325,10 @@ override_param_mismatch	override_param_mismatch.kama:11:0
 override_return_mismatch	override_return_mismatch.kama:15:0
 owned_contract_string_bare	owned_contract_string_bare.kama:7:4
 owned_iface_nonimpl	owned_iface_nonimpl.kama:7:4
+packager_input_missing_file	-
+packager_input_own_target	-
+packager_input_required	-
+packager_input_unknown	-
 packed_takes_no_arguments	packed_takes_no_arguments.kama:3:0
 panic_handler_hosted	panic_handler_hosted.kama:3:14
 panic_handler_old_signature	panic_handler_old_signature.kama:5:27
@@ -1408,8 +1412,8 @@ pin_twice	pin_twice.kama:3:0
 pkg_undeclared_import	-
 place_store_bare	place_store_bare.kama:6:4
 platform_include_no_header	-
-platform_step_kama_packaged	-
-platform_step_no_manifest	-
+platform_packager_kama_packaged	-
+platform_packager_no_manifest	-
 poly_edge_nongenerate	poly_edge_nongenerate.kama:25:0 poly_edge_nongenerate.kama:33:4
 prim_ctor_bare	prim_ctor_bare.kama:8:21
 prim_ctor_bare_user	prim_ctor_bare_user.kama:8:14

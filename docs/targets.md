@@ -1481,7 +1481,7 @@ What a dependency **cannot** do is redefine your build:
 
 | it contributes | it does not |
 |---|---|
-| `cflags`, `cxxflags`, `objcflags`, `ldflags`, `link`, `csources`, `cincludes`, `jsLibraries`, `emSettings`, `embedFiles`, `preloadFiles` | `cc`, `cxx`, `ar`, `sysroot`, `runtime`, `subsystem`, `triple`, `platformInclude`, `step` — your toolchain, your call, unless you [adopt its target](#a-packages-target-adopted--from) |
+| `cflags`, `cxxflags`, `objcflags`, `ldflags`, `link`, `csources`, `cincludes`, `jsLibraries`, `emSettings`, `embedFiles`, `preloadFiles` | `cc`, `cxx`, `ar`, `sysroot`, `runtime`, `subsystem`, `triple`, `platformInclude`, `packager` — your toolchain, your call, unless you [adopt its target](#a-packages-target-adopted--from) |
 | | `shellFile` — the page your program runs in |
 | `reproducible-float` — its own arithmetic and math are what your program runs | `no-heap` — it changes what compiles, program-wide |
 | | `webgpu` — it selects an SDK, and could make your build demand a download |
@@ -1517,9 +1517,9 @@ target under its own `select.TARGET`, and **the program adopts it by name**:
 toolchain by being your dependency, and adopting its target is you choosing it. Bazel, Cargo, CMake, SwiftPM and Go leave
 the toolchain with the project that is built too.
 
-- **The adopting entry says `from` and `default` alone.** Every other key is the package's, and one written beside <!-- xfail: target_adopt_own_key -->
-  `from` is refused. A machine's own change goes in `kama.local.json`, which merges over the adopted target field by
-  field, as it merges over one you declare.
+- **The adopting entry says `from`, `default` and `packagerInputs` alone.** Every other key is the package's, and one <!-- xfail: target_adopt_own_key -->
+  written beside `from` is refused. A machine's own change goes in `kama.local.json`, which merges over the adopted
+  target field by field, as it merges over one you declare.
 - **The adopted `link` is added to yours**, never in place of it: it is the platform's libraries, and only you say
   "not on this target" of your own.
 - **Adopting a package's target reaches the package**, so what it declares, its C included, joins the build though
@@ -1565,41 +1565,85 @@ then declares that seam's function instead of defining it; the package's `csourc
 - **Seams join as a port needs them.** These two are the first. Elsewhere the runtime takes the arm of the family the
   triple derives (`WIN32` for the Xbox), and a seam is added when a port's owner reports a call that arm cannot make.
 
-### A platform's packaging and run — `step`
+### A platform's packaging and run — `packager`
 
 A console is packaged and launched with its SDK's own tools (`makepkg`, then a devkit's installer), which kama cannot
-know and the SDK's licence may keep private. So the platform package supplies them as a **step**: a kama program in the
-package, which kama builds for this machine and runs. The target names the folder that holds the step's project:
+know and the SDK's licence may keep private. So the platform package supplies a **packager**: a kama program in the
+package, which kama builds for this machine and runs. The target names the folder that holds the packager's project:
 
 ```json
-"select": { "TARGET": { "XBOX": { "triple": "x86_64-xbox-msvc", "platformInclude": "platform", "step": "step" } } }
+"select": { "TARGET": { "XBOX": { "triple": "x86_64-xbox-msvc", "platformInclude": "platform", "packager": "packager" } } }
 ```
 
 The folder is relative to the manifest that declares the target, as `platformInclude` is, and must hold a `kama.json`, or
-the build is refused naming both. <!-- xfail: platform_step_no_manifest --> The step is a project of its own, built for
-the host into `.kama-step/` beside the build's output, where its object cache makes an unchanged step's rebuild cheap.
-It is handed its work on the command line, and the build's context in the environment, as Cargo hands a build script
-its own:
+the build is refused naming both. <!-- xfail: platform_packager_no_manifest --> The packager is a project of its own,
+built for the host into `.kama-packager/` beside the build's output, where its object cache makes an unchanged
+packager's rebuild cheap. It is handed a verb on the command line and everything else in one file, `context.json`,
+which kama writes beside it:
 
-| the step is run as | when |
+| the packager is run as | when |
 |---|---|
-| `<step> package <artifact> <out>` | after the link, for a project of kind `app`: package the program kama built into the empty folder `<out>`, `<stem>.package` beside it. A non-zero status ends the build with it, naming the step |
-| `<step> run <artifact-or-out> -- <args…>` | on `kama run`: run an app from the package it made (`<out>`), or a plain program itself, with the program's arguments. Its status is the run's |
+| `<packager> package <context.json>` | after the link, for a project of kind `app`: package the program kama built into the empty folder the context names, `<artifact>.package` beside it (`-o out/game` packages into `out/game.package`). A non-zero status ends the build with it, naming the packager |
+| `<packager> run <context.json> -- <args…>` | on `kama run`: run an app from the package it made, or a plain program itself, with the program's arguments. Its status is the run's |
 
-| the environment holds | |
+```json
+{
+  "buildType": "debug",
+  "target": "XBOX",
+  "triple": "x86_64-xbox-msvc",
+  "artifact": "C:/game/out/game.exe",
+  "package": "C:/game/out/game.package",
+  "assets": "C:/game/out/assets",
+  "app": { "id": "com.example.game", "label": "Game", "version": "1.2.0" },
+  "inputs": { "gameConfig": "C:/game/gdk/MicrosoftGame.config" }
+}
+```
+
+| key | |
 |---|---|
-| `KAMA_BUILD_TYPE` | `debug` or `release` |
-| `KAMA_TARGET`, `KAMA_TRIPLE` | the target's name, and its triple |
-| `KAMA_STEP_ASSETS` | a folder holding the build's assets, staged beside what the step is handed; empty when the build has none |
+| `buildType` | `debug` or `release` |
+| `target`, `triple` | the target's name, and its triple |
+| `artifact` | the program kama built |
+| `package` | the folder to package into, or for a `run` the one it made; empty for a plain program |
+| `assets` | a folder holding the build's assets, staged beside the artifact; empty when the build has none |
+| `app` | for a project of kind `app` alone: its `id`, its `label` (its `name` when it states none) and its `version` |
+| `inputs` | the program's `packagerInputs` (below), each by name, a `file` or `folder` as an absolute path |
 
-- **A step runs only when you chose its target**, declared or [adopted](#a-packages-target-adopted--from). A
+Every path is absolute. A packager reads the file with std's JSON, as a `JsonValue` or a type that derives
+`Deserializable`. Nothing reaches it through the environment: the project's setup is its kama.json.
+
+**What a packager takes beyond the build is declared by the target, and set by the program.** A console's package needs
+files only the game has, MicrosoftGame.config and its logos at the layout's root. The entry that declares the target
+lists them under `packagerInputs`, each with a `type` (`file`, `folder` or `string`), whether it is `required`, and an
+`about`, the line kama prints when it refuses one; the entry that adopts the target sets them by name, as a Bazel
+attribute is declared by the rule and set by the target:
+
+```json
+"select": { "TARGET": { "XBOX": { "triple": "x86_64-xbox-msvc", "packager": "packager", "packagerInputs": {
+    "gameConfig": { "type": "file", "required": true, "about": "the game's MicrosoftGame.config" } } } } }
+```
+```json
+"select": { "TARGET": { "XBOX": { "from": "gdk", "packagerInputs": { "gameConfig": "gdk/MicrosoftGame.config" } } } }
+```
+
+kama checks them whenever it reads the manifest, so `kama check` and the editor refuse what a build would, each
+refusal listing what the packager takes: an input the packager does not declare, <!-- xfail: packager_input_unknown -->
+a required one left unset, <!-- xfail: packager_input_required -->
+and a `file` or `folder` that is not there. <!-- xfail: packager_input_missing_file -->
+A `file` or `folder` is relative to the program's kama.json and stays inside its folder, as `assets` does. A value has
+no default: a packager decides what an input left unset means. A machine's own value goes in `kama.local.json`, on the
+target's entry, and wins over kama.json's for that input; no command-line flag sets one.
+
+- **A packager runs only when you chose its target**, declared or [adopted](#a-packages-target-adopted--from). A
   dependency's entry of the same name contributes none, and `kama check`, `kama query` and the editor never build or run
-  one. A step is a package's code running on this machine, unsandboxed; kama names it the first time it builds it
+  one. A packager is a package's code running on this machine, unsandboxed; kama names it the first time it builds it
   into an output folder ([packages.md](packages.md#a-packages-code-at-build-time)).
+- **A program's own target takes no `packagerInputs` values.** A program that declares its target and packager itself
+  has no one to set them for: its packager is its own code. <!-- xfail: packager_input_own_target -->
 - **A plain program is not packaged.** `package` runs for a project of kind `app`, as an Android or iOS build becomes an
   APK or an `.app` only then.
-- **Android, iOS and the web take no step.** kama packages and runs those builds itself, so a target there that names
-  one is refused. <!-- xfail: platform_step_kama_packaged -->
+- **Android, iOS and the web take no packager.** kama packages and runs those builds itself, so a target there that
+  names one is refused. <!-- xfail: platform_packager_kama_packaged -->
 
 ### 2. You have clang and a sysroot
 

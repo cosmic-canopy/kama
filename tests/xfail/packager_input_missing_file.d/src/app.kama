@@ -1,0 +1,3 @@
+// KR-463 E3: a `file` input names a file inside the program's folder, and one that is not there is refused when the
+// manifest is read, rather than by the packager after the build.
+fn uint8 main() { return 0; }

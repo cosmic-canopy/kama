@@ -1,3 +1,0 @@
-// KR-463 decision D: a target's `step` names the folder holding the platform's step program, a kama project. One that
-// holds no kama.json is refused by kama, naming the target and the folder, rather than by the step's own build.
-fn uint8 main() { return 0; }

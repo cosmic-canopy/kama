@@ -1,0 +1,3 @@
+// KR-463 E3: `packagerInputs` sets what a platform package's packager takes, on the entry that adopts its target. A
+// program's own target has no one to set them for: its packager is its own code, so a value there is refused.
+fn uint8 main() { return 0; }

@@ -109,7 +109,7 @@ refused nodep "is not one of this project's \`dependencies\`" --cc "echo clang" 
 app '"PS5": { "from": "plat" }'
 refused notarget "declares no target \`PS5\`" --cc "echo clang" "$tmp/app/kama.json" --target PS5 -o "$tmp/out/p"
 app '"XBOX": { "from": "plat", "cc": "clang" }'
-refused extrakey "takes \`from\` and \`default\` alone" --cc "echo clang" "$tmp/app/kama.json" --target XBOX -o "$tmp/out/e"
+refused extrakey "takes \`from\`, \`default\` and \`packagerInputs\` alone" --cc "echo clang" "$tmp/app/kama.json" --target XBOX -o "$tmp/out/e"
 app '"LOOSE": { "from": "plat" }'
 refused loose "declares a relative path" --cc "echo clang" "$tmp/app/kama.json" --target LOOSE -o "$tmp/out/l"
 app '"RELAY": { "from": "plat" }'

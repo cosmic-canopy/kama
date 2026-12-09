@@ -2967,9 +2967,14 @@ struct TargetSpec {
     // The folder holding the platform port's `kama_platform.h` (KR-463 decision C), as written, and then resolved
     // against the manifest that declares the target: the program's, or the package's it is adopted from.
     std::string platformInclude;
-    // The folder holding the platform's step program (KR-463 decision D), a kama project kama builds for the host and runs
-    // to package a build and to run it, resolved as `platformInclude` is.
-    std::string step;
+    // The folder holding the platform's packager (KR-463 decision D), a kama project kama builds for the host and runs to
+    // package a build and to start it, resolved as `platformInclude` is.
+    std::string packager;
+    // What the packager takes (KR-463 E3), by name: the declaring entry gives each a `type` (`file`, `folder` or `string`),
+    // whether it is `required`, and an `about`; the program that adopts the target sets its `value`, from `origin`, the
+    // manifest that wrote it. A `file` or `folder` value is resolved to an absolute path once checked (checkPackagerInputs).
+    struct PackagerInput { std::string type, about, value, origin; bool required = false, set = false; };
+    std::map<std::string, PackagerInput> packagerInputs;
     std::string triple() const { return arch + "-" + os + osVersion + "-" + abi; }
     bool hosted()      const { return os != "none"; }         // has an OS and a libc
     bool isWasm()      const { return arch == "wasm32" || arch == "wasm64"; }
@@ -3365,7 +3370,8 @@ static bool resolveTarget(const std::string& selRaw,
         if (!u.cxx.empty()) out.cxx = u.cxx;
         out.from = u.from; out.fromPackage = u.fromPackage;
         if (!u.platformInclude.empty()) out.platformInclude = u.platformInclude;
-        if (!u.step.empty()) out.step = u.step;
+        if (!u.packager.empty()) out.packager = u.packager;
+        out.packagerInputs = u.packagerInputs;
         if (u.linkSet)   { out.link   = u.link;   out.linkSet   = true; }   // replace, per the note in the reader
         if (u.webgpuSet) { out.webgpu = u.webgpu; out.webgpuSet = true; }
         if (u.noHeapSet) { out.noHeap = u.noHeap; out.noHeapSet = true; }
@@ -4844,6 +4850,60 @@ struct ManifestReader {
         return true;
     }
 
+    // A target's `packagerInputs` (KR-463 E3): { "<name>": { "type": "file"|"folder"|"string", "required": <bool>,
+    // "about": "<line>" } } where the target is declared, { "<name>": "<value>" } where it is adopted. Whether this entry
+    // may hold the form it holds is judged once its `from` is known, and an own target's values once kama.local.json's
+    // are merged (checkPackagerInputs).
+    bool packagerInputsObject(std::map<std::string, TargetSpec::PackagerInput>& out) {
+        ws(); if (i >= s.size() || s[i] != '{') return fail("`packagerInputs` must be a JSON object");
+        ++i; ws(); if (i < s.size() && s[i] == '}') { ++i; return true; }
+        while (true) {
+            std::string n; if (!str(n)) return false;
+            if (n.empty()) return fail("`packagerInputs` has an empty input name");
+            if (out.count(n)) return fail("`packagerInputs` names `" + n + "` twice");
+            ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' after a packager input's name");
+            ++i; ws();
+            TargetSpec::PackagerInput& in = out[n];
+            in.origin = manifestPath;
+            if (i < s.size() && s[i] == '"') {
+                if (!str(in.value)) return false;
+                in.set = true;
+            } else if (i < s.size() && s[i] == '{') {
+                ++i; ws();
+                if (i < s.size() && s[i] == '}') ++i;
+                else while (true) {
+                    std::string f; if (!str(f)) return false;
+                    ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' in the packager input `" + n + "`");
+                    ++i; ws();
+                    if (f == "type") {
+                        if (!str(in.type)) return false;
+                        if (in.type != "file" && in.type != "folder" && in.type != "string")
+                            return fail("the packager input `" + n + "` has the type \"" + in.type + "\"; an input is a "
+                                        "\"file\", a \"folder\" or a \"string\"");
+                    }
+                    else if (f == "required") { if (!boolean(in.required)) return false; }
+                    else if (f == "about")    { if (!str(in.about))        return false; }
+                    else return fail("unknown key `" + f + "` in the packager input `" + n + "`, which takes `type`, "
+                                     "`required` and `about`");
+                    ws();
+                    if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
+                    if (i < s.size() && s[i] == '}') { ++i; break; }
+                    return fail("expected ',' or '}' in the packager input `" + n + "`");
+                }
+                if (in.type.empty())
+                    return fail("the packager input `" + n + "` declares no `type` (\"file\", \"folder\" or \"string\")");
+            } else {
+                return fail("the packager input `" + n + "` is declared with an object (`{ \"type\": \"file\" }`) or set "
+                            "with a string");
+            }
+            ws();
+            if (i < s.size() && s[i] == ',') { ++i; ws(); continue; }
+            if (i < s.size() && s[i] == '}') { ++i; break; }
+            return fail("expected ',' or '}' in `packagerInputs`");
+        }
+        return true;
+    }
+
     // A JSON boolean. Its own reader because `optional` is REQUIRED and closed: `"optional": "no"` must
     // be refused by name rather than read through skipValue as though it had said something.
     bool boolean(bool& out) {
@@ -5188,14 +5248,15 @@ struct ManifestReader {
                             + derivedFactSetter(name) + " sets it");
             TargetSpec t; t.name = name;
             std::string triple;
-            std::string ownKey;   // a key beside `from` other than `default`: the adopted target is the package's whole
+            // A key beside `from` other than `default` and `packagerInputs`: the adopted target is the package's whole.
+            std::string ownKey;
             ++i; ws();
             if (i < s.size() && s[i] == '}') ++i;
             else while (true) {
                 std::string k; if (!str(k)) return false;
                 ws(); if (i >= s.size() || s[i] != ':') return fail("expected ':' in a target body");
                 ++i; ws();
-                if (k != "from" && k != "default" && ownKey.empty()) ownKey = k;
+                if (k != "from" && k != "default" && k != "packagerInputs" && ownKey.empty()) ownKey = k;
                 if      (k == "triple")  { if (!str(triple))      return false; }
                 else if (k == "from") {
                     if (!str(t.from)) return false;
@@ -5261,10 +5322,15 @@ struct ManifestReader {
                     if (!str(t.platformInclude) || !validRelPath(t.platformInclude, "platformInclude")) return false;
                     if (topKeysOut) topKeysOut->insert("select.TARGET.platformInclude");
                 }
-                // The platform's packaging and run (KR-463 decision D): the folder holding its step program's project.
-                else if (k == "step") {
-                    if (!str(t.step) || !validRelPath(t.step, "step")) return false;
-                    if (topKeysOut) topKeysOut->insert("select.TARGET.step");
+                // The platform's packaging and run (KR-463 decision D): the folder holding its packager's project.
+                else if (k == "packager") {
+                    if (!str(t.packager) || !validRelPath(t.packager, "packager")) return false;
+                    if (topKeysOut) topKeysOut->insert("select.TARGET.packager");
+                }
+                // ...and what it takes (E3): declared by the entry that declares the target, set by the one adopting it.
+                else if (k == "packagerInputs") {
+                    if (!packagerInputsObject(t.packagerInputs)) return false;
+                    if (topKeysOut) topKeysOut->insert("select.TARGET.packagerInputs");
                 }
                 else if (k == "emSettings") {
                     if (!emSettingsObject(t.emSettings)) return false;
@@ -5293,8 +5359,12 @@ struct ManifestReader {
             }
             if (!t.from.empty() && !ownKey.empty())
                 return fail("the target `" + name + "` adopts `" + t.from + "`'s, so its `" + ownKey + "` is the package's "
-                            "to say — an adopting entry takes `from` and `default` alone (a machine's own change goes "
-                            "in kama.local.json)");
+                            "to say — an adopting entry takes `from`, `default` and `packagerInputs` alone (a machine's "
+                            "own change goes in kama.local.json)");
+            for (const auto& in : t.packagerInputs)
+                if (!t.from.empty() && !in.second.type.empty())
+                    return fail("the target `" + name + "` adopts `" + t.from + "`'s, whose packager declares what it takes "
+                                "— the adopting entry sets the input `" + in.first + "` with a string");
             if (!triple.empty()) {
                 std::string terr; TargetSpec parsed;
                 if (!parseTriple(triple, parsed, terr)) return fail(terr.c_str());
@@ -7817,12 +7887,12 @@ static bool joinDependencyFlags(const BuildConfigRequest& req, std::set<std::str
 }
 
 // A target's two folders, resolved against the manifest that declares it, as `cincludes` is: `platformInclude` (KR-463
-// decision C), refused when it holds no `kama_platform.h`, and `step` (decision D), refused when it holds no `kama.json`.
-// The C compiler, or the step's own build, would otherwise say so naming nothing kama.json says.
+// decision C), refused when it holds no `kama_platform.h`, and `packager` (decision D), refused when it holds no
+// `kama.json`. The C compiler, or the packager's own build, would otherwise say so naming nothing kama.json says.
 static bool resolveTargetFolders(TargetSpec& t, const std::string& name, const std::string& manifestPath, std::string& err)
 {
     const struct { std::string* folder; const char* key; const char* holds; } folders[] = {
-        { &t.platformInclude, "platformInclude", "kama_platform.h" }, { &t.step, "step", "kama.json" } };
+        { &t.platformInclude, "platformInclude", "kama_platform.h" }, { &t.packager, "packager", "kama.json" } };
     for (const auto& f : folders) {
         if (f.folder->empty()) continue;
         *f.folder = joinPathLexical(dirName(manifestPath), *f.folder);
@@ -7897,7 +7967,81 @@ static bool adoptTargets(const std::string& manifest, std::map<std::string, Targ
         // Its gated entries are judged by the package that wrote them, as its other lists are.
         for (auto* l : { &a.cflags, &a.ldflags, &a.cxxflags, &a.objcflags }) for (FlagArg& f : *l) f.owner = pkg;
         for (SourceEntry& e : a.link) e.owner = pkg;
+        // The package declares what its packager takes, and the program sets it (E3): the package's inputs, the program's
+        // values. One the package does not declare stays, untyped, for checkPackagerInputs to name.
+        for (const auto& in : a.packagerInputs)
+            if (in.second.set) {
+                err = what + ", which sets its packager's input `" + in.first + "` (" + pkgManifest + ") — the program "
+                      "that adopts a target sets them";
+                return false;
+            }
+        for (const auto& in : t.packagerInputs) {
+            TargetSpec::PackagerInput& d = a.packagerInputs[in.first];
+            d.value = in.second.value; d.origin = in.second.origin; d.set = true;
+        }
         t = a;
+    }
+    return true;
+}
+
+// What a target's packager takes, for a refusal to list (KR-463 E3 decision 3): the package's kama.json is the reference,
+// and this is the reader's copy of it.
+static std::string packagerInputsTaken(const TargetSpec& t)
+{
+    std::string out;
+    for (const auto& in : t.packagerInputs) {
+        if (in.second.type.empty()) continue;
+        out += std::string(out.empty() ? "" : "; ") + "`" + in.first + "` (" + in.second.type
+             + (in.second.required ? ", required" : "") + ")" + (in.second.about.empty() ? "" : ": " + in.second.about);
+    }
+    return out.empty() ? "it takes none" : "it takes " + out;
+}
+
+// Each target's packager inputs (KR-463 E3), judged once kama.local.json's are merged over kama.json's, so `check`,
+// `build`, `run` and the editor refuse alike. A program sets the inputs of a target it adopts and of no other: its own
+// packager is its own code (decision 5). Each one set is one the package declares; a `file` or `folder` is a path inside
+// the program's folder, by the rule `assets` keeps, and exists, and becomes absolute for the packager; each required
+// one is set. A refusal names the manifest that wrote the value, and lists what the packager takes.
+static bool checkPackagerInputs(std::map<std::string, TargetSpec>& targets, const std::string& manifest, std::string& err)
+{
+    for (auto& kv : targets) {
+        TargetSpec& t = kv.second;
+        const std::string tn = "the target `" + kv.first + "`";
+        for (auto& in : t.packagerInputs) {
+            TargetSpec::PackagerInput& v = in.second;
+            if (!v.set) continue;
+            const std::string at = v.origin + ": " + tn;
+            if (t.from.empty()) {
+                err = at + " is the program's own, and its packager is its own code: `packagerInputs` sets what a "
+                      "platform package's packager takes, on the entry that adopts the target, and `" + in.first
+                      + "` is set here";
+                return false;
+            }
+            if (v.type.empty()) {
+                err = at + " sets the packager input `" + in.first + "`, which `" + t.fromPackage + "`'s packager does "
+                      "not take — " + packagerInputsTaken(t);
+                return false;
+            }
+            if (v.type == "string") continue;
+            if (v.value.empty() || isAbsolutePath(v.value) || v.value.find("..") != std::string::npos) {
+                err = at + " sets the packager input `" + in.first + "` to \"" + v.value + "\", and a " + v.type + " is "
+                      "a path relative to the program's kama.json, inside its folder";
+                return false;
+            }
+            const std::string p = joinPathLexical(dirName(v.origin), v.value);
+            if (v.type == "file" ? !fileExists(p) || dirExists(p) : !dirExists(p)) {
+                err = at + " sets the packager input `" + in.first + "` to the " + v.type + " '" + v.value + "', and "
+                      "there is no " + v.type + " '" + p + "'";
+                return false;
+            }
+            v.value = absolutePath(p);
+        }
+        for (const auto& in : t.packagerInputs)
+            if (!t.from.empty() && in.second.required && !in.second.set) {
+                err = manifest + ": " + tn + " adopts `" + t.fromPackage + "`'s, whose packager requires the input `"
+                      + in.first + "`, and the entry's `packagerInputs` does not set it — " + packagerInputsTaken(t);
+                return false;
+            }
     }
     return true;
 }
@@ -8099,8 +8243,20 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
                 if (!l.shellFile.empty())    t.shellFile    = l.shellFile;
                 if (!l.assets.empty())       t.assets       = l.assets;
                 if (!l.platformInclude.empty()) t.platformInclude = l.platformInclude;
-                if (!l.step.empty())            t.step            = l.step;
+                if (!l.packager.empty())        t.packager        = l.packager;
                 overlayEmSettings(t.emSettings, l.emSettings);
+                // A machine's own packager inputs (E3 decision 6), each winning over kama.json's. Declaring one is the
+                // kama.json's that declares the target, which is what an adopting program reads.
+                for (const auto& in : l.packagerInputs) {
+                    if (!in.second.set) {
+                        err = localManifest + ": the target `" + kv.first + "` declares the packager input `" + in.first
+                              + "` — kama.local.json sets a target's packager inputs, and the kama.json that declares "
+                              "the target declares them";
+                        return false;
+                    }
+                    TargetSpec::PackagerInput& d = t.packagerInputs[in.first];
+                    d.value = in.second.value; d.origin = in.second.origin; d.set = true;
+                }
             }
             for (auto& kv : lgroups) {                                            // local extends/wins
                 SelectGroup& g = g_selectGroups[kv.first];
@@ -8115,6 +8271,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
             if (!loadManifestLog(localManifest, localLog, err)) { err = localManifest + ": " + err; return false; }
             logCfg.applyLocal(localLog);
         }
+        if (!checkPackagerInputs(g_manifestTargets, manifest, err)) return false;
 
         g_declaredFlags = declared;
         // A declared select VALUE is a legitimate `@compileFor` name too — it enters the active set
@@ -8148,10 +8305,10 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
     // so a relative `-I` in it would read the program's directory.
     if (!expandTargetEnv(g_target, true, "the target `" + g_target.name + "`" + (g_target.from.empty() ? std::string()
                          : " (adopted from `" + g_target.from + "`)"), err)) return false;
-    // A step packages and runs a platform's builds (KR-463 decision D). Android's, iOS's and the web's are kama's own to
-    // package and run, so a step there would be a second way, each answering for the same build.
-    if (!g_target.step.empty() && (g_target.isAndroid() || g_target.isIOS() || g_target.isWasm())) {
-        err = "the target `" + g_target.name + "` names a `step`, but kama packages and runs " +
+    // A packager packages and starts a platform's builds (KR-463 decision D). Android's, iOS's and the web's are kama's own
+    // to package and run, so a packager there would be a second way, each answering for the same build.
+    if (!g_target.packager.empty() && (g_target.isAndroid() || g_target.isIOS() || g_target.isWasm())) {
+        err = "the target `" + g_target.name + "` names a `packager`, but kama packages and runs " +
               (g_target.isAndroid() ? "an Android" : g_target.isIOS() ? "an iOS" : "a wasm") + " build itself";
         return false;
     }
@@ -11426,8 +11583,8 @@ static const struct { const char* key; const char* since; } kManifestKeySince[] 
     { "select.TARGET.from", "0.9.1094" },
     // …and the folder of a platform port's `kama_platform.h` (KR-463).
     { "select.TARGET.platformInclude", "0.9.1095" },
-    // …and the folder of a platform's step program, which packages a build and runs it (KR-463).
-    { "select.TARGET.step", "0.9.1096" },
+    // …and the folder of a platform's packager, which packages a build and starts it, and what it takes (KR-463).
+    { "select.TARGET.packager", "0.9.1103" }, { "select.TARGET.packagerInputs", "0.9.1103" },
 };
 
 // Does the `kama` range `req` exclude every compiler older than each key in `keys` that the table lists? The
@@ -13091,45 +13248,67 @@ static std::string selfExePath(const char* argv0)
     return argv0 ? argv0 : "kama";
 }
 
-// A target's step program (KR-463 decision D), the platform's own packaging and run: a kama project in its `step` folder,
+// A target's packager (KR-463 decision D), the platform's own packaging and run: a kama project in its `packager` folder,
 // built for the host by a kama of its own (the emitter is not re-entrant, as for a workspace's members), into
-// `.kama-step/` in `outDir`, where its object cache makes an unchanged step's rebuild cheap. Its own diagnostics say why a
-// build failed; this names the step they came from.
-static int buildStep(const std::string& self, const std::string& outDir, std::string& exe)
+// `.kama-packager/` in `outDir`, where its object cache makes an unchanged packager's rebuild cheap. Its own diagnostics
+// say why a build failed; this names the packager they came from.
+static int buildPackager(const std::string& self, const std::string& outDir, std::string& exe)
 {
-    exe = outDir + "/.kama-step/" + baseName(g_target.step);
+    exe = outDir + "/.kama-packager/" + baseName(g_target.packager);
 #ifdef _WIN32
     exe += ".exe";
 #endif
-    // A step is a package's code running on this machine at build time, the one place a dependency's code runs outside
-    // the program (docs/packages.md *A package's code at build time*). The first build into an output folder says whose.
+    // A packager is a package's code running on this machine at build time, the one place a dependency's code runs
+    // outside the program (docs/packages.md *A package's code at build time*). The first build into an output folder says
+    // whose.
     const bool first = !fileExists(exe);
-    const int rc = runCmd(shellArg(self) + " build " + shellArg(g_target.step + "/kama.json") + " --target HOST -o "
+    const int rc = runCmd(shellArg(self) + " build " + shellArg(g_target.packager + "/kama.json") + " --target HOST -o "
                           + shellArg(exe));
-    if (rc != 0) fprintf(stderr, "kama: the step '%s' did not build (exit %d)\n", g_target.step.c_str(), rc);
+    if (rc != 0) fprintf(stderr, "kama: the packager '%s' did not build (exit %d)\n", g_target.packager.c_str(), rc);
     else if (first)
-        fprintf(stderr, "kama: built %s's step for the target `%s` ('%s'): it runs on this machine to package and start "
-                        "the program\n", g_target.fromPackage.empty() ? "this project" : g_target.fromPackage.c_str(),
-                g_target.name.c_str(), g_target.step.c_str());
+        fprintf(stderr, "kama: built %s's packager for the target `%s` ('%s'): it runs on this machine to package and "
+                        "start the program\n", g_target.fromPackage.empty() ? "this project" : g_target.fromPackage.c_str(),
+                g_target.name.c_str(), g_target.packager.c_str());
     return rc;
 }
 
-// ...and run with the contract: the verb and its operands on argv (`package <artifact> <out>`, `run <artifact-or-out>
-// -- <args>`), the build's context in the environment, as Cargo hands a build script its own. The names are not the
-// runtime's (`KAMA_ASSET_DIR`), which the step, a kama program itself, would read for its own assets.
-static int runStep(const std::string& exe, const std::vector<std::string>& args, bool release, const std::string& assets)
+// What the packager is handed (E3 decision 4): the whole of the build's context in one file beside it, where the program's
+// kama.json is the one place it was set. Every path is absolute. `package` is the folder an app is packaged into, and
+// empty for a plain program; `app` is there for a kind `app` alone; `inputs` are the program's `packagerInputs`, a `file`
+// or `folder` already absolute (checkPackagerInputs).
+static bool writePackagerContext(const std::string& file, bool release, const std::string& artifact,
+                                 const std::string& package, const std::string& assets, const std::string& name)
 {
-    const std::pair<const char*, std::string> env[] = { { "KAMA_BUILD_TYPE", release ? "release" : "debug" },
-        { "KAMA_TARGET", g_target.name }, { "KAMA_TRIPLE", g_target.triple() }, { "KAMA_STEP_ASSETS", assets } };
-    for (const auto& e : env) {
-#ifdef _WIN32
-        _putenv_s(e.first, e.second.c_str());
-#else
-        setenv(e.first, e.second.c_str(), 1);
-#endif
+    auto q = [](const std::string& s) { return "\"" + jsonEscape(s) + "\""; };
+    auto abs = [&](const std::string& p) { return q(p.empty() ? p : absolutePath(p)); };
+    std::string j = "{\n  \"buildType\": " + q(release ? "release" : "debug") + ",\n  \"target\": " + q(g_target.name)
+                  + ",\n  \"triple\": " + q(g_target.triple()) + ",\n  \"artifact\": " + abs(artifact)
+                  + ",\n  \"package\": " + abs(package) + ",\n  \"assets\": " + abs(assets) + ",\n";
+    if (g_app.present)
+        j += "  \"app\": { \"id\": " + q(g_app.id) + ", \"label\": " + q(g_app.label.empty() ? name : g_app.label)
+           + ", \"version\": " + q(g_app.version) + " },\n";
+    j += "  \"inputs\": {";
+    bool any = false;
+    for (const auto& in : g_target.packagerInputs) {
+        if (!in.second.set) continue;
+        j += std::string(any ? "," : "") + "\n    " + q(in.first) + ": " + q(in.second.value);
+        any = true;
     }
-    std::string cmd = shellArg(exe);
-    for (const std::string& a : args) cmd += " " + shellArg(a);
+    j += any ? "\n  }\n}\n" : "}\n}\n";
+    std::ofstream out(osp(file), std::ios::binary);
+    out << j;
+    out.close();
+    if (out) return true;
+    fprintf(stderr, "kama: cannot write %s\n", file.c_str());
+    return false;
+}
+
+// ...and run with the contract: the verb and the context file on argv (`package <context>`, `run <context> -- <args>`).
+static int runPackager(const std::string& exe, const std::string& verb, const std::string& context,
+                       const std::vector<std::string>& progArgs = {})
+{
+    std::string cmd = shellArg(exe) + " " + verb + " " + shellArg(context);
+    if (verb == "run") { cmd += " --"; for (const std::string& a : progArgs) cmd += " " + shellArg(a); }
     return runCmd(cmd);
 }
 
@@ -17477,8 +17656,8 @@ static int kamaMain(int argc, char** argv)
     // On iOS it is an `.app` for the simulator or an `.ipa` for a device (KR-281 decisions 7 to 9): the program as a
     // static library, which the Xcode project kama writes beside it links. OUTPUT=EXE is the program for `simctl spawn`.
     const bool iosApp = projectKind == "app" && g_target.isIOS() && !outputNamed;
-    // On a target with a step (KR-463 decision D) it is what the platform's step program packages from the executable.
-    const bool stepApp = projectKind == "app" && !g_target.step.empty() && !outputNamed;
+    // On a target with a packager (KR-463 decision D) it is what the platform's packager packages from the executable.
+    const bool packagedApp = projectKind == "app" && !g_target.packager.empty() && !outputNamed;
     // OUTPUT=AAB packages the app as an App Bundle, which Google Play requires of a new app (KR-352, ruled 2026-11-11);
     // the APK stays the default, which Meta's store, sideloading and `kama run` take. A bundle is built, never run.
     const bool aab = g_activeFlags.count("AAB") != 0;
@@ -20605,29 +20784,39 @@ static int kamaMain(int argc, char** argv)
             std::string serr;
             if (!syncAssets(g_assetNames, g_assetFrom, dirName(outPath) + "/assets", serr)) { fprintf(stderr, "kama: %s\n", serr.c_str()); return 1; }
         }
-        // A target's step (KR-463 decision D) packages an app, and `kama run` hands it the run (below). Both are handed the
-        // build's assets as one folder, staged beside what the step is given, and empty when the build has none.
-        std::string stepExe, stepAssets, stepOut;
-        if (!g_target.step.empty() && (stepApp || runMode)) {
-            if (const int src = buildStep(selfExePath(argv[0]), dirName(outPath), stepExe)) return src;
-            stepAssets = dirName(linkDest) + "/assets";
-            std::string serr = "cannot create " + stepAssets;
-            if (!makeDirs(stepAssets) || !syncAssets(g_assetNames, g_assetFrom, stepAssets, serr)) {
+        // A target's packager (KR-463 decision D) packages an app, and `kama run` hands it the run (below). Both read the
+        // build's context from one file beside it (E3), the build's assets staged as one folder beside the artifact and
+        // empty when the build has none.
+        std::string packagerExe, packagerContext, packageOut;
+        if (!g_target.packager.empty() && (packagedApp || runMode)) {
+            if (const int src = buildPackager(selfExePath(argv[0]), dirName(outPath), packagerExe)) return src;
+            const std::string assets = dirName(linkDest) + "/assets";
+            std::string serr = "cannot create " + assets;
+            if (!makeDirs(assets) || !syncAssets(g_assetNames, g_assetFrom, assets, serr)) {
                 fprintf(stderr, "kama: %s\n", serr.c_str());
                 return 1;
             }
-            if (stepApp) {
-                // A fresh folder every time, so the step never finds yesterday's package and takes it for today's.
-                stepOut = dirName(linkDest) + "/" + outBase + ".package";
-                if (dirExists(stepOut)) runCmd(rmRfCmd(stepOut));
-                if (!makeDirs(stepOut)) { fprintf(stderr, "kama: cannot create %s\n", stepOut.c_str()); return 1; }
-                const int prc = runStep(stepExe, { "package", linkDest, stepOut }, release, stepAssets);
+            // The package is named for the artifact, `-o out/game` making `out/game.package` (through 0.9.1102 it took the
+            // project's name, so `-o out/game` packaged into `out/<name>.package`), and made fresh every time, so the
+            // packager never finds yesterday's package and takes it for today's.
+            if (packagedApp) {
+                std::string stem = linkDest, ext = stem.size() > 4 ? stem.substr(stem.size() - 4) : "";
+                for (char& c : ext) c = (char)tolower((unsigned char)c);
+                if (g_target.isWin32() && ext == ".exe") stem.resize(stem.size() - 4);
+                packageOut = stem + ".package";
+                if (dirExists(packageOut)) runCmd(rmRfCmd(packageOut));
+                if (!makeDirs(packageOut)) { fprintf(stderr, "kama: cannot create %s\n", packageOut.c_str()); return 1; }
+            }
+            packagerContext = dirName(packagerExe) + "/context.json";
+            if (!writePackagerContext(packagerContext, release, linkDest, packageOut, assets, outBase)) return 1;
+            if (packagedApp) {
+                const int prc = runPackager(packagerExe, "package", packagerContext);
                 if (prc != 0) {
-                    fprintf(stderr, "kama: the step '%s' failed (exit %d) packaging %s\n", g_target.step.c_str(), prc,
-                            linkDest.c_str());
+                    fprintf(stderr, "kama: the packager '%s' failed (exit %d) packaging %s\n", g_target.packager.c_str(),
+                            prc, linkDest.c_str());
                     return prc;
                 }
-                if (!runMode) outPath = stepOut;
+                if (!runMode) outPath = packageOut;
             }
         }
         // MACH-O DEBUG INFO: consolidate the debug map into a .dSYM, or a debug build cannot be debugged.
@@ -20688,13 +20877,9 @@ static int kamaMain(int argc, char** argv)
         // are forwarded (quoted) — inert until argv marshaling lands, but wired at the process boundary now.
         // The build is done, so the next kama building this project may go on while the program runs (KR-433).
         if (runMode) { genCleanup.now(); buildLock.release(); }
-        // A target with a step runs a program as its platform does (KR-463 decision D): the step is handed the package it
-        // made, or the program, with the program's arguments, and its status is the run's.
-        if (runMode && !stepExe.empty()) {
-            std::vector<std::string> sa = { "run", stepApp ? stepOut : linkDest, "--" };
-            sa.insert(sa.end(), progArgs.begin(), progArgs.end());
-            return runStep(stepExe, sa, release, stepAssets);
-        }
+        // A target with a packager starts a program as its platform does (KR-463 decision D): the packager is handed the
+        // context, which names the package it made or the program, with the program's arguments, and its status is the run's.
+        if (runMode && !packagerExe.empty()) return runPackager(packagerExe, "run", packagerContext, progArgs);
         if (runMode && androidApp) return runAndroidApp(adbCmd, deviceSdk, outPath, g_app.id, needsAppRunner);
         if (runMode && iosApp) return runIosApp(iosRun, outPath, outBase, g_app.id, progArgs);
         // A wasm build runs in a browser (KR-377): the runner serves the page, opens it, prints what the program prints

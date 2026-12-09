@@ -1,0 +1,9 @@
+{
+  "name": "platpackagerandroid",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/app.kama",
+  "source": "src",
+  "modules": { ".": { "visibility": "internal" } },
+  "select": { "TARGET": { "PHONE": { "triple": "aarch64-linux-android29", "packager": "packager", "default": true } } }
+}

@@ -1,0 +1,3 @@
+// KR-463 E3: a program sets only the inputs its platform's packager declares, and a misspelt one is refused when the
+// manifest is read, listing what the packager takes, rather than reaching the packager as a value it never reads.
+fn uint8 main() { return 0; }

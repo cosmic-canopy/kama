@@ -15,8 +15,8 @@
 #   2. A program built for `x86_64-xbox-msvc` under the partition runs. Its import libraries are desktop's, so it runs
 #      on this host: files, stat, paths and the temp directory work, and what the console lacks answers Unsupported.
 #      It runs inside its platform package's run hook (C++, on the MSVC ABI).
-#   3. The platform package's step packages the app, handed the console's triple, and `kama run` runs it through the
-#      package: the hooks and the step of a console port, proven on the console's own triple and ABI.
+#   3. The platform package's packager packages the app from the console's context and the game's `gameConfig`, and
+#      `kama run` runs it through the package: the hooks and the packager of a console port, on the console's triple and ABI.
 #
 # check-legs: native
 set -eu
@@ -60,19 +60,23 @@ fi
 
 # 2. A console program, run here. Its target is a platform package's, which it adopts (decision B): this stub names the
 #    partition, and desktop's import libraries so the program runs on this host. The stub is a console port's whole
-#    shape, so its hooks and its step are proven on the console's own triple and ABI, which check-platform-hooks (on the
-#    host's) cannot reach (E, ruled 2026-12-09):
+#    shape, so its hooks and its packager are proven on the console's own triple and ABI, which check-platform-hooks (on
+#    the host's) cannot reach (E, ruled 2026-12-09):
 #    - its `platformInclude` replaces the run seam in C++, as the GDK's glue must be (`XGameRuntimeInitialize` around the
 #      program), and the wrapper adds 40 to the program's status;
-#    - its `step` is a kama program built for the host: `package` records the program in the folder kama hands it, and
-#      `run` starts the packaged program and adds 100. The game is a kind `app`, which is what a step packages.
-mkdir -p "$tmp/p/src" "$tmp/plat/src" "$tmp/plat/platform" "$tmp/plat/c" "$tmp/plat/step/src"
+#    - its `packager` is a kama program built for the host, reading the build's context from the file kama hands it:
+#      `package` records the triple and the program in the package folder and copies in the `gameConfig` file it
+#      requires, as `makepkg` wants MicrosoftGame.config at the layout's root, and `run` starts the packaged program and
+#      adds 100. The game is a kind `app`, which is what a packager packages, and sets `gameConfig` in its kama.json.
+mkdir -p "$tmp/p/src" "$tmp/plat/src" "$tmp/plat/platform" "$tmp/plat/c" "$tmp/plat/packager/src"
 cat > "$tmp/plat/kama.json" <<'EOF'
 { "name": "plat", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } },
   "csources": ["c/run.cpp"],
   "select": { "TARGET": { "XBOX": { "triple": "x86_64-xbox-msvc", "cflags": ["-DWINAPI_FAMILY=WINAPI_FAMILY_GAMES"],
                                     "link": ["ws2_32", "iphlpapi", "bcrypt", "shell32", "advapi32"],
-                                    "platformInclude": "platform", "step": "step" } } } }
+                                    "platformInclude": "platform", "packager": "packager",
+                                    "packagerInputs": { "gameConfig": { "type": "file", "required": true,
+                                                                        "about": "the game's MicrosoftGame.config" } } } } } }
 EOF
 printf 'export { plat };\nfn int32 plat() { return 1; }\n' > "$tmp/plat/src/plat.kama"
 printf '#define KAMA_PLATFORM_RUN 1\n' > "$tmp/plat/platform/kama_platform.h"
@@ -81,41 +85,57 @@ extern "C" int kama_platform_run(int argc, char** argv, int (*program)(int, char
     return program(argc, argv) + 40;
 }
 EOF
-cat > "$tmp/plat/step/kama.json" <<'EOF'
-{ "name": "platstep", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+cat > "$tmp/plat/packager/kama.json" <<'EOF'
+{ "name": "platpackager", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
   "modules": { ".": { "visibility": "internal" } } }
 EOF
-cat > "$tmp/plat/step/src/main.kama" <<'EOF'
-import { core::env::args, core::env::envOr, std::process::Command, std::process::Process, std::process::ExitStatus,
-         std::io::IoError, std::fs::readText, std::fs::writeText };
+cat > "$tmp/plat/packager/src/main.kama" <<'EOF'
+import { core::env::args, std::process::Command, std::process::Process, std::process::ExitStatus, std::io::IoError,
+         std::fs::readText, std::fs::writeText, std::memory::Owned, std::serialization::text::json::JsonValue,
+         std::serialization::text::json::deserializeJsonBuffer };
 
+fn string member(const ref JsonValue v, string key) {
+    return match (v.get(key: key)) {
+        case Some(value: m): match (give m) { case String(value: s): give s; case _: "?"; };
+        case None: "-";
+    };
+}
 fn int64 codeOf(ExitStatus s) { return match (s) { case Exited(code: c): cast<int64>(c); case _: 50; }; }
 fn string arg(int32 at) { return match (args().get(at: at)) { case Some(value: v): give v; case None: ""; }; }
+fn bool put(string path, string text) {
+    return match (writeText(path: path, text: text)) { case Ok(value: n): true; case Err(error: e): false; };
+}
 
 fn uint8 main() {
     string verb = arg(at: 0);
-    string what = arg(at: 1);
+    string text = match (readText(path: arg(at: 1))) { case Ok(value: t): give t; case Err(error: e): { return 89; } };
+    Result<JsonValue, Owned<Error>> read = deserializeJsonBuffer::<JsonValue>(src: give text, strict: true);
+    JsonValue c = match (give read) { case Ok(value: v): give v; case Err(error: e): { return 88; } };
+    string pkg = member(v: c, key: "package");
     if (verb == "package") {
-        string out = arg(at: 2);
-        match (writeText(path: out + "/triple.txt", text: envOr(name: "KAMA_TRIPLE", dflt: "-"))) { case Ok(value: n): { } case Err(error: e): { return 90; } };
-        match (writeText(path: out + "/program.txt", text: what)) { case Ok(value: n): { } case Err(error: e): { return 91; } };
+        JsonValue inputs = match (c.get(key: "inputs")) { case Some(value: m): give m; case None: { return 87; } };
+        string config = match (readText(path: member(v: inputs, key: "gameConfig"))) { case Ok(value: t): give t; case Err(error: e): { return 86; } };
+        if (!put(path: pkg + "/MicrosoftGame.config", text: give config)) { return 85; }
+        if (!put(path: pkg + "/triple.txt", text: member(v: c, key: "triple"))) { return 90; }
+        if (!put(path: pkg + "/program.txt", text: member(v: c, key: "artifact"))) { return 91; }
         return 0;
     }
     if (verb != "run" || arg(at: 2) != "--") { return 92; }
-    string program = match (readText(path: what + "/program.txt")) { case Ok(value: t): give t; case Err(error: e): { return 93; } };
-    Command c = Command.make(program: give program);
-    Result<Process, IoError> sr = c.start();
+    string program = match (readText(path: pkg + "/program.txt")) { case Ok(value: t): give t; case Err(error: e): { return 93; } };
+    Command cmd = Command.make(program: give program);
+    Result<Process, IoError> sr = cmd.start();
     Process p = match (give sr) { case Ok(value: pr): { := give pr; } case Err(error: e): { return 95; } };
     Result<ExitStatus, IoError> wr = p.wait();
     return match (wr) { case Ok(value: s): cast<uint8>(codeOf(s: s) + 100); case Err(error: e): 96; };
 }
 EOF
+echo '<Game configVersion="1"/>' > "$tmp/p/MicrosoftGame.config"
 cat > "$tmp/p/kama.json" <<'EOF'
 { "name": "games", "version": "0.1.0", "kind": "app", "entry": "src/main.kama", "source": "src",
   "app": { "id": "com.example.games" },
   "modules": { ".": { "visibility": "internal" } },
   "dependencies": { "plat": { "path": "../plat" } },
-  "select": { "TARGET": { "XBOX": { "from": "plat" } } } }
+  "select": { "TARGET": { "XBOX": { "from": "plat", "packagerInputs": { "gameConfig": "MicrosoftGame.config" } } } } }
 EOF
 cat > "$tmp/p/src/main.kama" <<'EOF'
 // Each check returns its own status, so a failure names itself.
@@ -167,14 +187,16 @@ if [ "$rc" -ne 40 ]; then
     sed -n '1,5p' "$tmp/run.log" | sed 's/^/    /' >&2; exit 1
 fi
 
-# 3. The step packaged the app after the link, handed the console's triple, and `kama run` runs it through the package.
+# 3. The packager packaged the app after the link, from the console's context, and `kama run` runs it through the package.
 rec="$tmp/p/games.package/program.txt"
-[ -f "$rec" ] || { echo "check-win32-games: FAIL — the step did not package the app into games.package:" >&2; sed 's/^/    /' "$tmp/build.log" >&2; exit 1; }
+[ -f "$rec" ] || { echo "check-win32-games: FAIL — the packager did not package the app into games.package:" >&2; sed 's/^/    /' "$tmp/build.log" >&2; exit 1; }
 [ "$(tr -d '\r' < "$tmp/p/games.package/triple.txt")" = x86_64-xbox-msvc ] \
-    || { echo "check-win32-games: FAIL — the step was not handed the console's triple:" >&2; sed 's/^/    /' "$tmp/p/games.package/triple.txt" >&2; exit 1; }
+    || { echo "check-win32-games: FAIL — the packager's context does not name the console's triple:" >&2; sed 's/^/    /' "$tmp/p/games.package/triple.txt" >&2; exit 1; }
+[ "$(tr -d '\r' < "$tmp/p/games.package/MicrosoftGame.config")" = '<Game configVersion="1"/>' ] \
+    || { echo "check-win32-games: FAIL — the packager did not copy the game's gameConfig into the package" >&2; exit 1; }
 rc=0; "$KAMA" run --target XBOX "$tmp/p/kama.json" > "$tmp/krun.log" 2>&1 || rc=$?
 if [ "$rc" -ne 140 ]; then
-    echo "check-win32-games: FAIL — kama run exited $rc, where the step answers the program's 0 plus 40 plus 100:" >&2
+    echo "check-win32-games: FAIL — kama run exited $rc, where the packager answers the program's 0 plus 40 plus 100:" >&2
     sed -n '1,12p' "$tmp/krun.log" | sed 's/^/    /' >&2; exit 1
 fi
-echo "check-win32-games: OK (the runtime's headers under WINAPI_FAMILY_GAMES; an x86_64-xbox-msvc program ran its 16 checks inside the platform's run hook, and its step packaged it and ran it)"
+echo "check-win32-games: OK (the runtime's headers under WINAPI_FAMILY_GAMES; an x86_64-xbox-msvc program ran its 16 checks inside the platform's run hook, and its packager packaged it with its gameConfig and ran it)"

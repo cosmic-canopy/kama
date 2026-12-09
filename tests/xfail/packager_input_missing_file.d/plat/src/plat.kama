@@ -1,0 +1,2 @@
+export { plat };
+fn int32 plat() { return 1; }

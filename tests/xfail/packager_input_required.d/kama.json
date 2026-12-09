@@ -1,0 +1,10 @@
+{
+  "name": "packagerinputrequired",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/app.kama",
+  "source": "src",
+  "modules": { ".": { "visibility": "internal" } },
+  "dependencies": { "plat": { "path": "plat" } },
+  "select": { "TARGET": { "HOST": { "from": "plat", "packagerInputs": { "note": "x" } } } }
+}

@@ -11,14 +11,17 @@
 #     started when the program asked;
 #   - built without the adopted target, the same program answers its real path and its own status;
 #   - a `platformInclude` folder with no kama_platform.h is refused by name, in a package's adopted target.
-# A target's `step` (decision D) is the platform's packaging and run: a kama program in the package, built for the host.
-# The stub's records what it is handed (argv, and the build's context in the environment) and runs a program, answering
-# its status plus 100:
-#   - `kama check` builds and runs no step;
-#   - an app is packaged after the link, `package <artifact> <out>`, in a debug and a release build, with the build's
-#     assets staged in the folder it is handed;
-#   - `kama run` hands the step the package (`run <out> -- <args>`), or a plain program itself, and exits with its status;
-#   - a step that fails ends the build with its status, naming the step.
+# A target's `packager` (decision D) is the platform's packaging and run: a kama program in the package, built for the
+# host, handed the build's context in one file (E3). The stub's reads that file strictly, records it, copies the `file`
+# input it requires into the package, and runs a program, answering its status plus 100:
+#   - `kama check` builds and runs no packager;
+#   - an app is packaged after the link, `package <context>`, in a debug and a release build: the artifact, the package
+#     folder and the assets folder absolute, the app's id, label and version, the program's `packagerInputs`;
+#   - kama.local.json's input wins over kama.json's, and declaring one there is refused; an input the packager does not
+#     take is refused by `kama check`, listing what it takes;
+#   - `kama run` hands the packager `run <context> -- <args>`, the context naming the package, or a plain program with no
+#     app, and exits with its status;
+#   - a packager that fails ends the build with its status, naming the packager.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -108,59 +111,93 @@ if "$KAMA" build "$tmp/app/kama.json" --target NOHDR -o "$tmp/out/nohdr" > "$tmp
 fi
 grep -qF "holds no kama_platform.h" "$tmp/nohdr.log" || fail "the missing kama_platform.h was not named:" "$tmp/nohdr.log"
 
-# ---- The step (decision D), on the package's HOST beside its hooks, as a console port has both: a run then answers the
-# program's status, plus 40 for the hooks' run, plus 100 for the step's.
-mkdir -p "$tmp/plat/step/src" "$tmp/stepapp/src" "$tmp/stepapp/assets"
-sed 's|"HOST":  { "platformInclude": "platform" }|"HOST":  { "platformInclude": "platform", "step": "step" }|' \
-    "$tmp/plat/kama.json" > "$tmp/plat/kama.json.new" && mv "$tmp/plat/kama.json.new" "$tmp/plat/kama.json"
-cat > "$tmp/plat/step/kama.json" <<'EOF'
-{ "name": "platstep", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+# ---- The packager (decision D), on the package's HOST beside its hooks, as a console port has both: a run then answers
+# the program's status, plus 40 for the hooks' run, plus 100 for the packager's. It reads what kama hands it from the
+# context file (E3) strictly, so a key kama adds or drops fails the read, and copies the `file` input it requires.
+mkdir -p "$tmp/plat/packager/src" "$tmp/pkgapp/src" "$tmp/pkgapp/assets" "$tmp/pkgapp/meta"
+cat > "$tmp/plat/kama.json" <<'EOF'
+{ "name": "plat", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } },
+  "csources": ["c/path.c", "c/run.cpp"],
+  "select": { "TARGET": {
+    "HOST":  { "platformInclude": "platform", "packager": "packager", "packagerInputs": {
+      "note":   { "type": "string" },
+      "config": { "type": "file", "required": true, "about": "the program's packaging config" } } },
+    "NOHDR": { "platformInclude": "c" }
+  } } }
+EOF
+cat > "$tmp/plat/packager/kama.json" <<'EOF'
+{ "name": "platpackager", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
   "modules": { ".": { "visibility": "internal" } } }
 EOF
-cat > "$tmp/plat/step/src/main.kama" <<'EOF'
+cat > "$tmp/plat/packager/src/main.kama" <<'EOF'
 import { core::env::args, core::env::envOr, std::process::Command, std::process::Process, std::process::ExitStatus,
-         std::io::IoError, std::fs::readText, std::fs::writeText, std::fs::exists };
+         std::io::IoError, std::fs::readText, std::fs::writeText, std::memory::Owned,
+         std::serialization::text::json::JsonValue, std::serialization::text::json::deserializeJsonBuffer };
+
+// A member of the context, as text: "-" when there is no such member, "?" when it is not a string.
+fn string member(const ref JsonValue v, string key) {
+    return match (v.get(key: key)) {
+        case Some(value: m): match (give m) { case String(value: s): give s; case _: "?"; };
+        case None: "-";
+    };
+}
+fn JsonValue object(const ref JsonValue v, string key) {
+    return match (v.get(key: key)) { case Some(value: m): give m; case None: JsonValue::Null; };
+}
 
 fn int64 codeOf(ExitStatus s) { return match (s) { case Exited(code: c): cast<int64>(c); case _: 50; }; }
 fn string arg(int32 at) { return match (args().get(at: at)) { case Some(value: v): give v; case None: ""; }; }
-fn string context() {
-    return envOr(name: "KAMA_BUILD_TYPE", dflt: "-") + " " + envOr(name: "KAMA_TARGET", dflt: "-") + " "
-         + envOr(name: "KAMA_TRIPLE", dflt: "-") + " " + envOr(name: "KAMA_STEP_ASSETS", dflt: "-");
+fn bool put(string path, string text) {
+    return match (writeText(path: path, text: text)) { case Ok(value: n): true; case Err(error: e): false; };
 }
 
 fn uint8 main() {
     string verb = arg(at: 0);
-    string what = arg(at: 1);
+    string text = match (readText(path: arg(at: 1))) { case Ok(value: t): give t; case Err(error: e): { return 89; } };
+    Result<JsonValue, Owned<Error>> read = deserializeJsonBuffer::<JsonValue>(src: give text, strict: true);
+    JsonValue c = match (give read) { case Ok(value: v): give v; case Err(error: e): { return 88; } };
+    // The keys the context documents and no other: `app` for an app alone.
+    if (c.length() != (c.has(key: "app") ? 8 : 7)) { return 85; }
+    JsonValue app = object(v: c, key: "app");
+    JsonValue inputs = object(v: c, key: "inputs");
+    string pkg = member(v: c, key: "package");
+    string artifact = member(v: c, key: "artifact");
+    string context = member(v: c, key: "buildType") + " " + member(v: c, key: "target") + " " + member(v: c, key: "triple")
+                   + " " + member(v: c, key: "assets") + "\napp " + member(v: app, key: "id") + " "
+                   + member(v: app, key: "label") + " " + member(v: app, key: "version") + "\ninputs "
+                   + member(v: inputs, key: "note") + " " + member(v: inputs, key: "config") + "\n";
     if (verb == "package") {
-        if (envOr(name: "PLAT_STEP_FAIL", dflt: "") == "1") { return 3; }
-        string out = arg(at: 2);
-        match (writeText(path: out + "/record.txt", text: "package " + what + " " + out + "\n" + context() + "\n")) {
-            case Ok(value: n): { } case Err(error: e): { return 90; } };
-        match (writeText(path: out + "/program.txt", text: what)) { case Ok(value: n): { } case Err(error: e): { return 91; } };
+        if (envOr(name: "PLAT_PACKAGER_FAIL", dflt: "") == "1") { return 3; }
+        if (!put(path: pkg + "/record.txt", text: "package " + artifact + " " + pkg + "\n" + context)) { return 90; }
+        if (!put(path: pkg + "/program.txt", text: copy artifact)) { return 91; }
+        string config = match (readText(path: member(v: inputs, key: "config"))) { case Ok(value: t): give t; case Err(error: e): { return 87; } };
+        if (!put(path: pkg + "/config.txt", text: give config)) { return 86; }
         return 0;
     }
     if (verb != "run" || arg(at: 2) != "--") { return 92; }
     // A package names its program; a plain program is handed over itself.
-    string program = copy what;
-    if (exists(path: what + "/program.txt")) {
-        program = match (readText(path: what + "/program.txt")) { case Ok(value: t): give t; case Err(error: e): ""; };
+    string what = pkg == "" ? copy artifact : copy pkg;
+    string program = copy artifact;
+    if (pkg != "") {
+        program = match (readText(path: pkg + "/program.txt")) { case Ok(value: t): give t; case Err(error: e): ""; };
     }
-    Command c = Command.make(program: give program);
+    Command cmd = Command.make(program: give program);
     string rest = "";
     for (int32 k = 3; k < args().count(); k++) {
         string a = arg(at: k);
         rest = rest + " " + a;
-        c.arg(a: give a);
+        cmd.arg(a: give a);
     }
-    match (writeText(path: envOr(name: "PLAT_STEP_LOG", dflt: "step.log"), text: "run " + what + " --" + rest + "\n"
-                     + context() + "\n")) { case Ok(value: n): { } case Err(error: e): { return 93; } };
-    Result<Process, IoError> sr = c.start();
+    if (!put(path: envOr(name: "PLAT_PACKAGER_LOG", dflt: "packager.log"), text: "run " + what + " --" + rest + "\n" + context)) {
+        return 93;
+    }
+    Result<Process, IoError> sr = cmd.start();
     Process p = match (give sr) { case Ok(value: pr): { := give pr; } case Err(error: e): { return 94; } };
     Result<ExitStatus, IoError> wr = p.wait();
     return match (wr) { case Ok(value: s): cast<uint8>(codeOf(s: s) + 100); case Err(error: e): 95; };
 }
 EOF
-cat > "$tmp/stepapp/src/main.kama" <<'EOF'
+cat > "$tmp/pkgapp/src/main.kama" <<'EOF'
 import { core::env::args, core::println };
 
 fn uint8 main() {
@@ -168,79 +205,110 @@ fn uint8 main() {
     return 3;
 }
 EOF
-echo here > "$tmp/stepapp/assets/a.txt"
-stepapp() {   # stepapp <kind>
-    id=; [ "$1" = app ] && id='"app": { "id": "com.example.stepapp" },'
-    cat > "$tmp/stepapp/kama.json" <<EOF
-{ "name": "stepapp", "version": "0.1.0", "kind": "$1", "entry": "src/main.kama", "source": "src", "assets": "assets", $id
+echo here > "$tmp/pkgapp/assets/a.txt"
+echo cfg > "$tmp/pkgapp/meta/pack.cfg"
+pkgapp() {   # pkgapp <kind> [the adopting entry's packagerInputs]
+    inputs=${2:-'"config": "meta/pack.cfg"'}
+    id=; [ "$1" = app ] && id='"app": { "id": "com.example.pkgapp" },'
+    cat > "$tmp/pkgapp/kama.json" <<EOF
+{ "name": "pkgapp", "version": "0.1.0", "kind": "$1", "entry": "src/main.kama", "source": "src", "assets": "assets", $id
   "modules": { ".": { "visibility": "internal" } },
   "dependencies": { "plat": { "path": "../plat" } },
-  "select": { "TARGET": { "HOST": { "from": "plat" } } } }
+  "select": { "TARGET": { "HOST": { "from": "plat", "packagerInputs": { $inputs } } } } }
 EOF
 }
-stepapp app
-"$KAMA" pkg install "$tmp/stepapp/kama.json" > "$tmp/install2.log" 2>&1 || fail "the stub package did not install:" "$tmp/install2.log"
-export PLAT_STEP_LOG="$tmp/step.log"
+pkgapp app
+"$KAMA" pkg install "$tmp/pkgapp/kama.json" > "$tmp/install2.log" 2>&1 || fail "the stub package did not install:" "$tmp/install2.log"
+export PLAT_PACKAGER_LOG="$tmp/packager.log"
 
-# `kama check` builds no step and runs none.
-"$KAMA" check "$tmp/stepapp/kama.json" --target HOST > "$tmp/scheck.log" 2>&1 || fail "kama check of the step's target failed:" "$tmp/scheck.log"
-[ ! -e "$tmp/stepapp/out" ] && [ ! -e "$tmp/step.log" ] || fail "kama check built or ran the step"
+# `kama check` builds no packager and runs none.
+"$KAMA" check "$tmp/pkgapp/kama.json" --target HOST > "$tmp/scheck.log" 2>&1 || fail "kama check of the packager's target failed:" "$tmp/scheck.log"
+[ ! -e "$tmp/pkgapp/out" ] && [ ! -e "$tmp/packager.log" ] || fail "kama check built or ran the packager"
 
-# An app is packaged by the step after the link, in a folder kama hands it, with the build's context and assets.
+# An app is packaged by the packager after the link, in a folder kama makes, with the build's context and assets.
 # line <n> <file> — the file's n-th line, CR-free
 line() { sed -n "${1}p" "$2" | tr -d '\r'; }
+absolute() { case "$1" in /*|?:/*) return 0 ;; *) return 1 ;; esac; }
 for type in debug release; do
     flag=; [ "$type" = release ] && flag=--release
-    "$KAMA" build "$tmp/stepapp/kama.json" --target HOST $flag -o "$tmp/sout/stepapp" > "$tmp/sbuild.log" 2>&1 \
-        || fail "the app on a target with a step did not build ($type):" "$tmp/sbuild.log"
-    rec="$tmp/sout/stepapp.package/record.txt"
-    [ -f "$rec" ] || fail "the step did not package the $type app into stepapp.package:" "$tmp/sbuild.log"
-    case "$(line 1 "$rec")" in
-        "package "*stepapp*" "*stepapp.package) ;;
-        *) fail "the step was not handed \`package <artifact> <out>\`:" "$rec" ;;
-    esac
+    "$KAMA" build "$tmp/pkgapp/kama.json" --target HOST $flag -o "$tmp/sout/pkgapp" > "$tmp/sbuild.log" 2>&1 \
+        || fail "the app on a target with a packager did not build ($type):" "$tmp/sbuild.log"
+    rec="$tmp/sout/pkgapp.package/record.txt"
+    [ -f "$rec" ] || fail "the packager did not package the $type app into pkgapp.package:" "$tmp/sbuild.log"
+    [ -f "$tmp/sout/.kama-packager/context.json" ] || fail "kama wrote no context file beside the packager"
+    set -- $(line 1 "$rec")
+    [ "$1" = package ] && absolute "$2" && absolute "$3" || fail "the context's artifact and package are not absolute:" "$rec"
+    case "$2 $3" in *pkgapp*" "*pkgapp.package) ;; *) fail "the context does not name the artifact and its package:" "$rec" ;; esac
     set -- $(line 2 "$rec")
-    [ "$1" = "$type" ] && [ "$2" = HOST ] && [ "$3" != - ] || fail "the step's context is not the $type build of HOST:" "$rec"
-    case "$4" in */assets) ;; *) fail "the step was not handed the assets folder:" "$rec" ;; esac
-    [ "$(tr -d '\r' < "$tmp/sout/assets/a.txt")" = here ] || fail "the app's asset is not in the folder the step is handed"
-    grep -qF "stepapp.package" "$tmp/sbuild.log" || fail "the build did not name the package as what it built:" "$tmp/sbuild.log"
-    # A step is a package's code running on this machine: the first build into an output folder names it and its
-    # package (the debug build here), and a later one, the step already built there, stays quiet.
+    [ "$1" = "$type" ] && [ "$2" = HOST ] && [ -n "$3" ] || fail "the context is not the $type build of HOST:" "$rec"
+    case "$4" in */assets) ;; *) fail "the context does not name the assets folder:" "$rec" ;; esac
+    [ "$(line 3 "$rec")" = "app com.example.pkgapp pkgapp 0.1.0" ] || fail "the context's app is not the program's id, name and version:" "$rec"
+    set -- $(line 4 "$rec")
+    [ "$2" = - ] && absolute "$3" || fail "the context's inputs are not the unset note and an absolute config:" "$rec"
+    case "$3" in */meta/pack.cfg) ;; *) fail "the config input is not the program's meta/pack.cfg:" "$rec" ;; esac
+    [ "$(tr -d '\r' < "$tmp/sout/pkgapp.package/config.txt")" = cfg ] || fail "the packager did not copy the config input"
+    [ "$(tr -d '\r' < "$tmp/sout/assets/a.txt")" = here ] || fail "the app's asset is not in the folder the context names"
+    grep -qF "pkgapp.package" "$tmp/sbuild.log" || fail "the build did not name the package as what it built:" "$tmp/sbuild.log"
+    # A packager is a package's code running on this machine: the first build into an output folder names it and its
+    # package (the debug build here), and a later one, the packager already built there, stays quiet.
     if [ "$type" = debug ]; then
-        grep -qF "built plat's step for the target \`HOST\`" "$tmp/sbuild.log" \
-            || fail "the first build of the step did not name it and its package:" "$tmp/sbuild.log"
-    elif grep -qF "s step for the target" "$tmp/sbuild.log"; then
-        fail "a build with the step already built named it again:" "$tmp/sbuild.log"
+        grep -qF "built plat's packager for the target \`HOST\`" "$tmp/sbuild.log" \
+            || fail "the first build of the packager did not name it and its package:" "$tmp/sbuild.log"
+    elif grep -qF "s packager for the target" "$tmp/sbuild.log"; then
+        fail "a build with the packager already built named it again:" "$tmp/sbuild.log"
     fi
 done
 
-# `kama run` hands the step the package it made, with the program's arguments, and exits with the step's status.
-st=0; "$KAMA" run "$tmp/stepapp/kama.json" --target HOST -- seven > "$tmp/srun.out" 2> "$tmp/srun.err" || st=$?
-[ "$st" = 143 ] || fail "kama run exited $st, where the step answers the program's 3 plus 40 plus 100:" "$tmp/srun.err"
+# A machine's own value goes in kama.local.json and wins per input; it declares none. The package is named for the
+# artifact `-o` names, not the project (through 0.9.1102 this build packaged into `pkgapp.package`).
+echo '{ "select": { "TARGET": { "HOST": { "packagerInputs": { "note": "mine" } } } } }' > "$tmp/pkgapp/kama.local.json"
+"$KAMA" build "$tmp/pkgapp/kama.json" --target HOST -o "$tmp/lout/renamed" > "$tmp/lbuild.log" 2>&1 \
+    || fail "the app with kama.local.json's packager input did not build:" "$tmp/lbuild.log"
+[ -f "$tmp/lout/renamed.package/record.txt" ] && [ ! -e "$tmp/lout/pkgapp.package" ] \
+    || fail "the package was not named for the artifact -o names (renamed.package):" "$tmp/lbuild.log"
+set -- $(line 4 "$tmp/lout/renamed.package/record.txt")
+[ "$2" = mine ] && case "$3" in */meta/pack.cfg) true ;; *) false ;; esac \
+    || fail "kama.local.json's note did not win beside kama.json's config:" "$tmp/lout/renamed.package/record.txt"
+echo '{ "select": { "TARGET": { "HOST": { "packagerInputs": { "note": { "type": "string" } } } } } }' > "$tmp/pkgapp/kama.local.json"
+if "$KAMA" check "$tmp/pkgapp/kama.json" --target HOST > "$tmp/ldecl.log" 2>&1; then fail "kama.local.json declared a packager input:" "$tmp/ldecl.log"; fi
+grep -qF "kama.local.json sets a target's packager inputs" "$tmp/ldecl.log" || fail "a declaration in kama.local.json was not refused by name:" "$tmp/ldecl.log"
+rm -f "$tmp/pkgapp/kama.local.json"
+
+# `kama check` refuses an input the packager does not take, listing what it takes, as a build and the editor do.
+pkgapp app '"config": "meta/pack.cfg", "nite": "x"'
+if "$KAMA" check "$tmp/pkgapp/kama.json" --target HOST > "$tmp/unknown.log" 2>&1; then fail "kama check took an input the packager does not take:" "$tmp/unknown.log"; fi
+grep -qF "which \`plat\`'s packager does not take — it takes \`config\` (file, required): the program's packaging config; \`note\` (string)" "$tmp/unknown.log" \
+    || fail "the unknown input's refusal did not list what the packager takes:" "$tmp/unknown.log"
+
+# `kama run` hands the packager the package it made, with the program's arguments, and exits with its status.
+pkgapp app
+st=0; "$KAMA" run "$tmp/pkgapp/kama.json" --target HOST -- seven > "$tmp/srun.out" 2> "$tmp/srun.err" || st=$?
+[ "$st" = 143 ] || fail "kama run exited $st, where the packager answers the program's 3 plus 40 plus 100:" "$tmp/srun.err"
 grep -qx "seven" "$tmp/srun.out" || [ "$(tr -d '\r' < "$tmp/srun.out")" = seven ] \
     || fail "the program did not print the argument kama run was given:" "$tmp/srun.out"
-case "$(line 1 "$tmp/step.log")" in
-    "run "*stepapp.package" -- seven") ;;
-    *) fail "kama run did not hand the step \`run <package> -- <args>\`:" "$tmp/step.log" ;;
+case "$(line 1 "$tmp/packager.log")" in
+    "run "*pkgapp.package" -- seven") ;;
+    *) fail "kama run did not hand the packager \`run <context> -- <args>\` naming the package:" "$tmp/packager.log" ;;
 esac
 
-# A plain program is not packaged, and `kama run` hands the step the program itself.
-stepapp executable
-rm -f "$tmp/step.log"
-"$KAMA" build "$tmp/stepapp/kama.json" --target HOST -o "$tmp/pout/stepapp" > "$tmp/pbuild.log" 2>&1 \
-    || fail "the program on a target with a step did not build:" "$tmp/pbuild.log"
-[ ! -e "$tmp/pout/stepapp.package" ] && [ ! -e "$tmp/step.log" ] || fail "a plain program was packaged"
-st=0; "$KAMA" run "$tmp/stepapp/kama.json" --target HOST -- eight > "$tmp/prun.out" 2> "$tmp/prun.err" || st=$?
-[ "$st" = 143 ] || fail "kama run of a plain program exited $st, not the step's 143:" "$tmp/prun.err"
-case "$(line 1 "$tmp/step.log")" in
-    "run "*stepapp*" -- eight") case "$(line 1 "$tmp/step.log")" in *.package*) fail "a plain program's run was handed a package:" "$tmp/step.log" ;; esac ;;
-    *) fail "kama run did not hand the step \`run <program> -- <args>\`:" "$tmp/step.log" ;;
+# A plain program is not packaged, and `kama run` hands the packager the program itself, with no app in the context.
+pkgapp executable
+rm -f "$tmp/packager.log"
+"$KAMA" build "$tmp/pkgapp/kama.json" --target HOST -o "$tmp/pout/pkgapp" > "$tmp/pbuild.log" 2>&1 \
+    || fail "the program on a target with a packager did not build:" "$tmp/pbuild.log"
+[ ! -e "$tmp/pout/pkgapp.package" ] && [ ! -e "$tmp/packager.log" ] || fail "a plain program was packaged"
+st=0; "$KAMA" run "$tmp/pkgapp/kama.json" --target HOST -- eight > "$tmp/prun.out" 2> "$tmp/prun.err" || st=$?
+[ "$st" = 143 ] || fail "kama run of a plain program exited $st, not the packager's 143:" "$tmp/prun.err"
+case "$(line 1 "$tmp/packager.log")" in
+    "run "*pkgapp*" -- eight") case "$(line 1 "$tmp/packager.log")" in *.package*) fail "a plain program's run was handed a package:" "$tmp/packager.log" ;; esac ;;
+    *) fail "kama run did not hand the packager \`run <context> -- <args>\` naming the program:" "$tmp/packager.log" ;;
 esac
+[ "$(line 3 "$tmp/packager.log")" = "app - - -" ] || fail "a plain program's context carries an app:" "$tmp/packager.log"
 
-# A step that fails ends the build with its status, naming the step.
-stepapp app
-st=0; PLAT_STEP_FAIL=1 "$KAMA" build "$tmp/stepapp/kama.json" --target HOST -o "$tmp/fout/stepapp" > "$tmp/fbuild.log" 2>&1 || st=$?
-[ "$st" = 3 ] || fail "a step failing with 3 ended the build with $st:" "$tmp/fbuild.log"
-grep -qF "failed (exit 3) packaging" "$tmp/fbuild.log" || fail "the failing step was not named:" "$tmp/fbuild.log"
+# A packager that fails ends the build with its status, naming the packager.
+pkgapp app
+st=0; PLAT_PACKAGER_FAIL=1 "$KAMA" build "$tmp/pkgapp/kama.json" --target HOST -o "$tmp/fout/pkgapp" > "$tmp/fbuild.log" 2>&1 || st=$?
+[ "$st" = 3 ] || fail "a packager failing with 3 ended the build with $st:" "$tmp/fbuild.log"
+grep -qF "failed (exit 3) packaging" "$tmp/fbuild.log" || fail "the failing packager was not named:" "$tmp/fbuild.log"
 
-echo "check-platform-hooks: OK (a package's run wraps the program and its status, its programPath answers, kama's own arms without it; a folder with no kama_platform.h refused; a step packages an app and runs it or a program, never on check, its failure the build's)"
+echo "check-platform-hooks: OK (a package's run wraps the program and its status, its programPath answers, kama's own arms without it; a folder with no kama_platform.h refused; a packager packages an app from its context file and runs it or a program, never on check, its failure the build's; its inputs set in kama.json, kama.local.json's winning, an unknown one refused listing what it takes)"

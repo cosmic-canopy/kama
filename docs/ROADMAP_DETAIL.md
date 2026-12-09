@@ -5091,7 +5091,8 @@ with `package` and `run`), three choices inside it ruled 2026-12-08 as recommend
   console port has both: `kama check` builds and runs none, an app is packaged with the build's context and assets in a
   debug and a release build, `kama run` hands the step the package or a plain program with its arguments and exits with
   the step's status (the program's 3, plus 40 for the hooks' run, plus 100 for the step's), and a failing step ends the
-  build with its status, naming it. Plus `tests/xfail/platform_step_no_manifest` and `platform_step_kama_packaged`.
+  build with its status, naming it.
+  Plus `tests/xfail/platform_step_no_manifest` and `platform_step_kama_packaged` (`platform_packager_…` since `0.9.1103`).
 
 **E's build map (prepared 2026-12-08, read at `14b165a9`), for rulings.** The ruled E is "an in-tree stub platform
 package, a `vendor/` path dependency in a `tests/*.d` fixture plus a guard, proves A–D on every CI leg". Measured, the
@@ -5206,46 +5207,59 @@ hid the convention outside kama.json, and (c) could not be checked. So D's four 
 `KAMA_TARGET`, `KAMA_TRIPLE`, `KAMA_STEP_ASSETS`) retire into the same file, one channel for everything a step reads.
 D shipped in `0.9.1096`, and only kama's own guards use it. Decision 4: deferred, as recommended.
 
-**E3's build map (2026-12-09, read at `0.9.1101`), for rulings.** Sizes M. The code sites, all in `kama.driver.cpp`:
-- *Parsing.* The target-entry parser (the `step`/`platformInclude` arms, ~5260) gains `settings`. An adopting entry
-  takes `from`, `default` and now `settings` (the B ruling's closed list, ~5296). On a declaring entry each setting is
-  an object; on an adopting entry each is a value.
+**E3's build map (2026-12-09, read at `0.9.1101`), ruled as recommended 2026-12-09, with the names the maintainer
+chose.** Sizes M. The code sites, all in `kama.driver.cpp`:
+- *Parsing.* The target-entry parser (the `step`/`platformInclude` arms, ~5260) gains `packagerInputs`. An adopting
+  entry takes `from`, `default` and now `packagerInputs` (the B ruling's closed list, ~5296). On a declaring entry
+  each input is an object; on an adopting entry each is a value.
 - *Checking.* `adoptTargets` (~7850) already reads the package's entry for every adopting target at every manifest
-  load, so the check lands there and runs for `check`, `build`, `run` and the editor alike. Each setting the program
-  sets must be one the package declares, and of its type. Each required one must be set. A `file` or `folder` must exist,
-  resolved against the program's kama.json with `validRelPath`'s rules, as `assets` is.
+  load, so the check lands there and runs for `check`, `build`, `run` and the editor alike. Each input the program
+  sets must be one the package declares, and of its type. Each required one must be set. A `file` or `folder` must
+  exist, resolved against the program's kama.json with `validRelPath`'s rules, as `assets` is.
 - *Handing over.* `runStep` (~13113) writes the context file and stops setting the environment. `buildStep` is
   unchanged.
-- *Proof.* check-platform-hooks' stub step reads the file instead of the environment, and gains the refusals.
-  check-win32-games' stub declares a required `gameConfig` file and its step copies it into the package. New xfails
-  cover an unknown setting, a missing required one and a missing file. docs/targets.md's step section is rewritten
+- *Proof.* check-platform-hooks' stub packager reads the file instead of the environment, and gains the refusals.
+  check-win32-games' stub declares a required `gameConfig` file and its packager copies it into the package. New
+  xfails cover an unknown input, a missing required one and a missing file. docs/targets.md's section is rewritten
   around the file.
 
-*Decisions:*
-1. **Spelling.** One key, `settings`, declared where the target is declared and set where it is adopted. Declaring:
-   `"settings": { "gameConfig": { "type": "file", "required": true, "about": "the game's MicrosoftGame.config" } }`.
-   Setting: `"settings": { "gameConfig": "gdk/MicrosoftGame.config" }`. **Recommended:** one concept, one name, as a
-   Bazel attribute is declared by the rule and set by name in the target. The alternative is two names, GitHub Actions'
-   `inputs` and `with`.
+*Decisions, all ruled 2026-12-09:*
+1. **Spelling: D's `step` becomes `packager`, and what it takes is `packagerInputs`.** The maintainer found `step`
+   said nothing of what the folder holds, and rejected `settings` and `stepInputs` as unclear: what is set is the
+   input to one program, the platform's packager, which packages a build and starts it. One key, declared where the
+   target is declared and set where it is adopted. Declaring: `"packagerInputs": { "gameConfig": { "type": "file",
+   "required": true, "about": "the program's MicrosoftGame.config" } }`. Setting: `"packagerInputs": { "gameConfig":
+   "gdk/MicrosoftGame.config" }`. One concept, one name, as a Bazel attribute is declared by the rule and set by name
+   in the target. D shipped in `0.9.1096` and only kama's own guards use it, so the rename breaks no project.
 2. **Types: `file`, `folder` and `string`**, plus `required` (default false) and `about`, a line kama prints when it
-   refuses. No default values, since a step decides what an unset setting means. Paths may not leave the program's
-   folder, by the rule `assets` keeps. **Recommended.** Numbers and booleans wait until a platform needs one.
-3. **Discoverable.** A refusal lists every setting the target declares, each with its type, whether it is required,
-   and its `about`. The package's kama.json is the reference. **Recommended.** A `kama query` listing waits for a
-   consumer.
-4. **The file and the command line.** kama writes `<out dir>/.kama-step/context.json` and runs
-   `<step> package <context.json>` after an app's link, or `<step> run <context.json> -- <args…>` for `kama run`.
-   The file holds:
+   refuses. No default values, since a packager decides what an unset input means. Paths may not leave the program's
+   folder, by the rule `assets` keeps. Numbers and booleans wait until a platform needs one.
+3. **Discoverable.** A refusal lists every input the target declares, each with its type, whether it is required,
+   and its `about`. The package's kama.json is the reference. A `kama query` listing waits for a consumer.
+4. **The file and the command line.** kama writes `<out dir>/.kama-packager/context.json` and runs
+   `<packager> package <context.json>` after an app's link, or `<packager> run <context.json> -- <args…>` for
+   `kama run`. The file holds:
    - `buildType`, `target`, `triple`;
    - `artifact` (the program kama built), `package` (the folder to package into, or the one it made), `assets`;
    - `app` (`id`, `label`, `version`), for a kind `app` only;
-   - `settings`: each set setting by name, a path made absolute.
-   **Recommended:** everything but the program's own arguments in one place. It is JSON, which std reads
-   (`JsonValue`, or a derived `Deserializable`). KR-338's generate step, ruled to be the same mechanism, takes its
-   context the same way.
-5. **A program's own declared target.** A program that declares its own step has no one to set settings for it, so
-   `settings` on its own declaring entry is refused. Its step is its own code. **Recommended**, until a consumer needs
-   it.
+   - `inputs`: each set input by name, a path made absolute.
+   Everything but the program's own arguments in one place. It is JSON, which std reads (`JsonValue`, or a derived
+   `Deserializable`). KR-338's generate step, ruled to be the same mechanism, takes its context the same way.
+5. **A program's own declared target.** A program that declares its own packager has no one to set inputs for it,
+   so `packagerInputs` values on its own declaring entry are refused. Its packager is its own code.
+6. **Overrides.** A machine's own value goes in kama.local.json, on the target's entry there, and wins per
+   input. No command-line flag sets one: a build reads its setup from the manifest and its local sibling, as every
+   other project setting is read.
+
+**E3 built in `0.9.1103`**, as mapped. A local value lands on the target's entry with no `from`, since kama.local.json
+merges field by field over the adopted target. One defect D shipped is fixed with it: the package folder took the
+project's name, so `-o out/game` packaged into `out/<name>.package`, and it is now named for the artifact. The proof:
+- check-platform-hooks reads the context strictly through `JsonValue`: its seven keys, and `app` for an app alone. It
+  sets inputs in kama.json and in kama.local.json, refuses a declaration there, and has `kama check` refuse an unknown
+  input.
+- check-win32-games' `XBOX` packager requires `gameConfig` and copies it into the package.
+- xfails `packager_input_unknown`, `packager_input_required`, `packager_input_missing_file` and
+  `packager_input_own_target`.
 
 <a id="s5-stack-bound"></a>
 
@@ -8759,9 +8773,9 @@ output works today, but it leaves a generator's users to remember to run it and 
 build step is how the languages kama measures itself against answer it. Wanted by the owner as a general-purpose tool.
 
 **Half of the mechanism exists since `0.9.1096`** (KR-463 decision D, ruled to be one mechanism with this): a target's
-`step` names a kama project that kama builds for the host in a kama of its own (`buildStep`) and runs with a verb on argv
-and the build's context in the environment (`runStep`). The generate step would add a verb, its declared inputs and
-output module, and a trigger before analysis.
+`packager` (its `step` until `0.9.1103`) names a kama project that kama builds for the host in a kama of its own
+(`buildPackager`) and runs with a verb on argv and the build's context in one file (`runPackager`, E3). The generate
+step would add a verb, its declared inputs and output module, and a trigger before analysis.
 
 **The trust decision goes with this row (2026-12-09).** A step is the one place a dependency's code runs outside the
 program, on the building machine and unsandboxed (docs/packages.md *A package's code at build time*). Today an adopted

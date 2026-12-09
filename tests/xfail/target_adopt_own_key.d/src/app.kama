@@ -1,4 +1,5 @@
-// KR-463 decision B: an adopted target is the package's whole, so the adopting entry says `from` and `default` alone.
+// KR-463 decision B: an adopted target is the package's whole, so the adopting entry says `from`, `default` and
+// `packagerInputs` (E3) alone.
 // A flag of the program's own beside `from` would read as part of the platform's target; a machine's change goes in
 // kama.local.json, which merges over the adopted target field by field.
 fn uint8 main() { return 0; }

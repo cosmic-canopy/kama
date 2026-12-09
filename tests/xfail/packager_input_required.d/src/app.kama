@@ -1,0 +1,3 @@
+// KR-463 E3: an input the platform's packager declares `required` must be set by the program that adopts the target;
+// one left out is refused when the manifest is read, naming it and what it is for.
+fn uint8 main() { return 0; }

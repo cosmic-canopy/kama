@@ -1,0 +1,4 @@
+{ "name": "plat", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } },
+  "select": { "TARGET": { "HOST": { "packager": "packager", "packagerInputs": {
+    "note":   { "type": "string" },
+    "config": { "type": "file", "required": true, "about": "the program's packaging config" } } } } } }
