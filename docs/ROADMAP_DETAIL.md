@@ -5134,6 +5134,19 @@ fixture half cannot do that:
 4. **A CI proof of the real package** through the GDK's NuGet packages (no install, "BWOI"). **Deferred** until the
    package exists: it is proven on this box first, where the GDK is installed.
 
+**Ruled 2026-12-09: decisions 1 and 2.** (1) As recommended: the proof is check-win32-games' stub `XBOX` target,
+which gains a `platformInclude` and a `step`, so the console's triple is built, packaged and run through every hook
+on the MSVC ABI wherever Visual Studio is found. This is how Rust, Zig and Go prove a target CI cannot run natively:
+they cross-build the target's own triple and run it where the ABI allows. (2) The package is **`@kama/gdk-windows`**,
+in `cosmic-canopy/kama-gdk-windows`. The maintainer asked that the PC and console kits never be confused, so the name
+follows Microsoft's own split. The public PC half is NuGet `Microsoft.GDK.Windows` (on `Microsoft.GDK.Core`; it was
+`Microsoft.GDK.PC` through 2410) and installs under `<edition>\windows\`. The console half is the GDKX, the NDA-only
+Xbox extensions under `<edition>\xbox\`. A private console package, when there is one, is `@kama/gdk-xbox`. Either
+is a **platform package**, not bindings. It holds the target a game adopts, the run hook (`XGameRuntimeInitialize`
+and `XGameRuntimeUninitialize` around `main`) and the step (`makepkg`, then the launch). The GDK's APIs a game calls
+(Direct3D 12, GameInput, audio, users, saves, achievements, the store) are the engine's, by the line ruled
+2026-12-03 above. Creating the repository is the maintainer's. Decisions 3 and 4 are still open.
+
 <a id="s5-stack-bound"></a>
 
 ### A computed stack bound per entry point (KR-336)

@@ -14,6 +14,9 @@
 #      A new Win32 call outside the partition fails here, naming the function.
 #   2. A program built for `x86_64-xbox-msvc` under the partition runs. Its import libraries are desktop's, so it runs
 #      on this host: files, stat, paths and the temp directory work, and what the console lacks answers Unsupported.
+#      It runs inside its platform package's run hook (C++, on the MSVC ABI).
+#   3. The platform package's step packages the app, handed the console's triple, and `kama run` runs it through the
+#      package: the hooks and the step of a console port, proven on the console's own triple and ABI.
 #
 # check-legs: native
 set -eu
@@ -56,16 +59,60 @@ if ! clang --target=x86_64-windows-msvc -Xmicrosoft-visualc-tools-root "$(cygpat
 fi
 
 # 2. A console program, run here. Its target is a platform package's, which it adopts (decision B): this stub names the
-#    partition, and desktop's import libraries so the program runs on this host.
-mkdir -p "$tmp/p/src" "$tmp/plat/src"
+#    partition, and desktop's import libraries so the program runs on this host. The stub is a console port's whole
+#    shape, so its hooks and its step are proven on the console's own triple and ABI, which check-platform-hooks (on the
+#    host's) cannot reach (E, ruled 2026-12-09):
+#    - its `platformInclude` replaces the run seam in C++, as the GDK's glue must be (`XGameRuntimeInitialize` around the
+#      program), and the wrapper adds 40 to the program's status;
+#    - its `step` is a kama program built for the host: `package` records the program in the folder kama hands it, and
+#      `run` starts the packaged program and adds 100. The game is a kind `app`, which is what a step packages.
+mkdir -p "$tmp/p/src" "$tmp/plat/src" "$tmp/plat/platform" "$tmp/plat/c" "$tmp/plat/step/src"
 cat > "$tmp/plat/kama.json" <<'EOF'
 { "name": "plat", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } },
+  "csources": ["c/run.cpp"],
   "select": { "TARGET": { "XBOX": { "triple": "x86_64-xbox-msvc", "cflags": ["-DWINAPI_FAMILY=WINAPI_FAMILY_GAMES"],
-                                    "link": ["ws2_32", "iphlpapi", "bcrypt", "shell32", "advapi32"] } } } }
+                                    "link": ["ws2_32", "iphlpapi", "bcrypt", "shell32", "advapi32"],
+                                    "platformInclude": "platform", "step": "step" } } } }
 EOF
 printf 'export { plat };\nfn int32 plat() { return 1; }\n' > "$tmp/plat/src/plat.kama"
+printf '#define KAMA_PLATFORM_RUN 1\n' > "$tmp/plat/platform/kama_platform.h"
+cat > "$tmp/plat/c/run.cpp" <<'EOF'
+extern "C" int kama_platform_run(int argc, char** argv, int (*program)(int, char**)) {
+    return program(argc, argv) + 40;
+}
+EOF
+cat > "$tmp/plat/step/kama.json" <<'EOF'
+{ "name": "platstep", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+  "modules": { ".": { "visibility": "internal" } } }
+EOF
+cat > "$tmp/plat/step/src/main.kama" <<'EOF'
+import { core::env::args, core::env::envOr, std::process::Command, std::process::Process, std::process::ExitStatus,
+         std::io::IoError, std::fs::readText, std::fs::writeText };
+
+fn int64 codeOf(ExitStatus s) { return match (s) { case Exited(code: c): cast<int64>(c); case _: 50; }; }
+fn string arg(int32 at) { return match (args().get(at: at)) { case Some(value: v): give v; case None: ""; }; }
+
+fn uint8 main() {
+    string verb = arg(at: 0);
+    string what = arg(at: 1);
+    if (verb == "package") {
+        string out = arg(at: 2);
+        match (writeText(path: out + "/triple.txt", text: envOr(name: "KAMA_TRIPLE", dflt: "-"))) { case Ok(value: n): { } case Err(error: e): { return 90; } };
+        match (writeText(path: out + "/program.txt", text: what)) { case Ok(value: n): { } case Err(error: e): { return 91; } };
+        return 0;
+    }
+    if (verb != "run" || arg(at: 2) != "--") { return 92; }
+    string program = match (readText(path: what + "/program.txt")) { case Ok(value: t): give t; case Err(error: e): { return 93; } };
+    Command c = Command.make(program: give program);
+    Result<Process, IoError> sr = c.start();
+    Process p = match (give sr) { case Ok(value: pr): { := give pr; } case Err(error: e): { return 95; } };
+    Result<ExitStatus, IoError> wr = p.wait();
+    return match (wr) { case Ok(value: s): cast<uint8>(codeOf(s: s) + 100); case Err(error: e): 96; };
+}
+EOF
 cat > "$tmp/p/kama.json" <<'EOF'
-{ "name": "games", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
+{ "name": "games", "version": "0.1.0", "kind": "app", "entry": "src/main.kama", "source": "src",
+  "app": { "id": "com.example.games" },
   "modules": { ".": { "visibility": "internal" } },
   "dependencies": { "plat": { "path": "../plat" } },
   "select": { "TARGET": { "XBOX": { "from": "plat" } } } }
@@ -111,8 +158,23 @@ if ! "$KAMA" build --target XBOX "$tmp/p/kama.json" -o "$tmp/p/games.exe" > "$tm
     sed -n '1,12p' "$tmp/build.log" | sed 's/^/    /' >&2; exit 1
 fi
 rc=0; "$tmp/p/games.exe" > "$tmp/run.log" 2>&1 || rc=$?
-if [ "$rc" -ne 0 ]; then
-    echo "check-win32-games: FAIL — the console program's check $rc failed (see the numbered returns in this guard)" >&2
+if [ "$rc" -ne 40 ]; then
+    if [ "$rc" -gt 40 ] && [ "$rc" -lt 60 ]; then
+        echo "check-win32-games: FAIL — the console program's check $((rc - 40)) failed (see the numbered returns in this guard)" >&2
+    else
+        echo "check-win32-games: FAIL — the console program exited $rc, where the package's run hook returns its 0 plus 40" >&2
+    fi
     sed -n '1,5p' "$tmp/run.log" | sed 's/^/    /' >&2; exit 1
 fi
-echo "check-win32-games: OK (the runtime's headers under WINAPI_FAMILY_GAMES; an x86_64-xbox-msvc program ran its 16 checks)"
+
+# 3. The step packaged the app after the link, handed the console's triple, and `kama run` runs it through the package.
+rec="$tmp/p/games.package/program.txt"
+[ -f "$rec" ] || { echo "check-win32-games: FAIL — the step did not package the app into games.package:" >&2; sed 's/^/    /' "$tmp/build.log" >&2; exit 1; }
+[ "$(tr -d '\r' < "$tmp/p/games.package/triple.txt")" = x86_64-xbox-msvc ] \
+    || { echo "check-win32-games: FAIL — the step was not handed the console's triple:" >&2; sed 's/^/    /' "$tmp/p/games.package/triple.txt" >&2; exit 1; }
+rc=0; "$KAMA" run --target XBOX "$tmp/p/kama.json" > "$tmp/krun.log" 2>&1 || rc=$?
+if [ "$rc" -ne 140 ]; then
+    echo "check-win32-games: FAIL — kama run exited $rc, where the step answers the program's 0 plus 40 plus 100:" >&2
+    sed -n '1,12p' "$tmp/krun.log" | sed 's/^/    /' >&2; exit 1
+fi
+echo "check-win32-games: OK (the runtime's headers under WINAPI_FAMILY_GAMES; an x86_64-xbox-msvc program ran its 16 checks inside the platform's run hook, and its step packaged it and ran it)"
