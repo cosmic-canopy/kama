@@ -252,8 +252,9 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
     }
 
     // This view in two at `index`, `[0, index)` and `[index, length())`, taken apart by `match` as every split in std
-    // is: `case Halves(before: l, after: r)`. The two never overlap, and std says so by this type's identity, so they
-    // may go to two children of one `scope` where two `slice`s of one view may not (SPEC, *What a child may borrow*).
+    // is: `case Halves(before: l, after: r)`. The two never overlap, which `ViewHalves`' `@disjoint` checks as it is
+    // built, so they may go to two children of one `scope` where two `slice`s of one view may not (SPEC, *What a child
+    // may borrow*).
     // Traps past either end, as `slice` does.
     @trackCaller
     public fn ViewHalves<T> splitAt(isize index) {
@@ -262,5 +263,6 @@ type view View<T> implements IterableMut<T>, IterableConst<T>, Iterable<T> when 
     }
 }
 
-// A `View` split in two (`splitAt`): what comes before the index and what comes from it on, which never overlap.
-type enum ViewHalves<T> { Halves(View<T> before, View<T> after); }
+// A `View` split in two (`splitAt`): what comes before the index and what comes from it on, which never overlap —
+// `@disjoint` checks that wherever one is built, as it would a package's own enum of views (KR-459).
+@disjoint type enum ViewHalves<T> { Halves(View<T> before, View<T> after); }

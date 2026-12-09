@@ -1,0 +1,1 @@
+`@disjoint` takes no arguments

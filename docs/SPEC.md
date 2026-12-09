@@ -8558,7 +8558,32 @@ stays usable. A view made by `slice` or another call is refused: it names no sto
 view it came from, and any range of a view is two `splitAt`s away. The name must outlive the wait, so a window opened <!-- xfail: spawn_fiber_view_bundle -->
 inside the `scope` is refused; a held child takes no view, as it takes no `ref`; a `View` child in a loop is refused as a <!-- xfail: spawn_view_held, spawn_fiber_view_loop -->
 `ref` one is; and an isolate's view meets the `Sendable` gate on its element, as a `parallel_for` chunk's does. <!-- xfail: spawn_view_not_sendable -->
-Only std's own `ViewHalves` and `ConstViewHalves` are trusted to split: a program's enum of two views is not (KR-459).
+**A package splits its own storage the same way: `@disjoint`.** A `match` on a call over places, the call itself and not a
+value held first, binds each view payload to the storage the call covers (its receiver's, each `ref` and view argument's);
+a `match` on a by-value parameter binds them to the caller's. On an enum marked `@disjoint` each `View` payload of a case
+is its own part of that storage, so the parts go to different children. The attribute says the `View`s of each case never
+overlap, and building a case checks them pairwise when it runs, trapping at that line as an index out of range does, so <!-- test: disjoint_split -->
+every value of the type is apart wherever it travels. std's `ViewHalves` is one such enum, checked the same way: <!-- test: disjoint_overlap -->
+
+```kama fragment
+@disjoint type enum RowHalves { Halves(View<int32> top, View<int32> bottom); }
+
+public fn RowHalves rowsAt(int32 at) {   // a method of a grid that owns `cells`
+    isize split = cast<isize>(at * this.width);
+    return RowHalves::Halves(top: this.cells.viewMut().slice(from: 0, count: split),
+                             bottom: this.cells.viewMut().slice(from: split, count: this.cells.length() - split));
+}
+
+match (g.rowsAt(at: 2)) { case Halves(top: t, bottom: b): { scope { spawn job blur(rows: t); blur(rows: b); } } };
+```
+
+Without the attribute an enum's payloads each stand for the whole storage, so two writers of them are refused; two <!-- xfail: views_enum_not_disjoint -->
+`ConstView`s read and share, so `@disjoint` on an enum no case of which holds two `View`s claims nothing and is refused, <!-- xfail: disjoint_claims_nothing, disjoint_args -->
+as are arguments to it. A split held in a local before its `match` names no place, as a view held in a local does, <!-- xfail: disjoint_split_in_local -->
+and nor does a split of a view held in a local, whose later uses would not be told from its parts; <!-- xfail: disjoint_split_over_local -->
+and a call holds two `@disjoint` values of one buffer apart as it holds two views (above). The check is a few <!-- xfail: disjoint_two_args_one_buffer -->
+comparisons a case: in a release build `splitAt` keeps two of them, since an empty `slice` points at its view's start.
+Through `0.9.1099` only std's `ViewHalves` and `ConstViewHalves` were trusted to split, by name.
 
 **A call holds the views it is handed apart,** as it holds its `ref` arguments, since its callee may hand two view
 parameters to two children. A written view may share its buffer with no other view, `const ref` argument or `const fn`

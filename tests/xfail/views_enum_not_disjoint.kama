@@ -1,0 +1,14 @@
+// KR-459: without `@disjoint`, the two `View`s of an enum built from one place stand for all of it, so two children
+// may not write them. Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+type enum RowHalves { Halves(View<int32> top, View<int32> bottom); }
+fn RowHalves halves(ref DynamicArray<int32> d) {
+    return RowHalves::Halves(top: d.viewMut().slice(from: 0, count: 4), bottom: d.viewMut().slice(from: 4, count: 4));
+}
+fn void add(View<int32> v) { foreach (ref int32 e in v) { e = e + 1; } }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { d.add(item: 0); }
+    match (halves(d: ref d)) { case Halves(top: t, bottom: b): { scope { spawn job add(v: t); spawn job add(v: b); } } };
+    return 0;
+}

@@ -1,0 +1,14 @@
+// KR-459: a `@disjoint` case built with two of its views overlapping traps at the line that builds it, as an index out
+// of range does — here both "halves" are the whole buffer, which two children would otherwise write at once.
+import { std::collections::DynamicArray, std::collections::View };
+@disjoint type enum RowHalves { Halves(View<int32> top, View<int32> bottom); }
+fn RowHalves lie(View<int32> v) { return RowHalves::Halves(top: v, bottom: v); }
+fn uint8 main() {
+    DynamicArray<int32> cells = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { cells.add(item: 1); }
+    uint8 r = 0;
+    borrow cells.viewMut() as v {
+        match (lie(v: v)) { case Halves(top: t, bottom: b): { t[0] = 3; r = cast<uint8>(b[0]); } };
+    }
+    return r;
+}

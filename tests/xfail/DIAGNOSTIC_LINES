@@ -526,6 +526,11 @@ discard_named_value	discard_named_value.kama:5:4
 discarded_result	discarded_result.kama:6:18
 discarded_result_for_clause	discarded_result_for_clause.kama:7:29
 discarded_result_match_arm	discarded_result_match_arm.kama:8:24
+disjoint_args	disjoint_args.kama:3:0
+disjoint_claims_nothing	disjoint_claims_nothing.kama:4:0
+disjoint_split_in_local	disjoint_split_in_local.kama:11:64
+disjoint_split_over_local	disjoint_split_over_local.kama:10:82
+disjoint_two_args_one_buffer	disjoint_two_args_one_buffer.kama:8:30
 dot_on_type_const_read	dot_on_type_const_read.kama:9:25
 dot_on_type_field	dot_on_type_field.kama:7:25
 dot_on_type_field_read	dot_on_type_field_read.kama:7:25
@@ -1958,6 +1963,7 @@ viewable_grants_nothing	viewable_grants_nothing.kama:5:0
 viewable_not_a_contract	viewable_not_a_contract.kama:5:0 viewable_not_a_contract.kama:7:4
 viewable_not_marked	viewable_not_marked.kama:19:44
 viewable_takes_no_args	viewable_takes_no_args.kama:4:0
+views_enum_not_disjoint	views_enum_not_disjoint.kama:12:94
 virtual_class_empty	virtual_class_empty.kama:2:0
 virtual_in_plain	virtual_in_plain.kama:2:19
 virtual_on_value	virtual_on_value.kama:2:0

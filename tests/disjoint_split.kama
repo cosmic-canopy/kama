@@ -1,0 +1,69 @@
+// KR-459: a package's own split of its storage, claimed by `@disjoint` on the enum and checked when a case is built. Its
+// `View`s go to two children: from a method on a place (a grid by rows), from a free function over a `ref` argument, as
+// four parts of one case, and through a parameter of the enum. An enum of two `ConstView`s needs no claim: two readers
+// share. Returns 42.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+
+@disjoint type enum RowHalves { Halves(View<int32> top, View<int32> bottom); }
+@disjoint type enum Quads { Four(View<int32> a, View<int32> b, View<int32> c, View<int32> d); }
+type enum Reads { Two(ConstView<int32> x, ConstView<int32> y); }
+
+type resource Grid {
+    DynamicArray<int32> cells;
+    int32 width;
+    public ctor make(int32 w, int32 h) {
+        this.cells = DynamicArray::<int32>.empty(); this.width = w;
+        for (int32 i = 0; i < w * h; i = i + 1) { this.cells.add(item: 1); }
+    }
+    public fn RowHalves rowsAt(int32 at) {                     // rows [0, at) and [at, height)
+        isize split = cast<isize>(at * this.width);
+        isize n = this.cells.length();
+        return RowHalves::Halves(top: this.cells.viewMut().slice(from: 0, count: split),
+                                 bottom: this.cells.viewMut().slice(from: split, count: n - split));
+    }
+    public const fn int32 sum() { int32 s = 0; foreach (int32 c in this.cells) { s = s + c; } return s; }
+}
+
+fn void add(View<int32> v, int32 k) { foreach (ref int32 e in v) { e = e + k; } }
+fn void total(ConstView<int32> v, ref int64 out) { int64 s = 0; foreach (int32 e in v) { s = s + cast<int64>(e); } out = s; }
+
+fn Quads quarters(ref DynamicArray<int32> d) {
+    isize q = d.length() / 4;
+    return Quads::Four(a: d.viewMut().slice(from: 0, count: q), b: d.viewMut().slice(from: q, count: q),
+                       c: d.viewMut().slice(from: 2 * q, count: q), d: d.viewMut().slice(from: 3 * q, count: d.length() - 3 * q));
+}
+fn void both(RowHalves h, int32 k) {                         // a parameter: its caller built it, checked
+    match (h) { case Halves(top: t, bottom: b): { scope { spawn job add(v: t, k: k); add(v: b, k: k); } } };
+}
+fn Reads reads(ref DynamicArray<int32> d) {
+    return Reads::Two(x: d.view().slice(from: 0, count: 6), y: d.view().slice(from: 2, count: 6));
+}
+
+fn uint8 main() {
+    Grid g = Grid.make(w: 4, h: 4);
+    match (g.rowsAt(at: 1)) {
+        case Halves(top: t, bottom: b): { scope { spawn job add(v: t, k: 1); add(v: b, k: 2); } }
+    };
+    if (g.sum() != 4 * 2 + 12 * 3) { return 1; }
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { d.add(item: 0); }
+    match (quarters(d: ref d)) {
+        case Four(a: a, b: b, c: c, d: e): {
+            scope { spawn job add(v: a, k: 1); spawn job add(v: b, k: 2); spawn job add(v: c, k: 3); add(v: e, k: 4); }
+        }
+    };
+    if (d[0] != 1 || d[2] != 2 || d[5] != 3 || d[7] != 4) { return 2; }
+    borrow d.viewMut() as v {
+        match (v.splitAt(index: 3)) {
+            case Halves(before: l, after: r): { both(h: RowHalves::Halves(top: l, bottom: r), k: 10); }
+        };
+    }
+    if (d[0] != 11 || d[7] != 14) { return 3; }
+    int64 s1 = 0;
+    int64 s2 = 0;
+    match (reads(d: ref d)) {
+        case Two(x: x, y: y): { scope { spawn job total(v: x, out: ref s1); total(v: y, out: ref s2); } }
+    };
+    if (s1 != 11i64 + 11i64 + 12i64 + 12i64 + 13i64 + 13i64 || s2 != 12i64 + 12i64 + 13i64 + 13i64 + 14i64 + 14i64) { return 4; }
+    return 42;
+}

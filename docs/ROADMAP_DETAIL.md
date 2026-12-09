@@ -6819,7 +6819,8 @@ fields are always private, so each half is a call. **Sacrifice:** the same trust
 prefix rule has nothing to name; the compiler would have to know the two methods.
 
 **S4: an attribute any enum of views may carry** (`@disjoint`), so a package's own split counts. It is S1 with the trust written down, and an
-`unsafe` claim. **Verdict: scheduled, KR-459,** after decision 17's views; S1's two types become the first to carry it.
+`unsafe` claim. **Verdict: scheduled after decision 17's views, and shipped `0.9.1100`** as a checked claim rather than an `unsafe`
+one (SPEC *What a child may borrow*); `ViewHalves` carries it.
 
 **The rules either way, each one a child's, not a new kind.**
 1. A view argument of a scope child is allowed for every `spawn` form, its element `Sendable`; a held child takes none, as it takes no `ref`.
@@ -6834,8 +6835,8 @@ way std already takes one value apart. #5: the split is written at the place it 
 **Ruled 2026-12-03, as recommended, with 17b's names corrected first.** The maintainer asked whether the recommendation was the production
 answer and ruled it if so. Checked against std's own spellings, two names were not, and were corrected before the ruling:
 - **17a: S1.** `match` is already the one way std takes a value apart into two owners (`TcpStream.split`), so the split adds no grammar and
-  no window rule. The trust in a std type is Rust's `unsafe` body behind `split_at_mut`'s safe signature, stated as a type, and S4 (KR-459)
-  writes it down for a package's own split.
+  no window rule. The trust in a std type is Rust's `unsafe` body behind `split_at_mut`'s safe signature, stated as a type, and S4 (`@disjoint`,
+  `0.9.1100`) writes it down for a package's own split, checked when a value is built.
 - **17b: `splitAt(index:)` answering `ViewHalves<T>` / `ConstViewHalves<T>`, each `Halves(before:, after:)`.** std names a position in a
   collection `index:` (`DynamicArray.insertAt(index:, item:)`, `remove(index:)`), where `splitAt(at:)` said "at" twice. And `TcpStream.split`
   answers `TcpHalves::Halves`, so every split in std is taken apart by `case Halves(…)`. Two enums may share a variant name
@@ -6870,163 +6871,6 @@ The build map (prepared 2026-12-03 on `0.9.1049`) shipped in two commits, with S
   `spawn_view_held`, `spawn_view_not_sendable`, `spawn_fiber_view_loop`, and `spawn_fiber_view_bundle` now refused by
   the escape check. `spawn_view_arg` and `spawn_job_view` compile now, and went. **Mutants**, each failing its xfail:
   the different-splits rule, the use walk's canonicalization, the escape check.
-
-<a id="s6-disjoint"></a>
-
-### A package's own split of a view (KR-459)
-
-Filed 2026-12-03 with decision 17's ruling (S4 above). S1 lets std's `ViewHalves<T>` say its two views never overlap, by the type's
-identity. A package that splits its own storage (a matrix by rows, a grid by tiles, a ring buffer's two runs) can build the same enum,
-but the compiler cannot tell its halves apart, so they never go to two children. Rust lets any crate do it: `split_at_mut` is an `unsafe`
-body behind a safe signature, and `ndarray`'s `split_at` of a mutable view is written the same way outside std (recalled, not re-read).
-
-**Verdict: scheduled,** after decision 17's views, with std's two types the first to carry it; its spelling was briefed for a ruling
-first (below).
-
-**Ruled 2026-12-07, every decision as the revised brief recommends:** D1(a) `@disjoint` on the enum, its construction checked pairwise
-when it runs and trapping at that line, no `unsafe`; D2(a) any call whose `this` and `ref` arguments are places, matched directly, and
-any parameter of a `@disjoint` enum; D3(a) every `View` payload of a variant pairwise, and `@disjoint` on an enum that claims nothing
-refused; D4(a) std's `ViewHalves` checked as a package's is, `splitAt` unchanged, `ConstViewHalves` carrying nothing, the by-name test
-gone (the maintainer asked whether this is kama's own std and needs no package: it is, `lib/std/collections/view.kama` and the
-compiler, and it is Rust's answer, whose std splits with nothing a crate lacks); D5 dissolved with D1(a). Next: the build, below.
-**2026-12-08:** the parameter case rests on the caller holding a call's view arguments apart, which it did not through
-`0.9.1097`; `0.9.1098` built that (SPEC *What a child may borrow*), so a `@disjoint` argument joins the call's borrows
-the same way.
-
-**Briefed 2026-12-07 on `0.9.1091`, for rulings; revised the same day** after the maintainer asked, of the first draft, what the
-problem is, what the prior art is and whether its recommendation was the production answer. It was not: the first draft trusted an
-`unsafe fn` to build a split, and every checked precedent below, kama's own decision 12 among them, checks the split instead.
-
-**The problem.** A type that owns a buffer cannot hand two parts of it to two concurrent children. kama lets a child take a view only
-by a name whose storage the compiler can tell apart, and the only split it trusts is std's `View.splitAt`, by the identity of
-`ViewHalves`. A `resource`'s fields are always private, so a caller cannot reach the buffer to split it with `splitAt` either; the
-type's own methods can, which leaves the parallel code inside the type, never in its caller. The program, probed:
-
-```kama fragment
-type enum RowHalves { Halves(View<float32> top, View<float32> bottom); }
-
-type resource Grid {
-    DynamicArray<float32> cells;
-    int32 width;
-    public fn RowHalves rowsAt(int32 at) {                     // rows [0, at) and [at, height)
-        isize split = cast<isize>(at * this.width);
-        isize n = this.cells.length();
-        return RowHalves::Halves(top: this.cells.viewMut().slice(from: 0, count: split),
-                                 bottom: this.cells.viewMut().slice(from: split, count: n - split));
-    }
-}
-
-fn void blur(ref Grid g) {
-    match (g.rowsAt(at: 2)) {
-        case Halves(top: t, bottom: b): {
-            scope { spawn job scale(rows: t); scale(rows: b); }  // refused today
-        }
-    };
-}
-```
-
-**What was measured (`0.9.1091`).**
-- **P1: the split builds and only the hand-off is refused.** `rowsAt` builds, returns, and `match` binds its halves; the `spawn job`
-  is refused: "`spawn job` hands `scale` a view as `rows`, and a child may hold a view only by a name whose storage the compiler can
-  tell apart: a `borrow` alias …, a view parameter, or a half of `splitAt` (`case Halves(before: l, after: r)`). A view made by `slice`
-  or another call is none of them — split the view with `splitAt` instead".
-- **P2: a split that lies builds and runs.** `RowHalves::Halves(top: this.cells.viewMut(), bottom: this.cells.viewMut())`, both
-  "halves" the whole buffer, passes `kama check` and runs: harmless on one thread, a data race once two children take it. Whatever
-  carries the claim, a variant's construction is where it is made true or false.
-- **P3: std's trust is by name and by syntax.** `emitMatchSwitch` (`src/kama.cemit.cpp`) trusts `std__collections__ViewHalves` and
-  `ConstViewHalves`, only for `match (<name>.splitAt(…))` whose receiver is a name `childViewPlace` roots. Each half's place is the
-  receiver's plus a step `%<line>#<id>/<payload>`, so two halves of one split are disjoint and a second split of one receiver
-  overlaps both (`placesConflict`).
-- **P5: std's halves are trusted nowhere else.** A `ViewHalves<int32>` parameter matched in the callee, and a split held in a local
-  (`ViewHalves<int32> h = v.splitAt(index: 2); match (h) …`), each build to the `spawn job` and are refused there with P1's sentence.
-- **P6: readers need no split.** Two children reading one `ConstView` half, and two reading one unsplit `ConstView` parameter, both
-  pass `kama check`: a `ConstViewHalves` gives a reader a root, never a disjointness it needs.
-- `View.splitAt` is a safe `fn` whose body calls `slice`, an `unsafe fn`, and traps past either end. `unsafe` on a type is refused
-  (`xfail/unsafe_on_type`). `kama query` lists no `unsafe fn`; `kama stats` counts them in its `unsafe` row (the filing said `kama
-  query` lists them, which was wrong).
-- **Kama's own precedent:** decision 12 (KR-315, ruled 2026-11-05 with the pool brief) accepts `spawn step(col: ref cols[i]); spawn step(col: ref
-  cols[j]);` with the indices "checked distinct when the scope runs, trapping as `xs[i]` traps", over a checked "pick" type.
-
-**What others do** (read 2026-12-07; sources below the table):
-
-| | the split | what makes "these never overlap" true | a split that lies |
-|---|---|---|---|
-| Rust `split_at_mut` | any `&mut [T]`, two parts | an `unsafe` body behind a safe signature, which checks `mid <= len` first; a crate splitting its own buffer calls it, so writes no `unsafe` of its own | impossible in safe code |
-| Rust `split_at_mut_checked` (1.80) | two | the same, the bound answered as `None` | — |
-| Rust `get_disjoint_mut` (1.86) | N indices or ranges, N fixed (`[&mut T; N]`) | **checked when it runs**: `Err(OverlappingIndices)` | an `Err` |
-| Rust `get_disjoint_unchecked_mut` (1.86) | the same | `unsafe`, the caller's word, for when the check costs too much | undefined behaviour |
-| Rust RFC 3458, unsafe fields (accepted; stabilising, 2026 goal) | a type with an invariant on a field | building or writing the field needs `unsafe` | the author's |
-| ndarray `multi_slice_mut` / `multi_slice_move` | N slices of an n-d view, a tuple | **checked**: panics if any two intersect | a panic |
-| Rust `chunks_mut`, rayon `par_chunks_mut` | a run-time count, even | by arithmetic, in std | — |
-| Pony `Array.chop` | an `iso` array, two parts | std's own code; both results `iso` | std only: no package can |
-| Swift (exclusivity; `MutableSpan`, SE-0467) | none: two `inout` subscripts of one array are "overlapping accesses", and `swapAt` is std's answer; `MutableSpan` has no split | — | refused |
-| ParaSail | slices in parallel code | the compiler proves it from the indices (its quicksort) | refused |
-| Fortran `DO CONCURRENT`, C `restrict`, OpenMP; C++ `submdspan`, Zig, Go | anything | the programmer's assertion, unchecked | a race, or undefined behaviour |
-
-
-Sources: Rust 1.86 release notes (blog.rust-lang.org/2025/04/03/Rust-1.86.0) and `std::slice::GetDisjointMutError`; the Rustonomicon, *Splitting Borrows*; `split_at_*checked`, rust-lang/rust#124678 (1.80); RFC 3458 (rust-lang.github.io/rfcs/3458-unsafe-fields) and the 2026 project goal *Stabilize Unsafe Fields*; ndarray `MultiSliceArg` (docs.rs, 0.15); Pony `Array.chop` (ponyc #2337); Swift SE-0176 and *Swift 5 Exclusivity Enforcement* (swift.org), SE-0467 `MutableSpan`; ParaSail (arXiv 1902.00525 and its 2010 design blog); Intel's Fortran reference, `DO CONCURRENT`.
-
-So production languages that let a library split mutable storage either **check** the split (Rust's `get_disjoint_mut`,
-ndarray, `split_at_mut`'s own bound), or make it **impossible to lie in safe code** because the split's body is `unsafe`
-(`split_at_mut`, unsafe fields). Rust gives every type's split its guarantee through `&mut`'s uniqueness, which a kama view does not
-have (two `viewMut()`s of one array may live in one function), so in kama the guarantee has to be a property of the enum's values,
-stated on the type and made true where a value is built. Of the two ways to make it true, the check is the one with no trust in it,
-and it is the shape decision 12 already ruled for KR-315.
-
-**D1 — where the claim lives, and what makes it true.**
-- **(a) recommended: `@disjoint` on the enum, and building a variant of it checks its views pairwise when it runs, trapping as an
-  index does,** at the line that builds it: ``kama: `RowHalves::Halves` built with `top` and `bottom` overlapping`` (proposed). No
-  `unsafe`: `rowsAt` stays a `public fn`, and P2's lie traps where it is written instead of racing where it is used. Every value of
-  the type is then disjoint wherever it travels, which is what lets D2 accept a parameter. **Sacrifice:** a trap at run time, not a
-  compile error, for a split that lies (as decision 12 and `xs[i]` trap); and the check's cost, a few comparisons per variant built,
-  unmeasured: for two slices of one view at one index the C compiler sees the ranges abut and can drop it.
-- **(b) `@disjoint`, and a variant built only inside an `unsafe fn`, unchecked** (Rust's unsafe fields, `get_disjoint_unchecked_mut`).
-  **Sacrifice:** a lie is a data race, not a trap, and its truth rests on the author; every split method is an `unsafe fn`.
-- **(c) the claim on the method (`@disjoint fn RowHalves rowsAt(…)`).** **Sacrifice:** one enum trusted from one method and not
-  another; a variant built in a helper loses it; nothing checks it.
-- **Not offered: an unchecked spelling beside (a).** Rust has one because `get_disjoint_mut` takes any number of indices; a variant
-  has a fixed, small number of views, its check is a few comparisons, and a hand-out costs 0.4 to 5 µs (`docs/benchmarks/jobs-stack-*.tsv`, measured 2026-12-06). If a measured path ever shows the check, that measurement is the brief for one.
-
-**D2 — what a split may be called on.**
-- **(a) recommended: any call (a method or a free function) whose `this` and `ref` arguments are places, matched directly, and any
-  parameter of a `@disjoint` enum.** A call's view payloads stand for those places' storage (for a method that may return a view of
-  `this` or of a `ref` argument, both), and a parameter's stand for the caller's, as a view parameter's do. A `@disjoint` variant's
-  payloads are each narrowed by the split step, so they go to different children. This roots *any* enum of views, so readers of a
-  `ConstView` payload need no attribute (P6). Rust: any function on any `&mut`, the two results tied to the borrow. **Sacrifice:** a
-  split held in a local before its `match` stays refused, as a view held in a local is: kama's place rule needs no lifetime analysis,
-  "and that is the point" (SPEC), so the `match` is where a split is named, as Rust's `let (a, b) = v.split_at_mut(m)` is.
-- **(b) only methods named `splitAt`.** **Sacrifice:** a package names every split `splitAt` though a grid's is by rows; no language
-  surveyed restricts a split by name.
-
-**D3 — how many parts.**
-- **(a) recommended: every `View` payload of one variant is checked against every other** (`Quads(View a, View b, View c, View d)`),
-  as `get_disjoint_mut` takes N and ndarray's `multi_slice_mut` a tuple of N. A payload that is not a `View` is an ordinary value, and
-  `@disjoint` on an enum none of whose variants has two `View` payloads claims nothing and is refused, `ConstViewHalves` included
-  (P6). A run-time count is answered already: an even split by `parallel_for`'s chunk binding (decision 16, rayon's
-  `par_chunks_mut`), and chosen parts by decision 12; an array of views is not a question, since a view is never a collection element (SPEC
-  *Views compose*). **Sacrifice:** none found.
-- **(b) two payloads only, as std's halves.** **Sacrifice:** a quadtree's four quadrants are three nested splits.
-
-**D4 — std's two types.**
-- **(a) recommended: `ViewHalves` carries `@disjoint` and is checked as any package's is; `View.splitAt` does not change; the by-name
-  test goes, and `ConstViewHalves` carries nothing,** its halves rooted by D2's rule. One rule for std and a package, as Rust's
-  `split_at_mut` uses nothing a crate cannot (Pony's `chop`, std-only, is the opposite). Callers change nothing. **Sacrifice:**
-  `splitAt` pays the construction check, which its abutting ranges should let the C compiler drop (to measure in the build).
-
-**D5 — how the claims are found.** With D1(a) there is no `unsafe` claim left to count: `@disjoint` is a checked invariant, found by
-`grep '@disjoint'` and `kama query --search` as any type is, and `kama stats`' `unsafe` row is unchanged. Under D1(b) it returns as
-first drafted (`kama stats` counts the types in its `unsafe` row, and SPEC *What requires an `unsafe fn`* lists building one).
-
-**GOALS**, re-audited for the revision. #1: the proof stays the compiler's, now with no trust in it at all, by one rule std and a
-package share. #3: nothing shared becomes reachable that was not; a lie traps. #4: one way to split a view across children (`match`
-over a `@disjoint` enum), and one way to prove parts distinct when the program runs, a trap, shared with decision 12 and indexing.
-#5: the invariant is written on the type.
-
-**The build, once ruled:** the attribute (read by name, as `@nonExhaustive` is: no grammar change), the construction check and its
-trap, D2's rooting in `emitMatchSwitch` in place of the by-name test, the parameter case, std's types, SPEC *What a child may
-borrow*; fixtures: P1 as a positive, a four-way variant, a parameter, a free function over a `ref` argument, `ConstView` payloads
-with no attribute, a trap for P2, and xfails for a split held in a local and `@disjoint` on an enum that claims nothing; mutants on
-each; the check's cost read from the emitted code of `splitAt` and measured on `bench/jobs`.
 
 <a id="s6-pool-size"></a>
 

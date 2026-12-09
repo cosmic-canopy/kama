@@ -1,0 +1,10 @@
+// KR-459 with KR-487: two `@disjoint` values of one buffer handed to one call — each is apart within itself, not from
+// the other, and the callee may give their parts to four children. Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ViewHalves };
+fn void two(ViewHalves<int32> a, ViewHalves<int32> b) { }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { d.add(item: 0); }
+    borrow d.viewMut() as v { two(a: v.splitAt(index: 2), b: v.splitAt(index: 5)); }
+    return 0;
+}

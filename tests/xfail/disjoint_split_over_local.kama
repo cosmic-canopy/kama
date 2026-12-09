@@ -1,0 +1,13 @@
+// KR-459: a split of a view held in a local names no place: a later use of the local would not map back to the storage
+// its halves stand for, so a child could write a half while the body wrote all of it through the local. Must fail.
+import { std::collections::DynamicArray, std::collections::View };
+fn void add(View<int32> v) { foreach (ref int32 e in v) { e = e + 1; } }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { d.add(item: 0); }
+    borrow d.viewMut() as x {
+        View<int32> y = x.slice(from: 0, count: 8);
+        match (y.splitAt(index: 4)) { case Halves(before: l, after: r): { scope { spawn job add(v: l); add(v: y); } } };
+    }
+    return 0;
+}

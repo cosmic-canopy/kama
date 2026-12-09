@@ -1,0 +1,4 @@
+// KR-459: `@disjoint` takes no arguments. Must fail.
+import { std::collections::View };
+@disjoint(strict) type enum RowHalves { Halves(View<int32> top, View<int32> bottom); }
+fn uint8 main() { return 0; }

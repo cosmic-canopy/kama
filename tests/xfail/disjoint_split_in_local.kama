@@ -1,0 +1,14 @@
+// KR-459: a split held in a local before its `match` names no place, as a view held in a local does: the `match` on the
+// call itself is where a split is named. The local here is legal, inside the window; handing its halves to two
+// children is not. Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ViewHalves };
+fn void add(View<int32> v) { foreach (ref int32 e in v) { e = e + 1; } }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray::<int32>.empty();
+    for (int32 i = 0; i < 8; i = i + 1) { d.add(item: 0); }
+    borrow d.viewMut() as v {
+        ViewHalves<int32> h = v.splitAt(index: 4);
+        match (h) { case Halves(before: t, after: b): { scope { spawn job add(v: t); add(v: b); } } };
+    }
+    return 0;
+}

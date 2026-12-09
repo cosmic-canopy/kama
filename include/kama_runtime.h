@@ -613,6 +613,14 @@ static inline KAMA_NORETURN void kama_args_alias_fail(const char* a, const char*
     kama_panic_handler();
     for (;;) {}
 }
+// A `@disjoint` case built with two of its views overlapping (kama_views_disjoint, below): the one handler.
+static inline KAMA_NORETURN void kama_views_overlap_fail(const char* variant, const char* a, const char* b,
+                                                         const char* kama_f, int32_t kama_l) {
+    (void)variant; (void)a; (void)b; (void)kama_f; (void)kama_l;
+    kama_try_recover();
+    kama_panic_handler();
+    for (;;) {}
+}
 // On embedded the fatal handler IS the weak `kama_panic_handler` symbol (firmware provides a strong
 // override at link time), so a runtime setter doesn't apply — this stub lets the prelude `setPanicHandler`
 // surface still compile on --target embedded (a no-op; use the weak-symbol mechanism instead).
@@ -694,6 +702,17 @@ static inline KAMA_NORETURN void kama_args_alias_fail(const char* a, const char*
     KAMA__FAIL_BUF;
     kama_fail_puts(buf, &p, cap, a);  kama_fail_puts(buf, &p, cap, " and ");  kama_fail_puts(buf, &p, cap, b);
     kama_fail_puts(buf, &p, cap, " name the same element in one call, and the callee may write one of them");
+    kama__fail(buf, sizeof buf, 6, p, kama_f, kama_l);
+}
+// A case of a `@disjoint` enum built with two of its views overlapping (KR-459): the line that builds it traps, as an
+// index out of range does, rather than hand two children one buffer.
+static inline KAMA_NORETURN void kama_views_overlap_fail(const char* variant, const char* a, const char* b,
+                                                         const char* kama_f, int32_t kama_l) {
+    KAMA__FAIL_BUF;
+    kama_fail_puts(buf, &p, cap, "`");                 kama_fail_puts(buf, &p, cap, variant);
+    kama_fail_puts(buf, &p, cap, "` built with `");    kama_fail_puts(buf, &p, cap, a);
+    kama_fail_puts(buf, &p, cap, "` and `");           kama_fail_puts(buf, &p, cap, b);
+    kama_fail_puts(buf, &p, cap, "` overlapping");
     kama__fail(buf, sizeof buf, 6, p, kama_f, kama_l);
 }
 // A `cast<T>` whose runtime value does not FIT `T`. Distinct from kama_bounds_fail: nothing is indexed,
@@ -796,6 +815,13 @@ static inline void kama_args_distinct(const void* a, size_t na, const void* b, s
                                       const char* bn, const char* kama_f, int32_t kama_l) {
     const uintptr_t pa = (uintptr_t)a, pb = (uintptr_t)b;
     if (pa < pb + nb && pb < pa + na) kama_args_alias_fail(an, bn, kama_f, kama_l);
+}
+// Two views of a `@disjoint` case, compared as it is built (KR-459), by byte range: an empty view covers nothing, so it
+// overlaps nothing, wherever it points.
+static inline void kama_views_disjoint(const void* a, size_t na, const void* b, size_t nb, const char* variant,
+                                       const char* an, const char* bn, const char* kama_f, int32_t kama_l) {
+    const uintptr_t pa = (uintptr_t)a, pb = (uintptr_t)b;
+    if (na && nb && pa < pb + nb && pb < pa + na) kama_views_overlap_fail(variant, an, bn, kama_f, kama_l);
 }
 
 // A NARROWING CAST TRAPS. `cast<T>(x)` preserves the VALUE, so a runtime value that does not fit `T` is

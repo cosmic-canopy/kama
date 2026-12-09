@@ -141,7 +141,8 @@ if command -v nm >/dev/null 2>&1; then
 fi
 
 # 5b. The run-time checks a program carries build on bare metal too, failing through the one weak handler: two
-#     elements of one container handed to one call, compared when it runs (tests/support/embedded_checks.kama).
+#     elements of one container handed to one call, compared when it runs, and a `@disjoint` case's views, compared as
+#     it is built (tests/support/embedded_checks.kama).
 CHECKS="$ROOT/tests/support/embedded_checks.kama"
 if ! "$KAMA" build "$CHECKS" --target embedded --select OUTPUT=STATIC "$@" -o "$tmp/checks/libchecks.a" >/dev/null 2>"$tmp/checks.err"; then
     echo "check-embedded: FAIL — a program's run-time checks did not build for bare metal" >&2

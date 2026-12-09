@@ -1806,6 +1806,14 @@ private:
     // `@nonExhaustive` enums (KR-176), by registry key (a generic one by its template's), to the package that declared
     // them: outside that package a `match` on one must carry `case _:`, because the package may add a case later.
     std::map<std::string, std::string> _nonExhaustiveEnums;
+    // KR-459: every `@disjoint` enum, by its key (a generic one by its template's): building a variant of one checks its
+    // `View` payloads pairwise when it runs, and a `match` hands each `View` payload its own part of the storage.
+    std::set<std::string> _disjointEnums;
+    // ...and where each said so, with the file's names in force there, for checkDisjointEnums
+    std::map<std::string, std::pair<const ASTNode*, NsCtx>> _disjointEnumDecls;
+    void checkDisjointEnums();   // `@disjoint` on an enum no case of which holds two `View`s claims nothing, refused
+    bool isDisjointEnum(const std::string& cls) const;
+    bool carriesMutView(const std::string& ct);   // a `View`, or an enum one of whose payloads carries one
     bool rejectClosedMatchOutside(const std::string& enumKey, ASTNode* at);
     std::function<std::string(const std::string&)> _locationResolver;
     std::map<std::string, std::string> _programLocations;   // diagFile() -> its package-relative spelling
@@ -2718,9 +2726,11 @@ private:
                    // DEPTH, the innermost window open where it was declared (`kViewCaller` when none was), which
                    // is what every later store into it is judged against (viewDepthOf, checkViewStore).
                    std::map<std::string, int> viewDepths;
-                   // A `splitAt` half bound by this arm -> its place: its receiver's, then the split step naming that
-                   // split and the half (childViewPlace). What lets two halves go to two children (decision 17).
-                   std::map<std::string, std::vector<std::string>> viewPlaces;
+                   // A view payload bound by this arm from a call on places, or from a `@disjoint` parameter -> the
+                   // places it stands for: the call's storage (each place its receiver and `ref` arguments cover), and
+                   // for a `@disjoint` enum's `View` payload the split step naming this match and the payload after
+                   // each (childViewPlaces). What lets two parts of one split go to two children (decision 17, KR-459).
+                   std::map<std::string, std::vector<std::vector<std::string>>> viewPlaces;
                    // A view LOCAL -> the storage it may cover (KR-487): what its declaration and every store into it so
                    // far were views of (viewStoragePlaces). `known` false: one of them named no storage. What tells two
                    // views handed to one call apart when neither is a name childViewPlace roots.
@@ -4862,10 +4872,13 @@ private:
     std::vector<std::string> placePath(SharedExpression e);
     static bool placesConflict(const std::vector<std::string>& a, const std::vector<std::string>& b);
     static std::string placeText(const std::vector<std::string>& p);   // "this.inner.buf", for diagnostics
-    // Decision 17: the storage a view NAME stands for — a `borrow` alias's host, a view parameter's own name, a `splitAt`
-    // half's receiver plus its split step — or empty for any other view. canonPlace maps a used place through it.
-    std::vector<std::string> childViewPlace(const std::string& name) const;
-    std::vector<std::string> canonPlace(const std::vector<std::string>& p) const;
+    // Decision 17: the storage a view NAME stands for — a `borrow` alias's host, a view parameter's own name, a payload of
+    // a call on places or of a `@disjoint` parameter (each place, narrowed by its split step for a `@disjoint` `View`) —
+    // or empty for any other view. Plural: a call on two places roots its payloads at both (KR-459 decision 2).
+    // canonPlaces maps a used place through it, and conflictsCanon asks whether any of those overlaps a held place.
+    std::vector<std::vector<std::string>> childViewPlaces(const std::string& name) const;
+    std::vector<std::vector<std::string>> canonPlaces(const std::vector<std::string>& p) const;
+    bool conflictsCanon(const std::vector<std::string>& held, const std::vector<std::string>& used) const;
     // KR-487: the storage a VIEW expression may cover, as places, for holding a call's borrows apart; false when some of
     // it names nothing the compiler can tell apart from anything. `_viewStorageResolving` stops a store's own narrowing
     // (`v = v.slice(…)`, met again while scanning a loop for stores into `v`) from recursing.
