@@ -21,11 +21,21 @@
 static int failed;
 #define CHECK(n, cond) do { if (!(cond) && !failed) failed = (n); } while (0)
 
+// The other end of a wait that a ticker must count through (24, 29, 37, 45): another thread goes once the ticker has had
+// three turns, so the waiter has parked before anything can answer it, or after 5 s if no turn ever comes because the
+// wait held the core, and the check then fails on its count instead of hanging. An end that came on its own timer (a
+// fixed sleep, a child's start-up) raced the waiter's park instead, and once on CI it won (KR-489).
+static void awaitTurns(long* turns) {
+    const uint64_t until = kama_now_mono_ns() + 5000000000ull;
+    while (__atomic_load_n(turns, __ATOMIC_ACQUIRE) < 3 && kama_now_mono_ns() < until) kama_sleep_ns(1000000);
+}
+#define TURN(t) __atomic_add_fetch(&(t), 1, __ATOMIC_RELEASE)
+
 #if !defined(_WIN32)
 // 34–37: a File's and a child's wait (kama_os.h, KR-7). A ticker counts while the waiter is parked, so a wait that
 // blocked the thread would leave it at 0.
-static int pp[2]; static void* pio; static int32_t pmode; static int pgot, pticks, pdone;
-static void pipeTicker(void* a) { (void)a; while (!pdone) { kama_sched_sleep(1000000); pticks++; } }
+static int pp[2]; static void* pio; static int32_t pmode; static int pgot, pdone; static long pticks;
+static void pipeTicker(void* a) { (void)a; while (!pdone) { kama_sched_sleep(1000000); TURN(pticks); } }
 static void pipeWriter(void* a) { (void)a; kama_sched_sleep(5000000); char c = 42; (void)write(pp[1], &c, 1); }
 // 34. a pipe end kama made parks as a socket does: made non-blocking and registered at its first wait; settled, it is
 // blocking again, off the scheduler, and no longer kama's to switch.
@@ -48,13 +58,15 @@ static void devNull(void* a) {
     nullEof = fd >= 0 && kama_file_read(fd, &io, &mode, &c, 1) == 0 && io == NULL && (mode & KAMA_FILE_STREAM);
     if (fd >= 0) close(fd);
 }
-// 37. a child's exit, parked on (a pidfd, EVFILT_PROC, or on the Poller arm a pause that looks again).
-static int procStatus = -1;
+// 37. a child's exit, parked on (a pidfd, EVFILT_PROC, or on the Poller arm a pause that looks again). The child reads a
+// pipe to its end, and procEnder closes the pipe once the ticker has had its turns.
+static int procStatus = -1, procEndWr = -1;
 static void procWaiter(void* a) {
     int32_t st = 0;
     if (kama_proc_wait_parked((ptrdiff_t)(intptr_t)a, &st) > 0 && WIFEXITED(st)) procStatus = WEXITSTATUS(st);
     pdone = 1;
 }
+static void* procEnder(void* a) { (void)a; awaitTurns(&pticks); if (procEndWr >= 0) close(procEndWr); procEndWr = -1; return NULL; }
 // 38. ...seen with a fiber always ready, as a socket's wait is (8): a turn polls only while something is registered
 // (KR-264), and kqueue's wait for a child has a record of its own, which has to count. The limit makes a miss a failed
 // check rather than a hang.
@@ -70,14 +82,16 @@ static int pipeUp(void) {
 #if defined(_WIN32)
 // 37–38 on Windows (KR-3 step 8, C7): a fiber's `Process.wait()` parks on the child's process handle, through a wait
 // packet into the scheduler's port, where it held the core until the child ended. 37 with a ticker that sleeps; 38 with
-// a fiber always ready, so the wait's record has to count as registered for a turn to poll at all (KR-264).
-static int winStatus = -1, winDone; static long winTicks, winTurns; static uint64_t winWaitNs;
+// a fiber always ready, so the wait's record has to count as registered for a turn to poll at all (KR-264). 37's child
+// reads its stdin to the end before it exits, and winEnder closes the other end once the ticker has had its turns.
+static int winStatus = -1, winDone, winEndWr = -1; static long winTicks, winTurns; static uint64_t winWaitNs;
 static void winWaiter(void* a) {
     const uint64_t t0 = kama_now_mono_ns(); int32_t st = 0;
     if (kama_proc_wait_parked((ptrdiff_t)a, &st) > 0) winStatus = st;
     winWaitNs = kama_now_mono_ns() - t0; winDone = 1;
 }
-static void winTicker(void* a) { (void)a; while (!winDone) { winTicks++; kama_sched_sleep(1000000); } }
+static void winTicker(void* a) { (void)a; while (!winDone) { TURN(winTicks); kama_sched_sleep(1000000); } }
+static void* winEnder(void* a) { (void)a; awaitTurns(&winTicks); if (winEndWr >= 0) _close(winEndWr); winEndWr = -1; return NULL; }
 static void winBusy(void* a) { (void)a; while (!winDone && winTurns < 100000000L) { winTurns++; kama_sched_yield(); } }
 // 34–36 on Windows (KR-3 step 8, C5 and C6). 34: the parent's end of a child's pipe is an overlapped named pipe, and a
 // fiber's read of it parks on the end's event (kept in `io`) while the child's end — synchronous, written here by
@@ -85,12 +99,12 @@ static void winBusy(void* a) { (void)a; while (!winDone && winTurns < 100000000L
 // anonymous pipe fed by a relay thread, which passes the next byte and then the end of file. 35: an anonymous pipe kama
 // did not make is the plain call, which holds the core, so its byte is written first. 36: NUL is end of file at once.
 static int32_t wpRd = -1, wpWr = -1, wpMode; static void* wpIo; static int wpGot, wpDone; static long wpTicks;
-static void wpTicker(void* a) { (void)a; while (!wpDone) { wpTicks++; kama_sched_sleep(1000000); } }
+static void wpTicker(void* a) { (void)a; while (!wpDone) { TURN(wpTicks); kama_sched_sleep(1000000); } }
 static void wpWriter(void* a) { (void)a; kama_sched_sleep(5000000); char c = 42; (void)_write(wpWr, &c, 1); }
 static void wpReader(void* a) { (void)a; uint8_t c = 0; wpGot = kama_file_read(wpRd, &wpIo, &wpMode, &c, 1) == 1 ? c : -1; wpDone = 1; }
 // 45–47 on Windows (KR-3 step 8, C4; KR-229): the zero-copy send, called directly, so a client edition — whose sendFile
 // copies, since it runs two TransmitFiles at a time machine-wide — tests it too. 45: on a fiber it parks while a reader
-// thread waits 50 ms and then drains a 64 MiB file, so the ticker counts, and it puts the file's position back. 46: to a
+// thread waits out the ticker's turns and then drains a 64 MiB file, and it puts the file's position back. 46: to a
 // reader that never reads, with a deadline 100 ms off: TimedOut, about then, and the ticker still counted. 47: on a
 // thread with no scheduler: a range running past the end of the file is cut there, and an offset past the end is 0.
 #define TF_SIZE ((uint64_t)64 << 20)
@@ -108,9 +122,10 @@ static int tfPair(void) {                             // tfOut sends, tfIn reads
     closesocket(l);
     return ok;
 }
-static DWORD WINAPI tfDrain(LPVOID a) {               // after `a` ms, read until 500 ms pass with nothing
+static DWORD WINAPI tfDrain(LPVOID a) {               // after the ticker's turns, read until 500 ms pass with nothing
     static char buf[1 << 16];
-    Sleep((DWORD)(uintptr_t)a);
+    (void)a;
+    awaitTurns(&wpTicks);
     DWORD to = 500; setsockopt(tfIn, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof to);
     for (int n; (n = recv(tfIn, buf, sizeof buf, 0)) > 0;) tfGot += n;
     return 0;
@@ -127,11 +142,14 @@ static DWORD WINAPI tfThreadSends(LPVOID a) {         // 47, on a thread of its 
     tfPast = kama__transmit(tfOut, tfFile, TF_SIZE + 10, 100, 0);
     return 0;
 }
-static ptrdiff_t winChild(void) {                     // `cmd /c exit 8`, its output to NUL: tens of ms to start and end
-    char* argv[] = { (char*)"cmd.exe", (char*)"/c", (char*)"exit", (char*)"8", NULL };
+// `cmd /c exit 8`, its output to NUL: tens of ms to start and end. Given `in`, its stdin, `findstr` first reads that to
+// its end, so the child ends when the other end is closed.
+static ptrdiff_t winChild(int32_t in) {
+    char* now[] = { (char*)"cmd.exe", (char*)"/c", (char*)"exit", (char*)"8", NULL };
+    char* atEnd[] = { (char*)"cmd.exe", (char*)"/c", (char*)"findstr", (char*)"x", (char*)"&", (char*)"exit", (char*)"8", NULL };
     const int32_t out = kama_open_null_write();
     ptrdiff_t h = 0, job = 0; int32_t pid = 0;
-    const int32_t r = kama_proc_spawn(argv, NULL, NULL, -1, out, out, 0, 0, &h, &pid, &job);
+    const int32_t r = kama_proc_spawn(in >= 0 ? atEnd : now, NULL, NULL, in, out, out, 0, 0, &h, &pid, &job);
     if (out >= 0) _close(out);
     winDone = 0; winStatus = -1;
     return r == 0 ? h : 0;
@@ -502,9 +520,9 @@ static void chanPong(void* a) {
 }
 // 24. a send from another thread wakes a fiber parked in a receive, and the isolate's other fiber runs meanwhile.
 static void* chR; static int remoteGot; static long chanTicks;
-static void* chanRemoteSender(void* a) { (void)a; kama_sleep_ns(10000000); int v = 24; (void)kama_channel_send(chR, &v); return NULL; }
+static void* chanRemoteSender(void* a) { (void)a; awaitTurns(&chanTicks); int v = 24; (void)kama_channel_send(chR, &v); return NULL; }
 static void chanRemoteWaiter(void* a) { (void)a; int v = 0; if (kama_channel_recv(chR, &v) == 0) remoteGot = v; }
-static void chanTicker(void* a) { (void)a; while (!remoteGot && chanTicks < 100000000) { chanTicks++; kama_sched_yield(); } }
+static void chanTicker(void* a) { (void)a; while (!remoteGot && chanTicks < 100000000) { TURN(chanTicks); kama_sched_yield(); } }
 // 25. a full ring parks its sender until the receiver, a fiber on the same isolate, takes one.
 static void* chF; static int fedSum, fedInOrder = 1;
 static void chanFeeder(void* a) {
@@ -578,11 +596,11 @@ static void chanStuffer(void* a) {
     for (int i = 0; i < 10; i++) { if (kama_channel_send(chS, &i) != 0) { undelivered = 1; return; } stuffed++; }
 }
 // 29. a fiber's join of an isolate parks it until the isolate's thread has ended, and the core runs a sibling meanwhile:
-// the ticker is spawned after the joiner, so a join that held the thread would end before the ticker ever ran.
-static int isoRan, isoJoined, isoTicks;
-static void* isoChild(void* a) { (void)a; kama_sleep_ns(100000000); isoRan = 1; return NULL; }   // long, as 26's
+// the ticker is spawned after the joiner, and the isolate ends only after the ticker's turns.
+static int isoRan, isoJoined; static long isoTicks;
+static void* isoChild(void* a) { (void)a; awaitTurns(&isoTicks); isoRan = 1; return NULL; }
 static void isoJoiner(void* a) { kama_isolate_join((kama_isolate_t)a); isoJoined = isoRan; }
-static void isoTicker(void* a) { (void)a; while (!isoJoined) { isoTicks++; kama_sched_sleep(1000000); } }
+static void isoTicker(void* a) { (void)a; while (!isoJoined) { TURN(isoTicks); kama_sched_sleep(1000000); } }
 // 44. a short sleep is short: a sleep of 100 µs takes far less than Windows' ~15.6 ms tick, which is what a fiber's sleep
 // was there until KR-3 step 8 gave each scheduler a high-resolution timer (C2). Ten, judged one by one as 26's are (idle
 // here the ten take ~5 ms).
@@ -620,17 +638,23 @@ int fiber_sched_selftest(void) {
 
 #if defined(_WIN32)
     {
-        const ptrdiff_t kid = winChild();
+        int ends[2] = { -1, -1 };
+        CHECK(371, _pipe(ends, 64, _O_BINARY | _O_NOINHERIT) == 0);
+        winEndWr = ends[1]; winTicks = 0;
+        const ptrdiff_t kid = winChild(ends[0]);
+        if (ends[0] >= 0) _close(ends[0]);
         CHECK(370, kid != 0);
+        kama_isolate_t ender = kama_isolate_spawn(winEnder, NULL);
         kama_sched_detach(kama_sched_spawn(winWaiter, (void*)kid, 0));
         kama_sched_detach(kama_sched_spawn(winTicker, 0, 0));
         kama_sched_run();
+        kama_isolate_join(ender);
         CHECK(37, winStatus == 8 && winTicks >= 3);
-        // A failure says which half: a wait of a few ms is a child gone before the park, a long one with few ticks a wait
-        // that held the core.
+        // A wait of 5 s with no ticks is one that held the core until the ender gave up on the ticker (measured with a
+        // blocking wait put in: `status 8, 0 ticks over a 5006.28 ms wait`).
         if (!(winStatus == 8 && winTicks >= 3))
             fprintf(stderr, "check 37: status %d, %ld ticks over a %.2f ms wait\n", winStatus, winTicks, (double)winWaitNs / 1e6);
-        const ptrdiff_t kid2 = winChild();
+        const ptrdiff_t kid2 = winChild(-1);
         CHECK(380, kid2 != 0);
         kama_sched_detach(kama_sched_spawn(winWaiter, (void*)kid2, 0));
         kama_sched_detach(kama_sched_spawn(winBusy, 0, 0));
@@ -681,7 +705,7 @@ int fiber_sched_selftest(void) {
         LARGE_INTEGER at, pos; at.QuadPart = 12345; SetFilePointerEx(tfFile, at, NULL, FILE_BEGIN);
 
         tfBy = 0; tfGot = 0; wpDone = 0; wpTicks = 0;
-        HANDLE drain = CreateThread(NULL, 0, tfDrain, (LPVOID)(uintptr_t)50, 0, NULL);
+        HANDLE drain = CreateThread(NULL, 0, tfDrain, NULL, 0, NULL);
         kama_sched_detach(kama_sched_spawn(tfSender, 0, 0));
         kama_sched_detach(kama_sched_spawn(wpTicker, 0, 0));
         kama_sched_run();
@@ -863,14 +887,20 @@ int fiber_sched_selftest(void) {
     CHECK(36, nullEof && self->refs == baseRefs);
 
     {
-        pdone = 0; pticks = 0;
+        int ends[2] = { -1, -1 };
+        CHECK(371, pipe(ends) == 0);
+        pdone = 0; pticks = 0; procEndWr = ends[1];
         const pid_t kid = fork();
-        if (kid == 0) { usleep(20000); _exit(7); }
+        if (kid == 0) { char c; close(ends[1]); while (read(ends[0], &c, 1) > 0) { } _exit(7); }   // to its pipe's end
+        if (ends[0] >= 0) close(ends[0]);
         CHECK(370, kid > 0);
+        kama_isolate_t ender = kama_isolate_spawn(procEnder, NULL);
         kama_sched_detach(kama_sched_spawn(procWaiter, (void*)(intptr_t)kid, 0));
         kama_sched_detach(kama_sched_spawn(pipeTicker, 0, 0));
         kama_sched_run();
+        kama_isolate_join(ender);
         CHECK(37, procStatus == 7 && pticks >= 3 && self->refs == baseRefs);
+        if (!(procStatus == 7 && pticks >= 3)) fprintf(stderr, "check 37: status %d, %ld ticks\n", procStatus, pticks);
     }
     {
         pdone = 0;
@@ -897,7 +927,7 @@ int fiber_sched_selftest(void) {
     kama_sched_detach(kama_sched_spawn(chanTicker, 0, 0));
     kama_sched_run();
     kama_isolate_join(rs);
-    CHECK(24, remoteGot == 24 && chanTicks > 0);
+    CHECK(24, remoteGot == 24 && chanTicks >= 3);
     chanEnd(chR, 1, 1);
 
     chF = chanOf(1);
@@ -934,7 +964,7 @@ int fiber_sched_selftest(void) {
     kama_sched_detach(kama_sched_spawn(isoJoiner, ih, 0));
     kama_sched_detach(kama_sched_spawn(isoTicker, 0, 0));
     kama_sched_run();
-    CHECK(29, isoJoined && isoTicks > 0);
+    CHECK(29, isoJoined && isoTicks >= 3);
 
     kama_sched_detach(kama_sched_spawn(shortSleeper, 0, 0));
     kama_sched_run();

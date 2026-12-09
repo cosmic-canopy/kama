@@ -572,7 +572,9 @@ Worth knowing before debugging, because each of these produced a confident wrong
   the previous requests is completed"; measured, two of four moving after 300 ms). So `sendFile` copies on Windows 10
   and 11, and sends zero-copy only on a server edition (`0.9.903`), which is what CI's runner is: CI tests the zero-copy
   path and a desktop box the copy. `fiber_sched`'s checks 45–47 call the zero-copy send directly, so a desktop tests it
-  too. Four more of its facts, all measured: it moves the file's position, and refuses (WSAEINVAL) a range the position
+  too, one copy at a time as the suite runs it. Eight copies at once wedge a desktop: check 45's reader gives up after
+  500 ms with nothing, its queued 64 MiB send never finishes, and every other process's `TransmitFile` waits behind it.
+  Four more of its facts, all measured: it moves the file's position, and refuses (WSAEINVAL) a range the position
   has passed; it refuses a count running past the end of the file, where 0 means "to the end"; on a socket made
   without `WSA_FLAG_OVERLAPPED` it holds the thread for the whole count even when given an OVERLAPPED; and once
   cancelled, the socket refuses every later send (WSAECONNABORTED). kama seeks around each call, cuts the count at the

@@ -8892,43 +8892,6 @@ Windows legs. A single green run proves nothing about a fault seen twice in thre
 
 **2026-12-08:** CI #572 (`8baec336`) and #573 (`30eaefdf`) both ran windows-msvc and windows-x64 to the end with no 3840.
 
-<a id="s10-fiber-sched-37"></a>
-
-### `fiber_sched` check 37 failed once on Windows (KR-489)
-
-**Filed 2026-12-09 from CI #577** (windows-x64, `0.9.1103`, job 148097901940): `FAIL fiber_sched (got 137, expected 42)`,
-which is check 37 on the Poller arm (`main.kama` returns a failed check plus 100 there). The two commits under test
-change the driver's packager and nothing the fixture reaches. #575 and #576 passed the same fixture on the same leg.
-
-**What check 37 tests.** A fiber's `Process.wait()` on Windows parks on the child's process handle through a wait packet
-(KR-3 step 8, C7), so a ticker fiber that sleeps 1 ms counts while it waits. The child is `cmd /c exit 8`, and the
-check wants status 8 and at least 3 ticks. Either half can fail:
-- **A test race.** If the child has ended before the waiter parks, the association reports at once and the ticker gets
-  fewer than 3 turns. Nothing is wrong in the runtime, but the check has no margin besides cmd.exe's start-up time.
-- **A held core.** If `kama__poller_waitOn` fails, `kama__handle_park` answers -1, and the wait blocks the thread. The
-  child's exit then ends it with few or no ticks. That is the defect the check exists to catch, and nothing reports it.
-
-**Measured here (Windows 11, 20 cores).** Check 37 alone, 300 times per arm, from a scratch copy of the fixture:
-
-| load | own arm, ticks | Poller arm, ticks | failures |
-|---|---|---|---|
-| idle | 5–32 | 5–73 | 0 of 600 |
-| 40 busy loops | 18–1,784 | 533–3,285 | 0 of 600 |
-
-CPU load lengthens cmd.exe's start-up more than it delays the parent, so it does not reproduce the failure.
-
-Also found, and **not** this defect: eight copies of the whole fixture run at once on this client edition wedge. Checks
-45–47 call `kama__transmit` directly, a client edition runs two `TransmitFile`s at a time machine-wide
-([windows.md](platforms/windows.md)), and check 45's reader gives up after 500 ms with nothing. A queued 64 MiB send
-then never finishes, and every other process's `TransmitFile` waits behind it. One copy at a time, as the suite runs it,
-never meets this, and CI's Windows runners are server editions.
-
-**What to find first.** The check now prints, when it fails, `check 37: status S, N ticks over a W ms wait`. A wait of
-a few ms is the race: give the child a lifetime the ticker ends, such as a pipe the ticker closes after 3 ticks, with a
-backstop thread so a held core fails instead of hanging. POSIX check 37 (a 20 ms `usleep` child) and check 29 (a 100 ms
-isolate) have the same shape with more margin. A long wait with few ticks is the runtime: find why the association
-failed.
-
 <a id="s10-query-scoped-path"></a>
 
 ### `kama query` names a scoped package's declarations by its identity (KR-491)
