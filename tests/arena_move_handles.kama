@@ -1,0 +1,27 @@
+// An arena's state lives in its record, apart from the `Arena` value (KR-493), so the arena moves freely with handles
+// out: a handle taken before a move and one taken after bump the one offset. Up to 0.9.1106 each bumped its own copy,
+// the two arrays below shared their bytes, and `xs[0]` read 100. The count balances through what containers do: an
+// array never grown hands nothing back, two arrays growing in turn make `reallocate` move a block (the old one is handed
+// back), and once every store is dropped `reset()` reuses the region.
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+fn Arena keep(Arena a) { return give a; }
+fn uint8 main() {
+    Arena zone = Arena.make(capacity: 4096);
+    BumpAllocator before = zone.handle();
+    Arena moved = keep(a: give zone);
+    int32 got = 0;
+    {
+        DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: before);
+        xs.add(item: 7);
+        DynamicArray<int32, BumpAllocator> ys = DynamicArray.withAllocator(allocator: moved.handle());
+        ys.add(item: 100);
+        DynamicArray<int32, BumpAllocator> none = DynamicArray.withAllocator(allocator: moved.handle());
+        int32 i = 0;
+        while (i < 40) { xs.add(item: i); ys.add(item: i); i = i + 1; }   // each grows past the other: moved blocks
+        got = xs[0] + ys[40] + cast<int32>(none.length());                          // 7 + 39 + 0
+    }
+    moved.reset();                   // every store is gone: the region is reused
+    DynamicArray<int32, BumpAllocator> again = DynamicArray.withAllocator(allocator: moved.handle());
+    again.add(item: -4);
+    return cast<uint8>(got + again[0]);   // 46 - 4 = 42
+}

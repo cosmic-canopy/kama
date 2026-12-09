@@ -1,0 +1,14 @@
+// The same as `trap/arena_drop_live`, but the store is returned before its first `add` (KR-493): it holds no block, so
+// its arena's drop has nothing to count, and up to 0.9.1106 the caller's `add` grew it into the freed buffer. The store's
+// allocator is a handle like any other, and traps at that `add`.
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+fn DynamicArray<int32, BumpAllocator> make() {
+    Arena zone = Arena.make(capacity: 4096);
+    DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: zone.handle());
+    return xs;
+}
+fn uint8 main() {
+    DynamicArray<int32, BumpAllocator> xs = make();
+    xs.add(item: 7);                 // traps here
+    return cast<uint8>(xs[0] + 3);   // un-trapped: 10
+}

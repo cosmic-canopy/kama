@@ -2,10 +2,12 @@
 // Two allocation-discipline features compose here, neither MCU-specific:
 //   1. FALLIBLE allocation: entities are bump-allocated into a fixed per-frame arena; when the arena is
 //      exhausted the fallible `allocate` yields `None`, so the frame stops spawning GRACEFULLY instead of
-//      trapping. `reset()` bulk-frees the whole frame in O(1) for the next tick.
+//      trapping. `reset()` bulk-frees the whole frame in O(1) for the next tick, once the frame's blocks are handed
+//      back: the arena counts the blocks it has out and traps a reset under a live one (KR-493), so code that takes
+//      raw blocks gives them back as a container's drop would.
 //   2. `@noheap` guarantee: the per-tick update runs with ZERO heap allocation — the compiler REJECTS any
 //      `new`/interpolation/etc. inside it (the "no malloc in the audio callback / frame tick" rule).
-import { std::collections::Arena, std::collections::BumpAllocator };
+import { std::collections::Arena, std::collections::BumpAllocator, std::collections::DynamicArray };
 
 // The hot path: a fixed-work update the compiler proves never touches the heap.
 @noheap fn int32 tick(int32 liveEntities) {
@@ -19,14 +21,15 @@ unsafe fn int32 run() {
     BumpAllocator a = frame.handle();
 
     // Spawn fixed-size (32-byte, 8-aligned) "entities" until the arena is exhausted — no trap on OOM.
-    int32 spawned = 0;
+    DynamicArray<UnsafePtr> entities = DynamicArray.empty();
     bool full = false;
     while (!full) {
         Optional<UnsafePtr> block = a.allocate(bytes: 32ui64, align: 8ui64);
-        bool none = match (block) { case Some(value: p): false; case None: true; };
-        if (none) { full = true; } else { spawned = spawned + 1; }
+        match (block) { case Some(value: p): { entities.add(item: p); } case None: { full = true; } };
     }
+    int32 spawned = cast<int32>(entities.length());
 
+    foreach (UnsafePtr e in entities) { a.deallocate(pointer: e, bytes: 32ui64, align: 8ui64); }   // the frame ends
     frame.reset();                        // bulk-free — reuse the region next frame
     return spawned + tick(liveEntities: spawned);   // 4 spawned + (0+2+4+6) = 4 + 12 = 16
 }

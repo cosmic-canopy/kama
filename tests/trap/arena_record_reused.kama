@@ -1,0 +1,18 @@
+// A dropped arena's record serves the next arena made (KR-493), so a stale handle can point at a record a live arena
+// now holds. The generation tells them apart: `next` takes `zone`'s record with the generation moved on, and `old`,
+// made with the one before, traps instead of bumping `next`'s offset. Without the generation it would hand `xs` the
+// bytes `ys` holds.
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+fn BumpAllocator leak() {
+    Arena zone = Arena.make(capacity: 4096);
+    return zone.handle();
+}
+fn uint8 main() {
+    BumpAllocator old = leak();
+    Arena next = Arena.make(capacity: 4096);
+    DynamicArray<int32, BumpAllocator> ys = DynamicArray.withAllocator(allocator: next.handle());
+    ys.add(item: 100);
+    DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: old);
+    xs.add(item: 7);                 // traps here
+    return cast<uint8>(ys[0] - 90);  // un-trapped: 10
+}

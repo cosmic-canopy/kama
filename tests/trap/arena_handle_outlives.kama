@@ -1,0 +1,15 @@
+// A handle that outlives its arena traps at its first use (KR-493). The arena dropped holding no block, so its count
+// had nothing to trap on: up to 0.9.1106 the `add` below allocated in the freed buffer (ASan: heap-use-after-free in
+// `BumpAllocator.allocate`). The handle carries the generation its arena's record had, the record moved on at the
+// arena's drop, and the record itself is never freed, so the handle reads a record and finds it is not its arena's.
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+fn BumpAllocator leak() {
+    Arena zone = Arena.make(capacity: 4096);
+    return zone.handle();
+}
+fn uint8 main() {
+    BumpAllocator h = leak();
+    DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: h);
+    xs.add(item: 7);                 // traps here
+    return cast<uint8>(xs[0] + 3);   // un-trapped: 10
+}

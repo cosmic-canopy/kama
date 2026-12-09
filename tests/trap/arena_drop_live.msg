@@ -1,0 +1,1 @@
+an Arena dropped while a block drawn from it is live

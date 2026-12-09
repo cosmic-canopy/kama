@@ -1006,7 +1006,7 @@ threads `A` to its embedded `DynamicArray<T, A>`). A stateful allocator arrives 
 `filledWithAllocator(allocator:, size:, value:)` for the eager `FixedArray`, and `withAllocator(order:, allocator:)` for `PriorityQueue`. The ordered containers thread it
 too: `SortedMap<K, V, A>` / `SortedSet<K, A>` push `A` through the B-tree — every node box and child-slot box, the
 root included, and the stacks that hold a reserve's spare boxes draw from `A` (via the placement `new(allocator:)`
-below), so `arena.reset()` reclaims the whole tree.
+below), so the whole tree lives in the arena, and once it is dropped `arena.reset()` reuses its region.
 An **`Allocator` is a copyable value handle** (the C++ `std::pmr::polymorphic_allocator` / Rust `&Bump` / Zig
 `std.mem.Allocator` model), a three-method contract. It is **foundational**, so the `Allocator` contract and the
 default `GlobalAllocator` live in the **global prelude** (beside `Comparable`/`Hashable`) — both the collections
@@ -1040,9 +1040,20 @@ the stdlib always pass `sizeof`/`alignof` of what they place, and the object's o
 value and routes every buffer through `this.alloc.allocate/reallocate/deallocate`; dispatch is a **direct monomorphized
 call** (no vtable), so a `GlobalAllocator` (a zero-size handle onto the runtime's allocation funnel, the system
 heap) costs nothing. A **stateful** allocator is a small handle pointing into a
-**caller-owned `Arena`** (one heap buffer, bump-allocated, `reset()` bulk-frees in O(1)); the arena must
-**outlive** the container — a documented contract, not a borrow-checked one (a raw `UnsafePtr` isn't escape-checked
-and there is no lifetime tracking). Since Kama has no constructor overloading, a stateful allocator arrives via
+**caller-owned `Arena`** (one heap buffer, bump-allocated, `reset()` bulk-frees in O(1)). **The arena must outlive every
+store and handle drawn from it, and is checked to.** Rust proves this with `&'bump Bump` lifetimes, which kama has not,
+so these are run-time checks, as kama makes one for a `Shared` access. The arena counts the blocks it has handed out and
+not had back, and `reset()` and its drop trap while one is live, before a byte is reused or freed. A handle carries the <!-- test: trap/arena_drop_live, trap/arena_reset_live -->
+generation its arena had when the handle was made, which moves on when the arena drops, so a handle or an empty store
+that outlived its arena traps at its next allocation, even when a new arena holds the record now; an empty store that is <!-- test: trap/arena_handle_outlives, trap/arena_empty_store_outlives, trap/arena_record_reused -->
+only dropped calls nothing and runs clean. A store's drop hands its blocks back, so ordinary code never meets a trap; an <!-- test: arena_empty_store_dropped -->
+`unsafe fn` that takes a raw block (`allocate`, `Owned.release()`) hands it back with `deallocate` or `Owned.adoptIn`.
+A store leaked on purpose keeps its block counted, so its arena's drop traps: a leak into an arena is reported, not
+silent. The offset, the count and the generation live in a record apart from the buffer and from the `Arena` value,
+which the runtime never frees (a dropped arena's record serves the next arena made), so an arena moves freely with <!-- test: arena_move_handles, arena_in_a_type -->
+handles out, and a record passes between threads only through the runtime's lock. The cost is an add and a compare per <!-- test: arena_records_threads -->
+allocator call. Up to `0.9.1106` the rule was documented only, and a store returned past its arena's drop read freed
+memory. Since Kama has no constructor overloading, a stateful allocator arrives via
 a **named `ctor`** (`DynamicArray.withAllocator(allocator:)`), which assigns `alloc` on the value it builds. `Allocator`/`GlobalAllocator` are prelude (global, no import); `Arena` and `BumpAllocator` ship in
 `std::collections`:
 
@@ -1053,7 +1064,7 @@ fn uint8 main() {
     Arena arena = Arena.make(capacity: 1 << 16);                             // caller-owned; drops last
     DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: arena.handle());
     Map<int32, int32, A: BumpAllocator> m = Map.withAllocator(allocator: arena.handle());  // named arg skips H
-    // ... fill/use; xs and m draw from the one arena; their deallocate is a no-op; the Arena frees the buffer.
+    // ... fill/use; xs and m draw from the one arena; their drops hand their blocks back; the Arena frees the buffer.
     return 0;
 }
 ```
@@ -1419,7 +1430,7 @@ Heap-*boxed* objects draw from an allocator too: `Owned<T, A: Allocator = Global
 `Shared<T, A>`, and `Weak<T, A>`. A bare `new T.make(args)` is unchanged (`A` defaults to `GlobalAllocator` → the
 system heap); a **placement** form `new(allocator: a) T.make(args)` draws the block from `a` and stores the handle in
 the box, so its dtor releases through the **same** allocator — letting a boxed object live in a caller-owned
-arena and be bulk-reclaimed on `reset()`:
+arena, its bytes reclaimed in bulk at `reset()` once it is dropped:
 
 ```kama
 import { std::collections::Arena, std::collections::BumpAllocator };
@@ -1429,7 +1440,7 @@ fn uint8 main() {
     Arena arena = Arena.make(capacity: 1 << 12);                  // drops last (outlives the box)
     Owned<Node, BumpAllocator>  n = new(allocator: arena.handle()) Node.make(v: 42);
     Shared<Node, BumpAllocator> s = new(allocator: arena.handle()) Node.make(v: 7);   // pointee AND ctrl from the arena
-    // n/s dtor deallocate() is a no-op; the objects live in the arena; the Arena frees the region.
+    // n/s's drops hand their blocks back to the arena's count; the Arena frees the region.
     return 0;
 }
 ```
@@ -1459,7 +1470,7 @@ so it is a compile error even for a stateless `A`, since the two families would 
 `Shared`/`Weak`, the pointee and its control block are **one** block drawn from `A`, and every handle carries
 its own copyable `A` value (copied through `copy()`/`downgrade()`/`tryUpgrade()`), so whichever handle observes
 `strong == 0 && weak == 0` — even a `Weak` that outlived its `Shared` — frees the block through the right
-allocator; `arena.reset()` reclaims a whole ref-counted graph. With allocator-aware `new`,
+allocator; once a ref-counted graph is dropped, `arena.reset()` reuses its whole region. With allocator-aware `new`,
 **`SortedMap`/`SortedSet`** (whose B-tree nodes box through `new`/`Owned`) thread `A` through their full
 `SortedMap<K, V, A>` / `SortedSet<K, A>` form (every node box, the root included, placement-`new` from `A`). **Interface-element** boxes (`Owned/Shared/Weak<Contract, A>`, e.g. `Shared<Shape,
 BumpAllocator>`) draw from the allocator the same way: the type-erased fat handle (`{obj, vtbl[, ctrl]}`) grows a

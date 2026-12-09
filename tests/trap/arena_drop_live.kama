@@ -1,0 +1,16 @@
+// An arena must outlive every store built from it (KR-493). Up to 0.9.1106 this was a documented rule only: `make`
+// returned an array whose arena freed its buffer on the way out, and the caller's next `add` was a heap use-after-free
+// (ASan). The arena counts the blocks it has handed out and not had back, and its drop traps while one is live, before
+// the buffer is freed.
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+fn DynamicArray<int32, BumpAllocator> make() {
+    Arena zone = Arena.make(capacity: 4096);
+    DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: zone.handle());
+    xs.add(item: 7);
+    return xs;                       // traps here: `zone` drops with `xs`'s block live
+}
+fn uint8 main() {
+    DynamicArray<int32, BumpAllocator> xs = make();
+    xs.add(item: 9);
+    return 10;   // un-trapped: 10
+}

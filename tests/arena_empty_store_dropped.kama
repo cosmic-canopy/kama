@@ -1,0 +1,13 @@
+// A store that outlived its arena holding nothing, and is only dropped, never calls its allocator, so it runs clean
+// (KR-493): the check is at the allocator's calls, and an empty store's drop makes none. Grown, it traps
+// (trap/arena_empty_store_outlives).
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+fn DynamicArray<int32, BumpAllocator> make() {
+    Arena zone = Arena.make(capacity: 4096);
+    DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: zone.handle());
+    return xs;
+}
+fn uint8 main() {
+    DynamicArray<int32, BumpAllocator> xs = make();
+    return cast<uint8>(42 + xs.length());
+}

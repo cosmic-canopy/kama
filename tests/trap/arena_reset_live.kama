@@ -1,0 +1,12 @@
+// `reset()` reuses the whole region, so it may not run while a store built from it lives (KR-493). Up to 0.9.1106 it
+// did: `ys` was handed `xs`'s bytes, and `xs[0]` read the 100 `ys` wrote instead of its own 7.
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+fn uint8 main() {
+    Arena zone = Arena.make(capacity: 4096);
+    DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: zone.handle());
+    xs.add(item: 7);
+    zone.reset();                    // traps: `xs`'s block is live
+    DynamicArray<int32, BumpAllocator> ys = DynamicArray.withAllocator(allocator: zone.handle());
+    ys.add(item: 100);
+    return cast<uint8>(xs[0] + 3);   // un-trapped: 103, or 10 had it been right
+}

@@ -7,68 +7,113 @@ export { Arena, BumpAllocator };
 // concrete opt-in STRATEGY types (`Arena` + its `BumpAllocator` handle) — not needed by the core, so
 // they stay in the library.
 
-// A caller-owned bump/arena region: one heap byte buffer (from `GlobalAllocator`), allocations bump `offset` forward, an
-// individual `deallocate` is a no-op, and `reset()` bulk-frees the whole region in O(1). The Arena
-// OWNS the buffer (frees it in its dtor); a `BumpAllocator` handle is a cheap VALUE pointing back
-// into this Arena's mutable `offset`, so N containers can draw from ONE arena. The Arena must
-// OUTLIVE every container built from `handle()` — declare it first so it drops last.
+// An arena's record (offset, count, generation) is the C runtime's, since it must outlive the arena: kama_arena.h.
+extern "kama_arena.h";
+extern fn UnsafePtr kama_arena_record_take();
+extern fn void kama_arena_record_give(UnsafePtr record);
+extern fn int64 kama_arena_generation(UnsafePtr record);
+
+// A caller-owned bump/arena region: one heap byte buffer (from `GlobalAllocator`), allocations bump an offset forward,
+// and `reset()` bulk-frees the whole region in O(1). The Arena OWNS the buffer (frees it in its dtor); a `BumpAllocator`
+// handle is a cheap VALUE, so N containers can draw from ONE arena.
+//
+// The arena's rule, that it outlives every store and handle drawn from it and is never reset under a store, is CHECKED
+// (KR-493). It counts the blocks it has handed out and not had back, and `reset()` and its drop trap while any is live,
+// before a byte is reused or freed. A handle carries the generation its arena's record had when the handle was made, and
+// the record moves on when the arena drops, so a handle that outlived its arena traps at its next call (`alive`). Rust
+// proves the same with `&'bump Bump` lifetimes, which kama has not; these are the run-time checks, as kama makes one for
+// a `Shared` access. The record lives apart from the buffer and from the `Arena` value, so an Arena moves freely with
+// handles out, and it is never freed, so a stale handle reads a record. Up to `0.9.1106` the rule was documented only,
+// and safe code read freed memory with it.
 type resource Arena {
-    UnsafePtr<uint8> buffer = null; isize capacity = 0; isize offset = 0;
+    UnsafePtr<uint8> buffer = null; UnsafePtr<isize> record = null; isize capacity = 0;
 
     public unsafe ctor make(isize capacity) {
         match (GlobalAllocator.make().allocate(bytes: cast<usize>(capacity), align: 1)) {
             case Some(value: p): { this.buffer = cast<UnsafePtr<uint8>>(p); }
             case None: { panic(msg: "Arena: out of memory"); }
         };
-        this.capacity = capacity; this.offset = 0;
+        this.capacity = capacity;
+        this.record = cast<UnsafePtr<isize>>(kama_arena_record_take());
+        if (this.record == null) { panic(msg: "Arena: out of memory"); }
     }
 
-    // Hand out a copyable allocator handle that bumps THIS arena. It captures the buffer base (stable
-    // — the arena never reallocs) plus a live pointer to `offset` (via `addr(of: this.offset)`, the
-    // same field-address idiom the iterators use for `mods`), so every by-value copy of the handle
-    // mutates the same bump pointer.
+    // Hand out a copyable allocator handle that bumps and counts in THIS arena's record, so every by-value copy of the
+    // handle, and every handle, draws from the same region.
     public unsafe fn BumpAllocator handle() {
-        return BumpAllocator.make(buffer: this.buffer, offset: addr(of: this.offset), capacity: this.capacity);
+        return BumpAllocator.counted(buffer: this.buffer, record: this.record, capacity: this.capacity);
     }
 
-    // Bulk-free: rewind the bump pointer so the whole region is reusable (O(1)). Does NOT drop the
-    // containers living in it — the caller drops those first, then resets.
-    public fn void reset() { this.offset = 0; }
+    // Bulk-free: rewind the bump pointer so the whole region is reusable (O(1)). Traps while a block drawn from the
+    // arena is live: drop the stores built from it first.
+    public unsafe fn void reset() {
+        if (this.record[1] != 0) { panic(msg: "Arena.reset() while a block drawn from it is live: drop what was built from it first"); }
+        this.record[0] = 0;
+    }
 
-    unsafe ~Arena() { GlobalAllocator.make().deallocate(pointer: cast<UnsafePtr>(this.buffer), bytes: cast<usize>(this.capacity), align: 1); }
+    unsafe ~Arena() {
+        if (this.record == null) { return; }   // never made: its storage is the field defaults
+        if (this.record[1] != 0) {
+            panic(msg: "an Arena dropped while a block drawn from it is live: an arena must outlive every store built from it");
+        }
+        kama_arena_record_give(record: cast<UnsafePtr>(this.record));   // every handle to it is stale from here
+        GlobalAllocator.make().deallocate(pointer: cast<UnsafePtr>(this.buffer), bytes: cast<usize>(this.capacity), align: 1);
+    }
 }
 
-// A copyable value handle onto an `Arena`. Stores the buffer base + a raw pointer to the arena's
-// `offset` cell + the capacity, so a by-value copy still bumps the SAME arena. `allocate` bumps to the
-// requested alignment — of the ADDRESS, not the offset, so it holds whatever the buffer's own alignment is
-// — and returns `None` on exhaustion (fallible seam — a `try new` into this arena
-// yields `None`); `deallocate` is a no-op (the Arena bulk-frees via `reset()` / its dtor). It NEVER
-// frees the arena buffer.
+// A copyable value handle onto a region: the base of its bytes, a raw pointer to the cell holding its bump offset, and
+// its capacity, so a by-value copy still bumps the SAME region. `allocate` bumps to the requested alignment — of the
+// ADDRESS, not the offset, so it holds whatever the buffer's own alignment is — and returns `None` on exhaustion
+// (fallible seam — a `try new` into this arena yields `None`); `deallocate` reclaims no bytes (the Arena bulk-frees via
+// `reset()`). It NEVER frees the arena buffer.
+//
+// An `Arena`'s handle (`counted`) points at the arena's record, whose cell 0 is the offset and cell 1 the count of live
+// blocks, and carries the record's generation: every call checks it first (`alive`), counts a block handed out or back,
+// and touches nothing else of a record that is no longer its arena's. `make` is the handle over storage a `--no-heap`
+// program owns: it takes raw pointers, so only an `unsafe fn` can call it, and that storage has no Arena to reset or
+// drop, so it is neither counted nor checked (generation 0, which no record has).
 type value BumpAllocator implements Allocator {
-    UnsafePtr<uint8> buffer; UnsafePtr<isize> offset; isize capacity;
+    UnsafePtr<uint8> buffer; UnsafePtr<isize> offset; isize capacity; int64 generation = 0;
+    friend Arena[counted];
 
     public unsafe ctor make(UnsafePtr<uint8> buffer, UnsafePtr<isize> offset, isize capacity) {
         this.buffer = buffer; this.offset = offset; this.capacity = capacity;
     }
+    unsafe ctor counted(UnsafePtr<uint8> buffer, UnsafePtr<isize> record, isize capacity) {
+        this.buffer = buffer; this.offset = record; this.capacity = capacity;
+        this.generation = kama_arena_generation(record: cast<UnsafePtr>(record));
+    }
+
+    unsafe fn void alive() {
+        if (this.generation != 0 && kama_arena_generation(record: cast<UnsafePtr>(this.offset)) != this.generation) {
+            panic(msg: "an allocator used after its Arena was dropped: an arena must outlive every store built from it");
+        }
+    }
 
     public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
-        isize b = cast<isize>(bytes);
+        this.alive();
         usize start = cast<usize>(this.buffer);
+        usize end = start + cast<usize>(this.capacity);
         usize at = (start + cast<usize>(this.offset[0]) + align - 1) & ~(align - 1);   // `align` is a power of two
+        // Exhausted: `None`, never a panic. Compared as the room left, so no sum wraps whatever `bytes` asks for: up to
+        // `0.9.1106` this was `offset + bytes > capacity`, which a size near `isize`'s largest wrapped in a `--release`
+        // build, granting a block past the buffer's end.
+        if (at > end || bytes > end - at) { return Optional::None; }
         isize o = cast<isize>(at - start);
-        if (o + b > this.capacity) { return Optional::None; }     // exhausted — fallible, never panics
-        this.offset[0] = o + b;
+        this.offset[0] = o + cast<isize>(bytes);
+        if (this.generation != 0) { this.offset[1] = this.offset[1] + 1; }
         return Optional::Some(value: cast<UnsafePtr>(addr(of: this.buffer[o])));
     }
 
     // Resize IN PLACE when `pointer` is the block this arena handed out last and the region has the room: the bump
     // offset moves and nothing is copied — so a container growing in an arena of its own grows where it stands.
-    // Otherwise a fresh block and the bytes; the old block is reclaimed with everything else at `reset()`. `None`
-    // only when the arena is exhausted, the block then untouched.
+    // Otherwise a fresh block and the bytes; the old block is handed back to the count, its bytes reclaimed with
+    // everything else at `reset()`. `None` only when the arena is exhausted, the block then untouched.
     public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        this.alive();
         isize o = cast<isize>(cast<usize>(pointer) - cast<usize>(this.buffer));
         if (o + cast<isize>(bytes) == this.offset[0]) {
-            if (o + cast<isize>(newBytes) > this.capacity) { return Optional::None; }
+            if (newBytes > cast<usize>(this.capacity - o)) { return Optional::None; }   // the room left, as `allocate`
             this.offset[0] = o + cast<isize>(newBytes);
             return Optional::Some(value: pointer);
         }
@@ -78,11 +123,16 @@ type value BumpAllocator implements Allocator {
                 UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q);
                 UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer);
                 copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes));
+                if (this.generation != 0) { this.offset[1] = this.offset[1] - 1; }
             }
             case None: { }
         };
         return fresh;
     }
 
-    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }   // no-op: the Arena owns the region
+    // The bytes stay until the Arena's `reset()`; the block leaves the count.
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        this.alive();
+        if (this.generation != 0) { this.offset[1] = this.offset[1] - 1; }
+    }
 }

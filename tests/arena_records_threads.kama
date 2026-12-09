@@ -1,0 +1,32 @@
+// Arenas made and dropped on four isolates at once (KR-493). A dropped arena's record goes on the process's list and the
+// next arena made, on any isolate, takes it, so records cross threads all the time, through the list's lock. Two live
+// arenas holding one record would bump one offset and hand their stores the same bytes; every store here checks every
+// element it wrote, after the others have grown, so a shared record shows as a mismatch. Run on the TSan leg too.
+import { std::concurrent::Isolate, std::concurrent::Atomic, std::collections::Arena, std::collections::DynamicArray,
+         std::collections::BumpAllocator };
+fn void churn(int32 id, ref Atomic<int32> bad) {
+    int32 round = 0;
+    while (round < 2000) {
+        Arena zone = Arena.make(capacity: 2048);
+        {
+            DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: zone.handle());
+            DynamicArray<int32, BumpAllocator> ys = DynamicArray.withAllocator(allocator: zone.handle());
+            int32 i = 0;
+            while (i < 40) { xs.add(item: id * 100000 + i); ys.add(item: -(id * 100000 + i)); i = i + 1; }
+            i = 0;
+            while (i < 40) {
+                if (xs[i] != id * 100000 + i || ys[i] != -(id * 100000 + i)) { bad.fetchAdd(delta: 1); }
+                i = i + 1;
+            }
+        }
+        round = round + 1;
+    }
+}
+fn uint8 main() {
+    Atomic<int32> bad = Atomic.make(value: 0);
+    scope {
+        spawn churn(id: 1, bad: ref bad); spawn churn(id: 2, bad: ref bad);
+        spawn churn(id: 3, bad: ref bad); spawn churn(id: 4, bad: ref bad);
+    }
+    return bad.load() == 0 ? 42 : 1;
+}

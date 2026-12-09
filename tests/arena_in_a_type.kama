@@ -1,0 +1,33 @@
+// A type that owns an arena and the stores drawn from it (KR-493), the shape a per-frame or per-chunk store takes. The
+// arena is declared first, so the stores drop first and its count is zero at its own drop; the value moves twice with
+// the stores' handles out, which bump the arena's record wherever the `Arena` now sits.
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+type resource Chunk {
+    Arena zone;
+    DynamicArray<int32, BumpAllocator> items;
+    DynamicArray<int32, BumpAllocator> tags;
+    public unsafe ctor make() {
+        this.zone = Arena.make(capacity: 4096);
+        this.items = DynamicArray.withAllocator(allocator: this.zone.handle());
+        this.tags = DynamicArray.withAllocator(allocator: this.zone.handle());
+    }
+    public fn void put(int32 v) { this.items.add(item: v); this.tags.add(item: v * 2); }
+    public fn int32 sum() {
+        int32 s = 0;
+        isize i = 0;
+        while (i < this.items.length()) { s = s + this.items[i] + this.tags[i]; i = i + 1; }
+        return s;
+    }
+}
+fn Chunk pass(Chunk c) { return give c; }
+fn uint8 main() {
+    Chunk c = Chunk.make();
+    c.put(v: 1);
+    Chunk d = pass(c: give c);
+    int32 i = 0;
+    while (i < 30) { d.put(v: 0); i = i + 1; }   // both stores grow in turn: blocks move, the old ones handed back
+    d.put(v: 2);
+    Chunk e = pass(c: give d);
+    e.put(v: 11);
+    return cast<uint8>(e.sum());                  // (1 + 2 + 11) * 3 = 42
+}

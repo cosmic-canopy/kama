@@ -12,9 +12,12 @@ type value Pad { int8 b; public ctor make() { this.b = 1; } }
 type value V { Simd<float32>#(4) v; public ctor make() { this.v = [1.0f32; 4]; } }
 @align(64) type value Wide { public int32 x; public ctor make() { this.x = 7; } }
 
-unsafe fn bool alignedV(Owned<V, BumpAllocator> o) {
+unsafe fn bool alignedV(Owned<V, BumpAllocator> o, BumpAllocator from) {
     Owned<V, BumpAllocator> k = give o;
-    return cast<usize>(k.release()) % alignof(V) == 0;   // the arena reclaims the block; nothing to free
+    UnsafePtr<V> raw = k.release();
+    bool ok = cast<usize>(raw) % alignof(V) == 0;
+    Owned<V, BumpAllocator> back = Owned.adoptIn(raw: raw, allocator: from);   // handed back to the arena's count
+    return ok;
 }
 unsafe fn bool alignedWide(Owned<Wide> o) {
     Owned<Wide> k = give o;
@@ -33,7 +36,7 @@ fn uint8 main() {
     Arena arena = Arena.make(capacity: 1024);
     Owned<Pad, BumpAllocator> pad = new(allocator: arena.handle()) Pad.make();   // leave the bump at an odd offset
     Owned<V, BumpAllocator> v = new(allocator: arena.handle()) V.make();
-    if (!alignedV(o: give v)) { return 1; }
+    if (!alignedV(o: give v, from: arena.handle())) { return 1; }
     Owned<Wide> w = new Wide.make();                                            // over-aligned, default allocator
     if (!alignedWide(o: give w)) { return 2; }
     DynamicArray<Wide> xs = DynamicArray.empty();

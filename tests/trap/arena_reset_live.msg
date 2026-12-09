@@ -1,0 +1,1 @@
+Arena.reset() while a block drawn from it is live

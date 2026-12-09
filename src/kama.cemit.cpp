@@ -30593,6 +30593,9 @@ void CEmitter::emitRuntimeSlotDefinitions()
     // KR-3 step 2: the job pool's root, one per process, for a program that holds a `parallel_for` (the loader brings
     // kama_pool.h in with the pool's file). NULL is "not started", so a fork's child resets it to that.
     if (externsHeader("kama_pool.h")) *_out << "void* kama__pool_root = 0;\n";
+    // KR-493: the records of dropped arenas, one list per process, so a handle that outlived its arena reads a record
+    // wherever it runs (kama_arena.h says why it may not be a module `static`).
+    if (externsHeader("kama_arena.h")) *_out << "void* kama__arena_records = 0;\nunsigned char kama__arena_lock = 0;\n";
     // KR-341: a bare-metal program reads no C library, so it carries memcpy, memmove, memset and memcmp itself, weak, once
     // (kama_mem.h says why each property). Every program: the compiler emits calls to them for a struct copy on its own.
     *_out << "#if defined(KAMA_TARGET_EMBEDDED)\n#define KAMA__MEM_DEFINE 1\n#include \"kama_mem.h\"\n#endif\n";

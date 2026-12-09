@@ -1,0 +1,22 @@
+// A request past an arena's room answers `None`, so a store's `tryReserve` answers `Err`, whatever the size (KR-493). Up
+// to 0.9.1106 the check was `offset + bytes > capacity`, which wraps for a size near `isize`'s largest once the offset is
+// past 0: a `--release` build granted the block and the array wrote past its 64-byte buffer (ASan: heap-buffer-overflow),
+// and a debug build trapped on the sum instead of answering. Both routes are asked: a fresh block, and growth in place
+// of the block handed out last.
+import { std::collections::Arena, std::collections::DynamicArray, std::collections::BumpAllocator };
+fn uint8 main() {
+    Arena zone = Arena.make(capacity: 64);
+    isize most = cast<isize>((~cast<usize>(0)) >> 1);   // isize's largest
+    int32 r = 0;
+    {
+        DynamicArray<uint8, BumpAllocator> first = DynamicArray.withAllocator(allocator: zone.handle());
+        first.add(item: 1);                                // the next block starts past 0
+        match (first.tryReserve(n: most)) { case Ok(value: _): { r = r + 100; } case Err(error: e): { r = r + 10; } };
+        DynamicArray<uint8, BumpAllocator> big = DynamicArray.withAllocator(allocator: zone.handle());
+        match (big.tryReserve(n: most)) { case Ok(value: _): { r = r + 100; } case Err(error: e): { r = r + 30; } };
+        big.add(item: 1);                                  // the arena is still whole and still answers
+        r = r + cast<int32>(first[0]) + cast<int32>(big[0]);
+    }
+    zone.reset();                                          // and its count balanced: every block came back
+    return cast<uint8>(r);                                 // 10 + 30 + 1 + 1 = 42
+}
