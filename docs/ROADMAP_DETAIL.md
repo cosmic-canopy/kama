@@ -681,6 +681,12 @@ clears the record once the old buffers are freed. The map's drop and the next gr
 
 *Proof owed:* the program above runs to `reset ok`, and `tests/onpanic_map_user_panic` moves back onto an `Arena`.
 
+**Next (user, 2026-12-09):** the recommendation is likely the answer; the session that builds it opens its plan with a
+spike that confirms the prior art first. Read, not recalled: hashbrown's resize guard (cited above), how C++'s
+`unordered_map::rehash` and Abseil's `flat_hash_map` treat a hasher that throws mid-rehash, Swift's `Dictionary` and
+Go's map growth, and Zig's `HashMap` over an arena. Then the constructor site (a fault after an owning field is
+stored), which no container's fix reaches.
+
 <a id="s2"></a>
 
 ## 2. Deferred language bits (tracked)
