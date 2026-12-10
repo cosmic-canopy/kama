@@ -19148,12 +19148,16 @@ SharedIdentifier CEmitter::mintReturnTypeNode(SharedExpression host,
     if (!mi || !mi->returnType) return forwardedReturnNode(cType(recvTy), mint);   // through a box, or `Deref<T>`
     // A non-generic host has nothing to substitute, but its file still spells the type (KR-477), as below for a generic.
     if (!tps) return declaredTypeAtHome(owner ? owner->name : base, mi->returnType);
-    if (!recvTy->genericArgs) return mi->returnType;   // a generic host written bare: nothing bound to substitute
+    // A generic host written bare binds nothing, unless every parameter defaults: then the bare name IS the defaulted
+    // instance (`Box` is `Box<float32>`, SPEC *Default type parameters*), and its arguments are that instance's, below.
+    // Returned as declared, `b.get()`'s `T` gave `sqrt(x: b.get())` nothing to infer from, where `Box<float32> b` did.
+    std::vector<SharedIdentifier> args;
+    if (recvTy->genericArgs) args.assign(recvTy->genericArgs->begin(), recvTy->genericArgs->end());
+    else if (!allTypeParamsDefaulted(base)) return mi->returnType;
 
     // Every argument, a defaulted one included, is the receiver's registered instance's: `Weak<Box>` is
     // `Weak<Box, GlobalAllocator>`. Binding only the written ones left `tryUpgrade()`'s `Optional<Shared<T, A>>`
     // with `A` open, so `match (w.tryUpgrade())` bound nothing and `case Some(value: up): f(x: up)` was refused.
-    std::vector<SharedIdentifier> args(recvTy->genericArgs->begin(), recvTy->genericArgs->end());
     auto inst = _genericTypeInsts.find(cType(recvTy));
     if (inst != _genericTypeInsts.end() && inst->second.typeArgs.size() > args.size()) args = inst->second.typeArgs;
     std::map<std::string, SharedIdentifier> saved = _typeSubst;

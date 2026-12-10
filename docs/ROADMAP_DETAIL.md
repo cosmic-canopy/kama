@@ -994,30 +994,6 @@ the destination is a type parameter another argument has already bound. Rust inf
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
 
-<a id="s2-infer-bare-default"></a>
-
-### A bare defaulted generic's `T` method types no generic call (KR-497)
-
-Found 2026-12-10 on `0.9.1111`, measuring a generic design for std's vectors (they shipped as separate generated types in `0.9.1112`).
-A generic type whose parameters all default is a complete type spelled
-bare (SPEC, *Default type parameters*), and a generic call infers from any argument whose type is known (SPEC,
-*`std::math`*). Together they fail:
-
-```kama
-type value Box<T: Arithmetic<T> = float32> {
-    public T v;
-    public ctor make(T v) { this.v = v; return this; }
-    public const fn T get() { return this.v; }
-}
-Box b = Box::<float32>.make(v: 4.0f32);
-float32 a = sqrt(x: b.get());            // "`sqrt` is a generic function and no instantiation was resolved for this call"
-float32 c = sqrt(x: b.get() + b.get());  // the same
-```
-
-Spelled `Box<float32> b`, both calls infer (`2 2.828427`). So the argument's type is read off the method's declared `T`
-before the bare name's default fills it. With std's vectors made generic in a probe, std's own `Quat.nearestTo`, a
-fixture's `abs(x: …)` and `relocate` inside std's views failed the same way.
-
 <a id="s2-cast-type-param"></a>
 
 ### `cast<T>` over a type parameter: accepted for a `T` it cannot convert, and its result takes no operator (KR-498)

@@ -1,0 +1,37 @@
+// A generic type whose parameters all default is a complete type spelled bare (`Box` is `Box<float32>`), and a generic
+// call infers from an argument whose type is known. Together they failed: `sqrt(x: b.get())` on a bare `Box b` was
+// "`sqrt` is a generic function and no instantiation was resolved for this call", where `Box<float32> b` inferred. The
+// method's declared `T` was handed back unbound, because a receiver written bare was taken to bind nothing.
+import { std::math::sqrt };
+
+type value Box<T: Arithmetic<T> = float32> {
+    public T v;
+    public ctor make(T v) { this.v = v; return this; }
+    public const fn T get() { return this.v; }
+    public Box<T> operator+(Box<T> o) { return Box::<T>.make(v: this.v + o.v); }
+}
+type value Pair<A, B = int32> {
+    public A a;
+    public B b;
+    public ctor of(A a, B b) { this.a = a; this.b = b; return this; }
+    public const fn B second() { return this.b; }
+}
+type value Holder { public Box inner; public ctor of(Box inner) { this.inner = inner; return this; } }
+
+fn T same<T>(T x) { return x; }
+fn float32 rootOf(Box b) { return sqrt(x: b.get()); }               // a parameter spelled bare
+
+fn uint8 main() {
+    int32 r = 0;
+    Box b = Box::<float32>.make(v: 4.0f32);
+    if (sqrt(x: b.get()) == 2.0f32) { r = r + 1; }                     // the method's result
+    if (sqrt(x: b.get() + b.get()) == sqrt(x: 8.0f32)) { r = r + 2; }  // inside an operator expression
+    if (sqrt(x: b.v) == 2.0f32) { r = r + 4; }                         // a field
+    if (rootOf(b: b) == 2.0f32) { r = r + 8; }
+    Holder h = Holder.of(inner: b);
+    if (sqrt(x: h.inner.get()) == 2.0f32) { r = r + 16; }              // through a holder's field
+    if (sqrt(x: (b + b).get()) == sqrt(x: 8.0f32)) { r = r + 32; }     // a user operator's result
+    Pair<float32> p = Pair::<float32>.of(a: 1.0f32, b: 7);             // partly defaulted
+    if (same(x: p.second()) == 7) { r = r + 64; }
+    return cast<uint8>(r);   // 127
+}
