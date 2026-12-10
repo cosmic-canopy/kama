@@ -1,0 +1,50 @@
+// Quat.fromMat3 / fromMat4 / nearestTo: a matrix turned back into the rotation it makes. Each case exercises one of
+// fromMat3's four branches (a half-turn about x, y and z, a small turn), a translation fromMat4 ignores, columns that
+// drifted, and nearestTo taking the rotation out of a matrix that is scaled, and sheared by an uneven scale in a
+// turned frame. The answer is checked up to sign (q and -q are one rotation). One point per case.
+import { std::math::Vec3, std::math::Mat3, std::math::Mat4, std::math::Quat, std::math::pi, std::math::abs };
+
+fn int32 same(Quat a, Quat b) { return abs(x: a.dot(r: b)) > 0.99999f32 ? 1 : 0; }
+
+fn Mat3 diag(float32 x, float32 y, float32 z) {
+    return Mat3.fromCols(c0: Vec3.of(x: x, y: 0.0f32, z: 0.0f32), c1: Vec3.of(x: 0.0f32, y: y, z: 0.0f32),
+                         c2: Vec3.of(x: 0.0f32, y: 0.0f32, z: z));
+}
+
+fn uint8 main() {
+    Vec3 axis = Vec3.of(x: 1.0f32, y: 2.0f32, z: 3.0f32).normalized();
+    Quat small = Quat.fromAxisAngle(axis: axis, rad: 0.3f32);                 // w² largest
+    Quat hx = Quat.fromAxisAngle(axis: Vec3.unitX(), rad: pi());              // x² largest
+    Quat hy = Quat.fromAxisAngle(axis: Vec3.unitY(), rad: pi());              // y² largest
+    Quat hz = Quat.fromAxisAngle(axis: Vec3.unitZ(), rad: pi());              // z² largest
+    Quat odd = Quat.fromAxisAngle(axis: Vec3.of(x: 0.2f32, y: -0.5f32, z: 0.8f32).normalized(), rad: 2.5f32);
+    int32 n = same(a: Quat.fromMat3(m: small.toMat3()), b: small)
+            + same(a: Quat.fromMat3(m: hx.toMat3()), b: hx)
+            + same(a: Quat.fromMat3(m: hy.toMat3()), b: hy)
+            + same(a: Quat.fromMat3(m: hz.toMat3()), b: hz)
+            + same(a: Quat.fromMat3(m: odd.toMat3()), b: odd)
+            + same(a: Quat.fromMat3(m: Mat3.identity()), b: Quat.identity());
+
+    // A transform's rotation, whatever its translation.
+    Mat4 placed = Mat4.translation(t: Vec3.of(x: 5.0f32, y: -7.0f32, z: 11.0f32)) * odd.toMat4();
+    n = n + same(a: Quat.fromMat4(m: placed), b: odd);
+
+    // Columns that drifted 0.1% still give a unit quaternion.
+    Quat drift = Quat.fromMat3(m: odd.toMat3() * diag(x: 1.001f32, y: 0.999f32, z: 1.0f32));
+    n = n + (abs(x: drift.length() - 1.0f32) < 0.000001f32 ? 1 : 0);
+
+    // nearestTo: a uniform scale, and an uneven scale in a turned frame (R·T·S·Tᵀ, whose columns are not orthogonal),
+    // whose polar rotation is R.
+    n = n + same(a: Quat.nearestTo(m: odd.toMat3() * diag(x: 3.0f32, y: 3.0f32, z: 3.0f32)), b: odd);
+    Mat3 t = small.toMat3();
+    Mat3 sheared = odd.toMat3() * t * diag(x: 2.0f32, y: 0.5f32, z: 1.5f32) * t.transpose();
+    Vec3 s0 = sheared.cols[0]; Vec3 s1 = sheared.cols[1];
+    n = n + (abs(x: s0.dot(r: s1)) > 0.01f32 ? 1 : 0);                           // it IS sheared
+    n = n + same(a: Quat.nearestTo(m: sheared), b: odd);
+    n = n + same(a: Quat.nearestTo(m: hx.toMat3() * t * diag(x: 4.0f32, y: 0.25f32, z: 1.0f32) * t.transpose()), b: hx);
+    // A stretch of 1000 to 1 in a turned frame. A first-order iteration capped at 100 turns (Müller et al.'s, cold)
+    // ended 1.6 rad off here; scaled Newton takes 5 steps.
+    Mat3 u = Quat.fromAxisAngle(axis: Vec3.of(x: -0.7f32, y: 0.1f32, z: 0.4f32).normalized(), rad: 1.1f32).toMat3();
+    n = n + same(a: Quat.nearestTo(m: odd.toMat3() * u * diag(x: 1000.0f32, y: 1.0f32, z: 1.0f32) * u.transpose()), b: odd);
+    return cast<uint8>(n);   // 13
+}

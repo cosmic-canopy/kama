@@ -2178,7 +2178,10 @@ Methods + operators (one `operator*` per type: matrices/quaternions **compose**,
 are named methods — no overloading). Matrices are **column-major** with the **column-vector** convention
 (`result = M * v`, GPU/WebGPU-native); `perspective`/`orthographic`/`lookAt` target **WebGPU 0..1 depth**,
 right-handed. `Quat` is a unit quaternion (`fromAxisAngle`/`fromEuler`, Hamilton `*`, `rotate`, `slerp`/
-`nlerp`, `toMat3`/`toMat4`). All literals are `f32`-suffixed (a bare `1.0` is float64). **SIMD** needs no
+`nlerp`, `toMat3`/`toMat4`). `Quat.fromMat3(m:)` and `Quat.fromMat4(m:)` turn a pure rotation back, reading a 4×4's <!-- test: math_quat_from_mat -->
+upper 3×3 and ignoring its translation. A matrix with scale or shear wants `Quat.nearestTo(m:)`, the rotation of its
+polar decomposition `m = R·P`, which does not depend on column order as Gram-Schmidt's answer does. Its determinant
+must be positive. All literals are `f32`-suffixed (a bare `1.0` is float64). **SIMD** needs no
 explicit vector types or intrinsics: the value types have a **SIMD-ready contiguous layout** (`Vec4` = 16 B,
 `Mat4` = 4×`Vec4`), and in a `--release` build the C backend **auto-vectorizes** the elementwise ops (`Vec4`
 `+`/`-`/scale, `Mat4.transform`, `Mat4*Mat4`) to **NEON on aarch64, SSE on the x86-64 baseline, and v128 on
