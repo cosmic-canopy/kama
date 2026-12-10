@@ -1,0 +1,51 @@
+// An adapter over primitives answers `Optional<This>`, and a bound's member on a number types a `match` subject.
+//
+// Two defects, both met by a pinned contract whose members hand back an `Optional` (through 0.9.1118):
+// - A set-form adapter writing `static fn Optional<This> fromInt64(…)` was refused: "`int8` implements `Conv`, but
+//   its `fromInt64` returns `Optional<int8_t>` — the contract declares `Optional<int8>`". The signature check bound
+//   `This` to the target's C spelling, and minted an instance no source declares. `string`, whose entry is also C-named
+//   (`kama_string`), is the other built-in target.
+// - `match (x.toInt64())` under `<T: Conv<T>>` was refused at a NUMBER instance, "`match` subject's type could not be
+//   resolved", while every user-type instance compiled: the call's type was read off a class, and a primitive's
+//   members live on its adapter.
+// Exit code 42 iff every check holds.
+type contract Conv<T is This> for value, resource, intrinsic {
+    static fn Optional<T> fromInt64(int64 v);
+    const fn Optional<int64> toInt64();
+}
+type adapter <int8, int16, uint8> implements Conv<This> {
+    public static fn Optional<This> fromInt64(int64 v) { return try cast<This>(v); }
+    public const fn Optional<int64> toInt64() { return Optional::Some(value: cast<int64>(this)); }
+}
+type adapter <string> implements Conv<This> {
+    public static fn Optional<This> fromInt64(int64 v) { return Optional::Some(value: "${v}"); }
+    public const fn Optional<int64> toInt64() { return Optional::None; }
+}
+type value Money implements Conv<This> {
+    public int64 cents;
+    public ctor of(int64 cents) { this.cents = cents; }
+    public static fn Optional<Money> fromInt64(int64 v) { return Optional::Some(value: Money.of(cents: v * 100i64)); }
+    public const fn Optional<int64> toInt64() { return Optional::Some(value: this.cents / 100i64); }
+}
+
+fn Optional<T> make<T: Conv<T>>(int64 v) { return T::fromInt64(v: v); }
+fn int64 back<T: Conv<T>>(T x) { return match (x.toInt64()) { case Some(value: w): w; case None: -1i64; }; }
+
+fn uint8 main() {
+    int32 bad = 0;
+    Optional<int8> a = make::<int8>(v: 100i64);
+    bool okA = match (a) { case Some(value: x): x == 100i8; case None: false; };
+    if (!okA) { bad = bad + 1; }
+    Optional<int16> b = make::<int16>(v: 40000i64);   // does not fit an int16
+    bool okB = match (b) { case Some(value: x): false; case None: true; };
+    if (!okB) { bad = bad + 2; }
+    Optional<uint8> c = make::<uint8>(v: -1i64);      // nor does a negative fit a uint8
+    bool okC = match (c) { case Some(value: x): false; case None: true; };
+    if (!okC) { bad = bad + 4; }
+    Optional<string> s = make::<string>(v: 7i64);
+    bool okS = match (s) { case Some(value: x): x == "7"; case None: false; };
+    if (!okS) { bad = bad + 8; }
+    if (back(x: 42i8) != 42i64 || back(x: 300i16) != 300i64 || back(x: 200ui8) != 200i64) { bad = bad + 16; }
+    if (back(x: Money.of(cents: 900i64)) != 9i64 || back(x: "x") != -1i64) { bad = bad + 32; }
+    return cast<uint8>(bad == 0 ? 42 : bad);
+}

@@ -618,6 +618,10 @@ struct ClassInfo {
     // only the injected contract methods, whose receiver `this` is the SCALAR itself (by value), not a
     // `T* self`. So `k.hash()` under a bound -> `int32__hash(k)` (value), and the method emits `int32_t self`.
     bool                              isScalarRecv = false;
+    // The kama node a BUILT-IN adapter target was written as (`int8`, `string`): what `This` names in a conformance's
+    // signature. The entry's `name` is the C spelling (`int8_t`), and `Optional<This>` bound to that minted
+    // `Optional<int8_t>`, which no source declares (see implSigOf).
+    SharedIdentifier                  builtinTargetNode;
     // A payload-less enum that declares members, a contract or `@generate`: this ClassInfo holds those, and
     // the enum itself stays a C integer (`_enums`) — `this` is its value, as a primitive's is (KR-59).
     bool isScalarEnum() const { return isScalarRecv && enumNode != nullptr; }

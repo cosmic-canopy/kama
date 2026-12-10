@@ -28047,7 +28047,10 @@ CEmitter::ConfSig CEmitter::implSigOf(ClassInfo& tci, ClassInfo* owner, MethodIn
     else if (!src.scope.empty()) { _nsCtx.scope = src.scope; _nsCtx.usings = src.usings; _nsCtx.symbolAliases = src.symbolAliases; }
     {
         ScopedStr  _ts(_thisType, tci.name);
-        ScopedThis _tt(_typeSubst, synthId(tci.name));
+        // `This` names a built-in target by its kama node. Its entry is keyed by the C spelling, and bound to that
+        // `Optional<This>` minted `Optional<int8_t>`, which no source declares, against the contract's `Optional<int8>`:
+        // every set-form adapter returning one was refused. applyBuiltinAdapterTarget binds the same node.
+        ScopedThis _tt(_typeSubst, tci.builtinTargetNode ? tci.builtinTargetNode : synthId(tci.name));
         if (mi->returnType) {
             s.cRet    = cTypeInInstance(tci.name, mi->returnType) + placeRetSuffix(mi->isPlaceReturn, mi->isConstPlace);
             s.kamaRet = placeKamaPrefix(mi->isPlaceReturn, mi->isConstPlace) + kamaTypeText(mi->returnType);
@@ -29392,6 +29395,7 @@ void CEmitter::applyBuiltinAdapterTarget(AdapterNode* n, SharedIdentifier tgt)
         tcip = &pci;
     }
     ClassInfo& tci = *tcip;
+    if (!tci.builtinTargetNode) tci.builtinTargetNode = tgt;   // what `This` names when its signatures are checked
     for (auto& ex : tci.interfaces)
         if (ex == contract) {
             unsupported(("`" + *tgt->value + "` already implements `" + contract + "`").c_str(), n);
@@ -49028,6 +49032,27 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
                 // cType with `_thisType` empty and dies as "`This` is only valid inside a type".
                 ScopedStr _ts(_thisType, ownerCls);
                 return cTypeInInstance(ownerCls, mi->returnType);
+            }
+        }
+        // A PRIMITIVE receiver through a bound (`x.toInt64()` where `T` is `int8`): its member is an adapter's, kept on
+        // `_primConformances`, which the class lookup above never reaches. So `match (x.toInt64())` could not type its
+        // subject at a number instance, though every user-type instance compiled and emitMethodCall dispatches both.
+        // The lookup is emitMethodCall's own, gate included.
+        if (cls.empty() || !_classes.count(cls)) {
+            SharedIdentifier tn = receiverTypeNode(ma->expression);
+            const bool viaTypeParam = !tn || (tn->value && _typeSubst.count(*tn->value) != 0);
+            const std::string k = tn ? primKey(tn) : std::string();
+            const std::string primTy = isScalarPrimKey(k) ? k
+                                     : primKeyOfCType(cls.empty() ? receiverScalarCType(ma->expression) : cls);
+            if (ClassInfo* pci = primConformance(primTy)) {
+                ClassInfo* powner = nullptr;
+                MethodInfo* pmi;
+                { ScopedBool _cr(_concreteReceiver, !viaTypeParam && !_inSynthDispatch); pmi = findMethod(pci, method, &powner); }
+                if (pmi && pmi->returnType) {
+                    ScopedStr  _ts(_thisType, pci->name);
+                    ScopedThis _tt(_typeSubst, pci->builtinTargetNode ? pci->builtinTargetNode : synthId(pci->name));
+                    return cTypeInInstance(pci->name, pmi->returnType);
+                }
             }
         }
         // A CONTRACT (fat-pointer) receiver: the method lives in _interfaces, not _classes, so the
