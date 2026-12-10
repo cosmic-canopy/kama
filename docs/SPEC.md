@@ -2242,12 +2242,13 @@ std::num::wrappingAddI32, … };`. The `minI32`/`minI64`/`minf` ladder that spel
 <!-- test: generic_min_max_clamp --> a literal beside a typed sibling now binds `T` (generic inference defers an
 unsuffixed literal), so `min(a: n, b: 9)` with `isize n` is the whole spelling.
 
-The **wide product** — `mulWideU64(a:, b:) -> Wide64 { hi, lo }`, `mulHighU64` (the top 64 bits, Lemire's
+The **wide product** — `mulWideU64(a:, b:) -> WideU64 { hi, lo }`, `mulHighU64` (the top 64 bits, Lemire's
 multiply-shift in one call) and the signed `mulWideI64 -> WideI64` — is the answer to "kama has no `int128`": <!-- test: wide_mul -->
 a native 128-bit width is a non-goal (`__int128` exists in clang and gcc on 64-bit targets only, so it would be
 a numeric type that exists on some targets, which the fixed-width position forbids), while the two things that
 reach for one — a `Fixed<int64>` backing's intermediate product, an unbiased random range — need exactly this
-product, which is four 32-bit limb multiplies in plain unsigned arithmetic on every target.
+product, which is four 32-bit limb multiplies in plain unsigned arithmetic on every target. The unsigned pair was
+`Wide64` through `0.9.1112`, and is named for its element as `WideI64` is.
 
 **A number at a byte offset, in a stated order** — `loadU16`/`loadU32`/`loadU64(from: ConstView<uint8>, at:, order:)` <!-- test: endian_load_store -->
 and `storeU16`/`storeU32`/`storeU64(into: View<uint8>, at:, value:, order:)`, with `ByteOrder { Little, Big }` the
