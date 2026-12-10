@@ -1,24 +1,38 @@
-// docs/SPEC.md states that the math value types have a "SIMD-ready contiguous layout" — `Vec4` = 16 B,
-// `Mat4` = 4x`Vec4` — and the claim is load-bearing: it is the WebGPU vertex/uniform buffer stride, and it
-// is what lets a --release build auto-vectorize the elementwise ops. Nothing anywhere checked it. A field
-// added to Vec4, or a type widened to float64, would silently change every GPU upload stride and every
+// docs/SPEC.md states that the math value types have a "SIMD-ready contiguous layout" — `F32Vec4` = 16 B,
+// `F32Mat4` = 4x`F32Vec4`, `F64Vec4` = 32 B — and the claim is load-bearing: it is the WebGPU vertex/uniform buffer
+// stride, and it is what lets a --release build auto-vectorize the elementwise ops. Nothing anywhere checked it. A
+// field added to F32Vec4, or its element widened, would silently change every GPU upload stride and every
 // serialized frame, and every existing fixture would still pass.
 //
 // This is a *runtime* check — a `sizeof` in a body is the C compiler's own answer, independent of the layout
 // model kama folds compile-time sizes from (KR-94). It runs on native, ASan and wasm: three ABIs.
-import { std::math::Vec2, std::math::Vec3, std::math::Vec4, std::math::Mat4 };
+import { std::math::F32Vec2, std::math::F32Vec3, std::math::F32Vec4, std::math::F32Mat4,
+         std::math::F64Vec2, std::math::F64Vec3, std::math::F64Vec4, std::math::F64Mat4, std::math::F64Quat,
+         std::math::I32Vec4, std::math::U32Vec2, std::math::I64Vec3, std::math::U64Vec4 };
 
 fn uint8 main() {
-    // the contiguous-layout claim: no padding, so each vector is exactly its float32 count
-    if (sizeof(Vec2) != 8)  { return 1; }    // 2 x float32
-    if (sizeof(Vec3) != 12) { return 2; }    // 3 x float32
-    if (sizeof(Vec4) != 16) { return 3; }    // 4 x float32  <- the SPEC number
-    if (sizeof(Mat4) != 64) { return 4; }    // 4 x Vec4, no per-column padding
+    // the contiguous-layout claim: no padding, so each vector is exactly its element count
+    if (sizeof(F32Vec2) != 8)  { return 1; }    // 2 x float32
+    if (sizeof(F32Vec3) != 12) { return 2; }    // 3 x float32
+    if (sizeof(F32Vec4) != 16) { return 3; }    // 4 x float32  <- the SPEC number
+    if (sizeof(F32Mat4) != 64) { return 4; }    // 4 x F32Vec4, no per-column padding
 
-    // alignment must not exceed the element's — an over-aligned Vec4 would pad Mat4's columns apart
-    if (alignof(Vec4) != alignof(float32)) { return 5; }
+    // alignment must not exceed the element's — an over-aligned F32Vec4 would pad F32Mat4's columns apart
+    if (alignof(F32Vec4) != alignof(float32)) { return 5; }
 
     // and the premise underneath all of it, which kama_runtime.h also asserts at compile time
     if (sizeof(float32) != 4) { return 6; }
+
+    // the other element types keep the same shape at their own width
+    if (sizeof(F64Vec2) != 16)  { return 7; }   // 2 x float64
+    if (sizeof(F64Vec3) != 24)  { return 8; }   // 3 x float64
+    if (sizeof(F64Vec4) != 32)  { return 9; }   // 4 x float64  <- the SPEC number
+    if (sizeof(F64Mat4) != 128) { return 10; }  // 4 x F64Vec4  <- the SPEC number
+    if (sizeof(F64Quat) != 32)  { return 11; }
+    if (alignof(F64Vec4) != alignof(float64)) { return 12; }
+    if (sizeof(I32Vec4) != 16)  { return 13; }
+    if (sizeof(U32Vec2) != 8)   { return 14; }
+    if (sizeof(I64Vec3) != 24)  { return 15; }
+    if (sizeof(U64Vec4) != 32)  { return 16; }
     return 0;
 }

@@ -1688,8 +1688,8 @@ bool CEmitter::ctStructProto(const std::string& cls, CTValue& proto, std::string
     proto = CTValue{}; proto.isStruct = true; proto.structClass = cls;
     for (auto& f : ci.fields) {
         CTValue fv;
-        // A field's type is read where the TYPE was declared, as `fieldCType` reads it: a static of std's `Mat3` in a
-        // file that never imports `Vec3` still holds `Mat3`'s `InlineArray<Vec3>#(3)`.
+        // A field's type is read where the TYPE was declared, as `fieldCType` reads it: a static of std's `F32Mat3` in a
+        // file that never imports `F32Vec3` still holds `F32Mat3`'s `InlineArray<F32Vec3>#(3)`.
         bool ok;
         {
             CtOwnerScope as(*this, ci);

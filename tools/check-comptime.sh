@@ -60,7 +60,7 @@ LA="$ROOT/tests/comptime_assert_layout.kama"
 if [ -f "$LA" ]; then
     lac="$tmp/layout.c"
     "$KAMA" transpile "$LA" -o "$lac" >/dev/null
-    for want in 'sizeof(std__math__Vec4) == 16 && _Alignof(std__math__Vec4) == 4' 'sizeof(size_t) == '; do
+    for want in 'sizeof(std__math__F32Vec4) == 16 && _Alignof(std__math__F32Vec4) == 4' 'sizeof(size_t) == '; do
         if ! grep -qF "_Static_assert($want" "$lac"; then
             echo "check-comptime: FAIL — no baked-layout _Static_assert matching '$want' (a folded layout went unchecked?)" >&2
             grep '_Static_assert' "$lac" | head -5 >&2

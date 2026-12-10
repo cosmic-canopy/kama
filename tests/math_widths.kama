@@ -1,0 +1,75 @@
+// std::math beside float32 (KR-343): the float64 vectors, quaternion and matrices, the four integer vector types with
+// the surface SPEC § Math gives them, and the conversions between element types. Each check fails with its own exit
+// code; 0 when every one holds.
+import { std::math::F32Vec3, std::math::F32Quat, std::math::F32Mat4, std::math::halfPi, std::math::abs,
+         std::math::F64Vec2, std::math::F64Vec3, std::math::F64Vec4, std::math::F64Quat, std::math::F64Mat3,
+         std::math::F64Mat4, std::math::I32Vec2, std::math::I32Vec3, std::math::U32Vec3, std::math::I64Vec3,
+         std::math::U64Vec2, std::memory::Owned,
+         std::serialization::text::json::serializeJsonBuffer, std::serialization::text::json::deserializeJsonBuffer };
+
+fn uint8 main() {
+    // ---- float64 vectors: the float surface, at a width where float32 would round ----
+    F64Vec3 a = F64Vec3.of(x: 3.0, y: 4.0, z: 12.0);
+    if (a.length() != 13.0 || a.lengthSq() != 169.0) { return 1; }
+    if (abs(x: a.normalized().length() - 1.0) > 1.0e-15) { return 2; }
+    F64Vec2 t = F64Vec2.of(x: 0.1, y: 0.0) + F64Vec2.of(x: 0.2, y: 0.0);
+    if (t.x != 0.30000000000000004) { return 3; }                  // float64's sum; float32's is 0.3 rounded
+    if (F64Vec3.unitX().cross(r: F64Vec3.unitY()) != F64Vec3.unitZ()) { return 4; }
+    if (F64Vec3.zero().distance(r: a) != 13.0 || a.distanceSq(r: F64Vec3.zero()) != 169.0) { return 5; }
+    if (F64Vec3.lerp(a: F64Vec3.zero(), b: a, t: 0.5).z != 6.0) { return 6; }
+    if ((-a).x != -3.0 || (a * 2.0).y != 8.0 || (a / 4.0).z != 3.0) { return 7; }
+    if (F64Vec4.fromVec3(v: a, w: 1.0).xyz() != a || F64Vec4.splat(s: 2.0).dot(r: F64Vec4.splat(s: 0.5)) != 4.0) { return 8; }
+
+    // ---- float64 quaternion and matrices ----
+    float64 quarter = 1.5707963267948966;
+    F64Quat q = F64Quat.fromAxisAngle(axis: F64Vec3.unitZ(), rad: quarter);
+    F64Vec3 r = q.rotate(v: F64Vec3.unitX());                     // ~(0, 1, 0)
+    if (abs(x: r.y - 1.0) > 1.0e-15 || abs(x: r.x) > 1.0e-15) { return 10; }
+    F64Quat back = F64Quat.fromMat3(m: q.toMat3());               // q or -q: one rotation
+    if (abs(x: abs(x: back.dot(r: q)) - 1.0) > 1.0e-15) { return 11; }
+    F64Mat4 tr = F64Mat4.translation(t: F64Vec3.of(x: 1.0, y: 2.0, z: 3.0));
+    if (tr.transformPoint(p: F64Vec3.zero()) != F64Vec3.of(x: 1.0, y: 2.0, z: 3.0)) { return 12; }
+    if ((tr * tr.inverse()).get(c: 3, r: 0) != 0.0 || tr.determinant() != 1.0) { return 13; }
+    if (F64Mat3.identity().transform(v: a) != a) { return 14; }
+
+    // ---- integer vectors: exact, with no length, normalized, distance or lerp ----
+    I32Vec3 g = I32Vec3.of(x: 1, y: 2, z: 3);
+    I32Vec3 h = I32Vec3.of(x: 4, y: 5, z: 6);
+    if (g.dot(r: h) != 32 || g.lengthSq() != 14 || g.distanceSq(r: h) != 27) { return 20; }
+    if (g.cross(r: h) != I32Vec3.of(x: -3, y: 6, z: -3)) { return 21; }
+    if (g.hadamard(r: h) != I32Vec3.of(x: 4, y: 10, z: 18)) { return 22; }
+    if (h / 2 != I32Vec3.of(x: 2, y: 2, z: 3)) { return 23; }     // integer division truncates
+    if (-g + g != I32Vec3.zero() || I32Vec2.unitY() * 7 != I32Vec2.of(x: 0, y: 7)) { return 24; }
+    // unsigned: overflow wraps, and a wrapped difference still squares to the exact square
+    U32Vec3 u = U32Vec3.of(x: 1, y: 2, z: 3);
+    U32Vec3 w = U32Vec3.of(x: 4, y: 6, z: 3);
+    if (u.distanceSq(r: w) != 25 || w.distanceSq(r: u) != 25) { return 25; }
+    if ((u - w).x != 4294967293) { return 26; }                   // 1 - 4 wraps
+    if (U64Vec2.of(x: 18446744073709551615, y: 0) + U64Vec2.unitX() != U64Vec2.zero()) { return 27; }
+    // int64 holds what int32 cannot
+    I64Vec3 far = I64Vec3.splat(s: 3000000000);
+    if (far.dot(r: I64Vec3.unitX()) != 3000000000 || far.cross(r: far) != I64Vec3.zero()) { return 28; }
+
+    // ---- conversions: as `cast` converts each component ----
+    F32Vec3 f = F32Vec3.of(x: 1.5, y: -2.7, z: 0.1);
+    F64Vec3 wide = F64Vec3.fromF32Vec3(v: f);                      // exact
+    if (wide.x != 1.5 || cast<float32>(wide.z) != 0.1f32) { return 40; }
+    if (F32Vec3.fromF64Vec3(v: F64Vec3.of(x: 0.1, y: 0.0, z: 0.0)).x != 0.1f32) { return 41; }   // to nearest
+    if (I32Vec3.fromF32Vec3(v: f) != I32Vec3.of(x: 1, y: -2, z: 0)) { return 42; }              // toward zero
+    if (I64Vec3.fromI32Vec3(v: g).z != 3 || U32Vec3.fromI32Vec3(v: g) != u) { return 43; }
+    if (F64Vec3.fromU32Vec3(v: w) != F64Vec3.of(x: 4.0, y: 6.0, z: 3.0)) { return 44; }
+    F32Quat q32 = F32Quat.fromF64Quat(q: q);
+    F32Quat ref32 = F32Quat.fromAxisAngle(axis: F32Vec3.unitZ(), rad: halfPi());
+    if (abs(x: q32.dot(r: ref32) - 1.0f32) > 1.0e-6f32) { return 45; }
+    F32Mat4 m32 = F32Mat4.fromF64Mat4(m: tr);
+    if (m32.get(c: 3, r: 2) != 3.0f32 || F64Mat4.fromF32Mat4(m: m32).get(c: 3, r: 1) != 2.0) { return 46; }
+
+    // ---- an integer vector is a record of its fields on the wire too ----
+    string text = match (serializeJsonBuffer(v: h)) { case Ok(value: s): give s; case Err(error: e): ""; };
+    I32Vec3 read = match (deserializeJsonBuffer::<I32Vec3>(src: give text, strict: false)) {
+        case Ok(value: v): v;
+        case Err(error: e): I32Vec3.zero();
+    };
+    if (read != h) { return 50; }
+    return 0;
+}

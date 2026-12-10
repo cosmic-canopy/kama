@@ -1,0 +1,172 @@
+// {{P}}Vec2, {{P}}Vec3 and {{P}}Vec4: vectors of {{T}}. Value types (stack, no alloc) whose components lie contiguous,
+// so a release build's C compiler packs their elementwise operations into SIMD lanes. Operators: `+`, `-`, `*` and `/`
+// by a scalar, and `==`. The component-wise product is the method `hadamard`, not a second `operator*`: `v * w` would
+// read as a dot product as easily as a component-wise one, and std::math keeps one `operator*` per type (SPEC § the
+// math library). Construction (model M8): `@generate(of)` gives the memberwise ctor `{{P}}Vec2.of(x:, y:)`, and the
+// named factories (`zero`, `one`, `splat`, `unitX`, …) are ctors. So is each conversion, named by its source type
+// (`{{P}}Vec3.from…Vec3(v:)`), which converts every component as `cast<{{T}}>` converts a scalar.
+{{#signed}}
+// Unary `-` negates every component.
+{{/signed}}
+{{#float}}
+// `sqrt` comes from scalar.kama, in the same `std::math` module.
+{{/float}}
+{{^float}}
+// An integer vector has no `length`, `normalized`, `distance` or `lerp`, whose answers are not integers. Its arithmetic
+// is the scalar's, component by component: `lengthSq`, `distanceSq` and `cross` are exact while they fit in {{T}},
+{{#signed}}
+// and overflow is the scalar's: it traps in a debug build and wraps in a release one. Division by zero traps.
+{{/signed}}
+{{^signed}}
+// and overflow wraps, as unsigned arithmetic does; division by zero traps. A difference that wraps still squares to
+// the exact square, so `distanceSq` is exact either way round.
+{{/signed}}
+{{/float}}
+import {
+{{#each}}
+    {{OP}}Vec2, {{OP}}Vec3, {{OP}}Vec4,
+{{/each}}
+};
+export { {{P}}Vec2, {{P}}Vec3, {{P}}Vec4 };
+
+@generate(of, Serializable, Deserializable)
+type value {{P}}Vec2 implements Equatable<This>, Additive<This> {
+    @field public {{T}} x;
+    @field public {{T}} y;
+    public default ctor zero() { return {{P}}Vec2.of(x: 0, y: 0); }
+    public ctor one() { return {{P}}Vec2.of(x: 1, y: 1); }
+    public ctor splat({{T}} s) { return {{P}}Vec2.of(x: s, y: s); }
+    public ctor unitX() { return {{P}}Vec2.of(x: 1, y: 0); }
+    public ctor unitY() { return {{P}}Vec2.of(x: 0, y: 1); }
+{{#each}}
+    public ctor from{{OP}}Vec2({{OP}}Vec2 v) { return {{P}}Vec2.of(x: cast<{{T}}>(v.x), y: cast<{{T}}>(v.y)); }
+{{/each}}
+
+    public {{P}}Vec2 operator+({{P}}Vec2 rhs) { return {{P}}Vec2.of(x: this.x + rhs.x, y: this.y + rhs.y); }
+    public {{P}}Vec2 operator-({{P}}Vec2 rhs) { return {{P}}Vec2.of(x: this.x - rhs.x, y: this.y - rhs.y); }
+    public {{P}}Vec2 operator*({{T}} s) { return {{P}}Vec2.of(x: this.x * s, y: this.y * s); }
+    public {{P}}Vec2 operator/({{T}} s) { return {{P}}Vec2.of(x: this.x / s, y: this.y / s); }
+{{#signed}}
+    public {{P}}Vec2 operator-() { return {{P}}Vec2.of(x: -this.x, y: -this.y); }
+{{/signed}}
+{{#float}}
+    // `==`/`!=` come from `Equatable`: float components compare with exact IEEE `==`.
+{{/float}}
+{{^float}}
+    // `==`/`!=` come from `Equatable`.
+{{/float}}
+    public const fn bool equals(const ref {{P}}Vec2 other) { return this.x == other.x && this.y == other.y; }
+
+    public const fn {{T}} dot({{P}}Vec2 r) { return this.x * r.x + this.y * r.y; }
+    public const fn {{T}} lengthSq() { return this.dot(r: this); }
+    public const fn {{T}} distanceSq({{P}}Vec2 r) { {{T}} dx = this.x - r.x; {{T}} dy = this.y - r.y; return dx * dx + dy * dy; }
+    public const fn {{P}}Vec2 hadamard({{P}}Vec2 r) { return {{P}}Vec2.of(x: this.x * r.x, y: this.y * r.y); }
+{{#float}}
+    public const fn {{T}} length() { {{T}} q = this.lengthSq(); return sqrt(x: q); }
+    public const fn {{T}} distance({{P}}Vec2 r) { {{T}} q = this.distanceSq(r: r); return sqrt(x: q); }
+    public const fn {{P}}Vec2 normalized() { {{T}} k = 1.0 / this.length(); return {{P}}Vec2.of(x: this.x * k, y: this.y * k); }
+
+    public ctor lerp({{P}}Vec2 a, {{P}}Vec2 b, {{T}} t) {
+        return {{P}}Vec2.of(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t);
+    }
+{{/float}}
+}
+
+@generate(of, Serializable, Deserializable)
+type value {{P}}Vec3 implements Equatable<This>, Additive<This> {
+    @field public {{T}} x;
+    @field public {{T}} y;
+    @field public {{T}} z;
+    public default ctor zero() { return {{P}}Vec3.of(x: 0, y: 0, z: 0); }
+    public ctor one() { return {{P}}Vec3.of(x: 1, y: 1, z: 1); }
+    public ctor splat({{T}} s) { return {{P}}Vec3.of(x: s, y: s, z: s); }
+    public ctor unitX() { return {{P}}Vec3.of(x: 1, y: 0, z: 0); }
+    public ctor unitY() { return {{P}}Vec3.of(x: 0, y: 1, z: 0); }
+    public ctor unitZ() { return {{P}}Vec3.of(x: 0, y: 0, z: 1); }
+{{#each}}
+    public ctor from{{OP}}Vec3({{OP}}Vec3 v) {
+        return {{P}}Vec3.of(x: cast<{{T}}>(v.x), y: cast<{{T}}>(v.y), z: cast<{{T}}>(v.z));
+    }
+{{/each}}
+
+    public {{P}}Vec3 operator+({{P}}Vec3 rhs) { return {{P}}Vec3.of(x: this.x + rhs.x, y: this.y + rhs.y, z: this.z + rhs.z); }
+    public {{P}}Vec3 operator-({{P}}Vec3 rhs) { return {{P}}Vec3.of(x: this.x - rhs.x, y: this.y - rhs.y, z: this.z - rhs.z); }
+    public {{P}}Vec3 operator*({{T}} s) { return {{P}}Vec3.of(x: this.x * s, y: this.y * s, z: this.z * s); }
+    public {{P}}Vec3 operator/({{T}} s) { return {{P}}Vec3.of(x: this.x / s, y: this.y / s, z: this.z / s); }
+{{#signed}}
+    public {{P}}Vec3 operator-() { return {{P}}Vec3.of(x: -this.x, y: -this.y, z: -this.z); }
+{{/signed}}
+    public const fn bool equals(const ref {{P}}Vec3 other) { return this.x == other.x && this.y == other.y && this.z == other.z; }
+
+    public const fn {{T}} dot({{P}}Vec3 r) { return this.x * r.x + this.y * r.y + this.z * r.z; }
+    public const fn {{T}} lengthSq() { return this.dot(r: this); }
+    public const fn {{T}} distanceSq({{P}}Vec3 r) {
+        {{T}} dx = this.x - r.x; {{T}} dy = this.y - r.y; {{T}} dz = this.z - r.z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+    public const fn {{P}}Vec3 hadamard({{P}}Vec3 r) { return {{P}}Vec3.of(x: this.x * r.x, y: this.y * r.y, z: this.z * r.z); }
+    public const fn {{P}}Vec3 cross({{P}}Vec3 r) {
+        return {{P}}Vec3.of(x: this.y * r.z - this.z * r.y, y: this.z * r.x - this.x * r.z, z: this.x * r.y - this.y * r.x);
+    }
+{{#float}}
+    public const fn {{T}} length() { {{T}} q = this.lengthSq(); return sqrt(x: q); }
+    public const fn {{T}} distance({{P}}Vec3 r) { {{T}} q = this.distanceSq(r: r); return sqrt(x: q); }
+    public const fn {{P}}Vec3 normalized() {
+        {{T}} k = 1.0 / this.length();
+        return {{P}}Vec3.of(x: this.x * k, y: this.y * k, z: this.z * k);
+    }
+
+    public ctor lerp({{P}}Vec3 a, {{P}}Vec3 b, {{T}} t) {
+        return {{P}}Vec3.of(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t);
+    }
+{{/float}}
+}
+
+@generate(of, Serializable, Deserializable)
+type value {{P}}Vec4 implements Equatable<This>, Additive<This> {
+    @field public {{T}} x;
+    @field public {{T}} y;
+    @field public {{T}} z;
+    @field public {{T}} w;
+    public default ctor zero() { return {{P}}Vec4.of(x: 0, y: 0, z: 0, w: 0); }
+    public ctor splat({{T}} s) { return {{P}}Vec4.of(x: s, y: s, z: s, w: s); }
+    public ctor fromVec3({{P}}Vec3 v, {{T}} w) { return {{P}}Vec4.of(x: v.x, y: v.y, z: v.z, w: w); }
+{{#each}}
+    public ctor from{{OP}}Vec4({{OP}}Vec4 v) {
+        return {{P}}Vec4.of(x: cast<{{T}}>(v.x), y: cast<{{T}}>(v.y), z: cast<{{T}}>(v.z), w: cast<{{T}}>(v.w));
+    }
+{{/each}}
+
+    public {{P}}Vec4 operator+({{P}}Vec4 rhs) {
+        return {{P}}Vec4.of(x: this.x + rhs.x, y: this.y + rhs.y, z: this.z + rhs.z, w: this.w + rhs.w);
+    }
+    public {{P}}Vec4 operator-({{P}}Vec4 rhs) {
+        return {{P}}Vec4.of(x: this.x - rhs.x, y: this.y - rhs.y, z: this.z - rhs.z, w: this.w - rhs.w);
+    }
+    public {{P}}Vec4 operator*({{T}} s) { return {{P}}Vec4.of(x: this.x * s, y: this.y * s, z: this.z * s, w: this.w * s); }
+    public {{P}}Vec4 operator/({{T}} s) { return {{P}}Vec4.of(x: this.x / s, y: this.y / s, z: this.z / s, w: this.w / s); }
+{{#signed}}
+    public {{P}}Vec4 operator-() { return {{P}}Vec4.of(x: -this.x, y: -this.y, z: -this.z, w: -this.w); }
+{{/signed}}
+    public const fn bool equals(const ref {{P}}Vec4 other) {
+        return this.x == other.x && this.y == other.y && this.z == other.z && this.w == other.w;
+    }
+
+    public const fn {{T}} dot({{P}}Vec4 r) { return this.x * r.x + this.y * r.y + this.z * r.z + this.w * r.w; }
+    public const fn {{T}} lengthSq() { return this.dot(r: this); }
+    public const fn {{T}} distanceSq({{P}}Vec4 r) {
+        {{T}} dx = this.x - r.x; {{T}} dy = this.y - r.y; {{T}} dz = this.z - r.z; {{T}} dw = this.w - r.w;
+        return dx * dx + dy * dy + dz * dz + dw * dw;
+    }
+    public const fn {{P}}Vec4 hadamard({{P}}Vec4 r) {
+        return {{P}}Vec4.of(x: this.x * r.x, y: this.y * r.y, z: this.z * r.z, w: this.w * r.w);
+    }
+    public const fn {{P}}Vec3 xyz() { return {{P}}Vec3.of(x: this.x, y: this.y, z: this.z); }
+{{#float}}
+    public const fn {{T}} length() { {{T}} q = this.lengthSq(); return sqrt(x: q); }
+    public const fn {{P}}Vec4 normalized() {
+        {{T}} k = 1.0 / this.length();
+        return {{P}}Vec4.of(x: this.x * k, y: this.y * k, z: this.z * k, w: this.w * k);
+    }
+{{/float}}
+}

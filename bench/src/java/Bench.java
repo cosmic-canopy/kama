@@ -34,7 +34,7 @@ public class Bench {
   static long mul3(long x){ return x*3; }
   static long apply(LongUnaryOperator op, long x){ return op.applyAsLong(x); }
 
-  // math workload: Vec4/Mat4/Quat as float[4] / float[4][4], field-by-field ops (mirrors std::math).
+  // math workload: F32Vec4/F32Mat4/F32Quat as float[4] / float[4][4], field-by-field ops (mirrors std::math).
   static float[] v4add(float[] a, float[] b){ return new float[]{a[0]+b[0],a[1]+b[1],a[2]+b[2],a[3]+b[3]}; }
   static float[] v4sub(float[] a, float[] b){ return new float[]{a[0]-b[0],a[1]-b[1],a[2]-b[2],a[3]-b[3]}; }
   static float[] v4scale(float[] a, float s){ return new float[]{a[0]*s,a[1]*s,a[2]*s,a[3]*s}; }

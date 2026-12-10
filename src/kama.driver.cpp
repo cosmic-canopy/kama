@@ -19491,7 +19491,7 @@ static int kamaMain(int argc, char** argv)
             // `transpile` command uses) instead of per-module .c files. kama has no incremental object
             // cache — a build already hands all .c to a single clang invocation — so the multi-file split
             // buys nothing and *costs* cross-module inlining: with separate TUs the C compiler can't inline
-            // a stdlib call (a `std::math` Vec4 op, a collection accessor) into the user's hot loop, so
+            // a stdlib call (a `std::math` F32Vec4 op, a collection accessor) into the user's hot loop, so
             // numeric code stays out-of-line and never auto-vectorizes. One TU lets clang inline + vectorize
             // it, landing hot math at C parity (measured ~6×→1× on the `math` bench; LTO across separate TUs
             // recovers only part of it). Debug keeps per-module .c for faithful stepping.

@@ -1,13 +1,13 @@
 // Method chaining on value-type rvalues: inline ctor, operator result, and chained method calls.
-import { std::math::Vec2, std::math::Vec3, std::math::Mat4 };
+import { std::math::F32Vec2, std::math::F32Vec3, std::math::F32Mat4 };
 fn uint8 main() {
-    int32 a = cast<int32>(Vec2.of(x: 6.0f32, y: 8.0f32).length());          // inline ctor . method -> 10
-    Vec3 p = Vec3.of(x: 3.0f32, y: 4.0f32, z: 0.0f32);
-    Vec3 q = Vec3.of(x: 0.0f32, y: 0.0f32, z: 0.0f32);
+    int32 a = cast<int32>(F32Vec2.of(x: 6.0f32, y: 8.0f32).length());          // inline ctor . method -> 10
+    F32Vec3 p = F32Vec3.of(x: 3.0f32, y: 4.0f32, z: 0.0f32);
+    F32Vec3 q = F32Vec3.of(x: 0.0f32, y: 0.0f32, z: 0.0f32);
     int32 b = cast<int32>((p - q).length());                            // operator result . method -> 5
-    Mat4 M = Mat4.translation(t: Vec3.of(x: 7.0f32, y: 0.0f32, z: 0.0f32));
+    F32Mat4 M = F32Mat4.translation(t: F32Vec3.of(x: 7.0f32, y: 0.0f32, z: 0.0f32));
     int32 c = cast<int32>(M.transpose().transpose().get(c: 3, r: 0));   // chained methods -> 7
-    Vec3 n = Vec3.of(x: 0.0f32, y: 5.0f32, z: 0.0f32).normalized();        // inline . method -> (0,1,0)
+    F32Vec3 n = F32Vec3.of(x: 0.0f32, y: 5.0f32, z: 0.0f32).normalized();        // inline . method -> (0,1,0)
     int32 d = cast<int32>(n.y * 100.0f32);                              // 100
     return cast<uint8>(a + b + c + d);   // 10 + 5 + 7 + 100 = 122
 }

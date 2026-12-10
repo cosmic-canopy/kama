@@ -1,7 +1,7 @@
 export { Cell, Grid };
 
 // A value whose array field holds `type value`s, built in a LOCAL array and then assigned whole: the shape std's
-// `Mat3.fromCols` has. The consumer imports `Grid` alone, never `Cell`.
+// `F32Mat3.fromCols` has. The consumer imports `Grid` alone, never `Cell`.
 type value Cell {
     public int32 a;
     public int32 b;

@@ -259,8 +259,8 @@ diverged:
   that wants that tradeoff writes `Map<int32, int64, FastHasher>`. It is deliberately NOT used here:
   tuning one language's hash while the others stay idiomatic would tilt the row. That is what
   `map_kernel` is for.
-- **math** — 2×10⁶ iterations of the `std::math` hot ops an engine leans on: `Vec4` add/sub/scale, `dot`,
-  `Mat4*Vec4`, `Mat4*Mat4`, and the `Quat` Hamilton product. Every input is a small integer-valued
+- **math** — 2×10⁶ iterations of the `std::math` hot ops an engine leans on: `F32Vec4` add/sub/scale, `dot`,
+  `F32Mat4*F32Vec4`, `F32Mat4*F32Mat4`, and the `F32Quat` Hamilton product. Every input is a small integer-valued
   float32 so all intermediates are **exactly representable** (`|v| < 2^24`) — the checksum is therefore
   bit-identical across the float32 (kama/C/C++/Rust/Go) and float64 (JS/Lua/Python) backends. This is a
   **codegen/SIMD-vectorization** number: kama's math types carry a SIMD-ready layout, so this row tracks

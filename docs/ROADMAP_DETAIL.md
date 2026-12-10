@@ -855,7 +855,8 @@ defect; unscoped — the order in which `inferGenericInst` binds and then types 
 
 ### A bare defaulted generic's `T` method types no generic call (KR-497)
 
-Found 2026-12-10 measuring KR-343, on `0.9.1111`. A generic type whose parameters all default is a complete type spelled
+Found 2026-12-10 on `0.9.1111`, measuring a generic design for std's vectors (they shipped as separate generated types in `0.9.1112`).
+A generic type whose parameters all default is a complete type spelled
 bare (SPEC, *Default type parameters*), and a generic call infers from any argument whose type is known (SPEC,
 *`std::math`*). Together they fail:
 
@@ -878,7 +879,8 @@ fixture's `abs(x: …)` and `relocate` inside std's views failed the same way.
 
 ### `cast<T>` over a type parameter: accepted for a `T` it cannot convert, and its result takes no operator (KR-498)
 
-Found 2026-12-10 measuring KR-343, on `0.9.1111`. A bounded generic is checked where it is declared, not per instance
+Found 2026-12-10 on `0.9.1111`, measuring a generic design for std's vectors (they shipped as separate generated types in `0.9.1112`).
+A bounded generic is checked where it is declared, not per instance
 (the prelude's *Arithmetic as BOUNDS*). `cast<T>(…)` breaks that rule three ways:
 - **Accepted at the declaration, refused at an instance.** `fn T oneCast<T: Arithmetic<T>>(T x) { return cast<T>(1); }`
   checks, and runs for `float32` and `int32`. Called with a `Fixed<int32>#(16)`, which implements `Arithmetic`, it is
@@ -2171,7 +2173,7 @@ trailing commas too, which hand-editing invites, or full JSON5. Writing keeps em
 **Measured `0.9.871`:** a `@generate(Serializable, Deserializable)` record with an `InlineArray<Vec3>#(3)` field is refused at
 the field, "`InlineArray` has none", in both directions, and `FixedArray<T, A>` writes a JSON array but has no `deserialize`
 (its own note: the length is unknown until read, and moving a temporary's buffer in needs a buffer-steal ctor). Found
-deriving serde for `std::math` (`0.9.872`): the vectors and `Quat` derive, but `Mat2/3/4` hold their columns in an
+deriving serde for `std::math` (`0.9.872`): the vectors and the quaternion derive, but the matrices hold their columns in an
 `InlineArray` and cannot, and neither can any record holding a fixed array, such as KR-329's `Clip { InlineArray<float32>#(64)
 keys }`. `InlineDynamicArray<T>#(N)` already reads and writes, failing `TooMany` past `N` (since `0.9.856`).
 
@@ -5429,142 +5431,6 @@ stack where eight did at the old 32 KiB, and the computed bound is the check tha
 design pass settles the surface (a property a program declares, a build report, or a target's default; per function or per
 build; how a contract slot and a `fnptr` cross it), and this bound is the first property built on it. After step 4 because
 the bound counts each pool job, whose entry points the held `Job<R>` and `stack:` define.
-
-<a id="s5-math-float64"></a>
-
-### `float64` vectors, quaternion and matrices (KR-343)
-
-`std::math`'s linear algebra is `float32` only (`vec.kama` opens "Float32 vectors"), while the scalar surface takes both
-widths through `Real<T>` (`scalar.kama`: "One name per operation, at both float widths"). A game engine on kama asked, and
-does not need them itself: its positions are a zone and a `float32` offset, so every system stays in `float32`. Its owner's
-question was whether this is a kama gap at all. **It is, for a general-purpose language:** a double-precision physics
-backend, a CAD or GIS tool, astronomy, or any world kept in absolute coordinates needs `float64` vectors, and every maths
-library compared has both widths: glam (`Vec3`/`DVec3`), Unity.Mathematics (`float3`/`double3`), GLM (`vec3`/`dvec3`), DirectXMath
-and Eigen (`Vector3f`/`Vector3d`). Not blocking anyone today.
-
-**The design question:** separate types (`DVec3`, `DQuat`, `DMat4`), which is what the others do and costs a second copy of
-every method, or one generic `Vec3<T: Real<T> = float32>`, which kama can say (a contract bound and a default type parameter)
-and which keeps `Vec3` meaning what it means now: one name per operation at both widths, as the scalars already have it.
-Measure first whether the generic instance compiles to the same code as today's `float32` type (`Real<T>`'s adapters are
-inlined calls), and what it does to error messages and `kama query`'s signatures. Verdict: scheduled, design first.
-
-**Integer vectors join the design (2026-11-09).** A grid, texel, voxel or section coordinate is an `int32` per axis, and the
-same engine declares its own `{ int32 x, y, z }` for a position's zone. glam has `IVec3` and `UVec3`, Unity.Mathematics `int3`,
-HLSL `int3`, GLSL `ivec3` and WGSL `vec3<i32>`. They are decided together because a generic `Vec3<T>` bound by `Real<T>` leaves
-integers out: the choice is a bound both satisfy, or separate integer types beside whatever the floats become. Verdict:
-scheduled, with the floats.
-
-**Briefed 2026-12-10 on the Windows box, on `0.9.1111`. Ruled 2026-12-10 (the maintainer):** decisions 1, 2 and 4–7 as
-recommended. Decision 3 is replaced: every type's name states its element type, in kama's own spelling, and the `float32`
-set is renamed with the rest. That is a source break, taken before 1.0. In the same pass `std::num`'s `Wide64` becomes
-`WideU64`, beside the `WideI64` it already has.
-
-*Measured.* The probes wrote a generic vector and then made std's own vectors generic in a scratch install layout.
-- **M1. A generic vector can be written today.** `type value V3<T: Arithmetic<T> + Equatable<T> = float32>` gates the
-  float-only members `when [T: Real<T>]` and takes its zero from `T.default()` or `cast<T>(0)`. One body serves
-  `float32` (spelled bare, `V3`), `float64` and `int32`. `V3<int32>.length()` is refused clearly ("declared
-  `when [T: …Real]`"), and so is mixing widths ("two instances of one generic type are two types").
-- **M2. Its `float32` instance costs nothing.** The emitted method bodies match `Vec3`'s, except that the instance is
-  `static inline` in the program's C where std's is an ordinary function. A 200M-iteration cross, normalize and dot loop
-  at `--release` ran in 2,491–2,524 ms against 2,546–2,591 ms for `Vec3`, with the same result.
-- **M3. It is not source-compatible.** With std's `Vec2/3/4` made generic, 5 of the 12 fixtures that use them failed to
-  build:
-  - Every construction with no target to infer from failed: an argument, a receiver or an operand such as
-    `Vec3.of(x: 1.0, …).length()`. The error is "cannot tell which `Vec3` to construct". A default type parameter fills
-    a type position, never an expression, which is Rust's rule as well.
-  - A generic call over a bare instance's `T`-returning method failed: std's own `Quat.nearestTo`, a fixture's
-    `abs(x: …)`, and `relocate` inside std's views (KR-497).
-  - A compile-time `Mat3` of vectors failed, because comptime cannot evaluate `cast<T>(0)` (KR-498).
-- **M4. A reader sees `T`.** Hover on `a.length()` gives `const fn T length() when [T: Real<T>]`, not `float32 length()`.
-- **M5. A generic body cannot name a user number's one.** `cast<T>(1)` passes the declaration under `Arithmetic<T>`, then
-  is refused at a `Fixed` instance (KR-498). So `one()` and `unitX()` over `T` would need a contract member that std
-  does not have.
-- **M6. kama has no type alias.** The generic libraries name their instances (GLM's `dvec3`, WGSL's `vec3f`, Eigen's
-  `Vector3d`), and kama could not.
-
-*What others do* (read from source or spec, 2026-12-10):
-- **Separate named types, generated from one template:**
-  - glam: `Vec3`, `DVec3`, `IVec3`, `UVec3`, `I64Vec3`, `U64Vec3`, also 8-, 16- and size-bit, and `BVec3`. Built from Tera
-    templates (`templates/vec.rs.tera`, flags `is_float`, `is_signed` and `dim` in `codegen.json`). CI fails when the
-    committed files drift from the templates (`codegen -- --check`).
-  - Unity.Mathematics: `float3`, `double3`, `int3`, `uint3`, `bool3`, `half3`, from `Unity.Mathematics.CodeGen~`.
-  - go-gl/mathgl: `mgl64` is generated from `mgl32` ("DO NOT EDIT").
-- **Separate by language:** GLSL's `vec3`, `dvec3`, `ivec3`, `uvec3`, `bvec3`.
-- **Hand-written:**
-  - float only: HandmadeMath, DirectXMath (`XMINT3`/`XMUINT3` exist as storage, with integer ops only bitwise);
-  - float and int: cglm (`ivec3`).
-- **One generic, with named instances:**
-  - GLM: `vec<L,T,Q>`, with `vec3`, `dvec3`, `ivec3`;
-  - Eigen: `Matrix<S,3,1>`, with `Vector3f/d/i`;
-  - HLSL: `vector<T,N>`, with `float3`, `int3`;
-  - WGSL: `vec3<T>`, with `vec3f`, `vec3i`, `vec3u`.
-- **Generic without names:**
-  - nalgebra's `Vector3<T>`, whose `nalgebra-glm` crate adds back `DVec3` and `IVec3`;
-  - Zig's builtin `@Vector(N, T)`, which has element-wise ops only.
-- **.NET** ships `Vector3` as `float` only. A generic `Vector3<T>` was reviewed in 2020 so that code could work over either
-  width, and it is still an open suggestion (dotnet/runtime#24168).
-- **Integer vectors:** every library has `dot` and leaves out `length` and `normalize` (cglm's truncating `int` norm is
-  the one exception). `cross` splits them: glam and nalgebra have it, while GLM, GLSL, HLSL, WGSL and Unity do not.
-- **Matrices:** float64 quaternions and matrices are everywhere (`DQuat`, `DMat4`, `dmat4`, `double4x4`). Integer matrices
-  split them: GLM (an extension), Eigen, Unity and HLSL have them, while GLSL, WGSL, glam, DirectXMath and cglm do not. No
-  library has an integer quaternion.
-
-**Decisions.**
-1. **Separate types. Recommended, ruled.**
-   - *For:* the generic way breaks every untyped construction (M3), shows readers `T` (M4) and needs a missing contract
-     member (M5). Without aliases (M6), kama cannot do what GLM, Eigen, HLSL and WGSL do to name instances. glam, Unity,
-     mathgl and GLSL ship separate types.
-   - *Rejected, the generic:* its one strength is .NET's, code over either width. kama already answers that: a program
-     declares its own contract and adapts std's types to it (SPEC *`type adapter`*), as `Real` does for the scalars.
-   - KR-497 and KR-498 are defects whichever way this goes.
-2. **Element types: `float64`, `int32`, `uint32`, `int64`, `uint64`. Recommended.**
-   - These are glam's arithmetic set. The 64-bit integers serve world and sector coordinates past 2³¹.
-   - *Genuinely optional:* 8-, 16- and size-bit vectors. They are packed storage (a colour, a vertex attribute), which a
-     `type value` of narrow fields or an `InlineArray<uint8>#(4)` already holds, and their arithmetic overflows at once.
-   - *Not this row:* bool vectors. They exist to carry a component-wise comparison's result, which std's vectors do not
-     offer (only `==`). That surface is a question of its own, and SIMD's `Mask` is kama's existing mask.
-3. **Names: every one states its element type. Ruled (the brief recommended glam's `DVec3`, `IVec3` and `UVec3`, and
-   `Vec3` unchanged).** kama is explicit about type names, and `UVec3` does not say its width at first glance. The prefix
-   is std's own short spelling of a width, as in `readU32`, `writeF64` and `WideI64`:
-
-   | element   | vectors              | quaternion | matrices             |
-   |-----------|----------------------|------------|----------------------|
-   | `float32` | `F32Vec2/3/4`        | `F32Quat`  | `F32Mat2/3/4`        |
-   | `float64` | `F64Vec2/3/4`        | `F64Quat`  | `F64Mat2/3/4`        |
-   | `int32`   | `I32Vec2/3/4`        | —          | —                    |
-   | `uint32`  | `U32Vec2/3/4`        | —          | —                    |
-   | `int64`   | `I64Vec2/3/4`        | —          | —                    |
-   | `uint64`  | `U64Vec2/3/4`        | —          | —                    |
-
-   Today's `Vec2/3/4`, `Quat` and `Mat2/3/4` become the `F32` row. Every use breaks once, before 1.0, and there are no
-   deprecated aliases (kama has no alias to keep them with, M6).
-4. **An integer vector's surface, glam's set. Recommended.**
-   - It has: `+`, `-`, `*` and `/` by a scalar, unary `-` (signed types only), `==`, `dot`, `lengthSq`, `hadamard`, and
-     `cross` on the 3-vectors (exact on integers: a grid face's normal, an orientation test). It also has `distanceSq`,
-     and the float types gain it too.
-   - It does not have: `length`, `normalized`, `distance`, or `lerp` (a fractional `t`).
-   - Overflow and division by zero trap per component, as kama's scalars do.
-5. **Conversions, one named ctor per source type. Recommended.** For example `F64Vec3.fromF32Vec3(v:)`,
-   `F32Vec3.fromF64Vec3(v:)` and `I32Vec3.fromF32Vec3(v:)`. Each converts every component as `cast<T>` converts a scalar: exact when widening, rounding
-   to nearest for `float64` → `float32`, and trapping out of range for float → integer. kama has no overloading, so the
-   source type is in the name. glam's `as_ivec3()` is the same table.
-6. **One template and a generator, with a guard. Recommended.**
-   - `tools/gen-math` writes every vector, quaternion and matrix file from one template per kind and a table of element
-     types (`isFloat`, `isSigned`). The `float32` files are generated too, and the output is committed under
-     `lib/std/math/`.
-   - A guard regenerates the files and fails on any drift, as glam's CI does and as `tools/gen-grammar` and
-     check-grammar do here.
-   - *Rejected:* hand copies. Five element types times three sizes is fifteen vector types to keep in step by hand.
-7. **Float64 quaternion and matrices: yes.** Integer quaternions and integer matrices are a non-goal.
-   - No library has an integer quaternion, and a rotation is not integral.
-   - An integer matrix's inverse is not integral and its product overflows. A grid's 90° turn or a lattice basis is three
-     `I32Vec3` columns, or an `F32Mat3` with rounding.
-
-*Proof owed when built:*
-- every fixture that uses std's vectors builds after the rename alone, with no other change, and prints what it printed;
-- the generator's guard is RED on a hand edit to a generated file;
-- a fixture covers each new type's surface and each conversion's trap;
-- `math_layout` covers the sizes (`F64Vec4` = 32 B, `F64Mat4` = 128 B).
 
 <a id="s6"></a>
 
@@ -8970,6 +8836,31 @@ is one kama ships or one of C's own (emitIncludes). Measured with zig's mingw-w6
 interleaved): about 3 ms per seam TU. A program with any C header of its own keeps the full `<windows.h>`.
 `tools/check-header-scan.sh` stays: the no-heap verdict reads these bodies where they are.
 
+<a id="s9-analysis-loaded"></a>
+
+### Analysis costs what an import loads, not what the program uses (KR-501)
+
+Found 2026-12-10 building `std::math`'s `float64` and integer types, on `0.9.1112`. They are ten generated files, and
+each vector type has a conversion ctor from every other element type at its size (`F64Vec3.fromI32Vec3(v:)`), so each
+vector file imports the other five. A program that names `F32Vec3` therefore loads all six, and every member of every
+one is analysed, though the program reaches one type. Measured on the Windows box with one compiler binary and three
+std layouts, `kama check` and a debug `kama build` of `tests/math_vec.kama` (which uses `F32Vec2/3/4`), steady state of
+four runs:
+
+| `std::math` as loaded | `kama check` | `kama build` |
+|---|---|---|
+| the new types without the conversions (one vector file reached) | ~155 ms | ~295 ms |
+| the conversions, without serde on the five other vector files | ~230 ms | ~385 ms |
+| as shipped | ~260 ms | ~415 ms |
+
+`0.9.1111`'s std (three files, `float32` only) measured within 20–35 ms of the first row. An import of `sqrt` alone,
+which reaches only `scalar.kama`, costs the same as before. So the cost is analysis of code no program asked for: the
+build's extra time matches the check's. It grows with std, and the language server pays it on every pass.
+
+The question for the design pass is the general one: analyse only what a program reaches from its imports, or cache
+the analysis of a module nothing in the program changes. The vectors' conversions are the first case that made it
+visible, not its cause; `std::collections`' fourteen files are another.
+
 <a id="s10"></a>
 
 ## 10. Tooling / distribution (deferred)
@@ -9045,7 +8936,8 @@ again) pass under `kama run`, and its separate driver retires. That is done in i
 
 ### Messages and query answers that name kama's internals or the wrong cause (KR-499)
 
-Found 2026-12-10 measuring KR-343, on `0.9.1111`. Each one sends a reader the wrong way:
+Found 2026-12-10 on `0.9.1111`, measuring a generic design for std's vectors (they shipped as separate generated types in `0.9.1112`).
+Each one sends a reader the wrong way:
 - **A C type name in a diagnostic.** Calling a member gated `when [T: Weighs<T>]` on a `Box<int32>` reports "`int32_t`
   (for `T`) does not satisfy `Weighs`". The bound also prints without its arguments (`Weighs`, `std::math::Real`), where
   the declaration says `Weighs<T>`.

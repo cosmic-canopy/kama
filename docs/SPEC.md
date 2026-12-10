@@ -2134,12 +2134,39 @@ An aggregate's storage address is `addr(of: arr[0])`, and an element's address i
 
 ### Math (`std::math`) ✅
 
-Engine Tier-0 linear algebra — concrete **float32** value types: `Vec2/3/4`, `Mat2/3/4`, `Quat`, plus a
-full scalar surface over libm. `import { std::math::Vec3, std::math::Mat4, std::math::sqrt, std::math::sin, … };`.
-The vectors and `Quat` are `Serializable` and `Deserializable` as records of their fields, so a component holding <!-- test: math_serde -->
-one is read from data: `{"x": 1, "y": 2, "z": 3}` for a `Vec3`, `{"x": 0, "y": 0, "z": 0, "w": 1}` for a `Quat`; a
-merge (`mergeJsonBuffer`) sets only the components the data names. The matrices are not yet: each holds an
-`InlineArray` of columns, which serde does not read or write (KR-342).
+Engine Tier-0 linear algebra — concrete value types, each named by its element, plus a full scalar surface over libm.
+`import { std::math::F32Vec3, std::math::F32Mat4, std::math::sqrt, std::math::sin, … };`. <!-- test: math_widths -->
+
+| element   | vectors       | quaternion | matrices      |
+|-----------|---------------|------------|---------------|
+| `float32` | `F32Vec2/3/4` | `F32Quat`  | `F32Mat2/3/4` |
+| `float64` | `F64Vec2/3/4` | `F64Quat`  | `F64Mat2/3/4` |
+| `int32`   | `I32Vec2/3/4` | —          | —             |
+| `uint32`  | `U32Vec2/3/4` | —          | —             |
+| `int64`   | `I64Vec2/3/4` | —          | —             |
+| `uint64`  | `U64Vec2/3/4` | —          | —             |
+
+The prefix is std's short spelling of a width, as in `readU32` and `WideI64`, so a name says its element at a glance.
+Through `0.9.1111` the `float32` set was `Vec2/3/4`, `Quat` and `Mat2/3/4`, and there was no other. Every element
+type has one surface, so a `float64` vector is a `float32` one at the other width.
+
+**An integer vector** has `+`, `-`, `*` and `/` by a scalar, `==`, `dot`, `lengthSq`, `distanceSq`, `hadamard` and,
+on the 3-vectors, `cross`; a signed one has unary `-`. It has no `length`, `normalized`, `distance` or `lerp`, whose
+answers are not integers. Its arithmetic is its scalar's, component by component: signed overflow traps in a debug <!-- test: trap/math_ivec_overflow -->
+build and wraps in a release one, unsigned overflow wraps, and division by zero traps. There is no integer quaternion,
+which no maths library has, and no integer matrix, whose inverse is not integral: a lattice basis is three `I32Vec3`
+columns.
+
+**A conversion is a ctor named by its source type** — `F64Vec3.fromF32Vec3(v:)`, `I32Vec3.fromF32Vec3(v:)`,
+`F32Quat.fromF64Quat(q:)`, `F32Mat4.fromF64Mat4(m:)` — one for every other element type at the same size, since kama
+has no overloading. Each converts every component as `cast<T>` converts a scalar: exactly when widening, to nearest
+for `float64` → `float32` (∞ past `float32`'s range), and toward zero for a float → integer. A component that does not <!-- test: trap/math_convert_float_oob, trap/math_convert_narrow -->
+fit an integer type traps: an out-of-range or NaN float, or a negative to an unsigned.
+
+The vectors and quaternions are `Serializable` and `Deserializable` as records of their fields, so a component holding <!-- test: math_serde -->
+one is read from data: `{"x": 1, "y": 2, "z": 3}` for an `F32Vec3`, `{"x": 0, "y": 0, "z": 0, "w": 1}` for an
+`F32Quat`; a merge (`mergeJsonBuffer`) sets only the components the data names. The matrices are not yet: each holds
+an `InlineArray` of columns, which serde does not read or write (KR-342).
 
 **One name per scalar operation, at BOTH float widths** — the width is inferred from the argument, so
 `sqrt(x: 1.0)` is a float64 call and `sqrt(x: 1.0f32)` a float32 one. That matters because a bare `1.0`
@@ -2177,20 +2204,20 @@ One limit worth knowing: a `ref` parameter may not name a smart pointer, so a co
 Methods + operators (one `operator*` per type: matrices/quaternions **compose**, vector transform / rotate
 are named methods — no overloading). Matrices are **column-major** with the **column-vector** convention
 (`result = M * v`, GPU/WebGPU-native); `perspective`/`orthographic`/`lookAt` target **WebGPU 0..1 depth**,
-right-handed. `Quat` is a unit quaternion (`fromAxisAngle`/`fromEuler`, Hamilton `*`, `rotate`, `slerp`/
-`nlerp`, `toMat3`/`toMat4`). `Quat.fromMat3(m:)` and `Quat.fromMat4(m:)` turn a pure rotation back, reading a 4×4's <!-- test: math_quat_from_mat -->
-upper 3×3 and ignoring its translation. A matrix with scale or shear wants `Quat.nearestTo(m:)`, the rotation of its
-polar decomposition `m = R·P`, which does not depend on column order as Gram-Schmidt's answer does. Its determinant
-must be positive. All literals are `f32`-suffixed (a bare `1.0` is float64). **SIMD** needs no
-explicit vector types or intrinsics: the value types have a **SIMD-ready contiguous layout** (`Vec4` = 16 B,
-`Mat4` = 4×`Vec4`), and in a `--release` build the C backend **auto-vectorizes** the elementwise ops (`Vec4`
-`+`/`-`/scale, `Mat4.transform`, `Mat4*Mat4`) to **NEON on aarch64, SSE on the x86-64 baseline, and v128 on
+right-handed. `F32Quat` is a unit quaternion (`fromAxisAngle`/`fromEuler`, Hamilton `*`, `rotate`, `slerp`/
+`nlerp`, `toMat3`/`toMat4`). `F32Quat.fromMat3(m:)` and `F32Quat.fromMat4(m:)` turn a pure rotation back, reading a <!-- test: math_quat_from_mat -->
+4×4's upper 3×3 and ignoring its translation. A matrix with scale or shear wants `F32Quat.nearestTo(m:)`, the rotation
+of its polar decomposition `m = R·P`, which does not depend on column order as Gram-Schmidt's answer does. Its
+determinant must be positive. `F64Quat` and `F64Mat2/3/4` are the same at `float64`. **SIMD** needs no
+explicit vector types or intrinsics: the value types have a **SIMD-ready contiguous layout** (`F32Vec4` = 16 B,
+`F32Mat4` = 4×`F32Vec4`, `F64Vec4` = 32 B), and in a `--release` build the C backend **auto-vectorizes** the
+elementwise ops (`F32Vec4` `+`/`-`/scale, `F32Mat4.transform`, `F32Mat4*F32Mat4`) to **NEON on aarch64, SSE on the x86-64 baseline, and v128 on
 wasm** (the wasm build passes `-msimd128`; see [targets.md](targets.md) *Platform notes*) — landing
 hot math **at C parity**, and often better than a hand-written vector type would: clang de-interleaves the
 array to SoA registers and computes four `dot`s or four transforms at once. This relies on
 the ops **inlining** into the caller, which release builds guarantee (see *Building & debugging* — release
 compiles as one translation unit). Results are bit-identical to the scalar path (the exact-value semantics are
-unchanged; SIMD is a pure throughput property). `Quat`'s Hamilton product is intentionally left scalar — its
+unchanged; SIMD is a pure throughput property). `F32Quat`'s Hamilton product is intentionally left scalar — its
 shuffled ± pattern makes a hand-vectorized version *slower* than the 16 pipelined scalar FMAs on measured
 hardware (ARM64), which is the same effect that makes the auto-vectorized path win generally.
 
@@ -2643,12 +2670,12 @@ define (`TYPE_MIN / -1`) checked explicitly. `tools/check-release-arith.sh` asse
 and the zero cost, on a tier the fixture suite cannot build.
 
 ```kama
-import { std::math::Vec3, std::math::Mat4 };
+import { std::math::F32Vec3, std::math::F32Mat4 };
 fn uint8 main() {
-    Mat4 vp = Mat4.perspective(fovyRad: 1.0472f32, aspect: 1.777f32, near: 0.1f32, far: 100.0f32)
-            * Mat4.lookAt(eye: Vec3.of(x: 0.0f32, y: 2.0f32, z: 5.0f32),
-                           center: Vec3.zero(), up: Vec3.unitY());   // method chaining
-    Vec3 p = vp.transformPoint(p: Vec3.of(x: 1.0f32, y: 0.0f32, z: 0.0f32));
+    F32Mat4 vp = F32Mat4.perspective(fovyRad: 1.0472f32, aspect: 1.777f32, near: 0.1f32, far: 100.0f32)
+            * F32Mat4.lookAt(eye: F32Vec3.of(x: 0.0f32, y: 2.0f32, z: 5.0f32),
+                           center: F32Vec3.zero(), up: F32Vec3.unitY());   // method chaining
+    F32Vec3 p = vp.transformPoint(p: F32Vec3.of(x: 1.0f32, y: 0.0f32, z: 0.0f32));
     return cast<uint8>(p.length());
 }
 ```
@@ -5176,7 +5203,7 @@ fn uint8 main() {
   exists to avoid; `lane(index:)` is the single read and `toArray()` is the way out to memory.
 - **A target with no vector unit is not an error.** The operations lower to correct scalar code — which is
   the whole reason kama exposes a *type* rather than per-CPU intrinsics.
-- ⚠️ **Reach for it only for what auto-vectorization cannot express.** An ordinary loop over `Vec4`s
+- ⚠️ **Reach for it only for what auto-vectorization cannot express.** An ordinary loop over `F32Vec4`s
   already compiles to SIMD on every target kama ships, and *better*: measured, a hand-written lane batch
   was **65% slower** than the scalar source for a cross product, because the compiler de-interleaves an
   array of structs and does four at once. `Simd` is for the operations that have no scalar spelling at
@@ -5205,8 +5232,8 @@ fn float32 lanes(Simd<float32>#(4) a, Simd<float32>#(4) b) {
   carries **no arithmetic operators** — combine with `and(rhs:)`/`or(rhs:)`/`not()`, test with <!-- xfail: simd_mask_arith -->
   `anyTrue()`/`allTrue()`. That, and `select` living on the mask so it cannot be handed a data vector,
   is why it is a distinct type rather than a `Simd<bool>#(N)`.
-- **`Simd` is not `InlineArray` and not `Vec4`.** An `InlineArray` is a *container* — indexed, iterated,
-  lanes meaning whatever you decide. `std::math`'s `Vec4` is *geometry* — lanes named `x/y/z/w`, meaning
+- **`Simd` is not `InlineArray` and not `F32Vec4`.** An `InlineArray` is a *container* — indexed, iterated,
+  lanes meaning whatever you decide. `std::math`'s `F32Vec4` is *geometry* — lanes named `x/y/z/w`, meaning
   different things, laid out for a GPU vertex buffer. A `Simd`'s lanes are *interchangeable*.
 
 **`SIMD128` — are the lanes real?** A derived `@compileFor` flag, read off the resolved target like
@@ -6378,8 +6405,8 @@ that is legal there has to stay legal for whatever subclass sits behind the slot
 ### What the standard library marks
 
 The query surface: `length`/`isEmpty`/`capacity`/`count`, `contains`/`indexOf`/`test`/`isSubsetOf`,
-`get`/`peek`/`first`/`last`/`floor`/`ceil`, `iterator` (but not `iterMut`), all of `Vec`/`Mat`/`Quat`/
-`Duration`/`Instant`/`Fixed`, and the protocols — `Hashable.hash`, `Equatable.equals`,
+`get`/`peek`/`first`/`last`/`floor`/`ceil`, `iterator` (but not `iterMut`), all of `std::math`'s vectors,
+quaternions and matrices and of `Duration`/`Instant`/`Fixed`, and the protocols — `Hashable.hash`, `Equatable.equals`,
 `Comparable.compareTo`, `Error.message`, `Formattable.format`, `Serializable.serialize`, `Real`'s twenty-one
 members. `Equatable` and `Comparable` borrow their operand `const ref`.
 
@@ -7074,7 +7101,7 @@ fn void on_timer() { tick = tick + 1; } // shared with `main` in the same isolat
   const arithmetic, an array literal or `[v; N]`, a plain enum's member, an enum's variant with its payload (a
   generic one's instance is the static's type: `static Optional<F> h = Optional::None;`), a value type built from
   constants (`Pair.of(a: 1, b: 2)`, its ctor run by the compiler: an array field set by a literal or filled in a loop, <!-- test: static_value_shapes -->
-  or set whole from a local array of values, as `Mat3.identity()` sets its columns, <!-- test: static_array_of_values -->
+  or set whole from a local array of values, as `F32Mat3.identity()` sets its columns, <!-- test: static_array_of_values -->
   a raw-pointer field set to `null`, a field that is an enum with payloads or an `fnptr`, <!-- test: comptime_payload_enum, comptime_fnptr_field -->
   set by the ctor; its fields' types are read where the type is declared, so the static's file
   imports the type alone), another `comptime`, a `comptime fn` call, and a function's name for an
@@ -7630,7 +7657,7 @@ fn uint8 main() {
   fn T sum<T: Additive<T>>(T a, T b) { return a + b; }   // `a + b` -> the primitive `+`, or Concrete__kama_op_add(&a, b)
   ```
   Every number implements `Arithmetic` with its own operators, so `sum<int32>` is the bare `+`, overflow check
-  and all. `std::num::Fixed` implements `Arithmetic`, and `Vec2`/`Vec3`/`Vec4` and `Duration`, which add and
+  and all. `std::num::Fixed` implements `Arithmetic`, and `std::math`'s vectors and `Duration`, which add and
   subtract but do not multiply by their own type, implement `Additive`. Any type that declares the operators and
   `implements` the contract does the same (bounds are nominal). Neither unary `-` (an unsigned number has none) nor `%` (a
   float's is not an integer's) is in it; a contract of one's own may declare those, or `+` alone

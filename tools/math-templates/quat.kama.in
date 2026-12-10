@@ -1,0 +1,162 @@
+// {{P}}Quat: a unit quaternion of {{T}} (x, y, z the vector part, w the scalar). Rotations: compose with `*`
+// (Hamilton), rotate an {{P}}Vec3 with `rotate`, interpolate with slerp/nlerp, convert to a rotation matrix and back.
+// A conversion is a ctor named by its source type (`{{P}}Quat.from…Quat(q:)`), converting every component as
+// `cast<{{T}}>` converts a scalar.
+import {
+{{#each}}
+    {{OP}}Quat,
+{{/each}}
+    {{P}}Mat3, {{P}}Mat4, {{P}}Vec3, {{P}}Vec4,
+};
+export { {{P}}Quat };
+
+@generate(of, Serializable, Deserializable)
+type value {{P}}Quat {
+    @field public {{T}} x;
+    @field public {{T}} y;
+    @field public {{T}} z;
+    @field public {{T}} w;
+    public ctor identity() { return {{P}}Quat.of(x: 0.0, y: 0.0, z: 0.0, w: 1.0); }
+{{#each}}
+    public ctor from{{OP}}Quat({{OP}}Quat q) {
+        return {{P}}Quat.of(x: cast<{{T}}>(q.x), y: cast<{{T}}>(q.y), z: cast<{{T}}>(q.z), w: cast<{{T}}>(q.w));
+    }
+{{/each}}
+    // axis assumed normalized; angle in radians
+    public ctor fromAxisAngle({{P}}Vec3 axis, {{T}} rad) {
+        {{T}} h = rad * 0.5;
+        {{T}} s = sin(x: h);
+        return {{P}}Quat.of(x: axis.x*s, y: axis.y*s, z: axis.z*s, w: cos(x: h));
+    }
+    // Euler compose (YXZ / yaw-pitch-roll), radians
+    public ctor fromEuler({{T}} pitch, {{T}} yaw, {{T}} roll) {
+        {{P}}Quat qy = {{P}}Quat.fromAxisAngle(axis: {{P}}Vec3.of(x: 0.0, y: 1.0, z: 0.0), rad: yaw);
+        {{P}}Quat qx = {{P}}Quat.fromAxisAngle(axis: {{P}}Vec3.of(x: 1.0, y: 0.0, z: 0.0), rad: pitch);
+        {{P}}Quat qz = {{P}}Quat.fromAxisAngle(axis: {{P}}Vec3.of(x: 0.0, y: 0.0, z: 1.0), rad: roll);
+        return qy * qx * qz;
+    }
+    // The rotation a pure rotation matrix makes: toMat3 turned back. q and -q are one rotation, and either may come
+    // back. The case is picked by the sign of m22 and then one diagonal difference, as DirectXMath's
+    // XMQuaternionRotationMatrix and glam's from_mat3 pick it: two comparisons, and the square root is taken of a
+    // value that is at least 1 for any finite matrix. The result is normalized, so a rotation whose columns drifted in
+    // float still gives a unit quaternion. A matrix with scale or shear gives no meaningful answer: `nearestTo` takes
+    // the rotation out of one.
+    public ctor fromMat3({{P}}Mat3 m) {
+        // m<row><col>: column c's x, y and z are its rows 0, 1 and 2.
+        {{P}}Vec3 c0 = m.cols[0]; {{P}}Vec3 c1 = m.cols[1]; {{P}}Vec3 c2 = m.cols[2];
+        {{T}} m00 = c0.x; {{T}} m10 = c0.y; {{T}} m20 = c0.z;
+        {{T}} m01 = c1.x; {{T}} m11 = c1.y; {{T}} m21 = c1.z;
+        {{T}} m02 = c2.x; {{T}} m12 = c2.y; {{T}} m22 = c2.z;
+        if (m22 <= 0.0) {                                    // x² + y² ≥ z² + w²
+            if (m11 - m00 <= 0.0) {                          // x² ≥ y²
+                {{T}} f = 1.0 + m00 - m11 - m22;           // 4x²
+                {{T}} k = 0.5 / sqrt(x: f);
+                return {{P}}Quat.of(x: f * k, y: (m10 + m01) * k, z: (m02 + m20) * k, w: (m21 - m12) * k).normalized();
+            }
+            {{T}} f = 1.0 - m00 + m11 - m22;               // 4y²
+            {{T}} k = 0.5 / sqrt(x: f);
+            return {{P}}Quat.of(x: (m10 + m01) * k, y: f * k, z: (m21 + m12) * k, w: (m02 - m20) * k).normalized();
+        }
+        if (m00 + m11 <= 0.0) {                              // z² ≥ w²
+            {{T}} f = 1.0 - m00 - m11 + m22;               // 4z²
+            {{T}} k = 0.5 / sqrt(x: f);
+            return {{P}}Quat.of(x: (m02 + m20) * k, y: (m21 + m12) * k, z: f * k, w: (m10 - m01) * k).normalized();
+        }
+        {{T}} f = 1.0 + m00 + m11 + m22;                   // 4w²
+        {{T}} k = 0.5 / sqrt(x: f);
+        return {{P}}Quat.of(x: (m21 - m12) * k, y: (m02 - m20) * k, z: (m10 - m01) * k, w: f * k).normalized();
+    }
+    // The rotation of a transform: fromMat3 of its upper 3×3, so the same precondition. The translation is ignored.
+    public ctor fromMat4({{P}}Mat4 m) {
+        {{P}}Vec4 a = m.cols[0]; {{P}}Vec4 b = m.cols[1]; {{P}}Vec4 c = m.cols[2];
+        return {{P}}Quat.fromMat3(m: {{P}}Mat3.fromCols(c0: {{P}}Vec3.of(x: a.x, y: a.y, z: a.z), c1: {{P}}Vec3.of(x: b.x, y: b.y, z: b.z),
+                                              c2: {{P}}Vec3.of(x: c.x, y: c.y, z: c.z)));
+    }
+    // The rotation nearest m, for a matrix with scale or shear in it, such as a world matrix under a parent scaled
+    // unevenly: R of m's polar decomposition m = R·P, P symmetric and positive. Unlike Gram-Schmidt's, the answer does
+    // not depend on which column goes first. It is found by Higham's scaled Newton iteration (1986), as Shoemake and
+    // Duff's polar decomposition for animation finds it: X ← (γX + X⁻ᵀ/γ) / 2, γ = (‖X⁻¹‖ / ‖X‖)^½ in the Frobenius
+    // norm, until a step moves X by under 1e-6 of its size or 20 steps are spent. It converges quadratically, in a
+    // handful of steps even for a stretch of 1000 to 1. m's determinant must be positive: a mirroring or flattened
+    // matrix has no one rotation in it, and what comes back for one is unspecified.
+    public ctor nearestTo({{P}}Mat3 m) {
+        {{P}}Mat3 x = m;
+        for (int32 i = 0; i < 20; i++) {
+            {{P}}Mat3 y = x.inverse().transpose();
+            {{P}}Vec3 x0 = x.cols[0]; {{P}}Vec3 x1 = x.cols[1]; {{P}}Vec3 x2 = x.cols[2];
+            {{P}}Vec3 y0 = y.cols[0]; {{P}}Vec3 y1 = y.cols[1]; {{P}}Vec3 y2 = y.cols[2];
+            {{T}} g = sqrt(x: sqrt(x: (y0.lengthSq() + y1.lengthSq() + y2.lengthSq())
+                                      / (x0.lengthSq() + x1.lengthSq() + x2.lengthSq())));
+            {{T}} a = 0.5 * g;
+            {{T}} b = 0.5 / g;
+            {{P}}Vec3 n0 = x0 * a + y0 * b; {{P}}Vec3 n1 = x1 * a + y1 * b; {{P}}Vec3 n2 = x2 * a + y2 * b;
+            x = {{P}}Mat3.fromCols(c0: n0, c1: n1, c2: n2);
+            if ((n0 - x0).lengthSq() + (n1 - x1).lengthSq() + (n2 - x2).lengthSq()
+                <= 1.0e-12 * (n0.lengthSq() + n1.lengthSq() + n2.lengthSq())) { break; }
+        }
+        return {{P}}Quat.fromMat3(m: x);
+    }
+
+    public {{P}}Quat operator*({{P}}Quat r) {   // Hamilton product (this then r? — this * r composes rotations)
+        return {{P}}Quat.of(
+            x: this.w*r.x + this.x*r.w + this.y*r.z - this.z*r.y,
+            y: this.w*r.y - this.x*r.z + this.y*r.w + this.z*r.x,
+            z: this.w*r.z + this.x*r.y - this.y*r.x + this.z*r.w,
+            w: this.w*r.w - this.x*r.x - this.y*r.y - this.z*r.z);
+    }
+    public {{P}}Quat operator+({{P}}Quat r) { return {{P}}Quat.of(x: this.x+r.x, y: this.y+r.y, z: this.z+r.z, w: this.w+r.w); }
+
+    public const fn {{P}}Quat scale({{T}} s)  { return {{P}}Quat.of(x: this.x*s, y: this.y*s, z: this.z*s, w: this.w*s); }
+    public const fn {{P}}Quat conjugate()       { return {{P}}Quat.of(x: 0.0-this.x, y: 0.0-this.y, z: 0.0-this.z, w: this.w); }
+    public const fn {{T}} dot({{P}}Quat r)    { return this.x*r.x + this.y*r.y + this.z*r.z + this.w*r.w; }
+    public const fn {{T}} lengthSq()     { return this.dot(r: this); }
+    public const fn {{T}} length()       { {{T}} q = this.lengthSq(); return sqrt(x: q); }
+    public const fn {{P}}Quat normalized()      { return this.scale(s: 1.0 / this.length()); }
+    public const fn {{P}}Quat inverse()         { return this.conjugate().scale(s: 1.0 / this.lengthSq()); }
+
+    // rotate a vector: v + 2w(u×v) + 2(u×(u×v)), u = (x,y,z)
+    public const fn {{P}}Vec3 rotate({{P}}Vec3 v) {
+        {{P}}Vec3 u = {{P}}Vec3.of(x: this.x, y: this.y, z: this.z);
+        {{P}}Vec3 uv = u.cross(r: v);
+        {{P}}Vec3 uuv = u.cross(r: uv);
+        {{T}} tw = 2.0 * this.w;
+        return {{P}}Vec3.of(x: v.x + uv.x*tw + uuv.x*2.0,
+                    y: v.y + uv.y*tw + uuv.y*2.0,
+                    z: v.z + uv.z*tw + uuv.z*2.0);
+    }
+
+    public ctor nlerp({{P}}Quat a, {{P}}Quat b, {{T}} t) {
+        return (a.scale(s: 1.0 - t) + b.scale(s: t)).normalized();
+    }
+    public ctor slerp({{P}}Quat a, {{P}}Quat b, {{T}} t) {
+        {{T}} c = a.dot(r: b);
+        {{T}} ac = c < 0.0 ? 0.0 - c : c;
+        if (ac > 0.9995) { return {{P}}Quat.nlerp(a: a, b: b, t: t); }   // near-parallel: linear
+        {{P}}Quat bb = c < 0.0 ? b.scale(s: 0.0 - 1.0) : b;         // shortest arc
+        {{T}} th = acos(x: ac);
+        {{T}} s = sin(x: th);
+        {{T}} wa = sin(x: (1.0 - t) * th) / s;
+        {{T}} wb = sin(x: t * th) / s;
+        return a.scale(s: wa) + bb.scale(s: wb);
+    }
+
+    public const fn {{P}}Mat3 toMat3() {
+        {{T}} xx=this.x*this.x; {{T}} yy=this.y*this.y; {{T}} zz=this.z*this.z;
+        {{T}} xy=this.x*this.y; {{T}} xz=this.x*this.z; {{T}} yz=this.y*this.z;
+        {{T}} wx=this.w*this.x; {{T}} wy=this.w*this.y; {{T}} wz=this.w*this.z;
+        {{P}}Vec3 c0 = {{P}}Vec3.of(x: 1.0-2.0*(yy+zz), y: 2.0*(xy+wz),        z: 2.0*(xz-wy));
+        {{P}}Vec3 c1 = {{P}}Vec3.of(x: 2.0*(xy-wz),        y: 1.0-2.0*(xx+zz), z: 2.0*(yz+wx));
+        {{P}}Vec3 c2 = {{P}}Vec3.of(x: 2.0*(xz+wy),        y: 2.0*(yz-wx),        z: 1.0-2.0*(xx+yy));
+        return {{P}}Mat3.fromCols(c0: c0, c1: c1, c2: c2);
+    }
+    public const fn {{P}}Mat4 toMat4() {
+        {{T}} xx=this.x*this.x; {{T}} yy=this.y*this.y; {{T}} zz=this.z*this.z;
+        {{T}} xy=this.x*this.y; {{T}} xz=this.x*this.z; {{T}} yz=this.y*this.z;
+        {{T}} wx=this.w*this.x; {{T}} wy=this.w*this.y; {{T}} wz=this.w*this.z;
+        {{P}}Vec4 c0 = {{P}}Vec4.of(x: 1.0-2.0*(yy+zz), y: 2.0*(xy+wz),        z: 2.0*(xz-wy),        w: 0.0);
+        {{P}}Vec4 c1 = {{P}}Vec4.of(x: 2.0*(xy-wz),        y: 1.0-2.0*(xx+zz), z: 2.0*(yz+wx),        w: 0.0);
+        {{P}}Vec4 c2 = {{P}}Vec4.of(x: 2.0*(xz+wy),        y: 2.0*(yz-wx),        z: 1.0-2.0*(xx+yy), w: 0.0);
+        {{P}}Vec4 c3 = {{P}}Vec4.of(x: 0.0,                y: 0.0,                z: 0.0,                w: 1.0);
+        return {{P}}Mat4.fromCols(c0: c0, c1: c1, c2: c2, c3: c3);
+    }
+}

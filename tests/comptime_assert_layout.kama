@@ -4,36 +4,36 @@
 // baked gets a `_Static_assert(sizeof(T) == N && _Alignof(T) == A)` in the emitted C, which an exit code cannot
 // see — tools/check-comptime.sh greps for them.
 //
-// This is the build-time half of tests/math_layout.kama, which pins the same SPEC claim (`Vec4` = 16 B,
-// `Mat4` = 64 B — the WebGPU vertex stride, and what makes the release build's auto-vectorization valid).
+// This is the build-time half of tests/math_layout.kama, which pins the same SPEC claim (`F32Vec4` = 16 B,
+// `F32Mat4` = 64 B — the WebGPU vertex stride, and what makes the release build's auto-vectorization valid).
 // Both are kept on purpose: the runtime fixture proves it on three ABIs by RUNNING, this one proves it
 // without a process to run, which is the only form an MCU register-block layout can use.
-import { std::math::Vec2, std::math::Vec3, std::math::Vec4, std::math::Mat4 };
+import { std::math::F32Vec2, std::math::F32Vec3, std::math::F32Vec4, std::math::F32Mat4 };
 
-comptime assert(cond: sizeof(Vec2) == 8,  msg: "Vec2 is 2 x float32, contiguous");
-comptime assert(cond: sizeof(Vec3) == 12, msg: "Vec3 is 3 x float32, contiguous");
-comptime assert(cond: sizeof(Vec4) == 16, msg: "Vec4 is the WebGPU vertex stride");
-comptime assert(cond: sizeof(Mat4) == 4 * sizeof(Vec4), msg: "Mat4 is 4 x Vec4, no column padding");
+comptime assert(cond: sizeof(F32Vec2) == 8,  msg: "F32Vec2 is 2 x float32, contiguous");
+comptime assert(cond: sizeof(F32Vec3) == 12, msg: "F32Vec3 is 3 x float32, contiguous");
+comptime assert(cond: sizeof(F32Vec4) == 16, msg: "F32Vec4 is the WebGPU vertex stride");
+comptime assert(cond: sizeof(F32Mat4) == 4 * sizeof(F32Vec4), msg: "F32Mat4 is 4 x F32Vec4, no column padding");
 
 // Alignment is the target's, so it comes from the model as size does — over a scalar too.
-comptime assert(cond: alignof(Vec4) == alignof(float32), msg: "an over-aligned Vec4 would pad Mat4");
+comptime assert(cond: alignof(F32Vec4) == alignof(float32), msg: "an over-aligned F32Vec4 would pad F32Mat4");
 
 // `usize` looks primitive and is what `sizeof` RETURNS, but maps to C `size_t` (4 bytes on wasm32, 8 on x86_64):
 // the target's model answers it, per build.
 comptime assert(cond: sizeof(usize) >= 4, msg: "a pointer-sized integer is at least 32 bits");
 
 // A scalar's size beside an aggregate's: one predicate, folded whole.
-comptime assert(cond: sizeof(Vec4) == 4 * sizeof(float32), msg: "Vec4 has no padding");
+comptime assert(cond: sizeof(F32Vec4) == 4 * sizeof(float32), msg: "F32Vec4 has no padding");
 
 // A type asserting its OWN layout, from inside its own body — the register-block / vertex-buffer shape.
 @generate(of)
 type value Vertex {
-    public Vec3 pos;
-    public Vec2 uv;
+    public F32Vec3 pos;
+    public F32Vec2 uv;
     comptime assert(cond: sizeof(Vertex) == 20, msg: "vertex buffer stride");
 }
 
 fn uint8 main() {
-    Vertex v = Vertex.of(pos: Vec3.of(x: 1.0f32, y: 2.0f32, z: 3.0f32), uv: Vec2.of(x: 4.0f32, y: 5.0f32));
-    return cast<uint8>(cast<int32>(sizeof(Vec4)) + cast<int32>(v.uv.x));   // 16 + 4
+    Vertex v = Vertex.of(pos: F32Vec3.of(x: 1.0f32, y: 2.0f32, z: 3.0f32), uv: F32Vec2.of(x: 4.0f32, y: 5.0f32));
+    return cast<uint8>(cast<int32>(sizeof(F32Vec4)) + cast<int32>(v.uv.x));   // 16 + 4
 }

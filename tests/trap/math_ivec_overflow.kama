@@ -1,0 +1,7 @@
+// A signed integer vector's arithmetic is its scalar's, per component (KR-343): an overflow traps in a debug build,
+// the one the suite builds, as `tests/trap/signed_overflow` does for the scalar.
+import { std::math::I32Vec2, std::num::int32Max };
+fn uint8 main() {
+    I32Vec2 v = I32Vec2.of(x: 0, y: int32Max()) + I32Vec2.unitY();
+    return cast<uint8>(v.x);
+}

@@ -1,11 +1,11 @@
-import { std::memory::Owned, std::memory::Shared, std::math::Vec3, std::time::Duration, std::num::Fixed };
+import { std::memory::Owned, std::memory::Shared, std::math::F32Vec3, std::time::Duration, std::num::Fixed };
 // A contract's refinement is part of what its implementers implement (KR-133): `Animated implements Drawable`, so a
 // type that implements `Animated` IS a `Drawable` — it satisfies a `Drawable` bound and binds to a `Drawable` value
 // with no `implements Drawable` of its own, as Swift's protocol inheritance, C#'s interface inheritance and Rust's
 // supertraits have it. An `Animated` VALUE (or handle) passes where a `Drawable` is wanted: the same object, its
 // vtable for `Drawable` read out of its `Animated` one. A generic contract refines per instance — the prelude's
 // `Arithmetic<T>` refines `Additive<T>`, so every number and `Fixed` add and subtract under an `Additive` bound,
-// beside `Vec3` and `Duration`, which add and subtract but do not multiply by their own type.
+// beside `F32Vec3` and `Duration`, which add and subtract but do not multiply by their own type.
 // `Sprite`'s destructor counts its drops: each handle widening moves or shares the one object, dropped once.
 // Exit code 42 iff every result is right.
 
@@ -67,8 +67,8 @@ fn int32 handles() {
 
 fn int32 additive() {
     int32 ok = 0;
-    Vec3 v = sum3(a: Vec3.of(x: 1.0f32, y: 2.0f32, z: 3.0f32), b: Vec3.of(x: 1.0f32, y: 1.0f32, z: 1.0f32),
-                  c: Vec3.of(x: 0.5f32, y: 0.5f32, z: 0.5f32));
+    F32Vec3 v = sum3(a: F32Vec3.of(x: 1.0f32, y: 2.0f32, z: 3.0f32), b: F32Vec3.of(x: 1.0f32, y: 1.0f32, z: 1.0f32),
+                  c: F32Vec3.of(x: 0.5f32, y: 0.5f32, z: 0.5f32));
     if (v.x == 1.5f32 && v.z == 3.5f32) { ok = ok + 1; }
     Duration t = sum3(a: Duration.fromMillis(ms: 300i64), b: Duration.fromMillis(ms: 200i64), c: Duration.fromMillis(ms: 100i64));
     if (t.asMillis() == 400i64) { ok = ok + 1; }

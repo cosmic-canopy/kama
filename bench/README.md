@@ -43,7 +43,7 @@ Engine auto-detected (podman preferred); override with `KAMA_ENGINE=docker`.
     where the language has a capacity API (a library-design number; C has no stdlib map and sits out).
   - `map_kernel` — the same workload on one hand-rolled open-addressing map, identical in every language
     (a codegen number).
-  - `math` — 2×10⁶ iterations of `std::math` `Vec4`/`Mat4`/`Quat` ops (tracks SIMD lowering).
+  - `math` — 2×10⁶ iterations of `std::math` `F32Vec4`/`F32Mat4`/`F32Quat` ops (tracks SIMD lowering).
   - `bulk` — 64× assemble a 4 MiB byte buffer from 7 B–64 KiB chunks, then copy it whole into a fixed
     buffer, each language through its idiomatic bulk append and slice copy (what the stdlib makes of memcpy).
 

@@ -93,9 +93,9 @@ done < "$tmp/flagged"
 # ---- 2. the module-import form the module campaign deleted --------------------------------------------
 #
 # Scanned over the WHOLE document, not just the fenced blocks: all eight live in prose, inside inline
-# backticks (`import std::math::{Vec3, Mat4, …}`), which a block-only scan misses entirely. It is a hard
+# backticks (`import std::math::{F32Vec3, F32Mat4, …}`), which a block-only scan misses entirely. It is a hard
 # parse error — "syntax error, unexpected IDENTIFIER, expecting {" — and the one form that parses is
-# `import { std::math::Vec3 };`, brace first.
+# `import { std::math::F32Vec3 };`, brace first.
 badimp=$(grep -rn "import [A-Za-z_][A-Za-z0-9_:]*::{" "$ROOT/docs" || true)
 if [ -n "$badimp" ]; then
     n=$(printf '%s\n' "$badimp" | wc -l | tr -d ' ')

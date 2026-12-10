@@ -1,0 +1,9 @@
+// A float vector converted to an integer one traps when a component does not fit, as `cast<int32>` of the scalar
+// does (KR-343): the conversion is the cast, per component. The value comes from a runtime-opaque source so it is not
+// folded at compile time.
+import { std::math::F64Vec2, std::math::I32Vec2, std::num::int32Max };
+fn uint8 main() {
+    F64Vec2 v = F64Vec2.of(x: 1.0, y: cast<float64>(int32Max()) * 4.0);
+    I32Vec2 i = I32Vec2.fromF64Vec2(v: v);
+    return cast<uint8>(i.x);
+}

@@ -1,0 +1,8 @@
+// An integer vector converted to a narrower or unsigned one traps when a component does not fit, as the scalar
+// `cast` does (KR-343): a negative component has no uint32.
+import { std::math::I32Vec3, std::math::U32Vec3, std::num::int32Max };
+fn uint8 main() {
+    I32Vec3 v = I32Vec3.of(x: 1, y: int32Max() - int32Max() - 1, z: 3);
+    U32Vec3 u = U32Vec3.fromI32Vec3(v: v);
+    return cast<uint8>(u.x);
+}

@@ -214,15 +214,15 @@ fi
 #     never loaded. A loose file has no module to claim now, so the same line is an ordinary FOREIGN
 #     import, resolves `std::net` from the stdlib, and loads the module whole — the path that always
 #     worked.
-#   * a file that names a sibling with NO import at all (math/mat.kama, §4's second shape) still cannot:
+#   * a file that names a sibling with NO import at all (math/mat_f32.kama, §4's second shape) still cannot:
 #     there is no edge for resolution to follow and nothing else to pin its siblings.
 #
-# So the control is mat.kama. It must NOT check clean, or §4's project scope is not what made the sweep
+# So the control is mat_f32.kama. It must NOT check clean, or §4's project scope is not what made the sweep
 # resolve and the sweep is measuring nothing.
 rc=0
-"$KAMA" check "$ROOT/lib/std/math/mat.kama" > "$tmp/loose-member.out" 2>&1 || rc=$?
+"$KAMA" check "$ROOT/lib/std/math/mat_f32.kama" > "$tmp/loose-member.out" 2>&1 || rc=$?
 [ "$rc" -ne 0 ] || {
-    echo "check-self-import: FAIL — lib/std/math/mat.kama checked clean as a loose one-file program, but" >&2
+    echo "check-self-import: FAIL — lib/std/math/mat_f32.kama checked clean as a loose one-file program, but" >&2
     echo "                          it names siblings with no import: the project scope in the sweep" >&2
     echo "                          above is not what made those files resolve" >&2
     exit 1

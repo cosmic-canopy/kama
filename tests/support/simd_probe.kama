@@ -20,13 +20,13 @@
 // `main` seeds real data and checks the result, so a build of this probe is also a correctness test
 // of the thing being measured — a vectorized kernel that computes the wrong answer fails here rather
 // than passing a grep.
-import { std::math::Vec4, std::collections::FixedArray, std::collections::View, std::collections::ConstView };
+import { std::math::F32Vec4, std::collections::FixedArray, std::collections::View, std::collections::ConstView };
 
 // THE KERNEL. Elementwise `dst[i] = a[i] + b[i]` over borrowed memory — the exact shape measured in
 // ROADMAP_DETAIL.md §2, which compiles to a 16-byte-per-iteration NEON loop (`fadd.4s`) on native
 // and, with -msimd128, to `f32x4.add` on wasm. The View bounds checks and the operator's
 // compound-literal convention all disappear at -O3.
-expose fn void simdProbeAddAll(View<Vec4> dst, ConstView<Vec4> a, ConstView<Vec4> b) {
+expose fn void simdProbeAddAll(View<F32Vec4> dst, ConstView<F32Vec4> a, ConstView<F32Vec4> b) {
     isize n = dst.length();
     isize i = 0;
     while (i < n) {
@@ -37,15 +37,15 @@ expose fn void simdProbeAddAll(View<Vec4> dst, ConstView<Vec4> a, ConstView<Vec4
 
 fn uint8 main() {
     isize n = 256;
-    FixedArray<Vec4> a = FixedArray.make(size: n);
-    FixedArray<Vec4> b = FixedArray.make(size: n);
-    FixedArray<Vec4> c = FixedArray.make(size: n);
+    FixedArray<F32Vec4> a = FixedArray.make(size: n);
+    FixedArray<F32Vec4> b = FixedArray.make(size: n);
+    FixedArray<F32Vec4> c = FixedArray.make(size: n);
 
     isize i = 0;
     while (i < n) {
         float32 f = cast<float32>(i);
-        a[i] = Vec4.splat(s: f);
-        b[i] = Vec4.splat(s: 1.0f32);
+        a[i] = F32Vec4.splat(s: f);
+        b[i] = F32Vec4.splat(s: 1.0f32);
         i = i + 1;
     }
 
