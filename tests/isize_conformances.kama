@@ -18,8 +18,8 @@ import { std::collections::Map, std::collections::DynamicArray, std::collections
 
 @generate(Formattable)
 type value Span {
-    @field public isize lo;
-    @field public usize n;
+    public isize lo;
+    public usize n;
     public ctor make(isize lo, usize n) { this.lo = lo; this.n = n; return this; }
 }
 
