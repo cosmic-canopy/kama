@@ -200,6 +200,11 @@ bool CEmitter::ctTypeInfo(SharedIdentifier type, CTValue& proto)
 {
     if (!type || !type->value) return false;
     const std::string& t = *type->value;
+    // A type parameter is what the owner scope binds it to: `T` in `Box<int32>`'s ctor is `int32` (CtOwnerScope). Read
+    // by its spelling alone, `cast<T>(0)` in a generic's ctor stopped every `static` that ran it at compile time.
+    auto sub = _typeSubst.find(t);
+    if ((!type->qualifier || type->qualifier->empty()) && sub != _typeSubst.end() && sub->second && sub->second.get() != type.get())
+        return ctTypeInfo(sub->second, proto);
     auto setInt = [&](int w, bool s) { proto.kind = CTValue::Int; proto.width = w; proto.isSigned = s; };
     if      (t == "int8")   setInt(8,  true);
     else if (t == "int16")  setInt(16, true);

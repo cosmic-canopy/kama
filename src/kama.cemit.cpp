@@ -49330,6 +49330,14 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
         std::string oc = cType(optionalTypeNode(ad->type));
         return isClass(oc) ? oc : "";
     }
+    // A conversion is its target, and `try cast` its `Optional`, as typeOfExpr answers. With no arm here, `cast<T>(0) - x`
+    // under `<T: Arithmetic<T>>` read its left side as no class, so `-` was looked up only in its scalar forms and was
+    // refused, telling the author to declare the bound the declaration already had.
+    if (auto* c = dynamic_cast<CastNode*>(n)) {
+        std::string k = cType(c->isTry ? optionalTypeNode(c->type) : c->type);
+        return isClass(k) ? k : "";
+    }
+    if (auto* bc = dynamic_cast<BitcastNode*>(n)) { std::string k = cType(bc->type); return isClass(k) ? k : ""; }
 
     if (dynamic_cast<ThisAccessNode*>(n))
         return _currentClass ? _currentClass->name : "";

@@ -7590,7 +7590,8 @@ fn uint8 main() {
 
   The one thing neither can check is a constraint the language cannot spell. `cast<T>(…)` inside a generic
   needs `T` to be a scalar, and no contract means "an integer primitive" — so a template that converts
-  through its own parameter is checked at each instantiation instead. The stdlib has no such template: a
+  through its own parameter is checked at each instantiation instead. (A bound that promises the conversion,
+  so the walk checks it where it is written, is scheduled as KR-504.) The stdlib has no such template: a
   value crossing a type-erased boundary is passed by ADDRESS and moved as `sizeof(T)` bytes, which
   converts nothing and needs no such promise. That is the idiom to reach for; `Atomic<T>` is written that
   way throughout, and its element restriction — a lock-free machine word: an integer, `bool` (the

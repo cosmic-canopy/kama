@@ -1,0 +1,12 @@
+// A `static` built at compile time by a generic ctor that converts through its own parameter. The interpreter read a
+// cast's target by its spelling alone, so `cast<T>(7)` in `Box<int32>`'s ctor was "cast target is not a comptime scalar
+// type", where `T` is `int32` there, as the emitter binds it.
+type value Box<T> {
+    public T v;
+    public ctor zero() { this.v = cast<T>(0); return this; }
+    public ctor seven() { this.v = cast<T>(7); return this; }
+}
+static Box<int32> g = Box::<int32>.seven();
+static Box<float32> h = Box::<float32>.zero();
+static Box<uint8> k = Box::<uint8>.seven();
+fn uint8 main() { return g.v == 7 && h.v == 0.0f32 && k.v == 7ui8 ? 0 : 1; }

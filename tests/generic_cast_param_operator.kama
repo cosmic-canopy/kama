@@ -1,0 +1,16 @@
+// `cast<T>(…)` over a bounded type parameter is a `T`, so its result takes the bound's operators on either side.
+// `cast<T>(0) - x` was refused with "no operator '-' for the type parameter `T` — declare `<T: Arithmetic<T>>`", which
+// the declaration already said: the cast read as no type at all, so `-` was looked up only in its scalar forms.
+fn T negate<T: Arithmetic<T>>(T x) { return cast<T>(0) - x; }
+fn T less<T: Arithmetic<T>>(T x) { return x - cast<T>(1); }
+fn T twice<T: Arithmetic<T>>(T x) { return cast<T>(2) * x; }
+fn T half<T: Arithmetic<T>>(T x) { return x / cast<T>(2); }   // checked as written, never instantiated
+fn uint8 main() {
+    int32 r = 0;
+    if (negate(x: 5) == -5) { r = r + 1; }
+    if (negate(x: 2.5f32) == -2.5f32) { r = r + 2; }
+    if (less(x: 10i64) == 9i64) { r = r + 4; }
+    if (twice(x: 3) == 6) { r = r + 8; }
+    if (twice(x: 1.5) == 3.0) { r = r + 16; }
+    return cast<uint8>(r);   // 31
+}
