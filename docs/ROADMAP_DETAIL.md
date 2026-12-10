@@ -5187,11 +5187,14 @@ fixture half cannot do that:
 **Ruled 2026-12-09: decisions 1 and 2.** (1) As recommended: the proof is check-win32-games' stub `XBOX` target,
 which gains a `platformInclude` and a `step`, so the console's triple is built, packaged and run through every hook
 on the MSVC ABI wherever Visual Studio is found. This is how Rust, Zig and Go prove a target CI cannot run natively:
-they cross-build the target's own triple and run it where the ABI allows. (2) The package is **`@kama/gdk-windows`**,
-in `cosmic-canopy/kama-gdk-windows`. The maintainer asked that the PC and console kits never be confused, so the name
+they cross-build the target's own triple and run it where the ABI allows. (2) The package is **`@kama/gdk_windows`**,
+in `cosmic-canopy/kama-gdk-windows`. It was ruled `@kama/gdk-windows`, which kama refuses: a package's last segment is
+its root module's name, so it is an identifier, and `-` is not one (packages.md). The maintainer chose `gdk_windows`
+on 2026-12-09, kama's own suggestion for that refusal; a repository's name is not checked, so it keeps its hyphens.
+The maintainer asked that the PC and console kits never be confused, so the name
 follows Microsoft's own split. The public PC half is NuGet `Microsoft.GDK.Windows` (on `Microsoft.GDK.Core`; it was
 `Microsoft.GDK.PC` through 2410) and installs under `<edition>\windows\`. The console half is the GDKX, the NDA-only
-Xbox extensions under `<edition>\xbox\`. A private console package, when there is one, is `@kama/gdk-xbox`. Either
+Xbox extensions under `<edition>\xbox\`. A private console package, when there is one, is `@kama/gdk_xbox`. Either
 is a **platform package**, not bindings. It holds the target a game adopts, the run hook (`XGameRuntimeInitialize`
 and `XGameRuntimeUninitialize` around `main`) and the step (`makepkg`, then the launch). The GDK's APIs a game calls
 (Direct3D 12, GameInput, audio, users, saves, achievements, the store) are the engine's, by the line ruled
@@ -5309,6 +5312,28 @@ project's name, so `-o out/game` packaged into `out/<name>.package`, and it is n
 - check-win32-games' `XBOX` packager requires `gameConfig` and copies it into the package.
 - xfails `packager_input_unknown`, `packager_input_required`, `packager_input_missing_file` and
   `packager_input_own_target`.
+
+**`@kama/gdk_windows` seeded and proven on the Windows box, 2026-12-09, at `0.9.1111`.** It was seeded by
+`kama seed`, beside the kama checkout, and is not yet pushed: the maintainer creates
+`cosmic-canopy/kama-gdk-windows` and adds the remote. Its parts:
+- **Target.** `GDK_WINDOWS`, on `x86_64-windows-msvc`. It reads the GDK's `windows` headers and libraries through
+  `$env{GameDKCoreLatest}` and links `xgameruntime`.
+- **Run hook.** `c/run.cpp` calls `XGameRuntimeInitialize` before `main`. When that fails it prints the HRESULT and
+  exits 1, and `E_GAMERUNTIME_DLL_NOT_FOUND` names a machine with no Gaming Runtime.
+- **Packager.** It lays out `content` with the program, the config named by `gameConfig` and every image the
+  config names. Then it runs `makepkg genmap` and `pack /pc`, with `/symbolpaths` set to the program's folder.
+- **`run`.** It starts the program: a PC title needs no registration.
+
+`examples/hello` ran end to end against GDK 2610:
+- `kama check`;
+- `kama build -o out/hello.exe`, which wrote the `.msixvc`, the symbol bundle and a passing validator log;
+- `kama run`, which packaged into a temporary folder and printed the title's line, exit 0.
+
+The first build exposed a defect, fixed in `0.9.1111`. On Windows a relative `-o` made the packager's path
+relative, and cmd.exe split that path at its `/`. check-platform-hooks now builds with a relative `-o`.
+
+makepkg reports that MSIXVC for PC titles is deprecated from October 2027, in favour of MSIXVC2. That is the
+package's to adopt, since the packager chooses the format, and kama's contract does not change for it.
 
 <a id="s5-stack-bound"></a>
 
