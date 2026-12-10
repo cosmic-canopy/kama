@@ -998,9 +998,10 @@ defect; unscoped — the order in which `inferGenericInst` binds and then types 
 
 ### A bound that promises a conversion (KR-504)
 
-**Briefed 2026-12-10 on the Windows box; AWAITING RULINGS.** Split out of a defect filed the same day, whose two real
-halves shipped in `0.9.1118` (an operator on a cast's result; `cast<T>` at compile time). This half is the language's
-gap, not a defect: SPEC (*Generic functions*, the as-written walk) states it.
+**Briefed 2026-12-10 on the Windows box; every decision RULED as recommended the same day (see *Rulings*).** Split out
+of a defect filed the same day, whose two real halves shipped in `0.9.1118` (an operator on a cast's result; `cast<T>`
+at compile time). This half is the language's gap, not a defect: SPEC (*Generic functions*, the as-written walk)
+states it.
 
 **What is measured** (`0.9.1113`). A bounded generic is checked where it is declared, every part of its body but one:
 
@@ -1068,14 +1069,23 @@ check per instance are the ones whose generics are templates. kama's generics ar
    the C cast it is today, and one over a user type calls the contract's member, as `x + y` under `Arithmetic` does
    (zero cost for a number, the operators-as-bounds rule). Not a named member beside `cast` (`T.from(…)`, Rust's and
    C#'s spelling): that would be two ways to convert, one for scalars and one for generics.
-3. **Six members, `Optional` each: into `T` from `int64`, `uint64` and `float64`, and out of `T` to them** (num-traits'
-   `FromPrimitive`/`ToPrimitive` shape), `None` when the value does not fit (out of range, NaN). A narrower source
-   widens to its family's widest first, losslessly. `cast` traps on `None`, its rule today, and `try cast` hands it
-   back. Not a member generic over its source (C#'s `CreateChecked<TOther>`), which needs a double dispatch and, in
-   C#, fails at run time for a pair nobody implemented.
-4. **`truncate<T>` under a second contract that only the integer primitives make** (Swift's `truncatingIfNeeded`,
-   which is `BinaryInteger`'s alone): keeping the low bits is a fixed-width integer's operation, and a `Fixed`'s low
-   bits are its backing's, not a value. The alternative is refusing it over a type parameter as `bitcast` is, which
+3. **Seven members, `Optional` each: into `T` from `int64`, `uint64` and `float64`, and out of `T` to those three and
+   to `float32`** (num-traits' `FromPrimitive`/`ToPrimitive` shape, and std's own: `FixedBacking` converts through
+   `wide()` and `fromWide(int64)`), `None` when the value does not fit (out of range, NaN). A narrower source widens
+   to its family's widest first, losslessly, and a narrower integer target is range-checked from the widest, exactly.
+   `cast` traps on `None`, its rule today, and `try cast` hands it back.
+   - *Why `float32` has a member of its own (measured 2026-12-10).* Out to `float32` through `float64` rounds twice:
+     the Q34.30 value 2^24 + 1 + 2^-29 is nearest the `float32` 16777218, and through `float64` it prints 16777216.
+     `Fixed.toFloat32` rounds once today, so six members would have made the generic cast worse than the named one.
+     A contract has no default members, so the seventh is required of every conformer.
+   - *Not one contract per source* (Rust std's `From<S>`/`TryFrom<S>`, exact for every pair): measured, a type cannot
+     implement one contract for two sources, since both members are named `from` and kama has no overloading
+     ("duplicate method 'from'"). Not a member generic over its source either (C#'s `CreateChecked<TOther>`), which
+     needs a double dispatch and, in C#, fails at run time for a pair nobody implemented.
+4. **`truncate<T>` under a second contract, which the integer primitives make and a user's integer type may**
+   (Swift's `truncatingIfNeeded`, which is `BinaryInteger`'s alone): two members, in from a `uint64`'s bits and out
+   to the low 64. Keeping the low bits is an integer's operation, and a `Fixed`'s low bits are its backing's, not a
+   value, so `Fixed` does not make it. The alternative is refusing it over a type parameter as `bitcast` is, which
    leaves a generic over integer widths (a binary format's reader) with no way to wrap.
 5. **`bitcast<T>` stays scalars only, refused over a type parameter** (as today), a non-goal: reinterpreting bits needs
    one width, which no bound states, and generic code that moves bits moves `sizeof(T)` bytes by address.
@@ -1089,6 +1099,21 @@ check per instance are the ones whose generics are templates. kama's generics ar
    promise it is refused where it is written, naming the bound to add; SPEC's paragraph that checks a conversion per
    instance goes, leaving `Atomic`'s element rule as the one thing a bound cannot state. The unbounded casts above (two
    fixtures and SPEC's `zero<T>` example) add `Castable<T>`. It breaks source, so it lands before 1.0.
+9. **A cast between two type parameters (`cast<U>(t)`, both `Castable`) is accepted, as every peer accepts it.** With
+   a number at either end it is exact: two numbers are the C cast, and a number and a user's type use the members of
+   decision 3. Between two types that are both a user's it goes through `float64`, to the nearest, and SPEC says so:
+   that is exact for every std type (`Fixed`'s widest backing is `int32`) and rounds a type holding more than 53
+   significant bits. This is num-traits' behaviour and the one place the design is below Swift (exact, through the
+   source's words) and Rust std (refused without a `From` for the pair); both need what decision 3 measured kama
+   does not have. A type that wants an exact conversion to another declares a named constructor for it. The
+   alternative is refusing the cast where it is written, so the author writes the pivot (`cast<U>(cast<int64>(t))`);
+   no pivot is exact for every pair of numbers (`uint64`, a fraction), so that would make generic code over two
+   number types worse than a concrete cast.
+
+**Rulings.** 2026-12-10: decisions 1, 2, 5, 6, 7 and 8 ruled as recommended. Decisions 3 and 4 were amended the same
+day (the `float32` member; a user's integer type may be `Truncatable`) and decision 9 added, after the question "is
+this the production answer against peers"; all three were then ruled as recommended. Nothing is left to decide: the
+next session builds it, std's contracts first, then the probe's refusal, the lowering, `Fixed`, the migrations, SPEC.
 
 **Size:** M. A prelude contract and its adapter, the probe's refusal in place of `opaqueScalarUnknown`'s silence, the
 instance's lowering through the member, `Fixed`'s conformance, the migrations, SPEC.
@@ -5567,8 +5592,10 @@ project's name, so `-o out/game` packaged into `out/<name>.package`, and it is n
   `packager_input_own_target`.
 
 **`@kama/gdk_windows` seeded and proven on the Windows box, 2026-12-09, at `0.9.1111`.** It was seeded by
-`kama seed`, beside the kama checkout, and is not yet pushed: the maintainer creates
-`cosmic-canopy/kama-gdk-windows` and adds the remote. Its parts:
+`kama seed`, beside the kama checkout. Since 2026-12-10 it is at `cosmic-canopy/kama-gdk-windows` (`main` = `857c514`,
+tag `v0.1.0`), and kama `v0.9.1111`, the floor it declares, is a release with a Windows build. `kama publish --dry-run`
+gives the same archive at `0.9.1111` and at `0.9.1118` (20 files, `sha256-e412e457…`). What is left is the registry
+publish, which is the Mac's, since the registry lives there. Its parts:
 - **Target.** `GDK_WINDOWS`, on `x86_64-windows-msvc`. It reads the GDK's `windows` headers and libraries through
   `$env{GameDKCoreLatest}` and links `xgameruntime`.
 - **Run hook.** `c/run.cpp` calls `XGameRuntimeInitialize` before `main`. When that fails it prints the HRESULT and
