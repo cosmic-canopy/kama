@@ -425,6 +425,16 @@ device_run() {
 # on Linux and 31 on macOS, and the native leg is the host leg, so an exit-code test would silently stop
 # recognising a hang on exactly one platform. A file is unambiguous everywhere.
 KAMA_FIXTURE_TIMEOUT="${KAMA_FIXTURE_TIMEOUT:-120}"   # seconds; 0 disables. Slowest real fixture: ~1.2s.
+# Every signal the watchdog sends goes through here (KR-485). CI's Windows legs set KAMA_KILL_LOG: twice their step's
+# own shell died of a SIGTERM partway through the suite, with no sender found, so each kill is written down, sender
+# and target, for the step's TERM trap to match against its own pid. $1 names what is killed (dog, nap, child); the rest
+# is kill's arguments, the target pid last, as the line ends. Builtins only (no fork per fixture), and reached only when
+# the variable is set, which keeps the bash-4 `%(…)T` and `$BASHPID` away from macOS's bash 3.2.
+watchdog_kill() {
+    local what="$1"; shift
+    [ -n "${KAMA_KILL_LOG:-}" ] && printf '%(%T)T sender %s %s: kill %s\n' -1 "$BASHPID" "$what" "$*" >>"$KAMA_KILL_LOG"
+    kill "$@"
+}
 watchdog_run() {
     local mark="$1"; shift
     if [ "$KAMA_FIXTURE_TIMEOUT" = 0 ]; then "$@"; return $?; fi
@@ -436,7 +446,7 @@ watchdog_run() {
     # `nap` is set before the trap: the harness sends TERM the moment a fast fixture ends, which can land before
     # `nap=$!` runs, and under `set -u` the trap's own "nap: unbound variable" went to the fixture's stderr file,
     # where it read as a sanitizer report (`generic_site_contract_vtable` failed the san leg on it, 2026-11-16).
-    ( nap=; trap '[ -n "$nap" ] && kill "$nap" 2>/dev/null; exit 0' TERM
+    ( nap=; trap '[ -n "$nap" ] && watchdog_kill nap "$nap" 2>/dev/null; exit 0' TERM
       sleep "$KAMA_FIXTURE_TIMEOUT" & nap=$!
       wait "$nap"
       kill -0 "$child" 2>/dev/null || exit 0          # finished in time — nothing to do
@@ -494,16 +504,16 @@ watchdog_run() {
             fi
         fi
       } >"${mark%/*}/hang_native.txt" 2>/dev/null
-      kill -s USR2 "$child" 2>/dev/null               # ask node to dump WHY it is still alive
+      watchdog_kill child -s USR2 "$child" 2>/dev/null   # ask node to dump WHY it is still alive
       sleep 3
       # TERM before KILL: a browser fixture's runner (KR-377) started a browser, and ends it on TERM. KILL leaves the
       # runner no turn, so its browser would outlive the suite.
-      kill -s TERM "$child" 2>/dev/null
+      watchdog_kill child -s TERM "$child" 2>/dev/null
       sleep 2
-      kill -s KILL "$child" 2>/dev/null ) &
+      watchdog_kill child -s KILL "$child" 2>/dev/null ) &
     local dog=$!
     wait "$child"; local rc=$?
-    kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
+    watchdog_kill dog "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
     return $rc
 }
 

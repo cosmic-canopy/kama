@@ -8913,8 +8913,7 @@ again) pass under `kama run`, and its separate driver retires. That is done in i
   post-failure steps.
 
 **What to find first.** The next death should name its sender:
-1. Have the step's shell trap TERM and print `ps -ef`, which gives msys2's pids beside the Windows ones, before
-   exiting.
+1. Have the step's shell trap TERM and print msys2's process table, with msys2's pids beside the Windows ones.
 2. Have `watchdog_run` log every pid it kills to a file the post-failure step prints.
 
 Then decide between a fix in the watchdog (a nap that cannot outlive its subshell, as `timeout(1)` gives where the
@@ -8922,6 +8921,34 @@ host has it) and a fix in how the step starts the harness. The fix's proof is a 
 Windows legs. A single green run proves nothing about a fault seen twice in three days.
 
 **2026-12-08:** CI #572 (`8baec336`) and #573 (`30eaefdf`) both ran windows-msvc and windows-x64 to the end with no 3840.
+
+**2026-12-10: measured before the instruments** (msys2 runtime 3.6.10 on the Windows box).
+- **msys2 numbers processes from a counter of its own.** Successive `$!` were 1707, 1710, 1713, …, with Windows pids
+  that bore no relation to them. A `kill` in bash names one of these numbers, never a Windows pid.
+- **`ps -ef` prints no Windows pid on msys2** (`UID PID PPID TTY STIME COMMAND`). Plain `ps` and `ps -e` print
+  `PID PPID PGID WINPID …`.
+- **The TERM went to one pid, not to a process group.** The step's shell runs without job control, so `run_tests.sh` and
+  every worker share its process group, and in #571 all of them outlived it. A signal to the group would have ended
+  them too.
+- **Bash runs a trap only after a foreground command ends.** A trap on the step's shell has to `wait` on a background
+  suite, or it would run only when the suite was over.
+- In a local run of 40 fixtures, every dog's TERM found its nap set (40 dog kills, 40 nap kills). On CI, an orphaned nap
+  would show as a dog kill with no nap line from that dog.
+
+**The instruments (2026-12-10).**
+- *`tools/ci-term-trap.sh`*: both Windows legs' test steps source it, so it runs in the step's own shell. It prints that
+  shell's msys2 pid and Windows pid, then runs the suite in the background under a TERM trap. On a TERM the trap prints a
+  `::error::` line with the time, `ps -e`, and every logged kill aimed at the shell's pid. The suite then runs to its end,
+  and the step fails all the same (the maintainer's ruling, 2026-12-10: the defect stays red).
+- *`run_tests.sh`*: `watchdog_run`'s kills go through `watchdog_kill`. When `KAMA_KILL_LOG` is set (CI's Windows legs
+  only), it appends `<time> sender <pid> <dog|nap|child>: kill <args>`, with the target pid last on each line.
+- *The post-failure step* prints the log's last 200 lines.
+
+A kill logged against the step shell's pid names the sender. If none is logged, the sender is outside the watchdog: a
+fixture, a guard (they run before the suite on windows-x64 only), or msys2 itself. Since the step now survives the
+signal, a recurrence reads as the trap's `::error::` line rather than as exit 3840, and the fix's proof is a week of
+pushes with neither. The background start is itself a change (the suite's stdin becomes `/dev/null`), so a quiet week
+before any fix lands would not count as one.
 
 <a id="s10-device-input"></a>
 

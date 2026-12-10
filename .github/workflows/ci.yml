@@ -121,7 +121,7 @@ jobs:
       - name: Version
         run: ./kama --version
       - name: Test suite   # full suite incl. fs_* / net_* over the Windows kama_os.h branch
-        run: ./run_tests.sh
+        run: . tools/ci-term-trap.sh ./run_tests.sh   # KR-485: the step's shell names a SIGTERM and outlives it
         timeout-minutes: 180   # see the build-test legs
       - name: What the job left running   # every process started since this job's worker, with its command line
         if: failure()
@@ -130,6 +130,8 @@ jobs:
           $since = (Get-Process Runner.Worker -ErrorAction SilentlyContinue | Select-Object -First 1).StartTime
           Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -gt $since -and $_.ProcessId -ne $PID } |
             Sort-Object CreationDate | Format-Table ProcessId, ParentProcessId, CreationDate, CommandLine -Wrap -AutoSize
+          $kills = Join-Path $env:RUNNER_TEMP kills.log   # run_tests.sh's watchdog, KR-485
+          if (Test-Path $kills) { "--- the watchdog's last kills (msys2 pids)"; Get-Content $kills -Tail 200 }
 
   # KR-462 decision 10: every fixture built for `x86_64-windows-msvc` and run (run_tests.sh's KAMA_MSVC), by the same
   # msys2 clang the leg above uses, over the Visual Studio the image carries, which kama finds through vswhere as it
@@ -158,7 +160,9 @@ jobs:
           & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * `
             -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property catalog_productDisplayVersion
       - name: MSVC-ABI suite (every positive fixture built for x86_64-windows-msvc and run)
-        run: KAMA_MSVC=1 ./run_tests.sh
+        run: |
+          export KAMA_MSVC=1
+          . tools/ci-term-trap.sh ./run_tests.sh   # as the windows-x64 leg
         timeout-minutes: 180   # see the build-test legs
       - name: What the job left running   # as the windows-x64 leg
         if: failure()
@@ -167,6 +171,8 @@ jobs:
           $since = (Get-Process Runner.Worker -ErrorAction SilentlyContinue | Select-Object -First 1).StartTime
           Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -gt $since -and $_.ProcessId -ne $PID } |
             Sort-Object CreationDate | Format-Table ProcessId, ParentProcessId, CreationDate, CommandLine -Wrap -AutoSize
+          $kills = Join-Path $env:RUNNER_TEMP kills.log   # run_tests.sh's watchdog, KR-485
+          if (Test-Path $kills) { "--- the watchdog's last kills (msys2 pids)"; Get-Content $kills -Tail 200 }
 
   # KR-281 decision 11c: every fixture built for the iOS simulator and run on a simulator the leg makes (run_tests.sh's
   # KAMA_IOS), with the image's default Xcode, 26.6: the oldest an App Store upload may be built with (the iOS 26 SDK,
