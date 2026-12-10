@@ -1,0 +1,1 @@
+float -> int conversion is out of range (or NaN) (float_cast_low.kama:4)

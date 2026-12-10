@@ -981,12 +981,20 @@ KAMA_SHR_CHK(kama_shr_u64, uint64_t, 64)
     unsigned int: kama_shr_u32, unsigned long: kama_shr_u64,                    \
     unsigned long long: kama_shr_u64)((a), (long long)(b), (F), (L))
 
-// An out-of-range (or NaN) float -> int conversion is UB in C and was `-fsanitize-trap`. The check is a
-// range test on the double; the truncation toward zero is still C's own cast, applied by the caller to
-// the value handed back. `hi + 1.0` is exact for every target width — 2^31, 2^63 and 2^64 are all
-// representable — and a NaN fails both comparisons.
+// Whether a float converts to an integer of range [lo, hi]: C truncates toward zero, so the question is
+// whether trunc(v) is in range, and it is exactly `lo - 1 < v < hi + 1`. `cast<uint8>(-0.5)` is 0 and
+// `cast<int8>(-128.5)` is -128, as in C, Rust and Swift; through 0.9.1119 the low end tested `v >= lo` and
+// trapped on both. Both bounds are exact doubles for every width: `hi + 1.0` is 2^8 … 2^64, and `lo - 1.0`
+// is exact down to -2^31 - 1. At `lo == INT64_MIN` it rounds back to -2^63, so `v >= lo` takes that end,
+// and no double lies strictly between -2^63 - 1 and -2^63 for it to miss. A NaN fails every comparison.
+static inline int kama_f2i_ok(double v, long long lo, unsigned long long hi) {
+    return (v >= (double)lo || v > (double)lo - 1.0) && v < (double)hi + 1.0;
+}
+// An out-of-range (or NaN) float -> int conversion is UB in C and was `-fsanitize-trap`. The check is
+// the range test above; the truncation toward zero is still C's own cast, applied by the caller to the
+// value handed back.
 static inline double kama_f2i_chk(double v, long long lo, unsigned long long hi, const char* kama_f, int32_t kama_l) {
-    if (!(v >= (double)lo && v < (double)hi + 1.0)) kama_fcast_fail(kama_f, kama_l);
+    if (!kama_f2i_ok(v, lo, hi)) kama_fcast_fail(kama_f, kama_l);
     return v;
 }
 

@@ -1,0 +1,9 @@
+// A float whose truncation is one below an integer's least value traps: `cast<int8>(-129.0)` is out of range,
+// though `cast<int8>(-128.5)` is -128 (tests/try_cast_float). The value arrives through a parameter so it is the
+// runtime check, not a constant judged at compile time.
+fn int8 narrow(float64 v) { return cast<int8>(v); }
+fn uint8 main() {
+    int8 ok = narrow(v: -128.5);
+    if (ok != -128i8) { return 1; }
+    return cast<uint8>(narrow(v: -129.0) + 1i8);
+}

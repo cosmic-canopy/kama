@@ -1149,6 +1149,30 @@ Swift (`Self?`) and C# (a generic's own name) all accept the form.
 
 **Size:** M?. A defect, not a feature: the language admits `This` in a member signature and refuses it in one position.
 
+<a id="s2-float-const-cast"></a>
+
+### A float constant that does not fit an integer (KR-506)
+
+Found 2026-12-10 while making the float-to-integer test exact (`0.9.1120`). SPEC (*No undefined behavior in
+arithmetic*) and KEYWORDS say a `cast` whose constant operand does not fit is refused at compile time, and for an
+integer it is, through a name too:
+
+```kama
+comptime int64 BIG = 300;
+int8 a = cast<int8>(BIG);      // refused: "300 does not fit `int8` (-128 to 127)"
+comptime float64 HUGE = 300.0;
+int8 b = cast<int8>(HUGE);     // builds, then traps: "float -> int conversion is out of range (or NaN)"
+int8 c = cast<int8>(-129.0);   // the same
+```
+
+The judgement is `constValue`, which folds integers only, and nothing folds a float. A literal alone would be an
+instance fix; the class is a float folder over what `constValue` already walks (literals, negation, names of
+`comptime` constants, arithmetic), judging with the runtime's own exact test (`kama_f2i_ok`: in range when the
+truncation fits, so `cast<uint8>(-0.5)` stays 0). Zig refuses `@intFromFloat` of an out-of-range comptime float;
+Rust's `as` saturates and has no error to give.
+
+**Size:** S?.
+
 <a id="s2-probe-inner-calls"></a>
 
 ### The as-written probe solves a generic call inside a generic body (KR-286)

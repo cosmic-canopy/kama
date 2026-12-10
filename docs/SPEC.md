@@ -2634,6 +2634,8 @@ UB:
   `tests/trap/shift_width`); a **signed left shift into the sign bit** (`1 << 31`) is **defined** (computed
   in the unsigned type — a defined bit pattern), so bit-twiddling is safe.
 - **Out-of-range or NaN `float → int`** **traps** (`tests/trap/float_cast_oob`); in-range truncates toward zero.
+  In range means the truncation fits, so `cast<uint8>(-0.5)` is `0` and `cast<int8>(-128.5)` is `-128`, as in C,
+  Rust and Swift, while `cast<int8>(-129.0)` traps (`tests/try_cast_float`, `tests/trap/float_cast_low`).
 - **A narrowing `cast<T>(x)` whose value does not fit `T`** **traps**, in every build — the integer sibling
   of the line above, and the same policy for the same reason. `cast` preserves the *value*, so a value that
   does not fit is not a conversion but a different number: `int32 big = 300; int8 a = cast<int8>(big);`
@@ -4946,7 +4948,9 @@ be written **in the language** rather than baked into the compiler. Three builti
   in turn), and every language that traps ships a named truncating form — Swift `truncatingIfNeeded:`, Zig
   `@truncate`, C# `unchecked`. A **provably widening** `truncate` is rejected: there are no high bits to <!-- xfail: truncate_widening -->
   drop, so `cast` is what was meant. **`try cast<T>(x)`** is the fallible form, yielding `Optional<T>` —
-  `None` exactly where `cast` would trap. Like `try new` it needs a **declared `Optional<T>` destination**,
+  `None` exactly where `cast` would trap: from a float, that is a NaN, an infinity or a truncation out of range
+  ([tests/try_cast_float.kama](../tests/try_cast_float.kama)). Into a float it is always `Some`, since
+  `cast<float32>` never traps (a value past its range is an infinity). Like `try new` it needs a **declared `Optional<T>` destination**,
   because that is where its result type comes from — a local (`Optional<int8> r = try cast<int8>(n);`), an
   argument (`f(x: try cast<int8>(n))`), or the function's return type
   (`fn Optional<int8> narrow(int32 n) { return try cast<int8>(n); }`) — and nowhere else

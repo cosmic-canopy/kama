@@ -1,0 +1,100 @@
+// A float converts to an integer when its truncation toward zero fits, so the test is `lo - 1 < v < hi + 1`:
+// `cast<uint8>(-0.5)` is 0 and `cast<int8>(-128.5)` is -128, as in C, Rust and Swift. Through 0.9.1119 the low end
+// tested `v >= lo`, so both trapped. `try cast<T>` from a float answers `None` exactly where `cast` traps (a NaN, an
+// infinity, a truncation out of range); through 0.9.1119 it was refused ("has no float form"). Into a float it is
+// always `Some`, since `cast<float32>` never traps (a value past its range is an infinity).
+//
+// Every value arrives through a parameter, so each conversion is the runtime check rather than a constant judged
+// at compile time.
+import { core::println };
+
+fn bool none8(float64 v) { Optional<int8> r = try cast<int8>(v); return match (r) { case Some(value: x): false; case None: true; }; }
+fn bool someU8(float64 v, uint8 want) {
+    Optional<uint8> r = try cast<uint8>(v);
+    return match (r) { case Some(value: x): x == want; case None: false; };
+}
+fn bool noneU8(float64 v) { Optional<uint8> r = try cast<uint8>(v); return match (r) { case Some(value: x): false; case None: true; }; }
+fn bool someI8(float64 v, int8 want) {
+    Optional<int8> r = try cast<int8>(v);
+    return match (r) { case Some(value: x): x == want; case None: false; };
+}
+fn bool someI32(float64 v, int32 want) {
+    Optional<int32> r = try cast<int32>(v);
+    return match (r) { case Some(value: x): x == want; case None: false; };
+}
+fn bool noneI32(float64 v) { Optional<int32> r = try cast<int32>(v); return match (r) { case Some(value: x): false; case None: true; }; }
+fn bool someI64(float64 v, int64 want) {
+    Optional<int64> r = try cast<int64>(v);
+    return match (r) { case Some(value: x): x == want; case None: false; };
+}
+fn bool noneI64(float64 v) { Optional<int64> r = try cast<int64>(v); return match (r) { case Some(value: x): false; case None: true; }; }
+fn bool someU64(float64 v, uint64 want) {
+    Optional<uint64> r = try cast<uint64>(v);
+    return match (r) { case Some(value: x): x == want; case None: false; };
+}
+fn bool someU8From32(float32 v, uint8 want) {
+    Optional<uint8> r = try cast<uint8>(v);
+    return match (r) { case Some(value: x): x == want; case None: false; };
+}
+fn bool noneU8From32(float32 v) { Optional<uint8> r = try cast<uint8>(v); return match (r) { case Some(value: x): false; case None: true; }; }
+fn bool someChar(float64 v, char want) {
+    Optional<char> r = try cast<char>(v);
+    return match (r) { case Some(value: x): x == want; case None: false; };
+}
+fn bool noneChar(float64 v) { Optional<char> r = try cast<char>(v); return match (r) { case Some(value: x): false; case None: true; }; }
+fn bool someF32(float64 v) { Optional<float32> r = try cast<float32>(v); return match (r) { case Some(value: x): x > 3.0e38f32; case None: false; }; }
+fn bool someF64(int32 v) { Optional<float64> r = try cast<float64>(v); return match (r) { case Some(value: x): x == 3.0; case None: false; }; }
+fn uint8 plainU8(float64 v) { return cast<uint8>(v); }
+fn int8 plainI8(float64 v) { return cast<int8>(v); }
+fn int64 plainI64(float64 v) { return cast<int64>(v); }
+
+fn int32 check(bool ok, int32 n) {
+    if (!ok) { println(s: "case ${n} failed"); return 1; }
+    return 0;
+}
+
+fn uint8 main() {
+    float64 nan = bitcast<float64>(0x7ff8000000000000ui64);
+    float64 inf = bitcast<float64>(0x7ff0000000000000ui64);
+    float64 ninf = bitcast<float64>(0xfff0000000000000ui64);
+    float64 two63 = 9223372036854775808.0;                      // 2^63: one past int64, inside uint64
+    float64 min64 = -9223372036854775808.0;                     // -2^63: int64's least, exactly
+    float64 belowMin64 = bitcast<float64>(0xc3e0000000000001ui64);   // the next double below -2^63
+    int32 bad = 0;
+    // Non-finite: `None` into every width.
+    bad += check(ok: none8(v: nan), n: 1);
+    bad += check(ok: noneI64(v: nan), n: 2);
+    bad += check(ok: noneI32(v: inf), n: 3);
+    bad += check(ok: noneI32(v: ninf), n: 4);
+    // The unsigned low end: a truncation of 0 fits.
+    bad += check(ok: someU8(v: -0.5, want: 0ui8), n: 5);
+    bad += check(ok: someU8(v: -0.999, want: 0ui8), n: 6);
+    bad += check(ok: noneU8(v: -1.0), n: 7);
+    // The high end.
+    bad += check(ok: someU8(v: 255.9, want: 255ui8), n: 8);
+    bad += check(ok: noneU8(v: 256.0), n: 9);
+    // The signed low end, at 8, 32 and 64 bits.
+    bad += check(ok: someI8(v: -128.5, want: -128i8), n: 10);
+    bad += check(ok: none8(v: -129.0), n: 11);
+    bad += check(ok: someI32(v: -2147483648.9, want: -2147483647 - 1), n: 12);
+    bad += check(ok: noneI32(v: -2147483649.0), n: 13);
+    bad += check(ok: someI64(v: min64, want: -9223372036854775807i64 - 1i64), n: 14);
+    bad += check(ok: noneI64(v: belowMin64), n: 15);
+    // 2^63 is past int64 and inside uint64.
+    bad += check(ok: noneI64(v: two63), n: 16);
+    bad += check(ok: someU64(v: two63, want: 9223372036854775808ui64), n: 17);
+    // A float32 source takes the same test.
+    bad += check(ok: someU8From32(v: 200.7f32, want: 200ui8), n: 18);
+    bad += check(ok: noneU8From32(v: 300.5f32), n: 19);
+    // A `char` is a scalar value: a surrogate is `None` though it is in range.
+    bad += check(ok: someChar(v: 65.0, want: 'A'), n: 20);
+    bad += check(ok: noneChar(v: 55296.0), n: 21);
+    // Into a float, always `Some`; past `float32`'s range it is an infinity.
+    bad += check(ok: someF32(v: 1.0e300), n: 22);
+    bad += check(ok: someF64(v: 3), n: 23);
+    // The plain `cast` takes the same test, and truncates toward zero.
+    bad += check(ok: plainU8(v: -0.5) == 0ui8, n: 24);
+    bad += check(ok: plainI8(v: -128.5) == -128i8, n: 25);
+    bad += check(ok: plainI64(v: min64) == -9223372036854775807i64 - 1i64, n: 26);
+    return bad == 0 ? 42 : 1;
+}

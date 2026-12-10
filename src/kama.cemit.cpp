@@ -50915,8 +50915,9 @@ std::string CEmitter::emitTryCast(const std::string& target, const std::string& 
     // named constants, not a range, so the test is membership. `None` is where a byte off a wire gets
     // handled, which keeps `match` the one construct that reads an enum.
     const bool enumDst  = isEnum(dst);
+    const bool floatDst = cNumFloat(dst);
     std::string lo, hi;
-    if (!enumDst && !cNumRangeText(dst, lo, hi)) {
+    if (!enumDst && !floatDst && !cNumRangeText(dst, lo, hi)) {
         unsupported(("`try cast<" + disp + ">(…)` — only a NUMERIC or `enum` conversion can fail, and `"
                      + disp + "` is neither. Use `cast<" + disp + ">(…)`").c_str(), srcLine);
         return "";
@@ -50939,23 +50940,36 @@ std::string CEmitter::emitTryCast(const std::string& target, const std::string& 
         return "";
     }
     const std::string someName = kName(someV->payload[0].name);       // "value" -> "k_value" (KR-67)
+    const std::string src = typeOfExpr(cst->unaryExpression);
+    const bool floatSrc = !src.empty() && cNumFloat(src);
+    const std::string t = "kama_trycast" + std::to_string(_tempCounter++);
+    const std::string none = lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "None") + " };";
+    auto some = [&](const std::string& val) {
+        return lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "Some") + ", .kama_u.k_Some = { ."
+             + someName + " = " + val + " } };";
+    };
+    // Into a float, nothing is refused: `cast<float32>` never traps (a value past its range is an infinity),
+    // so this is always `Some`. It exists so `try cast<T>` compiles at a float instance of a generic.
+    if (floatDst) return some("(" + dst + ")(" + emitExpression(cst->unaryExpression) + ")");
+    // A float source is tested in `double` by the same exact test `cast` traps on (`kama_f2i_ok`), so `None`
+    // is exactly where `cast` would trap: a NaN, an infinity, or a value whose truncation is out of range.
+    // The conversion to the integer happens only on the `Some` side, after the test has passed.
+    if (floatSrc) {
+        if (enumDst) {
+            unsupported(("`try cast<" + disp + ">(…)` from a float: an enum's values are integers, so convert "
+                         "with `try cast<int64>(…)` first").c_str(), srcLine);
+            return "";
+        }
+        std::string test = "!kama_f2i_ok(" + t + ", " + lo + ", " + hi + ")";
+        if (dst == "kama_char")   // the surrogates (KR-441), read only once the test above has passed
+            test += " || ((long long)" + t + " >= 0xD800 && (long long)" + t + " <= 0xDFFF)";
+        return "double " + t + " = (double)(" + emitExpression(cst->unaryExpression) + "); if (" + test + ") { "
+             + none + " } else { " + some("(" + dst + ")" + t) + " }";
+    }
     // The temp is the WIDEST integer of the operand's signedness, so the test sees the true value: a
     // `uint64` above LLONG_MAX must not arrive as a negative, and a negative must not arrive as huge.
-    const std::string src = typeOfExpr(cst->unaryExpression);
-    // A FLOAT source is refused rather than half-answered. Reaching the range test means converting to an
-    // integer first, and an out-of-range float->int conversion TRAPS on the way (float-cast-overflow) — so
-    // the `None` this verb promises would never be produced. Testing in `double` instead trades that for a
-    // rounding error at a 64-bit boundary (`INT64_MAX` is not representable), which is the same bug wearing
-    // a different hat. Clamp in float, then convert.
-    if (!src.empty() && cNumFloat(src)) {
-        unsupported(("`try cast<" + disp + ">(…)` has no float form — an out-of-range float conversion "
-                     "traps before it could answer `None`. Compare the value first, then "
-                     "`cast<" + disp + ">(…)`").c_str(), srcLine);
-        return "";
-    }
-    const bool unsignedSrc = !src.empty() && !cNumSigned(src) && !cNumFloat(src);
+    const bool unsignedSrc = !src.empty() && !cNumSigned(src);
     const std::string tt = unsignedSrc ? "unsigned long long" : "long long";
-    const std::string t = "kama_trycast" + std::to_string(_tempCounter++);
     std::string test;
     if (enumDst) {
         // Implicit members run 0..N-1, so the common enum tests as a range and reads that way in
@@ -50984,13 +50998,8 @@ std::string CEmitter::emitTryCast(const std::string& target, const std::string& 
                               "(unsigned long long)" + t + " > (unsigned long long)(" + hi + "))");
         if (dst == "kama_char") test += " || (" + t + " >= 0xD800 && " + t + " <= 0xDFFF)";   // the surrogates (KR-441)
     }
-    std::string s;
-    s  = tt + " " + t + " = (" + tt + ")(" + emitExpression(cst->unaryExpression) + "); ";
-    s += "if (" + test + ") { " + lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "None") + " }; } else { ";
-    const std::string val = "(" + dst + ")" + t;
-    s +=   lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "Some") + ", .kama_u.k_Some = { ." + someName + " = "
-             + val + " } }; }";
-    return s;
+    return tt + " " + t + " = (" + tt + ")(" + emitExpression(cst->unaryExpression) + "); if (" + test + ") { "
+         + none + " } else { " + some("(" + dst + ")" + t) + " }";
 }
 
 // Model C (P3): `expr.as<T>()` — runtime downcast of a boxed poly-dispatch error to its concrete type `T`,
