@@ -1,8 +1,8 @@
 import { std::ptr::relocate, std::memory::AllocError, CapacityFull, Hasher, DefaultHasher, ValuesIterable, ValuesIterableMut, ValuesIterableConst, EntriesIterable, Drainable, DynamicArray, MapKeyText, MapKeyOrder, MapKeyReader, sortUnstableWith };
 export { Map, Entry, EntryParts, MapKeyIter, MapValueIter, MapValueIterMut, MapValueIterConst, MapEntryIter, MapDrain, SetDrain };
 
-// Buffers are drawn from the map's `A alloc` (an `Allocator` handle), not libc directly. `allocate`
-// returns UNINITIALIZED bytes, so the `state` tag buffer is zeroed with `memset` after allocation
+// A table (keys, values, tags) is ONE block drawn from the map's `A alloc` (an `Allocator` handle), not libc
+// directly. `allocate` returns UNINITIALIZED bytes, so the tags are zeroed with `memset` after allocation
 // (a bump allocator also hands back dirty reused memory, so container-side zeroing is the correct place).
 extern "kama_mem.h";   // memcpy, memmove, memset: <string.h> on a hosted target, kama's own on bare metal (KR-341)
 extern fn UnsafePtr memset(UnsafePtr p, int32 value, usize n);
@@ -191,6 +191,9 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     friend SetDrain[drainNext];
     UnsafePtr<K> keys = null; UnsafePtr<V> vals = null; UnsafePtr<uint8> state = null;
     isize len = 0; isize cap = 0; isize tombs = 0; uint32 mods = 0; A alloc;
+    // The table a growth is filling, recorded before its first `hash()` runs (KR-496): a `hash()` that panics inside an
+    // `@onPanic` region is recovered with the block still owned here, and the next growth or the drop hands it back.
+    UnsafePtr growing = null; isize growingCap = 0;
 
     // The bare map draws from the default `GlobalAllocator` (a zero-size field — no state, no cost). A
     // custom-allocator map is built by `withAllocator`, which sets `alloc` after construction (Kama has
@@ -205,7 +208,7 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     // Empty, but pre-sized so `capacity` entries fit without a rehash. Returns the enclosing `Map<K,V,H,A>`.
     public ctor withCapacity(isize capacity) when [A: default] { this.reserve(n: capacity); }
 
-    // Build an empty map whose three buffers are drawn from `allocator` (e.g. an `Arena` bump handle),
+    // Build an empty map whose table is drawn from `allocator` (e.g. an `Arena` bump handle),
     // so all of this map's allocations route into that region. The handle is a cheap copyable value.
     public ctor withAllocator(A allocator) {
         this.alloc = allocator;
@@ -503,37 +506,65 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
     // Grow to the next capacity (doubling) and re-home the live entries — see `growTo`.
     fn void grow() { this.growTo(nc: this.cap == 0 ? 8 : this.cap * 2); }
 
-    // Re-home the live entries into fresh `nc`-slot buffers (which sheds all tombstones). Each entry is
-    // RELOCATED bitwise into the fresh buffers — a move, not a copy or a drop — then the old buffers are
-    // freed raw (no per-slot dtor: ownership already left them). Mirrors `DynamicArray`'s realloc relocation.
+    // A table is ONE block (KR-496): the keys at its start, the values at the first offset past them that their
+    // alignment allows, then one tag byte a slot, as hashbrown, Zig, Swift and Abseil lay theirs out. One block is what
+    // a growth can record before its first `hash()` runs, and one allocation where there were three. `None` when its
+    // bytes do not fit an `isize`: every sum is checked, as `arrayBytes` checks a product.
+    static fn Optional<usize> tableBytes(isize nc) {
+        usize most = (~cast<usize>(0)) >> 1;   // isize's largest value
+        usize kb = 0; usize vb = 0;
+        match (arrayBytes(count: nc, size: sizeof(K))) { case Some(value: b): { kb = b; } case None: { return Optional::None; } };
+        match (arrayBytes(count: nc, size: sizeof(V))) { case Some(value: b): { vb = b; } case None: { return Optional::None; } };
+        usize av = alignof(V);
+        if (kb > most - (av - 1)) { return Optional::None; }
+        usize vo = (kb + av - 1) & ~(av - 1);   // an alignment is a power of two
+        if (vb > most - vo) { return Optional::None; }
+        if (cast<usize>(nc) > most - (vo + vb)) { return Optional::None; }   // the tags; `nc` is not negative (arrayBytes said so)
+        return Optional::Some(value: vo + vb + cast<usize>(nc));
+    }
+    // Where a table's values start. Asked only for a slot count `tableBytes` accepted, so nothing here can overflow.
+    static fn usize valuesAt(isize nc) { usize av = alignof(V); return (cast<usize>(nc) * sizeof(K) + av - 1) & ~(av - 1); }
+    static fn usize tableAlign() { return alignof(K) > alignof(V) ? alignof(K) : alignof(V); }
+    // Hand a table of `nc` slots back raw: what it holds is dropped already, moved, or owned by another table.
+    unsafe fn void freeTable(UnsafePtr block, isize nc) {
+        Optional<usize> tb = Map::<K, V, H, A>::tableBytes(nc: nc);
+        match (tb) {
+            case Some(value: b): { this.alloc.deallocate(pointer: block, bytes: b, align: Map::<K, V, H, A>::tableAlign()); }
+            case None: { }   // never: the table was drawn at this size
+        };
+    }
+    // A growth whose `hash()` panicked inside an `@onPanic` region was recovered with its new table recorded: bitwise
+    // copies of entries the old table still owns, so the block goes back raw, nothing in it dropped (hashbrown's rule).
+    unsafe fn void releaseGrowing() {
+        if (this.growingCap > 0) {
+            this.freeTable(block: this.growing, nc: this.growingCap);
+            this.growing = null; this.growingCap = 0;
+        }
+    }
+
+    // Re-home the live entries into a fresh `nc`-slot table (which sheds all tombstones). Each entry is
+    // RELOCATED bitwise into it — a move, not a copy or a drop — then the old table is freed raw (no per-slot
+    // dtor: ownership already left it). Mirrors `DynamicArray`'s realloc relocation.
     // `nc` must be a power of two ≥ the live count (callers: `grow` doubles, `reserve` rounds up).
-    // The ONE growth route (KR-422): every block's bytes are checked before any allocator is asked, and an `Err`
-    // leaves the map as it was — a block refused after another was taken gives that one back first.
+    // The ONE growth route (KR-422): the table's bytes are checked before the allocator is asked, and an `Err`
+    // leaves the map as it was. The new table is recorded in `growing` before the first `hash()`, so a fault there,
+    // recovered by an `@onPanic` region, leaves the old table whole and the new one owned (KR-496).
     unsafe fn void growTo(isize nc) {
         match (this.tryGrowTo(nc: nc)) { case Ok(value: _): { } case Err(error: e): { panic(msg: e.message()); } };
     }
     unsafe fn Result<Unit, AllocError> tryGrowTo(isize nc) {
-        Optional<usize> kf = arrayBytes(count: nc, size: sizeof(K));
-        Optional<usize> vf = arrayBytes(count: nc, size: sizeof(V));
-        usize kb = 0; usize vb = 0;
-        match (kf) { case Some(value: b): { kb = b; } case None: { return Result::Err(error: AllocError::TooLarge); } };
-        match (vf) { case Some(value: b): { vb = b; } case None: { return Result::Err(error: AllocError::TooLarge); } };
-        usize sb = cast<usize>(nc) * sizeof(uint8);   // one tag byte a slot: `nc` fits an `isize` (arrayBytes said so)
-        UnsafePtr pk = ptrOrNull(o: this.alloc.allocate(bytes: kb, align: alignof(K)));
-        if (cast<usize>(pk) == cast<usize>(0)) { return Result::Err(error: AllocError::NoRoom); }
-        UnsafePtr pv = ptrOrNull(o: this.alloc.allocate(bytes: vb, align: alignof(V)));
-        if (cast<usize>(pv) == cast<usize>(0)) {
-            this.alloc.deallocate(pointer: pk, bytes: kb, align: alignof(K));
-            return Result::Err(error: AllocError::NoRoom);
-        }
-        UnsafePtr ps = ptrOrNull(o: this.alloc.allocate(bytes: sb, align: alignof(uint8)));
-        if (cast<usize>(ps) == cast<usize>(0)) {
-            this.alloc.deallocate(pointer: pv, bytes: vb, align: alignof(V));
-            this.alloc.deallocate(pointer: pk, bytes: kb, align: alignof(K));
-            return Result::Err(error: AllocError::NoRoom);
-        }
-        UnsafePtr<K> nk = cast<UnsafePtr<K>>(pk); UnsafePtr<V> nv = cast<UnsafePtr<V>>(pv); UnsafePtr<uint8> ns = cast<UnsafePtr<uint8>>(ps);
-        memset(p: cast<UnsafePtr>(ns), value: 0, n: cast<usize>(nc) * sizeof(uint8));   // tag buffer starts all-EMPTY
+        usize bytes = 0;
+        Optional<usize> tb = Map::<K, V, H, A>::tableBytes(nc: nc);
+        match (tb) { case Some(value: b): { bytes = b; } case None: { return Result::Err(error: AllocError::TooLarge); } };
+        this.releaseGrowing();
+        UnsafePtr block = ptrOrNull(o: this.alloc.allocate(bytes: bytes, align: Map::<K, V, H, A>::tableAlign()));
+        if (cast<usize>(block) == cast<usize>(0)) { return Result::Err(error: AllocError::NoRoom); }
+        UnsafePtr<uint8> raw = cast<UnsafePtr<uint8>>(block);
+        UnsafePtr<K> nk = cast<UnsafePtr<K>>(block);
+        UnsafePtr<V> nv = cast<UnsafePtr<V>>(cast<UnsafePtr>(addr(of: raw[cast<isize>(Map::<K, V, H, A>::valuesAt(nc: nc))])));
+        UnsafePtr<uint8> ns = cast<UnsafePtr<uint8>>(cast<UnsafePtr>(addr(of: raw[cast<isize>(bytes) - nc])));   // the tags end the block
+        memset(p: cast<UnsafePtr>(ns), value: 0, n: cast<usize>(nc));   // tags start all-EMPTY
+        this.growing = block; this.growingCap = nc;   // owned before any user code runs
         isize i = 0;
         while (i < this.cap) {
             uint8 s = this.state[i];
@@ -545,12 +576,9 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
             }
             i = i + 1;
         }
-        if (this.cap > 0) {
-            this.alloc.deallocate(pointer: cast<UnsafePtr>(this.keys),  bytes: cast<usize>(this.cap) * sizeof(K), align: alignof(K));
-            this.alloc.deallocate(pointer: cast<UnsafePtr>(this.vals),  bytes: cast<usize>(this.cap) * sizeof(V), align: alignof(V));
-            this.alloc.deallocate(pointer: cast<UnsafePtr>(this.state), bytes: cast<usize>(this.cap) * sizeof(uint8), align: alignof(uint8));
-        }
+        if (this.cap > 0) { this.freeTable(block: cast<UnsafePtr>(this.keys), nc: this.cap); }
         this.keys = nk; this.vals = nv; this.state = ns; this.cap = nc; this.tombs = 0;
+        this.growing = null; this.growingCap = 0;
         // The buffer MOVED, so every live iterator's pointer is now stale — a structural change even
         // when `len` did not move. `reserve()` reaches here without going through `add`/`put`, which is
         // how a realloc used to happen with the counter untouched (finding 7).
@@ -668,16 +696,13 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
         return Result::Ok(value: give this);
     }
 
-    unsafe ~Map() {   // drop each live key + value, then free the three buffers
+    unsafe ~Map() {   // drop each live key + value, then free the table, and a growth's a recovered fault left
         isize i = 0;
         while (i < this.cap) {
             if (this.state[i] == 1ui8) { drop(ptr: addr(of: this.keys[i])); drop(ptr: addr(of: this.vals[i])); }
             i = i + 1;
         }
-        if (this.cap > 0) {
-            this.alloc.deallocate(pointer: cast<UnsafePtr>(this.keys),  bytes: cast<usize>(this.cap) * sizeof(K), align: alignof(K));
-            this.alloc.deallocate(pointer: cast<UnsafePtr>(this.vals),  bytes: cast<usize>(this.cap) * sizeof(V), align: alignof(V));
-            this.alloc.deallocate(pointer: cast<UnsafePtr>(this.state), bytes: cast<usize>(this.cap) * sizeof(uint8), align: alignof(uint8));
-        }
+        if (this.cap > 0) { this.freeTable(block: cast<UnsafePtr>(this.keys), nc: this.cap); }
+        this.releaseGrowing();
     }
 }

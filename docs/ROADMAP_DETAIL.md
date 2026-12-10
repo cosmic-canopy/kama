@@ -649,54 +649,208 @@ Found 2026-12-10, on `0.9.1111` (Windows) and `0.9.1104` (Linux, WSL). The same 
 `kama__float_spelling` (`include/kama_fmt.h`) takes `nan` and refuses a NaN payload (`nan(12)`). The parser was made
 platform-independent for this reason (its comment names UCRT's and glibc's differing NaN bits); the writer was not.
 
-<a id="s1-map-growth-leak"></a>
+<a id="s1-half-built"></a>
 
-#### A recovered `hash()` panic during a `Map`'s growth leaks the new buffers, and an arena that lent them traps (KR-496)
+#### A recovered panic abandons a value half-built, or built and not yet stored (KR-496)
 
-Found 2026-12-09 building the `@onPanic` container fixtures (`tests/onpanic_*_user_panic`, `0.9.1108`), on `0.9.1107` and `0.9.1108`. No `unsafe`:
+Found 2026-12-09 by the independent review of the `@onPanic` rules, and reproduced on `0.9.1108`. No `unsafe`:
 
 ```kama
+type resource Counted { int32 id; public ctor make(int32 id) { this.id = id; made = made + 1; } ~Counted() { drops = drops + 1; } }
+type resource Pair {
+    Counted a; Counted b;
+    public ctor make(int32 x) { this.a = Counted.make(id: x); if (fault == 1) { panic(msg: "fault after a is built"); } this.b = Counted.make(id: x + 1); }
+}
 @noheap @onPanic(recover: 1)
-fn int32 put(ref Map<K, int32, A: BumpAllocator> m, int32 id) { m.put(key: K.make(id: id), value: id); return 0; }
-// frame(): a Map drawn from `zone`; key 0 put; then K's hash() faults for key 0 and twenty more keys are put.
-// main(): frame(zone: ref zone); zone.reset();
+fn int32 rebuild(ref Pair p, int32 x) { p = Pair.make(x: x); return 0; }
 ```
 
-It prints `recovered 16 growth faults; the map is dropped`, then `kama: panic: Arena.reset() while a block drawn from it is live`,
-exit 134. `Map.tryGrowTo` allocates the new key, value and tag buffers, then hashes every live key to place it, and frees
-the old buffers only once every entry has moved. A `hash()` that panics there leaves the old map whole, which O3 asks of
-it, and abandons the three new blocks. With no region the panic ends the process anyway. Inside a region the program
-goes on, and since `0.9.1107` an `Arena` counts its live blocks and traps at a reset or drop while any is live. So a
-region that recovers the fault saves the frame, and the frame's arena reset then ends the process. The same leak over
-the global heap is a plain leak, and over an unchecked `BumpAllocator` it goes with the buffer.
+With `p` built outside the region and `fault` set, the region prints `recovered=1 made=3 drops=0`. Once `p` drops, it reads
+`made=3 drops=2`: the new pair's `a` is never dropped. Over an `Arena` (counted since `0.9.1107`), the frame's next
+`reset()` ends the process. The same `Pair p = Pair.make(x: 1);` as a local in the region is refused by the gate, but
+nothing records a constructor's half-built `this` as an owner, nor the temporary `T kama_asgnN = <ctor>` an assignment
+builds into (src/kama.cemit.cpp, the assignment lowering). O1's disarm skips constructors on purpose.
 
-A constructor is the second site, found by the independent review of the region rules: a constructor that stores an owning
-field and then faults is recovered with the field neither in a finished value nor dropped, so what it owns leaks the
-same way (`made=2 drops=1`). The other std paths that call user code mid-update allocate nothing between the two. `OrderedMap`'s growth installs its
-new buffers before its index rebuild hashes, and sort and `PriorityQueue` only swap.
+So std's constructors that allocate into `this` and then call user code are open the same way when a region assigns their
+result into a place:
+- `Map.copy`, `OrderedMap.copy`;
+- `FixedArray.withAllocator`, `filledWithAllocator` and `copy`;
+- `DynamicArray.copy`, `Deque.copy`, `PriorityQueue.copy`.
 
-*What others do* (read 2026-12-09): Rust's hashbrown wraps the new table in a guard before it hashes: "The hash function
-may panic, in which case we simply free the new table without dropping any elements that may have been copied into it"
-(`prepare_resize`, https://github.com/rust-lang/hashbrown/blob/master/src/raw.rs). kama runs no guard on recovery, so the
-equivalent must already hold at the call: the new buffers belong to the map before any `hash()` runs.
+`DynamicArray.addAll` also counts its element copies only after the loop, so a copy that faults leaves the earlier copies
+past `len`. All of these were found by reading, and none is probed yet.
 
-**Recommended: the map holds the block it is growing into.** `tryGrowTo` draws the keys, values and tags as ONE block (one
-allocation in place of three), records it in the map (`growing`, with its slot count) before the first `hash()`, and
-clears the record once the old buffers are freed. The map's drop and the next growth hand back a block still recorded.
-- *Cost:* two words per `Map` (a pointer and a count). One allocation per growth instead of three, which is a likely
-  saving, not yet measured.
-- *Rejected:* hashing every live key in a first pass before allocating. It needs no memory, but doubles the hashing a
-  growth does, and a `string` key's hash walks its bytes.
-- *Rejected:* an arena that forgives a leak. It cannot tell a leaked block from a live store, which is the whole point of
-  counting.
+The `Map` growth half of this row shipped in `0.9.1114`: the map records the one block it grows into before the first
+`hash()`.
 
-*Proof owed:* the program above runs to `reset ok`, and `tests/onpanic_map_user_panic` moves back onto an `Arena`.
+**What others do** (read 2026-12-10): C++ `[except.ctor]`/3 invokes the destructor "for each of the object's subobjects
+that were known to be initialized"; Rust (Reference, *Destructors*): "If a variable has been partially initialized, only
+its initialized fields are dropped". Both clean up while unwinding. kama's recovery runs no destructor, so the fix
+is either to refuse at compile time (the gate counts a constructor of a type with a destructor, and an assignment's
+temporary, as the owners they are) or to clean up. Which one is KR-502's verdict: if recovery runs destructors, a
+constructor registers each field as it is built and recovery drops those. **Blocked on KR-502.**
 
-**Next (user, 2026-12-09):** the recommendation is likely the answer; the session that builds it opens its plan with a
-spike that confirms the prior art first. Read, not recalled: hashbrown's resize guard (cited above), how C++'s
-`unordered_map::rehash` and Abseil's `flat_hash_map` treat a hasher that throws mid-rehash, Swift's `Dictionary` and
-Go's map growth, and Zig's `HashMap` over an arena. Then the constructor site (a fault after an owning field is
-stored), which no container's fix reaches.
+<a id="s1-recovery-unwinds"></a>
+
+#### A panic aborts, or is recovered at a declared boundary that runs every destructor (KR-502)
+
+**Ruled 2026-12-10 (user): the direction is C below, and D1–D10 as recommended, each provisional on its probe.** Abort
+by default; recovery only at a boundary the program declares, and it always runs destructors. The user's condition: where
+a recommendation is uncertain, probe and read the prior art before building on it. The session that builds this opens
+with the probes listed under *Probes owed first*.
+
+**The problem.** A panic is a bug caught at run time (a bounds miss, an overflow, a failed assert, out of memory), and
+kama aborts on it: "a bug that can't continue; recoverable errors use `Result`". The one exception, an `@onPanic` region,
+recovers by a longjmp that runs nothing in the frames it abandons. That is sound only while those frames own nothing
+with a destructor, which the region gate proves by listing owners. In two days it missed four:
+1. `Map` growth's new table (fixed in `0.9.1114`);
+2. a constructor's half-built `this` (KR-496);
+3. an assignment's temporary;
+4. `addAll`'s copies past `len`.
+
+Each leaked, and each traps the next `Arena.reset()`. The gate also makes a region nearly unusable: it may own no
+`string`, no container, nothing with a destructor.
+
+**Why recover at all.** The reason is blast radius: one bug in one part should not end everything. The cases, read
+2026-12-10:
+- a callback on a thread the OS owns (SPEC's own case: "the mixer dies and the game goes silent");
+- a server: Go's `net/http` "assumes that the effect of the panic was isolated to the active request";
+- tasks: Rust's `join`, "If the associated thread panics, Err is returned"; tokio forwards a task's panic "to the
+  task's JoinHandle and all other spawned tasks continue running";
+- test runners: Rust's libtest runs each test under `catch_unwind`, and "The rustc test harness currently requires unwind
+  behavior";
+- supervisors: Erlang's "A supervisor can restart a worker if something goes wrong".
+
+**Recovery has two problems, and running destructors fixes only the first.**
+1. *Leaks:* the abandoned frames own things. Fix: run their destructors. Every language read that recovers does:
+   C++ ("Each object with automatic storage duration is destroyed"), Rust ("live objects in those frames that implement
+   Drop will have their drop methods called"), Go's deferred calls, Java's and C#'s `finally`. The ones that run none
+   (Swift, Zig, Rust under `panic=abort`) do not recover at all.
+2. *Damaged state that survives:* the bug may have left something half-updated. Rust names it (`UnwindSafe`, broken
+   "logical invariants") and poisons a mutex "if it recognizes that the thread holding it has panicked". The clean
+   answer is a boundary that discards everything the failed code could touch: Erlang's process, a Rust thread whose
+   `join` answers `Err`. kama's **isolate** is already that shape: "its own stack, heap and module statics", reached
+   only through channels, `Atomic` and `Locked` (SPEC *Isolates*).
+
+**The options weighed.**
+
+| | a program with no recovery | pros | cons |
+|---|---|---|---|
+| A. abort only, `@onPanic` removed | free | simplest; never runs on damaged state | a bug in a callback ends the process; no containment for servers, tasks, tests, plugins |
+| B. today's regions, the gate's list finished | free | small | soundness rests on a list that missed four times; a region may own nothing; damaged state survives |
+| **C. abort by default; declared boundaries that run destructors, the isolate the general one** | free | memory-sound by construction; the isolate boundary also discards damaged state; one construct | real work; code a boundary reaches pays code size |
+
+**How C-emitted code runs destructors** (probed 2026-12-10, `.scratch/brief497/`):
+
+(a) *The toolchain's unwinder:* `__attribute__((cleanup))` under `-fexceptions`, raised by `_Unwind_ForcedUnwind` (as
+glibc's thread cancellation does) or by a C++ throw.
+- It ran every cleanup, innermost first, on Apple clang 21, gcc 13.3 and clang 18.1, and none without the flag.
+- On emsdk 7.0.4, native wasm EH ran none, and `-fwasm-exceptions -fexceptions` crashed its clang. Only the JS-based
+  EH works ("relatively high overhead").
+- MSVC's C has no `cleanup` (SEH `__try/__finally` is a second spelling, unprobed). On bare metal, ARM's EHABI tables
+  are "an overhead on all functions".
+- It would also charge every function of every program that owns a local, as Rust's default does ("The unwinding code,
+  however, does require extra binary size").
+
+(b) *kama's own cleanup chain:* each owner in a body a boundary reaches (a destructible local, a constructor's built
+field, an assignment's temporary) pushes `{prev, place, drop}` where it becomes live and pops where the emitter drops
+or moves it today. Recovery walks the chain to the boundary's mark, running each drop, then longjmps.
+- It is one C shape on every target, with no toolchain flag.
+- An owner registers where it is dropped, so the normal path, which every fixture and the san leg exercise, is the
+  list recovery walks. The gate's list had no such check.
+- The chain's head belongs to a fiber, saved and restored by the switch as its stack is.
+
+**Cost, measured.**
+- *A program with no boundary:* none. No recovery code is emitted at all today (`setjmp` 0, guards 0 in the emitted
+  C), and the chain keeps that shape.
+- *One region added to a small program:* +252 bytes of code (6,252 → 6,504, `--release`, arm64).
+- *The chain in a function with two owned locals and five calls* (200 M calls, 15 interleaved rounds, min, M4, `-O2`):
+
+| arm | ns a call | instructions |
+|---|---|---|
+| today: explicit drops | 5.15 | 24 |
+| (a) `cleanup`, `-fexceptions` | 5.43 | 34, plus a 40-byte table entry |
+| (b) chain push and pop | 5.18 | 46 |
+
+  All are inside this box's ±13% drift: the cost is code size, not time, in a call-dominated function.
+- *Owed:* an isolate boundary's reach can be most of a server, so step 2 ships only behind a measurement on
+  `examples/httpd` and `bench/server` with the handlers under a boundary. Parity is the bar; if it misses, this is
+  re-ruled.
+
+**The decisions.**
+- **D1. Abort stays the default.** A panic is recovered only at a boundary the program declares with `@onPanic`, so
+  `grep @onPanic` lists every place a panic can be survived.
+- **D2. Recovery always runs the destructors of the frames it leaves,** innermost first, by the chain (b), emitted only
+  in bodies a boundary reaches. (a) is rejected: no native wasm, a second spelling on MSVC, tables on bare metal, and a
+  cost in every program.
+- **D3. The gate's refusal of a destructible owner goes, and `@noheap` is no longer required beside `@onPanic`.** A
+  callback that must not allocate still says `@noheap`, for its own reason. KR-496's constructor half closes with
+  it: a constructor's built fields are registered and dropped, as C++ and Rust do.
+- **D4. One construct, placed at the boundary.** `@onPanic` on a callback's body is today's use. `@onPanic` on an
+  isolate's entry makes the isolate the boundary: at its panic every frame's owners drop (its `Sender`s close their
+  channels, its sockets close) and the isolate ends. Probed 2026-12-10: a scoped isolate with an `@noheap @onPanic`
+  entry that divides by zero ends, and `main` joins and goes on. Today that needs an entry that owns nothing.
+- **D5. The spawner learns how its isolate ended:** `join()` answers a typed, `@nonExhaustive` enum, finished or
+  panicked with the `PanicInfo`'s message and place. Erlang's exit reason, Rust's `Err` from `join`. Whether
+  `join()` itself changes or a second method answers is probed with the step, since `give h.join();` is written in
+  every program that holds an `Isolate`.
+- **D6. A lock a recovered panic left is poisoned.** SPEC says of `Locked`: "There is no poisoning: a panic aborts, so
+  no window is left half-done for another". That stops holding once an isolate outlives its panic. The window is
+  released, the lock marked, and the next `lock()` panics naming it. This is what Rust's poisoning comes to in practice
+  ("Most usage of a mutex will simply unwrap() these results, propagating panics among threads"). `ReadWriteLocked`
+  and `ConcurrentMap`'s shards follow the same rule. A typed way to take a poisoned value anyway is ruled with the
+  step.
+- **D7. A child that borrows its parent's frame is not its own boundary.** A scoped `spawn` with a `ref`, a
+  `spawn job`, a `parallel_for`, a `parallel_spawn` and a scope's fibers may have half-updated what they borrowed, so a
+  child's panic is raised again in the scope's owner at the brace, after every child has joined, and lands on the
+  owner's boundary or ends the process. Rust's `thread::scope`: "If any of the automatically joined threads panicked,
+  this function will panic"; rayon: "any panics are propagated at that point". Until this step is built, a boundary
+  that reaches one stays refused, as today.
+- **D8. A fiber's panic is its isolate's, first.** Fibers of one isolate share its statics and `Shared` storage, so the
+  isolate is the clean boundary, and when it ends every fiber's chain is walked. A boundary at one fiber (a request
+  ending alone, Go's `net/http`) is **scheduled as the last step, with its own brief**: the access model already
+  records which `Shared` storage a fiber has open, which is what would be poisoned.
+- **D9. O1, O2 and O3 stay.** A fault inside a destructor, the program's own or one recovery runs, ends the process
+  (C++'s `std::terminate`). A region takes no `out`. std keeps raw ownership visible at each call into user code, as
+  the `Map` record does, since the chain covers what the emitter owns, not what unsafe code holds in a raw pointer.
+- **D10. Never recovered:** a stack overflow, a fault inside the panic hook, a panic while a destructor runs. The
+  process-level hook still does not run for a recovered panic.
+
+**GOALS audit.**
+- #3 (deterministic lifetimes): destructors run on the recovered path too.
+- #3a (safety): nothing is abandoned.
+- #4 (one way): one construct and one mechanism.
+- #5 (explicit): a boundary is declared where it stands.
+- The performance invariant: nothing is emitted outside a boundary's reach.
+- Consistent with kama's practice: the isolate is already the unit of shared-nothing execution, `PanicInfo` already
+  carries the message, and the runtime already keeps a per-isolate list a recovery puts back.
+
+**Build order, each step its own commits and gate:**
+1. The chain, and regions that run destructors. The gate's owner refusals retire (their xfails become passing
+   fixtures), and KR-496 closes.
+2. The isolate boundary. `join` answers, an isolate's fibers end with it, and the server measurement is taken.
+3. Lock poisoning.
+4. Propagation from children that borrow (scoped spawns, jobs, `parallel_for`).
+5. The fiber boundary's brief.
+
+Each step that changes a safety rule gets an independent review before its commit.
+
+**Probes owed first** (the next session's opening work, read and run, not recalled):
+- **D6, poison or abort.** Read how Rust's poisoning has fared (std's newer non-poisoning locks and why they were
+  added, `parking_lot`'s choice), and what Go, Java and C++ do with a lock held across a panic. The alternative to
+  poisoning is that a panic inside a lock window is never recovered, as one inside a destructor is not. That is the
+  least code and keeps SPEC's "no poisoning" sentence, at the cost of a bug in a locked section ending the process.
+  Releasing silently (Go, Java) is ruled out: other isolates would read half-updated data.
+- **D5, `join`'s answer.** Probe whether `give h.join();` as a statement survives `join()` answering a value, across the
+  corpus, or whether a second method must carry it.
+- **D8, the fiber boundary.** Read how Go's `net/http`, tokio and Erlang scope one request's failure, for that step's
+  own brief.
+- **D2's cost on a real program.** Measure the chain on `examples/httpd` and `bench/server` with the handlers under a
+  boundary, interleaved, before step 2 ships. Parity is the bar.
+- **D7.** Confirm against the pool's runtime how a job's panic reaches the joiner's thread.
+
+**Next:** those probes, then step 1's build map (the emitter's push and pop sites, the walk, the gate's retirement, the
+fixtures its refusals become).
 
 <a id="s2"></a>
 
@@ -8860,6 +9014,23 @@ build's extra time matches the check's. It grows with std, and the language serv
 The question for the design pass is the general one: analyse only what a program reaches from its imports, or cache
 the analysis of a module nothing in the program changes. The vectors' conversions are the first case that made it
 visible, not its cause; `std::collections`' fourteen files are another.
+
+<a id="s9-set-unit-slot"></a>
+
+### A `Set` pays 4 bytes a slot for values that carry nothing (KR-503)
+
+Found 2026-12-10 by the independent review of KR-496's one-block table. `Set<K>` wraps `Map<K, Unit>`, and the prelude's
+`type enum Unit { Unit }` lowers to a C enum: `sizeof(Unit)` is 4 and `alignof(Unit)` 4 on arm64 (measured `0.9.1111`).
+A `Set<uint8>`'s 8-slot table therefore asks for 48 bytes: 8 of keys, 32 of `Unit` values, 8 of tags. Only 16 of them
+carry anything. set.kama called `Unit` "the zero-size payload". Rust's `HashSet<T>` is `HashMap<T, ()>`, and `()`
+is zero-sized, so the values take no space.
+
+C has no zero-size object, so the fix is one of these:
+- the map stores no values when `V` carries none (a comptime branch on `V`);
+- `Set` gets a table of its own;
+- a one-case, payload-free enum lowers to something that `Map` can skip.
+
+Not yet briefed. The first is the least code if `Map` can tell at compile time.
 
 <a id="s10"></a>
 

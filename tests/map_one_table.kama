@@ -1,0 +1,158 @@
+// KR-496: a `Map`'s table is ONE block (keys, then the values at their alignment, then a tag byte a slot), drawn by one
+// `allocate` a growth, and a growth records it before its first `hash()` runs. Over an allocator that counts blocks:
+// every growth asks once and leaves one block live; every value sits at its type's alignment, an `@align(64)` value
+// behind one-byte keys too, where 8 slots of keys need 56 bytes of padding; a set (`V` is `Unit`, 4 bytes today, KR-503) and a
+// `string`-keyed map grow and drop whole; a reserve at the same size sheds tombstones in one ask; a copy draws a table
+// of its own. A `hash()` that faults mid-growth inside an `@onPanic` region leaves the new table owned (two blocks live),
+// and the next growth or the drop hands it back. The arena's reset at the end traps if any block is still live.
+import { std::collections::Arena, std::collections::BumpAllocator, std::collections::DefaultHasher, std::collections::Map,
+         std::collections::Set };
+
+type value Tally {
+    public isize blocks;   // handed out and not given back
+    public isize asks;     // calls to allocate or reallocate
+    public ctor make() { this.blocks = 0; this.asks = 0; }
+}
+// Counts blocks over an arena's handle, which a region may grow through (it touches no heap).
+type value Counting implements Allocator {
+    UnsafePtr<Tally> t; BumpAllocator inner;
+    public unsafe ctor make(UnsafePtr<Tally> t, BumpAllocator inner) { this.t = t; this.inner = inner; }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        this.t[0].asks = this.t[0].asks + 1;
+        Optional<UnsafePtr> p = this.inner.allocate(bytes: bytes, align: align);
+        if (p.isSome()) { this.t[0].blocks = this.t[0].blocks + 1; }
+        return p;
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        this.t[0].asks = this.t[0].asks + 1;
+        return this.inner.reallocate(pointer: pointer, bytes: bytes, newBytes: newBytes, align: align);
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        this.t[0].blocks = this.t[0].blocks - 1;
+        this.inner.deallocate(pointer: pointer, bytes: bytes, align: align);
+    }
+}
+
+@align(64) type value Wide { public int64 a; public int64 b; public ctor make(int64 a) { this.a = a; this.b = 0 - a; } }
+
+static int32 faultHash = -1;
+type value K implements Hashable, Equatable<This> {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn uint64 hash() { if (this.id == faultHash) { panic(msg: "hash faults"); } return cast<uint64>(this.id); }
+    public const fn bool equals(const ref K other) { return this.id == other.id; }
+}
+@noheap @onPanic(recover: 1)
+fn int32 put(ref Map<K, int32, DefaultHasher, Counting> m, int32 id) { m.put(key: K.make(id: id), value: id); return 0; }
+
+// Each put asks at most once and leaves one table live: 0, or a failure code.
+unsafe fn int32 wide(Counting c, ref Tally t) {
+    Map<uint8, Wide, DefaultHasher, Counting> m = Map.withAllocator(allocator: c);
+    isize asks = t.asks;
+    int32 i = 0;
+    while (i < 200) {
+        isize before = t.asks;
+        m.put(key: cast<uint8>(i), value: Wide.make(a: cast<int64>(i) * 3));
+        if (t.asks - before > 1 || t.blocks != 1) { return 1; }
+        i = i + 1;
+    }
+    if (t.asks - asks < 5) { return 2; }   // 8 to 512 slots: it grew through several sizes
+    i = 0;
+    while (i < 200) {
+        uint8 k = cast<uint8>(i);
+        if (m.getRef(key: k).a != cast<int64>(i) * 3 || m.getRef(key: k).b != 0 - cast<int64>(i) * 3) { return 3; }
+        if (cast<usize>(addr(of: m.getRef(key: k))) % alignof(Wide) != cast<usize>(0)) { return 4; }
+        i = i + 1;
+    }
+    return 0;
+}
+unsafe fn int32 narrow(Counting c, ref Tally t) {
+    Map<int64, uint8, DefaultHasher, Counting> m = Map.withAllocator(allocator: c);
+    int64 i = 0;
+    while (i < 300) { m.put(key: i * 7919, value: cast<uint8>(i % 251)); i = i + 1; }
+    if (t.blocks != 1 || m.length() != 300) { return 10; }
+    i = 0;
+    while (i < 300) {
+        match (m.get(key: i * 7919)) { case Some(value: v): { if (v != cast<uint8>(i % 251)) { return 11; } } case None: { return 12; } };
+        i = i + 1;
+    }
+    Map<int64, uint8, DefaultHasher, Counting> c2 = copy m;   // a table of its own
+    if (t.blocks != 2 || c2.length() != 300) { return 13; }
+    return 0;
+}
+unsafe fn int32 members(Counting c, ref Tally t) {
+    Set<int32, DefaultHasher, Counting> s = Set.withAllocator(allocator: c);
+    int32 i = 0;
+    while (i < 100) { s.add(key: i * 3); i = i + 1; }
+    if (t.blocks != 1 || s.length() != 100 || !s.contains(key: 297) || s.contains(key: 298)) { return 20; }
+    Map<string, int32, DefaultHasher, Counting> named = Map.withAllocator(allocator: c);
+    i = 0;
+    while (i < 60) { named.put(key: "key-${i}", value: i); i = i + 1; }
+    if (t.blocks != 2) { return 21; }
+    match (named.get(key: "key-41")) { case Some(value: v): { if (v != 41) { return 22; } } case None: { return 23; } };
+    return 0;
+}
+unsafe fn int32 tombstones(Counting c, ref Tally t) {
+    Map<int32, int32, DefaultHasher, Counting> m = Map.withAllocator(allocator: c);
+    m.reserve(n: 11);                                     // 16 slots
+    int32 k = 1;
+    while (k <= 11) { m.put(key: k, value: k * k); k = k + 1; }
+    k = 2;
+    while (k <= 11) { Optional<int32> gone = m.remove(key: k); k = k + 1; }   // 1 live, 10 tombstones
+    isize asks = t.asks;
+    m.reserve(n: 11);                                     // the same 16 slots, tombstones shed
+    if (t.asks != asks + 1 || t.blocks != 1) { return 30; }
+    k = 20;
+    while (k < 30) { m.put(key: k, value: k * k); k = k + 1; }
+    if (t.asks != asks + 1 || m.length() != 11) { return 31; }   // no growth: the shed room held them
+    match (m.get(key: 1)) { case Some(value: v): { if (v != 1) { return 32; } } case None: { return 33; } };
+    return 0;
+}
+// A recovered growth fault leaves two blocks: the old table, whole, and the new one, recorded.
+unsafe fn int32 recovered(Counting c, ref Tally t) {
+    {
+        Map<K, int32, DefaultHasher, Counting> m = Map.withAllocator(allocator: c);
+        int32 i = 0;
+        while (i < 5) { if (put(m: ref m, id: i) != 0) { return 50; } i = i + 1; }   // 8 slots hold 5
+        faultHash = 0;
+        if (put(m: ref m, id: 5) != 1) { return 51; }   // the 6th grows, and hashing key 0 faults
+        faultHash = -1;
+        if (t.blocks != 2 || m.length() != 5) { return 52; }
+        if (put(m: ref m, id: 5) != 0) { return 53; }   // grows again: the recorded block goes back first
+        if (t.blocks != 1 || m.length() != 6) { return 54; }
+        i = 0;
+        while (i < 6) {
+            match (m.get(key: K.make(id: i))) { case Some(value: v): { if (v != i) { return 55; } } case None: { return 56; } };
+            i = i + 1;
+        }
+        faultHash = 1;
+        i = 6;
+        int32 faults = 0;
+        while (i < 20) { if (put(m: ref m, id: i) != 0) { faults = faults + 1; } i = i + 1; }   // every growth faults
+        faultHash = -1;
+        if (faults == 0 || t.blocks != 2) { return 57; }
+    }
+    if (t.blocks != 0) { return 58; }   // the drop handed back the table and the recorded block
+    return 0;
+}
+
+unsafe fn int32 run(ref Arena zone) {
+    Tally t = Tally.make();
+    Counting c = Counting.make(t: addr(of: t), inner: zone.handle());
+    int32 r = wide(c: c, t: ref t);
+    if (r == 0 && t.blocks != 0) { r = 5; }
+    if (r == 0) { r = narrow(c: c, t: ref t); }
+    if (r == 0 && t.blocks != 0) { r = 14; }
+    if (r == 0) { r = members(c: c, t: ref t); }
+    if (r == 0 && t.blocks != 0) { r = 24; }
+    if (r == 0) { r = tombstones(c: c, t: ref t); }
+    if (r == 0 && t.blocks != 0) { r = 34; }
+    if (r == 0) { r = recovered(c: c, t: ref t); }
+    return r;
+}
+fn uint8 main() {
+    Arena zone = Arena.make(capacity: 1 << 20);
+    int32 r = run(zone: ref zone);
+    zone.reset();   // traps if a block is still live
+    return r == 0 ? 42 : cast<uint8>(r);
+}

@@ -2,7 +2,7 @@ import { std::memory::AllocError, Map, MapKeyIter, SetDrain, Drainable, Hasher, 
 export { Set };
 
 // A hash set over `K: Hashable + Equatable` — a thin wrapper on `Map<K, Unit>` (the value carries no
-// information, so `Unit` is the zero-size payload). Move-only: it owns the backing map, which owns every
+// information; `Unit` still takes 4 bytes a slot, KR-503). Move-only: it owns the backing map, which owns every
 // key; the compiler-derived destructor drops the map (and thus the keys). Lookups borrow the key.
 // `foreach (K k in set)` iterates the members (the map's key iterator), for a `Copyable` key.
 type resource Set<K: Hashable + Equatable<K>, H: Hasher = DefaultHasher, A: Allocator = GlobalAllocator> implements Iterable<K> when [K: Copyable<K>],

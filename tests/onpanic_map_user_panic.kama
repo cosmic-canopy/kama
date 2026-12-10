@@ -2,11 +2,12 @@
 // region, is recovered and leaves the container sound. It may be logically short — the key being put is not in it — but
 // every key it reports is found with its own value, `length()` agrees, it grows again, and it drops whole. kama runs no
 // destructor or guard on recovery, so the state must already be safe at the call into user code: a stricter bar than
-// Rust's "minimal exception safety". `Map`'s growth copies each entry into fresh buffers and frees the old ones only at
-// the end, so a `hash()` that faults there leaves the old map whole and leaks the new buffers: here into storage the
-// program owns (an unchecked `BumpAllocator`, as a `--no-heap` program draws from), which goes with its frame. The san
-// leg holds the memory half.
-import { std::collections::BumpAllocator, std::collections::DynamicArray, std::collections::Map, std::collections::Set };
+// Rust's "minimal exception safety". `Map`'s growth records the table it fills before its first `hash()` (KR-496), so a
+// fault there leaves the old table whole and the new one owned, and the next growth or the drop hands it back. Both
+// containers draw from an `Arena`, which counts its live blocks: the reset that ends the run traps if any growth leaked
+// one, as every recovered growth fault did through 0.9.1113. The san leg holds the memory half.
+import { std::collections::Arena, std::collections::BumpAllocator, std::collections::DynamicArray, std::collections::Map,
+         std::collections::Set };
 static int32 faultHash = -1;
 static int32 faultEq = -1;
 type value K implements Hashable, Equatable<This> {
@@ -52,10 +53,8 @@ fn int32 setWhole(ref Set<K, A: BumpAllocator> s, ref DynamicArray<bool> want) {
     return n == cast<int32>(s.length()) ? 0 : 90;
 }
 
-unsafe fn int32 run() {
-    InlineArray<uint8>#(8192) store = [0ui8; 8192];
-    isize used = 0;
-    BumpAllocator bump = BumpAllocator.make(buffer: addr(of: store[0]), offset: addr(of: used), capacity: 8192);
+unsafe fn int32 run(ref Arena zone) {
+    BumpAllocator bump = zone.handle();
     int32 faults = 0;
     DynamicArray<bool> want = DynamicArray.empty();
     int32 i = 0;
@@ -93,4 +92,9 @@ unsafe fn int32 run() {
     }
     return faults >= 4 ? 42 : 30 + faults;
 }
-fn uint8 main() { return cast<uint8>(run()); }
+fn uint8 main() {
+    Arena zone = Arena.make(capacity: 1 << 16);
+    int32 r = run(zone: ref zone);
+    zone.reset();   // traps if a recovered growth fault left a table counted live
+    return cast<uint8>(r);
+}
