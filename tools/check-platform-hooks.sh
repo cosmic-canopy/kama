@@ -311,4 +311,11 @@ st=0; PLAT_PACKAGER_FAIL=1 "$KAMA" build "$tmp/pkgapp/kama.json" --target HOST -
 [ "$st" = 3 ] || fail "a packager failing with 3 ended the build with $st:" "$tmp/fbuild.log"
 grep -qF "failed (exit 3) packaging" "$tmp/fbuild.log" || fail "the failing packager was not named:" "$tmp/fbuild.log"
 
+# The output named relative to the project, as a user types it, so the packager kama runs is a relative path. kama
+# hands the host's shell that path as a program: through 0.9.1110 cmd.exe split it at its first `/` and a Windows
+# build with `-o out/<name>` failed, "'out' is not recognized as an internal or external command".
+(cd "$tmp/pkgapp" && "$KAMA" build kama.json --target HOST -o rout/pkgapp) > "$tmp/rbuild.log" 2>&1 \
+    || fail "an app built with a relative -o was not packaged:" "$tmp/rbuild.log"
+[ -s "$tmp/pkgapp/rout/pkgapp.package/record.txt" ] || fail "an app built with a relative -o has no package:" "$tmp/rbuild.log"
+
 echo "check-platform-hooks: OK (a package's run wraps the program and its status, its programPath answers, kama's own arms without it; a folder with no kama_platform.h refused; a packager packages an app from its context file and runs it or a program, never on check, its failure the build's; its inputs set in kama.json, kama.local.json's winning, an unknown one refused listing what it takes)"

@@ -9823,6 +9823,19 @@ static std::string shellArg(const std::string& a)
 #endif
 }
 
+// A path as the PROGRAM a command starts, its first word. On Windows that word is always double-quoted, the convention
+// `kama run`'s child and every toolchain path here follow (runCmd adds the outer pair cmd.exe strips): cmd reads an
+// unquoted `/` as a switch, so shellArg's plain `out/.kama-packager/plat.exe` ran `out` — through 0.9.1110 a build with
+// a relative `-o` and a packager failed, "'out' is not recognized as an internal or external command".
+static std::string shellProgram(const std::string& p)
+{
+#if defined(_WIN32)
+    return "\"" + p + "\"";
+#else
+    return shellArg(p);
+#endif
+}
+
 int runCmd(const std::string& cmd)
 {
 #if defined(_WIN32)
@@ -13318,7 +13331,7 @@ static int buildPackager(const std::string& self, const std::string& outDir, std
     // outside the program (docs/packages.md *A package's code at build time*). The first build into an output folder says
     // whose.
     const bool first = !fileExists(exe);
-    const int rc = runCmd(shellArg(self) + " build " + shellArg(g_target.packager + "/kama.json") + " --target HOST -o "
+    const int rc = runCmd(shellProgram(self) + " build " + shellArg(g_target.packager + "/kama.json") + " --target HOST -o "
                           + shellArg(exe));
     if (rc != 0) fprintf(stderr, "kama: the packager '%s' did not build (exit %d)\n", g_target.packager.c_str(), rc);
     else if (first)
@@ -13363,7 +13376,7 @@ static bool writePackagerContext(const std::string& file, bool release, const st
 static int runPackager(const std::string& exe, const std::string& verb, const std::string& context,
                        const std::vector<std::string>& progArgs = {})
 {
-    std::string cmd = shellArg(exe) + " " + verb + " " + shellArg(context);
+    std::string cmd = shellProgram(exe) + " " + verb + " " + shellArg(context);
     if (verb == "run") { cmd += " --"; for (const std::string& a : progArgs) cmd += " " + shellArg(a); }
     return runCmd(cmd);
 }
@@ -15941,7 +15954,7 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
             }
             if (!linked) { fprintf(stderr, "kama: cannot stage %s's library \"%s\" in %s\n", where.c_str(), e.library.c_str(), shadow.c_str()); return 1; }
             const std::string lib = x + "/" + e.name + "/lib" + stem + ".a", needs = x + "/" + e.name + "/link-needs.txt";
-            const std::string cmd = shellArg(selfExePath(g_argv0)) + " build " + shellArg(shadow + "/kama.json") + " --target " +
+            const std::string cmd = shellProgram(selfExePath(g_argv0)) + " build " + shellArg(shadow + "/kama.json") + " --target " +
                                     shellArg(g_target.triple()) + (release ? " --release" : " --debug") + " --select OUTPUT=STATIC -o " +
                                     shellArg(lib) + " --link-needs " + shellArg(needs);
             if (const int rc = runCmd(cmd)) {
@@ -15984,7 +15997,7 @@ static int packageIosApp(const std::string& out, const std::string& lib, const s
         loadManifestProjectFlags(cm, clipSettings, cerr);
         p.clipName = manifestModulesCached(cm).projectName;
         const std::string clipOut = x + "/AppClip/" + p.clipName + ".app";
-        const std::string cmd = shellArg(selfExePath(g_argv0)) + " build " + shellArg(cm) + " --target " + shellArg(g_target.triple()) +
+        const std::string cmd = shellProgram(selfExePath(g_argv0)) + " build " + shellArg(cm) + " --target " + shellArg(g_target.triple()) +
                                 (release ? " --release" : " --debug") + " -o " + shellArg(clipOut) + " --app-clip-of " + shellArg(a.id);
         if (const int rc = runCmd(cmd)) {
             fprintf(stderr, "kama: building the App Clip (`app.ios.clip`, %s) for %s failed (exit %d)\n", cm.c_str(),
