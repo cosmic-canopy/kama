@@ -638,6 +638,17 @@ moves the buffer, and `unsafe from_utf8_unchecked`; Go's `string(b)` copies and 
 mechanism inside it since `0.9.779` (a `StringWriter`'s consuming `finish` adopts its buffer); this row is the public
 surface: a moving constructor that validates and hands the bytes back in its error, and an `unsafe` one that does not.
 
+<a id="s1-nan-text"></a>
+
+#### A NaN prints as the C library spells it, which differs by OS and does not parse back (KR-500)
+
+Found 2026-12-10, on `0.9.1111` (Windows) and `0.9.1104` (Linux, WSL). The same program prints
+`nan[${nan}] inf[${inf}]` as `nan[-nan(ind)] inf[inf]` on Windows (UCRT) and `nan[-nan] inf[inf]` on Linux (glibc).
+`kama__fmt_float_shortest` (`include/kama_runtime.h`) finds every other value's shortest digits itself, but hands NaN, ±inf and ±0 to
+`snprintf("%g")`, so the C library picks their text. Windows' text is not one kama's own `parse` reads back:
+`kama__float_spelling` (`include/kama_fmt.h`) takes `nan` and refuses a NaN payload (`nan(12)`). The parser was made
+platform-independent for this reason (its comment names UCRT's and glibc's differing NaN bits); the writer was not.
+
 <a id="s1-map-growth-leak"></a>
 
 #### A recovered `hash()` panic during a `Map`'s growth leaks the new buffers, and an arena that lent them traps (KR-496)
@@ -839,6 +850,45 @@ bare `DynamicArray.empty()` has no type arguments to build with. A literal is ty
 the destination is a type parameter another argument has already bound. Rust infers `mem::replace(&mut v,
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
+
+<a id="s2-infer-bare-default"></a>
+
+### A bare defaulted generic's `T` method types no generic call (KR-497)
+
+Found 2026-12-10 measuring KR-343, on `0.9.1111`. A generic type whose parameters all default is a complete type spelled
+bare (SPEC, *Default type parameters*), and a generic call infers from any argument whose type is known (SPEC,
+*`std::math`*). Together they fail:
+
+```kama
+type value Box<T: Arithmetic<T> = float32> {
+    public T v;
+    public ctor make(T v) { this.v = v; return this; }
+    public const fn T get() { return this.v; }
+}
+Box b = Box::<float32>.make(v: 4.0f32);
+float32 a = sqrt(x: b.get());            // "`sqrt` is a generic function and no instantiation was resolved for this call"
+float32 c = sqrt(x: b.get() + b.get());  // the same
+```
+
+Spelled `Box<float32> b`, both calls infer (`2 2.828427`). So the argument's type is read off the method's declared `T`
+before the bare name's default fills it. With std's vectors made generic in a probe, std's own `Quat.nearestTo`, a
+fixture's `abs(x: …)` and `relocate` inside std's views failed the same way.
+
+<a id="s2-cast-type-param"></a>
+
+### `cast<T>` over a type parameter: accepted for a `T` it cannot convert, and its result takes no operator (KR-498)
+
+Found 2026-12-10 measuring KR-343, on `0.9.1111`. A bounded generic is checked where it is declared, not per instance
+(the prelude's *Arithmetic as BOUNDS*). `cast<T>(…)` breaks that rule three ways:
+- **Accepted at the declaration, refused at an instance.** `fn T oneCast<T: Arithmetic<T>>(T x) { return cast<T>(1); }`
+  checks, and runs for `float32` and `int32`. Called with a `Fixed<int32>#(16)`, which implements `Arithmetic`, it is
+  refused inside the generic's body: "`cast<T>(…)` — a conversion works between scalars and pointers, and `T` is
+  neither". `Arithmetic<T>` promises no conversion, so the body should have been refused where it was written.
+- **Not evaluable at compile time.** A `static` holding a value whose default constructor builds from `cast<T>(0)` stops
+  comptime evaluation: "cast target is not a comptime scalar type".
+- **Its result takes no operator.** `fn T negate<T: Arithmetic<T>>(T x) { return cast<T>(0) - x; }` is refused with
+  "no operator '-' for the type parameter `T` — declare `<T: Arithmetic<T>>`", which the declaration already says.
+  Binding the cast to a `T` local first compiles.
 
 <a id="s2-probe-inner-calls"></a>
 
@@ -8879,6 +8929,24 @@ and a release build. The brief's measurements and its 11 decisions are in commit
 **Owed: the consumer's proof.** `@kama/window`'s 11 browser cases (a click on an unfocused canvas, real keys and Tab,
 a key released elsewhere, a drag released outside, a touch drag, pointer lock taken, moved, given back and refused
 again) pass under `kama run`, and its separate driver retires. That is done in its repository; the row closes on it.
+
+<a id="s10-internal-names"></a>
+
+### Messages and query answers that name kama's internals or the wrong cause (KR-499)
+
+Found 2026-12-10 measuring KR-343, on `0.9.1111`. Each one sends a reader the wrong way:
+- **A C type name in a diagnostic.** Calling a member gated `when [T: Weighs<T>]` on a `Box<int32>` reports "`int32_t`
+  (for `T`) does not satisfy `Weighs`". The bound also prints without its arguments (`Weighs`, `std::math::Real`), where
+  the declaration says `Weighs<T>`.
+- **The wrong cause for `@field`.** `@generate(of) type value N { @field public int32 x; }` reports "field attributes
+  (`@field`/`@skip`/`@deprecated`) require `@generate(...)` on the type", though `@generate(of)` is there. What it means
+  is that `of` reads no field attributes; only the serialization and formatting derives do.
+- **Consequences after a refused type argument.** `Box<string>` against `<T: Arithmetic<T>>` gives the bound refusal,
+  then two errors about the instance it refused to make: `operator*` taking a `string`, and a `value` that "transitively
+  owns a resource".
+- **An operator named by its emitted name.** `kama query --symbols` and `--search` list `type value P`'s `operator+` as
+  `method P.kama_op_add`, so an editor's outline and an agent's search show a name the source never wrote. It is the
+  same on a non-generic type, so not new with generics.
 
 <a id="s10-ci-3840"></a>
 

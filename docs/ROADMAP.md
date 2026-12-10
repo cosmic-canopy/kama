@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-497**
+**Next id: KR-501**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -47,6 +47,10 @@ table's length is the regression signal, and a session starts by fixing what it 
 |---|---|---|---|
 | KR-485 | *Claimed: Windows box, 2026-12-10; the section's instruments are in (a TERM trap in the step's own shell, `watchdog_run`'s kill log), so the next TERM names its sender, and the step now outlives it.* **CI's Windows test step dies with exit 3840 and no failure** — twice the step's own msys2 bash ended on a SIGTERM partway through the single-file fixtures (CI #561 windows-x64 on `0.9.1074`, 17 min in; #571 windows-msvc on `0.9.1091`, 23 min in) while `run_tests.sh` beneath it ran on, so the leg reads red with every fixture passing so far. Both times 50–63 of the watchdog's `sleep 120`s were alive with their subshells gone. Who sends the TERM is not found | ? | [§10](ROADMAP_DETAIL.md#s10-ci-3840) |
 | KR-496 | *Claimed: Mac, 2026-12-09, for the next session; its plan opens with a prior-art spike (user).* **A recovered `hash()` panic during a `Map`'s growth leaks the new buffers, and an arena that lent them then traps at its reset** — `Map`'s growth allocates its new buffers, then hashes each live key into them, and frees the old ones only at the end; a `hash()` that panics inside an `@onPanic` region abandons the new buffers. Over an `Arena` (since `0.9.1107` it counts live blocks), 16 recovered growth faults left their new buffers counted live, and the frame's `zone.reset()` ended the process: the region saved the frame and the next reset killed it. Rust's hashbrown frees the new table when the hasher panics. Briefed; the recommendation is likely the answer (user, 2026-12-09), confirmed by the spike before it is built | S | [§1](ROADMAP_DETAIL.md#s1-map-growth-leak) |
+| KR-497 | **A bare defaulted generic's `T` method types no generic call** — with `type value Box<T: Arithmetic<T> = float32>` and `Box b`, `sqrt(x: b.get())` is refused ("no instantiation was resolved for this call"), where `Box<float32> b` infers; found measuring KR-343, where std's own `Quat.nearestTo` failed so over generic vectors | ? | [§2](ROADMAP_DETAIL.md#s2-infer-bare-default) |
+| KR-498 | **`cast<T>` over a type parameter is checked per instance** — `cast<T>(1)` under `<T: Arithmetic<T>>` passes the declaration and is refused inside the body at a `Fixed` instance; comptime cannot evaluate it; and `cast<T>(0) - x` is refused with "declare `<T: Arithmetic<T>>`", which the declaration says | ? | [§2](ROADMAP_DETAIL.md#s2-cast-type-param) |
+| KR-499 | **Messages and query answers that name kama's internals or the wrong cause** — `int32_t` for `int32` in a `when [T: …]` refusal, `@field` under `@generate(of)` blamed on a missing `@generate`, two errors about an instance a refused type argument never made, and `kama query` listing `operator+` as `kama_op_add` | S | [§10](ROADMAP_DETAIL.md#s10-internal-names) |
+| KR-500 | **A NaN prints as the C library spells it** — `-nan(ind)` on Windows, `-nan` on Linux, for the same program, and kama's own `parse` refuses Windows' text: the float writer hands NaN and ±inf to `snprintf("%g")`, where the parser was made platform-independent | S | [§1](ROADMAP_DETAIL.md#s1-nan-text) |
 
 ## NOW — the next features, in build order
 
