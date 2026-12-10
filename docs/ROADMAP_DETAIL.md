@@ -5454,7 +5454,10 @@ HLSL `int3`, GLSL `ivec3` and WGSL `vec3<i32>`. They are decided together becaus
 integers out: the choice is a bound both satisfy, or separate integer types beside whatever the floats become. Verdict:
 scheduled, with the floats.
 
-**Briefed 2026-12-10 on the Windows box, on `0.9.1111`. Awaiting rulings.**
+**Briefed 2026-12-10 on the Windows box, on `0.9.1111`. Ruled 2026-12-10 (the maintainer):** decisions 1, 2 and 4–7 as
+recommended. Decision 3 is replaced: every type's name states its element type, in kama's own spelling, and the `float32`
+set is renamed with the rest. That is a source break, taken before 1.0. In the same pass `std::num`'s `Wide64` becomes
+`WideU64`, beside the `WideI64` it already has.
 
 *Measured.* The probes wrote a generic vector and then made std's own vectors generic in a scratch install layout.
 - **M1. A generic vector can be written today.** `type value V3<T: Arithmetic<T> + Equatable<T> = float32>` gates the
@@ -5507,7 +5510,7 @@ scheduled, with the floats.
   library has an integer quaternion.
 
 **Decisions.**
-1. **Separate types, `Vec3` unchanged. Recommended.**
+1. **Separate types. Recommended, ruled.**
    - *For:* the generic way breaks every untyped construction (M3), shows readers `T` (M4) and needs a missing contract
      member (M5). Without aliases (M6), kama cannot do what GLM, Eigen, HLSL and WGSL do to name instances. glam, Unity,
      mathgl and GLSL ship separate types.
@@ -5520,16 +5523,29 @@ scheduled, with the floats.
      `type value` of narrow fields or an `InlineArray<uint8>#(4)` already holds, and their arithmetic overflows at once.
    - *Not this row:* bool vectors. They exist to carry a component-wise comparison's result, which std's vectors do not
      offer (only `==`). That surface is a question of its own, and SIMD's `Mask` is kama's existing mask.
-3. **Names, glam's spelling. Recommended.** `DVec2/3/4`, `IVec2/3/4`, `UVec2/3/4`, `I64Vec2/3/4`, `U64Vec2/3/4`, `DQuat`,
-   `DMat2/3/4`. GLSL's `dvec3`, `ivec3` and `uvec3` agree. `Vec3`, `Quat` and `Mat4` stay `float32`, so no source breaks.
+3. **Names: every one states its element type. Ruled (the brief recommended glam's `DVec3`, `IVec3` and `UVec3`, and
+   `Vec3` unchanged).** kama is explicit about type names, and `UVec3` does not say its width at first glance. The prefix
+   is std's own short spelling of a width, as in `readU32`, `writeF64` and `WideI64`:
+
+   | element   | vectors              | quaternion | matrices             |
+   |-----------|----------------------|------------|----------------------|
+   | `float32` | `F32Vec2/3/4`        | `F32Quat`  | `F32Mat2/3/4`        |
+   | `float64` | `F64Vec2/3/4`        | `F64Quat`  | `F64Mat2/3/4`        |
+   | `int32`   | `I32Vec2/3/4`        | —          | —                    |
+   | `uint32`  | `U32Vec2/3/4`        | —          | —                    |
+   | `int64`   | `I64Vec2/3/4`        | —          | —                    |
+   | `uint64`  | `U64Vec2/3/4`        | —          | —                    |
+
+   Today's `Vec2/3/4`, `Quat` and `Mat2/3/4` become the `F32` row. Every use breaks once, before 1.0, and there are no
+   deprecated aliases (kama has no alias to keep them with, M6).
 4. **An integer vector's surface, glam's set. Recommended.**
    - It has: `+`, `-`, `*` and `/` by a scalar, unary `-` (signed types only), `==`, `dot`, `lengthSq`, `hadamard`, and
      `cross` on the 3-vectors (exact on integers: a grid face's normal, an orientation test). It also has `distanceSq`,
      and the float types gain it too.
    - It does not have: `length`, `normalized`, `distance`, or `lerp` (a fractional `t`).
    - Overflow and division by zero trap per component, as kama's scalars do.
-5. **Conversions, one named ctor per source type. Recommended.** For example `DVec3.fromVec3(v:)`, `Vec3.fromDVec3(v:)`
-   and `IVec3.fromVec3(v:)`. Each converts every component as `cast<T>` converts a scalar: exact when widening, rounding
+5. **Conversions, one named ctor per source type. Recommended.** For example `F64Vec3.fromF32Vec3(v:)`,
+   `F32Vec3.fromF64Vec3(v:)` and `I32Vec3.fromF32Vec3(v:)`. Each converts every component as `cast<T>` converts a scalar: exact when widening, rounding
    to nearest for `float64` → `float32`, and trapping out of range for float → integer. kama has no overloading, so the
    source type is in the name. glam's `as_ivec3()` is the same table.
 6. **One template and a generator, with a guard. Recommended.**
@@ -5542,13 +5558,13 @@ scheduled, with the floats.
 7. **Float64 quaternion and matrices: yes.** Integer quaternions and integer matrices are a non-goal.
    - No library has an integer quaternion, and a rotation is not integral.
    - An integer matrix's inverse is not integral and its product overflows. A grid's 90° turn or a lattice basis is three
-     `IVec3` columns, or a `Mat3` with rounding.
+     `I32Vec3` columns, or an `F32Mat3` with rounding.
 
 *Proof owed when built:*
-- every fixture that uses std's vectors builds unchanged;
+- every fixture that uses std's vectors builds after the rename alone, with no other change, and prints what it printed;
 - the generator's guard is RED on a hand edit to a generated file;
 - a fixture covers each new type's surface and each conversion's trap;
-- `math_layout` covers the sizes (`DVec4` = 32 B, `DMat4` = 128 B).
+- `math_layout` covers the sizes (`F64Vec4` = 32 B, `F64Mat4` = 128 B).
 
 <a id="s6"></a>
 
