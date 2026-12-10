@@ -4903,6 +4903,14 @@ std::string CEmitter::primKeyOfCType(const std::string& ct)
     return ct;
 }
 
+// A resolved type as a diagnostic names it. `cType` gives the C spelling, which demangles for a class or an instance
+// (`Box<int32>`) but not for a scalar: "`int32_t` (for `T`) does not satisfy `Weighs<T>`" named a type no kama source
+// writes. A scalar is mapped back to its kama name first.
+std::string CEmitter::typeArgDisplay(SharedIdentifier type)
+{
+    return demangleForDisplay(primKeyOfCType(cType(type)));
+}
+
 // ---------------------------------------------------------------------------
 // Operators
 // ---------------------------------------------------------------------------
@@ -13930,6 +13938,27 @@ void CEmitter::registerDerives(ClassInfo& ci, SharedIdentifier selfNode, int lin
     }
 }
 
+// The field attribute no derive of `gen` reads, or "" when each one is read. `@field` (name, id, default) and
+// `@deprecated` are wire metadata, read only by the serialization derives; `@skip` is honored by every derive that walks
+// the fields. One rule for a type and for a leaf judged by its root: the two checks asked "any `@generate`?" of different
+// lists, so `@skip` under `Equatable` alone was refused, which SPEC promises, `@field` under `@generate(of)` was blamed
+// on a missing `@generate`, and `@field(name:)` under `Formattable` alone did nothing, silently.
+static std::string unreadFieldAttr(const ClassInfo& gen, bool field, bool deprecated, bool skip)
+{
+    const bool ser = gen.genSerialize || gen.genDeserialize;
+    if (field && !ser) return "field";
+    if (deprecated && !ser) return "deprecated";
+    if (skip && !ser && !gen.genFormat && !gen.genEquatable && !gen.genHashable && !gen.genComparable) return "skip";
+    return "";
+}
+static std::string unreadFieldAttrText(const std::string& attr)
+{
+    return "`@" + attr + "` is read only by " + (attr == "skip"
+        ? std::string("a derive that walks the fields (`@generate` of `Serializable`, `Deserializable`, `Formattable`, "
+                      "`Equatable`, `Hashable` or `Comparable`)")
+        : std::string("the serialization derives (`@generate(Serializable)` or `@generate(Deserializable)`)"));
+}
+
 void CEmitter::collectClasses(SharedCompilationUnit unit)
 {
     if (!unit || !unit->codeDeclarationList) return;
@@ -14235,13 +14264,12 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                     bool serGen = ci.genSerialize || ci.genDeserialize;
                     bool fMarked = false, fSkip = false, fDeprecated = false, fDefault = false; std::string fName;
                     std::string fLink;   // `@linkName("…")` — the C member a `type extern value` field binds
-                    bool fSerAttr = false;   // any attribute but `@linkName`, which is not serialization metadata
+                    bool fField = false;   // `@field` itself (`fMarked` is `@skip`'s too)
                     int64_t fId = -1; bool fIdSet = false;
                     if (fd->attributes)
                         for (auto& at : *fd->attributes) {
                             if (!at || !at->name) continue;
                             const std::string& an = *at->name;
-                            if (an != "linkName") fSerAttr = true;
                             // The field form of the attribute an `extern fn` and an `extern const` take: the
                             // kama name is what kama code writes, the string is the member the C reads. It is
                             // how a header field named with a kama keyword (`base`, `match`) is bound at all.
@@ -14259,7 +14287,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                             // all, and "read but never written" is a property of a field that IS on it.
                             else if (an == "deprecated") { fDeprecated = true; }
                             else if (an == "field") {
-                                fMarked = true;
+                                fMarked = true; fField = true;
                                 if (at->args)
                                     for (auto& a : *at->args) {
                                         const bool named = a && a->name && a->name->value && a->expression;
@@ -14319,9 +14347,10 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                     // A type that extends another is judged by its ROOT's derives, which walk its fields too (KR-408),
                     // once bases link: checkDerivedLeafFields.
                     const bool extends = !ci.baseName.empty();
-                    if (!extends && !serGen && !ci.genFormat && fSerAttr)
-                        unsupported("field attributes (`@field`/`@skip`/`@deprecated`) require `@generate(...)` "
-                                    "on the type", fd);
+                    const std::string unread = extends ? "" : unreadFieldAttr(ci, fField, fDeprecated, fSkip);
+                    if (!unread.empty())
+                        unsupported((unreadFieldAttrText(unread) + ", and `" + demangleForDisplay(ci.name)
+                                     + "` derives none of them").c_str(), fd);
                     // `@generate(Formattable)` honors `@skip` (omit a field from the dump) but does NOT require every
                     // field marked — a field dump needs no wire names, so marking would be pointless ceremony.
                     if (serGen && !fMarked)
@@ -14369,7 +14398,6 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                             fi.serDeprecated = fDeprecated;
                             fi.serDefault = fDefault;
                             fi.serMarked  = fMarked;
-                            fi.serAttr    = fSerAttr;
                             fi.cName      = fLink;
                             // One C member has one kama field: two bindings of `base` would write the same
                             // bytes under two names, and the second is a C "duplicate member" otherwise.
@@ -17767,7 +17795,8 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
             MethodInfo& mi = it->second;
             auto* d = mi.isOperator && mi.opDecl && mi.arity > 0 && mi.fromContract.empty()
                     ? mi.opDecl->operatorDeclarator.get() : nullptr;
-            if (d && refuseStringOperand(d, demangleForDisplay(mangled), line)) { ++it; continue; }
+            // A refused type argument's instance says nothing about its operators: they are the argument's consequence.
+            if (d && boundsOk && refuseStringOperand(d, demangleForDisplay(mangled), line)) { ++it; continue; }
             const std::string now = d ? operatorName(d->opToken, mi.arity, d->param1Type, mangled, d->param2Type) : "";
             if (now.empty() || now == it->first) { ++it; continue; }
             renamed.push_back({ now, std::move(mi) });
@@ -17776,7 +17805,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
         for (auto& rn : renamed) {
             if (ci.methods.count(rn.first)) {
                 auto* d = rn.second.opDecl->operatorDeclarator.get();
-                unsupported(("`" + demangleForDisplay(mangled) + "` has two `operator" + binaryOperator(d->opToken)
+                if (boundsOk) unsupported(("`" + demangleForDisplay(mangled) + "` has two `operator" + binaryOperator(d->opToken)
                              + "` for the same operand types once its type parameters are bound — one names a parameter, "
                                "and this instance makes it the other's type").c_str(), line);
                 continue;
@@ -17867,7 +17896,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
         for (auto& f : v.payload)
             if (f.type && isViewCType(cType(f.type))) {
                 if (closesWindowCType(cType(f.type)))
-                    unsupported(("`" + demangleForDisplay(cType(f.type)) + "` closes its window when it is dropped, so it "
+                    unsupported(("`" + typeArgDisplay(f.type) + "` closes its window when it is dropped, so it "
                                  "can't be an `enum` payload (`" + demangleForDisplay(ci.name) + "`) — it lives only as the "
                                  "alias of the `borrow` that minted it").c_str(), line);
                 _classes[mangled].isBorrow = true;
@@ -18032,9 +18061,14 @@ std::string CEmitter::whenGateReason(const std::string& inst, const std::string&
     if (mit == tt->second.methods.end() || mit->second.whenParams.empty()) return "";
     const MethodInfo& tm = mit->second;
     const std::vector<std::string>& params = _genericTypeParams[gi->second.templateKey];
+    // A bound as the gate writes it, arguments included (`Weighs<T>`): the resolved name dropped them.
+    auto boundText = [&](size_t c) {
+        return c < tm.whenBoundNodes.size() && tm.whenBoundNodes[c] ? spellTypeNode(tm.whenBoundNodes[c])
+                                                                    : demangleForDisplay(tm.whenBounds[c]);
+    };
     std::string cond;
     for (size_t i = 0; i < tm.whenParams.size(); ++i)
-        cond += (i ? ", " : "") + tm.whenParams[i] + ": " + demangleForDisplay(tm.whenBounds[i]);
+        cond += (i ? ", " : "") + tm.whenParams[i] + ": " + boundText(i);
     std::string why;
     for (size_t c = 0; c < tm.whenParams.size() && why.empty(); ++c)
         for (size_t i = 0; i < params.size() && i < gi->second.typeArgs.size(); ++i) {
@@ -18042,14 +18076,14 @@ std::string CEmitter::whenGateReason(const std::string& inst, const std::string&
             // whenConditionsHold treats a serde gate as unmet in a program that serializes nothing — say that,
             // rather than blame an argument that may well be Serializable.
             if (!_usesSerde && (preludeLeaf(tm.whenBounds[c]) == "Serializable" || preludeLeaf(tm.whenBounds[c]) == "Deserializable" || preludeLeaf(tm.whenBounds[c]) == "MergeDeserializable")) {
-                why = ", and this program uses no serialization, so a `" + tm.whenBounds[c] + "` gate is off";
+                why = ", and this program uses no serialization, so a `" + boundText(c) + "` gate is off";
                 break;
             }
             std::vector<std::string> wp{tm.whenParams[c]}, wb{tm.whenBounds[c]};
             std::vector<SharedIdentifier> wn{c < tm.whenBoundNodes.size() ? tm.whenBoundNodes[c] : SharedIdentifier()};
             if (!whenConditionsHold(wp, wb, wn, params, gi->second.typeArgs))
-                why = ", and `" + demangleForDisplay(cType(gi->second.typeArgs[i])) + "` (for `" + params[i]
-                    + "`) does not satisfy `" + demangleForDisplay(tm.whenBounds[c]) + "`";
+                why = ", and `" + typeArgDisplay(gi->second.typeArgs[i]) + "` (for `" + params[i]
+                    + "`) does not satisfy `" + boundText(c) + "`";
             break;
         }
     return " — it is declared `when [" + cond + "]`" + why;
@@ -18088,7 +18122,7 @@ std::string CEmitter::conformanceGateReason(const std::string& inst, const std::
             for (size_t i = 0; i < params.size() && i < gi->second.typeArgs.size(); ++i)
                 if (params[i] == wp[0])
                     out = " — `" + demangleForDisplay(inst) + "` implements it only `when [" + cond + "]`, and `"
-                        + demangleForDisplay(cType(gi->second.typeArgs[i])) + "` (for `" + wp[0]
+                        + typeArgDisplay(gi->second.typeArgs[i]) + "` (for `" + wp[0]
                         + "`) does not satisfy `" + kamaTypeText(b) + "`";
         }
         if (!out.empty()) break;
@@ -19651,7 +19685,7 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
                     if (n > 1)
                         for (auto& a : *b->genericArgs)
                             if (a && a->value && tps.count(*a->value))
-                                boundAmbiguity[*a->value] = "`" + demangleForDisplay(cType(concrete)) + "` (bound to `" + *sp
+                                boundAmbiguity[*a->value] = "`" + typeArgDisplay(concrete) + "` (bound to `" + *sp
                                     + "`) conforms to `" + *b->value + "` more than once — " + seen + " — so the bound does not decide it";
                     if (n != 1) continue;
                     const size_t before = bind.size();
@@ -19685,7 +19719,7 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
     // of those would make a second one, or one no window ends.
     for (auto& tp : *tmpl->typeParams)
         if (tp && bind.count(*tp) && closesWindowCType(cType(bind[*tp]))) {
-            unsupported(("`" + demangleForDisplay(cType(bind[*tp])) + "` closes its window when it is dropped, so it is no "
+            unsupported(("`" + typeArgDisplay(bind[*tp]) + "` closes its window when it is dropped, so it is no "
                          "type argument — `" + key + "` may copy, store or return its `" + *tp + "`. Hand it to a helper "
                          "that takes it `ref`/`const ref`").c_str(), line);
             return false;
@@ -25512,10 +25546,10 @@ void CEmitter::checkDerivedLeafFields()
         const std::string rootShown = demangleForDisplay(root->name), leafShown = demangleForDisplay(ci.name);
         for (auto& f : ci.fields) {
             const int ln = f.nameId ? f.nameId->line : ci.declLine();
-            if (!any && f.serAttr)
-                unsupported(("field attributes (`@field`/`@skip`/`@deprecated`) require `@generate(...)` on the type, "
-                             "and on a type that extends another, on its root: `" + rootShown + "` derives nothing that "
-                             "walks `" + leafShown + "`'s fields").c_str(), ln);
+            const std::string unread = unreadFieldAttr(*root, f.serMarked && !f.serSkip, f.serDeprecated, f.serSkip);
+            if (!unread.empty())
+                unsupported((unreadFieldAttrText(unread) + ", and on a type that extends another the derives are its "
+                             "root's: `" + rootShown + "` derives none of them for `" + leafShown + "`'s fields").c_str(), ln);
             else if (serGen && !f.serMarked)
                 unsupported(("every field of a `@generate`d type must be marked `@field` or `@skip` — `" + rootShown
                              + "` derives its serialization, and the derive writes `" + leafShown + "` whole, its "
@@ -26528,6 +26562,9 @@ void CEmitter::computeDestructible()
     // compiler-built `Intrinsic` types (collections/smart-ptrs/variants) own by their own machinery.
     for (auto& kv : _classes) {
         ClassInfo& ci = kv.second;
+        // An instance whose type argument a bound refused is only a shape (registerGenericTypeInst): what it would own is
+        // a consequence of the argument already refused, so `Box<string>` against `<T: Arithmetic<T>>` says nothing here.
+        if (_boundFailedInsts.count(kv.first)) continue;
         if (ci.kind == TypeKind::Value && !ci.valueWhenParams.empty() && (ci.destructible || ci.moveOnly)) {
             // A kind clause's value instance holds something that owns or moves whatever the arguments are — a field
             // the clause does not reach. The declaration is what is wrong, so the diagnostic is its line.
@@ -29902,7 +29939,10 @@ std::string CEmitter::missingContractMethod(const ClassInfo& ci, const std::stri
 // reached the message as "missing method `kama_op_add::int32`", or `kama_op_mul::kF_c::W` for a user type: no name
 // a reader wrote. It is `operator+(int32 rhs)`, and the forms of that operator the type does have follow it, since
 // a form for another operand type (`operator+(int64 rhs)`) is the likeliest reason the one asked for is missing.
-std::string CEmitter::missingMemberText(const ClassInfo& ci, const InterfaceMethod& m)
+// An operator member as its author wrote it, from the C key it is registered under (`kama_op_add`, or
+// `kama_op_add__int32` once a form is keyed by its operand type): `operator+`. "" for any other member. A
+// diagnostic and the query's symbols both name members, and neither may show a name no source wrote.
+std::string CEmitter::operatorSpelling(const std::string& key)
 {
     static const char* const ops[][2] = {
         { "kama_op_add", "+" },  { "kama_op_sub", "-" },  { "kama_op_mul", "*" },   { "kama_op_div", "/" },
@@ -29911,12 +29951,17 @@ std::string CEmitter::missingMemberText(const ClassInfo& ci, const InterfaceMeth
         { "kama_op_bor", "|" },  { "kama_op_bxor", "^" }, { "kama_op_shl", "<<" },  { "kama_op_shr", ">>" },
         { "kama_op_pos", "+" },  { "kama_op_neg", "-" },  { "kama_op_not", "!" },   { "kama_op_bnot", "~" },
         { "kama_op_inc", "++" }, { "kama_op_dec", "--" }, { "kama_op_index", "[]" } };
+    const std::string base = key.substr(0, key.find("__"));
+    for (auto& o : ops) if (base == o[0]) return "operator" + std::string(o[1]);
+    return "";
+}
+
+std::string CEmitter::missingMemberText(const ClassInfo& ci, const InterfaceMethod& m)
+{
     const std::string tail = " required by the contract";
     const std::string base = m.name.substr(0, m.name.find("__"));
-    const char* sym = nullptr;
-    for (auto& o : ops) if (base == o[0]) sym = o[1];
-    if (!sym) return "`" + m.name + "`" + tail;
-    const std::string op = "operator" + std::string(sym);
+    const std::string op = operatorSpelling(m.name);
+    if (op.empty()) return "`" + m.name + "`" + tail;
     std::string text = "`" + op + "(";
     for (size_t i = 0; m.params && i < m.params->size(); ++i) {
         const auto& p = (*m.params)[i];
@@ -30806,7 +30851,7 @@ bool CEmitter::checkBounds(const std::string& paramName, SharedIdentifier concre
                 const std::string gnote = why.empty() && dnote.empty() ? conformanceGateReason(cls, contract) : std::string();
                 const std::string shownCls = _genericTypeInsts.count(cls) ? demangleForDisplay(cls) : clsName;
                 unsupported(("type argument `" + shownCls + "` for type parameter `" + paramName
-                             + "` does not satisfy bound `" + (contract != tmplName ? spellTypeNode(b) : *b->value) + "`"
+                             + "` does not satisfy bound `" + spellTypeNode(b) + "`"
                              + (why.empty() ? "" : " — " + why) + dnote + gnote).c_str(), line);
             }
             ok = false;
@@ -43285,7 +43330,7 @@ void CEmitter::emitStruct(ClassInfo& ci)
         // ...except one that closes its window (KR-124): it lives only as the alias of the `borrow` that minted it,
         // which runs its destructor, and a holder would copy it where nothing runs the copy's.
         if (ci.isBorrow && f.type && closesWindowCType(cType(f.type)))
-            unsupported(("`" + demangleForDisplay(cType(f.type)) + "` closes its window when it is dropped, so it lives only "
+            unsupported(("`" + typeArgDisplay(f.type) + "` closes its window when it is dropped, so it lives only "
                          "as the alias of the `borrow` that minted it and can't be a field — the holder would copy it, "
                          "and nothing would run the copy's destructor").c_str(), f.type->line);
         indent(1);
@@ -43351,7 +43396,7 @@ void CEmitter::emitVariantStruct(ClassInfo& ci)
                     rejectStoredInterface(f.type, "an `enum` payload", f.type ? f.type->line : ci.declLine(),
                                           /*alsoView=*/!ci.isBorrow);
                     if (f.type && closesWindowCType(cType(f.type)))
-                        unsupported(("`" + demangleForDisplay(cType(f.type)) + "` closes its window when it is dropped, so "
+                        unsupported(("`" + typeArgDisplay(f.type) + "` closes its window when it is dropped, so "
                                      "it can't be an `enum` payload — it lives only as the alias of the `borrow` that "
                                      "minted it").c_str(), f.type->line);
                 }

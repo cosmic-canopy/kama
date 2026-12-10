@@ -330,6 +330,16 @@ expect --def  9:58 -- "captures.kama:8:10"   # the use in the body -> the declar
 expect --type 9:58 -- "local step"
 expect --refs 6:22 -- "captures.kama:9:65"   # a parameter captured the same way
 
+# An operator member is named as the source writes it: the index keyed it by its C name, `P.kama_op_mul__int32`.
+FIXTURE="$ROOT/tests/query/operators.kama"
+if [ ! -f "$FIXTURE" ]; then echo "check-query: missing $FIXTURE" >&2; exit 1; fi
+echo "check-query: an operator member's name"
+expect --symbols -- "7:4 method P.operator+"
+expect --symbols -- "8:4 method P.operator*"
+expect --symbols -- "9:4 method P.operator-"
+reject --symbols -- "kama_op_"
+expect --search operator -- "operators.kama:7:4 method P.operator+"
+
 # ---------------------------------------------------------------------------------------------------
 # M3.5 — WORKSPACE INDEXING (`--project`).
 #

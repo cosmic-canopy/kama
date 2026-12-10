@@ -1,0 +1,6 @@
+// A field attribute no derive of the type reads is refused naming the derives that would read it. `@generate(of)`
+// reads no field attribute, and the refusal said `@generate(...)` was missing, though it is right there.
+import { core::println };
+@generate(of)
+type value N { @field public int32 x; }
+fn uint8 main() { N a = N.of(x: 1); println(s: "${a.x}"); return 0; }

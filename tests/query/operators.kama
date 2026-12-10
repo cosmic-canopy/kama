@@ -1,0 +1,12 @@
+// An operator member is listed as the source writes it, `operator+`: the index keyed it by its C name, so an editor's
+// outline and a symbol search showed `method P.kama_op_add`. Positions are tied to tools/check-query.sh.
+
+type value P {
+    public int32 x;
+    public ctor of(int32 x) { this.x = x; }
+    public P operator+(P rhs) { return P.of(x: this.x + rhs.x); }
+    public P operator*(int32 k) { return P.of(x: this.x * k); }
+    public P operator-() { return P.of(x: 0 - this.x); }
+}
+
+fn uint8 main() { P a = P.of(x: 2) + P.of(x: 3); P b = -(a * 2); return cast<uint8>(0 - b.x); }

@@ -1,0 +1,6 @@
+// `@field(name: …)` names a field on the wire, and `Formattable` writes no wire: the attribute did nothing, silently,
+// and the dump still said `x`. It is refused, naming the derives that read it; `@skip` is what `Formattable` reads.
+import { core::println };
+@generate(Formattable, of)
+type value P { @field(name: "ex") public int32 x; }
+fn uint8 main() { P a = P.of(x: 1); println(s: "${a}"); return 0; }

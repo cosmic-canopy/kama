@@ -1,0 +1,10 @@
+// A type argument a bound refuses is reported once, at the use site. The instance it would have made is only a
+// shape, so nothing it would own or declare is judged: `Box<string>` also drew "`operator*` on `Box<string>` takes a
+// `string`" and "a `value` owns nothing, but `Box<string>` transitively owns a resource", both consequences of the
+// argument already refused. tests/xfail/DIAGNOSTIC_LINES holds the one position.
+type value Box<T: Arithmetic<T>> {
+    public T v;
+    public ctor make(T v) { this.v = v; return this; }
+    public Box<T> operator*(T s) { return Box::<T>.make(v: this.v * s); }
+}
+fn uint8 main() { Box<string> b = Box::<string>.make(v: "a"); return 0; }

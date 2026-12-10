@@ -1,0 +1,9 @@
+// A gated method's refusal names the argument and the bound as kama writes them. It said "`int32_t` (for `T`) does
+// not satisfy `Weighs`": the C type `cType` gives a scalar, and the bound without the arguments its gate wrote.
+type contract Weighs<T is This> for value, intrinsic { const fn T half(); }
+type value Box<T> {
+    public T v;
+    public ctor make(T v) { this.v = v; return this; }
+    public const fn T halfOf() when [T: Weighs<T>] { return this.v.half(); }
+}
+fn uint8 main() { Box<int32> b = Box::<int32>.make(v: 4); int32 h = b.halfOf(); return 0; }

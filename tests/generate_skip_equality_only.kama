@@ -1,0 +1,15 @@
+// `@skip` is honored by every derive that walks the fields (SPEC: `Equatable`/`Hashable`/`Comparable` honor it), so it
+// stands under any one of them alone. It was refused unless the type also derived serialization or formatting.
+@generate(Equatable, of)
+type value E { public int32 x; @skip public int32 cache; }
+@generate(Equatable, Hashable, of)
+type value H { public int32 x; @skip public int32 cache; }
+@generate(Equatable, Comparable, of)
+type value C { public int32 x; @skip public int32 cache; }
+fn uint8 main() {
+    int32 r = 0;
+    if (E.of(x: 1, cache: 5).equals(other: E.of(x: 1, cache: 9))) { r = r + 1; }
+    if (H.of(x: 1, cache: 5).hash() == H.of(x: 1, cache: 9).hash()) { r = r + 2; }
+    if (C.of(x: 1, cache: 5).compareTo(other: C.of(x: 1, cache: 9)) == Ordering::Equal) { r = r + 4; }
+    return cast<uint8>(r);   // 7
+}

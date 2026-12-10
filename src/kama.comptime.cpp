@@ -2179,7 +2179,7 @@ bool CEmitter::ctEvalConstInit(SharedExpression init, SharedIdentifier type, con
     // A constant's initializer is never emitted, so no run-time type check sees it: a value-type constant
     // must be given a value of its own type, and a scalar one a scalar (KR-93) — an enum with payloads its own
     // variant, and an `fnptr` a function.
-    const std::string declared = type ? demangleForDisplay(cType(type)) : std::string("?");
+    const std::string declared = type ? typeArgDisplay(type) : std::string("?");
     auto built = [&]() -> std::string {
         if (v.isStruct || v.isVariant) return "a `" + demangleForDisplay(v.structClass) + "`";
         if (v.isFnRef) return "a function";
@@ -2298,7 +2298,7 @@ bool CEmitter::evalLocalComptime(SharedIdentifier type, SharedExpression init, c
         CTValue shape;
         const bool shaped = ctValueProto(type, shape);
         if ((shaped && shape.isStruct) != v.isStruct || (shape.isStruct && v.structClass != shape.structClass))
-            return ctFail(("`" + name + "` is declared a `" + (type ? demangleForDisplay(cType(type)) : std::string("?"))
+            return ctFail(("`" + name + "` is declared a `" + (type ? typeArgDisplay(type) : std::string("?"))
                            + "`, and its initializer builds " + (v.isStruct ? "a `" + demangleForDisplay(v.structClass) + "`"
                                                                             : std::string("a number"))).c_str(), line);
         if (shaped) ctCoerce(shape, v);   // as evalDeferredConst

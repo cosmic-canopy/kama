@@ -640,6 +640,8 @@ extern_value_layout	-
 extern_value_nameless	extern_value_nameless.kama:6:18
 extern_value_plain_enum_field	extern_value_plain_enum_field.kama:6:0
 fiber_join_twice	fiber_join_twice.kama:8:19
+field_attr_format_only	field_attr_format_only.kama:5:34
+field_attr_generate_of	field_attr_generate_of.kama:5:22
 field_default_private_ungranted	field_default_private_ungranted.kama:9:29
 field_default_reads_ctor_param	field_default_reads_ctor_param.kama:5:21
 field_default_reads_field	field_default_reads_field.kama:6:21
@@ -766,6 +768,7 @@ generate_zero_kama_value	generate_zero_kama_value.kama:4:0
 generic_arith_unsat	generic_arith_unsat.kama:13:14
 generic_arity	generic_arity.kama:4:0 generic_arity.kama:4:34
 generic_bare_use	generic_bare_use.kama:4:18 generic_bare_use.kama:4:26
+generic_bound_refused_once	generic_bound_refused_once.kama:10:22
 generic_bound_unsat	generic_bound_unsat.kama:11:23
 generic_ctor_incomplete_field	generic_ctor_incomplete_field.kama:11:0
 generic_ctor_uninferable	generic_ctor_uninferable.kama:9:25 generic_ctor_uninferable.kama:9:36
@@ -2001,6 +2004,7 @@ wasm_file_watch	main.kama:5:9
 weak_needs_downgrade	weak_needs_downgrade.kama:12:36 weak_needs_downgrade.kama:15:4 weak_needs_downgrade.kama:17:4 weak_needs_downgrade.kama:18:14 weak_needs_downgrade.kama:19:10 weak_needs_downgrade.kama:21:4 weak_needs_downgrade.kama:23:4 weak_needs_downgrade.kama:25:4 weak_needs_downgrade.kama:9:74
 weak_no_deref	weak_no_deref.kama:23:11
 when_generic_contract_arg_mismatch	when_generic_contract_arg_mismatch.kama:12:11
+when_method_scalar_arg	when_method_scalar_arg.kama:9:68
 when_method_unmet	when_method_unmet.kama:17:11 when_method_unmet.kama:18:11
 when_multi_off	when_multi_off.kama:14:4
 when_on_adapter	when_on_adapter.kama:3:0

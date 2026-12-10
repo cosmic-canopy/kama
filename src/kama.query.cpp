@@ -758,8 +758,10 @@ void CEmitter::buildDefSites()
             ASTNode* mnode = mi.node ? (ASTNode*)mi.node : (ASTNode*)mi.opDecl;
             if (!mnode) continue;   // intrinsic / synthesized (serde, bag ctor) — no source site
             SharedIdentifier mname = mi.node ? mi.node->name : SharedIdentifier();
+            // An operator is keyed by its C name (`kama_op_add`), which no source writes: it is `operator+`.
+            const std::string op = mi.isOperator ? operatorSpelling(mkv.first) : std::string();
             addDefSite(mi.cName, mi.isCtor ? SymKind::Ctor : SymKind::Method, unit, mnode, mname,
-                       bare + "." + mkv.first, bare, bfile);
+                       bare + "." + (op.empty() ? mkv.first : op), bare, bfile);
             setExported(mi.cName, ownerExported, mi.visibility);
         }
         // Fields (M3.4). Only the DECLARING type gets an entry: a generic INSTANCE shares the template's

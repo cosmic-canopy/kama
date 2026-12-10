@@ -9092,25 +9092,6 @@ and a release build. The brief's measurements and its 11 decisions are in commit
 a key released elsewhere, a drag released outside, a touch drag, pointer lock taken, moved, given back and refused
 again) pass under `kama run`, and its separate driver retires. That is done in its repository; the row closes on it.
 
-<a id="s10-internal-names"></a>
-
-### Messages and query answers that name kama's internals or the wrong cause (KR-499)
-
-Found 2026-12-10 on `0.9.1111`, measuring a generic design for std's vectors (they shipped as separate generated types in `0.9.1112`).
-Each one sends a reader the wrong way:
-- **A C type name in a diagnostic.** Calling a member gated `when [T: Weighs<T>]` on a `Box<int32>` reports "`int32_t`
-  (for `T`) does not satisfy `Weighs`". The bound also prints without its arguments (`Weighs`, `std::math::Real`), where
-  the declaration says `Weighs<T>`.
-- **The wrong cause for `@field`.** `@generate(of) type value N { @field public int32 x; }` reports "field attributes
-  (`@field`/`@skip`/`@deprecated`) require `@generate(...)` on the type", though `@generate(of)` is there. What it means
-  is that `of` reads no field attributes; only the serialization and formatting derives do.
-- **Consequences after a refused type argument.** `Box<string>` against `<T: Arithmetic<T>>` gives the bound refusal,
-  then two errors about the instance it refused to make: `operator*` taking a `string`, and a `value` that "transitively
-  owns a resource".
-- **An operator named by its emitted name.** `kama query --symbols` and `--search` list `type value P`'s `operator+` as
-  `method P.kama_op_add`, so an editor's outline and an agent's search show a name the source never wrote. It is the
-  same on a non-generic type, so not new with generics.
-
 <a id="s10-ci-3840"></a>
 
 ### CI's Windows test step dies with exit 3840 (KR-485)

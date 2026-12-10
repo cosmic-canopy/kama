@@ -212,11 +212,9 @@ struct FieldInfo {
     // ADD, the counterpart of `@deprecated`). Every other field that is neither `Optional` nor `@deprecated`
     // must be present, or the derived `deserialize` returns `Err(MissingField)`.
     bool             serDefault = false;
-    // Whether the field carried a mark (`@field`/`@skip`) and any serialization attribute at all. Kept for a type
-    // that extends another, whose fields are judged by its ROOT's derives once bases link (checkDerivedLeafFields):
-    // its root may be collected after it.
+    // Whether the field carried a mark (`@field`/`@skip`). Kept for a type that extends another, whose fields are
+    // judged by its ROOT's derives once bases link (checkDerivedLeafFields): its root may be collected after it.
     bool             serMarked = false;
-    bool             serAttr = false;
 };
 
 // One case of a discriminated-union `enum` (tagged union). `name` is the variant, `payload`
@@ -3042,6 +3040,7 @@ private:
     void checkEnumInstanceConformances(ClassInfo& inst, const std::string& tmpl);
     std::string missingContractMethod(const ClassInfo& ci, const std::string& contract, const InterfaceMethod& m);
     std::string missingMemberText(const ClassInfo& ci, const InterfaceMethod& m);
+    static std::string operatorSpelling(const std::string& key);   // `kama_op_add__int32` -> `operator+`; "" otherwise
     void rejectPlainCrossing(const SharedIdentifier& t, const char* where, const std::string& fname,
                              bool isExternFn, int line);
     void rejectPlainCrossingC(const std::string& cty, const char* where, const std::string& fname,
@@ -5108,6 +5107,7 @@ private:
     // `cType` is not injective (`char` and `uint32` both emit `uint32_t`), and a conformance must be.
     std::string primKey(SharedIdentifier type);
     std::string primKeyOfCType(const std::string& ct);   // the same, recovered from a C type (`uint32_t` -> `uint32`)
+    std::string typeArgDisplay(SharedIdentifier type);   // a resolved type as a diagnostic names it: `int32`, `Box<int32>`
     static bool isScalarPrimKey(const std::string& k);   // true iff `k` names a scalar primitive, not a C type
     std::string cFunctionName(const std::string& kamaName);   // main -> kama_main
     std::string mangledFunctionName(FunctionDeclarationNode* fn, bool& isEntryPoint);

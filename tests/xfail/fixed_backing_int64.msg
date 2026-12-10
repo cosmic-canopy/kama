@@ -1,1 +1,1 @@
-does not satisfy bound `FixedBacking`
+does not satisfy bound `FixedBacking<B>`
