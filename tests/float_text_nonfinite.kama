@@ -1,0 +1,62 @@
+// A NaN, an infinity and a zero are spelled by kama, the same on every platform: `nan` for every NaN, whatever its
+// sign bit or payload (x86 makes 0/0 negative, ARM positive, so a printed sign would differ by machine, which is why
+// Rust, Go and Python print none), `inf` and `-inf`, `0` and `-0`. The C library spelled them before: `-nan(ind)` on
+// Windows and `-nan` on Linux for the same program, and kama's own `parse` refused Windows' text. A precision
+// (`${x:.2}`) writes the same words, pads them with spaces (a `0` flag has no digits to pad), and gives `+inf` under
+// `+`; a NaN takes no sign there either. Every word reads back through `parse`.
+import { core::println, std::fmt::ParseError, std::fmt::Parseable };
+
+fn int32 check(string got, string want, int32 bit) {
+    if (got == want) { return 0; }
+    println(s: "got [".concat(other: got).concat(other: "], want [").concat(other: want).concat(other: "]"));
+    return bit;
+}
+fn float64 quot(float64 a, float64 b) { return a / b; }
+// 1 if the text reads back as a NaN, 2 as +inf, 3 as -inf, 0 otherwise.
+fn int32 readBack(string s) {
+    Result<float64, ParseError> r = Parseable::<float64>.parse(text: s);
+    return match (r) {
+        case Ok(value: v): v != v ? 1 : (v > 1.0e308 ? 2 : (v < -1.0e308 ? 3 : 0));
+        case Err(error: e): 0;
+    };
+}
+
+fn uint8 main() {
+    float64 qnan = bitcast<float64>(0x7ff8000000000000ui64);
+    float64 negNan = bitcast<float64>(0xfff8000000000000ui64);       // what x86's 0/0 makes
+    float64 payload = bitcast<float64>(0x7ff0000000000001ui64);      // signalling, with a payload
+    float64 runtime = quot(a: 0.0, b: 0.0);
+    float64 inf = bitcast<float64>(0x7ff0000000000000ui64);
+    float64 ninf = bitcast<float64>(0xfff0000000000000ui64);
+    float64 zero = 0.0;
+    float64 nzero = bitcast<float64>(0x8000000000000000ui64);
+    float32 qnan32 = bitcast<float32>(0xffc00000ui32);
+    float32 inf32 = bitcast<float32>(0x7f800000ui32);
+    float32 ninf32 = bitcast<float32>(0xff800000ui32);
+    float32 nzero32 = bitcast<float32>(0x80000000ui32);
+    int32 bad = 0;
+
+    // Shortest form, float64 and float32.
+    bad = bad | check(got: "${qnan}", want: "nan", bit: 1);
+    bad = bad | check(got: "${negNan}", want: "nan", bit: 1);
+    bad = bad | check(got: "${payload}", want: "nan", bit: 1);
+    bad = bad | check(got: "${runtime}", want: "nan", bit: 1);
+    bad = bad | check(got: "${inf} ${ninf}", want: "inf -inf", bit: 2);
+    bad = bad | check(got: "${zero} ${nzero}", want: "0 -0", bit: 4);
+    bad = bad | check(got: "${qnan32} ${inf32} ${ninf32} ${nzero32}", want: "nan inf -inf -0", bit: 8);
+
+    // A precision: the same words, space-padded, `+` only on an infinity.
+    bad = bad | check(got: "${negNan:.2}", want: "nan", bit: 16);
+    bad = bad | check(got: "${inf:8.2}", want: "     inf", bit: 32);
+    bad = bad | check(got: "${ninf:-8.1}!", want: "-inf    !", bit: 32);
+    bad = bad | check(got: "${inf:+.1}", want: "+inf", bit: 64);
+    bad = bad | check(got: "${negNan:+08.2}", want: "     nan", bit: 64);
+    bad = bad | check(got: "${ninf:08.2}", want: "    -inf", bit: 64);
+    bad = bad | check(got: "${qnan32:.3} ${ninf32:.1}", want: "nan -inf", bit: 16);
+
+    // Every word reads back.
+    if (readBack(s: "${negNan}") != 1) { bad = bad | 128; }
+    if (readBack(s: "${inf}") != 2) { bad = bad | 128; }
+    if (readBack(s: "${ninf}") != 3) { bad = bad | 128; }
+    return cast<uint8>(bad);
+}

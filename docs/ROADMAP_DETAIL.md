@@ -638,17 +638,6 @@ moves the buffer, and `unsafe from_utf8_unchecked`; Go's `string(b)` copies and 
 mechanism inside it since `0.9.779` (a `StringWriter`'s consuming `finish` adopts its buffer); this row is the public
 surface: a moving constructor that validates and hands the bytes back in its error, and an `unsafe` one that does not.
 
-<a id="s1-nan-text"></a>
-
-#### A NaN prints as the C library spells it, which differs by OS and does not parse back (KR-500)
-
-Found 2026-12-10, on `0.9.1111` (Windows) and `0.9.1104` (Linux, WSL). The same program prints
-`nan[${nan}] inf[${inf}]` as `nan[-nan(ind)] inf[inf]` on Windows (UCRT) and `nan[-nan] inf[inf]` on Linux (glibc).
-`kama__fmt_float_shortest` (`include/kama_runtime.h`) finds every other value's shortest digits itself, but hands NaN, ±inf and ±0 to
-`snprintf("%g")`, so the C library picks their text. Windows' text is not one kama's own `parse` reads back:
-`kama__float_spelling` (`include/kama_fmt.h`) takes `nan` and refuses a NaN payload (`nan(12)`). The parser was made
-platform-independent for this reason (its comment names UCRT's and glibc's differing NaN bits); the writer was not.
-
 <a id="s1-half-built"></a>
 
 #### A recovered panic abandons a value half-built, or built and not yet stored (KR-496)

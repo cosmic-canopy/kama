@@ -199,7 +199,10 @@ value materializes in **one** allocation — no O(n²) concat. `Formatter` has `
 (`int8`..`uint64`, `float32/64`, `bool`, `string`) conforms. A float renders as the **shortest decimal that reads <!-- test: float_shortest_roundtrip -->
 back as the same value**, the digits Rust, Go, Python, JavaScript and PostgreSQL print: `0.1`,
 `0.30000000000000004`, and `0.3` for the float32 `0.3f32`. The style is `%g`'s, scientific when the exponent is
-below -4 or at least 15 (6 for a float32), as PostgreSQL writes float8 and float4. **`"${x}"` is the one way to render a value** —
+below -4 or at least 15 (6 for a float32), as PostgreSQL writes float8 and float4. Every NaN prints `nan`, whatever <!-- test: float_text_nonfinite -->
+its sign bit or payload (the hardware picks a NaN's sign, so Rust, Go and Python print none), the infinities `inf` and
+`-inf`, and zero `0` or `-0`, the same on every platform, and each reads back through `parse`; a precision (`${x:.2}`)
+pads the same words with spaces and puts `+` only on an infinity. **`"${x}"` is the one way to render a value** —
 it lowers to exactly this build, so there is no free wrapper beside it. `Formattable` is **infallible** (`void`,
 no `Result`) — an in-memory write can't fail, unlike `serialize` over an I/O sink.
 

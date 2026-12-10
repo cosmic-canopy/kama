@@ -1786,9 +1786,9 @@ static inline kama_string kama_string_adopt(uint8_t* data, ptrdiff_t len, ptrdif
 // The formatting primitives behind `std::fmt` AND the prelude `Display`/`Formatter`. They live HERE (not
 // in the opt-in kama_fmt.h) because the prelude — which is emitted into EVERY program and is NOT tree-shaken
 // — binds them via `extern fn`, exactly like `kama_string_from_raw` above. Integer formatting is a pure
-// digit loop (no libc). Float formatting delegates to `snprintf` at round-trip precision (`%.17g`/`%.9g`);
-// `snprintf` is declared at BLOCK scope (the same pattern as `malloc`/`memcpy` at the top of this header),
-// so this stays `<stdio.h>`-free and the freestanding property holds — a program links `snprintf` from libc
+// digit loop (no libc). Float formatting finds the shortest digits that read back (kama__fmt_float_shortest) with
+// `snprintf`'s help, and spells NaN, the infinities and zero itself (kama__fmt_float_word); `snprintf` is declared
+// at BLOCK scope (the same pattern as `malloc`/`memcpy` at the top of this header), so this stays `<stdio.h>`-free and the freestanding property holds — a program links `snprintf` from libc
 // only if it actually formats a float. Every result is a fresh heap-owned `kama_string`.
 //
 // ⚠️ STDIO — on a HOSTED target that changed at 0.9.524: a block-scope declaration of a libc function is only as
@@ -1909,6 +1909,23 @@ static inline int kama__fmt_float_try(char* out, int cap, double v, int f32, int
     return 0;
 }
 
+// NaN, the infinities and zero, spelled by kama: the C libraries disagree (UCRT writes a NaN `-nan(ind)` or `nan(snan)`,
+// glibc `-nan`), and kama's `parse` reads neither payload form back. `nan` for EVERY NaN, whatever its sign bit or
+// payload: a NaN's sign is the hardware's choice (x86 makes 0/0 negative, ARM positive), so a printed one would differ
+// by machine, which is why Rust, Go and Python print none. `inf`/`-inf` (`+inf` under `plus`), and `0`/`-0`. Written to
+// `out` NUL-terminated as snprintf would, returning the word's length; 0 for any other value.
+static inline int kama__fmt_float_word(char* out, int cap, double v, int plus) {
+    const char* w;
+    if (v != v) w = "nan";
+    else if (v - v != 0.0) w = v < 0.0 ? "-inf" : (plus ? "+inf" : "inf");
+    else if (v == 0.0) { uint64_t b; __builtin_memcpy(&b, &v, sizeof b); w = (b >> 63) ? "-0" : "0"; }
+    else return 0;
+    int n = 0;
+    for (; w[n]; ++n) if (n + 1 < cap) out[n] = w[n];
+    if (cap > 0) out[n < cap ? n : cap - 1] = '\0';
+    return n;
+}
+
 // The SHORTEST decimal that reads back as `v` — the fewest significant digits, and among decimals that short the
 // nearest (ties to even, as printf rounds) — in printf's `%g` style (`0.1`, `1e+16`, `nan`, `-inf`), written to
 // `out`; returns its length. Rust, Go, JavaScript, Python and PostgreSQL all print this; `%.17g` printed `0.1` as
@@ -1920,10 +1937,11 @@ static inline int kama__fmt_float_try(char* out, int cap, double v, int f32, int
 // subnormal has fewer bits and a wider interval, and can need as little as one digit (`5e-324`), so it searches
 // from 1. Scientific when the exponent is below -4 or at least D — `%.15g`'s rule, and PostgreSQL's for float8
 // (FLT_DIG's for float4). Checked against Python's `repr` for float64 and an exact rational reference for float32.
+// NaN, the infinities and zero are kama__fmt_float_word's, never the C library's.
 static inline int kama__fmt_float_shortest(char* out, int cap, double v, int f32) {
     KAMA__STDIO_DECLS
     const int P = f32 ? 9 : 17, D = f32 ? 6 : 15;
-    if (v != v || v - v != 0.0 || v == 0.0) return snprintf(out, (size_t)cap, "%g", v);   // nan, ±inf, ±0
+    if (v != v || v - v != 0.0 || v == 0.0) return kama__fmt_float_word(out, cap, v, 0);
     int normal, lopsided;
     if (f32) {
         const float fv = (float)v; uint32_t b; kama_copy(&b, &fv, sizeof b);
@@ -2002,15 +2020,27 @@ static inline int kama_fmt_flagchars(char* f, int32_t flags, int allowPlus) {
 // Fixed-precision float -> fresh heap-owned kama_string (the `${x:.N}` / `${x:W.N}` interpolation specifiers,
 // with optional `+`/`-`/`0` flags). `prec` is clamped to [0,64] and `width` to [0,256]. `snprintf` is declared
 // at block scope so this stays `<stdio.h>`-free (the same pattern as kama_fmt_f64). Buffer covers width 256.
+// NaN and the infinities are kama__fmt_float_word's, space-padded to `width` (a `0` flag has no digits to pad, so it
+// is ignored there, as C and Rust ignore it), with `+` only on an infinity.
 static inline kama_string kama_fmt_f64_prec(double v, int32_t prec, int32_t width, int32_t flags) {
     KAMA__STDIO_DECLS
     if (prec < 0) prec = 0; if (prec > 64) prec = 64;
     if (width < 0) width = 0; if (width > 256) width = 256;
+    char buf[512];
+    int n = 0;
+    if (v != v || v - v != 0.0) {
+        char w[8];
+        int wn = kama__fmt_float_word(w, (int)sizeof w, v, (flags & KAMA_FMT_PLUS) != 0);
+        int pad = (int)width > wn ? (int)width - wn : 0;
+        for (; !(flags & KAMA_FMT_LEFT) && n < pad; ++n) buf[n] = ' ';
+        for (int i = 0; i < wn; ++i) buf[n++] = w[i];
+        for (; (flags & KAMA_FMT_LEFT) && pad > 0; --pad) buf[n++] = ' ';
+        return kama_string_from_raw((const uint8_t*)buf, 0, (int32_t)n);
+    }
     char fmt[12]; int fi = 0; fmt[fi++] = '%';
     fi += kama_fmt_flagchars(fmt + fi, flags, 1);
     fmt[fi++] = '*'; fmt[fi++] = '.'; fmt[fi++] = '*'; fmt[fi++] = 'f'; fmt[fi] = '\0';
-    char buf[512];
-    int n = snprintf(buf, sizeof buf, fmt, (int)width, (int)prec, v);
+    n = snprintf(buf, sizeof buf, fmt, (int)width, (int)prec, v);
     if (n < 0) n = 0;
     if (n > (int)sizeof buf - 1) n = (int)sizeof buf - 1;
     return kama_string_from_raw((const uint8_t*)buf, 0, (int32_t)n);
