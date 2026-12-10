@@ -1118,6 +1118,37 @@ next session builds it, std's contracts first, then the probe's refusal, the low
 **Size:** M. A prelude contract and its adapter, the probe's refusal in place of `opaqueScalarUnknown`'s silence, the
 instance's lowering through the member, `Fixed`'s conformance, the migrations, SPEC.
 
+<a id="s2-this-type-arg"></a>
+
+### `This` as a type argument in a type's own member (KR-505)
+
+Found 2026-12-10 while fixing the same form in an adapter over primitives (`0.9.1119`). On a user type it is refused:
+
+```kama
+type value Money {
+    public int64 cents;
+    public ctor of(int64 cents) { this.cents = cents; }
+    public fn Optional<This> half() { … }                  // "`This` (the self-type) is only valid inside a `type` or `contract`"
+}
+Optional<Money> h = m.half();                              // "a local expects an `Optional<Money>`, so it cannot be given an `Optional<This>`"
+```
+
+A static member of a generic type (`public static fn Optional<This> maybe(T v, bool ok)` in `Box<T>`) fails the same
+way. A bare `This` as a parameter or result works, and so does the type spelled out, `Optional<Money>` or
+`Optional<Box<T>#(N)>`, which is the workaround std writes today (`JsonNumber.parse` answers `Optional<JsonNumber>`).
+A contract's own signatures take `Optional<T>` under `T is This`, so a conformance is not blocked, only the shorter
+spelling.
+
+**Where it goes wrong.** The registration sweep (the class-member and enum-member scans in `kama.cemit.cpp`) types each
+member's signature with `This` unbound, so `This` reaches `cType` only as a type argument, where nothing resolves it.
+Binding it there (`_typeSubst`, as `implSigOf` and `applyBuiltinAdapterTarget` do for an adapter) only moves the error
+to the return: the function's destination type (`_currentReturnCType`) is computed under `_thisType` alone, and several
+sites special-case only a bare `This`. The fix binds `This` in `_typeSubst` across every member pass, which meets
+`substSig()`'s own substitution of a generic type's parameters; that interaction is the work. Rust (`Option<Self>`),
+Swift (`Self?`) and C# (a generic's own name) all accept the form.
+
+**Size:** M?. A defect, not a feature: the language admits `This` in a member signature and refuses it in one position.
+
 <a id="s2-probe-inner-calls"></a>
 
 ### The as-written probe solves a generic call inside a generic body (KR-286)
