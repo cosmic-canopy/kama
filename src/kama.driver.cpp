@@ -12105,6 +12105,7 @@ int cmdPublish(const std::string& base, const std::string& registryArg, const st
 // `results` is deliberately NOT seeded here: members keep insertion order, so seeding it would push every
 // mode-specific key (`query`, `context`, `ok`) after the payload. Each arm sets it last. A mode that
 // forgot would emit no `results` at all, which is why check-query.sh asserts the key on every one.
+// A query's answer also carries `imports`, set ahead of `results` once the arm is done (setImports, KR-491).
 Json jsonEnvelope(const char* mode, const std::string& file)
 {
     Json j = Json::object();
@@ -12230,6 +12231,59 @@ Json jsonDiagnostic(const Diagnostic& d)
     if (!d.subject.empty()) j.set("subject", d.subject);
     j.set("message", d.message);
     return j;
+}
+
+// KR-491: a `path` names a declaration by its package's identity (`@probe/lib::geo::Point`), unique across the graph,
+// and no source spells that: a package's files import each package by a name of their own, its key in their manifest
+// (`plib` for `"plib": { "package": "@probe/lib" }`), a scoped one's last segment when not renamed. A rename belongs to
+// one manifest, so the answer carries the rule as data per package, the way `cargo metadata`'s `resolve.nodes[].deps`
+// sets each dependency's `name` beside its `pkg`: for the queried file's package and every package a result's paths
+// name, each identity that package can import mapped to the name it imports it by. An identity missing from a
+// package's map cannot be imported there. `std` is in every map: every package imports it as `std`.
+//
+// `graph` maps each package of the analysis to its directory. The keys read are the ones spelled by
+// CEmitter::typePathText, and `package` and `module`; a path like `Equatable<std::time::Duration>` names every
+// package its segments do, so each identifier run counts by its first `::` segment.
+static void namedPackages(const Json& j, bool spelled, const std::map<std::string, std::string>& graph,
+                          std::set<std::string>& out)
+{
+    if (j.type == Json::Str && spelled) {
+        auto pathChar = [](char c) {
+            return isalnum((unsigned char)c) || c == '_' || c == ':' || c == '@' || c == '/' || c == '-' || c == '.';
+        };
+        for (size_t i = 0; i < j.s.size();) {
+            if (!pathChar(j.s[i])) { ++i; continue; }
+            size_t e = i;
+            while (e < j.s.size() && pathChar(j.s[e])) ++e;
+            const std::string run = j.s.substr(i, e - i);
+            const std::string head = run.substr(0, run.find("::"));
+            if (graph.count(head)) out.insert(head);
+            i = e;
+        }
+    }
+    for (const auto& v : j.arr) namedPackages(v, spelled, graph, out);
+    for (const auto& kv : j.obj) {
+        static const std::set<std::string> keys = { "path", "returnsPath", "bounds", "default", "package", "module" };
+        namedPackages(kv.second, spelled || keys.count(kv.first), graph, out);
+    }
+}
+
+static void setImports(Json& answer, const std::string& queriedPackage, const std::map<std::string, std::string>& graph)
+{
+    std::set<std::string> named;
+    if (graph.count(queriedPackage)) named.insert(queriedPackage);
+    namedPackages(answer, false, graph, named);
+    Json all = Json::object();
+    for (const auto& id : named) {
+        std::map<std::string, std::string> byIdentity = { { "std", "std" } };
+        for (const auto& kv : manifestModulesCached(graph.at(id) + "/kama.json").imports) byIdentity[kv.second] = kv.first;
+        Json m = Json::object();
+        for (const auto& kv : byIdentity) m.set(kv.first, kv.second);
+        all.set(id, m);
+    }
+    // Ahead of `results`, which each arm sets last so the payload reads after what describes it.
+    auto at = std::find_if(answer.obj.begin(), answer.obj.end(), [](const auto& kv) { return kv.first == "results"; });
+    answer.obj.insert(at, std::make_pair(std::string("imports"), all));
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -18892,6 +18946,16 @@ static int kamaMain(int argc, char** argv)
             return Json::object();   // unreachable: every QMode is handled above
         };
 
+        // Every package of the analysis by identity, for each answer's `imports` (KR-491).
+        std::map<std::string, std::string> graph;
+        if (jsonOut)
+            for (const auto& u : units)
+                if (u && u->name) {
+                    const std::string dir = importingPackageDir(*u->name);
+                    if (!dir.empty() && !packageIdentityOf(dir).empty()) graph.emplace(packageIdentityOf(dir), dir);
+                }
+        const ModuleId queried = moduleIdForFile(absolutePath(queryUri));
+
         Json batch = Json::array();
         for (const auto& q : questions) {
             // The delimiter earns its place only in a batch: it is what makes "no definition" attributable
@@ -18899,6 +18963,7 @@ static int kamaMain(int argc, char** argv)
             if (!jsonOut && multi) printf("## %s\n", qSpell(q).c_str());
             Json a = answerOne(q);
             if (jsonOut) {
+                setImports(a, queried.inProject ? queried.project : std::string(), graph);
                 if (!multi) return jsonPrint(a);   // byte-identical to the single-question envelope
                 batch.push(a);
             }

@@ -720,6 +720,8 @@ if (cd "$dep/app" && "$KAMA" pkg install kama.json >/dev/null 2>&1); then
     expect --project --search Point --deps --json -- '"package":"geo","module":"geo"'
     expect --project --search Duration --deps -- "/lib/std/time/time.kama"
     expect --project --search Duration --deps --json -- '"package":"std","module":"std::time"'
+    # KR-491: the name each package imports each package by, for the queried package and every package a result names.
+    expect --project --search Point --deps --json -- '"app":{"app":"app","geo":"geo","std":"std"},"geo":{"geo":"geo","std":"std"}'
     # Asked AT the dependency's file, in the consumer's scope (KR-481). Its unit is named through the deps view, which
     # the query's realpath of the asked file resolved away, so every question there answered nothing: the contract's
     # declaration had "no implementations" while the consumer's `Square` implements it. Asked from `app`'s manifest
@@ -759,6 +761,88 @@ if (cd "$dep/app" && "$KAMA" pkg install kama.json >/dev/null 2>&1); then
     fi
 else
     echo "  FAIL: kama pkg install of a path dependency failed, so the installed-dependency checks cannot run" >&2; fail=1
+fi
+
+# KR-491 — a scoped dependency's declarations. A `path` is the identity (`@probe/lib::Thing`), unique across the graph,
+# which no `import` spells; `imports` gives the name each package's files import each package by. `app` takes
+# `@probe/lib` as `lib`, `app2` keys it `plib`, and `app3` depends on `mid` alone, so `@probe/lib`, which `mid`'s
+# `through` names, is missing from `app3`'s entry: a dependency's dependency is not the program's.
+sco="$tmp/scoped"
+mkdir -p "$sco/lib/src/geo" "$sco/mid/src" "$sco/app/src" "$sco/app2/src" "$sco/app3/src"
+cat > "$sco/kama_workspace.json" <<'JSON'
+{ "projects": { "lib": { "optional": false }, "mid": { "optional": false }, "app": { "optional": false },
+                "app2": { "optional": false }, "app3": { "optional": false } } }
+JSON
+cat > "$sco/lib/kama.json" <<'JSON'
+{ "name": "@probe/lib", "version": "0.1.0", "kind": "library",
+  "modules": { ".": { "visibility": "public" }, "geo": { "visibility": "public" } } }
+JSON
+cat > "$sco/lib/src/lib.kama" <<'KAMA'
+export { Thing, Shape };
+type value Thing { public int32 n = 1; public ctor make() { } }
+type contract Shape for value { fn int32 area(); }
+KAMA
+cat > "$sco/lib/src/geo/geo.kama" <<'KAMA'
+export { Point };
+type value Point { public int32 x = 0; public ctor make() { } }
+KAMA
+cat > "$sco/mid/kama.json" <<'JSON'
+{ "name": "mid", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } },
+  "dependencies": { "@probe/lib": { "path": "../lib" } } }
+JSON
+cat > "$sco/mid/src/mid.kama" <<'KAMA'
+import { lib::Thing };
+export { through };
+fn int32 through(const ref Thing t) { return t.n; }
+KAMA
+cat > "$sco/app/kama.json" <<'JSON'
+{ "name": "app", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama", "modules": { ".": { "visibility": "internal" } },
+  "dependencies": { "@probe/lib": { "path": "../lib" }, "mid": { "path": "../mid" } } }
+JSON
+cat > "$sco/app/src/app.kama" <<'KAMA'
+import { lib::Thing, lib::Shape, lib::geo::Point, mid::through };
+fn int32 counted(const ref Thing thing) { return thing.n; }
+fn Point placed() { return Point.make(); }
+fn int32 bounded<T: Shape>(const ref T t) { return t.area(); }
+fn uint8 main() { Thing t = Thing.make(); return cast<uint8>(through(t: t) + counted(thing: t)); }
+KAMA
+cat > "$sco/app2/kama.json" <<'JSON'
+{ "name": "app2", "version": "0.1.0", "kind": "executable", "entry": "src/app2.kama", "modules": { ".": { "visibility": "internal" } },
+  "dependencies": { "plib": { "package": "@probe/lib", "path": "../lib" } } }
+JSON
+cat > "$sco/app2/src/app2.kama" <<'KAMA'
+import { plib::Thing };
+fn int32 counted(const ref Thing thing) { return thing.n; }
+fn uint8 main() { return cast<uint8>(counted(thing: Thing.make())); }
+KAMA
+cat > "$sco/app3/kama.json" <<'JSON'
+{ "name": "app3", "version": "0.1.0", "kind": "executable", "entry": "src/app3.kama", "modules": { ".": { "visibility": "internal" } },
+  "dependencies": { "mid": { "path": "../mid" } } }
+JSON
+cat > "$sco/app3/src/app3.kama" <<'KAMA'
+import { mid::through };
+fn uint8 main() { return 0; }
+KAMA
+if (cd "$sco/app" && "$KAMA" pkg install kama.json >/dev/null 2>&1) && (cd "$sco/app2" && "$KAMA" pkg install kama.json >/dev/null 2>&1) \
+   && (cd "$sco/app3" && "$KAMA" pkg install kama.json >/dev/null 2>&1); then
+    echo "check-query: KR-491 a scoped dependency's paths and each package's import names"
+    FIXTURE="$sco/app/src/app.kama"
+    expect --project --search counted --json -- '"path":"@probe/lib::Thing"'
+    expect --project --search placed --json -- '"returnsPath":"@probe/lib::geo::Point"'
+    expect --project --search bounded --json -- '"bounds":["@probe/lib::Shape"]'
+    # The workspace widens --project, so `app2`'s own `counted` is a result too, and its entry joins the map.
+    expect --project --search counted --json -- '"imports":{"@probe/lib":{"@probe/lib":"lib","std":"std"},'
+    expect --project --search counted --json -- '"app":{"@probe/lib":"lib","app":"app","mid":"mid","std":"std"}'
+    expect --project --search through --deps --json -- '"mid":{"@probe/lib":"lib","mid":"mid","std":"std"}'
+    expect --project --search through --deps --json -- '"package":"mid","module":"mid"'
+    FIXTURE="$sco/app2/src/app2.kama"
+    expect --project --search counted --json -- '"path":"@probe/lib::Thing"'
+    expect --project --search counted --json -- '"app2":{"@probe/lib":"plib","app2":"app2","std":"std"}'
+    FIXTURE="$sco/app3/src/app3.kama"
+    expect --project --search through --deps --json -- '"path":"@probe/lib::Thing"'
+    expect --project --search through --deps --json -- '"app3":{"app3":"app3","mid":"mid","std":"std"}'
+else
+    echo "  FAIL: kama pkg install of the scoped path dependencies failed, so the KR-491 checks cannot run" >&2; fail=1
 fi
 
 # ---------------------------------------------------------------------------------------------------

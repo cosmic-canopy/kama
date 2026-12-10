@@ -151,7 +151,9 @@ callee: a contract taken that way is a borrow of the caller's object, and `const
 it (`"mode":"value","const":true`). Each type comes twice: `type` as the source spells it
 (`Duration`) and `path` as the declaration it resolved to (`std::time::Duration`, or a module's own
 `app::geo::Duration`), type arguments included (`std::collections::DynamicArray<app::geo::Spin>`); a return's is
-`returnsPath`. A primitive and a type parameter keep their spelling. Every symbol carries `exported`: whether its
+`returnsPath`. A primitive and a type parameter keep their spelling. A `path` begins with the package's identity, its
+full `name` (`@probe/lib::geo::Point`), which is unique across the graph and which no `import` spells: the answer's
+`imports` (under `--json`, below) gives the name each package imports it by. Every symbol carries `exported`: whether its
 module's `export` list names it, or, for a member, its type and the member's own visibility. A constructor the type
 elected reads as written, `default ctor make()`, which is the one `T.default()` runs.
 
@@ -228,13 +230,23 @@ per-mode parser. `schema` is a version you can pin.
 
 ```console
 $ kama query kama.json src/app.kama --search Widget --json
-{"schema":3,"mode":"search","file":"/abs/src/app.kama","query":"Widget","results":[
+{"schema":3,"mode":"search","file":"/abs/src/app.kama","query":"Widget",
+ "imports":{"app":{"app":"app","std":"std"}},"results":[
   {"line":12,"column":11,"uri":"/abs/src/widget.kama","kind":"value","name":"Widget","exported":true,
    "signature":"type value Widget","implements":[],"package":"app","module":"app"}]}
 ```
 
-A new field is added without bumping `schema`. `exported`, `path` and `returnsPath` arrived that way in `0.9.897`, and
-a `--search` result's `package` and `module` in `0.9.1032`. A field whose meaning changes bumps it. `schema` 2
+`imports` is how code is written from a `path`. It has an entry for the queried file's package and for every package
+the results' paths, `package` and `module` name. Each entry maps every package that package's files can import to
+the name they import it by. That name is the key in its manifest's `dependencies`, which for a scoped package not
+renamed is its last segment. A package imports itself by its own last segment, and imports `std` as `std`. To write
+an `import` in a package, replace the identity at the head of a `path` with that package's name for it. A program that
+keys `@probe/lib` as `plib` reads `"app2":{"@probe/lib":"plib","app2":"app2","std":"std"}`, so
+`@probe/lib::geo::Point` is written `plib::geo::Point` there. An identity missing from a package's entry cannot be
+imported there: a dependency's dependency is not the program's. A diagnostic names a type by its identity too.
+
+A new field is added without bumping `schema`. `exported`, `path` and `returnsPath` arrived that way in `0.9.897`,
+a `--search` result's `package` and `module` in `0.9.1032`, and `imports` in `0.9.1109`. A field whose meaning changes bumps it. `schema` 2
 (`0.9.1086`) is that kind of change: a generic's `kind` became what it is, so `generic-type` and `generic-fn` are
 retired, and a `view` and an adapter block stopped reading as `value` and `class`. The same version added
 `typeParams`, `comptimeParams`, `implements` and a type's `signature`. `schema` 3 (`0.9.1101`) changed a parameter's
