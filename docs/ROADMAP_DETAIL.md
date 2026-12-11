@@ -9276,6 +9276,29 @@ fixture binaries running at that second as well, and the watchdog's last 30 kill
 aimed at the shell. The next capture therefore names what ran and what was killed at that second. The week of pushes
 with none starts again from #590.
 
+**2026-12-11, later: measured on the Windows box** (msys2 runtime 3.6.10). CI #591 (`1336c57b`) gave no verdict: the Mac's
+pushes superseded it, and its windows-x64 leg was cancelled 75 min in.
+- **A TERM sent to a child just forked can be lost.** `sleep 300 & kill $!`, 20 times: one child outlived its kill, which
+  returned 0, and the parent's TERM trap never ran, so the signal reached neither. With 0.5 s between the fork and the
+  kill, 0 of 10 survived.
+- **Around a fast fixture, the watchdog orphans nearly every nap.** CI's tree was rebuilt here: a root shell sourcing
+  `tools/ci-term-trap.sh`, a suite under it, and eight workers each running `watchdog_run` (copied from `run_tests.sh`)
+  around `hostname.exe`. The kill log held 5,852 dog kills and 56 nap kills in 5,908 cycles, and 5,728 `sleep`s were
+  left alive, every one an orphan. They took the box to 1.1 GB free of 12 GB before they were killed. The dog's TERM
+  arrives while the dog is still forking its nap, and bash runs the trap at the next command boundary, between
+  `sleep … &` and `nap=$!`. `nap` is still empty there, so the nap lives on. This is the race `watchdog_run`'s comment
+  names, and with a fixture faster than a fork it happens on almost every cycle. CI's fixtures are slower, which is why
+  it saw dozens of orphans, not thousands.
+- **No TERM reached the root shell** in 8,308 cycles over two runs. So neither the orphans nor the lost kills, alone, are
+  the sender. CI saw the TERM about once in 15,000 fixtures, which is more cycles than this ran, and CI's fixtures
+  compile and run where these ran `hostname.exe`.
+- **Not measured: the pid collision** (a native process whose Windows pid equals a live msys2 pid). The first attempt
+  stalled on the lost kill above.
+
+Whoever the sender is, a nap that can outlive its dog is a defect of its own, and the fix is in the watchdog. Either the
+dog waits with no child at all (bash's `read -t` on a descriptor that never becomes ready), or the nap is taken down by
+something other than a trap that can run before `nap=$!`.
+
 <a id="s10-device-input"></a>
 
 ### Trusted input on an Android device run (KR-397)
