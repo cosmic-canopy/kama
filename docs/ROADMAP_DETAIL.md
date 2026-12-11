@@ -9210,15 +9210,16 @@ and a release build. The brief's measurements and its 11 decisions are in commit
 **Owed: the consumer's proof.** `@kama/window`'s 11 browser cases (a click on an unfocused canvas, real keys and Tab,
 a key released elsewhere, a drag released outside, a touch drag, pointer lock taken, moved, given back and refused
 again) pass under `kama run`, and its separate driver retires. That is done in its repository; the row closes on it.
-On the Mac it waits on KR-508 and KR-510 ([below](#s10-webrun-mac)): ported on 2026-12-11, the cases hit both, and
-Chromium's pointer lock, fixed in `0.9.1122`.
+On the Mac it waits on KR-508 ([below](#s10-webrun-mac)): ported on 2026-12-11, the cases hit it, Chromium's pointer
+lock (fixed in `0.9.1122`) and Firefox's focus (`0.9.1123`).
 
 <a id="s10-webrun-mac"></a>
 
-### `kama run`'s browser input on macOS: a fractional wheel, Firefox's focus, and key codes (KR-508, KR-510, KR-511)
+### `kama run`'s browser input on macOS: a fractional wheel and key codes (KR-508, KR-511)
 
-KR-508 to KR-510 were found on 2026-12-11 by a package porting its browser UI tests from its own driver to
-`input(steps:)`, which is KR-378's owed consumer proof. With the runner patched as KR-508 to KR-510 below say, it reports
+KR-508, with Chromium's pointer lock and Firefox's focus (fixed in `0.9.1122` and `0.9.1123`), was found on 2026-12-11 by a
+package porting its browser UI tests from its own driver to `input(steps:)`, which is KR-378's owed consumer proof. With
+the runner patched for the three, it reports
 every case passing on the Mac in both browsers, debug and release (355 in Chrome for Testing, 356 in Firefox). KR-511 was found
 here, running kama's own guard on the Mac host. Reproduced the same day on this Mac (macOS 26.7.3, arm64, headless), on kama
 `0.9.1121`, with the pinned Chrome for Testing 157.0.8103.50 and Firefox 160.0. The probes are kept in
@@ -9269,22 +9270,6 @@ What the drivers do:
 `std::app::runner`'s positions are float64 on purpose: a place mapped from an element's box at a device scale of 1.5 is
 rarely whole. A wheel's deltas are the test's own choice.
 
-#### KR-510: headless Firefox on macOS takes the page's focus away about 1.5 s after load
-
-With the remote agent's port open, the page has the window's focus at load. Then it gets a `blur` no one asked for,
-1.15 to 1.47 s after load, in each of four runs. This happens whether or not a BiDi session is open. With no
-remote agent, the page is never focused at all. After the blur, a made click neither focuses an element nor takes
-pointer lock (`WrongDocumentError: The document is not focused.`).
-
-`kama run`'s `attachFirefox` runs before the blur, so a `browsingContext.activate` there is undone. One sent after the
-blur gives the focus back at once (+3 ms), and the focus held through 8 s.
-
-`user_pref("focusmanager.testmode", true)` does not stop the blur: it came 1.28 s after load with the pref set.
-
-Neither Playwright nor Puppeteer activates on its own. Both send `browsingContext.activate` only from
-`page.bringToFront()` (Playwright's `bidi/bidiPage.ts`; Puppeteer's `bidi/Page.ts`). Neither repository mentions the
-blur.
-
 #### KR-511: on macOS, a made key carries the Windows key code where Chromium reads the Mac's
 
 `attachChromium` sends each key's Windows virtual-key code twice: as `windowsVirtualKeyCode` and as
@@ -9331,15 +9316,6 @@ defects lived. 5's CI minutes are measured and brought to the user before CI car
      open upstream.
    - Uncertain: whether Chromium's wheel event shows a fractional `clientX` today. A probe settles it; it changes only
      what this costs a Chromium page.
-3. **KR-510: when the runner gives Firefox's page the focus.**
-   - **Recommended:** `browsingContext.activate` before each request's `input.performActions`. That is one round trip a
-     request, to be measured.
-   - A real fork: headless runs only. It turns on a probe owed on the Mac and on Windows: does `activate` in a visible
-     run raise Firefox over the person's windows? targets.md says a visible run takes neither the desktop's focus nor
-     its keyboard. If it does raise the window, it is headless only.
-   - Uncertain: the blur's cause, and whether headless Firefox on Linux or Windows blurs too. Firefox's
-     `RecommendedPreferences` and Bugzilla are the reads that would settle it. If they name a pref, the pref is the
-     simpler fix, and replaces this decision.
 4. **KR-511: what a made key's native code is.**
    - **Recommended:** on macOS, `nativeVirtualKeyCode` is the Mac's own key code: a `mac` entry beside each key's `vk`
      in the runner's table, from `Events.h`'s `kVK_*`. On other hosts it is what it is today.
@@ -9390,6 +9366,36 @@ nothing like this was seen.
 first step. Candidates are the window's activation, the page's `document.hasFocus()`, and its first `focus` event. Look at
 each over the first second, with a click made every 100 ms. Then check whether Puppeteer or Playwright wait on anything
 after `Target.createTarget` before they make input. Visible Firefox on the Mac has not been checked for the same loss.
+
+<a id="s10-firefox-inflight-blur"></a>
+
+### A Firefox request in flight at the macOS blur loses the focus (KR-513)
+
+**Found 2026-12-11** while making `tools/check-wasm-run.sh` hold `0.9.1123`'s fix. That fix gives Firefox's page the focus
+(`browsingContext.activate`) before each request, because headless Firefox on macOS takes the focus away once, unasked,
+1.15–1.47 s after load. The guard's first request was then made `[Pause(2 s), click]`, so that the click would come after
+the blur. Run on the Mac host with Firefox 160, the activate came at the request's start, the blur came during its pause,
+and the click focused nothing. The canvas's `focus` event arrived with the next request's activate, one request late.
+The guard now waits 2 s before its first request instead, which holds the fix as built.
+
+A request is one `input.performActions` chain on Firefox, because Firefox counts a double click only within one call
+(KR-378's measurement). So the runner cannot activate between a chain's steps without ending the chain. Only a request
+that is running at the blur is affected, and only for its steps after the blur. Without a long `Pause`, a request takes
+tens of milliseconds, so the risk is a request made in the first 1.5 s that pauses across that moment.
+
+**Options** (not yet ruled):
+- **End the chain at a long pause (recommended, provisional).** When a step is a `Pause` longer than any double-click
+  interval, the runner makes the chain before it, sleeps the pause itself, activates, and makes the rest. BiDi keeps
+  input state (keys held, buttons pressed) across `performActions` calls in a session. A double click cannot span such a
+  pause, so no click count is lost. The cost is one activate (about 0.2 ms) per long pause. Still to settle: the interval
+  (the Mac's default and Firefox's `ui.click_hold_context_menus` are unread), and whether a short pause can straddle the
+  blur at all.
+- **Activate again on the page's blur.** A listener the runner installs (`script.callFunction` with a channel) tells it
+  when the window loses focus, and the runner activates. That covers a blur at any moment. It races a step already
+  scheduled, though, and it gives the focus back to a visible run's page whenever the person switches away.
+- **Find the blur's cause.** It happens with or without a BiDi session, `focusmanager.testmode` does not stop it, and
+  Bugzilla refused an automated search. Firefox's macOS headless widget is the place to read. If it is a Firefox defect,
+  report it upstream; either way, kama needs one of the above until a fixed Firefox is the floor.
 
 <a id="s10-ci-3840"></a>
 

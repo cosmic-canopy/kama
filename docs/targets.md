@@ -1441,7 +1441,9 @@ an app the launcher started.
   and WebDriver BiDi on Firefox, on a port of `127.0.0.1` it picks and the runner reads from its output. The runner holds
   the browser's one BiDi session. Chromium then starts on `about:blank` and the runner makes the page over the protocol,
   as Puppeteer and Playwright make every page: on macOS Chromium refuses pointer lock to a page named on its command
-  line. Attaching makes the page's `navigator.webdriver` true, so every other program runs as it did, with neither.
+  line. On Firefox the runner gives the page the focus (`browsingContext.activate`) before each request: on macOS
+  headless Firefox takes it away about 1.5 s after load, and a visible one the run starts never has it. Attaching makes
+  the page's `navigator.webdriver` true, so every other program runs as it did, with neither.
 - **The browser's own rules hold**, as for a person: a made click lets the page take pointer lock, start an
   `AudioContext` or go fullscreen; a made Tab moves the focus; a drag released outside the canvas ends on the element
   under it; Ctrl+A selects the page, and a drag that starts on the selection becomes the browser's own drag.
@@ -1456,7 +1458,8 @@ an app the launcher started.
   first locked move from the pointer it re-centres, not from the last position, and a made Escape keeps the lock and
   reaches the page as a key, where Chromium gives the lock back and the page sees no Escape.
 - **In a window.** A visible run takes requests as a headless one does: measured on Windows, the input took neither the
-  desktop's focus nor its keyboard, and reached a page whose window was behind another's. Two things differ. Behind
+  desktop's focus nor its keyboard, and reached a page whose window was behind another's. On the Mac, the focus Firefox's
+  page is given raises no window: the person's app stays active and its window stays on top. Two things differ. Behind
   another window, Chromium refuses pointer lock and fullscreen. And a pointer lock holds the person's real cursor until
   it ends, on Firefox also from behind another window. A test of either runs headless.
 

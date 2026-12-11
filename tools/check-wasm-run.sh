@@ -237,6 +237,9 @@ webgpu="WebGPU compared in no browser (kama's pick: $pick_gpu)"
 # re-centres (by the window's size), and keeps the lock on a made Escape, which reaches the page as a key.
 # Built with `--define MAIN_IN_WORKER` the program spawns, so its build is threaded and `main` runs in a worker
 # (PROXY_TO_PTHREAD), and every request goes through the worker; through 0.9.1095 the first answered NoRunner (KR-484).
+# The program asks nothing for its first 2 s, so every request is made after the moment headless Firefox on macOS takes
+# the page's focus away (1.15–1.47 s after load); through 0.9.1122 the click then focused nothing and pointer lock was
+# refused, and without the wait every request was made before it and the guard passed.
 cat > "$tmp/input.kama" <<'EOF'
 import {
     core::println, std::app::App, std::app::Lifecycle, std::app::Pace, std::app::run, std::app::quit,
@@ -289,10 +292,15 @@ fn DynamicArray<Step> steps(int32 n) {
 type resource Driver implements App {
     int32 next;
     DynamicArray<Request> asked;
+    Instant start;
     Instant deadline;
-    public ctor make() { this.next = 0; this.asked = DynamicArray.empty(); this.deadline = monotonicNow() + Duration.fromSecs(s: 60i64); }
+    public ctor make() {
+        this.next = 0; this.asked = DynamicArray.empty();
+        this.start = monotonicNow() + Duration.fromSecs(s: 2i64); this.deadline = monotonicNow() + Duration.fromSecs(s: 60i64);
+    }
     public fn bool tick() {
         if (monotonicNow() >= this.deadline) { println(s: "nothing woke the loop"); quit(code: 70); }
+        if (monotonicNow() < this.start) { requestTick(at: this.start); return true; }
         requestTick(at: this.deadline);
         while (true) {
             if (this.asked.length() == cast<isize>(this.next)) {

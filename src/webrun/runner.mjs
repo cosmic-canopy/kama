@@ -378,7 +378,13 @@ async function attachFirefox(origin, deadline) {
   }
   // A request is one action chain, as WebDriver's actions model has it: each step a tick (a text step one per key event)
   // on its source, every other source pausing, so Firefox counts a double click across steps as a desktop does.
-  return steps => {
+  // Each is made after `browsingContext.activate` gives the page the focus. On macOS, headless Firefox takes it away
+  // 1.15–1.47 s after load, unasked (four runs, Firefox 160), and a visible one this runner starts never has it; without
+  // it a made click focuses nothing and pointer lock answers "The document is not focused". `focusmanager.testmode`,
+  // which Firefox's remote agent sets itself, does not stop the blur. Measured on the Mac, activating a visible run's
+  // page raises no window over the person's (their app stays active, its window on top), and costs a round trip of
+  // about 0.2 ms.
+  return async steps => {
     const sources = new Map(), ticks = [];
     const tick = (id, type, parameters, action) => {
       if (!sources.has(id)) sources.set(id, { type, id, ...(parameters && { parameters }), actions: [] });
@@ -399,6 +405,7 @@ async function attachFirefox(origin, deadline) {
     }
     for (const [id, action] of ticks)
       for (const [other, source] of sources) source.actions.push(other === id ? action : { type: 'pause' });
+    await send('browsingContext.activate', { context: context.context });
     return send('input.performActions', { context: context.context, actions: [...sources.values()] });
   };
 }
