@@ -1246,7 +1246,7 @@ xfail_one() {
         { echo "FAIL xfail/$name (compiler CRASHED, signal $((rc-128)) — a rejection must be clean, not a crash)"
           head -2 "$err"; } >"$out"; echo FAIL >"$res"; return
     fi
-    if [ -f "$msg_file" ] && ! grep -qF "$(cat "$msg_file")" "$err"; then
+    if [ -f "$msg_file" ] && ! grep -qF -e "$(cat "$msg_file")" "$err"; then
         { echo "FAIL xfail/$name (rejected, but error missing \"$(cat "$msg_file")\")"; head -2 "$err"; } >"$out"
         echo FAIL >"$res"; return
     fi
@@ -1423,7 +1423,7 @@ for src in "$TESTS_DIR"/trap/*.kama; do
             fi ;;
     esac
     msg_file="$TESTS_DIR/trap/$name.msg"
-    if [ -f "$msg_file" ] && ! grep -qF "$(cat "$msg_file")" "$err"; then
+    if [ -f "$msg_file" ] && ! grep -qF -e "$(cat "$msg_file")" "$err"; then
         echo "FAIL trap/$name (trapped, but stderr missing \"$(cat "$msg_file")\")"; head -2 "$err"; fail=$((fail+1)); continue
     fi
     echo "PASS trap/$name (trapped, exit $actual)"; pass=$((pass+1))

@@ -1,0 +1,5 @@
+// KR-506: a float constant whose truncation is a surrogate is no `char`; it built and trapped through 0.9.1121.
+fn uint8 main() {
+    char c = cast<char>(55296.0);
+    return truncate<uint8>(cast<uint32>(c));
+}

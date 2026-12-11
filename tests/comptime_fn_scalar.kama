@@ -1,6 +1,6 @@
 // const-eval 6b-3 Stage 2: a `comptime fn` is RUN at compile time and its scalar result baked into a
 // `comptime` constant (a `static const` literal — zero runtime cost). Exercises: a call with an argument,
-// a loop, narrow-integer wrap on cast (the int64-fold caveat), and a bool result.
+// a loop, narrow-integer wrap on `truncate` (the int64-fold caveat), and a bool result.
 
 comptime fn int32 square(int32 x) { return x * x; }
 
@@ -15,9 +15,9 @@ comptime fn int32 fib(int32 n) {
     return a;
 }
 
-comptime fn uint8 wrap8() { int32 v = 300; return cast<uint8>(v); }   // a VALUE's cast wraps, 300 & 0xFF == 44,
-                                                                     // as at run time; `cast<uint8>(300)` is refused
-                                                                     // at every scope (KR-102)
+comptime fn uint8 wrap8() { int32 v = 300; return truncate<uint8>(v); }   // the low bits, 300 & 0xFF == 44, as at
+                                                                         // run time. A `cast` of the value traps
+                                                                         // there, so it is refused here (KR-506)
 comptime fn bool  isBig() { return 100 > 5; }
 
 comptime int32 NINE = square(x: 3);   // 9

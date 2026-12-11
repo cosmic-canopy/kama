@@ -1,0 +1,7 @@
+// KR-506: a float operand made of constants is judged by the interpreter, names and arithmetic included, not a
+// literal-only folder: `HUGE * 2.0` built and trapped through 0.9.1121.
+comptime float64 HUGE = 150.0;
+fn uint8 main() {
+    int8 b = cast<int8>(HUGE * 2.0);
+    return truncate<uint8>(b);
+}

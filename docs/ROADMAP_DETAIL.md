@@ -1026,73 +1026,6 @@ Swift (`Self?`) and C# (a generic's own name) all accept the form.
 
 **Size:** M?. A defect, not a feature: the language admits `This` in a member signature and refuses it in one position.
 
-<a id="s2-float-const-cast"></a>
-
-### A `cast` evaluated at compile time is not the run-time `cast` (KR-506)
-
-Found 2026-12-10 while making the float-to-integer test exact (`0.9.1120`), and widened 2026-12-11 when the probes for
-its build map found the interpreter wrong too. SPEC (*No undefined behavior in arithmetic*) says `int8 a =
-cast<int8>(big);` "aborts rather than binding 44", and that a constant which does not fit is refused at compile time.
-Measured on `0.9.1121`, the compiler keeps neither half when it evaluates the cast itself:
-
-```kama
-// The interpreter (a `comptime` initializer, a `comptime fn`): it narrows as `truncate` does, silently.
-comptime fn int8 narrow(int64 x) { return cast<int8>(x); }
-comptime int8 N  = narrow(x: 300);          // bakes 44
-comptime int8 A  = cast<int8>(300.0);       // bakes 44
-comptime int32 F = cast<int32>(0.0 / 0.0);  // bakes 0 (a NaN)
-comptime int64 G = cast<int64>(1e300);      // bakes -9223372036854775808
-comptime uint8 H = cast<uint8>(-1.0);       // bakes 255
-comptime fn uint32 ch(int64 x) { char c = cast<char>(x); return cast<uint32>(c); }
-comptime uint32 C = ch(x: 55296);           // bakes a surrogate `char`
-comptime fn Optional<int8> f(int64 x) { return try cast<int8>(x); }
-comptime Optional<int8> O = f(x: 300);      // "`O` is declared a `Optional<int8>`, and its initializer builds a number"
-
-// The emitter's constant judgement: it reads integers only.
-comptime int64 BIG = 300;
-int8 a = cast<int8>(BIG);                   // refused: "300 does not fit `int8` (-128 to 127)"
-comptime float64 HUGE = 300.0;
-int8 b = cast<int8>(HUGE);                  // builds, then traps: "float -> int conversion is out of range (or NaN)"
-int8 c = cast<int8>(-129.0);                // the same
-```
-
-Every baked value above traps at run time, so one expression has two answers, and the compile-time one is a wrong
-number with no word said: the worst of the three. `truncate` is right on both sides (44 by design). Also refused,
-naming a destination it has: `comptime Optional<int8> O = try cast<int8>(300);` says it "needs a declared
-`Optional<int8>` destination".
-
-**Where it goes wrong.**
-- **The interpreter's cast arm** (`ctEvalExpr`'s `CastNode`, `kama.comptime.cpp`) calls `ctCoerce`, a typed store
-  that truncates to the target width, and reads neither `isTry` nor `isTruncate`. `ctMemberCast` beside it already
-  range-checks a `Castable` type's result before `ctCoerce` ("ctCoerce would wrap", `0.9.1121`), so the check exists
-  once, for one path.
-- **The emitter's judgement** is `constValue` (the `CastNode` arm in `emitExpressionImpl`, and `constValue`'s own
-  `CastNode` arm), which folds integers and nothing else; no float folder exists.
-
-**Build map (the class, one judgement, three callers).**
-1. A C++ twin of the runtime's exact test, `kama_f2i_ok` (in range when the truncation fits, so `cast<uint8>(-0.5)` is
-   0 and `cast<int8>(-128.5)` is -128; NaN and ±inf fail), with the integer range test and the surrogate test beside
-   it, as one `ctCastJudge(target, value)` the three callers share.
-2. **Interpreter, `cast`:** judge before `ctCoerce`, failing with the emitter's own words (`rejectConstCastOverflow`'s
-   "does not fit", `rejectConstSurrogate`, and for a float "out of range (or NaN) at compile time, where it traps at
-   run time", as `ctMemberCast` says). `ctMemberCast`'s private check folds into it.
-3. **Interpreter, `try cast`:** build the `Optional` (`Some` or `None`) for the destination instance, as `ctVariant`
-   builds `Optional::None`; and a `comptime` constant's declared type is the destination the emit path asks for.
-4. **Emitter:** a float operand of an integer or `char` cast that `isConstInitExpr` admits is evaluated by the
-   interpreter quietly (`_ctQuiet`, as the local-`comptime` pre-pass does), so names, arithmetic and `comptime fn`
-   calls are judged by the one evaluator, not a second folder; then `ctCastJudge`. A literal-only folder would be an
-   instance fix.
-5. **Fixtures:** xfails for the interpreter's int, float, NaN and surrogate cases and for the emitter's float literal
-   and float name, each RED on `0.9.1121` (all silent or trapping there); a positive fixture for the boundaries that
-   fit (-0.5, -128.5, 255.9) and for `try cast` at compile time, `Some` and `None`, read at run time. SPEC's two
-   bullets gain the compile-time sentence and its markers.
-
-Zig refuses `@intFromFloat` and `@intCast` of an out-of-range comptime value; C++ `constexpr` refuses a float-to-integer
-conversion out of range (undefined, so no constant); Rust's `as` wraps and saturates by design, so it has no error to
-give. kama's `cast` is the checked one at run time, and has to be the same at compile time.
-
-**Size:** M?. The probes are `.scratch/kr506/`.
-
 <a id="s2-comptime-generic-members"></a>
 
 ### A generic type's member that reads a parameter as a value, at compile time (KR-507)
@@ -1151,6 +1084,32 @@ instantiation.
    (the case that found it); `tests/xfail/cast_bound_comptime_none`'s plain type stays as it is.
 
 **Size:** M?. A defect: SPEC's rule holds for a parameter used as a type and fails for one read as a value.
+
+<a id="s2-infer-module-value"></a>
+
+### A generic infers nothing from a module constant or `static` (KR-514)
+
+Found 2026-12-11 while writing `tests/comptime_cast.kama` (`0.9.1127`). Measured on `0.9.1121`:
+
+```kama
+comptime int32 K = 5;
+comptime Optional<int8> N = Optional::None;
+static Optional<int8> S = Optional::None;
+fn T id<T>(T x) { return x; }
+fn bool isNone<T>(Optional<T> o) { return match (o) { case Some(value: v): false; case None: true; }; }
+
+id(x: K);        // "cannot infer generic type parameter 'T' — argument 'x' is not a literal or a locally-typed value"
+isNone(o: N);    // "cannot infer type parameter 'T' from the call arguments — pass it explicitly with turbofish"
+isNone(o: S);    // the same
+```
+
+A local of the same type infers, and so does a literal. The workaround is the turbofish (`isNone::<int8>(o: N)`),
+which `tests/comptime_cast.kama` writes. **Lead, not traced:** `bindGenericArg` types each argument with
+`exprTypeNode(arg, localTys)`, and a bare name there is answered from the locals; a module `comptime` or `static`
+keeps its declared type in `_moduleStatics`, which that arm does not read. Rust, Swift and C# infer from any
+expression's type, a constant's included.
+
+**Size:** S?. A defect: a call the language admits is refused for where its argument was declared.
 
 <a id="s2-probe-inner-calls"></a>
 

@@ -1,0 +1,5 @@
+// KR-506: a `cast` the interpreter runs is the run-time `cast`: 300 into `int8` traps at run time, so a `comptime fn`
+// that casts it is refused, where through 0.9.1121 it baked 44. `truncate<int8>` keeps the low bits.
+comptime fn int8 narrow(int64 x) { return cast<int8>(x); }
+comptime int8 N = narrow(x: 300);
+fn uint8 main() { return cast<uint8>(N); }

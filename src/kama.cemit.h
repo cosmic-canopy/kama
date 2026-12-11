@@ -3150,6 +3150,13 @@ private:
     // the emit walk, and the const folder — a `comptime` constant is resolved only in the folder.
     void rejectConstCastOverflow(SharedIdentifier target, int64_t v, int64_t lo, int64_t hi, int line);
     void rejectConstSurrogate(int64_t v, int line);   // `cast<char>` of a constant surrogate (KR-441)
+    // Their words, shared with the interpreter, which reports through ctFail (KR-506); and a float's.
+    static std::string constCastOverflowText(const std::string& nm, const std::string& v, const std::string& lo,
+                                             const std::string& hi);
+    static std::string constSurrogateText(int64_t v);
+    static std::string constFloatCastText(const std::string& nm, double v, const std::string& lo, const std::string& hi);
+    bool rejectConstCastByValue(CastNode* v, const std::string& target);   // a float, or a 64-bit target (KR-506)
+    bool constShapedOperand(ExpressionNode* e);
     // The RUNTIME half of the same rule: the checked C expression for a `cast<T>(x)` whose value is only
     // knowable at runtime, or "" when the conversion provably cannot fail. Gated on a numeric target, so
     // `cast<UnsafePtr<T>>` never reaches the check.
@@ -4816,7 +4823,14 @@ private:
                      CTValue* self, const std::string& what, int line, CTValue& out);
     bool ctMemberVisible(const ClassInfo& ci, Visibility vis, const std::string& member);
     bool ctStructOperator(int token, const CTValue& lv, const CTValue* rv, int line, CTValue& out);
-    bool ctMemberCast(CastNode* c, const std::string& dst, const CTValue& v, CTValue& out);   // KR-504, at compile time
+    bool ctMemberCast(CastNode* c, const std::string& dst, const std::string& optDest, const CTValue& v, CTValue& out);   // KR-504
+    // What a `cast` to an integer or `char` does with a value the compiler holds, as run time decides it (KR-506).
+    enum class CtCast { Fits, OutOfRange, Surrogate };
+    CtCast ctCastJudge(const CTValue& to, bool toChar, const CTValue& v, int64_t& lo, uint64_t& hi);
+    bool ctCastFits(CastNode* c, const std::string& dst, const CTValue& to, const CTValue& v);   // judged, or ctFail
+    bool ctTryCast(CastNode* c, const std::string& dst, const std::string& optDest, const CTValue& v, CTValue& out);
+    bool ctTryAnswer(CastNode* c, const std::string& dst, const std::string& optDest, const CTValue* value, CTValue& out);
+    bool ctEvalQuiet(SharedExpression e, CTValue& out);   // a run-time site's constant operand, if it is one
     bool castsThroughMembers(ExpressionNode* e);   // a static initializer with a KR-504 cast goes to the interpreter
     bool ctStructEquals(const CTValue& a, const CTValue& b, int line, bool& eq);
     bool ctCallArgs(InvocationNode* inv, CTEnv& env, std::vector<CTValue>& args, std::vector<std::string>& names,

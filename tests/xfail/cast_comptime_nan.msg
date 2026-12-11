@@ -1,0 +1,1 @@
+a NaN converts to no integer

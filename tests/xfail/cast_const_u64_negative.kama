@@ -1,0 +1,6 @@
+// KR-506: a constant into a 64-bit target is judged as a narrower one is. The integer fold is int64, so -1 looked
+// like it fit `uint64` and the program built, then trapped.
+fn uint8 main() {
+    uint64 a = cast<uint64>(-1);
+    return truncate<uint8>(a);
+}

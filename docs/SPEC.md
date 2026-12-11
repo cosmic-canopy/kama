@@ -117,7 +117,7 @@ fn uint8 main() {
 can't silently mix with ints). Literals: `'a'`, `'\n'`, `'\u{1F600}'`. Equality + ordering compare
 codepoints; `cast<int32>(c)` / `cast<char>(i)` convert (arithmetic on codepoints is explicit, the Rust
 model). `cast<char>` traps on a value that is no scalar value: a negative one, a surrogate (U+D800–U+DFFF), or one <!-- test: char_cast_negative, char_cast_surrogate, char_cast_past_max -->
-past U+10FFFF, refused at compile time when it is a constant; `try cast<char>` is `None` on each. `truncate<char>` is <!-- xfail: char_cast_const_surrogate, char_cast_const_past_max, truncate_char -->
+past U+10FFFF, refused at compile time when it is a constant; `try cast<char>` is `None` on each. `truncate<char>` is <!-- xfail: char_cast_const_surrogate, char_cast_const_past_max, truncate_char, cast_const_float_surrogate -->
 refused, since a value's low bits need name no scalar value, and `bitcast` takes only numbers. <!-- test: char_try_cast -->
 A multibyte *source* char literal is decoded to its scalar value: `'é'` == `'\u{E9}'` == 233,
 `'😀'` == `'\u{1F600}'` == 128512. A source byte that is not UTF-8 — `'<FF>'`, once read as 255 — is
@@ -2638,6 +2638,8 @@ UB:
 - **Out-of-range or NaN `float → int`** **traps** (`tests/trap/float_cast_oob`); in-range truncates toward zero.
   In range means the truncation fits, so `cast<uint8>(-0.5)` is `0` and `cast<int8>(-128.5)` is `-128`, as in C,
   Rust and Swift, while `cast<int8>(-129.0)` traps (`tests/try_cast_float`, `tests/trap/float_cast_low`).
+  A **constant** float that would trap, or a NaN, is rejected at compile time instead, whether a literal, a <!-- xfail: cast_const_float_oob, cast_const_float_name, cast_comptime_float_oob, cast_comptime_nan -->
+  `comptime` name or arithmetic on them.
 - **A narrowing `cast<T>(x)` whose value does not fit `T`** **traps**, in every build — the integer sibling
   of the line above, and the same policy for the same reason. `cast` preserves the *value*, so a value that
   does not fit is not a conversion but a different number: `int32 big = 300; int8 a = cast<int8>(big);`
@@ -2645,7 +2647,10 @@ UB:
   escapes are explicit and cost nothing: **`truncate<T>(x)`** keeps the low bits, **`try cast<T>(x)`** hands
   back `Optional<T>`. A widening, a same-type cast, and one whose operand provably fits emit no check at
   all, and where the check remains its bounds are compile-time constants — so the comparison that cannot
-  fail folds away.
+  fail folds away. The 64-bit targets are judged too, at the value's own signedness: `cast<uint64>(-1)` is <!-- xfail: cast_const_u64_negative, cast_const_i64_past_max -->
+  rejected. **A conversion the compiler evaluates answers what run time answers**: in a `comptime` <!-- xfail: cast_comptime_fn_oob, cast_comptime_u64_negative, cast_comptime_surrogate -->
+  initializer or a `comptime fn`, `cast` is rejected where it would trap, `try cast` builds its `Optional` <!-- test: comptime_cast -->
+  (`None` exactly there), and only `truncate` keeps the low bits.
 - **The signed-overflow rule holds at EVERY width** — `int8` and `int16` behave exactly as `int32` and
   `int64` do. This used to be a documented exception, and it is worth recording why, because the cause is
   not obvious: C promotes `int8`/`int16` operands to `int`, so `100i8 + 100i8` is computed as 200 where
@@ -4976,8 +4981,8 @@ be written **in the language** rather than baked into the compiler. Three builti
   `cast<T>(…)`, `try cast<T>(…)` and `truncate<T>(…)` are refused in the generic itself, naming the bound to declare, <!-- xfail: cast_unbounded, try_cast_unbounded, truncate_unbounded -->
   rather than at the first instance that is not a number. A type argument that lacks the bound is refused at the use <!-- xfail: truncate_fixed_unsat -->
   that picks it, and the bound vouches for its own end only: under `T: Castable<T>`, `cast<T>(s)` from a `string` is
-  still refused. In a `comptime` initializer the members run at compile time, and a `None` there is a compile error <!-- xfail: cast_bound_bad_source, cast_bound_comptime_none -->
-  rather than a constant; a generic type's members cannot run there yet (KR-507). Rust's `num_traits::NumCast` is the
+  still refused. In a `comptime` initializer the members run at compile time, for all three verbs: a `None` is a <!-- xfail: cast_bound_bad_source, cast_bound_comptime_none -->
+  compile error under `cast` and the answer under `try cast`; a generic type's members cannot run there yet (KR-507). <!-- test: comptime_cast --> Rust's `num_traits::NumCast` is the
   same shape: `from`, plus `to_i64`/`to_u64`/`to_f64`, each an `Option`.
 - **An `enum` is not a `cast` target — `try cast<E>(x)` is the one door in.** The table above is about
   numbers, whose valid values are a **range fixed by width**; an enum's are a **set of names the author

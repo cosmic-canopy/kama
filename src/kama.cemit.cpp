@@ -7268,6 +7268,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             rejectConstSurrogate(cv, v->line);
             return "0";
         }
+        if (!v->isTruncate && rejectConstCastByValue(v, target)) return "0";   // a float, a 64-bit target (KR-506)
         // `truncate<T>` keeps the LOW BITS, so a widening target is a contradiction: there are no bits to
         // drop, and the two verbs would mean the same thing. Zig rejects a widening `@truncate` for the
         // same reason. Only a PROVABLE widening is rejected — an unknown source stays silent, like every
@@ -15067,17 +15068,91 @@ void CEmitter::noteAtomicCell(const std::string& ct, const std::string& what)
 void CEmitter::rejectConstCastOverflow(SharedIdentifier target, int64_t v, int64_t lo, int64_t hi, int line)
 {
     const std::string nm = (target && target->value) ? *target->value : std::string("?");
-    unsupported(("`cast<" + nm + ">(" + std::to_string(v) + ")` — " + std::to_string(v)
-                 + " does not fit `" + nm + "` (" + std::to_string(lo) + " to " + std::to_string(hi)
-                 + "), so this is not a conversion but a different number. Write a value in range"
-                 + (nm == "char" ? std::string("") : ", or `truncate<" + nm + ">(x)` if keeping the low bits is what you mean"))
-                .c_str(), line);
+    unsupported(constCastOverflowText(nm, std::to_string(v), std::to_string(lo), std::to_string(hi)).c_str(), line);
 }
 
 void CEmitter::rejectConstSurrogate(int64_t v, int line)
 {
-    unsupported(("`cast<char>(" + std::to_string(v) + ")` — " + std::to_string(v) + " is a surrogate (55296 to 57343), "
-                 "half of a UTF-16 pair and no Unicode scalar value, so no `char` holds it").c_str(), line);
+    unsupported(constSurrogateText(v).c_str(), line);
+}
+
+std::string CEmitter::constCastOverflowText(const std::string& nm, const std::string& v, const std::string& lo,
+                                            const std::string& hi)
+{
+    return "`cast<" + nm + ">(" + v + ")` — " + v + " does not fit `" + nm + "` (" + lo + " to " + hi
+         + "), so this is not a conversion but a different number. Write a value in range"
+         + (nm == "char" ? std::string("") : ", or `truncate<" + nm + ">(x)` if keeping the low bits is what you mean");
+}
+
+std::string CEmitter::constSurrogateText(int64_t v)
+{
+    return "`cast<char>(" + std::to_string(v) + ")` — " + std::to_string(v) + " is a surrogate (55296 to 57343), "
+           "half of a UTF-16 pair and no Unicode scalar value, so no `char` holds it";
+}
+
+// A float's is its own: no low bits to keep, so the escape is `try cast`, and a NaN fits nothing at all (KR-506).
+std::string CEmitter::constFloatCastText(const std::string& nm, double v, const std::string& lo, const std::string& hi)
+{
+    std::string shown;
+    if (std::isnan(v)) shown = "NaN";
+    else if (std::isinf(v)) shown = v < 0 ? "-inf" : "inf";
+    else {   // as written: a whole number in full (`300.0`), else the shortest spelling that reads back as this double
+        char buf[400];
+        if (v == std::trunc(v) && std::fabs(v) < 1e16) std::snprintf(buf, sizeof buf, "%.1f", v);
+        else for (int p = 1; p <= 17; ++p) { std::snprintf(buf, sizeof buf, "%.*g", p, v); if (std::strtod(buf, nullptr) == v) break; }
+        shown = buf;
+    }
+    const std::string why = std::isnan(v) ? "a NaN converts to no integer"
+                          : shown + " does not fit `" + nm + "` (" + lo + " to " + hi + ") once truncated toward zero";
+    return "`cast<" + nm + ">(" + shown + ")` — " + why + ", so this conversion traps at run time. Write a value in "
+           "range, or `try cast<" + nm + ">(…)`, which yields `None` for it";
+}
+
+// The emitter's half of KR-506: a constant the integer folder one arm up cannot judge is judged here, by the
+// interpreter's value and the run-time test. That is a float (no integer folder reads one) and a 64-bit target (the
+// fold is int64, so -1 into `uint64` and a `uint64` past INT64_MAX into `int64` looked like they fit, then trapped). A
+// second folder would be a second answer. An operand that is no constant fails the quiet evaluation and keeps its
+// run-time check; a target-width type on a target not modelled is not judged, its width being unknown.
+bool CEmitter::rejectConstCastByValue(CastNode* v, const std::string& target)
+{
+    CTValue to, val;
+    if (!ctTypeInfo(v->type, to) || to.kind != CTValue::Int) return false;
+    const std::string src = typeOfExpr(v->unaryExpression);
+    int64_t l, h;
+    const bool floatSrc = !src.empty() && cNumFloat(src);
+    const bool wide = !floatSrc && !primIntRange(v->type, l, h)
+                   && (target == "int64_t" || target == "uint64_t" || targetIntBits(target) == 64);
+    if ((!floatSrc && !wide) || !constShapedOperand(v->unaryExpression.get())) return false;
+    if (!ctEvalQuiet(v->unaryExpression, val) || val.isStruct || val.isArray || val.isVariant) return false;
+    int64_t lo; uint64_t hi;
+    const std::string nm = (v->type && v->type->value) ? *v->type->value : std::string("?");
+    switch (ctCastJudge(to, target == "kama_char", val, lo, hi)) {
+        case CtCast::Fits:       return false;
+        case CtCast::Surrogate:  rejectConstSurrogate((int64_t)val.f, v->line); return true;
+        case CtCast::OutOfRange:
+            unsupported((val.kind == CTValue::Float
+                ? constFloatCastText(nm, val.f, std::to_string(lo), std::to_string(hi))
+                : constCastOverflowText(nm, val.isSigned ? std::to_string(val.i) : std::to_string((uint64_t)val.i),
+                                        std::to_string(lo), std::to_string(hi))).c_str(), v);
+            return true;
+    }
+    return false;
+}
+
+// The shapes a constant takes at a run-time site: isConstInitExpr's, and a name that is no run-time local. A `static`
+// fails its quiet evaluation; a local that takes a constant's name is refused on its own and is not read as the
+// constant, which would add a second error.
+bool CEmitter::constShapedOperand(ExpressionNode* e)
+{
+    if (!e) return false;
+    if (auto* id = dynamic_cast<IdentifierNode*>(e))
+        return id->value && ((id->qualifier && !id->qualifier->empty()) || !_localTypes.count(*id->value)
+                             || _comptimeLocalVals.count(*id->value));
+    if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(e)) return constShapedOperand(u->expression.get());
+    if (auto* c = dynamic_cast<CastNode*>(e))                  return !c->isTry && constShapedOperand(c->unaryExpression.get());
+    if (auto* b = dynamic_cast<BinaryExpressionNode*>(e))
+        return constShapedOperand(b->LHS.get()) && constShapedOperand(b->RHS.get());
+    return isConstInitExpr(e);
 }
 
 // The RUNTIME narrowing check for one `cast<T>(x)`. Returns the checked C expression, or "" when the
@@ -15235,6 +15310,9 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out, std::string* foldTyp
         // A type that converts through `Castable`'s members (`cast<Fixed<int32>#(16)>(3)`, KR-504) is no integer: the
         // conversion is a call, and its value the member's, not the operand's.
         { const std::string t = cType(c->type); if (_classes.count(t) && !isEnum(t)) return false; }
+        // A `try cast` is an `Optional`, never a number: `Optional<int8> o = try cast<int8>(300);` is `None`, and was
+        // refused here as `cast`'s "does not fit" (KR-506).
+        if (c->isTry) return false;
         if (!constValue(c->unaryExpression, out)) return false;
         int64_t lo, hi;
         if (primIntRange(c->type, lo, hi) && (out < lo || out > hi)) {
@@ -20508,7 +20586,9 @@ void CEmitter::ctCheckInitializer(const std::string& ty, const SharedExpression&
     const bool ph = _hoistOK, pb = _ctFnBody; const int pf = _ctInitFloor;
     _hoistOK = true; _ctFnBody = true; _ctInitFloor = (int)_scopes.size();
     std::vector<std::string> hoisted; hoisted.swap(_hoisted);
-    emitExpression(init);
+    auto* tc = dynamic_cast<CastNode*>(init.get());
+    if (tc && tc->isTry) emitTryCast(ty, "kama_ctinit", tc, tc->line);   // the statement form a local's declaration takes
+    else emitExpression(init);
     hoisted.swap(_hoisted);
     _hoistOK = ph; _ctFnBody = pb; _ctInitFloor = pf;
 }

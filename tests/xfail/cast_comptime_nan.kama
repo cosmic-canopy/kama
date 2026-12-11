@@ -1,0 +1,4 @@
+// KR-506: a NaN converts to no integer, and `cast` traps on one at run time; at compile time it is refused. Through
+// 0.9.1121 this baked 0. `try cast<int32>(…)` answers `None` for it.
+comptime int32 F = cast<int32>(0.0 / 0.0);
+fn uint8 main() { return truncate<uint8>(F); }

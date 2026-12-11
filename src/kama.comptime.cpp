@@ -625,13 +625,18 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
     }
 
     // --- cast ---
+    // The run-time verbs, at compile time (KR-506): `cast` refuses what it would trap on, `try cast` builds its
+    // `Optional`, and only `truncate` narrows. The interpreter used to narrow for all three.
     if (auto* c = dynamic_cast<CastNode*>(n)) {
+        const std::string optDest = c->isTry ? _variantTargetType : std::string();   // its destination, as ctVariant reads it
         CTValue v; if (!ctEvalExpr(c->unaryExpression, env, v)) return false;
         const std::string dst = cType(c->type);
-        if (v.isStruct || (_classes.count(dst) && !isEnum(dst))) return ctMemberCast(c, dst, v, out);
+        if (v.isStruct || (_classes.count(dst) && !isEnum(dst))) return ctMemberCast(c, dst, optDest, v, out);
+        if (c->isTry) return ctTryCast(c, dst, optDest, v, out);
         CTValue proto;
         if (!ctTypeInfo(c->type, proto))
             return ctFail("cast target is not a comptime scalar type", e);
+        if (!c->isTruncate && !ctCastFits(c, dst, proto, v)) return false;
         out = v; ctCoerce(proto, out); return true;
     }
 
@@ -2063,19 +2068,17 @@ bool CEmitter::ctVariant(const std::string& owner, const std::string& name, Invo
     return true;
 }
 
-// An operator on a value at compile time — found as the emitter finds it: the method form (arity 1, or 0 for a
-// unary) on the left operand's type, else the free form (arity 2) on either operand's type — matched by the
-// token and the operand types, then its body run.
-// `cast<U>(x)` with a type that converts through `Castable`'s members at either end (KR-504): the members run, as the
-// run-time cast calls them (boundConversion), and a `None` is refused here, where run time traps. A number in is the
-// widest of its family; a number out is the member for its family, then the destination's width.
-bool CEmitter::ctMemberCast(CastNode* c, const std::string& dst, const CTValue& v, CTValue& out)
+// The three verbs with a type that converts through its contract's members at either end (KR-504): the members run,
+// as the run-time conversion calls them (boundConversion, boundTryConversion), so one expression has one answer on
+// either side (KR-506). `cast` refuses a `None` where run time traps, and `try cast` answers it. A number in is the
+// widest of its family; a number out is the member for its family, then the destination's own conversion; between two
+// such types the value goes through `float64`. `truncate` goes through `lowBits` and the ctor `fromLowBits`.
+bool CEmitter::ctMemberCast(CastNode* c, const std::string& dst, const std::string& optDest, const CTValue& v, CTValue& out)
 {
     const int line = c->line;
     const std::string conv = std::string(c->isTruncate ? "truncate<" : c->isTry ? "try cast<" : "cast<")
                            + demangleForDisplay(_classes.count(dst) ? dst : primKeyOfCType(dst)) + ">(…)";
-    if (c->isTruncate || c->isTry)
-        return ctFail(("`" + conv + "` through a type's members is not evaluated at compile time; `cast` is").c_str(), line);
+    const bool toType = _classes.count(dst) && !isEnum(dst);
     auto run = [&](const std::string& owner, const char* name, const CTValue* arg, const CTValue* self, CTValue& r) {
         ClassInfo& ci = _classes[owner];
         MethodInfo* mi = conversionMember(&ci, name);
@@ -2086,25 +2089,49 @@ bool CEmitter::ctMemberCast(CastNode* c, const std::string& dst, const CTValue& 
             auto& p = (*mi->node->params)[0];
             bound.push_back({ *p->identifier->value, p->type, *arg });
         }
-        CTValue s; if (self) s = *self;
-        return ctRunMember(ci, bound, mi->node->body, mi->returnType, self ? &s : nullptr,
-                           demangleForDisplay(owner) + "::" + name, line, r);
+        const std::string shown = demangleForDisplay(owner) + "::" + name;
+        if (!mi->isCtor) {
+            CTValue s; if (self) s = *self;
+            return ctRunMember(ci, bound, mi->node->body, mi->returnType, self ? &s : nullptr, shown, line, r);
+        }
+        CTValue made, result; std::string why;   // `fromLowBits` builds its `this`, as ctConstruct runs a ctor
+        if (!ctStructProto(owner, made, why)) return ctFail((why + " — so `" + shown + "` cannot run at compile time").c_str(), line);
+        if (!ctFillFields(ci, made, line) || !ctRunMember(ci, bound, mi->node->body, SharedIdentifier(), &made, shown, line, result))
+            return false;
+        r = result.isStruct ? result : made;
+        return true;
     };
+    // `Some`'s value, or a `None`: refused for `cast`, where run time traps, and the answer's `None` for `try cast`.
+    bool none = false;
     auto unwrap = [&](const CTValue& opt, CTValue& r) {
         if (opt.isVariant && opt.variant == "Some" && !opt.elems.empty()) { r = opt.elems[0]; return true; }
+        if (c->isTry) { none = true; return true; }
         return ctFail(("`" + conv + "` is out of range (or NaN) at compile time, where it traps at run time").c_str(), line);
     };
-    CTValue r;
-    if (v.isStruct && v.structClass == dst) { out = v; return true; }
-    if (v.isStruct && _classes.count(dst) && !isEnum(dst)) {   // between two such types: through `float64`
-        CTValue f;
-        return run(v.structClass, "toFloat64", nullptr, &v, r) && unwrap(r, f) && run(dst, "fromFloat64", &f, nullptr, r)
-            && unwrap(r, out);
+    auto answer = [&](const CTValue& r) { return c->isTry ? ctTryAnswer(c, dst, optDest, none ? nullptr : &r, out) : (out = r, true); };
+    CTValue r, f;
+    if (v.isStruct && v.structClass == dst) return answer(v);
+    if (c->isTruncate) {
+        if (v.kind == CTValue::Float && !v.isStruct)
+            return ctFail(("`" + conv + "` keeps the low bits of an integer, and a float has none").c_str(), line);
+        CTValue bits;
+        if (v.isStruct) { if (!run(v.structClass, "lowBits", nullptr, &v, bits)) return false; }
+        else            { bits = v; bits.kind = CTValue::Int; bits.width = 64; bits.isSigned = false; bits.isLit = false; }
+        if (toType) return run(dst, "fromLowBits", &bits, nullptr, out);
+        CTValue proto;
+        if (!ctTypeInfo(c->type, proto)) return ctFail(("`" + conv + "` — its target is not a comptime scalar type").c_str(), line);
+        out = bits; ctCoerce(proto, out);   // the low bits, as `(T)` keeps them at run time
+        return true;
+    }
+    if (v.isStruct && toType) {   // between two such types: through `float64`
+        if (!run(v.structClass, "toFloat64", nullptr, &v, r) || !unwrap(r, f)) return false;
+        if (none) return answer(f);
+        return run(dst, "fromFloat64", &f, nullptr, r) && unwrap(r, f) && answer(f);
     }
     if (!v.isStruct) {   // a number in, by its family
         const char* name = v.kind == CTValue::Float ? "fromFloat64" : (v.kind == CTValue::Int && !v.isSigned) ? "fromUint64"
                                                                                                           : "fromInt64";
-        return run(dst, name, &v, nullptr, r) && unwrap(r, out);
+        return run(dst, name, &v, nullptr, r) && unwrap(r, f) && answer(f);
     }
     // A type out to a number: the member for the number's family, then the number's own conversion.
     CTValue wide, proto;
@@ -2112,14 +2139,124 @@ bool CEmitter::ctMemberCast(CastNode* c, const std::string& dst, const CTValue& 
     const char* name = proto.kind == CTValue::Float ? (proto.isF32 ? "toFloat32" : "toFloat64")
                      : proto.isSigned ? "toInt64" : "toUint64";
     if (!run(v.structClass, name, nullptr, &v, r) || !unwrap(r, wide)) return false;
-    int64_t lo, hi;   // a narrower integer is range-checked, as run time does (ctCoerce would wrap)
-    if (wide.kind == CTValue::Int && primIntRange(c->type, lo, hi)
-        && (wide.isSigned ? (wide.i < lo || wide.i > hi) : (hi >= 0 && (uint64_t)wide.i > (uint64_t)hi)))
-        return ctFail(("`" + conv + "` does not fit at compile time, where it traps at run time").c_str(), line);
+    if (c->isTry) return none ? answer(wide) : ctTryCast(c, dst, optDest, wide, out);
+    if (!ctCastFits(c, dst, proto, wide)) return false;   // a narrower integer, as run time judges it (ctCoerce would wrap)
     out = wide; ctCoerce(proto, out);
     return true;
 }
 
+// The run-time test for a `cast` to an integer or `char`, on a value the compiler holds (KR-506), so one expression has
+// one answer whichever side evaluates it. A float fits when its truncation does: `kama_f2i_ok`'s `lo - 1 < v < hi + 1`,
+// so `cast<uint8>(-0.5)` is 0, `cast<int8>(-128.5)` is -128, and a NaN or an infinity fits nothing. An integer is read at
+// its own signedness, the full width included, as `kama_narrow_chk_s`/`_u` read it: -1 is no `uint64`, and a `uint64`
+// past INT64_MAX no `int64`. A `char` then refuses the surrogates. `to` is the target's shape, the width the store
+// truncates at, so `usize` is the target's.
+CEmitter::CtCast CEmitter::ctCastJudge(const CTValue& to, bool toChar, const CTValue& v, int64_t& lo, uint64_t& hi)
+{
+    const int w = to.width >= 64 || to.width <= 0 ? 64 : to.width;
+    if (toChar)            { lo = 0; hi = 0x10FFFF; }
+    else if (to.isSigned)  { lo = w == 64 ? INT64_MIN : -(int64_t)(1ULL << (w - 1)); hi = (1ULL << (w - 1)) - 1; }
+    else                   { lo = 0; hi = w == 64 ? UINT64_MAX : (1ULL << w) - 1; }
+    int64_t at;   // the value converted, for the surrogate test
+    if (v.kind == CTValue::Float) {
+        const double d = v.f;
+        if (!((d >= (double)lo || d > (double)lo - 1.0) && d < (double)hi + 1.0)) return CtCast::OutOfRange;
+        at = (int64_t)d;
+    } else {
+        at = v.i;
+        const bool fits = (v.isSigned || v.kind == CTValue::Bool)
+                        ? at >= lo && (at < 0 || (uint64_t)at <= hi)
+                        : (uint64_t)at <= hi;
+        if (!fits) return CtCast::OutOfRange;
+    }
+    return toChar && at >= 0xD800 && at <= 0xDFFF ? CtCast::Surrogate : CtCast::Fits;
+}
+
+// `cast<T>(x)` at compile time: judged, and a failure in the emitter's own words (KR-506).
+bool CEmitter::ctCastFits(CastNode* c, const std::string& dst, const CTValue& to, const CTValue& v)
+{
+    if (to.kind != CTValue::Int || v.isStruct || v.isArray || v.isVariant || v.isPtr || v.isFnRef) return true;
+    int64_t lo; uint64_t hi;
+    const CtCast verdict = ctCastJudge(to, dst == "kama_char", v, lo, hi);
+    if (verdict == CtCast::Fits) return true;
+    if (verdict == CtCast::Surrogate) return ctFail(constSurrogateText(v.kind == CTValue::Float ? (int64_t)v.f : v.i).c_str(), c);
+    const std::string nm = demangleForDisplay(primKeyOfCType(dst));
+    if (v.kind == CTValue::Float) return ctFail(constFloatCastText(nm, v.f, std::to_string(lo), std::to_string(hi)).c_str(), c);
+    const std::string val = v.isSigned || v.kind == CTValue::Bool ? std::to_string(v.i) : std::to_string((uint64_t)v.i);
+    return ctFail(constCastOverflowText(nm, val, std::to_string(lo), std::to_string(hi)).c_str(), c);
+}
+
+// `try cast<T>`'s answer: `Some(value)`, or `None` for a null `value`, as the `Optional<T>` its destination declares,
+// the destination checked as emitTryCast checks it (KR-506).
+bool CEmitter::ctTryAnswer(CastNode* c, const std::string& dst, const std::string& optDest, const CTValue* value, CTValue& out)
+{
+    const std::string nm = (c->type && c->type->value) ? *c->type->value
+                         : demangleForDisplay(_classes.count(dst) ? dst : primKeyOfCType(dst));
+    auto oc = optDest.empty() ? _classes.end() : _classes.find(optDest);
+    const VariantCase* someV = nullptr;
+    if (oc != _classes.end() && oc->second.isVariant)
+        for (auto& vc : oc->second.variants) if (vc.name == "Some" && !vc.payload.empty()) { someV = &vc; break; }
+    if (!someV)
+        return ctFail(("`try cast<" + nm + ">(…)` needs a declared `Optional<" + nm + ">` destination — a local, an "
+                       "argument, or the function's return type — that is where its result type comes from").c_str(), c);
+    const std::string held = fieldCType(optDest, someV->payload[0]);
+    if (held != dst)
+        return ctFail(("`try cast<" + nm + ">(…)` yields `Optional<" + nm + ">`, but this destination holds `"
+                       + demangleForDisplay(_classes.count(held) ? held : primKeyOfCType(held)) + "`").c_str(), c);
+    out = CTValue{}; out.isVariant = true; out.structClass = optDest; out.variant = value ? "Some" : "None";
+    if (value) { out.fieldNames.push_back(someV->payload[0].name); out.elems.push_back(*value); }
+    return true;
+}
+
+// `try cast<T>(x)` at compile time from a number: `Some` where `cast` converts and `None` exactly where `cast` would
+// trap, as emitTryCast builds it at run time (KR-506). It yielded the bare number.
+bool CEmitter::ctTryCast(CastNode* c, const std::string& dst, const std::string& optDest, const CTValue& v, CTValue& out)
+{
+    const std::string nm = (c->type && c->type->value) ? *c->type->value : demangleForDisplay(primKeyOfCType(dst));
+    if (v.isStruct || v.isArray || v.isVariant || v.isPtr || v.isFnRef)
+        return ctFail(("`try cast<" + nm + ">(…)` converts a number").c_str(), c);
+    CTValue to;
+    bool some = true;
+    if (EnumInfo* ei = isEnum(dst) ? enumInfo(dst) : nullptr) {   // membership in the variants' values, as run time tests
+        if (v.kind == CTValue::Float)
+            return ctFail(("`try cast<" + nm + ">(…)` from a float: an enum's values are integers, so convert with "
+                           "`try cast<int64>(…)` first").c_str(), c);
+        if (ei->isExtern)
+            return ctFail(("`try cast<" + nm + ">(…)` — a `type extern enum`'s values are the C header's, which kama "
+                           "cannot read at compile time").c_str(), c);
+        if (!ctEnumProto(dst, to)) return false;
+        some = false;
+        for (size_t i = 0; i < ei->members.size() && !some; ++i) {
+            int64_t mv;
+            if (!enumMemberValue(*ei, i, mv)) return false;
+            some = v.isSigned ? mv == v.i : (mv >= 0 && (uint64_t)mv == (uint64_t)v.i);
+        }
+    } else if (!ctTypeInfo(c->type, to) || to.kind == CTValue::Bool) {
+        return ctFail(("`try cast<" + nm + ">(…)` — only a numeric or `enum` conversion can fail, and `" + nm
+                       + "` is neither. Use `cast<" + nm + ">(…)`").c_str(), c);
+    } else if (to.kind == CTValue::Int) {   // into a float it is always `Some`: `cast<float32>` never traps
+        int64_t lo; uint64_t hi;
+        some = ctCastJudge(to, dst == "kama_char", v, lo, hi) == CtCast::Fits;
+    }
+    CTValue val = v; ctCoerce(to, val);
+    return ctTryAnswer(c, dst, optDest, some ? &val : nullptr, out);
+}
+
+// A constant operand at a run-time site (KR-506): evaluated QUIETLY, so one that is no constant fails silently and the
+// site keeps its run-time check. Its own budget, as a constant's evaluation has.
+bool CEmitter::ctEvalQuiet(SharedExpression e, CTValue& out)
+{
+    long savedSteps = _ctSteps; int savedDepth = _ctDepth; bool savedFailed = _ctFailed, savedQuiet = _ctQuiet;
+    _ctSteps = 0; _ctDepth = 0; _ctFailed = false; _ctQuiet = true;
+    CTEnv env;
+    const bool ok = ctEvalExpr(e, env, out) && !_ctFailed;
+    _ctSteps = savedSteps; _ctDepth = savedDepth; _ctFailed = savedFailed; _ctQuiet = savedQuiet;
+    return ok;
+}
+
+// An operator on a value at compile time — found as the emitter finds it: the method form (arity 1, or 0 for a
+// unary) on the left operand's type, else the free form (arity 2) on either operand's type — matched by the
+// token and the operand types, then its body run.
 bool CEmitter::ctStructOperator(int token, const CTValue& lv, const CTValue* rv, int line, CTValue& out)
 {
     const bool unary = rv == nullptr;

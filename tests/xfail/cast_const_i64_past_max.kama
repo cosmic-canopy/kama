@@ -1,0 +1,5 @@
+// KR-506: a `uint64` constant past INT64_MAX is no `int64`; it built and trapped through 0.9.1121.
+fn uint8 main() {
+    int64 b = cast<int64>(18446744073709551615ui64);
+    return truncate<uint8>(b);
+}

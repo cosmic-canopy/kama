@@ -206,9 +206,19 @@ callerthread_on_body	callerthread_on_body.kama:4:0
 cast_aggregate_source	cast_aggregate_source.kama:6:11
 cast_bound_bad_source	cast_bound_bad_source.kama:3:49
 cast_bound_comptime_none	cast_bound_comptime_none.kama:17:0
+cast_comptime_float_oob	cast_comptime_float_oob.kama:3:18
+cast_comptime_fn_oob	cast_comptime_fn_oob.kama:3:42
+cast_comptime_nan	cast_comptime_nan.kama:3:19
+cast_comptime_surrogate	cast_comptime_surrogate.kama:3:42
+cast_comptime_u64_negative	cast_comptime_u64_negative.kama:3:39
+cast_const_float_name	cast_const_float_name.kama:5:13
+cast_const_float_oob	cast_const_float_oob.kama:4:13
+cast_const_float_surrogate	cast_const_float_surrogate.kama:3:13
+cast_const_i64_past_max	cast_const_i64_past_max.kama:3:14
 cast_const_oob	cast_const_oob.kama:5:13 cast_const_oob.kama:5:4
 cast_const_oob_comptime	cast_const_oob_comptime.kama:4:0 cast_const_oob_comptime.kama:4:19
 cast_const_oob_unsigned	cast_const_oob_unsigned.kama:3:14 cast_const_oob_unsigned.kama:3:4
+cast_const_u64_negative	cast_const_u64_negative.kama:4:15
 cast_enum_rejected	cast_enum_rejected.kama:16:14
 cast_to_contract	cast_to_contract.kama:19:34
 cast_to_struct	cast_to_struct.kama:14:13

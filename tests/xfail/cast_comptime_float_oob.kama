@@ -1,0 +1,4 @@
+// KR-506: a float constant whose truncation does not fit traps at run time, so a compile-time `cast` of one is
+// refused, as an integer constant is. Through 0.9.1121 this baked 44.
+comptime int8 A = cast<int8>(300.0);
+fn uint8 main() { return cast<uint8>(A); }

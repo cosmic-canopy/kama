@@ -1,0 +1,5 @@
+// KR-506: -1 is no `uint64`, read at its own signedness as run time reads it; through 0.9.1121 the interpreter baked
+// 18446744073709551615.
+comptime fn uint64 u(int64 x) { return cast<uint64>(x); }
+comptime uint64 U = u(x: -1);
+fn uint8 main() { return truncate<uint8>(U); }

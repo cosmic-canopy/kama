@@ -1,0 +1,1 @@
+300.0 does not fit `int8` (-128 to 127) once truncated toward zero

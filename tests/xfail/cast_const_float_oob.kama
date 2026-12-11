@@ -1,0 +1,6 @@
+// KR-506: a float literal whose truncation does not fit is refused at compile time, as an integer one is: -129.0 into
+// `int8` built and trapped through 0.9.1121. -128.5 fits (it truncates to -128).
+fn uint8 main() {
+    int8 c = cast<int8>(-129.0);
+    return truncate<uint8>(c);
+}

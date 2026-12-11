@@ -1,0 +1,5 @@
+// KR-506: a surrogate is no `char`, and `cast<char>` traps on one at run time; a `comptime fn` that makes one is
+// refused. Through 0.9.1121 this baked a `char` holding 55296.
+comptime fn uint32 ch(int64 x) { char c = cast<char>(x); return cast<uint32>(c); }
+comptime uint32 C = ch(x: 55296);
+fn uint8 main() { return truncate<uint8>(C); }

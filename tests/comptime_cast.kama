@@ -1,0 +1,111 @@
+// KR-506: a conversion the compiler evaluates answers what run time answers. Through 0.9.1121 the interpreter narrowed
+// for every verb, so `comptime int8 A = cast<int8>(300.0)` baked 44 where run time traps, and `try cast` at compile time
+// yielded the bare number. Now `cast` keeps only a value that fits (a float when its truncation does), `try cast` builds
+// its `Optional`, `None` exactly where `cast` would trap, and only `truncate` keeps low bits. A type that converts through
+// its `Castable` or `Truncatable` members runs them at compile time for all three verbs. The refusals are
+// tests/xfail/cast_comptime_* and cast_const_*. Exit 42, or a line per failed case.
+import { core::println };
+
+type value Tiny implements Castable<This> {
+    public int8 v;
+    public ctor of(int8 v) { this.v = v; }
+    public static fn Optional<Tiny> fromInt64(int64 v) {
+        if (v > 127i64 || v < -128i64) { return Optional::None; }
+        return Optional::Some(value: Tiny.of(v: cast<int8>(v)));
+    }
+    public static fn Optional<Tiny> fromUint64(uint64 v) { return Optional::None; }
+    public static fn Optional<Tiny> fromFloat64(float64 v) { return Optional::None; }
+    public const fn Optional<int64> toInt64() { return Optional::Some(value: cast<int64>(this.v)); }
+    public const fn Optional<uint64> toUint64() { return Optional::None; }
+    public const fn Optional<float64> toFloat64() { return Optional::Some(value: cast<float64>(this.v)); }
+    public const fn Optional<float32> toFloat32() { return Optional::Some(value: cast<float32>(this.v)); }
+}
+
+// A 16-bit integer of the program's own that keeps the low bits.
+type value Word implements Truncatable<This> {
+    public uint16 bits;
+    public ctor of(uint16 bits) { this.bits = bits; }
+    public ctor fromLowBits(uint64 bits) { this.bits = truncate<uint16>(bits); }
+    public const fn uint64 lowBits() { return cast<uint64>(this.bits); }
+}
+
+type enum Color { Red, Green }
+
+comptime fn Optional<int8> tryI8(int64 x) { return try cast<int8>(x); }
+comptime fn Optional<int8> tryI8F(float64 x) { return try cast<int8>(x); }
+comptime fn Optional<uint64> tryU64(int64 x) { return try cast<uint64>(x); }
+comptime fn Optional<char> tryChar(int64 x) { return try cast<char>(x); }
+comptime fn Optional<Color> tryColor(int64 x) { return try cast<Color>(x); }
+comptime fn Optional<float32> tryF32(float64 x) { return try cast<float32>(x); }
+comptime fn Optional<Tiny> tryTiny(int64 x) { return try cast<Tiny>(x); }
+comptime fn Optional<int8> tinyOut(int64 x) { Tiny t = cast<Tiny>(x); return try cast<int8>(t); }
+comptime fn Optional<uint8> tinyOutU(int64 x) { Tiny t = cast<Tiny>(x); return try cast<uint8>(t); }
+
+// The ends that fit: a float whose truncation does, and both 64-bit halves.
+comptime int8 LOW8 = cast<int8>(-128.5);
+comptime uint8 ZERO8 = cast<uint8>(-0.5);
+comptime uint8 TOP8 = cast<uint8>(255.9);
+comptime uint64 TOPU = cast<uint64>(9223372036854775807i64);
+comptime int64 TOPI = cast<int64>(9223372036854775807ui64);
+comptime uint8 WRAP = truncate<uint8>(300);              // `truncate` keeps the low bits by design
+// `try cast`: `Some` where `cast` converts, `None` where it would trap.
+comptime Optional<int8> S1 = tryI8(x: 127);
+comptime Optional<int8> N1 = tryI8(x: 128);
+comptime Optional<int8> S2 = tryI8F(x: -128.5);
+comptime Optional<int8> N2 = tryI8F(x: 0.0 / 0.0);
+comptime Optional<uint64> N3 = tryU64(x: -1);
+comptime Optional<char> N4 = tryChar(x: 55296);          // a surrogate
+comptime Optional<Color> S5 = tryColor(x: 1);
+comptime Optional<Color> N5 = tryColor(x: 2);
+comptime Optional<float32> S6 = tryF32(x: 1e300);        // into a float, always `Some` (an infinity here)
+comptime Optional<int8> N7 = try cast<int8>(300);        // in the initializer itself
+// Through a type's members.
+comptime Optional<Tiny> S8 = tryTiny(x: 5);
+comptime Optional<Tiny> N8 = tryTiny(x: 300);
+comptime Optional<int8> S9 = tinyOut(x: 7);
+comptime Optional<uint8> N9 = tinyOutU(x: 7);            // `Tiny.toUint64` answers `None`
+comptime Word W = truncate<Word>(70000);                 // the low 16 bits: 4464
+comptime uint8 WL = truncate<uint8>(W);                  // and its low 8: 112
+comptime float64 HALF = 50.5;
+
+// Named with a turbofish: a generic infers nothing from a module constant yet (KR-514).
+fn bool isNone<T>(Optional<T> o) { return match (o) { case Some(value: v): false; case None: true; }; }
+fn bool some8(Optional<int8> o, int8 want) { return match (o) { case Some(value: v): v == want; case None: false; }; }
+
+fn int32 check(bool ok, int32 n) {
+    if (!ok) { println(s: "case ${n} failed"); return 1; }
+    return 0;
+}
+
+fn uint8 main() {
+    int32 bad = 0;
+    bad += check(ok: LOW8 == -128i8, n: 1);
+    bad += check(ok: ZERO8 == 0ui8, n: 2);
+    bad += check(ok: TOP8 == 255ui8, n: 3);
+    bad += check(ok: TOPU == 9223372036854775807ui64, n: 4);
+    bad += check(ok: TOPI == 9223372036854775807i64, n: 5);
+    bad += check(ok: WRAP == 44ui8, n: 6);
+    bad += check(ok: some8(o: S1, want: 127i8), n: 7);
+    bad += check(ok: isNone::<int8>(o: N1), n: 8);
+    bad += check(ok: some8(o: S2, want: -128i8), n: 9);
+    bad += check(ok: isNone::<int8>(o: N2), n: 10);
+    bad += check(ok: isNone::<uint64>(o: N3), n: 11);
+    bad += check(ok: isNone::<char>(o: N4), n: 12);
+    bad += check(ok: match (S5) { case Some(value: c): c == Color::Green; case None: false; }, n: 13);
+    bad += check(ok: isNone::<Color>(o: N5), n: 14);
+    bad += check(ok: match (S6) { case Some(value: f): f > 3.0e38f32; case None: false; }, n: 15);
+    bad += check(ok: isNone::<int8>(o: N7), n: 16);
+    bad += check(ok: match (S8) { case Some(value: t): t.v == 5i8; case None: false; }, n: 17);
+    bad += check(ok: isNone::<Tiny>(o: N8), n: 18);
+    bad += check(ok: some8(o: S9, want: 7i8), n: 19);
+    bad += check(ok: isNone::<uint8>(o: N9), n: 20);
+    bad += check(ok: W.bits == 4464ui16, n: 21);
+    bad += check(ok: WL == 112ui8, n: 22);
+    // At run time: a `try cast` of a constant is `None` (it was refused as `cast`'s "does not fit"), and a constant
+    // float that fits builds.
+    Optional<int8> late = try cast<int8>(300);
+    bad += check(ok: isNone(o: late), n: 23);
+    bad += check(ok: cast<int8>(HALF * 2.0) == 101i8, n: 24);
+    if (bad == 0) { return 42; }
+    return 1;
+}
