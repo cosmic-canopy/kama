@@ -9215,13 +9215,13 @@ lock (fixed in `0.9.1122`) and Firefox's focus (`0.9.1123`).
 
 <a id="s10-webrun-mac"></a>
 
-### `kama run`'s browser input on macOS: a fractional wheel and key codes (KR-508, KR-511)
+### `kama run`'s browser input on macOS: a fractional wheel (KR-508)
 
 KR-508, with Chromium's pointer lock and Firefox's focus (fixed in `0.9.1122` and `0.9.1123`), was found on 2026-12-11 by a
 package porting its browser UI tests from its own driver to `input(steps:)`, which is KR-378's owed consumer proof. With
 the runner patched for the three, it reports
-every case passing on the Mac in both browsers, debug and release (355 in Chrome for Testing, 356 in Firefox). KR-511 was found
-here, running kama's own guard on the Mac host. Reproduced the same day on this Mac (macOS 26.7.3, arm64, headless), on kama
+every case passing on the Mac in both browsers, debug and release (355 in Chrome for Testing, 356 in Firefox). A fourth defect, the
+key codes (fixed in `0.9.1124`), was found here, running kama's own guard on the Mac host. Reproduced the same day on this Mac (macOS 26.7.3, arm64, headless), on kama
 `0.9.1121`, with the pinned Chrome for Testing 157.0.8103.50 and Firefox 160.0. The probes are kept in
 `.scratch/webrun-focus/` (gitignored): `probe.mjs` (pointer lock, by how the page is opened), `blur.mjs` and `blur2.mjs`
 (the page's focus over time, against the runner's calls), `wheel.mjs` (BiDi wheel and move at fractional
@@ -9233,7 +9233,7 @@ on the Mac, and on Ubuntu in CI with the image's own Chrome and Firefox. KR-378'
 Windows. So `tools/check-wasm-run.sh`'s `lock on` holds Linux only.
 
 **The guard on the Mac host.** The guard was run with emsdk, the pinned Chrome for Testing as `$KAMA_BROWSER` and
-the pinned Firefox on `PATH`. It fails: the input program hangs at its third request (Shift+A), which is KR-511.
+the pinned Firefox on `PATH`. It fails: the input program hangs at its third request (Shift+A), the key-code defect.
 
 The four candidate fixes below were then applied to the runner (`patch/all-macesc.py`). With them, the guard's input
 program ends with status 0 in both browsers, and its output matches the guard's expectation line for line:
@@ -9270,31 +9270,6 @@ What the drivers do:
 `std::app::runner`'s positions are float64 on purpose: a place mapped from an element's box at a device scale of 1.5 is
 rarely whole. A wheel's deltas are the test's own choice.
 
-#### KR-511: on macOS, a made key carries the Windows key code where Chromium reads the Mac's
-
-`attachChromium` sends each key's Windows virtual-key code twice: as `windowsVirtualKeyCode` and as
-`nativeVirtualKeyCode`. On macOS, headless Chrome for Testing 157 reads the native field as a Mac key code. `keyprobe.mjs`
-sends one key the runner's way, then without the native field:
-
-| the made key | the page |
-|---|---|
-| `KeyA`, as the runner sends it | visible and focused |
-| `ShiftLeft`, as the runner sends it (`nativeVirtualKeyCode: 16`) | `blur`, then `visibility hidden`, and hidden from then on |
-| `ShiftLeft` without `nativeVirtualKeyCode` | visible and focused |
-| Shift+A, as the runner sends it | hidden |
-| Shift+A without the field | visible and focused |
-
-With no input, the page stays visible, focused and drawing for 8 s, whichever way it was opened (`visprobe.mjs`). A
-hidden page draws no frame, and `input(steps:)` reports `Done` one frame after the runner's answer. So the request that
-holds Shift is answered by Chromium (in 112 ms) and never reaches `Done`, and the guard's program waits for ever.
-
-Without the native field, every request is `Done`, but a made Escape under pointer lock reaches the page as a key, and
-the lock holds. The runner's Escape is 27, which on a Mac is `kVK_ANSI_Minus`. With the Mac's own code
-(`nativeVirtualKeyCode: 53`, `kVK_Escape`), Chromium gives the lock back, as targets.md says it does.
-
-Neither Puppeteer nor Playwright sends `nativeVirtualKeyCode`. Their Chromium key events carry `windowsVirtualKeyCode`
-only (Puppeteer `cdp/Input.ts`; Playwright `chromium/crInput.ts`, which adds `commands` for macOS editing shortcuts).
-
 #### Decisions, each with its recommendation
 
 **Ruled 2026-12-11 (user): all five as recommended, and the build order.** On 1 the user asked whether rounding
@@ -9316,16 +9291,6 @@ defects lived. 5's CI minutes are measured and brought to the user before CI car
      open upstream.
    - Uncertain: whether Chromium's wheel event shows a fractional `clientX` today. A probe settles it; it changes only
      what this costs a Chromium page.
-4. **KR-511: what a made key's native code is.**
-   - **Recommended:** on macOS, `nativeVirtualKeyCode` is the Mac's own key code: a `mac` entry beside each key's `vk`
-     in the runner's table, from `Events.h`'s `kVK_*`. On other hosts it is what it is today.
-   - The measurement says this: the field absent loses Escape's unlock, and the field wrong hides the page.
-   - A real fork: send no native code anywhere, as Puppeteer and Playwright do. That is less code, and Escape then keeps
-     the lock on the Mac, which targets.md would have to say.
-   - Probes owed before the build:
-     - every key in the table with its Mac code (only Escape and Shift have been tried);
-     - whether Linux and Windows are indifferent to the field, so it can be left out there (the guard passes on Linux
-       with today's values).
 5. **The gate holds the Mac.**
    - **Recommended:** `tools/check-wasm-run.sh`'s browser half runs on the Mac host too. Under `./dev matrix` it uses
      emsdk and the pinned browsers where they are found. CI's macos-arm64 leg gets emsdk and the pinned Chrome for
@@ -9348,7 +9313,7 @@ with Chrome for Testing 157.0.8103.50 as `$KAMA_BROWSER`.
 
 | the page made | pause before the first click | the first four requests' events on the page |
 |---|---|---|
-| named on the command line (`0.9.1121`, with KR-511's key codes patched in) | none | none, 2 of 2 |
+| named on the command line (`0.9.1121`, with `0.9.1124`'s key codes patched in) | none | none, 2 of 2 |
 | by `Target.createTarget` (`0.9.1122`, the same patch) | none | none, 2 of 2 |
 | by `Target.createTarget` | 0.5 s | all, 2 of 2 |
 | by `Target.createTarget` | 1 s | all, 2 of 2 |

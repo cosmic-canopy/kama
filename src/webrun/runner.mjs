@@ -289,6 +289,23 @@ async function attachChromium() {
   const pointers = { mouse: { x: 0, y: 0, buttons: 0, count: 0, last: null }, pen: { x: 0, y: 0, buttons: 0, count: 0, last: null } };
   const touches = new Map();   // id -> { x, y, down }
   const touchPoints = () => [...touches].filter(([, t]) => t.down).map(([id, t]) => ({ id, x: t.x, y: t.y }));
+  // A key event's native code is the Windows virtual-key code on Windows and Linux, and none on macOS. There Chromium
+  // reads it as the Mac's own key code (Carbon's kVK_*), and with one set, a key the page does not cancel goes on to the
+  // browser's menus: each of the 26 keys with no character (the arrows, Backspace, Delete, Home, End, PageUp, PageDown,
+  // Insert, Escape, either Shift, F1–F12) opened chrome://settings/help in front of the page and hid it, with the Mac's
+  // codes as with the Windows ones (Chrome for Testing 157, headless, each key in a fresh browser). With none, all 98
+  // keys reach the page and it stays visible, as Puppeteer and Playwright send them on every host. Only an Escape with
+  // one ends pointer lock or fullscreen, though, so an Escape made while the page holds either carries kVK_Escape: the
+  // browser ends it as it does for a person, the page sees no Escape, and no menu is reached (2 of 2 each).
+  let escapeEnds = false;
+  const native = async (s, K) => {
+    if (process.platform !== 'darwin') return { nativeVirtualKeyCode: K.vk };
+    if (s.code !== 'Escape') return {};
+    if (s.k === 'keydown')
+      escapeEnds = (await send('Runtime.evaluate', { expression: '!!(document.pointerLockElement || document.fullscreenElement)',
+                                                     returnByValue: true }, sessionId)).result.value === true;
+    return escapeEnds ? { nativeVirtualKeyCode: 0x35 } : {};   // kVK_Escape; its keyup goes as its keydown did
+  };
   return async steps => { for (const s of steps) await (s.k === 'pause' ? sleep(s.ms) : step(s)); };
   async function step(s) {
     if (s.p === 'touch' && (s.k === 'move' || s.k === 'down' || s.k === 'up')) {
@@ -325,7 +342,7 @@ async function attachChromium() {
       const K = KEYS[s.code];
       if (s.k === 'keydown') held.add(s.code); else held.delete(s.code);
       const m = mods(), key = m & 8 && K.shift ? K.shift : K.key;
-      const p = { code: s.code, key, windowsVirtualKeyCode: K.vk, nativeVirtualKeyCode: K.vk, modifiers: m,
+      const p = { code: s.code, key, windowsVirtualKeyCode: K.vk, ...await native(s, K), modifiers: m,
                   location: K.loc || 0, isKeypad: K.loc === 3 };
       if (s.k === 'keyup') return S('dispatchKeyEvent', { type: 'keyUp', ...p });
       // A key types its character unless Control, Alt or Meta is held, as on a desktop.

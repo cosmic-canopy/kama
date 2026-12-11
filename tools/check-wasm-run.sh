@@ -42,7 +42,17 @@ mkdir "$tmp/runs"
 TMPDIR=$(kama_native_path "$tmp/runs"); export TMPDIR
 tag=$(basename "$tmp")
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; *) windows=0 ;; esac
-TO=; command -v timeout >/dev/null 2>&1 && TO="timeout 300"
+# A run's time limit, so a run that hangs fails by name: timeout(1) where the host has it, and on macOS, which has none,
+# perl's alarm sending the same TERM (the runner ends its browser on it) and answering timeout's 124.
+if command -v timeout >/dev/null 2>&1; then TO="timeout 300"
+else
+    TO=limit300
+    limit300() {
+        perl -e 'my $p = fork; if (!$p) { exec @ARGV or exit 127 }
+                 my $t = 0; $SIG{ALRM} = sub { $t = 1; kill "TERM", $p }; alarm 300; waitpid $p, 0;
+                 exit($t ? 124 : ($? & 127) ? 128 + ($? & 127) : $? >> 8)' "$@"
+    }
+fi
 
 # proj NAME [EXTRA-MANIFEST-KEYS]: a project around $tmp/NAME.kama.
 proj() {
@@ -265,7 +275,7 @@ fn DynamicArray<Step> steps(int32 n) {
     DynamicArray<Step> s = DynamicArray.empty();
     Pointer finger = Pointer::Touch(id: 1);
     if (n == 0) { click(s: ref s, p: Pointer::Mouse, x: 200.0, y: 150.0, b: Button::Left); }
-    else if (n == 1) { tap(s: ref s, code: "KeyA"); }
+    else if (n == 1) { tap(s: ref s, code: "KeyA"); tap(s: ref s, code: "Escape"); }
     else if (n == 2) { s.add(item: Step::KeyDown(code: "ShiftLeft")); tap(s: ref s, code: "KeyA"); s.add(item: Step::KeyUp(code: "ShiftLeft")); }
     else if (n == 3) { s.add(item: Step::Text(text: "é")); }
     else if (n == 4) { s.add(item: Step::Wheel(x: 200.0, y: 150.0, dx: 0.0, dy: 120.0)); }
@@ -368,6 +378,8 @@ click mouse 200,150 canvas true
 -> key
 keydown "a" KeyA shift=false true
 keyup "a" KeyA shift=false true
+keydown "Escape" Escape shift=false true
+keyup "Escape" Escape shift=false true
 == done
 -> shift
 keydown "Shift" ShiftLeft shift=true true
@@ -588,7 +600,7 @@ fn uint8 main() { sleep(d: Duration.fromSecs(s: 600)); return 0; }
 EOF
 "$KAMA" build "$tmp/mute.kama" -o "$tmp/mute" >/dev/null 2>"$tmp/mute.err" || { sed 's/^/  /' "$tmp/mute.err" >&2; fail "the stand-in browser did not build"; }
 mute="$tmp/mute"; [ "$windows" = 1 ] && mute=$(kama_native_path "$tmp/mute.exe")
-st=0; KAMA_BROWSER=$mute $TO "$KAMA" run "$tmp/lines/kama.json" --target WASM --headless >/dev/null 2>"$tmp/mute.run" || st=$?
+st=0; $TO env KAMA_BROWSER="$mute" "$KAMA" run "$tmp/lines/kama.json" --target WASM --headless >/dev/null 2>"$tmp/mute.run" || st=$?
 [ "$st" = 2 ] && grep -q "never asked for the page" "$tmp/mute.run" \
     || { sed 's/^/  /' "$tmp/mute.run" >&2; fail "a browser that never asked for the page did not end the run by name (status $st)"; }
 sleep 1
