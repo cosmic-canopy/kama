@@ -1,0 +1,58 @@
+// `This` as a type argument in a type's own member is that type, as a bare `This` is (KR-505). Through 0.9.1128 only
+// the bare form resolved: `Optional<This>` kept the word, minted an instance over a type named `This`, and was refused
+// ("`This` (the self-type) is only valid inside a `type` or `contract`"), or met its caller's `Optional<Money>` as
+// another type. Each position: a result, a parameter, a local and a turbofish in a body, a static member of a generic
+// type (where `This` is the instance), and an enum's member.
+import { std::collections::DynamicArray };
+
+type value Money {
+    public int64 cents;
+    public ctor of(int64 cents) { this.cents = cents; }
+    public fn Optional<This> half() {
+        if (this.cents % 2i64 != 0i64) { return Optional::None; }
+        return Optional::Some(value: Money.of(cents: this.cents / 2i64));
+    }
+    public static fn int64 orZero(Optional<This> o) {
+        return match (o) { case Some(value: m): m.cents; case None: 0i64; };
+    }
+    public fn DynamicArray<This> twice() {
+        DynamicArray<This> xs = DynamicArray::<This>.empty();
+        xs.add(item: this);
+        xs.add(item: this);
+        return xs;
+    }
+}
+
+type value Box<T> {
+    public T v;
+    public ctor of(T v) { this.v = v; }
+    public static fn Optional<This> maybe(T v, bool ok) {
+        if (!ok) { return Optional::None; }
+        return Optional::Some(value: Box::<T>.of(v: v));
+    }
+}
+
+type enum Dir {
+    North, South;
+    public fn Optional<This> flip() {
+        return match (this) { case North: Optional::Some(value: Dir::South); case South: Optional::None; };
+    }
+}
+
+fn uint8 main() {
+    Money m = Money.of(cents: 84);
+    Optional<Money> h = m.half();
+    if (Money::orZero(o: h) != 42i64) { return 1; }
+    if (!Money.of(cents: 3).half().isNone()) { return 2; }
+    DynamicArray<Money> xs = m.twice();
+    if (xs.length() != 2 || xs[1].cents != 84i64) { return 3; }
+    Optional<Box<int32>> b = Box::<int32>::maybe(v: 7, ok: true);
+    int32 bv = match (b) { case Some(value: x): x.v; case None: 0; };
+    Optional<Box<int32>> nb = Box::<int32>::maybe(v: 7, ok: false);
+    if (bv != 7 || !nb.isNone()) { return 4; }
+    Optional<Dir> f = Dir::North.flip();
+    bool south = match (f) { case Some(value: d): d == Dir::South; case None: false; };
+    Optional<Dir> nf = Dir::South.flip();
+    if (!south || !nf.isNone()) { return 5; }
+    return 42;
+}

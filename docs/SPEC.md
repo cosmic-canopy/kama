@@ -7663,7 +7663,8 @@ fn uint8 main() {
   - A generic **`enum`** may not declare members at all, so a const parameter there could never be read; <!-- xfail: enum_field -->
     the kind still accepts one for parity with the other type kinds.
 - **`This`** — the self-type. Inside a type's **own** body it is that type (`fn This clone()`,
-  `implements Comparable<This>`) and needs no declaration, because nothing is erased there. A **contract**
+  `implements Comparable<This>`), as a type argument too (`fn Optional<This> half()`, and in a generic type's member <!-- test: this_type_arg -->
+  the instance), and needs no declaration, because nothing is erased there. A **contract**
   may not name `This` in a signature, bare or inside a type argument (`Result<This, E>`); it declares the <!-- xfail: contract_this_nested -->
   self-type as a **pinned type parameter** instead:
 

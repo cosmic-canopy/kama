@@ -3283,6 +3283,7 @@ private:
     // The scope a class's members were written in, entered for the lifetime of the object (cTypeInInstance).
     struct ScopedClassHome {
         CEmitter& e; NsCtx savedCtx; std::map<std::string, SharedIdentifier> savedSubst; std::string savedUnit;
+        std::string savedThis;   // `This` at a type's home is that type, whether or not its scope is entered (KR-505)
         bool entered = false;
         ScopedClassHome(CEmitter& em, const std::string& cls);
         ~ScopedClassHome();
@@ -3319,6 +3320,9 @@ private:
     // carries a type-param from being stored raw in _typeSubst (a self-referential binding that loops
     // mangleElem) — the case a mutually-recursive generic type (`Rc`↔`RcWeak`→`Optional<Rc<T>>`) hits.
     SharedIdentifier deepSubstType(SharedIdentifier t);
+    // What `This` names where `_typeSubst` does not bind it: the type whose declarations are being walked
+    // (`_thisType`), else null. A type argument (`Optional<This>`) resolves to it as a bare `This` does (KR-505).
+    SharedIdentifier selfInScope(const SharedIdentifier& t);
     // Rebind a (deep-substituted) type node so it resolves to the SAME C name in any namespace ctx:
     // a user class/enum/contract name is replaced by its use-site-resolved mangled name (qualifier
     // cleared), recursively for generic args. This lets a cross-module generic instance

@@ -16048,11 +16048,12 @@ std::string CEmitter::mangleElem(SharedIdentifier elem)
     // otherwise mangled to `_F<file>__neg8__-1` and died in the C compiler with no kama diagnostic.
     { int64_t v; if (constArgN(elem, v))
         return v < 0 ? "n" + std::to_string(-(uint64_t)v) : std::to_string(v); }
-    // substitute a bound type-param before mangling (mirrors cType).
+    // substitute a bound type-param before mangling (mirrors cType), `This` included (KR-505).
     if (!_typeSubst.empty() && elem->value && !elem->genericArg) {
         auto s = _typeSubst.find(*elem->value);
         if (s != _typeSubst.end()) return mangleElem(s->second);
     }
+    if (SharedIdentifier self = selfInScope(elem)) return mangleElem(self);
     switch (elem->builtInVal) {
         case IDENTIFIER_STRING_VAL:  return "string";
         case IDENTIFIER_INT8_VAL:    return "int8";
@@ -17387,6 +17388,7 @@ SharedIdentifier CEmitter::deepSubstType(SharedIdentifier t)
         auto s = _typeSubst.find(*t->value);
         if (s != _typeSubst.end()) return s->second;           // its binding is already deep
     }
+    if (SharedIdentifier self = selfInScope(t)) return self;
     if (t->genericArgs && !t->genericArgs->empty()) {          // a generic type — substitute its args
         auto clone = synthClone(*t);     // shallow copy (context + scalar fields)
         clone->genericArgs = std::make_shared<IdentifierList>();
@@ -17395,6 +17397,15 @@ SharedIdentifier CEmitter::deepSubstType(SharedIdentifier t)
         return clone;
     }
     return t;
+}
+
+// `This` is a type parameter bound to the type being walked. A bare one always resolved so (cType), and a type argument
+// did not: `Optional<This>` in a type's own member kept the word, minted an instance over a type named `This`, and was
+// refused there ("only valid inside a `type`"), or met its caller's `Optional<Money>` as another type (KR-505).
+SharedIdentifier CEmitter::selfInScope(const SharedIdentifier& t)
+{
+    if (!t || !t->value || *t->value != "This" || t->genericArg || (t->qualifier && !t->qualifier->empty())) return nullptr;
+    return _thisType.empty() ? nullptr : synthId(_thisType);
 }
 
 // Rebind a type node to its use-site-resolved absolute name so it mangles identically in any ctx.
@@ -17435,7 +17446,10 @@ bool CEmitter::argCarriesUnboundParam(const SharedIdentifier& a)
     }
     if (a->builtInVal != 0) return false;                       // a primitive
     const std::string& v = *a->value;
-    if (v == "This" || isRawPtrName(v)) return false;
+    // `This` that substitution left standing had no type in scope to name, so it is a parameter still unbound; kept, an
+    // instance over it resolved it in its own body to itself, and `Optional<This>` nested without end (KR-505).
+    if (v == "This") return true;
+    if (isRawPtrName(v)) return false;
     std::string r = resolveUserName(v, a->qualifier);
     return !_classes.count(r) && !_enums.count(r) && !_genericTypes.count(r)
         && !_interfaces.count(r) && !_genericContracts.count(r) && !_sigs.count(r);
@@ -17829,6 +17843,9 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     _typeSubst.clear();
     for (size_t i = 0; i < params.size(); ++i) _typeSubst[params[i]] = concrete[i];   // zip params -> args
     _comptimeSubst = std::move(ownConsts);
+    // `This` in the members is this instance: a `This` parameter (`This operator+(This rhs)`), and a type argument
+    // (`static fn Optional<This> maybe(T v)`), which the scans below register (KR-505).
+    ScopedStr _self(_thisType, mangled);
 
     ClassInfo ci = _genericTypes[tmpl];                         // copy the template shape
     ci.name = mangled;
@@ -17881,7 +17898,6 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     // one name are one operator twice in this instance (`operator*(T)` beside `operator*(float32)` at `T = float32`)
     // and refused, as C++ refuses the instantiation and Rust the overlapping impls.
     {
-        ScopedStr _ts(_thisType, mangled);
         std::vector<std::pair<std::string, MethodInfo>> renamed;
         for (auto it = ci.methods.begin(); it != ci.methods.end(); ) {
             MethodInfo& mi = it->second;
@@ -17910,15 +17926,10 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
         if (kv.second.trackCaller) _trackCallerCNames.insert(kv.second.cName);   // each instance's own C name
     }
     // Re-derive ParamSig under substitution so call-site arg typing is concrete (not a stale "T").
-    // A `This` PARAMETER (`This operator+(This rhs)`) is this instance, so `_thisType` has to be bound
-    // here too — the conformance block below binds it for the same reason, but only after this loop.
-    {
-        ScopedStr _ts(_thisType, mangled);
-        for (auto& kv : ci.methods) {
-            if (kv.second.node) kv.second.params = paramSigsOf(kv.second.node->params);
-            else if (kv.second.isOperator && kv.second.opDecl)   // an operator has no `node`
-                kv.second.params = paramSigsOf(operatorParamList(kv.second.opDecl->operatorDeclarator.get()));
-        }
+    for (auto& kv : ci.methods) {
+        if (kv.second.node) kv.second.params = paramSigsOf(kv.second.node->params);
+        else if (kv.second.isOperator && kv.second.opDecl)   // an operator has no `node`
+            kv.second.params = paramSigsOf(operatorParamList(kv.second.opDecl->operatorDeclarator.get()));
     }
     // Resolve the `implements` list under THIS instance's subst (linkBases skips generic instances).
     if (ci.baseTypesDecl() && ci.baseTypesDecl()->interfaces) {
@@ -18807,6 +18818,9 @@ void CEmitter::collectCollections(SharedCompilationUnit unit)
             // under _typeSubst (so `List<T>` -> `List<int32>`).
             if (cd->typeParams && !cd->typeParams->empty()) continue;
             ScopedStr _reader(_constReaderType, qualify(*cd->name->value));   // its members read as it (KR-93)
+            // ...and `This` in them is this type, a type argument's included (KR-505: `Optional<This>` minted an
+            // instance over a type named `This`).
+            ScopedStr _self(_thisType, qualify(*cd->name->value));
             // `class C implements Iterator<int32>` — register the specialized contract instance so its
             // vtable emits (a value/dynamic use of C needs `C__kama_as_Iterator__kama_of__int32__kama_end`).
             // `This` is bound to the declaring type first: a PINNED contract writes its argument as `This`
@@ -18814,7 +18828,6 @@ void CEmitter::collectCollections(SharedCompilationUnit unit)
             // unbound files it under the literal word, so the vtable is defined as `C__kama_as_Comparable_This`
             // while every use site asks for `C__kama_as_Comparable__kama_of__C__kama_end` — a link error, not a diagnostic.
             if (cd->baseTypes && cd->baseTypes->interfaces) {
-                ScopedStr  _ts(_thisType, qualify(*cd->name->value));
                 ScopedThis _tt(_typeSubst, synthId(qualify(*cd->name->value)));
                 for (auto& itf : *cd->baseTypes->interfaces) scanTypeForGenericContracts(itf);
             }
@@ -18860,12 +18873,12 @@ void CEmitter::collectCollections(SharedCompilationUnit unit)
             // type params (`Optional<T>` would register a bogus `Shared<T>`). Each concrete instance
             // re-scans its substituted payloads in registerGenericTypeInst.
             if (ed->typeParams && !ed->typeParams->empty()) continue;
+            ScopedStr _self(_thisType, ed->identifier && ed->identifier->value ? enumKey(ed) : _thisType);   // as a class's
             // An enum's `implements` list needs the same treatment as a class's: a generic-contract
             // conformance has to mint its instance. Nothing scanned it before because no enum had one —
             // an enum could not carry a generic contract until `type enum E implements C` (M1) and could
             // not carry a PINNED one until now, where `implements Equatable<This>` is the ordinary form.
             if (ed->baseTypes && ed->baseTypes->interfaces && ed->identifier && ed->identifier->value) {
-                ScopedStr  _ts(_thisType, enumKey(ed));
                 ScopedThis _tt(_typeSubst, synthId(enumKey(ed)));
                 for (auto& itf : *ed->baseTypes->interfaces) scanTypeForGenericContracts(itf);
             }
@@ -20253,6 +20266,7 @@ void CEmitter::collectGenericInsts(SharedCompilationUnit unit)
             // template, and a template with no instantiation has no code to discover anyway.
             if (cd->typeParams && !cd->typeParams->empty()) continue;
             ScopedStr _stc(_scanThisCls, classKeyOfName(cd->name));
+            ScopedStr _self(_thisType, _scanThisCls);   // `This` in a body (`DynamicArray::<This>.empty()`, KR-505)
             if (cd->members) for (auto& m : *cd->members) {
                 ASTNode* mn = m.get();
                 // A field's DEFAULT INITIALIZER is code too — it runs in every ctor — so a generic call in one
@@ -20281,6 +20295,7 @@ void CEmitter::collectGenericInsts(SharedCompilationUnit unit)
             // enums are skipped for the reason generic classes are: their instances are walked per instantiation.
             if (ed->typeParams && !ed->typeParams->empty()) continue;
             ScopedStr _stc(_scanThisCls, enumKey(ed));
+            ScopedStr _self(_thisType, _scanThisCls);
             if (ed->members) for (auto& m : *ed->members) {
                 ASTNode* mn = m.get();
                 if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(mn)) {
@@ -22102,7 +22117,7 @@ std::string CEmitter::cTypeInInstance(const std::string& inCls, SharedIdentifier
 // coming from nowhere: a generic `json::deserializeJsonBuffer::<Point>` reached a test file's own unexported
 // `Point` and was refused under `kama check`. No such file (the prelude, a synthesized type, an intrinsic
 // collection) leaves the caller's scope as it is.
-CEmitter::ScopedClassHome::ScopedClassHome(CEmitter& em, const std::string& cls) : e(em)
+CEmitter::ScopedClassHome::ScopedClassHome(CEmitter& em, const std::string& cls) : e(em), savedThis(em._thisType)
 {
     auto git = e._genericTypeInsts.find(cls);
     const NsCtx* home = nullptr;
@@ -22110,10 +22125,13 @@ CEmitter::ScopedClassHome::ScopedClassHome(CEmitter& em, const std::string& cls)
         // A generic TEMPLATE (`View<T>` itself, not an instance) reads where it was written, with its parameters unbound.
         auto tc = e._genericTypeCtx.find(cls);
         if (tc != e._genericTypeCtx.end() && !e._classes.count(cls)) home = &tc->second;
+        else e._thisType = cls;   // the type itself; a template's `This` stays unbound, for its instance to bind
         auto ci = e._classes.find(cls);
         if (!home && (ci == e._classes.end() || ci->second.isIntrinsicColl || ci->second.declFile.empty())) return;
         if (!home) for (auto& kv : e._unitCtx) if (kv.second.unitPath == ci->second.declFile) { home = &kv.second; break; }
         if (!home) return;
+    } else {
+        e._thisType = cls;
     }
     savedCtx = e._nsCtx; savedSubst = e._typeSubst; savedUnit = e._collectingUnitPath; entered = true;
     e._typeSubst.clear();
@@ -22130,6 +22148,7 @@ CEmitter::ScopedClassHome::ScopedClassHome(CEmitter& em, const std::string& cls)
 
 CEmitter::ScopedClassHome::~ScopedClassHome()
 {
+    e._thisType = savedThis;
     if (!entered) return;
     e._nsCtx = savedCtx; e._typeSubst = savedSubst; e._collectingUnitPath = savedUnit;
 }
@@ -29349,8 +29368,10 @@ void CEmitter::collectEnumConformances(const std::vector<SharedCompilationUnit>&
             if (_preludeEnums.count(name)) eci.preludeStatic = true;
 
             // The members are the enum's OWN API (empty `contract` — they are declared in its own body),
-            // unlike a `type adapter` block's, which belong to the contract that carried them in.
-            injectImplMethods(eci, ed->members, /*contract=*/"", name, /*isPrimitive=*/false);
+            // unlike a `type adapter` block's, which belong to the contract that carried them in. `This` in their
+            // signatures is the enum (KR-505: `fn Optional<This> flip()`).
+            { ScopedStr _ts(_thisType, name);
+              injectImplMethods(eci, ed->members, /*contract=*/"", name, /*isPrimitive=*/false); }
             for (auto& c : ifaces) {
                 bool dup = false;
                 for (auto& ex : eci.interfaces) if (ex == c) { dup = true; break; }

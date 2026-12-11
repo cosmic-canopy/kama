@@ -994,38 +994,6 @@ the destination is a type parameter another argument has already bound. Rust inf
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
 
-<a id="s2-this-type-arg"></a>
-
-### `This` as a type argument in a type's own member (KR-505)
-
-Found 2026-12-10 while fixing the same form in an adapter over primitives (`0.9.1119`). On a user type it is refused:
-
-```kama
-type value Money {
-    public int64 cents;
-    public ctor of(int64 cents) { this.cents = cents; }
-    public fn Optional<This> half() { … }                  // "`This` (the self-type) is only valid inside a `type` or `contract`"
-}
-Optional<Money> h = m.half();                              // "a local expects an `Optional<Money>`, so it cannot be given an `Optional<This>`"
-```
-
-A static member of a generic type (`public static fn Optional<This> maybe(T v, bool ok)` in `Box<T>`) fails the same
-way. A bare `This` as a parameter or result works, and so does the type spelled out, `Optional<Money>` or
-`Optional<Box<T>#(N)>`, which is the workaround std writes today (`JsonNumber.parse` answers `Optional<JsonNumber>`).
-A contract's own signatures take `Optional<T>` under `T is This`, so a conformance is not blocked, only the shorter
-spelling.
-
-**Where it goes wrong.** The registration sweep (the class-member and enum-member scans in `kama.cemit.cpp`) types each
-member's signature with `This` unbound, so `This` reaches `cType` only as a type argument, where nothing resolves it.
-Binding it there (`_typeSubst`, as `implSigOf` and `applyBuiltinAdapterTarget` do for an adapter) only moves the error
-to the return: the function's destination type (`_currentReturnCType`) is computed under `_thisType` alone, and several
-sites special-case only a bare `This` (`cType`'s arm answers it from `_thisType` or `_currentClass`, and
-refuses it otherwise; `kama.cemit.cpp` names `"This"` at 26 sites). The fix binds `This` in `_typeSubst` across every
-member pass, which meets `substSig()`'s own substitution of a generic type's parameters; that interaction is the work. Rust (`Option<Self>`),
-Swift (`Self?`) and C# (a generic's own name) all accept the form.
-
-**Size:** M?. A defect, not a feature: the language admits `This` in a member signature and refuses it in one position.
-
 <a id="s2-infer-module-value"></a>
 
 ### A generic infers nothing from a module constant or `static` (KR-514)
@@ -1051,6 +1019,30 @@ keeps its declared type in `_moduleStatics`, which that arm does not read. Rust,
 expression's type, a constant's included.
 
 **Size:** S?. A defect: a call the language admits is refused for where its argument was declared.
+
+<a id="s2-call-result-receiver"></a>
+
+### A call's result is no receiver after a generic instance's static or an enum constant's member (KR-515)
+
+Found 2026-12-11 while writing `tests/this_type_arg.kama` (`This` as a type argument, `0.9.1129`). It does not depend
+on `This`: the type spelled out fails the same. Measured on `0.9.1121` and `0.9.1129`, each line its own check:
+
+```kama
+Util::find(ok: false).isNone();              // a plain type's static: works
+freeFind(ok: false).isNone();                // a free function: works
+Box::<int32>.of(v: 1).get(ok: false).isNone();   // a ctor's result: works
+d.pick().isNone();                           // an enum local's member: works
+Box::<int32>::probe(ok: false).isNone();     // a generic instance's static: "cannot resolve the receiver of `isNone`"
+Dir::South.pick().isNone();                  // an enum constant's member: the same
+```
+
+Binding the result to a local first (`Optional<int32> o = Box::<int32>::probe(ok: false);`) is the workaround, which
+`tests/this_type_arg.kama` writes. **Lead, not traced:** the two failing receivers are the two that name a type through
+`::` with something after it, a turbofish on the qualifier (`qualifierGenericArgs`) and an enum constant as the
+receiver of `.`. So the call-result typing (`callReturnTypeRaw`) misses those forms, while the emitter calls each of them
+correctly when the result is stored. Rust (`Box::<i32>::probe(false).is_none()`), C# and Swift accept both.
+
+**Size:** S?. A defect: an expression the language admits is refused for where its receiver came from.
 
 <a id="s2-probe-inner-calls"></a>
 
