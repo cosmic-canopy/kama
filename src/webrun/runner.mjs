@@ -180,7 +180,7 @@ const server = http.createServer((req, res) => {
 //                                                        the W3C button (0 left, 1 middle, 2 right, 3 back, 4 forward)
 //   keydown {code}, keyup {code}                         a key, by its W3C KeyboardEvent.code on a US layout
 //   text {text}                                          characters with no physical key, one grapheme at a time
-//   wheel {x, y, dx, dy}                                 pixels
+//   wheel {x, y, dx, dy}                                 pixels: the place rounded to the nearest, the deltas whole
 //   pause {ms}
 // A key held or a button pressed stays so across requests until a step lets it go; the run's end lets everything go.
 
@@ -231,6 +231,12 @@ function check(steps) {
     if ((s.k === 'keydown' || s.k === 'keyup') && !Object.hasOwn(KEYS, s.code))
       return 'no key has the code ' + JSON.stringify(s.code) + ' (a W3C KeyboardEvent.code, on a US layout)';
     if ((s.k === 'down' || s.k === 'up') && s.p === 'touch' && s.b !== 0) return 'a touch presses only its contact, Left';
+    // WebDriver takes a wheel's place and deltas as integers where it takes a pointer move's as fractions (BiDi's
+    // input.WheelScrollAction, classic's "process a wheel action"; w3c/webdriver#1952 is open), and Firefox refuses a
+    // fraction. A place is often mapped from an element at a fractional device scale, so the runner rounds it, on
+    // every browser alike; a delta is the test's own number, so a fraction of one is refused rather than changed.
+    if (s.k === 'wheel' && !(Number.isInteger(s.dx) && Number.isInteger(s.dy)))
+      return 'a wheel scrolls by whole pixels (WebDriver takes no fraction): dx ' + s.dx + ', dy ' + s.dy;
   }
 }
 
@@ -359,7 +365,8 @@ async function attachChromium() {
       }
       return;
     }
-    return S('dispatchMouseEvent', { type: 'mouseWheel', x: s.x, y: s.y, deltaX: s.dx, deltaY: s.dy, modifiers: mods() });
+    return S('dispatchMouseEvent', { type: 'mouseWheel', x: Math.round(s.x), y: Math.round(s.y), deltaX: s.dx, deltaY: s.dy,
+                                     modifiers: mods() });
   }
 }
 
@@ -417,7 +424,8 @@ async function attachFirefox(origin, deadline) {
       else if (s.k === 'text')
         for (const g of graphemes(s.text)) { tick('keyboard', 'key', null, { type: 'keyDown', value: g });
                                              tick('keyboard', 'key', null, { type: 'keyUp', value: g }); }
-      else if (s.k === 'wheel') tick('wheel', 'wheel', null, { type: 'scroll', x: s.x, y: s.y, deltaX: s.dx, deltaY: s.dy });
+      else if (s.k === 'wheel')
+        tick('wheel', 'wheel', null, { type: 'scroll', x: Math.round(s.x), y: Math.round(s.y), deltaX: s.dx, deltaY: s.dy });
       else tick('wait', 'none', null, { type: 'pause', duration: s.ms });
     }
     for (const [id, action] of ticks)

@@ -13,9 +13,9 @@
 #   - a headless page may start an AudioContext with no gesture, since no user exists to make one;
 #   - a project's `shellFile` page keeps its own hooks beside the runner's, and its `navigator.webdriver` is false;
 #   - a program that asks `std::app::runner` for input gets it, trusted, in order, each answer waking its loop on demand,
-#     in a debug and a release (Closure) build, with `main` on the page and in a worker (a program that spawns); an
-#     unknown key code is refused before anything is made; and what a browser cannot make (Firefox: a pen) is refused
-#     with its reason (KR-378, KR-484);
+#     in a debug and a release (Closure) build, with `main` on the page and in a worker (a program that spawns); a
+#     wheel's place rounds to the pixel on every browser; an unknown key code and a wheel's fractional delta are refused
+#     before anything is made; and what a browser cannot make (Firefox: a pen) is refused with its reason (KR-378, KR-484);
 #   - an abort ends the run with 134, after emscripten's `Aborted(…)` line;
 #   - a build whose memory is shared (a thread form, or a setting the manifest forces) is served cross-origin isolated,
 #     and any other build is not, as its deployment would be;
@@ -267,8 +267,8 @@ fn void click(ref DynamicArray<Step> s, Pointer p, float64 x, float64 y, Button 
     s.add(item: Step::Release(pointer: p, button: b));
 }
 fn string name(int32 n) {
-    InlineArray<string>#(11) names = ["click", "key", "shift", "text", "wheel", "touch", "drag-out", "unknown", "pen",
-                                      "lock", "escape"];
+    InlineArray<string>#(12) names = ["click", "key", "shift", "text", "wheel", "touch", "drag-out", "unknown",
+                                      "fraction", "pen", "lock", "escape"];
     return copy names[n];
 }
 fn DynamicArray<Step> steps(int32 n) {
@@ -278,7 +278,7 @@ fn DynamicArray<Step> steps(int32 n) {
     else if (n == 1) { tap(s: ref s, code: "KeyA"); tap(s: ref s, code: "Escape"); }
     else if (n == 2) { s.add(item: Step::KeyDown(code: "ShiftLeft")); tap(s: ref s, code: "KeyA"); s.add(item: Step::KeyUp(code: "ShiftLeft")); }
     else if (n == 3) { s.add(item: Step::Text(text: "é")); }
-    else if (n == 4) { s.add(item: Step::Wheel(x: 200.0, y: 150.0, dx: 0.0, dy: 120.0)); }
+    else if (n == 4) { s.add(item: Step::Wheel(x: 200.4, y: 150.6, dx: 0.0, dy: 120.0)); }   // placed at 200,151
     else if (n == 5) {
         s.add(item: Step::Move(pointer: finger, x: 100.0, y: 100.0));
         s.add(item: Step::Press(pointer: finger, button: Button::Left));
@@ -291,8 +291,9 @@ fn DynamicArray<Step> steps(int32 n) {
         s.add(item: Step::Move(pointer: Pointer::Mouse, x: 600.0, y: 150.0));
         s.add(item: Step::Release(pointer: Pointer::Mouse, button: Button::Left));
     } else if (n == 7) { tap(s: ref s, code: "KeyA"); s.add(item: Step::KeyDown(code: "CapsLock")); }
-    else if (n == 8) { click(s: ref s, p: Pointer::Pen, x: 60.0, y: 60.0, b: Button::Left); }
-    else if (n == 9) {
+    else if (n == 8) { tap(s: ref s, code: "KeyA"); s.add(item: Step::Wheel(x: 200.0, y: 150.0, dx: 0.0, dy: 0.5)); }
+    else if (n == 9) { click(s: ref s, p: Pointer::Pen, x: 60.0, y: 60.0, b: Button::Left); }
+    else if (n == 10) {
         click(s: ref s, p: Pointer::Mouse, x: 200.0, y: 150.0, b: Button::Right);   // the page locks the pointer
         s.add(item: Step::Pause(duration: Duration.fromMillis(ms: 100i64)));
         s.add(item: Step::Move(pointer: Pointer::Mouse, x: 230.0, y: 160.0));
@@ -314,7 +315,7 @@ type resource Driver implements App {
         requestTick(at: this.deadline);
         while (true) {
             if (this.asked.length() == cast<isize>(this.next)) {
-                if (this.next == 11) { quit(code: 0); return false; }
+                if (this.next == 12) { quit(code: 0); return false; }
                 println(s: "-> " + name(n: this.next));
                 match (input(steps: steps(n: this.next))) {
                     case Ok(value: r): { this.asked.add(item: give r); }
@@ -357,7 +358,9 @@ function on(t) { return t === c ? 'canvas' : t === document.body ? 'body' : Stri
 ['keydown', 'keyup'].forEach(function (t) {
   addEventListener(t, function (e) { say(t + ' ' + JSON.stringify(e.key) + ' ' + e.code + ' shift=' + e.shiftKey + ' ' + e.isTrusted); }, true);
 });
-addEventListener('wheel', function (e) { say('wheel ' + e.deltaX + ',' + e.deltaY + ' mode=' + e.deltaMode + ' ' + e.isTrusted); }, true);
+addEventListener('wheel', function (e) {
+  say('wheel at ' + e.clientX + ',' + e.clientY + ' by ' + e.deltaX + ',' + e.deltaY + ' mode=' + e.deltaMode + ' ' + e.isTrusted);
+}, true);
 addEventListener('pointermove', function (e) { if (document.pointerLockElement) say('move-locked ' + e.movementX + ',' + e.movementY); }, true);
 addEventListener('contextmenu', function (e) { e.preventDefault(); });
 c.addEventListener('focus', function () { say('focus canvas'); });
@@ -392,7 +395,7 @@ keydown "é"  shift=false true
 keyup "é"  shift=false true
 == done
 -> wheel
-wheel 0,120 mode=0 true
+wheel at 200,151 by 0,120 mode=0 true
 == done
 -> touch
 pointerdown touch 100,100 canvas true
@@ -405,6 +408,8 @@ click mouse 600,150 body true
 == done
 -> unknown
 == refused: no key has the code "CapsLock" (a W3C KeyboardEvent.code, on a US layout)
+-> fraction
+== refused: a wheel scrolls by whole pixels (WebDriver takes no fraction): dx 0, dy 0.5
 -> pen
 EOF
 cat > "$tmp/input.chromium" <<'EOF'

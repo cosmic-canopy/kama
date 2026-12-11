@@ -1452,6 +1452,10 @@ an app the launcher started.
   unknown code, before any step of the request is made. A held key's modifier is on every event after it, and a key
   types its character unless Control, Alt or Meta is held. `Text` types what has no key (`é`, an emoji): Chromium takes
   an emoji with a modifier one code point at a time, Firefox whole.
+- **A wheel** scrolls by whole pixels, at a place rounded to the nearest pixel, on every browser alike. WebDriver takes
+  a wheel's place and deltas as integers where it takes a pointer's place as fractions, and Firefox refuses a fraction.
+  A place is rounded, since one mapped from an element at a device scale of 1.5 is rarely whole; a delta is the test's
+  own number, so one with a fraction is refused by name before any step of the request is made.
 - **What no browser makes**, so no test waits on it: a line wheel (every wheel is in pixels, `deltaMode` 0); a key
   repeat; a change of the device pixel ratio while running (`--scale` sets it at launch); IME composition.
 - **Firefox makes no pen**: a request with one is refused with Firefox's reason. Under pointer lock it measures the

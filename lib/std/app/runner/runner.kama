@@ -42,7 +42,7 @@ type enum Step {
     KeyDown(string code),
     KeyUp(string code),
     Text(string text),                           // characters with no physical key (`é`, an emoji), each in turn
-    Wheel(float64 x, float64 y, float64 dx, float64 dy),   // pixels
+    Wheel(float64 x, float64 y, float64 dx, float64 dy),   // pixels: whole deltas; a browser rounds the place
     Pause(Duration duration);
 }
 
