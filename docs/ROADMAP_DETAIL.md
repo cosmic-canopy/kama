@@ -9280,12 +9280,12 @@ only (Puppeteer `cdp/Input.ts`; Playwright `chromium/crInput.ts`, which adds `co
 
 #### Decisions, each with its recommendation
 
-**Ruled 2026-12-11 (user): 1, 2 and 3 as recommended, and the build order.** On 1 the user asked whether rounding
+**Ruled 2026-12-11 (user): all five as recommended, and the build order.** On 1 the user asked whether rounding
 changes how far a wheel moves: it does not. Only the place rounds (to the nearest pixel, not truncated), and the
 deltas go through as written or are refused. 2 and 3 touch only a run whose program asks for input, never a
-deployed page or a run without input. 4 and 5 were answered as the production answers: the Mac's own key codes make
-a made key the one a person's Mac sends, and the gate runs where the defects lived. Their ruling is confirmed in the
-next session. 5's CI minutes are measured and brought to the user before CI carries them.
+deployed page or a run without input. 4 and 5 were asked as "the production answer?" and ruled on
+that answer: the Mac's own key codes make a made key the one a person's Mac sends, and the gate runs where the
+defects lived. 5's CI minutes are measured and brought to the user before CI carries them.
 
 1. **KR-508: what a wheel's fractions become.**
    - **Recommended:** the runner rounds a wheel's place to the nearest whole CSS pixel, on every browser. A fractional
