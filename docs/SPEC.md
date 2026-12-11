@@ -3879,8 +3879,7 @@ are not `isTrusted`; an app holds no permission to inject). `input(steps:)` take
 CSS pixels in a browser and the window's pixels in an Android app:
 - `Move`, `Press` and `Release` of a `Pointer`: `Mouse`, `Pen`, or `Touch(id:)`, with a `Button` numbered as the W3C's;
 - `KeyDown` and `KeyUp` of a key named by its `KeyboardEvent.code` (`"KeyA"`), and `Text` for what has no key (`é`);
-- `Wheel` by whole pixels (a fractional delta is refused, and in a browser its place rounds to the nearest pixel), and
-  `Pause` for a `Duration`.
+- `Wheel` by whole pixels (in a browser its place rounds to the nearest pixel), and `Pause` for a `Duration`.
 
 It answers a `Request` at once. Its `status()` is `Pending`, then `Done` (made, and seen: in a browser the page has
 drawn since; on a device the app has handled each event) or `Refused(reason)`, a step's or the runner's, and the change
