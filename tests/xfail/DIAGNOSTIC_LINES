@@ -205,6 +205,7 @@ bytes_view_padding	bytes_view_padding.kama:4:0
 callerthread_on_body	callerthread_on_body.kama:4:0
 cast_aggregate_source	cast_aggregate_source.kama:6:11
 cast_bound_bad_source	cast_bound_bad_source.kama:3:49
+cast_bound_comptime_fixed_none	cast_bound_comptime_fixed_none.kama:6:0
 cast_bound_comptime_none	cast_bound_comptime_none.kama:17:0
 cast_comptime_float_oob	cast_comptime_float_oob.kama:3:18
 cast_comptime_fn_oob	cast_comptime_fn_oob.kama:3:42
@@ -303,6 +304,7 @@ comptime_fn_size_failed	comptime_fn_size_failed.kama:3:34
 comptime_fn_uncalled_checked	comptime_fn_uncalled_checked.kama:4:35
 comptime_fn_untaken_branch	comptime_fn_untaken_branch.kama:4:26
 comptime_fn_visibility	comptime_fn_visibility.kama:8:21
+comptime_generic_concrete_member	comptime_generic_concrete_member.kama:8:0 comptime_generic_concrete_member.kama:8:52
 comptime_generic_member_checked	comptime_generic_member_checked.kama:5:42
 comptime_generic_value_field	comptime_generic_value_field.kama:6:36
 comptime_generic_value_unpinned	comptime_generic_value_unpinned.kama:4:19

@@ -1026,65 +1026,6 @@ Swift (`Self?`) and C# (a generic's own name) all accept the form.
 
 **Size:** M?. A defect, not a feature: the language admits `This` in a member signature and refuses it in one position.
 
-<a id="s2-comptime-generic-members"></a>
-
-### A generic type's member that reads a parameter as a value, at compile time (KR-507)
-
-Found 2026-12-10 while building `Castable` (`0.9.1121`): `comptime int32 BACK = cast<int32>(cast<Money>(9));` folds through a plain type's
-`Castable` members, and the same cast through `Fixed<int32>#(16)` does not. SPEC (*A generic value type*, under
-`comptime`) says an instance's members run with the type arguments bound, and `tests/comptime_generic_value` holds that
-for `T` as a TYPE (a `T` local, a `T` field). A member that reads a parameter as a VALUE fails, three ways:
-
-```kama
-type value Scaled comptime(int32 F) {
-    public int64 raw;
-    public ctor of(int64 raw) { this.raw = raw; }
-    public const fn int64 unit() { return 1i64 << F; }          // "unknown identifier `F`"
-}
-type value Box<T: Castable<T>> {
-    public T v;
-    public ctor of(T v) { this.v = v; }
-    public const fn int32 three() { Optional<T> t = T::fromInt64(v: 3i64); return 3; }   // "`T::fromInt64` is none of those"
-    public static fn int32 width() { return cast<int32>(sizeof(T)); }
-}
-comptime Scaled#(4) S = Scaled#(4).of(raw: 1);
-comptime int64 U = S.unit();
-comptime Box<int32> B = Box.of(v: 1);
-comptime int32 X = B.three();
-comptime int32 W = Box::<int64>::width();                      // "`Box::width` is none of those"
-```
-
-The errors quoted are `0.9.1121`'s; `0.9.1118` refused `Fixed::<int32>#(16).fromInt(n: 3)` the same way, on `B`
-(`B.fromWide`, a static member through the backing parameter). `Fixed` meets the first two, so no conversion through it
-runs at compile time. Inside a function the error names the member and the identifier. At module scope
-`comptime int32 M = cast<int32>(cast<Fixed<int32>#(16)>(3));` says only "a `comptime` initializer must be a
-compile-time constant … — `M`", which names no reason (not traced).
-
-**Where it goes wrong.** The interpreter runs an instance's member in its owner's scope with the type arguments bound
-as types, but binds neither an instance's comptime values (`F`) nor a static call whose receiver is a type parameter
-(`T::fromInt64`, `B.fromWide`), and its static-call lookup does not reach a member named through a turbofish
-(`Box::<int64>::width`). Emission resolves all three per instance, so they are the interpreter's to learn. Zig runs any
-function at comptime with its comptime parameters bound, and C++ runs a class template's `constexpr` members per
-instantiation.
-
-**Build map (read 2026-12-11, `0.9.1121`).**
-1. **`F`:** the interpreter's bare-name lookup already reads `_comptimeSubst`, but `CtOwnerScope` (`kama.comptime.cpp`)
-   installs only `_typeSubst`, through `installOwnerScope` (`kama.query.cpp`). For a generic instance it also binds
-   `foldInstConstParams(gi.templateKey, gi.typeArgs, false)`, as emission does for an instance's members, saved and
-   restored with the rest.
-2. **`T::fromInt64`, `B.fromWide`:** the static-call arm (`ctEvalExpr`'s `InvocationNode`, qualified) resolves its
-   owner with `resolveUserName`, which does not read `_typeSubst`. Resolve a type parameter through it first; a number's
-   member then runs its adapter's body (the set form over primitives, `This` bound to the number), which `ctStaticMember`
-   must reach as it reaches a class's.
-3. **`Box::<int64>::width()`:** the same arm drops the turbofish and looks the member up on the template. Name the
-   instance (`ctGenericInstance` already does for a `.` call) and run it there.
-4. **The module-scope message:** `ctEvalConstInit`'s generic "must be a compile-time constant … — `M`" fires because the
-   member's own failure was quiet; trace which pass held it quiet, so the reason reaches the user.
-5. **Fixtures:** `tests/comptime_generic_value` gains the three forms and a `comptime` cast through `Fixed<int32>#(16)`
-   (the case that found it); `tests/xfail/cast_bound_comptime_none`'s plain type stays as it is.
-
-**Size:** M?. A defect: SPEC's rule holds for a parameter used as a type and fails for one read as a value.
-
 <a id="s2-infer-module-value"></a>
 
 ### A generic infers nothing from a module constant or `static` (KR-514)

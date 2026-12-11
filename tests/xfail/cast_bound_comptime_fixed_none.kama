@@ -1,0 +1,7 @@
+// KR-507: a module `comptime` cast through a generic instance's `Castable` members runs them, as it does through a
+// plain type's (`cast_bound_comptime_none`): 100 does not fit `Fixed<int8>#(4)` (Q3.4 reaches 7.9375), so this traps
+// at run time and is refused here by name. Its fold used to take the instance for a number, since nothing had
+// registered it yet, and emission then refused the constant with no reason.
+import { core::println, std::num::Fixed };
+comptime int32 BAD = cast<int32>(cast<Fixed<int8>#(4)>(100));
+fn uint8 main() { println(s: "${BAD}"); return 0; }

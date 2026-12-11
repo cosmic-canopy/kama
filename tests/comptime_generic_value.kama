@@ -3,6 +3,7 @@
 // destination's declared type — a constant, a local, a `return`, an argument, a field, an assignment —
 // which is the only thing that can name a phantom parameter like `Tag`'s `E`. And an instance's members run with
 // its type arguments bound, so `T` inside `Box<int32>` is `int32` at compile time as at run time.
+import { std::num::Fixed, std::num::FixedBacking };
 type value Tag<E> {
     int32 v;
     public ctor of(int32 v) { this.v = v; }
@@ -36,7 +37,44 @@ comptime int32 ARG = take(t: Tag.of(v: 8));                               // an 
 comptime Pair PAIR = Pair.of(x: 10);                                      // 21
 comptime int32 RE = reassigned();                                          // 5
 
+// A parameter read as a VALUE (KR-507): a const argument (`F`), a type parameter naming its argument (`T::fromInt64`,
+// `B.fromWide`), a turbofish naming the instance a static runs on, and a value of a parameter's type reaching what
+// its bound supplies, a number's adapter's members included. `cast` through `Fixed` is all of them at once.
+type value Scaled comptime(int32 F) {
+    public int64 raw;
+    public ctor of(int64 raw) { this.raw = raw; }
+    public const fn int64 unit() { return 1i64 << F; }
+}
+type value Conv<T: Castable<T>> {
+    public T v;
+    public ctor of(T v) { this.v = v; }
+    public const fn int32 three() {
+        Optional<T> t = T::fromInt64(v: 3i64);
+        return match (t) { case Some(value: x): cast<int32>(x); case None: -1; };
+    }
+    public static fn int32 width() { return cast<int32>(sizeof(T)); }
+}
+type value Wide<B: FixedBacking<B>> {
+    public B raw;
+    public ctor of(B raw) { this.raw = raw; }
+    public const fn int64 sum() { B b = B.fromWide(v: 5i64); return b.wide() + this.raw.wide(); }
+}
+comptime Scaled#(4) SC = Scaled#(4).of(raw: 1);
+comptime int64 UNIT = SC.unit();                                            // 16
+comptime Conv<int32> CV = Conv.of(v: 1);
+comptime int32 THREE = CV.three();                                          // 3
+comptime int32 WIDTH = Conv::<int64>::width();                              // 8
+comptime Wide<int32> WD = Wide.of(raw: 2);
+comptime int64 SUM = WD.sum();                                              // 7
+comptime int32 BACK = cast<int32>(cast<Fixed<int32>#(16)>(3));              // 3
+comptime float64 HALF = cast<float64>(cast<Fixed<int32>#(16)>(2.5));        // 2.5
+comptime Optional<Fixed<int8>#(4)> OVER = try cast<Fixed<int8>#(4)>(100);   // None: Q3.4 stops at 7.9375
+
 fn uint8 main() {
+    // Each is what run time answers for the same expression.
+    bool over = match (OVER) { case Some(value: v): false; case None: true; };
+    if (UNIT != SC.unit() || UNIT != 16i64 || THREE != 3 || WIDTH != 8 || SUM != 7i64 || SUM != WD.sum()
+        || BACK != cast<int32>(cast<Fixed<int32>#(16)>(3)) || HALF != 2.5 || !over) { return 1; }
     comptime Tag<Vm> LOCAL = Tag.of(v: 9);                                // a local `comptime`
     int32 total = BARE.id() + TURBO.id() + RE + REAL.get() + READ + FROM_FN.id() + ARG + LOCAL.id()
                 + PAIR.sum() + Vm::CPU.id();

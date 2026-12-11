@@ -1,0 +1,12 @@
+// KR-507: an instance's member at compile time reaches what a bound supplies only through a value of the bound
+// parameter's type, as at run time. `y` is an `int32`, not a `B`, so `FixedBacking`'s `wide` is not in reach: the
+// bound is the door, never the number (SPEC *type adapter*).
+import { core::println, std::num::FixedBacking };
+type value W<B: FixedBacking<B>> {
+    public B raw;
+    public ctor of(B raw) { this.raw = raw; }
+    public const fn int64 m() { int32 y = 3; return y.wide(); }
+}
+comptime W<int32> X = W.of(raw: 2);
+comptime int64 Y = X.m();
+fn uint8 main() { println(s: "${Y}"); return 0; }

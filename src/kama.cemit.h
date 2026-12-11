@@ -2016,6 +2016,9 @@ private:
     // class loops never see it); each reachable `Box<Arg>` becomes a synthetic specialized ClassInfo
     // (`Box<int32>`, isGenericInst=true) registered in _classes and emitted under _typeSubst.
     struct GenericTypeInst { std::string templateKey; std::string mangledName; std::vector<SharedIdentifier> typeArgs; };
+    // A generic type instance's overlay: its type's bounds and each member's `when` bounds, over its arguments (KR-370).
+    // Emission lays it for the instance's bodies, and the interpreter for a member it runs (CtOwnerScope).
+    void overlayTypeInst(const GenericTypeInst& gi, const ClassInfo& ci);
     std::map<std::string, ClassInfo>          _genericTypes;        // template name -> ClassInfo shape (NOT in _classes)
     std::map<std::string, std::vector<std::string>> _genericTypeParams;  // template name -> type-param names [A, B]
     std::map<std::string, SharedBoundsList>   _genericTypeBounds;   // template name -> per-param contract bounds
@@ -2960,6 +2963,8 @@ private:
     // names this target overriding them method-for-method.
     SharedClassMemberDeclarationList intrinsicMembersFor(AdapterNode* n, SharedIdentifier target);
     void applyAdapter(AdapterNode* n);   // validate + inject, once per target
+    // Every unit's adapters whose targets are all built-in scalars (`scalars`), or all the others.
+    void applyAdapters(const std::vector<SharedCompilationUnit>& units, bool scalars);
     std::string implMethodCName(ClassInfo& tci, ClassMethodDeclarationNode* md);   // the minted symbol, not a re-derivation
     // An adapter operator's registered member, found from its declaration (the synthetic name is per target), and its
     // prototype / body — the operator half of the three implEmitsOf loops.
@@ -4785,7 +4790,8 @@ private:
     struct CTPlace { std::string root; std::vector<CTStep> steps; };
     // One call frame. `stmtDepth` counts its statements running now: none while an initializer (a constant's, a field's)
     // is evaluated, so a `match` arm's `return`, `break` or `continue` there has no statement to take it (KR-417).
-    struct CTEnv { std::map<std::string, CTValue> vars; std::map<std::string, CTPlace> aliases; int stmtDepth = 0; };
+    struct CTEnv { std::map<std::string, CTValue> vars; std::map<std::string, CTPlace> aliases; int stmtDepth = 0;
+                   std::map<std::string, SharedIdentifier> types; };   // `types`: each binding's declared type, as written
     bool ctPlaceOf(SharedExpression e, CTEnv& env, CTPlace& out);   // a place expression -> its resolved place
     bool ctEvalForSlot(SharedExpression e, CTEnv& env, const CTValue& slot, CTValue& out);   // a value for a place of known shape
     CTValue* ctSlot(CTEnv& env, const CTPlace& p, ASTNode* at);       // the storage that place names, or null (failed)
@@ -4820,7 +4826,7 @@ private:
     void ctCoerceTo(const CTValue& proto, CTValue& v);            // ctCoerce, which leaves an aggregate alone
     bool ctConstruct(ClassInfo& ci, const std::string& ctor, InvocationNode* inv, CTEnv& env, int line, CTValue& out);
     bool ctRunMember(ClassInfo& ci, std::vector<CTArg> bound, SharedStatement body, SharedIdentifier retType,
-                     CTValue* self, const std::string& what, int line, CTValue& out);
+                     CTValue* self, const std::string& what, int line, CTValue& out, const MethodInfo* mi = nullptr);
     bool ctMemberVisible(const ClassInfo& ci, Visibility vis, const std::string& member);
     bool ctStructOperator(int token, const CTValue& lv, const CTValue* rv, int line, CTValue& out);
     bool ctMemberCast(CastNode* c, const std::string& dst, const std::string& optDest, const CTValue& v, CTValue& out);   // KR-504
@@ -4832,6 +4838,7 @@ private:
     bool ctTryAnswer(CastNode* c, const std::string& dst, const std::string& optDest, const CTValue* value, CTValue& out);
     bool ctEvalQuiet(SharedExpression e, CTValue& out);   // a run-time site's constant operand, if it is one
     bool castsThroughMembers(ExpressionNode* e);   // a static initializer with a KR-504 cast goes to the interpreter
+    bool castsToType(CastNode* c);   // its target is a type, which it converts through members (KR-504)
     bool ctStructEquals(const CTValue& a, const CTValue& b, int line, bool& eq);
     bool ctCallArgs(InvocationNode* inv, CTEnv& env, std::vector<CTValue>& args, std::vector<std::string>& names,
                     const std::function<std::string(const std::string&)>& destOf = nullptr);
@@ -4841,17 +4848,31 @@ private:
     bool ctEvalTo(SharedExpression e, CTEnv& env, const std::string& dest, CTValue& out);
     std::string ctParamDest(SharedParameterList params, const std::string& name, const ClassInfo* owner,
                             const NsCtx* declared);
-    // Run as `ci` for a dynamic extent: its scope, an instance's type arguments bound, and its FILE, both the one a
-    // visibility check judges a reference from (`_refUnit`) and the one a diagnostic names (`_collectingUnitPath`).
-    // All four are restored on exit.
+    // Run as `ci` for a dynamic extent: its scope, `This`, an instance's type arguments, const arguments and bound
+    // overlay, and its FILE, both the one a visibility check judges a reference from (`_refUnit`) and the one a
+    // diagnostic names (`_collectingUnitPath`). An adapter's member (`mi`) runs where the adapter was written, `This`
+    // its target. All of it is restored on exit.
     struct CtOwnerScope {
         CEmitter& e; NsCtx ns; std::map<std::string, SharedIdentifier> subst; const CompilationUnit* ref; std::string unit;
-        CtOwnerScope(CEmitter& em, const ClassInfo& ci);
+        std::map<std::string, ConstBinding> consts; decltype(CEmitter::_boundOverlay) overlay; std::string thisType;
+        std::string synth;
+        CtOwnerScope(CEmitter& em, const ClassInfo& ci, const MethodInfo* mi = nullptr);
         ~CtOwnerScope();
     };
+    // The type a receiver was written with (`B` for `this.raw` in `Fixed`'s body), from the frame's declarations: a
+    // parameter of the running instance names its bound's members, a concrete type only its own (findMethod). Null
+    // when the frame cannot tell.
+    SharedIdentifier ctReceiverTypeNode(SharedExpression e, CTEnv& env);
+    // The argument a bare type parameter names where a type is written (`T::m`, `B.ctor`), else null.
+    SharedIdentifier ctTypeParamArg(IdentifierNode* id);
     std::string ctGenericInstance(MemberAccessNode* ma, const std::string& tmpl, InvocationNode* inv);
     bool ctEvalCallExpr(InvocationNode* inv, CTEnv& env, CTValue& out);   // a member / ctor call through `.`
-    bool ctStaticMember(const std::string& owner, const std::string& name, const std::string& shown,
+    bool ctCallMember(ClassInfo& ci, MethodInfo& mi, InvocationNode* inv, CTEnv& env, CTValue* self,
+                      const std::string& shown, int line, CTValue& out);
+    // findMethod for a receiver of a `concrete` type (its own members) or of a type parameter (its bound's too).
+    MethodInfo* ctFindMember(ClassInfo* ci, const std::string& name, bool concrete);
+    // `viaParam`: the owner was named by a type parameter, so its bound's members are in reach (the overlay).
+    bool ctStaticMember(ClassInfo* ci, bool viaParam, const std::string& name, const std::string& shown,
                         InvocationNode* inv, CTEnv& env, int line, CTValue& out, bool& handled);
     // `E::V` or `E::V(field: …)` of an enum with payloads, its instance read from the destination for a generic one
     // (`Optional::None`). `handled` is false when `owner` names no such variant, so the caller keeps its own diagnostic.

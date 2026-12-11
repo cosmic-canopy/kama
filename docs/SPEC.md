@@ -4981,8 +4981,8 @@ be written **in the language** rather than baked into the compiler. Three builti
   `cast<T>(…)`, `try cast<T>(…)` and `truncate<T>(…)` are refused in the generic itself, naming the bound to declare, <!-- xfail: cast_unbounded, try_cast_unbounded, truncate_unbounded -->
   rather than at the first instance that is not a number. A type argument that lacks the bound is refused at the use <!-- xfail: truncate_fixed_unsat -->
   that picks it, and the bound vouches for its own end only: under `T: Castable<T>`, `cast<T>(s)` from a `string` is
-  still refused. In a `comptime` initializer the members run at compile time, for all three verbs: a `None` is a <!-- xfail: cast_bound_bad_source, cast_bound_comptime_none -->
-  compile error under `cast` and the answer under `try cast`; a generic type's members cannot run there yet (KR-507). <!-- test: comptime_cast --> Rust's `num_traits::NumCast` is the
+  still refused. In a `comptime` initializer the members run at compile time, for all three verbs: a `None` is a <!-- xfail: cast_bound_bad_source, cast_bound_comptime_none, cast_bound_comptime_fixed_none -->
+  compile error under `cast` and the answer under `try cast`, a generic type's (`Fixed<int32>#(16)`) as a plain one's. <!-- test: comptime_cast, comptime_generic_value --> Rust's `num_traits::NumCast` is the
   same shape: `from`, plus `to_i64`/`to_u64`/`to_f64`, each an `Option`.
 - **An `enum` is not a `cast` target — `try cast<E>(x)` is the one door in.** The table above is about
   numbers, whose valid values are a **range fixed by width**; an enum's are a **set of names the author
@@ -7223,9 +7223,13 @@ fn void demo() {
   Metric.of(counter: 2);`. A bare ctor's instance is named as at run time — by a turbofish on the type
   (`Metric::<VirtualMachine>.of(…)`), else by the type of the place it is built for: the constant itself, a local,
   a `return`, an argument, a field, an assignment — which is the one source a phantom parameter like `E` has. Its
-  members run with the type arguments bound, so `T` in `Box<int32>` is `int32` at compile time too, and an instance
-  whose fields are not compile-time values is refused naming the field's actual type. With nothing to name the <!-- xfail: comptime_generic_value_field -->
-  instance, the ctor is refused with the run-time sentence. <!-- xfail: comptime_generic_value_unpinned -->
+  members run as the instance's, every argument bound as at run time: `T` in `Box<int32>` is `int32`, a const
+  parameter reads as its value (`1i64 << F`), a type parameter names its argument (`T::fromInt64(…)`, `B.fromWide(…)`),
+  a turbofish on a static's owner names the instance it runs on (`Box::<int64>::width()`), and a value whose type is
+  a parameter reaches what its bound supplies, a number's adapter included — so `cast` through `Fixed` folds, and a <!-- xfail: cast_bound_comptime_fixed_none -->
+  `None` there is refused by name. A value of a concrete type reaches no adapter's member, at compile time as at <!-- xfail: comptime_generic_concrete_member -->
+  run time. An instance whose fields are not compile-time values is refused naming the field's actual type. With <!-- xfail: comptime_generic_value_field -->
+  nothing to name the instance, the ctor is refused with the run-time sentence. <!-- xfail: comptime_generic_value_unpinned -->
 - **One rule at every scope.** A module, a type and a local `comptime` are folded by the same interpreter, so
   they take the same initializers and refuse the same ones — a float, a table, a `comptime fn` call, a <!-- test: comptime_type_parity, comptime_named_args -->
   later-declared constant and a struct's `sizeof` or `alignof` work at all three. Until `0.9.444` a type's <!-- test: comptime_layout -->

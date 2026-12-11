@@ -15309,7 +15309,7 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out, std::string* foldTyp
     if (auto* c = dynamic_cast<CastNode*>(n)) {
         // A type that converts through `Castable`'s members (`cast<Fixed<int32>#(16)>(3)`, KR-504) is no integer: the
         // conversion is a call, and its value the member's, not the operand's.
-        { const std::string t = cType(c->type); if (_classes.count(t) && !isEnum(t)) return false; }
+        if (castsToType(c)) return false;
         // A `try cast` is an `Optional`, never a number: `Optional<int8> o = try cast<int8>(300);` is `None`, and was
         // refused here as `cast`'s "does not fit" (KR-506).
         if (c->isTry) return false;
@@ -15669,10 +15669,8 @@ bool CEmitter::ctaRenderC(SharedExpression e, std::string& out)
         out = (s->isAlign ? "_Alignof(" : "sizeof(") + ct + ")";
         return true;
     }
-    if (auto* c = dynamic_cast<CastNode*>(n)) {   // a number keeps its value; a type converting through members (KR-504) is a call
-        const std::string t = cType(c->type);
-        return !(_classes.count(t) && !isEnum(t)) && ctaRenderC(c->unaryExpression, out);
-    }
+    if (auto* c = dynamic_cast<CastNode*>(n))   // a number keeps its value; a type converting through members (KR-504) is a call
+        return !castsToType(c) && ctaRenderC(c->unaryExpression, out);
     if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
         std::string s;
         if (!ctaRenderC(u->expression, s)) return false;
@@ -28898,6 +28896,21 @@ void CEmitter::overlayInstBounds(const std::vector<std::string>& params, const S
     }
 }
 
+// The type's bounds, and each member's `when` bounds, name their contracts in its bodies (KR-370). A `when` that does
+// not hold for this instance names a contract its argument does not record, so it lays nothing.
+void CEmitter::overlayTypeInst(const GenericTypeInst& gi, const ClassInfo& ci)
+{
+    const std::vector<std::string>& ps = _genericTypeParams[gi.templateKey];
+    auto bt = _genericTypeBounds.find(gi.templateKey);
+    if (bt != _genericTypeBounds.end()) overlayInstBounds(ps, bt->second, gi.typeArgs);
+    for (auto& kv : ci.methods)
+        for (size_t c = 0; c < kv.second.whenParams.size() && c < kv.second.whenBoundNodes.size(); ++c) {
+            auto p = std::find(ps.begin(), ps.end(), kv.second.whenParams[c]);
+            if (p == ps.end() || (size_t)(p - ps.begin()) >= gi.typeArgs.size()) continue;
+            overlayBound(conformanceHolderOf(gi.typeArgs[p - ps.begin()]), kv.second.whenBoundNodes[c]);
+        }
+}
+
 // Inject a contract-impl block's methods into the target's ClassInfo and record the conformance. The
 // caller has already resolved `tci` and rejected a duplicate impl of `contract` on it.
 //
@@ -29631,6 +29644,27 @@ void CEmitter::applyTemplateAdapters(const std::string& inst)
     if (ta == _templateAdapters.end()) return;
     const std::vector<TemplateAdapter> adapters = ta->second;   // applying one can register more instances
     for (auto& a : adapters) applyTemplateAdapter(a, inst);
+}
+
+// A block applies in one of two passes, by its targets: all built-in scalars (`int32`, `bool`, `char` — no `string`,
+// whose entry collectCollections makes), before the constants; any other, after the collections.
+void CEmitter::applyAdapters(const std::vector<SharedCompilationUnit>& units, bool scalars)
+{
+    auto scalarOnly = [](AdapterNode* n) {
+        if (!n->targets || n->targets->empty()) return false;
+        for (auto& t : *n->targets)
+            if (!t || t->builtInVal == 0 || t->genericArg || t->builtInVal == IDENTIFIER_STRING_VAL) return false;
+        return true;
+    };
+    for (auto& u : units) {
+        if (!u || !u->codeDeclarationList) continue;
+        _nsCtx = _unitCtx[u.get()];
+        // Which file is claiming these conformances: an adapter's home rules are judged against it.
+        ScopedStr _cu(_collectingUnitPath, u->name ? *u->name : std::string());
+        for (auto& decl : *u->codeDeclarationList)
+            if (auto* ii = dynamic_cast<AdapterNode*>(decl.get()))
+                if (scalarOnly(ii) == scalars) applyAdapter(ii);
+    }
 }
 
 // Validate a `type adapter` block and apply it to each target in its set. A target is one of four things:
@@ -48917,21 +48951,10 @@ void CEmitter::emitGenericTypeInst(const GenericTypeInst& gi, int phase)
     bindInstConstParams(gi.templateKey, gi.typeArgs);   // so a member body can READ `const F: int32`
     struct RawScope { bool& b; bool prev; ~RawScope() { b = prev; } } _raw{ _rawInstanceBody, _rawInstanceBody };
     _rawInstanceBody = instArgsNameRaw(gi.typeArgs);
-    // The type's bounds, and each member's `when` bounds, name their contracts in its bodies (KR-370). A `when` that
-    // does not hold for this instance names a contract its argument does not record, so it lays nothing.
     struct OverlayScope { std::map<const ClassInfo*, std::map<std::string, std::string>>& o; decltype(_boundOverlay) prev;
                           ~OverlayScope() { o = prev; } } _ovs{ _boundOverlay, _boundOverlay };
     _boundOverlay.clear();
-    {
-        auto bt = _genericTypeBounds.find(gi.templateKey);
-        if (bt != _genericTypeBounds.end()) overlayInstBounds(ps, bt->second, gi.typeArgs);
-        for (auto& kv : ci.methods)
-            for (size_t c = 0; c < kv.second.whenParams.size() && c < kv.second.whenBoundNodes.size(); ++c) {
-                auto p = std::find(ps.begin(), ps.end(), kv.second.whenParams[c]);
-                if (p == ps.end() || (size_t)(p - ps.begin()) >= gi.typeArgs.size()) continue;
-                overlayBound(conformanceHolderOf(gi.typeArgs[p - ps.begin()]), kv.second.whenBoundNodes[c]);
-            }
-    }
+    overlayTypeInst(gi, ci);
     const int diagsBefore = _unsupported;
     // A member some value names makes the instance one definition (KR-420): its prototypes take external linkage, and
     // its bodies are the home unit's (emitHomedBodies), not every unit's copy. The struct is unaffected.
@@ -53678,7 +53701,15 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
     // Both used to run after collectCollections and generic discovery, so a `comptime fn`-derived constant
     // could size nothing those passes registered: `InlineArray<isize>#(MAX_CREW)` with `MAX_CREW = crew()`
     // degraded to a raw pointer in ANY build. Enum members after the constants, which an initializer may read.
-    // What both need is settled by here: every comptime fn, type constant, class and enum is collected.
+    // What both need is settled by here: every comptime fn, type constant, class and enum is collected — and every
+    // adapter over a built-in scalar, applied just before them, since a constant runs any member a bound reaches and a
+    // number's members are its adapters' (KR-507: `Fixed`'s `B.fromWide`). A scalar target needs nothing
+    // collectCollections makes; `string`'s entry and the other targets wait for the pass after it.
+    {
+        const NsCtx saved = _nsCtx;
+        applyAdapters(units, true);
+        _nsCtx = saved;
+    }
     evalComptimeConsts();
     foldEnumMembers();
     indexDeclaredNames();   // every declaration's key is in its table by here
@@ -53690,16 +53721,9 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
         if (u && u->codeDeclarationList) { _nsCtx = _unitCtx[u.get()]; collectCollections(u); }
     // `type adapter <…> implements C { … }` — inject each block's methods into every target's conformance
     // registry. Runs AFTER collectCollections so a collection target (`string` → `kama_string`) already has
-    // its ClassInfo. Coherence lives in applyAdapter: one claim per (type, contract), and no method
-    // clobbering one the type already has.
-    for (auto& u : units) {
-        if (!u || !u->codeDeclarationList) continue;
-        _nsCtx = _unitCtx[u.get()];
-        // Which file is claiming these conformances: an adapter's home rules are judged against it.
-        ScopedStr _cu(_collectingUnitPath, u->name ? *u->name : std::string());
-        for (auto& decl : *u->codeDeclarationList)
-            if (auto* ii = dynamic_cast<AdapterNode*>(decl.get())) applyAdapter(ii);
-    }
+    // its ClassInfo; the blocks over scalars alone were applied before the constants. Coherence lives in
+    // applyAdapter: one claim per (type, contract), and no method clobbering one the type already has.
+    applyAdapters(units, false);
     // Every unit is collected by here, so whether the program HAS a `std::collections::View` is settled —
     // and generic-instantiation discovery is still AHEAD, which is the other half of the constraint:
     // `View<T>.swap` calls the generic `relocate`, and a View instance minted after registerInstGenerics
@@ -54641,15 +54665,22 @@ static bool isConstInitExpr(ExpressionNode* e)
     return false;
 }
 
+// A cast whose target is a type, not a number: it converts through the type's members (KR-504). A generic instance is
+// one before anything registers it, which a module constant's fold, collected first, can meet (KR-507:
+// `cast<int32>(cast<Fixed<int32>#(16)>(3))` folded to 3 there, and emission then refused the constant).
+bool CEmitter::castsToType(CastNode* c)
+{
+    const std::string t = cType(c->type);
+    if (_classes.count(t)) return !isEnum(t);
+    return c->type && (c->type->genericArg || (c->type->genericArgs && !c->type->genericArgs->empty()));
+}
+
 // Does a constant-shaped initializer convert through a type's members anywhere (KR-504)? The shapes isConstInitExpr
 // admits, walked the same way; a cast to or from a type that is not a number is the call.
 bool CEmitter::castsThroughMembers(ExpressionNode* e)
 {
     if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(e)) return castsThroughMembers(u->expression.get());
-    if (auto* c = dynamic_cast<CastNode*>(e)) {
-        const std::string t = cType(c->type);
-        return (_classes.count(t) && !isEnum(t)) || castsThroughMembers(c->unaryExpression.get());
-    }
+    if (auto* c = dynamic_cast<CastNode*>(e)) return castsToType(c) || castsThroughMembers(c->unaryExpression.get());
     if (auto* b = dynamic_cast<BinaryExpressionNode*>(e))
         return castsThroughMembers(b->LHS.get()) || castsThroughMembers(b->RHS.get());
     if (auto* l = dynamic_cast<LogicalAndOrNode*>(e))

@@ -630,7 +630,7 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
     if (auto* c = dynamic_cast<CastNode*>(n)) {
         const std::string optDest = c->isTry ? _variantTargetType : std::string();   // its destination, as ctVariant reads it
         CTValue v; if (!ctEvalExpr(c->unaryExpression, env, v)) return false;
-        const std::string dst = cType(c->type);
+        const std::string dst = ctDest(c->type);   // a generic instance registered, as a destination is (KR-507)
         if (v.isStruct || (_classes.count(dst) && !isEnum(dst))) return ctMemberCast(c, dst, optDest, v, out);
         if (c->isTry) return ctTryCast(c, dst, optDest, v, out);
         CTValue proto;
@@ -880,6 +880,26 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
             for (size_t i = 0; i + 1 < inv->identifier->qualifier->size(); ++i) tq->push_back((*inv->identifier->qualifier)[i]);
             std::string owner = resolveUserName(*inv->identifier->qualifier->back(), tq);
             std::string disp = *inv->identifier->qualifier->back() + "::" + *inv->identifier->value;   // source-written name
+            // The owner as emission names it (KR-507): a turbofish on the qualifier names the instance (`Box::<int64>`,
+            // `Fixed::<B>#(F)` with this instance's arguments), and a type parameter its argument, a class or a
+            // number, whose bound's statics are then in reach.
+            SharedIdentifierList qArgs = inv->identifier->qualifierGenericArgs;
+            if (qArgs && !qArgs->empty() && !_classes.count(owner) && _genericTypeParams.count(owner)) {
+                for (auto& ta : *qArgs) scanTypeForCollections(ta);
+                registerGenericTypeInst(owner, qArgs);
+                owner = genericTypeMangle(owner, qArgs);
+            }
+            ClassInfo* holder = nullptr;
+            auto ps = inv->identifier->qualifier->size() == 1 ? _typeSubst.find(*inv->identifier->qualifier->back())
+                                                              : _typeSubst.end();
+            const bool viaParam = ps != _typeSubst.end() && ps->second;
+            if (viaParam) {
+                holder = conformanceHolderOf(ps->second);
+                if (holder && _classes.count(holder->name) && &_classes[holder->name] == holder) owner = holder->name;
+            } else {
+                auto oc = _classes.find(owner);
+                if (oc != _classes.end()) holder = &oc->second;
+            }
             {   // `E::V(field: …)`, a variant with its payload
                 bool handled = false;
                 bool ok = ctVariant(owner, *inv->identifier->value, inv, env, e->line, out, handled);
@@ -887,8 +907,8 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
             }
             auto mit = _comptimeMethods.find(owner + "::" + *inv->identifier->value);
             if (mit == _comptimeMethods.end()) {
-                bool handled = false;   // a value type's `static fn` runs too (KR-93)
-                bool ok = ctStaticMember(owner, *inv->identifier->value, disp, inv, env, e->line, out, handled);
+                bool handled = false;   // a value type's `static fn` runs too (KR-93), and a number's through its bound
+                bool ok = ctStaticMember(holder, viaParam, *inv->identifier->value, disp, inv, env, e->line, out, handled);
                 if (handled) return ok;
                 return ctFail(ctNotCompileTimeCallee(disp).c_str(), e);
             }
@@ -1079,6 +1099,7 @@ CEmitter::CTFlow CEmitter::ctRunStmt(SharedStatement s, CTEnv& env, CTValue& ret
             else                { val = proto; }   // zero-init
             ctCoerceTo(proto, val);
             env.vars[*v->name->value] = val;
+            env.types[*v->name->value] = d->type;
         }
         return CTFlow::Normal;
     }
@@ -1095,6 +1116,7 @@ CEmitter::CTFlow CEmitter::ctRunStmt(SharedStatement s, CTEnv& env, CTValue& ret
             if (!v->initializer || !ctEvalTo(v->initializer, env, ctDest(d->type), val)) return CTFlow::Fail;
             ctCoerceTo(proto, val);
             env.vars[*v->name->value] = val;
+            env.types[*v->name->value] = d->type;
         }
         return CTFlow::Normal;
     }
@@ -1261,6 +1283,7 @@ CEmitter::CTFlow CEmitter::ctRunStmt(SharedStatement s, CTEnv& env, CTValue& ret
         const std::string& bind = *fe->name->value;
         for (auto& elv : arr.elems) {
             env.vars[bind] = elv;   // by value (a fresh copy per iteration)
+            env.types.erase(bind);   // its type is the element's, which the frame does not record
             CTFlow f = ctEvalStmt(fe->body, env, ret);
             if (f == CTFlow::Return || f == CTFlow::Fail) return f;
             if (f == CTFlow::Break) break;
@@ -1343,6 +1366,7 @@ CEmitter::CTFlow CEmitter::ctEvalMatch(MatchNode* m, CTEnv& env, bool asValue, C
                 return CTFlow::Fail;
             }
             env.vars[local] = subj.elems[k];
+            env.types.erase(local);   // a payload's type is its case's, which the frame does not record
             bound.push_back(local);
         }
 
@@ -1462,6 +1486,7 @@ bool CEmitter::ctEvalBody(SharedParameterList params, SharedBlock body, SharedId
         }
         CTValue v = args[i]; ctCoerceTo(proto, v);
         env.vars[*p->identifier->value] = v;
+        env.types[*p->identifier->value] = p->type;
     }
 
     CTValue ret;
@@ -1541,21 +1566,79 @@ bool CEmitter::ctEvalTo(SharedExpression e, CTEnv& env, const std::string& dest,
 // member was written in for the visibility check and for a diagnostic's location too: a `static` in another file
 // that runs this type's ctor judged the ctor's names from the static's file, so a private field's private element
 // type was refused as not exported, and at the type's line numbers under the static's file name.
-CEmitter::CtOwnerScope::CtOwnerScope(CEmitter& em, const ClassInfo& ci)
-    : e(em), ns(em._nsCtx), subst(em._typeSubst), ref(em._refUnit), unit(em._collectingUnitPath)
+CEmitter::CtOwnerScope::CtOwnerScope(CEmitter& em, const ClassInfo& ci, const MethodInfo* mi)
+    : e(em), ns(em._nsCtx), subst(em._typeSubst), ref(em._refUnit), unit(em._collectingUnitPath),
+      consts(em._comptimeSubst), overlay(em._boundOverlay), thisType(em._thisType), synth(em._synthContract)
 {
     e._nsCtx = NsCtx{}; e._nsCtx.scope = ci.scope; e._nsCtx.usings = ci.usings; e._nsCtx.symbolAliases = ci.symbolAliases;
     e.restoreFileRung(e._nsCtx, ci.declFile);
     e._typeSubst.clear();
     e.installOwnerScope(ci.name);
+    // An instance's const arguments and bound overlay, as emitGenericTypeInst binds them for its bodies (KR-507): `F`
+    // in `Fixed<int32>#(16)` is 16, and `this.raw.wide()` reaches the member `B`'s bound supplies. Another type's member
+    // sees neither: the names are lexical.
+    e._comptimeSubst.clear();
+    e._boundOverlay.clear();
+    e._synthContract.clear();
+    auto gi = e._genericTypeInsts.find(ci.name);
+    if (gi != e._genericTypeInsts.end()) {
+        e._comptimeSubst = e.foldInstConstParams(gi->second.templateKey, gi->second.typeArgs, false);
+        e.overlayTypeInst(gi->second, ci);
+    }
+    e._thisType = ci.name;
+    // An adapter's member was written in the adapter's module, and over a built-in `This` is the target as written
+    // (`int32`, not the `int32_t` the entry is named by), as implSigOf binds it.
+    auto ac = mi && mi->fromAdapter ? e._adapterMethodCtx.find(mi->cName) : e._adapterMethodCtx.end();
+    if (ac != e._adapterMethodCtx.end()) e._nsCtx = ac->second.first;
+    if (ci.builtinTargetNode) e._typeSubst["This"] = ci.builtinTargetNode;
     // A compiler-owned type has no user unit, and a null one judges nothing, as a std template's body is walked.
     e._refUnit = e.unitOfDecl(ci.node ? static_cast<const ASTNode*>(ci.node) : ci.enumNode);
-    if (!ci.declFile.empty()) e._collectingUnitPath = ci.declFile;
+    if (ac != e._adapterMethodCtx.end()) e._collectingUnitPath = ac->second.second;
+    else if (!ci.declFile.empty()) e._collectingUnitPath = ci.declFile;
 }
 
 CEmitter::CtOwnerScope::~CtOwnerScope()
 {
     e._nsCtx = ns; e._typeSubst = subst; e._refUnit = ref; e._collectingUnitPath = unit;
+    e._comptimeSubst = consts; e._boundOverlay = overlay; e._thisType = thisType; e._synthContract = synth;
+}
+
+// The argument a bare type parameter names where a type is written: `T` in `T::fromInt64(…)`, `B` in `B.fromWide(…)`.
+SharedIdentifier CEmitter::ctTypeParamArg(IdentifierNode* id)
+{
+    if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return nullptr;
+    auto it = _typeSubst.find(*id->value);
+    return it == _typeSubst.end() ? nullptr : it->second;
+}
+
+// The type `e` was written with, as receiverTypeNode answers it at run time but from the frame: a binding's declared
+// type, a field's as its type declares it (`raw` is `B` in `Fixed`'s own body), `this` the running type (a built-in's
+// target). A field of another type is read at that type's home, where its parameters are bound.
+SharedIdentifier CEmitter::ctReceiverTypeNode(SharedExpression e, CTEnv& env)
+{
+    if (!e) return nullptr;
+    if (dynamic_cast<ThisAccessNode*>(e.get())) {
+        auto bt = _typeSubst.find("This");
+        return bt != _typeSubst.end() ? bt->second : (_ctCurrentOwner.empty() ? nullptr : synthId(_ctCurrentOwner));
+    }
+    if (auto* id = dynamic_cast<IdentifierNode*>(e.get())) {
+        if (!id->value || (id->qualifier && !id->qualifier->empty())) return nullptr;
+        auto t = env.types.find(*id->value);
+        if (t != env.types.end()) return t->second;
+        auto cs = _comptimeSubst.find(*id->value);
+        return cs != _comptimeSubst.end() ? primTypeNode(cs->second.kind) : nullptr;
+    }
+    auto* ma = dynamic_cast<MemberAccessNode*>(e.get());
+    if (!ma || !ma->identifier || !ma->identifier->value) return nullptr;
+    SharedIdentifier bt = ctReceiverTypeNode(ma->expression, env);
+    const std::string cls = bt ? cType(bt) : std::string();
+    auto c = _classes.find(cls);
+    ClassInfo* owner = c == _classes.end() ? nullptr : findFieldOwner(&c->second, *ma->identifier->value);
+    if (!owner) return nullptr;
+    for (auto& f : owner->fields)
+        if (f.name == *ma->identifier->value)
+            return owner->name == _ctCurrentOwner ? f.type : declaredTypeAtHome(owner->name, f.type);
+    return nullptr;
 }
 
 // The destination parameter `name` of `params` gives its argument, read where the parameter was written: `owner`'s
@@ -1798,7 +1881,7 @@ bool CEmitter::ctCallArgs(InvocationNode* inv, CTEnv& env, std::vector<CTValue>&
 // Run a member's body AS its type — its own privates in reach — and in its type's scope, where the names in
 // the body were written. `self` is the receiver (a ctor's value under construction), written back after.
 bool CEmitter::ctRunMember(ClassInfo& ci, std::vector<CTArg> bound, SharedStatement body, SharedIdentifier retType,
-                           CTValue* self, const std::string& what, int line, CTValue& out)
+                           CTValue* self, const std::string& what, int line, CTValue& out, const MethodInfo* mi)
 {
     if (!body) return ctFail(("`" + what + "` has no body to run at compile time").c_str(), line);
     if (++_ctDepth > CT_MAX_DEPTH) { _ctDepth--; return ctFail("comptime evaluation recursion too deep", line); }
@@ -1809,15 +1892,19 @@ bool CEmitter::ctRunMember(ClassInfo& ci, std::vector<CTArg> bound, SharedStatem
     CTValue ret;
     CTFlow f;
     {
-        CtOwnerScope as(*this, ci);
+        CtOwnerScope as(*this, ci, mi);
         _ctReturnDest = retType ? ctDest(retType) : ci.name;   // a ctor's `return` hands back its own type
         for (auto& b : bound) {
             CTValue proto;
             if (b.type && ctValueProto(b.type, proto)) ctCoerceTo(proto, b.value);
             env.vars[b.name] = b.value;
+            if (b.type) env.types[b.name] = b.type;
         }
         if (self) env.vars["this"] = *self;
         f = ctEvalStmt(body, env, ret);
+        // The return type is read as it was written, in the owner's scope: `Optional<This>` is the adapter's target.
+        CTValue proto;
+        if (f == CTFlow::Return && !ret.isVoid && retType && ctValueProto(retType, proto)) ctCoerceTo(proto, ret);
     }
     _ctDepth--;
     _ctReturnDest = savedRet;
@@ -1826,11 +1913,7 @@ bool CEmitter::ctRunMember(ClassInfo& ci, std::vector<CTArg> bound, SharedStatem
     if (f == CTFlow::Fail) return false;
     if (self) { auto t = env.vars.find("this"); if (t != env.vars.end()) *self = t->second; }
     out = CTValue{};
-    if (f == CTFlow::Return && !ret.isVoid) {
-        CTValue proto;
-        if (retType && ctValueProto(retType, proto)) ctCoerceTo(proto, ret);
-        out = ret;
-    }
+    if (f == CTFlow::Return && !ret.isVoid) out = ret;
     return true;
 }
 
@@ -1860,7 +1943,7 @@ bool CEmitter::ctConstruct(ClassInfo& ci, const std::string& calledName, Invocat
             auto& p = (*em->second.node->params)[i];
             ebound.push_back({ *p->identifier->value, p->type, eargs[i] });
         }
-        return ctRunMember(ci, ebound, em->second.node->body, SharedIdentifier(), nullptr, shown, line, out);
+        return ctRunMember(ci, ebound, em->second.node->body, SharedIdentifier(), nullptr, shown, line, out, &em->second);
     }
     CTValue self; std::string why;
     if (!ctStructProto(ci.name, self, why))
@@ -1920,7 +2003,7 @@ bool CEmitter::ctConstruct(ClassInfo& ci, const std::string& calledName, Invocat
         bound.push_back({ *p->identifier->value, p->type, args[i] });
     }
     CTValue result;
-    if (!ctRunMember(ci, bound, mi.node->body, SharedIdentifier(), &self, shown, line, result)) return false;
+    if (!ctRunMember(ci, bound, mi.node->body, SharedIdentifier(), &self, shown, line, result, &mi)) return false;
     out = result.isStruct ? result : self;
     if (!out.isStruct || out.structClass != ci.name)
         return ctFail(("`" + shown + "` must produce a `" + demangleForDisplay(ci.name) + "`").c_str(), line);
@@ -1954,7 +2037,19 @@ bool CEmitter::ctEvalCallExpr(InvocationNode* inv, CTEnv& env, CTValue& out)
     // `Type.ctor(…)` — the receiver names a TYPE (a binding can never be named like one in reach).
     if (auto* rid = dynamic_cast<IdentifierNode*>(ma->expression.get()))
         if (rid->value && !env.vars.count(*rid->value)) {
-            std::string cls = resolveUserName(*rid->value, rid->qualifier);
+            // A type parameter names its argument (KR-507): `B.fromWide(…)` in `Fixed<int32>`'s body is the ctor
+            // `B`'s bound supplies to `int32`.
+            SharedIdentifier arg = ctTypeParamArg(rid);
+            ClassInfo* h = arg ? conformanceHolderOf(arg) : nullptr;
+            if (h && !(_classes.count(h->name) && &_classes[h->name] == h)) {
+                const std::string shown = *rid->value + "." + member;
+                MethodInfo* ctor = ctFindMember(h, member, false);
+                if (!ctor || !ctor->isCtor)
+                    return ctFail(("`" + shown + "` — `" + demangleForDisplay(primKey(arg)) + "` has no ctor `" + member
+                                   + "` that a bound of `" + *rid->value + "` supplies").c_str(), line);
+                return ctCallMember(*h, *ctor, inv, env, nullptr, shown, line, out);
+            }
+            std::string cls = arg ? cType(arg) : resolveUserName(*rid->value, rid->qualifier);
             if (_genericTypeParams.count(cls)) cls = ctGenericInstance(ma, cls, inv);
             auto cit = _classes.find(cls);
             if (cit != _classes.end() && !_typeConsts.count(cls + "::" + member))
@@ -1963,30 +2058,27 @@ bool CEmitter::ctEvalCallExpr(InvocationNode* inv, CTEnv& env, CTValue& out)
                 return ctFail(unpinnedCtor(*rid->value, member).c_str(), line);
         }
     CTValue recv; if (!ctEvalExpr(ma->expression, env, recv)) return false;
-    if (!recv.isStruct)
-        return ctFail(ctNotValueMethod(member).c_str(), line);
-    ClassInfo& ci = _classes[recv.structClass];
-    const std::string shown = demangleForDisplay(ci.name) + "." + member;
-    auto mit = ci.methods.find(member);
-    if (mit == ci.methods.end() || mit->second.isCtor || mit->second.isStatic || mit->second.isOperator)
-        return ctFail(("`" + demangleForDisplay(ci.name) + "` has no method `" + member + "`").c_str(), line);
-    MethodInfo& mi = mit->second;
+    // The member as emission finds it: a receiver written with a type parameter reaches what its bound supplies (the
+    // overlay), a concrete one only its type's own members. A number's members are its adapters', so a number reaches
+    // them only through a bound, and the frame must say which type it was written with.
+    SharedIdentifier tn = ctReceiverTypeNode(ma->expression, env);
+    const bool concrete = tn && !(tn->value && _typeSubst.count(*tn->value));
+    ClassInfo* holder = recv.isStruct ? &_classes[recv.structClass]
+                      : tn && !recv.isVariant && !recv.isArray ? conformanceHolderOf(tn) : nullptr;
+    if (!holder) return ctFail(ctNotValueMethod(member).c_str(), line);
+    ClassInfo& ci = *holder;
+    const std::string typeShown = demangleForDisplay(recv.isStruct ? ci.name : primKey(tn));
+    const std::string shown = typeShown + "." + member;
+    MethodInfo* found = ctFindMember(&ci, member, concrete);
+    if (!found || found->isCtor || found->isStatic || found->isOperator)
+        return ctFail(("`" + typeShown + "` has no method `" + member + "`").c_str(), line);
+    MethodInfo& mi = *found;
     if (!ctMemberVisible(ci, mi.visibility, member))
         return ctFail(("'" + member + "' is " + (mi.visibility == Visibility::Protected ? "protected" : "private")
                        + " in '" + ci.name + "'").c_str(), line);
-    if (!mi.node || !mi.node->body) return ctFail(("`" + shown + "` has no body to run at compile time").c_str(), line);
-    std::vector<CTValue> args; std::vector<std::string> names;
-    if (!ctCallArgs(inv, env, args, names,
-                    [&](const std::string& nm) { return ctParamDest(mi.node->params, nm, &ci, nullptr); })) return false;
-    if (!ctBindByName(mi.node->params, names, args, shown, line)) return false;
-    std::vector<CTArg> bound;
-    for (size_t i = 0; i < args.size(); ++i) {
-        auto& p = (*mi.node->params)[i];
-        bound.push_back({ *p->identifier->value, p->type, args[i] });
-    }
     CTValue self = recv;
-    if (!ctRunMember(ci, bound, mi.node->body, mi.returnType, &self, shown, line, out)) return false;
-    if (!mi.isConst) {
+    if (!ctCallMember(ci, mi, inv, env, &self, shown, line, out)) return false;
+    if (!mi.isConst && recv.isStruct) {   // a number is its method's `this` by value, as at run time
         if (auto* rid = dynamic_cast<IdentifierNode*>(ma->expression.get())) {
             if (rid->value && (!rid->qualifier || rid->qualifier->empty())) {
                 auto it = env.vars.find(*rid->value);
@@ -2001,20 +2093,35 @@ bool CEmitter::ctEvalCallExpr(InvocationNode* inv, CTEnv& env, CTValue& out)
 
 // `Type::name(…)` naming a value type's `static fn` — the dual-use widening reaches it too. `handled` is false
 // when `owner` has no such static, so the caller keeps its own diagnostic.
-bool CEmitter::ctStaticMember(const std::string& owner, const std::string& name, const std::string& shown,
+bool CEmitter::ctStaticMember(ClassInfo* holder, bool viaParam, const std::string& name, const std::string& shown,
                               InvocationNode* inv, CTEnv& env, int line, CTValue& out, bool& handled)
 {
     handled = false;
-    auto oc = _classes.find(owner);
-    if (oc == _classes.end()) return false;
-    ClassInfo& ci = oc->second;
-    auto mit = ci.methods.find(name);
-    if (mit == ci.methods.end() || !mit->second.isStatic || mit->second.isCtor || mit->second.isOperator || !mit->second.node)
-        return false;
+    if (!holder) return false;
+    ClassInfo& ci = *holder;
+    MethodInfo* found = ctFindMember(&ci, name, !viaParam);
+    if (!found || !found->isStatic || found->isCtor || found->isOperator || !found->node) return false;
     handled = true;
-    MethodInfo& mi = mit->second;
+    MethodInfo& mi = *found;
     if (!ctMemberVisible(ci, mi.visibility, name))
         return ctFail(("'" + name + "' is private in '" + ci.name + "'").c_str(), line);
+    return ctCallMember(ci, mi, inv, env, nullptr, shown, line, out);
+}
+
+MethodInfo* CEmitter::ctFindMember(ClassInfo* ci, const std::string& name, bool concrete)
+{
+    const bool saved = _concreteReceiver;
+    _concreteReceiver = concrete;
+    MethodInfo* mi = findMethod(ci, name, nullptr);
+    _concreteReceiver = saved;
+    return mi;
+}
+
+// `mi` of `ci` called with `inv`'s arguments, each read for its parameter's type, `self` the receiver if it has one.
+bool CEmitter::ctCallMember(ClassInfo& ci, MethodInfo& mi, InvocationNode* inv, CTEnv& env, CTValue* self,
+                            const std::string& shown, int line, CTValue& out)
+{
+    if (!mi.node || !mi.node->body) return ctFail(("`" + shown + "` has no body to run at compile time").c_str(), line);
     std::vector<CTValue> args; std::vector<std::string> names;
     if (!ctCallArgs(inv, env, args, names,
                     [&](const std::string& nm) { return ctParamDest(mi.node->params, nm, &ci, nullptr); })) return false;
@@ -2024,7 +2131,7 @@ bool CEmitter::ctStaticMember(const std::string& owner, const std::string& name,
         auto& p = (*mi.node->params)[i];
         bound.push_back({ *p->identifier->value, p->type, args[i] });
     }
-    return ctRunMember(ci, bound, mi.node->body, mi.returnType, nullptr, shown, line, out);
+    return ctRunMember(ci, bound, mi.node->body, mi.returnType, self, shown, line, out, &mi);
 }
 
 // `E::V` and `E::V(field: …)` of an enum with payloads: the tag and the payload, each field built for its own type,
@@ -2092,11 +2199,11 @@ bool CEmitter::ctMemberCast(CastNode* c, const std::string& dst, const std::stri
         const std::string shown = demangleForDisplay(owner) + "::" + name;
         if (!mi->isCtor) {
             CTValue s; if (self) s = *self;
-            return ctRunMember(ci, bound, mi->node->body, mi->returnType, self ? &s : nullptr, shown, line, r);
+            return ctRunMember(ci, bound, mi->node->body, mi->returnType, self ? &s : nullptr, shown, line, r, mi);
         }
         CTValue made, result; std::string why;   // `fromLowBits` builds its `this`, as ctConstruct runs a ctor
         if (!ctStructProto(owner, made, why)) return ctFail((why + " — so `" + shown + "` cannot run at compile time").c_str(), line);
-        if (!ctFillFields(ci, made, line) || !ctRunMember(ci, bound, mi->node->body, SharedIdentifier(), &made, shown, line, result))
+        if (!ctFillFields(ci, made, line) || !ctRunMember(ci, bound, mi->node->body, SharedIdentifier(), &made, shown, line, result, mi))
             return false;
         r = result.isStruct ? result : made;
         return true;
@@ -2297,7 +2404,7 @@ bool CEmitter::ctStructOperator(int token, const CTValue& lv, const CTValue* rv,
                 const std::string shown = demangleForDisplay(ci->name) + " operator" + binaryOperator(token);
                 if (!ctMemberVisible(*ci, mi.visibility, kv.first))
                     return ctFail(("`" + shown + "` is private in '" + ci->name + "'").c_str(), line);
-                return ctRunMember(*ci, bound, mi.opDecl->body, d->returnType, selfp, shown, line, out);
+                return ctRunMember(*ci, bound, mi.opDecl->body, d->returnType, selfp, shown, line, out, &mi);
             }
     return ctFail((std::string("no `operator") + binaryOperator(token) + "` for these operands at compile time").c_str(), line);
 }
@@ -2315,7 +2422,7 @@ bool CEmitter::ctStructEquals(const CTValue& a, const CTValue& b, int line, bool
         auto& p = (*mit->second.node->params)[0];
         CTValue self = a, r;
         if (!ctRunMember(ci, { { *p->identifier->value, p->type, b } }, mit->second.node->body,
-                         mit->second.returnType, &self, demangleForDisplay(ci.name) + ".equals", line, r)) return false;
+                         mit->second.returnType, &self, demangleForDisplay(ci.name) + ".equals", line, r, &mit->second)) return false;
         eq = ctAsI(r) != 0;
         return true;
     }
