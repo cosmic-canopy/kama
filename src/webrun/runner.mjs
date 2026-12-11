@@ -526,8 +526,11 @@ if (firefox) {
           ...(width ? ['-width', width, '-height', height] : []), ...settings.firefoxArgs, url];
 } else {
   // Chromium refuses to start as root without its sandbox switched off, which is how a container runs.
+  // `--disable-infobars`: Chrome for Testing draws an infobar over the page about 200 ms after load (Playwright's
+  // Chromium, run as root, draws two), each 56 px tall, so a page laid out at load was resized under the program and
+  // `--window` gave it no steady size (800x600: 800x513, then 800x457). Puppeteer and Playwright pass it on every run.
   const root = process.platform === 'linux' && process.getuid && process.getuid() === 0;
-  args = ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
+  args = ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', '--disable-infobars',
           ...(headless ? ['--headless=new', '--autoplay-policy=no-user-gesture-required'] : []),
           ...(root ? ['--no-sandbox'] : []),
           ...(settings.input ? ['--remote-debugging-pipe'] : []),
