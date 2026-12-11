@@ -74,6 +74,36 @@ jobs:
       - name: Test suite
         run: ./run_tests.sh
         timeout-minutes: 180
+
+      # The browser guard on the Mac's own browsers. The wasm job drives Linux's, and four of `kama run`'s input defects
+      # on macOS (Chromium's pointer lock, Firefox's focus, the key codes, a fractional wheel) lived from 0.9.967 to
+      # 0.9.1125 where no gate drove a browser. The browsers are the Mac's pins, from Google's and Mozilla's own URLs,
+      # laid out as the Mac keeps them (`~/browsers/<name>-<version>/`), where `./dev test browsers` finds them; node 24
+      # as the wasm job has it.
+      - uses: emscripten-core/setup-emsdk@v16
+        if: runner.os == 'macOS'
+      - uses: actions/setup-node@v7
+        if: runner.os == 'macOS'
+        with: { node-version: '24' }
+      - name: The pinned browsers (macOS)
+        if: runner.os == 'macOS'
+        env: { CFT: 157.0.8103.50, FIREFOX: '160.0' }
+        run: |
+          echo "EM_NODE_JS=$(command -v node)" >> "$GITHUB_ENV"
+          b=$HOME/browsers; t=$(mktemp -d)
+          curl -fsSL -o "$t/cft.zip" "https://storage.googleapis.com/chrome-for-testing-public/$CFT/mac-arm64/chrome-mac-arm64.zip"
+          mkdir -p "$b/chrome-$CFT" && ditto -x -k "$t/cft.zip" "$b/chrome-$CFT"
+          curl -fsSL -o "$t/ff.dmg" "https://ftp.mozilla.org/pub/firefox/releases/$FIREFOX/mac/en-US/Firefox%20$FIREFOX.dmg"
+          hdiutil attach -nobrowse -quiet -mountpoint "$t/mnt" "$t/ff.dmg"
+          mkdir -p "$b/firefox-$FIREFOX" && ditto "$t/mnt/Firefox.app" "$b/firefox-$FIREFOX/Firefox.app"
+          hdiutil detach -quiet "$t/mnt"
+          codesign --verify --deep --strict "$b/firefox-$FIREFOX/Firefox.app"   # Mozilla's Developer ID, as on the Mac
+          "$b/chrome-$CFT/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" --version
+          "$b/firefox-$FIREFOX/Firefox.app/Contents/MacOS/firefox" --version
+      - name: The browser guard on the Mac's own browsers (macOS)
+        if: runner.os == 'macOS'
+        run: ./dev test browsers
+        timeout-minutes: 30
       - name: What the job left running   # a failure or a hang: a leftover holding the step's output open is a hang
         if: failure()
         run: sh tools/ci-leftovers.sh

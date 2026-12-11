@@ -52,7 +52,7 @@ hand reliably (see the trap below).
 ./dev build          # build the compiler for this host
 ./dev test           # native fixture suite
 ./dev test san       # ASan/UBSan  (container — macOS has no LeakSanitizer)
-./dev test wasm      # wasm/node   (container)
+./dev test wasm      # wasm/node   (container), and on a Mac the browser guard on its own browsers
 ./dev matrix         # test all + every tools/check-*.sh guard — the pre-commit gate
 ```
 

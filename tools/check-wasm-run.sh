@@ -26,6 +26,8 @@
 #   - a browser that never asks for the page ends the run within 60 s, by name, with status 2;
 #   - the refusals: a `$KAMA_BROWSER` that names nothing, and `--headless` on a run that is not a browser's.
 # It runs Firefox as well as the browser kama picks, wherever Firefox is on PATH, so a leg with it checks its flags.
+# On a Mac the wasm leg's container has Linux's browsers, so `./dev` also runs this guard on the Mac's own (dev's
+# mac_browser_guard), and so does CI's macOS leg.
 #
 # check-legs: wasm
 set -eu

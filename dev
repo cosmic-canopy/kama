@@ -22,12 +22,13 @@ Test — each task builds first, so it can never run against a stale compiler
   test san          ASan/UBSan fixture suite        (container on macOS — see below)
   test tsan         ThreadSanitizer fixture suite   (container on macOS — opt-in, see below)
   test msan         MemorySanitizer fixture suite   (container on macOS — opt-in, see below)
-  test wasm         wasm/node fixture suite         (container on macOS)
+  test wasm         wasm/node fixture suite         (container on macOS, then the browser guard on the Mac itself)
   test android      Android fixture suite over adb  (host — a booted emulator or an attached device)
   test ios          iOS fixture suite on a simulator (host — a Mac with Xcode; the leg makes its own simulator)
   test msvc         MSVC-ABI fixture suite          (host — Windows with Visual Studio's Build Tools)
   test linux        the CI Linux leg, exactly       (container on macOS — opt-in, see below)
-  test all          native + san + wasm, and ios on a Mac with Xcode
+  test browsers     the browser guard on this Mac's own browsers (host — macOS; part of `test wasm`/`all`)
+  test all          native + san + wasm (the Mac's browser guard too), and ios on a Mac with Xcode
   check             the tools/check-*.sh guard scripts (host)
   matrix            test all + check — the full pre-commit gate
 
@@ -108,6 +109,35 @@ leg() {
   fi
 }
 
+# The browser guard on a Mac's own browsers. On a Mac the wasm leg runs in the Linux container, whose browsers are
+# Linux's Chromium and no Firefox, so four of `kama run`'s input defects on macOS (Chromium's pointer lock, Firefox's
+# focus, the key codes, a fractional wheel) lived from 0.9.967 to 0.9.1125 where no gate drove a browser. This runs
+# tools/check-wasm-run.sh on the host, with emsdk ($EMSDK, else ~/emsdk) and the pinned browsers ($KAMA_BROWSERS, else
+# ~/browsers: `chrome-<version>/` and `firefox-<version>/` as Google and Mozilla ship them, the newest of each). Where
+# one is missing it says what it looked for and skips, as the guard skips a leg with no browser; asked for by name
+# (`./dev test browsers`, which CI's macOS leg runs), a missing one fails instead.
+mac_browser_guard() {
+  [ "$(uname -s)" = Darwin ] || return 0
+  em="${EMSDK:-$HOME/emsdk}"; pins="${KAMA_BROWSERS:-$HOME/browsers}"
+  chrome=$(ls -d "$pins"/chrome-*/chrome-mac-*/"Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
+             2>/dev/null | sort -V | tail -1)
+  firefox=$(ls -d "$pins"/firefox-*/Firefox.app/Contents/MacOS/firefox 2>/dev/null | sort -V | tail -1)
+  missing=
+  [ -f "$em/emsdk_env.sh" ] || missing="$missing emsdk at $em;"
+  [ -n "$chrome" ] || missing="$missing Chrome for Testing in $pins/chrome-<version>/;"
+  [ -n "$firefox" ] || missing="$missing Firefox in $pins/firefox-<version>/;"
+  if [ -n "$missing" ]; then
+    [ "${1:-}" = required ] && { echo "dev test browsers: no$missing set \$EMSDK or \$KAMA_BROWSERS" >&2; return 2; }
+    echo "dev: the browser guard on this Mac SKIPPED — no$missing set \$EMSDK or \$KAMA_BROWSERS" >&2; return 0
+  fi
+  build_host
+  bin=$(mktemp -d); ln -s "$firefox" "$bin/firefox"   # the guard runs Firefox as `firefox` on PATH
+  st=0
+  ( set +eu; . "$em/emsdk_env.sh" >/dev/null 2>&1   # emsdk's script is not written for `set -u`
+    KAMA_BROWSER="$chrome" PATH="$bin:$PATH" sh tools/check-wasm-run.sh ) || st=$?
+  rm -rf "$bin"; return $st
+}
+
 task="${1:-help}"; [ $# -gt 0 ] && shift || true
 case "$task" in
   build)
@@ -139,7 +169,10 @@ case "$task" in
       # shared-nothing proof had never once run. Adding the case IS the fix. Same shape for msan.
       tsan)   leg KAMA_TSAN ;;
       msan)   leg KAMA_MSAN ;;
-      wasm)   leg KAMA_WASM ;;
+      wasm)   leg KAMA_WASM; mac_browser_guard ;;
+      browsers)
+        [ "$(uname -s)" = Darwin ] || { echo "dev test browsers: macOS only — elsewhere \`test wasm\` drives the host's browsers" >&2; exit 2; }
+        mac_browser_guard required ;;
       # Android (KR-280): every fixture built for KAMA_ANDROID_TARGET (default: the device's own CPU) and run over
       # adb. Host-only, since the container has no adb, and not in `all`/`matrix`, since it needs a device.
       # `KAMA_ANDROID=1 ./dev fixture <name>…` runs chosen fixtures there.
@@ -164,8 +197,9 @@ case "$task" in
         build_host;      ./run_tests.sh
         leg KAMA_SAN
         leg KAMA_WASM
+        mac_browser_guard
         if [ "$(uname -s)" = Darwin ] && xcrun simctl help >/dev/null 2>&1; then KAMA_IOS=1 ./run_tests.sh; fi ;;
-      *) echo "dev test: expected native|linux|san|tsan|msan|wasm|android|ios|msvc|all" >&2; exit 2 ;;
+      *) echo "dev test: expected native|linux|san|tsan|msan|wasm|browsers|android|ios|msvc|all" >&2; exit 2 ;;
     esac ;;
 
   check)
