@@ -9150,6 +9150,187 @@ and a release build. The brief's measurements and its 11 decisions are in commit
 **Owed: the consumer's proof.** `@kama/window`'s 11 browser cases (a click on an unfocused canvas, real keys and Tab,
 a key released elsewhere, a drag released outside, a touch drag, pointer lock taken, moved, given back and refused
 again) pass under `kama run`, and its separate driver retires. That is done in its repository; the row closes on it.
+On the Mac it waits on KR-508, KR-509 and KR-510 ([below](#s10-webrun-mac)): ported on 2026-12-11, the cases hit
+all three.
+
+<a id="s10-webrun-mac"></a>
+
+### `kama run`'s browser input on macOS: a fractional wheel, pointer lock, Firefox's focus, and key codes (KR-508, KR-509, KR-510, KR-511)
+
+KR-508 to KR-510 were found on 2026-12-11 by a package porting its browser UI tests from its own driver to
+`input(steps:)`, which is KR-378's owed consumer proof. With the runner patched as KR-508 to KR-510 below say, it reports
+every case passing on the Mac in both browsers, debug and release (355 in Chrome for Testing, 356 in Firefox). KR-511 was found
+here, running kama's own guard on the Mac host. Reproduced the same day on this Mac (macOS 26.7.3, arm64, headless), on kama
+`0.9.1121`, with the pinned Chrome for Testing 157.0.8103.50 and Firefox 160.0. The probes are kept in
+`.scratch/webrun-focus/` (gitignored): `probe.mjs` (pointer lock, by how the page is opened), `blur.mjs` and `blur2.mjs`
+(the page's focus over time, against the runner's calls), `wheel.mjs` (BiDi wheel and move at fractional
+positions), `visprobe.mjs` and `keyprobe.mjs` (the page's visibility with no input, then after one made key), and
+`patch/`, which applies candidate fixes to the runner kama writes, through an `$EMSDK_NODE` wrapper. `src/webrun/runner.mjs` has not changed in these respects since `0.9.967`.
+
+**Why nothing caught them.** kama's gate never drives a browser on macOS. The wasm leg runs in the Linux container
+on the Mac, and on Ubuntu in CI with the image's own Chrome and Firefox. KR-378's visible runs were measured on
+Windows. So `tools/check-wasm-run.sh`'s `lock on` holds Linux only.
+
+**The guard on the Mac host.** The guard was run with emsdk, the pinned Chrome for Testing as `$KAMA_BROWSER` and
+the pinned Firefox on `PATH`. It fails: the input program hangs at its third request (Shift+A), which is KR-511.
+
+The four candidate fixes below were then applied to the runner (`patch/all-macesc.py`). With them, the guard's input
+program ends with status 0 in both browsers, and its output matches the guard's expectation line for line:
+- Chromium gives the lock back on Escape;
+- Firefox's lines match after the guard's own normalisation.
+
+#### KR-508: a wheel at a fractional place is refused by Firefox
+
+`Step::Wheel(x: 44.67, y: 30.0, dx: 0.0, dy: 120.0)` is answered `Refused("invalid argument: Expected "x" to be an
+Integer, got [object Number] 44.67")` on Firefox. A fractional delta (`dy: 0.5`) is refused the same way. Chromium
+makes both. On Firefox, a `pointerMove` at (44.67, 30.5) is made, and the page sees it at (45, 31): Firefox rounds a
+pointer's place itself.
+
+This follows the specs:
+- WebDriver BiDi, `input.performActions`: `input.WheelScrollAction` takes `x: js-int, y: js-int, deltaX: js-int,
+  deltaY: js-int`, and `input.PointerMoveAction` takes `x: float, y: float`
+  (https://w3c.github.io/webdriver-bidi/#command-input-performActions).
+- WebDriver classic, *process a wheel action*: "If x is not an Integer, return error with error code invalid
+  argument", and the same for y, deltaX and deltaY. A pointer move needs only "a Number"
+  (https://w3c.github.io/webdriver/#dfn-process-a-wheel-action).
+
+Whether to allow fractions is an open question upstream:
+- w3c/webdriver#1952, "Pointer Action allows Float, but Wheel action only allows Integer", is open (2026-03-10).
+- webdriver-bidi PR #874, which made pointer positions fractional, left the wheel as "Open question… In Firefox we
+  currently still only allow integers".
+
+What the drivers do:
+- **Playwright's BiDi wheel floors the place:** "// Bidi throws when x/y are not integers. x = Math.floor(x); y =
+  Math.floor(y);" (`packages/playwright-core/src/server/bidi/bidiInput.ts`, main at `010c0b19`).
+- **Puppeteer's rounds it:** its BiDi mouse keeps `x: Math.round(x), y: Math.round(y)` (`packages/puppeteer-core/src/bidi/Input.ts`,
+  main at `669b0305`).
+- **Both send the deltas unchanged,** so a fractional delta is refused by their Firefox too.
+
+`std::app::runner`'s positions are float64 on purpose: a place mapped from an element's box at a device scale of 1.5 is
+rarely whole. A wheel's deltas are the test's own choice.
+
+#### KR-509: Chromium refuses pointer lock to the page `kama run` names on its command line
+
+A made click on a canvas whose `pointerdown` asks `requestPointerLock()` is refused with `WrongDocumentError: The root
+document of this element is not valid for pointer lock.`, although `document.hasFocus()` is true, the canvas takes the
+focus, and the click's activation is live. The table below is the bare page (`page.html`), clicked over the DevTools
+protocol, each way three times:
+
+| how the page is opened | pointer lock at a made click |
+|---|---|
+| its URL on Chromium's command line (`kama run`'s way) | refused 3/3 |
+| the same, then `Target.activateTarget` and `Page.bringToFront` | refused |
+| the same, with `Emulation.setFocusEmulationEnabled` (Playwright sets it on every page) | refused |
+| `about:blank` on the command line, then `Page.navigate` to the page | refused |
+| `--no-startup-window` and `Target.createTarget` (Playwright's launch) | refused 3/3 |
+| **`about:blank` on the command line, and the page made by `Target.createTarget`** | **taken 3/3** |
+| the same, with the blank tab closed (`Target.closeTarget`) before the click | **taken 2/2** |
+
+Neither Puppeteer nor Playwright ever drives a page Chromium opened from its command line:
+- **Puppeteer** puts `about:blank` there when it is given no URL (`ChromeLauncher.ts`), and `newPage()` is
+  `Target.createTarget` (`cdp/Browser.ts`).
+- **Playwright** passes `--no-startup-window` and refuses a page argument outright ("Arguments can not specify page to
+  be opened", `chromium/chromium.ts`). Its pages are `Target.createTarget` (`crBrowser.ts`).
+
+Neither calls `Target.activateTarget` or `Page.bringToFront` on its own.
+
+Chromium's source was not read. Why a tab created into an existing window takes the lock, when the window's first tab
+and a created window do not, is unexplained. The fix rests on the measurement, and the guard holds it.
+
+#### KR-510: headless Firefox on macOS takes the page's focus away about 1.5 s after load
+
+With the remote agent's port open, the page has the window's focus at load. Then it gets a `blur` no one asked for,
+1.15 to 1.47 s after load, in each of four runs. This happens whether or not a BiDi session is open. With no
+remote agent, the page is never focused at all. After the blur, a made click neither focuses an element nor takes
+pointer lock (`WrongDocumentError: The document is not focused.`).
+
+`kama run`'s `attachFirefox` runs before the blur, so a `browsingContext.activate` there is undone. One sent after the
+blur gives the focus back at once (+3 ms), and the focus held through 8 s.
+
+`user_pref("focusmanager.testmode", true)` does not stop the blur: it came 1.28 s after load with the pref set.
+
+Neither Playwright nor Puppeteer activates on its own. Both send `browsingContext.activate` only from
+`page.bringToFront()` (Playwright's `bidi/bidiPage.ts`; Puppeteer's `bidi/Page.ts`). Neither repository mentions the
+blur.
+
+#### KR-511: on macOS, a made key carries the Windows key code where Chromium reads the Mac's
+
+`attachChromium` sends each key's Windows virtual-key code twice: as `windowsVirtualKeyCode` and as
+`nativeVirtualKeyCode`. On macOS, headless Chrome for Testing 157 reads the native field as a Mac key code. `keyprobe.mjs`
+sends one key the runner's way, then without the native field:
+
+| the made key | the page |
+|---|---|
+| `KeyA`, as the runner sends it | visible and focused |
+| `ShiftLeft`, as the runner sends it (`nativeVirtualKeyCode: 16`) | `blur`, then `visibility hidden`, and hidden from then on |
+| `ShiftLeft` without `nativeVirtualKeyCode` | visible and focused |
+| Shift+A, as the runner sends it | hidden |
+| Shift+A without the field | visible and focused |
+
+With no input, the page stays visible, focused and drawing for 8 s, whichever way it was opened (`visprobe.mjs`). A
+hidden page draws no frame, and `input(steps:)` reports `Done` one frame after the runner's answer. So the request that
+holds Shift is answered by Chromium (in 112 ms) and never reaches `Done`, and the guard's program waits for ever.
+
+Without the native field, every request is `Done`, but a made Escape under pointer lock reaches the page as a key, and
+the lock holds. The runner's Escape is 27, which on a Mac is `kVK_ANSI_Minus`. With the Mac's own code
+(`nativeVirtualKeyCode: 53`, `kVK_Escape`), Chromium gives the lock back, as targets.md says it does.
+
+Neither Puppeteer nor Playwright sends `nativeVirtualKeyCode`. Their Chromium key events carry `windowsVirtualKeyCode`
+only (Puppeteer `cdp/Input.ts`; Playwright `chromium/crInput.ts`, which adds `commands` for macOS editing shortcuts).
+
+#### Decisions, each with its recommendation
+
+1. **KR-508: what a wheel's fractions become.**
+   - **Recommended:** the runner rounds a wheel's place to the nearest whole CSS pixel, on every browser. A fractional
+     delta is refused by name before any step, on every browser. SPEC and targets.md say so.
+   - Why rounding: Firefox already rounds a pointer's place this way (44.67 → 45), and Puppeteer rounds; Playwright
+     floors. Doing it on Chromium too puts a wheel on the same pixel everywhere.
+   - Why refusing: the runner already refuses what one family cannot make, on every family, as it refuses `CapsLock`.
+     A delta is the test's own number, never a mapped place.
+   - A real fork: round the deltas too. That costs a silent change to the test's own number, so it is not recommended.
+   - Rejected: making `Step::Wheel` take integers. That is a source break for one family's protocol limit, which is
+     open upstream.
+   - Uncertain: whether Chromium's wheel event shows a fractional `clientX` today. A probe settles it; it changes only
+     what this costs a Chromium page.
+2. **KR-509: how an input run opens the page in Chromium.**
+   - **Recommended:** a run that attaches starts Chromium on `about:blank`, makes the page with `Target.createTarget`,
+     and closes the blank tab. A run that does not attach keeps the URL on the command line: it has no protocol, and
+     its `navigator.webdriver` stays false.
+   - This follows from the measurement, and every driver read makes its pages so.
+   - Probes owed before the build:
+     - `--window-size`, `--force-device-scale-factor` and the page's size and scale on a created target;
+     - a visible run (does the window show the page, with no extra tab?);
+     - Linux and Windows still pass (the guard, the container and the Windows box).
+3. **KR-510: when the runner gives Firefox's page the focus.**
+   - **Recommended:** `browsingContext.activate` before each request's `input.performActions`. That is one round trip a
+     request, to be measured.
+   - A real fork: headless runs only. It turns on a probe owed on the Mac and on Windows: does `activate` in a visible
+     run raise Firefox over the person's windows? targets.md says a visible run takes neither the desktop's focus nor
+     its keyboard. If it does raise the window, it is headless only.
+   - Uncertain: the blur's cause, and whether headless Firefox on Linux or Windows blurs too. Firefox's
+     `RecommendedPreferences` and Bugzilla are the reads that would settle it. If they name a pref, the pref is the
+     simpler fix, and replaces this decision.
+4. **KR-511: what a made key's native code is.**
+   - **Recommended:** on macOS, `nativeVirtualKeyCode` is the Mac's own key code: a `mac` entry beside each key's `vk`
+     in the runner's table, from `Events.h`'s `kVK_*`. On other hosts it is what it is today.
+   - The measurement says this: the field absent loses Escape's unlock, and the field wrong hides the page.
+   - A real fork: send no native code anywhere, as Puppeteer and Playwright do. That is less code, and Escape then keeps
+     the lock on the Mac, which targets.md would have to say.
+   - Probes owed before the build:
+     - every key in the table with its Mac code (only Escape and Shift have been tried);
+     - whether Linux and Windows are indifferent to the field, so it can be left out there (the guard passes on Linux
+       with today's values).
+5. **The gate holds the Mac.**
+   - **Recommended:** `tools/check-wasm-run.sh`'s browser half runs on the Mac host too. Under `./dev matrix` it uses
+     emsdk and the pinned browsers where they are found. CI's macos-arm64 leg gets emsdk and the pinned Chrome for
+     Testing and Firefox.
+   - That is CI minutes, to be measured.
+   - A fork: the Mac locally only. That is not recommended: all three defects have been there since `0.9.967`, on a host the gate
+     never runs, and nothing saw them.
+
+**Build order** (one session, the Mac's): 2 and 3 first, since they are what the package's publish waits on. Then 4,
+without which kama's own guard hangs on the Mac. Then 1. Then 5, which proves the rest on the host they broke on. After that, the package's cases run under `kama run` on the
+Mac, and KR-378's consumer proof can close.
 
 <a id="s10-ci-3840"></a>
 
