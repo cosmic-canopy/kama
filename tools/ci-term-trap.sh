@@ -4,9 +4,12 @@
 # that dies is the step's: a child script's trap would watch the wrong pid.
 #
 # The command runs in the background, since bash runs a trap only once a foreground command has ended. On a TERM the trap
-# prints the time, every msys2 process with its Windows pid (`ps -e`: `ps -ef` prints no WINPID on msys2), and each kill
-# run_tests.sh's watchdog aimed at this shell's pid (KAMA_KILL_LOG, the target pid last on each line). The command then
-# runs to its end, so the suite still gives its verdict, and the step fails all the same: the defect stays red.
+# prints the time; every process, msys2's with their Windows pids and the native ones too (`ps -W`, where a native
+# process's pid is its Windows pid plus 0x400000), so the fixture binaries running at that second are named; each kill
+# run_tests.sh's watchdog aimed at this shell's pid (KAMA_KILL_LOG, the target pid last on each line); and the watchdog's
+# last kills at any target. CI #590 caught the first TERM with `ps -e` and the aimed kills alone: none was aimed at the
+# shell, and nothing said what was running. The command then runs to its end, so the suite still gives its verdict, and
+# the step fails all the same: the defect stays red.
 set +e
 KAMA_KILL_LOG="$(cygpath -u "${RUNNER_TEMP:-/tmp}")/kills.log"; export KAMA_KILL_LOG
 : >"$KAMA_KILL_LOG"
@@ -15,9 +18,11 @@ ci_termed=0
 ci_on_term() {
     ci_termed=$((ci_termed + 1))
     echo "::error::KR-485: SIGTERM reached the step's shell (pid $$) at $(date -u +%T)"
-    ps -e
+    ps -W
     echo "the watchdog's kills aimed at pid $$:"
     awk -v p="$$" '$NF == p' "$KAMA_KILL_LOG"
+    echo "the watchdog's last 30 kills, at any target:"
+    tail -n 30 "$KAMA_KILL_LOG"
 }
 trap ci_on_term TERM
 "$@" & ci_cmd=$!

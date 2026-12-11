@@ -9469,6 +9469,40 @@ signal, a recurrence reads as the trap's `::error::` line rather than as exit 38
 pushes with neither. The background start is itself a change (the suite's stdin becomes `/dev/null`), so a quiet week
 before any fix lands would not count as one.
 
+**2026-12-11: the first capture.** CI #587–#589 ran both Windows legs clean. CI #590 (`95e2da76`, the Mac's docs push
+over `0.9.1121`) caught the TERM on windows-x64. The step shell (msys2 pid 1768, Windows pid 948) started at 17:12:43,
+the guards passed (130 of 130, ending at 17:36:40), and at 17:43:10 the trap fired **twice in the same second**. The
+suite then ran to its end, 3,754 passed and none failed, and the step failed on the trap's line as ruled. Job
+150151410291; this box saved its log as `ci-watch-150151410291.log` in the user's temp folder.
+
+What the capture settles:
+- **Not the watchdog.** No logged kill names pid 1768. Every kill in the log names a dog or a nap, five-digit msys2
+  pids from `$!`.
+- **Not the process group.** Every process in `ps -e` has PGID 1768. `run_tests.sh` (1775) sets no TERM trap, and it
+  finished the suite, so the TERM was aimed at pid 1768 itself, as #571's survivors already suggested.
+- **Not a guard.** The guards had ended about six minutes before, and `ps -e` shows none of their processes.
+- **Not the runner.** No cancellation and no time limit; the job ran on through its post steps.
+- **Not another leg.** #590's TERM came 3 s after windows-msvc finished, but #571 died 17 s before wasm finished, and
+  #561 died with no job ending near it. Each leg is its own VM in any case.
+
+What was alive at that second: the step shell, `run_tests.sh`, its `cat`, and three `kama` compiles with their bash
+parents. Also 56 orphaned naps (`sleep` with PPID 1), started over the two minutes before (17:41:15 to 17:43:10), as in #561 and #571.
+
+**Leads, unmeasured.**
+- **A number taken for the wrong pid.** On msys2 3.6 a process that is not msys2's shows up in `ps -W` under its
+  Windows pid plus 0x400000 (measured on this box), so `kill 1768` always names msys2's 1768. 1768 is a multiple of
+  4, a legal Windows pid. A sender holding a native process's Windows pid (kama's `Process.id()` on Windows) and handing
+  it to msys2's `kill` would reach the step shell whenever the two numbers match. No such sender is found in the
+  harness or the fixtures (searched 2026-12-11). Measure it on this box: start a native program whose Windows pid equals
+  a live msys2 shell's pid, kill it by that number from msys2, and see which process gets the TERM.
+- **msys2 itself.** A stale pid, an exiting process's signal pipe, or the exit of an orphaned nap. Two TERMs in one
+  second suggests one event that delivers twice, or two kills that resolve to the same process.
+
+**The trap, widened 2026-12-11** (tools only, rides with the next push). It prints `ps -W`, which lists the native
+fixture binaries running at that second as well, and the watchdog's last 30 kills at any target, not only those
+aimed at the shell. The next capture therefore names what ran and what was killed at that second. The week of pushes
+with none starts again from #590.
+
 <a id="s10-device-input"></a>
 
 ### Trusted input on an Android device run (KR-397)
