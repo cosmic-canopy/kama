@@ -1019,35 +1019,79 @@ spelling.
 member's signature with `This` unbound, so `This` reaches `cType` only as a type argument, where nothing resolves it.
 Binding it there (`_typeSubst`, as `implSigOf` and `applyBuiltinAdapterTarget` do for an adapter) only moves the error
 to the return: the function's destination type (`_currentReturnCType`) is computed under `_thisType` alone, and several
-sites special-case only a bare `This`. The fix binds `This` in `_typeSubst` across every member pass, which meets
-`substSig()`'s own substitution of a generic type's parameters; that interaction is the work. Rust (`Option<Self>`),
+sites special-case only a bare `This` (`cType`'s arm answers it from `_thisType` or `_currentClass`, and
+refuses it otherwise; `kama.cemit.cpp` names `"This"` at 26 sites). The fix binds `This` in `_typeSubst` across every
+member pass, which meets `substSig()`'s own substitution of a generic type's parameters; that interaction is the work. Rust (`Option<Self>`),
 Swift (`Self?`) and C# (a generic's own name) all accept the form.
 
 **Size:** M?. A defect, not a feature: the language admits `This` in a member signature and refuses it in one position.
 
 <a id="s2-float-const-cast"></a>
 
-### A float constant that does not fit an integer (KR-506)
+### A `cast` evaluated at compile time is not the run-time `cast` (KR-506)
 
-Found 2026-12-10 while making the float-to-integer test exact (`0.9.1120`). SPEC (*No undefined behavior in
-arithmetic*) and KEYWORDS say a `cast` whose constant operand does not fit is refused at compile time, and for an
-integer it is, through a name too:
+Found 2026-12-10 while making the float-to-integer test exact (`0.9.1120`), and widened 2026-12-11 when the probes for
+its build map found the interpreter wrong too. SPEC (*No undefined behavior in arithmetic*) says `int8 a =
+cast<int8>(big);` "aborts rather than binding 44", and that a constant which does not fit is refused at compile time.
+Measured on `0.9.1121`, the compiler keeps neither half when it evaluates the cast itself:
 
 ```kama
+// The interpreter (a `comptime` initializer, a `comptime fn`): it narrows as `truncate` does, silently.
+comptime fn int8 narrow(int64 x) { return cast<int8>(x); }
+comptime int8 N  = narrow(x: 300);          // bakes 44
+comptime int8 A  = cast<int8>(300.0);       // bakes 44
+comptime int32 F = cast<int32>(0.0 / 0.0);  // bakes 0 (a NaN)
+comptime int64 G = cast<int64>(1e300);      // bakes -9223372036854775808
+comptime uint8 H = cast<uint8>(-1.0);       // bakes 255
+comptime fn uint32 ch(int64 x) { char c = cast<char>(x); return cast<uint32>(c); }
+comptime uint32 C = ch(x: 55296);           // bakes a surrogate `char`
+comptime fn Optional<int8> f(int64 x) { return try cast<int8>(x); }
+comptime Optional<int8> O = f(x: 300);      // "`O` is declared a `Optional<int8>`, and its initializer builds a number"
+
+// The emitter's constant judgement: it reads integers only.
 comptime int64 BIG = 300;
-int8 a = cast<int8>(BIG);      // refused: "300 does not fit `int8` (-128 to 127)"
+int8 a = cast<int8>(BIG);                   // refused: "300 does not fit `int8` (-128 to 127)"
 comptime float64 HUGE = 300.0;
-int8 b = cast<int8>(HUGE);     // builds, then traps: "float -> int conversion is out of range (or NaN)"
-int8 c = cast<int8>(-129.0);   // the same
+int8 b = cast<int8>(HUGE);                  // builds, then traps: "float -> int conversion is out of range (or NaN)"
+int8 c = cast<int8>(-129.0);                // the same
 ```
 
-The judgement is `constValue`, which folds integers only, and nothing folds a float. A literal alone would be an
-instance fix; the class is a float folder over what `constValue` already walks (literals, negation, names of
-`comptime` constants, arithmetic), judging with the runtime's own exact test (`kama_f2i_ok`: in range when the
-truncation fits, so `cast<uint8>(-0.5)` stays 0). Zig refuses `@intFromFloat` of an out-of-range comptime float;
-Rust's `as` saturates and has no error to give.
+Every baked value above traps at run time, so one expression has two answers, and the compile-time one is a wrong
+number with no word said: the worst of the three. `truncate` is right on both sides (44 by design). Also refused,
+naming a destination it has: `comptime Optional<int8> O = try cast<int8>(300);` says it "needs a declared
+`Optional<int8>` destination".
 
-**Size:** S?.
+**Where it goes wrong.**
+- **The interpreter's cast arm** (`ctEvalExpr`'s `CastNode`, `kama.comptime.cpp`) calls `ctCoerce`, a typed store
+  that truncates to the target width, and reads neither `isTry` nor `isTruncate`. `ctMemberCast` beside it already
+  range-checks a `Castable` type's result before `ctCoerce` ("ctCoerce would wrap", `0.9.1121`), so the check exists
+  once, for one path.
+- **The emitter's judgement** is `constValue` (the `CastNode` arm in `emitExpressionImpl`, and `constValue`'s own
+  `CastNode` arm), which folds integers and nothing else; no float folder exists.
+
+**Build map (the class, one judgement, three callers).**
+1. A C++ twin of the runtime's exact test, `kama_f2i_ok` (in range when the truncation fits, so `cast<uint8>(-0.5)` is
+   0 and `cast<int8>(-128.5)` is -128; NaN and ±inf fail), with the integer range test and the surrogate test beside
+   it, as one `ctCastJudge(target, value)` the three callers share.
+2. **Interpreter, `cast`:** judge before `ctCoerce`, failing with the emitter's own words (`rejectConstCastOverflow`'s
+   "does not fit", `rejectConstSurrogate`, and for a float "out of range (or NaN) at compile time, where it traps at
+   run time", as `ctMemberCast` says). `ctMemberCast`'s private check folds into it.
+3. **Interpreter, `try cast`:** build the `Optional` (`Some` or `None`) for the destination instance, as `ctVariant`
+   builds `Optional::None`; and a `comptime` constant's declared type is the destination the emit path asks for.
+4. **Emitter:** a float operand of an integer or `char` cast that `isConstInitExpr` admits is evaluated by the
+   interpreter quietly (`_ctQuiet`, as the local-`comptime` pre-pass does), so names, arithmetic and `comptime fn`
+   calls are judged by the one evaluator, not a second folder; then `ctCastJudge`. A literal-only folder would be an
+   instance fix.
+5. **Fixtures:** xfails for the interpreter's int, float, NaN and surrogate cases and for the emitter's float literal
+   and float name, each RED on `0.9.1121` (all silent or trapping there); a positive fixture for the boundaries that
+   fit (-0.5, -128.5, 255.9) and for `try cast` at compile time, `Some` and `None`, read at run time. SPEC's two
+   bullets gain the compile-time sentence and its markers.
+
+Zig refuses `@intFromFloat` and `@intCast` of an out-of-range comptime value; C++ `constexpr` refuses a float-to-integer
+conversion out of range (undefined, so no constant); Rust's `as` wraps and saturates by design, so it has no error to
+give. kama's `cast` is the checked one at run time, and has to be the same at compile time.
+
+**Size:** M?. The probes are `.scratch/kr506/`.
 
 <a id="s2-comptime-generic-members"></a>
 
@@ -1089,6 +1133,22 @@ as types, but binds neither an instance's comptime values (`F`) nor a static cal
 (`Box::<int64>::width`). Emission resolves all three per instance, so they are the interpreter's to learn. Zig runs any
 function at comptime with its comptime parameters bound, and C++ runs a class template's `constexpr` members per
 instantiation.
+
+**Build map (read 2026-12-11, `0.9.1121`).**
+1. **`F`:** the interpreter's bare-name lookup already reads `_comptimeSubst`, but `CtOwnerScope` (`kama.comptime.cpp`)
+   installs only `_typeSubst`, through `installOwnerScope` (`kama.query.cpp`). For a generic instance it also binds
+   `foldInstConstParams(gi.templateKey, gi.typeArgs, false)`, as emission does for an instance's members, saved and
+   restored with the rest.
+2. **`T::fromInt64`, `B.fromWide`:** the static-call arm (`ctEvalExpr`'s `InvocationNode`, qualified) resolves its
+   owner with `resolveUserName`, which does not read `_typeSubst`. Resolve a type parameter through it first; a number's
+   member then runs its adapter's body (the set form over primitives, `This` bound to the number), which `ctStaticMember`
+   must reach as it reaches a class's.
+3. **`Box::<int64>::width()`:** the same arm drops the turbofish and looks the member up on the template. Name the
+   instance (`ctGenericInstance` already does for a `.` call) and run it there.
+4. **The module-scope message:** `ctEvalConstInit`'s generic "must be a compile-time constant … — `M`" fires because the
+   member's own failure was quiet; trace which pass held it quiet, so the reason reaches the user.
+5. **Fixtures:** `tests/comptime_generic_value` gains the three forms and a `comptime` cast through `Fixed<int32>#(16)`
+   (the case that found it); `tests/xfail/cast_bound_comptime_none`'s plain type stays as it is.
 
 **Size:** M?. A defect: SPEC's rule holds for a parameter used as a type and fails for one read as a value.
 
