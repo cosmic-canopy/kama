@@ -6,7 +6,8 @@
 # the suite's browser fixtures run THROUGH it, so they would all fail together without saying which promise broke.
 # Checked here, each on its own:
 #   - the program's lines, in order, on the stream it wrote them to; its `-- args`; its status; 20,000 lines in time;
-#   - `--scale` reaches the page's devicePixelRatio, and `--window` the size of its window;
+#   - `--scale` reaches the page's devicePixelRatio, and `--window` the size of its window, a program that can ask for
+#     input's too (its Chromium page is made over the protocol);
 #   - what the project's `browser` and `--chromium-arg`/`--firefox-pref` tell the browser reaches it, the latter last;
 #   - a headless page gets a WebGPU adapter in Firefox wherever kama's pick finds the GPU's;
 #   - a headless page may start an AudioContext with no gesture, since no user exists to make one;
@@ -124,15 +125,30 @@ measure() {   # measure LABEL KAMA-RUN-OPTIONS…: sets $dpr, $mw, $mh
         || { sed 's/^/  /' "$tmp/$mp.err" >&2; fail "$l: the page measured nothing with $* (status $st)"; }
     dpr=${m#dpr=}; dpr=${dpr%% *}; set -- ${m#* size=}; mw=$1; mh=$2
 }
-expect_scale() {
+expect_scale() {   # expect_scale LABEL [width]: with `width`, the page's width alone is held to the window's (below)
     measure "$1" --scale 1.5;          [ "$dpr" = 1.5 ] || fail "$1: --scale 1.5 gave the page a devicePixelRatio of $dpr"
     measure "$1" --window 800x600;     w1=$mw; h1=$mh
     measure "$1" --window 1000x700
-    [ $((mw - w1)) = 200 ] && [ $((mh - h1)) = 100 ] \
-        || fail "$1: --window 800x600 gave the page ${w1}x$h1 and 1000x700 gave ${mw}x$mh, not 200x100 more"
-    left "$1, measuring" measure
+    [ $((mw - w1)) = 200 ] && { [ "${2:-}" = width ] || [ $((mh - h1)) = 100 ]; } \
+        || fail "$1: --window 800x600 gave the page ${w1}x$h1 and 1000x700 gave ${mw}x$mh, not 200x100 more${2:+ (its width held alone)}"
+    left "$1, measuring" "$mp"
 }
 expect_scale "the browser kama picks"
+# The same for a program that can ask for input, whose browser is attached: Chromium's page is then made over the
+# protocol, not named on its command line (macOS refuses pointer lock to that one), and must keep the scale and size the
+# browser was started with. Its width is held exactly and its height not: the program asks before it ends, so the page
+# is measured later than the other's, and the container's Chromium (Playwright's build, run as root) adds a bar above
+# the page about 200 ms after load, on a page made either way (1000x700 measured 1000x613, then 1000x557).
+cat > "$tmp/asks.kama" <<'EOF'
+import { std::app::runner::input, std::collections::DynamicArray };
+fn uint8 main() {
+    match (input(steps: DynamicArray.empty())) { case Ok(value: r): { } case Err(error: e): { return 9; } };
+    return 0;
+}
+EOF
+proj asks ', "shellFile": "measure.html"'
+cp "$tmp/measure/measure.html" "$tmp/asks/"
+mp=asks; expect_scale "the browser kama picks, a program that can ask" width; mp=measure
 # What the project and the command line tell the browser (`browser` in kama.json; `--chromium-arg`, `--firefox-pref`):
 # each family's own way of setting the device scale, given to both at once, so whichever browser runs shows its own and
 # the other's goes nowhere. The manifest says 3 and the command line 2, which comes after it and wins. A string pref
@@ -433,6 +449,7 @@ for b in firefox; do
       run lines "x y" "a&b=c"
       expect_lines "$b"
       expect_scale "$b"
+      mp=asks; expect_scale "$b, a program that can ask" width; mp=measure
       expect_told "$b"
       audio "$b"
       run input

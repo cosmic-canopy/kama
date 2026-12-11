@@ -1439,8 +1439,9 @@ an app the launcher started.
 - **Attached only to a program that can ask.** A program that reaches `std::app::runner` is linked with its glue, and
   its run attaches the protocol: the DevTools protocol over `--remote-debugging-pipe` on Chromium, with no port opened,
   and WebDriver BiDi on Firefox, on a port of `127.0.0.1` it picks and the runner reads from its output. The runner holds
-  the browser's one BiDi session. Attaching makes the page's `navigator.webdriver` true, so every other program runs as
-  it did, with neither.
+  the browser's one BiDi session. Chromium then starts on `about:blank` and the runner makes the page over the protocol,
+  as Puppeteer and Playwright make every page: on macOS Chromium refuses pointer lock to a page named on its command
+  line. Attaching makes the page's `navigator.webdriver` true, so every other program runs as it did, with neither.
 - **The browser's own rules hold**, as for a person: a made click lets the page take pointer lock, start an
   `AudioContext` or go fullscreen; a made Tab moves the focus; a drag released outside the canvas ends on the element
   under it; Ctrl+A selects the page, and a drag that starts on the selection becomes the browser's own drag.

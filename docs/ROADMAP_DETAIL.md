@@ -9210,12 +9210,12 @@ and a release build. The brief's measurements and its 11 decisions are in commit
 **Owed: the consumer's proof.** `@kama/window`'s 11 browser cases (a click on an unfocused canvas, real keys and Tab,
 a key released elsewhere, a drag released outside, a touch drag, pointer lock taken, moved, given back and refused
 again) pass under `kama run`, and its separate driver retires. That is done in its repository; the row closes on it.
-On the Mac it waits on KR-508, KR-509 and KR-510 ([below](#s10-webrun-mac)): ported on 2026-12-11, the cases hit
-all three.
+On the Mac it waits on KR-508 and KR-510 ([below](#s10-webrun-mac)): ported on 2026-12-11, the cases hit both, and
+Chromium's pointer lock, fixed in `0.9.1122`.
 
 <a id="s10-webrun-mac"></a>
 
-### `kama run`'s browser input on macOS: a fractional wheel, pointer lock, Firefox's focus, and key codes (KR-508, KR-509, KR-510, KR-511)
+### `kama run`'s browser input on macOS: a fractional wheel, Firefox's focus, and key codes (KR-508, KR-510, KR-511)
 
 KR-508 to KR-510 were found on 2026-12-11 by a package porting its browser UI tests from its own driver to
 `input(steps:)`, which is KR-378's owed consumer proof. With the runner patched as KR-508 to KR-510 below say, it reports
@@ -9268,34 +9268,6 @@ What the drivers do:
 
 `std::app::runner`'s positions are float64 on purpose: a place mapped from an element's box at a device scale of 1.5 is
 rarely whole. A wheel's deltas are the test's own choice.
-
-#### KR-509: Chromium refuses pointer lock to the page `kama run` names on its command line
-
-A made click on a canvas whose `pointerdown` asks `requestPointerLock()` is refused with `WrongDocumentError: The root
-document of this element is not valid for pointer lock.`, although `document.hasFocus()` is true, the canvas takes the
-focus, and the click's activation is live. The table below is the bare page (`page.html`), clicked over the DevTools
-protocol, each way three times:
-
-| how the page is opened | pointer lock at a made click |
-|---|---|
-| its URL on Chromium's command line (`kama run`'s way) | refused 3/3 |
-| the same, then `Target.activateTarget` and `Page.bringToFront` | refused |
-| the same, with `Emulation.setFocusEmulationEnabled` (Playwright sets it on every page) | refused |
-| `about:blank` on the command line, then `Page.navigate` to the page | refused |
-| `--no-startup-window` and `Target.createTarget` (Playwright's launch) | refused 3/3 |
-| **`about:blank` on the command line, and the page made by `Target.createTarget`** | **taken 3/3** |
-| the same, with the blank tab closed (`Target.closeTarget`) before the click | **taken 2/2** |
-
-Neither Puppeteer nor Playwright ever drives a page Chromium opened from its command line:
-- **Puppeteer** puts `about:blank` there when it is given no URL (`ChromeLauncher.ts`), and `newPage()` is
-  `Target.createTarget` (`cdp/Browser.ts`).
-- **Playwright** passes `--no-startup-window` and refuses a page argument outright ("Arguments can not specify page to
-  be opened", `chromium/chromium.ts`). Its pages are `Target.createTarget` (`crBrowser.ts`).
-
-Neither calls `Target.activateTarget` or `Page.bringToFront` on its own.
-
-Chromium's source was not read. Why a tab created into an existing window takes the lock, when the window's first tab
-and a created window do not, is unexplained. The fix rests on the measurement, and the guard holds it.
 
 #### KR-510: headless Firefox on macOS takes the page's focus away about 1.5 s after load
 
@@ -9359,15 +9331,6 @@ defects lived. 5's CI minutes are measured and brought to the user before CI car
      open upstream.
    - Uncertain: whether Chromium's wheel event shows a fractional `clientX` today. A probe settles it; it changes only
      what this costs a Chromium page.
-2. **KR-509: how an input run opens the page in Chromium.**
-   - **Recommended:** a run that attaches starts Chromium on `about:blank`, makes the page with `Target.createTarget`,
-     and closes the blank tab. A run that does not attach keeps the URL on the command line: it has no protocol, and
-     its `navigator.webdriver` stays false.
-   - This follows from the measurement, and every driver read makes its pages so.
-   - Probes owed before the build:
-     - `--window-size`, `--force-device-scale-factor` and the page's size and scale on a created target;
-     - a visible run (does the window show the page, with no extra tab?);
-     - Linux and Windows still pass (the guard, the container and the Windows box).
 3. **KR-510: when the runner gives Firefox's page the focus.**
    - **Recommended:** `browsingContext.activate` before each request's `input.performActions`. That is one round trip a
      request, to be measured.
@@ -9398,6 +9361,35 @@ defects lived. 5's CI minutes are measured and brought to the user before CI car
 **Build order** (one session, the Mac's): 2 and 3 first, since they are what the package's publish waits on. Then 4,
 without which kama's own guard hangs on the Mac. Then 1. Then 5, which proves the rest on the host they broke on. After that, the package's cases run under `kama run` on the
 Mac, and KR-378's consumer proof can close.
+
+<a id="s10-webrun-visible-start"></a>
+
+### In a visible Chrome window on macOS, the first input reaches nothing (KR-512)
+
+**Found 2026-12-11**, checking `0.9.1122`'s fix for Chromium's pointer lock in a visible run, as its brief asked. The program is
+`tools/check-wasm-run.sh`'s input program, run by `kama run … --target WASM` without `--headless`, on macOS 26.7.3 (arm64)
+with Chrome for Testing 157.0.8103.50 as `$KAMA_BROWSER`.
+
+| the page made | pause before the first click | the first four requests' events on the page |
+|---|---|---|
+| named on the command line (`0.9.1121`, with KR-511's key codes patched in) | none | none, 2 of 2 |
+| by `Target.createTarget` (`0.9.1122`, the same patch) | none | none, 2 of 2 |
+| by `Target.createTarget` | 0.5 s | all, 2 of 2 |
+| by `Target.createTarget` | 1 s | all, 2 of 2 |
+| by `Target.createTarget` | 2 s | all, 1 of 1 |
+
+Without the pause, each of the first four requests (a click, a key, Shift+A, `Text("é")`) answers `Done`, so the page drew
+a frame after Chromium answered, and no listener saw any of their events; the fifth (a wheel) and everything after it
+arrive, pointer lock included. Headless, nothing is lost. So the answer `Done` is wrong for a visible run's first
+half-second: a test waiting on it reads an event that never came.
+
+targets.md's *In a window* says a visible run takes requests as a headless one does. That was measured on Windows, where
+nothing like this was seen.
+
+**Next.** Find what the page or the protocol shows before input starts to land, for the runner to wait on before the
+first step. Candidates are the window's activation, the page's `document.hasFocus()`, and its first `focus` event. Look at
+each over the first second, with a click made every 100 ms. Then check whether Puppeteer or Playwright wait on anything
+after `Target.createTarget` before they make input. Visible Firefox on the Mac has not been checked for the same loss.
 
 <a id="s10-ci-3840"></a>
 

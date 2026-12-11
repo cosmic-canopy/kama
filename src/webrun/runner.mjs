@@ -12,8 +12,9 @@
 // The page reports over HTTP (src/webrun/pre.js), as emrun's does, and any browser that runs the page runs the program.
 // The browser is a process started on the page's URL in a profile of its own, and ended after. An automation protocol
 // is spoken only to a program that asks for input (`std::app::runner`, KR-378; `"input": true` in browser.json): the
-// DevTools protocol over a pipe on Chromium, WebDriver BiDi on Firefox. Attaching either makes the page's
-// `navigator.webdriver` true, so a program that cannot ask runs with neither.
+// DevTools protocol over a pipe on Chromium, which then starts on about:blank and has its page made over the protocol
+// (at attachChromium), and WebDriver BiDi on Firefox. Attaching either makes the page's `navigator.webdriver`
+// true, so a program that cannot ask runs with neither.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -251,7 +252,7 @@ async function input(body) {
 // Chromium: the DevTools protocol over --remote-debugging-pipe, NUL-framed JSON on the browser's fds 3 (to it) and
 // 4 (from it), so no port is opened. The protocol keeps no input state, so the runner keeps it: each pointer's place,
 // the buttons it holds and its click count, the touches down, and the keys held, whose modifiers every event carries.
-async function attachChromium(origin, deadline) {
+async function attachChromium() {
   const to = browserProc.stdio[3], from = browserProc.stdio[4];
   to.on('error', () => {});    // the browser ended: the run ends on its 'exit'
   from.on('error', () => {});
@@ -271,12 +272,15 @@ async function attachChromium(origin, deadline) {
     waiting.set(++id, { yes, no });
     to.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
   });
-  let target;
-  while (!(target = (await send('Target.getTargets', {})).targetInfos.find(t => t.type === 'page' && t.url.startsWith(origin)))) {
-    if (Date.now() > deadline) throw new Error('its page never appeared to the DevTools protocol');
-    await sleep(25);
-  }
-  const { sessionId } = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
+  // The page is made here, in the window Chromium opened on about:blank, and the blank tab is closed once it is: on
+  // macOS Chromium refuses pointer lock to a page named on its command line (`WrongDocumentError`, 3 of 3) and gives it
+  // to one made by `Target.createTarget` (3 of 3; Chrome for Testing 157), which is how Puppeteer and Playwright make
+  // every page. The blank tab is a target by the time the page's is made (6 of 6), and closing it after leaves the
+  // window its page.
+  const { targetId } = await send('Target.createTarget', { url });
+  for (const t of (await send('Target.getTargets', {})).targetInfos)
+    if (t.type === 'page' && t.targetId !== targetId) await send('Target.closeTarget', { targetId: t.targetId });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const S = (method, params) => send('Input.' + method, params, sessionId);
 
   const held = new Set();
@@ -496,7 +500,8 @@ if (firefox) {
           ...(root ? ['--no-sandbox'] : []),
           ...(settings.input ? ['--remote-debugging-pipe'] : []),
           ...(scale ? ['--force-device-scale-factor=' + scale] : []),
-          ...(width ? ['--window-size=' + width + ',' + height] : []), ...settings.chromiumArgs, url];
+          ...(width ? ['--window-size=' + width + ',' + height] : []), ...settings.chromiumArgs,
+          settings.input ? 'about:blank' : url];
 }
 // On Windows the browser leaves the console, so Ctrl-C reaches this runner alone, which ends the browser itself. A POSIX
 // browser stays in the run's process group, so a signal sent to the group (a terminal's, `timeout`'s) reaches it too.
@@ -513,9 +518,10 @@ browserProc.stderr.setEncoding('utf8');
 browserProc.stderr.on('data', d => { browserSaid = (browserSaid + d).slice(-8192); });
 browserProc.on('error', e => { browserProc = null; finish(2, 'cannot start ' + browser + ': ' + e.message); });
 // A browser that cannot be attached ends the run as one that cannot start does: the program's requests would wait for
-// ever. The limit is the page's own (below), since a cold start can be as slow.
+// ever. Firefox's limit is the page's own (below), since a cold start can be as slow; Chromium's pipe needs none, since
+// the runner makes the page there.
 if (settings.input)
-  attached = (firefox ? attachFirefox : attachChromium)('http://' + host + '/' + token + '/', Date.now() + 60000).catch(e => {
+  attached = (firefox ? attachFirefox('http://' + host + '/' + token + '/', Date.now() + 60000) : attachChromium()).catch(e => {
     finish(2, 'cannot attach to the browser (' + browser + ') to make the program\'s input: ' + (e.message || e) + lastWords());
     return new Promise(() => {});
   });
