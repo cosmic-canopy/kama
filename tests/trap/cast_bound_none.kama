@@ -1,0 +1,9 @@
+// A `cast` into a type through its `Castable` member traps when the member answers `None`, as a number's does when the
+// value does not fit (tests/cast_bound): Q4.4 holds [-8, 8), so 1000 is out of range. The value arrives through a call,
+// so it is the run-time conversion, not a constant judged at compile time.
+import { std::num::Fixed };
+fn int64 big() { return 1000i64; }
+fn uint8 main() {
+    Fixed<int8>#(4) f = cast<Fixed<int8>#(4)>(big());
+    return cast<uint8>(f.raw);
+}

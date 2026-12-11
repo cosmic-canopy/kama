@@ -2374,7 +2374,9 @@ casing, whitespace and grapheme segmentation are the module's to add (ROADMAP_DE
 
 **Fixed-point — `Fixed<B> comptime(int32 F)`.** A signed binary fixed-point `type value` in the same module, for
 FPU-less targets and for exact fractional arithmetic: `+ - * /` through operator overloading (multiply and
-divide widen through `int64` and re-scale), `fromInt`/`toInt`/`fromFloat`/`toFloat`, and saturating
+divide widen through `int64` and re-scale), conversion to and from every number through `cast` — it implements
+`Castable`, so `cast<Fixed<int32>#(16)>(3)`, `cast<float64>(q)` and `try cast<int8>(q)` read as they do for a number
+(see *The three conversion verbs*) — and saturating
 `satAdd`/`satSub`/`satMul`. The base operators trap on overflow like every other integer op above; the
 `sat*` forms clamp. Pure library, no compiler support.
 
@@ -4958,6 +4960,25 @@ be written **in the language** rather than baked into the compiler. Three builti
   [tests/xfail/trycast_no_destination.kama](../tests/xfail/trycast_no_destination.kama)).
   `truncate` is a **contextual** keyword: a keyword only before `<T>(`, so `string`'s `truncate(maxBytes:)`, any
   member of that name and a binding named `truncate` all read as names.
+- **A type that is not a number converts through a contract it implements: `Castable<T>`, or `Truncatable<T>` for <!-- test: cast_bound -->
+  `truncate`.** The verbs above are the C conversions between numbers. A type joins them by declaring
+  `implements Castable<This>`, which asks for three static members that build it from an `int64`, a `uint64` or a
+  `float64` (`fromInt64`, `fromUint64`, `fromFloat64`) and four `const` members that read it back as an `int64`, a
+  `uint64`, a `float64` or a `float32` (`toInt64` through `toFloat32`). Each returns an `Optional`, `None` where the
+  value does not fit. So `cast<Money>(n)` calls `fromInt64` and traps on a `None`, `try cast<Money>(n)` hands the <!-- test: trap/cast_bound_none -->
+  `None` back, and `cast<int8>(m)` range-checks what `toInt64` gave. The member is picked by the number's family;
+  between two such types the value passes through `float64`. `Truncatable<This>` asks for
+  `ctor fromLowBits(uint64 bits)` and `const fn uint64 lowBits()`; `bitcast` stays between numbers. Every number
+  implements `Castable` and every integer `Truncatable`, `std::num::Fixed` implements `Castable`, and a program that
+  names neither contract carries none of their code.
+  **The bound is what lets a generic convert through its parameter**, checked where it is written as a member call
+  is: `fn T one<T: Castable<T>>() { return cast<T>(1); }` holds at every number and at `Fixed`. Without the bound,
+  `cast<T>(…)`, `try cast<T>(…)` and `truncate<T>(…)` are refused in the generic itself, naming the bound to declare, <!-- xfail: cast_unbounded, try_cast_unbounded, truncate_unbounded -->
+  rather than at the first instance that is not a number. A type argument that lacks the bound is refused at the use <!-- xfail: truncate_fixed_unsat -->
+  that picks it, and the bound vouches for its own end only: under `T: Castable<T>`, `cast<T>(s)` from a `string` is
+  still refused. In a `comptime` initializer the members run at compile time, and a `None` there is a compile error <!-- xfail: cast_bound_bad_source, cast_bound_comptime_none -->
+  rather than a constant; a generic type's members cannot run there yet (KR-507). Rust's `num_traits::NumCast` is the
+  same shape: `from`, plus `to_i64`/`to_u64`/`to_f64`, each an `Option`.
 - **An `enum` is not a `cast` target — `try cast<E>(x)` is the one door in.** The table above is about
   numbers, whose valid values are a **range fixed by width**; an enum's are a **set of names the author
   chose**, so an integer arriving from outside has no reason to name one. That makes the infallible verb
@@ -7533,7 +7554,7 @@ fn uint8 main() {
   *type* is still written `Box<int32>` in type position; and a generic *constructor* spells the type args on
   the type — `Box::<int32>.make(...)` / `new Box::<int32>.make(...)` (turbofish on the type, uniform).
   ```kama
-  fn T zero<T>() { return cast<T>(0); }   // T appears only in the return — inference can't see it
+  fn T zero<T: Castable<T>>() { return cast<T>(0); }   // T appears only in the return — inference can't see it
   fn uint8 main() {
       int32 x = zero::<int32>();          // turbofish supplies it
       int64 y = zero::<int64>();
@@ -7592,14 +7613,15 @@ fn uint8 main() {
   parameter, so its types resolve, and judges nothing by the value; each instance does, at the use site that
   chose the argument, naming it.
 
-  The one thing neither can check is a constraint the language cannot spell. `cast<T>(…)` inside a generic
-  needs `T` to be a scalar, and no contract means "an integer primitive" — so a template that converts
-  through its own parameter is checked at each instantiation instead. (A bound that promises the conversion,
-  so the walk checks it where it is written, is scheduled as KR-504.) The stdlib has no such template: a
-  value crossing a type-erased boundary is passed by ADDRESS and moved as `sizeof(T)` bytes, which
-  converts nothing and needs no such promise. That is the idiom to reach for; `Atomic<T>` is written that
-  way throughout, and its element restriction — a lock-free machine word: an integer, `bool` (the
-  done-flag), a float or `UnsafePtr` — is enforced by the compiler at the use site, being likewise unspellable as <!-- xfail: atomic_nonscalar -->
+  A conversion through a parameter is judged where it is written too: `cast<T>(…)` and `try cast<T>(…)` need
+  `T: Castable<T>`, and `truncate<T>(…)` needs `T: Truncatable<T>` (see *The three conversion verbs*), so the walk <!-- test: cast_bound -->
+  checks it against the bound as it checks a member call.
+
+  The one thing neither can check is a constraint the language cannot spell. A value crossing a type-erased
+  boundary is passed by ADDRESS and moved as `sizeof(T)` bytes, which converts nothing and needs no
+  promise; `Atomic<T>` is written that way throughout, and its element restriction — a lock-free machine
+  word: an integer, `bool` (the done-flag), a float or `UnsafePtr` — is enforced by the compiler at the use
+  site, being unspellable as <!-- xfail: atomic_nonscalar -->
   a bound; so is the one operation a `bool` cell lacks, `fetchAdd`/`fetchSub` (the shim adds raw bytes, and
   `true + 1` is not a `bool`), whose flip is `swap` or `compareExchange`. A float cell lacks the same two <!-- xfail: atomic_bool_fetch_add --> <!-- test: atomic_bool -->
   (no hardware has a lock-free float add); its `compareExchange` compares bits, and the accumulate idiom <!-- xfail: atomic_float_fetch_add --> <!-- test: atomic_float -->
@@ -7611,7 +7633,7 @@ fn uint8 main() {
   type value Fixed<B: FixedBacking<B>> comptime(int32 F) {          // storage AND fraction, both parameters
       comptime assert(cond: F > 0 && F < cast<int32>(sizeof(B)) * 8, msg: "…");
       public B raw;
-      public fn int32 toInt() { return cast<int32>(this.raw.wide() / (1i64 << F)); }   // F is a value here
+      public fn int64 whole() { return this.raw.wide() / (1i64 << F); }   // F is a value here
   }
   fn int32 shifted(int32 x) comptime(int32 S) { return x << S; }
 

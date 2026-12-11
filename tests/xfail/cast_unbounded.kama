@@ -1,0 +1,5 @@
+// A cast through a type parameter is checked where it is written, against the bound that promises it (KR-504). An
+// unbounded `T` promises nothing, so `cast<T>(0)` is refused here, naming the bound to add, rather than at the first
+// instance that is not a number: through 0.9.1120 this checked clean and failed inside the body at a `Fixed`.
+fn T zero<T>() { return cast<T>(0); }
+fn uint8 main() { return zero::<uint8>(); }

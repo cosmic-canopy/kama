@@ -1,0 +1,18 @@
+// KR-504: a `comptime` cast through a type's `Castable` members runs them at compile time, and a `None` there is a
+// compile error rather than a constant: 1000 does not fit a `Tiny`, so this traps at run time and is refused here.
+type value Tiny implements Castable<This> {
+    public int8 v;
+    public ctor of(int8 v) { this.v = v; }
+    public static fn Optional<Tiny> fromInt64(int64 v) {
+        if (v > 127i64 || v < -128i64) { return Optional::None; }
+        return Optional::Some(value: Tiny.of(v: cast<int8>(v)));
+    }
+    public static fn Optional<Tiny> fromUint64(uint64 v) { return Optional::None; }
+    public static fn Optional<Tiny> fromFloat64(float64 v) { return Optional::None; }
+    public const fn Optional<int64> toInt64() { return Optional::Some(value: cast<int64>(this.v)); }
+    public const fn Optional<uint64> toUint64() { return Optional::None; }
+    public const fn Optional<float64> toFloat64() { return Optional::Some(value: cast<float64>(this.v)); }
+    public const fn Optional<float32> toFloat32() { return Optional::Some(value: cast<float32>(this.v)); }
+}
+comptime int32 BIG = cast<int32>(cast<Tiny>(1000));
+fn uint8 main() { return cast<uint8>(BIG); }

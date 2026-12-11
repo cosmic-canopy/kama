@@ -73,11 +73,11 @@ fn int32 additive() {
     Duration t = sum3(a: Duration.fromMillis(ms: 300i64), b: Duration.fromMillis(ms: 200i64), c: Duration.fromMillis(ms: 100i64));
     if (t.asMillis() == 400i64) { ok = ok + 1; }
     if (sum3(a: 5, b: 6, c: 1) == 10 && viaArith(a: 7i64, b: 7i64, c: 7i64) == 7i64) { ok = ok + 1; }
-    Fixed<int32>#(16) f3 = Fixed::<int32>#(16).fromInt(n: 3);
-    Fixed<int32>#(16) f4 = Fixed::<int32>#(16).fromInt(n: 4);
-    Fixed<int32>#(16) f2 = Fixed::<int32>#(16).fromInt(n: 2);
+    Fixed<int32>#(16) f3 = cast<Fixed<int32>#(16)>(3);
+    Fixed<int32>#(16) f4 = cast<Fixed<int32>#(16)>(4);
+    Fixed<int32>#(16) f2 = cast<Fixed<int32>#(16)>(2);
     Fixed<int32>#(16) f = sum3(a: f3, b: f4, c: f2);
-    if (f.toInt() == 5) { ok = ok + 1; }
+    if (cast<int32>(f) == 5) { ok = ok + 1; }
     return ok;
 }
 

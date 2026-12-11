@@ -1,0 +1,4 @@
+// `Castable` promises a conversion between a type and the numbers (KR-504), not from anything at all: a `string` is
+// neither, so `cast<T>(s)` is refused where it is written, though `T` carries the bound and nothing instantiates it.
+fn T fromText<T: Castable<T>>(string s) { return cast<T>(s); }
+fn uint8 main() { return 0; }

@@ -979,9 +979,10 @@ public:
     // ⚠️ It said here that it would be DELETED when the work it sized landed. That work has landed —
     // deferrals went 87 -> 0 for functions, and the type half walks 35 templates and resolves 265 sites —
     // and it is staying, for the reason it was built: **a pass that reports "checked" while meaning
-    // "checked except two sites" is the failure mode this instrument exists to prevent.** Two sites still
-    // defer (`opaque-scalar`: `cast<T>` inside `Atomic<T>`, which no bound in the language can license),
-    // and reach can regress silently in a way no fixture would catch. Same standing as `--strict-numeric`,
+    // "checked except two sites" is the failure mode this instrument exists to prevent.** The two sites that
+    // deferred as `opaque-scalar` (`cast<T>` inside `Atomic<T>`) are gone: `Atomic` moves `sizeof(T)` bytes, and
+    // since KR-504 a cast through `T` is judged against `Castable<T>`. Reach can still regress silently in a way no
+    // fixture would catch. Same standing as `--strict-numeric`,
     // which was kept for the same reason and sized this campaign.
     void setProbeReport(bool on) { _probeReport = on; }
 
@@ -1604,6 +1605,10 @@ private:
     // conditional `when [T: Serializable]` serde (serialize/serKey/…) is dropped via whenConditionsHold. Purely a
     // compile-time saving — all of it is static-inline / dead-strippable.
     bool                             _usesSerde = false;
+    // Does any unit outside the prelude name `Castable` or `Truncatable`? A number's cast never calls their members, so
+    // the prelude's conformances of the numbers are reached only through the contract's name; unnamed, they are
+    // skipped as serde's are (preludeAdapterGatedOff).
+    bool                             _namesConversion = false;
     std::string   _sourcePath;       // absolute path, used in #line directives
     bool          _lines;            // whether to emit #line directives
     int           _unsupported;      // count of nodes we could not lower
@@ -1905,7 +1910,7 @@ private:
         DK_Turbofish,        // `sortWith::<T, C>` — forwards the enclosing params, no instance to route to
         DK_ScopeQual,        // `Natural<T>::compare(…)` — qualifier names a generic instance that has none
         DK_DotCtor,          // `DynamicArray<T>.empty()` — no instance to construct until `T` is bound
-        DK_OpaqueScalar,     // `cast<T>(…)` — kama has NO bound that says "an integer primitive"
+        DK_OpaqueScalar,     // a derived member over a field of type `T` (fmt, serde, `==`, hash, order): judged per instance
         DK_ConstParam,       // `return N;` — a `comptime` param read while unbound; both probe halves bind one (KR-137)
         DK_Count
     };
@@ -1965,10 +1970,9 @@ private:
     // returns true when it applies; false leaves the caller's own diagnostic to fire.
     bool rejectUnprovenBound(const std::string& cls, const std::string& member, int line);
     // True when `cls` is an opaque parameter, so a rule that needs to know whether it is a SCALAR cannot
-    // decide. There is no contract in kama that means "an integer primitive" — `Atomic<T>`'s element
-    // restriction is enforced by the compiler at the instantiation, not by a bound — so a template that
-    // casts through its own parameter has no way to promise what it needs, and demanding one would be
-    // demanding a bound the language cannot spell. Deferred and counted, not waved through.
+    // decide: a derived member writing a field of type `T` (`Formattable`, serde, `==`, hash, order) is lowered
+    // per instance, where `T` is known. Deferred and counted, not waved through. A cast through `T` is not one
+    // of these since KR-504: it is judged against `Castable<T>` where it is written (judgeBoundConversion).
     bool opaqueScalarUnknown(const std::string& cls)
     {
         if (!_probingTemplate) return false;
@@ -3006,7 +3010,7 @@ private:
     void injectAdapterMethods(ClassInfo& tci, AdapterNode* n, SharedIdentifier tgt,
                               const std::string& contract, const std::string& shown);
     std::vector<ImplEmit> implEmitsOf(SharedCompilationUnit u);
-    bool serdeGatedOff(SharedIdentifier contract) const;   // an ungated primitive Serializable/Deserializable
+    bool preludeAdapterGatedOff(const std::string& contractLeaf) const;   // a primitive conformance no program reaches
     void emitEnumMemberBodies(ClassInfo& eci, EnumDeclarationNode* ed);   // bodies of a `type enum`'s own methods
     void injectImplMethods(ClassInfo& tci, SharedClassMemberDeclarationList members,
                            const std::string& contract, const std::string& tkey, bool isPrimitive,
@@ -4392,6 +4396,15 @@ private:
                               ObjectCreationNode* oc, int srcLine);
     std::string emitTryCast(const std::string& target, const std::string& lval,        // try cast<T> -> Optional<T>
                             CastNode* cst, int srcLine);
+    // KR-504: a conversion one of whose ends is a type parameter or a type that converts through `Castable`'s members.
+    enum BoundConv { BC_None, BC_Refused, BC_Probe, BC_Lower };
+    BoundConv judgeBoundConversion(CastNode* v, const std::string& dst, const std::string& src);
+    std::string boundConversion(CastNode* v, const std::string& dst, const std::string& src);   // `cast`, `truncate`
+    std::string boundTryConversion(CastNode* v, const std::string& dst, const std::string& src,
+                                   const std::string& target, const std::string& lval);         // `try cast`
+    MethodInfo* conversionMember(ClassInfo* ci, const char* name);
+    bool optionalSome(const std::string& optC, std::string& payloadC, std::string& field);
+    std::string castUnwrap(const std::string& optC, const std::string& call, const std::string& conv, int line);
     // The enum cType a variant literal names (`IoError::NotFound` / `IoError::Other(...)`), or "" if `e`
     // isn't a variant reference. `exprClass` returns "" for a variant literal (its type comes from context),
     // so Model-C error boxing resolves the source enum through this.
@@ -4803,6 +4816,8 @@ private:
                      CTValue* self, const std::string& what, int line, CTValue& out);
     bool ctMemberVisible(const ClassInfo& ci, Visibility vis, const std::string& member);
     bool ctStructOperator(int token, const CTValue& lv, const CTValue* rv, int line, CTValue& out);
+    bool ctMemberCast(CastNode* c, const std::string& dst, const CTValue& v, CTValue& out);   // KR-504, at compile time
+    bool castsThroughMembers(ExpressionNode* e);   // a static initializer with a KR-504 cast goes to the interpreter
     bool ctStructEquals(const CTValue& a, const CTValue& b, int line, bool& eq);
     bool ctCallArgs(InvocationNode* inv, CTEnv& env, std::vector<CTValue>& args, std::vector<std::string>& names,
                     const std::function<std::string(const std::string&)>& destOf = nullptr);

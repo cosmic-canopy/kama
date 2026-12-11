@@ -1,0 +1,4 @@
+// Keeping the low bits is an integer's operation, promised by `Truncatable` (KR-504), not by `Castable`: a `Fixed` is
+// `Castable` and has no low bits of its own, so `truncate<T>` under `Castable` alone is refused where it is written.
+fn T wrap<T: Castable<T>>(uint64 bits) { return truncate<T>(bits); }
+fn uint8 main() { return wrap::<uint8>(bits: 300ui64); }

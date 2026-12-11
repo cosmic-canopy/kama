@@ -1,0 +1,126 @@
+// KR-504: `cast`, `try cast` and `truncate` over a type parameter are checked where they are written, against the bound
+// that promises them: `Castable<T>` (every number, `Fixed`, a user's type that declares it) or `Truncatable<T>` (the
+// integers, a user's integer type). An instance over a number is the C cast; one over a type calls the contract's
+// members, `cast` trapping on `None` (tests/trap/cast_bound_none) and `try cast` handing it back. Between two such types
+// a value goes through `float64`. A concrete `Fixed` converts through `cast` as a number does. Through 0.9.1120 an
+// unbounded `cast<T>` checked clean and was refused inside its generic at a `Fixed` instance (xfail/cast_unbounded).
+// Exit 42, or a line per failed case.
+import { core::println, std::num::Fixed };
+
+// Cents: an integer in is whole units, a float in is truncated to the cent; out is toward zero.
+type value Money implements Castable<This> {
+    public int64 cents;
+    public ctor of(int64 cents) { this.cents = cents; }
+    public static fn Optional<Money> fromInt64(int64 v) {
+        if (v > 92233720368547758i64 || v < -92233720368547758i64) { return Optional::None; }
+        return Optional::Some(value: Money.of(cents: v * 100i64));
+    }
+    public static fn Optional<Money> fromUint64(uint64 v) {
+        if (v > 92233720368547758ui64) { return Optional::None; }
+        return Optional::Some(value: Money.of(cents: cast<int64>(v) * 100i64));
+    }
+    public static fn Optional<Money> fromFloat64(float64 v) {
+        Optional<int64> c = try cast<int64>(v * 100.0);
+        return match (c) { case Some(value: x): Optional::Some(value: Money.of(cents: x)); case None: Optional::None; };
+    }
+    public const fn Optional<int64> toInt64() { return Optional::Some(value: this.cents / 100i64); }
+    public const fn Optional<uint64> toUint64() {
+        if (this.cents < 0i64) { return Optional::None; }
+        return Optional::Some(value: cast<uint64>(this.cents / 100i64));
+    }
+    public const fn Optional<float64> toFloat64() { return Optional::Some(value: cast<float64>(this.cents) / 100.0); }
+    public const fn Optional<float32> toFloat32() { return Optional::Some(value: cast<float32>(this.cents) / 100.0f32); }
+}
+
+// A user's 16-bit integer that keeps the low bits.
+type value Word implements Truncatable<This> {
+    public uint16 bits;
+    public ctor of(uint16 bits) { this.bits = bits; }
+    public ctor fromLowBits(uint64 bits) { this.bits = truncate<uint16>(bits); }
+    public const fn uint64 lowBits() { return cast<uint64>(this.bits); }
+}
+
+fn T oneMore<T: Arithmetic<T> + Castable<T>>(T x) { return x + cast<T>(1); }
+fn int64 toI64<T: Castable<T>>(T x) { return cast<int64>(x); }
+fn uint64 toU64<T: Castable<T>>(T x) { return cast<uint64>(x); }
+fn float64 toF64<T: Castable<T>>(T x) { return cast<float64>(x); }
+fn float32 toF32<T: Castable<T>>(T x) { return cast<float32>(x); }
+fn int8 toI8<T: Castable<T>>(T x) { return cast<int8>(x); }
+fn Optional<T> tryIn<T: Castable<T>>(int64 v) { return try cast<T>(v); }
+fn Optional<int8> tryOut<T: Castable<T>>(T x) { return try cast<int8>(x); }
+fn U conv<T: Castable<T>, U: Castable<U>>(T x) { return cast<U>(x); }
+fn T wrap<T: Truncatable<T>>(uint64 bits) { return truncate<T>(bits); }
+fn uint8 low8<T: Truncatable<T>>(T x) { return truncate<uint8>(x); }
+// A cast in a `do … while` condition, where a hoisted temp has no slot: at a `Fixed`, a member call.
+fn int32 steps<T: Arithmetic<T> + Castable<T>>(T x) {
+    T acc = cast<T>(0);
+    int32 n = 0;
+    do { acc = acc + x; n = n + 1; } while (cast<int32>(acc) < 3);
+    return n;
+}
+
+fn bool none8(Optional<int8> o) { return match (o) { case Some(value: v): false; case None: true; }; }
+fn bool some8(Optional<int8> o, int8 want) { return match (o) { case Some(value: v): v == want; case None: false; }; }
+fn bool noneQ44(Optional<Fixed<int8>#(4)> o) { return match (o) { case Some(value: v): false; case None: true; }; }
+fn bool someQ44(Optional<Fixed<int8>#(4)> o, int8 raw) {
+    return match (o) { case Some(value: v): v.raw == raw; case None: false; };
+}
+
+// Built once, at compile time: the members run in the interpreter as they run at run time.
+static Money STATIC_PRICE = cast<Money>(3);
+comptime int32 BACK = cast<int32>(cast<Money>(9));
+
+fn int32 check(bool ok, int32 n) {
+    if (!ok) { println(s: "case ${n} failed"); return 1; }
+    return 0;
+}
+
+fn uint8 main() {
+    int32 bad = 0;
+    // One generic, three kinds of instance.
+    bad += check(ok: oneMore(x: 41) == 42, n: 1);
+    bad += check(ok: oneMore(x: 1.5) == 2.5, n: 2);
+    bad += check(ok: cast<int32>(oneMore(x: cast<Fixed<int32>#(16)>(2))) == 3, n: 3);
+    // Out to each family, from `Fixed` and from `Money`: toward zero, a narrower integer range-checked.
+    bad += check(ok: toI64(x: cast<Fixed<int32>#(16)>(-1.5)) == -1i64, n: 4);
+    bad += check(ok: toU64(x: cast<Fixed<int32>#(16)>(7)) == 7ui64, n: 5);
+    bad += check(ok: toF64(x: cast<Fixed<int32>#(16)>(2.5)) == 2.5, n: 6);
+    bad += check(ok: toF32(x: cast<Fixed<int32>#(16)>(0.25)) == 0.25f32, n: 7);
+    bad += check(ok: toI8(x: cast<Fixed<int32>#(16)>(-100)) == -100i8, n: 8);
+    bad += check(ok: toI64(x: cast<Money>(12)) == 12i64, n: 9);
+    // `try cast` in, at a number and at a type: `None` out of range.
+    bad += check(ok: none8(o: tryIn::<int8>(v: 300i64)) && some8(o: tryIn::<int8>(v: -5i64), want: -5i8), n: 10);
+    bad += check(ok: noneQ44(o: tryIn::<Fixed<int8>#(4)>(v: 100i64)), n: 11);
+    bad += check(ok: someQ44(o: tryIn::<Fixed<int8>#(4)>(v: 7i64), raw: 112i8), n: 12);
+    // ...and out.
+    bad += check(ok: none8(o: tryOut(x: cast<Fixed<int32>#(16)>(300))), n: 13);
+    bad += check(ok: some8(o: tryOut(x: cast<Fixed<int32>#(16)>(-7.9)), want: -7i8), n: 14);
+    bad += check(ok: none8(o: tryOut(x: 1000)), n: 15);
+    // Between two type parameters: a number and a type exactly, two types through `float64`.
+    bad += check(ok: conv::<int32, Fixed<int32>#(16)>(x: 5).raw == 327680i32, n: 16);
+    bad += check(ok: conv::<Fixed<int32>#(16), int32>(x: cast<Fixed<int32>#(16)>(5.75)) == 5, n: 17);
+    bad += check(ok: conv::<Fixed<int32>#(16), Money>(x: cast<Fixed<int32>#(16)>(2.5)).cents == 250i64, n: 18);
+    bad += check(ok: conv::<Money, Fixed<int16>#(8)>(x: Money.of(cents: 150i64)).raw == 384i16, n: 19);
+    bad += check(ok: conv::<int32, float64>(x: 7) == 7.0, n: 20);
+    // `truncate` at an integer width and at a user's integer type, both ways.
+    bad += check(ok: wrap::<int8>(bits: 0x1FFui64) == -1i8, n: 21);
+    bad += check(ok: wrap::<Word>(bits: 0x12345ui64).bits == 0x2345ui16, n: 22);
+    bad += check(ok: low8(x: Word.of(bits: 0x1234ui16)) == 0x34ui8 && low8(x: -1i16) == 255ui8, n: 23);
+    // A concrete `Fixed` converts through `cast`, and `try cast`.
+    bad += check(ok: cast<float32>(cast<Fixed<int32>#(16)>(1.5)) == 1.5f32, n: 24);
+    Optional<Fixed<int8>#(4)> big = try cast<Fixed<int8>#(4)>(1000);
+    bad += check(ok: noneQ44(o: big), n: 25);
+    Optional<int32> back = try cast<int32>(cast<Fixed<int32>#(16)>(-2.5));
+    bad += check(ok: match (back) { case Some(value: v): v == -2; case None: false; }, n: 26);
+    float64 nan = bitcast<float64>(0x7ff8000000000000ui64);
+    Optional<Fixed<int32>#(16)> fromNan = try cast<Fixed<int32>#(16)>(nan);
+    bad += check(ok: match (fromNan) { case Some(value: v): false; case None: true; }, n: 27);
+    // A contract-first call answers what the conversion would.
+    bad += check(ok: none8(o: Castable::<int8>::fromFloat64(v: 300.0)), n: 28);
+    bad += check(ok: Truncatable::<int16>.fromLowBits(bits: 0x18001ui64) == -32767i16, n: 29);
+    // A `do … while` condition, at a number and at a type.
+    bad += check(ok: steps(x: 1) == 3 && steps(x: cast<Fixed<int32>#(16)>(0.5)) == 6, n: 30);
+    // At compile time.
+    bad += check(ok: STATIC_PRICE.cents == 300i64 && BACK == 9, n: 31);
+    return bad == 0 ? 42 : 1;
+}

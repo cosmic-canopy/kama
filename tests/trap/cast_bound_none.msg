@@ -1,0 +1,1 @@
+is out of range (or NaN) (cast_bound_none.kama:7)

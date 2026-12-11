@@ -204,12 +204,15 @@ bytes_view_not_plain	bytes_view_not_plain.kama:10:0 bytes_view_not_plain.kama:12
 bytes_view_padding	bytes_view_padding.kama:4:0
 callerthread_on_body	callerthread_on_body.kama:4:0
 cast_aggregate_source	cast_aggregate_source.kama:6:11
+cast_bound_bad_source	cast_bound_bad_source.kama:3:49
+cast_bound_comptime_none	cast_bound_comptime_none.kama:17:0
 cast_const_oob	cast_const_oob.kama:5:13 cast_const_oob.kama:5:4
 cast_const_oob_comptime	cast_const_oob_comptime.kama:4:0 cast_const_oob_comptime.kama:4:19
 cast_const_oob_unsigned	cast_const_oob_unsigned.kama:3:14 cast_const_oob_unsigned.kama:3:4
 cast_enum_rejected	cast_enum_rejected.kama:16:14
 cast_to_contract	cast_to_contract.kama:19:34
 cast_to_struct	cast_to_struct.kama:14:13
+cast_unbounded	cast_unbounded.kama:4:24
 cc_family_both	-
 cc_family_declared	-
 cc_family_in_compilefor	main.kama:3:0
@@ -1849,7 +1852,10 @@ track_caller_expose	track_caller_expose.kama:2:0
 track_caller_fnptr	track_caller_fnptr.kama:5:18
 track_caller_virtual	track_caller_virtual.kama:4:17
 truncate_char	truncate_char.kama:5:13
+truncate_fixed_unsat	truncate_fixed_unsat.kama:6:26
+truncate_unbounded	truncate_unbounded.kama:3:48
 truncate_widening	truncate_widening.kama:6:14
+try_cast_unbounded	try_cast_unbounded.kama:3:58
 try_new_bad_type	try_new_bad_type.kama:5:4
 try_new_stateful_bare	try_new_stateful_bare.kama:9:4
 trycast_no_destination	trycast_no_destination.kama:7:23

@@ -994,130 +994,6 @@ the destination is a type parameter another argument has already bound. Rust inf
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
 
-<a id="s2-cast-bound"></a>
-
-### A bound that promises a conversion (KR-504)
-
-**Briefed 2026-12-10 on the Windows box; every decision RULED as recommended the same day (see *Rulings*).** Split out
-of a defect filed the same day, whose two real halves shipped in `0.9.1118` (an operator on a cast's result; `cast<T>`
-at compile time). This half is the language's gap, not a defect: SPEC (*Generic functions*, the as-written walk)
-states it.
-
-**What is measured** (`0.9.1113`). A bounded generic is checked where it is declared, every part of its body but one:
-
-```kama
-fn T oneCast<T: Arithmetic<T>>(T x) { return cast<T>(1); }   // `kama check`: OK
-// a caller, with `Fixed<int32>#(16) f` — `Fixed` implements `Arithmetic<This>`:
-oneCast(x: f);   // error at the generic's line: "`cast<T>(…)` — a conversion works between scalars and pointers,
-                 // and `T` is neither"
-```
-
-The signature promises any `Arithmetic` `T`; the body works only for a scalar one; and the library's author cannot
-find out, since the library alone checks clean. The four conversion verbs disagree over a type parameter today:
-
-| verb, target or source a type parameter | as written | at a `Fixed` instance |
-|---|---|---|
-| `cast<T>(x)`, and `cast<int32>(t)` out of a `T` | accepted | refused, at the generic's line |
-| `truncate<T>(x)` | accepted | refused, at the generic's line |
-| `try cast<T>(x)` | refused ("only a NUMERIC or `enum` conversion can fail, and `T` is neither") | — |
-| `bitcast<T>(x)` | refused ("the target `T` must be a numeric scalar") | — |
-
-The as-written walk lets `cast` and `truncate` through on purpose (`opaqueScalarUnknown`, `src/kama.cemit.h`): no
-contract can say "`T` converts from a number", so SPEC records the cast as the one thing checked per instance.
-
-*Who writes one today.* std: none (a value crossing a type-erased boundary moves as `sizeof(T)` bytes, which converts
-nothing). The fixture corpus: `tests/generic_ctor_arg_infer.kama` (`cast<T>(0)`, `cast<B>(5)`, unbounded),
-`tests/generic_fn_explicit.kama` (`fn T zero<T>() { return cast<T>(0); }`, which SPEC's turbofish example also writes),
-`tests/xfail/generic_ctor_uninferable.kama` (incidental). The projects built on kama that this box has checked out:
-none.
-
-*What kama already has.* Two mechanisms, each the half of this answer:
-- **Operators as bounds.** `Arithmetic<T>` put `+ - * /` in a contract; a generic that writes `x + y` is checked where
-  it is declared, an instance over a number compiles to the bare operator (the prelude's adapter over the twelve
-  numbers), and a `Fixed` instance calls its member (prelude, *Arithmetic as BOUNDS*).
-- **A contract may require a constructor**, reached through the bound: `fn T range<T: Ranged<T>>(…) { return
-  T.between(…); }` (`std::random`), `T.parse(text:)` through `Parseable`, `B.fromWide(v:)` through `FixedBacking`.
-
-**What other languages do** (read 2026-12-10 from each language's reference or official docs).
-- **Rust** refuses the conversion where it is written: `as` converts only between primitives ("Only primitive types
-  can be cast into each other", error E0605), so generic code converts through a bound: `From<u16>`/`TryFrom`
-  (`try_from` returns a `Result`), or num-traits' `NumCast::from<T: ToPrimitive>(n) -> Option<Self>` and
-  `FromPrimitive::from_i64(n) -> Option<Self>` ("If the value cannot be represented by this type, then `None` is
-  returned"), and `AsPrimitive` for the truncating `as`.
-- **Swift** promises it in the protocol: `BinaryInteger`'s `init<T: BinaryInteger>(_ source: T)` ("If the value … is
-  not representable in this type, a runtime error may occur"), `init(truncatingIfNeeded:)` (integers only),
-  `init(clamping:)`, `init?(exactly:)` (`nil` when not exact); `FloatingPoint.init<Source: BinaryInteger>(_:)` rounds
-  to the nearest.
-- **C# (.NET 7 generic math)** puts it on `INumberBase<TSelf>`, which the primitives implement:
-  `CreateChecked<TOther>(TOther value)` (throws `OverflowException` when not representable, and `NotSupportedException`
-  for an unsupported pair, at run time), `CreateSaturating`, `CreateTruncating`, and `TSelf.One`/`TSelf.Zero`.
-- **Go** checks it against the type set: a conversion to a type parameter is valid when "`x` can be converted to each
-  type in `T`'s type set", so a method-only constraint, whose set holds non-numbers, refuses `T(1)` where it is written.
-- **C++ and Zig** check it per instantiation, as kama does today: a template's validity "may be checked prior to any
-  instantiation" (C++ [temp.res.general]), and Zig's generics are "compile-time duck typing", its errors raised "when
-  the function is analyzed" with a type.
-
-So every language whose generics are checked by their bounds (Rust, Swift, C#, Go) checks this one too; the two that
-check per instance are the ones whose generics are templates. kama's generics are the first kind everywhere else.
-
-**Decisions** (recommendations first).
-1. **A contract states the promise, and a user's type may make it** (Rust's num-traits, Swift's `BinaryInteger`, C#'s
-   `INumberBase`): every number makes it through the prelude's adapter, and `Fixed` declares it. Not a closed scalar
-   family (Go's type sets), which would leave `Fixed`, the one non-primitive std type that is `Arithmetic`, unable to
-   convert in generic code.
-2. **`cast<T>(x)` and `try cast<T>(x)` stay the only spellings.** Under the bound, an instance over a number compiles to
-   the C cast it is today, and one over a user type calls the contract's member, as `x + y` under `Arithmetic` does
-   (zero cost for a number, the operators-as-bounds rule). Not a named member beside `cast` (`T.from(…)`, Rust's and
-   C#'s spelling): that would be two ways to convert, one for scalars and one for generics.
-3. **Seven members, `Optional` each: into `T` from `int64`, `uint64` and `float64`, and out of `T` to those three and
-   to `float32`** (num-traits' `FromPrimitive`/`ToPrimitive` shape, and std's own: `FixedBacking` converts through
-   `wide()` and `fromWide(int64)`), `None` when the value does not fit (out of range, NaN). A narrower source widens
-   to its family's widest first, losslessly, and a narrower integer target is range-checked from the widest, exactly.
-   `cast` traps on `None`, its rule today, and `try cast` hands it back.
-   - *Why `float32` has a member of its own (measured 2026-12-10).* Out to `float32` through `float64` rounds twice:
-     the Q34.30 value 2^24 + 1 + 2^-29 is nearest the `float32` 16777218, and through `float64` it prints 16777216.
-     `Fixed.toFloat32` rounds once today, so six members would have made the generic cast worse than the named one.
-     A contract has no default members, so the seventh is required of every conformer.
-   - *Not one contract per source* (Rust std's `From<S>`/`TryFrom<S>`, exact for every pair): measured, a type cannot
-     implement one contract for two sources, since both members are named `from` and kama has no overloading
-     ("duplicate method 'from'"). Not a member generic over its source either (C#'s `CreateChecked<TOther>`), which
-     needs a double dispatch and, in C#, fails at run time for a pair nobody implemented.
-4. **`truncate<T>` under a second contract, which the integer primitives make and a user's integer type may**
-   (Swift's `truncatingIfNeeded`, which is `BinaryInteger`'s alone): two members, in from a `uint64`'s bits and out
-   to the low 64. Keeping the low bits is an integer's operation, and a `Fixed`'s low bits are its backing's, not a
-   value, so `Fixed` does not make it. The alternative is refusing it over a type parameter as `bitcast` is, which
-   leaves a generic over integer widths (a binary format's reader) with no way to wrap.
-5. **`bitcast<T>` stays scalars only, refused over a type parameter** (as today), a non-goal: reinterpreting bits needs
-   one width, which no bound states, and generic code that moves bits moves `sizeof(T)` bytes by address.
-6. **The names: `Castable<T is This>` and `Truncatable<T is This>`**, each named for the verb it unlocks, as
-   `Parseable` is for `parse` and `Ranged` for `range`, and both separate from `Arithmetic`: a type can add and
-   subtract with no number to convert from (a vector), and a generic that wants both says so, `<T: Arithmetic<T> +
-   Castable<T>>`. The alternative is folding the members into `Arithmetic`, as C#'s `INumberBase` holds both.
-7. **`Fixed` converts as the scalar casts do:** an integer in exactly, `None` out of range; a float toward zero, `None`
-   for NaN, an infinity or out of range; out to an integer toward zero; out to a float to the nearest.
-8. **The refusal, and the break.** A `cast<T>`, `try cast<T>` or `truncate<T>` whose type parameter's bounds do not
-   promise it is refused where it is written, naming the bound to add; SPEC's paragraph that checks a conversion per
-   instance goes, leaving `Atomic`'s element rule as the one thing a bound cannot state. The unbounded casts above (two
-   fixtures and SPEC's `zero<T>` example) add `Castable<T>`. It breaks source, so it lands before 1.0.
-9. **A cast between two type parameters (`cast<U>(t)`, both `Castable`) is accepted, as every peer accepts it.** With
-   a number at either end it is exact: two numbers are the C cast, and a number and a user's type use the members of
-   decision 3. Between two types that are both a user's it goes through `float64`, to the nearest, and SPEC says so:
-   that is exact for every std type (`Fixed`'s widest backing is `int32`) and rounds a type holding more than 53
-   significant bits. This is num-traits' behaviour and the one place the design is below Swift (exact, through the
-   source's words) and Rust std (refused without a `From` for the pair); both need what decision 3 measured kama
-   does not have. A type that wants an exact conversion to another declares a named constructor for it. The
-   alternative is refusing the cast where it is written, so the author writes the pivot (`cast<U>(cast<int64>(t))`);
-   no pivot is exact for every pair of numbers (`uint64`, a fraction), so that would make generic code over two
-   number types worse than a concrete cast.
-
-**Rulings.** 2026-12-10: decisions 1, 2, 5, 6, 7 and 8 ruled as recommended. Decisions 3 and 4 were amended the same
-day (the `float32` member; a user's integer type may be `Truncatable`) and decision 9 added, after the question "is
-this the production answer against peers"; all three were then ruled as recommended. Nothing is left to decide: the
-next session builds it, std's contracts first, then the probe's refusal, the lowering, `Fixed`, the migrations, SPEC.
-
-**Size:** M. A prelude contract and its adapter, the probe's refusal in place of `opaqueScalarUnknown`'s silence, the
-instance's lowering through the member, `Fixed`'s conformance, the migrations, SPEC.
-
 <a id="s2-this-type-arg"></a>
 
 ### `This` as a type argument in a type's own member (KR-505)
@@ -1172,6 +1048,49 @@ truncation fits, so `cast<uint8>(-0.5)` stays 0). Zig refuses `@intFromFloat` of
 Rust's `as` saturates and has no error to give.
 
 **Size:** S?.
+
+<a id="s2-comptime-generic-members"></a>
+
+### A generic type's member that reads a parameter as a value, at compile time (KR-507)
+
+Found 2026-12-10 while building `Castable` (`0.9.1121`): `comptime int32 BACK = cast<int32>(cast<Money>(9));` folds through a plain type's
+`Castable` members, and the same cast through `Fixed<int32>#(16)` does not. SPEC (*A generic value type*, under
+`comptime`) says an instance's members run with the type arguments bound, and `tests/comptime_generic_value` holds that
+for `T` as a TYPE (a `T` local, a `T` field). A member that reads a parameter as a VALUE fails, three ways:
+
+```kama
+type value Scaled comptime(int32 F) {
+    public int64 raw;
+    public ctor of(int64 raw) { this.raw = raw; }
+    public const fn int64 unit() { return 1i64 << F; }          // "unknown identifier `F`"
+}
+type value Box<T: Castable<T>> {
+    public T v;
+    public ctor of(T v) { this.v = v; }
+    public const fn int32 three() { Optional<T> t = T::fromInt64(v: 3i64); return 3; }   // "`T::fromInt64` is none of those"
+    public static fn int32 width() { return cast<int32>(sizeof(T)); }
+}
+comptime Scaled#(4) S = Scaled#(4).of(raw: 1);
+comptime int64 U = S.unit();
+comptime Box<int32> B = Box.of(v: 1);
+comptime int32 X = B.three();
+comptime int32 W = Box::<int64>::width();                      // "`Box::width` is none of those"
+```
+
+The errors quoted are `0.9.1121`'s; `0.9.1118` refused `Fixed::<int32>#(16).fromInt(n: 3)` the same way, on `B`
+(`B.fromWide`, a static member through the backing parameter). `Fixed` meets the first two, so no conversion through it
+runs at compile time. Inside a function the error names the member and the identifier. At module scope
+`comptime int32 M = cast<int32>(cast<Fixed<int32>#(16)>(3));` says only "a `comptime` initializer must be a
+compile-time constant … — `M`", which names no reason (not traced).
+
+**Where it goes wrong.** The interpreter runs an instance's member in its owner's scope with the type arguments bound
+as types, but binds neither an instance's comptime values (`F`) nor a static call whose receiver is a type parameter
+(`T::fromInt64`, `B.fromWide`), and its static-call lookup does not reach a member named through a turbofish
+(`Box::<int64>::width`). Emission resolves all three per instance, so they are the interpreter's to learn. Zig runs any
+function at comptime with its comptime parameters bound, and C++ runs a class template's `constexpr` members per
+instantiation.
+
+**Size:** M?. A defect: SPEC's rule holds for a parameter used as a type and fails for one read as a value.
 
 <a id="s2-probe-inner-calls"></a>
 

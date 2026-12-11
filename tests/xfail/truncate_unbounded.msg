@@ -1,0 +1,1 @@
+declare `<T: Truncatable<T>>`, which every integer satisfies

@@ -144,6 +144,8 @@ Available everywhere without import (the tier of `Optional`/`Result`); see [SPEC
 - **Sum types:** `Optional<T>` (`Some`/`None`), `Result<T, E>` (`Ok`/`Err`).
 - **Core contracts:** `Deref<T>`/`DerefMut<T>`, `HeapOwner<T>`, `Movable`, `Copyable<T is This>`,
   `Hashable`, `Equatable<T is This>`, `Comparable<T is This>` (+ `Ordering`), `Error`,
+  `Arithmetic<T is This>`, `Castable<T is This>`/`Truncatable<T is This>` (the bounds a generic writes to use
+  `+ - * /`, `cast` and `truncate` through its parameter; every number implements them),
   `Iterator<T>`/`IteratorMut<T>`, `Iterable<T>`/`IterableMut<T>`, `Viewable<V>`/`ViewableMut<V>`,
   `Sendable` (may cross an isolate), `Immutable`, `Allocator`, `GlobalHeap` (the contract a
   `@globalAllocator` implements; `GlobalAllocator` is the default `value` behind it),

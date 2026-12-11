@@ -26,23 +26,53 @@
 import { FixedBacking };
 export { Fixed };
 
-type value Fixed<B: FixedBacking<B>> comptime(int32 F) implements Equatable<This>, Comparable<This>, Arithmetic<This> {
+type value Fixed<B: FixedBacking<B>> comptime(int32 F)
+    implements Equatable<This>, Comparable<This>, Arithmetic<This>, Castable<This> {
     comptime assert(cond: F > 0 && F < cast<int32>(sizeof(B)) * 8,
                     msg: "a Q-format's fractional bits must fit its backing and leave the sign bit");
 
     public B raw;   // the real value * 2^F
 
     public ctor of(B raw)              { this.raw = raw; }
-    public ctor fromInt(int32 n)       { return Fixed::<B>#(F).of(raw: B.fromWide(v: cast<int64>(n) << F)); }   // traps if out of range
     public ctor one()                  { return Fixed::<B>#(F).of(raw: B.fromWide(v: 1i64 << F)); }
-    public ctor fromFloat(float64 x)   { return Fixed::<B>#(F).of(raw: B.fromWide(v: cast<int64>(x * cast<float64>(1i64 << F)))); }
-    public ctor fromFloat32(float32 x) { return Fixed::<B>#(F).of(raw: B.fromWide(v: cast<int64>(x * cast<float32>(1i64 << F)))); }
 
-    // Divide rather than shift: a right shift floors, and `toInt` truncates toward zero, so the two
+    // Conversion is `cast`, as for a number: `cast<Fixed<int32>#(16)>(3)`, `cast<float64>(f)`, and `try cast` for the
+    // `Optional`. These are `Castable`'s members, which a cast at a `Fixed` calls: an integer in exactly, a float toward
+    // zero, `None` out of range (or NaN); out to an integer toward zero, to a float rounded once. (Spelled
+    // `Optional<Fixed<B>#(F)>` rather than `Optional<This>`, which a type's own member cannot yet write: KR-505.)
+    public static fn Optional<Fixed<B>#(F)> fromInt64(int64 v) {
+        int64 lim = 9223372036854775807i64 >> F;   // past it, `v << F` leaves the accumulator
+        if (v > lim || v < 0i64 - lim - 1i64) { return Optional::None; }
+        return Fixed::<B>#(F)::ofWide(w: v << F);
+    }
+    public static fn Optional<Fixed<B>#(F)> fromUint64(uint64 v) {
+        if (v > 9223372036854775807ui64) { return Optional::None; }
+        return Fixed::<B>#(F)::fromInt64(v: cast<int64>(v));
+    }
+    public static fn Optional<Fixed<B>#(F)> fromFloat64(float64 v) {
+        Optional<int64> w = try cast<int64>(v * cast<float64>(1i64 << F));   // a scaling by 2^F is exact
+        return match (w) { case Some(value: n): Fixed::<B>#(F)::ofWide(w: n); case None: Optional::None; };
+    }
+    // Divide rather than shift: a right shift floors, and a conversion truncates toward zero, so the two
     // disagree on every negative fraction (-1.5 is -1, not -2).
-    public const fn int32   toInt()     { return cast<int32>(this.raw.wide() / (1i64 << F)); }
-    public const fn float64 toFloat()   { return cast<float64>(this.raw.wide()) / cast<float64>(1i64 << F); }
-    public const fn float32 toFloat32() { return cast<float32>(this.raw.wide()) / cast<float32>(1i64 << F); }
+    public const fn Optional<int64> toInt64() { return Optional::Some(value: this.raw.wide() / (1i64 << F)); }
+    public const fn Optional<uint64> toUint64() {
+        int64 q = this.raw.wide() / (1i64 << F);
+        if (q < 0i64) { return Optional::None; }
+        return Optional::Some(value: cast<uint64>(q));
+    }
+    public const fn Optional<float64> toFloat64() {
+        return Optional::Some(value: cast<float64>(this.raw.wide()) / cast<float64>(1i64 << F));
+    }
+    public const fn Optional<float32> toFloat32() {
+        return Optional::Some(value: cast<float32>(this.raw.wide()) / cast<float32>(1i64 << F));
+    }
+    // The raw value in the accumulator's units, if the backing holds it.
+    static fn Optional<Fixed<B>#(F)> ofWide(int64 w) {
+        B c = B.clampWide(v: w);
+        if (c.wide() != w) { return Optional::None; }
+        return Optional::Some(value: Fixed::<B>#(F).of(raw: B.fromWide(v: w)));
+    }
 
     // Every operator is the same three steps — widen into the accumulator, do the arithmetic at width,
     // narrow back. The narrowing cast inside `fromWide` is the overflow signal.

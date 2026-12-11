@@ -5387,7 +5387,8 @@ std::string CEmitter::addrOfOperand(SharedExpression e, const std::string& cls, 
     // `a[i]` hands back an element the container keeps (hoistStringTemp's comment has that double free, which
     // tests/dynarr_string_index_compare pins), and dropping it here freed the array's buffer twice (0.9.961 on CI).
     auto* iv = dynamic_cast<InvocationNode*>(n);
-    const bool fresh = (iv && !invocationReturnsPlace(iv)) || dynamic_cast<BinaryExpressionNode*>(n);
+    const bool fresh = (iv && !invocationReturnsPlace(iv)) || dynamic_cast<BinaryExpressionNode*>(n)
+                    || dynamic_cast<CastNode*>(n);   // into a type, a cast is its member's fresh result (KR-504)
     auto ci = _classes.find(cls);
     if (fresh && _hoistOK && ci != _classes.end() && ci->second.destructible) {
         const std::string t = "kama_opnd" + std::to_string(_tempCounter++);
@@ -7177,10 +7178,20 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                          "by passing the object where a `" + nm + "` is expected").c_str(), v);
             return "0";
         }
+        // A type parameter converts under its `Castable` (`Truncatable`) bound, and a type that makes the promise through
+        // the contract's members (KR-504); a cast between numbers is not one of these and goes on below.
+        {
+            const std::string src = typeOfExpr(v->unaryExpression);
+            switch (judgeBoundConversion(v, target, src)) {
+                case BC_None:    break;
+                case BC_Refused: return "0";
+                case BC_Probe:   emitExpression(v->unaryExpression); return "0";
+                case BC_Lower:   return boundConversion(v, target, src);
+            }
+        }
         // An enum with members has a `_classes` entry too, but it is an integer, not an aggregate: it takes
         // the enum message one rule down (an integer becomes an enum only through `try cast`), not `bitcast`.
         if (_classes.count(target) && !isEnum(target)) {
-            if (opaqueScalarUnknown(target)) return "0";   // an opaque param — see the header
             unsupported(("`" + verb + "<" + nm + ">(…)` — a conversion works between scalars and pointers, "
                          "and `" + nm + "` is neither. To reinterpret a scalar's bits use `bitcast`; to "
                          "narrow a contract value to a concrete type use `expr.as<T>()`").c_str(), v);
@@ -7198,7 +7209,6 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         {
             const std::string src = typeOfExpr(v->unaryExpression);
             if (!src.empty() && _classes.count(src) && !isEnum(src)) {
-                if (opaqueScalarUnknown(src)) return "0";   // an opaque param — see the header
                 // Name it the way it was WRITTEN: a generic instance's `_classes` key is its MANGLED name
                 // (`InlineArray<uint8>#(4)`), and a diagnostic naming a mangled type sends the reader looking
                 // for a spelling that is not in their file. The operand's declared type node carries the
@@ -15222,6 +15232,9 @@ bool CEmitter::constValue(SharedExpression e, int64_t& out, std::string* foldTyp
     // (The emit path rejects a provably out-of-range constant cast outright; this keeps the fold honest
     // on every path that never reaches it.)
     if (auto* c = dynamic_cast<CastNode*>(n)) {
+        // A type that converts through `Castable`'s members (`cast<Fixed<int32>#(16)>(3)`, KR-504) is no integer: the
+        // conversion is a call, and its value the member's, not the operand's.
+        { const std::string t = cType(c->type); if (_classes.count(t) && !isEnum(t)) return false; }
         if (!constValue(c->unaryExpression, out)) return false;
         int64_t lo, hi;
         if (primIntRange(c->type, lo, hi) && (out < lo || out > hi)) {
@@ -15578,7 +15591,10 @@ bool CEmitter::ctaRenderC(SharedExpression e, std::string& out)
         out = (s->isAlign ? "_Alignof(" : "sizeof(") + ct + ")";
         return true;
     }
-    if (auto* c = dynamic_cast<CastNode*>(n)) return ctaRenderC(c->unaryExpression, out);
+    if (auto* c = dynamic_cast<CastNode*>(n)) {   // a number keeps its value; a type converting through members (KR-504) is a call
+        const std::string t = cType(c->type);
+        return !(_classes.count(t) && !isEnum(t)) && ctaRenderC(c->unaryExpression, out);
+    }
     if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
         std::string s;
         if (!ctaRenderC(u->expression, s)) return false;
@@ -29037,10 +29053,10 @@ void CEmitter::injectImplMethods(ClassInfo& tci, SharedClassMemberDeclarationLis
             if (adapted && mi.returnType) mi.returnType = absolutizeType(deepSubstType(mi.returnType));
             // Only its own members elect — a contract's members belong to the contract, not to the type.
             if (contract.empty()) electEnumDefault(tci, mi, md);
-            // A PRIMITIVE serde conformance's `Result<scalar, Owned<Error>>` return (the ~12 monomorphs)
-            // only matters when the program uses serde — skip registering it otherwise (the impl itself
-            // is likewise gated off in emitHeaderContent). Every other return scans normally.
-            if (!((preludeLeaf(contract) == "Serializable" || preludeLeaf(contract) == "Deserializable") && isPrimitive && !_usesSerde))
+            // A PRIMITIVE conformance the program cannot reach (serde's `Result<scalar, Owned<Error>>`, the ~12
+            // monomorphs; a conversion's `Optional<scalar>`) makes no monomorph — the impl itself is likewise gated
+            // off in implEmitsOf. Every other return scans normally.
+            if (!(isPrimitive && preludeAdapterGatedOff(preludeLeaf(contract))))
                 scanTypeForCollections(mi.returnType);  // a monomorph named only in an impl sig
             store(mname, mi);
         }
@@ -29306,13 +29322,15 @@ SharedIdentifier CEmitter::intrinsicContract(AdapterNode* n) const
     return (*n->baseTypes->interfaces)[0];
 }
 
-// A primitive's `Serializable`/`Deserializable` conformance is only worth emitting when the program actually
-// serializes something — otherwise every binary carries the ~24 prelude monomorphs. Same gate for both
-// impl spellings.
-bool CEmitter::serdeGatedOff(SharedIdentifier contract) const
+// A primitive's prelude conformance that the program cannot reach, skipped whole: its members are not emitted and the
+// monomorphs its signatures name are not made. `Serializable`/`Deserializable` are worth emitting only when the program
+// serializes something (otherwise every binary carries ~24 monomorphs); `Castable`/`Truncatable` only when it names one
+// of them (otherwise 104 members and 10 `Optional`s, +52% of a hello program's C).
+bool CEmitter::preludeAdapterGatedOff(const std::string& contractLeaf) const
 {
-    return !_usesSerde && contract && contract->value &&
-           (*contract->value == "Serializable" || *contract->value == "Deserializable");
+    if (contractLeaf == "Serializable" || contractLeaf == "Deserializable") return !_usesSerde;
+    if (contractLeaf == "Castable" || contractLeaf == "Truncatable") return !_namesConversion;
+    return false;
 }
 
 // The effective member list for ONE target of a `type adapter` set: the block's shared bodies, with any
@@ -29572,6 +29590,11 @@ void CEmitter::applyAdapter(AdapterNode* n)
         return;
     }
     if (!n->targets) return;
+    // The prelude's conversion conformances, in a program that names neither contract, are not applied at all: nothing
+    // can ask for them, and applying one makes its targets' contract instances, whose vtables name ten `Optional`s
+    // (implEmitsOf skips their members by the same predicate).
+    if (!_namesConversion && (*ifaces)[0] && (*ifaces)[0]->value
+        && (*(*ifaces)[0]->value == "Castable" || *(*ifaces)[0]->value == "Truncatable")) return;
     // An adapter adds one contract's methods to types that already exist: no storage, nothing to destroy.
     // Judged once for the block — its members are the same for every target and every instance. Its body is
     // EXACTLY its contract's members (KR-370): a method or an operator, each written `public` as the type's own
@@ -29771,7 +29794,7 @@ std::vector<CEmitter::ImplEmit> CEmitter::implEmitsOf(SharedCompilationUnit u)
     for (auto& decl : *u->codeDeclarationList) {
         if (auto* ii = dynamic_cast<AdapterNode*>(decl.get())) {
             SharedIdentifier c = intrinsicContract(ii);
-            if (!c || !ii->targets || serdeGatedOff(c)) continue;
+            if (!c || !ii->targets || (c->value && preludeAdapterGatedOff(*c->value))) continue;
             for (auto& tgt : *ii->targets) {
                 if (!tgt) continue;
                 if (ClassInfo* t = implTargetInfo(primKey(tgt))) { out.push_back(ImplEmit{t, intrinsicMembersFor(ii, tgt), {}, tgt}); continue; }
@@ -31572,7 +31595,10 @@ bool CEmitter::operandMayAct(const SharedExpression& e)
     ASTNode* n = e.get();
     if (!n || argIsPlainRead(e)) return false;
     ClassifierQuery q(_clsMemo);
-    if (auto* c = dynamic_cast<CastNode*>(n)) return c->isTry || operandMayAct(c->unaryExpression);   // `try cast` traps
+    if (auto* c = dynamic_cast<CastNode*>(n)) {   // `try cast` traps; a cast through a type's members calls them (KR-504)
+        const std::string t = cType(c->type), s = exprClass(c->unaryExpression);
+        return c->isTry || (_classes.count(t) && !isEnum(t)) || (!s.empty() && !isEnum(s)) || operandMayAct(c->unaryExpression);
+    }
     if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n))
         return !exprClass(u->expression).empty() || operandMayAct(u->expression);   // a class operand: a user operator
     if (auto* b = dynamic_cast<BinaryExpressionNode*>(n))
@@ -44882,7 +44908,7 @@ bool CEmitter::serdeRejectsField(SharedIdentifier ty, const std::string& access,
     // root that derives is registered on the leaf (registerLeafReader).
     if (writing && it != _classes.end() && it->second.base && serDerives(it->second, /*write=*/true)) return false;
     // An opaque type parameter inside a generic body: nothing is known about it here, and a wrong guess
-    // would report a defect at a type that is never instantiated. Same silence as the cast rules.
+    // would report a defect at a type that is never instantiated.
     if (opaqueScalarUnknown(ct)) return false;
 
     const std::string field = serdeFieldName(access);
@@ -50895,6 +50921,213 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
     return s;
 }
 
+// KR-504. A conversion one of whose ends is not a number. An end may be a TYPE PARAMETER, while a generic is checked as
+// written: it converts only under the bound that promises it, `Castable<T>` (`Truncatable<T>` for `truncate`), so a
+// generic that does not say so is refused where it is written rather than inside its body at the instance that breaks
+// it (Rust, Swift, C# and Go check a conversion against the bound too). Or an end is a type that MAKES the promise
+// (`Fixed`), and converts through the contract's members. Either way the other end is a number (an integer, for
+// `truncate`) or such a type. A number's instance never comes here: its `cType` is the number, and the C cast below.
+CEmitter::BoundConv CEmitter::judgeBoundConversion(CastNode* v, const std::string& dst, const std::string& src)
+{
+    auto end = [&](const std::string& ct) -> ClassInfo* {
+        if (ct.empty() || isEnum(ct)) return nullptr;
+        auto it = _classes.find(ct);
+        return it == _classes.end() ? nullptr : &it->second;
+    };
+    ClassInfo* d = end(dst);
+    ClassInfo* s = end(src);
+    const char* contract = v->isTruncate ? "Truncatable" : "Castable";
+    auto promises = [&](ClassInfo* c) { return implementsContractTemplate(c, contract); };
+    auto open = [&](ClassInfo* c) { return c && (c->isOpaqueParam || promises(c)); };
+    if (!open(d) && !open(s)) return BC_None;   // the number rules, or their refusals, decide
+    const std::string verb = v->isTruncate ? "truncate" : (v->isTry ? "try cast" : "cast");
+    const std::string nm = (v->type && v->type->value) ? *v->type->value : dst;
+    auto shown = [&](const std::string& ct) {
+        auto dn = _opaqueDisplay.find(ct);
+        return dn != _opaqueDisplay.end() ? dn->second
+             : ct == "kama_string" ? std::string("string") : demangleForDisplay(primKeyOfCType(ct));
+    };
+    for (ClassInfo* c : {d, s})
+        if (c && c->isOpaqueParam && !promises(c)) {
+            const std::string p = shown(c->name);
+            unsupported(("`" + verb + "<" + nm + ">(…)` converts `" + p + "` only under a bound that promises it — "
+                         "declare `<" + p + ": " + contract + "<" + p + ">>`, which "
+                         + (v->isTruncate ? "every integer satisfies" : "every number and `Fixed` satisfy")).c_str(), v);
+            return BC_Refused;
+        }
+    // The other end: a number, or a type that converts. An end whose type is not known here is not judged.
+    auto fits = [&](const std::string& ct, ClassInfo* c) {
+        if (ct.empty() || c) return !c || promises(c);
+        const bool number = (cNumBits(ct) && ct != "kama_char") || cNumTargetWidth(ct);
+        return number && !(v->isTruncate && cNumFloat(ct));
+    };
+    for (const std::string* ct : {&dst, &src})
+        if (!fits(*ct, ct == &dst ? d : s)) {
+            unsupported(("`" + verb + "<" + nm + ">(…)` converts between " + (v->isTruncate ? "integers" : "numbers")
+                         + " and types that are `" + contract + "`, and `" + shown(*ct) + "` is neither").c_str(), v);
+            return BC_Refused;
+        }
+    return (d && d->isOpaqueParam) || (s && s->isOpaqueParam) ? BC_Probe : BC_Lower;
+}
+
+// A `Castable`/`Truncatable` member of a type that makes the promise, by the contract's member name.
+MethodInfo* CEmitter::conversionMember(ClassInfo* ci, const char* name)
+{
+    const char* contract = std::string(name).find("LowBits") != std::string::npos ? "Truncatable" : "Castable";
+    return conformanceMember(ci, pinnedInstanceName(contract, ci->name), name);
+}
+
+// The `Some` payload of an `Optional` C type: its C type and the member path that reads it.
+bool CEmitter::optionalSome(const std::string& optC, std::string& payloadC, std::string& field)
+{
+    auto rc = _classes.find(optC);
+    if (rc == _classes.end() || !rc->second.isVariant) return false;
+    for (auto& vc : rc->second.variants)
+        if (vc.name == "Some" && !vc.payload.empty()) {
+            payloadC = fieldCType(optC, vc.payload[0]);
+            field = ".kama_u.k_Some." + kName(vc.payload[0].name);
+            return true;
+        }
+    return false;
+}
+
+// `cast`'s trap on a member's `None`: one `static inline` per `Optional` C type, so the member's result is read once
+// wherever the cast stands. A hoisted temp has no slot in a `do … while` condition or a static's initializer.
+std::string CEmitter::castUnwrap(const std::string& optC, const std::string& call, const std::string& conv, int line)
+{
+    std::string payload, field;
+    if (!optionalSome(optC, payload, field)) {
+        unsupported(("`" + conv + "(…)` — a conversion member answers an `Optional`, and this one answers `"
+                     + demangleForDisplay(optC) + "`").c_str(), line);
+        return "0";
+    }
+    const std::string fn = kamaMember(optC, "cast_unwrap");
+    const std::string head = "static inline " + payload + " " + fn + "(" + optC
+                           + " o, const char* conv, const char* kama_f, int32_t kama_l)";
+    addFileScopeHelper("castunwrap:" + optC, head + ";\n",
+                       head + " {\n    if (o.kama_tag == " + enumConst(optC, "None") + ") kama_cast_fail(conv, kama_f, kama_l);\n"
+                       "    return o" + field + ";\n}\n");
+    return fn + "(" + call + ", \"" + conv + "\", " + trapLoc(line) + ")";
+}
+
+// `cast<U>(x)` and `truncate<U>(x)` through a type's members, at an instance or in concrete code (judgeBoundConversion
+// answered BC_Lower). A number in becomes the widest of its family (an integer losslessly, a float exactly); a number out
+// is the member for its family, then the range check a narrower integer gets; between two such types the value goes
+// through `float64`.
+std::string CEmitter::boundConversion(CastNode* v, const std::string& dst, const std::string& src)
+{
+    ClassInfo* d = _classes.count(dst) && !isEnum(dst) ? &_classes[dst] : nullptr;
+    ClassInfo* s = !src.empty() && _classes.count(src) && !isEnum(src) ? &_classes[src] : nullptr;
+    const std::string conv = std::string(v->isTruncate ? "truncate<" : "cast<")
+                           + demangleForDisplay(d ? dst : primKeyOfCType(dst)) + ">";
+    auto call = [&](ClassInfo* c, const char* name, const std::string& arg) -> std::pair<std::string, std::string> {
+        MethodInfo* mi = conversionMember(c, name);
+        if (!mi) {
+            unsupported(("`" + demangleForDisplay(c->name) + "` has no `" + name + "` to convert through").c_str(), v);
+            return {"0", ""};
+        }
+        return {mi->cName + "(" + arg + ")", mi->returnType ? cTypeInInstance(c->name, mi->returnType) : std::string()};
+    };
+    auto unwrap = [&](const std::pair<std::string, std::string>& r) {
+        return r.second.empty() ? r.first : castUnwrap(r.second, r.first, conv, v->line);
+    };
+    if (d && s && dst == src) return emitExpression(v->unaryExpression);
+    const std::string self = s ? addrOfOperand(v->unaryExpression, src, v->line) : std::string();
+    if (v->isTruncate) {
+        if (d && s) return call(d, "fromLowBits", call(s, "lowBits", self).first).first;
+        if (d)      return call(d, "fromLowBits", "(uint64_t)(" + emitExpression(v->unaryExpression) + ")").first;
+        return "((" + dst + ")" + call(s, "lowBits", self).first + ")";
+    }
+    if (d && s) return unwrap(call(d, "fromFloat64", unwrap(call(s, "toFloat64", self))));
+    if (d) {   // a number in, by its family; a source C cannot name here asks C (`_Generic`), as KAMA_NARROW does
+        const std::string x = emitExpression(v->unaryExpression);
+        if (src.empty()) {
+            MethodInfo* f = conversionMember(d, "fromFloat64");
+            MethodInfo* u = conversionMember(d, "fromUint64");
+            MethodInfo* i = conversionMember(d, "fromInt64");
+            if (!f || !u || !i || !i->returnType) return call(d, !f ? "fromFloat64" : !u ? "fromUint64" : "fromInt64", "").first;
+            const std::string g = "_Generic((" + x + "), float: " + f->cName + ", double: " + f->cName
+                                + ", unsigned char: " + u->cName + ", unsigned short: " + u->cName + ", unsigned int: "
+                                + u->cName + ", unsigned long: " + u->cName + ", unsigned long long: " + u->cName
+                                + ", default: " + i->cName + ")(" + x + ")";
+            return castUnwrap(cTypeInInstance(d->name, i->returnType), g, conv, v->line);
+        }
+        if (cNumFloat(src))   return unwrap(call(d, "fromFloat64", "(double)(" + x + ")"));
+        if (!cNumSigned(src)) return unwrap(call(d, "fromUint64", "(uint64_t)(" + x + ")"));
+        return unwrap(call(d, "fromInt64", "(int64_t)(" + x + ")"));
+    }
+    // A type out to a number: the member for the number's family, then a narrower integer's range check.
+    if (dst == "double") return unwrap(call(s, "toFloat64", self));
+    if (dst == "float")  return unwrap(call(s, "toFloat32", self));
+    const bool sgn = cNumSigned(dst);
+    const std::string wide = unwrap(call(s, sgn ? "toInt64" : "toUint64", self));
+    std::string lo, hi;
+    if (dst == (sgn ? "int64_t" : "uint64_t") || !cNumRangeText(dst, lo, hi)) return "((" + dst + ")" + wide + ")";
+    return "((" + dst + ")kama_narrow_chk_" + (sgn ? "s((long long)(" : "u((unsigned long long)(") + wide + "), "
+         + lo + ", " + hi + ", " + trapLoc(v->line) + "))";
+}
+
+// `try cast<U>(x)` through a type's members (judgeBoundConversion answered BC_Lower): `None` exactly where `cast` traps.
+// "" after a diagnostic, as emitTryCast answers.
+std::string CEmitter::boundTryConversion(CastNode* v, const std::string& dst, const std::string& src,
+                                         const std::string& target, const std::string& lval)
+{
+    ClassInfo* d = _classes.count(dst) && !isEnum(dst) ? &_classes[dst] : nullptr;
+    ClassInfo* s = !src.empty() && _classes.count(src) && !isEnum(src) ? &_classes[src] : nullptr;
+    std::string payload, someField;
+    if (!optionalSome(target, payload, someField) || payload != dst) {
+        unsupported(("`try cast<" + demangleForDisplay(d ? dst : primKeyOfCType(dst)) + ">(…)` must initialize a declared "
+                     "`Optional` of its target").c_str(), v);
+        return "";
+    }
+    const std::string none = lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "None") + " };";
+    auto some = [&](const std::string& val) {
+        return lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "Some") + ", .kama_u.k_Some = { "
+             + someField.substr(someField.rfind('.')) + " = " + val + " } };";
+    };
+    auto member = [&](ClassInfo* c, const char* name, std::string& optC) -> std::string {
+        MethodInfo* mi = conversionMember(c, name);
+        if (!mi || !mi->returnType) {
+            unsupported(("`" + demangleForDisplay(c->name) + "` has no `" + name + "` to convert through").c_str(), v);
+            return "";
+        }
+        optC = cTypeInInstance(c->name, mi->returnType);
+        return mi->cName;
+    };
+    if (d && s && dst == src) return some(emitExpression(v->unaryExpression));
+    const std::string t = "kama_trycast" + std::to_string(_tempCounter++);
+    std::string optC;
+    if (d && !s) {   // a number in: the member's `Optional` is the answer
+        const std::string x = emitExpression(v->unaryExpression);
+        const char* name = cNumFloat(src) ? "fromFloat64" : (!src.empty() && !cNumSigned(src)) ? "fromUint64" : "fromInt64";
+        const char* arg  = cNumFloat(src) ? "(double)(" : (!src.empty() && !cNumSigned(src)) ? "(uint64_t)(" : "(int64_t)(";
+        const std::string fn = member(d, name, optC);
+        return fn.empty() ? "" : lval + " = " + fn + "(" + arg + x + "));";
+    }
+    const std::string self = addrOfOperand(v->unaryExpression, src, v->line);
+    std::string p, pf;
+    if (d) {   // between two types: through `float64`
+        const std::string out = member(s, "toFloat64", optC);
+        std::string optD;
+        const std::string in = member(d, "fromFloat64", optD);
+        if (out.empty() || in.empty() || !optionalSome(optC, p, pf)) return "";
+        return optC + " " + t + " = " + out + "(" + self + "); if (" + t + ".kama_tag == " + enumConst(optC, "None")
+             + ") { " + none + " } else { " + lval + " = " + in + "(" + t + pf + "); }";
+    }
+    // A type out to a number: `None` from the member, or a value out of the narrower integer's range.
+    const bool sgn = cNumSigned(dst);
+    const char* name = dst == "double" ? "toFloat64" : dst == "float" ? "toFloat32" : sgn ? "toInt64" : "toUint64";
+    const std::string fn = member(s, name, optC);
+    if (fn.empty() || !optionalSome(optC, p, pf)) return "";
+    std::string test = t + ".kama_tag == " + enumConst(optC, "None");
+    std::string lo, hi;
+    if (!cNumFloat(dst) && dst != (sgn ? "int64_t" : "uint64_t") && cNumRangeText(dst, lo, hi))
+        test += sgn ? " || " + t + pf + " < (long long)(" + lo + ") || " + t + pf + " > (long long)(" + hi + ")"
+                    : " || " + t + pf + " > (unsigned long long)(" + hi + ")";
+    return optC + " " + t + " = " + fn + "(" + self + "); if (" + test + ") { " + none + " } else { "
+         + some("(" + dst + ")" + t + pf) + " }";
+}
+
 // `Optional<T> r = try cast<T>(x);` — the FALLIBLE conversion. Same rule as `try new` above and for the
 // same reason: the `Some` payload type is read off the DECLARED destination, so the destination is what
 // makes the expression well-typed. `lval` is declared + RAII-tracked by the caller and assigned on both
@@ -50909,6 +51142,15 @@ std::string CEmitter::emitTryCast(const std::string& target, const std::string& 
 {
     const std::string dst = cType(cst->type);
     const std::string disp = (cst->type && cst->type->value) ? *cst->type->value : dst;
+    {   // through a `Castable` bound or a type's members (KR-504), before the number rules
+        const std::string src = typeOfExpr(cst->unaryExpression);
+        switch (judgeBoundConversion(cst, dst, src)) {
+            case BC_None:    break;
+            case BC_Refused: return "";
+            case BC_Probe:   emitExpression(cst->unaryExpression); return "";
+            case BC_Lower:   return boundTryConversion(cst, dst, src, target, lval);
+        }
+    }
     // A plain enum is the SECOND thing this verb converts into, and the only door from an integer into
     // one — `cast<Color>(…)` is refused (see the CastNode path), so a `Color` that names no variant is
     // unrepresentable in safe kama. It cannot share the numeric path: an enum's valid values are a SET of
@@ -53252,6 +53494,13 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
         for (const char* c : {"Serializable", "Deserializable", "MergeDeserializable", "Serializer", "Deserializer"})
             if (u->identTokens.count(c)) { _usesSerde = true; break; }
     }
+    // The conversion contracts are reached only by name (a bound, a contract-first call, a refinement, a conformance),
+    // so every unit counts on its tokens, std's included (`Fixed` names `Castable` to conform). The prelude declares them.
+    for (auto& u : units) {
+        if (_namesConversion || !u) break;
+        if (u->name && !u->name->empty() && (*u->name)[0] == '<') continue;
+        _namesConversion = u->identTokens.count("Castable") || u->identTokens.count("Truncatable");
+    }
 
     for (auto& u : units) {
         if (!u || !u->codeDeclarationList) continue;
@@ -54312,6 +54561,22 @@ static bool isConstInitExpr(ExpressionNode* e)
     return false;
 }
 
+// Does a constant-shaped initializer convert through a type's members anywhere (KR-504)? The shapes isConstInitExpr
+// admits, walked the same way; a cast to or from a type that is not a number is the call.
+bool CEmitter::castsThroughMembers(ExpressionNode* e)
+{
+    if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(e)) return castsThroughMembers(u->expression.get());
+    if (auto* c = dynamic_cast<CastNode*>(e)) {
+        const std::string t = cType(c->type);
+        return (_classes.count(t) && !isEnum(t)) || castsThroughMembers(c->unaryExpression.get());
+    }
+    if (auto* b = dynamic_cast<BinaryExpressionNode*>(e))
+        return castsThroughMembers(b->LHS.get()) || castsThroughMembers(b->RHS.get());
+    if (auto* l = dynamic_cast<LogicalAndOrNode*>(e))
+        return castsThroughMembers(l->LHS.get()) || castsThroughMembers(l->RHS.get());
+    return false;
+}
+
 // MCU step 1: emit a module-level `static T name …`. Per-isolate by construction — the KAMA_ISOLATE_LOCAL
 // macro (kama_runtime.h) is `_Thread_local` on native, empty on wasm/embedded. Value/UnsafePtr/InlineArray only;
 // no RAII/move tracking (contrast the local-decl path).
@@ -54440,9 +54705,12 @@ void CEmitter::emitModuleStaticDecl(ModuleVariableDeclaration* mv, bool declOnly
                 }
             }
         } else if (d->initializer) {
-            if (!isConstInitExpr(d->initializer.get()) && _staticTypeRefused.count(mv)) {
+            // A cast through a type's members (`cast<Fixed<int32>#(16)>(3)`, KR-504) is a call, which C takes in no
+            // file-scope initializer, so the interpreter bakes it as it bakes any other initializer past a scalar.
+            const bool scalarInit = isConstInitExpr(d->initializer.get()) && !castsThroughMembers(d->initializer.get());
+            if (!scalarInit && _staticTypeRefused.count(mv)) {
                 *_out << " = {0}";   // its type was refused: an initializer built for no type would only say so again
-            } else if (!isConstInitExpr(d->initializer.get())) {
+            } else if (!scalarInit) {
                 // Anything past a scalar constant is evaluated as a `comptime` initializer is, and baked: an enum's
                 // variant, a value type built from constants, an array literal (`[0; 256]`), another `comptime`, a
                 // `comptime fn` call, a function's name for an `fnptr` (2026-11-15: every static states its start).

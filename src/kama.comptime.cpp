@@ -627,6 +627,8 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
     // --- cast ---
     if (auto* c = dynamic_cast<CastNode*>(n)) {
         CTValue v; if (!ctEvalExpr(c->unaryExpression, env, v)) return false;
+        const std::string dst = cType(c->type);
+        if (v.isStruct || (_classes.count(dst) && !isEnum(dst))) return ctMemberCast(c, dst, v, out);
         CTValue proto;
         if (!ctTypeInfo(c->type, proto))
             return ctFail("cast target is not a comptime scalar type", e);
@@ -2064,6 +2066,60 @@ bool CEmitter::ctVariant(const std::string& owner, const std::string& name, Invo
 // An operator on a value at compile time — found as the emitter finds it: the method form (arity 1, or 0 for a
 // unary) on the left operand's type, else the free form (arity 2) on either operand's type — matched by the
 // token and the operand types, then its body run.
+// `cast<U>(x)` with a type that converts through `Castable`'s members at either end (KR-504): the members run, as the
+// run-time cast calls them (boundConversion), and a `None` is refused here, where run time traps. A number in is the
+// widest of its family; a number out is the member for its family, then the destination's width.
+bool CEmitter::ctMemberCast(CastNode* c, const std::string& dst, const CTValue& v, CTValue& out)
+{
+    const int line = c->line;
+    const std::string conv = std::string(c->isTruncate ? "truncate<" : c->isTry ? "try cast<" : "cast<")
+                           + demangleForDisplay(_classes.count(dst) ? dst : primKeyOfCType(dst)) + ">(…)";
+    if (c->isTruncate || c->isTry)
+        return ctFail(("`" + conv + "` through a type's members is not evaluated at compile time; `cast` is").c_str(), line);
+    auto run = [&](const std::string& owner, const char* name, const CTValue* arg, const CTValue* self, CTValue& r) {
+        ClassInfo& ci = _classes[owner];
+        MethodInfo* mi = conversionMember(&ci, name);
+        if (!mi || !mi->node || !mi->node->params)
+            return ctFail(("`" + demangleForDisplay(owner) + "` has no `" + name + "` to run at compile time").c_str(), line);
+        std::vector<CTArg> bound;
+        if (arg && !mi->node->params->empty()) {
+            auto& p = (*mi->node->params)[0];
+            bound.push_back({ *p->identifier->value, p->type, *arg });
+        }
+        CTValue s; if (self) s = *self;
+        return ctRunMember(ci, bound, mi->node->body, mi->returnType, self ? &s : nullptr,
+                           demangleForDisplay(owner) + "::" + name, line, r);
+    };
+    auto unwrap = [&](const CTValue& opt, CTValue& r) {
+        if (opt.isVariant && opt.variant == "Some" && !opt.elems.empty()) { r = opt.elems[0]; return true; }
+        return ctFail(("`" + conv + "` is out of range (or NaN) at compile time, where it traps at run time").c_str(), line);
+    };
+    CTValue r;
+    if (v.isStruct && v.structClass == dst) { out = v; return true; }
+    if (v.isStruct && _classes.count(dst) && !isEnum(dst)) {   // between two such types: through `float64`
+        CTValue f;
+        return run(v.structClass, "toFloat64", nullptr, &v, r) && unwrap(r, f) && run(dst, "fromFloat64", &f, nullptr, r)
+            && unwrap(r, out);
+    }
+    if (!v.isStruct) {   // a number in, by its family
+        const char* name = v.kind == CTValue::Float ? "fromFloat64" : (v.kind == CTValue::Int && !v.isSigned) ? "fromUint64"
+                                                                                                          : "fromInt64";
+        return run(dst, name, &v, nullptr, r) && unwrap(r, out);
+    }
+    // A type out to a number: the member for the number's family, then the number's own conversion.
+    CTValue wide, proto;
+    if (!ctTypeInfo(c->type, proto)) return ctFail(("`" + conv + "` — its target is not a comptime scalar type").c_str(), line);
+    const char* name = proto.kind == CTValue::Float ? (proto.isF32 ? "toFloat32" : "toFloat64")
+                     : proto.isSigned ? "toInt64" : "toUint64";
+    if (!run(v.structClass, name, nullptr, &v, r) || !unwrap(r, wide)) return false;
+    int64_t lo, hi;   // a narrower integer is range-checked, as run time does (ctCoerce would wrap)
+    if (wide.kind == CTValue::Int && primIntRange(c->type, lo, hi)
+        && (wide.isSigned ? (wide.i < lo || wide.i > hi) : (hi >= 0 && (uint64_t)wide.i > (uint64_t)hi)))
+        return ctFail(("`" + conv + "` does not fit at compile time, where it traps at run time").c_str(), line);
+    out = wide; ctCoerce(proto, out);
+    return true;
+}
+
 bool CEmitter::ctStructOperator(int token, const CTValue& lv, const CTValue* rv, int line, CTValue& out)
 {
     const bool unary = rv == nullptr;

@@ -24,8 +24,8 @@ fn uint8 main() {
     if (twice(x: 1.25) == 2.5) { ok = ok + 1; }
     if (blend(a: 7i64, b: 3i64, k: 2i64) == 7i64) { ok = ok + 1; }
     if (blend(a: 0.5f32, b: 0.25f32, k: 4.0f32) == 0.5f32) { ok = ok + 1; }
-    Fixed<int32>#(16) h = Fixed::<int32>#(16).fromInt(n: 3);
-    if (twice(x: h).toInt() == 6) { ok = ok + 1; }
+    Fixed<int32>#(16) h = cast<Fixed<int32>#(16)>(3);
+    if (cast<int32>(twice(x: h)) == 6) { ok = ok + 1; }
     Money m = twice(x: Money.of(cents: 250i64));
     if (m.cents == 500i64) { ok = ok + 1; }
     return cast<uint8>(ok == 7 ? 42 : ok);

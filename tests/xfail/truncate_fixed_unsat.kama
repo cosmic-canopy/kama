@@ -1,0 +1,8 @@
+// `Fixed` is `Castable` and not `Truncatable` (KR-504): its low bits are its backing's, not a value. So a generic that
+// truncates through its bound refuses a `Fixed` at the call, where the bound is not met.
+import { std::num::Fixed };
+fn T wrap<T: Truncatable<T>>(uint64 bits) { return truncate<T>(bits); }
+fn uint8 main() {
+    Fixed<int32>#(16) f = wrap::<Fixed<int32>#(16)>(bits: 3ui64);
+    return cast<uint8>(cast<int32>(f));
+}

@@ -1,0 +1,1 @@
+converts `T` only under a bound that promises it — declare `<T: Castable<T>>`

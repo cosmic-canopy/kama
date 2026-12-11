@@ -1,6 +1,6 @@
 // Turbofish `f::<T>()` — explicit type arguments. The `zero` calls are return-only generics that
 // argument inference cannot reach; the `pick` call gives explicit args on an inferable function.
-fn T zero<T>() { return cast<T>(0); }
+fn T zero<T: Castable<T>>() { return cast<T>(0); }
 fn T pick<T>(T a, T b, bool useA) { if (useA) { return a; } return b; }
 
 fn uint8 main()

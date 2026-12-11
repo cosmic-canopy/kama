@@ -271,6 +271,48 @@ type adapter <int8, int16, int32, int64, uint8, uint16, uint32, uint64, isize, u
     public This operator*(This rhs) { return this * rhs; }
     public This operator/(This rhs) { return this / rhs; }
 }
+// Conversion as a BOUND, as `Arithmetic` is for the operators: `cast<T>(x)`, `try cast<T>(x)` and `cast<int32>(t)` over a
+// type parameter are checked where they are written, against `T: Castable<T>`, and refused without it. An instance over
+// a number is still the C cast; one over a user's type (`Fixed`) calls these members, and `cast` traps on `None` where
+// `try cast` hands it back. In from the widest of each family and out to them, plus `float32`, which through `float64`
+// would round twice (num-traits' `FromPrimitive`/`ToPrimitive`; Swift's `BinaryInteger`, C#'s `INumberBase`). Between two
+// user types a cast goes through `float64`.
+type contract Castable<T is This> for value, resource, intrinsic {
+    static fn Optional<T> fromInt64(int64 v);
+    static fn Optional<T> fromUint64(uint64 v);
+    static fn Optional<T> fromFloat64(float64 v);
+    const fn Optional<int64>   toInt64();
+    const fn Optional<uint64>  toUint64();
+    const fn Optional<float64> toFloat64();
+    const fn Optional<float32> toFloat32();
+}
+// Every number, `None` exactly where `cast` would trap. A number's cast never calls these: they make the bound hold, and
+// answer a contract-first call (`Castable::<int8>::fromFloat64(v: 300.0)` is `None`).
+type adapter <int8, int16, int32, int64, uint8, uint16, uint32, uint64, isize, usize, float32, float64>
+    implements Castable<This> {
+    public static fn Optional<This> fromInt64(int64 v) { return try cast<This>(v); }
+    public static fn Optional<This> fromUint64(uint64 v) { return try cast<This>(v); }
+    public static fn Optional<This> fromFloat64(float64 v) { return try cast<This>(v); }
+    public const fn Optional<int64>   toInt64()   { return try cast<int64>(this); }
+    public const fn Optional<uint64>  toUint64()  { return try cast<uint64>(this); }
+    public const fn Optional<float64> toFloat64() { return try cast<float64>(this); }
+    public const fn Optional<float32> toFloat32() { return try cast<float32>(this); }
+}
+// `truncate<T>` as a bound: keeping the low bits is an integer's operation (Swift's `truncatingIfNeeded`), so the ten
+// integers make it and a user's integer type may; `Fixed` does not, since its low bits are its backing's, not a value.
+// `lowBits` is the two's-complement value in 64 bits, sign-extended from a signed type.
+type contract Truncatable<T is This> for value, intrinsic {
+    ctor T fromLowBits(uint64 bits);
+    const fn uint64 lowBits();
+}
+type adapter <int8, int16, int32, int64, isize> implements Truncatable<This> {
+    public ctor This fromLowBits(uint64 bits) { return truncate<This>(bits); }
+    public const fn uint64 lowBits() { return bitcast<uint64>(cast<int64>(this)); }
+}
+type adapter <uint8, uint16, uint32, uint64, usize> implements Truncatable<This> {
+    public ctor This fromLowBits(uint64 bits) { return truncate<This>(bits); }
+    public const fn uint64 lowBits() { return cast<uint64>(this); }
+}
 // Floats need a TOTAL order here, which IEEE `<`/`>` alone cannot give: with a NaN operand both are false,
 // so a bare three-way fold returns `Equal` and NaN compares equal to EVERYTHING — silently corrupting the
 // `SortedMap`/`SortedSet` B-tree and the `PriorityQueue` heap (lookups become insertion-order dependent).

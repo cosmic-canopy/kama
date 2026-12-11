@@ -8,7 +8,7 @@
 // the unit mentions that instance. That is the part worth guarding — the monomorph has to be registered
 // from the call itself, or it never reaches the emitter and the static cannot resolve.
 
-type value Box<T> {
+type value Box<T: Castable<T>> {
     public T v;
     public ctor make(T v) { this.v = v; }
     public static fn int32 tag() { return 7; }

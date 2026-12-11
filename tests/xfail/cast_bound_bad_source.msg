@@ -1,0 +1,1 @@
+converts between numbers and types that are `Castable`, and `string` is neither

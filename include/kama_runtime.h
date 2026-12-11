@@ -595,6 +595,12 @@ static inline KAMA_NORETURN void kama_fcast_fail(const char* kama_f, int32_t kam
     kama_panic_handler();
     for (;;) {}
 }
+static inline KAMA_NORETURN void kama_cast_fail(const char* conv, const char* kama_f, int32_t kama_l) {
+    (void)conv; (void)kama_f; (void)kama_l;
+    kama_try_recover();
+    kama_panic_handler();
+    for (;;) {}
+}
 static inline KAMA_NORETURN void kama_wide_arith_fail(const char* op, int width, const char* kama_f, int32_t kama_l) {
     (void)kama_f; (void)kama_l;
     (void)op; (void)width;
@@ -790,6 +796,14 @@ static inline KAMA_NORETURN void kama_shift_fail(long long n, int width, const c
 static inline KAMA_NORETURN void kama_fcast_fail(const char* kama_f, int32_t kama_l) {
     KAMA__FAIL_BUF;
     kama_fail_puts(buf, &p, cap, "float -> int conversion is out of range (or NaN)");
+    kama__fail(buf, sizeof buf, 6, p, kama_f, kama_l);
+}
+// A conversion through a `Castable` type's member (KR-504) whose member answered `None`: `conv` is the conversion
+// as written, `cast<Fixed>(…)`, since the value is a type the runtime cannot print.
+static inline KAMA_NORETURN void kama_cast_fail(const char* conv, const char* kama_f, int32_t kama_l) {
+    KAMA__FAIL_BUF;
+    kama_fail_puts(buf, &p, cap, conv);
+    kama_fail_puts(buf, &p, cap, " is out of range (or NaN)");
     kama__fail(buf, sizeof buf, 6, p, kama_f, kama_l);
 }
 // A signed `+ - *` or negation that overflowed a 32/64-bit type (debug tier). Like kama_sdiv_fail it can

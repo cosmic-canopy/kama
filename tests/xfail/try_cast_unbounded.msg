@@ -1,0 +1,1 @@
+`try cast<T>(…)` converts `T` only under a bound that promises it
