@@ -478,6 +478,8 @@ struct ScopedNoHeap { bool& b; bool prev;
     ~ScopedNoHeap() { b = prev; } }; }
 // Sets a flag for the life of a scope and puts the old value back.
 struct ScopedBool { bool& b; bool prev; ScopedBool(bool& b_, bool v) : b(b_), prev(b_) { b = v; } ~ScopedBool() { b = prev; } };
+// ...and for a pointer.
+template <class T> struct ScopedPtr { T*& p; T* prev; ScopedPtr(T*& p_, T* v) : p(p_), prev(p_) { p = v; } ~ScopedPtr() { p = prev; } };
 // Installs a whole substitution for the life of a scope — an adapter's body for one instance of a generic target
 // (`type adapter <Optional> …` over `Optional<int32>`) binds the template's parameters to that instance's
 // arguments. An empty map leaves the current substitution alone.
@@ -7428,6 +7430,9 @@ static std::string jobHandOutText(const std::string& f)
 // A `spawn`, as it is written.
 static std::string spawnText(const IsolateNode* iso) { return iso->fiber ? "spawn fiber" : iso->job ? "spawn job" : "spawn"; }
 
+// A frame's unlink, written at each exit and settled when the body is done (closeFrame, KR-502).
+static const char kFrameUnlink = '\x03';
+
 void CEmitter::emitScopeCleanup(const Scope& s, int depth)
 {
     // KR-3: a scope's fibers end first (on the root its wait runs them), then its jobs, then its isolates are joined: a
@@ -7481,11 +7486,14 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
         if (!it->guard.empty()) *_out << "if (" << it->guard << ") ";   // built only on some paths (guardHoisted)
         *_out << kamaMember(it->className, "dtor") << "("
               << (!it->dropExpr.empty() ? it->dropExpr : "&" + (it->userName ? kName(it->cVar) : it->cVar)) << ");\n";
+        emitFrameClear(it->frameIx, depth, "drop", it->guard);   // a loop's next pass, or the code after an inner block, still runs in the frame
     }
     // The borrows into `Shared` values this scope holds end here, on the same exits (KR-211).
     for (auto it = s.borrowLeaves.rbegin(); it != s.borrowLeaves.rend(); ++it) { indent(depth); *_out << *it << "\n"; }
     // A `@onPanic` region DISARMS on every exit path: this helper is on all of them (fall-through, and
     // the return/break/continue unwinds), and the root scope is the region's frame.
+    // The body's frame leaves the chain on every exit, after its drops (KR-502).
+    if (s.frameRoot && _frame && !_frame->body.empty()) { indent(depth); *_out << kFrameUnlink << "\n"; }   // see closeFrame
     if (s.isFunctionRoot && _onPanicArmed) {
         indent(depth);
         *_out << "kama_recover_top = __kama_rec.prev;\n";
@@ -7514,7 +7522,8 @@ void CEmitter::checkRecoverValue(const std::string& retCType, bool returnsPlace,
 void CEmitter::emitOnPanicPrologue(int depth)
 {
     if (!_onPanicArmed) return;
-    indent(depth); *_out << "kama_recover_t __kama_rec; __kama_rec.prev = kama_recover_top; __kama_rec.accesses = kama_accesses;\n";
+    indent(depth); *_out << "kama_recover_t __kama_rec; __kama_rec.prev = kama_recover_top; __kama_rec.accesses = kama_accesses; "
+                            "__kama_rec.frames = kama_frame_top;\n";
     indent(depth); *_out << "if (setjmp(__kama_rec.jb)) { kama_recover_top = __kama_rec.prev; kama_accesses = __kama_rec.accesses; return"
                          << (_onPanicRecover.empty() ? "" : " " + _onPanicRecover) << "; }\n";
     indent(depth); *_out << "kama_recover_top = &__kama_rec;\n";
@@ -7554,14 +7563,17 @@ void CEmitter::emitDisarmEpilogue(const std::string& bodyC, int depth)
     *_out << "if (kama__dg_" << bodyC << ") kama_recover_top = kama__held;\n";
 }
 
-// The guards to set: a destructor some region reaches over the graph its gate walks (checkOnPanicRegions), and a body C
-// can enter — an `expose fn` (an `@interrupt` handler is one), a `@foreignEntry` body, a function bound to a
-// `@foreignEntry` or `@callerThread` signature. A body C can call disarms however it is reached: C's own frames are not
-// the only reason, since an interrupt is entered from no kama frame at all.
-std::set<std::string> CEmitter::disarmedBodies()
+// KR-502's frame check, for the corpus: `KAMA_CHECK_FRAMES=1` gives every body a frame, links none, and checks each
+// entry against the program's own drops and exits (kama__frame_fault). A program with no region is otherwise untouched.
+static bool checkFramesMode()
 {
-    std::set<std::string> on;
-    if (_disarmGuards.empty()) return on;
+    static const bool on = [] { const char* e = getenv("KAMA_CHECK_FRAMES"); return e && *e && *e != '0'; }();
+    return on;
+}
+
+// Every body some region reaches, over the graph its gate walks (checkOnPanicRegions), the roots included.
+std::set<std::string> CEmitter::regionReach()
+{
     std::set<std::string> reach;
     std::vector<std::string> q;
     for (auto& kv : _onPanicFns) if (reach.insert(kv.first).second) q.push_back(kv.first);
@@ -7570,6 +7582,230 @@ std::set<std::string> CEmitter::disarmedBodies()
         const std::string cur = q[i];
         forEachRegionCallee(cur, [&](const std::string& t) { if (reach.insert(t).second) q.push_back(t); });
     }
+    return reach;
+}
+
+// KR-502 step 1, before a body's signature: its frame's tentative guard (see FrameState) and the declaration of its drop
+// function, which the frame names before the body defines it. Both unused attributes keep a body with no owner, which
+// defines neither, quiet.
+bool CEmitter::openFrame(const std::string& bodyC)
+{
+    if (!_usesOnPanic || _probingTemplate || bodyC.empty()) return false;
+    *_out << "static KAMA_UNUSED unsigned char kama__fg_" << bodyC << ";\n"
+          << "static KAMA_UNUSED void kama__fd_" << bodyC << "(void** kama_e);\n";
+    _frameBodies.insert(bodyC);
+    return true;
+}
+
+// After the body's prologues (a region's landing pad and mark, a disarm): the rest of the body is held, since the
+// frame's size is known only at its end.
+void CEmitter::beginFrame(FrameState& fs, const std::string& bodyC)
+{
+    fs.body = bodyC;
+    fs.outer = _out;
+    fs.prev = _frame;
+    _out = &fs.text;
+    _frame = &fs;
+}
+
+// Before the body's closing brace: the frame, linked when the graph set the guard, then the held text, whose every exit
+// unlinks it (emitScopeCleanup at the root). For a region root this follows the landing pad's mark, so a recovery
+// walks the root's own frame too.
+void CEmitter::closeFrame(FrameState& fs, int depth)
+{
+    // Nothing owed outlives its body: a set or a clear still queued here would land in the next one.
+    if (checkFramesMode() && (!fs.pending.empty() || !_moveClears.empty()))
+        fprintf(stderr, "kama: frame check: `%s` ends with %zu set(s) and %zu clear(s) never placed\n", fs.body.c_str(),
+                fs.pending.size(), _moveClears.size());
+    _moveClears.clear();
+    _out = fs.outer;
+    _frame = fs.prev;
+    const bool any = !fs.classes.empty();
+    if (any) {
+        indent(depth); *_out << "void* kama__fe[" << fs.classes.size() << "] = {0}; kama_frame kama__fr = { kama_frame_top, kama__fe, kama__fd_"
+                             << fs.body << " };\n";
+        indent(depth); *_out << "if (kama__fg_" << fs.body << ") kama_frame_top = &kama__fr;\n";
+    }
+    // Each exit's unlink was written as a line holding only kFrameUnlink, since an early exit comes before the owners
+    // declared after it: it is the unlink when the frame has an owner, and goes when it has none.
+    const std::string text = fs.text.str();
+    const std::string unlink = (checkFramesMode() ? "kama__frame_exit(kama__fe, " + std::to_string(fs.classes.size()) + ", \"" + fs.body
+                                                    + "\"); " : std::string())
+                             + "if (kama__fg_" + fs.body + ") kama_frame_top = kama__fr.prev;";
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ) {
+        const size_t m = text.find(kFrameUnlink, i);
+        if (m == std::string::npos) { out.append(text, i, std::string::npos); break; }
+        if (any) { out.append(text, i, m - i); out += unlink; i = m + 1; continue; }
+        const size_t bol = text.rfind('\n', m);                  // the whole line goes: its indent and its newline
+        const size_t from = bol == std::string::npos || bol < i ? i : bol + 1;
+        out.append(text, i, from - i);
+        const size_t eol = text.find('\n', m);
+        i = eol == std::string::npos ? text.size() : eol + 1;
+    }
+    *_out << out;
+}
+
+// After the body: the frame's drop, each live entry through its own type's destructor, newest first. A typed call, never
+// a cast function pointer: wasm's call_indirect checks the signature.
+void CEmitter::emitFrameDrop(const FrameState& fs)
+{
+    if (fs.classes.empty()) return;
+    *_out << "static void kama__fd_" << fs.body << "(void** kama_e)\n{\n";
+    for (size_t i = fs.classes.size(); i-- > 0; )
+        *_out << "    if (kama_e[" << i << "]) " << kamaMember(fs.classes[i], "dtor") << "((" << fs.classes[i] << "*)kama_e[" << i << "]);\n";
+    *_out << "}\n\n";
+}
+
+// Written at the end of every unit, as the disarm guards are: each body a region reaches links its frame. A body that
+// turns recovery off needs none, since no recovery can cross it while it runs.
+void CEmitter::emitFrameGuards(const std::set<std::string>& reach, const std::set<std::string>& disarmed)
+{
+    for (const std::string& b : _frameBodies)
+        if (reach.count(b) && !disarmed.count(b) && !_unreached.count(b) && !checkFramesMode())
+            *_out << "static KAMA_UNUSED unsigned char kama__fg_" << b << " = 1;\n";
+}
+
+// A new owner of the body being written takes the next entry; one with no destructor needs none.
+int CEmitter::addFrameEntry(const std::string& className)
+{
+    if (!_frame || _probingTemplate) return -1;
+    auto ci = _classes.find(className);
+    if (ci == _classes.end() || (!ci->second.destructible && !ci->second.closesWindow)) return -1;
+    _frame->classes.push_back(className);
+    return (int)_frame->classes.size() - 1;
+}
+
+// A hoisted temporary's entry is set by the line after its build, which is in the same hoisted run: a temporary built
+// only on some paths (guardHoisted) sets it only when built.
+void CEmitter::setFrameEntryHoisted(int ix, const std::string& cVar)
+{
+    if (ix < 0) return;
+    _hoisted.push_back("kama__fe[" + std::to_string(ix) + "] = &" + cVar + ";");
+}
+
+// A named owner is built by its statement, so its entry is set at the statement's end (flushFrameSets).
+void CEmitter::setFrameEntryAfter(int ix, const std::string& place, const std::string& key)
+{
+    if (ix < 0 || !_frame) return;
+    _frame->pending.push_back({ "kama__fe[" + std::to_string(ix) + "] = " + place + ";", key });
+}
+
+// A local just registered takes its entry. A named one is built by its own statement and set at that statement's end; a
+// temporary is set by its hoisted run, right after the lines that build it. A temporary built anywhere else gets no
+// entry: a set at the statement's end would come after the statement dropped it (dropStmtTemps), and bring it back.
+void CEmitter::adoptFrameEntry(LiveLocal& lv)
+{
+    if (!_frame || lv.trackOnly) return;
+    if (lv.userName) {
+        lv.frameIx = addFrameEntry(lv.className);
+        setFrameEntryAfter(lv.frameIx, "&" + kName(lv.cVar), lv.cVar);
+        return;
+    }
+    for (const std::string& h : _hoisted)
+        if (declaresTemp(h, lv.cVar)) {
+            lv.frameIx = addFrameEntry(lv.className);
+            setFrameEntryHoisted(lv.frameIx, lv.cVar);
+            return;
+        }
+}
+
+// Does a hoisted line declare `t` (`T t = …;`, `T t;`)?
+bool CEmitter::declaresTemp(const std::string& line, const std::string& t)
+{
+    for (size_t at = line.find(" " + t); at != std::string::npos; at = line.find(" " + t, at + 1)) {
+        const size_t e = at + 1 + t.size();
+        if (e < line.size() && (line[e] == ' ' || line[e] == ';' || line[e] == '=')) {
+            // the type is everything before it, with no statement of its own ahead
+            const std::string ty = line.substr(0, at);
+            return ty.find_first_of(";(=") == std::string::npos;
+        }
+    }
+    return false;
+}
+
+// The owners already in the root when the body's frame begins (its by-value parameters, a consuming method's receiver)
+// take their entries now, set at once: they are built by the caller.
+void CEmitter::adoptRootOwners(int depth)
+{
+    if (!_frame || _scopes.empty()) return;
+    for (LiveLocal& lv : _scopes.front().locals) {
+        if (lv.frameIx >= 0 || lv.trackOnly) continue;
+        lv.frameIx = addFrameEntry(lv.className);
+        if (lv.frameIx < 0) continue;
+        indent(depth);
+        *_out << "kama__fe[" << lv.frameIx << "] = "
+              << (!lv.dropExpr.empty() ? lv.dropExpr : "&" + (lv.userName ? kName(lv.cVar) : lv.cVar)) << ";\n";
+    }
+}
+
+// A hole the statement fills (an `out` argument, a method on a `slot`, `addr(of:)`) holds a value once the statement
+// has run: its entry is set at the statement's end.
+// In an expression whose temporaries are hoisted (an `if`'s condition, say), the set goes into that run, ahead of the call
+// that fills it, since the statement's end may be past a `return` in its body: a hole is zero-filled and field-default
+// filled at its declaration, which a drop takes safely.
+void CEmitter::noteFrameFill(const std::string& cVar)
+{
+    if (const LiveLocal* lv = frameOwner(cVar)) {
+        const std::string place = "&" + (lv->userName ? kName(lv->cVar) : lv->cVar);
+        if (_hoistOK) _hoisted.push_back("kama__fe[" + std::to_string(lv->frameIx) + "] = " + place + ";");
+        else setFrameEntryAfter(lv->frameIx, place, lv->cVar);
+    }
+}
+
+// A named owner whose line is already written, inside a block its statement opens (a `foreach` element): its entry is
+// set now, since the statement's end is outside that block.
+void CEmitter::setFrameEntryNow(const std::string& cVar, int depth)
+{
+    if (!_frame) return;
+    for (size_t i = _frame->pending.size(); i-- > 0; )
+        if (_frame->pending[i].second == cVar) {
+            indent(depth); *_out << _frame->pending[i].first << "\n";
+            _frame->pending.erase(_frame->pending.begin() + i);
+            return;
+        }
+}
+
+void CEmitter::flushFrameSets(int depth, size_t from)
+{
+    if (!_frame || _frame->pending.size() <= from) return;
+    // A `slot` declared empty holds no value yet: its entry is set by the assignment that fills it.
+    for (size_t i = from; i < _frame->pending.size(); ++i)
+        if (assignTargetLive(_frame->pending[i].second)) { indent(depth); *_out << _frame->pending[i].first << "\n"; }
+    _frame->pending.resize(from);
+}
+
+// One line: the check (in KAMA_CHECK_FRAMES mode: the owner was live here, so its entry must have been set), then the
+// clear.
+std::string CEmitter::frameClearText(int ix, const char* what, const std::string& guard)
+{
+    std::string t;
+    const std::string e = "kama__fe[" + std::to_string(ix) + "]";
+    if (checkFramesMode() && guard.empty())
+        t = "if (!" + e + ") kama__frame_fault(\"" + _frame->body + "\", " + std::to_string(ix) + ", \" was not set at a " + what
+            + " (a missed set)\"); ";
+    else if (checkFramesMode())   // built only on some paths: set exactly when it was built
+        t = "if (!(" + guard + ") != !" + e + ") kama__frame_fault(\"" + _frame->body + "\", " + std::to_string(ix)
+            + ", \" is not set exactly when it was built, at a " + what + "\"); ";
+    return t + "kama__fe[" + std::to_string(ix) + "] = 0;";
+}
+
+void CEmitter::emitFrameClear(int ix, int depth, const char* what, const std::string& guard)
+{
+    if (ix < 0 || !_frame) return;
+    indent(depth); *_out << frameClearText(ix, what, guard) << "\n";
+}
+
+// The guards to set: a destructor some region reaches over the graph its gate walks (checkOnPanicRegions), and a body C
+// can enter — an `expose fn` (an `@interrupt` handler is one), a `@foreignEntry` body, a function bound to a
+// `@foreignEntry` or `@callerThread` signature. A body C can call disarms however it is reached: C's own frames are not
+// the only reason, since an interrupt is entered from no kama frame at all.
+std::set<std::string> CEmitter::disarmedBodies()
+{
+    std::set<std::string> on;
+    if (_disarmGuards.empty()) return on;
+    const std::set<std::string> reach = regionReach();
     for (const std::string& b : _disarmGuards) {
         if (_onPanicFns.count(b)) continue;
         if (_disarmDtors.count(b) ? reach.count(b) > 0 : (_cCallableFns.count(b) || _foreignEntryFns.count(b))) on.insert(b);
@@ -7771,6 +8007,7 @@ void CEmitter::dropCondTemps(size_t preLoc, int depth)
         indent(depth);
         if (!locs[i].guard.empty()) *_out << "if (" << locs[i].guard << ") ";   // see guardHoisted
         *_out << kamaMember(locs[i].className, "dtor") << "(&" << (locs[i].userName ? kName(locs[i].cVar) : locs[i].cVar) << ");\n";
+        emitFrameClear(locs[i].frameIx, depth, "drop", locs[i].guard);
     }
     if (locs.size() > preLoc) locs.erase(locs.begin() + preLoc, locs.end());
 }
@@ -7791,6 +8028,7 @@ void CEmitter::dropStmtTemps(size_t preLoc, int depth)
         indent(depth);
         if (!locs[i].guard.empty()) *_out << "if (" << locs[i].guard << ") ";
         *_out << kamaMember(locs[i].className, "dtor") << "(&" << locs[i].cVar << ");\n";
+        emitFrameClear(locs[i].frameIx, depth, "drop", locs[i].guard);
     }
     size_t k = preLoc;
     for (size_t i = preLoc; i < locs.size(); ++i) if (locs[i].userName) locs[k++] = locs[i];
@@ -7983,8 +8221,10 @@ void CEmitter::noteParksBlind(int line, bool noParks)
 void CEmitter::recordDestructibleLocal(const std::string& cVar, const std::string& className, bool userName)
 {
     recordDestructibleOwner(cVar, className);   // the `@onPanic` walk's fact, at the one registration point
-    if (!_scopes.empty())
+    if (!_scopes.empty()) {
         _scopes.back().locals.push_back({cVar, className, userName});
+        adoptFrameEntry(_scopes.back().locals.back());
+    }
     // Track for move analysis: move-only resources AND heap-owning collections/strings (so `give s`
     // suppresses the source's scope-drop, and a use-after-move is caught). A never-`give`n collection/
     // string stays NotMoved → drops normally, exactly as before.
@@ -8021,6 +8261,13 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
     *_out << "{\n";
     if (functionRoot) emitOnPanicPrologue(depth + 1);   // a `@onPanic` region arms itself before anything else
     if (functionRoot && !_disarmGuard.empty()) emitDisarmPrologue(_disarmGuard, depth + 1);   // ...or a body turns it off (KR-494)
+    FrameState* const frame = functionRoot ? _rootFrame : nullptr;   // KR-502: the body's frame, after its prologues
+    if (frame) {
+        _rootFrame = nullptr;
+        _scopes.back().frameRoot = true;
+        beginFrame(*frame, frame->body);
+        adoptRootOwners(depth + 1);
+    }
     SharedStatement last;
     if (block && block->statements) {
         for (auto& stmt : *block->statements) { if (refuseUnreachable(last, stmt)) break; emitStatement(stmt, depth + 1); last = stmt; }
@@ -8030,6 +8277,7 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
     if (!(last && stmtIsJump(last)))
         emitScopeCleanup(_scopes.back(), depth + 1);
     _scopes.back().bodyDiverges = last && bodyDiverges(last);
+    if (frame) closeFrame(*frame, depth + 1);
 
     indent(depth);
     *_out << "}";
@@ -8373,6 +8621,10 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                     indent(depth + 1); *_out << gct << " " << name << " = " << p.mi->cName << "(" << recvs[k] << ");\n";
                     if (p.bare) { _preMintedAliases.insert(p.alias); _scopes.back().locals.push_back({ p.alias, gct, /*userName=*/true }); recordDestructibleOwner(p.alias, gct); }
                     else        { _closingMintTemps[p.inv] = name; _scopes.back().locals.push_back({ name, gct, /*userName=*/false }); recordDestructibleOwner(name, gct); }
+                    // Its window's guard is built by the line above: its entry is set by the next (KR-502).
+                    LiveLocal& g = _scopes.back().locals.back();
+                    g.frameIx = addFrameEntry(gct);
+                    if (g.frameIx >= 0) { indent(depth + 1); *_out << "kama__fe[" << g.frameIx << "] = &" << name << ";\n"; }
                     openLockRegion(p.host, p.mi->cName, bn->line, depth + 1);
                 }
                 _lockGroupPending = false;
@@ -9275,6 +9527,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     {
         ScopedStr _cb(_chunkBody, bodyFn);   // a blind call or a static the body reaches is the worker's fact, not its spawner's
         ScopedStr _dgOff(_disarmGuard, std::string());   // ...nor its spawner's guard: a worker turns no recovery off (KR-494)
+        ScopedPtr<FrameState> _noFrame(_frame, nullptr);   // ...nor its spawner's frame: no region reaches a worker (KR-502)
         std::ostream* savedOut        = _out;
         auto savedRefParams           = _refParams;
         auto savedOutParams           = _outParams;
@@ -9956,8 +10209,40 @@ void CEmitter::emitStatement(SharedStatement stmt, int depth)
                              || dynamic_cast<ExpressionStatementNode*>(n));
     const size_t scopes = _scopes.size();
     const size_t pre = plain && scopes ? _scopes.back().locals.size() : 0;
+    // A statement settles only the sets it owes: one nested in its expression (a `match` arm's `return`) comes before
+    // the local this one declares exists.
+    const size_t owed = _frame ? _frame->pending.size() : 0;
+    const size_t moves0 = _moveClears.size();
     emitStatementBody(stmt, depth);
+    if (_frame) {
+        // A move no site placed a clear for (see markMoved) is cleared here, after the statement: late, but never left
+        // set. The frame check names it, so the corpus finds the site.
+        for (size_t i = moves0; i < _moveClears.size(); ) {
+            const std::string who = _moveClears[i].cVar;
+            const int at = _moveClears[i].line;
+            const std::string c = takeMoveClear(who);
+            if (checkFramesMode())
+                fprintf(stderr, "kama: frame check: the move of `%s` at %s:%d placed no clear\n", who.c_str(), diagFile().c_str(), at);
+            if (!c.empty()) { indent(depth); *_out << c << ";\n"; }
+        }
+        // A local given away earlier and assigned here holds a value again: its entry is set again (KR-502).
+        if (auto* as = dynamic_cast<AssignmentNode*>(n))
+            if (auto* id = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))
+                if (id->value && (!id->qualifier || id->qualifier->empty()) && assignTargetLive(*id->value))
+                    if (const LiveLocal* lv = frameOwner(*id->value))
+                        setFrameEntryAfter(lv->frameIx, "&" + (lv->userName ? kName(lv->cVar) : lv->cVar), lv->cVar);
+        flushFrameSets(depth, owed);   // before the statement's temporaries drop: a set after a drop would bring it back
+    }
     if (plain && scopes && _scopes.size() == scopes) dropStmtTemps(pre, depth);
+}
+
+// The live local `cVar` names that holds a frame entry, innermost scope first, or null.
+const CEmitter::LiveLocal* CEmitter::frameOwner(const std::string& cVar) const
+{
+    for (size_t i = _scopes.size(); i-- > 0; )
+        for (auto it = _scopes[i].locals.rbegin(); it != _scopes[i].locals.rend(); ++it)
+            if (it->cVar == cVar) return it->frameIx >= 0 ? &*it : nullptr;
+    return nullptr;
 }
 
 void CEmitter::joinIfArms(const std::map<std::string, MoveState>& before, const std::map<std::string, MoveState>& thenState,
@@ -10808,7 +11093,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // owning type was refused — the gate above is why the hole looked string-shaped.
                         else {
                             indent(depth); *_out << moveNullStmt(ty, emitExpression(init)) << "\n";
-                            std::string mv = moveOnlySource(init, n->line); if (!mv.empty()) markMoved(mv);
+                            std::string mv = moveOnlySource(init, n->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
                         }
                     } else if (isMoveOnlyValue(ty) && isNamedValue(init.get())) {
                         // A destructible `resource` value. Movable is universal: `give` MOVES (relocate —
@@ -10824,7 +11109,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         } else if (handoff == 1) doCopy = false;         // explicit `give` = move (always allowed)
                         else doCopy = cpy && _classes[ty].bareDefault == COPY;   // bare — the declared default
                         // (doCopy: the initializer above already copied — see `dupCls`)
-                        if (!doCopy && handoff != 2) { std::string mv = moveOnlySource(init, n->line); if (!mv.empty()) markMoved(mv); }   // a refused `copy` is not a move
+                        if (!doCopy && handoff != 2) { std::string mv = moveOnlySource(init, n->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); } }   // a refused `copy` is not a move
                     }
                     // A value/primitive: the plain `=` above IS the hand-off — `copy` and `give` are both
                     // just that copy (a value's "move" is a copy; the source stays valid, so no marker error).
@@ -11386,6 +11671,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             indent(depth + 2);
             *_out << elemCopyStmt(elemTy, kName(nm), fp + "->kama_v[" + ix + "]", true) << "\n";
             recordDestructibleLocal(nm, elemTy, /*userName=*/true);   // dropped at the end of the pass
+            setFrameEntryNow(nm, depth + 2);                            // ...and built by the line above (KR-502)
             _localCTypes[nm] = elemTy;                                  // ...and by a write to it, as any owned local
         } else {
             *_out << elemTy << " " << kName(nm) << " = " << coll << "__get(" << fp << ", " << ix << ", "
@@ -11686,7 +11972,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // mark is common to both, and used to sit in the `else` alone — so `v[0] = give s`
                         // nulled `s` and left it readable, the same hole as the declaration arm above.
                         if (isColl) { indent(depth); *_out << moveNullStmt(et, src) << "\n"; }
-                        std::string mv = moveOnlySource(rhs, n->line); if (!mv.empty()) markMoved(mv);
+                        std::string mv = moveOnlySource(rhs, n->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
                     }
                     return;
                 }
@@ -11732,7 +12018,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     // at runtime (its callee-drop then no-ops); a resource OR collection/`string` is
                     // move-tracked (its scope-drop is skipped — the raw slot now owns the buffer).
                     if (isSmartPtrClass(rc)) { indent(depth); *_out << smartPtrInvalidate(src, smartKind(rc), isInterface(_classes[rc].collElemClass)) << "\n"; }
-                    else if (ownsByValue(rc)) { std::string mv = moveOnlySource(rhs, n->line); if (!mv.empty()) markMoved(mv); }
+                    else if (ownsByValue(rc)) { std::string mv = moveOnlySource(rhs, n->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); } }
                 }
                 return;
             }
@@ -11809,7 +12095,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (!bMoved && _classes.count(lty) && _classes[lty].destructible)             // free the old value (if it owns anything)
                     { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                 indent(depth); *_out << b << " = " << src << ";\n";
-                if (!mv.empty()) markMoved(mv);
+                if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
                 return;
             }
             // A FRESH owned value — a call (`this.inPipe = File.make(0)`, `o = lookup(k)`), a ternary of calls, any
@@ -11926,7 +12212,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     if (live) { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                     indent(depth); *_out << b << " = " << src << ";\n";
                     indent(depth); *_out << moveNullStmt(lty, src) << "\n";
-                    if (!mv.empty()) markMoved(mv);
+                    if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
                     return;
                 }
                 // Fresh owned rvalue (concat/substring/literal): the RHS may READ the old LHS
@@ -22601,6 +22887,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         // because the binding had no move state — while the same loop over `Entry<string, …>` was fine.
         if ((_classes.count(elemTy) && _classes[elemTy].destructible) || ownsByValue(elemTy)) {
             recordDestructibleLocal(nm, elemTy, /*userName=*/true);
+            setFrameEntryNow(nm, depth + 2);   // built by the line above, inside the pass (KR-502)
             _localCTypes[nm] = elemTy;   // an owned binding: writing it drops the copy it held (see hideShadowedLocal)
         }
     }
@@ -22926,7 +23213,7 @@ std::string CEmitter::arrayElemHandoff(const SharedExpression& el, const std::st
         if (smart) st += " " + smartPtrInvalidate(val, smartKind(cls), isInterface(it->second.collElemClass));
         else if (coll) st += " " + moveNullStmt(cls, val);
         _hoisted.push_back(st);
-        std::string mv = moveOnlySource(v, line); if (!mv.empty()) markMoved(mv);
+        std::string mv = moveOnlySource(v, line); if (!mv.empty()) { markMoved(mv); hoistMoveClear(mv); }
         return t;
     };
     auto copyIn = [&]() -> std::string {
@@ -23196,7 +23483,7 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
                 if (handoff == 2 && !cpy) unsupported(notCopyableMessage(bc, "use `give` to move it").c_str(), line);
                 const bool doCopy = handoff == 2 ? cpy : handoff == 1 ? false : cpy && _classes[bc].bareDefault == COPY;
                 if (doCopy) v = copyCall(bc, v);
-                else if (handoff != 2) { std::string mv = moveOnlySource(src, line); if (!mv.empty()) markMoved(mv); }
+                else if (handoff != 2) { std::string mv = moveOnlySource(src, line); if (!mv.empty()) { markMoved(mv); v = wrapMoveClear(mv, v); } }
             }
             return boxValueExpr(dstC, bc, kamaMember(bc, "as_" + contract), v, line);
         }
@@ -23210,7 +23497,7 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
                 else {   // the box takes the bytes; the source is emptied once they are read
                     const std::string t = "kama_into" + std::to_string(_tempCounter++);
                     _hoisted.push_back("kama_string " + t + " = " + v + "; " + moveNullStmt("kama_string", v));
-                    std::string mv = moveOnlySource(src, line); if (!mv.empty()) markMoved(mv);
+                    std::string mv = moveOnlySource(src, line); if (!mv.empty()) { markMoved(mv); hoistMoveClear(mv); }
                     v = t;
                 }
             }
@@ -23303,7 +23590,7 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
             }
         }
         _hoisted.push_back(st);
-        if (named && !retain) { std::string mv = moveOnlySource(src, line); if (!mv.empty()) markMoved(mv); }
+        if (named && !retain) { std::string mv = moveOnlySource(src, line); if (!mv.empty()) { markMoved(mv); hoistMoveClear(mv); } }
         return t;
     }
     }
@@ -23944,6 +24231,71 @@ void CEmitter::markMoved(const std::string& cVar)
     }
     if (_slotDeclared.count(cVar)) _slotGiven.insert(cVar);   // see _slotGiven: a GIVE, not a missing fill
     _moveState[cVar] = MoveState::Moved;
+    // ...and at run time, its frame entry clears (KR-502): the one drop flag kama writes. The site that recorded the
+    // move places the clear with the C that hands the value on (emitMoveClear, hoistMoveClear, wrapMoveClear), so it
+    // runs exactly when the hand-off does: on every test of a loop's condition, only on the path of an operand that
+    // runs sometimes, and before the new owner can drop the value. A recovery then never drops it twice.
+    // A consuming method's `this`, tracked whole while its fields hold the entries, takes every field still live with it.
+    if (_frame && !_probingTemplate) {
+        MoveClear mc{ cVar, _curLine, {} };
+        if (const LiveLocal* lv = frameOwner(cVar)) mc.ixs.push_back(lv->frameIx);
+        else if (const LiveLocal* w = findLive(cVar))
+            if (w->trackOnly)
+                for (auto& sc : _scopes)
+                    for (auto& l : sc.locals)
+                        if (l.frameIx >= 0 && l.cVar.compare(0, cVar.size() + 1, cVar + ".") == 0 && assignTargetLive(l.cVar))
+                            mc.ixs.push_back(l.frameIx);
+        if (!mc.ixs.empty()) _moveClears.push_back(mc);
+    }
+}
+
+// The live local `cVar` names, innermost scope first, whether or not it holds an entry.
+const CEmitter::LiveLocal* CEmitter::findLive(const std::string& cVar) const
+{
+    for (size_t i = _scopes.size(); i-- > 0; )
+        for (auto it = _scopes[i].locals.rbegin(); it != _scopes[i].locals.rend(); ++it)
+            if (it->cVar == cVar) return &*it;
+    return nullptr;
+}
+
+// The clear of a move markMoved queued, as a C expression, taken off the queue; "" when `cVar` holds no entry.
+std::string CEmitter::takeMoveClear(const std::string& cVar)
+{
+    for (size_t i = _moveClears.size(); i-- > 0; )
+        if (_moveClears[i].cVar == cVar) {
+            const std::vector<int> ixs = _moveClears[i].ixs;
+            _moveClears.erase(_moveClears.begin() + i);
+            if (!_frame) return std::string();
+            std::string c;
+            for (int k : ixs) {
+                const std::string ix = std::to_string(k);
+                c += (c.empty() ? "" : ", ") + (checkFramesMode() ? "kama__frame_moved(&kama__fe[" + ix + "], \"" + _frame->body + "\", " + ix + ")"
+                                                                  : "kama__fe[" + ix + "] = 0");
+            }
+            return c;
+        }
+    return std::string();
+}
+
+// After the line that handed the value on.
+void CEmitter::emitMoveClear(const std::string& cVar, int depth)
+{
+    const std::string c = takeMoveClear(cVar);
+    if (!c.empty()) { indent(depth); *_out << c << ";\n"; }
+}
+
+// After the hoisted line that handed the value on, in the same run.
+void CEmitter::hoistMoveClear(const std::string& cVar)
+{
+    const std::string c = takeMoveClear(cVar);
+    if (!c.empty()) _hoisted.push_back(c + ";");
+}
+
+// Inside the expression that hands the value on: `(clear, value)`, so the clear runs exactly when the value is read.
+std::string CEmitter::wrapMoveClear(const std::string& cVar, const std::string& val)
+{
+    const std::string c = takeMoveClear(cVar);
+    return c.empty() ? val : "(" + c + ", " + val + ")";
 }
 
 // Does an assignment's target still hold a value to release? Judged AFTER its right side is emitted: a `give`
@@ -31086,6 +31438,7 @@ void CEmitter::emitRuntimeSlotDefinitions()
 {
     *_out << "#if defined(KAMA_ONPANIC)\n"
           << "KAMA_ISOLATE_LOCAL kama_recover_t* kama_recover_top = 0;\n"
+          << (_usesOnPanic ? "KAMA_ISOLATE_LOCAL kama_frame* kama_frame_top = 0;\n" : "")   // KR-502; the C of a program with none is unchanged
           << "#endif\n";
     *_out << "KAMA_ISOLATE_LOCAL kama_access_state kama_accesses = { 0, 0, 0 };\n";   // KR-211: this thread's open accesses
     *_out << "KAMA_ISOLATE_LOCAL kama_lock_state kama_locks = { 0 };\n";              // KR-226: the locks this thread holds
@@ -31939,9 +32292,11 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
         } else {                                             // give = move: relocate + null source
             std::string t = "kama_kama_carg" + std::to_string(_tempCounter++);
             std::string blit = p.className + " " + t + " = (" + val + "); " + moveNullStmt(p.className, val);
+            std::string mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) markMoved(mv);
+            const std::string clr = mv.empty() ? std::string() : takeMoveClear(mv);   // with the blit that hands it on
+            if (!clr.empty()) blit += " " + clr + ";";
             if (_hoistOK) { _hoisted.push_back(blit); s += t; }
             else          { s += "({ " + blit + " " + t + "; })"; }
-            std::string mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) markMoved(mv);
         }
     } else if (isMoveOnlyValue(argCls) && isNamedValue(argExpr.get())) {
         // A `resource` VALUE passed by value → the callee owns it and drops it at fn-end. `give`
@@ -31956,8 +32311,9 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
         else doCopy = cpy && _classes[argCls].bareDefault == COPY;
         if (doCopy) s += copyCall(argCls, val);
         else {
-            if (handoff != 2) { std::string mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) markMoved(mv); }
-            s += val;
+            std::string mv;
+            if (handoff != 2) { mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) markMoved(mv); }
+            s += mv.empty() ? val : wrapMoveClear(mv, val);
         }
     } else if (dynamic_cast<ThisAccessNode*>(argExpr.get()) && !p.className.empty()
                && _classes.count(p.className) && _classes[p.className].kind == TypeKind::Value) {
@@ -37906,7 +38262,7 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
     // Ownership transfer: a shared owner RETAINS (bump strong); a unique owner MOVES — consume the source at
     // COMPILE time so its dtor is skipped (the bindable now owns the pointee and releases it).
     if (retain) { indent(depth); *_out << "if (" << nm << ".kama_ctrl) " << nm << ".kama_ctrl->kama_strong++;\n"; }
-    else { std::string mv = moveOnlySource(objArg, ln); if (!mv.empty()) markMoved(mv); }
+    else { std::string mv = moveOnlySource(objArg, ln); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); } }
 }
 
 // `BindableFunctionPtr.bind(…)` — the dot-on-type constructor call, or null. The receiver is the bare type
@@ -37961,7 +38317,7 @@ void CEmitter::emitBindablePromote(const std::string& nm, const std::string& ty,
                 // …and RECORD the move. Nulling alone left the source readable: calling a moved-from
                 // bindable dereferences a NULL `kama_fn` (measured — SIGSEGV), where a moved-from `string`
                 // is merely empty. Both neighbouring hand-off sites emit their null and this mark together.
-                std::string mv = moveOnlySource(init, init->line); if (!mv.empty()) markMoved(mv);
+                std::string mv = moveOnlySource(init, init->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
                 return;
             }
             // A free function -> promote (obj = NULL; no RAII). Nothing is transferred — the bindable
@@ -38142,7 +38498,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
         else doCopy = cpy && _classes[rc].bareDefault == COPY;
         if (armBare && !doCopy) armNeedsMarker(rc, cpy);
         // (doCopy: the value line above already copied — see `dupCls`)
-        else if (!doCopy && handoff != 2) { std::string mv = moveOnlySource(v, line); if (!mv.empty()) markMoved(mv); }   // a refused `copy` is not a move, nor a refused bare arm
+        else if (!doCopy && handoff != 2) { std::string mv = moveOnlySource(v, line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); } }   // a refused `copy` is not a move, nor a refused bare arm
     }
     // Named collection/`string` VALUE (exprClass is "" — key on dstCType): give/bare-dying moves, copy deep-copies.
     else if (ownsByValue(dstCType) && _classes.count(dstCType) && _classes[dstCType].isIntrinsicColl
@@ -38153,7 +38509,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
                 unsupported((isStorageColl(dstCType) ? storageCopyRefusal(dstCType) : std::string("`copy` of a `" + dstCType + "` needs copyable elements — use `give` to move it")).c_str(), line);
             // (else: the value line above already copied — see `dupCls`)
         } else if (armBare) armNeedsMarker(dstCType, true);   // refused, so not a move: no later error blames a `give` nobody wrote
-        else { std::string mv = moveOnlySource(v, line); if (!mv.empty()) markMoved(mv); }
+        else { std::string mv = moveOnlySource(v, line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); } }
     }
     // A named BindableFunctionPtr may own its bound object: null the source so its scope-drop no-ops —
     // and record the move, for the same reason the promote arm now does. (No source spelling reaches
@@ -38164,7 +38520,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
         if (rid->value && isBindableClass(exprClass(v))) {
             std::string e = emitExpression(v);
             indent(depth); *_out << moveNullStmt(exprClass(v), e) << "\n";
-            std::string mv = moveOnlySource(v, line); if (!mv.empty()) markMoved(mv);
+            std::string mv = moveOnlySource(v, line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
         }
     }
 }
@@ -38334,7 +38690,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         if (!isNamedValue(h->value.get())) {           // a call's result is the match's own already (KR-249)
             unsupported("`give`/`copy` apply to a named value — a fresh `new`/constructor/call result needs no marker", m);
         } else {
-            std::string mv = moveOnlySource(h->value, m->line); if (!mv.empty()) markMoved(mv);
+            std::string mv = moveOnlySource(h->value, m->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
         }
     } else {
     // A1: pin the concrete instance so the inline variant ctor constructs `Optional<int32>`, not bare `Optional`.
@@ -39566,8 +39922,9 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 else doCopy = cpy && _classes[argCls].bareDefault == COPY;
                 if (doCopy) field = copyCall(argCls, val);
                 else {
-                    if (handoff != 2) { std::string mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) markMoved(mv); }
-                    field = val;
+                    std::string mv;
+                    if (handoff != 2) { mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) markMoved(mv); }
+                    field = mv.empty() ? val : wrapMoveClear(mv, val);
                 }
             } else if (!argCls.empty() && _classes.count(argCls) && _classes[argCls].isIntrinsicColl
                        && !isPlainFixed(argCls) && handoff) {
@@ -39595,7 +39952,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                     // …and record it. The null alone left `E::V(f: give s)` readable afterwards — the
                     // third face of the same hole. `giveOfBorrowedBinding` above already refused the
                     // aliasing case and returns early, so reaching `moveOnlySource` here cannot double it.
-                    std::string mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) markMoved(mv);
+                    std::string mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) { markMoved(mv); hoistMoveClear(mv); }
                     field = t;
                 }
             } else if (!argCls.empty() && _classes.count(argCls) && _classes[argCls].isIntrinsicColl
@@ -39726,6 +40083,7 @@ std::string CEmitter::emitInvocation(InvocationNode* call)
                     && _slotLocals.count(*rid->value)) {
                     _slotLocals.erase(*rid->value);
                     _moveState[*rid->value] = MoveState::NotMoved;
+                    noteFrameFill(*rid->value);
                 }
 
     // `f(dst: out x)` fills a slot as well, and this is the fill `slot` exists for. The callee is
@@ -39767,6 +40125,7 @@ std::string CEmitter::emitInvocation(InvocationNode* call)
                 noteHoleFill(nm, call->line);
                 _slotLocals.erase(nm);
                 _moveState[nm] = MoveState::NotMoved;
+                noteFrameFill(nm);
             }
         }
 
@@ -40134,6 +40493,7 @@ std::string CEmitter::emitInvocation(InvocationNode* call)
             if (aid->value && (!aid->qualifier || aid->qualifier->empty()) && _slotLocals.count(*aid->value)) {
                 _slotLocals.erase(*aid->value);
                 _moveState[*aid->value] = MoveState::NotMoved;
+                noteFrameFill(*aid->value);
             }
         // The operand must be a PLACE — a field, local, or element. A temporary has no address that
         // outlives the expression, and `&(f())` is not even valid C. (This check lived in a second,
@@ -42716,6 +43076,7 @@ void CEmitter::checkOnPanicRegions()
 // runtime's recovery slot is `extern` in every TU and defined in the entry TU under the same macro.
 bool CEmitter::unitsUseOnPanic(const std::vector<SharedCompilationUnit>& units)
 {
+    if (checkFramesMode()) return true;   // KR-502's frame check frames every program
     for (auto& u : units) {
         if (!u || !u->codeDeclarationList) continue;
         for (auto& decl : *u->codeDeclarationList) {
@@ -43339,6 +43700,9 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     // `@foreignEntry` body is known here; a crossing bind is recorded where it is judged (checkFnPtrBind).
     if (!_probingTemplate && (isExposed(fn) || hasAttr(fn->attributes, "foreignEntry"))) _cCallableFns.insert(name);
     ScopedStr _dg(_disarmGuard, (!hasAttr(fn->attributes, "onPanic") && openDisarm(name, false)) ? name : std::string());
+    FrameState frame;   // KR-502: the root block begins it after its prologues and closes it before its brace
+    const bool framed = fn->block && openFrame(name);
+    if (framed) frame.body = name;
     *_out << linkage << declAttrPrefix(fn->attributes, fn, fn->line)
           << cType(fn->returnType) << placeRetSuffix(fn->isRef, fn->isConstRef) << " " << name
           << "(" << paramListC(fn->parameters, nullptr, nullptr, false, hasAttr(fn->attributes, "trackCaller"))
@@ -43388,6 +43752,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     }
     if (fn->block) {
         checkDefiniteAssignment(fn->block, fn->parameters);   // owning LOCAL read-before-assign + `out` params (free fn)
+        ScopedPtr<FrameState> _rf(_rootFrame, framed ? &frame : nullptr);
         emitBlockScoped(fn->block.get(), 0, /*loopBoundary=*/false, /*functionRoot=*/true);
     } else {
         *_out << "{\n}";
@@ -43395,6 +43760,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     _noHeapActive = prevNoHeap;
     _returnIsPlace = false;
     *_out << "\n\n";
+    if (framed) emitFrameDrop(frame);
     if (!_probingTemplate && !_panicHandler.empty() && name == _panicHandler)   // KR-341 R2; kama_runtime.h calls it
         *_out << "void kama__board_panic(void) { " << name << "(); }\n\n";
 
@@ -44688,6 +45054,10 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     // and the value form follows it as a wrapper (below).
     const bool into = ctorBody && _ctorInto;
     const bool fallibleInto = into && std::string(retType) != owner.name;   // builds in `kama_out`'s `Ok` payload
+    // KR-502: the frame of the C function this writes, which a twinned method's wrapper only forwards to.
+    FrameState frame;
+    if (openFrame(into ? cName + "__into" : form == CleanForm::Twinned ? cName + "__kama_local" : cName))
+        frame.body = into ? cName + "__into" : form == CleanForm::Twinned ? cName + "__kama_local" : cName;
     if (into) {
         const std::string ps = paramListC(params, nullptr, owner.name.c_str(), false);
         *_out << (_emitStaticClass ? "static inline " : "") << _memberAttrPrefix << "void " << cName << "__into("
@@ -44736,6 +45106,11 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     }
     emitOnPanicPrologue(1);   // a `@onPanic` method arms itself first thing (no-op otherwise)
     if (!_disarmGuard.empty()) emitDisarmPrologue(_disarmGuard, 1);   // ...or a method C can enter turns it off (KR-494)
+    if (!frame.body.empty()) {   // KR-502: the frame, after the prologues (see FrameState)
+        _scopes.front().frameRoot = true;
+        beginFrame(frame, frame.body);
+        adoptRootOwners(1);
+    }
 
     checkDefiniteAssignment(body, params);   // owning LOCAL read-before-assign + `out` params (any method/ctor)
 
@@ -44836,7 +45211,9 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         }
         *_out << kept;
     }
+    if (!frame.body.empty()) closeFrame(frame, 1);
     *_out << "}\n\n";
+    if (!frame.body.empty()) emitFrameDrop(frame);
     if (into) {
         // The value form, for an expression with no storage to offer (`f(x: T.make())`): build into a local and
         // return it. Every construction site that HAS storage calls `__into` directly instead.
@@ -50968,8 +51345,11 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
                 auto ci = _classes.find(l->className);
                 if (!l->trackOnly && l->dropExpr.empty()
                     && !(ci != _classes.end() && !ci->second.destructible && !ci->second.closesWindow))
+                {
                     d += (l->guard.empty() ? "" : "if (" + l->guard + ") ") + kamaMember(l->className, "dtor")
                        + "(&" + (l->userName ? kName(l->cVar) : l->cVar) + "); ";
+                    if (l->frameIx >= 0 && _frame) d += frameClearText(l->frameIx, "drop", l->guard) + " ";   // KR-502
+                }
                 break;
             }
         }
@@ -52926,6 +53306,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             unsupported(("`" + consumeKey + "` is consumed by this call and moved by one of its arguments too").c_str(), call);
         else markMoved(consumeKey);
     }
+    const std::string consumeClear = consumeKey.empty() ? std::string() : takeMoveClear(consumeKey);   // runs before the call
     // a place-returning `fn ref T m(…)` returns a `T*`; deref it so the call is an lvalue EVERYWHERE
     // (read copies out; `m(…) = x` writes through; `m(…).f` / `ref m(…)` / nesting all compose via the
     // existing lvalue paths). `&(*…)` folds, so a chained `a.at(i).at(j)` stays clean ISO C.
@@ -52934,6 +53315,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     // reached through a smart pointer came back as a bare `T*` while the same call on a direct receiver
     // was `(*…)`, and the `return &(place)` path could not serve both.
     MethodInfo* pmi = placeMethodOf(cls, method);
+    if (!consumeClear.empty()) callStr = "(" + consumeClear + ", " + callStr + ")";
     return (pmi && pmi->isPlaceReturn) ? ("(*" + callStr + ")") : callStr;
 }
 
@@ -55459,7 +55841,11 @@ int CEmitter::emit(SharedCompilationUnit unit)
                                       // exist only once every body has been emitted.
     walkComptimeCode({unit});         // LAST of all: no walk above reads what it records (KR-97, KR-102)
     dropUnlocatedTwins();             // ...and what two passes said of one mistake is said once (KR-427)
-    if (_usesOnPanic) emitDisarmGuards(disarmedBodies());   // KR-494: the bodies that turn recovery off, now the graph says
+    if (_usesOnPanic) {
+        const std::set<std::string> on = disarmedBodies();
+        emitDisarmGuards(on);   // KR-494: the bodies that turn recovery off, now the graph says
+        emitFrameGuards(regionReach(), on);   // KR-502: ...and the bodies whose frames a recovery walks
+    }
     return _unsupported;
 }
 
@@ -55566,9 +55952,11 @@ int CEmitter::emitProgram(const std::vector<SharedCompilationUnit>& units,
     // KR-494: the bodies that turn recovery off, now the graph says, defined at the end of every unit — or once, at the
     // end of the last, when the modules fold into one translation unit.
     if (_usesOnPanic && !capturedModules.empty()) {
-        const std::set<std::string> on = disarmedBodies();
-        if (_oneTranslationUnit) { _out = capturedModules.back().get(); emitDisarmGuards(on); }
-        else for (size_t i = 0; i < capturedModules.size(); ++i) { _out = capturedModules[i].get(); emitDisarmGuards(on); }
+        const std::set<std::string> on = disarmedBodies(), reach = regionReach();
+        if (_oneTranslationUnit) { _out = capturedModules.back().get(); emitDisarmGuards(on); emitFrameGuards(reach, on); }
+        else for (size_t i = 0; i < capturedModules.size(); ++i) {
+            _out = capturedModules[i].get(); emitDisarmGuards(on); emitFrameGuards(reach, on);
+        }
     }
     _out = moduleStreams.empty() ? &header : moduleStreams.back();   // the captures die with this call
     return _unsupported;

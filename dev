@@ -22,6 +22,7 @@ Test — each task builds first, so it can never run against a stale compiler
   test san          ASan/UBSan fixture suite        (container on macOS — see below)
   test tsan         ThreadSanitizer fixture suite   (container on macOS — opt-in, see below)
   test msan         MemorySanitizer fixture suite   (container on macOS — opt-in, see below)
+  test frames       recovery frames checked on every fixture (host — opt-in, see below)
   test wasm         wasm/node fixture suite         (container on macOS, then the browser guard on the Mac itself)
   test android      Android fixture suite over adb  (host — a booted emulator or an attached device)
   test ios          iOS fixture suite on a simulator (host — a Mac with Xcode; the leg makes its own simulator)
@@ -51,12 +52,16 @@ every experiment is where a session's wall-clock goes. Match the rung to the que
   closing a campaign `./dev test linux`     the one leg nothing else here reproduces
                     `./dev test tsan`      data races across isolates — the shared-nothing proof
                     `./dev test msan`      uninitialized reads — the `slot` regression floor
+                    `./dev test frames`    every body's frame checked against its own drops — the list an
+                                           `@onPanic` recovery walks (KR-502), proven on every fixture's normal path
 
 `tsan`, `msan` and `linux` are opt-in and NOT in `all`/`matrix`, on purpose: each is a container
 round-trip over the whole corpus, and paying three more of them per commit is a tax nobody would keep
 paying. The cost of that choice is that they only assert when someone runs them — which is exactly how
 KAMA_TSAN came to be fully implemented in run_tests.sh and reachable from nothing for months. Run them
 when closing a campaign, and always when the change touched concurrency (`tsan`) or `slot` (`msan`).
+`frames` is opt-in for the same reason, on the host: run it whenever a change touches what the emitter drops,
+moves or registers as an owner.
 
 The trap this replaces: with no way to run three fixtures, the only honest answer to "did I break
 anything?" was the whole suite — so it got run dozens of times in one session, mostly to learn that one
@@ -169,6 +174,10 @@ case "$task" in
       # shared-nothing proof had never once run. Adding the case IS the fix. Same shape for msan.
       tsan)   leg KAMA_TSAN ;;
       msan)   leg KAMA_MSAN ;;
+      # KR-502: every program built with a frame in every body, none linked, each entry checked where the program drops
+      # or moves its owner and at every exit (kama__frame_fault): a missed set would leak on a recovery, a missed clear
+      # would drop twice. A region program's own frames are what this checks, on code no region reaches today.
+      frames) build_host; KAMA_CHECK_FRAMES=1 ./run_tests.sh ;;
       wasm)   leg KAMA_WASM; mac_browser_guard ;;
       browsers)
         [ "$(uname -s)" = Darwin ] || { echo "dev test browsers: macOS only — elsewhere \`test wasm\` drives the host's browsers" >&2; exit 2; }
@@ -199,7 +208,7 @@ case "$task" in
         leg KAMA_WASM
         mac_browser_guard
         if [ "$(uname -s)" = Darwin ] && xcrun simctl help >/dev/null 2>&1; then KAMA_IOS=1 ./run_tests.sh; fi ;;
-      *) echo "dev test: expected native|linux|san|tsan|msan|wasm|browsers|android|ios|msvc|all" >&2; exit 2 ;;
+      *) echo "dev test: expected native|linux|san|tsan|msan|frames|wasm|browsers|android|ios|msvc|all" >&2; exit 2 ;;
     esac ;;
 
   check)

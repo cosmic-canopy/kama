@@ -492,9 +492,17 @@ extern KAMA_ISOLATE_LOCAL kama_lock_state kama_locks;   /* defined in the entry 
 
 #if defined(KAMA_ONPANIC)
 #include <setjmp.h>
+// KR-502: a recovery runs the destructors of every frame it leaves. Each body a region reaches links one record onto
+// this thread's chain at entry and unlinks it at every exit: `entries` holds, for each owner the body declares, its
+// place while it is live and 0 before it is built and after it is dropped or moved, and `drop` (generated for that
+// body, a typed call per entry) drops every live one, newest first. The chain is kama's own, one C shape on every
+// target: the toolchain's unwinder runs no cleanup under native wasm EH, MSVC's C or bare metal.
+typedef struct kama_frame { struct kama_frame* prev; void** entries; void (*drop)(void**); } kama_frame;
+extern KAMA_ISOLATE_LOCAL kama_frame* kama_frame_top;   /* defined in the entry TU */
 // A recovery abandons every frame the region entered, and with them every access those frames began: `accesses` is
-// the list as the region found it, put back on the way out.
-typedef struct kama_recover { jmp_buf jb; struct kama_recover* prev; kama_access_state accesses; } kama_recover_t;
+// the list as the region found it, put back on the way out. `frames` is the chain as the region found it: the walk
+// stops there.
+typedef struct kama_recover { jmp_buf jb; struct kama_recover* prev; kama_access_state accesses; kama_frame* frames; } kama_recover_t;
 extern KAMA_ISOLATE_LOCAL kama_recover_t* kama_recover_top;   /* defined in the entry TU */
 // A panic while this thread holds a lock that may write its value is never recovered (KR-502 D6). The panic may have
 // left that value half-written, and the value is shared: every isolate holding a handle reads it once the window
@@ -512,6 +520,15 @@ static inline void kama_try_recover(void) {
 #endif
         return;
     }
+    // The frames the region entered drop what they own, innermost first, while their stack is still there (the longjmp
+    // comes after). Recovery is off meanwhile: a panic in one of these drops ends the process (KR-502 D10), as one in
+    // any destructor does.
+    kama_recover_top = 0;
+    for (kama_frame* f = kama_frame_top; f && f != r->frames; f = f->prev) {
+        kama_frame_top = f->prev;   // a frame whose drops have begun is never walked again
+        f->drop(f->entries);
+    }
+    kama_frame_top = r->frames;
     kama_recover_top = r->prev; longjmp(r->jb, 1);
 }
 #else
@@ -719,6 +736,31 @@ static inline KAMA_NORETURN void kama__fail(char* buf, size_t cap, size_t msg, s
 }
 #define KAMA__FAIL_BUF char buf[1024]; size_t p = 0; const size_t cap = sizeof buf - 1; \
                        kama_fail_puts(buf, &p, cap, "kama: ")
+#if defined(KAMA_ONPANIC)
+// KR-502's frame check (hosted only, where `abort` is declared) (`KAMA_CHECK_FRAMES=1` at build time): every body keeps a frame, none is linked, and each one's
+// entries are checked against the drops the program makes, so the corpus's normal paths prove the list a recovery walks.
+// A drop or move of an owner whose entry was never set would leak on a recovery; an entry still set at an exit would
+// be dropped a second time.
+static inline void kama__frame_fault(const char* body, unsigned i, const char* what) {
+    char buf[512]; size_t p = 0;
+    kama_fail_puts(buf, &p, sizeof buf, "kama: frame check: `");
+    kama_fail_puts(buf, &p, sizeof buf, body);
+    kama_fail_puts(buf, &p, sizeof buf, "` entry ");
+    kama_fail_putu(buf, &p, sizeof buf, i);
+    kama_fail_puts(buf, &p, sizeof buf, what);
+    kama_fail_puts(buf, &p, sizeof buf, "\n");
+    (void)kama_raw_write(2, buf, p);
+    abort();
+}
+static inline int kama__frame_moved(void** e, const char* body, unsigned i) {
+    if (!*e) kama__frame_fault(body, i, " was not set at a move (a missed set)");
+    *e = 0;
+    return 0;
+}
+static inline void kama__frame_exit(void** e, unsigned n, const char* body) {
+    for (unsigned i = 0; i < n; ++i) if (e[i]) kama__frame_fault(body, i, " is still set at an exit (a missed clear)");
+}
+#endif
 static inline KAMA_NORETURN void kama_bounds_fail(ptrdiff_t i, size_t len, const char* kama_f, int32_t kama_l) {
     KAMA__FAIL_BUF;
     kama_fail_puts(buf, &p, cap, "index ");                     kama_fail_puti(buf, &p, cap, (long long)i);

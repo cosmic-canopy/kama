@@ -350,6 +350,10 @@ static inline void kama__sched_parkClean(void) {
 #if defined(KAMA_ONPANIC)
     static const char rec[] = "fiber scheduler: a park inside an `@onPanic` region (the park rule missed it)";
     if (kama_recover_top) kama_panic(kama_string_lit(rec, sizeof rec - 1));
+    // A body a region reaches links its frame (KR-502), and it can park only if the region reaches the park, which the
+    // rule refuses: so no frame is linked here, and the chain needs no saving across a switch.
+    static const char frm[] = "fiber scheduler: a park while a frame a region reaches is linked (the park rule missed it)";
+    if (kama_frame_top) kama_panic(kama_string_lit(frm, sizeof frm - 1));
 #endif
 #endif
 }

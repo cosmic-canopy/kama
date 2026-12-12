@@ -2375,6 +2375,48 @@ private:
     void        emitDisarmEpilogue(const std::string& bodyC, int depth);
     std::set<std::string> disarmedBodies();                          // the guards the graph sets
     void        emitDisarmGuards(const std::set<std::string>& on);   // their definitions, at a unit's end
+    std::set<std::string> regionReach();                             // every body some region's call graph reaches
+    // KR-502 step 1: recovery runs the destructors of the frames it leaves. In a program that declares a region, each
+    // free function and method body records the owners it holds in one FRAME: `void* kama__fe[N]` (an entry per owner:
+    // its place while it is live, 0 before it is built and after it is dropped or moved) and `kama_frame kama__fr`, which
+    // links onto this thread's chain at entry when `kama__fg_<body>` is set and unlinks at every exit. `kama__fd_<body>`,
+    // generated after the body, drops each live entry newest first, through a typed call. The guard is the disarm
+    // guard's shape: tentative before the body, defined 1 at the unit's end for each body a region reaches
+    // (emitFrameGuards). N is known only once the body is written, so the body's text after its prologues is held in
+    // `text` and the frame's declaration is written ahead of it (closeFrame). A body with no owner writes nothing.
+    struct FrameState {
+        std::string body;                  // the C function the frame belongs to
+        std::vector<std::string> classes;  // entry i's class: its drop is `<class>__kama_dtor`
+        std::vector<std::pair<std::string, std::string>> pending;  // sets owed at the end of the statement (line, local)
+        std::ostringstream text;           // the body after its prologues
+        std::ostream* outer = nullptr;
+        FrameState* prev = nullptr;
+    };
+    FrameState*            _frame = nullptr;   // the frame of the body being written, or null (no region, a destructor, …)
+    FrameState*            _rootFrame = nullptr;   // handed by a free function to the root block that begins it
+    std::set<std::string>  _frameBodies;       // every body that took a tentative frame guard
+    bool        openFrame(const std::string& bodyC);   // before the body's signature: the tentative guard + drop fn decl
+    void        beginFrame(FrameState& fs, const std::string& bodyC);   // after its prologues: hold the rest
+    void        closeFrame(FrameState& fs, int depth);   // write the frame declaration, then the held text
+    void        emitFrameDrop(const FrameState& fs);      // after the body: `kama__fd_<body>`
+    void        emitFrameGuards(const std::set<std::string>& reach, const std::set<std::string>& disarmed);
+    int         addFrameEntry(const std::string& className);   // a new owner's entry index, or -1 (no frame / no drop)
+    void        setFrameEntryHoisted(int ix, const std::string& cVar);   // set right after its hoisted build line
+    void        setFrameEntryAfter(int ix, const std::string& place, const std::string& key);   // ...or at the statement's end
+    void        flushFrameSets(int depth, size_t from);
+    void        noteFrameFill(const std::string& cVar);
+    void        setFrameEntryNow(const std::string& cVar, int depth);
+    // A move markMoved recorded whose clear is still to be placed by the site that recorded it (KR-502).
+    struct MoveClear { std::string cVar; int line = 0; std::vector<int> ixs; };
+    std::vector<MoveClear> _moveClears;
+    std::string takeMoveClear(const std::string& cVar);
+    void        emitMoveClear(const std::string& cVar, int depth);
+    void        hoistMoveClear(const std::string& cVar);
+    std::string wrapMoveClear(const std::string& cVar, const std::string& val);
+    void        emitFrameClear(int ix, int depth, const char* what, const std::string& guard);
+    std::string frameClearText(int ix, const char* what, const std::string& guard);
+    void        adoptRootOwners(int depth);
+    static bool declaresTemp(const std::string& line, const std::string& t);
     void        recordDestructibleOwner(const std::string& cVar, const std::string& className);
     void        checkOnPanicRegions();
     std::function<std::string(const SharedAttributeList&)> _gateContradiction;   // see setGateContradiction
@@ -2654,9 +2696,11 @@ private:
                        // A consuming method's receiver and its fields (KR-261): `dropExpr` is the C place dropped
                        // (`&self->k_f`, `self`) in place of `&cVar`; a `trackOnly` entry is move-tracked and never
                        // dropped itself (`this` of a type dropped field by field).
-                       std::string dropExpr; bool trackOnly = false; };
+                       std::string dropExpr; bool trackOnly = false;
+                       int frameIx = -1; };   // its entry in the body's frame (KR-502), or -1
     struct Scope { std::vector<LiveLocal> locals; std::vector<std::string> declaredNames;
                    bool isLoopBoundary = false; bool isFunctionRoot = false;
+                   bool frameRoot = false;   // the root its body's frame unlinks at (KR-502), not an inner root a fill opens
                    // A loop body's `break` lands just past the C loop — unless a `match` arm's C `switch`
                    // sits between them, which would catch it. `switchDepth` is `_switchDepth` when
                    // the loop opened, so a deeper one at the `break` means a switch is in the way; the
@@ -4528,6 +4572,9 @@ private:
     void emitScopeCleanup(const Scope& s, int depth);          // reverse-order dtors for one scope
     void dropCondTemps(size_t preLoc, int depth);              // drop+unregister a condition's hoisted temps
     void dropStmtTemps(size_t preLoc, int depth);              // ...a plain statement's, at its end (KR-242)
+    void adoptFrameEntry(LiveLocal& lv);                       // a just-registered owner's frame entry (KR-502)
+    const LiveLocal* frameOwner(const std::string& cVar) const;   // the local holding cVar's frame entry, or null
+    const LiveLocal* findLive(const std::string& cVar) const;     // the live local cVar names, or null
     void emitUnwindToLoop(int depth);                          // break/continue: innermost..loop boundary
     int  innermostLoopIndex() const;                           // the enclosing loop body's scope, or -1 (none in this function)
     bool assignTargetLive(const std::string& key) const;      // the assignment's target still holds a value to drop

@@ -1039,7 +1039,29 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
 1. D6's check, with its fixtures: **shipped `0.9.1130`.**
 2. The frame for the owners the emitter already records, with the gate still in place: no behaviour changes, and a
    program with no region emits byte-identical C across the corpus. Proven before commit on probes built with the owner
-   walk switched off in a scratch build.
+   walk switched off in a scratch build. **Shipped `0.9.1138`.** As built, where it differs from the map above:
+   - The drop function is declared before the body's signature, beside the tentative guard (both `KAMA_UNUSED`), and
+     defined after the body. The call graph counts the frame's reference to it as an edge, so pruning keeps it.
+   - Each exit's unlink is a placeholder line, settled when the body is done: an early `return` comes before owners
+     declared after it, and a body with no owner writes no frame at all.
+   - A named owner is set at the end of the statement that declares it, and only the sets that statement owes: a
+     `return` inside a `match` arm of its initializer comes before the local exists. A `foreach` element is set right
+     after its binding, inside the pass. A temporary is set from its own hoisted run, never after the statement, whose
+     end drops it. A `slot` is set when filled: by an assignment, an `out` argument, a method on it or `addr(of:)`.
+   - A move's clear travels with the C that hands the value on: after the line at a statement site, after the hoisted
+     line that moves it, or inside the value as `(clear, value)` at an argument, a variant field or a consuming receiver,
+     so it runs on every test of a loop's condition and only on the path of an operand that runs sometimes.
+   - **`./dev test frames`** (`KAMA_CHECK_FRAMES=1`) builds every fixture with a frame in every body, none linked, and
+     checks each entry where the program drops or moves its owner and at every exit. A missed set would leak on a
+     recovery; a missed clear would drop twice. Every fixture passes under it, so the list a recovery walks is the list
+     the normal path keeps, on every fixture. It also names, at compile time, a move whose clear no site placed. Five
+     guards fail under it by design: it frames programs with no region, which a bare-metal or wasm32 build, or a check
+     that reads the C's text or a breakpoint's line, does not expect.
+   - Probes (`.scratch/kr502-step1/probes/owners.kama`, owner walk off): 13 shapes (a root local, two frames down, nested
+     blocks, a loop with `break` and `continue`, an early return, a `match` arm, a by-value parameter, a local given to
+     the callee that faults, recursion, nested regions, a local given away and assigned again, a `slot` filled by `out`,
+     a temporary built only when `&&`'s left side holds), and a second recovery on the same thread: `made == drops` in
+     every one, clean under ASan and UBSan.
 3. The four unseen owners and the `kama_seqargN` temps, with the in-flight call rule; KR-496's `Pair` goes green.
 4. std's constructors.
 5. D11's write rule takes the owner walk's place (D11d), with D11c (`recover: Optional::None`). The O3 container
