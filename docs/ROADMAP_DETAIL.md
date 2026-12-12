@@ -9317,46 +9317,66 @@ package by version too. To build against a local checkout, every program on the 
 it never imports, and carry its own `kama.local.json`. That is dozens of programs, and a game's manifest would then
 name the engine's internals and move with each of its major versions. Otherwise every change waits for a release.
 
-**What others do.** Read from each tool's reference documentation; check against source before ruling.
-- **Cargo `[patch]`** applies to the whole graph. It is read from the workspace root's manifest only, and a
-  dependency's `[patch]` is ignored. It can also be given in `.cargo/config.toml`, which Cargo finds by walking up
-  from the current directory, so a per-machine file at a workspace root patches every member. A patch that matches
-  nothing is a warning. Unlike kama, `Cargo.lock` records the patched source.
-- **Go `replace`** applies only in the main module's `go.mod` and reaches any module in the graph. `go.work` (Go 1.18)
-  takes `replace` for a whole workspace, and Go's documentation advises against committing it, which makes it a
-  per-machine workspace file. An unused `replace` is silent.
-- **npm `overrides`, pnpm `overrides` and Yarn `resolutions`** are read from the root `package.json` only, and reach
-  any depth.
+**What others do.** Read from source on 2026-12-12: Cargo master, Go master with `golang.org/x/mod`, and npm/cli `latest`.
+- **Cargo `[patch]`** applies to the whole graph. `PackageRegistry::query` consults the patches for every dependency
+  at any depth. They are read from the workspace root's manifest only (`root_patch`): a non-root member's `[patch]`
+  is ignored with a warning, a dependency's in silence, and `cargo publish` strips the table. `.cargo/config.toml`
+  takes `[patch]` too (stable, `config_patch`), merged over the manifest's. A patch that matches nothing is a warning
+  ("was not used in the crate graph"), and so is a patch whose version misses a dependent's range: it is dropped and
+  the registry's copy is built. `Cargo.lock` does record a patch. A used path patch is written with no location in it,
+  and an unused one goes under `[[patch.unused]]`, so a patch kept in config.toml still changes the lock.
+- **Go `replace`** is read from the main module's `go.mod` only (`ParseLax` ignores it in a dependency's), and applies
+  to any module in the graph (`resolveReplacement`). `go.work`, which Go advises against committing, takes `replace`
+  for a whole workspace and wins over a member's own. Two members replacing one module differently is an error. An
+  unused `replace` is silent.
+- **npm `overrides`** (and pnpm's `overrides`, Yarn's `resolutions`) are read from the root `package.json` only, and
+  a workspace reuses the root's. They pass down every edge, to any depth. An unused or ignored override is silent.
 
-**Recommended.** Make the override what packages.md already calls it, `[patch]`/`replace`: a root's override reaches
-its whole graph. Keep each of kama's existing rules: never locked, no new edges, the version must satisfy.
+None of them keeps a machine-local override out of the lock, so kama's rule (decision 4) is the strictest of the four.
 
-**Decisions:**
+**Decisions, ruled 2026-12-12, all as recommended:**
 1. **Reach.** An override in the root program's `kama.local.json` applies to that package wherever it sits in the
    graph, in `dependencies` or `dev-dependencies`. A dependency's own `kama.local.json` is never read, as today.
-   Recommended.
 2. **A name that is in no package's dependencies is refused**, as a misspelled one is today, with the message
    reworded from "not a dependency of this project" to "in no package of this program's dependency graph". Cargo
-   warns and Go is silent. But a misspelling in a file nobody commits would build the registry's copy without a word,
-   which is the confusion an override exists to remove. Recommended: refuse.
-3. **Versions.** When a release satisfies every requirement on the name, the override is a drop-in, as today. When
-   none does, the override stands in if its own `version` satisfies **every** requirement on the name in the graph
-   (today: the root's only), and the refusal names the dependent whose range it misses. Recommended.
+   warns, and Go and npm say nothing. But a misspelling in a file nobody commits would build the registry's copy
+   without a word, which is the confusion an override exists to remove. A name in the graph whose version misses is
+   decision 3's refusal, with its own message, so the two never blur.
+3. **Versions: every requirement, the drop-in and the stand-in alike.** An override's own `version` must satisfy
+   every range on the name in the graph. If it misses one, the install is refused, naming the dependent whose range it
+   misses. This changes what a drop-in does: until now a drop-in, an override for a name a release already satisfies,
+   was never checked, so an override at 2.0.0 replaced a `^1.0.0` dependency in silence. Cargo matches a patch against
+   every requirement too, and ignores one that misses. An override with no `version` is refused wherever a range
+   applies. An exact pin (a git `rev`, a `url`, a `path`) carries no range, so nothing is checked against it.
 4. **The lock** is never written with an override, as today: the acceptance test is that `app`'s `kama.lock` is
-   byte-identical with and without `kama.local.json`. Recommended.
+   byte-identical with and without `kama.local.json`.
 5. **No new edges.** An override changes where a package's code comes from, never who may import it: a program that
-   does not declare `@kama/gpu` still cannot `import` it. Recommended.
-6. **A workspace's overrides.** A `kama_workspace.local.json` beside `kama_workspace.json`, holding `overrides` only.
-   `kama pkg install kama_workspace.json` applies it to every member, and a member's own `kama.local.json` wins name
-   by name. A member installed on its own reads only its own file, since nothing in kama walks up to find a workspace.
-   This bends the stated invariant, "a project never reads its workspace file for anything that affects compilation".
-   The invariant is about the committed file, which keeps a member extractable. A machine-local override reaches no
-   lock, no CI run and no published package, so the sentence gains that exception. Prior art: `go.work`, and Cargo's
-   `.cargo/config.toml` at a workspace root. Recommended. The alternative is one `kama.local.json` per program.
+   does not declare `@kama/gpu` still cannot `import` it. A build already refuses such an import (`strictImports`).
+6. **A workspace's overrides.** A `kama_workspace.local.json` beside `kama_workspace.json`, holding `overrides` only,
+   its paths relative to itself. It applies to every project the workspace lists, whether that project is installed
+   through `kama_workspace.json` or on its own, and a member's own `kama.local.json` wins name by name. The brief first
+   said a member installed alone could not see it, "since nothing in kama walks up to find a workspace". That was
+   wrong: `kama pkg install` already finds the workspace that lists the project (`workspaceMembers`), to judge sibling
+   path dependencies, and the file is found the same way. Otherwise installing one member on its own would relink its
+   views to the registry's copies without a word. A project the workspace does not list is not reached, which is
+   kama's ownership rule everywhere else, so kyoten's test programs would be listed to take it. This bends the stated
+   invariant, "a project never reads its workspace file for anything that affects compilation". The invariant is
+   about the committed file, which keeps a member extractable. A machine-local override reaches no lock, no CI run and
+   no published package, so the sentence gains that exception. Prior art: `go.work`, and Cargo's `.cargo/config.toml`
+   at a workspace root.
+
+**Build map.** Everything is in `cmdInstall` (`kama.driver.cpp`), which install, update, add and remove share:
+- The override loop after the lock is written tests membership of the resolved graph, not `declares(deps)`.
+- `drain` records which view each name went into, and every range on it with its requestor.
+- The stand-in drops its `<root manifest>` test.
+- One check of the override's version against every recorded range serves the drop-in and the stand-in.
+- The workspace file is read through a `ManifestReader` mode with a closed key set, as `kama_workspace.json` is, and
+  its paths are made absolute against its own folder.
 
 **Done when:** `app` installs and runs the local copy with nothing added to its `kama.json`, and its `kama.lock` is the
-same as with no override. A check-packages case covers this, plus the refusals of decisions 2, 3 and 5. A workspace of
-two programs takes one `kama_workspace.local.json`. packages.md § Local overrides and § Composing projects say all of
+same as with no override. A check-packages case covers this, plus the refusals of decisions 2, 3 and 5, a drop-in whose
+version misses, and a transitive dev-dependency. A workspace of two programs takes one `kama_workspace.local.json`, a
+member's own file wins, and a member installed on its own gets the same views. packages.md § Local overrides and § Composing projects say all of
 this.
 
 **Size:** M. The install change is small (two tests in one loop). The workspace file, its doc and the guard cases are
