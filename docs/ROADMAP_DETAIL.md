@@ -9574,6 +9574,37 @@ Whoever the sender is, a nap that can outlive its dog is a defect of its own, an
 dog waits with no child at all (bash's `read -t` on a descriptor that never becomes ready), or the nap is taken down by
 something other than a trap that can run before `nap=$!`.
 
+**2026-12-12: the nap is gone** (`run_tests.sh` only). The dog now waits in a `read -t` that nothing answers, sets no
+TERM trap, and so has nothing to take down when the harness ends it. What the `read` waits on follows the job
+semaphore's split. Off Windows it is a fifo the dog opens read-write. Under msys2 it is the pipe of a `cat` coprocess
+the dog starts: a fifo there can hang its last closer forever when a holder died without closing (the hang `spawn`'s
+comment records), and a killed dog is such a holder. The `cat` needs no signal to end: its stdin closes with the dog.
+
+The watchdog, lifted out of `run_tests.sh` before and after, around `hostname` from eight workers:
+
+| | msys2 3.6.10, 400 cycles | Linux (WSL2, bash 5.3.9), 2,000 cycles |
+|---|---|---|
+| the old dog | 396 `sleep`s left alive | 83 left alive |
+| the new dog | none, and no `cat` | none |
+
+- **The race was not Windows'.** One fast fixture in 24 orphaned its nap on Linux too; a slower fork only made it
+  nearly every one on msys2.
+- **Same cost.** Both ran their cycles in the same wall time (5 s on msys2). The old dog forked a `sleep`; the new one
+  forks a `cat` on msys2 and nothing off it.
+- **The hang path holds.** A child that outlives a 3 s timeout is marked and killed by both, and the new dog's harness
+  returns 3 s sooner: the old dog's trap could run only after its `sleep 3` ended.
+- **Through the real harness on msys2:** a fixture that sleeps 60 s under `KAMA_FIXTURE_TIMEOUT=5` reads "HUNG — killed
+  after 5s", 154 other fixtures pass, and no `sleep` or `cat` is left.
+- **A dog that barks early would kill a healthy fixture,** so a `read` that returns before the timeout (a coprocess
+  that did not start) sleeps the rest out.
+
+Not measured here: bash 3.2, which macOS runs. It parses the file (`coproc cat` is a simple command to it, as in
+`spawn`'s setup) and takes the fifo arm; CI's macOS leg and the Mac are its proof. The pid collision is still unmeasured.
+
+**What this does not settle.** The sender of the TERM is still unknown, and no measurement ties it to an orphan. With
+the naps gone, the next capture's `ps -W` shows the step shell, the harness and the fixtures alone. The week of pushes
+with no trap line starts again from the push that carries this.
+
 <a id="s10-device-input"></a>
 
 ### Trusted input on an Android device run (KR-397)

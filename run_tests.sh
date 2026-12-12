@@ -427,7 +427,7 @@ device_run() {
 KAMA_FIXTURE_TIMEOUT="${KAMA_FIXTURE_TIMEOUT:-120}"   # seconds; 0 disables. Slowest real fixture: ~1.2s.
 # Every signal the watchdog sends goes through here (KR-485). CI's Windows legs set KAMA_KILL_LOG: twice their step's
 # own shell died of a SIGTERM partway through the suite, with no sender found, so each kill is written down, sender
-# and target, for the step's TERM trap to match against its own pid. $1 names what is killed (dog, nap, child); the rest
+# and target, for the step's TERM trap to match against its own pid. $1 names what is killed (dog, child); the rest
 # is kill's arguments, the target pid last, as the line ends. Builtins only (no fork per fixture), and reached only when
 # the variable is set, which keeps the bash-4 `%(…)T` and `$BASHPID` away from macOS's bash 3.2.
 watchdog_kill() {
@@ -435,20 +435,44 @@ watchdog_kill() {
     [ -n "${KAMA_KILL_LOG:-}" ] && printf '%(%T)T sender %s %s: kill %s\n' -1 "$BASHPID" "$what" "$*" >>"$KAMA_KILL_LOG"
     kill "$@"
 }
+# The dog's wait: up to $KAMA_FIXTURE_TIMEOUT seconds in a `read` that nothing answers, so the harness's TERM ends the
+# dog where it stands and leaves nothing behind (KR-485). The dog used to nap in a `sleep`, its own child, taken down
+# by a TERM trap that read the nap's pid from `nap=$!`. A fixture faster than a fork ends before that assignment runs:
+# bash runs the trap between `sleep … &` and `nap=$!`, the pid is still empty, and the sleep lives on, orphaned, for the
+# whole timeout. Measured on msys2, 28 of 300 dogs killed at once left their sleep behind, and CI's Windows legs showed
+# 50 to 63 of them alive at any moment. A wait with no child cannot lose one.
+#
+# What the `read` waits on is the semaphore's choice again (see `spawn`). Off Windows it is a fifo the dog opens
+# read-write, so it holds its own writer and never sees EOF. Under msys2 a fifo's close can wait forever on a holder
+# that died without closing, which a killed dog is, so there the dog reads the pipe of a `cat` coprocess of its own:
+# a child, but one whose life needs no signal, since its stdin closes when the dog dies and `cat` ends on that EOF
+# (300 dogs killed at once left none). `coproc cat`, the simple form, for bash 3.2 to parse and never run.
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) WATCHDOG_FIFO= ;;
+    *) WATCHDOG_FIFO="$TMP/watchdog.fifo"; mkfifo "$WATCHDOG_FIFO" ;;
+esac
+watchdog_wait() {
+    local t0=$SECONDS _none
+    if [ -n "$WATCHDOG_FIFO" ]; then
+        exec 7<>"$WATCHDOG_FIFO"
+        read -r -t "$KAMA_FIXTURE_TIMEOUT" -u 7 _none
+    else
+        coproc cat 2>/dev/null
+        read -r -t "$KAMA_FIXTURE_TIMEOUT" -u "${COPROC[0]}" _none
+    fi
+    # A `read` that came back early waited on nothing (the coprocess did not start, or was killed): sleep the rest
+    # out, since a dog that barks early kills a fixture that is not hung.
+    [ $((SECONDS - t0)) -ge "$KAMA_FIXTURE_TIMEOUT" ] || sleep $((KAMA_FIXTURE_TIMEOUT - (SECONDS - t0)))
+}
 watchdog_run() {
     local mark="$1"; shift
     if [ "$KAMA_FIXTURE_TIMEOUT" = 0 ]; then "$@"; return $?; fi
     "$@" &
     local child=$!
-    # The sleep is the subshell's child, and killing the subshell does not reach it: left alone it outlived
-    # every fixture by up to $KAMA_FIXTURE_TIMEOUT seconds, orphaned and holding the harness's stdout, so
-    # `./dev fixture X | tail` waited two minutes after the fixture had passed. The trap takes it down too.
-    # `nap` is set before the trap: the harness sends TERM the moment a fast fixture ends, which can land before
-    # `nap=$!` runs, and under `set -u` the trap's own "nap: unbound variable" went to the fixture's stderr file,
-    # where it read as a sanitizer report (`generic_site_contract_vtable` failed the san leg on it, 2026-11-16).
-    ( nap=; trap '[ -n "$nap" ] && watchdog_kill nap "$nap" 2>/dev/null; exit 0' TERM
-      sleep "$KAMA_FIXTURE_TIMEOUT" & nap=$!
-      wait "$nap"
+    # The dog sets no trap: a TERM ends it inside `watchdog_wait`, and it has nothing to take down with it. It writes
+    # nothing to stderr either, which is the fixture's stderr file, where a stray line reads as a sanitizer report
+    # (`generic_site_contract_vtable` failed the san leg on a trap's "nap: unbound variable", 2026-11-16).
+    ( watchdog_wait
       kill -0 "$child" 2>/dev/null || exit 0          # finished in time — nothing to do
       : >"$mark"
       # Native-level evidence FIRST, while the process is still alive and before any signal. It is the
