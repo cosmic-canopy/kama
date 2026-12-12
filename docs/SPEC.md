@@ -1441,6 +1441,10 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   recovered like any fault. It may leave the container logically wrong (a key not put, or put but not found) and may <!-- test: onpanic_order_user_panic -->
   leak, but every element it reports is there, once, and it grows and drops whole. Recovery runs no destructor or guard,
   so each container is written to be safe at the call itself, a stricter bar than Rust's "minimal exception safety".
+- **A panic while this thread holds a lock that may write its value is not recovered**, wherever the region stands: <!-- test: trap/onpanic_lock_window -->
+  the value is shared by every handle, so a recovery would leave it half-written for the next window (*`Locked`*). The
+  line `kama: not recovered: this thread holds a lock …` follows the panic's own, and the process ends. A shared window <!-- test: onpanic_shared_window -->
+  cannot write its value and does not stop a recovery, as Rust poisons an `RwLock` only in write mode.
 - **The process-level panic hook does not run** for a recovered panic: the region's declared recovery *is*
   the handling, and `setPanicHandler`'s hook keeps its contract of running only when the process is about
   to terminate. <!-- test: onpanic_handler_not_run -->
@@ -9064,6 +9068,9 @@ fn void hit(Locked<Map<string, int64>> cache, string path) {   // each isolate i
 - **The window's rules give Rust's `MutexGuard` guarantee, with no lifetimes.** The alias cannot be stored, returned <!-- xfail: borrow_closing_chain_return_place -->
   or put in a collection, and the guard is a view that closes its window (*The window*), so nothing reaches the
   value once the lock is released. There is no poisoning: a panic aborts, so no window is left half-done for another.
+  An `@onPanic` region does not change that: a panic while this thread holds a lock that may write its value (an <!-- test: trap/onpanic_lock_window -->
+  exclusive window, alone or in a group) is not recovered, since the value it may have half-written is every handle's,
+  and no boundary short of the process discards it. A shared window cannot write, so a region inside one recovers. <!-- test: onpanic_shared_window -->
 - **A handle is two pointers**, the cell and the value inside it, `Sendable` and `Copyable(bare: give)`: `copy cache` <!-- test: locked_isolates, locked_cache -->
   is a second handle to the same value, which is what each isolate is handed, and the last handle to go drops it.
   The value must be `Sendable` too, as Rust's `Mutex<T>: Sync` needs `T: Send`: a non-atomic `Shared` inside it <!-- xfail: locked_payload_not_sendable -->

@@ -210,6 +210,7 @@ static inline void kama_lockgroup_end(kama_lockgroup* g, int line) {
         if (g->shared[i]) kama__locked_rw(KAMA__LOCK_AT(c), 1, 1);
         else if (c->rw)   kama__locked_rw(KAMA__LOCK_AT(c), 1, 0);
         else              kama__locked_x(KAMA__LOCK_AT(c), 1);
+        if (!g->shared[i]) ++kama_locks.exclusive;
     }
     kama_locks.held += g->n;
 }
@@ -219,7 +220,7 @@ static inline void kama_locked_acquire(void* cell) {
     if (kama__lockgroup_record(cell, 0)) return;
     kama__locked_enter();
     if (c->rw) kama__locked_rw(KAMA__LOCK_AT(c), 1, 0); else kama__locked_x(KAMA__LOCK_AT(c), 1);
-    ++kama_locks.held;
+    ++kama_locks.held; ++kama_locks.exclusive;
 }
 
 static inline void kama_locked_acquire_shared(void* cell) {
@@ -231,7 +232,7 @@ static inline void kama_locked_acquire_shared(void* cell) {
 
 static inline void kama_locked_unlock(void* cell) {
     kama__locked* c = (kama__locked*)cell;
-    --kama_locks.held;
+    --kama_locks.held; --kama_locks.exclusive;
     if (c->rw) kama__locked_rw(KAMA__LOCK_AT(c), 0, 0); else kama__locked_x(KAMA__LOCK_AT(c), 0);
 }
 

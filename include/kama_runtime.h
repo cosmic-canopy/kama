@@ -485,8 +485,9 @@ typedef struct kama_access_state { kama_access* head; const char* lo; const char
 extern KAMA_ISOLATE_LOCAL kama_access_state kama_accesses;   /* defined in the entry TU */
 // The locks this thread holds (KR-226, kama_locked.h). A lock window takes no other lock — the compiler's walk proves it
 // for every call it can read — so an acquire while one is held came through C calling back into kama, and traps.
+// `exclusive` counts the holds that may write their value: a panic while one is open is never recovered (KR-502 D6).
 struct kama_lockgroup;
-typedef struct kama_lock_state { int32_t held; struct kama_lockgroup* group; } kama_lock_state;
+typedef struct kama_lock_state { int32_t held; struct kama_lockgroup* group; int32_t exclusive; } kama_lock_state;
 extern KAMA_ISOLATE_LOCAL kama_lock_state kama_locks;   /* defined in the entry TU */
 
 #if defined(KAMA_ONPANIC)
@@ -495,9 +496,23 @@ extern KAMA_ISOLATE_LOCAL kama_lock_state kama_locks;   /* defined in the entry 
 // the list as the region found it, put back on the way out.
 typedef struct kama_recover { jmp_buf jb; struct kama_recover* prev; kama_access_state accesses; } kama_recover_t;
 extern KAMA_ISOLATE_LOCAL kama_recover_t* kama_recover_top;   /* defined in the entry TU */
+// A panic while this thread holds a lock that may write its value is never recovered (KR-502 D6). The panic may have
+// left that value half-written, and the value is shared: every isolate holding a handle reads it once the window
+// closes, so no boundary short of the process discards it. Through 0.9.1129 a region called inside a window recovered
+// there, the window closed normally, and another isolate read the half-written value. A shared window cannot write,
+// so it does not count, as Rust poisons an RwLock only in write mode.
 static inline void kama_try_recover(void) {
     kama_recover_t* r = kama_recover_top;
-    if (r) { kama_recover_top = r->prev; longjmp(r->jb, 1); }
+    if (!r) return;
+    if (kama_locks.exclusive > 0) {
+#if !defined(KAMA_TARGET_EMBEDDED)
+        static const char note[] = "kama: not recovered: this thread holds a lock whose value the panic may have left "
+                                   "half-written\n";
+        (void)kama_raw_write(2, note, sizeof note - 1);
+#endif
+        return;
+    }
+    kama_recover_top = r->prev; longjmp(r->jb, 1);
 }
 #else
 static inline void kama_try_recover(void) { }

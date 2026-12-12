@@ -1,0 +1,17 @@
+// KR-502 D6: a panic while this thread holds a lock that may write its value is never recovered — the process ends, as
+// it does with no region. Here a region is called INSIDE a `Locked` window: it writes half of the pair, then faults.
+// Through 0.9.1129 the region recovered there, the window closed normally, and every handle then read `a=1 b=0`: a
+// half-written value shared by every isolate holding a handle, which no boundary short of the process can discard. A
+// shared window cannot write its value, so a region inside one still recovers (tests/onpanic_shared_window).
+import { std::concurrent::Locked };
+type value Pair implements Sendable { public int32 a; public int32 b; public ctor zero() { this.a = 0; this.b = 0; } }
+static int32 recovered = 0;
+@noheap @onPanic
+fn void step(ref Pair p, int32 z) { recovered = recovered + 1; p.a = p.a + 1; int32 x = 10 / z; p.b = p.b + 1; recovered = 0; }
+fn uint8 main() {
+    Locked<Pair> c = Locked.make(value: Pair.zero());
+    borrow c.lock().value() as m { step(p: ref m, z: 0); }   // ends the process at the fault
+    int32 torn = 0;
+    borrow c.lock().value() as m { torn = m.a - m.b; }       // 1 through 0.9.1129
+    return cast<uint8>(40 + recovered + torn);
+}

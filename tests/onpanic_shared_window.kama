@@ -1,0 +1,24 @@
+// KR-502 D6: only a lock that may write its value stops a recovery (tests/trap/onpanic_lock_window). A region called
+// inside a SHARED window still recovers: that window's value is read-only, so the panic cannot have half-written it
+// (Rust poisons an `RwLock` only in write mode). And once an exclusive window closes, a region recovers again: the
+// count of open exclusive holds comes back to zero on every path out, a lock group's included. Returns 42.
+import { std::concurrent::Locked, std::concurrent::ReadWriteLocked };
+type value Pair implements Sendable { public int32 a; public int32 b; public ctor make(int32 a, int32 b) { this.a = a; this.b = b; } }
+@noheap @onPanic(recover: -1)
+fn int32 ratio(const ref Pair p) { return p.a / p.b; }
+fn int32 peek(const ref ReadWriteLocked<Pair> r) {
+    borrow r.lockShared().value() as v { return ratio(p: v); }
+}
+fn uint8 main() {
+    ReadWriteLocked<Pair> r = ReadWriteLocked.make(value: Pair.make(a: 10, b: 0));
+    int32 t = peek(r: r);                                            // b = 0 faults in a shared window: -1
+    Locked<Pair> c = Locked.make(value: Pair.make(a: 6, b: 2));
+    borrow c.lock().value() as m { m.b = 0; }                        // an exclusive window, closed
+    Pair z = Pair.make(a: 1, b: 0);
+    t = t + ratio(p: z);                                             // recovered again: -2
+    borrow c.lock().value() as m, r.lock().value() as w { w.b = 5; m.b = 3; }   // a group: both exclusive, both closed
+    t = t + ratio(p: z);                                             // -3
+    t = t + peek(r: r);                                              // 10 / 5 = 2: -1
+    borrow c.lock().value() as m { t = t + m.a / m.b; }              // 6 / 3 = 2: 1
+    return cast<uint8>(41 + t);
+}
