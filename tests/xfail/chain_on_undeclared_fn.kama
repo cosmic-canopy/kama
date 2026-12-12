@@ -1,0 +1,3 @@
+// A call chained on a call to a function nothing declares names that function (KR-516). Through 0.9.1132 this said
+// "cannot resolve the receiver of `isNone` — its type is not known here" and never named `nofn`.
+fn uint8 main() { bool b = nofn().isNone(); return 0; }

@@ -52746,12 +52746,22 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             unsupported(("`" + rk + "` has no method `" + method + "` — no contract that declares it is "
                          "implemented for `" + rk + "` (an interpolation hole needs `Formattable`, a `Map` key "
                          "needs `Hashable`, `sort` needs `Comparable`)").c_str(), call, rk);
-        else
+        else {
+            // A receiver that is not a name (`q.abs().abs()`, `nofn().isNone()`, `d.nope().f.isNone()`) may have no
+            // type because something inside it is refused, and that refusal is the cause. Emit it, and speak only if
+            // it said nothing. Through 0.9.1132 only this call was refused, so `abs`, `nofn` and `nope` went unnamed
+            // (KR-516). rustc and clang report the inner refusal alone too.
+            if (who.empty()) {
+                const long said = _diagAttempts;
+                emitExpression(receiver);
+                if (_diagAttempts != said) return "0";
+            }
             unsupported((who.empty()
                          ? ("cannot resolve the receiver of `" + method + "` — its type is not known here")
                          : ("cannot resolve `" + who + "`, the receiver of `" + method + "` — no local, "
                             "parameter, module `static`/`comptime` or type of that name is in reach here")).c_str(),
                         call, who);
+        }
         return "0";
     }
     // The other side of that tally: a receiver the probe DID resolve, so this call site is fully checked.

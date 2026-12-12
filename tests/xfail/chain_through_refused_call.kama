@@ -1,0 +1,5 @@
+// A call made through a field of a refused call names the refused call (KR-516): the receiver `d.nope().f` has no
+// type because `nope` does not exist. Through 0.9.1132 this said "cannot resolve the receiver of `isNone` — its type
+// is not known here".
+type enum Dir { North, South; }
+fn uint8 main() { Dir d = Dir::North; bool b = d.nope().f.isNone(); return 0; }

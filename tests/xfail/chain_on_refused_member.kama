@@ -1,0 +1,4 @@
+// A call chained on a call to a member the type does not have names that member (KR-516). Through 0.9.1132 this said
+// "cannot resolve the receiver of `isNone` — its type is not known here" and never named `nope`.
+type enum Dir { North, South; }
+fn uint8 main() { Dir d = Dir::North; bool b = d.nope().isNone(); return 0; }

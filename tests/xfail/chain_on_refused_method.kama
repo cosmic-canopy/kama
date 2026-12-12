@@ -1,0 +1,5 @@
+// A call chained on a call that is itself refused names the refused one (KR-516). Through 0.9.1132 only the outer
+// call was refused, "cannot resolve the receiver of `abs` — its type is not known here", and the cause, an `int32`
+// with no `abs`, went unsaid. The parentheses give the outer call a position of its own, so DIAGNOSTIC_LINES shows
+// that it now says nothing.
+fn uint8 main() { int32 q = 3; int32 r = (q.abs()).abs(); return 0; }

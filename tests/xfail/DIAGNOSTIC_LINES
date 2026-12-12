@@ -237,6 +237,10 @@ cchar_elem_read	cchar_elem_read.kama:2:99
 cchar_field	cchar_field.kama:2:0
 cchar_generic_arg	cchar_generic_arg.kama:3:18
 cchar_turbofish	cchar_turbofish.kama:3:28
+chain_on_refused_member	chain_on_refused_member.kama:4:47
+chain_on_refused_method	chain_on_refused_method.kama:5:42
+chain_on_undeclared_fn	chain_on_undeclared_fn.kama:3:27
+chain_through_refused_call	chain_through_refused_call.kama:5:47
 channel_send_shared	channel_send_shared.kama:12:0
 channel_send_shared_collection	channel_send_shared_collection.kama:17:0
 channel_send_shared_variant	channel_send_shared_variant.kama:17:0

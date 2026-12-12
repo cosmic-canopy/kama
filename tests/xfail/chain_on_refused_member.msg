@@ -1,0 +1,1 @@
+`Dir` has no method `nope`

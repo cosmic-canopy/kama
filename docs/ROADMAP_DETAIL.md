@@ -1301,32 +1301,6 @@ the destination is a type parameter another argument has already bound. Rust inf
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
 
-<a id="s2-chained-refused-call"></a>
-
-### A call chained on a call that is itself refused reports the wrong one (KR-516)
-
-Found 2026-12-12 while probing which calls give their result a type (`0.9.1131`'s fix). Measured on `0.9.1131`, each line its own `kama check`:
-
-```kama
-int32 r = q.abs();                 // "unknown method `abs` on `int32`": the cause, by name
-int32 r = q.abs().abs();           // "cannot resolve the receiver of `abs` — its type is not known here"
-d.nope().isNone();                 // an enum local: the same sentence about `isNone`, and `nope` is never named
-s.nope().isNone();                 // a `string`: the same
-nofn().isNone();                   // a free function that is not declared: the same
-```
-
-The outer call has no receiver type because the inner call is refused, and only the outer refusal is printed. The
-reader is sent to look for a type that "is not known here" when a member or a function does not exist. emitMethodCall
-already reports the cause for two shapes ahead of that sentence: a field the receiver's type does not have
-(`rejectMissingField`, walked inward along the chain) and a view accessor the program does not have (`missingViewCause`).
-
-**Lead, not built.** Where the fallback sentence is chosen, a receiver that is itself a call can be emitted first, so
-that its own refusal is the one printed, and the outer sentence kept only when the inner call raised none. What to
-check before building: the as-written probe of a template defers a refusal, so the count of diagnostics has to be read
-the way `_diagAttempts` reads it. rustc and clang both report the inner unknown member and say nothing of the outer call.
-
-**Size:** S?. A defect: the message names the wrong call.
-
 <a id="s2-probe-inner-calls"></a>
 
 ### The as-written probe solves a generic call inside a generic body (KR-286)
