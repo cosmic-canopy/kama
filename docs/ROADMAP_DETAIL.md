@@ -805,6 +805,10 @@ or moves it today. Recovery walks the chain to the boundary's mark, running each
   the `Map` record does, since the chain covers what the emitter owns, not what unsafe code holds in a raw pointer.
 - **D10. Never recovered:** a stack overflow, a fault inside the panic hook, a panic while a destructor runs. The
   process-level hook still does not run for a recovered panic.
+- **D11. A region writes only what it owns** (ruled 2026-12-12, under *Probes run 2026-12-12*): writable state enters
+  a region's root by ownership (in by value, out by the return) or through an `UnsafePtr` in `unsafe` code; a writable
+  `ref`, a writable view, a written receiver, a `Shared` or `Weak` handle and a non-atomic static written anywhere the
+  region reaches are refused, and a recovery drops what the region owned. `recover:` takes `Optional::None` (D11c).
 
 **GOALS audit.**
 - #3 (deterministic lifetimes): destructors run on the recovered path too.
@@ -1032,15 +1036,20 @@ partial state is a whole owner (built into a local and moved into `this`), or re
 the access list), and the `@noheap` requirement. The park walk, the job refusals, O1, O2 and O3 stay.
 
 *Commits, each with its own gate:*
-1. D6's interim check, with its fixture (the hole above).
-2. The chain for the owners the emitter already records, with the gate still in place: no behaviour changes, and a
-   program with no region emits byte-identical C across the corpus.
-3. The four unseen owners; KR-496's `Pair` goes green.
+1. D6's check, with its fixtures: **shipped `0.9.1127`.**
+2. The frame for the owners the emitter already records, with the gate still in place: no behaviour changes, and a
+   program with no region emits byte-identical C across the corpus. Proven before commit on probes built with the owner
+   walk switched off in a scratch build.
+3. The four unseen owners and the `kama_seqargN` temps, with the in-flight call rule; KR-496's `Pair` goes green.
 4. std's constructors.
-5. The gate retires. Five owner xfails and `onpanic_not_noheap` become fixtures that count `made == drops` after
-   recovery, and SPEC's *Recoverable regions* is rewritten. The independent review comes before this commit.
+5. D11's write rule takes the owner walk's place (D11d), with D11c (`recover: Optional::None`). The O3 container
+   fixtures and KR-496's move their state behind a pointer or take it by value, and the region from D11's problem
+   becomes an xfail.
+6. The owner walk and the `@noheap` requirement retire. Five owner xfails and `onpanic_not_noheap` become fixtures
+   that count `made == drops` after recovery, and SPEC's *Recoverable regions* is rewritten. The independent review
+   comes before this commit, and it covers 5 and 6 together.
 
-**D11 (briefed 2026-12-12, awaiting ruling): a recovery leaves nothing half-written that outlives its boundary.** It
+**D11 (briefed and ruled 2026-12-12, user: B, with D11a–D11d as briefed): a recovery leaves nothing half-written that outlives its boundary.** It
 was opened by the maintainer's goal behind the D5/D6 ruling, "I definitely want to prevent corrupt and incorrect data".
 
 *The problem.* D6 closes the route through a lock, but a region needs no lock to tear data. A region that writes half
@@ -1077,7 +1086,7 @@ under D6). A region does not: the code after it runs on whatever the region wrot
 
 *The options:*
 - **A. Keep today's rule.** A region may leave what it wrote half-done (O3), and the docs say so. The goal is not met.
-- **B (recommended). A region writes only what it owns.**
+- **B (ruled). A region writes only what it owns.**
   - Writable state enters a region's root by ownership (a value moved or copied in, its result handed back) or through
     an `UnsafePtr`, where `unsafe` is the program vouching for it, as `AssertUnwindSafe` does in Rust.
   - Refused at compile time:
@@ -1137,7 +1146,7 @@ dead in practice.
 - It matches O2, D4, D6 and SPEC's own advice. It makes Rust's advisory into a rule, as kama already makes a discarded
   `Result` an error.
 
-**Next:** step 1, with D11 folded in once it is ruled.
+**Next:** step 1, the frame design below, with D11's write rule taking the owner walk's place in the gate (D11d).
 
 <a id="s2"></a>
 
