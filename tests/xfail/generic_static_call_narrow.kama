@@ -1,0 +1,5 @@
+// A call through a generic instance's static has its declared type, so its result narrows only by `cast` (KR-515).
+// Through 0.9.1130 nothing typed this call, the conversion rule never saw it, and the program built and returned 300
+// as 44. The same call through a plain type's static was always refused.
+type value Box<T> { public T v; public ctor of(T v) { this.v = v; } public static fn int32 pick() { return 300; } }
+fn uint8 main() { return Box::<int32>::pick(); }

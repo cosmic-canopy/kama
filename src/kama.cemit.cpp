@@ -49141,14 +49141,59 @@ std::string CEmitter::lvalueCType(SharedExpression e)
 // Extracted from exprClass so the enum path can reuse it: exprClass keeps only what `isClass` accepts,
 // which silently dropped plain enums (they live in `_enums`, not `_classes`) and is why a call could not
 // be a `match` subject unless its enum happened to carry a payload. One resolver, two filters.
+// What `C::<X>.member(…)` or `C::<X>::member(…)` returns: the conformance member's declared type, `This` its implementer
+// (KR-370). A constructor declares none and yields the implementer.
+std::string CEmitter::conformanceReturnType(const std::string& implTy, const std::string& contract, const std::string& member)
+{
+    ClassInfo* h = _classes.count(implTy) ? &_classes[implTy] : implTargetInfo(implTy);
+    if (!h) return "";
+    auto it = h->methods.find(conformanceKey(contract, member));
+    if (it == h->methods.end()) return "";
+    if (!it->second.returnType) return _classes.count(implTy) ? implTy : std::string();
+    if (_classes.count(implTy)) return cTypeInInstance(implTy, it->second.returnType);
+    ScopedStr _ts(_thisType, h->name);
+    return cType(it->second.returnType);
+}
+
+// The class a method call's receiver names: the one rule emitMethodCall dispatches on and callReturnTypeRaw types the
+// call by. They were two. The typing half read `receiverClass` alone, so a call the emitter made correctly had no type
+// as an operand: `Dir::South.pick().isNone()` was "cannot resolve the receiver of `isNone`" and `match
+// (Dir::North.pick())` "the subject's type could not be resolved", while each compiled once its result was stored
+// (through 0.9.1130).
+std::string CEmitter::callReceiverClass(SharedExpression receiver)
+{
+    // `p[0].m()` on a LOCAL raw `UnsafePtr<T>`: `exprClass` deliberately does not type a local raw element
+    // (a store through one — `nd[i] = od[i]` in the collections — must stay a bitwise relocate, and
+    // exprClass feeds the store path; widening it was measured to break 45 fixtures). A CALL is not a
+    // store: the receiver is borrowed in place, `&(p[0])`, exactly as a FIELD element (`this.buf[i].m()`,
+    // which ptrElemType has always typed) is. So the RECEIVER alone is typed here, for the one site that
+    // builds a receiver pointer, and every store keeps its plain-C semantics. Until 0.9.228 this was
+    // refused as "untyped to ownership" with the borrow/own spellings.
+    std::string cls = receiverClass(receiver);   // exprClass first
+    // An enum VALUE written in place — `Color::Green.n()` — is not a class expression either, so the call
+    // read `Green` as an unknown name, while `Shape::Circle(r: 1).n()` (a call, typed by its return) and
+    // `Color c = Color::Green; c.n()` both worked. The rule is enumOperandClass's: `typeOfExpr` answers for
+    // an enum value in every spelling, and only an enum's class is taken from it.
+    if (cls.empty()) {
+        const std::string t = typeOfExpr(receiver);
+        auto it = _classes.find(t);
+        if (it != _classes.end() && (it->second.isVariant || it->second.isScalarEnum())) cls = t;
+    }
+    // A `string` receiver that `exprClass` can't name — a bare literal (`"x".trim()`) or a `+` chain
+    // (`(a + b).length()`) — still classes as the `string` primitive. Localizes string knowledge to
+    // `exprIsString`; the rvalue is made addressable by the emitter (addrOfOperand), like `.concat()` composes.
+    if (cls.empty() && exprIsString(receiver)) cls = "kama_string";
+    return cls;
+}
+
 std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
 {
     // Method call `recv.method(args)` — call->expression is a MemberAccessNode.
     if (auto* ma = inv->expression ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr) {
         std::string method = (ma->identifier && ma->identifier->value) ? *ma->identifier->value : "";
-        // receiverClass: a call on a raw element (`w[0].ending()`) has a return type too — a `match` subject reads
+        // callReceiverClass: a call on a raw element (`w[0].ending()`) has a return type too — a `match` subject reads
         // it here (KR-138). The result is a fresh value, not the element, so no raw store is typed by this.
-        std::string cls = receiverClass(ma->expression);
+        std::string cls = callReceiverClass(ma->expression);
         if (isSmartPtrClass(cls)) {   // an intrinsic (tryUpgrade/valid/…) — returnType is on the smart-ptr
             auto mit = _classes[cls].methods.find(method);
             if (mit != _classes[cls].methods.end() && mit->second.returnType) {
@@ -49236,16 +49281,8 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         // `Parseable::<int32>.parse(text: t)` (KR-370): the conformance member's declared return, `This` the implementer.
         {
             std::string cfTy, cfC;
-            if (contractFirstHead(ma, cfTy, cfC, nullptr)) {
-                if (cfC.empty()) return "";
-                ClassInfo* h = _classes.count(cfTy) ? &_classes[cfTy] : implTargetInfo(cfTy);
-                auto it = h ? h->methods.find(conformanceKey(cfC, method)) : std::map<std::string, MethodInfo>::iterator();
-                if (!h || it == h->methods.end()) return "";
-                if (!it->second.returnType) return _classes.count(cfTy) ? cfTy : std::string();
-                if (_classes.count(cfTy)) return cTypeInInstance(cfTy, it->second.returnType);
-                ScopedStr _ts(_thisType, h->name);
-                return cType(it->second.returnType);
-            }
+            if (contractFirstHead(ma, cfTy, cfC, nullptr))
+                return cfC.empty() ? std::string() : conformanceReturnType(cfTy, cfC, method);
         }
         std::string dotTy;
         if (isTypeReceiver(ma, dotTy)) {
@@ -49312,13 +49349,25 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         if (ClassInfo* vt = resolveVariantType(cls))
             for (auto& v : vt->variants)
                 if (v.name == *inv->identifier->value) return vt->name;
+        // The qualifier's turbofish names what the emitter calls, and this arm never read it: `Box::<int32>::probe(…)`
+        // and `Codec::<int32>::width(…)` had no type as a receiver or a `match` subject (through 0.9.1130). Read in the
+        // emitter's order: an adapter's static named contract first (KR-370), then a generic type's instance.
+        const SharedIdentifierList qArgs = inv->identifier->qualifierGenericArgs;
+        if (!_typeSubst.count(*inv->identifier->qualifier->back())) {
+            std::string cfTy, cfC;
+            if (contractFirstCore(cls, qArgs, *inv->identifier->value, true, cfTy, cfC, nullptr))
+                return cfC.empty() ? std::string() : conformanceReturnType(cfTy, cfC, *inv->identifier->value);
+        }
+        const std::string head = cls;   // a type's `comptime fn` is its template's
+        if (qArgs && !qArgs->empty() && !_classes.count(cls) && _genericTypeParams.count(cls))
+            cls = genericTypeMangle(cls, qArgs);
         if (_classes.count(cls)) {
             ClassInfo* owner = nullptr;
             MethodInfo* mi = findMethod(&_classes[cls], *inv->identifier->value, &owner);
             if (mi && mi->returnType) return cTypeInInstance(owner ? owner->name : cls, mi->returnType);
         }
         // A type's `comptime fn` — its declared return type, read where it was declared (KR-102).
-        auto cm = _comptimeMethods.find(cls + "::" + *inv->identifier->value);
+        auto cm = _comptimeMethods.find(head + "::" + *inv->identifier->value);
         if (cm != _comptimeMethods.end() && cm->second.node) {
             NsCtx saved = _nsCtx; _nsCtx = cm->second.ctx;
             ScopedStr _ts(_thisType, cls);
@@ -52250,28 +52299,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                         "method: …);`) and hand that on with `give`", call);
             return "0";
         }
-    std::string cls = exprClass(receiver);
-    // `p[0].m()` on a LOCAL raw `UnsafePtr<T>`: `exprClass` deliberately does not type a local raw element
-    // (a store through one — `nd[i] = od[i]` in the collections — must stay a bitwise relocate, and
-    // exprClass feeds the store path; widening it was measured to break 45 fixtures). A CALL is not a
-    // store: the receiver is borrowed in place, `&(p[0])`, exactly as a FIELD element (`this.buf[i].m()`,
-    // which ptrElemType has always typed) is. So the RECEIVER alone is typed here, at the one site that
-    // builds a receiver pointer, and every store keeps its plain-C semantics. Until 0.9.228 this was
-    // refused as "untyped to ownership" with the borrow/own spellings.
-    if (cls.empty()) cls = receiverClass(receiver);
-    // An enum VALUE written in place — `Color::Green.n()` — is not a class expression either, so the call
-    // read `Green` as an unknown name, while `Shape::Circle(r: 1).n()` (a call, typed by its return) and
-    // `Color c = Color::Green; c.n()` both worked. The rule is enumOperandClass's: `typeOfExpr` answers for
-    // an enum value in every spelling, and only an enum's class is taken from it.
-    if (cls.empty()) {
-        const std::string t = typeOfExpr(receiver);
-        auto it = _classes.find(t);
-        if (it != _classes.end() && (it->second.isVariant || it->second.isScalarEnum())) cls = t;
-    }
-    // A `string` receiver that `exprClass` can't name — a bare literal (`"x".trim()`) or a `+` chain
-    // (`(a + b).length()`) — still classes as the `string` primitive. Localizes string knowledge to
-    // `exprIsString`; the rvalue is made addressable below (addrOfOperand), like `.concat()` composes.
-    if (cls.empty() && exprIsString(receiver)) cls = "kama_string";
+    std::string cls = callReceiverClass(receiver);
     // KR-261 — a consuming method (`give fn`). The call says so where the move happens (`give w.finish()`), the
     // receiver is one the caller owns, and the caller's local is moved by it: no drop follows, and a use after it is
     // the use-after-move error. The ABI is the borrow's — `&k_w` — and the callee drops what it does not hand on.

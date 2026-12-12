@@ -1,0 +1,69 @@
+// A call's result is a receiver, a `match` subject and an operand wherever the call itself compiles (KR-515). Through
+// 0.9.1130 a call was typed by less than it was emitted by: a static named through a generic instance
+// (`Box::<int32>::probe(…)`), an adapter's static named contract first (`Codec::<int32>::width(…)`) and a member called
+// on an enum value written in place (`Dir::South.pick()`) each compiled once the result was stored in a local, and were
+// "cannot resolve the receiver" or "`match` subject's type could not be resolved" when used where they stood.
+type value Cell<T> {
+    public T v;
+    public ctor of(T v) { this.v = v; }
+    public fn T get() { return this.v; }
+}
+type value Box<T> {
+    public T v;
+    public ctor of(T v) { this.v = v; }
+    public static fn Optional<int32> probe(bool ok) { if (!ok) { return Optional::None; } return Optional::Some(value: 1); }
+    public static fn Optional<This> maybe(T v, bool ok) { if (!ok) { return Optional::None; } return Optional::Some(value: Box::<T>.of(v: v)); }
+    public static fn Optional<T> inner(T v, bool ok) { if (!ok) { return Optional::None; } return Optional::Some(value: v); }
+    public static fn Cell<T> cell(T v) { return Cell::<T>.of(v: v); }
+    public static fn Dir way() { return Dir::South; }
+}
+type enum Dir {
+    North, South;
+    public fn Optional<int32> pick() { return match (this) { case North: Optional::Some(value: 1); case South: Optional::None; }; }
+    public const fn Optional<int32> constPick() { return match (this) { case North: Optional::Some(value: 1); case South: Optional::None; }; }
+    public fn Dir flip() { return match (this) { case North: Dir::South; case South: Dir::North; }; }
+}
+type enum Shape {
+    Circle(int32 r), Dot;
+    public fn Optional<int32> radius() { return match (this) { case Circle(r: r): Optional::Some(value: r); case Dot: Optional::None; }; }
+}
+type contract Codec<T is This> for intrinsic { static fn Optional<uint32> width(bool ok); }
+type adapter <int32> implements Codec<This> {
+    public static fn Optional<uint32> width(bool ok) { if (!ok) { return Optional::None; } return Optional::Some(value: 4ui32); }
+}
+type value Geo {
+    public int32 x;
+    public comptime Dir HOME = Dir::South;
+    public ctor make() { this.x = 1; }
+}
+// The qualifier's type argument is the enclosing function's own parameter.
+fn bool noneThrough<T>(T x) { return Box::<T>::probe(ok: false).isNone(); }
+
+fn uint8 main() {
+    // A generic instance's static: its result as a receiver, whatever it returns.
+    if (!Box::<int32>::probe(ok: false).isNone()) { return 1; }
+    if (!Box::<int32>::maybe(v: 7, ok: false).isNone()) { return 2; }
+    if (!Box::<int32>::inner(v: 7, ok: true).isSome()) { return 3; }
+    if (Box::<int32>::cell(v: 9).get() != 9) { return 4; }
+    if (!Box::<int32>::way().pick().isNone()) { return 5; }
+    if (!noneThrough(x: 1)) { return 6; }
+    // ...and as a `match` subject.
+    int32 viaStatic = match (Box::<int32>::probe(ok: true)) { case Some(value: v): v; case None: 0; };
+    if (viaStatic != 1) { return 7; }
+    // An adapter's static, named contract first.
+    if (!Codec::<int32>::width(ok: false).isNone()) { return 8; }
+    uint32 w = match (Codec::<int32>::width(ok: true)) { case Some(value: v): v; case None: 0ui32; };
+    if (w != 4ui32) { return 9; }
+    // A member of an enum value written in place: a plain enum's, a tagged enum's, a type's constant's.
+    if (!Dir::South.pick().isNone()) { return 10; }
+    if (!Dir::South.constPick().isNone()) { return 11; }
+    if (!Dir::North.flip().pick().isNone()) { return 12; }
+    if (Dir::North.flip() != Dir::South) { return 13; }
+    if (!Shape::Dot.radius().isNone()) { return 14; }
+    if (!Shape::Circle(r: 3).radius().isSome()) { return 15; }
+    if (!Geo::HOME.constPick().isNone()) { return 16; }
+    int32 viaConst = match (Dir::North.pick()) { case Some(value: v): v; case None: 0; };
+    int32 viaFlip = match (Dir::North.flip()) { case North: 0; case South: 1; };
+    if (viaConst != 1 || viaFlip != 1) { return 17; }
+    return 42;
+}

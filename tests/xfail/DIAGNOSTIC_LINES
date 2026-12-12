@@ -574,6 +574,7 @@ enum_bare_spelling	enum_bare_spelling.kama:4:0
 enum_boundary_no_width	enum_boundary_no_width.kama:2:0
 enum_boundary_payload	enum_boundary_payload.kama:2:0
 enum_comptime_assert	enum_comptime_assert.kama:4:4
+enum_const_call_narrow	enum_const_call_narrow.kama:6:25
 enum_const_field	enum_const_field.kama:4:4
 enum_contract_method_not_public	enum_contract_method_not_public.kama:5:0
 enum_copy_dtorless_payload	enum_copy_dtorless_payload.kama:8:4
@@ -801,6 +802,7 @@ generic_infer_std_import	generic_infer_std_import.kama:8:14
 generic_instance_mismatch	generic_instance_mismatch.kama:11:4
 generic_resource_uam	generic_resource_uam.kama:10:23
 generic_return_only	generic_return_only.kama:3:17 generic_return_only.kama:6:14
+generic_static_call_narrow	generic_static_call_narrow.kama:5:18
 generic_turbofish_arg	generic_turbofish_arg.kama:11:4
 generic_unbounded_call	generic_unbounded_call.kama:9:4
 generic_unbounded_instantiated	generic_unbounded_instantiated.kama:11:31

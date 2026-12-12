@@ -1327,29 +1327,31 @@ expression's type, a constant's included.
 
 **Size:** S?. A defect: a call the language admits is refused for where its argument was declared.
 
-<a id="s2-call-result-receiver"></a>
+<a id="s2-chained-refused-call"></a>
 
-### A call's result is no receiver after a generic instance's static or an enum constant's member (KR-515)
+### A call chained on a call that is itself refused reports the wrong one (KR-516)
 
-Found 2026-12-11 while writing `tests/this_type_arg.kama` (`This` as a type argument, `0.9.1129`). It does not depend
-on `This`: the type spelled out fails the same. Measured on `0.9.1121` and `0.9.1129`, each line its own check:
+Found 2026-12-12 while probing which calls give their result a type (`0.9.1131`'s fix). Measured on `0.9.1131`, each line its own `kama check`:
 
 ```kama
-Util::find(ok: false).isNone();              // a plain type's static: works
-freeFind(ok: false).isNone();                // a free function: works
-Box::<int32>.of(v: 1).get(ok: false).isNone();   // a ctor's result: works
-d.pick().isNone();                           // an enum local's member: works
-Box::<int32>::probe(ok: false).isNone();     // a generic instance's static: "cannot resolve the receiver of `isNone`"
-Dir::South.pick().isNone();                  // an enum constant's member: the same
+int32 r = q.abs();                 // "unknown method `abs` on `int32`": the cause, by name
+int32 r = q.abs().abs();           // "cannot resolve the receiver of `abs` — its type is not known here"
+d.nope().isNone();                 // an enum local: the same sentence about `isNone`, and `nope` is never named
+s.nope().isNone();                 // a `string`: the same
+nofn().isNone();                   // a free function that is not declared: the same
 ```
 
-Binding the result to a local first (`Optional<int32> o = Box::<int32>::probe(ok: false);`) is the workaround, which
-`tests/this_type_arg.kama` writes. **Lead, not traced:** the two failing receivers are the two that name a type through
-`::` with something after it, a turbofish on the qualifier (`qualifierGenericArgs`) and an enum constant as the
-receiver of `.`. So the call-result typing (`callReturnTypeRaw`) misses those forms, while the emitter calls each of them
-correctly when the result is stored. Rust (`Box::<i32>::probe(false).is_none()`), C# and Swift accept both.
+The outer call has no receiver type because the inner call is refused, and only the outer refusal is printed. The
+reader is sent to look for a type that "is not known here" when a member or a function does not exist. emitMethodCall
+already reports the cause for two shapes ahead of that sentence: a field the receiver's type does not have
+(`rejectMissingField`, walked inward along the chain) and a view accessor the program does not have (`missingViewCause`).
 
-**Size:** S?. A defect: an expression the language admits is refused for where its receiver came from.
+**Lead, not built.** Where the fallback sentence is chosen, a receiver that is itself a call can be emitted first, so
+that its own refusal is the one printed, and the outer sentence kept only when the inner call raised none. What to
+check before building: the as-written probe of a template defers a refusal, so the count of diagnostics has to be read
+the way `_diagAttempts` reads it. rustc and clang both report the inner unknown member and say nothing of the outer call.
+
+**Size:** S?. A defect: the message names the wrong call.
 
 <a id="s2-probe-inner-calls"></a>
 

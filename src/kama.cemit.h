@@ -4300,6 +4300,8 @@ private:
     std::string exprClass(SharedExpression e);          // class name of expr, "" if unknown/primitive
     std::string memberFieldClass(std::string recv, MemberAccessNode* ma);   // the class of field `ma` off a `recv` receiver (auto-deref), ""
     std::string receiverClass(SharedExpression e);      // exprClass, widened for a place reached THROUGH a raw element — see the definition
+    std::string callReceiverClass(SharedExpression e);  // the class a method call's receiver names: emitMethodCall's rule, and callReturnTypeRaw's
+    std::string conformanceReturnType(const std::string& implTy, const std::string& contract, const std::string& member);  // a contract-first member's declared return
     std::string exprClassImpl(SharedExpression e);      // the uncached body (see ClassifierMemo)
     std::string handoffSourceClass(SharedExpression e, int handoff);  // exprClass, widened for a MARKED bare-local `buf[i]`
     // a MARKED hand-off whose SOURCE class did not resolve, into a destination that owns — a compiler bug, refused loudly

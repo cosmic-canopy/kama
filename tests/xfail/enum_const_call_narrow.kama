@@ -1,0 +1,6 @@
+// A member called on an enum value written in place has its declared type, so its result narrows only by `cast`
+// (KR-515). Through 0.9.1130 nothing typed `Dir::South.span()`, so an `int64` was handed to an `int32` parameter and
+// 5,000,000,000 arrived as 705,032,704. The same call on an enum local was always refused.
+type enum Dir { North, South; public fn int64 span() { return 5000000000i64; } }
+fn int32 take(int32 x) { return x; }
+fn uint8 main() { return take(x: Dir::South.span()) == 705032704 ? 1 : 0; }
