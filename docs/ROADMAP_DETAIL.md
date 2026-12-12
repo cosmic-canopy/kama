@@ -991,7 +991,7 @@ fills afterwards, as a constructor's buffered prologue already is. A body with n
 *The runtime* (`kama_runtime.h`, under `KAMA_ONPANIC`, so a program with no region is untouched):
 - The frame head is `KAMA_ISOLATE_LOCAL` beside `kama_recover_top`.
 - `kama_recover_t` saves the head's mark when the region arms.
-- `kama_try_recover` refuses to recover while an exclusive lock is held (D6, `0.9.1127`). Otherwise it turns recovery
+- `kama_try_recover` refuses to recover while an exclusive lock is held (D6, `0.9.1130`). Otherwise it turns recovery
   off, calls each frame's `drop` from the head down to the mark (a panic in one of those drops ends the process, D10),
   resets the head to the mark, and longjmps.
 
@@ -1036,7 +1036,7 @@ partial state is a whole owner (built into a local and moved into `this`), or re
 the access list), and the `@noheap` requirement. The park walk, the job refusals, O1, O2 and O3 stay.
 
 *Commits, each with its own gate:*
-1. D6's check, with its fixtures: **shipped `0.9.1127`.**
+1. D6's check, with its fixtures: **shipped `0.9.1130`.**
 2. The frame for the owners the emitter already records, with the gate still in place: no behaviour changes, and a
    program with no region emits byte-identical C across the corpus. Proven before commit on probes built with the owner
    walk switched off in a scratch build.
