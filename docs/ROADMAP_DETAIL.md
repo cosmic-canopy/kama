@@ -9293,6 +9293,75 @@ Not yet briefed. The first is the least code if `Map` can tell at compile time.
 
 ## 10. Tooling / distribution (deferred)
 
+<a id="s10-transitive-override"></a>
+
+### An override reaches every package in the program's graph (KR-517)
+
+**Measured `0.9.1132`.** `app` depends on `mid` by path. `mid` depends on `@kama/image` `^0.1.0` from the registry, and
+calls a function that only a local copy of `@kama/image` 0.1.0 has. `app`'s `kama.local.json` reads `"overrides": {
+"@kama/image": { "path": "../image-local" } }`. `kama pkg install app/kama.json` refuses: "override '@kama/image' in
+kama.local.json is not a dependency of this project — declare it in kama.json first". Listing it under `dependencies`
+in the same `kama.local.json` is refused the same way. With `@kama/image` `^0.1.0` added to `app`'s own `kama.json`,
+which `app` never imports, the install takes the override, the program prints that it runs the local copy, and
+`kama.lock` names the registry's 0.1.0. That last part is what packages.md § Local overrides promises.
+
+The refusal is the `declares` test in `kama pkg install`'s override loop (`kama.driver.cpp`, after the lock is
+written). The stand-in rule, under which an override stands in when no release satisfies the requirement, applies only to
+a requirement whose requestor is `<root manifest>`. Views are already flat: every package in the graph has its view
+under the root's `.kama/deps/<name>`, so relinking a transitive one is the same act as relinking a declared one.
+
+**Why it matters.** A project that develops packages beside the program built on them (an engine and the GPU, window
+and graphics packages under it) is cut off once one of those packages names another by version. A path dependency is
+then refused ("mix an exact pin and a version range — use the same form"), so the program has to name the inner
+package by version too. To build against a local checkout, every program on the engine would have to declare packages
+it never imports, and carry its own `kama.local.json`. That is dozens of programs, and a game's manifest would then
+name the engine's internals and move with each of its major versions. Otherwise every change waits for a release.
+
+**What others do.** Read from each tool's reference documentation; check against source before ruling.
+- **Cargo `[patch]`** applies to the whole graph. It is read from the workspace root's manifest only, and a
+  dependency's `[patch]` is ignored. It can also be given in `.cargo/config.toml`, which Cargo finds by walking up
+  from the current directory, so a per-machine file at a workspace root patches every member. A patch that matches
+  nothing is a warning. Unlike kama, `Cargo.lock` records the patched source.
+- **Go `replace`** applies only in the main module's `go.mod` and reaches any module in the graph. `go.work` (Go 1.18)
+  takes `replace` for a whole workspace, and Go's documentation advises against committing it, which makes it a
+  per-machine workspace file. An unused `replace` is silent.
+- **npm `overrides`, pnpm `overrides` and Yarn `resolutions`** are read from the root `package.json` only, and reach
+  any depth.
+
+**Recommended.** Make the override what packages.md already calls it, `[patch]`/`replace`: a root's override reaches
+its whole graph. Keep each of kama's existing rules: never locked, no new edges, the version must satisfy.
+
+**Decisions:**
+1. **Reach.** An override in the root program's `kama.local.json` applies to that package wherever it sits in the
+   graph, in `dependencies` or `dev-dependencies`. A dependency's own `kama.local.json` is never read, as today.
+   Recommended.
+2. **A name that is in no package's dependencies is refused**, as a misspelled one is today, with the message
+   reworded from "not a dependency of this project" to "in no package of this program's dependency graph". Cargo
+   warns and Go is silent. But a misspelling in a file nobody commits would build the registry's copy without a word,
+   which is the confusion an override exists to remove. Recommended: refuse.
+3. **Versions.** When a release satisfies every requirement on the name, the override is a drop-in, as today. When
+   none does, the override stands in if its own `version` satisfies **every** requirement on the name in the graph
+   (today: the root's only), and the refusal names the dependent whose range it misses. Recommended.
+4. **The lock** is never written with an override, as today: the acceptance test is that `app`'s `kama.lock` is
+   byte-identical with and without `kama.local.json`. Recommended.
+5. **No new edges.** An override changes where a package's code comes from, never who may import it: a program that
+   does not declare `@kama/gpu` still cannot `import` it. Recommended.
+6. **A workspace's overrides.** A `kama_workspace.local.json` beside `kama_workspace.json`, holding `overrides` only.
+   `kama pkg install kama_workspace.json` applies it to every member, and a member's own `kama.local.json` wins name
+   by name. A member installed on its own reads only its own file, since nothing in kama walks up to find a workspace.
+   This bends the stated invariant, "a project never reads its workspace file for anything that affects compilation".
+   The invariant is about the committed file, which keeps a member extractable. A machine-local override reaches no
+   lock, no CI run and no published package, so the sentence gains that exception. Prior art: `go.work`, and Cargo's
+   `.cargo/config.toml` at a workspace root. Recommended. The alternative is one `kama.local.json` per program.
+
+**Done when:** `app` installs and runs the local copy with nothing added to its `kama.json`, and its `kama.lock` is the
+same as with no override. A check-packages case covers this, plus the refusals of decisions 2, 3 and 5. A workspace of
+two programs takes one `kama_workspace.local.json`. packages.md § Local overrides and § Composing projects say all of
+this.
+
+**Size:** M. The install change is small (two tests in one loop). The workspace file, its doc and the guard cases are
+most of it.
+
 <a id="s10-generate-step"></a>
 
 ### A manifest step that generates code before analysis (KR-338)
