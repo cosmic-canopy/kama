@@ -18957,15 +18957,32 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
             const std::string owner = resolveUserName(*id->qualifier->back(), tq);
             if (_enums.count(owner)) return synthId(owner);
             auto tc = _typeConsts.find(owner + "::" + *id->value);
-            if (tc == _typeConsts.end() || !tc->second.type) return nullptr;
-            return tc->second.type->builtInVal ? primTypeNode(tc->second.type->builtInVal) : synthId(typeConstCType(tc->second));
+            if (tc != _typeConsts.end()) {
+                if (!tc->second.type) return nullptr;
+                return tc->second.type->builtInVal ? primTypeNode(tc->second.type->builtInVal) : synthId(typeConstCType(tc->second));
+            }
+        } else {
+            auto it = localTys.find(*id->value);
+            if (it != localTys.end()) return it->second;
+            // A bound comptime param is a value of its DECLARED integral type. Answered with a
+            // synthesized node (not the declaration's own), so the reference index stays clean.
+            auto cs = _comptimeSubst.find(*id->value);
+            if (cs != _comptimeSubst.end()) return primTypeNode(cs->second.kind);
         }
-        auto it = localTys.find(*id->value);
-        if (it != localTys.end()) return it->second;
-        // A bound comptime param is a value of its DECLARED integral type. Answered with a
-        // synthesized node (not the declaration's own), so the reference index stays clean.
-        auto cs = _comptimeSubst.find(*id->value);
-        return cs != _comptimeSubst.end() ? primTypeNode(cs->second.kind) : nullptr;
+        // A module `comptime` or `static`, this file's or an imported one: the type it declares, read in the file that
+        // declared it, as a function's return is (KR-477), so the caller need not have imported the type. With no arm
+        // here `id(x: K)` for a `comptime int32 K` was "argument 'x' is not a literal or a locally-typed value", and a
+        // generic over `Optional<T>` could not infer from a module `Optional<int8>` (through 0.9.1131). kama has no
+        // shadowing, so a local of the name cannot exist beside it.
+        const std::string mk = resolveModuleVarImpl(*id->value, id->qualifier);
+        auto ms = mk.empty() ? _moduleStatics.end() : _moduleStatics.find(mk);
+        if (ms != _moduleStatics.end() && ms->second) {
+            auto mf = _moduleVarFile.find(mk);
+            ScopedFileHome home(*this, mf != _moduleVarFile.end() ? mf->second : std::string());
+            return absolutizeType(ms->second);
+        }
+        const std::string xk = resolveExternConst(*id->value, id->qualifier);   // ...and an `extern const`
+        return xk.empty() ? nullptr : _externConsts[xk].type;
     }
     // `this` in a member body is the enclosing type, so `cos(x: this.yaw)` infers through the field arm below
     // exactly as `cos(x: cam.yaw)` does on a local. It was "not a literal or a locally-typed value", and the

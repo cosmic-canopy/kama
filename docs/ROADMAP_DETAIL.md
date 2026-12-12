@@ -1301,32 +1301,6 @@ the destination is a type parameter another argument has already bound. Rust inf
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
 
-<a id="s2-infer-module-value"></a>
-
-### A generic infers nothing from a module constant or `static` (KR-514)
-
-Found 2026-12-11 while writing `tests/comptime_cast.kama` (`0.9.1127`). Measured on `0.9.1121`:
-
-```kama
-comptime int32 K = 5;
-comptime Optional<int8> N = Optional::None;
-static Optional<int8> S = Optional::None;
-fn T id<T>(T x) { return x; }
-fn bool isNone<T>(Optional<T> o) { return match (o) { case Some(value: v): false; case None: true; }; }
-
-id(x: K);        // "cannot infer generic type parameter 'T' — argument 'x' is not a literal or a locally-typed value"
-isNone(o: N);    // "cannot infer type parameter 'T' from the call arguments — pass it explicitly with turbofish"
-isNone(o: S);    // the same
-```
-
-A local of the same type infers, and so does a literal. The workaround is the turbofish (`isNone::<int8>(o: N)`),
-which `tests/comptime_cast.kama` writes. **Lead, not traced:** `bindGenericArg` types each argument with
-`exprTypeNode(arg, localTys)`, and a bare name there is answered from the locals; a module `comptime` or `static`
-keeps its declared type in `_moduleStatics`, which that arm does not read. Rust, Swift and C# infer from any
-expression's type, a constant's included.
-
-**Size:** S?. A defect: a call the language admits is refused for where its argument was declared.
-
 <a id="s2-chained-refused-call"></a>
 
 ### A call chained on a call that is itself refused reports the wrong one (KR-516)

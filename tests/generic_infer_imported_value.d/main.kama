@@ -1,0 +1,14 @@
+// A generic infers from an imported module constant, in the scope of the file that declared it (KR-514). `DEFAULT` is
+// an `Optional<Level>`, and this file imports the constant and not `Level`: inference reads the constant's type where it
+// was written, as it reads a function's return type declared elsewhere, so `T` is cfg's `Level` and not an unknown name.
+// Through 0.9.1131 a module constant gave inference no type at all, imported or not.
+import { cfg::DEFAULT, cfg::LIMIT };
+
+fn bool isSome<T>(Optional<T> o) { return match (o) { case Some(value: v): true; case None: false; }; }
+fn int32 width<T>(T x) { return cast<int32>(sizeof(T)); }
+
+fn uint8 main() {
+    if (!isSome(o: DEFAULT)) { return 1; }
+    if (width(x: LIMIT) != 8) { return 2; }
+    return 42;
+}

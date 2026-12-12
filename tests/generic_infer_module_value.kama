@@ -1,0 +1,43 @@
+// A generic infers from a module constant or `static` as it does from a local of the same type (KR-514). Through
+// 0.9.1131 inference read a bare name's type from the locals alone, so `id(x: K)` for a `comptime int32 K` was "argument
+// 'x' is not a literal or a locally-typed value" and `isNone(o: N)` could not infer `T`. The turbofish was the way
+// round. Each kind of module value: a number, a float, an `Optional`, a value type, an enum, a table, and a `static`.
+type value Point { public int32 x; public ctor of(int32 x) { this.x = x; } }
+type enum Dir { North, South }
+
+comptime int32 K = 5;
+comptime float64 F = 1.5;
+comptime Optional<int8> N = Optional::None;
+comptime Point ORIGIN = Point.of(x: 3);
+comptime Dir HOME = Dir::South;
+comptime InlineArray<uint8>#(4) TABLE = [1ui8, 2ui8, 3ui8, 4ui8];
+static Optional<int8> S = Optional::None;
+static int32 COUNT = 7;
+
+fn T id<T>(T x) { return x; }
+fn T second<T>(T a, T b) { return b; }
+fn bool isNone<T>(Optional<T> o) { return match (o) { case Some(value: v): false; case None: true; }; }
+fn int32 width<T>(T x) { return cast<int32>(sizeof(T)); }
+
+type value Holder {
+    public int32 v;
+    public ctor of(int32 v) { this.v = v; }
+    public fn int32 plusK() { return id(x: K) + this.v; }          // from a member's body
+}
+fn int32 widthPlusK<U>(U u) { return id(x: K) + width(x: u); }      // from a generic's body
+
+fn uint8 main() {
+    if (id(x: K) != 5) { return 1; }
+    if (width(x: F) != 8) { return 2; }
+    if (!isNone(o: N)) { return 3; }
+    if (id(x: ORIGIN).x != 3) { return 4; }
+    if (id(x: HOME) != Dir::South) { return 5; }
+    if (width(x: TABLE) != 4) { return 6; }
+    if (!isNone(o: S)) { return 7; }
+    if (id(x: COUNT) != 7) { return 8; }
+    // Two arguments bind one parameter: a constant beside a literal, and beside a `static`.
+    if (second(a: K, b: 3) != 3 || second(a: K, b: COUNT) != 7) { return 9; }
+    if (Holder.of(v: 1).plusK() != 6) { return 10; }
+    if (widthPlusK(u: 1i64) != 13) { return 11; }
+    return 42;
+}

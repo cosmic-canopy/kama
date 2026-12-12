@@ -1,0 +1,7 @@
+// The constants a consumer infers from. `Level` is exported, as a constant's type has to be, and the consumer never
+// imports it: the type a generic infers is read here, where the constant was declared.
+export { DEFAULT, LIMIT, Level };
+
+type enum Level { Low, High }
+comptime Optional<Level> DEFAULT = Optional::Some(value: Level::High);
+comptime int64 LIMIT = 9i64;
