@@ -779,11 +779,11 @@ or moves it today. Recovery walks the chain to the boundary's mark, running each
   isolate's entry makes the isolate the boundary: at its panic every frame's owners drop (its `Sender`s close their
   channels, its sockets close) and the isolate ends. Probed 2026-12-10: a scoped isolate with an `@noheap @onPanic`
   entry that divides by zero ends, and `main` joins and goes on. Today that needs an entry that owns nothing.
-- **D5. The spawner learns how its isolate ended:** `join()` answers a typed, `@nonExhaustive` enum, finished or
+- **D5. The spawner learns how its isolate ended** (a correction is recommended under *Probes run 2026-12-12*, awaiting ruling)**:** `join()` answers a typed, `@nonExhaustive` enum, finished or
   panicked with the `PanicInfo`'s message and place. Erlang's exit reason, Rust's `Err` from `join`. Whether
   `join()` itself changes or a second method answers is probed with the step, since `give h.join();` is written in
   every program that holds an `Isolate`.
-- **D6. A lock a recovered panic left is poisoned.** SPEC says of `Locked`: "There is no poisoning: a panic aborts, so
+- **D6. A lock a recovered panic left is poisoned** (a correction is recommended under *Probes run 2026-12-12*: never recover while a lock is held; awaiting ruling)**.** SPEC says of `Locked`: "There is no poisoning: a panic aborts, so
   no window is left half-done for another". That stops holding once an isolate outlives its panic. The window is
   released, the lock marked, and the next `lock()` panics naming it. This is what Rust's poisoning comes to in practice
   ("Most usage of a mutex will simply unwrap() these results, propagating panics among threads"). `ReadWriteLocked`
@@ -824,22 +824,192 @@ or moves it today. Recovery walks the chain to the boundary's mark, running each
 
 Each step that changes a safety rule gets an independent review before its commit.
 
-**Probes owed first** (the next session's opening work, read and run, not recalled):
-- **D6, poison or abort.** Read how Rust's poisoning has fared (std's newer non-poisoning locks and why they were
-  added, `parking_lot`'s choice), and what Go, Java and C++ do with a lock held across a panic. The alternative to
-  poisoning is that a panic inside a lock window is never recovered, as one inside a destructor is not. That is the
-  least code and keeps SPEC's "no poisoning" sentence, at the cost of a bug in a locked section ending the process.
-  Releasing silently (Go, Java) is ruled out: other isolates would read half-updated data.
-- **D5, `join`'s answer.** Probe whether `give h.join();` as a statement survives `join()` answering a value, across the
-  corpus, or whether a second method must carry it.
-- **D8, the fiber boundary.** Read how Go's `net/http`, tokio and Erlang scope one request's failure, for that step's
-  own brief.
-- **D2's cost on a real program.** Measure the chain on `examples/httpd` and `bench/server` with the handlers under a
-  boundary, interleaved, before step 2 ships. Parity is the bar.
-- **D7.** Confirm against the pool's runtime how a job's panic reaches the joiner's thread.
+**Probes run 2026-12-12** (`0.9.1126`, macOS arm64, ASan and UBSan). Each program was run, and each source was read for
+this section, not recalled. Two corrections came out of them, to D5 and D6. Each is recommended and **awaits the
+maintainer's ruling**; neither changes what step 1 builds.
 
-**Next:** those probes, then step 1's build map (the emitter's push and pop sites, the walk, the gate's retirement, the
-fixtures its refusals become).
+*D7: how a child's panic reaches the joiner. It never does.* Every fault leaf goes through `kama__fail`
+(`kama_runtime.h`), which writes the message, tries recovery, runs the hook and calls `abort()` on whichever thread
+panicked. One program per case:
+
+| the panic is in | what happened |
+|---|---|
+| a `parallel_for` chunk on the pool / run inline (`chunks: 1`) | the message, then exit 134; the waiter in `jobBarrier` never learns |
+| a `spawn job` child | the message, exit 134 |
+| a scoped isolate's entry | the message, exit 134 |
+| a fiber | the sibling's `join` and the line after it ran, then the panic ended the process (134), not the fiber or the isolate |
+| an isolate whose entry is `@onPanic`, scoped and by handle | recovered on its own thread; the brace and `give h.join();` return normally, and the spawner cannot tell |
+| a chunk that calls a region | recovered on the worker's own slot (one chunk answered `recover:`), exit 0 |
+| **a region called inside a `Locked` window** | **recovered; the window then closed normally, and another isolate read `a=1 b=0`** |
+
+None of `kama__isolate`, `JobGroup` or `JobChild` carries panic state. `PanicInfo` is a stack local pointing into a
+1024-byte buffer on the panicking thread. So step 4's propagation needs a copy of the message and place in the child's
+record, recovery armed in the job and isolate trampolines, and a re-raise in the joiner after the brace has joined
+every child. The last row of the table is the D6 hole below, live today.
+
+*D6: a lock held across a recovered panic. Read:*
+
+| | what a lock held across a panic does | source |
+|---|---|---|
+| Rust std | poisoned: "a mutex becomes poisoned if it recognizes that the thread holding it has panicked"; "Most usage of a mutex will simply unwrap() these results, propagating panics among threads"; "only advisory" (`into_inner`), and "the panic detection is not ideal" | [Mutex](https://doc.rust-lang.org/std/sync/struct.Mutex.html#poisoning) |
+| Rust `nonpoison` (nightly) | released: "will not become poisoned when a thread panics while holding a guard". The ACP's problem: "you are forced to handle lock poisoning"; accepted 2024 with "in a future edition, we can change which type is exported as std::sync::Mutex"; the edition-2027 default is still open | [nonpoison](https://doc.rust-lang.org/nightly/std/sync/nonpoison/index.html), [ACP 169](https://github.com/rust-lang/libs-team/issues/169), [#149359](https://github.com/rust-lang/rust/issues/149359) |
+| parking_lot | released: "No poisoning, the lock is released normally on panic." (no rationale given) | [docs.rs](https://docs.rs/parking_lot/latest/parking_lot/type.Mutex.html#differences-from-the-standard-library-mutex) |
+| Go | released, if the program deferred the unlock (the idiom the blog teaches) | [defer, panic and recover](https://go.dev/blog/defer-panic-and-recover) |
+| Java | released: "If execution of the Block completes abruptly for any reason, then the monitor is unlocked" | [JLS 14.19](https://docs.oracle.com/javase/specs/jls/se21/html/jls-14.html#jls-14.19) |
+| C++ | released: "When control leaves the scope … the lock_guard is destructed and the mutex is released" | [lock_guard](https://en.cppreference.com/w/cpp/thread/lock_guard) |
+
+No language read aborts. They release (and other threads read whatever was half-written), or they poison. Poisoning is
+Rust's alone, and its own maintainers accepted non-poisoning versions and are weighing them as the default. The thread
+records both views: "Without poisoning you are way too likely to keep limping around" against a poison "putting the
+program into a permanent bad state when it would've been fine otherwise", and "the poison behavior is on best-effort
+basis and must NOT be relied for safety purpose".
+
+kama's hole today: the gate refuses a lock window inside a region, but not a region inside a window. So the table's
+last row already releases silently, which D6 rules out.
+
+**Correction recommended for D6, awaiting ruling: a panic while the thread holds a lock is never recovered**, the
+alternative this section named, instead of poisoning. The reason is D4's own: the boundary that discards damaged state
+is the one that owns it. An isolate owns its stack, heap and statics. A `Locked` payload is shared by every isolate
+holding a handle, so the only boundary that discards it is the process. A poisoned lock keeps the process up with every
+isolate that touches the lock panicking at each `lock()`; that is the permanent bad state Rust's thread describes, and a
+supervisor restart (systemd, Kubernetes, Erlang's way) recovers cleanly where a poison cannot.
+
+What each side gives up:
+- *Abort:* a bug inside a locked section ends the process even under a boundary, as one inside a destructor already
+  does (D10). The windows that run user code are where it lands: a `ConcurrentMap` shard's `equals`, copies and drops.
+- *Poison:* a flag in every lock cell, a list of the locks each thread holds so recovery can mark them, `ConcurrentMap`'s
+  shards, and a typed way to take a poisoned value. All of that is to keep alive a process whose shared state is
+  already marked unusable.
+
+It is one check, `kama_locks.held` (kept in every build, `kama_locked.h`), in `kama_try_recover`. It covers both shapes
+and keeps SPEC's "There is no poisoning" sentence true. A shared (read) window cannot write its payload, so only an
+exclusive hold needs to block recovery, as Rust poisons an `RwLock` only in write mode. **Step 1 builds this check
+under either ruling**: it is D6's interim already ("never released silently"), and with poisoning, step 3 would replace
+it.
+
+*D5: what `join` answers.*
+- The corpus has 38 `Isolate` handles: 22 joined by `give h.join();` and 15 by the handle's drop. 86 files use the
+  handle-less scoped `spawn`.
+- `Fiber<R>.join()` already answers `R`.
+- kama refuses a discarded `Result` (`emitDiscardedValue`) and drops a discarded plain enum silently. So D5's enum would
+  keep the 22 statements compiling, and a discarded one would swallow a contained panic without a word.
+
+Read:
+
+| | `join` answers | an unjoined or dropped handle | a caught panic printed by default |
+|---|---|---|---|
+| Rust | `Result<T>`, `Err` the payload; `Result` is `#[must_use = "this Result may be an Err variant, which should be handled"]` | `JoinHandle` drop detaches (lost); `thread::scope`: "If any of the automatically joined threads panicked, this function will panic." | yes: the hook "is invoked when a thread panics, but before the panic runtime is invoked", and it runs "before the panic is caught" |
+| tokio | `Result<T, JoinError>` (`is_panic`) | "its return value is lost"; other tasks continue | not stated |
+| Swift | `value` "propagates that error" (throws) | — | — |
+| Erlang | a link's exit signal carries the reason (the linked process dies with it unless trapping exits); a monitor gets `{'DOWN', Ref, process, Pid, Reason}` | — | `proc_lib`: "a crash report is generated, which is written to terminal by the default logger handler" |
+
+Sources: [JoinHandle](https://doc.rust-lang.org/std/thread/struct.JoinHandle.html),
+[result.rs](https://github.com/rust-lang/rust/blob/master/library/core/src/result.rs),
+[scope](https://doc.rust-lang.org/std/thread/fn.scope.html), [set_hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html),
+[catch_unwind](https://doc.rust-lang.org/std/panic/fn.catch_unwind.html),
+[tokio JoinHandle](https://docs.rs/tokio/latest/tokio/task/struct.JoinHandle.html),
+[Task.swift](https://github.com/swiftlang/swift/blob/main/stdlib/public/Concurrency/Task.swift),
+[Erlang processes](https://github.com/erlang/otp/blob/master/system/doc/reference_manual/ref_man_processes.md),
+[proc_lib](https://github.com/erlang/otp/blob/master/lib/stdlib/src/proc_lib.erl).
+
+Every typed language answers a `Result` (or throws). Propagation is the default where the join is implicit: Rust's
+scope and Erlang's link.
+
+**Correction recommended for D5, awaiting ruling: `join()` stays `void`, and a panic that ended the isolate is raised
+again in whoever joins it.** That covers the explicit `join`, the handle's drop and the scope's brace, with the child's
+message and place. A spawner that contains it asks with a second method answering `Result<Unit, Panicked>`, which
+kama's discard rule then holds to being handled. (The name is open; `joinCaught()` is a placeholder.)
+- There is one rule for every implicit join, Rust's `scope` and Erlang's link: a panic is never lost.
+- The common case stays the short spelling: the 22 statements and 15 drops keep their meaning, "wait for it; its failure
+  is mine", with no source break.
+- `Fiber<R>.join()` keeps answering `R` under the same rule when D8's step comes.
+- `grep @onPanic` still lists every survivable place (D1): without one on the entry, the process ended at the panic.
+
+The fork: D5 as ruled, or Rust's own shape (`join()` answers the `Result`), is defensible. It is one method, at the
+cost of editing the 22 statements to `_ = give h.join();`, which reads as "ignore a failure" on isolates that cannot
+return one.
+
+*Reporting* (D10 unchanged): a recovered panic is reported in kama as in the prior art. The fault leaf writes its
+message before recovery (every probe above printed it). Only the user's hook stays reserved for termination.
+
+*D8: one request's failure* (for step 5's brief):
+- Go's `net/http` serves each connection on its own goroutine (`go c.serve(connCtx)`), recovers, logs "http: panic
+  serving …" and closes the connection. It only "assumes that the effect of the panic was isolated to the active
+  request". A goroutine the handler started is outside it, and `TimeoutHandler` carries its goroutine's panic back over
+  a channel and panics again
+  ([Handler](https://pkg.go.dev/net/http#Handler), [server.go](https://go.dev/src/net/http/server.go),
+  [spec](https://go.dev/ref/spec#Handling_panics)).
+- tokio's unit is the task: "The panic's error value is forwarded to the task's JoinHandle and all other spawned tasks
+  continue running" ([Builder::unhandled_panic](https://docs.rs/tokio/latest/tokio/runtime/struct.Builder.html#method.unhandled_panic)).
+- tower-http's `CatchPanic` turns a handler's panic into a 500
+  ([catch_panic](https://docs.rs/tower-http/latest/tower_http/catch_panic/index.html)).
+- Cowboy creates "a new process for every request coming in"; "The request processes are never reused", and "Erlang/OTP
+  will reclaim all memory at once"
+  ([flow_diagram](https://github.com/ninenines/cowboy/blob/master/doc/src/guide/flow_diagram.asciidoc)).
+- None of these protects state shared between requests. Go and tokio do not say so; Erlang shares none.
+
+kama's fiber boundary would be Go's and tokio's shape plus what they lack. The access model's record of a fiber's open
+`Shared` storage marks what the request could have touched, and under D6's correction a held lock still ends the
+process.
+
+*D2: a prediction for step 2's gate.* With every drop call counted in `examples/httpd`'s emitted C, one request makes 27
+to 37 drops (std's own included): 37 for `GET /`, 27 for `/index.html`, 30 for a 404. That is about 11 instructions an
+owner (46 against 24 for two owners in the micro-benchmark above), so 300 to 400 instructions a request, against a
+request that makes at least five system calls. The prediction is a few percent of the handler's CPU at most, and under
+noise at the socket. The measurement stays step 2's gate: `bench/server`'s fiber arm cannot sit under a region today (a
+region refuses a park in a fiber program), so its handlers can only be measured under the isolate boundary.
+
+Probe programs, outputs and the quotes: `.scratch/kr502-probes/` (README inside).
+
+**Step 1's build map** (from the emitter as of `0.9.1126`; every site is in `src/kama.cemit.cpp` unless named otherwise):
+
+*The runtime* (`kama_runtime.h`, under `KAMA_ONPANIC`, so a program with no region is untouched):
+- An owner record is `{prev, place, drop}`, with its head `KAMA_ISOLATE_LOCAL` beside `kama_recover_top`.
+- `kama_recover_t` saves the head's mark when the region arms.
+- `kama_try_recover` refuses to recover while an exclusive lock is held (D6's interim). Otherwise it walks from the head
+  to the mark, dropping each record whose `place` is set, with recovery off so a panic in a drop ends the process (D10).
+  Then it longjmps, as today.
+
+*Which bodies carry it.* Which bodies a region reaches is known only after emission (`buildCallGraph`, read off the
+emitted C), so the chain code is gated per body the way O1's disarm guard is: a tentative `static` flag
+(`openDisarm`, `disarmedBodies`, `emitDisarmGuards`), set for each body a region reaches and folded away in a body none
+reaches.
+
+*Push* goes after an owner's C is built, not where the emitter registers it. Hoisted temps are registered before
+`flushHoisted` writes them, so they push there. The owners are:
+- what `recordDestructibleLocal` (25 callers) and `recordDestructibleOwner` already see;
+- the four the gate never saw: a constructor's fields as each is built (`emitMethodOrCtorBody` and `emitAggregateFill`,
+  the facts `emitDropBuiltFields` already uses), every `kama_asgnN` temp, the `foreach` owning temp, and the consumed
+  `match` binding.
+
+A constructor's field records come off when it completes, and the caller's owner takes over.
+
+*A move* clears the record's `place` at `markMoved`, the one choke point. An assignment that revives the target sets it
+again. A conditionally built temp pushes only on the path that builds it (`guardHoisted`).
+
+*Unlink* is one head store per scope left, in the three places that already emit drops: `emitScopeCleanup`,
+`emitUnwindAll` and `emitUnwindToLoop`.
+
+*Fibers.* The head stays per thread for step 1. That is sound while the park rule stands, since a body with live records
+that reaches a park is refused, and `kama__sched_parkClean` also asserts the chain is empty. Moving the head per fiber is
+step 2's.
+
+*std* (D9). Each constructor KR-496 lists is made red first by an element copy that faults, then restructured so its
+partial state is a whole owner (built into a local and moved into `this`), or records its raw block as `Map` does.
+
+*The gate retires:* the owner walk, with its `borrow` variant (dead code: nothing sets the flag since recovery restores
+the access list), and the `@noheap` requirement. The park walk, the job refusals, O1, O2 and O3 stay.
+
+*Commits, each with its own gate:*
+1. D6's interim check, with its fixture (the hole above).
+2. The chain for the owners the emitter already records, with the gate still in place: no behaviour changes, and a
+   program with no region emits byte-identical C across the corpus.
+3. The four unseen owners; KR-496's `Pair` goes green.
+4. std's constructors.
+5. The gate retires. Five owner xfails and `onpanic_not_noheap` become fixtures that count `made == drops` after
+   recovery, and SPEC's *Recoverable regions* is rewritten. The independent review comes before this commit.
+
+**Next:** step 1, while the D5 and D6 corrections await the ruling.
 
 <a id="s2"></a>
 
