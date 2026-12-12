@@ -9541,8 +9541,8 @@ parents. Also 56 orphaned naps (`sleep` with PPID 1), started over the two minut
   Windows pid plus 0x400000 (measured on this box), so `kill 1768` always names msys2's 1768. 1768 is a multiple of
   4, a legal Windows pid. A sender holding a native process's Windows pid (kama's `Process.id()` on Windows) and handing
   it to msys2's `kill` would reach the step shell whenever the two numbers match. No such sender is found in the
-  harness or the fixtures (searched 2026-12-11). Measure it on this box: start a native program whose Windows pid equals
-  a live msys2 shell's pid, kill it by that number from msys2, and see which process gets the TERM.
+  harness or the fixtures (searched 2026-12-11). Measured 2026-12-12, below: the
+  msys2 process gets the TERM.
 - **msys2 itself.** A stale pid, an exiting process's signal pipe, or the exit of an orphaned nap. Two TERMs in one
   second suggests one event that delivers twice, or two kills that resolve to the same process.
 
@@ -9567,8 +9567,6 @@ pushes superseded it, and its windows-x64 leg was cancelled 75 min in.
 - **No TERM reached the root shell** in 8,308 cycles over two runs. So neither the orphans nor the lost kills, alone, are
   the sender. CI saw the TERM about once in 15,000 fixtures, which is more cycles than this ran, and CI's fixtures
   compile and run where these ran `hostname.exe`.
-- **Not measured: the pid collision** (a native process whose Windows pid equals a live msys2 pid). The first attempt
-  stalled on the lost kill above.
 
 Whoever the sender is, a nap that can outlive its dog is a defect of its own, and the fix is in the watchdog. Either the
 dog waits with no child at all (bash's `read -t` on a descriptor that never becomes ready), or the nap is taken down by
@@ -9595,11 +9593,29 @@ The watchdog, lifted out of `run_tests.sh` before and after, around `hostname` f
   returns 3 s sooner: the old dog's trap could run only after its `sleep 3` ended.
 - **Through the real harness on msys2:** a fixture that sleeps 60 s under `KAMA_FIXTURE_TIMEOUT=5` reads "HUNG — killed
   after 5s", 154 other fixtures pass, and no `sleep` or `cat` is left.
+- **Through the real harness on Linux (WSL2):** the same fixture reads the same line, 160 others pass, and no `sleep`
+  is left.
 - **A dog that barks early would kill a healthy fixture,** so a `read` that returns before the timeout (a coprocess
   that did not start) sleeps the rest out.
 
 Not measured here: bash 3.2, which macOS runs. It parses the file (`coproc cat` is a simple command to it, as in
-`spawn`'s setup) and takes the fifo arm; CI's macOS leg and the Mac are its proof. The pid collision is still unmeasured.
+`spawn`'s setup) and takes the fifo arm; CI's macOS leg and the Mac are its proof.
+
+**2026-12-12: the pid collision, measured** (msys2 runtime 3.6.10). The lead above holds as a mechanism and still has
+no sender.
+- **msys2's `kill` reads a number as an msys2 pid and nothing else.** Given the Windows pid of a native process that no
+  msys2 process shares, it answers "No such process" and the native process lives on.
+- **When an msys2 process has that number, it gets the TERM.** A private copy of the runtime has its own pid counter,
+  which starts in the hundreds, as on a fresh CI machine. There the counter was walked up to the Windows pid of a
+  running native `ping`, 8212, and a shell was started on it: msys2 pid 8212, its own Windows pid 32320. `kill 8212`
+  from another msys2 process ran that shell's TERM trap, and the `ping` was untouched.
+- **The counter does not wrap at 65,536.** One walk took it past 134,000, and `ps -W` lists native processes from
+  0x400000 up, which is likely its ceiling. If so, a CI run never hands the step shell's number to a second msys2
+  process, and a stale msys2 pid cannot be the sender.
+
+So the sender, if this is the route, holds a native process's Windows pid and gives it to msys2's `kill`: bash's
+builtin, or `kill.exe` found on `PATH` by a native program. None is found: the one shell `kill` in the fixtures
+(`tests/proc_group.kama`) is compiled off Windows, and the harness kills only its own `$!`.
 
 **What this does not settle.** The sender of the TERM is still unknown, and no measurement ties it to an orphan. With
 the naps gone, the next capture's `ps -W` shows the step shell, the harness and the fixtures alone. The week of pushes
