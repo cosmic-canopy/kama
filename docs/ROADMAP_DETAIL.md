@@ -779,16 +779,17 @@ or moves it today. Recovery walks the chain to the boundary's mark, running each
   isolate's entry makes the isolate the boundary: at its panic every frame's owners drop (its `Sender`s close their
   channels, its sockets close) and the isolate ends. Probed 2026-12-10: a scoped isolate with an `@noheap @onPanic`
   entry that divides by zero ends, and `main` joins and goes on. Today that needs an entry that owns nothing.
-- **D5. The spawner learns how its isolate ended** (a correction is recommended under *Probes run 2026-12-12*, awaiting ruling)**:** `join()` answers a typed, `@nonExhaustive` enum, finished or
-  panicked with the `PanicInfo`'s message and place. Erlang's exit reason, Rust's `Err` from `join`. Whether
-  `join()` itself changes or a second method answers is probed with the step, since `give h.join();` is written in
-  every program that holds an `Isolate`.
-- **D6. A lock a recovered panic left is poisoned** (a correction is recommended under *Probes run 2026-12-12*: never recover while a lock is held; awaiting ruling)**.** SPEC says of `Locked`: "There is no poisoning: a panic aborts, so
-  no window is left half-done for another". That stops holding once an isolate outlives its panic. The window is
-  released, the lock marked, and the next `lock()` panics naming it. This is what Rust's poisoning comes to in practice
-  ("Most usage of a mutex will simply unwrap() these results, propagating panics among threads"). `ReadWriteLocked`
-  and `ConcurrentMap`'s shards follow the same rule. A typed way to take a poisoned value anyway is ruled with the
-  step.
+- **D5. A panic that ended an isolate is raised again in whoever joins it** (re-ruled 2026-12-12 after the probes,
+  which found an enum would be dropped silently by `give h.join();`). `join()` stays `void`. The explicit `join`, the
+  handle's drop and the scope's brace each raise the child's message and place again. A spawner that contains it asks
+  with a second method answering `Result<Unit, Panicked>` (name open; `joinCaught()` is a placeholder), which the
+  discarded-`Result` rule holds to being handled. A drop-join's raise is inside a destructor, so it ends the process
+  (D10): only an explicit join can be caught by the joiner's boundary.
+- **D6. A panic while the thread holds a lock that may write its value is never recovered** (re-ruled 2026-12-12 after
+  the probes; poisoning was the ruling before). The value is every handle's, so no boundary short of the process
+  discards what the panic may have half-written. One check in `kama_try_recover`, in step 1; a shared (read) window
+  does not count. SPEC's "There is no poisoning" stays true, and there is no poison state and no API to take a
+  poisoned value.
 - **D7. A child that borrows its parent's frame is not its own boundary.** A scoped `spawn` with a `ref`, a
   `spawn job`, a `parallel_for`, a `parallel_spawn` and a scope's fibers may have half-updated what they borrowed, so a
   child's panic is raised again in the scope's owner at the brace, after every child has joined, and lands on the
@@ -817,16 +818,18 @@ or moves it today. Recovery walks the chain to the boundary's mark, running each
 **Build order, each step its own commits and gate:**
 1. The chain, and regions that run destructors. The gate's owner refusals retire (their xfails become passing
    fixtures), and KR-496 closes.
-2. The isolate boundary. `join` answers, an isolate's fibers end with it, and the server measurement is taken.
-3. Lock poisoning.
+2. The isolate boundary. `join` raises again and `joinCaught()` answers (D5), an isolate's fibers end with it, and the
+   server measurement is taken.
+3. (Lock poisoning, retired by D6's re-ruling: the check ships in step 1.)
 4. Propagation from children that borrow (scoped spawns, jobs, `parallel_for`).
 5. The fiber boundary's brief.
 
 Each step that changes a safety rule gets an independent review before its commit.
 
 **Probes run 2026-12-12** (`0.9.1126`, macOS arm64, ASan and UBSan). Each program was run, and each source was read for
-this section, not recalled. Two corrections came out of them, to D5 and D6. Each is recommended and **awaits the
-maintainer's ruling**; neither changes what step 1 builds.
+this section, not recalled. Two corrections came out of them, to D5 and D6. **Both were ruled as recommended
+2026-12-12** (the decisions above carry them). The user's goal behind the ruling, "I definitely want to prevent corrupt
+and incorrect data", opened D11 below.
 
 *D7: how a child's panic reaches the joiner. It never does.* Every fault leaf goes through `kama__fail`
 (`kama_runtime.h`), which writes the message, tries recovery, runs the hook and calls `abort()` on whichever thread
@@ -867,7 +870,7 @@ basis and must NOT be relied for safety purpose".
 kama's hole today: the gate refuses a lock window inside a region, but not a region inside a window. So the table's
 last row already releases silently, which D6 rules out.
 
-**Correction recommended for D6, awaiting ruling: a panic while the thread holds a lock is never recovered**, the
+**Correction for D6, ruled 2026-12-12: a panic while the thread holds a lock is never recovered**, the
 alternative this section named, instead of poisoning. The reason is D4's own: the boundary that discards damaged state
 is the one that owns it. An isolate owns its stack, heap and statics. A `Locked` payload is shared by every isolate
 holding a handle, so the only boundary that discards it is the process. A poisoned lock keeps the process up with every
@@ -915,7 +918,7 @@ Sources: [JoinHandle](https://doc.rust-lang.org/std/thread/struct.JoinHandle.htm
 Every typed language answers a `Result` (or throws). Propagation is the default where the join is implicit: Rust's
 scope and Erlang's link.
 
-**Correction recommended for D5, awaiting ruling: `join()` stays `void`, and a panic that ended the isolate is raised
+**Correction for D5, ruled 2026-12-12: `join()` stays `void`, and a panic that ended the isolate is raised
 again in whoever joins it.** That covers the explicit `join`, the handle's drop and the scope's brace, with the child's
 message and place. A spawner that contains it asks with a second method answering `Result<Unit, Panicked>`, which
 kama's discard rule then holds to being handled. (The name is open; `joinCaught()` is a placeholder.)
@@ -987,6 +990,15 @@ A constructor's field records come off when it completes, and the caller's owner
 *A move* clears the record's `place` at `markMoved`, the one choke point. An assignment that revives the target sets it
 again. A conditionally built temp pushes only on the path that builds it (`guardHoisted`).
 
+`markMoved` is compile-time only today ("there is no drop flag"), so the clear is the first run-time drop flag kama
+emits, and *where* it lands decides soundness. A clear too late (after the callee took the value) is a double drop; a
+clear too early (before a later argument that can panic) is a leak. Probed: `take(t: give x, v: g(z: z))` emits
+`kama_seqarg0 = k_x;` and then `take(kama_seqarg0, g(k_z))`, so the value sits in a temp nothing records while `g` may
+panic. The rule step 1 builds, for each value in flight: it has an owner record (the `kama_seqargN` temps join the
+four unseen owners), or its window holds nothing that can panic. In a body a region reaches, a call that moves an owner
+into a by-value parameter has its other arguments hoisted first. The clear then sits right before the call, with only
+loads between it and the callee's own push of that parameter.
+
 *Unlink* is one head store per scope left, in the three places that already emit drops: `emitScopeCleanup`,
 `emitUnwindAll` and `emitUnwindToLoop`.
 
@@ -1009,7 +1021,104 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
 5. The gate retires. Five owner xfails and `onpanic_not_noheap` become fixtures that count `made == drops` after
    recovery, and SPEC's *Recoverable regions* is rewritten. The independent review comes before this commit.
 
-**Next:** step 1, while the D5 and D6 corrections await the ruling.
+**D11 (briefed 2026-12-12, awaiting ruling): a recovery leaves nothing half-written that outlives its boundary.** It
+was opened by the maintainer's goal behind the D5/D6 ruling, "I definitely want to prevent corrupt and incorrect data".
+
+*The problem.* D6 closes the route through a lock, but a region needs no lock to tear data. A region that writes half
+of a value its caller owns, then faults, leaves it half-written:
+
+```kama
+static int32 total = 0;
+@noheap @onPanic
+fn void step(ref Pair p, int32 z) { p.a = p.a + 1; total = total + 1; int32 x = 10 / z; p.b = p.b + 1; total = total - 1; }
+```
+
+After recovery the caller holds `a=1 b=0` and `total` is one too many (exit 101 where a whole update reads 110,
+`0.9.1126`). SPEC accepts this today: O3 says a std container a region was updating "may leave the container logically
+wrong (a key not put, or put but not found)". The isolate boundary already meets the goal by construction, since an
+isolate's heap and statics are discarded with it and what it shares stays whole (a message, an atomic's value, a lock
+under D6). A region does not: the code after it runs on whatever the region wrote outside its own frames.
+
+*What others do* (read 2026-12-12):
+
+| | state a recovered failure may have left half-written | source |
+|---|---|---|
+| Rust | allowed and flagged: "It is possible, however, for **logical** invariants to be broken"; `&mut T` is not `UnwindSafe`, "any mutable state which can be shared across `catch_unwind` is not unwind safe by default"; yet the trait is "a “speed bump”" and "mostly an advisory", `AssertUnwindSafe` opts out, and `catch_unwind` "is **not** recommended … for a general try/catch mechanism" | [UnwindSafe](https://doc.rust-lang.org/std/panic/trait.UnwindSafe.html), [AssertUnwindSafe](https://doc.rust-lang.org/std/panic/struct.AssertUnwindSafe.html), [catch_unwind](https://doc.rust-lang.org/std/panic/fn.catch_unwind.html) |
+| C++ | each function promises a level: strong, "the state of the program is rolled back to the state just before the function call"; basic, "all objects' invariants are intact"; or none, "invariant-destroying errors may have occurred" | [exceptions](https://en.cppreference.com/w/cpp/language/exceptions) |
+| .NET 5+ | a corrupted-state failure is not caught at all: "Recovery from corrupted process state exceptions is not supported" | [HandleProcessCorruptedStateExceptions](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.exceptionservices.handleprocesscorruptedstateexceptionsattribute) |
+| Erlang | the failed process owned everything it could write, and it is discarded: "Erlang/OTP will reclaim all memory at once" | [Cowboy flow](https://github.com/ninenines/cowboy/blob/master/doc/src/guide/flow_diagram.asciidoc) |
+| Go `net/http` | assumed away: "assumes that the effect of the panic was isolated to the active request" | [Handler](https://pkg.go.dev/net/http#Handler) |
+
+*kama's own precedents of the same shape:*
+- O2 refuses an `out` parameter on a region because "the caller would read a hole as a value". A half-written `ref`
+  is the same hole, half-filled.
+- D4 makes the boundary the one that owns the state.
+- D6 sends a shared lock's value to the process boundary.
+- SPEC already advises "Keep the region's state behind the pointer the callback receives".
+
+*The options:*
+- **A. Keep today's rule.** A region may leave what it wrote half-done (O3), and the docs say so. The goal is not met.
+- **B (recommended). A region writes only what it owns.**
+  - Writable state enters a region's root by ownership (a value moved or copied in, its result handed back) or through
+    an `UnsafePtr`, where `unsafe` is the program vouching for it, as `AssertUnwindSafe` does in Rust.
+  - Refused at compile time:
+    - a writable `ref` parameter, as `out` already is;
+    - a writable view;
+    - a method whose receiver it may write;
+    - a `Shared` or `Weak` handle;
+    - a write to a non-atomic module static anywhere the region reaches.
+  - On a recovery the chain drops whatever the region owned, half-written or not. That is C++'s strong guarantee, won by
+    ownership rather than by rollback.
+- **C. Only an isolate recovers; the function-level region goes.** A fault on a thread the OS owns, such as an audio
+  callback, then ends the process. This removes the one in-process use the projects built on kama have.
+- **D. Roll back by copying in and out.** It covers only copyable values and no statics. Rejected: not general.
+
+*Under B,* the region from the problem is refused, and its stateful form is written:
+
+```kama
+@noheap @onPanic(recover: Optional::None)
+fn Optional<Pair> step(Pair p, int32 z) { p.a = p.a + 1; int32 x = 10 / z; p.b = p.b + 1; return Optional::Some(value: p); }
+Optional<Pair> next = step(p: give p, z: z);   // recovered: None, and the half-written pair dropped with the region
+```
+
+`recover: Optional::None` is refused today (probed: "`recover:` takes a literal"), so B needs D11c.
+
+*Measured* (a throwaway count over the emitted C of every fixture with a region, its call graph walked from each
+landing pad; `.scratch/kr502-probes/d11/`). Of 28 region roots, B refuses about 20:
+- 16 take a writable `ref` or `out`, mostly the O3 container fixtures and KR-496's `Pair`;
+- 3 are methods;
+- 7 reach a write to a module static, overlapping the first two.
+
+Outside this repo, the projects built on kama have five region roots, all audio callbacks:
+- three reach their state through the callback's `UnsafePtr` and are untouched;
+- two are `renderInto` methods on the synth and are refused; their fix is to make the callback's pointer the root.
+
+One of those projects already stops calling its synth after a recovered fault, in its C side, so it treats the state as
+dead in practice.
+
+*Sub-decisions:*
+- **D11a.** An `Atomic` static stays writable. Its value is whole, as Rust makes atomics unwind safe. An invariant spread
+  over several atomics or several messages is the program's protocol, as with a peer that dies.
+- **D11b.** O3 stays: a std container reached through a pointer still drops whole and reports only what is there. Its
+  fixtures move their containers behind the pointer.
+- **D11c.** `recover:` also takes a payload-less enum case, typed by the region's return type (`Optional::None`). It is
+  a constant, like the literals it takes now.
+- **D11d.** It is built in step 1: the gate's owner walk retires, and this write rule takes its place on the same call
+  graph.
+
+*Uncertain, to settle with the build:*
+- How the walk sees a write through a `Shared` handle read from a static, or from another handle, rather than taken as
+  a parameter. The access model's record of open `Shared` storage is where to start.
+- Whether a method region whose receiver is only read (a `const` method) needs a spelling of its own.
+
+*GOALS audit for B:*
+- #3a: no torn state is reachable from safe code after a recovery.
+- #4: state crosses a region one way, by ownership, or by a raw pointer in `unsafe`.
+- #5: the vouching is explicit and greppable.
+- It matches O2, D4, D6 and SPEC's own advice. It makes Rust's advisory into a rule, as kama already makes a discarded
+  `Result` an error.
+
+**Next:** step 1, with D11 folded in once it is ruled.
 
 <a id="s2"></a>
 
