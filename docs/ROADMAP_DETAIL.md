@@ -966,45 +966,64 @@ Probe programs, outputs and the quotes: `.scratch/kr502-probes/` (README inside)
 
 **Step 1's build map** (from the emitter as of `0.9.1126`; every site is in `src/kama.cemit.cpp` unless named otherwise):
 
+*The record is per frame, not per owner* (revised 2026-12-12, while laying the plumbing). A record per owner, linked
+where its C declares it, lives in a C block, and the emitter opens many blocks and jumps that are not kama scopes:
+`guardHoisted`'s `goto` over a temp's build, a loop condition's temps hoisted outside the body's scope, a `match` arm's
+`switch` block. A record linked in one of them, and not unlinked before its block ends, leaves the chain pointing into
+dead stack, which is a crash during recovery. So each body a region reaches gets one frame record instead:
+- `void* kama__fs[N] = {0};` and the record `{prev, slots, drop}`, linked at entry. The region root links its own
+  frame after its landing pad takes the mark, so the walk covers it.
+- Each owner takes a slot index when the emitter registers it. One store sets the slot to its place after the value
+  is built, and one store clears it after the value is dropped or moved.
+- `drop` is a function generated after the body: `if (s[i]) T_i__kama_dtor(s[i]);` for each slot, newest first. That
+  is a typed call, so there is no function-pointer cast (wasm's `call_indirect` checks signatures).
+- The frame unlinks at every function exit, which the emitter already centralizes (`emitUnwindAll` and the root's
+  fall-through).
+
+Slots cannot dangle, since they live for the whole frame. The only failure that can drop twice is a missed clear, and
+a missed set only leaks. `N` is known only after the body is written, so the prologue is a placeholder the emitter
+fills afterwards, as a constructor's buffered prologue already is. A body with no owners emits nothing.
+
 *The runtime* (`kama_runtime.h`, under `KAMA_ONPANIC`, so a program with no region is untouched):
-- An owner record is `{prev, place, drop}`, with its head `KAMA_ISOLATE_LOCAL` beside `kama_recover_top`.
+- The frame head is `KAMA_ISOLATE_LOCAL` beside `kama_recover_top`.
 - `kama_recover_t` saves the head's mark when the region arms.
-- `kama_try_recover` refuses to recover while an exclusive lock is held (D6's interim). Otherwise it walks from the head
-  to the mark, dropping each record whose `place` is set, with recovery off so a panic in a drop ends the process (D10).
-  Then it longjmps, as today.
+- `kama_try_recover` refuses to recover while an exclusive lock is held (D6, `0.9.1127`). Otherwise it turns recovery
+  off, calls each frame's `drop` from the head down to the mark (a panic in one of those drops ends the process, D10),
+  resets the head to the mark, and longjmps.
 
 *Which bodies carry it.* Which bodies a region reaches is known only after emission (`buildCallGraph`, read off the
-emitted C), so the chain code is gated per body the way O1's disarm guard is: a tentative `static` flag
-(`openDisarm`, `disarmedBodies`, `emitDisarmGuards`), set for each body a region reaches and folded away in a body none
-reaches.
+emitted C), so a frame is gated per body the way O1's disarm guard is: a tentative `static` flag (`openDisarm`,
+`disarmedBodies`, `emitDisarmGuards`), set for each body a region reaches and folded away in a body none reaches. A
+destructor and a body C can enter run with recovery off, so they need no frame.
 
-*Push* goes after an owner's C is built, not where the emitter registers it. Hoisted temps are registered before
-`flushHoisted` writes them, so they push there. The owners are:
+*Set* goes after an owner's C is built, not where the emitter registers it. Hoisted temps are registered before
+`flushHoisted` writes them, so their sets follow the flushed lines; a temp built only on some paths (`guardHoisted`)
+sets its slot from its `kama_dfN` flag. The owners are:
 - what `recordDestructibleLocal` (25 callers) and `recordDestructibleOwner` already see;
 - the four the gate never saw: a constructor's fields as each is built (`emitMethodOrCtorBody` and `emitAggregateFill`,
   the facts `emitDropBuiltFields` already uses), every `kama_asgnN` temp, the `foreach` owning temp, and the consumed
   `match` binding.
 
-A constructor's field records come off when it completes, and the caller's owner takes over.
+A constructor's field slots clear when it completes, and the caller's owner takes over.
 
-*A move* clears the record's `place` at `markMoved`, the one choke point. An assignment that revives the target sets it
-again. A conditionally built temp pushes only on the path that builds it (`guardHoisted`).
+*Clear* follows every drop the emitter writes outside the frame's exit: `dropStmtTemps`, `dropCondTemps`,
+`emitDiscardedValue`, an assignment's old value, and a scope's drops when the frame lives on (a loop's next pass reuses
+the slot).
+
+*A move* clears the slot at `markMoved`, the one choke point, and an assignment that revives the target sets it again.
 
 `markMoved` is compile-time only today ("there is no drop flag"), so the clear is the first run-time drop flag kama
 emits, and *where* it lands decides soundness. A clear too late (after the callee took the value) is a double drop; a
 clear too early (before a later argument that can panic) is a leak. Probed: `take(t: give x, v: g(z: z))` emits
 `kama_seqarg0 = k_x;` and then `take(kama_seqarg0, g(k_z))`, so the value sits in a temp nothing records while `g` may
-panic. The rule step 1 builds, for each value in flight: it has an owner record (the `kama_seqargN` temps join the
-four unseen owners), or its window holds nothing that can panic. In a body a region reaches, a call that moves an owner
-into a by-value parameter has its other arguments hoisted first. The clear then sits right before the call, with only
-loads between it and the callee's own push of that parameter.
+panic. The rule step 1 builds, for each value in flight: it has a slot (the `kama_seqargN` temps join the four unseen
+owners), or its window holds nothing that can panic. In a body a region reaches, a call that moves an owner into a
+by-value parameter has its other arguments hoisted first. The clear then sits right before the call, with only loads
+between it and the callee's own set of that parameter's slot.
 
-*Unlink* is one head store per scope left, in the three places that already emit drops: `emitScopeCleanup`,
-`emitUnwindAll` and `emitUnwindToLoop`.
-
-*Fibers.* The head stays per thread for step 1. That is sound while the park rule stands, since a body with live records
-that reaches a park is refused, and `kama__sched_parkClean` also asserts the chain is empty. Moving the head per fiber is
-step 2's.
+*Fibers.* The head stays per thread for step 1. That is sound while the park rule stands: a body whose frame is linked
+and that reaches a park is refused, and `kama__sched_parkClean` also asserts no frame is linked. Moving the head per
+fiber is step 2's.
 
 *std* (D9). Each constructor KR-496 lists is made red first by an element copy that faults, then restructured so its
 partial state is a whole owner (built into a local and moved into `this`), or records its raw block as `Map` does.
