@@ -7520,6 +7520,47 @@ void CEmitter::checkRecoverValue(const std::string& retCType, bool returnsPlace,
     rejectValueKindMismatch(retCType, value, "`recover:`", line);
 }
 
+// The C the landing pad returns: a literal as written, or a case with no payload of the region's own return type
+// (D11c), built as a `return` of it would be (`Optional::None` resolves its instance from the return type).
+std::string CEmitter::recoverValue(const std::string& retCType, bool returnsPlace, SharedExpression value, int line)
+{
+    auto* id = dynamic_cast<IdentifierNode*>(value.get());
+    if (!id || !id->qualifier || id->qualifier->empty()) {
+        checkRecoverValue(retCType, returnsPlace, value, line);
+        return emitExpression(value);
+    }
+    if (returnsPlace) { checkRecoverValue(retCType, returnsPlace, value, line); return "0"; }
+    // The case is looked up among the return type's own, so a wrong one is said once, in the region's terms.
+    const std::string nm = id->value ? *id->value : std::string();
+    std::string spelled;
+    for (auto& q : *id->qualifier) spelled += (q ? *q : std::string("?")) + "::";
+    spelled += nm;
+    const std::string shown = primKeyOfCType(retCType).empty() ? demangleForDisplay(retCType) : primKeyOfCType(retCType);
+    auto ci = _classes.find(retCType);
+    const VariantCase* vc = nullptr;
+    if (ci != _classes.end() && ci->second.isVariant)
+        for (auto& v : ci->second.variants) if (v.name == nm) vc = &v;
+    bool member = false;
+    if (_enums.count(retCType))
+        for (auto& m : _enums[retCType].members) if (m.name == nm) member = true;
+    if (!vc && !member) {
+        unsupported(("`recover: " + spelled + "` is not a case of the region's return type `" + shown
+                     + "` — a recovered panic returns it as the region's value").c_str(), line);
+        return "0";
+    }
+    if (vc && !vc->payload.empty()) {
+        unsupported(("`recover: " + spelled + "` carries a payload, which the landing pad has nothing to build from — "
+                     "it returns before any local exists. Name a case with none (`Optional::None`)").c_str(), line);
+        return "0";
+    }
+    ScopedStr _vt(_variantTargetType, retCType);
+    const std::string c = emitExpression(value);
+    if (c.compare(0, retCType.size() + 3, "(" + retCType + "){") != 0 && c != enumConst(retCType, nm))
+        unsupported(("`recover: " + spelled + "` is not a case of the region's return type `" + shown
+                     + "` — a recovered panic returns it as the region's value").c_str(), line);
+    return c;
+}
+
 // The landing pad of a `@onPanic` region, first thing inside the root block: arm the per-thread recovery
 // slot, and on a longjmp back here restore the previous slot and return the region's declared value.
 // `__kama_rec` is not modified between setjmp and longjmp, so no `volatile` is needed for `prev`.
@@ -41415,9 +41456,14 @@ std::string CEmitter::declAttrPrefix(const SharedAttributeList& attrs, FunctionD
                 const bool lit = dynamic_cast<Int32Node*>(en) || dynamic_cast<Int64Node*>(en)
                               || dynamic_cast<Float32Node*>(en) || dynamic_cast<Float64Node*>(en)
                               || dynamic_cast<BooleanNode*>(en);
-                if (!lit)
-                    unsupported("`recover:` takes a literal — the value is returned from a longjmp landing "
-                                "pad, before any local exists to compute it from", line);
+                // D11c: a case with no payload is a constant too (`recover: Optional::None`), which a region that
+                // hands back what it owns needs: its result is an `Optional`, not a number. Which case, and of
+                // what, is judged against the return type where the landing pad is written (recoverValue).
+                auto* id = dynamic_cast<IdentifierNode*>(en);
+                const bool enumCase = id && id->qualifier && !id->qualifier->empty();
+                if (!lit && !enumCase)
+                    unsupported("`recover:` takes a literal or a case with no payload (`Optional::None`) — the value is "
+                                "returned from a longjmp landing pad, before any local exists to compute it from", line);
             }
             // KR-494 O2: a recovered panic returns before the body fills its `out`, and the caller reads the hole as
             // the value SPEC promises is "proven filled on every path" — through 0.9.1107 an `out BumpAllocator` came
@@ -43894,8 +43940,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     if (_onPanicArmed) {
         for (auto& at : *fn->attributes)
             if (at && at->name && *at->name == "onPanic" && at->args && !at->args->empty() && (*at->args)[0]) {
-                _onPanicRecover = emitExpression((*at->args)[0]->expression);
-                checkRecoverValue(cType(fn->returnType), fn->isRef, (*at->args)[0]->expression, fn->line);
+                _onPanicRecover = recoverValue(cType(fn->returnType), fn->isRef, (*at->args)[0]->expression, fn->line);
             }
         if (!_probingTemplate) _onPanicFns[name] = OnPanicFn{ demangleForDisplay(name), fn->line, diagFile() };
     }
@@ -45050,8 +45095,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
                         "object; put the region on the method that constructs and calls it", body ? body->line : 0);
         for (auto& at : *attrs)
             if (at && at->name && *at->name == "onPanic" && at->args && !at->args->empty() && (*at->args)[0]) {
-                _onPanicRecover = emitExpression((*at->args)[0]->expression);
-                checkRecoverValue(retType, _returnIsPlace, (*at->args)[0]->expression, body ? body->line : 0);
+                _onPanicRecover = recoverValue(retType, _returnIsPlace, (*at->args)[0]->expression, body ? body->line : 0);
             }
         if (!_probingTemplate) _onPanicFns[cName] = OnPanicFn{ demangleForDisplay(cName), body ? body->line : 0, diagFile() };
         // KR-494 O2 on a method, which the attribute's own check cannot see (a member reaches it with no `fn`).

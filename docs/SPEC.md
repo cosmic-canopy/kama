@@ -1390,7 +1390,7 @@ says which. The threading contract of a C API is knowledge only the seam author 
   see — placed in raw memory, registered later — the same role `@noheap` on a `fnptr` plays for
   allocation. A descriptor struct is no longer such a route: it is a bind, and it is checked (above).
 
-#### Recoverable regions — `@onPanic(recover: <literal>)` ✅
+#### Recoverable regions — `@onPanic(recover: <constant>)` ✅
 
 A panic — a bounds miss, a narrowing or arithmetic fault, division by zero, a bad shift, a float cast,
 `panic`, `assert`, out of memory — terminates the process, and in a real-time callback it does so from a
@@ -1405,8 +1405,11 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
 ```
 
 - **The region names its own value**, because no default is right: a C loop's tick returning `1` continues, so
-  a zero would end the very loop the region was meant to save. `recover:` takes a literal; a `void` region
-  takes none, and a value-returning one must give it. <!-- xfail: onpanic_missing_recover -->
+  a zero would end the very loop the region was meant to save. `recover:` takes a constant: a literal, or a case
+  with no payload of the region's own return type, so a region whose result is an `Optional` recovers to <!-- test: onpanic_recover_case -->
+  `Optional::None` and its caller needs no number set aside to mean "failed". A case that carries a payload has <!-- xfail: onpanic_recover_case_payload -->
+  nothing to be built from, and a case of another type is no value of the region's. A `void` region takes <!-- xfail: onpanic_recover_case_other -->
+  none, and a value-returning one must give it. <!-- xfail: onpanic_missing_recover -->
 - **`@noheap` is mandatory beside it**, and the region may own no destructible local — in the root or in
   anything it reaches, walked transitively over the same call graph the no-heap proof uses. Recovery is a <!-- xfail: onpanic_not_noheap, onpanic_destructible_local, onpanic_destructible_callee -->
   longjmp from the fault to the prologue, which frees nothing and runs no destructor; the gate is what

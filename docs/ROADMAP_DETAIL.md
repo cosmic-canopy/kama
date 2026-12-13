@@ -1094,14 +1094,20 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
      `OrderedMap.copy`, a wrapped `Deque.copy`, `PriorityQueue.copy`, `InlineDynamicArray.copy` and `SortedMap.copy`,
      over an `Arena`: `made == drops`, and the reset finds no live block (exit 134 with the old collections, 42 now),
      clean under ASan and UBSan. Its fixtures land with commit 6, when a region may own a collection.
-5. D11's write rule takes the owner walk's place (D11d), with D11c (`recover: Optional::None`). The O3 container
-   fixtures and KR-496's move their state behind a pointer or take it by value, and the region from D11's problem
-   becomes an xfail.
-6. The owner walk and the `@noheap` requirement retire. Five owner xfails and `onpanic_not_noheap` become fixtures
-   that count `made == drops` after recovery, and SPEC's *Recoverable regions* is rewritten. The independent review
-   comes before this commit, and it covers 5 and 6 together.
+5. D11c, `recover:` taking a case with no payload of the region's return type. **Shipped `0.9.1141`**, ahead of the
+   write rule since nothing else depends on it: `recoverValue` looks the case up among the return type's own before
+   building it as a `return` would (`_variantTargetType`), so a wrong one is one sentence in the region's terms
+   (`onpanic_recover_case`, xfails `onpanic_recover_case_payload` and `onpanic_recover_case_other`).
+6. D11's write rule takes the owner walk's place (D11d, with D11e and D11f below), and the walk and the `@noheap`
+   requirement retire, in one commit: a region that takes its state by value owns it, which the walk refuses, so
+   the two halves cannot land apart without moving every converted fixture twice. The O3 container fixtures and
+   KR-496's take their state by value and recover to `Optional::None`, or hold it behind the callback's pointer; the
+   region from D11's problem becomes an xfail; the five owner xfails and `onpanic_not_noheap` become fixtures that
+   count `made == drops` after recovery (with `Atomic` counters: a destructor a region reaches writes no plain
+   `static`); commit 4's std constructors get theirs; SPEC's *Recoverable regions* is rewritten. The independent
+   review comes before this commit.
 
-**D11 (briefed and ruled 2026-12-12, user: B, with D11a–D11d as briefed): a recovery leaves nothing half-written that outlives its boundary.** It
+**D11 (briefed and ruled 2026-12-12, user: B, with D11a–D11d as briefed, and D11e–D11f the same day): a recovery leaves nothing half-written that outlives its boundary.** It
 was opened by the maintainer's goal behind the D5/D6 ruling, "I definitely want to prevent corrupt and incorrect data".
 
 *The problem.* D6 closes the route through a lock, but a region needs no lock to tear data. A region that writes half
@@ -1186,10 +1192,37 @@ dead in practice.
 - **D11d.** It is built in step 1: the gate's owner walk retires, and this write rule takes its place on the same call
   graph.
 
-*Uncertain, to settle with the build:*
-- How the walk sees a write through a `Shared` handle read from a static, or from another handle, rather than taken as
-  a parameter. The access model's record of open `Shared` storage is where to start.
-- Whether a method region whose receiver is only read (a `const` method) needs a spelling of its own.
+*Settled with the build* (probed and ruled 2026-12-12, user, both as recommended):
+- **D11e. What a region's inputs may carry: a structural check, and `Sendable`'s rule where a type hides its contents.**
+  - *The problem.* A `Shared` handle copies without copying its object, so a value that comes in whole can still
+    point at the caller's object. On a scratch build with the owner walk and `@noheap` off (what step 1's last commit
+    makes real), `step(const ref Holder h, int32 z) { Shared<Core> mine = h.core(); mine.bump(z: z); }`, where
+    `bump` writes `a`, faults, then would write `b`, leaves its caller reading `a=1 b=0` (exit 10); a `Holder` taken
+    by value does the same. Probed, the routes that do not exist: a `static` cannot hold a `Shared`
+    (`module_static_resource`), and a `const ref` cannot write through one it holds without copying it (constness
+    passes through the handle: "cannot call non-const method … through `deref()`").
+  - *What others do* (read 2026-12-12, [UnwindSafe](https://doc.rust-lang.org/std/panic/trait.UnwindSafe.html)):
+    Rust's check is the closure's inputs, "structurally composed (e.g., a struct is unwind safe if all of its
+    components are unwind safe)"; `impl UnwindSafe for Rc<T, A> where T: RefUnwindSafe`; `UnsafeCell`, "the root of
+    all interior mutability", is `!RefUnwindSafe`; `impl !UnwindSafe for &mut T`. An erased `dyn Trait` says
+    `+ UnwindSafe` where it is erased. No other language checks a recovery boundary at all.
+  - *kama's own precedent:* `Sendable`, a structural check at the isolate seam, where "two shapes are never Sendable,
+    because their types hide what they hold": a `BindableFunctionPtr`, and a boxed contract unless the contract
+    requires `Sendable` of every implementor. `immutable` is deep and verified.
+  - *Ruled:* a region's inputs (its parameters and its receiver) may not carry a writable `Shared` or `Weak` in any
+    field, element or payload, at any depth, by value or by `const ref`. `Shared<immutable T>` passes, as does a
+    `Shared` the region makes itself, which nothing outside holds. A contract value or box passes only when its
+    contract requires `Sendable` of every implementor, and a `BindableFunctionPtr` input is refused: every verdict
+    is local to the region, unlike a scan of every implementor in the program, which a type added in another
+    package could overturn. An `UnsafePtr` stays the vouched way in. Requiring `Sendable` of every input was weighed
+    and not taken: it refuses safe inputs too (an arena-backed container, a thread-affine C handle), the reason
+    Rust keeps `UnwindSafe` apart from `Send`.
+- **D11f. A method region: the receiver's own spelling decides, with no new one.** A `const fn` region reads its
+  receiver, which is checked as a `const ref` input under D11e; a `give fn` region owns it, checked as a by-value
+  input; a plain `fn` writes it in place and is refused, the message naming the fix (root the region at the
+  callback's pointer, or take the state by value and hand it back). This is Rust's line (`&mut self` is not unwind
+  safe, `&self` is when `Self` is). Refusing every method region was weighed: it makes a read-only renderer a free
+  function over a `const ref` for no safety gain.
 
 *GOALS audit for B:*
 - #3a: no torn state is reachable from safe code after a recovery.

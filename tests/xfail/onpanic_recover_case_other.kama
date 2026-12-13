@@ -1,0 +1,6 @@
+// A case `recover:` names is one of the region's own return type (D11c): a recovered panic returns it as the region's
+// value, so a case of another enum is no value of the region's.
+type enum Side { Left, Right }
+@noheap @onPanic(recover: Side::Right)
+fn Optional<int32> ratio(int32 a, int32 b) { return Optional::Some(value: a / b); }   // ERROR: not a case of its type
+fn uint8 main() { return match (ratio(a: 4, b: 2)) { case Some(value: v): cast<uint8>(v); case None: 0; }; }

@@ -1,0 +1,30 @@
+// `recover:` takes a case with no payload of the region's own return type (D11c), a constant like the literals it
+// took before. A region whose result is an `Optional` recovers to `Optional::None`, so its caller tells a recovered
+// panic from a value by the type, with no number set aside to mean "failed".
+type enum Side { Left, Right }
+
+@noheap @onPanic(recover: Optional::None)
+fn Optional<int32> ratio(int32 a, int32 b) { return Optional::Some(value: a / b); }   // b = 0: division by zero
+
+@noheap @onPanic(recover: Side::Right)
+fn Side lean(int32 z) { int32 x = 10 / z; return Side::Left; }
+
+type value Meter {
+    int32 scale;
+    public ctor make(int32 scale) { this.scale = scale; }
+    @noheap @onPanic(recover: Optional::None)
+    public const fn Optional<int32> read(int32 d) { return Optional::Some(value: this.scale / d); }
+}
+
+fn int32 orMinus(Optional<int32> o) { return match (o) { case Some(value: v): v; case None: -1; }; }
+
+fn uint8 main() {
+    if (orMinus(o: ratio(a: 1, b: 0)) != -1) { return 1; }
+    if (orMinus(o: ratio(a: 10, b: 2)) != 5) { return 2; }
+    if (lean(z: 0) != Side::Right) { return 3; }
+    if (lean(z: 1) != Side::Left) { return 4; }
+    Meter m = Meter.make(scale: 12);
+    if (orMinus(o: m.read(d: 0)) != -1) { return 5; }
+    if (orMinus(o: m.read(d: 4)) != 3) { return 6; }
+    return 42;
+}

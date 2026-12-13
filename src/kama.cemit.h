@@ -2354,6 +2354,7 @@ private:
     bool        unitsUseOnPanic(const std::vector<SharedCompilationUnit>& units);
     void        emitOnPanicPrologue(int depth);
     void        checkRecoverValue(const std::string& retCType, bool returnsPlace, SharedExpression value, int line);
+    std::string recoverValue(const std::string& retCType, bool returnsPlace, SharedExpression value, int line);
     // KR-494 O1: recovery crosses only kama frames a region's gate proved, never a drop in progress or a C frame. In a
     // program that declares a region, each destructor, free function and method body opens with a DISARM guarded by
     // `kama__dg_<body>`: a tentative `static unsigned char` written before the body, defined 1 at the end of its unit

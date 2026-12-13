@@ -1315,6 +1315,8 @@ onpanic_parallel_for	onpanic_parallel_for.kama:10:0
 onpanic_park_channel	onpanic_park_channel.kama:11:0 onpanic_park_channel.kama:13:0
 onpanic_park_join	onpanic_park_join.kama:13:0 onpanic_park_join.kama:9:0
 onpanic_park_socket	onpanic_park_socket.kama:12:0 onpanic_park_socket.kama:14:0
+onpanic_recover_case_other	onpanic_recover_case_other.kama:5:0
+onpanic_recover_case_payload	onpanic_recover_case_payload.kama:4:0
 onpanic_recover_place	onpanic_recover_place.kama:4:0
 onpanic_recover_range	onpanic_recover_range.kama:4:0
 onpanic_slot_destructible_local	onpanic_slot_destructible_local.kama:6:0

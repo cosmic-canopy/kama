@@ -1,0 +1,5 @@
+// `recover:` names the value a recovered panic returns, built in the landing pad before any local exists, so a case
+// that carries a payload has nothing to build it from (D11c).
+@noheap @onPanic(recover: Optional::Some)
+fn Optional<int32> ratio(int32 a, int32 b) { return Optional::Some(value: a / b); }   // ERROR: carries a payload
+fn uint8 main() { return match (ratio(a: 4, b: 2)) { case Some(value: v): cast<uint8>(v); case None: 0; }; }
