@@ -11,7 +11,7 @@
 // coverage does NOT come from a walker here: the real resolver records each use as analysis resolves it
 // (CEmitter::recordRef), so references and go-to-definition agree by construction. Function-scoped
 // bindings have no table entry to key on, so their DECLARATIONS are recorded the same way, during the
-// walk that knows the enclosing scope (CEmitter::recordDef) — see the "M3.4 keys" note below.
+// walk that knows the enclosing scope (CEmitter::registerBinding) — see the "M3.4 keys" note below.
 
 #include "kama.cemit.h"
 #include "kama.ast.h"
@@ -452,7 +452,7 @@ static std::string paramWords(bool isConst, bool isHardware, const std::string& 
     return s;
 }
 std::string paramWords(const SignatureParam& p) { return paramWords(p.isConst, p.isHardware, p.mode); }
-static std::string paramWords(const FunctionParameterNode* p)
+std::string paramWords(const FunctionParameterNode* p)
 {
     return paramWords(p && p->isConst, p && p->isHardware, paramMode(p));
 }
@@ -628,7 +628,10 @@ void CEmitter::fillDeclSignature(ASTNode* node, DefSite& d)
 // KR-520 — a field's type, as a parameter's: `type` as written, `path` resolved where the field was declared, and the
 // signature `Ref head`, so `--type` and the hover read `field head: Ref head`. Until 0.9.1136 a field answered its
 // place and name alone, and a tool asking what a type's fields hold re-parsed the source.
-void CEmitter::fillFieldSignature(DefSite& d, const SharedIdentifier& type, const std::string& name)
+// KR-521 — a parameter and a local answer the same way, with the words written before the type: `ref Looker into`,
+// `const int32 seed`, `const ref Ref r`.
+void CEmitter::fillFieldSignature(DefSite& d, const SharedIdentifier& type, const std::string& name,
+                                  const std::string& words)
 {
     if (!type) return;
     NsCtx savedNs = _nsCtx;
@@ -636,7 +639,7 @@ void CEmitter::fillFieldSignature(DefSite& d, const SharedIdentifier& type, cons
     struct Restore { NsCtx& ns; NsCtx saved; ~Restore() { ns = saved; } } restore{ _nsCtx, savedNs };
     d.type      = kamaTypeText(type);
     d.path      = typePathText(type);
-    d.signature = d.type + " " + name;
+    d.signature = (words.empty() ? "" : words + " ") + d.type + " " + name;
 }
 
 void CEmitter::addDefSite(const std::string& key, SymKind kind, const CompilationUnit* unit,
@@ -1065,6 +1068,9 @@ void CEmitter::buildDefSites()
 
     // Bindings the walk recorded (M3.4): locals, params, foreach/match bindings. Their key already encodes
     // the declaration site, and the identifier node IS the declaration — range and selectionRange coincide.
+    // A generic body is walked once per instance and once as written, and the as-written probe's record goes last, so
+    // that a binding typed by an instance (a `match` binding's payload) reads the template's spelling, `U v` (KR-521).
+    std::stable_partition(_localDefs.begin(), _localDefs.end(), [](const RecordedDef& d) { return !d.priority; });
     for (const auto& d : _localDefs) {
         if (!d.unit || !d.id || !d.id->value) continue;
         DefSite s;
@@ -1075,6 +1081,7 @@ void CEmitter::buildDefSites()
         s.node      = const_cast<IdentifierNode*>(d.id);
         s.display   = *d.id->value;
         s.container = d.container;
+        fillFieldSignature(s, d.type, s.display, d.words);
         _defSites[d.key] = s;   // a generic body re-walked per instantiation re-records an identical entry
     }
     _localDefs.clear();
@@ -1472,15 +1479,6 @@ void CEmitter::recordBuiltinRef(const std::string& name, const IdentifierNode* s
     recordRef("builtin:" + name, site);
 }
 
-// A binding DECLARATION (local / param / foreach or match binding), recorded by the walk that knows the
-// enclosing scope. Same gating and same pure-append discipline as recordRef.
-void CEmitter::recordDef(const std::string& key, const IdentifierNode* site, SymKind kind,
-                         const std::string& container)
-{
-    if (!_analysis || !_refUnit || !site || key.empty()) return;
-    _localDefs.push_back(RecordedDef{ _refUnit, site, key, kind, container });
-}
-
 // A use-site recorded by the DECLARATION NODE it names (M6 A2 for labels, M6 B3 for members). See
 // RecordedNodeRef in kama.cemit.h for why the key cannot be built here. Same pure-append discipline as
 // recordRef; there is no `key.empty()` guard because there is no key yet.
@@ -1614,12 +1612,13 @@ std::string CEmitter::listSegmentKey(const StringList& segs, size_t i, const std
     return moduleKeyOf(dotted);
 }
 
-void CEmitter::registerBinding(const IdentifierNode* declSite, SymKind kind)
+void CEmitter::registerBinding(const IdentifierNode* declSite, SymKind kind, const SharedIdentifier& type,
+                               const std::string& words)
 {
     if (!_analysis || !_refUnit || !declSite || !declSite->value) return;
     std::string key = bindingKey(declSite);
     if (key.empty()) return;
-    recordDef(key, declSite, kind, "");
+    _localDefs.push_back(RecordedDef{ _refUnit, declSite, key, kind, "", type, words, _probingTemplate });
     if (kind == SymKind::Param)      _paramDeclKeys[*declSite->value] = key;
     else if (!_scopes.empty())       _scopes.back().indexDecls.push_back(Scope::IndexDecl{ *declSite->value, key });
 }

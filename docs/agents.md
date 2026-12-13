@@ -182,6 +182,17 @@ $ kama query tests/query/fields.kama --search head --json
   "wire":{"name":"wire","id":0,"default":false,"deprecated":false}}]}
 ```
 
+A parameter and a local name their type in the same way, at the declaration and at every use, with the words
+written before it: `param into: ref Looker into`, `local seed: const int32 seed`, and `local r: const ref Ref r` for
+a `foreach` binding. A `match` binding takes its payload field's type, so `case Some(value: got)` over an
+`Optional<Ref>` reads `local got: Ref got`. In a generic body the answer is the generic's own spelling,
+`param x: T x`, not one instance's. The editor's hover shows the same text:
+
+```console
+$ kama query tests/query/fields.kama --type 79:4
+param into: ref Looker into
+```
+
 `--refs` lists the symbol's own uses. On a contract member that is the declaration and every call that reaches
 it through the contract — through a fat pointer or a generic's bound — and not the members implementing it, which
 `--impl` lists (it answers for a contract too: the types implementing it, an enum or a `type adapter` block

@@ -9421,25 +9421,6 @@ tens of milliseconds, so the risk is a request made in the first 1.5 s that paus
   Bugzilla refused an automated search. Firefox's macOS headless widget is the place to read. If it is a Firefox defect,
   report it upstream; either way, kama needs one of the above until a fixed Firefox is the floor.
 
-<a id="s10-query-binding-type"></a>
-
-### A parameter's and a local's hover names no type (KR-521)
-
-**Measured `0.9.1135`.** `--type` on a parameter, at its declaration or at a use, answers `param at`. On a local it
-answers `local l`. The editor's hover is the same text (`lspHover` is `typeAtPosition`). Neither names the type. rust-analyzer, gopls and clangd each
-show a local's type on hover (`let l: Looker`, `var l Looker`).
-
-Filed 2026-12-13, at the maintainer's ruling that it is a row of its own, so that a field's type (`0.9.1136`) shipped first.
-A field's type is written on its declaration. Not every binding's is:
-- A parameter, a typed local and a `foreach` variable spell their type.
-- A `match` binding takes its payload field's type, substituted for a generic union's instance (`registerBinding` at
-  the `match` arm, `kama.cemit.cpp`).
-- A `parallel_for` chunk is a `View`.
-
-So the answer reads the type the analysis bound, not a type node. The fix gives each binding's def-site a `signature`
-(`Looker l`) at its `registerBinding` site, where that type is in hand, so `--type` reads `local l: Looker l` as a field
-reads `field head: Ref head`. Size `S?`: there are eight sites, unprobed.
-
 <a id="s10-wgpu-fetch"></a>
 
 ### A released kama fetches the wgpu-native SDK a package names (KR-519)

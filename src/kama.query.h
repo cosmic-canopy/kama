@@ -47,6 +47,7 @@ struct SignatureParam { std::string label, detail, mode, path; bool isConst = fa
 // The words a parameter is written with before its type, in the grammar's order: `const hardware ref`, `const`, `out`,
 // or "" for a plain one. Every text answer (a label, a signature) spells a parameter with these.
 std::string paramWords(const SignatureParam& p);
+std::string paramWords(const FunctionParameterNode* p);   // ...and a declaration's, which a parameter's hover spells (KR-521)
 
 // KR-482 — a generic's parameters, and the contracts a type satisfies, for a tool that must check a type against a
 // contract without re-implementing kama's conformance rules. Every type is spelled as SignatureParam::path is: the

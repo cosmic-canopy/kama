@@ -1,6 +1,6 @@
 // KR-520 — a field answers its type as a parameter does, and how a serialization derive addresses it: the name and id a
 // backend writes, defaults applied, or `skip`. tools/check-query.sh asserts on this file's positions.
-import { core::println, std::collections::DynamicArray };
+import { core::println, std::collections::DynamicArray, std::collections::View };
 
 export { Ref, Looker, Plain, Box, Shape, Round, Ring, Shot };
 
@@ -53,6 +53,34 @@ type enum Shot { Miss, Hit(float32 damage) }
 fn uint8 main() {
     Looker l = Looker.make();
     l.aim(at: Ref.none());
+    DynamicArray<Ref> refs = DynamicArray.empty();
+    refs.add(item: Ref.none());
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    scale(xs: ref xs);
+    int32 t = tally(into: ref l, refs: refs) + pick::<int32>(x: 1) + (pick::<bool>(x: true) ? 1 : 0)
+            + seen::<int32>(o: Optional::Some(value: 2)) + seen::<Ref>(o: Optional::Some(value: Ref.none()));
     println(s: "built");
+    if (t != 8) { return 1; }
     return 0;
+}
+
+// KR-521 — a binding answers its type as a field does: `param into: ref Looker into`, `local sum: int32 sum`. In a
+// generic body it is the template's spelling, `param x: T x`, whichever instance was walked last.
+fn int32 tally(ref Looker into, const ref DynamicArray<Ref> refs) {
+    const int32 seed = 2;
+    int32 sum = seed;
+    for (int32 i = 0; i < 2; i++) { sum = sum + i; }
+    foreach (const ref Ref r in refs) { sum = sum + cast<int32>(r.slot); }
+    Shot s = Shot::Hit(damage: 1.5f32);
+    int32 hit = match (s) { case Hit(damage: d): d > 1.0f32 ? 1 : 0; case Miss: 0; };
+    Optional<Ref> o = Optional::Some(value: Ref.none());
+    int32 slot = match (o) { case Some(value: got): cast<int32>(got.slot); case None: 0; };
+    into.aim(at: Ref.none());
+    return sum + hit + slot;
+}
+fn T pick<T>(T x) { T y = x; return y; }
+fn int32 seen<U>(Optional<U> o) { return match (o) { case Some(value: v): 1; case None: 0; }; }
+fn void scale(ref DynamicArray<int32> xs) {
+    parallel_for (View<int32> part in xs, chunks: 2) { foreach (ref int32 e in part) { e = e * 2; } }
 }

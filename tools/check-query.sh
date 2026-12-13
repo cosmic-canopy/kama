@@ -1621,6 +1621,30 @@ expect --search label --json -- '"kind":"field","name":"label","container":"Ring
 expect --type 15:36 -- "field head: Ref head"
 expect --type 51:35 -- "field damage: float32 damage"
 
+# KR-521 — so does every binding, at its declaration and at a use: its type, with the words written before it. A `match`
+# binding's is its payload field's, through the subject's instance; in a generic body, the template's spelling, whichever
+# instance was walked last. Up to 0.9.1136 `--type` (and so the hover) read `param at` and `local l`.
+echo "check-query: a parameter's and a local's type"
+expect --type 21:28 -- "param at: Ref at"
+expect --type 21:45 -- "param at: Ref at"                                     # a use
+expect --type 54:11 -- "local l: Looker l"
+expect --type 70:26 -- "param into: ref Looker into"
+expect --type 79:4  -- "param into: ref Looker into"
+expect --type 70:60 -- "param refs: const ref DynamicArray<Ref> refs"
+expect --type 71:16 -- "local seed: const int32 seed"
+expect --type 80:11 -- "local sum: int32 sum"
+expect --type 73:15 -- "local i: int32 i"                                     # a `for` counter
+expect --type 74:27 -- "local r: const ref Ref r"                             # a `foreach` binding
+expect --type 76:45 -- "local d: float32 d"                                   # a `match` binding
+expect --type 78:46 -- "local got: Ref got"                                   # ...of a generic union's instance
+expect --type 82:15 -- "param x: T x"
+expect --type 82:22 -- "local y: T y"
+reject --type 82:15 -- "int32"
+reject --type 82:15 -- "bool"
+expect --type 83:70 -- "local v: U v"                                         # a `match` binding in a generic body
+expect --type 85:30 -- "local part: View<int32> part"                         # a `parallel_for` chunk
+expect --type 85:74 -- "local e: ref int32 e"
+
 # An argument naming nothing is one diagnostic, and an indexed one names the name. Counted for KR-103's reason.
 echo "check-query: an unresolved argument is one diagnostic"
 ua=$("$KAMA" query "$ROOT/tests/xfail/unresolved_argument_one_diagnostic.kama" --diagnostics 2>&1 || true)

@@ -1242,8 +1242,11 @@ private:
     // M3.4: a DECLARATION discovered during the walk. Locals, params and match bindings have no symbol-table
     // entry to key on, so — unlike types/functions — their def-sites can only be captured where the walk
     // knows the enclosing scope. Same lifetime as _bodyRefs: merged by buildDefSites(), then cleared.
+    // KR-521: `type` and `words` are what its hover reads (`ref Looker into`); `priority`, a record by the as-written
+    // probe, whose spelling of a generic body's binding wins over any one instance's.
     struct RecordedDef { const CompilationUnit* unit; const IdentifierNode* id; std::string key;
-                         SymKind kind; std::string container; };
+                         SymKind kind; std::string container;
+                         SharedIdentifier type; std::string words; bool priority = false; };
     std::vector<RecordedDef> _localDefs;
     // A use-site recorded by the DECLARATION NODE it refers to, rather than by a key — the inversion M6 A2
     // paid for and M6 B3 generalized. It exists because a key built at record time embeds AMBIENT CONTEXT
@@ -1288,8 +1291,6 @@ private:
     // ...for the built-in spellings `cType` short-circuits before the resolver sees them (usize/isize/
     // UnsafePtr). A no-op when there is no doc file, so nothing indexes a location that does not exist.
     void recordBuiltinRef(const std::string& name, const IdentifierNode* site);
-    void recordDef(const std::string& key, const IdentifierNode* site, SymKind kind,
-                   const std::string& container);                        // pure append (M3.4 bindings)
     // pure append, keyed later off the referent's DECLARATION node (see RecordedNodeRef above). `declNode`
     // is whatever buildDefSites keyed that symbol's DefSite on: a parameter's identifier, a field's
     // `nameId`, a method's ClassMethodDeclarationNode.
@@ -1383,12 +1384,14 @@ private:
     std::string listSegmentKey(const StringList& segs, size_t i, const std::string& dotted);
     std::string moduleKeyOf(const std::string& dotted) const;   // "module:<mangled>", or "" if not one
     // The binding key `name` currently resolves to: innermost enclosing scope first, then the parameters of
-    // the function being emitted. Empty when `name` is neither (recordRef/recordDef ignore an empty key).
+    // the function being emitted. Empty when `name` is neither (recordRef ignores an empty key).
     std::string bindingKeyOf(const std::string& name) const;
     // Give a binding declaration an index key, record the def-site, and make the name resolvable for the
     // rest of its scope (SymKind::Param goes to _paramDeclKeys, everything else to the innermost scope).
+    // `type` and `words` are its declaration as written up to the name (`const ref`, `Ref`), for `--type` (KR-521).
     // A no-op outside analysis mode, so `kama build` pays nothing.
-    void registerBinding(const IdentifierNode* declSite, SymKind kind);
+    void registerBinding(const IdentifierNode* declSite, SymKind kind, const SharedIdentifier& type,
+                         const std::string& words = "");
     // Attribute every top-level decl to its owning USER unit (_declUnit). Split out of buildDefSites and
     // ALSO called from collectProgram, because generic-instance emission needs unitOfDecl while it runs —
     // long before buildDefSites. Depends on nothing but _units, and is idempotent.
@@ -1426,7 +1429,8 @@ private:
     };
     const PosEntry* posAt(const CompilationUnit* unit, int line, int col) const;  // smallest span at cursor
     void fillDeclSignature(ASTNode* node, DefSite& d);   // a declaration's head as written (DefSite::signature)
-    void fillFieldSignature(DefSite& d, const SharedIdentifier& type, const std::string& name);   // KR-520: `Ref head`
+    void fillFieldSignature(DefSite& d, const SharedIdentifier& type, const std::string& name,
+                            const std::string& words = "");   // KR-520: `Ref head`; KR-521: `ref Looker into`
     void addDefSite(const std::string& key, SymKind kind, const CompilationUnit* unit,
                     ASTNode* declNode, const SharedIdentifier& nameId,
                     const std::string& display, const std::string& container,

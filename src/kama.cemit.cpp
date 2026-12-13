@@ -9337,7 +9337,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
 
         if (pf->bindsChunk) {
             // The body runs once, over its chunk: the brief's bytes, a `View` and the body, with no loop of the compiler's.
-            registerBinding(pf->name.get(), SymKind::Local);   // LSP index (the chunk)
+            registerBinding(pf->name.get(), SymKind::Local, pf->type);   // LSP index (the chunk)
             recordTypeParamRef(pf->type.get());
             emitStatement(pf->body, 1);
         } else {
@@ -10236,7 +10236,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                             unsupported(("local `" + nm + "` shadows a field — rename it").c_str(), n);
                     }
                     if (!_scopes.empty()) _scopes.back().declaredNames.push_back(nm);
-                    registerBinding(d->name.get(), SymKind::Local);   // LSP index (analysis mode only)
+                    registerBinding(d->name.get(), SymKind::Local, lvd ? lvd->type : cvd->type,   // LSP index (analysis mode only)
+                                    cvd ? (cvd->isComptime ? "comptime" : "const") : "");   // as written: not `declType`, a stand-in
                 }
                 // The WINDOW RULE. A view local outlives the statement that made it, so its root has to
                 // outlive it too — and a container still in scope does not, since the next line may grow
@@ -11345,7 +11346,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // Loop-body scope (a loop boundary so break/continue unwind correctly).
         Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = fe;
         _scopes.push_back(sc);
-        registerBinding(fe->name.get(), SymKind::Local);   // LSP index (the loop variable)
+        registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
+                        fe->isConstRef ? "const ref" : fe->isRef ? "ref" : "");
         recordTypeParamRef(fe->type.get());                 // ...and its declared type, when it is a `T` (KR-134)
         // The loop scope owns the binding: the type entries below (and `_refParams` for the `ref` form)
         // must not outlive the loop, and popScope puts back whatever `nm` named outside it.
@@ -12244,7 +12246,7 @@ std::string CEmitter::inlineStatement(SharedStatement stmt)
                     _localTypes[nm]     = (isClass(ty) || isInterface(ty)) ? ty : "";
                     _localCTypes[nm]    = ty;
                     _localTypeNodes[nm] = decl->type;
-                    registerBinding(d->name.get(), SymKind::Local);
+                    registerBinding(d->name.get(), SymKind::Local, decl->type);
                 }
                 if (d->initializer) s += " = " + emitExpression(d->initializer);
             }
@@ -22567,7 +22569,8 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         for (auto& op : ops) { sc.frozen.push_back({ op, nm, fe->line, /*fromBorrow=*/false }); sc.frozen.back().reads = reads; }
     }
     _scopes.push_back(sc);
-    registerBinding(fe->name.get(), SymKind::Local);   // LSP index (the loop variable)
+    registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
+                    fe->isConstRef ? "const ref" : fe->isRef ? "ref" : "");
     recordTypeParamRef(fe->type.get());                 // ...and its declared type, when it is a `T` (KR-134)
     noteScopedBinding(nm);   // the loop scope owns the binding — see the indexed path
     hideShadowedLocal(nm, fe->isRef);
@@ -38500,8 +38503,12 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                 const bool discard = bn == "_";
                 if (discard) bn = "__discard" + std::to_string(_tempCounter++);
                 // LSP index: the binding's own node (parallel list, same order) carries the span.
+                // Its type is its payload field's in the subject's instance, which no source spells, so it is rendered here
+                // as a diagnostic renders one: `Ref` for `kF_fields__Ref`, and in the as-written probe `U` for its opaque
+                // stand-in, which `_opaqueDisplay` names only while the probe runs (KR-521).
                 if (!discard && a->bindingIds && i < a->bindingIds->size())
-                    registerBinding((*a->bindingIds)[i].get(), SymKind::Local);
+                    registerBinding((*a->bindingIds)[i].get(), SymKind::Local, !_analysis ? nullptr
+                        : synthId(demangleForDisplay(kamaTypeText(deepSubstInInstance(subjCls, vc->payload[slotOf[i]].type)))));
                 int bnLine = (a->bindingIds && i < a->bindingIds->size() && (*a->bindingIds)[i])
                                  ? (*a->bindingIds)[i]->line : a->line;
                 checkConstParamBinder(bn, "`match` binding", bnLine);
@@ -43291,7 +43298,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
             const std::string& pn = *p->identifier->value;
             checkBindingName(pn, "parameter", p->identifier->line);
             _paramNames.insert(pn);   // a later local declaration shadowing a param is a compile error
-            registerBinding(p->identifier.get(), SymKind::Param);
+            registerBinding(p->identifier.get(), SymKind::Param, p->type, paramWords(p.get()));
             if (paramByRef(p.get())) _refParams.insert(pn);
             // An `out` parameter arrives EMPTY — the analysis seeds it as unassigned and the callee is
             // obliged to fill it, so its incoming contents are not a live value. Seed the move state the
@@ -44652,7 +44659,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
             const std::string& pn = *p->identifier->value;
             checkBindingName(pn, "parameter", p->identifier->line);
             _paramNames.insert(pn);   // a later local declaration shadowing a param is a compile error
-            registerBinding(p->identifier.get(), SymKind::Param);
+            registerBinding(p->identifier.get(), SymKind::Param, p->type, paramWords(p.get()));
             if (paramByRef(p.get())) _refParams.insert(pn);
             // An `out` parameter arrives EMPTY — the analysis seeds it as unassigned and the callee is
             // obliged to fill it, so its incoming contents are not a live value. Seed the move state the

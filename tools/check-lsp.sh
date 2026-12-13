@@ -631,7 +631,7 @@ expect '"name":"mid","kind":12'                               "documentSymbol: m
 expect '"id":4,"result":{"uri":"file:///shapes.kama"'         "definition: type ref -> file:// Location"
 expect '"range":{"start":{"line":1,"character":11}'           "definition: lands on the Point decl name (LSP 1:11)"
 expect '"id":5,"result":{"contents":{"kind":"plaintext","value":"value Point: type value Point"}}'  "hover: 'value Point' and its head on a type ref"
-expect '"id":6,"result":{"contents":{"kind":"plaintext","value":"param a"}}'      "hover: 'param a' on a parameter use-site (M3.4)"
+expect '"id":6,"result":{"contents":{"kind":"plaintext","value":"param a: Point a"}}'      "hover: 'param a: Point a' on a parameter use-site (M3.4, KR-521)"
 
 echo "check-lsp: M3 find-references"
 expect '"id":8,"result":[{"uri":"file:///shapes.kama"'        "references: returns Locations in this file"
@@ -672,8 +672,8 @@ expect '"id":25,"result":[{"uri":"file:///bindings.kama","range":{"start":{"line
                                           "references: 'this.scale' is a field use at the NAME, not the receiver"
 expect '"id":26,"result":{"changes":{"file:///bindings.kama":['  "rename: a local produces a WorkspaceEdit"
 expect '"newText":"total"'                                       "rename: the local's edits carry the new name"
-expect '"id":27,"result":{"contents":{"kind":"plaintext","value":"local seeded"}}' \
-                                          "hover: 'local seeded' on a local use-site"
+expect '"id":27,"result":{"contents":{"kind":"plaintext","value":"local seeded: int32 seeded"}}' \
+                                          "hover: 'local seeded: int32 seeded' on a local use-site (KR-521)"
 
 echo "check-lsp: semantic diagnostics (not just parse errors)"
 expect 'unknown type `Nonexistent`'                        "undeclared body type surfaces as a live diagnostic"
