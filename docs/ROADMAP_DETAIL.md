@@ -586,7 +586,7 @@ Filed 2026-12-13 with `std::memory::Wiping` (SPEC, *Wiping secrets*). `Wiping` w
 but until then the operating system may write the block's pages to swap or a hibernation file, and a crash may write
 them into a core dump.
 
-**Briefed 2026-12-13 (the Windows box), on `0.9.1148`. D1–D9 await rulings.**
+**Briefed 2026-12-13 (the Windows box), on `0.9.1148`. D1–D9 ruled as recommended the same day (user).**
 
 **Measured** (C probes in the scratchpad, one page at a time until the OS refused):
 
