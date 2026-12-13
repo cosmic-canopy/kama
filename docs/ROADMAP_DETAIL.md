@@ -9860,6 +9860,11 @@ builtin, or `kill.exe` found on `PATH` by a native program. None is found: the o
 the naps gone, the next capture's `ps -W` shows the step shell, the harness and the fixtures alone. The week of pushes
 with no trap line starts again from the push that carries this.
 
+**The week so far (checked 2026-12-13, in each Windows job's annotations, which carry the trap's `::error::` line even
+on a green job):** no trap line on CI #596 (`593999e2`, pushed 2026-12-12 18:09Z) through #604 (`34d79d2a`), that is 7
+runs to their end and #600 and #601 cancelled by the next push. The week ends 2026-12-19: quiet to then is the proof
+this section asks for, and a capture before then names, in its `ps -W` and its kills, what ran at that second.
+
 <a id="s10-device-input"></a>
 
 ### Trusted input on an Android device run (KR-397)
