@@ -30,8 +30,8 @@ Related: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md) §1 (std foundations, and the ro
   caller-chosen token. `wait(events:, timeoutMs:)` fills a caller-owned `Events` with `{token, readable, writable}`,
   one event per descriptor and no allocation. Another isolate ends a wait through a `Waker` (`p.waker(token:)`), and
   `Receiver.wakeOnSend` makes a channel one more thing the loop waits on. It is the substrate a loop is built on.
-- **DNS.** `resolve`/`resolveOne` over `getaddrinfo`, IPv4 and IPv6. It blocks; a lookup a loop can poll is
-  KR-202.
+- **DNS.** `resolve`/`resolveOne` over `getaddrinfo`, IPv4 and IPv6. It blocks; a lookup that parks a fiber, with
+  a deadline, is KR-202.
 - **Concurrency.** Isolates (`spawn`), ownership-moving channels, `scope`, `Atomic<T>` and `parallel_for`, native
   (OS threads) and wasm (Web Workers). A `TcpStream` is `Sendable`, so an accepted connection can move to a worker.
 - **Time.** `std::time`: a monotonic `Instant`/`Duration`, sleep, and the wall clock.
@@ -60,7 +60,7 @@ Related: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md) §1 (std foundations, and the ro
 
 | Need | Status | Row |
 |---|---|---|
-| A DNS lookup a loop can poll, with a deadline | ❌ `resolve` blocks | KR-202 |
+| A DNS lookup that parks a fiber, with a deadline | ❌ `resolve` blocks | KR-202 |
 | Compression for `Content-Encoding` and permessage-deflate | ❌ ruled for std: deflate/zlib/gzip both ways, decoders with a required limit; zstd and brotli later | KR-5, KR-212, KR-213 |
 | Coverage-guided fuzzing | ❌ design first | KR-205 |
 | A pipe in the `Poller` on Windows, and a fiber's pipe read there | ❌ a pipe parks on a fiber on POSIX since `0.9.786`; Windows with KR-3 step 8 | KR-3 |

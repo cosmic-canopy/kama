@@ -366,15 +366,16 @@ absent from std's source.
 
 <a id="s1-async-dns"></a>
 
-#### A DNS lookup a loop can poll, with a deadline (KR-202)
+#### A DNS lookup that parks a fiber, with a deadline (KR-202)
 
 `resolve` is `getaddrinfo`, and its own comment says it "BLOCKS, possibly for seconds, and cannot be given a
 timeout … Resolve on another isolate". A client inside a server's loop needs a lookup that does not stall the loop,
 and a bound on how long it may take. The report predates fibers. Since then kama's answer to waiting on many things
-is a fiber, and a fiber's lookup is where it stalls today (below).
+is a fiber, and a fiber's lookup is where it stalls today (below). The row was filed as *a DNS lookup a loop can
+poll*; D7 renamed it.
 
-**Briefed 2026-12-13 (the Windows box), on `0.9.1137`. D1–D8 await rulings. The claim was narrowed the same day: D6 puts
-the POSIX arm inside KR-3 step 7, the Mac's.**
+**Briefed 2026-12-13 (the Windows box), on `0.9.1137`. The claim was narrowed the same day: D6 puts the POSIX arm
+inside KR-3 step 7, the Mac's. Ruled 2026-12-13 (user): D1–D8 as recommended.**
 
 **Measured** (Windows 11 here, scratch probes; the lookups were uncached names under `example.com` that answer
 NXDOMAIN, 22–28 ms alone):
@@ -475,7 +476,7 @@ decision 15 designs that pool: it grows on demand to a cap (512 on 64-bit), and 
 - A program that drives its own `Poller` without fibers spawns an isolate for the lookup, which ends the loop's wait
   through `Poller.waker(token:)`.
 - A `Lookup` with readiness would be a second way to do the same thing.
-- The row would be renamed to *A DNS lookup that parks a fiber, with a deadline*.
+- The row is renamed to *A DNS lookup that parks a fiber, with a deadline*.
 
 **D8 — wasm. Recommended: unchanged.**
 - Emscripten's answer is local and immediate (its proxy's stand-in address, measured), so there `resolveWith` is
@@ -7991,8 +7992,9 @@ its maker made it; `socket()` sets the flag by default. `sendFile` on an adopted
   old one's cancel window in 162 to 569 of each run's 1,280 hops, and every read still got its wake: 400 runs here (200
   of them two at a time) passed, at a median of 160 ms. The fixture can fail: with one read completion in 50 dropped,
   every run answered "lost wake" (exit 2) in 5.2 s, flagging as many pairs as completions were dropped.
-- **KR-202, DNS.** `GetAddrInfoExW` takes an OVERLAPPED with an event on Windows 8 and later, so a lookup with a deadline may be
-  C3's operation on Windows, with no pool (*predicted*, unprobed).
+- **KR-202, DNS.** `GetAddrInfoExW` takes an OVERLAPPED with an event on Windows 8 and later, so a lookup with a deadline is
+  C3's operation on Windows, with no pool of kama's; `ws2_32` runs each pending lookup on a thread of its own pool
+  (measured 2026-12-13, [KR-202](#s1-async-dns)).
 - **A file watcher** (`std::fs::Watcher`, built `0.9.955`). `ReadDirectoryChangesExW` is C3's operation.
 - **KR-296, cancellation.** A cancelled fiber parked on an operation cancels it and still waits for its completion.
 - **KR-265, a virtual clock.** It replaces C2's timer, not the packets.
