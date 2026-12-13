@@ -9421,6 +9421,66 @@ tens of milliseconds, so the risk is a request made in the first 1.5 s that paus
   Bugzilla refused an automated search. Firefox's macOS headless widget is the place to read. If it is a Firefox defect,
   report it upstream; either way, kama needs one of the above until a fixed Firefox is the floor.
 
+<a id="s10-wgpu-sdk-lookup"></a>
+
+### A native `webgpu` build finds the wgpu-native SDK only from the kama checkout's root (KR-518)
+
+**Measured `0.9.1134`.** The project is `{ "kind": "executable", "webgpu": true, … }` returning 7. Its build looks for
+the SDK at `third_party/wgpu/<platform>`, which `resolveWgpuDir` (`kama.driver.cpp`) answers relative to the
+CURRENT DIRECTORY. Measured three ways:
+- Run from the kama checkout's root, the lookup reads the checkout's `third_party/`, where `tools/fetch-webgpu.sh`
+  writes (`$ROOT/third_party/wgpu/…`).
+- Run from any other folder with the same SDK in place, the build stops with "native --webgpu needs the wgpu-native
+  SDK, not found at 'third_party/wgpu/UCRT64-x86_64'".
+- With a stand-in `third_party/wgpu/<platform>/include/webgpu/webgpu.h` under some unrelated folder, a build run from
+  that folder passes the check and goes on to compile.
+
+So the build's answer depends on where it is typed, not on the project or the compiler. Only `$KAMA_WGPU_DIR` works
+from anywhere.
+
+**The refusal's advice is wrong for a release.** It says "Run tools/fetch-webgpu.sh". `release.yml`'s payload is
+`bin/`, `include/`, `lib/kama/` (std, core, the prelude) and the licenses, with no `tools/`: a released kama names a
+script it does not ship.
+
+**The fix.** It cannot wait for KR-519, which is a design. Look where the runtime headers are looked for,
+exe-relative (`resolveRuntimeDir`): `<exe>/../../third_party/wgpu/<platform>` for a checkout's `out/<platform>/kama`,
+and an install's own folder when one ships an SDK. `$KAMA_WGPU_DIR` keeps winning. The refusal names the script only
+when it sits beside the compiler, and otherwise names `$KAMA_WGPU_DIR` and wgpu-native's release page. A guard case
+builds from a folder other than the checkout's root (check-manifest's `webgpu` case already reaches the refusal).
+
+<a id="s10-wgpu-fetch"></a>
+
+### A released kama fetches the wgpu-native SDK a package names (KR-519)
+
+**The need.** Natively, `"webgpu": true` links wgpu-native's prebuilt SDK. Only a kama checkout can fetch one
+(`tools/fetch-webgpu.sh`, which takes the newest release unless `WGPU_NATIVE_VERSION` pins one), and a release ships
+no way to. So a program on a WebGPU binding package, built with a released kama, gets the SDK by hand: wgpu-native's
+release zip for each platform, then `$KAMA_WGPU_DIR`. A binding is generated from one wgpu-native release's headers,
+so the version is the package's to name, not the newest. Asked: one command, as emcc fetches its WebGPU port on demand.
+
+**What the design has to honour.**
+- **Builds never fetch** (packages.md): the fetch belongs to `kama pkg install`, and a build reads what install left.
+- **Integrity.** What is fetched is recorded by hash, as a `url` dependency's tarball is, so a second machine gets
+  the same bytes or a refusal.
+- **Per platform and ABI.** One SDK per host platform, and on Windows one per ABI (`-msvc` beside the GNU one,
+  as targets.md's `webgpu` says). A cross build wants the target's SDK, not the host's.
+- **The trust line.** Today a package ships source, never binaries: packages.md *A package's code at build time*.
+  A prebuilt library fetched because a package names it is a new route, and the brief decides how it is bounded:
+  a fixed vendor and URL kama knows, a hash in the lock, and the program's own opt-in (`webgpu` is already the
+  program's to set, since a dependency cannot turn it on).
+- **Two packages naming different versions** of one SDK in one program: refused, or one version for both.
+- Whether this is wgpu-native's alone or the first case of "a package names a prebuilt native SDK". The latter
+  touches KR-338's trust decision.
+
+**Prior art to read before ruling** (from memory, not checked):
+- emscripten's `--use-port` fetches a port into its cache on demand, at build time.
+- Rust `-sys` crates download a prebuilt library in `build.rs` (`rusty_v8` by version, with an environment variable
+  to use a local copy instead).
+- Zig's `build.zig.zon` holds lazy dependencies by URL and content hash.
+- Go's cgo uses the system's libraries and fetches none.
+
+Not yet briefed.
+
 <a id="s10-ci-3840"></a>
 
 ### CI's Windows test step dies with exit 3840 (KR-485)
