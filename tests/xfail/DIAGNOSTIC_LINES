@@ -751,7 +751,9 @@ foreign_callback_in_plain_struct	foreign_callback_in_plain_struct.kama:17:11
 foreign_crossing_bare_name	foreign_crossing_bare_name.kama:5:4
 foreign_crossing_both	foreign_crossing_both.kama:2:28
 foreign_crossing_undeclared	foreign_crossing_undeclared.kama:10:4
+foreign_entry_static_method_write	foreign_entry_static_method_write.kama:13:0
 foreign_entry_static_read	foreign_entry_static_read.kama:10:0
+foreign_entry_static_ref_loop	foreign_entry_static_ref_loop.kama:7:0
 foreign_entry_static_transitive	foreign_entry_static_transitive.kama:7:0
 foreign_entry_via_extern_agg	foreign_entry_via_extern_agg.kama:15:0
 foreign_entry_via_fnptr_bind	foreign_entry_via_fnptr_bind.kama:7:0

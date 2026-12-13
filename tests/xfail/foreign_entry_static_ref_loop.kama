@@ -1,0 +1,12 @@
+// A `foreach (ref …)` writes its operand, a fixed array as much as a container with a writable mint, so a module
+// `static` it walks is assigned. Through 0.9.1141 this callback compiled reading `levels`, which on a thread kama did
+// not start holds only its initializer.
+static InlineArray<int32>#(4) levels = [0; 4];
+@foreignEntry fnptr void RenderCb(int32 frames);
+fn void reset() { foreach (ref int32 l in levels) { l = 9; } }
+fn void render(int32 frames) { int32 l = levels[0]; }   // ERROR once bound below: reads `levels`, which `reset` writes
+fn uint8 main() {
+    reset();
+    RenderCb cb = render;
+    return 0;
+}

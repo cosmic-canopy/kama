@@ -1,0 +1,18 @@
+// A method that is not `const` writes its receiver, so a module `static` changed by one is assigned as by `=`. Through
+// 0.9.1141 only the assignment forms counted, and this callback compiled reading `meter`, which it can only ever see
+// at its initializer: on a thread kama did not start, the statics are fresh.
+type value Meter {
+    int32 peak;
+    public ctor make() { this.peak = 0; }
+    public fn void note(int32 v) { if (v > this.peak) { this.peak = v; } }
+    public const fn int32 level() { return this.peak; }
+}
+static Meter meter = Meter.make();
+@foreignEntry fnptr void RenderCb(int32 frames);
+fn void record(int32 v) { meter.note(v: v); }
+fn void render(int32 frames) { int32 l = meter.level(); }   // ERROR once bound below: reads `meter`, which `record` changes
+fn uint8 main() {
+    record(v: 7);
+    RenderCb cb = render;
+    return 0;
+}

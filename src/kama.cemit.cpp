@@ -8810,6 +8810,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             // The mint is emitted as a direct call below, never through the dispatch site, so its access is asked here,
             // as that site asks it: an intrinsic collection's mints are its own and carry no visibility.
             if (!mmi->isIntrinsic && !canAccess(&_classes[mcls], mmi->visibility, mint, bn->line)) return false;
+            if (!mmi->isConst) recordStaticWrite(mrecv);   // a writable mint writes its receiver (see emitMethodCall)
             if (!mmi->isConst && isConstReceiver(mrecv)) {
                 unsupported(("cannot call non-const method `" + mint + "` on a const receiver — `" + unparseExpr(mrecv)
                              + "` is read-only here").c_str(), bn);
@@ -8992,6 +8993,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             // The mint is emitted as a direct call below, never through the dispatch site, so its access is asked here,
             // as that site asks it: an intrinsic collection's mints are its own and carry no visibility.
             if (!vmi->isIntrinsic && !canAccess(&_classes[hostCls], vmi->visibility, mint, bn->line)) continue;
+            if (!vmi->isConst) recordStaticWrite(recvExpr);   // a writable window writes its host (see emitMethodCall)
             if (!vmi->isConst && isConstReceiver(recvExpr)) {
                 const bool bytesMint = mint == "bytesMut";   // a byte view's read-only twin is `bytes()` (KR-127)
                 unsupported(("cannot call non-const method `" + mint + "` on a const receiver — a window over "
@@ -11631,6 +11633,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             else if (!isFixedColl(typeOfExpr(fe->expression)) && !isFixedColl(exprClass(fe->expression)))
                 ctRefuse(kCtForeachArray, n->line);
         }
+        // A `ref` loop writes its operand, in every shape (a fixed array has no mint to say so): see emitMethodCall.
+        if (fe->isRef && !fe->isConstRef) recordStaticWrite(fe->expression);
         // Ahead of the iterator/collection split below, so BOTH shapes are covered by the one check.
         if (fe->name && fe->name->value) {
             checkConstParamBinder(*fe->name->value, "`foreach` variable", fe->name->line);
@@ -22726,6 +22730,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     // twice, both writable — and a `match` payload read in place, which this loop writes.
     auto mintWrites = [&](MethodInfo* mi, const char* mint) -> bool {
         if (mi->isConst) return true;
+        recordStaticWrite(fe->expression);   // a writing loop writes its container (see emitMethodCall)
         if (isConstReceiver(fe->expression)) {
             unsupported(("cannot call non-const method `" + std::string(mint) + "` on a const receiver — `"
                          + unparseExpr(fe->expression) + "` is read-only here").c_str(), fe);
@@ -52960,6 +52965,16 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     // none of those has an `add` — every growable collection is an ordinary library type. It is
     // replaced by the view model's place rule, which makes the container unnameable for the extent of
     // the `foreach` and so needs no method-name list to stay honest.)
+    // A method that is not `const` writes its receiver, so a module `static` reached as one is written as by `=`. Through
+    // 0.9.1141 only the assignment forms were recorded, and a `@foreignEntry` callback reading a static that
+    // `box.bump()` or `box.inner.bump()` changed outside it compiled, though on a thread kama did not start it can only
+    // read the initializer. The `@onPanic` write rule (KR-502 D11) reads the same fact.
+    {
+        auto rc = _classes.find(cls);
+        ClassInfo* wowner = nullptr;
+        MethodInfo* wmi = rc != _classes.end() && !isSmartPtrClass(cls) ? findMethod(&rc->second, method, &wowner) : nullptr;
+        if (wmi && !wmi->isStatic && !wmi->isCtor && !wmi->isConst) recordStaticWrite(receiver);
+    }
     // a non-const method may not be called on a const receiver (deep const).
     // The method lives on the pointee for a smart-pointer receiver (auto-deref).
     if (isConstReceiver(receiver)) {
