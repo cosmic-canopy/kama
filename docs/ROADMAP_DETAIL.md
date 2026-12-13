@@ -593,6 +593,12 @@ buffer gets both promises from one type argument. It is per-OS work with per-OS 
 `VirtualLock`. **Unprobed; brief first:** what a failed lock does (refuse, or fall back and say so), page granularity
 for small secrets, and what wasm and bare metal answer.
 
+**For the brief (claimed 2026-12-13 by the Windows box), to read from source:** libsodium's `sodium_malloc` and
+`sodium_mlock`; Botan's `mlock_allocator`; OpenBSD's `MAP_CONCEAL`; Linux's `MADV_DONTDUMP` and `memfd_secret`;
+FreeBSD's `MAP_NOCORE`; Windows' `VirtualLock` and the working-set minimum it counts against; Rust's `memsec` and
+`secrets` crates; Go's `memguard`; and why .NET retired `SecureString`. To measure: the lock limit on each host this
+box reaches (Windows, Linux under WSL, Android), and what each call answers past it.
+
 <a id="s1-cpu-time"></a>
 
 #### A process's CPU time (KR-272)
