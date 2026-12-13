@@ -2806,6 +2806,10 @@ same way, and Rust's std blocks. Which descriptors kama switches is the rule tha
   7's pool takes it; a child's own standard streams are such.
 - A regular file's read waits on the disk, not on a peer: it is the plain system call, and goes to the offload pool
   with KR-3 step 7.
+- **A name lookup on a fiber parks on Windows**: `resolve` hands Windows' own lookup (`GetAddrInfoExW`) an event and <!-- test: fiber_resolve -->
+  parks on it, so the isolate's other fibers run while the lookup is out; on a thread it runs inline, as before.
+  Elsewhere it is `getaddrinfo`, which takes no event, so on a fiber it holds the core until KR-3 step 7's pool takes
+  it. A numeric host is no lookup and never waits.
 
 - **On Linux the scheduler runs on io_uring** wherever the kernel allows it (6.1 or later, and not refused by a
   container's seccomp, SELinux or `kernel.io_uring_disabled`), and on epoll everywhere else; `KAMA_IO_URING=0` picks
@@ -3033,7 +3037,9 @@ system resolver text **shaped like an address** that `parseIp` refused — a col
 (all digits, or `0x` and hex digits; one trailing `.` ignored), the WHATWG URL Standard's "ends in a number" — since
 the resolver would read it as one: until `0.9.1046` glibc's turned `127.1` into 127.0.0.1 and `010.0.0.1` into <!-- test: net_resolve_numeric -->
 8.0.0.1, and Windows' and glibc's both turned `127.0.0.1.` and `fe80::1%1` into addresses. Each is
-`Err(InvalidInput)`; a link-local scope is `SocketAddr.scopeId`.
+`Err(InvalidInput)`; a link-local scope is `SocketAddr.scopeId`. On wasm no lookup leaves the program: emscripten's
+socket proxy answers at once with an address that stands in for the name, and maps it back to the name at connect
+(*sockets need a host proxy*).
 
 **Sockets and families (`std::net`).** A socket's family is its address's, for its whole life. The text forms
 (`TcpStream.connect`/`connectNonBlocking`, `TcpListener.bind`, `UdpSocket.bind`/`connect`) each have an address

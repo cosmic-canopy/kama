@@ -1,0 +1,48 @@
+// A DNS lookup on a fiber (KR-202 step 1): on Windows it parks, so the isolate's other fibers run while it is out; on
+// POSIX it still holds its core until KR-3 step 7 hands `getaddrinfo` to the offload pool. The proof is an ORDER,
+// not a time: fiber `look` starts first and resolves `localhost`, and fiber `peek` notes whether `look` had started
+// and not yet finished when `peek` ran. Windows' `GetAddrInfoExW` answers pending for every name, `localhost` and the
+// host's own name included (1,000 of 1,000 each, measured 2026-12-13), so there `peek` always runs in the gap; on
+// POSIX `look` finishes first. A numeric host never leaves (`parseIp` answers it), so it never parks, anywhere.
+// `localhost` needs no network: it is answered from the hosts file or its Windows equivalent. Returns 42.
+import { std::concurrent::Fiber, std::net::resolve, std::net::SocketAddr, std::io::IoError,
+         std::collections::DynamicArray };
+
+// Where a fiber's lookup parks today.
+@compileFor(OS_WINDOWS) fn bool lookupParks() { return true; }
+@compileFor(!OS_WINDOWS) fn bool lookupParks() { return false; }
+
+static bool started = false;
+static bool finished = false;
+static bool answered = false;
+static bool inGap = false;
+
+unsafe fn void look(string host) {
+    started = true;
+    Result<DynamicArray<SocketAddr>, IoError> r = resolve(host: host, port: 80ui16);
+    bool got = match (r) { case Ok(value: list): list.length() > 0; case Err(error: e): false; };
+    answered = got;
+    finished = true;
+}
+
+fn void peek() { inGap = started && !finished; }
+
+// Run `look(host)` beside `peek`, and answer whether `peek` ran while the lookup was out.
+unsafe fn bool ranInGap(string host) {
+    started = false; finished = false; answered = false; inGap = false;
+    scope {
+        spawn fiber look(host: give host);
+        spawn fiber peek();
+    }
+    return inGap;
+}
+
+fn uint8 main() {
+    bool gap = ranInGap(host: "localhost");
+    if (!answered) { return 2; }
+    if (gap != lookupParks()) { return 3; }
+    bool numeric = ranInGap(host: "127.0.0.1");
+    if (!answered) { return 4; }
+    if (numeric) { return 5; }
+    return 42;
+}

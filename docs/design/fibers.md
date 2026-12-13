@@ -385,7 +385,8 @@ a short last one could wait forever (`0.9.754` fixed it, found by the ThreadSani
   never call `pthread_join` on a scheduler thread.
 - **Regular files and DNS go to an offload pool.** `read` of a regular file never reports WouldBlock on any OS, and
   `getaddrinfo` blocks for seconds. Both run on a small per-process pool while the fiber parks; libuv and tokio do
-  the same. This is where KR-202 (a DNS lookup with a deadline) lands. A **pipe** is not a regular file: it has
+  the same. This is where KR-202 (a DNS lookup with a deadline) lands on POSIX. *As built on Windows (`0.9.1143`):*
+  no pool of kama's; `GetAddrInfoExW` is left pending and the fiber parks on its event. A **pipe** is not a regular file: it has
   readiness to wait on, so it parks as a socket does. *As built (`0.9.786`):* a pipe end kama made is made
   non-blocking and registered as a socket is; any other descriptor (stdin, an adopted FIFO) is never switched, and
   waits for readiness on a record that lasts one wait, then reads blocking; a child's exit parks on a pidfd or

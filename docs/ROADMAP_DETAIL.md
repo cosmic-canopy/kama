@@ -485,11 +485,22 @@ decision 15 designs that pool: it grows on demand to a cap (512 on 64-bit), and 
 - SPEC gains a sentence saying the address stands in for the name.
 
 **Build order, once ruled.** Each step bumps VERSION.
-1. **The Windows arm (the Windows box).**
-   - `kama_resolve_*` over `GetAddrInfoExW`, with the two calls mingw does not declare.
-   - On a fiber, `resolve` parks in `kama__handle_park(event, by)`. No API is added yet.
-   - SPEC states that on POSIX a fiber's lookup still holds its core until step 7, as it states for a Windows
-     `Poller`'s wait.
+1. **The Windows arm (the Windows box). Built `0.9.1143`.**
+   - `kama_resolve_host` calls `GetAddrInfoExW`. On a fiber it passes an `OVERLAPPED` with an event and parks in
+     `kama__win_await` (a wait record, `kama__handle_park`); on a thread it passes none and runs inline (D2). No API
+     is added yet.
+   - The namespace is `NS_DNS`, not `NS_ALL`, which is .NET's. Measured 2026-12-13, medians over 1,000 `localhost`
+     lookups on a thread: `GetAddrInfoW` (what `getaddrinfo` wraps) 107 µs, `NS_DNS` 119, `NS_ALL` 376. The two
+     namespaces gave the same addresses as `getaddrinfo`, in the same order, for `localhost` and the host's own name.
+     `NS_ALL` also asks the e-mail, Active Directory, network-location and Bluetooth providers, none of which answers
+     a host name. An event wait on a thread cost 245 µs against 154 inline (the same day), which is D2's reason to
+     stay inline there.
+   - The proof is an order, not a time (`tests/fiber_resolve`): a fiber that resolves `localhost`, and a second that
+     notes whether the first was still out when it ran. `GetAddrInfoExW` answered pending for `localhost` and for the
+     host's own name 1,000 times of 1,000 each, so the test needs no slow lookup. That question stays step 3's, for
+     the deadline. RED on `0.9.1142` (exit 3).
+   - SPEC (*Fibers*) states that on POSIX a fiber's lookup still holds its core until step 7, as it states for a
+     Windows pipe that has no overlapped I/O.
 2. **The POSIX arm (the Mac, inside KR-3 step 7).**
    - `getaddrinfo` runs on the offload pool behind the same runtime seam.
    - A worker wakes a fiber through `kama_sched_wake`, which is safe from any thread, and wakes a thread through

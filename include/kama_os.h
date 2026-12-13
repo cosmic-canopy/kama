@@ -4573,74 +4573,6 @@ static inline uint32_t kama_interface_index(const char* name) {
     return (uint32_t)i;
 }
 
-// ---- name resolution (DNS) -------------------------------------------------
-// ⚠️ The ONE seam in this file that is written once instead of twice, and the exception is deliberate:
-// `getaddrinfo` is the same standardized call with the same semantics on Winsock and on POSIX (that is why
-// it replaced `gethostbyname` everywhere), and the two branches above have already pulled the header that
-// declares it — <ws2tcpip.h> and <netdb.h>. Copying an identical body would only give it somewhere to
-// drift. Everything else here differs per platform, which is why everything else is duplicated.
-//
-// Resolves a host NAME to its addresses of BOTH families, each as the socket-address calls above take one:
-// `outFamily[i]` (4 or 6), sixteen bytes at `outIps + 16*i`, `outScope[i]`. They come back in the RESOLVER's
-// order, which is the answer to a question the caller did not ask twice: the system resolver already applies
-// RFC 6724 destination-address selection (which is why `localhost` is `::1` FIRST on macOS), and re-sorting
-// or filtering them here would throw that away. Returns the count written (1..max), or -1 with errno set.
-//
-// It BLOCKS, possibly for seconds, and there is no portable timeout — `getaddrinfo` takes none, and the
-// asynchronous spellings (getaddrinfo_a, GetAddrInfoEx) share no interface. A program that cannot afford
-// the stall resolves on another isolate.
-static inline int32_t kama__eai_errno(int rc) {
-    // EAI_* codes are their own space, so map them onto the errno set `lastError()` classifies. "No such
-    // name" is NotFound (the name does not exist — the same shape as a missing file), a temporary resolver
-    // failure is TimedOut (a retry may work; WouldBlock would be a lie about a blocking call), and anything
-    // else is HostUnreachable rather than an `Other` carrying a code from the wrong number space.
-    if (rc == EAI_NONAME) return (int32_t)ENOENT;
-#if defined(EAI_NODATA)
-    if (rc == EAI_NODATA) return (int32_t)ENOENT;
-#endif
-    if (rc == EAI_AGAIN)  return (int32_t)ETIMEDOUT;
-    if (rc == EAI_MEMORY) return (int32_t)ENOMEM;
-#if defined(EAI_SYSTEM)
-    if (rc == EAI_SYSTEM) return (int32_t)errno;   // getaddrinfo already set it
-#endif
-    return (int32_t)EHOSTUNREACH;
-}
-static inline int32_t kama_resolve_host(const char* host, int32_t* outFamily, uint8_t* outIps, uint32_t* outScope, int32_t max) {
-    struct addrinfo hints;
-    struct addrinfo* res = (struct addrinfo*)0;
-    struct addrinfo* it;
-    int32_t n = 0;
-    int rc;
-    if (!host || !*host || !outFamily || !outIps || !outScope || max <= 0) { kama__os_fail(0, ENOENT); return -1; }
-    // ⚠️ `getaddrinfo` is a WINSOCK call, so it needs WSAStartup like every socket here does — and this
-    // is the one entry point that reaches it without creating a socket first. Without this, a resolve
-    // performed before the program's first `bind`/`connect` failed with WSANOTINITIALISED (carried out
-    // as HostUnreachable), while the same call AFTER one succeeded: `tests/net_resolve` scored 111 of
-    // 127 on Windows, missing exactly the `resolve("localhost")` that ran before its listener bound.
-    // No-op on POSIX, where kama_net_init() returns 0.
-    if (kama_net_init() != 0) return -1;
-    memset(&hints, 0, sizeof hints);
-    hints.ai_family   = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;   // one entry per address, not one per (address, socket type)
-    rc = getaddrinfo(host, (const char*)0, &hints, &res);
-    if (rc != 0) { errno = kama__eai_errno(rc); return -1; }
-    for (it = res; it && n < max; it = it->ai_next) {
-        struct sockaddr_storage ss;
-        uint16_t port;
-        if (!it->ai_addr || (it->ai_family != AF_INET && it->ai_family != AF_INET6)) continue;
-        if ((size_t)it->ai_addrlen > sizeof ss) continue;
-        memset(&ss, 0, sizeof ss);
-        memcpy(&ss, it->ai_addr, (size_t)it->ai_addrlen);
-        kama__sa_read(&ss, &outFamily[n], outIps + 16 * n, &port, &outScope[n]);
-        n++;
-    }
-    freeaddrinfo(res);
-    // A success that yielded nothing is a failure to the caller, not an empty list: every answer was of a
-    // family no socket here speaks.
-    if (n == 0) { errno = EHOSTUNREACH; return -1; }
-    return n;
-}
-
 // ---- a socket's wait (KR-3 step 5, docs/design/fibers.md decisions 7, 11 and 13) ----------------------------------
 // Every blocking std socket call runs one protocol around its system call (a stream's read and write two steps more):
 //   kama_net_ready  before it. A deadline already passed fails the call at once, even with data queued (Go's rule).
@@ -4988,6 +4920,115 @@ static inline int32_t kama_poller_wait_parked(void* ph, void* eh, int32_t timeou
 #endif
     (void)io;
     return kama_poller_wait(ph, eh, timeoutMs);
+}
+
+// ---- name resolution (DNS) -------------------------------------------------
+// Resolves a host NAME to its addresses of BOTH families, each as the socket-address calls above take one:
+// `outFamily[i]` (4 or 6), sixteen bytes at `outIps + 16*i`, `outScope[i]`. They come back in the RESOLVER's
+// order, which is the answer to a question the caller did not ask twice: the system resolver already applies
+// RFC 6724 destination-address selection (which is why `localhost` is `::1` FIRST on macOS), and re-sorting
+// or filtering them here would throw that away. Returns the count written (1..max), or -1 with errno set.
+//
+// Each OS's own resolver, never one of kama's (KR-202 D1): the C library is where the rest of name lookup lives (a
+// system's hosts, mDNS and per-link resolvers), and a second resolver would disagree with it.
+//   POSIX    `getaddrinfo`. It BLOCKS, possibly for seconds, and takes no timeout, so on a fiber it holds the isolate's
+//            core until KR-3 step 7 runs it on the offload pool (D6).
+//   Windows  `GetAddrInfoExW`, Windows' own lookup (Windows 8 and later), which can be left pending. On a fiber it gets
+//            an OVERLAPPED whose event the fiber parks on (kama__win_await), so the isolate's other fibers run while it
+//            is out: it answers pending for every name, `localhost` and the host's own name included (1,000 of 1,000
+//            each, measured 2026-12-13); only a numeric host comes back at once, and `parseIp` answers those before
+//            here. On a thread it runs inline, as `getaddrinfo` did (D2: nothing else could run there), since leaving
+//            costs a thread: ws2_32 runs a pending lookup on a thread of its own pool, 245 µs a `localhost` lookup
+//            against 154 inline (medians, the same day).
+//            NS_DNS, not NS_ALL (.NET's choice): the DNS namespace is the provider that answers a host name, and it gave
+//            the same addresses as `getaddrinfo`, in the same order, for `localhost` and the host's own name. NS_ALL
+//            also asks the e-mail, Active Directory, network-location and Bluetooth providers, at three times the
+//            cost (376 µs against 119, the same day). The wide call reads the name as UTF-8, as every W call here
+//            does; `getaddrinfo` read it in the ANSI code page.
+// The answer is walked once, for both: ADDRINFOEXW and addrinfo share the fields read here.
+#if defined(_WIN32)
+// mingw's ws2_32 exports it and its headers declare it nowhere; the SDK declares it from `_WIN32_WINNT` 0x0602, and
+// the same declaration again is no conflict.
+INT WSAAPI GetAddrInfoExOverlappedResult(LPOVERLAPPED lpOverlapped);
+static inline int kama__win_await(HANDLE ev, uint64_t by);   // the pipes' wait, below
+#endif
+static inline int32_t kama__eai_errno(int rc) {
+    // EAI_* codes are their own space (on Windows they are Winsock's codes, which GetAddrInfoExW returns too), so map
+    // them onto the errno set `lastError()` classifies. "No such name" is NotFound (the name does not exist — the same
+    // shape as a missing file), a temporary resolver failure is TimedOut (a retry may work; WouldBlock would be a lie
+    // about a blocking call), and anything else is HostUnreachable rather than an `Other` carrying a code from the
+    // wrong number space.
+    if (rc == EAI_NONAME) return (int32_t)ENOENT;
+#if defined(EAI_NODATA)
+    if (rc == EAI_NODATA) return (int32_t)ENOENT;
+#endif
+    if (rc == EAI_AGAIN)  return (int32_t)ETIMEDOUT;
+    if (rc == EAI_MEMORY) return (int32_t)ENOMEM;
+#if defined(EAI_SYSTEM)
+    if (rc == EAI_SYSTEM) return (int32_t)errno;   // getaddrinfo already set it
+#endif
+    return (int32_t)EHOSTUNREACH;
+}
+static inline int32_t kama_resolve_host(const char* host, int32_t* outFamily, uint8_t* outIps, uint32_t* outScope, int32_t max) {
+    int32_t n = 0;
+    int rc;
+    if (!host || !*host || !outFamily || !outIps || !outScope || max <= 0) { kama__os_fail(0, ENOENT); return -1; }
+    // ⚠️ The lookup is a WINSOCK call, so it needs WSAStartup like every socket here does — and this
+    // is the one entry point that reaches it without creating a socket first. Without this, a resolve
+    // performed before the program's first `bind`/`connect` failed with WSANOTINITIALISED (carried out
+    // as HostUnreachable), while the same call AFTER one succeeded: `tests/net_resolve` scored 111 of
+    // 127 on Windows, missing exactly the `resolve("localhost")` that ran before its listener bound.
+    // No-op on POSIX, where kama_net_init() returns 0.
+    if (kama_net_init() != 0) return -1;
+#if defined(_WIN32)
+    ADDRINFOEXW hints;
+    ADDRINFOEXW* res = NULL;
+    ADDRINFOEXW* it;
+    OVERLAPPED ov;
+    wchar_t* w = kama__wide(host, -1);
+    if (!w) return -1;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family   = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;   // one entry per address, not one per (address, socket type)
+    memset(&ov, 0, sizeof ov);
+#if defined(KAMA__OS_FIBERS)
+    if (kama__net_here() && !(ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL))) {
+        kama__os_fail(GetLastError(), ENOMEM); kama__wfree(w); return -1;
+    }
+#endif
+    rc = GetAddrInfoExW(w, NULL, NS_DNS, NULL, &hints, &res, NULL, ov.hEvent ? &ov : NULL, NULL, NULL);
+    if (rc == WSA_IO_PENDING) { (void)kama__win_await(ov.hEvent, 0); rc = GetAddrInfoExOverlappedResult(&ov); }
+    if (ov.hEvent) CloseHandle(ov.hEvent);
+    kama__wfree(w);
+#else
+    struct addrinfo hints;
+    struct addrinfo* res = (struct addrinfo*)0;
+    struct addrinfo* it;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family   = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;   // one entry per address, not one per (address, socket type)
+    rc = getaddrinfo(host, (const char*)0, &hints, &res);
+#endif
+    if (rc != 0) { errno = kama__eai_errno(rc); return -1; }
+    for (it = res; it && n < max; it = it->ai_next) {
+        struct sockaddr_storage ss;
+        uint16_t port;
+        if (!it->ai_addr || (it->ai_family != AF_INET && it->ai_family != AF_INET6)) continue;
+        if ((size_t)it->ai_addrlen > sizeof ss) continue;
+        memset(&ss, 0, sizeof ss);
+        memcpy(&ss, it->ai_addr, (size_t)it->ai_addrlen);
+        kama__sa_read(&ss, &outFamily[n], outIps + 16 * n, &port, &outScope[n]);
+        n++;
+    }
+#if defined(_WIN32)
+    FreeAddrInfoExW(res);
+#else
+    freeaddrinfo(res);
+#endif
+    // A success that yielded nothing is a failure to the caller, not an empty list: every answer was of a
+    // family no socket here speaks.
+    if (n == 0) { errno = EHOSTUNREACH; return -1; }
+    return n;
 }
 
 // ---- files and children on a fiber (KR-7) -----------------------------------------------------------------------

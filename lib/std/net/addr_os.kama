@@ -64,8 +64,10 @@ fn bool addressShaped(const ref string text) {
 // its strict rules; text shaped like an address that `parseIp` refuses is `InvalidInput` (`addressShaped`);
 // a name goes to the system resolver. A link-local answer carries its `scopeId`.
 //
-// ⚠️ It BLOCKS, possibly for seconds, and cannot be given a timeout — `getaddrinfo` takes none and the
-// asynchronous spellings are per-platform. Resolve on another isolate if the stall is not affordable.
+// ⚠️ It BLOCKS its thread, possibly for seconds, and cannot be given a timeout yet (KR-202). On a fiber it parks on
+// Windows, whose own lookup can be left pending, so the isolate's other fibers run meanwhile; elsewhere it is
+// `getaddrinfo`, which holds the isolate's core until KR-3 step 7's pool takes it. Resolve on another isolate if that
+// stall is not affordable.
 @parks
 unsafe fn Result<DynamicArray<SocketAddr>, IoError> resolve(const ref string host, uint16 port) {
     DynamicArray<SocketAddr> found = DynamicArray.empty();

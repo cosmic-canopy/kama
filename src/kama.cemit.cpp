@@ -42115,6 +42115,7 @@ const std::set<std::string>& CEmitter::foreignAllocators()
 {
     static const std::set<std::string> kForeign = {
         "getaddrinfo",              // kama_os.h: kama_resolve_host — the resolver's own arena
+        "GetAddrInfoExW",           // kama_os.h: kama_resolve_host (Win32), the same
         "GetEnvironmentStringsW",   // kama_os.h: kama_envp_build
         "opendir",                  // kama_os.h: kama_diropen (POSIX) — the DIR* is libc-owned
         "pthread_create",           // kama_isolate.h: kama__isolate_start — the thread's stack
