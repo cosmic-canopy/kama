@@ -373,7 +373,8 @@ timeout … Resolve on another isolate". A client inside a server's loop needs a
 and a bound on how long it may take. The report predates fibers. Since then kama's answer to waiting on many things
 is a fiber, and a fiber's lookup is where it stalls today (below).
 
-**Briefed 2026-12-13 (the Windows box), on `0.9.1137`. D1–D8 await rulings.**
+**Briefed 2026-12-13 (the Windows box), on `0.9.1137`. D1–D8 await rulings. The claim was narrowed the same day: D6 puts
+the POSIX arm inside KR-3 step 7, the Mac's.**
 
 **Measured** (Windows 11 here, scratch probes; the lookups were uncached names under `example.com` that answer
 NXDOMAIN, 22–28 ms alone):
@@ -454,16 +455,20 @@ ConnectOptions)`.**
 - **On POSIX** the worker finishes `getaddrinfo`, which nothing can stop, and frees the answer. Until it returns it
   holds its worker. Under the default `resolv.conf` (5 s timeout, 2 attempts) that can be 10 s or more for each server.
 
-**D6 — POSIX's workers. Recommended: the offload pool's core, built here.** KR-3's decision 15 designs that pool: it
-grows on demand to a cap (512 on 64-bit), and idle threads exit. It is KR-3 step 7's, the Mac's, and it is not built.
-- KR-202 would build the pool's core in the runtime, with no language surface. `spawn offload` and the file calls stay
-  step 7's, on the same core, so the two never each grow a pool.
-- The alternative is that POSIX waits for step 7, and Windows is built alone first. Either way Windows needs no pool
-  of kama's.
+**D6 — POSIX's workers. Recommended: KR-3 step 7's offload pool, with the POSIX arm built there by the Mac.** KR-3's
+decision 15 designs that pool: it grows on demand to a cap (512 on 64-bit), and idle threads exit. The ruling of
+2026-11-04 already puts KR-202 inside step 7.
+- **The boundary** (recut 2026-12-13, at the maintainer's question whether the claim made it obvious):
+  - The Windows box holds the brief, the Windows arm and the shared API.
+  - The Mac holds the POSIX arm, which is `getaddrinfo` handed to the pool, as the pool's first client beside the file
+    calls.
+  - Windows needs no pool of kama's either way.
+- **Rejected: the Windows box building the pool's core early.** One machine would build the core of a design the other
+  holds, and the two would meet in the same runtime files.
 - **Not a thread per lookup** (curl's): a thousand fibers resolving at once would be a thousand threads, which is what
   decision 15 exists to stop.
 - **Sacrifice, stated:** on Windows each lookup in flight is a thread inside `ws2_32` (measured), which kama does not
-  cap. Go caps its own at 500. A cap here waits for a program that meets it.
+  cap. Go caps its own at 500; .NET caps nothing. A cap here waits for a program that meets it.
 
 **D7 — "a loop can poll". Recommended: no pollable lookup object.**
 - A fiber is kama's way to wait on many things, and with D2 its lookup parks.
@@ -479,16 +484,24 @@ grows on demand to a cap (512 on 64-bit), and idle threads exit. It is KR-3 step
 - SPEC gains a sentence saying the address stands in for the name.
 
 **Build order, once ruled.** Each step bumps VERSION.
-1. **The Windows arm, on this box.**
+1. **The Windows arm (the Windows box).**
    - `kama_resolve_*` over `GetAddrInfoExW`, with the two calls mingw does not declare.
-   - On a fiber, the lookup parks in `kama__handle_park(event, by)`. A thread waits on the event, with the time left.
-   - `resolveWith` and `ResolveOptions`, then `connectHostWith`.
-2. **The POSIX arm,** on D6's core, proven in WSL and on CI's Linux and macOS legs. A worker wakes a fiber through
-   `kama_sched_wake`, which is safe from any thread, and wakes a thread through `kama_wait`. A request record whose
-   state the waiter and the worker settle with one compare-and-swap decides who frees the answer.
-3. **The proof wants a lookup that is slow on purpose.** No fixture may depend on a network, and `localhost` answers
+   - On a fiber, `resolve` parks in `kama__handle_park(event, by)`. No API is added yet.
+   - SPEC states that on POSIX a fiber's lookup still holds its core until step 7, as it states for a Windows
+     `Poller`'s wait.
+2. **The POSIX arm (the Mac, inside KR-3 step 7).**
+   - `getaddrinfo` runs on the offload pool behind the same runtime seam.
+   - A worker wakes a fiber through `kama_sched_wake`, which is safe from any thread, and wakes a thread through
+     `kama_wait`.
+   - A request record whose state the waiter and the worker settle with one compare-and-swap decides who frees the
+     answer.
+3. **The shared API (the Windows box), once both arms honour a deadline:** `resolveWith`, `ResolveOptions` and
+   `connectHostWith`. Before then, a deadline on POSIX could only be ignored. On Windows a thread waits on the event
+   with the time left.
+4. **The proof wants a lookup that is slow on purpose.** No fixture may depend on a network, and `localhost` answers
    at once from the hosts file. Go uses a test hook (`testHookLookupIP`). How kama's harness makes one is the first
-   question of step 1. Measure that, then decide; nothing here is ruled by it.
+   question of step 1. It must not be a test-only switch compiled into every program. Measure that, then decide;
+   nothing here is ruled by it.
 
 <a id="s1-freebsd-balance"></a>
 
