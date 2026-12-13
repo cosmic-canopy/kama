@@ -97,7 +97,7 @@ that ships the library ships its license notice with it.
 
 > The hardcoded WebGPU enum constants (formats, sTypes, load/store ops) target the upstream
 > `webgpu.h` both backends track; if a native run renders wrong or aborts, reconcile those few
-> constants against `third_party/wgpu/include/webgpu/webgpu.h`.
+> constants against `third_party/wgpu/<os>-<arch>/include/webgpu/webgpu.h`.
 
 ## Scope
 

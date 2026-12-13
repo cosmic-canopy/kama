@@ -9421,33 +9421,6 @@ tens of milliseconds, so the risk is a request made in the first 1.5 s that paus
   Bugzilla refused an automated search. Firefox's macOS headless widget is the place to read. If it is a Firefox defect,
   report it upstream; either way, kama needs one of the above until a fixed Firefox is the floor.
 
-<a id="s10-wgpu-sdk-lookup"></a>
-
-### A native `webgpu` build finds the wgpu-native SDK only from the kama checkout's root (KR-518)
-
-**Measured `0.9.1134`.** The project is `{ "kind": "executable", "webgpu": true, … }` returning 7. Its build looks for
-the SDK at `third_party/wgpu/<platform>`, which `resolveWgpuDir` (`kama.driver.cpp`) answers relative to the
-CURRENT DIRECTORY. Measured three ways:
-- Run from the kama checkout's root, the lookup reads the checkout's `third_party/`, where `tools/fetch-webgpu.sh`
-  writes (`$ROOT/third_party/wgpu/…`).
-- Run from any other folder with the same SDK in place, the build stops with "native --webgpu needs the wgpu-native
-  SDK, not found at 'third_party/wgpu/UCRT64-x86_64'".
-- With a stand-in `third_party/wgpu/<platform>/include/webgpu/webgpu.h` under some unrelated folder, a build run from
-  that folder passes the check and goes on to compile.
-
-So the build's answer depends on where it is typed, not on the project or the compiler. Only `$KAMA_WGPU_DIR` works
-from anywhere.
-
-**The refusal's advice is wrong for a release.** It says "Run tools/fetch-webgpu.sh". `release.yml`'s payload is
-`bin/`, `include/`, `lib/kama/` (std, core, the prelude) and the licenses, with no `tools/`: a released kama names a
-script it does not ship.
-
-**The fix.** It cannot wait for KR-519, which is a design. Look where the runtime headers are looked for,
-exe-relative (`resolveRuntimeDir`): `<exe>/../../third_party/wgpu/<platform>` for a checkout's `out/<platform>/kama`,
-and an install's own folder when one ships an SDK. `$KAMA_WGPU_DIR` keeps winning. The refusal names the script only
-when it sits beside the compiler, and otherwise names `$KAMA_WGPU_DIR` and wgpu-native's release page. A guard case
-builds from a folder other than the checkout's root (check-manifest's `webgpu` case already reaches the refusal).
-
 <a id="s10-wgpu-fetch"></a>
 
 ### A released kama fetches the wgpu-native SDK a package names (KR-519)

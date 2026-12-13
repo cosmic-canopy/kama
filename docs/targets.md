@@ -802,7 +802,10 @@ bare-metal build reads.)
 class `link` exists for. It is the platform API and nothing more: natively it finds the wgpu-native SDK
 (`tools/fetch-webgpu.sh` puts it in `third_party/wgpu/<os>-<arch>/`, one per platform as `out/` is, and with
 `WGPU_WINDOWS_ABI=msvc` the MSVC ABI's beside it as `<os>-<arch>-msvc/`; or `$KAMA_WGPU_DIR`) and adds its include path,
-its shared library (on the MSVC ABI through the DLL's import library) and an rpath where the platform has one; on wasm it selects
+its shared library (on the MSVC ABI through the DLL's import library) and an rpath where the platform has one. That
+`third_party/` is the one in the checkout the compiler was built in, whatever folder the build is typed in. A released
+kama ships neither the SDK nor the script, so with one `$KAMA_WGPU_DIR` names an unpacked
+[wgpu-native release](https://github.com/gfx-rs/wgpu-native/releases). On wasm it selects
 emscripten's WebGPU port and links as C++ (`-sDEFAULT_TO_CXX`), since the port's releases since Dawn v20260423 are
 C++ inside and refuse a C link; a manifest's `emSettings` may still set it. A window, an event loop or a safe binding is the project's — a platform layer in its own
 `csources`, linked by its manifest, as [examples/webgpu](../examples/webgpu/kama.json) does, or a package.
@@ -1948,7 +1951,7 @@ Every variable the toolchain reads, in one place. None is needed for an ordinary
 |---|---|---|
 | `KAMA_BUILD_JOBS` | `kama build` | parallel C compiles when `-j` is not given (default: the core count) |
 | `KAMA_PATH` | module resolution | extra `:`-separated roots searched for an `import`, after the manifest and before the bundled stdlib. A root is a project or a folder of projects, each found at its full name (`<root>/geo`, `<root>/@acme/geo`); an undeclared root names itself, so a scoped package there is reached only as a declared dependency |
-| `KAMA_WGPU_DIR` | `--webgpu`, native | the wgpu-native SDK root, instead of the one `tools/fetch-webgpu.sh` fetched |
+| `KAMA_WGPU_DIR` | `--webgpu`, native | the wgpu-native SDK root, instead of the one `tools/fetch-webgpu.sh` fetched into the compiler's checkout; a released kama has no other |
 | `KAMA_PTHREAD_POOL` | wasm builds | Web Workers to have ready when the page loads, for isolates and the job pool's threads (default 0) |
 | `KAMA_BROWSER` | `kama run --target WASM` | the browser the page opens in: a path, or a program on PATH; else Chrome, Edge, Chromium or Firefox ([§ `kama run` in a browser](#kama-run-in-a-browser)) |
 | `EM_NODE_JS` / `EMSDK_NODE` | `kama run --target WASM` | the node that serves the page, Emscripten's own; else `node` on PATH |

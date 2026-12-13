@@ -667,13 +667,29 @@ static const std::map<std::string, SrcRange>& builtinDocIndex()
 // the same checkout tried to link ("archive has no index"). A Windows host holds two, since the import library has to
 // match the toolchain that links it: an MSVC-ABI build reads `<platform>-msvc`, which `WGPU_WINDOWS_ABI=msvc
 // tools/fetch-webgpu.sh` fills (KR-462 decision 9).
+//
+// It is looked for in the checkout the COMPILER was built in, where the script puts it, never in the current
+// directory: a cwd-relative `third_party/wgpu/` made a build typed in a project's folder say the SDK was missing,
+// and one typed in a folder that happened to hold one link that. An installed kama ships no SDK and no tools/, so it
+// answers "" and only $KAMA_WGPU_DIR reaches one (tools/check-webgpu.sh).
 #ifndef KAMA_PLATFORM
 #define KAMA_PLATFORM "unknown"
 #endif
-std::string resolveWgpuDir(bool msvc)
+// The kama checkout this compiler was built in, or "". Exe-relative like resolveRuntimeDir: out/<platform>/kama, or
+// the root's own `./kama` where that is a copy rather than a link (msys2).
+static std::string checkoutRoot(const char* argv0)
 {
-    if (const char* d = getenv("KAMA_WGPU_DIR")) return d;
-    return std::string("third_party/wgpu/") + KAMA_PLATFORM + (msvc ? "-msvc" : "");
+    const std::string exeDir = dirName(absolutePath(argv0 ? argv0 : "kama"));
+    for (const std::string& root : { exeDir + "/../..", exeDir })
+        if (fileExists(root + "/tools/fetch-webgpu.sh")) return absolutePath(root);
+    return "";
+}
+std::string resolveWgpuDir(const std::string& checkout, bool msvc)
+{
+    const char* d = getenv("KAMA_WGPU_DIR");
+    if (d && *d) return d;
+    if (checkout.empty()) return "";
+    return checkout + "/third_party/wgpu/" + KAMA_PLATFORM + (msvc ? "-msvc" : "");
 }
 
 // The native C compiler. A "-bundled" install ships a static zig at
@@ -19723,12 +19739,18 @@ static int kamaMain(int argc, char** argv)
         // rather than a raw "webgpu/webgpu.h not found" from the C compiler.
         std::string wgpuDir;
         if (!wasm && webgpu) {
-            wgpuDir = resolveWgpuDir(g_target.isMsvc());
-            if (!fileExists(wgpuDir + "/include/webgpu/webgpu.h")) {
-                fprintf(stderr,
-                    "kama: native --webgpu needs the wgpu-native SDK, not found at '%s'.\n"
-                    "      Run %stools/fetch-webgpu.sh, or set $KAMA_WGPU_DIR to a drop with include/ + lib/.\n",
-                    wgpuDir.c_str(), g_target.isMsvc() ? "WGPU_WINDOWS_ABI=msvc " : "");
+            const std::string checkout = checkoutRoot(g_argv0);
+            wgpuDir = resolveWgpuDir(checkout, g_target.isMsvc());
+            if (wgpuDir.empty() || !fileExists(wgpuDir + "/include/webgpu/webgpu.h")) {
+                if (wgpuDir.empty()) fputs("kama: native --webgpu needs the wgpu-native SDK, which this kama does not ship.\n", stderr);
+                else fprintf(stderr, "kama: native --webgpu needs the wgpu-native SDK, not found at '%s'.\n", wgpuDir.c_str());
+                if (checkout.empty())
+                    fprintf(stderr, "      Set $KAMA_WGPU_DIR to an unpacked wgpu-native release%s, which holds include/ + lib/:"
+                                    " https://github.com/gfx-rs/wgpu-native/releases\n",
+                            g_target.isMsvc() ? " (its msvc build)" : "");
+                else
+                    fprintf(stderr, "      Run %s%s/tools/fetch-webgpu.sh, or set $KAMA_WGPU_DIR to a drop with include/ + lib/.\n",
+                            g_target.isMsvc() ? "WGPU_WINDOWS_ABI=msvc " : "", checkout.c_str());
                 return 2;
             }
         }

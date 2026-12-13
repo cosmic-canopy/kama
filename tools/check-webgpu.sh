@@ -24,6 +24,32 @@ for t in host wasm; do
 done
 said="example and smoke check for native and wasm"
 
+# The SDK is looked for beside the COMPILER, never in the current directory (KR-518): a build typed in a folder that
+# held a `third_party/wgpu/` read that folder's, and one typed anywhere but the checkout's root said the SDK was
+# missing. The stand-in here is an #error, so reading it is loud. A checkout's compiler finds the checkout's SDK or
+# names the checkout's fetch script; an installed one, which ships no tools/, names $KAMA_WGPU_DIR and no script.
+leaf=$(sh "$ROOT/tools/platform.sh")
+for d in "$leaf" "$leaf-msvc"; do
+    mkdir -p "$tmp/cwd/third_party/wgpu/$d/include/webgpu"
+    echo '#error kama read the stand-in SDK in the current directory' > "$tmp/cwd/third_party/wgpu/$d/include/webgpu/webgpu.h"
+done
+if ( cd "$tmp/cwd" && unset KAMA_WGPU_DIR && "$KAMA" build "$ROOT/tests/webgpu/smoke.kama" --webgpu -o "$tmp/cwd/smoke" ) \
+    > "$tmp/log" 2>&1; then :
+elif grep -q 'stand-in' "$tmp/log"; then fail "a --webgpu build read the current directory's third_party/wgpu"
+else grep -q 'needs the wgpu-native SDK' "$tmp/log" && grep -q '/tools/fetch-webgpu.sh' "$tmp/log" \
+    || fail "a checkout's compiler, outside the checkout, did not name the checkout's fetch script"
+fi
+mkdir -p "$tmp/inst/bin" "$tmp/inst/include"
+cp "$KAMA" "$tmp/inst/bin/kama"
+cp "$ROOT"/include/*.h "$tmp/inst/include/"
+if ( cd "$tmp/cwd" && unset KAMA_WGPU_DIR && "$tmp/inst/bin/kama" build "$ROOT/tests/webgpu/smoke.kama" --webgpu -o "$tmp/cwd/smoke" ) \
+    > "$tmp/log" 2>&1; then fail "an installed kama built --webgpu with no SDK"
+elif grep -q 'stand-in' "$tmp/log"; then fail "an installed kama read the current directory's third_party/wgpu"
+fi
+grep -q 'KAMA_WGPU_DIR' "$tmp/log" && ! grep -q 'fetch-webgpu' "$tmp/log" \
+    || fail "an installed kama's refusal names a script it does not ship, or not \$KAMA_WGPU_DIR"
+said="$said; the SDK is found beside the compiler, not the current directory"
+
 # The wasm LINK, where emscripten is installed (the wasm leg's image and CI's wasm job have it). `--webgpu` pulls
 # emscripten's WebGPU port, and its releases since Dawn v20260423 are C++ inside and refuse a C link ("emdawnwebgpu
 # requires C++"), so the driver links such a build with DEFAULT_TO_CXX. `kama check` never links, so only a build
@@ -37,7 +63,6 @@ fi
 
 # The MSVC ABI's drop sits beside the host's as `<platform>-msvc` (KR-462 decision 9) and links through its DLL's import
 # library. PE has no rpath, so the DLL goes beside the program, as a shipped one's does.
-leaf=$(sh "$ROOT/tools/platform.sh")
 wm=$ROOT/third_party/wgpu/$leaf-msvc
 if [ -z "${KAMA_WGPU_DIR:-}" ] && [ -f "$wm/include/webgpu/webgpu.h" ]; then
     mkdir -p "$tmp/msvc"
