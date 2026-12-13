@@ -1,0 +1,54 @@
+// A generic whose parameters all default, named BARE as another generic's type argument: `DynamicArray<BitSet>` is
+// `DynamicArray<BitSet<GlobalAllocator>>`. Up to 0.9.1143 each of these failed the build inside `DynamicArray`
+// ("`relocate` is a generic function and no instantiation was resolved"): inference read the bare name as no concrete
+// type, so the generic calls inside the container's members bound no `T`. A bare local always worked
+// (alloc_collections_default); a type argument never did. The cases:
+//   1  std's own: `DynamicArray<BitSet>`;
+//   2  a program's type as the ELEMENT: `DynamicArray<Cell>`, `Cell<T = int32>`;
+//   4  a program's allocator as the ALLOCATOR: `DynamicArray<uint8, Pass>`, `Pass<A: Allocator = GlobalAllocator>`.
+// Returns 42.
+import { std::collections::DynamicArray, std::collections::BitSet };
+
+type value Cell<T = int32> { public T v = 0; public default ctor make() { } }
+
+type value Pass<A: Allocator = GlobalAllocator> implements Allocator {
+    A inner;
+    public default ctor make() when [A: default] { }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        return this.inner.allocate(bytes: bytes, align: align);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        return this.inner.reallocate(pointer: pointer, bytes: bytes, newBytes: newBytes, align: align);
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        this.inner.deallocate(pointer: pointer, bytes: bytes, align: align);
+    }
+}
+
+fn int32 bitSets() {
+    DynamicArray<BitSet> sets = DynamicArray.empty();
+    sets.add(item: BitSet.empty());
+    sets[0].set(index: 9);
+    Optional<BitSet> last = sets.pop();
+    return match (last) { case Some(value: b): b.test(index: 9) && sets.length() == 0 ? 0 : 1; case None: 1; };
+}
+
+fn int32 cells() {
+    DynamicArray<Cell> xs = DynamicArray.empty();
+    int32 i = 0;
+    while (i < 20) { Cell c = Cell.make(); c.v = i; xs.add(item: c); i = i + 1; }   // grows several times
+    Optional<Cell> last = xs.pop();
+    return match (last) { case Some(value: c): c.v == 19 && xs.length() == 19 && xs[3].v == 3 ? 0 : 2; case None: 2; };
+}
+
+fn int32 allocator() {
+    DynamicArray<uint8, Pass> k = DynamicArray.empty();
+    int32 i = 0;
+    while (i < 100) { k.add(item: cast<uint8>(i)); i = i + 1; }
+    return k.length() == 100 && k[99] == 99ui8 ? 0 : 4;
+}
+
+fn uint8 main() {
+    int32 bad = bitSets() | cells() | allocator();
+    return bad == 0 ? 42 : cast<uint8>(bad);
+}

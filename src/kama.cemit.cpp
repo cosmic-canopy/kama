@@ -19885,6 +19885,14 @@ bool CEmitter::isConcreteTypeArg(SharedIdentifier t)
     }
     if (!t->value) return false;
     std::string m = resolveUserName(*t->value, t->qualifier);
+    // A generic named BARE whose parameters all default (`BitSet` == `BitSet<GlobalAllocator>`) is its defaulted
+    // instance, so it is concrete as the spelled form above is: once that instance is registered. The template's own
+    // name is in none of the maps below, so `DynamicArray<BitSet>` bound no `T` for the generic calls inside its
+    // members (`relocate` in `takeAt`), and every bare defaulted type argument failed the build.
+    if ((_genericTypes.count(m) || _genericContracts.count(m)) && allTypeParamsDefaulted(m)) {
+        const std::string inst = genericTypeMangle(m, nullptr);
+        return _classes.count(inst) || _genericTypeInsts.count(inst) || _collections.count(inst);
+    }
     return _classes.count(m) || _enums.count(m) || _interfaces.count(m) || _sigs.count(m);
 }
 
