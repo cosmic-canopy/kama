@@ -586,7 +586,8 @@ Filed 2026-10-30, from a TLS package's own triage. Nothing in std zeroes memory 
 store, and a growing byte buffer leaves the old bytes in the block it freed. `constantTimeEquals` (`std::digest`), already
 in std, is its sibling.
 
-**Briefed 2026-12-13 (the Windows box), on `0.9.1143`. D1–D6 await rulings.**
+**Briefed 2026-12-13 (the Windows box), on `0.9.1143`. Ruled the same day (user): D1–D6 as recommended; D5's row is
+KR-522.**
 
 **Measured** (clang 23.1.3 at `-O2`, the NDK's clang for aarch64, emcc 7.0.4 for wasm32; scratch probes):
 - **A stack key's wipe is removed.** A kama function that derives a 32-byte `InlineArray` key, reads two bytes of it,
@@ -660,7 +661,7 @@ whose every block is wiped before it goes back to `A`.** A secret's buffer is th
 A secret read as a `string` cannot be wiped, since a `string` takes no allocator. A program reads a secret into a
 `Wiping` buffer.
 
-**D5 — memory kept out of swap and core dumps. Recommended: its own row, to be filed at this ruling.** This covers
+**D5 — memory kept out of swap and core dumps. Recommended: its own row, [KR-522](#s1-locked-memory).** This covers
 `mlock`/`VirtualLock`, `MADV_DONTDUMP` and libsodium's guard pages (Botan's `mlock_allocator`, OpenBSD's
 `calloc_conceal`). It is a second allocator that `Wiping` wraps (`Wiping<Locked>`). It is per-OS work with limits per
 OS (`RLIMIT_MEMLOCK`), and no part of D1–D3 waits for it.
@@ -676,6 +677,20 @@ not about a digest, and passwords and tokens are secrets too. SPEC's `constantTi
 3. Proof that the store survives: a guard that compiles `kama_wipe` before a `free` at `-O2` for the host and checks
    that the stores are still there. It is RED with the barrier removed.
 4. SPEC: *Wiping secrets*, with D4's list; and the line from `constantTimeEquals`.
+
+<a id="s1-locked-memory"></a>
+
+#### Secrets kept out of swap and core dumps (KR-522)
+
+Filed 2026-12-13 by KR-271's D5. `Wiping` (KR-271) wipes a block when it is given back, but until then the operating
+system may write its pages to swap or a hibernation file, and a crash may write them into a core dump. libsodium's
+`sodium_malloc` locks its pages and puts guard pages around them, and `sodium_munlock` wipes the block before it unlocks
+it (read from source, 2026-12-13). Botan builds on `calloc_conceal` where the OS has it, and keeps an `mlock` pool
+beside it. The OS calls are `mlock`/`VirtualLock`, `madvise(MADV_DONTDUMP)` on Linux, and OpenBSD's `calloc_conceal`.
+**Recommended shape:** a `Locked` allocator that `Wiping` wraps (`Wiping<Locked>`), so a buffer gets both promises from
+one type argument. It is per-OS work with per-OS limits: Linux bounds it by `RLIMIT_MEMLOCK` (64 MiB in Ubuntu 26.04 under WSL,
+measured; distributions differ), and a process's working set bounds `VirtualLock`. **Unprobed; brief first:** what a failed lock does (refuse, or fall back
+and say so), page granularity for small secrets, and what wasm and bare metal answer.
 
 <a id="s1-cpu-time"></a>
 
