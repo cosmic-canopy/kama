@@ -578,119 +578,20 @@ looked up by name (TZif v2+ with its POSIX footer rule from `/usr/share/zoneinfo
 10 1903, or bundled data), the local zone (`TZ`, `/etc/localtime`, `GetDynamicTimeZoneInformation`), and the offset
 and abbreviation at an instant, with a civil time in a gap or a fold answered explicitly rather than guessed.
 
-<a id="s1-secure-zero"></a>
-
-#### Wiping secrets (KR-271)
-
-Filed 2026-10-30, from a TLS package's own triage. Nothing in std zeroes memory so that the compiler cannot remove the
-store, and a growing byte buffer leaves the old bytes in the block it freed. `constantTimeEquals` (`std::digest`), already
-in std, is its sibling.
-
-**Briefed 2026-12-13 (the Windows box), on `0.9.1143`. Ruled the same day (user): D1–D6 as recommended; D5's row is
-KR-522.**
-
-**Measured** (clang 23.1.3 at `-O2`, the NDK's clang for aarch64, emcc 7.0.4 for wasm32; scratch probes):
-- **A stack key's wipe is removed.** A kama function that derives a 32-byte `InlineArray` key, reads two bytes of it,
-  and zeroes it with a loop before returning compiles to no zeroing at all. The key's bytes stay on the stack
-  (`--release --keep-c`, its C then built with `-O2 -S`).
-- **A `memset` before `free` is removed** on x86-64, aarch64 and wasm32. In C, `memset(p, 0, 64); free(p);` compiles
-  to `jmp free`, `b free` and `call free` with no store.
-- **A `DynamicArray`'s zeroing loop before its drop survived,** but only by accident of shape. Its drop frees under
-  `if (cap)`, so the `free` does not follow the store on every path, and the stores are not dead. A program cannot
-  lean on that.
-- **The growth path is `realloc`** (the same probe's code), so the bytes of every block a growing buffer left behind
-  are wherever the C library put them.
-- **`memset` followed by an empty asm statement that takes the pointer and clobbers memory keeps the stores** on all
-  three targets, for the stack key and for the block before `free`. As Zig's documentation warns, wiping a key that
-  lived in registers forced it onto the stack so that it could be wiped.
-
-**What others do** (read from source 2026-12-13 unless marked):
-
-| | zeroing | a buffer that wipes | says it does not reach |
-|---|---|---|---|
-| C | C23 `memset_explicit`; C11 Annex K `memset_s`, only with `__STDC_LIB_EXT1__` (cppreference); `explicit_bzero` (glibc, the BSDs) | — | — |
-| libsodium | `sodium_memzero`: `SecureZeroMemory` on Windows, else `memset_s`, `explicit_bzero`, `memset_explicit`, `explicit_memset`, else `memset` + a weak dummy call + `asm volatile("" : : "r"(p) : "memory")`, else a `volatile` byte loop | `sodium_free` wipes a block from `sodium_malloc` (guard pages, locked) | — |
-| BoringSSL | `OPENSSL_cleanse`: `SecureZeroMemory` on Windows, else `memset` + the same asm barrier | `OPENSSL_free` cleanses every block; `OPENSSL_realloc` allocates, copies and frees the old block through it | — |
-| Botan | `secure_scrub_memory` (its body not found) | `secure_vector<T>` = `std::vector<T, secure_allocator<T>>`; `deallocate_memory` scrubs, then frees | — |
-| Crypto++ | `SecureWipeBuffer`: `rep stosb` under GCC on x86, `__stosb` under MSVC, else a `volatile` loop run backwards | `SecBlock` over `AllocatorWithCleanup`: `deallocate` wipes, and `reallocate` allocates, copies and deallocates | — |
-| Rust `zeroize` | `write_bytes` + an asm optimization barrier taking the pointer; `volatile` writes where there is no asm | `Zeroizing<T>` wipes on drop; `Vec`'s zeroize covers its spare capacity | registers, stack spills, and "copies … made by buffer reallocation" |
-| Zig | `std.crypto.secureZero`: `@memset` over a `volatile` slice | — | "copies in registers or elsewhere in memory" |
-| .NET | `CryptographicOperations.ZeroMemory`: `Span.Clear()` under `NoInlining \| NoOptimization` | — | — |
-| Go | no zeroing helper; `runtime/secret.Do(f)` (an experiment, Linux only) erases the registers and stack `f` used, and its heap once collected | — | globals `f` wrote |
-
-**D1 — the primitive. Recommended: `std::memory::wipe(bytes: View<uint8>)`, zeroing every byte of the view, with a
-store the optimizer keeps.**
-- Bytes only, as libsodium's, BoringSSL's and .NET's. Rust and Zig take any element type. kama has no bound for "a
-  value that holds no owner", and wiping a type that holds one would leave a dangling pointer behind it. A typed
-  `wipe` waits for that bound, and is not offered without it.
-- It allocates nothing, so `--no-heap` admits it, and it builds on bare metal.
-
-**D2 — the lowering. Recommended: one implementation on every target, `memset` followed by the asm barrier**
-(`__asm__ __volatile__("" : : "r"(p) : "memory")`, BoringSSL's and libsodium's), in `kama_runtime.h` beside
-`kama_ct_equal`. A compiler with no GNU asm gets a `volatile` byte loop (Zig's, libsodium's last branch).
-- kama compiles every target it builds with clang or gcc, the MSVC ABI included (targets.md), so the barrier is the path
-  taken. The `volatile` loop is there for whoever compiles the shipped headers with `cl.exe`.
-- Not the C library's calls. Checked 2026-12-13: glibc 2.43 declares `explicit_bzero` and `memset_explicit` and not
-  `memset_s`, and mingw's UCRT headers declare `memset_explicit` and not `explicit_bzero`. Bare metal has none of them,
-  and a C library older than C23 lacks `memset_explicit`. One rule measured on three targets is better than a table of
-  calls that differ by host and by version.
-- Not `SecureZeroMemory`: it would pull `<windows.h>` into the runtime header, and its body is the same `volatile`
-  store.
-
-**D3 — the buffer that wipes. Recommended: an allocator adapter, `std::memory::Wiping<A: Allocator = GlobalAllocator>`,
-whose every block is wiped before it goes back to `A`.** A secret's buffer is then `DynamicArray<uint8, Wiping>`, and a
-`Map` of keys or any other container that takes an `A` gets the same promise.
-- Its `deallocate` wipes the whole block, which is the container's capacity and not only its length, then hands it to
-  `A`.
-- Its `reallocate` never calls `A.reallocate`, which may move the block and free the old one unwiped. It allocates
-  from `A`, copies, wipes the old block, and deallocates it. That is Crypto++'s `StandardReallocate`, and BoringSSL's
-  `OPENSSL_realloc` does the same.
-- This is Botan's `secure_vector` and Crypto++'s `SecBlock` shape, which are the two C++ libraries that cover
-  reallocation. Rust's `Zeroizing<Vec<u8>>` covers only the drop, and says so.
-- Rejected: a dedicated `SecretBytes` type, which would be one more container, and the promise would stop at bytes.
-- **Sacrifice, stated:** a growing `Wiping` buffer copies where `realloc` could move pages. A secret is small, and this
-  is unmeasured here.
-- A `clear()` or a shrink leaves the old bytes in the block until it is freed. `wipe(bytes: b.view())` before it is
-  the program's when that matters.
-
-**D4 — what is not promised, stated in SPEC as Zig and `zeroize` state it:**
-- copies in registers, and stack spills the compiler made;
-- copies the program made: a `string` built from the bytes, a `copy` of the buffer, a value passed by value;
-- bytes already written to swap, a hibernation file or a core dump;
-- another process that can read this one's memory.
-A secret read as a `string` cannot be wiped, since a `string` takes no allocator. A program reads a secret into a
-`Wiping` buffer.
-
-**D5 — memory kept out of swap and core dumps. Recommended: its own row, [KR-522](#s1-locked-memory).** This covers
-`mlock`/`VirtualLock`, `MADV_DONTDUMP` and libsodium's guard pages (Botan's `mlock_allocator`, OpenBSD's
-`calloc_conceal`). It is a second allocator that `Wiping` wraps (`Wiping<Locked>`). It is per-OS work with limits per
-OS (`RLIMIT_MEMLOCK`), and no part of D1–D3 waits for it.
-
-**D6 — where it lives. Recommended: `std::memory`**, beside `Owned`, `Shared` and `replace`: wiping is about memory,
-not about a digest, and passwords and tokens are secrets too. SPEC's `constantTimeEquals` paragraph points to it.
-
-**Build map, once ruled.** One commit, one VERSION:
-1. `kama_wipe(p, n)` in `kama_runtime.h`; `wipe` and `Wiping` in a new `lib/std/memory/wipe.kama`.
-2. Proof that the adapter wipes: a fixture whose inner allocator reads each block it is handed back, and fails on a
-   byte that is not zero, across growth, shrink and drop. Reading the block before it is freed is no undefined
-   behaviour.
-3. Proof that the store survives: a guard that compiles `kama_wipe` before a `free` at `-O2` for the host and checks
-   that the stores are still there. It is RED with the barrier removed.
-4. SPEC: *Wiping secrets*, with D4's list; and the line from `constantTimeEquals`.
-
 <a id="s1-locked-memory"></a>
 
 #### Secrets kept out of swap and core dumps (KR-522)
 
-Filed 2026-12-13 by KR-271's D5. `Wiping` (KR-271) wipes a block when it is given back, but until then the operating
-system may write its pages to swap or a hibernation file, and a crash may write them into a core dump. libsodium's
-`sodium_malloc` locks its pages and puts guard pages around them, and `sodium_munlock` wipes the block before it unlocks
-it (read from source, 2026-12-13). Botan builds on `calloc_conceal` where the OS has it, and keeps an `mlock` pool
-beside it. The OS calls are `mlock`/`VirtualLock`, `madvise(MADV_DONTDUMP)` on Linux, and OpenBSD's `calloc_conceal`.
-**Recommended shape:** a `Locked` allocator that `Wiping` wraps (`Wiping<Locked>`), so a buffer gets both promises from
-one type argument. It is per-OS work with per-OS limits: Linux bounds it by `RLIMIT_MEMLOCK` (64 MiB in Ubuntu 26.04 under WSL,
-measured; distributions differ), and a process's working set bounds `VirtualLock`. **Unprobed; brief first:** what a failed lock does (refuse, or fall back
-and say so), page granularity for small secrets, and what wasm and bare metal answer.
+Filed 2026-12-13 with `std::memory::Wiping` (SPEC, *Wiping secrets*), which wipes a block when it is given back,
+but until then the operating system may write its pages to swap or a hibernation file, and a crash may write them into
+a core dump. libsodium's `sodium_malloc` locks its pages and puts guard pages around them, and `sodium_munlock` wipes the
+block before it unlocks it (read from source, 2026-12-13). Botan builds on `calloc_conceal` where the OS has it, and
+keeps an `mlock` pool beside it. The OS calls are `mlock`/`VirtualLock`, `madvise(MADV_DONTDUMP)` on Linux, and
+OpenBSD's `calloc_conceal`. **Recommended shape:** a `Locked` allocator that `Wiping` wraps (`Wiping<Locked>`), so a
+buffer gets both promises from one type argument. It is per-OS work with per-OS limits: Linux bounds it by
+`RLIMIT_MEMLOCK` (64 MiB in Ubuntu 26.04 under WSL, measured; distributions differ), and a process's working set bounds
+`VirtualLock`. **Unprobed; brief first:** what a failed lock does (refuse, or fall back and say so), page granularity
+for small secrets, and what wasm and bare metal answer.
 
 <a id="s1-cpu-time"></a>
 

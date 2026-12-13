@@ -1831,6 +1831,25 @@ static inline bool kama_ct_equal(const uint8_t* a, const uint8_t* b, ptrdiff_t n
     return d == 0;
 }
 
+// Zero n bytes so that the stores stay (`std::memory::wipe` and `Wiping`, KR-271). A plain zeroing of memory that is
+// never read again is a dead store, and clang -O2 removes it: a stack key's zeroing loop before its function returned,
+// and a `memset` before `free`, on x86-64, aarch64 and wasm32 (measured, 0.9.1143). The empty asm statement takes the
+// pointer and clobbers memory, so the compiler must assume the zeros are read; that is BoringSSL's OPENSSL_cleanse and
+// libsodium's own branch, and it kept the stores on all three targets. One rule on every target rather than the C
+// library's calls, which differ by host and version (explicit_bzero, memset_s, memset_explicit) and are absent on bare
+// metal. A compiler with no GNU asm (MSVC's own) writes through `volatile` instead, Zig's secureZero.
+static inline void kama_wipe(void* p, size_t n) {
+    if (!p || n == 0) return;
+#if defined(__GNUC__) || defined(__clang__)
+    extern void* memset(void*, int, size_t);
+    memset(p, 0, n);
+    __asm__ __volatile__("" : : "r"(p) : "memory");
+#else
+    volatile uint8_t* v = (volatile uint8_t*)p;
+    for (size_t i = 0; i < n; ++i) v[i] = 0;
+#endif
+}
+
 // Owned (heap) string from a raw byte range `base[start .. start+len)`. This lets the `.split()`
 // iterator hold a borrowed `UnsafePtr<uint8>` (so it stays a POD `value` type, like Chars) yet yield OWNED
 // pieces, without exposing raw allocation to kama source. Declared in the prelude as

@@ -1,0 +1,104 @@
+// `std::memory::wipe` and `Wiping` (KR-271). An allocator under test, `Recorder`, reads every block it is handed back
+// before it frees it, and counts the bytes that are not zero: reading a block before freeing it is defined, so this
+// observes what `Wiping` left there without reading freed memory. The cases:
+//   1  `wipe` zeroes every byte of a view, and only that view;
+//   2  a buffer over `Wiping<Recorder>` that grows many times hands back each old block zeroed, and its whole last block
+//      when it drops; every block it took is given back;
+//   4  ...and growth kept the bytes: the secret reads back whole before the drop;
+//   8  the control: the same buffer over `Recorder` alone hands back its secret unwiped, so the recorder can see one;
+//   16 `DynamicArray<uint8, Wiping>.empty()` builds over the default heap and holds what it is given.
+// That the stores survive the optimizer is tools/check-wipe.sh's, which reads the compiled code. Returns 42.
+import { std::memory::wipe, std::memory::Wiping, std::collections::DynamicArray };
+
+static isize dirty = 0;     // bytes not zero in the blocks handed back
+static isize taken = 0;     // blocks allocated
+static isize given = 0;     // blocks handed back
+
+type value Recorder implements Allocator {
+    public default ctor make() { }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        taken = taken + 1;
+        return GlobalAllocator.make().allocate(bytes: bytes, align: align);
+    }
+    // Allocate, copy, give back: so every block this allocator lets go of passes through `deallocate`.
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): {
+                UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q);
+                UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer);
+                copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes));
+                this.deallocate(pointer: pointer, bytes: bytes, align: align);
+            }
+            case None: { }
+        };
+        return fresh;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(pointer);
+        isize i = 0;
+        while (i < cast<isize>(bytes)) { if (b[i] != 0ui8) { dirty = dirty + 1; } i = i + 1; }
+        given = given + 1;
+        GlobalAllocator.make().deallocate(pointer: pointer, bytes: bytes, align: align);
+    }
+}
+
+fn uint8 secretByte(isize i) { return cast<uint8>(1 + i % 250); }   // never zero
+
+fn void reset() { dirty = 0; taken = 0; given = 0; }
+
+unsafe fn int32 wipesAView() {
+    DynamicArray<uint8> a = DynamicArray.empty();
+    isize i = 0;
+    while (i < 64) { a.add(item: secretByte(i: i)); i = i + 1; }
+    wipe(bytes: a.sliceMut(from: 8, count: 48));
+    i = 0;
+    while (i < 64) {
+        bool inside = i >= 8 && i < 56;
+        if (inside && a[i] != 0ui8) { return 1; }
+        if (!inside && a[i] != secretByte(i: i)) { return 1; }
+        i = i + 1;
+    }
+    DynamicArray<uint8> none = DynamicArray.empty();
+    wipe(bytes: none.viewMut());   // an empty view is no work and no fault
+    return 0;
+}
+
+// Grow a buffer over `alloc` to 1,000 secret bytes, a few dozen reallocations from empty.
+unsafe fn int32 grow<A: Allocator>(A alloc) {
+    int32 bad = 0;
+    scope {
+        DynamicArray<uint8, A> s = DynamicArray.withAllocator(allocator: alloc);
+        isize i = 0;
+        while (i < 1000) { s.add(item: secretByte(i: i)); i = i + 1; }
+        i = 0;
+        while (i < 1000) { if (s[i] != secretByte(i: i)) { bad = 4; } i = i + 1; }
+    }
+    return bad;
+}
+
+unsafe fn int32 wipesEveryBlock() {
+    reset();
+    int32 bad = grow::<Wiping<Recorder>>(alloc: Wiping.over(allocator: Recorder.make()));
+    if (taken < 3 || given != taken || dirty != 0) { bad = bad | 2; }
+    return bad;
+}
+
+unsafe fn int32 controlSeesSecret() {
+    reset();
+    int32 bad = grow::<Recorder>(alloc: Recorder.make());
+    if (given != taken || dirty == 0) { bad = bad | 8; }
+    return bad;
+}
+
+unsafe fn int32 defaultHeap() {
+    DynamicArray<uint8, Wiping> k = DynamicArray.empty();
+    isize i = 0;
+    while (i < 100) { k.add(item: secretByte(i: i)); i = i + 1; }
+    return k.length() == 100 && k[99] == secretByte(i: 99) ? 0 : 16;
+}
+
+fn uint8 main() {
+    int32 bad = wipesAView() | wipesEveryBlock() | controlSeesSecret() | defaultHeap();
+    return bad == 0 ? 42 : cast<uint8>(bad);
+}

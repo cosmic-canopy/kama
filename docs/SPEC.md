@@ -4077,8 +4077,9 @@ them. **`constantTimeEquals(a:, b:)`** checks a received tag (or a bearer token,
 expected one in a time that does not depend on where they first differ. `==` stops at the first byte that differs, so
 its time says how many leading bytes matched. Unequal lengths are false at once, since a length is not the secret, and
 the comparison reads both inputs through `volatile` in C, so the compiler cannot turn it back into an early exit (Go's
-`subtle.ConstantTimeCompare`, Python's `hmac.compare_digest`). MD5 is not here: it serves only deprecated protocols,
-and a package that needs one carries it.
+`subtle.ConstantTimeCompare`, Python's `hmac.compare_digest`). A secret that is no longer needed is zeroed with
+`std::memory::wipe` (*Wiping secrets*, below). MD5 is not here: it serves only deprecated protocols, and a package that
+needs one carries it.
 
 ```kama
 import { std::digest::sha256::sha256, std::digest::sha1::Sha1, std::encoding::base64::encode as b64Encode,
@@ -4108,6 +4109,52 @@ by hand, and give the same bytes on every target; the fixtures pin the FIPS 180-
 million-`a` message, streamed in odd-sized pieces), RFC 2202 and RFC 4231 for HMAC, RFC 6070 and RFC 7914 for
 PBKDF2, and the RFC 6455 example. ⚠️ Comparing a received MAC with `==` leaks through timing how many leading bytes
 matched; a verifier compares every byte before deciding.
+
+### Wiping secrets (`std::memory::wipe`) ✅
+
+`import { std::memory::wipe, std::memory::Wiping };` zeroes a key, a password or a token once it is no longer needed.
+Zeroing with ordinary stores does not do that: a store to memory nobody reads again is dead, and the optimizer removes
+it. At `-O2`, a stack key's zeroing loop was removed, and so was a `memset` just before `free`, on x86-64, aarch64 and
+wasm32. **`wipe(bytes:)`** zeroes every byte of a `View<uint8>` with stores the optimizer keeps. It is a `memset` <!-- test: memory_wipe -->
+followed by an empty `asm` statement that takes the pointer and clobbers memory, as BoringSSL's `OPENSSL_cleanse` and
+libsodium's `sodium_memzero` do. A C compiler with no GNU asm gets a `volatile` byte loop instead, as Zig's
+`secureZero` is. It allocates nothing, so `--no-heap` admits it. It takes bytes only, because wiping a value that
+holds an owner would leave it pointing at nothing. No program can read a block after freeing it, so
+`tools/check-wipe.sh` reads the compiled code to keep the stores in place.
+
+**`Wiping<A: Allocator = GlobalAllocator>`** is an allocator that wipes each block before it gives it back to `A`, so
+a container built on it leaves no secret behind. A secret's buffer is `DynamicArray<uint8, Wiping>`, and any other
+container that takes an `A` gets the same promise. This is the shape of Botan's `secure_vector` and Crypto++'s
+`SecBlock`.
+- It wipes the whole block, which is the container's capacity and not only its length.
+- It never asks `A` to resize. C's `realloc` may move a block and free the old one unwiped, so growth takes a new
+  block from `A`, copies, and wipes the old one. A growing `Wiping` buffer therefore copies where `realloc` could
+  have moved pages.
+- `Wiping.over(allocator:)` wraps a caller's allocator, an arena's handle for instance.
+- A `clear()` or a removal keeps the block and the bytes in it until the block is freed. Wipe them first when that
+  matters.
+
+```kama
+import { std::memory::wipe, std::memory::Wiping, std::collections::DynamicArray, std::collections::ConstView };
+fn void use(ConstView<uint8> key) { }
+unsafe fn void demo() {
+    DynamicArray<uint8, Wiping> key = DynamicArray.empty();     // over the default heap
+    isize i = 0;
+    while (i < 32) { key.add(item: cast<uint8>(i * 7)); i = i + 1; }   // each growth wipes the block it left
+    use(key: key.view());
+    wipe(bytes: key.viewMut());   // clear() keeps the block, so wipe the bytes first
+    key.clear();
+}                                 // the drop wipes the whole block
+```
+
+**What neither promises**, as Zig's `secureZero` and Rust's `zeroize` say of themselves:
+- copies in registers, and stack spills the compiler made;
+- copies the program made: a `string` built from the bytes, a `copy` of the buffer, a value passed by value;
+- bytes already written to swap, a hibernation file or a core dump (keeping a secret out of them is KR-522);
+- another process that can read this one's memory.
+
+A `string` takes no allocator, so a secret read into one cannot be wiped. A program reads a secret into a `Wiping`
+buffer instead.
 
 ### UUID (`std::uuid`) ✅
 

@@ -1,0 +1,64 @@
+// Wiping secrets (KR-271). A key, a password or a token that is no longer needed should not stay readable in memory a
+// later bug, a core dump or a freed block can reach, and zeroing it with an ordinary store does not do that: a store to
+// memory nobody reads again is dead, and the optimizer removes it (measured at -O2 on x86-64, aarch64 and wasm32 for a
+// stack key and for a block about to be freed). `wipe` zeroes so that the stores stay; `Wiping` is an allocator that
+// wipes every block before it gives it back, so a buffer that grows leaves no copy of its old bytes behind.
+//
+// What neither reaches, as Zig's `secureZero` and Rust's `zeroize` say of themselves: copies in registers and stack
+// spills the compiler made; copies the program made (a `string` built from the bytes, a `copy` of the buffer); bytes
+// already in swap, a hibernation file or a core dump (KR-522); another process that can read this one's memory.
+// `std::digest::constantTimeEquals` is the sibling that compares a secret without leaking it through timing.
+import { std::collections::View };
+export { wipe, Wiping };
+
+extern "kama_runtime.h";
+extern fn void kama_wipe(UnsafePtr p, usize n);
+
+// Zero every byte of `bytes`, with stores the optimizer keeps. It allocates nothing, so `--no-heap` admits it, and it
+// builds on every target, bare metal included. Bytes only: a view of a type that holds an owner would be left pointing
+// at nothing, and kama has no bound for a type that holds none.
+unsafe fn void wipe(View<uint8> bytes) {
+    if (bytes.isEmpty()) { return; }   // and `bytes[0]` would be out of bounds
+    kama_wipe(p: cast<UnsafePtr>(addr(of: bytes[0])), n: cast<usize>(bytes.length()));
+}
+
+// An allocator that wipes each block before handing it back to `A`, so whatever is built on it leaves no secret behind
+// when it frees: `DynamicArray<uint8, Wiping>` for a key, a password or a token, or any other container that takes an
+// `A`. Botan's `secure_vector` and Crypto++'s `SecBlock` have the same shape.
+//   - `deallocate` wipes the whole block, which is a container's capacity, not only its length.
+//   - `reallocate` never asks `A` to resize: C's `realloc` may move a block and free the old one unwiped. It takes a new
+//     block from `A`, copies, and gives the old one back through `deallocate`, which wipes it (Crypto++'s
+//     `StandardReallocate`). A growing buffer therefore copies where `realloc` could have moved pages.
+//   - A `clear()` or a shrink leaves the old bytes in the block until it is freed: `wipe(bytes: b.viewMut())` first, when
+//     that matters.
+type value Wiping<A: Allocator = GlobalAllocator> implements Allocator, Sendable when [A: Sendable] {
+    A inner;
+
+    // Over the default heap: `DynamicArray<uint8, Wiping>.empty()` works as the bare list does.
+    public default ctor make() when [A: default] { }
+    // Over a caller's allocator, an arena's handle for instance.
+    public ctor over(A allocator) { this.inner = allocator; }
+
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        return this.inner.allocate(bytes: bytes, align: align);
+    }
+
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.inner.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): {
+                UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q);
+                UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer);
+                copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes));
+                this.deallocate(pointer: pointer, bytes: bytes, align: align);
+            }
+            case None: { }   // out of memory: the old block is untouched and still the caller's
+        };
+        return fresh;
+    }
+
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        kama_wipe(p: pointer, n: bytes);
+        this.inner.deallocate(pointer: pointer, bytes: bytes, align: align);
+    }
+}
