@@ -1,0 +1,39 @@
+// An expression made only of unsuffixed literals is typed by its destination, as one literal is (SPEC *Numeric
+// conversions*), and that includes a generic `T` whose typed sibling binds it. Through 0.9.1147 inference deferred
+// only a lone literal, possibly negated: on a `float32 limit`, `clamp(x: x, lo: -100.0, hi: limit)` was
+// `clamp<float32>`, while `lo: 0.0 - 100.0` bound `T` to `float64` first and the call was refused with "cannot unify
+// type parameter 'T' (float32 vs float64)". The same held for `0 - 5` beside an `int8`, a parenthesized product, a
+// small shift, a literal ternary, and a `match` whose arms are literals, which had no type at all. Bits sum to 255.
+import { std::num::clamp };
+
+type enum K { A, B }
+fn T pick<T>(T a, T b) { return b; }
+fn T first<T>(T a, T b) { return a; }
+
+fn uint8 main() {
+    int32 r = 0;
+    float32 limit = 1.5;
+    float32 x = 2.0;
+    int8 n = 3;
+    isize m = 7;
+    bool c = true;
+    K k = K::B;
+    float32 lo = clamp(x: x, lo: 0.0 - 100.0, hi: limit);          // subtraction, before the typed sibling
+    if (lo == limit)                  { r = r + 1; }
+    float32 hi = clamp(x: x, lo: 2.0 * 3.0, hi: 100.0);            // a product, beside the typed `x`
+    if (hi == 6.0)                    { r = r + 2; }
+    int8 neg = clamp(x: n, lo: 0 - 5, hi: n);                       // an integer fold beside an `int8`
+    if (neg == 3)                     { r = r + 4; }
+    int8 nine = first(a: (1 + 2) * 3, b: n);                        // parenthesized
+    if (nine == 9)                    { r = r + 8; }
+    isize sh = pick(a: m, b: 1 << 4);                               // a small shift, after its sibling
+    if (sh == 16)                     { r = r + 16; }
+    int8 one = first(a: c ? 1 : 2, b: n);                           // a ternary of literals
+    if (one == 1)                     { r = r + 32; }
+    int8 two = first(a: match (k) { case A: 1; case B: 2; }, b: n); // a `match` of literals
+    int32 alone = first(a: match (k) { case A: 10; case B: 20; }, b: 5);   // and with nothing typed: `int32`
+    if (two == 2 && alone == 20)      { r = r + 64; }
+    int8 sum = first(a: (c ? 1 : 2) + n, b: n);                     // a literal ternary as an operand
+    if (sum == 4)                     { r = r + 128; }
+    return cast<uint8>(r);   // 255
+}

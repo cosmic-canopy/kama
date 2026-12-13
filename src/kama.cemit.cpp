@@ -1601,22 +1601,51 @@ static bool isUnsuffixedLiteralTree(const ASTNode* n)
 // case B: 1; }; }` is an `isize` match. typeOfExpr answers its arms' default (`int32`) when nothing else speaks,
 // which the conversion rule then refused as an implicit widening. Each arm is still checked against the
 // destination where the match is emitted, so an arm that does not fit is refused there, as a lone literal is.
-static bool isLiteralMatch(const ASTNode* n)
+// The value an arm yields: its expression body, or its block's arm value; null for an arm that diverges.
+static SharedExpression matchArmValue(const MatchArmNode& a)
+{
+    SharedExpression v = a.body;
+    if (!v && a.block && a.block->statements)
+        for (auto& st : *a.block->statements)
+            if (auto* av = dynamic_cast<ArmValueNode*>(st.get())) v = av->value;
+    return v;
+}
+static bool isLiteralMatch(const ASTNode* n, bool (*isLit)(const ASTNode*) = isLiteralExpr)
 {
     auto* m = dynamic_cast<const MatchNode*>(n);
     if (!m || !m->arms || m->arms->empty()) return false;
     bool anyValue = false;
     for (auto& a : *m->arms) {
         if (!a) continue;
-        SharedExpression v = a->body;
-        if (!v && a->block && a->block->statements)
-            for (auto& st : *a->block->statements)
-                if (auto* av = dynamic_cast<ArmValueNode*>(st.get())) v = av->value;
+        SharedExpression v = matchArmValue(*a);
         if (!v) continue;                                  // a diverging arm yields nothing
-        if (!isLiteralExpr(v.get())) return false;
+        if (!isLit(v.get())) return false;
         anyValue = true;
     }
     return anyValue;
+}
+
+// An expression made only of UNSUFFIXED literals, in every shape SPEC's table says a destination types: a literal,
+// possibly negated (isDeferrableLiteral); arithmetic over such, a small shift included (isSmallLiteralShift); a ternary
+// whose two arms are; a `match` whose every value arm is. It is what generic inference defers until the typed
+// siblings bind `T`, and what an operator's other operand types. Through 0.9.1147 inference deferred the lone literal
+// only, so on a `float32 limit` `clamp(x: x, lo: -100.0, hi: limit)` was `clamp<float32>` while `lo: 0.0 - 100.0`
+// bound `T` to `float64` and was refused, and so was `c ? 1 : 2` beside an `int8`. A comparison is a `bool`, never a
+// literal number. isUnsuffixedLiteralTree stays narrower: it decides evaluation order, where a ternary reads its
+// condition. The right operand first, as in isLiteralExpr: a chain recurses left, and a name on the right ends it.
+static bool isUnsuffixedLiteralExpr(const ASTNode* n)
+{
+    if (!n) return false;
+    if (auto* u = dynamic_cast<const SimpleUnaryExpressionNode*>(n)) return isUnsuffixedLiteralExpr(u->expression.get());
+    if (auto* b = dynamic_cast<const BinaryExpressionNode*>(n)) {
+        if (b->token == LTLT || b->token == GTGT) return isSmallLiteralShift(b);
+        return !CEmitter::isComparisonToken(b->token)
+            && isUnsuffixedLiteralExpr(b->RHS.get()) && isUnsuffixedLiteralExpr(b->LHS.get());
+    }
+    if (auto* t = dynamic_cast<const TernaryExpressionNode*>(n))
+        return isUnsuffixedLiteralExpr(t->LHS.get()) && isUnsuffixedLiteralExpr(t->RHS.get());
+    if (dynamic_cast<const MatchNode*>(n)) return isLiteralMatch(n, isUnsuffixedLiteralExpr);
+    return isDeferrableLiteral(n);
 }
 
 // A value-producing expression that carries NO type of its own and must be HANDED its destination —
@@ -2523,6 +2552,14 @@ void CEmitter::claimFloatLiterals(SharedExpression e, const std::string& ctype, 
 void CEmitter::rejectConstOutOfRange(const std::string& dstCType, SharedExpression value,
                                      const char* what, bool isInit, int line)
 {
+    // A ternary yields one of its arms, so the destination is each arm's, and an arm that does not fit is refused as
+    // a lone literal is. Through 0.9.1147 only a ternary that folded was checked, so `int8 a = c ? 1 : 200;` built
+    // and held -56 when `c` was false. Its condition is not the destination's.
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(value.get())) {
+        rejectConstOutOfRange(dstCType, t->LHS, what, isInit, line);
+        rejectConstOutOfRange(dstCType, t->RHS, what, isInit, line);
+        return;
+    }
     int64_t v;
     if (dstCType.empty() || !value || !constValue(value, v)) return;
     const std::string srcCType = typeOfExpr(value);
@@ -3204,8 +3241,8 @@ void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpressio
     governWideLiterals(init);                           // 5b-B — a declared type is always a destination
     if (init && isLiteralExpr(init.get()) && hasUnsuffixedFloat(init.get()))   // gated as the comment below asks
         claimFloatLiterals(init, classifierCType(declType), what, true, line);
-    int64_t folded;
-    if (init && constValue(init, folded))
+    int64_t folded;   // a ternary too, whose arms each meet the declared type (rejectConstOutOfRange)
+    if (init && (constValue(init, folded) || dynamic_cast<TernaryExpressionNode*>(init.get())))
         rejectConstOutOfRange(classifierCType(declType), init, what, true, line);
     // Milestone 6. Unlike the range check above this is NOT gated on the initializer folding — a
     // conversion needs no constant, and `int8 a = big;` is the shape the whole rule is named for.
@@ -19418,7 +19455,7 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
         // the expression: `sqrt(x: 1.0 + a)` with `float32 a` is `sqrt<float32>`. Reading the left operand
         // first bound `T` to the literal's own `float64`, and then refused both the argument and the return,
         // while `sqrt(x: a + 1.0)` inferred — the same expression, its operands swapped.
-        if (isUnsuffixedLiteralTree(b->LHS.get()) && !isUnsuffixedLiteralTree(b->RHS.get()) && rt) return rt;
+        if (rt && !isUnsuffixedLiteralExpr(b->RHS.get()) && isUnsuffixedLiteralExpr(b->LHS.get())) return rt;
         return lt ? lt : rt;
     }
     // `-5.0` is a unary minus over a literal, not a literal, so without this a NEGATED constant could not
@@ -19442,11 +19479,18 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
     if (auto* h  = dynamic_cast<HandoffNode*>(n)) return exprTypeNode(h->value, localTys);
     // `c ? a : b` is either arm's type — the same answer the binary arm above gives for its operands.
     if (auto* t  = dynamic_cast<TernaryExpressionNode*>(n)) {
-        if (isUnsuffixedLiteralTree(t->LHS.get()) && !isUnsuffixedLiteralTree(t->RHS.get()))   // as for `+` above
+        if (isUnsuffixedLiteralExpr(t->LHS.get()) && !isUnsuffixedLiteralExpr(t->RHS.get()))   // as for `+` above
             if (SharedIdentifier r = exprTypeNode(t->RHS, localTys)) return r;
         SharedIdentifier l = exprTypeNode(t->LHS, localTys);
         return l ? l : exprTypeNode(t->RHS, localTys);
     }
+    // A `match` whose every value arm is a literal is a literal written once per arm (isLiteralMatch), so its first
+    // value arm speaks for it, as a ternary's left arm does above: `same(x: match (k) { case A: 0; case B: 1; })` is
+    // `same<int32>`. Through 0.9.1147 it was "not a literal or a locally-typed value".
+    if (auto* m = dynamic_cast<MatchNode*>(n))
+        if (isLiteralMatch(m))
+            for (auto& a : *m->arms)
+                if (a) if (SharedExpression v = matchArmValue(*a)) return exprTypeNode(v, localTys);
     // A FIELD (`abs(x: v.f)`) and an ELEMENT (`abs(x: a[0])`): the receiver is typed the same way, then the
     // member's declared type is read with the receiver's own type arguments bound. Both were "not a literal or
     // a locally-typed value" while a local holding the same value inferred.
@@ -20130,12 +20174,13 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
         std::string pname = (p->identifier && p->identifier->value) ? *p->identifier->value : "";
         auto ai = byName.find(pname);
         if (ai == byName.end()) continue;   // missing arg — emitReorderedCall reports it precisely
-        // An unsuffixed literal is DEFERRED: `range(rng: g, lo: 0, hi: n)` with `isize n` used to fail
-        // with "cannot unify T (int32 vs isize)" because the literal, first in parameter order, bound `T`
-        // as int32 before the typed sibling was seen. The typed arguments bind first; the literal is
-        // then retyped to what they chose (the "literal is typed by its destination" rule the isize
-        // campaign taught ternary arms, mixed binaries and `match` arms), and range-checked against it.
-        if (isDeferrableLiteral(ai->second.get())) { deferred.push_back({ pty, pname, ai->second }); continue; }
+        // An unsuffixed literal, or an expression made only of them (isUnsuffixedLiteralExpr), is DEFERRED:
+        // `range(rng: g, lo: 0, hi: n)` with `isize n` used to fail with "cannot unify T (int32 vs isize)"
+        // because the literal, first in parameter order, bound `T` as int32 before the typed sibling was seen.
+        // The typed arguments bind first; the literal is then retyped to what they chose (the "literal is typed
+        // by its destination" rule the isize campaign taught ternary arms, mixed binaries and `match` arms),
+        // and range-checked against it.
+        if (isUnsuffixedLiteralExpr(ai->second.get())) { deferred.push_back({ pty, pname, ai->second }); continue; }
         // So is a variant constructor (`Optional::None`), typed by its destination as a literal is: in
         // `replace(place: o, with: Optional::None)` it is `place:` that names `T`, and through 0.9.692 the
         // untyped `with:` was refused before `place:` was asked (KR-195).
@@ -20148,7 +20193,7 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
         auto b = bind.find(d.pty);
         // A deferred variant constructor whose `T` a typed sibling bound is typed at emission, as any
         // destination-typed argument is (emitReorderedCall); one that nothing bound is refused below as before.
-        if (b != bind.end() && !isDeferrableLiteral(d.expr.get())) continue;
+        if (b != bind.end() && !isUnsuffixedLiteralExpr(d.expr.get())) continue;
         if (b != bind.end()) {
             // `T` is bound by a typed sibling: retype the literal to it when that is a numeric widening
             // the hand-off rule admits (an integer literal into any numeric type, a float literal into a

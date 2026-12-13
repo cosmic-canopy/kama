@@ -2594,8 +2594,9 @@ private:
     // An enum's value or variant in C (KR-306): `<Enum>__<Value>`, joined as the enum's methods are, so SPEC § C
     // names' one-to-one rule covers it. A `_` join was not one-to-one: `E_A`'s `B` and `E`'s `A_B` met.
     // Every enum constant the emitter writes is spelled here; the declared C surface keeps its own spelling.
-    // Public, because the file-scope helpers in kama.cemit.cpp that write a constant are not members.
+    // Public, because the file-scope helpers in kama.cemit.cpp that write a constant, or read an operator, are not members.
 public:
+    static bool isComparisonToken(int token);   // `==`/`!=`/`<`/`>`/`<=`/`>=` — the contract-driven six
     static std::string enumConst(const std::string& enumC, const std::string& v) { return enumC + "__" + v; }
     static std::string preludeConst(const std::string& e, const std::string& v) { return enumConst(preludeName(e), v); }
     // A name kama chooses on a type (KR-318): `<Type>__kama_<what>` — a destructor, a generated copy, a vtable, a
@@ -5232,7 +5233,6 @@ private:
     std::string cFunctionName(const std::string& kamaName);   // main -> kama_main
     std::string mangledFunctionName(FunctionDeclarationNode* fn, bool& isEntryPoint);
     std::string binaryOperator(int token) const;
-    static bool isComparisonToken(int token);   // `==`/`!=`/`<`/`>`/`<=`/`>=` — the contract-driven six
     std::string assignmentOperator(int token);
     // Render an expression back to READABLE KAMA source text (not C) for diagnostic messages — the
     // auto-stringified condition in `assert(cond: …)`. Pure (no emitter side effects, never calls

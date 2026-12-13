@@ -806,6 +806,7 @@ generic_infer_in_generic_bound	generic_infer_in_generic_bound.kama:6:32
 generic_infer_literal_narrow	generic_infer_literal_narrow.kama:6:14
 generic_infer_std_import	generic_infer_std_import.kama:8:14
 generic_instance_mismatch	generic_instance_mismatch.kama:11:4
+generic_literal_fold_oob	generic_literal_fold_oob.kama:7:13
 generic_resource_uam	generic_resource_uam.kama:10:23
 generic_return_only	generic_return_only.kama:3:17 generic_return_only.kama:6:14
 generic_static_call_narrow	generic_static_call_narrow.kama:5:18
@@ -1058,6 +1059,8 @@ lit_oob_local	lit_oob_local.kama:9:4
 lit_oob_match_arm	lit_oob_match_arm.kama:8:0
 lit_oob_module_const	lit_oob_module_const.kama:10:4
 lit_oob_return	lit_oob_return.kama:2:20
+lit_oob_ternary_argument	lit_oob_ternary_argument.kama:6:4
+lit_oob_ternary_arm	lit_oob_ternary_arm.kama:6:4
 lit_oob_variant	lit_oob_variant.kama:4:12
 lit_wide_into_int32	lit_wide_into_int32.kama:5:4
 lit_wide_negative_past_int64	lit_wide_negative_past_int64.kama:5:15

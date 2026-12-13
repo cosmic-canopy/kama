@@ -1,0 +1,9 @@
+// An expression of unsuffixed literals handed to a generic `T` takes the width its typed sibling binds
+// (tests/generic_infer_literal_arith), and so it must fit that width, as a lone literal must: `0 - 200` beside an
+// `int8` is no `int8`.
+fn T pick<T>(T a, T b) { return b; }
+fn uint8 main() {
+    int8 n = 3;
+    int8 r = pick(a: 0 - 200, b: n);
+    return cast<uint8>(r);
+}

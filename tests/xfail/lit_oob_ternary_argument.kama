@@ -1,0 +1,8 @@
+// The argument position of lit_oob_ternary_arm: each arm of a ternary meets the parameter's type. Through 0.9.1147 this
+// built, and `take` was handed -56 whenever `c` was false.
+fn void take(int8 x) { }
+fn uint8 main() {
+    bool c = false;
+    take(x: c ? 1 : 200);
+    return 0;
+}

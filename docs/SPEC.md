@@ -2446,13 +2446,15 @@ are all conversions. What is **not** a conversion, and needs no cast:
 | arithmetic over literals, which is still the literal — including a shift of an unsuffixed literal whose value fits an `int32` | `int8 a = 2 + 3;` · `isize n = 1 << 16;` |
 | arithmetic on one type, which yields that type | `a + b` on two `uint8`s |
 | a shift, whose count is a count and not a co-operand | `x << someInt32` on an `int64` |
-| a literal handed to a generic `T`, which takes the width its typed siblings bind | `pick(a: 0, b: n)` on an `isize n` |
+| a literal handed to a generic `T`, or arithmetic, a ternary or a `match` made only of literals, which takes the width its typed siblings bind | `pick(a: 0, b: n)` on an `isize n` · `clamp(x: x, lo: 0.0 - 100.0, hi: limit)` on a `float32 limit` <!-- test: generic_infer_literal_arith --> |
 | a literal OPERAND of a generic argument, typed by the other operand | `sqrt(x: 1.0 + a)` on a `float32 a` is `sqrt<float32>` |
 | a `match` whose every arm is a literal, typed by its destination | `return match (k) { case A: 0; case B: 1; };` from an `isize` function |
 | a `bitcast` literal, typed by the target's width | `bitcast<uint64>(1.0)` reads `1.0` as a `float64` |
 
 A **named** constant is not a literal: `comptime int32 N = 5;` states a type, so `int8 x = N;` wants a <!-- test: literal_destinations -->
-cast. A constant that does not *fit* its destination is rejected for that instead (`int8 a = 300;`). <!-- xfail: lit_oob_local, lit_oob_constref_argument -->
+cast. A constant that does not *fit* its destination is rejected for that instead (`int8 a = 300;`). <!-- xfail: lit_oob_local, lit_oob_constref_argument, generic_literal_fold_oob -->
+So is a ternary's literal arm, since a ternary yields one of its arms: `int8 a = c ? 1 : 300;` is refused for its <!-- xfail: lit_oob_ternary_arm, lit_oob_ternary_argument -->
+`300`, which no `int8` holds, though only the run where `c` is false reaches it.
 
 **An array literal's element is such a crossing too, into the element type** — written out or a fill, nested, at <!-- test: array_literal_element_type -->
 compile time as at run time. So `[4611686018427387904, 1]` builds an `InlineArray<int64>`, and `[300, 1]` is no

@@ -1,0 +1,8 @@
+// A ternary yields one of its arms, so each arm meets the destination, as a lone literal does. Through 0.9.1147 only a
+// ternary that folded was range-checked, so this built and `s` held -56 whenever `c` was false. Its condition is not
+// the destination's. The hand-off positions share the check: lit_oob_ternary_argument.
+fn uint8 main() {
+    bool c = false;
+    int8 s = c ? 1 : 200;   // 200 is not an int8
+    return cast<uint8>(s);
+}
