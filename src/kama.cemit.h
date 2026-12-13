@@ -2387,6 +2387,7 @@ private:
     struct FrameState {
         std::string body;                  // the C function the frame belongs to
         std::vector<std::string> classes;  // entry i's class: its drop is `<class>__kama_dtor`
+        std::vector<bool> ranges;          // ...entry i is a run of them (copyElements), not one value
         std::vector<std::pair<std::string, std::string>> pending;  // sets owed at the end of the statement (line, local)
         std::map<std::string, std::pair<int, std::string>> fields;  // a constructor's `this.f` -> its entry and place
         std::ostringstream text;           // the body after its prologues
@@ -2402,6 +2403,7 @@ private:
     void        emitFrameDrop(const FrameState& fs);      // after the body: `kama__fd_<body>`
     void        emitFrameGuards(const std::set<std::string>& reach, const std::set<std::string>& disarmed);
     int         addFrameEntry(const std::string& className);   // a new owner's entry index, or -1 (no frame / no drop)
+    int         addFrameRange(const std::string& elemClass);   // ...for a run of placed elements
     void        setFrameEntryHoisted(int ix, const std::string& cVar);   // set right after its hoisted build line
     void        setFrameEntryAfter(int ix, const std::string& place, const std::string& key);   // ...or at the statement's end
     void        flushFrameSets(int depth, size_t from);

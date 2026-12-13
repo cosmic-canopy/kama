@@ -499,6 +499,8 @@ extern KAMA_ISOLATE_LOCAL kama_lock_state kama_locks;   /* defined in the entry 
 // target: the toolchain's unwinder runs no cleanup under native wasm EH, MSVC's C or bare metal.
 typedef struct kama_frame { struct kama_frame* prev; void** entries; void (*drop)(void**); } kama_frame;
 extern KAMA_ISOLATE_LOCAL kama_frame* kama_frame_top;   /* defined in the entry TU */
+// A run of elements placed into raw storage nobody owns yet (`copyElements`): an entry that points at one drops `n` from `p`.
+typedef struct kama_frame_range { void* p; ptrdiff_t n; } kama_frame_range;
 // A recovery abandons every frame the region entered, and with them every access those frames began: `accesses` is
 // the list as the region found it, put back on the way out. `frames` is the chain as the region found it: the walk
 // stops there.

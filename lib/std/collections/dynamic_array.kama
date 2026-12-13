@@ -312,11 +312,13 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
 
     // Present ONLY for a Copyable element — a deep copy (a buffer of exactly `source.length()`, the elements
     // copied in by `copyElements`: one memcpy for a bitwise element). The copy draws from the SAME allocator as the
-    // source (the handle is copied), so a bump-backed list's copy lands in the same arena.
+    // source (the handle is copied), so a bump-backed list's copy lands in the same arena. It is built in a local,
+    // which owns the buffer from the moment it is drawn: an element's `copy` that panics inside an `@onPanic` region is
+    // recovered with that buffer dropped, and the copies already placed with it (KR-496).
     public ctor copy(ref DynamicArray<T, A> source) {
-        this.alloc = source.alloc;                    // copy the allocator handle (a value) — same arena
-        this.copyAllFrom(source: source);
-        return this;
+        DynamicArray<T, A> r = DynamicArray.withAllocator(allocator: source.alloc);
+        r.copyAllFrom(source: source);
+        return give r;
     }
     unsafe fn void copyAllFrom(ref DynamicArray<T, A> source) when [T: Copyable<T>] {
         if (source.len == 0) { return; }

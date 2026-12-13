@@ -1079,6 +1079,21 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
    - Not given an entry, and why: `kama_asgnN`. Between its build and the store only the old value's destructor runs,
      and a panic there ends the process (D10).
 4. std's constructors.
+   **Shipped `0.9.1140`.** As built:
+   - `copyElements`, the one builtin every copy loop goes through, records how far a run got (`kama_frame_range`, an
+     entry the body's drop walks) in a body with a frame: the copies a fault leaves past a container's `len` drop on
+     recovery. That covers `addAll` and every constructor's element loop.
+   - `DynamicArray.copy`, `Deque.copy`, `Map.copy` and `OrderedMap.copy` build into a local, which owns the buffer from
+     the moment it is drawn, and return it; `Deque` counts its first run before its second can fault. `SortedMap.copy`
+     already did; `PriorityQueue.copy` assigns a `DynamicArray` copy to a field, which commit 3 records.
+   - `FixedArray`'s three fills hold the block and the elements placed so far in a `FixedFill` (hashbrown's `ScopeGuard`)
+     until the array takes them, which covers all seven of its constructors. Measured, `--release`, 15 interleaved rounds
+     (M4): 200 `make` + `filled` of 1M `int64`, 30.0 ms min both before and after.
+   - Proven on the scratch build (owner walk off): `.scratch/kr502-step1/c4/std_copies.kama` faults part-way through each
+     of `DynamicArray.copy`, `addAll`, `FixedArray.copy`, `filledWithAllocator`, `withAllocator`, `Map.copy`,
+     `OrderedMap.copy`, a wrapped `Deque.copy`, `PriorityQueue.copy`, `InlineDynamicArray.copy` and `SortedMap.copy`,
+     over an `Arena`: `made == drops`, and the reset finds no live block (exit 134 with the old collections, 42 now),
+     clean under ASan and UBSan. Its fixtures land with commit 6, when a region may own a collection.
 5. D11's write rule takes the owner walk's place (D11d), with D11c (`recover: Optional::None`). The O3 container
    fixtures and KR-496's move their state behind a pointer or take it by value, and the region from D11's problem
    becomes an xfail.

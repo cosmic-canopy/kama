@@ -242,16 +242,20 @@ type resource Deque<T, A: Allocator = GlobalAllocator> implements Copyable<This>
 
     // Present ONLY for a Copyable element — a deep copy (a fresh buffer of exactly `source.len`, the source's
     // two runs copied in order to its start: one memcpy each for a bitwise element).
+    // Built in a local, which owns its buffer from the moment it is drawn, and counts each run once it is placed: an
+    // element's `copy` that panics inside an `@onPanic` region is recovered with the copies made so far dropped and the
+    // buffer handed back (KR-496).
     public ctor copy(ref Deque<T, A> source) {
-        this.alloc = source.alloc;                    // copy the allocator handle (a value) — same arena
-        this.copyAllFrom(source: source);
-        return this;
+        Deque<T, A> r = Deque.withAllocator(allocator: source.alloc);   // the same allocator handle (a value) — same arena
+        r.copyAllFrom(source: source);
+        return give r;
     }
     unsafe fn void copyAllFrom(ref Deque<T, A> source) when [T: Copyable<T>] {
         if (source.len == 0) { return; }
         this.growTo(nc: source.len);
         isize first = source.firstRun();
         copyElements(ptr: this.data, from: addr(of: source.data[source.head]), count: first);
+        this.len = first;                             // the first run is the deque's before the second can fault
         copyElements(ptr: addr(of: this.data[first]), from: source.data, count: source.len - first);
         this.len = source.len;
     }

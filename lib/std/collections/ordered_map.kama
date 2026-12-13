@@ -139,15 +139,16 @@ type resource OrderedMap<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHashe
     public const fn bool contains(const ref K key) { return this.slotOf(key: key) >= 0; }
 
     // Deep-copy the map, order included (present only when both key and value are `Copyable`).
+    // Built in a local, which owns its buffers from the reserve: a `copy` or `hash()` that panics inside an `@onPanic`
+    // region is recovered with the entries copied so far dropped and the buffers handed back (KR-496).
     public unsafe ctor copy(ref OrderedMap<K,V,H,A> source) when [K: Copyable<K>, V: Copyable<V>] {
-        this.alloc = source.alloc;
-        this.reserve(n: source.len);
+        OrderedMap<K,V,H,A> r = OrderedMap.withCapacityAndAllocator(allocator: source.alloc, capacity: source.len);
         isize p = source.head;
         while (p < source.used) {
-            if (source.live[p] == 1ui8) { this.put(key: copy source.keys[p], value: copy source.vals[p]); }
+            if (source.live[p] == 1ui8) { r.put(key: copy source.keys[p], value: copy source.vals[p]); }
             p = p + 1;
         }
-        return this;
+        return give r;
     }
 
     public unsafe const fn Optional<V> get(const ref K key) when [V: Copyable<V>] {

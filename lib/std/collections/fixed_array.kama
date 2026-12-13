@@ -114,13 +114,20 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
     }
     // Each slot gets `T`'s default: a zero store where zero IS the value (C lowers the loop to `memset`), the
     // elected ctor where the type chose one — the same fill the compiler gives an unassigned field.
+    // Each fill runs inside a constructor, before the array holds its elements, so the block and the elements placed so
+    // far are owned by a `FixedFill` until the last one is placed (KR-496): an element's `default` or `copy` that panics
+    // inside an `@onPanic` region is recovered with those elements dropped and the block handed back.
     unsafe fn void fillDefault() when [T: default] {
+        FixedFill<T, A> g = FixedFill.make(data: this.data, size: this.size, alloc: this.alloc);
         isize i = 0;
-        while (i < this.size) { T v = T.default(); this.data[i] = give v; i = i + 1; }
+        while (i < this.size) { T v = T.default(); this.data[i] = give v; i = i + 1; g.placed(n: i); }
+        g.taken();
     }
     unsafe fn void fillCopies(const ref T value) when [T: Copyable<T>] {
+        FixedFill<T, A> g = FixedFill.make(data: this.data, size: this.size, alloc: this.alloc);
         isize i = 0;
-        while (i < this.size) { T v = copy value; this.data[i] = give v; i = i + 1; }
+        while (i < this.size) { T v = copy value; this.data[i] = give v; i = i + 1; g.placed(n: i); }
+        g.taken();
     }
 
     // `${xs}` writes `[a, b, c]`: each element through its own `format`, into the one sink (KR-216).
@@ -214,7 +221,9 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
         this.copyFrom(source: source);
     }
     unsafe fn void copyFrom(ref FixedArray<T, A> source) when [T: Copyable<T>] {
-        copyElements(ptr: this.data, from: source.data, count: this.size);   // one memcpy for a bitwise element
+        FixedFill<T, A> g = FixedFill.make(data: this.data, size: this.size, alloc: this.alloc);   // the block (see fillDefault)
+        copyElements(ptr: this.data, from: source.data, count: this.size);   // one memcpy for a bitwise element; the copies
+        g.taken();                                                           // a fault leaves are its own run's to drop
     }
 
     // Serializable as a JSON array (element method via a nameable `ref T`, like `indexOf`). Deserializable is a
@@ -234,6 +243,24 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
 
     unsafe ~FixedArray() {   // drop each element (nothing for a value), then release the buffer via the allocator
         drop(ptr: this.data, count: this.size);
+        if (this.size > 0) {
+            this.alloc.deallocate(pointer: cast<UnsafePtr>(this.data), bytes: cast<usize>(this.size) * sizeof(T), align: alignof(T));
+        }
+    }
+}
+
+// The block a `FixedArray` constructor is filling, and how many of its elements are placed: the owner of both until the
+// array takes them (`taken`). Dropped before that (a recovered panic inside an element's `default` or `copy`), it drops
+// the placed elements and hands the block back, as the array's own destructor would, so nothing is left counted by
+// nobody (KR-496). hashbrown holds a growing table in a `ScopeGuard` for the same reason.
+type resource FixedFill<T, A: Allocator> {
+    UnsafePtr<T> data; isize size; isize built; A alloc;
+    public unsafe ctor make(UnsafePtr<T> data, isize size, A alloc) { this.data = data; this.size = size; this.built = 0; this.alloc = alloc; }
+    public fn void placed(isize n) { this.built = n; }
+    public fn void taken() { this.built = -1; }
+    unsafe ~FixedFill() {
+        if (this.built < 0) { return; }
+        drop(ptr: this.data, count: this.built);
         if (this.size > 0) {
             this.alloc.deallocate(pointer: cast<UnsafePtr>(this.data), bytes: cast<usize>(this.size) * sizeof(T), align: alignof(T));
         }

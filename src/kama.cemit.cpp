@@ -7658,8 +7658,14 @@ void CEmitter::emitFrameDrop(const FrameState& fs)
 {
     if (fs.classes.empty()) return;
     *_out << "static void kama__fd_" << fs.body << "(void** kama_e)\n{\n";
-    for (size_t i = fs.classes.size(); i-- > 0; )
-        *_out << "    if (kama_e[" << i << "]) " << kamaMember(fs.classes[i], "dtor") << "((" << fs.classes[i] << "*)kama_e[" << i << "]);\n";
+    for (size_t i = fs.classes.size(); i-- > 0; ) {
+        const std::string c = fs.classes[i], ix = std::to_string(i);
+        if (fs.ranges[i])   // newest first within the run too
+            *_out << "    if (kama_e[" << ix << "]) { kama_frame_range* r = (kama_frame_range*)kama_e[" << ix << "]; "
+                  << "for (ptrdiff_t k = r->n; k-- > 0; ) " << kamaMember(c, "dtor") << "(&((" << c << "*)r->p)[k]); }\n";
+        else
+            *_out << "    if (kama_e[" << ix << "]) " << kamaMember(c, "dtor") << "((" << c << "*)kama_e[" << ix << "]);\n";
+    }
     *_out << "}\n\n";
 }
 
@@ -7679,7 +7685,17 @@ int CEmitter::addFrameEntry(const std::string& className)
     auto ci = _classes.find(className);
     if (ci == _classes.end() || (!ci->second.destructible && !ci->second.closesWindow)) return -1;
     _frame->classes.push_back(className);
+    _frame->ranges.push_back(false);
     return (int)_frame->classes.size() - 1;
+}
+
+// A run of elements placed into raw storage (`copyElements`): its entry points at a `kama_frame_range`, and the drop runs
+// the element's destructor over as many as the run placed.
+int CEmitter::addFrameRange(const std::string& elemClass)
+{
+    const int ix = addFrameEntry(elemClass);
+    if (ix >= 0) _frame->ranges[ix] = true;
+    return ix;
 }
 
 // A hoisted temporary's entry is set by the line after its build, which is in the same hoisted run: a temporary built
@@ -40829,9 +40845,16 @@ std::string CEmitter::emitInvocation(InvocationNode* call)
         }
         if (each.empty())   // its copy is its bytes: one memcpy
             return "kama__copy_elements((" + D + "), (" + S + "), (" + N + "), sizeof(" + pc + "))";
+        // KR-502: each copy is user code that may panic, and the copies already placed are counted by nobody until the
+        // caller takes them (a `len` set after the call). In a body with a frame the run records how far it got, and a
+        // recovery drops that many.
+        const int rx = addFrameRange(pc);
+        const std::string rs = rx < 0 ? "" : "kama_frame_range kama__r = { kama__d, 0 }; kama__fe[" + std::to_string(rx) + "] = &kama__r; ";
+        const std::string rn = rx < 0 ? "" : " kama__r.n = kama__i + 1;";
+        const std::string re = rx < 0 ? "" : " kama__fe[" + std::to_string(rx) + "] = 0;";
         return "({ " + pc + "* kama__d = (" + D + "); " + pc + " const* kama__s = (" + S + "); ptrdiff_t kama__n = ("
-               + N + "); kama__copy_elements_check(kama__d, kama__s, kama__n, sizeof(" + pc + ")); "
-               "for (ptrdiff_t kama__i = 0; kama__i < kama__n; ++kama__i) { " + each + " } })";
+               + N + "); kama__copy_elements_check(kama__d, kama__s, kama__n, sizeof(" + pc + ")); " + rs +
+               "for (ptrdiff_t kama__i = 0; kama__i < kama__n; ++kama__i) { " + each + rn + " }" + re + " })";
     }
     // `drop(place)` — run the destructor of a place's value (for a library owner over `UnsafePtr<T>` to drop
     // its heap pointee before `free`). A no-op when the value's type isn't destructible. The type is

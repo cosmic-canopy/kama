@@ -292,17 +292,19 @@ type resource Map<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHasher, A: A
 
     // Deep-copy the whole map (present only when BOTH key and value are `Copyable`): a fresh map with an
     // independent clone of every live entry. `bare: give` — a plain hand-off still MOVES.
+    // Built in a local, which owns its table from its first growth: a key's or value's `copy` (or a `hash()`) that panics
+    // inside an `@onPanic` region is recovered with the entries copied so far dropped and the table handed back (KR-496).
     public unsafe ctor copy(ref Map<K,V,H,A> source) when [K: Copyable<K>, V: Copyable<V>] {
-        this.alloc = source.alloc;                  // copy the allocator handle (a value) — same arena
+        Map<K,V,H,A> r = Map.withAllocator(allocator: source.alloc);   // the same allocator handle (a value) — same arena
         isize i = 0;
         while (i < source.cap) {
             uint8 s = source.state[i];
             if (s == 1ui8) {
-                this.put(key: copy source.keys[i], value: copy source.vals[i]);
+                r.put(key: copy source.keys[i], value: copy source.vals[i]);
             }
             i = i + 1;
         }
-        return this;
+        return give r;
     }
 
     public unsafe const fn Optional<V> get(const ref K key) when [V: Copyable<V>] { return this.getHashed(key: key, hash: this.hashKey(k: key)); }
