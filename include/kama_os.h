@@ -4948,8 +4948,10 @@ static inline int32_t kama_poller_wait_parked(void* ph, void* eh, int32_t timeou
 // The answer is walked once, for both: ADDRINFOEXW and addrinfo share the fields read here.
 #if defined(_WIN32)
 // mingw's ws2_32 exports it and its headers declare it nowhere; the SDK declares it from `_WIN32_WINNT` 0x0602, and
-// the same declaration again is no conflict.
-INT WSAAPI GetAddrInfoExOverlappedResult(LPOVERLAPPED lpOverlapped);
+// the same declaration again is no conflict. The SAME one, linkage included: without `WINSOCK_API_LINKAGE`
+// (dllimport, in both SDKs) clang warns that the SDK's dllimport is dropped, and every MSVC-ABI build carried the
+// warning (0.9.1143–0.9.1146).
+WINSOCK_API_LINKAGE INT WSAAPI GetAddrInfoExOverlappedResult(LPOVERLAPPED lpOverlapped);
 static inline int kama__win_await(HANDLE ev, uint64_t by);   // the pipes' wait, below
 #endif
 static inline int32_t kama__eai_errno(int rc) {
