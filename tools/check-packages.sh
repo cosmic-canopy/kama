@@ -1200,13 +1200,13 @@ if "$KAMA" build "$ovp/kama.json" -o "$tmp/ovapp" >"$tmp/ovb.out" 2>&1; then
     if "$tmp/ovapp"; then orc=0; else orc=$?; fi
     [ "$orc" = 77 ] || { echo "check-packages: FAIL — override app returned $orc, expected 77 (local code)" >&2; exit 1; }
 else echo "check-packages: FAIL — build against the override failed:" >&2; sed 's/^/  /' "$tmp/ovb.out" >&2; exit 1; fi
-# override of a non-dependency → hard error
+# override of a name in no package of the graph → hard error (KR-517: anywhere in the graph is fine)
 cat > "$ovp/kama.local.json" <<JSON
 { "overrides": { "nope": { "path": "../ogeo-local" } } }
 JSON
 if "$KAMA" pkg install "$ovp/kama.json" >"$tmp/ovbad.out" 2>&1; then
     echo "check-packages: FAIL — override of a non-dependency was accepted" >&2; exit 1; fi
-grep -qi "not a dependency" "$tmp/ovbad.out" \
+grep -q "in no package of this program.s dependency graph" "$tmp/ovbad.out" \
     || { echo "check-packages: FAIL — non-dependency override message unclear:" >&2; sed 's/^/  /' "$tmp/ovbad.out" >&2; exit 1; }
 
 # 27. registries local override: kama.json drops every default (`"default": false`, the built-in official
@@ -1270,6 +1270,151 @@ if "$KAMA" pkg install "$sti/kama.json" >"$tmp/sti3.out" 2>&1; then
     echo "check-packages: FAIL — an override whose version misses the requirement stood in" >&2; exit 1; fi
 grep -q 'is version 9.8.0, which does not satisfy it either' "$tmp/sti3.out" \
     || { echo "check-packages: FAIL — the unsatisfying-override refusal is unclear:" >&2; sed 's/^/  /' "$tmp/sti3.out" >&2; exit 1; }
+
+# 27c. KR-517: an override reaches the package WHEREVER it sits in the program's graph. `tapp` depends on `mid` by
+#     path and `mid` on `rg` ^1.0.0 from the registry, and `tapp` never names `rg`; its kama.local.json points `rg`
+#     at a local copy. The install relinks the view, the lock stays byte-identical, and the build runs the local
+#     code. The override must be that package, at a version every range on the name admits, a drop-in as much as a
+#     stand-in, and the refusal names the dependent whose range it misses. A name in no package is refused, the
+#     override
+#     opens no import edge, and a transitive dev-dependency's override lands in `.kama/dev-deps`. Through
+#     0.9.1133 the program had to declare `rg` itself ("not a dependency of this project"), and a drop-in was
+#     never version-checked: a 2.0.0 copy replaced a `^1.0.0` dependency without a word.
+ko="$(kama_native_path "$tmp")/ko"
+ko_fail() { echo "check-packages: FAIL — KR-517: $1" >&2; if [ -n "${2:-}" ]; then sed 's/^/  /' "$2" >&2; fi; exit 1; }
+ko_rg() {    # ko_rg <dir> <version|-> <area-return>: a local copy of `rg`; `-` writes no version
+    mkdir -p "$1/src"
+    if [ "$2" = - ]; then v=""; else v="\"version\": \"$2\", "; fi
+    printf '{ "name": "rg", %s"kind": "library", "modules": { ".": { "visibility": "public" } } }\n' "$v" > "$1/kama.json"
+    printf 'export { area };\nfn int32 area() { return %s; }\n' "$3" > "$1/src/rg.kama"
+}
+ko_mid() {   # ko_mid <dir> <name> <rg range>: a library reached by path, calling `rg`
+    mkdir -p "$1/src"
+    printf '{ "name": "%s", "version": "0.1.0", "kind": "library", "modules": { ".": { "visibility": "public" } },\n  "dependencies": { "rg": { "version": "%s", "registry": "file://%s" } } }\n' "$2" "$3" "$reg" > "$1/kama.json"
+    printf 'import { rg::area };\nexport { mval };\nfn int32 mval() { return area() + 1; }\n' > "$1/src/$2.kama"
+}
+ko_app() {   # ko_app <dir> <deps json> [dev-deps json] [module]: an executable returning <module>'s mval()
+    mkdir -p "$1/src"
+    printf '{ "name": "%s", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama",\n  "modules": { ".": { "visibility": "internal" } }, "dependencies": { %s }, "dev-dependencies": { %s } }\n' \
+        "$(basename "$1")" "$2" "${3:-}" > "$1/kama.json"
+    printf 'import { %s::mval };\nfn uint8 main() { return cast<uint8>(mval()); }\n' "${4:-mid}" > "$1/src/main.kama"
+}
+ko_run() {   # ko_run <manifest> <label> <expected status>: build and run
+    "$KAMA" build "$1" -o "$tmp/ko-$2" >"$tmp/ko-$2.out" 2>&1 || ko_fail "the build of $2 failed:" "$tmp/ko-$2.out"
+    if "$tmp/ko-$2"; then krc=0; else krc=$?; fi
+    [ "$krc" = "$3" ] || ko_fail "$2 returned $krc, expected $3"
+}
+ko_link() {  # ko_link <view link> <dir it must name>: compared by its last component, as junctions spell it variously
+    case "$(kama_native_path "$(readlink "$1" 2>/dev/null || echo /none)")" in
+        */"$(basename "$2")") : ;;
+        *) ko_fail "$1 links to '$(readlink "$1" 2>/dev/null)', expected $2" ;;
+    esac
+}
+ko_mid "$ko/mid" mid "^1.0.0"
+ko_rg "$ko/rg-local" 1.2.0 50
+ko_app "$ko/tapp" '"mid": { "path": "../mid" }'
+"$KAMA" pkg install "$ko/tapp/kama.json" >"$tmp/ko0.out" 2>&1 || ko_fail "the install with no override errored:" "$tmp/ko0.out"
+cp "$ko/tapp/kama.lock" "$tmp/ko.lock.canon"
+printf '{ "overrides": { "rg": { "path": "../rg-local" } } }\n' > "$ko/tapp/kama.local.json"
+"$KAMA" pkg install "$ko/tapp/kama.json" >"$tmp/ko1.out" 2>&1 \
+    || ko_fail "an override of a package the program reaches through \`mid\` was refused:" "$tmp/ko1.out"
+cmp -s "$tmp/ko.lock.canon" "$ko/tapp/kama.lock" || ko_fail "the override changed kama.lock:" "$ko/tapp/kama.lock"
+ko_link "$ko/tapp/.kama/deps/rg" "$ko/rg-local"
+ko_run "$ko/tapp/kama.json" tapp 51
+# No new edge: `tapp` does not declare `rg`, so it may not import it, override or not.
+printf 'import { rg::area };\nfn uint8 main() { return cast<uint8>(area()); }\n' > "$ko/tapp/src/main.kama"
+if "$KAMA" build "$ko/tapp/kama.json" -o "$tmp/ko-edge" >"$tmp/ko-edge.out" 2>&1; then
+    ko_fail "the override let \`tapp\` import \`rg\`, which it does not declare"; fi
+grep -q "imports module 'rg', but its own package" "$tmp/ko-edge.out" || ko_fail "the undeclared import's refusal is unclear:" "$tmp/ko-edge.out"
+printf 'import { mid::mval };\nfn uint8 main() { return cast<uint8>(mval()); }\n' > "$ko/tapp/src/main.kama"
+# A drop-in whose version misses the range is refused, naming the dependent; so is one with no version.
+ko_rg "$ko/rg-local" 2.0.0 50
+if "$KAMA" pkg install "$ko/tapp/kama.json" >"$tmp/ko2.out" 2>&1; then ko_fail "a 2.0.0 override replaced \`mid\`'s ^1.0.0"; fi
+grep -q 'is version 2.0.0, which does not satisfy "^1.0.0" (required by mid)' "$tmp/ko2.out" \
+    || ko_fail "the drop-in's version refusal is unclear:" "$tmp/ko2.out"
+ko_rg "$ko/rg-local" - 50
+if "$KAMA" pkg install "$ko/tapp/kama.json" >"$tmp/ko3.out" 2>&1; then ko_fail "an override with no version was taken"; fi
+grep -q 'declares no version' "$tmp/ko3.out" || ko_fail "the versionless override's refusal is unclear:" "$tmp/ko3.out"
+# It must be that package: a directory holding another is refused.
+printf '{ "overrides": { "rg": { "path": "../mid" } } }\n' > "$ko/tapp/kama.local.json"
+if "$KAMA" pkg install "$ko/tapp/kama.json" >"$tmp/ko3b.out" 2>&1; then ko_fail "an override naming another package was taken"; fi
+grep -q "which is the package 'mid'" "$tmp/ko3b.out" || ko_fail "the wrong-package refusal is unclear:" "$tmp/ko3b.out"
+printf '{ "overrides": { "rg": { "path": "../rg-local" } } }\n' > "$ko/tapp/kama.local.json"
+# The same holds where the program declares the name itself, which 0.9.1133 took without a check.
+ko_rg "$ko/rg-local" 2.0.0 50
+ko_app "$ko/tdecl" "\"mid\": { \"path\": \"../mid\" }, \"rg\": { \"version\": \"^1.0.0\", \"registry\": \"file://$reg\" }"
+printf '{ "overrides": { "rg": { "path": "../rg-local" } } }\n' > "$ko/tdecl/kama.local.json"
+if "$KAMA" pkg install "$ko/tdecl/kama.json" >"$tmp/ko4.out" 2>&1; then ko_fail "a 2.0.0 override replaced the program's own ^1.0.0"; fi
+grep -q 'is version 2.0.0, which does not satisfy "^1.0.0"' "$tmp/ko4.out" || ko_fail "the declared drop-in's refusal is unclear:" "$tmp/ko4.out"
+ko_rg "$ko/rg-local" 1.2.0 50
+# A name in no package of the graph is refused.
+printf '{ "overrides": { "nope": { "path": "../rg-local" } } }\n' > "$ko/tapp/kama.local.json"
+if "$KAMA" pkg install "$ko/tapp/kama.json" >"$tmp/ko5.out" 2>&1; then ko_fail "an override of a name in no package was taken"; fi
+grep -q "override 'nope' in kama.local.json is in no package of this program's dependency graph" "$tmp/ko5.out" \
+    || ko_fail "the unknown-name refusal is unclear:" "$tmp/ko5.out"
+# A transitive STAND-IN: `mid2` needs ^1.5.0, which no registry has; a local 1.5.0 stands in and stays out of the
+# lock. With a second dependent `mid3` needing ^1.6.0, the same override is refused, naming `mid3`.
+ko_mid "$ko/mid2" mid2 "^1.5.0"
+ko_mid "$ko/mid3" mid3 "^1.6.0"
+ko_rg "$ko/rg-next" 1.5.0 70
+ko_app "$ko/tnext" '"mid2": { "path": "../mid2" }' '' mid2
+if "$KAMA" pkg install "$ko/tnext/kama.json" >"$tmp/ko6.out" 2>&1; then ko_fail "an unpublished ^1.5.0 resolved with no override"; fi
+printf '{ "overrides": { "rg": { "path": "../rg-next" } } }\n' > "$ko/tnext/kama.local.json"
+"$KAMA" pkg install "$ko/tnext/kama.json" >"$tmp/ko7.out" 2>&1 || ko_fail "the override did not stand in for \`mid2\`'s ^1.5.0:" "$tmp/ko7.out"
+# `mid2`'s own edge names `rg`, which is true; what must not be there is an entry for it, or the local path.
+if grep -q '"rg": {\|rg-next' "$ko/tnext/kama.lock"; then ko_fail "the stand-in reached kama.lock:" "$ko/tnext/kama.lock"; fi
+ko_run "$ko/tnext/kama.json" tnext 71
+ko_app "$ko/tboth" '"mid2": { "path": "../mid2" }, "mid3": { "path": "../mid3" }' '' mid2
+printf '{ "overrides": { "rg": { "path": "../rg-next" } } }\n' > "$ko/tboth/kama.local.json"
+if "$KAMA" pkg install "$ko/tboth/kama.json" >"$tmp/ko8.out" 2>&1; then ko_fail "a 1.5.0 stand-in satisfied \`mid3\`'s ^1.6.0"; fi
+grep -q 'version 1.5.0, which does not satisfy' "$tmp/ko8.out" && grep -q 'mid3' "$tmp/ko8.out" \
+    || ko_fail "the stand-in's refusal does not name \`mid3\`:" "$tmp/ko8.out"
+# A transitive dev-dependency's override relinks the dev view.
+ko_app "$ko/tdev" '' '"mid": { "path": "../mid" }'
+printf 'fn uint8 main() { return 0; }\n' > "$ko/tdev/src/main.kama"
+printf '{ "overrides": { "rg": { "path": "../rg-local" } } }\n' > "$ko/tdev/kama.local.json"
+"$KAMA" pkg install "$ko/tdev/kama.json" >"$tmp/ko9.out" 2>&1 || ko_fail "the transitive dev-dependency's override was refused:" "$tmp/ko9.out"
+ko_link "$ko/tdev/.kama/dev-deps/rg" "$ko/rg-local"
+
+# 27d. KR-517: a workspace's overrides, in a machine-local `kama_workspace.local.json` (paths relative to it). They
+#     reach every project the workspace LISTS, installed through the workspace or on its own; a member's own
+#     kama.local.json wins name by name; a project the workspace does not list is not reached. A name in no
+#     member's graph is refused by the workspace install, and skipped by a member's own. The file holds
+#     `overrides` only.
+kw="$ko/ws"
+mkdir -p "$kw"
+printf '{ "projects": { "apps/*": { "optional": false } } }\n' > "$kw/kama_workspace.json"
+ko_app "$kw/apps/w1" '"mid": { "path": "../../../mid" }'
+ko_app "$kw/apps/w2" '"mid": { "path": "../../../mid" }'
+ko_app "$kw/loose" '"mid": { "path": "../../mid" }'
+"$KAMA" pkg install "$kw/kama_workspace.json" >"$tmp/kw0.out" 2>&1 || ko_fail "the workspace install with no override errored:" "$tmp/kw0.out"
+cp "$kw/apps/w1/kama.lock" "$tmp/kw.lock.canon"
+printf '{ "overrides": { "rg": { "path": "../rg-local" } } }\n' > "$kw/kama_workspace.local.json"
+ko_rg "$ko/rg-mine" 1.2.1 60
+printf '{ "overrides": { "rg": { "path": "../../../rg-mine" } } }\n' > "$kw/apps/w2/kama.local.json"
+"$KAMA" pkg install "$kw/kama_workspace.json" >"$tmp/kw1.out" 2>&1 || ko_fail "the workspace's override was refused:" "$tmp/kw1.out"
+cmp -s "$tmp/kw.lock.canon" "$kw/apps/w1/kama.lock" || ko_fail "the workspace's override changed w1's kama.lock:" "$kw/apps/w1/kama.lock"
+ko_link "$kw/apps/w1/.kama/deps/rg" "$ko/rg-local"
+ko_link "$kw/apps/w2/.kama/deps/rg" "$ko/rg-mine"
+ko_run "$kw/apps/w1/kama.json" w1 51
+ko_run "$kw/apps/w2/kama.json" w2 61
+rm -rf "$kw/apps/w1/.kama"
+"$KAMA" pkg install "$kw/apps/w1/kama.json" >"$tmp/kw2.out" 2>&1 || ko_fail "w1 installed on its own errored:" "$tmp/kw2.out"
+ko_link "$kw/apps/w1/.kama/deps/rg" "$ko/rg-local"
+"$KAMA" pkg install "$kw/loose/kama.json" >"$tmp/kw3.out" 2>&1 || ko_fail "the unlisted project's install errored:" "$tmp/kw3.out"
+case "$(kama_native_path "$(readlink "$kw/loose/.kama/deps/rg" 2>/dev/null || echo /none)")" in
+    "$KAMA_STORE"/rg-*) : ;;
+    *) ko_fail "the workspace's override reached a project it does not list" ;;
+esac
+printf '{ "overrides": { "rg": { "path": "../rg-local" }, "nope": { "path": "../rg-local" } } }\n' > "$kw/kama_workspace.local.json"
+if "$KAMA" pkg install "$kw/kama_workspace.json" >"$tmp/kw4.out" 2>&1; then ko_fail "the workspace took an override of a name in no member"; fi
+grep -q "override 'nope' in kama_workspace.local.json is in no member's dependency graph" "$tmp/kw4.out" \
+    || ko_fail "the workspace's unknown-name refusal is unclear:" "$tmp/kw4.out"
+"$KAMA" pkg install "$kw/apps/w1/kama.json" >"$tmp/kw5.out" 2>&1 || ko_fail "a member refused a workspace override meant for another:" "$tmp/kw5.out"
+printf '{ "registries": { "default": false } }\n' > "$kw/kama_workspace.local.json"
+if "$KAMA" pkg install "$kw/kama_workspace.json" >"$tmp/kw6.out" 2>&1; then ko_fail "kama_workspace.local.json took \`registries\`"; fi
+grep -q 'kama_workspace.local.json, which holds only `overrides`' "$tmp/kw6.out" || ko_fail "the workspace file's key refusal is unclear:" "$tmp/kw6.out"
+
 # KR-158, in `kama.json` itself: an absolute `path` dependency is used as written.
 abp="$tmp/abp"; mkdir -p "$abp/src"
 cat > "$abp/kama.json" <<JSON
@@ -2150,4 +2295,4 @@ printf '{ "overrides": { "@north/net": { "path": "../../libs/north2" } } }\n' > 
 arun a42 north2
 cmp -s "$tmp/a42.lock" "$al/apps/a42/kama.lock" || { echo "check-packages: FAIL — KR-291: an override changed the lock" >&2; exit 1; }
 
-echo "check-packages: PASS (store+integrity+tamper, no download left behind, Windows' own tar into a backslash-spelled store whatever tar PATH holds; transitive BFS; sha pin; lock-honoring offline/cold re-fetch; dev-dep --dev boundary; pkg add/remove round-trip; conflict rejected; kama run entry/forward-exit/no bare metal; SemVer range select/intersect/downgrade/disjoint/offline; registry publish/immutability/resolve/transitive/offline/two-part-range-names-the-form; KR-100 publish ships the git-tracked files (outside-git/dirty/staged/untracked-manifest refused, ignored .env absent, subdirectory package, submodule shipped/not-checked-out refused, CRLF checkout = identical bytes, lfs filter refused, golden sha256 pinned, committed CR/Ctrl-Z bytes exact, a symlink refused by name, revision recorded; secret backstop names each + template ships; publish.exclude file/dir/no-match/dir-hint/kama.json/fixture-key; --dry-run lists/prints-the-real-integrity/writes-nothing/still-refuses; a path dependency refused at publish and --dry-run, a path dev-dependency ships; $KRNOTE); scopes/registries-config/opt-out/re-point/confusion-guard/collision (a refused install leaves the view it found; a project named like its dependency refused at install and at build); kama.local.json dep-override/lock-canonical/registries-override(replaces default:false)/stand-in for an unpublished version (never locked, its deps followed, a missing version refused)/absolute override and dependency paths; built-in default = registry.kama-lang.org (curl shim, no network) + unreachable index says so; too-new dependency says update; workspace sibling-dep/extractable/spelling-dedup/escape-refused/undeclared-tree-refused/free-ride-is-an-ERROR(lenient in the query/LSP path)-then-fixed; store-package-not-blamed; MULTI-MODULE library consumed as a dep (self-import is not a free-ride) + the free-ride still caught; output named for the PROJECT (not the first source file); path-dep links RELATIVE so a resolved tree survives a move (Windows junctions exempt — see the case); a dangling dep link named with its target, a declared-but-uninstalled dep and a dev-dep outside --dev each said as such (not blamed on the manifest), the install hint the command that works, the manifest as spelled; ACCEPTANCE every member builds standalone; build-from-OUTSIDE resolves deps + uses the project out/ + prefers the input file's own project; a foreign adapter is refused for its contract's home (no cross-package duplicate can be written); $SIGNOTE; $HTTPNOTE; 'kama' range refused at install and at build, satisfied one builds; registry metadata in the index entry + catalog rebuilt per publish, newer-than-floor keys refused at publish/--dry-run, each key's shape, 'pkg search' all-words/rank/none/no-catalog; a lock below the newest match, reached directly and through a path dep, kept; a member's sibling dep consumed from OUTSIDE its workspace, refused without one, refused from a fetched package; a dependency key that is not the package's name, and a reserved 'core'/'std' key, refused by name; KR-291 a local name with 'package', two scopes' net in one consumer, a deeper library keeping its own names, one module under two spellings, each consumer's collision refused naming the fix, one identity twice refused at install and at build, a stale bare-name view refused, pkg update/add by local name, an override by identity)"
+echo "check-packages: PASS (store+integrity+tamper, no download left behind, Windows' own tar into a backslash-spelled store whatever tar PATH holds; transitive BFS; sha pin; lock-honoring offline/cold re-fetch; dev-dep --dev boundary; pkg add/remove round-trip; conflict rejected; kama run entry/forward-exit/no bare metal; SemVer range select/intersect/downgrade/disjoint/offline; registry publish/immutability/resolve/transitive/offline/two-part-range-names-the-form; KR-100 publish ships the git-tracked files (outside-git/dirty/staged/untracked-manifest refused, ignored .env absent, subdirectory package, submodule shipped/not-checked-out refused, CRLF checkout = identical bytes, lfs filter refused, golden sha256 pinned, committed CR/Ctrl-Z bytes exact, a symlink refused by name, revision recorded; secret backstop names each + template ships; publish.exclude file/dir/no-match/dir-hint/kama.json/fixture-key; --dry-run lists/prints-the-real-integrity/writes-nothing/still-refuses; a path dependency refused at publish and --dry-run, a path dev-dependency ships; $KRNOTE); scopes/registries-config/opt-out/re-point/confusion-guard/collision (a refused install leaves the view it found; a project named like its dependency refused at install and at build); kama.local.json dep-override/lock-canonical/registries-override(replaces default:false)/stand-in for an unpublished version (never locked, its deps followed, a missing version refused)/absolute override and dependency paths/KR-517 an override anywhere in the graph (a drop-in and a stand-in through a path dependency, the lock untouched, every range on the name and the package itself checked, the dev view, no new import edge) and kama_workspace.local.json (every listed member, alone or through the workspace, its own file winning, an unlisted project untouched, a name in no member refused, overrides only); built-in default = registry.kama-lang.org (curl shim, no network) + unreachable index says so; too-new dependency says update; workspace sibling-dep/extractable/spelling-dedup/escape-refused/undeclared-tree-refused/free-ride-is-an-ERROR(lenient in the query/LSP path)-then-fixed; store-package-not-blamed; MULTI-MODULE library consumed as a dep (self-import is not a free-ride) + the free-ride still caught; output named for the PROJECT (not the first source file); path-dep links RELATIVE so a resolved tree survives a move (Windows junctions exempt — see the case); a dangling dep link named with its target, a declared-but-uninstalled dep and a dev-dep outside --dev each said as such (not blamed on the manifest), the install hint the command that works, the manifest as spelled; ACCEPTANCE every member builds standalone; build-from-OUTSIDE resolves deps + uses the project out/ + prefers the input file's own project; a foreign adapter is refused for its contract's home (no cross-package duplicate can be written); $SIGNOTE; $HTTPNOTE; 'kama' range refused at install and at build, satisfied one builds; registry metadata in the index entry + catalog rebuilt per publish, newer-than-floor keys refused at publish/--dry-run, each key's shape, 'pkg search' all-words/rank/none/no-catalog; a lock below the newest match, reached directly and through a path dep, kept; a member's sibling dep consumed from OUTSIDE its workspace, refused without one, refused from a fetched package; a dependency key that is not the package's name, and a reserved 'core'/'std' key, refused by name; KR-291 a local name with 'package', two scopes' net in one consumer, a deeper library keeping its own names, one module under two spellings, each consumer's collision refused naming the fix, one identity twice refused at install and at build, a stale bare-name view refused, pkg update/add by local name, an override by identity)"

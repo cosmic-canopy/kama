@@ -397,6 +397,11 @@ which is what keeps every member *extractable*: it must build identically whethe
 are checked out. The workspace file is for tooling — the language server's rename scope, and
 `kama pkg install` across the repo — and never for what the compiler emits.
 
+The one exception is machine-local: a gitignored
+[`kama_workspace.local.json`](#local-overrides--kamalocaljson) beside it points the members' views at local
+copies of their packages. The invariant protects the committed file, and an override reaches no lock, no CI
+run and no published package, so a member still builds the same from a clean checkout.
+
 `acme/kama_workspace.json`:
 
 ```json
@@ -1094,21 +1099,48 @@ a cross target at their own sysroot without editing the committed file.
 
 **Install-time fields** are read by `kama pkg install`:
 
-- **`overrides`** — redirect a dependency to a **local directory** for local development (Cargo
-  `[patch]` / Go `replace`). The dep stays declared in `kama.json`; the override relinks the
-  materialized view (`.kama/deps/<name>`) at your local copy, so your build compiles the local code.
-  The directory may be relative to the project or absolute; an absolute path is the natural spelling in
-  a file that never leaves your machine. When a release satisfies the requirement, the dependency
-  resolves to it as usual and the override is a drop-in for it (its own *new* dependencies aren't
-  re-followed). When **no** release does, because the version you are developing is not published yet,
-  the override **stands in** for it, provided its own `version` satisfies the requirement, and its
-  dependencies are installed like any path dependency's. One whose version does not satisfy it is refused.
+- **`overrides`** — redirect a package to a **local directory** for local development (Cargo
+  `[patch]` / Go `replace`). It reaches the package **wherever it sits in the dependency graph**: one your
+  program declares, or one a dependency of a dependency names, which your `kama.json` never mentions. The
+  override relinks the materialized view (`.kama/deps/<name>`, or `.kama/dev-deps/<name>` for a
+  dev-dependency's) at your local copy, so your build compiles the local code. It changes where the code
+  comes from, never who may import it: a package your program does not declare stays one it cannot
+  `import`. The directory may be relative to this file or absolute; an absolute path is the natural
+  spelling in a file that never leaves your machine. A name that no package in the graph depends on is
+  refused, since a misspelled override would otherwise build the registry's copy without a word.
+
+  The directory must hold **that package**, at a version **every range on its name admits**: yours and
+  each dependency's. One that misses is refused, naming the dependent whose range it misses, and so is one
+  whose `kama.json` states no version. When a release satisfies the requirements, the package resolves to
+  it as usual and the override is a drop-in for it (its own *new* dependencies aren't re-followed). When
+  **no** release does, because the version you are developing is not published yet, the override **stands
+  in** for it and its dependencies are installed like any path dependency's. (Until `0.9.1134` a drop-in
+  was never version-checked, so a 2.0.0 copy replaced a `^1.0.0` dependency without a word, and an
+  override reached only a package the program declared itself.)
+
   Either way the override is **never written to `kama.lock`**: the lock stays canonical, so CI (which has
   no `kama.local.json`) reproduces the published resolution exactly, or names the version that is not
   published yet.
 - **`registries`** — a local registry config that layers over `kama.json`'s (same shape: a `default`
   chain and per-`@scope` chains). Point a scope at a private mirror, or supply a `default` a checkout
   doesn't commit. Lock-safe for free: the lock pins content integrity, not the registry URI.
+
+**A workspace's overrides — `kama_workspace.local.json`.** A project developing several packages beside the
+programs built on them would otherwise write the same `overrides` into every program. A
+`kama_workspace.local.json` beside [`kama_workspace.json`](#composing-projects--kama_workspacejson) holds
+`overrides` and nothing else, its paths relative to itself:
+
+```json
+{ "overrides": { "@acme/gpu": { "path": "../gpu" }, "@acme/window": { "path": "../window" } } }
+```
+
+Every project the workspace **lists** takes them, whether it is installed through `kama pkg install
+kama_workspace.json` or on its own, and a project's own `kama.local.json` wins name by name. A project in the
+folder that the workspace does not list takes none, as with everything else a workspace decides. A member
+whose graph does not hold a name skips it, since it may be another member's, and the workspace's install
+refuses a name that no member's graph holds. Like `kama.local.json`, it is gitignored by convention (`kama
+seed` writes both into `.gitignore`), and the same rules hold: never locked, no new import edge, every range
+satisfied.
 
 The **`toolchain`** field is read by the PATH selector and overrides the committed pin locally (see
 below).

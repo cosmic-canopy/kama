@@ -1138,6 +1138,8 @@ static bool loadWorkspace(const std::string& path, std::vector<std::pair<std::st
 
 // The basename of the workspace file, in one place: several walks and the LSP's watcher all name it.
 static const char* const kWorkspaceFile = "kama_workspace.json";
+// Its machine-local sibling, holding the overrides every member it lists takes (KR-517). Never committed.
+static const char* const kWorkspaceLocalFile = "kama_workspace.local.json";
 
 // Expand one `projects` entry against `dir`: a plain member directory, or a trailing "/*" meaning every
 // immediate subdirectory that has a manifest. Sorted — readdir order is not deterministic.
@@ -4580,6 +4582,8 @@ struct ManifestReader {
     // only other legal key is `dependencies` — so the mode is a flag, not a sink, because it changes
     // which keys are recognized at all.
     bool workspaceFile = false;
+    // `kama_workspace.local.json` mode (KR-517): the workspace's machine-local overrides, and nothing else.
+    bool workspaceLocalFile = false;
     // A vector, not a map: the file's own order is the order a validation error names members in.
     std::vector<std::pair<std::string, bool>>* wsProjectsOut = nullptr;
     std::string* outDirOut = nullptr;                     // set to capture the `out` build-output dir (else skipped)
@@ -5893,6 +5897,17 @@ struct ManifestReader {
             // nothing else — no `name`, no `version`, no `toolchain`: a workspace is not a project, has
             // nothing to be a library or executable OF, and §2a's extractability invariant (a project
             // never reads its workspace file for anything affecting compilation) rules out a pin here.
+            // `kama_workspace.local.json` holds only the overrides every member takes: the rest of a machine's
+            // settings (`registries`, `log`, `flags`, …) stay each project's own `kama.local.json` (KR-517).
+            if (workspaceLocalFile) {
+                if (key == "overrides") { std::map<std::string, DepSpec> scratch; if (!depsObject(overridesOut ? overridesOut : &scratch, DepSection::Override)) return false; }
+                else return fail("`" + key + "` does not belong in kama_workspace.local.json, which holds only `overrides` — "
+                                 "a member's other machine-local settings go in its own kama.local.json");
+                ws();
+                if (i < s.size() && s[i] == ',') { ++i; continue; }
+                if (i < s.size() && s[i] == '}') { ++i; break; }
+                return fail("expected ',' or '}' at top level");
+            }
             if (workspaceFile) {
                 if (key == "projects") { if (!wsProjectsObject()) return false; }
                 else if (key == "dependencies") { std::map<std::string, DepSpec> scratch; if (!depsObject(deps ? deps : &scratch, DepSection::Workspace)) return false; }
@@ -7212,6 +7227,29 @@ static bool loadManifestLocalInstall(const std::string& path, std::map<std::stri
     r.registriesOut = &reg;
     if (!r.parse()) { err = r.err.empty() ? "malformed JSON" : r.err; return false; }
     return true;
+}
+
+// Load a `kama_workspace.local.json`'s `overrides` (KR-517), the only key it may hold.
+static bool loadWorkspaceLocal(const std::string& path, std::map<std::string, DepSpec>& overrides, std::string& err)
+{
+    std::ifstream in(osp(path), std::ios::binary);
+    if (!in) { err = "cannot open '" + path + "'"; return false; }
+    std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::set<std::string> declared, defaults;   // unused here
+    ManifestReader r(src, declared, defaults, path);
+    r.workspaceLocalFile = true;
+    r.overridesOut = &overrides;
+    if (!r.parse()) { err = r.err.empty() ? "malformed JSON" : r.err; return false; }
+    return true;
+}
+
+// The workspace that LISTS `projectDir`, or "" (KR-517): `kama pkg install` judges sibling path dependencies by it
+// (workspaceMembers), and takes its `kama_workspace.local.json` overrides, whichever operand named the project.
+static std::string owningWorkspaceDir(const std::string& projectDir)
+{
+    const std::string self = absolutePath(projectDir), wsDir = workspaceRootFor(self);
+    std::set<std::string> members; std::string e;
+    return !wsDir.empty() && expandWorkspace(wsDir, members, e) && members.count(self) ? wsDir : std::string();
 }
 
 // Load a `kama.json` manifest's `entry` field (the entry `.kama`, relative to the manifest). Reuses
@@ -10705,7 +10743,10 @@ static bool selectHighestIndex(const std::vector<IndexEntry>& entries, const Ver
 // prod deps only — dev is strictly non-transitive. Rebuilds `.kama/deps` (prod) + `.kama/dev-deps` (dev)
 // from scratch and writes a deterministic kama.lock. Shared by `pkg install` (oldLock = the current lock)
 // and `pkg update` (oldLock = the current lock minus the pins being refreshed). No arbitrary code ever runs.
-static int resolveProject(const std::string& base, const std::map<std::string, LockEntry>& oldLock)
+// `wsOverridesUsed`, when a workspace operand fans out, collects the names of its workspace's overrides that this
+// member's graph holds, so the workspace can refuse one that no member's does.
+static int resolveProject(const std::string& base, const std::map<std::string, LockEntry>& oldLock,
+                          std::set<std::string>* wsOverridesUsed = nullptr)
 {
     std::string manifest = base + "/kama.json";
     std::map<std::string, DepSpec> deps, devDeps; std::string err;
@@ -10723,13 +10764,35 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
     // `overrides` (applied AFTER the canonical lock is written, below). Local-only by construction: the
     // registry merge is lock-safe because the lock pins integrity not URI, and the dep overrides never
     // touch the lock at all — so CI (which has no `kama.local.json`) reproduces the identical build.
+    //
+    // An override reaches its package wherever it sits in the graph (KR-517), as Cargo's `[patch]` and Go's
+    // `replace` do. The workspace that lists this project lends its `kama_workspace.local.json` overrides, and the
+    // project's own `kama.local.json` wins name by name. Each override's directory is made absolute against the file
+    // that names it, and `overrideFile` keeps which file that was, for every message.
     std::map<std::string, DepSpec> overrides;
+    std::map<std::string, std::string> overrideFile;
+    std::set<std::string> wsOverrideNames;
+    auto takeOverrides = [&](std::map<std::string, DepSpec>& from, const std::string& dir, const char* file) {
+        for (auto& kv : from) {
+            if (!kv.second.path.empty()) kv.second.pathAbs = absolutePath(joinUnlessAbsolute(dir, kv.second.path));
+            overrides[kv.first] = kv.second; overrideFile[kv.first] = file;
+        }
+    };
+    const std::string wsDir = owningWorkspaceDir(base);
+    const std::string wsLocal = wsDir.empty() ? std::string() : wsDir + "/" + kWorkspaceLocalFile;
+    if (!wsLocal.empty() && std::ifstream(osp(wsLocal)).good()) {
+        std::map<std::string, DepSpec> wsOv; std::string lerr;
+        if (!loadWorkspaceLocal(wsLocal, wsOv, lerr)) { fprintf(stderr, "kama: %s: %s\n", wsLocal.c_str(), lerr.c_str()); return 2; }
+        for (const auto& kv : wsOv) wsOverrideNames.insert(kv.first);
+        takeOverrides(wsOv, wsDir, kWorkspaceLocalFile);
+    }
     std::string localManifest = base + "/kama.local.json";
     if (std::ifstream(osp(localManifest)).good()) {
-        RegConfig localReg; std::string lerr;
-        if (!loadManifestLocalInstall(localManifest, overrides, localReg, lerr)) {
+        RegConfig localReg; std::string lerr; std::map<std::string, DepSpec> own;
+        if (!loadManifestLocalInstall(localManifest, own, localReg, lerr)) {
             fprintf(stderr, "kama: %s: %s\n", localManifest.c_str(), lerr.c_str()); return 2;
         }
+        takeOverrides(own, base, "kama.local.json");
         regCfg.applyLocal(localReg);
     }
 
@@ -10798,7 +10861,10 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
         std::map<std::string, std::string> reqStr;    // range deps: name -> first requestor's range text
         std::map<std::string, std::string> regBaseOf; // registry deps: name -> resolved registry base URI
         std::map<std::string, LockEntry> lock;        // output
-        std::set<std::string> overriddenInstall;      // root deps a `kama.local.json` override stood in for (KR-160)
+        std::set<std::string> overriddenInstall;      // names an override stood in for (KR-160), at any depth (KR-517)
+        std::map<std::string, bool> devOf;            // name -> installed into the dev view (prod wins: drained first)
+        // name -> every (requestor, range) on it: an override's own version must satisfy each (KR-517).
+        std::map<std::string, std::vector<std::pair<std::string, std::string>>> rangesOn;
         bool madeDevDir = false;
 
         // Enumerate a git repo's version tags once, memoized across attempts.
@@ -10910,6 +10976,7 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                                 kVersionRangeForms);
                             return 1;
                         }
+                        rangesOn[r.name].push_back({ r.requestor, r.spec.version });
                         VersionReq merged = intersect(accReq[r.name], req);
                         // A restart is for a tighter range that EXCLUDES the version already chosen. It used to
                         // fire whenever the merged range's HIGHEST version differed from the chosen one — and a version
@@ -10924,6 +10991,12 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                         SemVer sv; VerPick pick; bool matched = false; std::string terr;
                         if (!selectVersion(r.name, r.spec, merged, matched, sv, pick, terr)) {
                             fprintf(stderr, "kama pkg install: %s\n", terr.c_str()); return 1;
+                        }
+                        if (!matched && overriddenInstall.count(r.name)) {   // the stand-in misses this range (KR-517)
+                            fprintf(stderr, "kama pkg install: override '%s' in %s is version %s, which does not satisfy "
+                                    "\"%s\" (required by %s)\n", r.name.c_str(), overrideFile[r.name].c_str(),
+                                    chosenVer[r.name].c_str(), r.spec.version.c_str(), r.requestor.c_str());
+                            return 1;
                         }
                         if (!matched) {
                             fprintf(stderr, "kama pkg install: dependency conflict on '%s': %s requires \"%s\" and %s "
@@ -10986,6 +11059,7 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                                 kVersionRangeForms);
                         return 1;
                     }
+                    rangesOn[r.name].push_back({ r.requestor, r.spec.version });
                     auto sd = seeded.find(r.name);
                     if (sd != seeded.end()) req = intersect(req, sd->second);
 
@@ -11012,24 +11086,24 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                             else       { pick.tag = lk->second.rev; }
                         }
                     }
-                    // A root dependency's `kama.local.json` override STANDS IN for a release none of the sources
-                    // has — the version being developed is not published yet — when the override's own `version`
-                    // satisfies the requirement (Cargo's `[patch]` does the same). It is resolved like a path
-                    // dependency, its own dependencies followed, and is kept OUT of the lock: the lock records no
-                    // machine-local path, so CI (no `kama.local.json`) still resolves only what is published.
-                    // Install used to resolve every requirement before looking at an override, and failed (KR-160).
+                    // An override STANDS IN for a release none of the sources has — the version being developed is
+                    // not published yet — when its own `version` satisfies the requirement, whoever in the graph
+                    // made it (KR-517; through 0.9.1133 only the root's). It is resolved like a path dependency, its
+                    // own dependencies followed, and is kept OUT of the lock: the lock records no machine-local
+                    // path, so CI (no `kama.local.json`) still resolves only what is published. Install used to
+                    // resolve every requirement before looking at an override, and failed (KR-160).
                     std::string standIn, standInWhy;   // the override's directory, or why it cannot stand in
                     auto overrideStandsIn = [&]() {
                         auto ov = overrides.find(r.name);
-                        if (r.requestor != "<root manifest>" || ov == overrides.end() || ov->second.path.empty()) return false;
-                        const std::string dir = absolutePath(joinUnlessAbsolute(base, ov->second.path));
+                        if (ov == overrides.end() || ov->second.path.empty()) return false;
+                        const std::string dir = ov->second.pathAbs, in = "the override in " + overrideFile[r.name];
                         std::string on, ovv, oerr; SemVer have;
                         if (!dirExists(dir) || !loadManifestNameVersion(dir + "/kama.json", on, ovv, oerr))
-                            standInWhy = "the override in kama.local.json names " + dir + ", which holds no readable kama.json";
+                            standInWhy = in + " names " + dir + ", which holds no readable kama.json";
                         else if (!parseSemVer(ovv, have))
-                            standInWhy = "the override in kama.local.json (" + dir + ") declares no version";
+                            standInWhy = in + " (" + dir + ") declares no version";
                         else if (!satisfies(req, have))
-                            standInWhy = "the override in kama.local.json is version " + ovv + ", which does not satisfy it either";
+                            standInWhy = in + " is version " + ovv + ", which does not satisfy it either";
                         else { standIn = dir; sv = have; return true; }
                         return false;
                     };
@@ -11072,7 +11146,7 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
                     }
                 }
 
-                chosen[r.name] = r.spec; chosenBy[r.name] = r.requestor;
+                chosen[r.name] = r.spec; chosenBy[r.name] = r.requestor; devOf[r.name] = r.dev;
 
                 LockEntry e; std::string storePath, ferr;
                 if (!resolveOne(r.name, r.spec, r.requestorDir, oldLock, e, storePath, ferr)) {
@@ -11174,30 +11248,56 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
         // resolved canonically above, and the override is a drop-in for it whose NEW transitive deps are not
         // re-followed; a dep no release satisfies was resolved FROM its override in `drain` (KR-160), its deps
         // followed there, and is relinked here to the same place.
+        //
+        // The override reaches the package anywhere in the graph (KR-517): the views are flat, so a transitive
+        // package is relinked as a declared one is, in the view it was installed into. It changes where the code
+        // comes from, never who may import it. And it must BE that package, at a version every range on the name
+        // admits, a drop-in as much as a stand-in: through 0.9.1133 a drop-in was never checked, so a 2.0.0 copy
+        // replaced a `^1.0.0` dependency without a word.
+        if (wsOverridesUsed)
+            for (const auto& n : wsOverrideNames) if (chosen.count(n)) wsOverridesUsed->insert(n);
         for (auto& ov : overrides) {
             const std::string& name = ov.first;
             const DepSpec& spec = ov.second;
+            const char* file = overrideFile[name].c_str();
             if (spec.path.empty()) {
-                fprintf(stderr, "kama: override '%s' in kama.local.json must specify a \"path\" "
-                        "(only local path-overrides are supported)\n", name.c_str()); return 1;
+                fprintf(stderr, "kama: override '%s' in %s must specify a \"path\" "
+                        "(only local path-overrides are supported)\n", name.c_str(), file); return 1;
             }
             // An override is keyed by the package it stands in for — its identity, whatever local name a consumer
-            // gives it (KR-291).
-            auto declares = [&](const std::map<std::string, DepSpec>& m) {
-                for (const auto& kv : m) if (depIdentity(kv.first, kv.second) == name) return true;
-                return false;
-            };
-            bool isDev = !declares(deps) && declares(devDeps);
-            if (!declares(deps) && !isDev) {
-                fprintf(stderr, "kama: override '%s' in kama.local.json is not a dependency of this "
-                        "project — declare it in kama.json first\n", name.c_str()); return 1;
+            // gives it (KR-291). A workspace's override this member's graph does not hold is another member's.
+            if (!chosen.count(name)) {
+                if (overrideFile[name] == kWorkspaceLocalFile) continue;
+                fprintf(stderr, "kama: override '%s' in %s is in no package of this program's dependency graph\n",
+                        name.c_str(), file); return 1;
             }
-            std::string target = absolutePath(joinUnlessAbsolute(base, spec.path));
+            const std::string& target = spec.pathAbs;
             if (!dirExists(target)) {
                 fprintf(stderr, "kama: override '%s' target not found at %s\n", name.c_str(), target.c_str());
                 return 1;
             }
-            std::string link = viewDirOf(isDev ? devViewDir : viewDir, name);
+            std::string on, ovv, oerr; SemVer have;
+            if (!loadManifestNameVersion(target + "/kama.json", on, ovv, oerr)) {
+                fprintf(stderr, "kama: override '%s' in %s names %s, which holds no readable kama.json\n",
+                        name.c_str(), file, target.c_str()); return 1;
+            }
+            if (!on.empty() && on != name) {
+                fprintf(stderr, "kama: override '%s' in %s names %s, which is the package '%s'\n",
+                        name.c_str(), file, target.c_str(), on.c_str()); return 1;
+            }
+            const bool versioned = parseSemVer(ovv, have);
+            for (const auto& rq : rangesOn[name]) {
+                VersionReq req;
+                if (!parseVersionReq(rq.second, req) || (versioned && satisfies(req, have))) continue;
+                if (versioned)
+                    fprintf(stderr, "kama: override '%s' in %s is version %s, which does not satisfy \"%s\" (required by %s)\n",
+                            name.c_str(), file, ovv.c_str(), rq.second.c_str(), rq.first.c_str());
+                else
+                    fprintf(stderr, "kama: override '%s' in %s (%s) declares no version, so it cannot satisfy \"%s\" "
+                            "(required by %s)\n", name.c_str(), file, target.c_str(), rq.second.c_str(), rq.first.c_str());
+                return 1;
+            }
+            std::string link = viewDirOf(devOf[name] ? devViewDir : viewDir, name);
             runCmd(rmRfCmd(link));
             if (!makeDirs(dirName(link)) || !linkDir(target, link)) {
                 fprintf(stderr, "kama: cannot link override '%s'\n", name.c_str()); return 1;
@@ -11220,7 +11320,7 @@ static int resolveProject(const std::string& base, const std::map<std::string, L
 
 // `kama pkg install [<dir>]`: materialize the per-project dependency view from `kama.json` into
 // `<project>/.kama/{deps,dev-deps}/` and write a deterministic `kama.lock`, honoring an existing lock.
-int cmdInstall(const std::string& projectDir)
+int cmdInstall(const std::string& projectDir, std::set<std::string>* wsOverridesUsed = nullptr)
 {
     std::string base = projectDir.empty() ? "." : projectDir;
     std::string manifest = base + "/kama.json";
@@ -11237,7 +11337,7 @@ int cmdInstall(const std::string& projectDir)
             return 2;
         }
     }
-    return resolveProject(base, oldLock);
+    return resolveProject(base, oldLock, wsOverridesUsed);
 }
 
 // `kama pkg update [<pkg>]`: re-resolve pins and rewrite the lock; never touches kama.json. No arg → every
@@ -17117,15 +17217,26 @@ static int kamaMain(int argc, char** argv)
             // Fanned out, not merged: every member resolves against ITS OWN manifest and gets its own
             // lock and its own `.kama/deps`. That is what keeps a member extractable — a shared
             // resolution would silently make each one depend on the others being present.
-            std::set<std::string> members; std::string werr;
+            std::set<std::string> members, wsUsed; std::string werr;
             if (!expandWorkspace(insDir, members, werr)) { fprintf(stderr, "kama: %s\n", werr.c_str()); return 2; }
             for (const auto& m : members) {
                 const std::string rel = memberAsSpelled(dir, m);
                 printf("kama pkg install: %s\n", rel.c_str());
                 fflush(stdout);
-                int rc = cmdInstall(rel);
+                int rc = cmdInstall(rel, &wsUsed);
                 if (rc != 0) return rc;
             }
+            // A member skips a workspace override its graph does not hold, since it may be another member's; one
+            // that NO member's graph holds is a misspelling or a leftover, refused as a project's own is (KR-517).
+            const std::string wsLocal = insDir + "/" + kWorkspaceLocalFile;
+            std::map<std::string, DepSpec> wsOv; std::string lerr;
+            if (std::ifstream(osp(wsLocal)).good() && loadWorkspaceLocal(wsLocal, wsOv, lerr))
+                for (const auto& kv : wsOv)
+                    if (!wsUsed.count(kv.first)) {
+                        fprintf(stderr, "kama: override '%s' in %s is in no member's dependency graph\n",
+                                kv.first.c_str(), kWorkspaceLocalFile);
+                        return 1;
+                    }
             printf("kama pkg install: %zu project(s) in %s\n", members.size(), dir.c_str());
             return 0;
         }

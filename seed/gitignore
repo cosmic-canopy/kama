@@ -4,5 +4,7 @@ out/
 # Resolved dependencies. Reproducible from kama.json + kama.lock, so they are not committed.
 .kama/
 
-# Per-machine manifest override (deep-merges over kama.json). Yours, not the project's.
+# Per-machine overrides: kama.local.json deep-merges over a project's kama.json, and kama_workspace.local.json
+# points every member of a workspace at local copies of its packages. Yours, not the project's.
 kama.local.json
+kama_workspace.local.json
