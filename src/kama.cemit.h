@@ -2388,6 +2388,7 @@ private:
         std::string body;                  // the C function the frame belongs to
         std::vector<std::string> classes;  // entry i's class: its drop is `<class>__kama_dtor`
         std::vector<std::pair<std::string, std::string>> pending;  // sets owed at the end of the statement (line, local)
+        std::map<std::string, std::pair<int, std::string>> fields;  // a constructor's `this.f` -> its entry and place
         std::ostringstream text;           // the body after its prologues
         std::ostream* outer = nullptr;
         FrameState* prev = nullptr;
@@ -2406,6 +2407,8 @@ private:
     void        flushFrameSets(int depth, size_t from);
     void        noteFrameFill(const std::string& cVar);
     void        setFrameEntryNow(const std::string& cVar, int depth);
+    bool        frameOwnsParam(const ParamSig& p);
+    std::string holdInFlight(const std::string& t, const std::string& cls);
     // A move markMoved recorded whose clear is still to be placed by the site that recorded it (KR-502).
     struct MoveClear { std::string cVar; int line = 0; std::vector<int> ixs; };
     std::vector<MoveClear> _moveClears;
@@ -4573,8 +4576,10 @@ private:
     void dropCondTemps(size_t preLoc, int depth);              // drop+unregister a condition's hoisted temps
     void dropStmtTemps(size_t preLoc, int depth);              // ...a plain statement's, at its end (KR-242)
     void adoptFrameEntry(LiveLocal& lv);                       // a just-registered owner's frame entry (KR-502)
+    void adoptFrameEntryNow(LiveLocal& lv, int depth);         // ...whose declaration is the line just written
     const LiveLocal* frameOwner(const std::string& cVar) const;   // the local holding cVar's frame entry, or null
     const LiveLocal* findLive(const std::string& cVar) const;     // the live local cVar names, or null
+    int         frameEntryOf(const std::string& cVar, std::string* place) const;   // a local's or a ctor field's entry
     void emitUnwindToLoop(int depth);                          // break/continue: innermost..loop boundary
     int  innermostLoopIndex() const;                           // the enclosing loop body's scope, or -1 (none in this function)
     bool assignTargetLive(const std::string& key) const;      // the assignment's target still holds a value to drop

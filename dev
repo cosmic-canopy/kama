@@ -174,7 +174,7 @@ case "$task" in
       # shared-nothing proof had never once run. Adding the case IS the fix. Same shape for msan.
       tsan)   leg KAMA_TSAN ;;
       msan)   leg KAMA_MSAN ;;
-      # KR-502: every program built with a frame in every body, none linked, each entry checked where the program drops
+      # KR-502: every program built with a frame in every body, linked only where a region reaches it, each entry checked where the program drops
       # or moves its owner and at every exit (kama__frame_fault): a missed set would leak on a recovery, a missed clear
       # would drop twice. A region program's own frames are what this checks, on code no region reaches today.
       frames) build_host; KAMA_CHECK_FRAMES=1 ./run_tests.sh ;;

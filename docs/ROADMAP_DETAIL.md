@@ -1051,9 +1051,9 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
    - A move's clear travels with the C that hands the value on: after the line at a statement site, after the hoisted
      line that moves it, or inside the value as `(clear, value)` at an argument, a variant field or a consuming receiver,
      so it runs on every test of a loop's condition and only on the path of an operand that runs sometimes.
-   - **`./dev test frames`** (`KAMA_CHECK_FRAMES=1`) builds every fixture with a frame in every body, none linked, and
-     checks each entry where the program drops or moves its owner and at every exit. A missed set would leak on a
-     recovery; a missed clear would drop twice. Every fixture passes under it, so the list a recovery walks is the list
+   - **`./dev test frames`** (`KAMA_CHECK_FRAMES=1`) builds every fixture with a frame in every body, linked only where a
+     region reaches it, and checks each entry where the program drops or moves its owner and at every exit. A missed set
+     would leak on a recovery; a missed clear would drop twice. Every fixture passes under it, so the list a recovery walks is the list
      the normal path keeps, on every fixture. It also names, at compile time, a move whose clear no site placed. Five
      guards fail under it by design: it frames programs with no region, which a bare-metal or wasm32 build, or a check
      that reads the C's text or a breakpoint's line, does not expect.
@@ -1063,6 +1063,21 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
      a temporary built only when `&&`'s left side holds), and a second recovery on the same thread: `made == drops` in
      every one, clean under ASan and UBSan.
 3. The four unseen owners and the `kama_seqargN` temps, with the in-flight call rule; KR-496's `Pair` goes green.
+   **Shipped `0.9.1139`.** As built:
+   - A constructor's destructible fields each take an entry, kept by the frame apart from the scopes (so the move
+     analysis reads no new local): set at the end of the prologue for a field the default fill left holding a value,
+     and at the end of the statement that assigns one; cleared at every exit, since the value goes to the caller, or its
+     built fields are dropped after the frame has left the chain (`emitDropBuiltFields` runs after the unwind). KR-496's
+     program is the fixture `onpanic_ctor_half_built`: red on `0.9.1138` (`a` never dropped), green with the gate in place.
+   - The owners declared by the line just written take their entry on the next: a `foreach`'s owning operand and its
+     owning iterator, a consumed `match` binding, a `borrow`'s window guard and a closing view's alias.
+   - Values in flight. In a body with a frame, a call with a by-value owner argument evaluates every other argument
+     that may act first, into a temporary; a fresh owner's temporary takes an entry set once built; and every owner is
+     cleared inside the call's own argument list, where nothing that can panic is left to run before the callee's frame
+     takes it. A variant's payloads follow the same rule, and so do the temporaries that hold a moved value for an array
+     element, a box or a variant field.
+   - Not given an entry, and why: `kama_asgnN`. Between its build and the store only the old value's destructor runs,
+     and a panic there ends the process (D10).
 4. std's constructors.
 5. D11's write rule takes the owner walk's place (D11d), with D11c (`recover: Optional::None`). The O3 container
    fixtures and KR-496's move their state behind a pointer or take it by value, and the region from D11's problem
