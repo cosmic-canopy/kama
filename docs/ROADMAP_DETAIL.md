@@ -9421,81 +9421,24 @@ tens of milliseconds, so the risk is a request made in the first 1.5 s that paus
   Bugzilla refused an automated search. Firefox's macOS headless widget is the place to read. If it is a Firefox defect,
   report it upstream; either way, kama needs one of the above until a fixed Firefox is the floor.
 
-<a id="s10-query-field-type"></a>
+<a id="s10-query-binding-type"></a>
 
-### A field's query answer names no type (KR-520)
+### A parameter's and a local's hover names no type (KR-521)
 
-**Measured `0.9.1135`.** One file, which `kama check` passes:
+**Measured `0.9.1135`.** `--type` on a parameter, at its declaration or at a use, answers `param at`. On a local it
+answers `local l`. The editor's hover is the same text (`lspHover` is `typeAtPosition`). Neither names the type. rust-analyzer, gopls and clangd each
+show a local's type on hover (`let l: Looker`, `var l Looker`).
 
-```kama
-@generate(Serializable, Deserializable)
-type value Looker {
-    @field(name: "wire") public Ref head;
-    @skip public int32 count = 0;
-    public default ctor make() { }
-    public fn void aim(Ref at) { this.head = at; }
-}
-```
+Filed 2026-12-13, at the maintainer's ruling that it is a row of its own, so that a field's type (`0.9.1136`) shipped first.
+A field's type is written on its declaration. Not every binding's is:
+- A parameter, a typed local and a `foreach` variable spell their type.
+- A `match` binding takes its payload field's type, substituted for a generic union's instance (`registerBinding` at
+  the `match` arm, `kama.cemit.cpp`).
+- A `parallel_for` chunk is a `View`.
 
-- `--symbols --json` and `--search head --json` answer the field with its place, name and container only:
-  `{"line":16,"column":36,"kind":"field","name":"head","container":"Looker","exported":true}`. `count` gets the
-  same shape.
-- The method's parameter of the same type carries it: `{"name":"at",…,"type":"Ref","path":"Ref"}`.
-- `--type 16:36`, which is also the editor's hover, answers `field head`.
-
-None of these says that `head` is a `Ref`, that a backend writes it as `wire`, or that `count` is skipped. The compiler
-knows all three. `--complete` already spells a field's type. `FieldInfo` holds the marks (`serName`, `serId`,
-`serSkip`, `serDefault`, `serDeprecated`). The derive resolves the id (`serWireId`, `derivedChainFields`).
-
-The cause: `addDefSite` builds a `signature` for a callable and a type (`fillDeclSignature`), but a field's entry
-is made from its name's identifier, with no signature.
-
-**Who needs it.** Two kinds of tool:
-- A tool that classifies a type's fields by what they hold: which of a component's fields are handles, or which
-  hold a resource.
-- A tool that addresses a `@generate`d record by its keys, such as a build step that checks the records a loader
-  will read.
-
-Today both re-parse the source. That breaks on a declaration split over lines and on an import renamed with `as`.
-The query exists so that a tool asks the compiler instead (docs/agents.md). A parameter has answered its `type` and
-`path` since `0.9.897`; a field is the same question one declaration over.
-
-**Prior art** (from memory, not checked):
-- **Resolved addressing.** protobuf's `FieldDescriptorProto`, which protoc hands every plugin, carries the resolved
-  `name`, `number` and `json_name` (protoc fills the default `json_name`), and `options.deprecated`. .NET's
-  System.Text.Json exposes its contract model (`JsonTypeInfo.Properties`, each `JsonPropertyInfo.Name` after the
-  naming policy) so that a tool reads the names the serializer will write.
-- **Raw attributes.** Roslyn's `ISymbol.GetAttributes()` and Go's `reflect.StructTag` give the attributes as written,
-  and leave the defaults to the reader.
-- **Neither.** Rust's serde has no reflection: the derive alone knows the names, so tools trace it
-  (`serde_reflection`).
-
-**Decisions.**
-1. **A field's type: `type`, `path` and a `signature`, as a parameter's.** `type` is as written, and `path` is the
-   declaration it resolved to, by the same rules as a parameter's (a primitive and a type parameter keep their
-   spelling). The `signature` is `Ref head`, a parameter's spelling, so `--type` and the hover read
-   `field head: Ref head`. An enum payload field (`Circle(float32 r)`) is a field too and gets the same three.
-   *Recommended.*
-2. **Serialization marks: resolved, from the derive's own table.** A field that a `@generate`d serialization
-   addresses carries `wire`:
-   - a read field: `{"name":"wire","id":0,"default":false,"deprecated":false}`;
-   - a `@skip`ped one: `{"skip":true}`;
-   - a field no derive reads has no `wire` key.
-
-   The id is the one the backend writes: the declaration-index default counts `@skip`ped and `@deprecated` fields, and
-   a type that extends another numbers along its chain. A tool that recomputed that rule would drift silently, and
-   ids exist to prevent exactly that drift. Raw attributes as written (Roslyn, Go) would leave the reader to apply
-   the defaults. *Recommended: resolved, as protobuf's descriptors and .NET's contract model do.*
-3. **A parameter's and a local's hover: in this row, or a row of its own?** `--type` reads `param at` and `local l`,
-   with no type. rust-analyzer, gopls and clangd each show a local's type on hover. A parameter's type is written,
-   but a `match` binding's is inferred, so the complete answer reads the analysis's type, not a type node. That
-   widens this row past S. *Recommended: a row of its own, filed with this one, so the fields ship first.*
-
-No `schema` bump: each key is new, and a new field is added without one (docs/agents.md).
-
-**Done when:** `--symbols --json` and `--search --json` give both of the file's fields `type`, `path`, `signature`
-and their `wire`, and `--type 16:36` reads `field head: Ref head`. A check-query case holds the repro, RED on
-`0.9.1135`. docs/agents.md documents the keys.
+So the answer reads the type the analysis bound, not a type node. The fix gives each binding's def-site a `signature`
+(`Looker l`) at its `registerBinding` site, where that type is in hand, so `--type` reads `local l: Looker l` as a field
+reads `field head: Ref head`. Size `S?`: there are eight sites, unprobed.
 
 <a id="s10-wgpu-fetch"></a>
 

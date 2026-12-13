@@ -1601,6 +1601,26 @@ expect --project --symbols --json -- '"name":"Spin.make","container":"Spin","exp
 expect --project --symbols --json -- '"signature":"ctor fast()"'
 expect --project --type 5:68 -- "ctor Spin.make: default ctor make()"
 
+# KR-520 — a field answers its type as a parameter does (`type`, `path`, and a `signature` the hover reads), and where a
+# serialization derive reads it, `wire`: the name and id a backend writes, defaults applied, from the derive's own
+# table, or `skip`. Up to 0.9.1135 a field answered its place and name alone, and `--type` read `field head`.
+echo "check-query: a field's type and wire addressing"
+FIXTURE="$ROOT/tests/query/fields.kama"
+if [ ! -f "$FIXTURE" ]; then echo "check-query: missing $FIXTURE" >&2; exit 1; fi
+expect --symbols --json -- '"name":"head","container":"Looker","exported":true,"signature":"Ref head","type":"Ref","path":"Ref","wire":{"name":"wire","id":0,"default":false,"deprecated":false}}'
+expect --symbols --json -- '"name":"count","container":"Looker","exported":true,"signature":"int32 count","type":"int32","path":"int32","wire":{"skip":true}}'
+expect --symbols --json -- '"name":"nine","container":"Looker","exported":true,"signature":"int32 nine","type":"int32","path":"int32","wire":{"name":"nine","id":9,'
+expect --symbols --json -- '"name":"later","container":"Looker","exported":true,"signature":"int32 later","type":"int32","path":"int32","wire":{"name":"later","id":3,"default":true,"deprecated":false}}'
+expect --symbols --json -- '"wire":{"name":"old","id":4,"default":false,"deprecated":true}}'
+expect --symbols --json -- '"name":"refs","container":"Plain","exported":false,"signature":"DynamicArray<Ref> refs","type":"DynamicArray<Ref>","path":"std::collections::DynamicArray<Ref>"}'   # no derive, no wire
+expect --symbols --json -- '"name":"held","container":"Box","exported":true,"signature":"T held","type":"T","path":"T","wire":{"name":"held","id":0,'
+expect --symbols --json -- '"wire":{"name":"radius","id":1,'                                          # a leaf, along its chain
+expect --symbols --json -- '"name":"label","container":"Ring","exported":false,"signature":"string label","type":"string","path":"string","wire":{"name":"label","id":3,'
+expect --symbols --json -- '"name":"damage","container":"Shot.Hit","exported":true,"signature":"float32 damage","type":"float32","path":"float32"}'
+expect --search label --json -- '"kind":"field","name":"label","container":"Ring","exported":false,"signature":"string label"'
+expect --type 15:36 -- "field head: Ref head"
+expect --type 51:35 -- "field damage: float32 damage"
+
 # An argument naming nothing is one diagnostic, and an indexed one names the name. Counted for KR-103's reason.
 echo "check-query: an unresolved argument is one diagnostic"
 ua=$("$KAMA" query "$ROOT/tests/xfail/unresolved_argument_one_diagnostic.kama" --diagnostics 2>&1 || true)

@@ -165,6 +165,23 @@ $ kama query tests/query/modes.kama --type 4:8
 function hit: fn void hit(ref Shot written, const ref Shot read, Shot copied)
 ```
 
+A field answers the way a parameter does. `--type` reads `field head: Ref head`, and `--symbols --json` and
+`--search --json` give its `signature`, `type` and `path`; an enum case's payload field (`Hit(float32 damage)`) does
+too. A field that a `@generate`d serialization reads also carries `wire`, which is how a backend addresses it, read
+off the derive itself so that the defaults come applied:
+- `name` is the property's own unless `@field(name:)` renames it.
+- `id` is the field's declaration index unless `@field(id:)` sets it. The index counts `@skip`ped and `@deprecated`
+  fields, and on a type that extends another it runs along the chain from the root.
+- `default` and `deprecated` are the `@field(default)` and `@deprecated` marks.
+
+A `@skip`ped field reads `"wire":{"skip":true}`, and a field that no serialization derive reads has no `wire`:
+
+```console
+$ kama query tests/query/fields.kama --search head --json
+… "kind":"field","name":"head","container":"Looker","exported":true,"signature":"Ref head","type":"Ref","path":"Ref",
+  "wire":{"name":"wire","id":0,"default":false,"deprecated":false}}]}
+```
+
 `--refs` lists the symbol's own uses. On a contract member that is the declaration and every call that reaches
 it through the contract — through a fat pointer or a generic's bound — and not the members implementing it, which
 `--impl` lists (it answers for a contract too: the types implementing it, an enum or a `type adapter` block
@@ -246,7 +263,7 @@ keys `@probe/lib` as `plib` reads `"app2":{"@probe/lib":"plib","app2":"app2","st
 imported there: a dependency's dependency is not the program's. A diagnostic names a type by its identity too.
 
 A new field is added without bumping `schema`. `exported`, `path` and `returnsPath` arrived that way in `0.9.897`,
-a `--search` result's `package` and `module` in `0.9.1032`, and `imports` in `0.9.1109`. A field whose meaning changes bumps it. `schema` 2
+a `--search` result's `package` and `module` in `0.9.1032`, `imports` in `0.9.1109`, and a field's `signature`, `type`, `path` and `wire` in `0.9.1136`. A field whose meaning changes bumps it. `schema` 2
 (`0.9.1086`) is that kind of change: a generic's `kind` became what it is, so `generic-type` and `generic-fn` are
 retired, and a `view` and an adapter block stopped reading as `value` and `class`. The same version added
 `typeParams`, `comptimeParams`, `implements` and a type's `signature`. `schema` 3 (`0.9.1101`) changed a parameter's

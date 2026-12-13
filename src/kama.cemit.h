@@ -1426,6 +1426,7 @@ private:
     };
     const PosEntry* posAt(const CompilationUnit* unit, int line, int col) const;  // smallest span at cursor
     void fillDeclSignature(ASTNode* node, DefSite& d);   // a declaration's head as written (DefSite::signature)
+    void fillFieldSignature(DefSite& d, const SharedIdentifier& type, const std::string& name);   // KR-520: `Ref head`
     void addDefSite(const std::string& key, SymKind kind, const CompilationUnit* unit,
                     ASTNode* declNode, const SharedIdentifier& nameId,
                     const std::string& display, const std::string& container,

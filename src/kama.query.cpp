@@ -625,6 +625,20 @@ void CEmitter::fillDeclSignature(ASTNode* node, DefSite& d)
     d.signature = head + name + "(" + list + ")" + tail;
 }
 
+// KR-520 — a field's type, as a parameter's: `type` as written, `path` resolved where the field was declared, and the
+// signature `Ref head`, so `--type` and the hover read `field head: Ref head`. Until 0.9.1136 a field answered its
+// place and name alone, and a tool asking what a type's fields hold re-parsed the source.
+void CEmitter::fillFieldSignature(DefSite& d, const SharedIdentifier& type, const std::string& name)
+{
+    if (!type) return;
+    NsCtx savedNs = _nsCtx;
+    if (d.unit) { auto uc = _unitCtx.find(d.unit); if (uc != _unitCtx.end()) _nsCtx = uc->second; }
+    struct Restore { NsCtx& ns; NsCtx saved; ~Restore() { ns = saved; } } restore{ _nsCtx, savedNs };
+    d.type      = kamaTypeText(type);
+    d.path      = typePathText(type);
+    d.signature = d.type + " " + name;
+}
+
 void CEmitter::addDefSite(const std::string& key, SymKind kind, const CompilationUnit* unit,
                           ASTNode* declNode, const SharedIdentifier& nameId,
                           const std::string& display, const std::string& container,
@@ -766,11 +780,32 @@ void CEmitter::buildDefSites()
         }
         // Fields (M3.4). Only the DECLARING type gets an entry: a generic INSTANCE shares the template's
         // field nodes, and instances are skipped by the caller, so a field can never be keyed twice.
+        // KR-520: each carries its type, and where a serialization derive reads it, its wire addressing, taken from
+        // the derive's own table. A type that extends another is its root's derives' (checkDerivedLeafFields).
+        const ClassInfo* root = &ci;
+        while (root->base) root = root->base;
+        const std::vector<DerivedField> wire = root->genSerialize || root->genDeserialize ? derivedChainFields(ci)
+                                                                                          : std::vector<DerivedField>();
         for (auto& fi : ci.fields) {
             if (!fi.nameId) continue;   // synthesized (variant payload of an instantiated template, etc.)
-            addDefSite(fieldKey(key, fi.name), SymKind::Field, unit, fi.nameId.get(), fi.nameId, fi.name,
-                       bare, bfile);
-            setExported(fieldKey(key, fi.name), ownerExported, fi.visibility);
+            const std::string fk = fieldKey(key, fi.name);
+            addDefSite(fk, SymKind::Field, unit, fi.nameId.get(), fi.nameId, fi.name, bare, bfile);
+            setExported(fk, ownerExported, fi.visibility);
+            auto ds = _defSites.find(fk);
+            if (ds == _defSites.end()) continue;
+            fillFieldSignature(ds->second, fi.type, fi.name);
+            for (const DerivedField& df : wire) {
+                if (df.f != &fi) continue;
+                FieldWire& w = ds->second.wire;
+                w.present = true;
+                w.skip    = fi.serSkip;
+                if (w.skip) break;   // on no backend: it has no name or id to address
+                w.name       = fi.serName.empty() ? fi.name : fi.serName;
+                w.id         = df.id;
+                w.isDefault  = fi.serDefault;
+                w.deprecated = fi.serDeprecated;
+                break;
+            }
         }
         for (auto& ckv : ci.ctors) {
             CtorInfo& ctor = ckv.second;
@@ -872,6 +907,8 @@ void CEmitter::buildDefSites()
                            p->identifier.get(), p->identifier, *p->identifier->value,
                            bare + "." + *m->identifier->value, bfile);
                 setExported(fieldKey(mkey, *p->identifier->value), _exported.count(kv.first) > 0, Visibility::Public);
+                auto ds = _defSites.find(fieldKey(mkey, *p->identifier->value));
+                if (ds != _defSites.end()) fillFieldSignature(ds->second, p->type, *p->identifier->value);   // KR-520
             }
         }
     }
@@ -2222,7 +2259,8 @@ std::vector<SymbolInfo> CEmitter::documentSymbols(const std::string& uri) const
         const DefSite& d = kv.second;
         if (d.unit != unit) continue;
         out.push_back(SymbolInfo{ d.display, d.kind, d.range, d.selectionRange, d.container, uri, d.signature, d.params,
-                                  d.returns, d.returnsPath, d.exported, d.typeParams, d.comptimeParams, d.implements });
+                                  d.returns, d.returnsPath, d.exported, d.typeParams, d.comptimeParams, d.implements,
+                                  d.type, d.path, d.wire });
     }
     std::sort(out.begin(), out.end(), [](const SymbolInfo& a, const SymbolInfo& b) {
         if (a.range.line != b.range.line) return a.range.line < b.range.line;
@@ -2316,7 +2354,7 @@ std::vector<SymbolInfo> CEmitter::workspaceSymbols(const std::string& query) con
         }
         out.push_back(SymbolInfo{ d.display, d.kind, d.range, d.selectionRange, d.container, *d.unit->name, d.signature,
                                   d.params, d.returns, d.returnsPath, d.exported, d.typeParams, d.comptimeParams,
-                                  d.implements });
+                                  d.implements, d.type, d.path, d.wire });
     }
     std::sort(out.begin(), out.end(), [](const SymbolInfo& a, const SymbolInfo& b) {
         if (a.uri != b.uri) return a.uri < b.uri;

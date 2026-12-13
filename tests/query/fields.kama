@@ -1,0 +1,58 @@
+// KR-520 — a field answers its type as a parameter does, and how a serialization derive addresses it: the name and id a
+// backend writes, defaults applied, or `skip`. tools/check-query.sh asserts on this file's positions.
+import { core::println, std::collections::DynamicArray };
+
+export { Ref, Looker, Plain, Box, Shape, Round, Ring, Shot };
+
+@generate(Serializable, Deserializable)
+type value Ref {
+    @field public uint32 slot = 0;
+    public default ctor none() { }
+}
+
+@generate(Serializable, Deserializable)
+type value Looker {
+    @field(name: "wire") public Ref head;
+    @skip public int32 count = 0;
+    @field(id: 9) public int32 nine = 0;
+    @field(default) public int32 later = 3;
+    @deprecated @field public int32 old = 0;
+    public default ctor make() { }
+    public fn void aim(Ref at) { this.head = at; }
+}
+
+type resource Plain {
+    DynamicArray<Ref> refs = DynamicArray.empty();
+    public default ctor make() { }
+}
+
+@generate(Serializable, Deserializable)
+type value Box<T> {
+    @field public T held;
+}
+
+// A leaf is its root's derives', numbered along the chain: `side` 0, `r` 1, `cache` 2 (skipped), `label` 3.
+@generate(Serializable)
+type virtual(maxDepth: 2) resource Shape {
+    @field int32 side;
+    public ctor make(int32 side) { this.side = side; }
+    protected virtual fn int32 extra() { return this.side; }
+}
+type virtual(maxDepth: 1) resource Round extends Shape {
+    @field(name: "radius") int32 r;
+    @skip int32 cache;
+    public ctor make(int32 r) { this.base = Shape.make(side: 1); this.r = r; this.cache = 0; }
+}
+type final resource Ring extends Round {
+    @field string label;
+    public ctor make(int32 r) { this.base = Round.make(r: r); this.label = "gold"; }
+}
+
+type enum Shot { Miss, Hit(float32 damage) }
+
+fn uint8 main() {
+    Looker l = Looker.make();
+    l.aim(at: Ref.none());
+    println(s: "built");
+    return 0;
+}

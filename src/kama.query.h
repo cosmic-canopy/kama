@@ -57,6 +57,11 @@ struct ComptimeParamInfo { std::string name, type; };
 struct ConformanceCond { std::string type; std::vector<std::string> bounds; };
 // One contract a type satisfies, and when: `when` is empty for a conformance every instance has.
 struct Conformance { std::string path; std::vector<ConformanceCond> when; };
+// KR-520 — how a `@generate`d serialization addresses a field, read from the derive's own table (derivedChainFields), so
+// a tool gets what a backend writes with the defaults applied: the name the property's unless `@field(name:)`, the id
+// the declaration index counting `@skip`ped and `@deprecated` fields, along a leaf's chain. Absent (`present` false) on
+// a field no serialization derive reads; a `@skip`ped one carries `skip` alone.
+struct FieldWire { bool present = false, skip = false, isDefault = false, deprecated = false; std::string name; unsigned id = 0; };
 
 // A declaration's location + identity. Keyed in `_defSites` by its RESOLVED mangled name (exactly what
 // resolveUserName / resolveFunc return), so a cursor on a reference resolves to it in one map lookup.
@@ -93,6 +98,10 @@ struct DefSite {
     std::vector<TypeParamInfo>     typeParams;      // KR-482: a generic's; empty for anything else
     std::vector<ComptimeParamInfo> comptimeParams;
     std::vector<Conformance>       implements;      // KR-482: a type's, an enum's or an adapter block's
+    // KR-520 — a field's type, as a parameter's: `type` as written, `path` the declaration it resolved to. Its
+    // `signature` is `Ref head`. Empty for anything but a field.
+    std::string                    type, path;
+    FieldWire                      wire;
 };
 
 // One indexed source position: a declaration NAME, a signature TYPE reference, or (M3) a BODY use-site.
@@ -127,7 +136,8 @@ struct SymbolInfo { std::string name; SymKind kind; SrcRange range, selectionRan
                     std::string signature; std::vector<SignatureParam> params; std::string returns;
                     std::string returnsPath; bool exported = false;
                     std::vector<TypeParamInfo> typeParams; std::vector<ComptimeParamInfo> comptimeParams;
-                    std::vector<Conformance> implements; };   // as DefSite's
+                    std::vector<Conformance> implements;
+                    std::string type, path; FieldWire wire; };   // as DefSite's
 
 // ---- completion + signature help (M4) --------------------------------------------------------------------
 //

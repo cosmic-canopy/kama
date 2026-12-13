@@ -12274,6 +12274,23 @@ Json jsonSymbol(const SymbolInfo& s, bool withUri)
     // the tool asking. `type` is the spelling; `path` the declaration it resolved to (`std::time::Duration`), so a tool
     // need not repeat module resolution to tell a program's own `Duration` from std's (KR-360).
     if (!s.signature.empty()) j.set("signature", s.signature);
+    // KR-520: a field's type, as a parameter's, and how a serialization derive addresses it — the name and id a backend
+    // writes, defaults applied, or `skip` — so a tool reads both off the compiler rather than re-parsing the declaration.
+    if (!s.type.empty()) {
+        j.set("type", s.type);
+        if (!s.path.empty()) j.set("path", s.path);
+    }
+    if (s.wire.present) {
+        Json w = Json::object();
+        if (s.wire.skip) w.set("skip", true);
+        else {
+            w.set("name", s.wire.name);
+            w.set("id", (double)s.wire.id);
+            w.set("default", s.wire.isDefault);
+            w.set("deprecated", s.wire.deprecated);
+        }
+        j.set("wire", w);
+    }
     // KR-482: a generic's parameters, and what a type satisfies, so a tool can check a type against a contract
     // without re-implementing kama's conformance rules. Each type spelled as `path` is.
     if (!s.typeParams.empty()) {
