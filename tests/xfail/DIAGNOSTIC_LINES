@@ -1277,7 +1277,7 @@ noheap_on_static	noheap_on_static.kama:4:0
 noheap_optional_dtor	noheap_optional_dtor.kama:7:0
 noheap_owned_drop	noheap_owned_drop.kama:6:0
 noheap_parallel_for_stack	noheap_parallel_for_stack.kama:6:4
-noheap_pool_resolve	app.kama:67:0
+noheap_pool_resolve	app.kama:68:0
 noheap_spawn	noheap_spawn.kama:14:0
 noheap_spawn_fiber	noheap_spawn_fiber.kama:5:33
 noheap_spawn_job_stack	noheap_spawn_job_stack.kama:4:46

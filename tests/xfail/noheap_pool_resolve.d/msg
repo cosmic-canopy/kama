@@ -1,1 +1,1 @@
-reaches `getaddrinfo`, which allocates outside kama's control
+reaches `GetAddrInfoExW` and `getaddrinfo`, which allocate outside kama's control

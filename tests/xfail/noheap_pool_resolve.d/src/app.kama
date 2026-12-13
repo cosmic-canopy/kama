@@ -1,11 +1,12 @@
 // The other half of KR-74, and the direction that was WRONG rather than merely strict: a declared pool does
-// NOT excuse a foreign heap. `resolve` reaches `kama_resolve_host`, whose C calls `getaddrinfo` — memory the
-// resolver owns and `freeaddrinfo` releases. The funnel never hands it out, so no pool can serve it.
+// NOT excuse a foreign heap. `resolve` reaches `kama_resolve_host`, whose C calls `getaddrinfo` (`GetAddrInfoExW` on
+// Windows) — memory the resolver owns and releases. The funnel never hands it out, so no pool can serve it.
 //
 // ⚠️ This program BUILT before KR-74, under a pool and under `--no-heap` both: `kama_resolve_host` simply
 // carried no `@heap` mark, and nothing checked that it should. It is the wrong-accept the row exists to fix,
-// which is why the message must name `getaddrinfo` and the header body it sits in — a verdict whose reason
-// cannot be checked is the thing that let this through for months.
+// which is why the message must name both calls and the header body they sit in — a verdict whose reason
+// cannot be checked is the thing that let this through for months. Both: the scan reads every `#if` arm, and a
+// message naming only the first named the Windows call to a Linux build (0.9.1143–0.9.1145).
 //
 // The builds-fine siblings are tests/noheap_pool_fmt.d and tests/noheap_pool_args.d.
 import { std::concurrent::Atomic, std::net::resolve, std::net::SocketAddr, std::io::IoError,

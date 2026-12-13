@@ -42472,6 +42472,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
         struct Ref { std::string name; int line; bool call; std::string via = std::string(); };
         std::vector<Ref> refs;
         std::set<std::string> declared;
+        std::vector<std::string> foreign;   // the foreign allocators this body's own fact names, in order (below)
         // A parameter is an identifier followed by `,` `)` or `[` in the header's parameter list.
         for (size_t i = 0; i < b.params.size(); ) {
             if (!identStart(b.params[i])) { ++i; continue; }
@@ -42552,9 +42553,23 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             // A FOREIGN allocator — the second derived leaf, and a fact ALWAYS, pool or not: this is memory the
             // funnel did not hand out, so a declared pool neither served it nor can excuse it. Reached in
             // kama's own headers (`kama_resolve_host` -> `getaddrinfo`) or in a user's C on the include path.
-            if (!member && next == '(' && !_allocSites.count(b.name) && foreignAllocators().count(id))
-                _allocSites[b.name] = AllocSite{
-                    "reaches `" + id + "`, which allocates outside kama's control", line, file };
+            //
+            // The scan reads every `#if` arm as one body, so a body whose arms call DIFFERENT ones names each, in
+            // the order they appear. Naming only the first told a Linux build that `kama_resolve_host` reached
+            // `GetAddrInfoExW`, the Windows arm's call, once that arm came first (0.9.1143–0.9.1145).
+            if (!member && next == '(' && foreignAllocators().count(id)) {
+                if (!_allocSites.count(b.name)) {
+                    foreign.assign(1, id);
+                    _allocSites[b.name] = AllocSite{
+                        "reaches `" + id + "`, which allocates outside kama's control", line, file };
+                } else if (!foreign.empty() && std::find(foreign.begin(), foreign.end(), id) == foreign.end()) {
+                    foreign.push_back(id);
+                    std::string names;
+                    for (size_t k = 0; k < foreign.size(); ++k)
+                        names += std::string(k == 0 ? "`" : k + 1 == foreign.size() ? " and `" : ", `") + foreign[k] + "`";
+                    _allocSites[b.name].what = "reaches " + names + ", which allocate outside kama's control";
+                }
+            }
             // A call to C a USER marked `@heap` — FFI into C the compiler cannot read. The runtime's own
             // symbols are derived above, not marked, and `@heap` on one of them is refused (see checkAttrs).
             else if (!member && next == '(' && _heapSymbols.count(id) && !_allocSites.count(b.name))
