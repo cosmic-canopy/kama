@@ -369,10 +369,126 @@ absent from std's source.
 #### A DNS lookup a loop can poll, with a deadline (KR-202)
 
 `resolve` is `getaddrinfo`, and its own comment says it "BLOCKS, possibly for seconds, and cannot be given a
-timeout … Resolve on another isolate". A client inside a server's loop needs a lookup it polls like any socket.
-libuv and tokio run `getaddrinfo` on a worker thread; Go has its own resolver; Rust's std blocks. Recommended: the
-worker form, completing through the `Poller`'s waker (`0.9.719`, SPEC *Readiness*), with a deadline after which the caller stops waiting (the worker
-finishes and its answer is dropped). No DNS exists in a browser, so the request is native-only.
+timeout … Resolve on another isolate". A client inside a server's loop needs a lookup that does not stall the loop,
+and a bound on how long it may take. The report predates fibers. Since then kama's answer to waiting on many things
+is a fiber, and a fiber's lookup is where it stalls today (below).
+
+**Briefed 2026-12-13 (the Windows box), on `0.9.1137`. D1–D8 await rulings.**
+
+**Measured** (Windows 11 here, scratch probes; the lookups were uncached names under `example.com` that answer
+NXDOMAIN, 22–28 ms alone):
+- **On a fiber, a lookup holds its isolate.** Ten fibers each looked up a name and finished one after another, in 207
+  to 221 ms over two runs. A fiber napping 1 ms beside them ticked twice, with a 207–221 ms gap. SPEC promises no park
+  for a lookup, so this is the row's own missing half rather than a defect. Only `docs/design/fibers.md` says DNS
+  goes to the offload pool "with KR-202".
+- **Windows' own lookup is asynchronous and cancellable.** `GetAddrInfoExW` with an `OVERLAPPED` holding an event
+  (Windows 8 and later) answered `WSA_IO_PENDING` for every name, `localhost` included. Only a numeric host came back
+  at once. The event fired on completion: 0.4–0.7 ms for a cached name, 6 ms for `localhost`, 23–29 ms for an
+  NXDOMAIN.
+  - `GetAddrInfoExCancel` returned in 0.008 ms, and the lookup completed `WSA_E_CANCELLED` 0.05 ms after its start,
+    with no result to free.
+  - The call's `timeout` argument works: 1 ms on an uncached name completed `WSAETIMEDOUT`.
+  - mingw's `ws2_32` exports `GetAddrInfoExCancel` and `GetAddrInfoExOverlappedResult`, and its headers declare
+    neither. `kama_os.h` already declares such calls itself (~742).
+- **Windows' lookup is not free of threads.** The process went from 3 threads to 6 after the first lookups. With 64
+  lookups in flight it reached 71, all 64 were done in 173–199 ms, and it stayed at 71 afterwards. `ws2_32` runs each
+  pending lookup on a thread of the OS's pool. So the prediction of "no pool" (`s6-windows-io`) holds only for kama's
+  own threads.
+- **On wasm under node, `resolve("example.com")` succeeds with `172.29.1.0`.** That is an address emscripten makes up
+  for its socket proxy, which maps it back to the name at connect (SPEC: "sockets need a host proxy"). It answers at
+  once, and no lookup leaves the process.
+
+**What others do** (from source, 2026-12-13, except where marked):
+
+| | the lookup | a deadline | the late answer |
+|---|---|---|---|
+| C (glibc) | `getaddrinfo` blocks. `getaddrinfo_a` runs it on glibc's own threads and notifies by a signal or a thread; it exists in glibc only (not musl, bionic or Apple) | `gai_suspend`'s timeout | `gai_cancel` stops only a request not yet started |
+| Rust std | `getaddrinfo`, blocking | none | — |
+| tokio | `getaddrinfo` on `spawn_blocking`'s pool | `timeout(…)` drops the future | the thread finishes; the answer is dropped |
+| Go | its own DNS client over the netpoller on Linux, unless `nsswitch.conf` names a source it cannot follow, which sends it to the C library; the system's on macOS (`goosPrefersCgo`: "Darwin pops up annoying dialog boxes") and on Windows, where it calls `GetAddrInfoW` from a goroutine, at most 500 at once (`concurrentThreadsLimit`) | `context`; `Dialer.Timeout` bounds the lookup and the connects | "we just let it finish" (`lookup_windows.go`) |
+| .NET | Windows: `GetAddrInfoExW` with an `OVERLAPPED`. Unix: plain `getaddrinfo` (`SupportsGetAddrInfoAsync = false`), off the caller's thread | `CancellationToken` | Windows: `GetAddrInfoExCancel` |
+| libuv, Node | `getaddrinfo` on libuv's 4-thread pool (`dns.lookup`); c-ares for `dns.resolve*` | none in libuv | — |
+| curl | a thread per lookup (its threaded resolver), or c-ares | the transfer's timeout | the thread is left to finish |
+| Zig | `getaddrinfo` with libc; without it on Linux, its own `resolv.conf` reader; blocking (*from memory*) | none | — |
+| Java | `InetAddress`, blocking; a resolver SPI since 18 (*from memory*) | none | — |
+
+**D1 — the mechanism. Recommended: Windows' own asynchronous lookup there, and the system resolver on a worker
+thread on POSIX.**
+- **Windows:** `GetAddrInfoExW` with an event, cancelled by `GetAddrInfoExCancel`. This is .NET's shape, and it is
+  measured above.
+- **POSIX:** `getaddrinfo` on a worker thread, as tokio, libuv and Go off Linux do.
+- **Not kama's own DNS client** (Go on Linux, Zig without libc, c-ares, hickory). The C library is where the rest of
+  name lookup lives: `nsswitch` modules (mDNS `.local`, LDAP, sssd), macOS's scoped and VPN resolvers, and
+  systemd-resolved's per-link servers. A second resolver disagrees with it. Go itself goes back to the C library where
+  `nsswitch` names what it cannot follow, and on macOS by default.
+- **Not `getaddrinfo_a`.** It is glibc's alone, and it runs threads of its own anyway.
+- **Apple's `DNSServiceGetAddrInfo`** hands back a descriptor that kqueue can wait on. It is a later native arm, the
+  Mac's to probe. The worker serves Apple until then.
+
+**D2 — when a lookup leaves its thread. Recommended:**
+- **On a fiber: always, with or without a deadline.** It parks, and its isolate's other fibers run meanwhile.
+- **On a thread with a deadline:** it leaves, so that the thread can stop waiting.
+- **On a thread with no deadline: it stays inline, as today.** This is KR-3's decision 15: nothing else could run, so
+  a hop would buy nothing.
+- **A numeric host never leaves.** `parseIp` answers it, as today.
+
+**D3 — the spelling. Recommended: `resolveWith(host:, port:, options: ResolveOptions)`**, with
+`ResolveOptions.deadline`, an `Optional<Instant>`.
+- This is the shape of `connectWith` with `ConnectOptions`, and of `bindWith` with `ListenOptions`. kama has no
+  optional parameters, so a deadline on `resolve` itself would change every caller.
+- Once the deadline passes the lookup is `Err(TimedOut)`, and at once if it has already passed: the socket rule
+  (SPEC *Deadlines*).
+- An absolute `Instant`, not a `Duration`, so that one deadline bounds an exchange of several calls.
+- No `resolveOneWith`: take the first entry of the list.
+
+**D4 — connecting to a name with a deadline. Recommended: `TcpStream.connectHostWith(host:, port:, options:
+ConnectOptions)`.**
+- One deadline bounds the lookup and every connect, as Go's `Dialer.Timeout` does. Today `connectHost` cannot be
+  bounded at all.
+- Each connect gets Go's partial deadline: the time left, split evenly among the addresses left, but no less than 2 s
+  unless less than that remains. So one address that never answers cannot spend the time a later one needs.
+
+**D5 — the late answer. Recommended: the caller leaves at the deadline, and the answer is dropped.**
+- **Windows** cancels, and waits for the cancel's completion before returning (0.05 ms, measured), because the
+  `OVERLAPPED` and the result's address live in the waiter's frame. This is KR-296's rule for a parked operation.
+- **On POSIX** the worker finishes `getaddrinfo`, which nothing can stop, and frees the answer. Until it returns it
+  holds its worker. Under the default `resolv.conf` (5 s timeout, 2 attempts) that can be 10 s or more for each server.
+
+**D6 — POSIX's workers. Recommended: the offload pool's core, built here.** KR-3's decision 15 designs that pool: it
+grows on demand to a cap (512 on 64-bit), and idle threads exit. It is KR-3 step 7's, the Mac's, and it is not built.
+- KR-202 would build the pool's core in the runtime, with no language surface. `spawn offload` and the file calls stay
+  step 7's, on the same core, so the two never each grow a pool.
+- The alternative is that POSIX waits for step 7, and Windows is built alone first. Either way Windows needs no pool
+  of kama's.
+- **Not a thread per lookup** (curl's): a thousand fibers resolving at once would be a thousand threads, which is what
+  decision 15 exists to stop.
+- **Sacrifice, stated:** on Windows each lookup in flight is a thread inside `ws2_32` (measured), which kama does not
+  cap. Go caps its own at 500. A cap here waits for a program that meets it.
+
+**D7 — "a loop can poll". Recommended: no pollable lookup object.**
+- A fiber is kama's way to wait on many things, and with D2 its lookup parks.
+- A program that drives its own `Poller` without fibers spawns an isolate for the lookup, which ends the loop's wait
+  through `Poller.waker(token:)`.
+- A `Lookup` with readiness would be a second way to do the same thing.
+- The row would be renamed to *A DNS lookup that parks a fiber, with a deadline*.
+
+**D8 — wasm. Recommended: unchanged.**
+- Emscripten's answer is local and immediate (its proxy's stand-in address, measured), so there `resolveWith` is
+  `resolve` with the deadline checked once at the start.
+- Fibers have no wasm switch yet, so no park arises there.
+- SPEC gains a sentence saying the address stands in for the name.
+
+**Build order, once ruled.** Each step bumps VERSION.
+1. **The Windows arm, on this box.**
+   - `kama_resolve_*` over `GetAddrInfoExW`, with the two calls mingw does not declare.
+   - On a fiber, the lookup parks in `kama__handle_park(event, by)`. A thread waits on the event, with the time left.
+   - `resolveWith` and `ResolveOptions`, then `connectHostWith`.
+2. **The POSIX arm,** on D6's core, proven in WSL and on CI's Linux and macOS legs. A worker wakes a fiber through
+   `kama_sched_wake`, which is safe from any thread, and wakes a thread through `kama_wait`. A request record whose
+   state the waiter and the worker settle with one compare-and-swap decides who frees the answer.
+3. **The proof wants a lookup that is slow on purpose.** No fixture may depend on a network, and `localhost` answers
+   at once from the hosts file. Go uses a test hook (`testHookLookupIP`). How kama's harness makes one is the first
+   question of step 1. Measure that, then decide; nothing here is ruled by it.
 
 <a id="s1-freebsd-balance"></a>
 
