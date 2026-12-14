@@ -1762,6 +1762,19 @@ which judges what a value's type definitely reaches and so leaves a contract val
   converts only into a `const` contract value. Since that `const` is then visible to callers, it is compared on a
   contract-typed parameter across implementations, as `const ref` is. The brief counts the std and corpus signatures it
   names: many take a contract value they only read and never said `const`.
+- **Where it lands** (read on `0.9.1157`):
+  - **An argument.** The copy rule's argument check, in the named-argument matcher (`checkConstCopy` in
+    `emitReorderedCall`'s loop), skips a contract parameter (`isInterface(p.className)`, `_genericContracts`), since a
+    contract argument borrows. This rule sits beside it: an argument `constDerived` holds for, passed to a contract
+    parameter that is not `const`, is refused.
+  - **A local.** The initializer site (`noteInits`) judges a copy by what its type definitely reaches, which a contract
+    value passes. A contract local made from a `const`-derived value is this rule's, accepted only as `const`.
+  - **Conformance.** `reportSigMismatch` compares each parameter's `ref`, `out` and `const ref`, and not a by-value
+    parameter's `const`: SPEC calls that the callee's own copy, invisible to callers. For a contract value, which is a
+    borrow, the `const` is the caller's business and is compared.
+  - **The count, first.** The copy rule's method: print the rule's hits instead of refusing (an environment switch,
+    never committed), run `kama check` over every `tests/*.kama`, `tests/trap/*.kama`, `tests/*.d`, each `examples/`
+    and `bench/` project or directory, and every `lib/` and `prelude/` file, then dedupe by file and line.
 
 <a id="s2-const-handle-kept"></a>
 
@@ -10159,6 +10172,10 @@ installs by default (160.0-1, revision 9181), and no Chromium is installed, so i
   `~/snap/firefox/common/`.
 - **Prior art, not run here.** geckodriver has a `--profile-root` option for the Firefox snap, so the profile can sit
   where the snap can read it.
+- **Where it lands** (read on `0.9.1157`). The driver makes the run's directory, `tempDir() + "/kama-run-<pid>"`
+  (`src/kama.driver.cpp`, `tempDir()` near line 151), and the runner puts the profile in it as `<run dir>/profile`
+  (`src/webrun/runner.mjs`), so moving the directory moves the profile. `findBrowser` picks the browser; on this box
+  it picks `/usr/bin/firefox`, a shell script that runs `/snap/bin/firefox`, so a snap shows only by following it.
 - **For the fix.** When the Firefox kama picks is a snap, keep the run's directory where the snap can read it. A snap
   reads its own `~/snap/<name>/common`, and does not read a hidden directory in `$HOME`, so `~/.cache` will not do.
   Then the failing three run here, and on every Ubuntu desktop.
