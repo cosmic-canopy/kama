@@ -3068,6 +3068,19 @@ replaces each ill-formed sequence with U+FFFD, one per **maximal subpart** (Unic
 `from_utf8_lossy`): `ED A0 80` is three, a four-byte sequence cut short is one. It is named apart on purpose,
 because substituting corrupts data; `decode` stays strict. <!-- test: utf8_decode_lossy -->
 
+**Bytes already owned become a `string` without a copy.** `adopt(bytes:) -> Result<string, Utf8BytesError>` takes a
+`DynamicArray<uint8>` (`give`), checks it as `decode` does, and the string takes the array's block as its own (Rust's
+`String::from_utf8`). Bytes that are not text come back inside the error unchanged: `intoBytes()` moves them out,
+`error()` is the `Utf8Error` with its offset, and `message()` says it, so a caller that falls back to `decodeLossy` or
+reports the offset loses nothing. <!-- test: utf8_adopt --> A heap string keeps a NUL after its bytes inside its block, so an array with no
+spare byte grows by one first (`reserve`, which grows in place when the allocator can and copies when it cannot); one
+made with `withCapacity(n + 1)` for `n` bytes is never copied. Only an array of the default allocator converts, <!-- xfail: utf8_adopt_wiping -->
+because the string frees its block through that allocator: a `Wiping` buffer would lose its wipe. `adoptUnchecked(bytes:)
+-> string` skips the check, for bytes the caller made as text itself: a debug build checks them all the same and <!-- test: utf8_adopt_unchecked_invalid -->
+traps, and a release build does not scan. An ill-formed string reads wrong characters, never past its end. It is the
+one way std makes a string of a buffer: `StringWriter.finish` and `decodeLossy` end in it. An owned lossy decode is not
+offered, since it saves a copy only for bytes that were already valid, which `adopt` covers.
+
 **Names (`std::net`).** `resolve(host:, port:) -> Result<DynamicArray<SocketAddr>, IoError>` asks the
 system resolver for **every** address a name has, IPv4 and IPv6, in the resolver's own (RFC 6724) order and
 unfiltered (on macOS `localhost` is `::1` first); `resolveOne` is the first of them. `TcpStream.connectHost(host:,

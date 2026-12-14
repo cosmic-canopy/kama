@@ -773,6 +773,11 @@ whether `removeDirAll` and `extractInto` move onto it, which would close their w
 
 **Ruled 2026-12-14 (user): D1–D7 as recommended.** Filed 2026-10-30. Briefed 2026-12-14 (Windows box).
 
+**Shipped 0.9.1160: D1–D5, and D7's verdict** (SPEC, *Bytes already owned become a `string` without a copy*):
+`utf8::adopt`, `Utf8BytesError`, `utf8::adoptUnchecked`, which `StringWriter.finish` and `decodeLossy` now end in. **D6
+remains**, and it is the one part that is not library code: `intoBytes` is a member of the primitive `string`, so it
+is a compiler intrinsic, consuming (`give fn`), whose result is a `std::collections` instance the emitter has to build.
+
 **The gap.** Every way from bytes to a `string` copies them: `utf8::decode` validates, then copies, and
 `kama_string_from_raw` copies. So a program that already holds UTF-8 in a `DynamicArray<uint8>` pays a copy, and one
 that knows its bytes are valid pays the validation too. std has had the mechanism inside it since `0.9.779`: a

@@ -1,0 +1,11 @@
+// Only an array of the default allocator becomes a `string` (KR-273): the string frees its block through that one, so
+// a `Wiping` buffer would be freed without its wipe, and an arena's into the wrong allocator. `adopt` takes
+// `DynamicArray<uint8>`, and the type says so.
+import { std::collections::DynamicArray, std::memory::Wiping, std::encoding::utf8::adopt,
+         std::encoding::utf8::Utf8BytesError };
+fn uint8 main() {
+    DynamicArray<uint8, Wiping> secret = DynamicArray.withAllocator(allocator: Wiping.make());
+    secret.add(item: 107ui8);
+    Result<string, Utf8BytesError> r = adopt(bytes: give secret);
+    return 0;
+}

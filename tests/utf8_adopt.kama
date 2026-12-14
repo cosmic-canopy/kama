@@ -1,0 +1,54 @@
+// std::encoding::utf8 — a `string` from owned bytes, moved rather than copied (KR-273). `adopt` checks the bytes and
+// takes the array's block as the string's own: an array with room for the NUL a heap string keeps is never copied, so
+// the string's bytes sit at the address the array's did. Bytes that are not UTF-8 come back in the error, untouched,
+// with where they stop being text. `adoptUnchecked` skips the check for bytes made as text.
+import { std::collections::DynamicArray, std::encoding::utf8::adopt, std::encoding::utf8::adoptUnchecked,
+         std::encoding::utf8::Utf8Error, std::encoding::utf8::Utf8BytesError };
+
+fn DynamicArray<uint8> bytesOf(string text, isize spare) {
+    DynamicArray<uint8> b = DynamicArray.withCapacity(capacity: text.length() + spare);
+    isize i = 0;
+    while (i < text.length()) { b.add(item: text[i]); i = i + 1; }
+    return b;
+}
+
+unsafe fn uint8 run() {
+    // Room for the NUL: the block moves, and the string reads it where the array held it.
+    DynamicArray<uint8> roomy = bytesOf(text: "héllo", spare: 1);
+    UnsafeConstPtr<uint8> was = roomy.view().dataPtr();
+    Result<string, Utf8BytesError> r = adopt(bytes: give roomy);
+    string s = match (give r) { case Ok(value: t): { := give t; } case Err(error: e): { return 1; } };
+    if (s != "héllo" || s.length() != 6) { return 2; }
+    if (cast<UnsafeConstPtr<uint8>>(s.cstr()) != was) { return 3; }   // the same bytes, not a copy
+    isize n = 0;
+    foreach (char c in s.chars()) { n = n + 1; }
+    if (n != 5) { return 4; }
+
+    // A full array grows by the one byte and converts all the same.
+    DynamicArray<uint8> full = bytesOf(text: "abc", spare: 0);
+    Result<string, Utf8BytesError> rf = adopt(bytes: give full);
+    string f = match (give rf) { case Ok(value: t): { := give t; } case Err(error: e): { return 5; } };
+    if (f != "abc") { return 6; }
+
+    // Not text: the error says where, and hands the very bytes back.
+    DynamicArray<uint8> bad = bytesOf(text: "ok", spare: 4);
+    bad.add(item: 255ui8);
+    bad.add(item: 33ui8);
+    UnsafeConstPtr<uint8> badAt = bad.view().dataPtr();
+    Result<string, Utf8BytesError> rb = adopt(bytes: give bad);
+    Utf8BytesError err = match (give rb) { case Ok(value: t): { return 7; } case Err(error: e): { := give e; } };
+    isize at = match (err.error()) { case Invalid(at: a): a; case _: -1; };
+    if (at != 2) { return 8; }
+    if (err.message() != "invalid UTF-8 at byte 2") { return 9; }
+    DynamicArray<uint8> back = give err.intoBytes();
+    if (back.length() != 4 || back[2] != 255ui8 || back.view().dataPtr() != badAt) { return 10; }
+
+    // Empty in, empty out; and the unchecked twin for bytes made as text.
+    Result<string, Utf8BytesError> re = adopt(bytes: DynamicArray.empty());
+    string e = match (give re) { case Ok(value: t): { := give t; } case Err(error: x): { return 11; } };
+    if (!e.isEmpty()) { return 12; }
+    string u = adoptUnchecked(bytes: bytesOf(text: "ünïcode", spare: 0));
+    if (u != "ünïcode") { return 13; }
+    return 42;
+}
+fn uint8 main() { return run(); }

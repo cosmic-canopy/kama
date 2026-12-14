@@ -1971,6 +1971,7 @@ use_after_move_string_elem_slot	use_after_move_string_elem_slot.kama:10:23
 use_after_move_string_init	use_after_move_string_init.kama:12:14
 use_after_move_string_variant	use_after_move_string_variant.kama:9:23
 usize_from_int32	usize_from_int32.kama:1:31
+utf8_adopt_wiping	utf8_adopt_wiping.kama:9:39
 value_bound_owning	value_bound_owning.kama:5:14
 value_holds_move_only	value_holds_move_only.kama:5:0
 value_holds_move_only_enum	value_holds_move_only_enum.kama:4:0

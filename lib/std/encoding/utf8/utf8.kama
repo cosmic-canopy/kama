@@ -1,5 +1,5 @@
 import { std::collections::ConstView, std::collections::DynamicArray };
-export { decode, decodeLossy, validate, Utf8Error };
+export { decode, decodeLossy, validate, adopt, adoptUnchecked, Utf8Error, Utf8BytesError };
 
 // UTF-8 — bytes to text, CHECKED. The one direction that needs code: a `string` IS UTF-8 bytes, so the
 // encode direction is `s.bytes()` (a borrow, free) and this module deliberately does not offer a second
@@ -28,6 +28,7 @@ export { decode, decodeLossy, validate, Utf8Error };
 // (tools/check-extern-rung.sh).
 extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
 extern fn isize  kama_utf8_bad_offset(UnsafeConstPtr<uint8> src, isize start, isize len);
+extern fn string kama_string_adopt(UnsafePtr<uint8> data, isize len, isize cap);
 
 @nonExhaustive
 type enum Utf8Error implements Error {
@@ -64,6 +65,53 @@ unsafe fn Result<string, Utf8Error> decode(ConstView<uint8> bytes) {
     isize bad = kama_utf8_bad_offset(src: bytes.dataPtr(), start: 0, len: bytes.length());
     if (bad >= 0) { return Result::Err(error: Utf8Error::Invalid(at: bad)); }
     return Result::Ok(value: kama_string_from_raw(src: bytes.dataPtr(), start: 0, len: bytes.length()));
+}
+
+// Bytes that are not UTF-8, handed back as they came with where they stop being text: `adopt`'s error (KR-273; Rust's
+// `FromUtf8Error`). A caller that falls back to `decodeLossy`, or reports the offset, loses nothing.
+type resource Utf8BytesError implements Error {
+    DynamicArray<uint8> bytes;
+    Utf8Error cause;
+    ctor make(DynamicArray<uint8> bytes, Utf8Error cause) { this.bytes = give bytes; this.cause = cause; }
+    friend adopt[make];
+
+    public const fn Utf8Error error()  { return this.cause; }
+    public const fn string message()   { return this.cause.message(); }
+    // The bytes, moved out, consuming the error: `give e.intoBytes()`.
+    public give fn DynamicArray<uint8> intoBytes() { return give this.bytes; }
+}
+
+// The bytes as an owned `string`, MOVED rather than copied, once they are checked to be UTF-8 (KR-273; Rust's
+// `String::from_utf8`), or the bytes back with where they stop being text. `decode` is the copying twin, over a view.
+//
+// The string takes the array's block as its own. A heap string keeps a NUL after its bytes, inside that block, so an
+// array with no spare byte grows by one first: `reserve` grows a block in place when the allocator can and copies it
+// when it cannot. An array made with `withCapacity(n + 1)` for `n` bytes is never copied. Only an array of the default
+// allocator converts, since the string frees its block through that one.
+unsafe fn Result<string, Utf8BytesError> adopt(DynamicArray<uint8> bytes) {
+    isize bad = -1;
+    if (bytes.length() > 0) {
+        borrow bytes.view() as v { bad = kama_utf8_bad_offset(src: v.dataPtr(), start: 0, len: v.length()); }
+    }
+    if (bad >= 0) { return Result::Err(error: Utf8BytesError.make(bytes: give bytes, cause: Utf8Error::Invalid(at: bad))); }
+    return Result::Ok(value: adoptUnchecked(bytes: give bytes));
+}
+
+// The bytes as an owned `string`, moved, and NOT checked (KR-273; Rust's `from_utf8_unchecked`, Go's `unsafe.String`):
+// for bytes the caller made as text itself, as `StringWriter.finish` does. A debug build checks them all the same and
+// traps on ill-formed ones; a release build skips the scan. An ill-formed string reads wrong characters, never past its
+// end: `.chars()` bounds every read by the length. The block is taken as `adopt` takes it.
+unsafe fn string adoptUnchecked(DynamicArray<uint8> bytes) {
+    isize n = bytes.length();
+    if (n == 0) { return ""; }
+    borrow bytes.view() as v {
+        debugAssert(cond: validate(bytes: v),
+                    msg: "adoptUnchecked: the bytes are not valid UTF-8 — `adopt` checks them, and a StringWriter for a binary sink ends with takeBytes()");
+    }
+    bytes.reserve(n: n + 1);   // room for the NUL a heap string keeps after its bytes: one more byte, never a doubling
+    bytes.add(item: 0ui8);
+    isize cap = bytes.capacity();
+    return kama_string_adopt(data: bytes.releaseData(), len: n, cap: cap);
 }
 
 // The bytes as text, every ill-formed sequence replaced by U+FFFD (KR-169): for text shown to a PERSON — a log line,
@@ -110,5 +158,5 @@ unsafe fn string decodeLossy(ConstView<uint8> bytes) {
         }
         i = j;   // past the subpart (a lead no sequence starts with is a subpart of one byte)
     }
-    return kama_string_from_raw(src: text.view().dataPtr(), start: 0, len: text.length());
+    return adoptUnchecked(bytes: give text);   // well-formed by construction: every byte kept or replaced above
 }

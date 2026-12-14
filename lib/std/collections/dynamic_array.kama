@@ -153,9 +153,10 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
         return od;
     }
     // Give the block up, leaving this array empty: the caller adopts `data` (its `len` elements live, `cap` of them drawn
-    // through `alloc`) and frees it as `alloc` would. A `StringWriter`'s consuming `finish` hands its buffer to a
-    // `string` this way instead of copying it (KR-261), and is the one type granted it.
-    friend std::io::StringWriter[releaseData];
+    // through `alloc`) and frees it as `alloc` would. `std::encoding::utf8`'s `adoptUnchecked` hands the buffer to a
+    // `string` this way instead of copying it (KR-261, KR-273), and is the one function granted it: `adopt` and
+    // `StringWriter.finish` reach it through that one.
+    friend std::encoding::utf8::adoptUnchecked[releaseData];
     unsafe fn UnsafePtr<T> releaseData() {
         UnsafePtr<T> d = this.data;
         this.data = null; this.len = 0; this.cap = 0;

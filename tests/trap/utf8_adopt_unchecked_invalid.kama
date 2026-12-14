@@ -1,0 +1,11 @@
+// `adoptUnchecked` takes bytes the caller made as text, and a debug build checks them all the same (KR-273): ill-formed
+// bytes are a bug in the calling code, so they trap rather than becoming a `string` whose characters read wrong. A
+// release build skips the scan, as `StringWriter.finish`, which ends in it, always has.
+import { std::collections::DynamicArray, std::encoding::utf8::adoptUnchecked };
+fn uint8 main() {
+    DynamicArray<uint8> b = DynamicArray.empty();
+    b.add(item: 104ui8);
+    b.add(item: 255ui8);
+    string s = adoptUnchecked(bytes: give b);   // traps: 0xFF is never UTF-8
+    return cast<uint8>(s.length());             // un-trapped: 2
+}
