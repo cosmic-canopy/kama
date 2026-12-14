@@ -1,0 +1,12 @@
+// A constructor's own write to a module static is a write the region that runs it makes (KR-502 D11): through 0.9.1145 a
+// constructor's facts were filed under its value-form wrapper, which a caller building in place never reaches, so the
+// region below passed and a recovered panic left `made` counted and `paired` not.
+static int32 made = 0;
+static int32 paired = 0;
+type value P {
+    public int32 a;
+    public ctor make(int32 d) { made = made + 1; this.a = 10 / d; paired = paired + 1; }   // ERROR
+}
+@onPanic(recover: -1)
+fn int32 r(int32 d) { P x = P.make(d: d); return x.a; }
+fn uint8 main() { return 0; }

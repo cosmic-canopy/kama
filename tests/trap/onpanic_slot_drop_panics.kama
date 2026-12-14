@@ -12,13 +12,14 @@ type resource E {
 }
 @noheap fnptr void Wipe(ref DynamicArray<E> xs);
 @noheap fn void wipeIt(ref DynamicArray<E> xs) { xs.clear(); }
-@noheap @onPanic(recover: 1)
-fn int32 region(ref DynamicArray<E> xs, Wipe w) { w(xs: ref xs); return 0; }
-fn uint8 main() {
+@onPanic(recover: 1)
+unsafe fn int32 region(UnsafePtr<DynamicArray<E>> xs, Wipe w) { w(xs: ref xs[0]); return 0; }
+unsafe fn uint8 run() {
     DynamicArray<E> xs = DynamicArray.empty();
     xs.add(item: E.make(id: 0, boom: false));
     xs.add(item: E.make(id: 1, boom: true));
     Wipe w = wipeIt;
-    int32 r = region(xs: ref xs, w: w);          // ends the process at the second destructor's panic
+    int32 r = region(xs: addr(of: xs), w: w);          // ends the process at the second destructor's panic
     return cast<uint8>(r + drops);
 }
+fn uint8 main() { return run(); }

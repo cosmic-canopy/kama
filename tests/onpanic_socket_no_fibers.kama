@@ -1,8 +1,9 @@
 // KR-3 step 5: in a program that runs no fibers, a socket call or a sleep is no park, so an `@onPanic` region may make
 // one. The
 // fiber scheduler (kama_sched.h) is no part of such a program — kama_os.h reaches it only in a program that runs
-// fibers — so neither the region's walk nor `@noheap` sees a socket's registration (an allocation) or its fiber switch
-// under `read`. Its twin, xfail/onpanic_park_socket, is the same region in a program that spawns a fiber.
+// fibers — so the region's walk sees no fiber switch under `read`. Its twin, xfail/onpanic_park_socket, is the same region
+// in a program that spawns a fiber. The peer comes in behind the pointer the region receives (D11: a region writes only
+// what it owns), and the read and the fault are one frame down.
 import { std::net::TcpListener, std::net::TcpStream, std::io::IoError, std::io::writeAll, std::collections::FixedArray,
          std::time::sleep, std::time::Duration };
 
@@ -11,8 +12,7 @@ fn uint16 portOf(const ref TcpListener l) { return match (l.localAddr()) { case 
 type resource Peer {
     TcpStream s;
     public ctor make(TcpStream s) { this.s = give s; }
-    @noheap @onPanic(recover: -1)
-    public unsafe fn int32 region(isize i) {
+    public unsafe fn int32 step(isize i) {
         InlineArray<uint8>#(4) buf = [0; 4];
         sleep(d: Duration.fromMillis(ms: 1));
         Result<isize, IoError> r = this.s.read(into: buf.viewMut().slice(from: 0, count: 1));
@@ -20,6 +20,9 @@ type resource Peer {
         return cast<int32>(buf[i]) + cast<int32>(n);           // i = 9: a bounds miss, recovered as -1
     }
 }
+
+@onPanic(recover: -1)
+unsafe fn int32 region(UnsafePtr<Peer> p, isize i) { return p[0].step(i: i); }
 
 unsafe fn uint8 run() {
     Result<TcpListener, IoError> rl = TcpListener.bind(host: "127.0.0.1", port: 0ui16);
@@ -32,8 +35,8 @@ unsafe fn uint8 run() {
     FixedArray<uint8> two = FixedArray.make(size: 2);
     two[0] = 7ui8; two[1] = 9ui8;
     _ = writeAll(w: c, bytes: two.view());
-    int32 ok = p.region(i: 0);                                 // 7 read, plus the count, 1
-    int32 bad = p.region(i: 9);                                // the 9 read, then the miss: -1
+    int32 ok = region(p: addr(of: p), i: 0);                                 // 7 read, plus the count, 1
+    int32 bad = region(p: addr(of: p), i: 9);                                // the 9 read, then the miss: -1
     return cast<uint8>(ok - bad + 33);                         // 8 + 1 + 33
 }
 fn uint8 main() { return run(); }

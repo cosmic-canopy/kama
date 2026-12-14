@@ -501,6 +501,9 @@ typedef struct kama_frame { struct kama_frame* prev; void** entries; void (*drop
 extern KAMA_ISOLATE_LOCAL kama_frame* kama_frame_top;   /* defined in the entry TU */
 // A run of elements placed into raw storage nobody owns yet (`copyElements`): an entry that points at one drops `n` from `p`.
 typedef struct kama_frame_range { void* p; ptrdiff_t n; } kama_frame_range;
+// A `new`'s block before its object is built and adopted: freed whole on a recovery, through the allocator `a` it came
+// from when there is one (KR-502; C++ frees the storage of a `new` whose constructor throws).
+typedef struct kama_frame_block { void* p; void* a; } kama_frame_block;
 // A recovery abandons every frame the region entered, and with them every access those frames began: `accesses` is
 // the list as the region found it, put back on the way out. `frames` is the chain as the region found it: the walk
 // stops there.
@@ -533,8 +536,12 @@ static inline void kama_try_recover(void) {
     kama_frame_top = r->frames;
     kama_recover_top = r->prev; longjmp(r->jb, 1);
 }
+// Would a panic raised now be recovered? Runtime code that holds a value nobody else does drops it before such a panic
+// (KR-502), and only then: before a panic that ends the process, a destructor's effects would be seen.
+static inline int kama_recovering(void) { return kama_recover_top && kama_locks.exclusive <= 0; }
 #else
 static inline void kama_try_recover(void) { }
+static inline int kama_recovering(void) { return 0; }
 #endif
 
 // What a panic handler is handed (KR-179): the message stderr shows — the text after `kama: ` and before the
@@ -2310,6 +2317,23 @@ static inline void* kama_box_shared(const void* v, size_t n, size_t align) {
     kama_copy(p, v, n);
     return p;
 }
+// Both for a value with a destructor, in a program that declares a region: the value is a temporary nobody else holds,
+// so when the block cannot be had and the panic will be recovered, it is dropped first (KR-502). Through 0.9.1145 the
+// error a derived reader boxed on its way out was left to nobody.
+static inline void* kama_box_value_d(void* v, size_t n, size_t align, void (*drop)(void*)) {
+    void* p = kama_alloc(n, align);
+    if (!p) { if (kama_recovering()) drop(v); kama_panic(kama_string_lit("out of memory", 13)); }
+    kama_copy(p, v, n);
+    return p;
+}
+static inline void* kama_box_shared_d(void* v, size_t n, size_t align, void (*drop)(void*)) {
+    void* p = kama_head_place(kama_alloc(kama_head_bytes(sizeof(kama_ctrl), n, align), kama_head_align(_Alignof(kama_ctrl), align)),
+                              sizeof(kama_ctrl), align);
+    if (!p) { if (kama_recovering()) drop(v); kama_panic(kama_string_lit("out of memory", 13)); }
+    kama_ctrl_init(kama_ctrl_of(p));
+    kama_copy(p, v, n);
+    return p;
+}
 
 // ---- a wake source, by its operations (std::concurrent::Waker, KR-201) ---------------------------------------
 // A waker's state (kama_os.h, one per `Poller.waker`) BEGINS with a pointer to these, so a header that must trigger
@@ -2369,12 +2393,14 @@ static inline uint64_t kama_gmap_hash(uint64_t x) {
 
 static inline void kama_gmap_put(kama_gmap* m, uint64_t k, uint64_t v);   // fwd — rehash reinserts via put
 
+// Both tables are drawn before the map changes, so one that cannot be leaves the map as it was, and whole.
 static inline void kama_gmap_grow(kama_gmap* m, size_t newcap) {
+    uint64_t* keys = (uint64_t*)kama_alloc_zeroed(newcap * sizeof(uint64_t), _Alignof(uint64_t));
+    if (!keys) kama_panic(kama_string_lit("out of memory", 13));
+    uint64_t* vals = (uint64_t*)kama_alloc_zeroed(newcap * sizeof(uint64_t), _Alignof(uint64_t));
+    if (!vals) { kama_free(keys, newcap * sizeof(uint64_t), _Alignof(uint64_t)); kama_panic(kama_string_lit("out of memory", 13)); }
     kama_gmap old = *m;
-    m->keys = (uint64_t*)kama_alloc_zeroed(newcap * sizeof(uint64_t), _Alignof(uint64_t));
-    m->vals = (uint64_t*)kama_alloc_zeroed(newcap * sizeof(uint64_t), _Alignof(uint64_t));
-    if (!m->keys || !m->vals) kama_panic(kama_string_lit("out of memory", 13));
-    m->kama_cap = newcap; m->kama_len = 0;
+    m->keys = keys; m->vals = vals; m->kama_cap = newcap; m->kama_len = 0;
     for (size_t i = 0; i < old.kama_cap; ++i)
         if (old.keys[i] != 0) kama_gmap_put(m, old.keys[i], old.vals[i]);
     kama_free(old.keys, old.kama_cap * sizeof(uint64_t), _Alignof(uint64_t)); kama_free(old.vals, old.kama_cap * sizeof(uint64_t), _Alignof(uint64_t));
@@ -2430,8 +2456,9 @@ static inline uint64_t kama_ser_graph_intern(kama_ser_graph* g, uint64_t addr, u
     if (g->kama_len == g->kama_cap) {
         size_t nc = g->kama_cap ? g->kama_cap * 2 : 8;
         void**    no = (void**)   kama_alloc(nc * sizeof(void*), _Alignof(void*));
+        if (!no) kama_panic(kama_string_lit("out of memory", 13));
         uint32_t* nt = (uint32_t*)kama_alloc(nc * sizeof(uint32_t), _Alignof(uint32_t));
-        if (!no || !nt) kama_panic(kama_string_lit("out of memory", 13));
+        if (!nt) { kama_free(no, nc * sizeof(void*), _Alignof(void*)); kama_panic(kama_string_lit("out of memory", 13)); }
         for (size_t i = 0; i < g->kama_len; ++i) { no[i] = g->objs[i]; nt[i] = g->types[i]; }
         kama_free(g->objs, g->kama_cap * sizeof(void*), _Alignof(void*)); kama_free(g->types, g->kama_cap * sizeof(uint32_t), _Alignof(uint32_t));
         g->objs = no; g->types = nt; g->kama_cap = nc;
@@ -2475,21 +2502,23 @@ static inline void kama_de_graph_fail_at(kama_de_graph* g, int code, kama_string
 }
 
 // A table id may appear once; id 0 and a repeat are both a forged wire. Returns 0 when the shell was NOT
-// taken (the caller drops it), 1 when enrolled.
+// taken (the caller drops it), 1 when enrolled. Every allocation comes before the shell is stored: one that panics
+// leaves the shell its caller's alone, which is what a recovered panic drops (KR-502).
 static inline int kama_de_graph_enroll(kama_de_graph* g, uint64_t id, kama_de_box* b, int dup_code) {
     uint64_t slot;
     if (id == 0 || kama_gmap_get(&g->byid, id, &slot)) { kama_de_graph_fail(g, dup_code); return 0; }
     if (g->kama_len == g->kama_cap) {
         size_t nc = g->kama_cap ? g->kama_cap * 2 : 8;
         kama_de_box** nb = (kama_de_box**)kama_alloc(nc * sizeof(kama_de_box*), _Alignof(kama_de_box*));
+        if (!nb) kama_panic(kama_string_lit("out of memory", 13));
         uint64_t*     no = (uint64_t*)    kama_alloc(nc * sizeof(uint64_t), _Alignof(uint64_t));
-        if (!nb || !no) kama_panic(kama_string_lit("out of memory", 13));
+        if (!no) { kama_free(nb, nc * sizeof(kama_de_box*), _Alignof(kama_de_box*)); kama_panic(kama_string_lit("out of memory", 13)); }
         for (size_t i = 0; i < g->kama_len; ++i) { nb[i] = g->boxes[i]; no[i] = g->order[i]; }
         kama_free(g->boxes, g->kama_cap * sizeof(kama_de_box*), _Alignof(kama_de_box*)); kama_free(g->order, g->kama_cap * sizeof(uint64_t), _Alignof(uint64_t));
         g->boxes = nb; g->order = no; g->kama_cap = nc;
     }
+    kama_gmap_put(&g->byid, id, (uint64_t)g->kama_len + 1);      // slot+1, so 0 stays "absent"
     g->boxes[g->kama_len] = b; g->order[g->kama_len] = id; g->kama_len++;
-    kama_gmap_put(&g->byid, id, (uint64_t)g->kama_len);          // slot+1, so 0 stays "absent"
     return 1;
 }
 static inline kama_de_box* kama_de_graph_lookup(const kama_de_graph* g, uint64_t id) {
@@ -2517,18 +2546,20 @@ static inline void kama_de_graph_free(kama_de_graph* g) {
 typedef struct kama_merge_entry { void* dst; void* val; size_t size, align; void (*drop)(void*); void (*apply)(void*, void*); size_t depth; } kama_merge_entry;
 typedef struct kama_merge_log { kama_merge_entry* e; size_t kama_len, kama_cap; size_t kama_depth; } kama_merge_log;
 
+// Staging takes `v`: when it cannot be staged and the panic will be recovered, `v` is dropped first (KR-502), as the
+// caller holds it no longer.
 static inline void kama_merge_stage(kama_merge_log* l, void* dst, const void* v, size_t size, size_t align, void (*drop)(void*),
                                     void (*apply)(void*, void*)) {
     if (l->kama_len == l->kama_cap) {
         size_t nc = l->kama_cap ? l->kama_cap * 2 : 8;
         kama_merge_entry* ne = (kama_merge_entry*)kama_alloc(nc * sizeof(kama_merge_entry), _Alignof(kama_merge_entry));
-        if (!ne) kama_panic(kama_string_lit("out of memory", 13));
+        if (!ne) { if (drop && kama_recovering()) drop((void*)v); kama_panic(kama_string_lit("out of memory", 13)); }
         for (size_t i = 0; i < l->kama_len; ++i) ne[i] = l->e[i];
         kama_free(l->e, l->kama_cap * sizeof(kama_merge_entry), _Alignof(kama_merge_entry));
         l->e = ne; l->kama_cap = nc;
     }
     void* b = kama_alloc(size, align);
-    if (!b) kama_panic(kama_string_lit("out of memory", 13));
+    if (!b) { if (drop && kama_recovering()) drop((void*)v); kama_panic(kama_string_lit("out of memory", 13)); }
     kama_copy(b, v, size);
     kama_merge_entry en = { dst, b, size, align, drop, apply, l->kama_depth };
     l->e[l->kama_len++] = en;
@@ -2558,6 +2589,10 @@ static inline int kama_merge_seen(const kama_merge_log* l, void* dst, const void
     }
     return 0;
 }
+// A recovered panic in the middle of a merge rolls its log back (KR-502): the staged values are dropped and the target is
+// left as it was, as a merge that fails leaves it. Through 0.9.1145 the log and every value staged in it were left to nobody.
+static inline void kama_merge_end(kama_merge_log* l, int commit);
+static inline void kama__merge_log_drop(void** e) { if (e[0]) kama_merge_end((kama_merge_log*)e[0], 0); }
 static inline void kama_merge_end(kama_merge_log* l, int commit) {
     size_t deepest = 0;
     for (size_t i = 0; i < l->kama_len; ++i) {

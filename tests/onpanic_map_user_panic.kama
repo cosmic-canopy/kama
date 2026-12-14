@@ -1,8 +1,9 @@
 // KR-494 O3: a key's `hash()` or `equals()` that panics while a `Map` or a `Set` is mid-update, inside an `@onPanic`
 // region, is recovered and leaves the container sound. It may be logically short — the key being put is not in it — but
-// every key it reports is found with its own value, `length()` agrees, it grows again, and it drops whole. kama runs no
-// destructor or guard on recovery, so the state must already be safe at the call into user code: a stricter bar than
-// Rust's "minimal exception safety". `Map`'s growth records the table it fills before its first `hash()` (KR-496), so a
+// every key it reports is found with its own value, `length()` agrees, it grows again, and it drops whole. The container
+// is the caller's, reached through the pointer the region receives (D11: a region writes only what it owns), so recovery
+// drops only what the region's own frames hold, and the container's state must already be safe at the call into user
+// code: a stricter bar than Rust's "minimal exception safety". `Map`'s growth records the table it fills before its first `hash()` (KR-496), so a
 // fault there leaves the old table whole and the new one owned, and the next growth or the drop hands it back. Both
 // containers draw from an `Arena`, which counts its live blocks: the reset that ends the run traps if any growth leaked
 // one, as every recovered growth fault did through 0.9.1113. The san leg holds the memory half.
@@ -22,12 +23,12 @@ type value K implements Hashable, Equatable<This> {
         return this.id == other.id;
     }
 }
-@noheap @onPanic(recover: 1)
-fn int32 put(ref Map<K, int32, A: BumpAllocator> m, int32 id) { m.put(key: K.make(id: id), value: id * 10); return 0; }
-@noheap @onPanic(recover: 1)
-fn int32 add(ref Set<K, A: BumpAllocator> s, int32 id) { s.add(key: K.make(id: id)); return 0; }
-@noheap @onPanic(recover: 1)
-fn int32 take(ref Set<K, A: BumpAllocator> s, int32 id) { bool gone = s.remove(key: K.make(id: id)); return gone ? 0 : 2; }
+@onPanic(recover: 1)
+unsafe fn int32 put(UnsafePtr<Map<K, int32, A: BumpAllocator>> m, int32 id) { m[0].put(key: K.make(id: id), value: id * 10); return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 add(UnsafePtr<Set<K, A: BumpAllocator>> s, int32 id) { s[0].add(key: K.make(id: id)); return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 take(UnsafePtr<Set<K, A: BumpAllocator>> s, int32 id) { bool gone = s[0].remove(key: K.make(id: id)); return gone ? 0 : 2; }
 
 // The map holds exactly the keys `want` says, each with its own value, and `length()` agrees: 0, or a failure code.
 unsafe fn int32 mapWhole(ref Map<K, int32, A: BumpAllocator> m, ref DynamicArray<bool> want) {
@@ -62,18 +63,18 @@ unsafe fn int32 run(ref Arena zone) {
     {
         Map<K, int32, A: BumpAllocator> m = Map.withAllocator(allocator: bump);
         i = 0;
-        while (i < 4) { if (put(m: ref m, id: i) == 0) { want[i] = true; } i = i + 1; }
-        faultHash = 4; if (put(m: ref m, id: 4) == 0) { want[4] = true; } else { faults = faults + 1; } faultHash = -1;
-        faultEq = 1;   if (put(m: ref m, id: 7) == 0) { want[7] = true; } else { faults = faults + 1; } faultEq = -1;
+        while (i < 4) { if (put(m: addr(of: m), id: i) == 0) { want[i] = true; } i = i + 1; }
+        faultHash = 4; if (put(m: addr(of: m), id: 4) == 0) { want[4] = true; } else { faults = faults + 1; } faultHash = -1;
+        faultEq = 1;   if (put(m: addr(of: m), id: 7) == 0) { want[7] = true; } else { faults = faults + 1; } faultEq = -1;
         // An existing key's `hash()` faults: only growth hashes it, so the put that grows the map is the one recovered.
         faultHash = 2;
         i = 10;
-        while (i < 20) { if (put(m: ref m, id: i) == 0) { want[i] = true; } else { faults = faults + 1; } i = i + 1; }
+        while (i < 20) { if (put(m: addr(of: m), id: i) == 0) { want[i] = true; } else { faults = faults + 1; } i = i + 1; }
         faultHash = -1;
         int32 w = mapWhole(m: ref m, want: ref want);
         if (w != 0) { return w; }
         i = 20;
-        while (i < 40) { if (put(m: ref m, id: i) == 0) { want[i] = true; } i = i + 1; }   // it grows again
+        while (i < 40) { if (put(m: addr(of: m), id: i) == 0) { want[i] = true; } i = i + 1; }   // it grows again
         w = mapWhole(m: ref m, want: ref want);
         if (w != 0) { return w + 100; }
     }
@@ -83,10 +84,10 @@ unsafe fn int32 run(ref Arena zone) {
     {
         Set<K, A: BumpAllocator> s = Set.withAllocator(allocator: bump);
         i = 0;
-        while (i < 12) { if (add(s: ref s, id: i) == 0) { have[i] = true; } i = i + 1; }
-        faultEq = 7;   if (take(s: ref s, id: 7) == 0) { have[7] = false; } else { faults = faults + 1; } faultEq = -1;
-        faultHash = 9; if (add(s: ref s, id: 9) == 0) { have[9] = true; } else { faults = faults + 1; } faultHash = -1;
-        if (take(s: ref s, id: 3) == 0) { have[3] = false; }
+        while (i < 12) { if (add(s: addr(of: s), id: i) == 0) { have[i] = true; } i = i + 1; }
+        faultEq = 7;   if (take(s: addr(of: s), id: 7) == 0) { have[7] = false; } else { faults = faults + 1; } faultEq = -1;
+        faultHash = 9; if (add(s: addr(of: s), id: 9) == 0) { have[9] = true; } else { faults = faults + 1; } faultHash = -1;
+        if (take(s: addr(of: s), id: 3) == 0) { have[3] = false; }
         int32 w = setWhole(s: ref s, want: ref have);
         if (w != 0) { return w; }
     }

@@ -26,13 +26,16 @@ type resource Reached { int32 v; public ctor make(int32 v) { this.v = v; } ~Reac
 type resource Unreached { int32 v; public ctor make(int32 v) { this.v = v; } ~Unreached() { ticks = ticks + 2; } }
 fn int32 helper(int32 n) { return n + 1; }
 @linkName("SysTick_Handler") @interrupt expose fn void onSysTick() { ticks = ticks + 10 / div; }
-@noheap @onPanic(recover: 1)
-fn int32 tick(ref DynamicArray<Reached> xs, int32 n) { xs.clear(); return helper(n: n); }
-fn uint8 main() {
+@onPanic(recover: 1)
+fn int32 tick(int32 n) {
     DynamicArray<Reached> xs = DynamicArray.empty();
-    xs.add(item: Reached.make(v: 1));
+    xs.add(item: Reached.make(v: n));
+    xs.clear();
+    return helper(n: n);
+}
+fn uint8 main() {
     Unreached u = Unreached.make(v: 2);
-    return cast<uint8>(tick(xs: ref xs, n: 1));
+    return cast<uint8>(tick(n: 1));
 }
 K
 "$KAMA" transpile "$TMP/isr.kama" -o "$TMP/isr.c" >"$TMP/err" 2>&1 \

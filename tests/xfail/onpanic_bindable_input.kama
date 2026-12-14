@@ -1,0 +1,12 @@
+// A `BindableFunctionPtr` hides the receiver it holds, which may be a writable `Shared`, so a region may not take one
+// (KR-502 D11e), as it is never `Sendable` either.
+import { std::memory::Shared };
+fnptr int32 Op(int32 x);
+type resource Acc { int32 n; public ctor make() { this.n = 0; } public fn int32 add(int32 x) { this.n = this.n + x; return this.n; } }
+@onPanic(recover: -1)
+fn int32 run(BindableFunctionPtr<Op> f, int32 d) { return f(x: 10 / d); }   // ERROR: hides its receiver
+fn uint8 main() {
+    Shared<Acc> a = new Acc.make();
+    BindableFunctionPtr<Op> f = BindableFunctionPtr.bind(obj: a, method: Acc::add);
+    return cast<uint8>(run(f: give f, d: 1));
+}

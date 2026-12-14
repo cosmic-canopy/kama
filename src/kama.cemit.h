@@ -934,6 +934,9 @@ bool kamaGateLitActive(const std::string& name, bool neg,
                        const std::function<void(const std::string&)>& report);
 
 class CEmitter {
+    // Called as each field's value lands (KR-502): the owner class, the field and its C place. A caller whose frame holds
+    // the fields one by one arms each entry here, so a fault in a later field's default drops the ones already built.
+    using FillHook = std::function<void(const std::string&, const FieldInfo&, const std::string&)>;
 public:
     CEmitter(std::ostream& out, const std::string& sourcePath, bool emitLineDirectives);
 
@@ -2275,7 +2278,8 @@ private:
     std::map<std::string, JobRoot> _jobRoots;                                  // C entry -> what it is
     std::map<std::string, int> _jobBlind;                                      // body -> a call through an unmarked `fnptr`
     std::string _chunkBody;   // the chunk body being synthesized, which owns its facts (`_currentFunc` is its spawner)
-    const std::string& factOwner() const { return _chunkBody.empty() ? _currentFunc : _chunkBody; }
+    std::string _factBody;    // a constructor building in place: its `__into` body owns its facts (`_currentFunc` is its name)
+    const std::string& factOwner() const { return !_chunkBody.empty() ? _chunkBody : !_factBody.empty() ? _factBody : _currentFunc; }
     void noteNoParksBind(const std::string& sigCName, const std::string& cName, const std::string& shown, int line);
     void checkJobChunks();
     // KR-3 step 4: on an isolate that runs fibers, a lasting access to `Shared` storage may reach no fiber switch.
@@ -2335,7 +2339,14 @@ private:
     std::map<std::string, std::map<std::string, StaticRead>> _staticWrites;     // fn -> static key -> first assignment
     std::string                                              _staticWriteLhs;   // the static a plain `=` is storing to: its LHS mention is not a read
     void recordStaticRead(const std::string& key, const std::string& name, int line);
-    void recordStaticWrite(SharedExpression target);
+    void recordStaticWrite(SharedExpression target, int atLine = 0);
+    // A `fn ref` that hands out a place into a static -> (that static's key, its name); one that returns another's call ->
+    // that callee; a body -> each `fn ref` callee it writes through (the call's name, first site). See resolvePlaceWrites.
+    std::map<std::string, std::pair<std::string, std::string>>  _staticPlaceFns;
+    std::map<std::string, std::string>                          _placeFnChain;
+    std::map<std::string, std::map<std::string, StaticRead>>    _placeCallWrites;
+    void resolvePlaceWrites();
+    std::string placeCallee(InvocationNode* ci);
     void checkForeignEntryStatics();
     // ROADMAP row 2 — `@onPanic(recover: <literal>)`: a `@noheap` body whose panics (bounds, arithmetic,
     // `panic`, `assert`, …) longjmp back to its prologue and return the literal, instead of aborting the
@@ -2344,9 +2355,7 @@ private:
     // at recordDestructibleLocal and the two parameter sites, walked after emission like the no-heap proof).
     struct OnPanicFn        { std::string display; int line = 0; std::string file; };
     // `borrow`: not a destructor but a borrow into a `Shared` value whose end a recovered panic would skip (KR-211).
-    struct DestructibleSite { std::string name; std::string className; int line = 0; std::string file; bool borrow = false; };
     std::map<std::string, OnPanicFn>        _onPanicFns;          // C name -> root of the walk
-    std::map<std::string, DestructibleSite> _destructibleOwners;  // fn -> the first destructible local it owns
     std::map<std::string, std::map<std::string, int>> _dropSiteLines;  // fn -> `T__kama_dtor` -> the owner's declaration line
     bool        _usesOnPanic   = false;   // any unit declares a region: the TU includes <setjmp.h> and defines KAMA_ONPANIC
     bool        _onPanicArmed  = false;   // the body being emitted is a region (prologue + disarm on every exit)
@@ -2355,6 +2364,12 @@ private:
     void        emitOnPanicPrologue(int depth);
     void        checkRecoverValue(const std::string& retCType, bool returnsPlace, SharedExpression value, int line);
     std::string recoverValue(const std::string& retCType, bool returnsPlace, SharedExpression value, int line);
+    // KR-502 D11: what a region takes in. A writable `ref` or view and a receiver written in place are refused, and so is
+    // an input that carries a writable `Shared`/`Weak` or hides what it carries (D11e); `regionInputReason` says which
+    // part of `ct`, reached as `path`, does ("" for none).
+    void        checkRegionInputs(const std::string& display, SharedParameterList params, ClassInfo* receiver,
+                                  bool receiverConst, bool receiverGiven, int line);
+    std::string regionInputReason(const std::string& ct, const std::string& path, std::set<std::string>& seen);
     // KR-494 O1: recovery crosses only kama frames a region's gate proved, never a drop in progress or a C frame. In a
     // program that declares a region, each destructor, free function and method body opens with a DISARM guarded by
     // `kama__dg_<body>`: a tentative `static unsigned char` written before the body, defined 1 at the end of its unit
@@ -2389,8 +2404,11 @@ private:
         std::string body;                  // the C function the frame belongs to
         std::vector<std::string> classes;  // entry i's class: its drop is `<class>__kama_dtor`
         std::vector<bool> ranges;          // ...entry i is a run of them (copyElements), not one value
+        SharedParameterList outs;          // the body's parameters, whose `out`s take entries (adoptOutParams)
+        std::vector<std::string> frees;    // ...entry i is a `new`'s raw block, freed by this code (`%P`, `%A`), not a value
         std::vector<std::pair<std::string, std::string>> pending;  // sets owed at the end of the statement (line, local)
         std::map<std::string, std::pair<int, std::string>> fields;  // a constructor's `this.f` -> its entry and place
+        int whole = -1;                    // ...and `this` whole, once complete, when its type has a destructor body
         std::ostringstream text;           // the body after its prologues
         std::ostream* outer = nullptr;
         FrameState* prev = nullptr;
@@ -2405,13 +2423,17 @@ private:
     void        emitFrameGuards(const std::set<std::string>& reach, const std::set<std::string>& disarmed);
     int         addFrameEntry(const std::string& className);   // a new owner's entry index, or -1 (no frame / no drop)
     int         addFrameRange(const std::string& elemClass);   // ...for a run of placed elements
+    int         addFrameBlock(const std::string& freeCode);     // ...for a `new`'s block until it is adopted
+    std::string holdNewBlock(const std::string& raw, const std::string& ap, const std::string& allocType,
+                             const std::string& layout, std::string& clear);
     void        setFrameEntryHoisted(int ix, const std::string& cVar);   // set right after its hoisted build line
     void        setFrameEntryAfter(int ix, const std::string& place, const std::string& key);   // ...or at the statement's end
     void        flushFrameSets(int depth, size_t from);
     void        noteFrameFill(const std::string& cVar);
     void        setFrameEntryNow(const std::string& cVar, int depth);
     bool        frameOwnsParam(const ParamSig& p);
-    std::string holdInFlight(const std::string& t, const std::string& cls);
+    std::string holdInFlight(const std::string& t, const std::string& cls, bool addr = false);
+    bool        _inFlightLead = false;   // the call being emitted consumes its receiver (KR-502: sequence its arguments)
     // A move markMoved recorded whose clear is still to be placed by the site that recorded it (KR-502).
     struct MoveClear { std::string cVar; int line = 0; std::vector<int> ixs; };
     std::vector<MoveClear> _moveClears;
@@ -2420,8 +2442,24 @@ private:
     void        hoistMoveClear(const std::string& cVar);
     std::string wrapMoveClear(const std::string& cVar, const std::string& val);
     void        emitFrameClear(int ix, int depth, const char* what, const std::string& guard);
+    std::string wholeThisSet(const FrameState& fs) const;
+    void        emitSynthFrame(const std::string& resC, const std::string& fn, const std::string& params,
+                               const std::string& args, int entries, const std::string& drops,
+                               const char* link = nullptr);   // a synthesized body's frame
+    std::string keyEntryDrop(int ix);
+    void        emitMergeLogFrame(bool open);
+    void        emitGraphRootOpen(const std::string& resC, const std::string& fn);
+    void        emitGraphWriteOpen(const std::string& resC, const std::string& T);
+    void        emitGraphWriteClose(const std::string& resC, const std::string& T);
+    void        emitGraphFailNamed(int depth, const std::string& kind, const std::string& variant);
+    void        emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC);
+    std::string _synthKeyClear;   // a framed synthesized body's clear of its key's entry, ahead of each drop of the key
+    std::string _synthTnEntry;    // ...the entry a class frame's name takes (emitClassFrameReadOpen)
+    std::string _synthKeyEntry;   // ...and the one a class frame's closing key takes (emitClassFrameReadClose)
+    struct SynthFrameSet;         // a class-frame reader's frame (kama.cemit.cpp)
     std::string frameClearText(int ix, const char* what, const std::string& guard);
     void        adoptRootOwners(int depth);
+    void        adoptOutParams();
     static bool declaresTemp(const std::string& line, const std::string& t);
     void        recordDestructibleOwner(const std::string& cVar, const std::string& className);
     void        checkOnPanicRegions();
@@ -2552,6 +2590,7 @@ private:
     // drops it whole, through its destructor (checkNamedCtorComplete's definite-assignment walk decides it).
     bool _ctorCompleteFromStart = false;            // every field is filled by the prologue
     std::set<const ASTNode*> _ctorCompleteReturns;  // ...or the `return`s where the walk found every one assigned
+    std::set<const ASTNode*> _ctorCompletes;        // ...and the field stores after which it is whole (KR-502's frame)
     void emitRuntimeSlotDefinitions();                               // the one-definition-per-program runtime slots
     std::string linkNameOf(FunctionDeclarationNode* fn);             // `@linkName("sym")`, validated; "" when absent
     std::string linkNameOf(const SharedAttributeList& attrs, int line);   // ...for any declaration that carries one
@@ -3082,7 +3121,8 @@ private:
     void emitReaderVptr(ClassInfo& ci, const std::string& place, int depth);   // a reader builds without a ctor
     void emitReaderOptionalNone(ClassInfo& ci, const std::string& place, const std::set<const FieldInfo*>& filled);
     std::set<const FieldInfo*> serDeclaredValueFields(const ClassInfo& ci) const;
-    void emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place, const std::string& retC);
+    void emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place, const std::string& retC,
+                                  const FillHook* filledHook = nullptr);
     void emitSerFieldReadPrologue(const DerivedField& df, size_t slot, const std::string& dst,
                                   const std::set<const FieldInfo*>& filled, int depth);
     std::string serMissingFieldTest(const std::vector<DerivedField>& rf);
@@ -3090,7 +3130,7 @@ private:
     // What a derived reader that FAILED drops: the fields that hold something — a declared value, or a key read in full —
     // field by field, never through the type's destructor body. `except` is the slot whose own read failed.
     std::string serDropHeld(const ClassInfo& ci, const std::vector<DerivedField>& rf,
-                            const std::set<const FieldInfo*>& filled, int except);
+                            const std::set<const FieldInfo*>& filled, int except, const std::string& reading = std::string());
     // The path a reader's failure names, picked at run time: the wire name of the first slot whose `cond` holds
     // (`kama_at == 2`, `!kama_seen[2]`), else "" — a C `string` expression over literals.
     std::string serPathChoice(const std::vector<std::pair<std::string, std::string>>& condAndName);
@@ -4401,7 +4441,8 @@ private:
     void emitAggregateFill(const std::string& nm, const std::string& ty, int lineNo, int depth,
                            const std::string& moveKey = std::string(),
                            SharedExpression baseInit = SharedExpression(),
-                           const std::set<std::string>* onlyFields = nullptr);
+                           const std::set<std::string>* onlyFields = nullptr,
+                           const FillHook* filledHook = nullptr);
     // `this` in a ctor is `self`, a `T*`. True where the destination wants the `T` BY VALUE (a return temp,
     // a variant payload) and the pointer must therefore be dereferenced.
     bool ctorThisAsValue(SharedExpression e, const std::string& dstCType) const;
@@ -4698,6 +4739,9 @@ private:
     std::string emitInterpolation(InterpolatedStringNode* is);   // `"a ${x} b"` -> a hoisted Formatter build
     std::string emitTaggedInterpolation(InterpolatedStringNode* is);   // `tag"a ${x} b"` -> a Template + a `<tag>(ref Template)` call
     std::string emitInvocation(InvocationNode* call);
+    std::string emitInvocationImpl(InvocationNode* call);
+    std::vector<std::string> _callFills;   // holes the call being emitted fills (emitInvocation settles them)
+    void noteCallFill(const std::string& cVar);
     std::string emitVariantConstruction(ClassInfo& ci, const std::string& variant,
                                         SharedArgumentList args, int srcLine);
     // If `e` is an inline construction for exactly `targetCType` in a hoist-enabled context,

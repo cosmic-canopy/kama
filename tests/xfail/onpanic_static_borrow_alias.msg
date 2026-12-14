@@ -1,0 +1,1 @@
+writes the module `static` `ps`

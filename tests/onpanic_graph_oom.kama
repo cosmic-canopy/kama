@@ -1,0 +1,232 @@
+// Every allocation an object graph's read and write make is failed in turn inside a region, and each recovered panic must
+// leave no block behind and free none twice (KR-502). A graph's reader holds its table of shells, the entry it is reading,
+// a shell readShell has drawn and not yet handed over, the value it returns and the message a failure names; each node's
+// pass 1 holds a key, a tag and a class frame's name; its writer holds its table. In a program that declares a region
+// each is an entry of a synthesized frame. Through 0.9.1145 a region could not call a graph's reader at all; these frames
+// also found that the table took a shell before growing its index (a panic there freed the shell twice), that a table
+// growing its arrays leaked the first when the second could not be drawn, and that a node read behind an `Optional`, an
+// `Owned` or a contract box was built where nothing dropped it. Covered: a node with a payload edge, a nested node behind
+// an `Optional` and an `Owned`, a contract box, an extended class, a collection of edges and a `Weak` cycle; and a
+// hand-written participant as the root, read and written.
+//
+// Exit 42, or the number of the sweep that failed.
+import {
+    core::println,
+    std::concurrent::Atomic,
+    std::collections::DynamicArray,
+    std::memory::Shared,
+    std::memory::Weak,
+    std::serialization::text::json::serializeJsonBuffer,
+    std::serialization::text::json::deserializeJsonBuffer,
+};
+
+// A counting pool that refuses the allocation numbered `failAt` (0: none). It hands out 2 KiB slots and takes them back,
+// so a sweep holds only one call's blocks at a time; a slot given back twice is counted and not taken.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(524288) storage;   // 2048 slots of 2 KiB: the san leg heads each block with its layout
+    InlineArray<uint8>#(2048) used;
+    Atomic<isize> live;
+    Atomic<isize> twice;
+    Atomic<isize> failAt;
+    Atomic<isize> count;
+    public fn isize liveCount() { return this.live.load(); }
+    public fn isize doubleFrees() { return this.twice.load(); }
+    public fn void arm(isize at) { this.failAt.store(value: at); this.count.store(value: 0); }
+    public fn bool reached() { return this.failAt.load() != 0 && this.count.load() >= this.failAt.load(); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        isize n = this.count.fetchAdd(delta: 1) + 1;
+        if (n == this.failAt.load() || bytes > 2048) { return Optional::None; }
+        for (isize s = 0; s < 2048; s++) {
+            if (this.used[s] == 0) {
+                this.used[s] = 1;
+                this.live.fetchAdd(delta: 1);
+                UnsafePtr<uint64> p = addr(of: this.storage[0]);
+                return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 2048));
+            }
+        }
+        return Optional::None;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        if (cast<usize>(pointer) == 0) { return; }
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 2048);
+        if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
+        this.used[s] = 0;
+        this.live.fetchSub(delta: 1);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+
+@generate(Serializable, Deserializable)
+type resource Leaf {
+    @field string name;
+    @field DynamicArray<int32> xs;
+    public ctor make(string name) { this.name = give name; this.xs = DynamicArray.empty(); this.xs.add(item: 1); this.xs.add(item: 2); }
+    public const fn int32 get() { return cast<int32>(this.name.length() + this.xs.length()); }
+}
+@generate(Serializable, Deserializable)
+type enum Slot { Full(Shared<Leaf> l, string tag), Empty }
+@generate(Serializable, Deserializable)
+type resource Inner {
+    @field string label;
+    @field Shared<Leaf> l;
+    public ctor make(Shared<Leaf> l) { this.label = "an inner label, long enough to allocate"; this.l = give l; }
+}
+type contract Shape for resource { fn int32 area(); }
+@generate(Serializable, Deserializable)
+type resource Sq implements Shape {
+    @field string tag;
+    @field Shared<Leaf> l;
+    public ctor make(Shared<Leaf> l) { this.tag = "a square's tag, long enough to allocate"; this.l = give l; }
+    public fn int32 area() { return 4; }
+}
+@generate(Serializable, Deserializable)
+type virtual(maxDepth: 1) resource Base {
+    @field string s;
+    public ctor make() { this.s = "a base string long enough to allocate"; }
+    public fn int32 k() { return this.extra(); }
+    protected virtual fn int32 extra() { return 1; }
+}
+type final resource Kid extends Base {
+    @field DynamicArray<Shared<Leaf>> ls;
+    public ctor make(Shared<Leaf> l) { this.base = Base.make(); this.ls = DynamicArray.empty(); this.ls.add(item: give l); }
+    protected override fn int32 extra() { return 2; }
+}
+@generate(Serializable, Deserializable)
+type resource Tree {
+    @field string title;
+    @field Slot slot;
+    @field Optional<Inner> inner;
+    @field Owned<Inner> boxed;
+    @field Owned<Shape> shape;
+    @field Owned<Base> kid;
+    @field DynamicArray<Shared<Leaf>> kids;
+    @field Optional<Weak<Tree>> back;
+    public ctor make(Shared<Leaf> l) {
+        this.title = "a tree title long enough to allocate";
+        this.slot = Slot::Full(l: copy l, tag: "a slot tag long enough to allocate");
+        this.inner = Optional::Some(value: Inner.make(l: copy l));
+        Owned<Inner> bi = new Inner.make(l: copy l);
+        this.boxed = give bi;
+        Owned<Shape> sh = new Sq.make(l: copy l);
+        this.shape = give sh;
+        Owned<Base> kd = new Kid.make(l: copy l);
+        this.kid = give kd;
+        this.kids = DynamicArray.empty();
+        this.kids.add(item: copy l);
+        this.kids.add(item: give l);
+        this.back = Optional::None;
+    }
+    public fn void setBack(Weak<Tree> w) { this.back = Optional::Some(value: give w); }
+    public fn int32 sig() {
+        return cast<int32>(this.title.length()) + this.shape.area() * 100 + this.kid.k() * 1000 + cast<int32>(this.kids.length()) * 10000
+             + this.kids[0].get() * 100000;
+    }
+}
+
+// A hand-written participant: no identity of its own, so it is the root BY VALUE, its edges ids into the table.
+type resource Hand implements Serializable, Deserializable<This> {
+    Shared<Leaf> a;
+    Shared<Leaf> b;
+    public ctor make(Shared<Leaf> a, Shared<Leaf> b) { this.a = give a; this.b = give b; }
+    public const fn int32 sum() { return this.a.get() + this.b.get(); }
+    public const fn Result<Unit, Owned<Error>> serialize(ref Serializer w) {
+        w.beginObject(count: 2);
+        w.field(name: "a", id: 0);
+        Result<Unit, Owned<Error>> r1 = this.a.serialize(w: w);
+        match (give r1) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
+        w.field(name: "b", id: 1);
+        Result<Unit, Owned<Error>> r2 = this.b.serialize(w: w);
+        match (give r2) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
+        w.endObject();
+        return Result::Ok(value: Unit::Unit);
+    }
+    public ctor Result<Hand, Owned<Error>> deserialize(Deserializer r) {
+        r.beginObject(count: 2);
+        r.moreFields(); { FieldKey k1 = r.field(); }
+        Result<Shared<Leaf>, Owned<Error>> ra = Shared::<Leaf>.deserialize(r: r);
+        Shared<Leaf> a = match (give ra) { case Ok(value: x): give x; case Err(error: e): { return Result::Err(error: give e); } };
+        r.moreFields(); { FieldKey k2 = r.field(); }
+        Result<Shared<Leaf>, Owned<Error>> rb = Shared::<Leaf>.deserialize(r: r);
+        Shared<Leaf> b = match (give rb) { case Ok(value: x): give x; case Err(error: e): { return Result::Err(error: give e); } };
+        r.moreFields();
+        r.endObject();
+        return Result::Ok(value: Hand.make(a: give a, b: give b));
+    }
+}
+
+@onPanic(recover: -1)
+fn int32 readTree(const ref string src) {
+    return match (deserializeJsonBuffer::<Shared<Tree>>(src: copy src, strict: true)) { case Ok(value: t): t.sig(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 writeTree() {
+    Shared<Leaf> l = new Leaf.make(name: "a leaf name long enough to allocate");
+    Shared<Tree> t = new Tree.make(l: copy l);
+    t.setBack(w: t.downgrade());
+    return match (serializeJsonBuffer(v: t)) { case Ok(value: s): cast<int32>(s.length()); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 readHand(const ref string src) {
+    return match (deserializeJsonBuffer::<Hand>(src: copy src, strict: true)) { case Ok(value: h): h.sum(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 writeHand() {
+    Shared<Leaf> one = new Leaf.make(name: "a hand's leaf, long enough to allocate");
+    Shared<Leaf> same = one;
+    Hand h = Hand.make(a: give one, b: give same);
+    return match (serializeJsonBuffer(v: h)) { case Ok(value: s): cast<int32>(s.length()); case Err(error: e): -2; };
+}
+
+fn int32 run(int32 c, const ref string src) {
+    if (c == 1) { return readTree(src: ref src); }
+    if (c == 2) { return writeTree(); }
+    if (c == 3) { return readHand(src: ref src); }
+    return writeHand();
+}
+
+// Fails the 1st allocation of case `c`, then the 2nd, … until a call makes fewer than that: that one ran whole, and gave
+// `want`. A failed one gives -1 (the panic, recovered) or -2 (the allocation reported as the read's error).
+fn bool sweep(int32 c, const ref string src, int32 want) {
+    isize start = global::<Pool>().liveCount();
+    for (isize at = 1; at <= 2000; at++) {
+        global::<Pool>().arm(at: at);
+        int32 v = run(c: c, src: ref src);
+        bool failed = global::<Pool>().reached();
+        global::<Pool>().arm(at: 0);
+        isize now = global::<Pool>().liveCount();
+        isize twice = global::<Pool>().doubleFrees();
+        if (now != start || twice != 0) { println(s: "case ${c}, allocation ${at}: ${start} -> ${now} blocks, ${twice} freed twice"); return false; }
+        if (!failed) {
+            if (v != want) { println(s: "case ${c} ran whole and gave ${v}, not ${want}"); }
+            return v == want;
+        }
+        if (v != -1 && v != -2) { println(s: "case ${c}, allocation ${at}: gave ${v}"); return false; }
+    }
+    return false;
+}
+
+fn uint8 main() {
+    string none = "";
+    Shared<Leaf> l = new Leaf.make(name: "a leaf name long enough to allocate");
+    Shared<Tree> t = new Tree.make(l: copy l);
+    t.setBack(w: t.downgrade());
+    string tree = match (serializeJsonBuffer(v: t)) { case Ok(value: s): give s; case Err(error: e): { return 1; } };
+    Shared<Leaf> one = new Leaf.make(name: "a hand's leaf, long enough to allocate");
+    Shared<Leaf> same = one;
+    Hand h = Hand.make(a: give one, b: give same);
+    string hand = match (serializeJsonBuffer(v: h)) { case Ok(value: s): give s; case Err(error: e): { return 1; } };
+
+    if (!sweep(c: 1, src: ref tree, want: t.sig())) { return 2; }
+    if (!sweep(c: 2, src: ref none, want: cast<int32>(tree.length()))) { return 3; }
+    if (!sweep(c: 3, src: ref hand, want: h.sum())) { return 4; }
+    if (!sweep(c: 4, src: ref none, want: cast<int32>(hand.length()))) { return 5; }
+    return 42;
+}

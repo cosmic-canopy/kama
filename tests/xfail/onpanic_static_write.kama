@@ -1,0 +1,9 @@
+// A region writes no module `static`, in its own body or in any body it reaches with recovery on (KR-502 D11): one it
+// wrote part of and faulted would be half-written for every later reader. Here `total` is bumped, the fault strikes,
+// and the matching decrement never runs.
+static int32 total = 0;
+fn void enter() { total = total + 1; }
+fn void leave() { total = total - 1; }
+@onPanic
+fn void step(int32 z) { enter(); int32 x = 10 / z; leave(); }
+fn uint8 main() { step(z: 0); return cast<uint8>(total); }   // ERROR at `enter`: `step` -> `enter` writes `total`

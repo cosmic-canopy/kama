@@ -1,0 +1,8 @@
+// A region writes only what it owns (KR-502 D11). This one writes half of a pair its caller owns, then faults: after the
+// recovery the caller held `a=1 b=0`, a value no `Pair` method ever produced (exit 101 where a whole update reads 110,
+// 0.9.1126). A writable `ref` is refused as `out` is; the state comes in by value and goes back through the return,
+// which `recover:` fills on a fault, or behind an `UnsafePtr`, where `unsafe` vouches for it.
+type value Pair { public int32 a; public int32 b; public ctor zero() { this.a = 0; this.b = 0; } }
+@onPanic
+fn void step(ref Pair p, int32 z) { p.a = p.a + 1; int32 x = 10 / z; p.b = p.b + 1; }   // ERROR: takes `ref p`
+fn uint8 main() { Pair p = Pair.zero(); step(p: ref p, z: 0); return cast<uint8>(100 + p.a * 10 + p.b); }

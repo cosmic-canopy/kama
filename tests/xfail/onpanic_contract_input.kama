@@ -1,0 +1,8 @@
+// A contract value hides the type behind it, so a region takes one only when the contract requires `Sendable` of every
+// implementor (KR-502 D11e), the promise that rules out a writable `Shared`: `Sendable`'s own rule for the same hole,
+// local to the region rather than a scan of every implementor in the program.
+type contract Gauge for value { fn int32 read(); }
+type value Fixed implements Gauge { int32 v; public ctor make(int32 v) { this.v = v; } public fn int32 read() { return this.v; } }
+@onPanic(recover: -1)
+fn int32 sample(const ref Gauge g, int32 d) { return 10 / d; }   // ERROR: `Gauge` does not require `Sendable`
+fn uint8 main() { Fixed f = Fixed.make(v: 3); Gauge g = f; return cast<uint8>(sample(g: g, d: 1)); }

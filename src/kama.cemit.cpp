@@ -7533,6 +7533,7 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
     // the value they make goes to the caller, or was dropped field by field (emitDropBuiltFields).
     if (s.frameRoot && _frame && !_frame->body.empty()) {
         for (auto& f : _frame->fields) { indent(depth); *_out << "kama__fe[" << f.second.first << "] = 0;\n"; }
+        if (_frame->whole >= 0) { indent(depth); *_out << "kama__fe[" << _frame->whole << "] = 0;\n"; }
         indent(depth); *_out << kFrameUnlink << "\n";   // see closeFrame
     }
     if (s.isFunctionRoot && _onPanicArmed) {
@@ -7598,6 +7599,145 @@ std::string CEmitter::recoverValue(const std::string& retCType, bool returnsPlac
     return c;
 }
 
+// KR-502 D11e: what an input of a region carries that the caller may still write, or may still see written. "" for
+// nothing; else one clause naming the part of `ct`, reached as `path`, that does. Structural, as Rust's `UnwindSafe` is
+// ("a struct is unwind safe if all of its components are unwind safe"): every field, base and variant payload, and a
+// generic instance's type arguments too, since a container keeps its elements behind an `UnsafePtr` field. Where a type
+// hides what it holds, the rule is `Sendable`'s, so the verdict stays local to the region: a contract value passes only
+// when its contract requires `Sendable` of every implementor, and a `BindableFunctionPtr` never does. An `UnsafePtr` is
+// the vouched way in, and a `Shared` over a deeply `immutable` object has nothing to write.
+std::string CEmitter::regionInputReason(const std::string& ct, const std::string& path, std::set<std::string>& seen)
+{
+    if (ct.empty() || !seen.insert(ct).second) return "";
+    auto shown = [&](const std::string& c) {
+        return primKeyOfCType(c).empty() ? demangleForDisplay(c) : primKeyOfCType(c);
+    };
+    auto hidden = [&](const std::string& contract) -> std::string {
+        if (contractRequiresSendable(contract)) return "";
+        return "`" + path + "` is a `" + shown(contract) + "` value, whose type hides what it holds, and `" + shown(contract)
+             + "` does not require `Sendable` of its implementors (`type contract " + shown(contract) + " implements Sendable`)";
+    };
+    auto it = _classes.find(ct);
+    if (it == _classes.end())
+        return isInterface(ct) || _genericContracts.count(ct) ? hidden(ct) : "";   // else a scalar, an enum, a `fnptr`, an `UnsafePtr`, C
+    ClassInfo& ci = it->second;
+    if (ci.isExternStruct) return "";
+    // A `View<T>` writes the caller's storage, at any depth (an `Optional<View<T>>`, a field of a user `type view`). A
+    // user view's own safe methods write only its fields or through a field like this one: a raw pointer is reached
+    // only from an `unsafe fn`.
+    // ...and so does any view that hands out writable places: a mutable iterator (`foreach (ref …)` writes through it from
+    // safe code) or a view with a method returning a writable place. Matching `View<T>` alone let a region
+    // take a `DynamicArrayIterMut` and half-scale the caller's list.
+    bool writes = isMutViewCType(ct);
+    if (!writes && isViewCType(ct) && !isConstViewCType(ct)) {
+        writes = implementsContractTemplate(&ci, "IteratorMut");
+        for (auto& m : ci.methods)
+            if (!writes && m.second.isPlaceReturn && !m.second.isStatic && !m.second.isConstPlace) writes = true;
+    }
+    if (writes)
+        return "`" + path + "` is a writable view of the caller's storage (take a `ConstView`)";
+    if (isBindableClass(ct))
+        return "`" + path + "` is a `BindableFunctionPtr`, whose type cannot show the receiver it holds";
+    // A class that may be extended is any of its subclasses, which its type hides as a contract value hides its implementor:
+    // `Sendable`'s rule again, whose verification covers every subclass of a root that declares it. Without it, a
+    // `const ref Base` that held a `Der` with a writable `Shared` field passed.
+    if ((ci.maxDepth > 0 || ci.isVirtualClass || ci.isAbstractClass) && !isSendableClass(ct))
+        return "`" + path + "` is a `" + demangleForDisplay(ct) + "`, which may be any of its subclasses, and `"
+             + demangleForDisplay(ct) + "` does not declare `Sendable` (which every subclass is then verified to be)";
+    if (isSharedOrWeakClass(ct)) {
+        std::string elem = ci.isIntrinsicColl ? ci.collElemClass : std::string();
+        if (elem.empty()) {
+            auto gi = _genericTypeInsts.find(ct);
+            if (gi != _genericTypeInsts.end() && !gi->second.typeArgs.empty()) elem = cType(gi->second.typeArgs[0]);
+        }
+        if (!elem.empty() && deeplyImmutable(elem)) return "";
+        return "`" + path + "` is a writable `" + shown(ct) + "`, whose object the caller's handles share";
+    }
+    if (ci.isIntrinsicColl) {
+        switch (ci.collKind) {
+            case CollKind::String: return "";
+            case CollKind::Owned: {
+                const std::string& elem = ci.collElemClass;
+                if (isInterface(elem) || _genericContracts.count(elem)) return hidden(elem);
+                return regionInputReason(elem, path, seen);
+            }
+            case CollKind::Fixed: case CollKind::Storage: case CollKind::Simd: case CollKind::Mask: {
+                auto co = _collections.find(ct);
+                return co == _collections.end() ? "" : regionInputReason(co->second.elemCType, path + "[…]", seen);
+            }
+            default: break;
+        }
+    }
+    if (ci.isGenericInst) {
+        auto gi = _genericTypeInsts.find(ct);
+        if (gi != _genericTypeInsts.end())
+            for (auto& a : gi->second.typeArgs) {
+                const std::string r = a ? regionInputReason(cType(a), path + "[…]", seen) : "";
+                if (!r.empty()) return r;
+            }
+    }
+    if (!ci.baseName.empty()) {
+        const std::string r = regionInputReason(ci.baseName, path, seen);
+        if (!r.empty()) return r;
+    }
+    for (const FieldInfo& f : ci.fields) {
+        const std::string r = regionInputReason(fieldCType(ct, f), path + "." + f.name, seen);
+        if (!r.empty()) return r;
+    }
+    for (const VariantCase& vc : ci.variants)
+        for (const FieldInfo& f : vc.payload) {
+            const std::string r = regionInputReason(fieldCType(ct, f), path + "::" + vc.name + "." + f.name, seen);
+            if (!r.empty()) return r;
+        }
+    return "";
+}
+
+// KR-502 D11, at the region itself: a region writes only what it owns, so its state comes in by value (handed back
+// through its return, which `recover:` fills on a fault) or behind an `UnsafePtr`, where `unsafe` vouches for it as
+// `AssertUnwindSafe` does in Rust. Refused: a writable `ref` (the twin of O2's `out`), a writable view, a method that
+// writes its receiver in place (D11f: a `const fn` reads it and a `give fn` owns it, each judged as an input), and an
+// input that reaches a writable `Shared`/`Weak` or hides what it holds (D11e). Rust draws the same lines: `&mut T` is
+// not unwind safe, `&T` is when `T` is.
+void CEmitter::checkRegionInputs(const std::string& display, SharedParameterList params, ClassInfo* receiver,
+                                 bool receiverConst, bool receiverGiven, int line)
+{
+    const std::string fix = "Take the state by value and hand it back (`recover: Optional::None`), or keep it behind the "
+                            "pointer the callback receives";
+    if (receiver && !receiverConst && !receiverGiven) {
+        unsupported(("`" + display + "` is `@onPanic`, but it writes its receiver in place (it is neither a `const fn` nor a "
+                     "`give fn`) — a recovered panic could leave the caller's `" + receiver->name + "` half-written. " + fix
+                     + "; a `const fn` region reads its receiver and a `give fn` region owns it").c_str(), line);
+    } else if (receiver) {
+        std::set<std::string> seen;
+        const std::string r = regionInputReason(receiver->name, "this", seen);
+        if (!r.empty())
+            unsupported(("`" + display + "` is `@onPanic`, but its receiver reaches what the caller still holds: " + r
+                         + " — a recovered panic could leave it half-written. A region takes in only what it owns, so "
+                           "share an `immutable` object, or pass an `UnsafePtr`").c_str(), line);
+    }
+    if (!params) return;
+    for (auto& p : *params) {
+        if (!p || !p->identifier || !p->identifier->value || paramIsOut(p.get())) continue;   // `out`: O2 says it
+        const std::string nm = *p->identifier->value;
+        const std::string ct = cType(p->type);
+        const bool byRef = p->modifier && p->modifier->value && *p->modifier->value == "ref";
+        // An `Atomic` is whole at every instant (D11a, as Rust makes atomics unwind safe), and a synchronized handle's
+        // every write is made under its lock, which a fault never recovers from (D6): a `ref` to one writes nothing
+        // half-way. A `static` cannot hold one (it holds values), so a `ref` is how a region reaches a shared counter.
+        if (byRef && !p->isConst && !isAtomicClass(ct) && !isSyncHandle(ct)) {
+            unsupported(("`" + display + "` is `@onPanic`, but it takes `ref " + nm + "` — a recovered panic could leave what "
+                         "it points at half-written for the caller. " + fix).c_str(), line);
+            continue;
+        }
+        std::set<std::string> seen;
+        const std::string r = regionInputReason(ct, nm, seen);
+        if (!r.empty())
+            unsupported(("`" + display + "` is `@onPanic`, but its input reaches what the caller still holds: " + r
+                         + " — a recovered panic could leave it half-written. A region takes in only what it owns, so share "
+                           "an `immutable` object, or pass an `UnsafePtr`").c_str(), line);
+    }
+}
+
 // The landing pad of a `@onPanic` region, first thing inside the root block: arm the per-thread recovery
 // slot, and on a longjmp back here restore the previous slot and return the region's declared value.
 // `__kama_rec` is not modified between setjmp and longjmp, so no `volatile` is needed for `prev`.
@@ -7653,6 +7793,9 @@ static bool checkFramesMode()
     static const bool on = [] { const char* e = getenv("KAMA_CHECK_FRAMES"); return e && *e && *e != '0'; }();
     return on;
 }
+
+// A body's frame drop, as openFrame declares it.
+static std::string frameDropName(const std::string& bodyC) { return "kama__fd_" + bodyC; }
 
 // Every body some region reaches, over the graph its gate walks (checkOnPanicRegions), the roots included.
 std::set<std::string> CEmitter::regionReach()
@@ -7738,7 +7881,12 @@ void CEmitter::emitFrameDrop(const FrameState& fs)
     *_out << "static void kama__fd_" << fs.body << "(void** kama_e)\n{\n";
     for (size_t i = fs.classes.size(); i-- > 0; ) {
         const std::string c = fs.classes[i], ix = std::to_string(i);
-        if (fs.ranges[i])   // newest first within the run too
+        if (!fs.frees[i].empty()) {
+            std::string f = fs.frees[i];
+            for (size_t at; (at = f.find("%P")) != std::string::npos; ) f.replace(at, 2, "b->p");
+            for (size_t at; (at = f.find("%A")) != std::string::npos; ) f.replace(at, 2, "b->a");
+            *_out << "    if (kama_e[" << ix << "]) { kama_frame_block* b = (kama_frame_block*)kama_e[" << ix << "]; if (b->p) " << f << "; }\n";
+        } else if (fs.ranges[i])   // newest first within the run too
             *_out << "    if (kama_e[" << ix << "]) { kama_frame_range* r = (kama_frame_range*)kama_e[" << ix << "]; "
                   << "for (ptrdiff_t k = r->n; k-- > 0; ) " << kamaMember(c, "dtor") << "(&((" << c << "*)r->p)[k]); }\n";
         else
@@ -7764,7 +7912,34 @@ int CEmitter::addFrameEntry(const std::string& className)
     if (ci == _classes.end() || (!ci->second.destructible && !ci->second.closesWindow)) return -1;
     _frame->classes.push_back(className);
     _frame->ranges.push_back(false);
+    _frame->frees.push_back(std::string());
     return (int)_frame->classes.size() - 1;
+}
+
+// A `new`'s block, drawn before its object is built in it and owned by nobody until `adopt` takes it: an entry until then,
+// which a recovery frees whole (the constructor's own frame has dropped whatever fields it built, being newer).
+int CEmitter::addFrameBlock(const std::string& freeCode)
+{
+    if (!_frame || _probingTemplate) return -1;
+    _frame->classes.push_back(std::string());
+    _frame->ranges.push_back(false);
+    _frame->frees.push_back(freeCode);
+    return (int)_frame->classes.size() - 1;
+}
+
+// The statements that hold a `new`'s block `raw` ("" without a frame), and in `clear` the one that lets it go once adopted.
+// Freed through `kama_free`, or through `allocType`'s `deallocate` on the allocator `ap` the block came from.
+std::string CEmitter::holdNewBlock(const std::string& raw, const std::string& ap, const std::string& allocType,
+                                   const std::string& layout, std::string& clear)
+{
+    clear.clear();
+    const std::string fc = allocType.empty() ? "kama_free(%P, " + layout + ")"
+                                             : allocType + "__deallocate((" + allocType + "*)%A, %P, " + layout + ")";
+    const int ix = addFrameBlock(fc);
+    if (ix < 0) return "";
+    const std::string b = "kama_fb" + std::to_string(_tempCounter++), e = "kama__fe[" + std::to_string(ix) + "]";
+    clear = e + " = 0;";
+    return "kama_frame_block " + b + " = { " + raw + ", " + (ap.empty() ? std::string("0") : "&" + ap) + " }; " + e + " = &" + b + ";";
 }
 
 // A run of elements placed into raw storage (`copyElements`): its entry points at a `kama_frame_range`, and the drop runs
@@ -7835,14 +8010,15 @@ bool CEmitter::frameOwnsParam(const ParamSig& p)
 // A hoisted temporary that holds an owner until a destination built later in the same expression takes it (an array
 // element, a box, a variant field): its entry is set right after it, in the hoisted run, and cleared where the
 // destination reads it.
-std::string CEmitter::holdInFlight(const std::string& t, const std::string& cls)
+std::string CEmitter::holdInFlight(const std::string& t, const std::string& cls, bool addr)
 {
+    const std::string read = addr ? "&" + t : t;
     auto c = _classes.find(cls);
-    if (!_frame || !_hoistOK || c == _classes.end() || !(c->second.destructible || c->second.closesWindow)) return t;
+    if (!_frame || !_hoistOK || c == _classes.end() || !(c->second.destructible || c->second.closesWindow)) return read;
     const int ix = addFrameEntry(cls);
-    if (ix < 0) return t;
+    if (ix < 0) return read;
     _hoisted.push_back("kama__fe[" + std::to_string(ix) + "] = &" + t + ";");
-    return "(kama__fe[" + std::to_string(ix) + "] = 0, " + t + ")";
+    return "(kama__fe[" + std::to_string(ix) + "] = 0, " + read + ")";
 }
 
 // An owner whose declaration is the line just written takes its entry, set by the next line.
@@ -7858,6 +8034,20 @@ void CEmitter::adoptFrameEntryNow(LiveLocal& lv, int depth)
 
 // The owners already in the root when the body's frame begins (its by-value parameters, a consuming method's receiver)
 // take their entries now, set at once: they are built by the caller.
+// An `out` parameter the body fills holds the caller's value until the body returns: an entry from the statement that
+// fills it (set as a constructor's field is, through `fields`), cleared at every exit, since the value is then the
+// caller's. With the caller's entry set only once the call returns, a callee that filled its `out` and faulted first
+// would leave the value to nobody.
+void CEmitter::adoptOutParams()
+{
+    if (!_frame || !_frame->outs) return;
+    for (auto& p : *_frame->outs) {
+        if (!p || !paramIsOut(p.get()) || !p->identifier || !p->identifier->value) continue;
+        const int ix = addFrameEntry(cType(p->type));
+        if (ix >= 0) _frame->fields[*p->identifier->value] = { ix, kName(*p->identifier->value) };
+    }
+}
+
 void CEmitter::adoptRootOwners(int depth)
 {
     if (!_frame || _scopes.empty()) return;
@@ -7873,9 +8063,9 @@ void CEmitter::adoptRootOwners(int depth)
 
 // A hole the statement fills (an `out` argument, a method on a `slot`, `addr(of:)`) holds a value once the statement
 // has run: its entry is set at the statement's end.
-// In an expression whose temporaries are hoisted (an `if`'s condition, say), the set goes into that run, ahead of the call
-// that fills it, since the statement's end may be past a `return` in its body: a hole is zero-filled and field-default
-// filled at its declaration, which a drop takes safely.
+// In an expression whose temporaries are hoisted (an `if`'s condition, say), the set goes into that run, since the
+// statement's end may be past a `return` in its body. That is `addr(of:)`'s fill, which the `unsafe` code that follows
+// it vouches for; a call's fill is set after the call (noteCallFill).
 void CEmitter::noteFrameFill(const std::string& cVar)
 {
     std::string place;
@@ -7883,6 +8073,16 @@ void CEmitter::noteFrameFill(const std::string& cVar)
     if (ix < 0) return;
     if (_hoistOK) _hoisted.push_back("kama__fe[" + std::to_string(ix) + "] = " + place + ";");
     else setFrameEntryAfter(ix, place, cVar);
+}
+
+// The fill of a call being emitted (an `out` argument, a method on a `slot`): set after the call returns, in its own
+// expression when its temporaries are hoisted (emitInvocation), else at the statement's end.
+void CEmitter::noteCallFill(const std::string& cVar)
+{
+    std::string place;
+    if (frameEntryOf(cVar, &place) < 0) return;
+    if (_hoistOK) _callFills.push_back(cVar);
+    else noteFrameFill(cVar);
 }
 
 // A named owner whose line is already written, inside a block its statement opens (a `foreach` element): its entry is
@@ -7922,6 +8122,14 @@ std::string CEmitter::frameClearText(int ix, const char* what, const std::string
     return t + "kama__fe[" + std::to_string(ix) + "] = 0;";
 }
 
+// A constructor's `this` turns whole (FrameState::whole): its entry is set and its fields' are cleared, the base's too.
+std::string CEmitter::wholeThisSet(const FrameState& fs) const
+{
+    std::string t = "kama__fe[" + std::to_string(fs.whole) + "] = self;";
+    for (auto& f : fs.fields) t += " kama__fe[" + std::to_string(f.second.first) + "] = 0;";
+    return t;
+}
+
 void CEmitter::emitFrameClear(int ix, int depth, const char* what, const std::string& guard)
 {
     if (ix < 0 || !_frame) return;
@@ -7953,15 +8161,14 @@ void CEmitter::emitDisarmGuards(const std::set<std::string>& on)
             *_out << "static KAMA_UNUSED unsigned char kama__dg_" << g << " = 1;\n";
 }
 
-// A destructible local (or owning by-value parameter) the body being emitted OWNS — the fact the
-// `@onPanic` walk needs, recorded where the local is registered so it cannot drift from the dtor emission.
+// A destructible local (or owning by-value parameter) the body being emitted OWNS, recorded where the local is registered
+// so it cannot drift from the dtor emission.
 void CEmitter::recordDestructibleOwner(const std::string& cVar, const std::string& className)
 {
+    (void)cVar;
     if (_probingTemplate || _currentFunc.empty()) return;
     auto ci = _classes.find(className);
-    if (ci == _classes.end() || (!ci->second.destructible && !ci->second.closesWindow)) return;   // no dtor to skip
-    if (!_destructibleOwners.count(_currentFunc))
-        _destructibleOwners[_currentFunc] = DestructibleSite{ cVar, className, _curLine, diagFile() };
+    if (ci == _classes.end() || (!ci->second.destructible && !ci->second.closesWindow)) return;   // no dtor to run
     // Where the call graph should POINT for this owner's drop. The edge itself comes from the C, but the C
     // runs the destructor at scope exit, and `return n;` is not the line an author changes — the declaration
     // that takes ownership is. First owner of each type wins, like every other first-site record.
@@ -8398,6 +8605,7 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
         _scopes.back().frameRoot = true;
         beginFrame(*frame, frame->body);
         adoptRootOwners(depth + 1);
+        adoptOutParams();
     }
     SharedStatement last;
     if (block && block->statements) {
@@ -10212,7 +10420,7 @@ bool CEmitter::ctorThisAsValue(SharedExpression e, const std::string& dstCType) 
 
 void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, int lineNo, int depth,
                                  const std::string& moveKey, SharedExpression baseInit,
-                                 const std::set<std::string>* onlyFields)
+                                 const std::set<std::string>* onlyFields, const FillHook* filledHook)
 {
     // Move-state keys are spelled the way the SOURCE names the value, which is not always the C name:
     // a ctor's storage is `__self` in C but `this` in kama, and `lvalueMoveKey` keys off the source.
@@ -10234,6 +10442,10 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
         flushHoisted(depth);                    // emitReorderedCall may have hoisted argument temps
         line(lineNo); indent(depth);
         *_out << nm << ".kama_base = " << rhs << ";\n";
+        if (_frame) {   // KR-502: the base is an owner from here, before the field defaults run
+            auto fb = _frame->fields.find("this.base");
+            if (fb != _frame->fields.end()) { indent(depth); *_out << "kama__fe[" << fb->second.first << "] = " << fb->second.second << ";\n"; }
+        }
     }
 #endif
     for (auto& f : _classes[ty].fields) {
@@ -10290,6 +10502,7 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
             _fieldDefaultHidden.swap(hidden);
             _currentClass = enclosing;
             _localTypes.swap(hiddenLocals); _paramNames.swap(hiddenParams); _refParams.swap(hiddenRefs);
+            if (filledHook) (*filledHook)(ty, f, target);
             continue;
         }
         // The BAKED type — this class may be declared in another module, and resolving its field types
@@ -10309,6 +10522,7 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
                 line(lineNo); indent(depth);
                 *_out << nm << "." << kMember(_classes[ty], f.name) << " = " << dv << ";\n";
                 filled = true;
+                if (filledHook) (*filledHook)(ty, f, nm + "." + kMember(_classes[ty], f.name));
             }
         }
         // Drop-only-if-live (A): a move-only-value field left `{0}` by the fill (no inline initializer, no
@@ -10365,6 +10579,7 @@ void CEmitter::emitStatement(SharedStatement stmt, int depth)
             std::string place;
             const int ix = key.empty() ? -1 : frameEntryOf(key, &place);
             if (ix >= 0 && assignTargetLive(key)) setFrameEntryAfter(ix, place, key);
+            if (_frame->whole >= 0 && _ctorCompletes.count(n)) _frame->pending.push_back({ wholeThisSet(*_frame), "" });
         }
         flushFrameSets(depth, owed);   // before the statement's temporaries drop: a set after a drop would bring it back
     }
@@ -11002,17 +11217,30 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                 bool useAlloc = ifaceNewAllocator(ty, oc, n->line);
                                 std::string ap;
                                 line(n->line); indent(depth);
+                                std::string letGo;   // KR-502: the block is an entry until the handle holds its object
+                                auto held = [&](std::string raw, const std::string& a, const std::string& aType) {
+                                    if (!_frame) return raw;
+                                    const std::string r = "kama_raw" + std::to_string(_tempCounter++);
+                                    *_out << "void* " << r << " = " << raw << ";\n";
+                                    const std::string hold = holdNewBlock(r, a, aType, boxLayout(ty, octy), letGo);
+                                    if (!hold.empty()) { indent(depth); *_out << hold << "\n"; }
+                                    indent(depth);
+                                    return r;
+                                };
                                 if (useAlloc) {
                                     auto pa = placementAllocator(oc, n->line, /*emit=*/true);
                                     ap = "kama_alloc" + std::to_string(_tempCounter++);
                                     *_out << pa.second << " " << ap << " = " << pa.first << ";\n"; indent(depth);
-                                    *_out << kName(nm) << ".kama_obj = " << boxPlace(ty, octy, "kama__unwrapPtr(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(ty, octy) + "))") << ";\n";
+                                    const std::string raw = held("kama__unwrapPtr(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(ty, octy) + "))", ap, pa.second);
+                                    *_out << kName(nm) << ".kama_obj = " << boxPlace(ty, octy, raw) << ";\n";
                                 } else {
-                                    *_out << kName(nm) << ".kama_obj = " << boxPlace(ty, octy, "kama_alloc(" + boxLayout(ty, octy) + ")") << ";\n";
+                                    const std::string raw = held("kama_alloc(" + boxLayout(ty, octy) + ")", "", "");
+                                    *_out << kName(nm) << ".kama_obj = " << boxPlace(ty, octy, raw) << ";\n";
                                 }
                                 indent(depth); *_out << "if (!" << kName(nm) << ".kama_obj) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
                                 if (newBuildsValue(octy, oc))
                                     emitNewFactoryMove(octy, "(" + octy + "*)" + kName(nm) + ".kama_obj", oc, n->line, depth);
+                                if (!letGo.empty()) { indent(depth); *_out << letGo << "\n"; }
                                 indent(depth); *_out << kName(nm) << ".kama_vtbl = &" << vtbl << ";\n";
                                 if (useAlloc) {
                                     indent(depth); *_out << kName(nm) << ".kama_alloc = " << ap << ";\n";
@@ -11081,13 +11309,22 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                 }
                                 line(n->line); indent(depth);
                                 // A box with a header (`HeapHeader<H>`, a `Shared`) draws one block for both (KR-399).
-                                if (placed)
-                                    *_out << C << "* " << hp << " = (" << C << "*)" << boxPlace(ty, C, "kama__unwrapPtr(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(ty, C) + "))") << ";\n";
-                                else
-                                    *_out << C << "* " << hp << " = (" << C << "*)" << boxPlace(ty, C, "kama_alloc(" + boxLayout(ty, C) + ")") << ";\n";
+                                std::string raw = placed ? "kama__unwrapPtr(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(ty, C) + "))"
+                                                         : "kama_alloc(" + boxLayout(ty, C) + ")";
+                                std::string letGo;   // KR-502: the block is an entry until the object in it is adopted
+                                if (_frame) {
+                                    const std::string r = "kama_raw" + std::to_string(_tempCounter++);
+                                    *_out << "void* " << r << " = " << raw << ";\n";
+                                    raw = r;
+                                    const std::string hold = holdNewBlock(r, placed ? ap : "", placed ? pa.second : "", boxLayout(ty, C), letGo);
+                                    if (!hold.empty()) { indent(depth); *_out << hold << "\n"; }
+                                    indent(depth);
+                                }
+                                *_out << C << "* " << hp << " = (" << C << "*)" << boxPlace(ty, C, raw) << ";\n";
                                 indent(depth); *_out << "if (!" << hp << ") kama_panic(kama_string_lit(\"out of memory\", 13));\n";
                                 if (newBuildsValue(C, oc))
                                     emitNewFactoryMove(C, hp, oc, n->line, depth);
+                                if (!letGo.empty()) { indent(depth); *_out << letGo << "\n"; }
                                 // adopt the T* — the base subobject when widening (offset-0), else the ptr itself.
                                 std::string adoptArg = hp;
                                 if (upcastNew) {
@@ -11368,6 +11605,32 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             else if (!rootHasStaticStorage(retExpr) && !aliasStatic && owner != "this" && !_refParams.count(owner))
                 unsupported("a `ref T` result must borrow `this`, a `ref` parameter, or static storage — "
                             "returning a place into a local would dangle", n);
+            // A place into static storage is handed out: a write through this function's result is a write to that
+            // static (resolvePlaceWrites). A place returned from another `fn ref`'s call is chained to it.
+            if (retExpr && !_probingTemplate && !factOwner().empty()) {
+                ASTNode* rn = retExpr.get();
+                for (;;) {
+                    if (auto* ma = dynamic_cast<MemberAccessNode*>(rn)) { rn = ma->expression.get(); continue; }
+                    if (auto* ea = dynamic_cast<ElementAccessNode*>(rn)) { if (ea->expression) { rn = ea->expression.get(); continue; } }
+                    break;
+                }
+                auto* ri = dynamic_cast<InvocationNode*>(rn);
+                if (ri && !isGlobalCall(rn)) {
+                    const std::string callee = placeCallee(ri);
+                    if (!callee.empty()) _placeFnChain[factOwner()] = callee;
+                } else if (rootHasStaticStorage(retExpr)) {
+                    std::string key, name;
+                    if (rn && isGlobalCall(rn)) {
+                        auto* gi = dynamic_cast<InvocationNode*>(rn);
+                        const auto& ga = (*gi->identifier->genericArgs)[0];
+                        key = "global::<" + std::string(ga && ga->value ? *ga->value : "?") + ">"; name = key + "()";
+                    } else {
+                        name = rootBinding(retExpr);
+                        key = name.empty() ? std::string() : resolveModuleVar(name, nullptr);
+                    }
+                    if (!key.empty()) _staticPlaceFns[factOwner()] = { key, name };
+                }
+            }
             // The mirror of checkConstPlaceReturn, one step later: a WRITABLE place may not be minted from
             // a read-only one. `fn ref T f(const ref X x) { return x.n; }` would hand the caller a
             // writable alias into a const parameter, and `return this.m.getRef(k)` one into a `const ref`
@@ -16452,13 +16715,32 @@ void CEmitter::emitOwningFixedFuncs(const CollectionInfo& info, bool protosOnly)
     if (drops)
         *_out << "static inline void " << kamaMember(N, "dtor") << "(" << N << "* self) {\n"
               << "    for (size_t i = 0; i < " << n << "; ++i) " << kamaMember(E, "dtor") << "(&self->kama_v[i]);\n}\n\n";
+    // KR-502: each copy is user code that may panic, and the copies already placed are counted by nobody until the
+    // array is whole. In a program that declares a region, the loop keeps a frame whose one entry counts them, and a
+    // recovery drops that many (copyElements' range, for an array with no body of its own to hold it).
+    const bool framed = copies && drops && _usesOnPanic;
+    std::string open, step, close;
+    if (framed) {
+        *_out << "static void " << kamaMember(N, "fr_drop") << "(void** kama_e) { if (kama_e[0]) { kama_frame_range* r = "
+              << "(kama_frame_range*)kama_e[0]; for (ptrdiff_t k = r->n; k-- > 0; ) " << kamaMember(E, "dtor")
+              << "(&((" << E << "*)r->p)[k]); } }\n";
+        open  = "    void* kama__fe[1] = {0}; kama_frame_range kama__r = { %P, 0 }; kama__fe[0] = &kama__r;\n"
+                "    kama_frame kama__fr = { kama_frame_top, kama__fe, " + kamaMember(N, "fr_drop") + " }; kama_frame_top = &kama__fr;\n";
+        step  = " kama__r.n = (ptrdiff_t)i + 1;";
+        close = "    kama_frame_top = kama__fr.prev;\n";
+    }
+    auto opened = [&](const std::string& place) {
+        std::string o = open; const size_t at = o.find("%P"); if (at != std::string::npos) o.replace(at, 2, place); return o;
+    };
     if (copies) {
         *_out << "static inline " << N << " " << kamaMember(N, "copy") << "(" << N << "* src) {\n"
-              << "    " << N << " r;\n"
-              << "    for (size_t i = 0; i < " << n << "; ++i) { " << elemCopyStmt(E, "r.kama_v[i]", "src->kama_v[i]", false) << " }\n"
-              << "    return r;\n}\n\n";
+              << "    " << N << " r;\n" << opened("r.kama_v")
+              << "    for (size_t i = 0; i < " << n << "; ++i) { " << elemCopyStmt(E, "r.kama_v[i]", "src->kama_v[i]", false) << step << " }\n"
+              << close << "    return r;\n}\n\n";
         *_out << "static inline void " << kamaMember(N, "fillCopyInto") << "(" << N << "* self, " << E << "* v) {\n"
-              << "    for (size_t i = 0; i < " << n << "; ++i) { " << elemCopyStmt(E, "self->kama_v[i]", "(*v)", false) << " }\n}\n\n";
+              << opened("self->kama_v")
+              << "    for (size_t i = 0; i < " << n << "; ++i) { " << elemCopyStmt(E, "self->kama_v[i]", "(*v)", false) << step << " }\n"
+              << close << "}\n\n";
         *_out << "static inline " << N << " " << kamaMember(N, "fillCopy") << "(" << E << "* v) { " << N << " r; " << kamaMember(N, "fillCopyInto")
               << "(&r, v); return r; }\n\n";
     }
@@ -23361,6 +23643,15 @@ std::string CEmitter::arrayElemHandoff(const SharedExpression& el, const std::st
     const bool named = isNamedValue(v.get());
     if (!named) {
         if (h) unsupported("`give`/`copy` apply to a named value — a fresh `new`/constructor/call result needs no marker", line);
+        // KR-502: in a body with a frame, a fresh element is built into a temporary held in flight, so a later element
+        // that faults leaves the earlier ones to the recovery. Through 0.9.1145 the literal was one initializer and a
+        // fault in its third element dropped neither of the first two.
+        auto fc = _classes.find(cls);
+        if (_frame && _hoistOK && fc != _classes.end() && (fc->second.destructible || fc->second.closesWindow)) {
+            const std::string t = "kama_aelt" + std::to_string(_tempCounter++);
+            _hoisted.push_back(cls + " " + t + " = " + emitHoistedInit(v) + ";");
+            return holdInFlight(t, cls);
+        }
         return emitOperandByValue(v);
     }
     const std::string what = unparseExpr(v);
@@ -23583,12 +23874,18 @@ std::string CEmitter::boxValueExpr(const std::string& dstC, const std::string& c
         unsupported(("`" + demangleForDisplay(dstC) + "` frees through `" + demangleForDisplay(a) + "`, and a value "
                      "boxed where it is written comes from the global heap — build it with `new(allocator: …)`, a value "
                      "already made with `new(allocator: …) give v`").c_str(), line);
+    // In a program that declares a region, a value with a destructor is dropped by the runtime when its block cannot be
+    // had and the panic will be recovered: the temporary is held by nobody else (KR-502).
+    auto vc = _classes.find(cty);
+    const std::string dropArg = _usesOnPanic && vc != _classes.end() && vc->second.destructible
+                              ? ", (void (*)(void*))&" + kamaMember(cty, "dtor") : std::string();
+    const std::string sfx = dropArg.empty() ? "" : "_d";
     if (smartKind(dstC) == CollKind::Shared) {   // one block, the counts and then the value (KR-399)
         const std::string o = "kama_bv" + std::to_string(_tempCounter++);
-        return "({ void* " + o + " = kama_box_shared((" + cty + "[]){ " + val + " }, " + layoutOf(cty) + "); (" + dstC
+        return "({ void* " + o + " = kama_box_shared" + sfx + "((" + cty + "[]){ " + val + " }, " + layoutOf(cty) + dropArg + "); (" + dstC
              + "){ .kama_obj = " + o + ", .kama_vtbl = &" + vtbl + ", .kama_ctrl = kama_ctrl_of(" + o + ") }; })";
     }
-    return "(" + dstC + "){ .kama_obj = kama_box_value((" + cty + "[]){ " + val + " }, " + layoutOf(cty)
+    return "(" + dstC + "){ .kama_obj = kama_box_value" + sfx + "((" + cty + "[]){ " + val + " }, " + layoutOf(cty) + dropArg
          + "), .kama_vtbl = &" + vtbl + " }";
 }
 
@@ -24143,13 +24440,46 @@ std::string CEmitter::notCopyableMessage(const std::string& cls, const char* oth
 // variant is replaced by its own copy (copyCall — a string's, a collection's, a resource's `copy`, an enum's).
 void CEmitter::emitVariantCopy(ClassInfo& ci)
 {
-    *_out << (_emitStaticClass ? "static inline " : "") << ci.name << " " << kamaMember(ci.name, "copy") << "(" << ci.name << "* src)\n{\n";
-    indent(1); *_out << ci.name << " out = *src;\n";
-    indent(1); *_out << "switch (src->kama_tag) {\n";
     // A payload copies by call exactly when it owns, or is, an identity: `ownsByValue` (a string, a collection, any
     // `resource` — one without a destructor still has its own `copy` ctor to run — or an owning enum) or a smart
     // handle. Everything else came across in `out = *src`.
     auto byCall = [&](const std::string& pt) { return isSmartPtrClass(pt) || ownsByValue(pt); };
+    // KR-502: each copy is user code that may panic, and the payloads already copied are counted by nobody until the copy
+    // returns. In a program that declares a region, the copy keeps a frame whose one entry counts them, and its drop
+    // drops that many of the current case's (through 0.9.1145 they leaked).
+    const bool framed = _usesOnPanic;
+    if (framed) {
+        *_out << "static void " << kamaMember(ci.name, "cp_drop") << "(void** kama_e)\n{\n";
+        indent(1); *_out << "if (!kama_e[0]) return;\n";
+        indent(1); *_out << "kama_frame_range* r = (kama_frame_range*)kama_e[0]; " << ci.name << "* o = (" << ci.name << "*)r->p;\n";
+        indent(1); *_out << "switch (o->kama_tag) {\n";
+        for (auto& v : ci.variants) {
+            std::vector<std::pair<std::string, std::string>> owned;   // (class, place) in copy order
+            for (auto& f : v.payload) {
+                auto cit = _classes.find(fieldCType(ci.name, f));
+                if (cit == _classes.end() || !byCall(cit->first)) continue;
+                owned.push_back({ cit->first, "o->kama_u." + kName(v.name) + "." + kMember(ci, f.name) });
+            }
+            if (owned.empty()) continue;
+            indent(2); *_out << "case " << enumConst(ci.name, v.name) << ":\n";
+            for (size_t k = owned.size(); k-- > 0; ) {
+                auto oc = _classes.find(owned[k].first);
+                if (oc == _classes.end() || !(oc->second.destructible || isSmartPtrClass(owned[k].first))) continue;
+                indent(3); *_out << "if (r->n > " << k << ") " << kamaMember(owned[k].first, "dtor") << "(&" << owned[k].second << ");\n";
+            }
+            indent(3); *_out << "break;\n";
+        }
+        indent(2); *_out << "default: break;\n";
+        indent(1); *_out << "}\n}\n";
+    }
+    *_out << (_emitStaticClass ? "static inline " : "") << ci.name << " " << kamaMember(ci.name, "copy") << "(" << ci.name << "* src)\n{\n";
+    indent(1); *_out << ci.name << " out = *src;\n";
+    if (framed) {
+        indent(1); *_out << "void* kama__fe[1] = {0}; kama_frame_range kama__r = { &out, 0 }; kama__fe[0] = &kama__r;\n";
+        indent(1); *_out << "kama_frame kama__fr = { kama_frame_top, kama__fe, " << kamaMember(ci.name, "cp_drop")
+                         << " }; kama_frame_top = &kama__fr;\n";
+    }
+    indent(1); *_out << "switch (src->kama_tag) {\n";
     for (auto& v : ci.variants) {
         bool any = false;
         for (auto& f : v.payload) if (byCall(fieldCType(ci.name, f))) { any = true; break; }
@@ -24161,16 +24491,18 @@ void CEmitter::emitVariantCopy(ClassInfo& ci)
             const std::string place = "src->kama_u." + kName(v.name) + "." + kMember(ci, f.name);
             if (isSmartPtrClass(cit->first)) {   // the handle came across bitwise; a copy is one more reference
                 indent(3); *_out << "(" << place << ").kama_ctrl->"
-                                 << (smartKind(cit->first) == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;\n";
+                                 << (smartKind(cit->first) == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;"
+                                 << (framed ? " ++kama__r.n;" : "") << "\n";
                 continue;
             }
             indent(3); *_out << "out.kama_u." << kName(v.name) << "." << kMember(ci, f.name) << " = "
-                             << copyCall(cit->second.name, place) << ";\n";
+                             << copyCall(cit->second.name, place) << ";" << (framed ? " ++kama__r.n;" : "") << "\n";
         }
         indent(3); *_out << "break;\n";
     }
     indent(2); *_out << "default: break;\n";
     indent(1); *_out << "}\n";
+    if (framed) { indent(1); *_out << "kama_frame_top = kama__fr.prev;\n"; }
     indent(1); *_out << "return out;\n";
     *_out << "}\n\n";
 }
@@ -26351,6 +26683,56 @@ void CEmitter::emitClassFrameWriteOpen(const ClassInfo& ci, int depth)
     indent(depth); *_out << "w->kama_vtbl->k_field(w->kama_obj, " << kamaStrLit("value") << ", 1u);\n";
 }
 
+// A class-frame reader's frame (emitSynthFrame), on only in a program that declares a region. Entry 0 is the class name
+// the frame read (`__tn`), the last a closing key, and those between hold what the reader names with `drop`. Each error
+// path drops what it holds itself, so it clears every entry first (`clearAll`).
+struct CEmitter::SynthFrameSet {
+    CEmitter& e;
+    const bool on;
+    const int n;
+    std::string clearAll;
+    std::vector<std::string> drops;
+    std::string prevClear, prevTn, prevKey;   // restored on the way out: a frame reader may nest another's emission
+    SynthFrameSet(CEmitter& em, int entries)
+        : e(em), on(em._usesOnPanic), n(entries), drops(entries),
+          prevClear(em._synthKeyClear), prevTn(em._synthTnEntry), prevKey(em._synthKeyEntry)
+    {
+        clearAll = on ? all(entries) : std::string();
+        e._synthKeyClear = clearAll;
+        e._synthTnEntry = on ? "kama__fe[0]" : "";
+        e._synthKeyEntry = on ? "kama__fe[" + std::to_string(entries - 1) + "]" : "";
+    }
+    ~SynthFrameSet() { e._synthKeyClear = prevClear; e._synthTnEntry = prevTn; e._synthKeyEntry = prevKey; }
+    static std::string all(int entries)
+    {
+        std::string t;
+        for (int i = 0; i < entries; ++i) t += "kama__fe[" + std::to_string(i) + "] = 0; ";
+        return t;
+    }
+    // The body's own signature: `<fn>__fr(…, void** kama__fe)` when framed, else the function itself.
+    void signature(const std::string& resC, const std::string& fn, const std::string& params, const char* link = nullptr)
+    {
+        if (on) *e._out << "static " << resC << " " << fn << "__fr(" << params << ", void** kama__fe)\n{\n";
+        else *e._out << (link ? link : e._emitStaticClass ? "static inline " : "") << resC << " " << fn << "(" << params << ")\n{\n";
+    }
+    // Entry `ix` holds a value of class `cls` ("" when it owns nothing).
+    void drop(int ix, const std::string& cls)
+    {
+        auto c = e._classes.find(cls);
+        if (c == e._classes.end() || !c->second.destructible) return;
+        drops[ix] = "    if (kama_e[" + std::to_string(ix) + "]) " + e.kamaMember(cls, "dtor") + "((" + cls + "*)kama_e[" + std::to_string(ix) + "]);\n";
+    }
+    void finish(const std::string& resC, const std::string& fn, const std::string& params, const std::string& args,
+                const char* link = nullptr)
+    {
+        if (!on) return;
+        std::string d = "    " + e.keyEntryDrop(n - 1) + "\n";
+        for (int i = n - 2; i >= 1; --i) d += drops[i];
+        d += "    if (kama_e[0]) kama_string__kama_dtor((kama_string*)kama_e[0]);\n";
+        e.emitSynthFrame(resC, fn, params, args, n, d, link);
+    }
+};
+
 // The frame is read POSITIONALLY, as a graph's entries and an enum's `{tag, value}` are: its shape is fixed, so each key
 // is consumed and the order is the contract (`type` before `value`, or the reader cannot know what to build).
 void CEmitter::emitClassFrameReadOpen(const std::string& nameVar, int depth)
@@ -26358,7 +26740,8 @@ void CEmitter::emitClassFrameReadOpen(const std::string& nameVar, int depth)
     const std::string key = "{ kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " + preludeMember("FieldKey", "dtor") + "(&__k); }";
     indent(depth); *_out << "r.kama_vtbl->k_beginObject(r.kama_obj, 2);\n";
     indent(depth); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); " << key << "\n";
-    indent(depth); *_out << "kama_string " << nameVar << " = r.kama_vtbl->k_readString(r.kama_obj);\n";
+    indent(depth); *_out << "kama_string " << nameVar << " = r.kama_vtbl->k_readString(r.kama_obj);"
+                         << (_synthTnEntry.empty() ? "" : " " + _synthTnEntry + " = &" + nameVar + ";") << "\n";   // KR-502: see SynthFrameSet
     indent(depth); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); " << key << "\n";
 }
 
@@ -26369,10 +26752,11 @@ void CEmitter::emitClassFrameReadOpen(const std::string& nameVar, int depth)
 void CEmitter::emitClassFrameReadClose(int depth, const std::string& resC, const std::string& cleanup)
 {
     indent(depth); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
-    indent(depth + 1); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);\n";
+    indent(depth + 1); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);"
+                             << (_synthKeyEntry.empty() ? "" : " " + _synthKeyEntry + " = &kama_key;") << "\n";
     if (resC.empty()) emitUnknownKeyGraph(depth + 1, "");
-    else emitUnknownKey(depth + 1, resC, preludeMember("FieldKey", "dtor") + "(&kama_key); " + cleanup, "");
-    indent(depth + 1); *_out << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
+    else emitUnknownKey(depth + 1, resC, _synthKeyClear + preludeMember("FieldKey", "dtor") + "(&kama_key); " + cleanup, "");
+    indent(depth + 1); *_out << (_synthKeyEntry.empty() ? "" : _synthKeyEntry + " = 0; ") << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
     indent(depth); *_out << "}\n";
     indent(depth); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
 }
@@ -26382,23 +26766,29 @@ void CEmitter::emitClassFrameReadClose(int depth, const std::string& resC, const
 void CEmitter::emitFramedDeserialize(ClassInfo& ci, const std::string& resC)
 {
     const std::string err = "return (" + resC + "){ .kama_tag = " + enumConst(resC, "Err") + ", .kama_u.k_Err = { .k_error = ";
-    *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << ci.name << "__deserialize(kama__Deserializer r)\n{\n";
+    // KR-502: entry 0 the class's name, 1 the value its body read, 2 a closing key (SynthFrameSet).
+    SynthFrameSet sf(*this, 3);
+    const std::string fn = ci.name + "__deserialize";
+    sf.signature(resC, fn, "kama__Deserializer r");
     emitClassFrameReadOpen("__tn", 1);
     indent(1); *_out << "const bool __mine = kama_string__equals(&__tn, " << kamaStrLit(graphWireName(ci)) << ");\n";
-    indent(1); *_out << "kama_string__kama_dtor(&__tn);\n";
+    indent(1); *_out << sf.clearAll << "kama_string__kama_dtor(&__tn);\n";
     indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) " << err << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""))
                      << " } };\n";
     indent(1); *_out << "if (!__mine) { r.kama_vtbl->k_failWith(r.kama_obj, " << preludeConst("DeErrorKind", "TypeMismatch") << "); "
                      << err << deErrorBox(preludeConst("DeErrorKind", "TypeMismatch"), kamaStrLit("")) << " } }; }\n";
     indent(1); *_out << resC << " __res = " << kamaMember(ci.name, "deBody") << "(r);\n";
     indent(1); *_out << "if (__res.kama_tag == " << enumConst(resC, "Err") << ") return __res;\n";
+    if (sf.on && ci.destructible) { indent(1); *_out << "kama__fe[1] = &__res.kama_u.k_Ok.k_value;\n"; }
     emitClassFrameReadClose(1, resC, ci.destructible ? kamaMember(ci.name, "dtor") + "(&__res.kama_u.k_Ok.k_value);" : "");
     indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) {\n";
-    if (ci.destructible) { indent(2); *_out << kamaMember(ci.name, "dtor") << "(&__res.kama_u.k_Ok.k_value);\n"; }
+    if (ci.destructible) { indent(2); *_out << sf.clearAll << kamaMember(ci.name, "dtor") << "(&__res.kama_u.k_Ok.k_value);\n"; }
     indent(2); *_out << err << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit("")) << " } };\n";
     indent(1); *_out << "}\n";
     indent(1); *_out << "return __res;\n";
     *_out << "}\n\n";
+    sf.drop(1, ci.destructible ? ci.name : "");
+    sf.finish(resC, fn, "kama__Deserializer r", "r");
 }
 
 // A class's merge step: the frame, whose class must be the object's own — an object cannot change its class in place —
@@ -26406,10 +26796,12 @@ void CEmitter::emitFramedDeserialize(ClassInfo& ci, const std::string& resC)
 void CEmitter::emitFramedMergeStep(ClassInfo& ci, const std::string& resC)
 {
     const std::string err = "return (" + resC + "){ .kama_tag = " + enumConst(resC, "Err") + ", .kama_u.k_Err = { .k_error = ";
-    *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << ci.name << "____mergeStep(" << ci.name
-          << "* self, kama__Deserializer r, kama_merge_log* kama_log)\n{\n";
+    // KR-502: entry 0 the class's name, 1 a closing key (SynthFrameSet); what the body read is staged in the log.
+    SynthFrameSet sf(*this, 2);
+    const std::string fn = ci.name + "____mergeStep", params = ci.name + "* self, kama__Deserializer r, kama_merge_log* kama_log";
+    sf.signature(resC, fn, params);
     emitClassFrameReadOpen("__tn", 1);
-    indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { kama_string__kama_dtor(&__tn); " << err
+    indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << sf.clearAll << "kama_string__kama_dtor(&__tn); " << err
                      << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit("")) << " } }; }\n";
     indent(1); *_out << "const void* __v = (const void*)self->" << vptrPrefix(&ci) << "kama_vptr;\n";
     indent(1); *_out << resC << " __res;\n";
@@ -26421,16 +26813,17 @@ void CEmitter::emitFramedMergeStep(ClassInfo& ci, const std::string& resC)
                          << kamaMember(k->name, "mergeBody") << "((" << k->name << "*)self, r, kama_log);\n";
         first = false;
     }
-    indent(1); *_out << (first ? "" : "else ") << "{ kama_string__kama_dtor(&__tn); r.kama_vtbl->k_failWith(r.kama_obj, "
+    indent(1); *_out << (first ? "" : "else ") << "{ " << sf.clearAll << "kama_string__kama_dtor(&__tn); r.kama_vtbl->k_failWith(r.kama_obj, "
                      << preludeConst("DeErrorKind", "TypeMismatch") << "); " << err
                      << deErrorBox(preludeConst("DeErrorKind", "TypeMismatch"), kamaStrLit("")) << " } }; }\n";
-    indent(1); *_out << "kama_string__kama_dtor(&__tn);\n";
+    indent(1); *_out << sf.clearAll << "kama_string__kama_dtor(&__tn);\n";
     indent(1); *_out << "if (__res.kama_tag == " << enumConst(resC, "Err") << ") return __res;\n";
     emitClassFrameReadClose(1, resC, "");   // what the step wrote is staged in the log, which the merge's caller drops
     indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) " << err << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""))
                      << " } };\n";
     indent(1); *_out << "return __res;\n";
     *_out << "}\n\n";
+    sf.finish(resC, fn, params, "self, r, kama_log");
 }
 
 // A leaf of a root that derives `Deserializable` reads as itself (KR-408): its own `deserialize`, so `Ring.deserialize`
@@ -26576,36 +26969,49 @@ void CEmitter::emitContractBoxSerde(bool protos)
             // The class the frame names, any implementor of the contract, built in a block of its own size. An extended
             // class's frame is the one it writes, so the name read is its body's class.
             const std::string err = "return (" + boxRes + "){ .kama_tag = " + enumConst(boxRes, "Err") + ", .kama_u.k_Err = { .k_error = ";
-            *_out << "static inline " << boxRes << " " << b << "__deserialize(kama__Deserializer r)\n{\n";
+            // KR-502: entry 0 the class name, 1 + i the i-th implementor's value until it is in its block, then the box, then
+            // a closing key (SynthFrameSet).
+            const int nImpl = (int)impls.size();
+            SynthFrameSet sf(*this, nImpl + 3);
+            const std::string fn = b + "__deserialize";
+            sf.signature(boxRes, fn, "kama__Deserializer r", "static inline ");
             emitClassFrameReadOpen("__tn", 1);
-            indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { kama_string__kama_dtor(&__tn); " << err
+            indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << sf.clearAll << "kama_string__kama_dtor(&__tn); " << err
                              << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit("")) << " } }; }\n";
             indent(1); *_out << b << " __box = { 0 };\n";
             bool first = true;
+            int ki = 0;
             for (ClassInfo* k : impls) {
                 std::string kr;
                 { ScopedClassHome home(*this, k->name); kr = cType(k->methods.at("deserialize").returnType); }   // `This`, in its own scope
                 const std::string rd = serFramed(*k) ? kamaMember(k->name, "deBody") : k->name + "__deserialize";
                 indent(1); *_out << (first ? "if" : "else if") << " (kama_string__equals(&__tn, " << kamaStrLit(graphWireName(*k)) << ")) {\n";
                 indent(2); *_out << kr << " __kr = " << rd << "(r);\n";
-                indent(2); *_out << "if (__kr.kama_tag == " << enumConst(kr, "Err") << ") { kama_string__kama_dtor(&__tn); "
+                indent(2); *_out << "if (__kr.kama_tag == " << enumConst(kr, "Err") << ") { " << sf.clearAll << "kama_string__kama_dtor(&__tn); "
                                  << err << "__kr.kama_u.k_Err.k_error } }; }\n";
+                const std::string ke = "kama__fe[" + std::to_string(1 + ki) + "]";
+                sf.drop(1 + ki, k->name);
+                if (sf.on) { indent(2); *_out << ke << " = &__kr.kama_u.k_Ok.k_value;\n"; }
                 indent(2); *_out << k->name << "* __kb = (" << k->name << "*)kama_alloc(" << layoutOf(k->name) << ");\n";
                 indent(2); *_out << "if (!__kb) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
                 indent(2); *_out << "*__kb = __kr.kama_u.k_Ok.k_value;\n";
-                indent(2); *_out << "__box.kama_obj = (void*)__kb; __box.kama_vtbl = &" << kamaMember(k->name, "as_" + c) << ";\n";
+                indent(2); *_out << "__box.kama_obj = (void*)__kb; __box.kama_vtbl = &" << kamaMember(k->name, "as_" + c) << ";"
+                                 << (sf.on ? " " + ke + " = 0; kama__fe[" + std::to_string(nImpl + 1) + "] = &__box;" : std::string()) << "\n";
                 indent(1); *_out << "}\n";
                 first = false;
+                ++ki;
             }
-            indent(1); *_out << (first ? "" : "else ") << "{ kama_string__kama_dtor(&__tn); r.kama_vtbl->k_failWith(r.kama_obj, "
+            sf.drop(nImpl + 1, b);
+            indent(1); *_out << (first ? "" : "else ") << "{ " << sf.clearAll << "kama_string__kama_dtor(&__tn); r.kama_vtbl->k_failWith(r.kama_obj, "
                              << preludeConst("DeErrorKind", "TypeMismatch") << "); " << err
                              << deErrorBox(preludeConst("DeErrorKind", "TypeMismatch"), kamaStrLit("")) << " } }; }\n";
-            indent(1); *_out << "kama_string__kama_dtor(&__tn);\n";
+            indent(1); *_out << (sf.on ? "kama__fe[0] = 0; " : "") << "kama_string__kama_dtor(&__tn);\n";
             emitClassFrameReadClose(1, boxRes, kamaMember(b, "dtor") + "(&__box);");
-            indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << kamaMember(b, "dtor") << "(&__box); " << err
+            indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << sf.clearAll << kamaMember(b, "dtor") << "(&__box); " << err
                              << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit("")) << " } }; }\n";
             indent(1); *_out << "return (" << boxRes << "){ .kama_tag = " << enumConst(boxRes, "Ok") << ", .kama_u.k_Ok = { .k_value = __box } };\n";
             *_out << "}\n\n";
+            sf.finish(boxRes, fn, "kama__Deserializer r", "r", "static inline ");
         }
     }
 }
@@ -32511,6 +32917,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                                         SharedArgumentList args, int srcLine,
                                         const std::string& trailingArg)
 {
+    const bool leadInFlight = _inFlightLead;   // this call's own receiver; a call among its arguments is another's
+    _inFlightLead = false;
     // A call through a `fnptr` local or static names no body, so its call region is blind (KR-3 step 4). Taken here,
     // before any argument is emitted, so a call nested in an argument never inherits it.
     const int blindCallee = _blindCallee; _blindCallee = 0;
@@ -32711,7 +33119,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 const ParamSig& p = params[order[w]];
                 return argOf(w) && !p.byRef && !p.isOut && frameOwnsParam(p);
             };
-            bool any = false;
+            bool any = leadInFlight;   // a consumed receiver (emitMethodCall)
             for (size_t w = 0; w < order.size(); ++w) if (movesOwner(w) || ownerParam(w)) any = true;
             if (any)
                 for (size_t w = 0; w < order.size(); ++w) {
@@ -36098,6 +36506,7 @@ void CEmitter::checkNamedCtorComplete(ClassInfo& owner, SharedBlock body)
     }
     // Which returns leave `this` COMPLETE (emitDropBuiltFields): every return, when the prologue fills every field.
     _ctorCompleteReturns.clear();
+    _ctorCompletes.clear();
     _ctorCompleteFromStart = mustAssign.empty();
     if (mustAssign.empty() || !body || !body->statements) return;             // nothing to seal
 
@@ -36226,7 +36635,14 @@ void CEmitter::checkNamedCtorComplete(ClassInfo& owner, SharedBlock body)
             // `this = …` is refused where it is emitted (KR-140); crediting every field keeps that the ONE diagnostic.
             if (dynamic_cast<ThisAccessNode*>(as->unaryExpression.get())) { state["this"].insert(mustAssign.begin(), mustAssign.end()); return false; }
             std::pair<std::string, std::string> lf = localFieldRef(as->unaryExpression);
-            if (!lf.first.empty() && mustAssign.count(lf.second)) state[lf.first].insert(lf.second);
+            if (!lf.first.empty() && mustAssign.count(lf.second)) {
+                Assigned* outer = assigned;
+                assigned = &state;
+                const bool was = lf.first == "this" && missingField("this").empty();
+                state[lf.first].insert(lf.second);
+                if (lf.first == "this" && !was && missingField("this").empty()) _ctorCompletes.insert(n);   // whole from here
+                assigned = outer;
+            }
             return false;
         }
         if (auto* ret = dynamic_cast<ReturnNode*>(n)) {
@@ -39894,14 +40310,23 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
         std::string hp = "kama_heap"   + std::to_string(_tempCounter++);
         std::string t  = "kama_newarg" + std::to_string(_tempCounter++);
         std::string ap = placed ? "kama_alloc" + std::to_string(_tempCounter++) : "";
-        std::string box;
-        if (placed) box  = pa.second + " " + ap + " = " + pa.first + "; "
-                         + C + "* " + hp + " = (" + C + "*)" + boxPlace(targetCType, C, "kama__unwrapPtr(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(targetCType, C) + "))") + ";";
-        else        box  = C + "* " + hp + " = (" + C + "*)" + boxPlace(targetCType, C, "kama_alloc(" + boxLayout(targetCType, C) + ")") + ";";
+        std::string box = placed ? pa.second + " " + ap + " = " + pa.first + "; " : std::string();
+        std::string raw = placed ? "kama__unwrapPtr(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(targetCType, C) + "))"
+                                 : "kama_alloc(" + boxLayout(targetCType, C) + ")";
+        std::string letGo;   // KR-502: the block is an entry until the object in it is adopted
+        if (_frame) {
+            const std::string r = "kama_raw" + std::to_string(_tempCounter++);
+            box += "void* " + r + " = " + raw + "; ";
+            raw = r;
+            const std::string hold = holdNewBlock(r, placed ? ap : "", placed ? pa.second : "", boxLayout(targetCType, C), letGo);
+            if (!hold.empty()) box += hold + " ";
+        }
+        box += C + "* " + hp + " = (" + C + "*)" + boxPlace(targetCType, C, raw) + ";";
         if (newBuildsValue(C, oc)) {
             std::string st = newFactoryStore(C, oc, srcLine, hp);   // build the object in the heap slot
             if (!st.empty()) box += " " + st + ";";
         }
+        if (!letGo.empty()) box += " " + letGo;
         std::string adoptArg = hp;                             // adopt the base subobject when widening (offset-0)
         if (upcastNew) {
             std::string bp = basePathTo(&_classes[C], &_classes[T]);
@@ -39933,17 +40358,29 @@ std::string CEmitter::tryHoistInlineValue(SharedExpression e, const std::string&
         std::string t  = "kama_newarg" + std::to_string(_tempCounter++);
         std::string ap = useAlloc ? "kama_alloc" + std::to_string(_tempCounter++) : "";
         std::string box = targetCType + " " + t + " = {0};";
+        std::string letGo;   // KR-502: the block is an entry until the handle holds the object built in it
+        auto held = [&](std::string raw, const std::string& a, const std::string& aType) {
+            if (!_frame) return raw;
+            const std::string r = "kama_raw" + std::to_string(_tempCounter++);
+            box += " void* " + r + " = " + raw + ";";
+            const std::string hold = holdNewBlock(r, a, aType, boxLayout(targetCType, octy), letGo);
+            if (!hold.empty()) box += " " + hold;
+            return r;
+        };
         if (useAlloc) {
             auto pa = placementAllocator(oc, srcLine, /*emit=*/true);
-            box += " " + pa.second + " " + ap + " = " + pa.first + "; "
-                 + t + ".kama_obj = " + boxPlace(targetCType, octy, "kama__unwrapPtr(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(targetCType, octy) + "))") + ";";
+            box += " " + pa.second + " " + ap + " = " + pa.first + ";";
+            const std::string raw = held("kama__unwrapPtr(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(targetCType, octy) + "))", ap, pa.second);
+            box += " " + t + ".kama_obj = " + boxPlace(targetCType, octy, raw) + ";";
         } else {
-            box += " " + t + ".kama_obj = " + boxPlace(targetCType, octy, "kama_alloc(" + boxLayout(targetCType, octy) + ")") + ";";
+            const std::string raw = held("kama_alloc(" + boxLayout(targetCType, octy) + ")", "", "");
+            box += " " + t + ".kama_obj = " + boxPlace(targetCType, octy, raw) + ";";
         }
         if (newBuildsValue(octy, oc)) {
             std::string st = newFactoryStore(octy, oc, srcLine, "(" + octy + "*)" + t + ".kama_obj");
             if (!st.empty()) box += " " + st + ";";
         }
+        if (!letGo.empty()) box += " " + letGo;
         box += " " + t + ".kama_vtbl = &" + vtbl + ";";
         if (useAlloc)
             box += " " + t + ".kama_alloc = " + ap + ";";
@@ -40277,7 +40714,35 @@ static inline std::string placeWrap(const std::string& c, bool isPlace)
     return isPlace ? ("(*" + c + ")") : c;
 }
 
+// A call that fills a hole (an `out` argument, a method on a `slot`) in an expression whose temporaries are hoisted (an
+// `if`'s condition) sets the hole's frame entry right after the call returns, inside the call's own expression, so a
+// fault in the callee before its fill leaves the entry clear. Through 0.9.1145 it was set ahead of the call, and a
+// recovery ran the destructor of a value never built (`~Fd` closed descriptor 0). A statement's own fills are set at its
+// end (noteFrameFill), which is after the call too.
 std::string CEmitter::emitInvocation(InvocationNode* call)
+{
+    const size_t f0 = _callFills.size();
+    std::string c = emitInvocationImpl(call);
+    if (_callFills.size() <= f0) return c;
+    std::string sets;
+    for (size_t i = f0; i < _callFills.size(); ++i) {
+        std::string place;
+        const int ix = frameEntryOf(_callFills[i], &place);
+        if (ix >= 0) sets += "kama__fe[" + std::to_string(ix) + "] = " + place + "; ";
+    }
+    _callFills.resize(f0);
+    if (sets.empty() || c.empty()) return c;
+    if (typeOfExpr(SharedExpression(SharedExpression(), call)) == "void") return "({ " + c + "; " + sets + "})";
+    const std::string t = "kama_cf" + std::to_string(_tempCounter++);
+    // A place (`fn ref T`, written `(*p)`) stays one: the pointer goes through the wrapper, and the place is read after it.
+    if (invocationReturnsPlace(call) && c.size() > 3 && c.compare(0, 2, "(*") == 0 && c.back() == ')') {
+        const std::string p = c.substr(2, c.size() - 3);
+        return "(*({ __typeof__(" + p + ") " + t + " = " + p + "; " + sets + t + "; }))";
+    }
+    return "({ __typeof__(" + c + ") " + t + " = " + c + "; " + sets + t + "; })";
+}
+
+std::string CEmitter::emitInvocationImpl(InvocationNode* call)
 {
     // Compile-time code calls a `comptime fn`, or a value type's ctor, method or `static fn` — nothing else, on
     // every path (KR-102). A bare name that is a run-time function or a builtin is refused here in the
@@ -40324,7 +40789,7 @@ std::string CEmitter::emitInvocation(InvocationNode* call)
                     && _slotLocals.count(*rid->value)) {
                     _slotLocals.erase(*rid->value);
                     _moveState[*rid->value] = MoveState::NotMoved;
-                    noteFrameFill(*rid->value);
+                    noteCallFill(*rid->value);
                 }
 
     // `f(dst: out x)` fills a slot as well, and this is the fill `slot` exists for. The callee is
@@ -40366,7 +40831,7 @@ std::string CEmitter::emitInvocation(InvocationNode* call)
                 noteHoleFill(nm, call->line);
                 _slotLocals.erase(nm);
                 _moveState[nm] = MoveState::NotMoved;
-                noteFrameFill(nm);
+                noteCallFill(nm);
             }
         }
 
@@ -41483,17 +41948,14 @@ std::string CEmitter::declAttrPrefix(const SharedAttributeList& attrs, FunctionD
         } else if (an == "onPanic") {
             // `@onPanic(recover: <literal>)` (ROADMAP row 2): a CHECKER flag plus a prologue — emits no
             // `__attribute__`. The body becomes a recoverable region: a panic inside it (or inside anything
-            // it calls) returns the literal instead of aborting the process. Legal only on a body, and
-            // only beside `@noheap`: recovery is a longjmp, which skips every destructor between the fault
-            // and the prologue, so the region must own nothing that needs one — no heap (the attribute the
-            // author writes here) and no destructible local (checkOnPanicRegions, walked transitively).
+            // it calls) returns the literal instead of aborting the process. Legal only on a body. Recovery runs
+            // the destructor of everything the frames it leaves own (KR-502: each body a region reaches keeps a frame
+            // record), so a region may allocate and own; what it may not do is write what it does not own
+            // (checkRegionInputs, and checkOnPanicRegions for a `static`, D11).
             // The region names its own recovery value because no default is right: a `TickFn` returns 1
             // to keep the loop running, so a zero would end the very loop the region was meant to save.
             if (!fn && !onMember)
                 unsupported("`@onPanic` applies only to a function body, not a `static`", line);
-            if (!hasAttr(attrs, "noheap"))
-                unsupported("`@onPanic` needs `@noheap` on the same body — recovery is a longjmp out of "
-                            "the fault, which frees nothing, so the region must allocate nothing", line);
             const bool isVoid = fn && (!fn->returnType || (fn->returnType->value && *fn->returnType->value == "void"));
             const size_t nargs = at->args ? at->args->size() : 0;
             if (nargs > 1 || (nargs == 1 && (!(*at->args)[0] || !(*at->args)[0]->name
@@ -41966,6 +42428,7 @@ void CEmitter::computeUnreached()
     while (!work.empty()) {
         const std::string f = work.back(); work.pop_back();
         if (!reached.insert(f).second) continue;
+        if (defined.count(frameDropName(f))) work.push_back(frameDropName(f));   // its frame names it, linked or not
         auto it = _callEdges.find(f);
         if (it != _callEdges.end()) for (auto& e : it->second) if (!reached.count(e.first)) work.push_back(e.first);
     }
@@ -42069,6 +42532,7 @@ std::string CEmitter::elideCallAccesses(const std::string& input)
     {
         static const std::string kB = "/*kama:lgb:", kE = "/*kama:lge:";
         size_t at = 0;
+        size_t groupAt = std::string::npos;   // where the open group's text begins (its guards are written after it)
         for (;;) {
             const size_t pb = input.find(kB, at), pe = input.find(kE, at);
             const size_t p = std::min(pb, pe);
@@ -42082,11 +42546,35 @@ std::string CEmitter::elideCallAccesses(const std::string& input)
             text.append(input, at, p - at);
             if (_lockGroups.count(gid)) {
                 const std::string g = "kama_lg" + std::to_string(gid);
-                if (begin)
+                if (begin) {
                     text += "void* " + g + "c[" + tail + "]; int8_t " + g + "s[" + tail + "]; kama_lockgroup " + g
                           + " = { 0, " + tail + ", " + g + "c, " + g + "s }; kama_lockgroup_begin(&" + g + ");";
-                else
-                    text += "kama_lockgroup_end(&" + g + ", " + tail + ");";
+                    groupAt = text.size();
+                } else {
+                    // KR-502: in a group a guard holds no lock until `kama_lockgroup_end` takes them all, and that call may
+                    // trap (a lock named twice). So each guard's frame entry is set after it, not as the guard is made:
+                    // through 0.9.1145 a recovered trap there ran both guards' drops, which released locks never taken
+                    // and drove the held counts below zero, past the rule that a panic under a write lock never recovers.
+                    std::string sets;
+                    if (groupAt != std::string::npos && groupAt <= text.size()) {
+                        std::string seg = text.substr(groupAt), kept;
+                        static const std::string kS = "kama__fe[";
+                        size_t q = 0;
+                        for (size_t f; (f = seg.find(kS, q)) != std::string::npos; ) {
+                            const size_t semi = seg.find(';', f);
+                            const size_t amp = seg.find("] = &", f);
+                            if (semi == std::string::npos || amp == std::string::npos || amp > semi) { kept.append(seg, q, f + kS.size() - q); q = f + kS.size(); continue; }
+                            kept.append(seg, q, f - q);
+                            sets += " " + seg.substr(f, semi + 1 - f);
+                            q = semi + 1;
+                        }
+                        kept.append(seg, q, std::string::npos);
+                        text.resize(groupAt);
+                        text += kept;
+                    }
+                    groupAt = std::string::npos;
+                    text += "kama_lockgroup_end(&" + g + ", " + tail + ");" + sets;
+                }
             } else text.append(input, p, end + 2 - p);   // not a lock group: it stays a comment
             at = end + 2;
         }
@@ -42397,6 +42885,19 @@ void CEmitter::buildCallGraph()
         keep.reserve(_headerBodyLists[i].size());
         for (const CBody& b : _headerBodyLists[i]) if (!shadowed.count(b.name) && !absent.count(b.name)) keep.push_back(b);
         scanCBodies(_headerTexts[i].text, keep, defined, _headerTexts[i].file);
+    }
+    // KR-502: a body names its frame's drop (`kama__fd_<body>`), which a recovery runs while the body is on the stack, so
+    // what the drop calls is the body's own call where its frame links, in a body some region reaches, and no call at all
+    // anywhere else: there the edge handed every walk a destructor the body never runs (a constructor's complete `this`:
+    // a window calling `Fiber`'s constructor was refused as reaching its join). Folded, no path names the drop either.
+    // computeUnreached keeps the drop compiled beside its body.
+    if (_usesOnPanic) {
+        const std::set<std::string> reach = regionReach();
+        for (auto& kv : _callEdges) {
+            if (!kv.second.erase(frameDropName(kv.first)) || !reach.count(kv.first)) continue;
+            auto drops = _callEdges.find(frameDropName(kv.first));
+            if (drops != _callEdges.end()) kv.second.insert(drops->second.begin(), drops->second.end());
+        }
     }
 }
 
@@ -42963,17 +43464,105 @@ void CEmitter::recordStaticRead(const std::string& key, const std::string& name,
     if (!m.count(key)) m[key] = StaticRead{ name, line, diagFile() };
 }
 
-void CEmitter::recordStaticWrite(SharedExpression target)
+// KR-502 D11, and the `@foreignEntry` read rule: a write through `counters().a` writes the static `counters` returns a
+// place into. Both facts are taken while bodies are written (a `fn ref`'s `return`, a write through a call), in either
+// order, so they meet here, after the last body: each call-rooted write whose callee hands out a static's place, directly
+// or through a chain of `fn ref` calls, joins the static-write record. Through 0.9.1145 such a write went unrecorded, and
+// a region half-wrote the static and recovered.
+// The C name of the function or method a call names: a free function, `Type::m()`, or `recv.m()` through its receiver's
+// class ("" when it cannot be told here).
+std::string CEmitter::placeCallee(InvocationNode* ci)
+{
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(ci->expression.get())) {
+        if (!ma->identifier || !ma->identifier->value) return "";
+        auto c = _classes.find(exprClass(ma->expression));
+        if (c == _classes.end()) return "";
+        ClassInfo* owner = nullptr;
+        MethodInfo* mi = findMethod(&c->second, *ma->identifier->value, &owner);
+        return mi ? mi->cName : std::string();
+    }
+    if (ci->expression || !ci->identifier || !ci->identifier->value) return "";
+    const std::string f = resolveFuncImpl(*ci->identifier->value, ci->identifier->qualifier);
+    if (_funcs.count(f)) return f;   // a free function (resolveFuncImpl answers a name it did not find unchanged)
+    if (!ci->identifier->qualifier || ci->identifier->qualifier->empty()) return "";
+    // `Type::m()`, a static method: the qualifier names the type.
+    SharedStringList tq = std::make_shared<StringList>(ci->identifier->qualifier->begin(), ci->identifier->qualifier->end() - 1);
+    const std::string cls = resolveUserName(*ci->identifier->qualifier->back(), tq->empty() ? SharedStringList() : tq);
+    auto c = _classes.find(cls);
+    if (c == _classes.end()) return "";
+    ClassInfo* owner = nullptr;
+    MethodInfo* mi = findMethod(&c->second, *ci->identifier->value, &owner);
+    return mi ? mi->cName : std::string();
+}
+
+void CEmitter::resolvePlaceWrites()
+{
+    for (auto& fw : _placeCallWrites)
+        for (auto& cw : fw.second) {
+            std::string f = cw.first;
+            std::set<std::string> seen;
+            while (!_staticPlaceFns.count(f) && _placeFnChain.count(f) && seen.insert(f).second) f = _placeFnChain[f];
+            auto sp = _staticPlaceFns.find(f);
+            if (sp == _staticPlaceFns.end()) continue;
+            _staticWriters[sp->second.first].insert(fw.first);
+            auto& m = _staticWrites[fw.first];
+            if (!m.count(sp->second.first))
+                m[sp->second.first] = StaticRead{ sp->second.second, cw.second.line, cw.second.file };   // at the write
+        }
+}
+
+void CEmitter::recordStaticWrite(SharedExpression target, int atLine)
 {
     if (_probingTemplate || factOwner().empty() || !target) return;
+    const int ln = atLine ? atLine : target->line;   // a write through an alias is reported where it is written
+    // `global::<T>()` is the one `@globalAllocator` pool or board clock of the program: a static by another spelling, so a
+    // write into it is a static's (KR-502 D11; through 0.9.1145 a region half-wrote the pool and recovered).
+    {
+        ASTNode* n = target.get();
+        for (;;) {
+            if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) { n = ma->expression.get(); continue; }
+            if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) { if (ea->expression) { n = ea->expression.get(); continue; } }
+            break;
+        }
+        // A write through a call's result: a `fn ref` that may hand out a static's place (resolvePlaceWrites decides,
+        // once every body is written).
+        if (auto* ci = dynamic_cast<InvocationNode*>(n))
+            if (!isGlobalCall(n)) {
+                const std::string callee = placeCallee(ci);
+                if (callee.empty()) return;
+                auto& pw = _placeCallWrites[factOwner()];
+                if (!pw.count(callee)) pw[callee] = StaticRead{ demangleForDisplay(callee) + "()", ln, diagFile() };
+                return;
+            }
+        if (n && isGlobalCall(n)) {
+            auto* inv = dynamic_cast<InvocationNode*>(n);
+            const auto& ga = (*inv->identifier->genericArgs)[0];
+            const std::string t = ga && ga->value ? *ga->value : std::string("?");
+            const std::string key = "global::<" + t + ">";
+            _staticWriters[key].insert(factOwner());
+            auto& m = _staticWrites[factOwner()];
+            if (!m.count(key)) m[key] = StaticRead{ key + "()", ln, diagFile() };
+            return;
+        }
+    }
     const std::string root = rootBinding(target);
+    // A name bound to a place (`borrow ps[0] as x`, a `ref` loop's element, a `ref` match binding) writes what it names:
+    // through 0.9.1145 a write through a window over a static's element was taken for a local's, and a region half-wrote
+    // the static and recovered.
+    if (!root.empty() && root != "this") {
+        auto ro = _refBindingOperand.find(root);
+        if (ro != _refBindingOperand.end() && ro->second && ro->second.get() != target.get()) {
+            recordStaticWrite(ro->second, ln);
+            return;
+        }
+    }
     if (root.empty() || root == "this" || _localTypes.count(root) || _paramNames.count(root)) return;
     if (_currentClass && findFieldOwner(_currentClass, root)) return;   // a bare field name, not a static
     const std::string key = resolveModuleVar(root, nullptr);
     if (key.empty()) return;
     _staticWriters[key].insert(factOwner());
     auto& m = _staticWrites[factOwner()];   // the job walk refuses a write as it does a read (KR-3 decision 7)
-    if (!m.count(key)) m[key] = StaticRead{ root, target->line, diagFile() };
+    if (!m.count(key)) m[key] = StaticRead{ root, ln, diagFile() };
 }
 
 // The `@onPanic` gate the attribute cannot judge alone: recovery is a longjmp from the fault to the
@@ -43248,7 +43837,7 @@ void CEmitter::checkOnPanicRegions()
         std::string hit;
         for (size_t qi = 0; qi < q.size() && hit.empty(); ++qi) {
             const std::string f = q[qi];
-            if (f == "kama_fiber_switch" || isJobHandOut(f)) { hit = f; break; }
+            if (f == "kama_fiber_switch" || isJobHandOut(f) || f == "kama_isolate_join") { hit = f; break; }
             for (auto* edges : { &_callEdges, &_parksSlotEdges }) {
                 auto it = edges->find(f);
                 if (it == edges->end()) continue;
@@ -43263,6 +43852,22 @@ void CEmitter::checkOnPanicRegions()
             }
         }
         if (hit.empty()) continue;
+        // KR-3 decision 15, in every program: a `scope`'s close (an isolate child, a `parallel_spawn` group) and a `join` wait
+        // for a thread that may hold pointers into the frame that started it, and a recovered panic is a longjmp past the
+        // wait. Through 0.9.1145 only a fiber switch was refused here, so in a program with no fibers the child kept
+        // writing a frame the recovery had left (a use after return).
+        if (hit == "kama_isolate_join") {
+            std::string path;
+            for (std::string n = parent.count(hit) ? parent[hit] : std::string(); !n.empty() && n != kv.first;
+                 n = parent.count(n) ? parent[n] : std::string())
+                path = "`" + displayBody(n) + "`" + (path.empty() ? "" : " -> ") + path;
+            ScopedStr _f(_emitDeclFile, kv.second.file);
+            unsupported(("`" + kv.second.display + "` is `@onPanic`, but " + (path.empty() ? std::string("it waits")
+                         : "it reaches " + path + ", which waits") + " for an isolate (a `scope`'s close or a `join`) — a child may "
+                         "hold pointers into the frame that started it, and a recovered panic is a longjmp past the wait, "
+                         "which would leave it running. Start and join it outside the region").c_str(), kv.second.line);
+            continue;
+        }
         // Decision 9: a `parallel_for` hands its chunks, and a `spawn job` its job, pointers into this frame, and a recovered
         // panic is a longjmp past the brace that waits for them, which would leave workers holding them.
         if (isJobHandOut(hit)) {
@@ -43295,46 +43900,55 @@ void CEmitter::checkOnPanicRegions()
                      "recovered panic is a longjmp, and one across a fiber switch would land on another fiber's stack. "
                      "Wait outside the region").c_str(), kv.second.line);
     }
-    if (_destructibleOwners.empty()) return;
+    // KR-502 D11: a region writes only what it owns. Recovery drops everything the region's frames own (the frame record),
+    // so ownership is no longer what the gate walks; what outlives the region is. A module `static` does: a region that
+    // wrote part of one and faulted would leave it half-written for every later reader. (A `static` holds only a value,
+    // never an `Atomic`, so the one exempt is an `UnsafePtr`, below.) The inputs are judged at the region itself (checkRegionInputs); a static
+    // is reached through the graph, so it is judged here, over every body the region reaches with recovery ON. A
+    // destructor or a body C can enter runs with it off (D10, O1): a fault inside ends the process, so no recovery can
+    // stop one of its writes part-way, and the walk neither judges nor enters it (its guard is the body's, so it runs
+    // with recovery off however it is reached). A body it calls is judged when the region reaches it by another path.
     for (auto& kv : _onPanicFns) {
         const std::string& root = kv.first;
         std::map<std::string, std::string> parent;
         std::vector<std::string> queue{ root };
         std::set<std::string> region{ root };
+        auto disarmed = [&](const std::string& b) {
+            return b != root && (_disarmDtors.count(b) || _cCallableFns.count(b) || _foreignEntryFns.count(b));
+        };
         for (size_t qi = 0; qi < queue.size(); ++qi) {
-            if (isJobHandOut(queue[qi])) continue;   // refused above; the pool's own frames are not the region's
-            // A call through a proven `@noheap` slot (a contract member, a virtual method) or a `fnptr` value is a frame
-            // the region reaches like any call, though the no-heap proof keeps it apart. Through 0.9.1108 a destructible
-            // local, or a closing window, behind one was skipped by a recovery (KR-494).
+            if (isJobHandOut(queue[qi]) || disarmed(queue[qi])) continue;   // refused above; or runs with recovery off
+            // A call through a contract member, a virtual method or a `fnptr` value is a frame the region reaches like
+            // any call (KR-494).
             const std::string cur = queue[qi];   // a copy: the pushes below may move `queue`
             forEachRegionCallee(cur, [&](const std::string& t) {
                 if (region.insert(t).second) { parent[t] = cur; queue.push_back(t); }
             });
         }
         for (const std::string& f : queue) {
-            auto d = _destructibleOwners.find(f);
-            if (d == _destructibleOwners.end()) continue;
+            if (disarmed(f)) continue;
+            auto w = _staticWrites.find(f);
+            if (w == _staticWrites.end()) continue;
+            // An `UnsafePtr` static is the vouched way out, as an `UnsafePtr` input is the way in: a write through it is
+            // `unsafe`, and the pointer itself is one word, never half-stored.
+            const StaticRead* hit = nullptr;
+            for (auto& sw : w->second) {
+                auto st = _moduleStatics.find(sw.first);
+                const std::string sc = st != _moduleStatics.end() && st->second ? cType(st->second) : std::string();
+                if (!sc.empty() && sc.back() == '*') continue;
+                hit = &sw.second; break;
+            }
+            if (!hit) continue;
             std::vector<std::string> chain;
             for (std::string n = f; !n.empty(); n = (parent.count(n) ? parent[n] : std::string())) chain.push_back(n);
             std::string path;
             for (auto it = chain.rbegin(); it != chain.rend(); ++it)
                 path += (path.empty() ? "`" : " -> `") + displayBody(*it) + "`";
-            ScopedStr _f(_emitDeclFile, d->second.file);
-            if (d->second.borrow)
-                unsupported(("`" + kv.second.display + "` is `@onPanic`, but " + (chain.size() > 1 ? path + " holds" : "it holds")
-                             + " a borrow into the `Shared` value `" + d->second.name + "` — a recovered panic is a longjmp "
-                             "out of the fault, which would skip the borrow's end and leave every later mutation of that "
-                             "value trapping. Open the window outside the region").c_str(), d->second.line);
-            else {
-            // A window's own temporary (a `foreach`'s iterator, a lock guard) has a C name, not a kama one: said as what it is.
-            const bool hidden = d->second.name.compare(0, 5, "kama_") == 0;
-            unsupported(("`" + kv.second.display + "` is `@onPanic`, but " + (chain.size() > 1 ? path + " owns" : "it owns")
-                         + (hidden ? " a `" + demangleForDisplay(d->second.className) + "` a window holds"
-                                   : " `" + d->second.name + "` (a `" + d->second.className + "`)") + ", which has a destructor — "
-                         "a recovered panic is a longjmp out of the fault, which would skip it. Keep the region's "
-                         "state in the pointer the callback receives, or move the owner outside the region").c_str(),
-                        d->second.line);
-            }
+            ScopedStr _f(_emitDeclFile, hit->file);
+            unsupported(("`" + kv.second.display + "` is `@onPanic`, but " + (chain.size() > 1 ? path + " writes" : "it writes")
+                         + " the module `static` `" + hit->name + "` — a recovered panic could leave it half-written for "
+                         "every later reader. A region writes only what it owns: take the state by value and hand it back "
+                         "(`recover: Optional::None`), or keep it behind the pointer the callback receives").c_str(), hit->line);
             break;   // one sentence per region: the nearest frame, shortest chain
         }
     }
@@ -43346,15 +43960,23 @@ void CEmitter::checkOnPanicRegions()
 bool CEmitter::unitsUseOnPanic(const std::vector<SharedCompilationUnit>& units)
 {
     if (checkFramesMode()) return true;   // KR-502's frame check frames every program
+    auto members = [this](const SharedClassMemberDeclarationList& ms) {
+        if (ms) for (auto& m : *ms) if (m && m->attributes && hasAttr(m->attributes, "onPanic")) return true;
+        return false;
+    };
     for (auto& u : units) {
         if (!u || !u->codeDeclarationList) continue;
         for (auto& decl : *u->codeDeclarationList) {
             if (auto* f = dynamic_cast<FunctionDeclarationNode*>(decl.get())) {
                 if (f->attributes && hasAttr(f->attributes, "onPanic")) return true;
             } else if (auto* c = dynamic_cast<ClassDeclarationNode*>(decl.get())) {
-                if (!c->members) continue;
-                for (auto& m : *c->members)
-                    if (m && m->attributes && hasAttr(m->attributes, "onPanic")) return true;
+                if (members(c->members)) return true;
+            } else if (auto* e = dynamic_cast<EnumDeclarationNode*>(decl.get())) {   // an enum's methods, and an adapter's,
+                if (members(e->members)) return true;                                // regions like a class's (through
+            } else if (auto* ad = dynamic_cast<AdapterNode*>(decl.get())) {          // 0.9.1145 one alone left the C
+                if (members(ad->members)) return true;                               // with no `kama_recover_t`)
+                if (ad->sections)
+                    for (auto& sec : *ad->sections) if (sec && members(sec->members)) return true;
             }
         }
     }
@@ -43921,6 +44543,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     _pendingParamDtors.clear();
     _currentClass = nullptr;
     _currentFunc  = name;   // a free function may be a `friend` accessor
+    ScopedStr _factScope(_factBody, std::string());   // its facts are its own, even when emitted inside a constructor's
     _inUnsafe = fn->isUnsafe;   // `unsafe` is the FUNCTION now — the whole body is the relaxed region
     if (fn->parameters) {
         for (auto& p : *fn->parameters) {
@@ -43971,7 +44594,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     ScopedStr _dg(_disarmGuard, (!hasAttr(fn->attributes, "onPanic") && openDisarm(name, false)) ? name : std::string());
     FrameState frame;   // KR-502: the root block begins it after its prologues and closes it before its brace
     const bool framed = fn->block && openFrame(name);
-    if (framed) frame.body = name;
+    if (framed) { frame.body = name; frame.outs = fn->parameters; }
     *_out << linkage << declAttrPrefix(fn->attributes, fn, fn->line)
           << cType(fn->returnType) << placeRetSuffix(fn->isRef, fn->isConstRef) << " " << name
           << "(" << paramListC(fn->parameters, nullptr, nullptr, false, hasAttr(fn->attributes, "trackCaller"))
@@ -44016,7 +44639,10 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
             if (at && at->name && *at->name == "onPanic" && at->args && !at->args->empty() && (*at->args)[0]) {
                 _onPanicRecover = recoverValue(cType(fn->returnType), fn->isRef, (*at->args)[0]->expression, fn->line);
             }
-        if (!_probingTemplate) _onPanicFns[name] = OnPanicFn{ demangleForDisplay(name), fn->line, diagFile() };
+        if (!_probingTemplate) {
+            _onPanicFns[name] = OnPanicFn{ demangleForDisplay(name), fn->line, diagFile() };
+            checkRegionInputs(demangleForDisplay(name), fn->parameters, nullptr, false, false, fn->line);
+        }
     }
     if (fn->block) {
         checkDefiniteAssignment(fn->block, fn->parameters);   // owning LOCAL read-before-assign + `out` params (free fn)
@@ -45001,6 +45627,7 @@ void CEmitter::emitDtorDefinition(ClassInfo& ci)
     // match it was written for (a dtor is never one), and a silent mis-attribution for anything keyed on
     // it — an allocation in a dtor would have been recorded against whatever body happened to precede it.
     _currentFunc = kamaMember(ci.name, "dtor");
+    ScopedStr _factScope(_factBody, std::string());
     if (hasAttr(dtorAttrs, "parks") && !_probingTemplate)
         _parksFns[_currentFunc] = NoHeapFn{ "~" + ci.name, ci.dtorNode ? ci.dtorNode->line : 0, diagFile() };
     if (hasNoHeapAttr(dtorAttrs) && !_probingTemplate)
@@ -45155,6 +45782,13 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
 
     if (hasAttr(attrs, "foreignEntry") && !_probingTemplate)   // a `@foreignEntry` member is a root too
         _foreignEntryFns[cName] = ForeignEntryFn{ demangleForDisplay(cName), body ? body->line : 0, diagFile(), "" };
+    // The `@globalAllocator` pool's three entries are called by the C funnel (`kama__global_allocate` and its kin), so each
+    // is a body C can enter, and recovery is off inside it as in any other (KR-494 O1). Through 0.9.1145 a fault while the
+    // pool held its own lock was recovered, and the next allocation spun forever.
+    if (!_probingTemplate && !_globalAllocator.empty() && owner.name == _globalAllocator && memberName
+        && (std::string(memberName) == "allocate" || std::string(memberName) == "reallocate"
+            || std::string(memberName) == "deallocate"))
+        _cCallableFns.insert(cName);
     // `@onPanic` on a method: the same arming emitFunction does (restored when this body is done).
     struct ScopedOnPanic {
         CEmitter& e; bool prevArmed; std::string prevRecover;
@@ -45164,7 +45798,11 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     _onPanicArmed = hasAttr(attrs, "onPanic");
     _onPanicRecover.clear();
     if (_onPanicArmed) {
-        if (std::string(retType) == owner.name || cName.find("__ctor") != std::string::npos)
+        // A constructor is known by its own flag: a method that returns its own type (`fn Op halve()` on `enum Op`, an
+        // adapter's `int32` method on `int32`) is no constructor, and was refused as one through 0.9.1145.
+        ClassInfo* cowner = nullptr;
+        MethodInfo* cmi = memberName ? findMethod(&owner, memberName, &cowner) : nullptr;
+        if ((cmi && cmi->isCtor) || cName.find("__ctor") != std::string::npos)
             unsupported("`@onPanic` on a constructor — a recovered panic would hand back a half-built "
                         "object; put the region on the method that constructs and calls it", body ? body->line : 0);
         for (auto& at : *attrs)
@@ -45172,6 +45810,12 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
                 _onPanicRecover = recoverValue(retType, _returnIsPlace, (*at->args)[0]->expression, body ? body->line : 0);
             }
         if (!_probingTemplate) _onPanicFns[cName] = OnPanicFn{ demangleForDisplay(cName), body ? body->line : 0, diagFile() };
+        if (!_probingTemplate && !_emittingCheckedTwin) {   // D11, D11f: the receiver is an input like the parameters
+            ClassInfo* mowner = nullptr;
+            MethodInfo* mmi = memberName ? findMethod(&owner, memberName, &mowner) : nullptr;
+            checkRegionInputs(demangleForDisplay(cName), params, isStatic ? nullptr : &owner, isConstMethod,
+                              mmi && mmi->isConsuming, body ? body->line : 0);
+        }
         // KR-494 O2 on a method, which the attribute's own check cannot see (a member reaches it with no `fn`).
         if (params && !_emittingCheckedTwin)
             for (auto& p : *params)
@@ -45320,11 +45964,18 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     // KR-120: a ctor that builds into storage is `void T__name__into(T* self, …)` — `self` is the caller's storage,
     // and the value form follows it as a wrapper (below).
     const bool into = ctorBody && _ctorInto;
+    // The facts this body records for the graph (its static writes and reads, its calls through a `fnptr`) are its own,
+    // and a caller reaches it as `__into`: through 0.9.1145 they were filed under the value-form wrapper, which no caller
+    // that builds in place reaches, so a constructor's own write to a `static` passed a region's gate. `_currentFunc`
+    // stays the member's name, which a `friend` grant and a generic instance are matched against.
+    ScopedStr _factScope(_factBody, into ? cName + "__into" : std::string());
     const bool fallibleInto = into && std::string(retType) != owner.name;   // builds in `kama_out`'s `Ok` payload
     // KR-502: the frame of the C function this writes, which a twinned method's wrapper only forwards to.
     FrameState frame;
-    if (openFrame(into ? cName + "__into" : form == CleanForm::Twinned ? cName + "__kama_local" : cName))
+    if (openFrame(into ? cName + "__into" : form == CleanForm::Twinned ? cName + "__kama_local" : cName)) {
         frame.body = into ? cName + "__into" : form == CleanForm::Twinned ? cName + "__kama_local" : cName;
+        frame.outs = params;
+    }
     if (into) {
         const std::string ps = paramListC(params, nullptr, owner.name.c_str(), false);
         *_out << (_emitStaticClass ? "static inline " : "") << _memberAttrPrefix << "void " << cName << "__into("
@@ -45377,12 +46028,26 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         _scopes.front().frameRoot = true;
         beginFrame(frame, frame.body);
         adoptRootOwners(1);
+        adoptOutParams();
         // A constructor's fields are owners as each is built (KR-496): C++ destroys "each of the object's subobjects that
         // were known to be initialized", Rust drops "only its initialized fields". Each destructible one takes an entry.
+        // Where `this` is COMPLETE and its type has a destructor body, it is one owner, dropped whole through that body, as
+        // an abandoning return drops it (emitDropBuiltFields): field by field, the buffer a std collection's raw pointer
+        // holds was never freed, and `DynamicArray.deserialize` recovered from a fault on an element leaked its list.
+        // That entry is set where `this` becomes complete (the prologue, or the store checkNamedCtorComplete marks), and
+        // while it is set a field's entry is set to nothing, so no setter has to know which of the two holds `this`.
         if (ctorBody) {
+            if (owner.hasDtor) frame.whole = addFrameEntry(owner.name);
+            const std::string unlessWhole = frame.whole >= 0 ? "kama__fe[" + std::to_string(frame.whole) + "] ? (void*)0 : (void*)" : "";
             for (auto& f : owner.fields) {
                 const int ix = addFrameEntry(fieldCType(owner.name, f));
-                if (ix >= 0) frame.fields["this." + f.name] = { ix, "&self->" + kMember(owner, f.name) };
+                if (ix >= 0) frame.fields["this." + f.name] = { ix, unlessWhole + "&self->" + kMember(owner, f.name) };
+            }
+            // ...and a derived constructor's base, installed first in the fill (emitAggregateFill sets its entry there):
+            // through 0.9.1145 a fault after the install left the base, and what it owned, to nobody.
+            if (!owner.baseName.empty()) {
+                const int ix = addFrameEntry(owner.baseName);
+                if (ix >= 0) frame.fields["this.base"] = { ix, unlessWhole + "&self->kama_base" };
             }
         }
     }
@@ -45414,20 +46079,35 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     if (ctorBody) {
         std::ostream* sv = _out; _out = &ctorPrologue;
         int ln = body ? body->line : 0;
+        // A field the fill builds is an owner from the line that builds it: through 0.9.1145 every entry was set after the
+        // whole fill, so a fault in a later field's default or initializer left the earlier ones to nobody.
+        std::set<std::string> armed;
+        FillHook arm = [&](const std::string&, const FieldInfo& f, const std::string&) {
+            if (frame.body.empty()) return;
+            auto e = frame.fields.find("this." + f.name);
+            if (e == frame.fields.end()) return;
+            indent(1); *_out << "kama__fe[" << e->second.first << "] = " << e->second.second << ";\n";
+            armed.insert(e->first);
+        };
         if (into) {
-            // The caller's storage holds whatever was there; zero it as `= {0}` zeroes the local form's.
+            // The caller's storage holds whatever was there; zero it as `= {0}` zeroes the local form's. The value form
+            // has no frame (it calls `__into`), so `self` is needed before the fill only here.
             if (fallibleInto) { indent(1); *_out << owner.name << "* self = &kama_out->kama_u.k_Ok.k_value;\n"; }
             indent(1); *_out << "__builtin_memset(self, 0, sizeof(*self));\n";
-            emitAggregateFill("(*self)", owner.name, ln, 1, "this", baseInit);
+            emitAggregateFill("(*self)", owner.name, ln, 1, "this", baseInit, nullptr, &arm);
         } else {
             indent(1); *_out << owner.name << " kama_self = {0};\n";
-            emitAggregateFill("kama_self", owner.name, ln, 1, "this", baseInit);
-            indent(1); *_out << owner.name << "* self = &kama_self;\n";
+            if (!frame.body.empty()) { indent(1); *_out << owner.name << "* self = &kama_self;\n"; }
+            emitAggregateFill("kama_self", owner.name, ln, 1, "this", baseInit, nullptr, &arm);
+            if (frame.body.empty()) { indent(1); *_out << owner.name << "* self = &kama_self;\n"; }
         }
-        // The fields the fill left holding a value are built from here: their entries are set at the prologue's end.
-        if (!frame.body.empty())
+        // The rest the fill left live (a value field it did not build) are owners from the prologue's end.
+        if (!frame.body.empty() && frame.whole >= 0 && _ctorCompleteFromStart) { indent(1); *_out << wholeThisSet(frame) << "\n"; }
+        else if (!frame.body.empty())
             for (auto& f : frame.fields)
-                if (assignTargetLive(f.first)) { indent(1); *_out << "kama__fe[" << f.second.first << "] = " << f.second.second << ";\n"; }
+                if (!armed.count(f.first) && assignTargetLive(f.first)) {
+                    indent(1); *_out << "kama__fe[" << f.second.first << "] = " << f.second.second << ";\n";
+                }
         _out = sv;
         _ctorSelfUsed = false;   // a field initializer naming another field must not count as a use
         // The storage EXISTS the moment a base is installed into it, even if the body never says `this`
@@ -45992,18 +46672,24 @@ void CEmitter::emitUnknownKey(int depth, const std::string& resC, const std::str
     indent(depth); *_out << "}\n";
 }
 
+// The walker's failure, named by the key in hand (`kama_key`), under `variant` when it is a payload's. The name is the
+// table's from the moment it is made, and the variant's prefix is put on in place, so a panic while it is put on finds
+// the name where the root's frame drops it (emitGraphRootClose).
+void CEmitter::emitGraphFailNamed(int depth, const std::string& kind, const std::string& variant)
+{
+    indent(depth); *_out << "kama_de_graph_fail_at(g, " << kind << ", " << unknownKeyText() << ");\n";
+    if (variant.empty()) return;
+    indent(depth); *_out << "{ kama_string kama_pv = " << kamaStrLit(variant + ".") << "; kama_string kama_pn = kama_string__concat(&kama_pv, g->at); "
+                         << kamaMember("kama_string", "dtor") << "(&g->at); g->at = kama_pn; }\n";
+}
+
 // The graph reader's twin: a graph read fails through its walker, which reports the first failure it was given.
 void CEmitter::emitUnknownKeyGraph(int depth, const std::string& variant)
 {
     const std::string uk = preludeConst("DeErrorKind", "UnknownField");
     indent(depth); *_out << "r.kama_vtbl->k_unknownField(r.kama_obj);\n";
     indent(depth); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj) && r.kama_vtbl->k_errorKind(r.kama_obj) == " << uk << " && !g->failed) {\n";
-    indent(depth + 1); *_out << "kama_string kama_uk = " << unknownKeyText() << ";\n";
-    if (!variant.empty()) {
-        indent(depth + 1); *_out << "kama_string kama_ukv = " << kamaStrLit(variant + ".") << ";\n";
-        indent(depth + 1); *_out << "kama_string kama_ukp = kama_string__concat(&kama_ukv, kama_uk); " << kamaMember("kama_string", "dtor") << "(&kama_uk); kama_uk = kama_ukp;\n";
-    }
-    indent(depth + 1); *_out << "kama_de_graph_fail_at(g, " << uk << ", kama_uk);\n";
+    emitGraphFailNamed(depth + 1, uk, variant);
     indent(depth); *_out << "}\n";
 }
 
@@ -46034,12 +46720,7 @@ void CEmitter::emitDuplicateKeyGraph(int depth, const std::string& seen, const s
     indent(depth); *_out << "if (" << seen << ") {\n";
     indent(depth + 1); *_out << "r.kama_vtbl->k_duplicateKey(r.kama_obj);\n";
     indent(depth + 1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj) && r.kama_vtbl->k_errorKind(r.kama_obj) == " << dk << " && !g->failed) {\n";
-    indent(depth + 2); *_out << "kama_string kama_dk = " << unknownKeyText() << ";\n";
-    if (!variant.empty()) {
-        indent(depth + 2); *_out << "kama_string kama_dkv = " << kamaStrLit(variant + ".") << ";\n";
-        indent(depth + 2); *_out << "kama_string kama_dkp = kama_string__concat(&kama_dkv, kama_dk); " << kamaMember("kama_string", "dtor") << "(&kama_dk); kama_dk = kama_dkp;\n";
-    }
-    indent(depth + 2); *_out << "kama_de_graph_fail_at(g, " << dk << ", kama_dk);\n";
+    emitGraphFailNamed(depth + 2, dk, variant);
     indent(depth + 1); *_out << "}\n";
     indent(depth); *_out << "}\n";
 }
@@ -46451,7 +47132,11 @@ void CEmitter::emitDeFieldRead(SharedIdentifier ty, const std::string& dst, int 
         indent(depth); *_out << pc << " " << v << ";\n";
         emitDeFieldRead(pointee, v, depth, resultCType, cleanup);
         indent(depth); *_out << pc << "* " << b << " = (" << pc << "*)kama_alloc(" << layoutOf(pc) << ");\n";
-        indent(depth); *_out << "if (!" << b << ") kama_panic(kama_string_lit(\"out of memory\", 13));\n";
+        // The value read is held by nobody but `v` until the box takes it: in a program that declares a region, a
+        // recovered panic drops it first (kama_box_value_d's rule); through 0.9.1145 it was left to nobody.
+        const bool dropV = _usesOnPanic && _classes.count(pc) && _classes[pc].destructible;
+        indent(depth); *_out << "if (!" << b << ") " << (dropV ? "{ if (kama_recovering()) " + kamaMember(pc, "dtor") + "(&" + v + "); " : std::string())
+                             << "kama_panic(kama_string_lit(\"out of memory\", 13));" << (dropV ? " }" : "") << "\n";
         indent(depth); *_out << "*" << b << " = " << v << ";\n";
         indent(depth); *_out << dst << " = " << adoptM->cName << "(" << b << ");\n";
         return;
@@ -46526,35 +47211,48 @@ void CEmitter::emitFramedOwnedDeserialize(ClassInfo& box, const std::string& pc,
     auto gi = _genericTypeInsts.find(box.name);
     const std::string innC = cType(resultOwnedErrorTypeNode(gi->second.typeArgs[0]));
     const std::string err = "return (" + resC + "){ .kama_tag = " + enumConst(resC, "Err") + ", .kama_u.k_Err = { .k_error = ";
-    *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << box.name << "__deserialize(kama__Deserializer r)\n{\n";
+    // KR-502: entry 0 the class name, 1 + i the i-th class's value until it is in its block, then the box, then a closing
+    // key (SynthFrameSet).
+    const std::vector<ClassInfo*> ks = framedClassesUnder(_classes[pc]);
+    const int nk = (int)ks.size();
+    SynthFrameSet sf(*this, nk + 3);
+    const std::string fn = box.name + "__deserialize";
+    sf.signature(resC, fn, "kama__Deserializer r");
     emitClassFrameReadOpen("__tn", 1);
-    indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { kama_string__kama_dtor(&__tn); " << err
+    indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << sf.clearAll << "kama_string__kama_dtor(&__tn); " << err
                      << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit("")) << " } }; }\n";
     indent(1); *_out << pc << "* __ob = 0;\n";
     bool first = true;
-    for (ClassInfo* k : framedClassesUnder(_classes[pc])) {
+    int ki = 0;
+    for (ClassInfo* k : ks) {
         const std::string kr = k->name == pc ? innC : cType(k->methods["deserialize"].returnType);
+        const std::string ke = "kama__fe[" + std::to_string(1 + ki) + "]";
+        sf.drop(1 + ki, k->name);
         indent(1); *_out << (first ? "if" : "else if") << " (kama_string__equals(&__tn, " << kamaStrLit(graphWireName(*k)) << ")) {\n";
         indent(2); *_out << kr << " __kr = " << kamaMember(k->name, "deBody") << "(r);\n";
-        indent(2); *_out << "if (__kr.kama_tag == " << enumConst(kr, "Err") << ") { kama_string__kama_dtor(&__tn); "
+        indent(2); *_out << "if (__kr.kama_tag == " << enumConst(kr, "Err") << ") { " << sf.clearAll << "kama_string__kama_dtor(&__tn); "
                          << err << "__kr.kama_u.k_Err.k_error } }; }\n";
+        if (sf.on) { indent(2); *_out << ke << " = &__kr.kama_u.k_Ok.k_value;\n"; }
         indent(2); *_out << k->name << "* __kb = (" << k->name << "*)kama_alloc(" << layoutOf(k->name) << ");\n";
         indent(2); *_out << "if (!__kb) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-        indent(2); *_out << "*__kb = __kr.kama_u.k_Ok.k_value;\n";
-        indent(2); *_out << "__ob = (" << pc << "*)__kb;\n";
+        indent(2); *_out << "*__kb = __kr.kama_u.k_Ok.k_value;" << (sf.on ? " " + ke + " = 0;" : std::string()) << "\n";
+        indent(2); *_out << "__ob = (" << pc << "*)__kb;\n";   // nothing between here and its adoption can fault
         indent(1); *_out << "}\n";
         first = false;
+        ++ki;
     }
-    indent(1); *_out << (first ? "" : "else ") << "{ kama_string__kama_dtor(&__tn); r.kama_vtbl->k_failWith(r.kama_obj, "
+    sf.drop(nk + 1, box.name);
+    indent(1); *_out << (first ? "" : "else ") << "{ " << sf.clearAll << "kama_string__kama_dtor(&__tn); r.kama_vtbl->k_failWith(r.kama_obj, "
                      << preludeConst("DeErrorKind", "TypeMismatch") << "); " << err
                      << deErrorBox(preludeConst("DeErrorKind", "TypeMismatch"), kamaStrLit("")) << " } }; }\n";
-    indent(1); *_out << "kama_string__kama_dtor(&__tn);\n";
-    indent(1); *_out << box.name << " __box = " << adoptM->cName << "(__ob);\n";
+    indent(1); *_out << sf.clearAll << "kama_string__kama_dtor(&__tn);\n";
+    indent(1); *_out << box.name << " __box = " << adoptM->cName << "(__ob);" << (sf.on ? " kama__fe[" + std::to_string(nk + 1) + "] = &__box;" : std::string()) << "\n";
     emitClassFrameReadClose(1, resC, kamaMember(box.name, "dtor") + "(&__box);");
-    indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << kamaMember(box.name, "dtor") << "(&__box); " << err
+    indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << sf.clearAll << kamaMember(box.name, "dtor") << "(&__box); " << err
                      << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit("")) << " } }; }\n";
     indent(1); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = __box } };\n";
     *_out << "}\n\n";
+    sf.finish(resC, fn, "kama__Deserializer r", "r");
 }
 
 bool CEmitter::ownedBoxMerges(const ClassInfo& box)
@@ -46576,19 +47274,28 @@ void CEmitter::emitOwnedMergeStep(ClassInfo& box)
     const std::string innC = cType(resultOwnedErrorTypeNode(gi->second.typeArgs[0]));
     const std::string resC = cType(resultUnitOwnedErrorTypeNode());
     const std::string err = "return (" + resC + "){ .kama_tag = " + enumConst(resC, "Err") + ", .kama_u.k_Err = { .k_error = ";
-    *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << box.name << "____mergeStep(" << box.name
-          << "* self, kama__Deserializer r, kama_merge_log* kama_log)\n{\n";
+    // KR-502: entry 0 the class name, 1 + i the i-th class's value until its box is staged, then a closing key
+    // (SynthFrameSet); a value merged in place is staged in the log.
+    const std::vector<ClassInfo*> ks = framedClassesUnder(_classes[pc]);
+    const int nk = (int)ks.size();
+    SynthFrameSet sf(*this, nk + 2);
+    const std::string fn = box.name + "____mergeStep", params = box.name + "* self, kama__Deserializer r, kama_merge_log* kama_log";
+    sf.signature(resC, fn, params);
     emitClassFrameReadOpen("__tn", 1);
-    indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { kama_string__kama_dtor(&__tn); " << err
+    indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << sf.clearAll << "kama_string__kama_dtor(&__tn); " << err
                      << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit("")) << " } }; }\n";
     indent(1); *_out << pc << "* __p = " << derefFnName(box.name, /*wantMut=*/true) << "(self);\n";
     indent(1); *_out << "const void* __v = (const void*)__p->" << vptrPrefix(&_classes[pc]) << "kama_vptr;\n";
     indent(1); *_out << resC << " __res = (" << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = "
                      << preludeConst("Unit", "Unit") << " } };\n";
     bool first = true;
-    for (ClassInfo* k : framedClassesUnder(_classes[pc])) {
+    int ki = -1;
+    for (ClassInfo* k : ks) {
+        ++ki;
         if (!framedMergeRoot(*k)) continue;
         const std::string kr = k->name == pc ? innC : cType(k->methods["deserialize"].returnType);
+        const std::string ke = "kama__fe[" + std::to_string(1 + ki) + "]";
+        sf.drop(1 + ki, k->name);
         indent(1); *_out << (first ? "if" : "else if") << " (kama_string__equals(&__tn, " << kamaStrLit(graphWireName(*k)) << ")) {\n";
         indent(2); *_out << "if (__v == (const void*)&" << kamaMember(k->name, "vtable") << ") __res = "
                          << kamaMember(k->name, "mergeBody") << "((" << k->name << "*)__p, r, kama_log);\n";
@@ -46597,10 +47304,11 @@ void CEmitter::emitOwnedMergeStep(ClassInfo& box)
         indent(3); *_out << "if (__kr.kama_tag == " << enumConst(kr, "Err") << ") __res = (" << resC << "){ .kama_tag = "
                          << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = __kr.kama_u.k_Err.k_error } };\n";
         indent(3); *_out << "else {\n";
+        if (sf.on) { indent(4); *_out << ke << " = &__kr.kama_u.k_Ok.k_value;\n"; }
         indent(4); *_out << k->name << "* __kb = (" << k->name << "*)kama_alloc(" << layoutOf(k->name) << ");\n";
         indent(4); *_out << "if (!__kb) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-        indent(4); *_out << "*__kb = __kr.kama_u.k_Ok.k_value;\n";
-        indent(4); *_out << box.name << " __nb = " << adoptM->cName << "((" << pc << "*)__kb);\n";
+        indent(4); *_out << "*__kb = __kr.kama_u.k_Ok.k_value;" << (sf.on ? " " + ke + " = 0;" : std::string()) << "\n";
+        indent(4); *_out << box.name << " __nb = " << adoptM->cName << "((" << pc << "*)__kb);\n";   // staged next, or dropped by the stage
         indent(4); *_out << "kama_merge_put(kama_log, self, &__nb, sizeof(" << box.name << "), _Alignof(" << box.name
                          << "), (void (*)(void*))&" << kamaMember(box.name, "dtor") << ");\n";
         indent(3); *_out << "}\n";
@@ -46608,16 +47316,17 @@ void CEmitter::emitOwnedMergeStep(ClassInfo& box)
         indent(1); *_out << "}\n";
         first = false;
     }
-    indent(1); *_out << (first ? "" : "else ") << "{ kama_string__kama_dtor(&__tn); r.kama_vtbl->k_failWith(r.kama_obj, "
+    indent(1); *_out << (first ? "" : "else ") << "{ " << sf.clearAll << "kama_string__kama_dtor(&__tn); r.kama_vtbl->k_failWith(r.kama_obj, "
                      << preludeConst("DeErrorKind", "TypeMismatch") << "); " << err
                      << deErrorBox(preludeConst("DeErrorKind", "TypeMismatch"), kamaStrLit("")) << " } }; }\n";
-    indent(1); *_out << "kama_string__kama_dtor(&__tn);\n";
+    indent(1); *_out << sf.clearAll << "kama_string__kama_dtor(&__tn);\n";
     indent(1); *_out << "if (__res.kama_tag == " << enumConst(resC, "Err") << ") return __res;\n";
     emitClassFrameReadClose(1, resC, "");   // what the step wrote is staged in the log, which the merge's caller drops
     indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) " << err << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""))
                      << " } };\n";
     indent(1); *_out << "return __res;\n";
     *_out << "}\n\n";
+    sf.finish(resC, fn, params, "self, r, kama_log");
 }
 
 // A reader builds a value without a constructor, and a constructor is what writes the vptr: through 0.9.988 a `virtual`
@@ -46657,7 +47366,8 @@ std::set<const FieldInfo*> CEmitter::serDeclaredValueFields(const ClassInfo& ci)
 // field-default rules, the same elected `default` ctors — into `place`, inside a body of its own for the length
 // of the fill: a field initializer is kama, emitted through the ordinary machinery, and any temporary it hoists
 // is dropped right here, before the read loop and its early returns.
-void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place, const std::string& retC)
+void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place, const std::string& retC,
+                                         const FillHook* filledHook)
 {
     const std::set<const FieldInfo*> filled = serDeclaredValueFields(ci);
     if (filled.empty()) return;
@@ -46685,7 +47395,7 @@ void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place,
         if (names.empty()) continue;
         std::string at = place;
         for (size_t i = 0; i < d; ++i) at += ".kama_base";
-        emitAggregateFill(at, chain[d]->name, chain[d]->declLine(), 1, at, SharedExpression(), &names);
+        emitAggregateFill(at, chain[d]->name, chain[d]->declLine(), 1, at, SharedExpression(), &names, filledHook);
     }
     flushHoisted(1);
     emitScopeCleanup(_scopes.back(), 1);
@@ -46731,7 +47441,7 @@ std::vector<size_t> CEmitter::serRequiredFields(const std::vector<DerivedField>&
 // read in full. A composite read that failed returned before filling its field, and a scalar owns nothing, so a key
 // seen is a key held — except the one whose read is failing now (`except`), which the prologue left zeroed.
 std::string CEmitter::serDropHeld(const ClassInfo& ci, const std::vector<DerivedField>& rf,
-                                  const std::set<const FieldInfo*>& filled, int except)
+                                  const std::set<const FieldInfo*>& filled, int except, const std::string& reading)
 {
     std::string out;
     // A leaf's ancestors' fields are dropped one by one as well, never through an ancestor's destructor (KR-408).
@@ -46745,8 +47455,11 @@ std::string CEmitter::serDropHeld(const ClassInfo& ci, const std::vector<Derived
         for (size_t i = 0; i < rf.size(); ++i) if (rf[i].f == &f) slot = (int)i;
         if (slot >= 0 && slot == except) continue;
         const std::string drop = kamaMember(fct, "dtor") + "(&result." + it->path + "); ";
-        if (filled.count(&f)) out += drop;
-        else if (slot >= 0) out += "if (kama_seen[" + std::to_string(slot) + "]) " + drop;
+        // A frame's drop runs at a fault, which may come inside a field's read: the field `reading` names holds nothing
+        // yet (its prologue dropped and zeroed it, and a read stores only once it succeeds).
+        const std::string notNow = slot >= 0 && !reading.empty() ? reading + " != " + std::to_string(slot) : std::string();
+        if (filled.count(&f)) out += notNow.empty() ? drop : "if (" + notNow + ") " + drop;
+        else if (slot >= 0) out += "if (kama_seen[" + std::to_string(slot) + "]" + (notNow.empty() ? "" : " && " + notNow) + ") " + drop;
     }
     return out;
 }
@@ -46768,12 +47481,32 @@ void CEmitter::emitDeserializeDefinition(ClassInfo& ci)
     // An object of an extended hierarchy is read inside its frame (KR-408): this walk is its BODY, which the frame reader
     // below and an `Owned` box's (emitFramedOwnedDeserialize) call once the frame has named the class.
     const bool framed = serFramed(ci);
-    *_out << (_emitStaticClass ? "static inline " : "") << resC << " "
-          << (framed ? kamaMember(ci.name, "deBody") : ci.name + "__deserialize") << "(kama__Deserializer r)\n{\n";
+    // KR-502: a field's reader is user code that may panic, while the fields already read and the current key are held by
+    // nobody but this body. In a program that declares a region, the body takes a frame from a wrapper under its own name,
+    // which links it around the call: `kama__fe[0]` is what the reader holds (`result` and `kama_seen`, dropped as an
+    // error path drops them, serDropHeld) and `kama__fe[1]` the current key. Every exit clears both first.
+    const bool kf = _usesOnPanic;
+    const std::string fnName = framed ? kamaMember(ci.name, "deBody") : ci.name + "__deserialize";
+    const std::string kfClear = kf ? "kama__fe[0] = 0; kama__fe[1] = 0; " : "";
+    if (kf) *_out << "static " << resC << " " << fnName << "__fr(kama__Deserializer r, void** kama__fe)\n{\n";
+    else *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << fnName << "(kama__Deserializer r)\n{\n";
     indent(1); *_out << ci.name << " result = (" << ci.name << "){0};\n";   // bypass-ctor zero-init
     // The fields the data may leave out start from their declared value; the rest start from zero.
     const std::set<const FieldInfo*> filled = serDeclaredValueFields(ci);
-    emitSerDeclaredValueFill(ci, "result", resC);
+    // Each declared value is an owner from the line that builds it, in an entry of its own (2, 3, …) until `kama__fe[0]`
+    // takes them all: through 0.9.1145 the fill ran before any entry, and a fault in a later default left the earlier
+    // ones to nobody.
+    std::vector<std::string> fillDrops;
+    FillHook armFill = [&](const std::string& owner, const FieldInfo& f, const std::string& target) {
+        const std::string fct = fieldCType(owner, f);
+        auto fc = _classes.find(fct);
+        if (fc == _classes.end() || !fc->second.destructible) return;
+        const int ix = 2 + (int)fillDrops.size();
+        const std::string e = "kama_e[" + std::to_string(ix) + "]";
+        fillDrops.push_back("if (" + e + ") " + kamaMember(fct, "dtor") + "((" + fct + "*)" + e + ");");
+        indent(1); *_out << "kama__fe[" << ix << "] = &(" << target << ");\n";
+    };
+    emitSerDeclaredValueFill(ci, "result", resC, kf ? &armFill : nullptr);
     emitReaderVptr(ci, "result.", 1);   // after the fill, which stamps each ancestor's as it fills its part
     emitReaderOptionalNone(ci, "result.", filled);
     // On an early Err inside the loop: free the current key, then drop what the reader holds (serDropHeld) — the
@@ -46786,6 +47519,13 @@ void CEmitter::emitDeserializeDefinition(ClassInfo& ci)
     // `@deprecated` field — read when present, never written — must not be counted, or a positional
     // reader expects one field too many and runs off the end of the record.
     if (!rf.empty()) { indent(1); *_out << "bool kama_seen[" << rf.size() << "] = {0};\n"; }   // which keys arrived
+    if (kf) {
+        // `kama_rd`: the slot being read, -1 between reads, which the frame's drop skips (serDropHeld).
+        indent(1); *_out << "int32_t kama_rd = -1;\n";
+        indent(1); *_out << "void* kama__dsp[3] = { &result, " << (rf.empty() ? "0" : "kama_seen") << ", &kama_rd }; kama__fe[0] = kama__dsp;";
+        for (size_t i = 0; i < fillDrops.size(); ++i) *_out << " kama__fe[" << 2 + i << "] = 0;";
+        *_out << "\n";
+    }
     // WHERE a failure happened, at no cost until one does: the slot whose value is being read, -1 between fields. A
     // reader that fails answers `moreFields` with false, so the loop stops with this naming the field it stopped in —
     // and a broken key, read after the reset, names none. It is one store per field; asking `failed()` per field
@@ -46795,25 +47535,29 @@ void CEmitter::emitDeserializeDefinition(ClassInfo& ci)
     indent(1); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
     if (!rf.empty()) { indent(2); *_out << "kama_at = -1;\n"; }
     emitFieldKeySlot(rf, 2);
+    if (kf) { indent(2); *_out << "kama__fe[1] = &kama_key;\n"; }
     indent(2); *_out << "switch (__slot) {\n";
     auto wire = [](const DerivedField& df) { return df.f->serName.empty() ? df.f->name : df.f->serName; };
     for (size_t i = 0; i < rf.size(); ++i) {
         indent(3); *_out << "case " << i << ": {\n";
         indent(4); *_out << "kama_at = " << i << ";\n";
         emitDuplicateKey(4, "kama_seen[" + std::to_string(i) + "]", resC,
-                         preludeMember("FieldKey", "dtor") + "(&kama_key); " + serDropHeld(ci, rf, filled, -1), "");
+                         kfClear + preludeMember("FieldKey", "dtor") + "(&kama_key); " + serDropHeld(ci, rf, filled, -1), "");
         emitSerFieldReadPrologue(rf[i], i, "result." + rf[i].path, filled, 4);
+        if (kf) { indent(4); *_out << "kama_rd = " << i << ";\n"; }
         { ScopedStr _sf(_serdeField, rf[i].f->name), _st(_serdeStep, wire(rf[i]));
           FieldHome home(*this, ci, rf[i]);
-          emitDeFieldRead(rf[i].f->type, "result." + rf[i].path, 4, resC, preludeMember("FieldKey", "dtor") + "(&kama_key); " + serDropHeld(ci, rf, filled, (int)i)); }
+          emitDeFieldRead(rf[i].f->type, "result." + rf[i].path, 4, resC, kfClear + preludeMember("FieldKey", "dtor") + "(&kama_key); " + serDropHeld(ci, rf, filled, (int)i)); }
+        if (kf) { indent(4); *_out << "kama_rd = -1;\n"; }
         indent(3); *_out << "break;\n";
         indent(3); *_out << "}\n";
     }
     indent(3); *_out << "default: {\n";
-    emitUnknownKey(4, resC, preludeMember("FieldKey", "dtor") + "(&kama_key); " + serDropHeld(ci, rf, filled, -1), "");
+    emitUnknownKey(4, resC, kfClear + preludeMember("FieldKey", "dtor") + "(&kama_key); " + serDropHeld(ci, rf, filled, -1), "");
     indent(4); *_out << "break;\n";
     indent(3); *_out << "}\n";
     indent(2); *_out << "}\n";
+    if (kf) { indent(2); *_out << "kama__fe[1] = 0;\n"; }
     indent(2); *_out << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";   // the key owns its name string — free each iteration
     indent(1); *_out << "}\n";
     indent(1); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
@@ -46823,6 +47567,7 @@ void CEmitter::emitDeserializeDefinition(ClassInfo& ci)
     for (size_t i = 0; i < rf.size(); ++i) atNames.push_back({ "kama_at == " + std::to_string(i), wire(rf[i]) });
     const std::string dropHeld = serDropHeld(ci, rf, filled, -1);
     indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) {\n";
+    if (kf) { indent(2); *_out << kfClear << "\n"; }
     if (!dropHeld.empty()) { indent(2); *_out << dropHeld << "\n"; }
     std::string box = deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", serPathChoice(atNames));
     indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << box << " } };\n";
@@ -46835,18 +47580,58 @@ void CEmitter::emitDeserializeDefinition(ClassInfo& ci)
         std::vector<std::pair<std::string, std::string>> missNames;
         for (size_t i : serRequiredFields(rf)) missNames.push_back({ "!kama_seen[" + std::to_string(i) + "]", wire(rf[i]) });
         indent(1); *_out << "if (" << missing << ") {\n";
+        if (kf) { indent(2); *_out << kfClear << "\n"; }
         if (!dropHeld.empty()) { indent(2); *_out << dropHeld << "\n"; }
         std::string mbox = deErrorBox(preludeConst("DeErrorKind", "MissingField"), serPathChoice(missNames));
         indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << mbox << " } };\n";
         indent(1); *_out << "}\n";
     }
+    if (kf) { indent(1); *_out << kfClear << "\n"; }
     indent(1); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = result } };\n";
     *_out << "}\n\n";
+    if (kf) {   // the drop (what an error path drops, through the body's own `result`) and the wrapper that links the frame
+        std::string held = serDropHeld(ci, rf, filled, -1, "*kama_rd");
+        for (size_t at; (at = held.find("result.")) != std::string::npos; ) held.replace(at, 7, "kama_rp->");
+        std::string fillDrop;   // newest first
+        for (auto it = fillDrops.rbegin(); it != fillDrops.rend(); ++it) fillDrop += "    " + *it + "\n";
+        emitSynthFrame(resC, fnName, "kama__Deserializer r", "r", 2 + (int)fillDrops.size(),
+                       "    " + keyEntryDrop(1) + "\n    if (kama_e[0]) { void** d = (void**)kama_e[0]; " + ci.name + "* kama_rp = (" + ci.name
+                       + "*)d[0]; bool* kama_seen = (bool*)d[1]; int32_t* kama_rd = (int32_t*)d[2]; (void)kama_rp; (void)kama_seen; (void)kama_rd; "
+                       + held + " }\n" + fillDrop);
+    }
     if (framed) emitFramedDeserialize(ci, resC);
     // A leaf's merge body: it inherits its root's `mergeFrom`, whose step reaches this body by the vptr.
     if (framed && ci.base && framedMergeRoot(ci))
         emitMergeWalk(ci, cType(framedMergeRoot(ci)->methods.at("mergeFrom").returnType), kamaMember(ci.name, "mergeBody"));
 }
+
+// KR-502: a synthesized body (a reader, a merge step) holds owners in C locals that no frame records, while what it calls
+// may panic: in a program that declares a region it is written as `<fn>__fr(<params>, void** kama__fe)`, pointing its
+// entries at what it holds, and `<fn>` is this wrapper, which links a frame around the call. `drops` is the drop
+// function's body, over `kama_e`, newest owner first. The body's own exits need no unlink, which is why it is a wrapper:
+// a reader has a return on every error path. No declared name meets `<fn>__fr` or `<fn>__dsdrop`: `fn` already ends in
+// a joined member, and a declared name holds `__` only in front (SPEC § C names).
+void CEmitter::emitSynthFrame(const std::string& resC, const std::string& fn, const std::string& params,
+                              const std::string& args, int entries, const std::string& drops, const char* link)
+{
+    *_out << "static void " << fn << "__dsdrop(void** kama_e)\n{\n" << drops << "}\n";
+    *_out << (link ? link : _emitStaticClass ? "static inline " : "") << resC << " " << fn << "(" << params << ")\n{\n";
+    indent(1); *_out << "void* kama__fe[" << entries << "] = {0}; kama_frame kama__fr = { kama_frame_top, kama__fe, " << fn
+                     << "__dsdrop }; kama_frame_top = &kama__fr;\n";
+    const bool v = resC == "void";
+    indent(1); *_out << (v ? "" : resC + " kama_res = ") << fn << "__fr(" << args << (args.empty() ? "" : ", ") << "kama__fe);\n";
+    indent(1); *_out << "kama_frame_top = kama__fr.prev;\n";
+    if (!v) { indent(1); *_out << "return kama_res;\n"; }
+    *_out << "}\n\n";
+}
+
+// The drop of a synthesized body's current key, entry `ix` (emitSynthFrame).
+std::string CEmitter::keyEntryDrop(int ix)
+{
+    const std::string e = "kama_e[" + std::to_string(ix) + "]";
+    return "if (" + e + ") " + preludeMember("FieldKey", "dtor") + "((" + preludeInstance("FieldKey", {}) + "*)" + e + ");";
+}
+
 
 // MERGE (KR-125) — `mergeFrom`, the field walk of emitDeserializeDefinition run against `*self` rather than a fresh
 // value. A field whose type is a derived record merges into the field (emitMergeFieldRead); any other field the data
@@ -46886,7 +47671,7 @@ void CEmitter::emitMergeFieldRead(SharedIdentifier ty, const std::string& dst, i
         const ClassInfo* mr = boxStep ? nullptr : framedMergeRoot(_classes[rc]);
         const std::string step = mr && mr->name != rc ? mr->name + "____mergeStep((" + mr->name + "*)" + place : rc + "____mergeStep(" + place;
         indent(depth); *_out << resultCType << " " << t << " = " << step << ", r, kama_log);\n";
-        indent(depth); *_out << "if (" << t << ".kama_tag == " << enumConst(resultCType, "Err") << ") { " << preludeMember("FieldKey", "dtor") << "(&kama_key); "
+        indent(depth); *_out << "if (" << t << ".kama_tag == " << enumConst(resultCType, "Err") << ") { " << _synthKeyClear << preludeMember("FieldKey", "dtor") << "(&kama_key); "
                              << "return (" << resultCType << "){ .kama_tag = " << enumConst(resultCType, "Err") << ", .kama_u.k_Err = { .k_error = "
                              << (_serdeStep.empty() ? err : deErrorInField(err, _serdeStep)) << " } }; }\n";
         if (!byKey) return;
@@ -46898,7 +47683,7 @@ void CEmitter::emitMergeFieldRead(SharedIdentifier ty, const std::string& dst, i
     const std::string fc = cType(ty);
     const std::string v = "kama_mv" + std::to_string(_tempCounter++);
     indent(depth); *_out << fc << " " << v << ";\n";
-    emitDeFieldRead(ty, v, depth, resultCType, preludeMember("FieldKey", "dtor") + "(&kama_key); ");
+    emitDeFieldRead(ty, v, depth, resultCType, _synthKeyClear + preludeMember("FieldKey", "dtor") + "(&kama_key); ");
     auto dc = _classes.find(fc);
     const bool destr = dc != _classes.end() && dc->second.destructible;
     indent(depth); *_out << "kama_merge_put(kama_log, &(" << dst << "), &" << v << ", sizeof(" << fc << "), _Alignof(" << fc
@@ -46917,10 +47702,22 @@ void CEmitter::emitMergeDefinition(ClassInfo& ci)
     if (framed) emitFramedMergeStep(ci, resC);
     *_out << stat << resC << " " << ci.name << "__mergeFrom(" << ci.name << "* self, kama__Deserializer r)\n{\n";
     indent(1); *_out << "kama_merge_log kama_log = { 0 };\n";
+    emitMergeLogFrame(true);
     indent(1); *_out << resC << " kama_res = " << ci.name << "____mergeStep(self, r, &kama_log);\n";
+    emitMergeLogFrame(false);
     indent(1); *_out << "kama_merge_end(&kama_log, kama_res.kama_tag == " << enumConst(resC, "Ok") << ");   // all or nothing\n";
     indent(1); *_out << "return kama_res;\n";
     *_out << "}\n\n";
+}
+
+// KR-502: a merge's log holds every value staged so far, so in a program that declares a region `mergeFrom` links a frame
+// around its walk whose one entry is the log: a recovery rolls it back (kama__merge_log_drop), as a failed merge does.
+void CEmitter::emitMergeLogFrame(bool open)
+{
+    if (!_usesOnPanic) return;
+    indent(1);
+    if (open) *_out << "void* kama__fe[1] = { &kama_log }; kama_frame kama__fr = { kama_frame_top, kama__fe, kama__merge_log_drop }; kama_frame_top = &kama__fr;\n";
+    else *_out << "kama_frame_top = kama__fr.prev;\n";
 }
 
 // The merge's walk over a record's fields, as the function `fname`: a record's step, or an extended class's body.
@@ -46929,18 +47726,26 @@ void CEmitter::emitMergeWalk(ClassInfo& ci, const std::string& resC, const std::
     const std::string stat = _emitStaticClass ? "static inline " : "";
     const std::vector<DerivedField> rf = serWireFields(ci, /*forWrite=*/false);
     auto wire = [](const DerivedField& df) { return df.f->serName.empty() ? df.f->name : df.f->serName; };
-    *_out << stat << resC << " " << fname << "(" << ci.name << "* self, kama__Deserializer r, kama_merge_log* kama_log)\n{\n";
+    // KR-502: in a program that declares a region the walk is framed (emitSynthFrame): entry 0 is the current key. What it
+    // has read is staged in the log, which `mergeFrom`'s own frame rolls back.
+    const bool kf = _usesOnPanic;
+    ScopedStr _kc(_synthKeyClear, kf ? "kama__fe[0] = 0; " : "");
+    const std::string keyDrop = _synthKeyClear + preludeMember("FieldKey", "dtor") + "(&kama_key);";
+    const std::string params = ci.name + "* self, kama__Deserializer r, kama_merge_log* kama_log";
+    if (kf) *_out << "static " << resC << " " << fname << "__fr(" << params << ", void** kama__fe)\n{\n";
+    else *_out << stat << resC << " " << fname << "(" << params << ")\n{\n";
     if (!rf.empty()) { indent(1); *_out << "int32_t kama_at = -1;\n"; }   // where a failure was, as in a full read
     if (!rf.empty()) { indent(1); *_out << "bool kama_seen[" << rf.size() << "] = {0};\n"; }   // a strict merge refuses a key twice (KR-359)
     indent(1); *_out << "r.kama_vtbl->k_beginObject(r.kama_obj, " << serWireFields(ci, /*forWrite=*/true).size() << ");\n";
     indent(1); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
     if (!rf.empty()) { indent(2); *_out << "kama_at = -1;\n"; }
     emitFieldKeySlot(rf, 2);
+    if (kf) { indent(2); *_out << "kama__fe[0] = &kama_key;\n"; }
     indent(2); *_out << "switch (__slot) {\n";
     for (size_t i = 0; i < rf.size(); ++i) {
         indent(3); *_out << "case " << i << ": {\n";
         indent(4); *_out << "kama_at = " << i << ";\n";
-        emitDuplicateKey(4, "kama_seen[" + std::to_string(i) + "]", resC, preludeMember("FieldKey", "dtor") + "(&kama_key);", "");
+        emitDuplicateKey(4, "kama_seen[" + std::to_string(i) + "]", resC, keyDrop, "");
         indent(4); *_out << "kama_seen[" << i << "] = 1;\n";
         { ScopedStr _sf(_serdeField, rf[i].f->name), _st(_serdeStep, wire(rf[i]));
           FieldHome home(*this, ci, rf[i]);
@@ -46949,11 +47754,11 @@ void CEmitter::emitMergeWalk(ClassInfo& ci, const std::string& resC, const std::
         indent(3); *_out << "}\n";
     }
     indent(3); *_out << "default: {\n";
-    emitUnknownKey(4, resC, preludeMember("FieldKey", "dtor") + "(&kama_key);", "");   // nothing is written before the commit
+    emitUnknownKey(4, resC, keyDrop, "");   // nothing is written before the commit
     indent(4); *_out << "break;\n";
     indent(3); *_out << "}\n";
     indent(2); *_out << "}\n";
-    indent(2); *_out << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
+    indent(2); *_out << keyDrop << "\n";
     indent(1); *_out << "}\n";
     indent(1); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
     std::vector<std::pair<std::string, std::string>> atNames;
@@ -46963,6 +47768,7 @@ void CEmitter::emitMergeWalk(ClassInfo& ci, const std::string& resC, const std::
                      << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", serPathChoice(atNames)) << " } };\n";
     indent(1); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = " << preludeConst("Unit", "Unit") << " } };\n";
     *_out << "}\n\n";
+    if (kf) emitSynthFrame(resC, fname, params, "self, r, kama_log", 1, "    " + keyEntryDrop(0) + "\n");
 }
 
 // A map that implements `MergeByKey` (KR-136) is merged PER KEY: the same `mergeFrom` + `____mergeStep` pair a derived
@@ -47038,29 +47844,37 @@ void CEmitter::emitMergeByKeyDefinition(ClassInfo& ci)
     *_out << stat << "int " << M << "____mergeKeyEq(const void* a, const void* b) { return "
           << eqFieldTest(kNode, "(*(" + K + "*)a)", "(*(" + K + "*)b)", ci.declLine()) << "; }\n";
 
-    *_out << stat << resC << " " << M << "____mergeStep(" << M << "* self, kama__Deserializer r, kama_merge_log* kama_log)\n{\n";
+    // KR-502: in a program that declares a region the step is framed (emitSynthFrame), with an entry for each thing it holds
+    // in turn: 0 the key as read, 1 its text, 2 the key made from it (or, once a whole value is being read, the pair's
+    // key), 3 the pair once its value is read. Each is cleared where it is handed on: to a drop, to the error a return
+    // builds (which takes the text), or to the log (whose staging takes the value, and drops it when it cannot).
+    const bool kf = _usesOnPanic;
+    auto fe = [&](int i, const std::string& v) { return kf ? "kama__fe[" + std::to_string(i) + "] = " + v + "; " : std::string(); };
+    const std::string params = M + "* self, kama__Deserializer r, kama_merge_log* kama_log";
+    if (kf) *_out << "static " << resC << " " << M << "____mergeStep__fr(" << params << ", void** kama__fe)\n{\n";
+    else *_out << stat << resC << " " << M << "____mergeStep(" << params << ")\n{\n";
     const std::string err = "return (" + resC + "){ .kama_tag = " + enumConst(resC, "Err") + ", .kama_u.k_Err = { .k_error = ";
     indent(1); *_out << "r.kama_vtbl->k_beginObject(r.kama_obj, 0);\n";
     indent(1); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
-    indent(2); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);\n";
-    indent(2); *_out << "if (kama_key.kama_tag != " << preludeConst("FieldKey", "Name") << ") { " << preludeMember("FieldKey", "dtor") << "(&kama_key); r.kama_vtbl->k_fail(r.kama_obj); break; }\n";
-    indent(2); *_out << "kama_string kama_kt = " << kamaMember("kama_string", "copy") << "(&kama_key.kama_u.k_Name.k_name);\n";
-    indent(2); *_out << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
+    indent(2); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);" << (kf ? " kama__fe[0] = &kama_key;" : "") << "\n";
+    indent(2); *_out << "if (kama_key.kama_tag != " << preludeConst("FieldKey", "Name") << ") { " << fe(0, "0") << preludeMember("FieldKey", "dtor") << "(&kama_key); r.kama_vtbl->k_fail(r.kama_obj); break; }\n";
+    indent(2); *_out << "kama_string kama_kt = " << kamaMember("kama_string", "copy") << "(&kama_key.kama_u.k_Name.k_name);" << (kf ? " kama__fe[1] = &kama_kt;" : "") << "\n";
+    indent(2); *_out << fe(0, "0") << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
     indent(2); *_out << kResC << " kama_kr = " << ci.methods["keyFromText"].cName << "(self, " << kamaMember("kama_string", "copy") << "(&kama_kt));\n";
-    indent(2); *_out << "if (kama_kr.kama_tag == " << enumConst(kResC, "Err") << ") { " << err << inField << "(kama_kr.kama_u.k_Err.k_error, kama_kt) } }; }\n";
-    indent(2); *_out << K << " kama_k = kama_kr.kama_u.k_Ok.k_value;\n";
+    indent(2); *_out << "if (kama_kr.kama_tag == " << enumConst(kResC, "Err") << ") { " << fe(1, "0") << err << inField << "(kama_kr.kama_u.k_Err.k_error, kama_kt) } }; }\n";
+    indent(2); *_out << K << " kama_k = kama_kr.kama_u.k_Ok.k_value;" << (kf ? " kama__fe[2] = &kama_k;" : "") << "\n";
     {   // a key this object gave already: the reader decides, as for a record's field (KR-359)
         const std::string dk = preludeConst("DeErrorKind", "DuplicateKey");
         indent(2); *_out << "if (kama_merge_seen(kama_log, self, &kama_k, " << M << "____mergeKeyEq)) {\n";
         indent(3); *_out << "r.kama_vtbl->k_duplicateKey(r.kama_obj);\n";
         indent(3); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj) && r.kama_vtbl->k_errorKind(r.kama_obj) == " << dk << ") { "
-                         << (kDtor.empty() ? "" : kDtor + "(&kama_k); ") << err << deErrorBox(dk, "kama_kt") << " } }; }\n";
+                         << fe(2, "0") << fe(1, "0") << (kDtor.empty() ? "" : kDtor + "(&kama_k); ") << err << deErrorBox(dk, "kama_kt") << " } }; }\n";
         indent(2); *_out << "}\n";
     }
     indent(2); *_out << "if (r.kama_vtbl->k_readNull(r.kama_obj)) {\n";
-    indent(3); *_out << "kama_merge_stage(kama_log, self, &kama_k, sizeof(" << K << "), _Alignof(" << K << "), " << M << "____mergeKDrop, "
+    indent(3); *_out << fe(2, "0") << "kama_merge_stage(kama_log, self, &kama_k, sizeof(" << K << "), _Alignof(" << K << "), " << M << "____mergeKDrop, "
                      << M << "____mergeRemove);\n";
-    indent(3); *_out << kamaMember("kama_string", "dtor") << "(&kama_kt);\n";
+    indent(3); *_out << fe(1, "0") << kamaMember("kama_string", "dtor") << "(&kama_kt);\n";
     indent(3); *_out << "continue;\n";
     indent(2); *_out << "}\n";
     if (vInPlace) {
@@ -47069,34 +47883,40 @@ void CEmitter::emitMergeByKeyDefinition(ClassInfo& ci)
         indent(3); *_out << "kama_log->kama_depth++;\n";
         indent(3); *_out << resC << " kama_ms = " << vRec << "____mergeStep(" << gm.cName << "(self, &kama_k), r, kama_log);\n";
         indent(3); *_out << "kama_log->kama_depth--;\n";
-        indent(3); *_out << "kama_merge_stage(kama_log, self, &kama_k, sizeof(" << K << "), _Alignof(" << K << "), " << M << "____mergeKDrop, "
+        indent(3); *_out << fe(2, "0") << "kama_merge_stage(kama_log, self, &kama_k, sizeof(" << K << "), _Alignof(" << K << "), " << M << "____mergeKDrop, "
                          << M << "____mergeTouch);\n";   // the key, kept so a repeat of it is seen (KR-359)
-        indent(3); *_out << "if (kama_ms.kama_tag == " << enumConst(resC, "Err") << ") { " << err << inField << "(kama_ms.kama_u.k_Err.k_error, kama_kt) } }; }\n";
-        indent(3); *_out << kamaMember("kama_string", "dtor") << "(&kama_kt);\n";
+        indent(3); *_out << "if (kama_ms.kama_tag == " << enumConst(resC, "Err") << ") { " << fe(1, "0") << err << inField << "(kama_ms.kama_u.k_Err.k_error, kama_kt) } }; }\n";
+        indent(3); *_out << fe(1, "0") << kamaMember("kama_string", "dtor") << "(&kama_kt);\n";
         indent(3); *_out << "continue;\n";
         indent(2); *_out << "}\n";
     }
     // A whole value, read and put. Its error names the key it was under; so does a reader that failed reading it.
-    indent(2); *_out << M << "____kv kama_kv; kama_kv.k = kama_k;\n";
+    indent(2); *_out << M << "____kv kama_kv; kama_kv.k = kama_k;" << (kf ? " kama__fe[2] = &kama_kv.k;" : "") << "\n";
     {
         ScopedStr _sc(_serdeStepC, "kama_kt"), _st(_serdeStep, std::string());
-        emitDeFieldRead(vNode, "kama_kv.v", 2, resC, (kDtor.empty() ? std::string() : kDtor + "(&kama_kv.k); "));
+        emitDeFieldRead(vNode, "kama_kv.v", 2, resC, fe(2, "0") + fe(1, "0") + (kDtor.empty() ? std::string() : kDtor + "(&kama_kv.k); "));
     }
-    indent(2); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << (kDtor.empty() ? "" : kDtor + "(&kama_kv.k); ")
+    if (kf) { indent(2); *_out << "kama__fe[3] = &kama_kv; kama__fe[2] = 0;\n"; }
+    indent(2); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) { " << fe(3, "0") << fe(1, "0") << (kDtor.empty() ? "" : kDtor + "(&kama_kv.k); ")
                      << (vDtor.empty() ? "" : vDtor + "(&kama_kv.v); ") << err
                      << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", "kama_kt") << " } }; }\n";
-    indent(2); *_out << "kama_merge_stage(kama_log, self, &kama_kv, sizeof(" << M << "____kv), _Alignof(" << M << "____kv), "
+    indent(2); *_out << fe(3, "0") << "kama_merge_stage(kama_log, self, &kama_kv, sizeof(" << M << "____kv), _Alignof(" << M << "____kv), "
                      << M << "____mergeKvDrop, " << M << "____mergePut);\n";
-    indent(2); *_out << kamaMember("kama_string", "dtor") << "(&kama_kt);\n";
+    indent(2); *_out << fe(1, "0") << kamaMember("kama_string", "dtor") << "(&kama_kt);\n";
     indent(1); *_out << "}\n";
     indent(1); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
     indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) " << err << deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit("")) << " } };\n";
     indent(1); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = " << preludeConst("Unit", "Unit") << " } };\n";
     *_out << "}\n\n";
+    if (kf)
+        emitSynthFrame(resC, M + "____mergeStep", params, "self, r, kama_log", 4,
+                       "    if (kama_e[3]) " + M + "____mergeKvDrop(kama_e[3]);\n    if (kama_e[2]) " + M + "____mergeKDrop(kama_e[2]);\n"
+                       "    if (kama_e[1]) " + kamaMember("kama_string", "dtor") + "((kama_string*)kama_e[1]);\n    " + keyEntryDrop(0) + "\n");
 
     // The entry: per key when an object is next; a pair array is read whole and replaces the map, as before KR-136.
     *_out << stat << resC << " " << M << "__mergeFrom(" << M << "* self, kama__Deserializer r)\n{\n";
     indent(1); *_out << "kama_merge_log kama_log = { 0 };\n";
+    emitMergeLogFrame(true);
     indent(1); *_out << resC << " kama_res;\n";
     indent(1); *_out << "if (r.kama_vtbl->k_atKeyedMap(r.kama_obj)) kama_res = " << M << "____mergeStep(self, r, &kama_log);\n";
     indent(1); *_out << "else {\n";
@@ -47107,6 +47927,7 @@ void CEmitter::emitMergeByKeyDefinition(ClassInfo& ci)
                      << "), " << (dtorOf(M).empty() ? std::string("NULL") : "(void (*)(void*))&" + dtorOf(M)) << "); kama_res = ("
                      << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = " << preludeConst("Unit", "Unit") << " } }; }\n";
     indent(1); *_out << "}\n";
+    emitMergeLogFrame(false);
     indent(1); *_out << "kama_merge_end(&kama_log, kama_res.kama_tag == " << enumConst(resC, "Ok") << ");   // all or nothing\n";
     indent(1); *_out << "return kama_res;\n";
     *_out << "}\n\n";
@@ -47221,13 +48042,41 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
     std::string resC = cType(ci.methods["deserialize"].returnType);   // Result<This, Owned<Error>>
     std::string dflt;
     for (auto& v : ci.variants) if (v.payload.empty()) { dflt = v.name; break; }
-    *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << ci.name
-          << "__deserialize(kama__Deserializer r)\n{\n";   // linkage: see emitEnumSerializeDefinition
+    // KR-502: in a program that declares a region the reader is framed (emitSynthFrame): entry 0 is the variant's tag, 1 a
+    // payload key, 2 the value once built, and 3 + k the k-th payload field (counted across the variants) once its key has
+    // come. Every error path drops what it holds itself, so it clears them all first (`clearAll`).
+    const bool kf = _usesOnPanic;
+    size_t nPayload = 0;
+    for (auto& v : ci.variants) nPayload += v.payload.size();
+    const int nEntries = 3 + (int)nPayload;
+    std::string clearAll;
+    if (kf) for (int i = 0; i < nEntries; ++i) clearAll += "kama__fe[" + std::to_string(i) + "] = 0; ";
+    ScopedStr _kc(_synthKeyClear, clearAll);
+    const std::string fnName = ci.name + "__deserialize";
+    if (kf) *_out << "static " << resC << " " << fnName << "__fr(kama__Deserializer r, void** kama__fe)\n{\n";
+    else *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << fnName
+               << "(kama__Deserializer r)\n{\n";   // linkage: see emitEnumSerializeDefinition
     indent(1); *_out << ci.name << " kama_result = " << (ci.isScalarEnum() ? std::string("0") : "(" + ci.name + "){0}") << ";\n";
+    auto destructibleC = [&](const std::string& c) { auto it = _classes.find(c); return it != _classes.end() && it->second.destructible; };
+    auto finish = [&]() {
+        if (!kf) return;
+        std::string drops;
+        size_t k = 0;
+        for (auto& v : ci.variants)
+            for (auto& f : v.payload) {
+                const std::string fc = cType(f.type);
+                if (destructibleC(fc)) drops = "    if (kama_e[" + std::to_string(3 + k) + "]) " + kamaMember(fc, "dtor") + "((" + fc + "*)kama_e["
+                                             + std::to_string(3 + k) + "]);\n" + drops;
+                ++k;
+            }
+        if (ci.destructible) drops = "    if (kama_e[2]) " + kamaMember(ci.name, "dtor") + "((" + ci.name + "*)kama_e[2]);\n" + drops;
+        emitSynthFrame(resC, fnName, "kama__Deserializer r", "r", nEntries, drops + "    " + keyEntryDrop(1) + "\n    " + keyEntryDrop(0) + "\n");
+    };
     // The reader half of the bare-string form — read the name, match it against the variants, and Err on
     // one that names none (there is no "unknown" variant to park on and no payload to skip).
     if (ci.isScalarEnum()) {
         emitVariantKeySlot(ci, 1);
+        if (kf) { indent(1); *_out << "kama__fe[0] = &kama_tag;\n"; }
         indent(1); *_out << "switch (__vslot) {\n";
         for (size_t i = 0; i < ci.variants.size(); ++i) {
             indent(2); *_out << "case " << i << ": kama_result = " << enumConst(ci.name, ci.variants[i].name) << "; break;\n";
@@ -47236,13 +48085,14 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
         // boundary below reports as it is: the error names the value and the cases.
         indent(2); *_out << "default: if (!r.kama_vtbl->k_failed(r.kama_obj)) { " << deUnknownCaseReturn(ci, resC) << " } break;\n";
         indent(1); *_out << "}\n";
-        indent(1); *_out << preludeMember("FieldKey", "dtor") << "(&kama_tag);\n";
+        indent(1); *_out << clearAll << preludeMember("FieldKey", "dtor") << "(&kama_tag);\n";
         indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) {\n";
         std::string nbox = deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""));
         indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << nbox << " } };\n";
         indent(1); *_out << "}\n";
         indent(1); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = kama_result } };\n";
         *_out << "}\n\n";
+        finish();
         return;
     }
     // Closing an object means DRAINING it to the end tag, never a bare `moreFields()`.
@@ -47255,9 +48105,9 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
     // what the arm holds by then — the tag, and the payload fields already read.
     auto closeObj = [&](int d, const std::string& cleanup) {
         indent(d); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
-        indent(d + 1); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);\n";
-        emitUnknownKey(d + 1, resC, preludeMember("FieldKey", "dtor") + "(&kama_key); " + cleanup, "");
-        indent(d + 1); *_out << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
+        indent(d + 1); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);" << (kf ? " kama__fe[1] = &kama_key;" : "") << "\n";
+        emitUnknownKey(d + 1, resC, clearAll + preludeMember("FieldKey", "dtor") + "(&kama_key); " + cleanup, "");
+        indent(d + 1); *_out << (kf ? "kama__fe[1] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
         indent(d); *_out << "}\n";
         indent(d); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
     };
@@ -47276,6 +48126,7 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
     // nothing to dispatch on. Only the selector and the payload fields carry information.
     indent(1); *_out << "kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k);\n";   // the "tag" key
     emitVariantKeySlot(ci, 1);
+    if (kf) { indent(1); *_out << "kama__fe[0] = &kama_tag;\n"; }
     bool first = true;
     size_t at = 0;   // the payload field's place in `atNames`
     for (size_t vi = 0; vi < ci.variants.size(); ++vi) {
@@ -47301,9 +48152,10 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
             indent(2); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
             indent(3); *_out << "kama_at = -1;\n";
             emitPayloadKeySlot(v, 3);
+            if (kf) { indent(3); *_out << "kama__fe[1] = &kama_key;\n"; }
             indent(3); *_out << "switch (__slot) {\n";
             // Every payload field already read is dropped on the way out — the one kept for each owning field below.
-            std::string held = preludeMember("FieldKey", "dtor") + "(&kama_tag); ";
+            std::string held = clearAll + preludeMember("FieldKey", "dtor") + "(&kama_tag); ";
             for (size_t j = 0; j < v.payload.size(); ++j)
                 if (destructible(v.payload[j]))
                     held += "if (kama_pseen[" + std::to_string(j) + "]) " + kamaMember(cType(v.payload[j].type), "dtor") + "(&kama_p_" + v.payload[j].name + "); ";
@@ -47318,14 +48170,18 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
                     indent(5); *_out << "if (kama_pseen[" << i << "]) { " << kamaMember(fc, "dtor") << "(&kama_p_" << f.name << "); kama_p_" << f.name
                                      << " = (" << fc << "){0}; }\n";
                 }
-                indent(5); *_out << "kama_pseen[" << i << "] = 1;\n";
+                // The payload is an owner once it is read, not before: its prologue zeroed it, and a read stores only once it
+                // succeeds (through 0.9.1145 the entry was set first, and a fault inside the read dropped a zero payload).
+                indent(5); *_out << "kama_pseen[" << i << "] = 1;"
+                                 << (kf && destructible(f) ? " kama__fe[" + std::to_string(3 + at0 + i) + "] = 0;" : std::string()) << "\n";
                 // An early Err frees both keys and drops every OTHER field already read (this one failed, holding nothing).
-                std::string cleanup = preludeMember("FieldKey", "dtor") + "(&kama_key); " + preludeMember("FieldKey", "dtor") + "(&kama_tag); ";
+                std::string cleanup = clearAll + preludeMember("FieldKey", "dtor") + "(&kama_key); " + preludeMember("FieldKey", "dtor") + "(&kama_tag); ";
                 for (size_t j = 0; j < v.payload.size(); ++j)
                     if (j != i && destructible(v.payload[j]))
                         cleanup += "if (kama_pseen[" + std::to_string(j) + "]) " + kamaMember(cType(v.payload[j].type), "dtor") + "(&kama_p_" + v.payload[j].name + "); ";
                 { ScopedStr _sf(_serdeField, f.name), _st(_serdeStep, v.name + "." + f.name);
                   emitDeFieldRead(f.type, "kama_p_" + f.name, 5, resC, cleanup); }
+                if (kf && destructible(f)) { indent(5); *_out << "kama__fe[" << 3 + at0 + i << "] = &kama_p_" << f.name << ";\n"; }
                 indent(5); *_out << "break;\n";
                 indent(4); *_out << "}\n";
             }
@@ -47334,7 +48190,7 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
             indent(5); *_out << "break;\n";
             indent(4); *_out << "}\n";
             indent(3); *_out << "}\n";
-            indent(3); *_out << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
+            indent(3); *_out << (kf ? "kama__fe[1] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
             indent(2); *_out << "}\n";
             at += v.payload.size();
             indent(2); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";   // the value object
@@ -47351,6 +48207,7 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
                     std::string test;
                     for (auto& m : missNames) test += (test.empty() ? "" : " || ") + m.first;
                     indent(2); *_out << "if (!r.kama_vtbl->k_failed(r.kama_obj) && (" << test << ")) {\n";
+                    if (kf) { indent(3); *_out << clearAll << "\n"; }
                     for (size_t j = 0; j < v.payload.size(); ++j)
                         if (destructible(v.payload[j])) {
                             indent(3); *_out << "if (kama_pseen[" << j << "]) " << kamaMember(cType(v.payload[j].type), "dtor") << "(&kama_p_" << v.payload[j].name << ");\n";
@@ -47364,6 +48221,11 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
             indent(2); *_out << "kama_result = (" << ci.name << "){ .kama_tag = " << enumConst(ci.name, v.name) << ", .kama_u." << kName(v.name) << " = { ";
             for (size_t i = 0; i < v.payload.size(); ++i) { if (i) *_out << ", "; *_out << "." << kMember(ci, v.payload[i].name) << " = kama_p_" << v.payload[i].name; }
             *_out << " } };\n";
+            if (kf) {   // the payload is the value's now
+                indent(2);
+                for (size_t i = 0; i < v.payload.size(); ++i) *_out << "kama__fe[" << (3 + at0 + i) << "] = 0; ";
+                *_out << "kama__fe[2] = &kama_result;\n";
+            }
         } else {
             closeObj(2, preludeMember("FieldKey", "dtor") + "(&kama_tag);");   // the outer object
             indent(2); *_out << "kama_result = (" << ci.name << "){ .kama_tag = " << enumConst(ci.name, v.name) << " };\n";
@@ -47383,20 +48245,21 @@ void CEmitter::emitEnumDeserializeDefinition(ClassInfo& ci)
     } else {
         indent(1); *_out << "else {\n";
         indent(2); *_out << "r.kama_vtbl->k_fail(r.kama_obj);\n";
-        indent(2); *_out << preludeMember("FieldKey", "dtor") << "(&kama_tag);\n";
+        indent(2); *_out << clearAll << preludeMember("FieldKey", "dtor") << "(&kama_tag);\n";
         std::string ubox = deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""));
         indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << ubox << " } };\n";
         indent(1); *_out << "}\n";
     }
-    indent(1); *_out << preludeMember("FieldKey", "dtor") << "(&kama_tag);\n";
+    indent(1); *_out << (kf ? "kama__fe[0] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_tag);\n";
     // Boundary: an unknown tag (`fail`) or a scalar payload failure → drop the partial + Err(boxed); else Ok.
     indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) {\n";
-    if (ci.destructible) { indent(2); *_out << kamaMember(ci.name, "dtor") << "(&kama_result);\n"; }
+    if (ci.destructible) { indent(2); *_out << clearAll << kamaMember(ci.name, "dtor") << "(&kama_result);\n"; }
     std::string ebox = deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", serPathChoice(atNames));
     indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << ebox << " } };\n";
     indent(1); *_out << "}\n";
     indent(1); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = kama_result } };\n";
     *_out << "}\n\n";
+    finish();
 }
 
 // ---- The derived bodies for an ENUM (a tagged one, and a payload-less one — see `isScalarEnum`) --------
@@ -47744,8 +48607,9 @@ std::string CEmitter::deUnknownCaseReturn(const ClassInfo& ci, const std::string
     const std::string box = boxValueExpr(ownedErr, de, kamaMember(de, "as_" + _classes[ownedErr].collElemClass),
                                          _classes[de].methods["unknownCase"].cName + "(&kama_tag, " + kamaStrLit(type) + ", "
                                              + kamaStrLit(phrase) + ")", 0);
-    return ownedErr + " kama_uc = " + box + "; r.kama_vtbl->k_failWith(r.kama_obj, " + preludeConst("DeErrorKind", "UnknownCase")
-         + "); " + preludeMember("FieldKey", "dtor") + "(&kama_tag); return (" + resC + "){ .kama_tag = " + enumConst(resC, "Err")
+    // The reader is told first, so the error is held across no call into it (KR-502: a reader may be user code).
+    return "r.kama_vtbl->k_failWith(r.kama_obj, " + preludeConst("DeErrorKind", "UnknownCase") + "); " + ownedErr + " kama_uc = " + box
+         + "; " + _synthKeyClear + preludeMember("FieldKey", "dtor") + "(&kama_tag); return (" + resC + "){ .kama_tag = " + enumConst(resC, "Err")
          + ", .kama_u.k_Err = { .k_error = kama_uc } };";
 }
 
@@ -48271,7 +49135,12 @@ void CEmitter::emitPolyContractResolvers()
     for (auto& K : _graphNodeOrder) if (graphNodeReads(_classes[K])) { anyReader = true; break; }
     if (!anyReader) return;
     // The entry names its type, on every back end (tests/ser_graph_type_name).
-    *_out << "static inline kama_de_box* __kama_graph_readShell(kama_string* which, kama__Deserializer r, struct kama_de_graph* g)\n{\n";
+    // KR-502: in a program that declares a region the shell is held by a frame while its node is read (emitSynthFrame),
+    // through its box, which is why the box is drawn first: `__kama_graph_dropBox` drops whatever of it exists.
+    const bool sf = _usesOnPanic;
+    if (sf) *_out << "static inline void __kama_graph_dropBox(kama_de_box* __b);\n";
+    *_out << "static " << (sf ? "" : "inline ") << "kama_de_box* __kama_graph_readShell" << (sf ? "__fr" : "")
+          << "(kama_string* which, kama__Deserializer r, struct kama_de_graph* g" << (sf ? ", void** kama__fe" : "") << ")\n{\n";
     indent(1); *_out << "int32_t __slot = -1;\n";
     bool first = true;
     for (auto& K : _graphNodeOrder) {
@@ -48285,16 +49154,16 @@ void CEmitter::emitPolyContractResolvers()
     for (auto& K : _graphNodeOrder) {
         if (!graphNodeReads(_classes[K]) || _classes[K].isAbstractClass) continue;
         indent(1); *_out << "case " << _classes[K].graphTypeId << ": {\n";
+        indent(2); *_out << "__b = (kama_de_box*)kama_alloc(" << layoutOf("kama_de_box") << ");\n";
+        indent(2); *_out << "if (!__b) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
+        indent(2); *_out << "__b->ptr = 0; __b->kama_ctrl = 0; __b->type_id = " << _classes[K].graphTypeId << "u;" << (sf ? " kama__fe[0] = __b;" : "") << "\n";
         // One block, the counts and then the node (KR-399): what the `Shared<K>` the root takes frees, whole.
         indent(2); *_out << K << "* __obj = (" << K << "*)kama_head_place(kama_alloc_zeroed(kama_head_bytes(sizeof(kama_ctrl), "
                          << layoutOf(K) << "), kama_head_align(_Alignof(kama_ctrl), _Alignof(" << K << "))), sizeof(kama_ctrl), _Alignof("
                          << K << "));\n";
         indent(2); *_out << "if (!__obj) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
+        indent(2); *_out << "__b->ptr = (void*)__obj; __b->kama_ctrl = kama_ctrl_of(__obj); kama_ctrl_init(__b->kama_ctrl);\n";
         indent(2); *_out << K << "____readInto(__obj, r, g);\n";   // which stamps the vptr (emitReaderVptr)
-        indent(2); *_out << "__b = (kama_de_box*)kama_alloc(" << layoutOf("kama_de_box") << ");\n";
-        indent(2); *_out << "if (!__b) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-        indent(2); *_out << "__b->ptr = (void*)__obj; __b->kama_ctrl = kama_ctrl_of(__obj); kama_ctrl_init(__b->kama_ctrl); __b->type_id = "
-                         << _classes[K].graphTypeId << "u;\n";
         indent(2); *_out << "break;\n";
         indent(1); *_out << "}\n";
     }
@@ -48302,6 +49171,8 @@ void CEmitter::emitPolyContractResolvers()
     indent(1); *_out << "}\n";
     indent(1); *_out << "return __b;\n";
     *_out << "}\n\n";
+    if (sf) emitSynthFrame("kama_de_box*", "__kama_graph_readShell", "kama_string* which, kama__Deserializer r, struct kama_de_graph* g",
+                           "which, r, g", 1, "    if (kama_e[0]) __kama_graph_dropBox((kama_de_box*)kama_e[0]);\n", "static inline ");
     // Drop one shell's CONSTRUCTION-strong reference and free its box. Every shell gets exactly one of
     // these on the way out, so a node the root reaches survives on the reference the root took and a node
     // nothing reaches — which is what a forged or cyclic-but-unreachable wire produces — is freed here.
@@ -48551,13 +49422,12 @@ void CEmitter::emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, i
         GraphEdge e = graphEdgeOf(inner);
         auto nest = graphNestOf(inner);
         if (e.kind.empty() && nest.first.empty()) { emitDeFieldRead(ty, dst, depth, "", ""); return; }
+        // Read in place, so what the read has built is always in the node, which its holder drops (KR-502).
         std::string oc = cType(ty);
         indent(depth); *_out << "if (r.kama_vtbl->k_readNull(r.kama_obj)) { " << dst << " = (" << oc << "){ .kama_tag = " << enumConst(oc, "None") << " }; }\n";
         indent(depth); *_out << "else {\n";
-        std::string tmp = "kama_gv" + std::to_string(_tempCounter++);
-        indent(depth + 1); *_out << cType(inner) << " " << tmp << " = {0};\n";
-        emitGraphFieldRead(inner, tmp, depth + 1);
-        indent(depth + 1); *_out << dst << " = (" << oc << "){ .kama_tag = " << enumConst(oc, "Some") << ", .kama_u.k_Some = { .k_value = " << tmp << " } };\n";
+        indent(depth + 1); *_out << dst << " = (" << oc << "){ .kama_tag = " << enumConst(oc, "Some") << " };\n";
+        emitGraphFieldRead(inner, "(" + dst + ").kama_u.k_Some.k_value", depth + 1);
         indent(depth); *_out << "}\n";
         return;
     }
@@ -48591,15 +49461,17 @@ void CEmitter::emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, i
         for (auto& K : _graphNodeOrder) {
             if (!classDeclaresContract(K, C) || contractIsStaticOnlyFor(_classes[K], C) || _classes[K].isAbstractClass || !graphNodeReads(_classes[K])) continue;
             indent(depth); *_out << (first ? "if" : "else if") << " (kama_string__equals(&__tn, " << kamaStrLit(graphWireName(_classes[K])) << ")) {\n";
+            // The block is the handle's before it is read, so a panic in the read finds it there (KR-502).
             indent(depth + 1); *_out << K << "* __kb = (" << K << "*)kama_alloc_zeroed(" << layoutOf(K) << ");\n";
-            indent(depth + 1); *_out << K << "____readInto(__kb, r, g);\n";
+            indent(depth + 1); *_out << "if (!__kb) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
             indent(depth + 1); *_out << "(" << dst << ").kama_obj = (void*)__kb; (" << dst << ").kama_vtbl = &" << kamaMember(K, "as_" + C) << ";\n";
+            indent(depth + 1); *_out << K << "____readInto(__kb, r, g);\n";
             indent(depth); *_out << "}\n";
             first = false;
         }
         indent(depth); *_out << (first ? "" : "else ") << "{ kama_de_graph_fail(g, " << preludeConst("DeErrorKind", "TypeMismatch")
                              << "); r.kama_vtbl->k_failWith(r.kama_obj, " << preludeConst("DeErrorKind", "TypeMismatch") << "); }\n";
-        indent(depth); *_out << "kama_string__kama_dtor(&__tn);\n";
+        indent(depth); *_out << (_synthTnEntry.empty() ? "" : _synthTnEntry + " = 0; ") << "kama_string__kama_dtor(&__tn);\n";
         emitClassFrameReadClose(depth, "", "");
         return;
     }
@@ -48634,6 +49506,7 @@ void CEmitter::emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, i
                     if (!graphNodeReads(_classes[K])) continue;
                     indent(depth); *_out << (first ? "if" : "else if") << " (kama_string__equals(&__tn, " << kamaStrLit(graphWireName(_classes[K])) << ")) {\n";
                     indent(depth + 1); *_out << "(" << dst << ").k_p = (" << X << "*)kama_alloc_zeroed(" << layoutOf(K) << ");\n";
+                    indent(depth + 1); *_out << "if (!(" << dst << ").k_p) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
                     indent(depth + 1); *_out << K << "____readInto((" << K << "*)(" << dst << ").k_p, r, g);\n";
                     indent(depth); *_out << "}\n";
                     first = false;
@@ -48644,12 +49517,13 @@ void CEmitter::emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, i
                 first = false;
             }
             indent(depth); *_out << (first ? "" : "else ") << mismatch << "\n";
-            indent(depth); *_out << "kama_string__kama_dtor(&__tn);\n";
+            indent(depth); *_out << (_synthTnEntry.empty() ? "" : _synthTnEntry + " = 0; ") << "kama_string__kama_dtor(&__tn);\n";
             emitClassFrameReadClose(depth, "", "");
             return;
         }
         if (nest.first == "owned") {
             indent(depth); *_out << "(" << dst << ").k_p = (" << nest.second << "*)kama_alloc_zeroed(" << layoutOf(nest.second) << ");\n";
+            indent(depth); *_out << "if (!(" << dst << ").k_p) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
             indent(depth); *_out << nest.second << "____readInto((" << dst << ").k_p, r, g);\n";
         } else {
             indent(depth); *_out << nest.second << "____readInto(&(" << dst << "), r, g);\n";
@@ -48757,19 +49631,27 @@ void CEmitter::emitGraphReadInto(ClassInfo& ci)
         return;
     }
     if (!serDerives(ci, /*write=*/false)) return;
-    *_out << (_emitStaticClass ? "static inline " : "") << "void " << ci.name << "____readInto(" << ci.name
-          << "* self, kama__Deserializer r, struct kama_de_graph* g)\n{\n";
-    if (ci.isVariant || ci.isScalarEnum()) { emitGraphReadIntoVariant(ci); return; }
-    // The fields the data may leave out start from their declared value, as in the by-value reader.
+    // KR-502: what the body reads lands in `self`, which its caller holds; the body itself holds only keys and a class
+    // frame's name (SynthFrameSet: 0 `__tn`, 1 a variant's tag, 2 the field's key, 3 a frame's closing key).
+    SynthFrameSet sf(*this, 4);
+    const std::string fn = ci.name + "____readInto", params = ci.name + "* self, kama__Deserializer r, struct kama_de_graph* g";
+    sf.drops[1] = "    " + keyEntryDrop(1) + "\n";
+    sf.drops[2] = "    " + keyEntryDrop(2) + "\n";
+    sf.signature("void", fn, params);
+    if (ci.isVariant || ci.isScalarEnum()) { emitGraphReadIntoVariant(ci); sf.finish("void", fn, params, "self, r, g"); return; }
+    // The fields the data may leave out start from their declared value, as in the by-value reader. The vptr is stamped
+    // first: the fill may panic, and the class's drop reaches its fields through it.
     const std::set<const FieldInfo*> filled = serDeclaredValueFields(ci);
-    emitSerDeclaredValueFill(ci, "(*self)", "void");
     emitReaderVptr(ci, "self->", 1);   // a table shell, a by-value node field and an `Owned` pointee alike
+    emitSerDeclaredValueFill(ci, "(*self)", "void");
+    if (!filled.empty()) emitReaderVptr(ci, "self->", 1);   // the fill stamps each class's own as it goes
     emitReaderOptionalNone(ci, "self->", filled);   // the block is zeroed, and zero is `Some(0)`
     const std::vector<DerivedField> rf = serWireFields(ci, /*forWrite=*/false);
     if (!rf.empty()) { indent(1); *_out << "bool kama_seen[" << rf.size() << "] = {0};\n"; }   // which keys arrived
     indent(1); *_out << "r.kama_vtbl->k_beginObject(r.kama_obj, " << serWireFields(ci, /*forWrite=*/true).size() << ");\n";
     indent(1); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
     emitFieldKeySlot(rf, 2);
+    if (sf.on) { indent(2); *_out << "kama__fe[2] = &kama_key;\n"; }
     indent(2); *_out << "switch (__slot) {\n";
     for (size_t i = 0; i < rf.size(); ++i) {
         indent(3); *_out << "case " << i << ": {\n";
@@ -48785,7 +49667,7 @@ void CEmitter::emitGraphReadInto(ClassInfo& ci)
     indent(4); *_out << "break;\n";
     indent(3); *_out << "}\n";
     indent(2); *_out << "}\n";
-    indent(2); *_out << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
+    indent(2); *_out << (sf.on ? "kama__fe[2] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
     indent(1); *_out << "}\n";
     indent(1); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
     const std::string missing = serMissingFieldTest(rf);   // a field the data had to carry
@@ -48797,6 +49679,7 @@ void CEmitter::emitGraphReadInto(ClassInfo& ci)
                          << serPathChoice(missNames) << ");\n";
     }
     *_out << "}\n\n";
+    sf.finish("void", fn, params, "self, r, g");
 }
 
 // An enum shell's pass 1: the by-value enum frame (emitEnumDeserializeDefinition), read straight into the
@@ -48805,11 +49688,12 @@ void CEmitter::emitGraphReadInto(ClassInfo& ci)
 // a valid variant (tag set before any payload is read, the rest zeroed), which is all its dtor needs.
 void CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
 {
+    const bool fr = _usesOnPanic;   // KR-502: the frame emitGraphReadInto opened (SynthFrameSet)
     auto closeObj = [&](int d) {   // trailing keys: a strict reader refuses them (KR-126)
         indent(d); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
-        indent(d + 1); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);\n";
+        indent(d + 1); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);" << (fr ? " kama__fe[3] = &kama_key;" : "") << "\n";
         emitUnknownKeyGraph(d + 1, "");
-        indent(d + 1); *_out << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
+        indent(d + 1); *_out << (fr ? "kama__fe[3] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
         indent(d); *_out << "}\n";
         indent(d); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
     };
@@ -48820,6 +49704,7 @@ void CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
         indent(1); *_out << "{ kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k); }\n";   // the "tag" key
     }
     emitVariantKeySlot(ci, 1);
+    if (fr) { indent(1); *_out << "kama__fe[1] = &kama_tag;\n"; }
     for (size_t vi = 0; vi < ci.variants.size(); ++vi) {
         auto& v = ci.variants[vi];
         indent(1); *_out << (vi ? "else if" : "if") << " (__vslot == " << vi << ") {\n";
@@ -48837,6 +49722,7 @@ void CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
             indent(2); *_out << "bool kama_pseen[" << v.payload.size() << "] = {0};\n";
             indent(2); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
             emitPayloadKeySlot(v, 3);
+            if (fr) { indent(3); *_out << "kama__fe[2] = &kama_key;\n"; }
             indent(3); *_out << "switch (__slot) {\n";
             std::vector<std::pair<std::string, std::string>> missNames;
             for (size_t i = 0; i < v.payload.size(); ++i) {
@@ -48861,7 +49747,7 @@ void CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
             indent(5); *_out << "break;\n";
             indent(4); *_out << "}\n";
             indent(3); *_out << "}\n";
-            indent(3); *_out << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
+            indent(3); *_out << (fr ? "kama__fe[2] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
             indent(2); *_out << "}\n";
             indent(2); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";   // the value object
             if (!missNames.empty()) {
@@ -48875,7 +49761,7 @@ void CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
         indent(1); *_out << "}\n";
     }
     indent(1); *_out << "else { r.kama_vtbl->k_fail(r.kama_obj); kama_de_graph_fail(g, " << preludeConst("DeErrorKind", "Malformed") << "); }\n";
-    indent(1); *_out << preludeMember("FieldKey", "dtor") << "(&kama_tag);\n";
+    indent(1); *_out << (fr ? "kama__fe[1] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_tag);\n";
     *_out << "}\n\n";
 }
 
@@ -49389,12 +50275,27 @@ void CEmitter::emitGraphDriverTail(const std::string& resC)
     *_out << "}\n\n";
 }
 
+// KR-502: a graph's writer holds its table, which in a program that declares a region is its frame's one entry
+// (emitSynthFrame). Its drop is `kama_ser_graph_free`, which a second time does nothing, so no exit clears it.
+void CEmitter::emitGraphWriteOpen(const std::string& resC, const std::string& T)
+{
+    const std::string fn = T + "__serialize", params = T + "* self, kama__Serializer* w";   // framed: `<fn>__fr`
+    if (_usesOnPanic) *_out << "static " << resC << " " << fn << "__fr(" << params << ", void** kama__fe)\n{\n";
+    else *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << T << "__serialize(" << T << "* self, kama__Serializer* w)\n{\n";
+    indent(1); *_out << "struct kama_ser_graph __g; kama_ser_graph_init(&__g);" << (_usesOnPanic ? " kama__fe[0] = &__g;" : "") << "\n";
+}
+
+void CEmitter::emitGraphWriteClose(const std::string& resC, const std::string& T)
+{
+    if (_usesOnPanic)
+        emitSynthFrame(resC, T + "__serialize", T + "* self, kama__Serializer* w", "self, w", 1,
+                       "    if (kama_e[0]) kama_ser_graph_free((kama_ser_graph*)kama_e[0]);\n");
+}
+
 void CEmitter::emitGraphSerializeDefinition(ClassInfo& ci)
 {
     std::string resC = cType(ci.methods["serialize"].returnType);
-    const char* stat = _emitStaticClass ? "static inline " : "";
-    *_out << stat << resC << " " << ci.name << "__serialize(" << ci.name << "* self, kama__Serializer* w)\n{\n";
-    indent(1); *_out << "struct kama_ser_graph __g; kama_ser_graph_init(&__g);\n";
+    emitGraphWriteOpen(resC, ci.name);
     indent(1); *_out << "uint64_t kama_root = kama_ser_graph_intern(&__g, (uint64_t)(uintptr_t)self, "
                      << graphTidOf(ci, "self") << ");\n";
     emitGraphWorklistLoop(1);
@@ -49405,6 +50306,7 @@ void CEmitter::emitGraphSerializeDefinition(ClassInfo& ci)
     emitGraphObjectTable(1);
     indent(1); *_out << "w->kama_vtbl->k_endObject(w->kama_obj);\n";
     emitGraphDriverTail(resC);
+    emitGraphWriteClose(resC, ci.name);
 }
 
 // The same envelope for a participant that is NOT a node — a container of edges, or a hand-written type
@@ -49419,9 +50321,7 @@ void CEmitter::emitGraphSerializeDefinition(ClassInfo& ci)
 void CEmitter::emitGraphRootDriver(ClassInfo& ci)
 {
     const std::string resC = cType(ci.methods["serialize"].returnType);
-    const char* stat = _emitStaticClass ? "static inline " : "";
-    *_out << stat << resC << " " << ci.name << "__serialize(" << ci.name << "* self, kama__Serializer* w)\n{\n";
-    indent(1); *_out << "struct kama_ser_graph __g; kama_ser_graph_init(&__g);\n";
+    emitGraphWriteOpen(resC, ci.name);
     indent(1); *_out << "kama__Serializer kama_sink = __kama_null_serializer();\n";
     indent(1); *_out << "{ " << resC << " __d = " << kamaMember(ci.name, "serializeInto") << "(self, &kama_sink, &__g);\n";
     indent(1); *_out << "  if (__d.kama_tag == " << enumConst(resC, "Err") << ") { " << kamaMember(cType(ownedErrorTypeNode()), "dtor")
@@ -49435,6 +50335,33 @@ void CEmitter::emitGraphRootDriver(ClassInfo& ci)
     emitGraphObjectTable(1);
     indent(1); *_out << "w->kama_vtbl->k_endObject(w->kama_obj);\n";
     emitGraphDriverTail(resC);
+    emitGraphWriteClose(resC, ci.name);
+}
+
+// KR-502: a graph's root reader holds the table — every shell read so far, and the `at` a failure names, which may be
+// a string it owns — the entry it is reading, the shell readShell handed it, and the value it returns; in a program
+// that declares a region each is an entry of its frame (emitSynthFrame): 0 the table, 1 `__ty`, 2 the shell, 3 the
+// value, 4 `at`.
+void CEmitter::emitGraphRootOpen(const std::string& resC, const std::string& fn)
+{
+    if (_usesOnPanic) *_out << "static " << resC << " " << fn << "__fr(kama__Deserializer r, void** kama__fe)\n{\n";
+    else *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << fn << "(kama__Deserializer r)\n{\n";
+}
+
+void CEmitter::emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC)
+{
+    if (!_usesOnPanic) return;
+    std::string d;
+    auto v = _classes.find(valueC);
+    if (v != _classes.end() && v->second.destructible)
+        d += "    if (kama_e[3]) " + kamaMember(valueC, "dtor") + "((" + valueC + "*)kama_e[3]);\n";
+    d += "    if (kama_e[2]) __kama_graph_dropBox((kama_de_box*)kama_e[2]);\n";
+    d += "    if (kama_e[1]) kama_string__kama_dtor((kama_string*)kama_e[1]);\n";
+    d += "    if (kama_e[0]) { struct kama_de_graph* g = (struct kama_de_graph*)kama_e[0];\n"
+         "        for (size_t i = 0; i < kama_de_graph_count(g); i++) __kama_graph_dropBox(kama_de_graph_at(g, i));\n"
+         "        kama_de_graph_free(g); }\n";
+    d += "    if (kama_e[4]) kama_string__kama_dtor((kama_string*)kama_e[4]);\n";
+    emitSynthFrame(resC, fn, "kama__Deserializer r", "r", 5, d);
 }
 
 void CEmitter::emitGraphDeserializeDefinition(ClassInfo& ci)
@@ -49471,9 +50398,8 @@ void CEmitter::emitGraphNodeReadBody(ClassInfo& ci, const std::string& fname,
                                      const std::string& resC, const std::string& sharedT)
 {
     std::string T = ci.name;
-    const char* stat = _emitStaticClass ? "static inline " : "";
-    *_out << stat << resC << " " << fname << "(kama__Deserializer r)\n{\n";
-    indent(1); *_out << "struct kama_de_graph __g; kama_de_graph_init(&__g);\n";
+    emitGraphRootOpen(resC, fname);
+    indent(1); *_out << "struct kama_de_graph __g; kama_de_graph_init(&__g);" << (_usesOnPanic ? " kama__fe[0] = &__g; kama__fe[4] = &__g.at;" : "") << "\n";
     // The envelope is read POSITIONALLY: its shape is fixed, so each key is consumed and discarded and the
     // order is the contract (`type` before `value`, or the reader cannot dispatch).
     indent(1); *_out << "r.kama_vtbl->k_beginObject(r.kama_obj, 2);\n";
@@ -49487,15 +50413,16 @@ void CEmitter::emitGraphNodeReadBody(ClassInfo& ci, const std::string& fname,
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); { kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k); }\n";
     indent(2); *_out << "uint64_t __eid = r.kama_vtbl->k_readU64(r.kama_obj);\n";
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); { kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k); }\n";
-    indent(2); *_out << "kama_string __ty = r.kama_vtbl->k_readString(r.kama_obj);\n";   // the entry's type, by name
+    indent(2); *_out << "kama_string __ty = r.kama_vtbl->k_readString(r.kama_obj);" << (_usesOnPanic ? " kama__fe[1] = &__ty;" : "") << "\n";   // the entry's type, by name
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); { kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k); }\n";
-    indent(2); *_out << "kama_de_box* __b = __kama_graph_readShell(&__ty, r, &__g);\n";
-    indent(2); *_out << "kama_string__kama_dtor(&__ty);\n";
+    indent(2); *_out << "kama_de_box* __b = __kama_graph_readShell(&__ty, r, &__g);" << (_usesOnPanic ? " kama__fe[2] = __b;" : "") << "\n";
+    indent(2); *_out << (_usesOnPanic ? "kama__fe[1] = 0; " : "") << "kama_string__kama_dtor(&__ty);\n";
     indent(2); *_out << "if (!__b) kama_de_graph_fail(&__g, " << preludeConst("DeErrorKind", "TypeMismatch") << ");\n";
     // A table id may appear once, and 0 is never a live id. On refusal the shell just read is dropped.
     indent(2); *_out << "else if (!kama_de_graph_enroll(&__g, __eid, __b, " << preludeConst("DeErrorKind", "DuplicateId") << ")) {\n";
-    indent(3); *_out << "__kama_graph_dropBox(__b);\n";
+    indent(3); *_out << (_usesOnPanic ? "kama__fe[2] = 0; " : "") << "__kama_graph_dropBox(__b);\n";
     indent(2); *_out << "}\n";
+    if (_usesOnPanic) { indent(2); *_out << "kama__fe[2] = 0;\n"; }   // the table holds it now
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj);\n";
     indent(2); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
     indent(2); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) break;\n";   // a malformed entry cannot be stepped over
@@ -49516,31 +50443,33 @@ void CEmitter::emitGraphNodeReadBody(ClassInfo& ci, const std::string& fname,
     indent(1); *_out << "}\n";
     // ROOT — the walker's construction-strong reference MOVES into the returned handle; a dangling or
     // wrong-typed root is a forged wire.
-    indent(1); *_out << sharedT << " __ret = {0};\n";
+    indent(1); *_out << sharedT << " __ret = {0};" << (_usesOnPanic ? " kama__fe[3] = &__ret;" : "") << "\n";
     indent(1); *_out << "kama_de_box* __rb = kama_de_graph_lookup(&__g, kama_root);\n";
     indent(1); *_out << "if (!__rb) kama_de_graph_fail(&__g, " << preludeConst("DeErrorKind", "UnresolvedReference") << ");\n";
     indent(1); *_out << "else if " << graphTidOutside(ci, "__rb->type_id") << " kama_de_graph_fail(&__g, " << preludeConst("DeErrorKind", "TypeMismatch") << ");\n";
     indent(1); *_out << "else { __ret.k_p = (" << T << "*)__rb->ptr; __ret.k_c = (void*)__rb->kama_ctrl; __rb->kama_ctrl->kama_strong++; }\n";
     // CLEANUP — drop each shell's construction strong. A node no live edge reaches dies here, so a forged
     // wire cannot leak; one the root reaches survives on the reference just taken.
-    indent(1); *_out << "for (size_t __i = 0; __i < kama_de_graph_count(&__g); __i++) __kama_graph_dropBox(kama_de_graph_at(&__g, __i));\n";
+    indent(1); *_out << (_usesOnPanic ? "kama__fe[0] = 0; " : "") << "for (size_t __i = 0; __i < kama_de_graph_count(&__g); __i++) __kama_graph_dropBox(kama_de_graph_at(&__g, __i));\n";
     indent(1); *_out << "kama_de_graph_free(&__g);\n";
     // BOUNDARY. The reader's sticky flag and the walker's own are both failures; the walker's carries the
     // sharper code (DuplicateId, UnresolvedReference, TypeMismatch) where the reader would only say
     // Malformed, so it is reported first.
     indent(1); *_out << "if (__g.failed) {\n";
-    indent(2); *_out << kamaMember(sharedT, "dtor") << "(&__ret);\n";
+    indent(2); *_out << (_usesOnPanic ? "kama__fe[3] = 0; " : "") << kamaMember(sharedT, "dtor") << "(&__ret);\n";
     indent(2); *_out << "r.kama_vtbl->k_failWith(r.kama_obj, (kama__DeErrorKind)__g.code);\n";
     std::string gbox = deErrorBox("(kama__DeErrorKind)__g.code", "__g.at");   // the walker's own, not the reader's first
+    if (_usesOnPanic) { indent(2); *_out << "kama__fe[4] = 0;\n"; }   // the error takes it
     indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << gbox << " } };\n";
     indent(1); *_out << "}\n";
     indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) {\n";
-    indent(2); *_out << kamaMember(sharedT, "dtor") << "(&__ret);\n";
+    indent(2); *_out << (_usesOnPanic ? "kama__fe[3] = 0; " : "") << kamaMember(sharedT, "dtor") << "(&__ret);\n";
     std::string rbox = deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""));
     indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << rbox << " } };\n";
     indent(1); *_out << "}\n";
     indent(1); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = __ret } };\n";
     *_out << "}\n\n";
+    emitGraphRootClose(resC, fname, sharedT);
 }
 
 // The read twin of emitGraphRootDriver: the same envelope, read back into a PARTICIPANT. It differs from
@@ -49558,13 +50487,12 @@ void CEmitter::emitGraphReadRootDriver(ClassInfo& ci)
     const std::string T = ci.name;
     SharedIdentifier retNode = ci.methods["deserialize"].returnType;
     const std::string resC = cType(retNode);
-    const char* stat = _emitStaticClass ? "static inline " : "";
-    *_out << stat << resC << " " << T << "__deserialize(kama__Deserializer r)\n{\n";
-    indent(1); *_out << "struct kama_de_graph __g; kama_de_graph_init(&__g);\n";
+    emitGraphRootOpen(resC, T + "__deserialize");
+    indent(1); *_out << "struct kama_de_graph __g; kama_de_graph_init(&__g);" << (_usesOnPanic ? " kama__fe[0] = &__g; kama__fe[4] = &__g.at;" : "") << "\n";
     indent(1); *_out << "r.kama_vtbl->k_beginObject(r.kama_obj, 2);\n";
     indent(1); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); { kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k); }\n";
     // PASS 1a — the root's own value, with each edge element stashing its id.
-    indent(1); *_out << resC << " __rv = " << kamaMember(T, "deserializeFrom") << "(r, &__g);\n";
+    indent(1); *_out << resC << " __rv = " << kamaMember(T, "deserializeFrom") << "(r, &__g);" << (_usesOnPanic ? " kama__fe[3] = &__rv;" : "") << "\n";
     indent(1); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); { kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k); }\n";
     indent(1); *_out << "r.kama_vtbl->k_beginArray(r.kama_obj);\n";
     // PASS 1b — the table, exactly as the node reader builds it.
@@ -49573,14 +50501,15 @@ void CEmitter::emitGraphReadRootDriver(ClassInfo& ci)
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); { kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k); }\n";
     indent(2); *_out << "uint64_t __eid = r.kama_vtbl->k_readU64(r.kama_obj);\n";
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); { kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k); }\n";
-    indent(2); *_out << "kama_string __ty = r.kama_vtbl->k_readString(r.kama_obj);\n";   // the entry's type, by name
+    indent(2); *_out << "kama_string __ty = r.kama_vtbl->k_readString(r.kama_obj);" << (_usesOnPanic ? " kama__fe[1] = &__ty;" : "") << "\n";   // the entry's type, by name
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj); { kama__FieldKey __k = r.kama_vtbl->k_field(r.kama_obj); " << preludeMember("FieldKey", "dtor") << "(&__k); }\n";
-    indent(2); *_out << "kama_de_box* __b = __kama_graph_readShell(&__ty, r, &__g);\n";
-    indent(2); *_out << "kama_string__kama_dtor(&__ty);\n";
+    indent(2); *_out << "kama_de_box* __b = __kama_graph_readShell(&__ty, r, &__g);" << (_usesOnPanic ? " kama__fe[2] = __b;" : "") << "\n";
+    indent(2); *_out << (_usesOnPanic ? "kama__fe[1] = 0; " : "") << "kama_string__kama_dtor(&__ty);\n";
     indent(2); *_out << "if (!__b) kama_de_graph_fail(&__g, " << preludeConst("DeErrorKind", "TypeMismatch") << ");\n";
     indent(2); *_out << "else if (!kama_de_graph_enroll(&__g, __eid, __b, " << preludeConst("DeErrorKind", "DuplicateId") << ")) {\n";
-    indent(3); *_out << "__kama_graph_dropBox(__b);\n";
+    indent(3); *_out << (_usesOnPanic ? "kama__fe[2] = 0; " : "") << "__kama_graph_dropBox(__b);\n";
     indent(2); *_out << "}\n";
+    if (_usesOnPanic) { indent(2); *_out << "kama__fe[2] = 0;\n"; }   // the table holds it now
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj);\n";
     indent(2); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
     indent(2); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) break;\n";
@@ -49603,18 +50532,21 @@ void CEmitter::emitGraphReadRootDriver(ClassInfo& ci)
         indent(1); *_out << "if (__rv.kama_tag == " << enumConst(resC, "Ok") << ") " << kamaMember(T, "wireParts")
                          << "(&__rv.kama_u.k_Ok.k_value, &__g);\n";
     }
-    indent(1); *_out << "for (size_t __i = 0; __i < kama_de_graph_count(&__g); __i++) __kama_graph_dropBox(kama_de_graph_at(&__g, __i));\n";
+    indent(1); *_out << (_usesOnPanic ? "kama__fe[0] = 0; " : "") << "for (size_t __i = 0; __i < kama_de_graph_count(&__g); __i++) __kama_graph_dropBox(kama_de_graph_at(&__g, __i));\n";
     indent(1); *_out << "kama_de_graph_free(&__g);\n";
     indent(1); *_out << "if (__g.failed) {\n";
     indent(2); *_out << "r.kama_vtbl->k_failWith(r.kama_obj, (kama__DeErrorKind)__g.code);\n";
     std::string gbox = deErrorBox("(kama__DeErrorKind)__g.code", "__g.at");   // the walker's own, not the reader's first
+    if (_usesOnPanic) { indent(2); *_out << "kama__fe[3] = 0;\n"; }
     indent(2); *_out << "if (__rv.kama_tag == " << enumConst(resC, "Ok") << ") " << kamaMember(cType(retNode->genericArgs->at(0)), "dtor")
                      << "(&__rv.kama_u.k_Ok.k_value);\n";
     indent(2); *_out << "else " << kamaMember(cType(ownedErrorTypeNode()), "dtor") << "(&__rv.kama_u.k_Err.k_error);\n";
+    if (_usesOnPanic) { indent(2); *_out << "kama__fe[4] = 0;\n"; }   // the error takes it
     indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << gbox << " } };\n";
     indent(1); *_out << "}\n";
     indent(1); *_out << "return __rv;\n";
     *_out << "}\n\n";
+    emitGraphRootClose(resC, T + "__deserialize", resC);
 }
 
 // emit one specialized generic-type instance under its binding. phase 0 = struct typedef+body,
@@ -51694,17 +52626,30 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
         // null pointer to be turned into `None`. `unwrapPtr` would panic, which is the one thing this verb
         // promises not to do — and it is what every INFALLIBLE placement site correctly calls.
         std::string s;
-        // A `Shared`'s counts head the object's block (KR-399), so this one draw is the whole box.
+        // A `Shared`'s counts head the object's block (KR-399), so this one draw is the whole box. KR-502: the block is an
+        // entry until the box holds it, as the concrete branch's below; through 0.9.1145 a constructor that faulted
+        // inside a region left it drawn and unowned.
+        std::string raw, letGo, allocT;
         if (useAlloc) {
             auto pa = placementAllocator(oc, srcLine, /*emit=*/true);
             s  = pa.second + " " + ap + " = " + pa.first + "; ";
-            s += "void* " + obj + " = " + boxPlace(S, cls, "kama__ptrOrNull(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(S, cls) + "))") + "; ";
+            raw = "kama__ptrOrNull(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(S, cls) + "))";
+            allocT = pa.second;
         } else {
-            s  = "void* " + obj + " = " + boxPlace(S, cls, "kama_alloc(" + boxLayout(S, cls) + ")") + "; ";
+            raw = "kama_alloc(" + boxLayout(S, cls) + ")";
         }
-        s += "if (!" + obj + ") { " + none + "} else { ";
+        if (_frame) {
+            const std::string r = "kama_raw" + std::to_string(_tempCounter++);
+            s += "void* " + r + " = " + raw + "; ";
+            raw = r;
+            const std::string hold = holdNewBlock(r, useAlloc ? ap : "", allocT, boxLayout(S, cls), letGo);
+            if (!hold.empty()) s += hold + " ";
+        }
+        s += "void* " + obj + " = " + boxPlace(S, cls, raw) + "; ";
+        s += "if (!" + obj + ") { " + (letGo.empty() ? std::string() : letGo + " ") + none + "} else { ";
         if (shared) s += "kama_ctrl* " + ctl + " = kama_ctrl_of(" + obj + "); kama_ctrl_init(" + ctl + "); ";
         s += ctorStmt;
+        if (!letGo.empty()) s += letGo + " ";
         s += S + " " + box + "; " + box + ".kama_obj = " + obj + "; ";
         s += box + ".kama_vtbl = &" + vtbl + "; ";
         if (useAlloc) s += box + ".kama_alloc = " + ap + "; ";
@@ -51751,6 +52696,7 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
     }
     std::string hp = "kama_theap"  + std::to_string(_tempCounter++);
     std::string ap = "kama_talloc" + std::to_string(_tempCounter++);
+    std::string tryLetGo;   // KR-502: lets the held block go once the object is built (holdNewBlock)
     // Construct the object at `hp`: a named ctor (`try new T.make(...)`, the M8 norm) MOVES a factory result
     // into the slot; a bare positional ctor constructs in place; a ctor-less struct leaves malloc's default.
     std::string ctorStmt;
@@ -51764,13 +52710,32 @@ std::string CEmitter::emitTryNewBox(const std::string& target, const std::string
     // allocates nothing, and no room for either answers `None` here.
     if (placed) {   // `ptrOrNull`, not `unwrapPtr` — see the interface branch above
         s  = pa.second + " " + ap + " = " + pa.first + "; ";
-        s += cls + "* " + hp + " = (" + cls + "*)" + boxPlace(S, cls, "kama__ptrOrNull(" + pa.second + "__allocate(&" + ap
-           + ", " + boxLayout(S, cls) + "))") + "; ";
+        std::string raw = "kama__ptrOrNull(" + pa.second + "__allocate(&" + ap + ", " + boxLayout(S, cls) + "))";
+        std::string letGo;   // KR-502: the block is an entry until the object in it is adopted
+        if (_frame) {
+            const std::string r = "kama_raw" + std::to_string(_tempCounter++);
+            s += "void* " + r + " = " + raw + "; ";
+            raw = r;
+            const std::string hold = holdNewBlock(r, ap, pa.second, boxLayout(S, cls), letGo);
+            if (!hold.empty()) s += hold + " ";
+        }
+        s += cls + "* " + hp + " = (" + cls + "*)" + boxPlace(S, cls, raw) + "; ";
+        tryLetGo = letGo;
     } else {
-        s  = cls + "* " + hp + " = (" + cls + "*)" + boxPlace(S, cls, "kama_alloc(" + boxLayout(S, cls) + ")") + "; ";
+        std::string raw = "kama_alloc(" + boxLayout(S, cls) + ")";
+        if (_frame) {
+            const std::string r = "kama_raw" + std::to_string(_tempCounter++);
+            s += "void* " + r + " = " + raw + "; ";
+            raw = r;
+            const std::string hold = holdNewBlock(r, "", "", boxLayout(S, cls), tryLetGo);
+            if (!hold.empty()) s += hold + " ";
+        }
+        s += cls + "* " + hp + " = (" + cls + "*)" + boxPlace(S, cls, raw) + "; ";
     }
-    s += "if (!" + hp + ") { " + givenDrops() + lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "None") + " }; } else { ";
+    s += "if (!" + hp + ") { " + (tryLetGo.empty() ? std::string() : tryLetGo + " ") + givenDrops() + lval + " = (" + target
+       + "){ .kama_tag = " + enumConst(target, "None") + " }; } else { ";
     s += ctorStmt;
+    if (!tryLetGo.empty()) s += tryLetGo + " ";
     s +=   lval + " = (" + target + "){ .kama_tag = " + enumConst(target, "Some") + ", .kama_u.k_Some = { ." + someName + " = "
              + adoptM->cName + "(" + hp + (placed ? ", " + ap : "") + ") } }; ";
     s += "}";
@@ -52419,10 +53384,12 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
                + ".kama_obj) : " + o + ".kama_vtbl->kama_align; ";
             const std::string bytes = "kama_head_bytes(sizeof(kama_ctrl), " + o + "_n, " + o + "_a), kama_head_align(_Alignof(kama_ctrl), "
                                     + o + "_a)";
-            e += "void* " + b + " = kama_head_place(" + (alloc ? "kama__unwrapPtr(" + oi.allocType + "__allocate(&" + o + ".kama_alloc, " + bytes + "))"
+            e += "void* " + b + " = kama_head_place(" + (alloc ? "kama__ptrOrNull(" + oi.allocType + "__allocate(&" + o + ".kama_alloc, " + bytes + "))"
                                                                : "kama_alloc(" + bytes + ")")
                + ", sizeof(kama_ctrl), " + o + "_a); ";
-            e += "if (!" + b + ") kama_panic(kama_string_lit(\"out of memory\", 13)); ";
+            // No room: the box is dropped before the panic, which may be recovered (KR-502); through 0.9.1145 it was left
+            // emptied out of its source and held by nobody.
+            e += "if (!" + b + ") { " + kamaMember(oc, "dtor") + "(&" + o + "); kama_panic(kama_string_lit(\"out of memory\", 13)); } ";
             e += "kama_copy(" + b + ", " + o + ".kama_obj, " + o + "_n); ";
             e += alloc ? oi.allocType + "__deallocate(&" + o + ".kama_alloc, " + o + ".kama_obj, " + o + "_n, " + o + "_a); "
                        : "kama_free(" + o + ".kama_obj, " + o + "_n, " + o + "_a); ";
@@ -53548,11 +54515,13 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             std::string t = "kama_recv" + std::to_string(_tempCounter++);
             std::string ct = hoistCtorIfInline(receiver);                 // inline ctor -> its own temp init
             // A consuming call's fresh receiver is the callee's to drop (KR-261): the temp holds it, nothing more.
-            if (!ct.empty()) { if (!consumeTemp) recordDestructibleLocal(ct, cls); recvPtr = "&" + ct; }
+            // In a body with a frame it is in flight until the call takes it (KR-502): its entry is set once it is built
+            // and cleared in the call, after the arguments (emitReorderedCall sequences them, _inFlightLead).
+            if (!ct.empty()) { if (!consumeTemp) recordDestructibleLocal(ct, cls); recvPtr = consumeTemp ? holdInFlight(ct, cls, true) : "&" + ct; }
             else {
                 _hoisted.push_back(cls + " " + t + " = " + emitHoistedInit(receiver) + ";");
                 if (!consumeTemp) recordDestructibleLocal(t, cls);
-                recvPtr = "&" + t;
+                recvPtr = consumeTemp ? holdInFlight(t, cls, true) : "&" + t;
             }
         } else {
             recvPtr = addrOfOperand(receiver, cls, call->line);
@@ -53587,7 +54556,10 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         }
     }
     _concreteReceiver = concreteRecv;   // consumed by emitDispatch's own lookup, and by nothing after it
+    // A consumed receiver is in flight, like an owner argument: every argument that may act runs first (KR-502).
+    _inFlightLead = _frame && (consumeTemp || !consumeKey.empty());
     std::string callStr = emitDispatch(cls, recvPtr, method, call->args, call->line, recv->identifier.get(), receiver);
+    _inFlightLead = false;
     _concreteReceiver = false;
     if (!consumeKey.empty()) {   // the receiver is the call's now — unless an argument already took it (KR-261)
         auto ms = _moveState.find(consumeKey);
@@ -56117,6 +57089,7 @@ int CEmitter::emit(SharedCompilationUnit unit)
                                       // not run against a half-built call graph either.
     checkGlobalAllocator();           // the declared pool's rules, and a pool reaching itself through the funnel
     checkBoardHooks();                // KR-341: a board's clocks, and a bare-metal program reaching a service none supplies
+    resolvePlaceWrites();             // a write through a `fn ref` into a static, before either walk reads the record
     checkForeignEntryStatics();       // the foreign-entry static-read walk, over the same finished call graph
     checkOnPanicRegions();            // ...and the `@onPanic` destructor-free walk, over the same graph
     checkLockWindows();               // ...and the lock windows (KR-226), over the same graph
@@ -56225,6 +57198,7 @@ int CEmitter::emitProgram(const std::vector<SharedCompilationUnit>& units,
                                       // not run against a half-built call graph either.
     checkGlobalAllocator();           // the declared pool's rules, and a pool reaching itself through the funnel
     checkBoardHooks();                // KR-341: a board's clocks, and a bare-metal program reaching a service none supplies
+    resolvePlaceWrites();             // a write through a `fn ref` into a static, before either walk reads the record
     checkForeignEntryStatics();       // the foreign-entry static-read walk, over the same finished call graph
     checkOnPanicRegions();            // ...and the `@onPanic` destructor-free walk, over the same graph
     checkLockWindows();               // ...and the lock windows (KR-226), over the same graph

@@ -1,0 +1,19 @@
+// A class others may extend hides what an extending class adds, as a contract hides what implements it, so a region
+// takes one only when it is `Sendable` (KR-502 D11e): `Kid` below reaches the caller's object through a writable
+// `Shared`, and a `const ref Base` handed one would carry it in. Through 0.9.1145 the base's own fields were all that
+// was checked, and this passed.
+import { std::memory::Shared };
+type resource Box { int32 n; public ctor make() { this.n = 0; } public fn void bump() { this.n = this.n + 1; } }
+type virtual(maxDepth: 1) resource Base {
+    public ctor make() { }
+    public fn int32 k() { return this.extra(); }
+    protected virtual fn int32 extra() { return 1; }
+}
+type final resource Kid extends Base {
+    Shared<Box> b;
+    public ctor make(Shared<Box> b) { this.base = Base.make(); this.b = give b; }
+    protected override fn int32 extra() { this.b.bump(); return 2; }
+}
+@onPanic(recover: -1)
+fn int32 run(const ref Base b, int32 d) { return 10 / d; }   // ERROR
+fn uint8 main() { return 0; }

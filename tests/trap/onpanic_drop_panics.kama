@@ -12,12 +12,13 @@ type resource E {
     public ctor make(int32 id, bool boom) { this.id = id; this.boom = boom; }
     ~E() { drops = drops + 1; if (this.boom && booms == 0) { booms = 1; panic(msg: "element drop panics once"); } }
 }
-@noheap @onPanic(recover: 1)
-fn int32 wipe(ref DynamicArray<E> xs) { xs.clear(); return 0; }
-fn uint8 main() {
+@onPanic(recover: 1)
+unsafe fn int32 wipe(UnsafePtr<DynamicArray<E>> xs) { xs[0].clear(); return 0; }
+unsafe fn uint8 run() {
     DynamicArray<E> xs = DynamicArray.empty();
     xs.add(item: E.make(id: 0, boom: false));
     xs.add(item: E.make(id: 1, boom: true));
-    int32 r = wipe(xs: ref xs);                 // ends the process at the second destructor's panic
+    int32 r = wipe(xs: addr(of: xs));                 // ends the process at the second destructor's panic
     return cast<uint8>(r + drops);
 }
+fn uint8 main() { return run(); }

@@ -1,0 +1,24 @@
+// A region may allocate: a recovered panic frees what the frames it leaves own (KR-502). Through 0.9.1145 `@onPanic`
+// needed `@noheap` beside it, because the longjmp freed nothing. The list and the string here draw from an `Arena`,
+// which counts its live blocks: the reset traps if a recovery left one. The san leg holds the system heap's half.
+import { std::collections::Arena, std::collections::BumpAllocator, std::collections::DynamicArray };
+@onPanic(recover: -1)
+fn int32 region(BumpAllocator b, isize i) {
+    DynamicArray<int32, BumpAllocator> xs = DynamicArray.withAllocator(allocator: b);
+    int32 k = 0;
+    while (k < 100) { xs.add(item: k); k = k + 1; }      // grows several times
+    isize len = xs.length();
+    string s = "item ${i} of ${len}";                    // and a heap string
+    return xs[i] + cast<int32>(s.length()) * 0;          // i = 500: a bounds miss
+}
+unsafe fn int32 run(ref Arena zone) {
+    if (region(b: zone.handle(), i: 7) != 7) { return 1; }
+    if (region(b: zone.handle(), i: 500) != -1) { return 2; }
+    return 0;
+}
+fn uint8 main() {
+    Arena zone = Arena.make(capacity: 1 << 16);
+    int32 r = run(zone: ref zone);
+    zone.reset();   // traps if a recovered region left a block live
+    return r == 0 ? 42 : cast<uint8>(r);
+}

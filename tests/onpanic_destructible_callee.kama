@@ -1,0 +1,19 @@
+// ...and two calls down: a recovered panic runs the destructor of a local in every frame it leaves, not only the
+// region's own (KR-502). Through 0.9.1145 the gate refused the region with the chain, anchored at the local.
+type resource Token {
+    int32 id; UnsafePtr<int32> n;                 // n[0] made, n[1] dropped
+    public unsafe ctor make(int32 id, UnsafePtr<int32> n) { this.id = id; this.n = n; n[0] = n[0] + 1; }
+    public const fn int32 get() { return this.id; }
+    unsafe ~Token() { this.n[1] = this.n[1] + 1; }
+}
+unsafe fn int32 leaf(UnsafePtr<int32> n, int32 d) { Token t = Token.make(id: 1, n: n); return t.get() * 10 / d; }
+unsafe fn int32 mid(UnsafePtr<int32> n, int32 d) { Token u = Token.make(id: 2, n: n); return leaf(n: n, d: d) + u.get(); }
+@onPanic(recover: 0)
+unsafe fn int32 region(UnsafePtr<int32> n, int32 d) { return mid(n: n, d: d); }   // d = 0: the fault is in `leaf`
+unsafe fn uint8 run() {
+    InlineArray<int32>#(2) n = [0; 2];
+    if (region(n: addr(of: n[0]), d: 1) != 12) { return 1; }
+    if (region(n: addr(of: n[0]), d: 0) != 0) { return 2; }     // `t` and `u` both dropped
+    return n[0] == 4 && n[1] == 4 ? 42 : cast<uint8>(10 + n[1]);
+}
+fn uint8 main() { return run(); }

@@ -1,0 +1,28 @@
+// A loop over a view that closes its window is closed by a recovered panic like any window (KR-502): the view's
+// destructor runs as the recovery leaves the frame. Through 0.9.1145 a region could not reach one, since the longjmp
+// would have skipped it. The bag comes in behind the pointer the region receives (D11).
+@viewable type contract Walks for resource { fn Walk walk(); }
+type view Walk implements Iterator<int32> {
+    UnsafePtr<int32> at; int32 left;
+    unsafe ctor over(UnsafePtr<int32> at) { this.at = at; this.left = 2; }
+    public unsafe fn Optional<int32> next() { if (this.left == 0) { return Optional::None; } this.left -= 1; return Optional::Some(value: copy this.at[0]); }
+    unsafe ~Walk() { this.at[0] = 0; }
+}
+type resource Bag implements Walks {
+    InlineArray<int32>#(1) v;
+    public ctor make() { this.v = [7; 1]; }
+    public unsafe fn Walk walk() { return Walk.over(at: addr(of: this.v[0])); }
+    public const fn int32 first() { return this.v[0]; }
+    public fn void refill() { this.v[0] = 7; }
+}
+fn int32 total(ref Bag b, int32 d) { int32 s = 0; foreach (int32 x in b.walk()) { s += x / d; } return s; }
+@onPanic(recover: -1)
+unsafe fn int32 guarded(UnsafePtr<Bag> b, int32 d) { return total(b: ref b[0], d: d); }
+unsafe fn uint8 run() {
+    Bag b = Bag.make();
+    if (guarded(b: addr(of: b), d: 1) != 14 || b.first() != 0) { return 1; }   // the loop ended: closed
+    b.refill();
+    if (guarded(b: addr(of: b), d: 0) != -1) { return 2; }                      // the fault, inside the loop
+    return b.first() == 0 ? 42 : cast<uint8>(10 + b.first());                  // closed by the recovery
+}
+fn uint8 main() { return run(); }

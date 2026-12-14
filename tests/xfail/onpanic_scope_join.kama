@@ -1,0 +1,12 @@
+// A region may not wait for an isolate (a `scope`'s close, a `join`), in any program (KR-3 decision 15): a child may hold
+// pointers into the frame that started it, and a recovered panic is a longjmp past the wait. Through 0.9.1145 only a
+// fiber switch was refused, so in a program with no fibers the child kept writing `buf` after the region had returned.
+import { std::concurrent::Isolate };
+fn void worker(ref InlineArray<int32>#(4) buf) { buf[0] = 1; }
+@onPanic(recover: -1)
+fn int32 region(int32 d) {   // ERROR: waits for an isolate
+    InlineArray<int32>#(4) buf = [0; 4];
+    scope { spawn worker(buf: ref buf); int32 x = 10 / d; }
+    return buf[0];
+}
+fn uint8 main() { return cast<uint8>(region(d: 1)); }

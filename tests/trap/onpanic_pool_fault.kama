@@ -1,0 +1,36 @@
+// The `@globalAllocator` pool is entered from C, by the allocation funnel, so a fault inside it is not recovered (KR-494
+// O1): the process ends, as it does with no region. Through 0.9.1145 the pool ran with recovery on, a fault while it held
+// its own spin lock was recovered, and the next allocation spun forever.
+import { std::concurrent::Atomic, std::collections::DynamicArray };
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(65536) storage;
+    Atomic<int32> lock;                 // the pool's own spin lock, as in the SPEC's example
+    Atomic<usize> bumped;
+    fn void acquire() { int32 open = 0; while (!this.lock.compareExchange(expected: open, desired: 1)) { open = 0; } }
+    fn void release() { this.lock.store(value: 0); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        this.acquire();
+        usize slot = this.bumped.load();
+        isize check = 1024 / (cast<isize>(bytes) - 777);     // a fault while the lock is held (any bounds/overflow would do)
+        this.bumped.store(value: slot + 1);
+        this.release();
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+@onPanic(recover: -1)
+fn int32 region(isize n) { DynamicArray<uint8> xs = DynamicArray.withCapacity(capacity: n); return 0; }
+fn uint8 main() {
+    int32 r = region(n: 777);   // ends the process at the pool's fault
+    DynamicArray<uint8> ys = DynamicArray.withCapacity(capacity: 16);
+    return cast<uint8>(r + 1);
+}

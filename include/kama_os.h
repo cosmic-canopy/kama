@@ -4160,7 +4160,12 @@ static inline void* kama_poll_events_new(ptrdiff_t capacity) {
     e->kama_cap = cap;
     e->os = kama_alloc((size_t)cap * sizeof(kama__poll_os_ev), _Alignof(kama__poll_os_ev));
     e->out = (kama__poll_ev*)kama_alloc((size_t)cap * sizeof(kama__poll_ev), _Alignof(kama__poll_ev));
-    if (!e->os || !e->out) kama_panic(kama_string_lit("out of memory", 13));
+    if (!e->os || !e->out) {   // handed back before the panic, which may be recovered (KR-502)
+        if (e->os) kama_free(e->os, (size_t)cap * sizeof(kama__poll_os_ev), _Alignof(kama__poll_os_ev));
+        if (e->out) kama_free(e->out, (size_t)cap * sizeof(kama__poll_ev), _Alignof(kama__poll_ev));
+        kama_free(e, sizeof *e, _Alignof(kama__poll_events));
+        kama_panic(kama_string_lit("out of memory", 13));
+    }
     return e;
 }
 static inline uint64_t kama_poll_events_token(void* eh, int32_t i) { return ((kama__poll_events*)eh)->out[i].token; }

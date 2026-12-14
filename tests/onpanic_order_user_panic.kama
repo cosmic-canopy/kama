@@ -4,16 +4,18 @@
 // changes nothing. The san leg holds the memory half.
 import { std::collections::DynamicArray, std::collections::Deque, std::collections::PriorityQueue,
          std::collections::PopOrder, std::collections::CapacityFull, std::collections::sortUnstable };
-static int32 compares = 0;
-static int32 faultAfter = -1;     // the comparison that faults, counted from the last reset
+// The comparison that faults is the one between `faultA` and `faultB`. A region writes no `static` (D11), so the fault is
+// chosen by the data rather than by a count: a sort compares every two elements that end adjacent, and a sift-up compares
+// the new item with each ancestor, so the pair is always reached.
+static int32 faultA = -1;
+static int32 faultB = -1;
 static int32 faultEq = -1;
 type value P implements Comparable<This>, Equatable<This> {
     int32 id;
     public ctor make(int32 id) { this.id = id; }
     public const fn int32 get() { return this.id; }
     public const fn Ordering compareTo(const ref P other) {
-        compares = compares + 1;
-        if (compares == faultAfter) { panic(msg: "compareTo faults"); }
+        if ((this.id == faultA && other.id == faultB) || (this.id == faultB && other.id == faultA)) { panic(msg: "compareTo faults"); }
         return this.id < other.id ? Ordering::Less : this.id > other.id ? Ordering::Greater : Ordering::Equal;
     }
     public const fn bool equals(const ref P other) {
@@ -21,17 +23,18 @@ type value P implements Comparable<This>, Equatable<This> {
         return this.id == other.id;
     }
 }
-@noheap @onPanic(recover: 1)
-unsafe fn int32 sortIt(ref DynamicArray<P> xs) { borrow xs.viewMut() as v { sortUnstable(items: v); } return 0; }
-@noheap @onPanic(recover: 1)
-fn int32 push(ref PriorityQueue<P> q, int32 id) {
-    Result<Unit, CapacityFull<P>> r = q.pushWithinCapacity(item: P.make(id: id));
+fn void sortAll(ref DynamicArray<P> xs) { borrow xs.viewMut() as v { sortUnstable(items: v); } }
+@onPanic(recover: 1)
+unsafe fn int32 sortIt(UnsafePtr<DynamicArray<P>> xs) { sortAll(xs: ref xs[0]); return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 push(UnsafePtr<PriorityQueue<P>> q, int32 id) {
+    Result<Unit, CapacityFull<P>> r = q[0].pushWithinCapacity(item: P.make(id: id));
     return r.isOk() ? 0 : 2;
 }
-@noheap @onPanic(recover: -1)
-fn int32 find(ref DynamicArray<P> xs, int32 id) { return cast<int32>(xs.indexOf(item: P.make(id: id))); }
-@noheap @onPanic(recover: -1)
-fn int32 findIn(ref Deque<P> d, int32 id) { return cast<int32>(d.indexOf(item: P.make(id: id))); }
+@onPanic(recover: -1)
+unsafe fn int32 find(UnsafePtr<DynamicArray<P>> xs, int32 id) { return cast<int32>(xs[0].indexOf(item: P.make(id: id))); }
+@onPanic(recover: -1)
+unsafe fn int32 findIn(UnsafePtr<Deque<P>> d, int32 id) { return cast<int32>(d[0].indexOf(item: P.make(id: id))); }
 
 // Every id in 0..n once: the sum and the count of what `xs` holds, against n's.
 fn bool permutation(ref DynamicArray<P> xs, int32 n) {
@@ -45,20 +48,20 @@ unsafe fn int32 run() {
     DynamicArray<P> xs = DynamicArray.empty();
     int32 i = 0;
     while (i < 40) { xs.add(item: P.make(id: (i * 17) % 40)); i = i + 1; }   // 0..39, shuffled
-    compares = 0; faultAfter = 55;
-    if (sortIt(xs: ref xs) != 0) { faults = faults + 1; }
-    faultAfter = -1;
+    faultA = 19; faultB = 20;
+    if (sortIt(xs: addr(of: xs)) != 0) { faults = faults + 1; }
+    faultA = -1; faultB = -1;
     if (!permutation(xs: ref xs, n: 40)) { return 10; }
-    if (sortIt(xs: ref xs) != 0) { return 11; }
+    if (sortIt(xs: addr(of: xs)) != 0) { return 11; }
     i = 0;
     while (i < 40) { if (xs[i].get() != i) { return 12; } i = i + 1; }   // and sorts whole afterwards
 
     PriorityQueue<P> q = PriorityQueue.withCapacity(order: PopOrder::SmallestFirst, capacity: 16);
     i = 0;
-    while (i < 8) { if (push(q: ref q, id: 20 - i) != 0) { return 20; } i = i + 1; }
-    compares = 0; faultAfter = 2;
-    if (push(q: ref q, id: 1) != 0) { faults = faults + 1; }              // the sift faults once the item is in
-    faultAfter = -1;
+    while (i < 8) { if (push(q: addr(of: q), id: 20 - i) != 0) { return 20; } i = i + 1; }
+    faultA = 1; faultB = 13;                                                    // 13 is the root
+    if (push(q: addr(of: q), id: 1) != 0) { faults = faults + 1; }              // the sift faults once the item is in
+    faultA = -1; faultB = -1;
     int32 count = 0; int32 sum = 0;
     while (true) {
         match (q.pop()) { case Some(value: p): { count = count + 1; sum = sum + p.get(); } case None: { break; } };
@@ -66,17 +69,17 @@ unsafe fn int32 run() {
     if (count != 9 || sum != (20 + 19 + 18 + 17 + 16 + 15 + 14 + 13) + 1) { return 21; }
 
     faultEq = 5;
-    if (find(xs: ref xs, id: 9) != -1) { return 30; }                      // recovered: equals(5, 9) faulted
+    if (find(xs: addr(of: xs), id: 9) != -1) { return 30; }                      // recovered: equals(5, 9) faulted
     faultEq = -1;
-    if (find(xs: ref xs, id: 9) != 9 || !permutation(xs: ref xs, n: 40)) { return 31; }
+    if (find(xs: addr(of: xs), id: 9) != 9 || !permutation(xs: ref xs, n: 40)) { return 31; }
     faults = faults + 1;
     Deque<P> d = Deque.empty();
     i = 0;
     while (i < 6) { d.pushBack(item: P.make(id: i)); i = i + 1; }
     faultEq = 2;
-    if (findIn(d: ref d, id: 4) != -1) { return 40; }
+    if (findIn(d: addr(of: d), id: 4) != -1) { return 40; }
     faultEq = -1;
-    if (findIn(d: ref d, id: 4) != 4 || d.length() != 6) { return 41; }
+    if (findIn(d: addr(of: d), id: 4) != 4 || d.length() != 6) { return 41; }
     faults = faults + 1;
     return faults == 4 ? 42 : 50 + faults;
 }

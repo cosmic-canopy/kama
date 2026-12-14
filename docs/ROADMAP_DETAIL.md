@@ -907,47 +907,6 @@ moves the buffer, and `unsafe from_utf8_unchecked`; Go's `string(b)` copies and 
 mechanism inside it since `0.9.779` (a `StringWriter`'s consuming `finish` adopts its buffer); this row is the public
 surface: a moving constructor that validates and hands the bytes back in its error, and an `unsafe` one that does not.
 
-<a id="s1-half-built"></a>
-
-#### A recovered panic abandons a value half-built, or built and not yet stored (KR-496)
-
-Found 2026-12-09 by the independent review of the `@onPanic` rules, and reproduced on `0.9.1108`. No `unsafe`:
-
-```kama
-type resource Counted { int32 id; public ctor make(int32 id) { this.id = id; made = made + 1; } ~Counted() { drops = drops + 1; } }
-type resource Pair {
-    Counted a; Counted b;
-    public ctor make(int32 x) { this.a = Counted.make(id: x); if (fault == 1) { panic(msg: "fault after a is built"); } this.b = Counted.make(id: x + 1); }
-}
-@noheap @onPanic(recover: 1)
-fn int32 rebuild(ref Pair p, int32 x) { p = Pair.make(x: x); return 0; }
-```
-
-With `p` built outside the region and `fault` set, the region prints `recovered=1 made=3 drops=0`. Once `p` drops, it reads
-`made=3 drops=2`: the new pair's `a` is never dropped. Over an `Arena` (counted since `0.9.1107`), the frame's next
-`reset()` ends the process. The same `Pair p = Pair.make(x: 1);` as a local in the region is refused by the gate, but
-nothing records a constructor's half-built `this` as an owner, nor the temporary `T kama_asgnN = <ctor>` an assignment
-builds into (src/kama.cemit.cpp, the assignment lowering). O1's disarm skips constructors on purpose.
-
-So std's constructors that allocate into `this` and then call user code are open the same way when a region assigns their
-result into a place:
-- `Map.copy`, `OrderedMap.copy`;
-- `FixedArray.withAllocator`, `filledWithAllocator` and `copy`;
-- `DynamicArray.copy`, `Deque.copy`, `PriorityQueue.copy`.
-
-`DynamicArray.addAll` also counts its element copies only after the loop, so a copy that faults leaves the earlier copies
-past `len`. All of these were found by reading, and none is probed yet.
-
-The `Map` growth half of this row shipped in `0.9.1114`: the map records the one block it grows into before the first
-`hash()`.
-
-**What others do** (read 2026-12-10): C++ `[except.ctor]`/3 invokes the destructor "for each of the object's subobjects
-that were known to be initialized"; Rust (Reference, *Destructors*): "If a variable has been partially initialized, only
-its initialized fields are dropped". Both clean up while unwinding. kama's recovery runs no destructor, so the fix
-is either to refuse at compile time (the gate counts a constructor of a type with a destructor, and an assignment's
-temporary, as the owners they are) or to clean up. Which one is KR-502's verdict: if recovery runs destructors, a
-constructor registers each field as it is built and recovery drops those. **Blocked on KR-502.**
-
 <a id="s1-recovery-unwinds"></a>
 
 #### A panic aborts, or is recovered at a declared boundary that runs every destructor (KR-502)
@@ -962,7 +921,7 @@ kama aborts on it: "a bug that can't continue; recoverable errors use `Result`".
 recovers by a longjmp that runs nothing in the frames it abandons. That is sound only while those frames own nothing
 with a destructor, which the region gate proves by listing owners. In two days it missed four:
 1. `Map` growth's new table (fixed in `0.9.1114`);
-2. a constructor's half-built `this` (KR-496);
+2. a constructor's half-built `this` (a defect then, closed by this step);
 3. an assignment's temporary;
 4. `addAll`'s copies past `len`.
 
@@ -1042,7 +1001,7 @@ or moves it today. Recovery walks the chain to the boundary's mark, running each
   in bodies a boundary reaches. (a) is rejected: no native wasm, a second spelling on MSVC, tables on bare metal, and a
   cost in every program.
 - **D3. The gate's refusal of a destructible owner goes, and `@noheap` is no longer required beside `@onPanic`.** A
-  callback that must not allocate still says `@noheap`, for its own reason. KR-496's constructor half closes with
+  callback that must not allocate still says `@noheap`, for its own reason. The half-built constructor's defect closes with
   it: a constructor's built fields are registered and dropped, as C++ and Rust do.
 - **D4. One construct, placed at the boundary.** `@onPanic` on a callback's body is today's use. `@onPanic` on an
   isolate's entry makes the isolate the boundary: at its panic every frame's owners drop (its `Sender`s close their
@@ -1090,7 +1049,7 @@ or moves it today. Recovery walks the chain to the boundary's mark, running each
 
 **Build order, each step its own commits and gate:**
 1. The chain, and regions that run destructors. The gate's owner refusals retire (their xfails become passing
-   fixtures), and KR-496 closes.
+   fixtures), and the half-built constructor's defect closes.
 2. The isolate boundary. `join` raises again and `joinCaught()` answers (D5), an isolate's fibers end with it, and the
    server measurement is taken.
 3. (Lock poisoning, retired by D6's re-ruling: the check ships in step 1.)
@@ -1298,7 +1257,7 @@ between it and the callee's own set of that parameter's slot.
 and that reaches a park is refused, and `kama__sched_parkClean` also asserts no frame is linked. Moving the head per
 fiber is step 2's.
 
-*std* (D9). Each constructor KR-496 lists is made red first by an element copy that faults, then restructured so its
+*std* (D9). Each std constructor that defect listed is made red first by an element copy that faults, then restructured so its
 partial state is a whole owner (built into a local and moved into `this`), or records its raw block as `Map` does.
 
 *The gate retires:* the owner walk, with its `borrow` variant (dead code: nothing sets the flag since recovery restores
@@ -1331,12 +1290,12 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
      the callee that faults, recursion, nested regions, a local given away and assigned again, a `slot` filled by `out`,
      a temporary built only when `&&`'s left side holds), and a second recovery on the same thread: `made == drops` in
      every one, clean under ASan and UBSan.
-3. The four unseen owners and the `kama_seqargN` temps, with the in-flight call rule; KR-496's `Pair` goes green.
+3. The four unseen owners and the `kama_seqargN` temps, with the in-flight call rule; the half-built constructor's `Pair` goes green.
    **Shipped `0.9.1139`.** As built:
    - A constructor's destructible fields each take an entry, kept by the frame apart from the scopes (so the move
      analysis reads no new local): set at the end of the prologue for a field the default fill left holding a value,
      and at the end of the statement that assigns one; cleared at every exit, since the value goes to the caller, or its
-     built fields are dropped after the frame has left the chain (`emitDropBuiltFields` runs after the unwind). KR-496's
+     built fields are dropped after the frame has left the chain (`emitDropBuiltFields` runs after the unwind). That defect's
      program is the fixture `onpanic_ctor_half_built`: red on `0.9.1138` (`a` never dropped), green with the gate in place.
    - The owners declared by the line just written take their entry on the next: a `foreach`'s owning operand and its
      owning iterator, a consumed `match` binding, a `borrow`'s window guard and a closing view's alias.
@@ -1370,11 +1329,155 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
 6. D11's write rule takes the owner walk's place (D11d, with D11e and D11f below), and the walk and the `@noheap`
    requirement retire, in one commit: a region that takes its state by value owns it, which the walk refuses, so
    the two halves cannot land apart without moving every converted fixture twice. The O3 container fixtures and
-   KR-496's take their state by value and recover to `Optional::None`, or hold it behind the callback's pointer; the
+   the half-built constructor's take their state by value and recover to `Optional::None`, or hold it behind the callback's pointer; the
    region from D11's problem becomes an xfail; the five owner xfails and `onpanic_not_noheap` become fixtures that
    count `made == drops` after recovery (with `Atomic` counters: a destructor a region reaches writes no plain
    `static`); commit 4's std constructors get theirs; SPEC's *Recoverable regions* is rewritten. The independent
    review comes before this commit.
+   **Shipped `0.9.1149`.** As built:
+   - The gate's owner walk and the `@noheap` requirement are gone (and `_destructibleOwners` with them). The walk over the
+     region's reach now looks for a write to a module `static` (`_staticWrites`), and `checkRegionInputs` judges the
+     region's parameters and receiver where it is declared: a writable `ref`, a writable view (`View<T>`, or a user
+     `type view` with a method that is not `const`), a method region that is neither `const fn` nor `give fn`, and an
+     input `regionInputReason` finds a writable `Shared`/`Weak` in (fields, bases, variant payloads, and a generic
+     instance's type arguments, since a container keeps its elements behind an `UnsafePtr`), a contract value whose
+     contract does not require `Sendable`, or a `BindableFunctionPtr`.
+   - The static-write record missed two shapes, which `0.9.1142` fixed first, as a defect of the `@foreignEntry` check
+     that reads the same fact: a method that is not `const` called on a static (`box.bump()`, `box.inner.bump()`), and a
+     `foreach (ref …)` over one, including a fixed array, which has no mint to record it.
+   - Settled with the build (D11g, 2026-12-13), each read off a ruling already made:
+     - **A `static` never holds an `Atomic`**: a module static holds values only, and `Atomic` is a resource. So D11a
+       has no static to exempt; it applies where atomics live, as a `ref Atomic<T>` input, which passes the writable-`ref`
+       rule, and so does a `ref` to a synchronized handle (`Locked`, `ReadWriteLocked`, `ConcurrentMap`, `Waker`), whose
+       writes are made under a lock D6 never recovers from.
+     - **A body that runs with recovery off is neither judged nor entered** by the static walk: a destructor a region
+       reaches and a body C can enter carry a guard that turns recovery off for their extent, whatever path reaches them
+       (O1), so a fault never stops one of their writes part-way (D10). A destructor that counts its drops in a plain
+       `static` is fine inside a region; a constructor that counts its makes is not.
+     - **An `UnsafePtr` static is the vouched way out**, as an `UnsafePtr` input is the way in: a write through one is
+       `unsafe`, and the pointer is one word, never half-stored.
+   - Fixtures. The fourteen region fixtures that took a `ref`, wrote their receiver in place or wrote a static now take
+     their state by value (`onpanic_ctor_half_built`, recovering to `Optional::None`) or behind the callback's pointer
+     (the O3 containers, the method regions, the drop traps), and `onpanic_order_user_panic` faults on a chosen pair of
+     ids rather than a count, which a region may no longer keep in a static. Six xfails became fixtures that count
+     `made == drops` or a rollback after recovery (`onpanic_destructible_local`, `_callee`, `onpanic_not_noheap` over an
+     `Arena`, `onpanic_slot_destructible_local`, `view_closes_onpanic`, `foreach_closing_onpanic`); commit 4's probe is
+     `onpanic_std_copies`; `onpanic_inputs` holds every accepted input; seven xfails hold the refusals (`onpanic_ref_param`,
+     D11's own problem program, `_static_write`, `_method_writes_receiver`, `_writable_view`, `_shared_input`,
+     `_contract_input`, `_bindable_input`).
+   - Filed while building: KR-523 (an `UnsafePtr<T>` stands in for a `T` under `copy`, and a `ref` for a pointer).
+   - The independent review (a fresh agent with the code and a compiler snapshot, trying to break it from safe code)
+     found ten breaks, each fixed with its program as a fixture:
+     1. A `scope` whose isolate child borrows the frame: the longjmp skipped the join and the child wrote a dead frame.
+        SPEC already refused a `join` or a `scope`'s close in a region; the walk refused only a fiber switch, so a
+        program with no fibers got through. `kama_isolate_join` is now refused in every program (`onpanic_scope_join`).
+     2. An `out`-filled `slot`'s entry was set ahead of the filling call in a hoisted run, so a callee that faulted first
+        had its never-built value dropped (`~Fd` closed descriptor 0). A call's fills are now set inside the call's own
+        expression once it returns (`emitInvocation`, `noteCallFill`).
+     3. The `@globalAllocator` pool ran with recovery on (a fault holding its spin lock was recovered, and the next
+        allocation spun forever); its three entries are bodies C enters now (`trap/onpanic_pool_fault`). And
+        `global::<T>()` was writable from a region unseen; it is a static to the walk (`onpanic_pool_write`).
+     4. A `View<T>` inside an `Optional`, a field of a `type view`, or a view receiver passed the input rule; the walk
+        now finds one at any depth (`onpanic_view_in_optional`).
+     5. A static written through a `fn ref` that hands out its place went unrecorded (`resolvePlaceWrites`,
+        `onpanic_static_ref_fn`).
+     6. A `new`'s block leaked when a constructor argument or the constructor faulted (every lowering: a declaration, an
+        expression, a contract box, `try new`): the block is an entry until the box adopts its object (`kama_frame_block`,
+        `onpanic_new_box`), C++'s answer, keeping construction in place.
+     7. An `InlineArray` literal's fresh elements, a `[v; N]` fill and a `copy` leaked what they had built: the literal holds
+        each element in flight, and the fixed-array helpers keep a counting frame (`onpanic_frame_gaps`).
+     8. A `give fn`'s fresh receiver was in no frame while the call's other arguments ran: it is held in flight, and a
+        consumed receiver sequences the arguments as an owner argument does (`_inFlightLead`).
+     9. An enum's or an adapter's method as the program's only region left the C with no recovery (`unitsUseOnPanic`).
+     10. A method region returning its own type was refused as a constructor (`isCtor` now decides;
+        `onpanic_enum_region`).
+     What held, by the review's own list: the input rule through `Optional`, `Result`, `InlineArray`, maps, `ConstView`,
+     generic instances, `Owned`, bases and non-`Sendable` contracts; static writes in callees, generics, across modules,
+     through contracts, `fnptr`s and bindables; frames across values in flight, control flow, constructors, dispatch,
+     nested regions, recursion, strings and containers; and a program with no region unchanged. A design residual it
+     named, not a finding: a region that uses a `ref Atomic<int32>` as a spin lock leaves it held after a recovery, as
+     Rust allows (D11a).
+   - A second review, on the fixed build, found eleven more, each fixed with its program as a fixture:
+     1. A lock group's guards took their entries as each was made, but hold nothing until `kama_lockgroup_end` takes every
+        lock, and that call traps on a lock named twice: the recovered trap released locks never taken and drove the held
+        counts below zero, after which a panic under a write lock was recovered, past D6. The entries are set after the
+        group's end (`trap/onpanic_lock_group_twice`).
+     2. `IteratorMut` views (`DynamicArrayIterMut`, `MapValueIterMut`, …) passed as inputs: a view is writable when it
+        implements `IteratorMut` or hands out a writable place (`onpanic_iter_mut_input`).
+     3. A class others may extend hid an extending class's writable `Shared` (`const ref Base`, a `const fn` on one, an
+        `Owned<Base>`): such a class passes only when it declares `Sendable`, D11e's rule for a hidden type
+        (`onpanic_extensible_input`).
+     4. A static written through a method or a static method that hands out its place went unrecorded; only a free
+        `fn ref` was followed (`placeCallee`, `onpanic_static_ref_method`).
+     5. A derived `Deserializable` reader, a merge and a graph's walk are synthesized C, and held what they had read in C
+        locals no frame recorded. In a program that declares a region each is written as `<fn>__fr(…, void** kama__fe)`
+        with a drop function and a wrapper that links its frame (`emitSynthFrame`; the record readers, the enum readers,
+        the class frame an extended hierarchy is read inside and its `Owned` and contract boxes, the merge walk and step, and a graph's root reader,
+        shell reader, per-node pass 1 and writer). Each error path drops what it holds itself, so it clears the entries
+        first. A merge's commit log is an entry whose drop rolls the log back. Swept by failing every allocation in turn
+        (`onpanic_serde_oom`: 869 failure points over ten shapes; `onpanic_graph_oom`: 258 over a graph and a
+        hand-written participant, read and written).
+     6. An enum's copy held each payload it had copied in no frame: a counting frame and a drop (`__cp_drop`).
+     7. A derived constructor's base took no entry: it counts from `this.base`'s install, and a fault later in the
+        constructor runs `~Base` on it, as C++ destroys a constructed base when the derived constructor throws.
+     8. A callee's own `out` parameter was in no frame from its fill to its return: it is a field entry (`adoptOutParams`).
+     9. The runtime drew and then panicked: a channel's header was left to nobody when its ring could not be drawn or was
+        too large to ask for, normalizing text kept its buffer and a poller's event list its first array. Each is handed
+        back before the panic (`onpanic_runtime_oom`).
+     10. `Shared.from(owned:)` released the object before drawing its new block, so no room left it to nobody, through
+        the stdlib's `Shared<T>` and the compiler's box over a contract alike: the object is re-owned before the panic.
+     11. Fix 2's wrapper made a call that returns a place and fills an `out` argument an rvalue, and the C did not compile:
+        it stays a place (`onpanic_frame_gaps`).
+     Not a region defect, filed as KR-524: `borrow arr[0].lock().value()` over an `InlineArray<Locked<T>>`.
+   - Found by the sweeps while building fix 5, each fixed:
+     - **A complete `this` is dropped through its destructor.** A constructor's field entries became one entry for `this`
+       whole once every field holds a value, dropped through `~T`: SPEC's rule for a constructor's abandoning `return`
+       (*Fallible construction*), now the rule for a recovered panic too. C++ never runs the destructor of an object whose
+       constructor threw, and Rust has no partly built value; kama already ran it for an abandoning `return`, and a
+       collection that keeps elements behind a raw pointer is released only by its destructor. The consequence for std:
+       a constructor keeps `this` valid once it is complete. `FixedArray`'s fills published their size and data before
+       the elements existed, so a fault dropped elements twice; they take the block out of `this` (`unpublish`), fill it,
+       and put it back.
+     - A box a recovery may drop is built with its drop beside it (`kama_box_value_d`, `kama_box_shared_d`): no room drops
+       the value before the panic, only when the panic will be recovered, so no destructor runs before an abort.
+     - A graph's table took a shell before growing its index, so a panic there left the shell in the table and in the
+       reader's hand, and it was freed twice; the table's arrays leaked the first when the second could not be drawn,
+       and the index's growth installed its new arrays before checking them. Each allocation now comes before the table
+       changes. A node read behind an `Optional`, an `Owned` or a contract box was built where nothing dropped it, and a
+       node behind an `Owned` was read into a block never checked for null: each is read in place, its block the
+       handle's before it is read, and an extended class's vptr is stamped before its declared values are filled, so a
+       half-read one is dropped through its own class.
+   - A third review, on that build, found five more, each fixed with its program as a fixture:
+     1. A write through a `borrow` of a static's element or field (an assignment, a mutating method, a `ref` argument, a
+        nested window) was taken for a local's: a name bound to a place writes what it names (`recordStaticWrite` follows
+        the binding to its host; `onpanic_static_borrow_alias`).
+     2. A constructor's own write to a static passed. A constructor that builds in place is `__into`, and its facts were
+        filed under the value-form wrapper, which no caller that builds in place reaches; the same filing hid its calls
+        through a `fnptr` from the walk (`_factBody`; `onpanic_static_ctor_write`).
+     3. `try new` into a contract box left its block to nobody when the constructor faulted, from the global allocator,
+        a `copy` or an arena, whose `reset` then refused: it holds the block as the concrete form does (`onpanic_new_box`).
+     4. A constructor's prologue set its field entries after the whole fill, so a fault in a later field's `default` or
+        initializer left the earlier ones to nobody: each is set as its fill lands (`FillHook`; `onpanic_ctor_fill`).
+     5. A derived reader's `@field(default)` values likewise, before the reader's entry: each takes an entry of its own
+        until the reader's entry takes them all (`onpanic_ctor_fill`).
+     Found by its probes and then by a sweep with an exact oracle, each fixed: a reader's frame dropped the field whose
+     read faulted, which held nothing yet (its prologue zeroes it, and a read stores only once it succeeds), and an enum
+     reader dropped a payload the same way, so a user destructor ran over a value nobody built (a `close` on descriptor
+     0); and a value read for an `Owned` field leaked when its box could not be drawn. `onpanic_serde_built` gives every
+     `D` it builds a nonzero tag and counts each destructor run over one without, over a record of every field shape
+     (a declared value, `Optional`, `Owned`, an enum payload, an extended class by value and boxed, a contract box),
+     read and merged, over JSON and the numbered binary format, failing each allocation and each construction in turn.
+     What held, by its list: containers under every failed allocation, language owners, exit paths, partial moves,
+     owners in conditions, copies, binary and graph serde, owning iterators, destructors that panic, locks, and the
+     static-write gate over every other route it tried. Filed, not region defects (each is wrong with no region):
+     KR-525, KR-526, KR-527.
+   - The gate on that build found one more, and two defects of 0.9.1138's own: the call graph, which is read off the
+     emitted C, took a body's reference to its frame's drop for a call, in every body of a region program, so once a
+     constructor's frame held its complete `this`, a window calling `Fiber`'s constructor outside any region was refused
+     as reaching its join, and a path through it printed the drop's internal name. The drop is now the body's call only
+     where a region reaches the body, and there it is folded into the body's own calls (`onpanic_park_unreached_ctor`).
+     `./dev test frames` ran every guard with a frame in every body, which no bare-metal build, line table or pruning
+     count can pass: it runs the fixtures, and the native leg the guards. `check-onpanic-disarm`'s region took a `ref`.
 
 **D11 (briefed and ruled 2026-12-12, user: B, with D11a–D11d as briefed, and D11e–D11f the same day): a recovery leaves nothing half-written that outlives its boundary.** It
 was opened by the maintainer's goal behind the D5/D6 ruling, "I definitely want to prevent corrupt and incorrect data".
@@ -1440,7 +1543,7 @@ Optional<Pair> next = step(p: give p, z: z);   // recovered: None, and the half-
 
 *Measured* (a throwaway count over the emitted C of every fixture with a region, its call graph walked from each
 landing pad; `.scratch/kr502-probes/d11/`). Of 28 region roots, B refuses about 20:
-- 16 take a writable `ref` or `out`, mostly the O3 container fixtures and KR-496's `Pair`;
+- 16 take a writable `ref` or `out`, mostly the O3 container fixtures and the half-built constructor's `Pair`;
 - 3 are methods;
 - 7 reach a write to a module static, overlapping the first two.
 
@@ -1654,6 +1757,108 @@ bare `DynamicArray.empty()` has no type arguments to build with. A literal is ty
 the destination is a type parameter another argument has already bound. Rust infers `mem::replace(&mut v,
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
+
+<a id="s2-borrow-element-receiver"></a>
+
+### A `borrow` through a method of a fixed array's element takes the element by value (KR-524)
+
+Found 2026-12-12 by KR-502's second review, outside any region. Measured on `0.9.1142` and `0.9.1149`:
+
+```kama
+InlineArray<Locked<Counter>>#(2) arr = [Locked.make(value: Counter.zero()), Locked.make(value: Counter.zero())];
+borrow arr[0].lock().value() as c { c.n = 5; }
+// C: `Locked__lock(&(InlineArray__get(…)))` — clang: "cannot take the address of an rvalue of type Locked<Counter>"
+```
+
+The `lock()` call's receiver is the element read through the array's by-value accessor, `get`, where every other use of
+`arr[0]` reaches the element's place. A `Locked` is a resource, so a by-value read of one is never right: the receiver of
+a method on an element must be the place. Look where the `borrow` lowering builds a mint's receiver from an index
+expression. Two tools disagree, so it is a defect.
+
+**Size:** S.
+
+<a id="s2-slot-default-leak"></a>
+
+### A `slot` filled by an `out` argument leaks the defaults its declaration built (KR-525)
+
+Found 2026-12-13 by KR-502's third review, outside any region. Measured on `0.9.1149` and on `0.9.440`:
+
+```kama
+type resource D { int32 id; public unsafe default ctor blank() { … made++ … } public unsafe ctor make(int32 id) { … made++ … } unsafe ~D() { dropped++; } }
+type resource S { D a; D b; public unsafe ctor make() { this.a = D.make(id: 1); this.b = D.make(id: 2); } }
+unsafe fn void fill(out S s) { s = S.make(); }
+unsafe fn int32 plain() { slot S s; fill(s: out s); return 0; }   // made 6, dropped 4
+```
+
+A `slot` declaration with no value zeroes the local and then runs the type's field fill (`emitAggregateFill`), so that a
+fill field by field reads and releases a valid value: here it builds `a` and `b` from `D`'s elected `default`. An `out`
+argument then writes the whole value, and a `slot` is not live, so the write drops nothing: the two defaults are never
+dropped. Either a `slot` is not filled at all (zero is its whole state until something writes it, which is what `out`
+promises), or an `out` write over a filled `slot` drops what is there; the first is what a `slot` means, and it removes
+the region case too (a fault part-way through the fill). Two tools disagree with the destructor count, so a defect.
+
+**Size:** S.
+
+<a id="s2-graph-half-node"></a>
+
+### A graph read that fails inside a node drops fields it never read (KR-526)
+
+Found 2026-12-13 while closing KR-502's third review. Measured on `0.9.1149`, with no region:
+
+```kama
+@generate(Serializable, Deserializable) type resource Node { @field int32 a; @field D p; … }
+// {"root":1,"objects":[…,{"id":2,"type":"Node","value":{"a":"no"}},…]}: the read fails at `a`, and `~D` runs over `p`, a zero `D`
+```
+
+A graph's boundary drops every box through `__kama_graph_dropBox`, which runs the node's destructor over the whole node.
+A record reader knows which fields it holds (`kama_seen`, `serDropHeld`) and drops only those; a graph node read in
+place has no such record, so a read that stops part-way drops the fields after it as zero values. A destructor over a
+value nobody built is a `close` on descriptor 0, a count decremented for nothing. A recovered panic inside a node's read
+reaches the same drop, from any field, and from a `@field(default)` value whose constructor faults. The fix is the record
+reader's: a node in the middle of its read drops what it holds field by field and marks its box as holding no value, so
+the boundary frees the block without the destructor. M, for the box's mark (`kama_de_box` gains it, in
+`kama_runtime.h`) and the per-node drop, in pass 1 and in its frame.
+
+**Size:** M.
+
+<a id="s2-unsafeptr-contract-arg"></a>
+
+### A value read through an `UnsafePtr` is not converted to a contract value (KR-527)
+
+Found 2026-12-13 by KR-502's third review. Measured on `0.9.1149`:
+
+```kama
+@generate(Serializable) type value P { @field int32 a; … }
+unsafe fn int32 wr(UnsafePtr<P> q) { return match (serializeJsonBuffer(v: q[0])) { … }; }
+// clang: passing 'P' to parameter of incompatible type 'kama__Serializable'
+```
+
+The same call over a local `P` boxes it into the contract value; an element read through a raw pointer reaches the
+argument without that conversion. Look where an argument bound to a contract parameter is converted, and what type it
+reads from `q[0]` (`rawPtrIndexPointee`). Two tools disagree, so a defect.
+
+**Size:** S.
+
+<a id="s2-unsafeptr-stand-in"></a>
+
+### An `UnsafePtr<T>` stands in for a `T`, and a `ref` for a pointer, with no type check (KR-523)
+
+Found 2026-12-13 while moving region fixtures behind pointers (KR-502 step 1). Measured on `0.9.1142`:
+
+```kama
+unsafe fn int32 f(UnsafePtr<DynamicArray<int32>> xs) { DynamicArray<int32> c = copy xs; return cast<int32>(c.length()); }
+// C: `DynamicArray__copy((DynamicArray*)&(k_xs))`, the pointer variable read as a list: exit 139
+unsafe fn int32 first(UnsafePtr<int32> p) { return p[0]; }
+first(p: ref x);                   // accepted; clang: "incompatible integer to pointer conversion"
+fn int32 twice(int32 v) { … }  twice(v: ref x);   // accepted, and the `ref` means nothing
+```
+
+`DynamicArray<int32> c = xs;` is refused, though by a sentence about `give` that does not name the mismatch. Each of the
+three should be a type error naming both types: `copy` takes a value of the destination's type (the pointee is `xs[0]`),
+and `ref` names a place for a `ref` or `const ref` parameter only. Both kama-checked paths need `unsafe`, so no safe
+program reaches the segfault; the C compiler's refusal is a defect on its own (two tools disagree).
+
+**Size:** S. A defect: an unchecked conversion, and a C compile error behind a kama acceptance.
 
 <a id="s2-probe-inner-calls"></a>
 
@@ -9631,7 +9836,7 @@ visible, not its cause; `std::collections`' fourteen files are another.
 
 ### A `Set` pays 4 bytes a slot for values that carry nothing (KR-503)
 
-Found 2026-12-10 by the independent review of KR-496's one-block table. `Set<K>` wraps `Map<K, Unit>`, and the prelude's
+Found 2026-12-10 by the independent review of `Map`'s one-block table (`0.9.1114`). `Set<K>` wraps `Map<K, Unit>`, and the prelude's
 `type enum Unit { Unit }` lowers to a C enum: `sizeof(Unit)` is 4 and `alignof(Unit)` 4 on arm64 (measured `0.9.1111`).
 A `Set<uint8>`'s 8-slot table therefore asks for 48 bytes: 8 of keys, 32 of `Unit` values, 8 of tags. Only 16 of them
 carry anything. set.kama called `Unit` "the zero-size payload". Rust's `HashSet<T>` is `HashMap<T, ()>`, and `()`

@@ -1,0 +1,9 @@
+// A method region that writes its receiver in place is refused (KR-502 D11f): the receiver is the caller's. A `const fn`
+// region reads it and a `give fn` region owns it, each judged as an input; this one is neither.
+type value Meter {
+    int32 peak; int32 count;
+    public ctor make() { this.peak = 0; this.count = 0; }
+    @onPanic
+    public fn void note(int32 v, int32 d) { this.count = this.count + 1; this.peak = v / d; }   // ERROR: writes `this`
+}
+fn uint8 main() { Meter m = Meter.make(); m.note(v: 4, d: 0); return 0; }

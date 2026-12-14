@@ -42,8 +42,8 @@ type value K implements Hashable, Equatable<This> {
     public const fn uint64 hash() { if (this.id == faultHash) { panic(msg: "hash faults"); } return cast<uint64>(this.id); }
     public const fn bool equals(const ref K other) { return this.id == other.id; }
 }
-@noheap @onPanic(recover: 1)
-fn int32 put(ref Map<K, int32, DefaultHasher, Counting> m, int32 id) { m.put(key: K.make(id: id), value: id); return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 put(UnsafePtr<Map<K, int32, DefaultHasher, Counting>> m, int32 id) { m[0].put(key: K.make(id: id), value: id); return 0; }
 
 // Each put asks at most once and leaves one table live: 0, or a failure code.
 unsafe fn int32 wide(Counting c, ref Tally t) {
@@ -113,12 +113,12 @@ unsafe fn int32 recovered(Counting c, ref Tally t) {
     {
         Map<K, int32, DefaultHasher, Counting> m = Map.withAllocator(allocator: c);
         int32 i = 0;
-        while (i < 5) { if (put(m: ref m, id: i) != 0) { return 50; } i = i + 1; }   // 8 slots hold 5
+        while (i < 5) { if (put(m: addr(of: m), id: i) != 0) { return 50; } i = i + 1; }   // 8 slots hold 5
         faultHash = 0;
-        if (put(m: ref m, id: 5) != 1) { return 51; }   // the 6th grows, and hashing key 0 faults
+        if (put(m: addr(of: m), id: 5) != 1) { return 51; }   // the 6th grows, and hashing key 0 faults
         faultHash = -1;
         if (t.blocks != 2 || m.length() != 5) { return 52; }
-        if (put(m: ref m, id: 5) != 0) { return 53; }   // grows again: the recorded block goes back first
+        if (put(m: addr(of: m), id: 5) != 0) { return 53; }   // grows again: the recorded block goes back first
         if (t.blocks != 1 || m.length() != 6) { return 54; }
         i = 0;
         while (i < 6) {
@@ -128,7 +128,7 @@ unsafe fn int32 recovered(Counting c, ref Tally t) {
         faultHash = 1;
         i = 6;
         int32 faults = 0;
-        while (i < 20) { if (put(m: ref m, id: i) != 0) { faults = faults + 1; } i = i + 1; }   // every growth faults
+        while (i < 20) { if (put(m: addr(of: m), id: i) != 0) { faults = faults + 1; } i = i + 1; }   // every growth faults
         faultHash = -1;
         if (faults == 0 || t.blocks != 2) { return 57; }
     }

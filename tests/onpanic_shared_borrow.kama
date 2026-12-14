@@ -2,7 +2,8 @@
 // entered, and with them every access they began: the region puts this thread's record of open accesses back as it
 // found it, so the abandoned window is gone. Through 0.9.707 such a region was refused, because the borrow was a count
 // in the value's block that the longjmp would have left raised; were the record not put back, `bump` below would trap
-// on the dead window (or read a dead frame).
+// on the dead window (or read a dead frame). The host comes in behind the pointer the region receives (D11: a `Shared`
+// it holds is shared with its caller), and the window is one frame down.
 import { std::memory::Shared };
 type resource Core {
     InlineArray<int32>#(4) xs;
@@ -13,14 +14,16 @@ type resource Core {
 type resource Host {
     Shared<Core> s;
     public ctor make() { Shared<Core> c = new Core.make(); this.s = give c; }
-    @noheap @onPanic(recover: -1)
-    public fn int32 region(isize i) { borrow this.s.all() as x { return x[i]; } }   // i = 9: a bounds miss
+    public fn int32 peek(isize i) { borrow this.s.all() as x { return x[i]; } }   // i = 9: a bounds miss
     public fn void bump() { this.s.bump(); }
 }
-fn uint8 main() {
+@onPanic(recover: -1)
+unsafe fn int32 region(UnsafePtr<Host> h, isize i) { return h[0].peek(i: i); }
+unsafe fn uint8 run() {
     Host h = Host.make();
-    int32 ok = h.region(i: 1);          // 7
-    int32 bad = h.region(i: 9);         // -1, recovered inside the window
+    int32 ok = region(h: addr(of: h), i: 1);          // 7
+    int32 bad = region(h: addr(of: h), i: 9);         // -1, recovered inside the window
     h.bump();                           // the window's access is gone: no trap
-    return cast<uint8>(ok - bad + h.region(i: 0) + 26);   // 7 + 1 + 8 + 26 = 42
+    return cast<uint8>(ok - bad + region(h: addr(of: h), i: 0) + 26);   // 7 + 1 + 8 + 26 = 42
 }
+fn uint8 main() { return run(); }

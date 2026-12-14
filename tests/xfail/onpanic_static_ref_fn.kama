@@ -1,0 +1,8 @@
+// A write through a `fn ref` that hands out a module static's place is a write to that static (KR-502 D11): through
+// 0.9.1145 the record rooted it at the call, and a region left `g` half-written (`1 0`).
+type value Counters { public int32 a; public int32 b; public ctor make() { this.a = 0; this.b = 0; } }
+static Counters g = Counters.make();
+fn ref Counters counters() { return g; }
+@onPanic
+fn void region(int32 d) { counters().a = 1; int32 x = 10 / d; counters().b = 1; }   // ERROR: writes `g`
+fn uint8 main() { region(d: 0); return cast<uint8>(g.a * 10 + g.b); }

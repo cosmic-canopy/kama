@@ -1,0 +1,61 @@
+// What a region may take in (KR-502 D11e, D11f), each recovered with the caller's state whole: a `const ref` value that
+// holds no writable handle; a `Shared` over a deeply `immutable` object, which nothing can write; a `Shared` the region
+// makes itself, which nobody outside holds; a contract value whose contract requires `Sendable` of every implementor; a
+// `ref` to an `Atomic`, whole at every instant (D11a); a `const fn` region, which reads its receiver, and a `give fn`
+// one, which owns it. A destructor the region reaches may write a module `static`: it runs with recovery off (D10), so
+// no recovery stops it part-way.
+import { std::concurrent::Atomic, std::memory::Shared };
+static int32 dropped = 0;
+type immutable value Config { int32 limit; public ctor make(int32 limit) { this.limit = limit; } public const fn int32 cap() { return this.limit; } }
+type value Pt { public int32 x; public int32 y; public ctor make(int32 x, int32 y) { this.x = x; this.y = y; } }
+type value Node { public int32 v; public ctor make(int32 v) { this.v = v; } public fn void set(int32 v) { this.v = v; } }
+type contract Gauge for value implements Sendable { const fn int32 read(); }
+type value Fixed implements Gauge, Sendable { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 read() { return this.v; } }
+type resource Ticket { int32 id; public ctor make(int32 id) { this.id = id; } ~Ticket() { dropped = dropped + 1; } }
+type value Meter {
+    int32 peak;
+    public ctor make(int32 peak) { this.peak = peak; }
+    @onPanic(recover: -1)
+    public const fn int32 ratio(int32 d) { return this.peak / d; }
+}
+type resource Tank {
+    int32 level;
+    public ctor make(int32 level) { this.level = level; }
+    @onPanic(recover: Optional::None)
+    public give fn Optional<Tank> halved(int32 d) { this.level = this.level / d; return Optional::Some(value: give this); }
+    public const fn int32 levelOf() { return this.level; }
+}
+
+@onPanic(recover: -1)
+fn int32 dist(const ref Pt p, int32 d) { return (p.x + p.y) / d; }
+@onPanic(recover: -1)
+fn int32 capped(Shared<Config> c, int32 d) { return c.cap() / d; }
+@onPanic(recover: -1)
+fn int32 build(int32 d) { Ticket t = Ticket.make(id: 1); Shared<Node> n = new Node.make(v: 1); n.set(v: 10 / d); return n.v; }
+@onPanic(recover: -1)
+fn int32 sample(const ref Gauge g, int32 d) { return g.read() / d; }
+@onPanic(recover: -1)
+fn int32 count(ref Atomic<int32> a, int32 d) { a.fetchAdd(delta: 1i32); return 10 / d; }
+
+fn uint8 main() {
+    Pt p = Pt.make(x: 3, y: 5);
+    if (dist(p: p, d: 2) != 4 || dist(p: p, d: 0) != -1) { return 1; }
+    Shared<Config> c = new Config.make(limit: 9);
+    if (capped(c: c, d: 3) != 3 || capped(c: c, d: 0) != -1) { return 2; }
+    if (build(d: 2) != 5 || build(d: 0) != -1 || dropped != 2) { return 3; }   // the ticket dropped on both paths
+    Fixed f = Fixed.make(v: 8);
+    Gauge g = f;
+    if (sample(g: g, d: 4) != 2 || sample(g: g, d: 0) != -1) { return 4; }
+    Atomic<int32> a = Atomic.make(value: 0i32);
+    if (count(a: ref a, d: 5) != 2 || count(a: ref a, d: 0) != -1 || a.load() != 2) { return 5; }
+    Meter m = Meter.make(peak: 12);
+    if (m.ratio(d: 4) != 3 || m.ratio(d: 0) != -1) { return 6; }
+    Tank t = Tank.make(level: 12);
+    Optional<Tank> h = give t.halved(d: 2);
+    int32 hp = match (h) { case Some(value: v): v.levelOf(); case None: -1; };
+    if (hp != 6) { return 7; }
+    Tank t2 = Tank.make(level: 12);
+    Optional<Tank> z = give t2.halved(d: 0);
+    if (!z.isNone()) { return 8; }
+    return 42;
+}

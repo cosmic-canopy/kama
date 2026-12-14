@@ -1,0 +1,29 @@
+// A name a `borrow` binds to a module static's element or field writes the static (KR-502 D11): through 0.9.1145 a write
+// through the window was taken for a local's, and a region that set one field and faulted before the other recovered
+// with the static half-written. Assignment, a mutating method, a `ref` argument and a nested window are each a write.
+type value P {
+    public int32 a; public int32 b;
+    public ctor make() { this.a = 0; this.b = 0; }
+    public fn void set(int32 d) { this.a = 1; this.b = 10 / d; }
+}
+static InlineArray<P>#(2) ps = [P.make(), P.make()];
+static P one = P.make();
+fn void bump(ref int32 x) { x = x + 1; }
+@onPanic(recover: -1)
+fn int32 viaMethod(int32 d) {
+    borrow ps[0] as x { x.set(d: d); }   // ERROR
+    return 0;
+}
+@onPanic(recover: -1)
+fn int32 viaAssign(int32 d) {
+    borrow one.a as x { x = 1; }   // ERROR
+    return 10 / d;
+}
+@onPanic(recover: -1)
+fn int32 viaRefArg(int32 d) {
+    borrow ps[1] as x {
+        borrow x.b as y { bump(x: ref y); }   // ERROR
+    }
+    return 10 / d;
+}
+fn uint8 main() { return 0; }

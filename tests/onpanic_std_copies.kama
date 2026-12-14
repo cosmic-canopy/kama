@@ -1,0 +1,114 @@
+// KR-496's std half: each copy constructor (and `addAll`), with an element `copy` or `default` that panics part-way,
+// recovered in a region. Every copy made before the fault drops, and every block goes back to the Arena, whose reset
+// traps on any block still counted live. Through 0.9.1139 the copies past a container's length, and a block held only
+// by the `this` being built, were counted by nobody when the fault struck (KR-502 step 1). A region writes no `static`
+// (D11), so the counts sit behind a `static UnsafePtr`, the vouched way out.
+import { std::collections::Arena, std::collections::BumpAllocator, std::collections::DynamicArray,
+         std::collections::FixedArray, std::collections::Map, std::collections::OrderedMap, std::collections::Deque,
+         std::collections::PriorityQueue, std::collections::PopOrder, std::collections::InlineDynamicArray,
+         std::collections::SortedMap };
+static UnsafePtr<int32> n = null;   // n[0] made, n[1] dropped, n[2] copies so far, n[3] the copy that faults
+type resource E implements Copyable<This>(bare: give), Comparable<This> {
+    int32 id;
+    public unsafe ctor make(int32 id) { this.id = id; n[0] = n[0] + 1; }
+    public unsafe default ctor blank() {
+        n[2] = n[2] + 1;
+        if (n[2] == n[3]) { panic(msg: "default faults"); }
+        this.id = 0; n[0] = n[0] + 1;
+    }
+    public unsafe ctor copy(ref E source) {
+        n[2] = n[2] + 1;
+        if (n[2] == n[3]) { panic(msg: "copy faults"); }
+        E r = E.make(id: source.id); return give r;
+    }
+    public const fn Ordering compareTo(const ref E other) {
+        if (this.id < other.id) { return Ordering::Less; }
+        if (this.id > other.id) { return Ordering::Greater; }
+        return Ordering::Equal;
+    }
+    unsafe ~E() { n[1] = n[1] + 1; }
+}
+type value K implements Hashable, Equatable<This> {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn uint64 hash() { return cast<uint64>(this.id); }
+    public const fn bool equals(const ref K other) { return this.id == other.id; }
+}
+@onPanic(recover: 1)
+unsafe fn int32 dupArray(UnsafePtr<DynamicArray<E, A: BumpAllocator>> xs) { DynamicArray<E, A: BumpAllocator> c = copy xs[0]; return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 addAll(UnsafePtr<DynamicArray<E, A: BumpAllocator>> xs, UnsafePtr<DynamicArray<E, A: BumpAllocator>> from) { xs[0].addAll(items: from[0].view()); return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 dupFixed(UnsafePtr<FixedArray<E, A: BumpAllocator>> xs) { FixedArray<E, A: BumpAllocator> c = copy xs[0]; return 0; }
+@onPanic(recover: 1)
+fn int32 filled(BumpAllocator b, const ref E e) { FixedArray<E, A: BumpAllocator> c = FixedArray.filledWithAllocator(allocator: b, size: 5, value: e); return 0; }
+@onPanic(recover: 1)
+fn int32 defaults(BumpAllocator b) { FixedArray<E, A: BumpAllocator> c = FixedArray.withAllocator(allocator: b, size: 5); return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 dupMap(UnsafePtr<Map<K, E, A: BumpAllocator>> m) { Map<K, E, A: BumpAllocator> c = copy m[0]; return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 dupOrdered(UnsafePtr<OrderedMap<K, E, A: BumpAllocator>> m) { OrderedMap<K, E, A: BumpAllocator> c = copy m[0]; return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 dupDeque(UnsafePtr<Deque<E, A: BumpAllocator>> d) { Deque<E, A: BumpAllocator> c = copy d[0]; return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 dupInline(UnsafePtr<InlineDynamicArray<E>#(8)> xs) { InlineDynamicArray<E>#(8) c = copy xs[0]; return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 dupSorted(UnsafePtr<SortedMap<int32, E, A: BumpAllocator>> m) { SortedMap<int32, E, A: BumpAllocator> c = copy m[0]; return 0; }
+@onPanic(recover: 1)
+unsafe fn int32 dupQueue(UnsafePtr<PriorityQueue<E, A: BumpAllocator>> q) { PriorityQueue<E, A: BumpAllocator> c = copy q[0]; return 0; }
+
+unsafe fn void arm(int32 at) { n[2] = 0; n[3] = at; }
+unsafe fn int32 expect(int32 code, int32 got, int32 live) {
+    arm(at: -1);
+    if (got != 1) { return code; }
+    if (n[0] != n[1] + live) { return code + 1; }
+    return 0;
+}
+unsafe fn int32 run(ref Arena zone) {
+    BumpAllocator bump = zone.handle();
+    DynamicArray<E, A: BumpAllocator> xs = DynamicArray.withAllocator(allocator: bump);
+    int32 i = 0;
+    while (i < 5) { xs.add(item: E.make(id: i)); i = i + 1; }
+    int32 live = 5;
+    arm(at: 3); int32 r = expect(code: 10, got: dupArray(xs: addr(of: xs)), live: live); if (r != 0) { return r; }
+    DynamicArray<E, A: BumpAllocator> ys = DynamicArray.withAllocator(allocator: bump);
+    arm(at: 4); r = expect(code: 12, got: addAll(xs: addr(of: ys), from: addr(of: xs)), live: live); if (r != 0) { return r; }
+    FixedArray<E, A: BumpAllocator> fa = FixedArray.filledWithAllocator(allocator: bump, size: 4, value: E.make(id: 7));
+    live = live + 4;
+    arm(at: 3); r = expect(code: 14, got: dupFixed(xs: addr(of: fa)), live: live); if (r != 0) { return r; }
+    E proto = E.make(id: 9); live = live + 1;
+    arm(at: 4); r = expect(code: 16, got: filled(b: bump, e: proto), live: live); if (r != 0) { return r; }
+    arm(at: 2); r = expect(code: 18, got: defaults(b: bump), live: live); if (r != 0) { return r; }
+    Map<K, E, A: BumpAllocator> m = Map.withAllocator(allocator: bump);
+    i = 0; while (i < 6) { m.put(key: K.make(id: i), value: E.make(id: i)); i = i + 1; } live = live + 6;
+    arm(at: 4); r = expect(code: 20, got: dupMap(m: addr(of: m)), live: live); if (r != 0) { return r; }
+    OrderedMap<K, E, A: BumpAllocator> om = OrderedMap.withAllocator(allocator: bump);
+    i = 0; while (i < 6) { om.put(key: K.make(id: i), value: E.make(id: i)); i = i + 1; } live = live + 6;
+    arm(at: 4); r = expect(code: 22, got: dupOrdered(m: addr(of: om)), live: live); if (r != 0) { return r; }
+    Deque<E, A: BumpAllocator> dq = Deque.withAllocator(allocator: bump);
+    dq.reserve(n: 6);
+    i = 0; while (i < 4) { dq.pushBack(item: E.make(id: i)); i = i + 1; }
+    i = 0; while (i < 3) { dq.pushFront(item: E.make(id: 10 + i)); i = i + 1; } live = live + 7;   // wraps: two runs
+    arm(at: 6); r = expect(code: 24, got: dupDeque(d: addr(of: dq)), live: live); if (r != 0) { return r; }
+    PriorityQueue<E, A: BumpAllocator> pq = PriorityQueue.withAllocator(order: PopOrder::SmallestFirst, allocator: bump);
+    i = 0; while (i < 5) { pq.push(item: E.make(id: i)); i = i + 1; } live = live + 5;
+    arm(at: 3); r = expect(code: 26, got: dupQueue(q: addr(of: pq)), live: live); if (r != 0) { return r; }
+    InlineDynamicArray<E>#(8) ia = InlineDynamicArray.empty();
+    i = 0; while (i < 5) { _ = ia.add(item: E.make(id: i)); i = i + 1; } live = live + 5;
+    arm(at: 4); r = expect(code: 28, got: dupInline(xs: addr(of: ia)), live: live); if (r != 0) { return r; }
+    SortedMap<int32, E, A: BumpAllocator> sm = SortedMap.withAllocator(allocator: bump);
+    i = 0; while (i < 6) { sm.put(key: i, value: E.make(id: i)); i = i + 1; } live = live + 6;
+    arm(at: 4); r = expect(code: 30, got: dupSorted(m: addr(of: sm)), live: live); if (r != 0) { return r; }
+    return 0;
+}
+unsafe fn uint8 all() {
+    InlineArray<int32>#(4) cells = [0; 4];
+    n = addr(of: cells[0]);
+    cells[3] = -1;
+    Arena zone = Arena.make(capacity: 1 << 16);
+    int32 r = run(zone: ref zone);
+    zone.reset();   // traps if a recovered copy left a block counted live
+    if (r != 0) { return cast<uint8>(r); }
+    return cells[0] == cells[1] ? 42 : cast<uint8>(100 + cells[0] - cells[1]);
+}
+fn uint8 main() { return all(); }

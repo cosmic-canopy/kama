@@ -1,0 +1,142 @@
+// What the runtime's C and the stdlib draw and then panic over is handed back before the panic, which a region may
+// recover (KR-502): every allocation is failed in turn, and each recovered panic must leave no block behind and free none
+// twice. Through 0.9.1145 a channel's header was left to nobody when its ring could not be drawn, or was too large to
+// ask for (the capacity was checked after the header was drawn); normalizing text kept its buffer, and a poller's event
+// list its first array, when the next could not be had; and `Shared.from(owned:)` released the object before drawing its
+// new block, so no room left it to nobody — through the stdlib's `Shared<T>` and the compiler's box over a contract alike.
+//
+// Exit 42, or the number of the check that failed.
+import {
+    core::println,
+    std::concurrent::Atomic,
+    std::concurrent::Channel,
+    std::concurrent::Sender,
+    std::concurrent::Receiver,
+    std::collections::DynamicArray,
+    std::memory::Shared,
+    std::net::Events,
+    std::unicode::normalize,
+    std::unicode::NormalizationForm,
+};
+
+// A counting pool that refuses the allocation numbered `failAt` (0: none). It hands out 2 KiB slots and takes them back,
+// so a sweep holds only one call's blocks at a time; a slot given back twice is counted and not taken.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(524288) storage;   // 2048 slots of 2 KiB: the san leg heads each block with its layout
+    InlineArray<uint8>#(2048) used;
+    Atomic<isize> live;
+    Atomic<isize> twice;
+    Atomic<isize> failAt;
+    Atomic<isize> count;
+    public fn isize liveCount() { return this.live.load(); }
+    public fn isize doubleFrees() { return this.twice.load(); }
+    public fn void arm(isize at) { this.failAt.store(value: at); this.count.store(value: 0); }
+    public fn bool reached() { return this.failAt.load() != 0 && this.count.load() >= this.failAt.load(); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        isize n = this.count.fetchAdd(delta: 1) + 1;
+        if (n == this.failAt.load() || bytes > 2048) { return Optional::None; }
+        for (isize s = 0; s < 2048; s++) {
+            if (this.used[s] == 0) {
+                this.used[s] = 1;
+                this.live.fetchAdd(delta: 1);
+                UnsafePtr<uint64> p = addr(of: this.storage[0]);
+                return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 2048));
+            }
+        }
+        return Optional::None;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        if (cast<usize>(pointer) == 0) { return; }
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 2048);
+        if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
+        this.used[s] = 0;
+        this.live.fetchSub(delta: 1);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+
+type resource Mesh {
+    DynamicArray<int32> verts;
+    public ctor make() { this.verts = DynamicArray.empty(); this.verts.add(item: 10); this.verts.add(item: 5); }
+    public fn int32 sum() { int32 t = 0; foreach (int32 v in this.verts) { t = t + v; } return t; }
+}
+type contract Area for resource { fn int32 area(); }
+type resource Sq implements Area {
+    DynamicArray<int32> sides;
+    public ctor make(int32 s) { this.sides = DynamicArray.empty(); this.sides.add(item: s); }
+    public fn int32 area() { return this.sides[0] * this.sides[0]; }
+}
+
+@onPanic(recover: -1)
+unsafe fn int32 channel() {
+    Channel<int64> ch = Channel.bounded(capacity: 4);
+    Sender<int64> tx = ch.sender();
+    Receiver<int64> rx = ch.receiver();
+    _ = tx.send(item: 5i64);
+    return match (rx.recv()) { case Some(value: v): cast<int32>(v); case None: 0; };
+}
+@onPanic(recover: -1)
+fn int32 hugeChannel() { Channel<int64> ch = Channel.bounded(capacity: 2305843009213693952); return 0; }
+@onPanic(recover: -1)
+unsafe fn int32 normalized() {
+    string one = "e\u{301}a\u{300}o\u{302}u\u{308}, then \u{e9}t\u{e9} and \u{fb01}; ";
+    string s = "${one}${one}${one}${one}";   // past the 64 code points the buffer starts with, so it grows
+    string d = normalize(s: s, form: NormalizationForm::Nfkd);
+    return cast<int32>(d.length());
+}
+@onPanic(recover: -1)
+unsafe fn int32 events() { Events e = Events.withCapacity(capacity: 8); return cast<int32>(e.length()) + 1; }
+@onPanic(recover: -1)
+unsafe fn int32 sharedFrom() { Owned<Mesh> m = new Mesh.make(); Shared<Mesh> s = Shared.from(owned: give m); return s.sum(); }
+@onPanic(recover: -1)
+unsafe fn int32 sharedFromContract() { Owned<Area> o = new Sq.make(s: 3); Shared<Area> s = Shared.from(owned: give o); return s.area(); }
+
+unsafe fn int32 run(int32 c) {
+    if (c == 1) { return channel(); }
+    if (c == 2) { return normalized(); }
+    if (c == 3) { return events(); }
+    if (c == 4) { return sharedFrom(); }
+    return sharedFromContract();
+}
+
+// Fails the 1st allocation of case `c`, then the 2nd, … until a call makes fewer than that: that one ran whole, and gave
+// `want`. A failed one gives -1 (the panic, recovered) or -2 (the allocation reported as the read's error).
+unsafe fn bool sweep(int32 c, int32 want) {
+    isize start = global::<Pool>().liveCount();
+    for (isize at = 1; at <= 2000; at++) {
+        global::<Pool>().arm(at: at);
+        int32 v = run(c: c);
+        bool failed = global::<Pool>().reached();
+        global::<Pool>().arm(at: 0);
+        isize now = global::<Pool>().liveCount();
+        isize twice = global::<Pool>().doubleFrees();
+        if (now != start || twice != 0) { println(s: "case ${c}, allocation ${at}: ${start} -> ${now} blocks, ${twice} freed twice"); return false; }
+        if (!failed) {
+            if (v != want) { println(s: "case ${c} ran whole and gave ${v}, not ${want}"); }
+            return v == want;
+        }
+        if (v != -1 && v != -2) { println(s: "case ${c}, allocation ${at}: gave ${v}"); return false; }
+    }
+    return false;
+}
+
+unsafe fn uint8 checks() {
+    isize start = global::<Pool>().liveCount();
+    if (hugeChannel() != -1 || global::<Pool>().liveCount() != start) { return 1; }   // refused before anything is drawn
+    if (!sweep(c: 1, want: 5)) { return 2; }
+    if (!sweep(c: 2, want: normalized())) { return 3; }
+    if (normalized() <= 0) { return 4; }
+    if (!sweep(c: 3, want: 1)) { return 5; }
+    if (!sweep(c: 4, want: 15)) { return 6; }
+    if (!sweep(c: 5, want: 9)) { return 7; }
+    return 42;
+}
+fn uint8 main() { return checks(); }

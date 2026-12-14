@@ -1,0 +1,83 @@
+// A `new`'s block is drawn before its object is built in it, and nobody owns it until the box adopts the object: a fault
+// in a constructor argument or in the constructor itself is recovered with the block freed (KR-502), as C++ frees the
+// storage of a `new` whose constructor throws. Through 0.9.1145 each such recovery leaked one block, and a `try new` into a
+// contract box still did after the rest were held: its block, from the pool, a `copy` or an arena (whose `reset` then
+// refused a block still live). The pool counts the blocks it has handed out and not had back.
+import { core::println, std::concurrent::Atomic, std::collections::Arena, std::collections::BumpAllocator };
+// A counting pool: `liveBlocks()` is the number of blocks handed out and not yet returned.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(65536) storage;
+    Atomic<usize> bumped;
+    Atomic<isize> live;
+    public fn isize liveCount() { return this.live.load(); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        usize slot = this.bumped.fetchAdd(delta: 1);
+        if (slot >= 512 || bytes > 1024) { return Optional::None; }
+        this.live.fetchAdd(delta: 1);
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + slot * 1024));
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) { this.live.fetchSub(delta: 1); }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+fn isize liveBlocks() { return global::<Pool>().liveCount(); }
+type resource P { int32 x; public ctor make(int32 x) { this.x = 10 / x; } public const fn int32 get() { return this.x; } }
+type contract Shape for resource { const fn int32 area(); }
+type resource Sq implements Shape { int32 s; public ctor make(int32 s, int32 d) { this.s = s / d; } public const fn int32 area() { return this.s * this.s; } }
+fn int32 bad(int32 d) { return 10 / d; }
+@onPanic(recover: -1)
+fn int32 ctorFaults(int32 d) { Owned<P> p = new P.make(x: d); return p.get(); }
+@onPanic(recover: -1)
+fn int32 argFaults(int32 d) { Owned<P> p = new P.make(x: bad(d: d)); return p.get(); }
+@onPanic(recover: -1)
+fn int32 sharedFaults(int32 d) { Shared<P> p = new P.make(x: d); return p.get(); }
+@onPanic(recover: -1)
+fn int32 tryNewFaults(int32 d) { Optional<Owned<P>> p = try new P.make(x: d); return p.isNone() ? 1 : 0; }
+@onPanic(recover: -1)
+fn int32 contractFaults(int32 d) { Owned<Shape> o = new Sq.make(s: 4, d: d); return o.area(); }
+@onPanic(recover: -1)
+fn int32 inArgument(int32 d) { return take(p: new P.make(x: d)); }
+fn int32 take(Owned<P> p) { return p.get(); }
+type resource U implements Shape, Copyable<This>(bare: give) {
+    int32 k;
+    public ctor make(int32 d) { this.k = 10 / d; }
+    public ctor copy(ref U source) { this.k = 10 / (source.k - 10); }   // faults copying a `k` of 10
+    public const fn int32 area() { return this.k; }
+}
+@onPanic(recover: -1)
+fn int32 tryOwnedContract(int32 d) { Optional<Owned<Shape>> g = try new U.make(d: d); return g.isNone() ? -3 : 0; }
+@onPanic(recover: -1)
+fn int32 trySharedContract(int32 d) { Optional<Shared<Shape>> g = try new U.make(d: d); return g.isNone() ? -3 : 0; }
+@onPanic(recover: -1)
+fn int32 tryCopyContract(int32 d) { U u = U.make(d: d); Optional<Owned<Shape>> g = try new copy u; return g.isNone() ? -3 : 0; }
+@onPanic(recover: -1)
+fn int32 tryArenaContract(BumpAllocator a, int32 d) {
+    Optional<Owned<Shape, BumpAllocator>> g = try new(allocator: a) U.make(d: d);
+    return g.isNone() ? -3 : 0;
+}
+// An arena's record is drawn once and never freed, so its case runs after the count; `reset` is its check.
+fn bool arenaCases() {
+    Arena ar = Arena.make(capacity: 512);
+    if (tryArenaContract(a: ar.handle(), d: 0) != -1 || tryArenaContract(a: ar.handle(), d: 1) != 0) { return false; }
+    ar.reset();   // panics when a block drawn from it is still live
+    return true;
+}
+fn uint8 main() {
+    isize start = liveBlocks();
+    if (ctorFaults(d: 0) != -1 || argFaults(d: 0) != -1 || sharedFaults(d: 0) != -1) { return 1; }
+    if (tryNewFaults(d: 0) != -1 || contractFaults(d: 0) != -1 || inArgument(d: 0) != -1) { return 2; }
+    if (ctorFaults(d: 5) != 2 || contractFaults(d: 2) != 4 || inArgument(d: 2) != 5) { return 3; }
+    if (tryOwnedContract(d: 0) != -1 || trySharedContract(d: 0) != -1 || tryCopyContract(d: 1) != -1) { return 5; }
+    if (tryOwnedContract(d: 1) != 0 || trySharedContract(d: 2) != 0) { return 6; }
+    isize end = liveBlocks();
+    if (end != start) { println(s: "live blocks: ${start} -> ${end}"); return 4; }
+    if (!arenaCases()) { return 7; }
+    return 42;
+}

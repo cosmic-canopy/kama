@@ -1,0 +1,69 @@
+// What a constructor's prologue builds before its body runs (a field's elected `default`, a field's initializer) and
+// what a derived reader builds before it reads (a `@field(default)` value) is an owner from the line that builds it
+// (KR-502). Through 0.9.1145 every entry was set after the whole fill, so a fault in a later field's default left the
+// ones built before it to nobody. Each region below faults the Nth construction for every N; `made` and `dropped` must
+// agree after every recovery.
+//
+// Exit 42, or the number of the case that failed.
+import { core::println, std::serialization::text::json::deserializeJsonBuffer };
+static UnsafePtr<int32> n = null;   // n[0] made, n[1] dropped, n[2] constructions so far, n[3] the one that faults
+@generate(Deserializable)
+type resource D {
+    @field int32 id;
+    public unsafe default ctor blank() { n[2] = n[2] + 1; if (n[2] == n[3]) { panic(msg: "faults"); } this.id = 0; n[0] = n[0] + 1; }
+    public unsafe ctor make(int32 id) { n[2] = n[2] + 1; if (n[2] == n[3]) { panic(msg: "faults"); } this.id = id; n[0] = n[0] + 1; }
+    public const fn int32 get() { return this.id; }
+    unsafe ~D() { n[1] = n[1] + 1; }
+}
+type resource Defaulted {   // each field elects its type's `default`, which the prologue fills
+    D a; D b; D c;
+    public unsafe ctor make() { this.a = D.make(id: 1); this.b = D.make(id: 2); this.c = D.make(id: 3); }
+    public const fn int32 get() { return this.a.get() + this.b.get() + this.c.get(); }
+}
+type resource Initialized {   // each field states its own value
+    D a = D.make(id: 1);
+    D b = D.make(id: 2);
+    D c = D.make(id: 3);
+    int32 k;
+    public ctor make(int32 k) { this.k = k; }
+    public const fn int32 get() { return this.a.get() + this.b.get() + this.c.get() + this.k; }
+}
+@generate(Deserializable)
+type resource Read {   // the data leaves both out, so the reader keeps the declared values
+    @field int32 a;
+    @field(default) D b = D.make(id: 7);
+    @field(default) D c = D.make(id: 8);
+    public const fn int32 get() { return this.a + this.b.get() + this.c.get(); }
+}
+@onPanic(recover: -1)
+unsafe fn int32 defaulted() { Defaulted r = Defaulted.make(); return r.get(); }
+@onPanic(recover: -1)
+fn int32 initialized() { Initialized r = Initialized.make(k: 4); return r.get(); }
+@onPanic(recover: -1)
+fn int32 read() {
+    return match (deserializeJsonBuffer::<Read>(src: "{\"a\": 1}", strict: true)) { case Ok(value: r): r.get(); case Err(error: e): -2; };
+}
+// Faults every construction in turn; the first run that reaches none ends the sweep.
+unsafe fn bool sweep(int32 which, int32 want) {
+    InlineArray<int32>#(4) c = [0; 4];
+    n = addr(of: c[0]);
+    for (int32 k = 1; k <= 12; k++) {
+        c[0] = 0; c[1] = 0; c[2] = 0; c[3] = k;
+        int32 v = 0;
+        if (which == 1) { v = defaulted(); }
+        if (which == 2) { v = initialized(); }
+        if (which == 3) { v = read(); }
+        int32 made = c[0]; int32 dropped = c[1];
+        if (made != dropped) { println(s: "case ${which}, fault ${k}: made ${made}, dropped ${dropped}"); return false; }
+        if (c[2] < k) { return v == want; }   // nothing faulted: the region ran to its end
+        if (v != -1) { return false; }
+    }
+    return false;
+}
+unsafe fn uint8 run() {
+    if (!sweep(which: 1, want: 6)) { return 1; }
+    if (!sweep(which: 2, want: 10)) { return 2; }
+    if (!sweep(which: 3, want: 16)) { return 3; }
+    return 42;
+}
+fn uint8 main() { return run(); }

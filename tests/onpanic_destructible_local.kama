@@ -1,0 +1,22 @@
+// A region may own a local with a destructor: a recovered panic runs it (KR-502), as every frame the recovery leaves keeps
+// a record of what it owns. Through 0.9.1145 this region was refused, because the longjmp from the fault to the
+// prologue skipped every destructor between them. The counts sit behind the pointer the region receives (D11).
+type resource Token {
+    int32 id; UnsafePtr<int32> n;                 // n[0] made, n[1] dropped
+    public unsafe ctor make(int32 id, UnsafePtr<int32> n) { this.id = id; this.n = n; n[0] = n[0] + 1; }
+    public const fn int32 get() { return this.id; }
+    unsafe ~Token() { this.n[1] = this.n[1] + 1; }
+}
+@onPanic(recover: 0)
+unsafe fn int32 region(UnsafePtr<int32> n, isize i) {
+    Token t = Token.make(id: 1, n: n);
+    InlineArray<int32>#(2) a = [5; 2];
+    return t.get() + a[i];                        // i = 9: a bounds miss, recovered as 0, and `t` dropped
+}
+unsafe fn uint8 run() {
+    InlineArray<int32>#(2) n = [0; 2];
+    if (region(n: addr(of: n[0]), i: 0) != 6) { return 1; }
+    if (region(n: addr(of: n[0]), i: 9) != 0) { return 2; }
+    return n[0] == 2 && n[1] == 2 ? 42 : cast<uint8>(10 + n[1]);
+}
+fn uint8 main() { return run(); }

@@ -1,0 +1,193 @@
+// A recovered panic inside a derived reader drops what the reader holds and nothing else: never a value it has not built
+// yet (KR-502). Through 0.9.1145 the frame of a reader dropped the field whose read faulted, which held nothing (its
+// read had not stored it), and an enum's payload the same way; a value read for an `Owned` field leaked when its box
+// could not be drawn; and a fault in a `@field(default)` value left the ones built before it to nobody. A destructor
+// run over a value never built is a `close` on descriptor 0, a count decremented for nothing: every `D` built has a
+// nonzero `tag`, and `D`'s destructor counts the ones that do not.
+//
+// Every allocation of a read and of a merge is failed in turn, over JSON and the numbered binary format, and every
+// `D` constructor in turn; a run must leave no block, free none twice and drop nothing unbuilt.
+//
+// Exit 42, or the number of the sweep that failed.
+import {
+    core::println,
+    std::concurrent::Atomic,
+    std::collections::DynamicArray,
+    std::serialization::text::json::serializeJsonBuffer,
+    std::serialization::text::json::deserializeJsonBuffer,
+    std::serialization::text::json::mergeJsonBuffer,
+    std::serialization::binary::kbin::serializeKbinNumberedBuffer,
+    std::serialization::binary::kbin::deserializeKbinNumberedBuffer,
+    std::serialization::binary::kbin::mergeKbinNumberedBuffer,
+};
+
+// A counting pool that refuses the allocation numbered `failAt` (0: none). It hands out 2 KiB slots and takes them back,
+// so a sweep holds only one call's blocks at a time; a slot given back twice is counted and not taken.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(524288) storage;   // 2048 slots of 2 KiB: the san leg heads each block with its layout
+    InlineArray<uint8>#(2048) used;
+    Atomic<isize> live;
+    Atomic<isize> twice;
+    Atomic<isize> failAt;
+    Atomic<isize> count;
+    public fn isize liveCount() { return this.live.load(); }
+    public fn isize doubleFrees() { return this.twice.load(); }
+    public fn void arm(isize at) { this.failAt.store(value: at); this.count.store(value: 0); }
+    public fn bool reached() { return this.failAt.load() != 0 && this.count.load() >= this.failAt.load(); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        isize n = this.count.fetchAdd(delta: 1) + 1;
+        if (n == this.failAt.load() || bytes > 2048) { return Optional::None; }
+        for (isize s = 0; s < 2048; s++) {
+            if (this.used[s] == 0) {
+                this.used[s] = 1;
+                this.live.fetchAdd(delta: 1);
+                UnsafePtr<uint64> p = addr(of: this.storage[0]);
+                return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 2048));
+            }
+        }
+        return Optional::None;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        if (cast<usize>(pointer) == 0) { return; }
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 2048);
+        if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
+        this.used[s] = 0;
+        this.live.fetchSub(delta: 1);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+
+static UnsafePtr<int32> cn = null;   // cn[0] constructions so far, cn[1] the one that faults, cn[2] drops of a `D` never built
+@generate(Serializable, Deserializable)
+type resource D {
+    @field int32 tag;
+    @field string s;
+    public unsafe ctor make(int32 tag) {
+        cn[0] = cn[0] + 1;
+        if (cn[0] == cn[1]) { panic(msg: "a constructor faults"); }
+        this.tag = tag; this.s = "a value's text, long enough to allocate ${tag}";
+    }
+    public const fn int32 get() { return this.tag; }
+    unsafe ~D() { if (this.tag == 0) { cn[2] = cn[2] + 1; } }
+}
+@generate(Serializable, Deserializable)
+type enum E { One, Two(D x, D y) }
+@generate(Serializable, Deserializable)
+type virtual(maxDepth: 2) resource Shape {
+    @field D d1;
+    public ctor make(int32 t) { this.d1 = D.make(tag: t); }
+    public fn int32 area() { return this.extra(); }
+    protected virtual fn int32 extra() { return this.d1.get(); }
+}
+type virtual(maxDepth: 1) resource Round extends Shape {
+    @field D d2;
+    public ctor make(int32 t) { this.base = Shape.make(t: t); this.d2 = D.make(tag: t + 1); }
+    protected override fn int32 extra() { return this.d2.get(); }
+}
+type final resource Ring extends Round {
+    @field D d3;
+    public ctor make(int32 t) { this.base = Round.make(t: t); this.d3 = D.make(tag: t + 2); }
+    protected override fn int32 extra() { return this.d3.get(); }
+}
+type contract Area for resource { fn int32 area(); }
+@generate(Serializable, Deserializable)
+type resource Sq implements Area {
+    @field D a; @field D b;
+    public ctor make() { this.a = D.make(tag: 31); this.b = D.make(tag: 32); }
+    public fn int32 area() { return this.a.get() + this.b.get(); }
+}
+@generate(Serializable, Deserializable)
+type resource Rec {
+    @field int32 a;
+    @field D p;
+    @field(default) D b = D.make(tag: 7);
+    @field(default) D c = D.make(tag: 8);
+    @field Optional<D> o;
+    @field Owned<D> w;
+    @field E e;
+    @field Ring ring;
+    @field Owned<Shape> one;
+    @field Owned<Area> box;
+    public ctor make(int32 a) {
+        this.a = a;
+        this.p = D.make(tag: 3);
+        this.o = Optional::Some(value: D.make(tag: 5));
+        Owned<D> w = new D.make(tag: 6); this.w = give w;
+        this.e = E::Two(x: D.make(tag: 9), y: D.make(tag: 10));
+        this.ring = Ring.make(t: 11);
+        Owned<Shape> one = new Round.make(t: 21); this.one = give one;
+        Owned<Area> box = new Sq.make(); this.box = give box;
+    }
+    public fn int32 sig() {
+        int32 en = match (this.e) { case Two(x: x, y: y): x.get() + y.get(); case One: 0; };
+        int32 op = match (this.o) { case Some(value: v): v.get(); case None: 0; };
+        return this.a + this.p.get() + this.b.get() + this.c.get() + op + this.w.get() + en + this.ring.area()
+             + this.one.area() + this.box.area();
+    }
+}
+@onPanic(recover: -1)
+fn int32 readJson(const ref string src) {
+    return match (deserializeJsonBuffer::<Rec>(src: copy src, strict: true)) { case Ok(value: r): r.sig(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 mergeJson(const ref string src) {
+    Rec m = Rec.make(a: 2);
+    return match (mergeJsonBuffer::<Rec>(src: copy src, into: ref m, strict: false)) { case Ok(value: _): m.sig(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 readKbin(const ref DynamicArray<uint8> src) {
+    return match (deserializeKbinNumberedBuffer::<Rec>(src: copy src, strict: true)) { case Ok(value: r): r.sig(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 mergeKbin(const ref DynamicArray<uint8> src) {
+    Rec m = Rec.make(a: 2);
+    return match (mergeKbinNumberedBuffer::<Rec>(src: copy src, into: ref m, strict: false)) { case Ok(value: _): m.sig(); case Err(error: e): -2; };
+}
+fn int32 run(int32 which, const ref string json, const ref DynamicArray<uint8> bin) {
+    if (which == 1) { return readJson(src: json); }
+    if (which == 2) { return mergeJson(src: json); }
+    if (which == 3) { return readKbin(src: bin); }
+    return mergeKbin(src: bin);
+}
+// One sweep: allocation `at` fails (oom) or construction `at` faults (not), for every `at`, until a run reaches neither.
+unsafe fn bool sweep(int32 which, bool oom, const ref string json, const ref DynamicArray<uint8> bin, int32 want) {
+    for (isize at = 1; at < 4000; at++) {
+        cn[0] = 0; cn[1] = oom ? 0 : cast<int32>(at); cn[2] = 0;
+        isize before = global::<Pool>().liveCount();
+        if (oom) { global::<Pool>().arm(at: at); }
+        int32 v = run(which: which, json: json, bin: bin);
+        bool reached = oom ? global::<Pool>().reached() : cn[0] >= cn[1];
+        global::<Pool>().arm(at: 0);
+        isize after = global::<Pool>().liveCount();
+        int32 unbuilt = cn[2];
+        if (after != before || unbuilt != 0 || global::<Pool>().doubleFrees() != 0) {
+            println(s: "sweep ${which}, oom ${oom}, at ${at}: blocks ${before} -> ${after}, unbuilt drops ${unbuilt}");
+            return false;
+        }
+        if (!reached) { return v == want; }
+        if (v != -1) { return false; }
+    }
+    return false;
+}
+unsafe fn uint8 go() {
+    InlineArray<int32>#(3) c = [0; 3];
+    cn = addr(of: c[0]);
+    Rec r = Rec.make(a: 1);
+    string json = match (serializeJsonBuffer(v: r)) { case Ok(value: j): give j; case Err(error: e): ""; };
+    DynamicArray<uint8> bin = match (serializeKbinNumberedBuffer(v: r)) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+    int32 want = r.sig();
+    for (int32 which = 1; which <= 4; which++) {
+        if (!sweep(which: which, oom: true, json: json, bin: bin, want: want)) { return cast<uint8>(which); }
+        if (!sweep(which: which, oom: false, json: json, bin: bin, want: want)) { return cast<uint8>(which + 4); }
+    }
+    return 42;
+}
+fn uint8 main() { return go(); }

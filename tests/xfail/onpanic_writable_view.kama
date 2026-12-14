@@ -1,0 +1,11 @@
+// A writable view is the caller's storage, so a region may not take one (KR-502 D11): a fault part-way through would
+// leave it half-written. A `ConstView` reads, and is judged as any input.
+import { std::collections::DynamicArray, std::collections::View };
+@onPanic
+fn void scale(View<int32> v, int32 d) { isize i = 0; while (i < v.length()) { v[i] = v[i] / d; i = i + 1; } }   // ERROR
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 4);
+    borrow xs.viewMut() as v { scale(v: v, d: 0); }
+    return 0;
+}

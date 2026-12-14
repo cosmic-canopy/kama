@@ -3668,7 +3668,10 @@ static inline ptrdiff_t kama_unicode_normalize(const uint8_t* src, size_t n, int
         if (!d) kama__uni_push(&b, cp);
         else for (size_t k = 0; k < dn; ++k) kama__uni_push(&b, d[k]);
     }
-    if (b.bad) kama_panic(kama_string_lit("out of memory", 13));   /* as every kama allocation does */
+    if (b.bad) {   /* as every kama allocation does, the buffer handed back first: the panic may be recovered (KR-502) */
+        if (b.v) kama_free(b.v, b.cap * sizeof(uint32_t), _Alignof(uint32_t));
+        kama_panic(kama_string_lit("out of memory", 13));
+    }
     for (size_t k = 1; k < b.n; ++k) {                    /* 2. canonical order: a stable sort of each non-starter run */
         const uint32_t c = kama__uni_class(b.v[k]);
         if (!c) continue;

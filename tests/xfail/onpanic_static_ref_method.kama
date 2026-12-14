@@ -1,0 +1,22 @@
+// A METHOD returning a module static's place is a write to the static when its result is written, as a free `fn ref` is
+// (KR-502 D11): through 0.9.1145 only a free function's place was followed, and a write through `h.slot()` or through
+// a static method passed. A recovered panic would leave `cache` half-updated.
+type value Pair { public int32 a; public int32 b; public ctor zero() { this.a = 0; this.b = 0; } }
+static Pair cache = Pair.zero();
+type value Handle {
+    public ctor make() { }
+    public fn ref Pair slot() { return cache; }
+    public static fn ref Pair shared() { return cache; }
+}
+@onPanic(recover: -1)
+fn int32 viaMethod(int32 d) {   // ERROR
+    Handle h = Handle.make();
+    h.slot().a = 1;
+    return 10 / d;
+}
+@onPanic(recover: -1)
+fn int32 viaStatic(int32 d) {   // ERROR
+    Handle::shared().b = 1;
+    return 10 / d;
+}
+fn uint8 main() { return 0; }

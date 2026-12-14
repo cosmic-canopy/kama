@@ -1,0 +1,7 @@
+// An iterator that writes reaches the caller's storage as a writable view does, so a region may not take one either
+// (KR-502 D11): a fault part-way through would leave the caller's values half-written. Through 0.9.1145 only `View<T>`
+// was recognized, and `DynamicArrayIterMut`, `MapValueIterMut` and the other `IteratorMut` views passed as inputs.
+import { std::collections::Map, std::collections::MapValueIterMut };
+@onPanic
+fn void halve(MapValueIterMut<int32> it, int32 d) { int32 q = 10 / d; }   // ERROR
+fn uint8 main() { return 0; }

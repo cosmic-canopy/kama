@@ -11,9 +11,9 @@ type resource E {
     public ctor make(Owned<B, BumpAllocator> o, bool boom) { this.o = give o; this.boom = boom; }
     ~E() { if (this.boom && booms == 0) { booms = 1; panic(msg: "element drop panics once"); } }
 }
-@noheap @onPanic(recover: 1)
-fn int32 wipe(ref DynamicArray<E, BumpAllocator> xs) { xs.clear(); return 0; }
-fn DynamicArray<int32, BumpAllocator> escape() {
+@onPanic(recover: 1)
+unsafe fn int32 wipe(UnsafePtr<DynamicArray<E, BumpAllocator>> xs) { xs[0].clear(); return 0; }
+unsafe fn DynamicArray<int32, BumpAllocator> escape() {
     Arena zone = Arena.make(capacity: 4096);
     DynamicArray<int32, BumpAllocator> s = DynamicArray.withAllocator(allocator: zone.handle());
     s.add(item: 1111);
@@ -21,11 +21,12 @@ fn DynamicArray<int32, BumpAllocator> escape() {
         DynamicArray<E, BumpAllocator> xs = DynamicArray.withAllocator(allocator: zone.handle());
         xs.add(item: E.make(o: new(allocator: zone.handle()) B.make(v: 1), boom: false));
         xs.add(item: E.make(o: new(allocator: zone.handle()) B.make(v: 2), boom: true));
-        int32 r = wipe(xs: ref xs);             // ends the process at the second destructor's panic
+        int32 r = wipe(xs: addr(of: xs));             // ends the process at the second destructor's panic
     }
     return s;
 }
-fn uint8 main() {
+unsafe fn uint8 run() {
     DynamicArray<int32, BumpAllocator> s = escape();
     return cast<uint8>(s[0] % 200);
 }
+fn uint8 main() { return run(); }

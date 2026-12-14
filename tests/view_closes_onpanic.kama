@@ -1,0 +1,28 @@
+// A recovered panic closes the windows the frames it leaves hold, running each closing view's destructor (KR-502), so
+// a transaction a region began and never committed rolls back. Through 0.9.1145 a region could not reach a closing
+// window at all (KR-124), since the longjmp would have skipped the rollback. The connection comes in behind the
+// pointer the region receives (D11).
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    UnsafePtr<int32> log; bool done;
+    unsafe ctor over(UnsafePtr<int32> log) { this.log = log; this.done = false; }
+    public unsafe fn void commit() { this.log[0] = 1; this.done = true; }
+    unsafe ~Tx() { if (!this.done) { this.log[0] = 2; } }
+}
+type resource Conn implements Transacts {
+    InlineArray<int32>#(1) log;
+    public ctor make() { this.log = [0; 1]; }
+    public unsafe fn Tx begin() { return Tx.over(log: addr(of: this.log[0])); }
+    public const fn int32 state() { return this.log[0]; }
+}
+unsafe fn int32 update(ref Conn c, int32 d) { borrow c.begin() as tx { int32 x = 10 / d; tx.commit(); } return 0; }
+@onPanic(recover: 9)
+unsafe fn int32 region(UnsafePtr<Conn> c, int32 d) { return update(c: ref c[0], d: d); }
+unsafe fn uint8 run() {
+    Conn a = Conn.make();
+    if (region(c: addr(of: a), d: 1) != 0 || a.state() != 1) { return 1; }    // committed
+    Conn b = Conn.make();
+    if (region(c: addr(of: b), d: 0) != 9) { return 2; }                       // the fault, inside the window
+    return b.state() == 2 ? 42 : cast<uint8>(10 + b.state());                  // rolled back
+}
+fn uint8 main() { return run(); }

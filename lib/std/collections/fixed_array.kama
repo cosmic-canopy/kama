@@ -116,18 +116,33 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
     // elected ctor where the type chose one — the same fill the compiler gives an unassigned field.
     // Each fill runs inside a constructor, before the array holds its elements, so the block and the elements placed so
     // far are owned by a `FixedFill` until the last one is placed (KR-496): an element's `default` or `copy` that panics
-    // inside an `@onPanic` region is recovered with those elements dropped and the block handed back.
+    // inside an `@onPanic` region is recovered with those elements dropped and the block handed back. Meanwhile the array
+    // holds no block (`unpublish`), so its own `size` elements are live at every moment, as the type promises: a
+    // recovered panic drops a complete `this` through its destructor (KR-502), which then finds nothing to drop.
     unsafe fn void fillDefault() when [T: default] {
-        FixedFill<T, A> g = FixedFill.make(data: this.data, size: this.size, alloc: this.alloc);
+        isize n = this.size;
+        UnsafePtr<T> d = this.unpublish();
+        FixedFill<T, A> g = FixedFill.make(data: d, size: n, alloc: this.alloc);
         isize i = 0;
-        while (i < this.size) { T v = T.default(); this.data[i] = give v; i = i + 1; g.placed(n: i); }
+        while (i < n) { T v = T.default(); d[i] = give v; i = i + 1; g.placed(n: i); }
         g.taken();
+        this.data = d; this.size = n;
     }
     unsafe fn void fillCopies(const ref T value) when [T: Copyable<T>] {
-        FixedFill<T, A> g = FixedFill.make(data: this.data, size: this.size, alloc: this.alloc);
+        isize n = this.size;
+        UnsafePtr<T> d = this.unpublish();
+        FixedFill<T, A> g = FixedFill.make(data: d, size: n, alloc: this.alloc);
         isize i = 0;
-        while (i < this.size) { T v = copy value; this.data[i] = give v; i = i + 1; g.placed(n: i); }
+        while (i < n) { T v = copy value; d[i] = give v; i = i + 1; g.placed(n: i); }
         g.taken();
+        this.data = d; this.size = n;
+    }
+    // The block `allocBuffer` drew, taken back out of the array until a fill has built every element in it.
+    unsafe fn UnsafePtr<T> unpublish() {
+        UnsafePtr<T> d = this.data;
+        this.data = cast<UnsafePtr<T>>(cast<usize>(0));
+        this.size = 0;
+        return d;
     }
 
     // `${xs}` writes `[a, b, c]`: each element through its own `format`, into the one sink (KR-216).
@@ -221,9 +236,12 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
         this.copyFrom(source: source);
     }
     unsafe fn void copyFrom(ref FixedArray<T, A> source) when [T: Copyable<T>] {
-        FixedFill<T, A> g = FixedFill.make(data: this.data, size: this.size, alloc: this.alloc);   // the block (see fillDefault)
-        copyElements(ptr: this.data, from: source.data, count: this.size);   // one memcpy for a bitwise element; the copies
-        g.taken();                                                           // a fault leaves are its own run's to drop
+        isize n = this.size;
+        UnsafePtr<T> d = this.unpublish();
+        FixedFill<T, A> g = FixedFill.make(data: d, size: n, alloc: this.alloc);   // the block (see fillDefault)
+        copyElements(ptr: d, from: source.data, count: n);   // one memcpy for a bitwise element; the copies a fault
+        g.taken();                                           // leaves are its own run's to drop
+        this.data = d; this.size = n;
     }
 
     // Serializable as a JSON array (element method via a nameable `ref T`, like `indexOf`). Deserializable is a

@@ -1,0 +1,304 @@
+// Every allocation a reader, a merge and a writer make is failed in turn inside a region, and each recovered panic must
+// leave no block behind and free none twice (KR-502). A synthesized serde body holds what it has read in C locals — a
+// key, a class frame's name, the value it is building, a merge's commit log — and in a program that declares a region
+// each is an entry of the body's frame. Through 0.9.1145 a region could not call a reader at all: its owner walk refused
+// every body that held a C local. Covered: a record, an enum (a payload, and a name no case has), a merge with a nested
+// record and a map, a record written, the KR-408 class frame by value and behind an `Owned` (read and merged), and
+// contract boxes (`Owned<Area>` fields, and one as the root).
+//
+// Exit 42, or the number of the sweep that failed.
+import {
+    core::println,
+    std::concurrent::Atomic,
+    std::collections::DynamicArray,
+    std::collections::Map,
+    std::serialization::text::json::serializeJsonBuffer,
+    std::serialization::text::json::deserializeJsonBuffer,
+    std::serialization::text::json::mergeJsonBuffer,
+};
+
+// A counting pool that refuses the allocation numbered `failAt` (0: none). It hands out 2 KiB slots and takes them back,
+// so a sweep holds only one call's blocks at a time; a slot given back twice is counted and not taken.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(524288) storage;   // 2048 slots of 2 KiB: the san leg heads each block with its layout
+    InlineArray<uint8>#(2048) used;
+    Atomic<isize> live;
+    Atomic<isize> twice;
+    Atomic<isize> failAt;
+    Atomic<isize> count;
+    public fn isize liveCount() { return this.live.load(); }
+    public fn isize doubleFrees() { return this.twice.load(); }
+    public fn void arm(isize at) { this.failAt.store(value: at); this.count.store(value: 0); }
+    public fn bool reached() { return this.failAt.load() != 0 && this.count.load() >= this.failAt.load(); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        isize n = this.count.fetchAdd(delta: 1) + 1;
+        if (n == this.failAt.load() || bytes > 2048) { return Optional::None; }
+        for (isize s = 0; s < 2048; s++) {
+            if (this.used[s] == 0) {
+                this.used[s] = 1;
+                this.live.fetchAdd(delta: 1);
+                UnsafePtr<uint64> p = addr(of: this.storage[0]);
+                return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 2048));
+            }
+        }
+        return Optional::None;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        if (cast<usize>(pointer) == 0) { return; }
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 2048);
+        if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
+        this.used[s] = 0;
+        this.live.fetchSub(delta: 1);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+
+// ---- records, enums, a merge ----
+@generate(Serializable, Deserializable)
+type resource R {
+    @field string a;
+    @field DynamicArray<int32> xs;
+    @field(default) string d = "a declared value, long enough to allocate";
+    @field int32 n;
+    public ctor make() { this.a = "a string long enough to allocate"; this.xs = DynamicArray.empty(); this.xs.add(item: 1); this.xs.add(item: 2); this.n = 3; }
+    public const fn int32 total() { return this.n + cast<int32>(this.xs.length() + this.d.length()); }
+}
+@generate(Deserializable)
+type resource In { @field string s; @field int32 k; }
+@generate(Deserializable)
+type resource M {
+    @field string a;
+    @field DynamicArray<int32> xs;
+    @field In inner;
+    @field Map<string, int32> tags;
+    @field int32 n;
+    public const fn int32 total() { return this.n + cast<int32>(this.xs.length()) + cast<int32>(this.tags.length()); }
+}
+@generate(Deserializable)
+type enum E { Pair(string name, DynamicArray<int32> xs), Lone(string tag), Nothing }
+@generate(Deserializable)
+type enum Mode { Fast, Slow }
+fn int32 score(const ref E e) {
+    return match (e) {
+        case Pair(name: n, xs: x): cast<int32>(n.length() + x.length());
+        case Lone(tag: t): cast<int32>(t.length());
+        case Nothing: 0;
+    };
+}
+
+// ---- the KR-408 class frame ----
+@generate(Serializable, Deserializable)
+type virtual(maxDepth: 2) resource Shape {
+    @field int32 side;
+    @field string name;
+    public ctor make(int32 side) { this.side = side; this.name = "a shape's name, long enough to allocate"; }
+    public fn int32 area() { return this.extra(); }
+    protected virtual fn int32 extra() { return this.side; }
+}
+type virtual(maxDepth: 1) resource Round extends Shape {
+    @field int32 r;
+    public ctor make(int32 r) { this.base = Shape.make(side: 1); this.r = r; }
+    protected override fn int32 extra() { return this.r * 10; }
+}
+type final resource Ring extends Round {
+    @field string label;
+    public ctor make(int32 r, string label) { this.base = Round.make(r: r); this.label = give label; }
+    protected override fn int32 extra() { return cast<int32>(this.label.length()) * 100; }
+}
+@generate(Serializable, Deserializable)
+type resource Scene {
+    @field Shape plain;
+    @field Ring ring;
+    @field Owned<Shape> one;
+    @field Optional<Owned<Shape>> maybe;
+    @field DynamicArray<Owned<Shape>> all;
+    @field Map<string, Owned<Shape>> named;
+    @field Owned<Round> mid;
+    public ctor make() {
+        this.plain = Shape.make(side: 4);
+        this.ring = Ring.make(r: 2, label: "a ring's label, long enough to allocate");
+        Owned<Shape> a = new Round.make(r: 3);
+        this.one = give a;
+        Owned<Shape> b = new Ring.make(r: 4, label: "another label, long enough to allocate");
+        this.maybe = Optional::Some(value: give b);
+        this.all = DynamicArray.empty();
+        Owned<Shape> c0 = new Shape.make(side: 2);
+        this.all.add(item: give c0);
+        Owned<Shape> c1 = new Ring.make(r: 5, label: "a third label, long enough to allocate");
+        this.all.add(item: give c1);
+        this.named = Map.empty();
+        Owned<Shape> d = new Round.make(r: 6);
+        this.named.put(key: "k", value: give d);
+        Owned<Round> m = new Ring.make(r: 7, label: "the middle's label, long enough");
+        this.mid = give m;
+    }
+    public fn int32 sig() {
+        int32 m = match (this.maybe) { case Some(value: x): x.area(); case None: 0; };
+        int32 t = this.plain.area() + this.ring.area() + this.one.area() + m + this.mid.area();
+        for (isize i = 0; i < this.all.length(); i += 1) { t += this.all[i].area(); }
+        return t + this.named.getRefMut(key: "k").area();
+    }
+}
+
+// ---- contract boxes ----
+type contract Area for resource { fn int32 area(); }
+@generate(Serializable, Deserializable)
+type resource Sq implements Area {
+    @field int32 side;
+    @field string tag;
+    public ctor make(int32 side) { this.side = side; this.tag = "a square's tag, long enough to allocate"; }
+    public fn int32 area() { return this.side * this.side; }
+}
+@generate(Serializable, Deserializable)
+type resource Rect implements Area {
+    @field int32 w;
+    @field DynamicArray<int32> hs;
+    public ctor make(int32 w, int32 h) { this.w = w; this.hs = DynamicArray.empty(); this.hs.add(item: h); }
+    public fn int32 area() { return this.w * this.hs[0]; }
+}
+@generate(Serializable, Deserializable)
+type resource Holder {
+    @field Owned<Area> one;
+    @field Optional<Owned<Area>> maybe;
+    @field DynamicArray<Owned<Area>> all;
+    @field Map<string, Owned<Area>> named;
+    public ctor make() {
+        Owned<Area> a = new Sq.make(side: 3);
+        this.one = give a;
+        Owned<Area> b = new Rect.make(w: 2, h: 5);
+        this.maybe = Optional::Some(value: give b);
+        this.all = DynamicArray.empty();
+        Owned<Area> c0 = new Sq.make(side: 4);
+        this.all.add(item: give c0);
+        this.named = Map.empty();
+        Owned<Area> d = new Rect.make(w: 1, h: 7);
+        this.named.put(key: "k", value: give d);
+    }
+    public fn int32 sig() {
+        int32 m = match (this.maybe) { case Some(value: x): x.area(); case None: 0; };
+        return this.one.area() + m + this.all[0].area() + this.named.getRefMut(key: "k").area();
+    }
+}
+
+// ---- the regions ----
+@onPanic(recover: -1)
+fn int32 readRecord(const ref string src) {
+    return match (deserializeJsonBuffer::<R>(src: copy src, strict: true)) { case Ok(value: r): r.total(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 mergeRecord(const ref string orig, const ref string patch) {
+    M m = match (deserializeJsonBuffer::<M>(src: copy orig, strict: true)) { case Ok(value: v): give v; case Err(error: e): { return -2; } };
+    return match (mergeJsonBuffer::<M>(src: copy patch, into: ref m, strict: false)) { case Ok(value: _): m.total(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 readEnum(const ref string src) {
+    return match (deserializeJsonBuffer::<E>(src: copy src, strict: true)) { case Ok(value: e): score(e: e); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 readUnknownCase(const ref string src) {
+    return match (deserializeJsonBuffer::<Mode>(src: copy src, strict: true)) { case Ok(value: m): 1; case Err(error: e): -3; };
+}
+@onPanic(recover: -1)
+fn int32 writeRecord() {
+    R r = R.make();
+    return match (serializeJsonBuffer(v: r)) { case Ok(value: s): cast<int32>(s.length()); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 readScene(const ref string src) {
+    return match (deserializeJsonBuffer::<Scene>(src: copy src, strict: true)) { case Ok(value: s): s.sig(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 mergeScene(const ref string orig, const ref string patch) {
+    Scene s = match (deserializeJsonBuffer::<Scene>(src: copy orig, strict: true)) { case Ok(value: v): give v; case Err(error: e): { return -2; } };
+    return match (mergeJsonBuffer::<Scene>(src: copy patch, into: ref s, strict: true)) { case Ok(value: _): s.sig(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 readHolder(const ref string src) {
+    return match (deserializeJsonBuffer::<Holder>(src: copy src, strict: true)) { case Ok(value: h): h.sig(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 readAreaRoot(const ref string src) {
+    return match (deserializeJsonBuffer::<Owned<Area>>(src: copy src, strict: true)) { case Ok(value: a): a.area(); case Err(error: e): -2; };
+}
+@onPanic(recover: -1)
+fn int32 readShapeRoot(const ref string src) {
+    return match (deserializeJsonBuffer::<Owned<Shape>>(src: copy src, strict: true)) { case Ok(value: s): s.area(); case Err(error: e): -2; };
+}
+
+fn int32 run(int32 c, const ref string src, const ref string patch) {
+    if (c == 1) { return readRecord(src: ref src); }
+    if (c == 2) { return mergeRecord(orig: ref src, patch: ref patch); }
+    if (c == 3) { return readEnum(src: ref src); }
+    if (c == 4) { return readUnknownCase(src: ref src); }
+    if (c == 5) { return writeRecord(); }
+    if (c == 6) { return readScene(src: ref src); }
+    if (c == 7) { return mergeScene(orig: ref src, patch: ref patch); }
+    if (c == 8) { return readHolder(src: ref src); }
+    if (c == 9) { return readAreaRoot(src: ref src); }
+    return readShapeRoot(src: ref src);
+}
+
+// Fails the 1st allocation of case `c`, then the 2nd, … until a call makes fewer than that: that one ran whole, and gave
+// `want`. A failed one gives -1 (the panic, recovered) or -2 (the allocation reported as the read's error).
+fn bool sweep(int32 c, const ref string src, const ref string patch, int32 want) {
+    isize start = global::<Pool>().liveCount();
+    for (isize at = 1; at <= 2000; at++) {
+        global::<Pool>().arm(at: at);
+        int32 v = run(c: c, src: ref src, patch: ref patch);
+        bool failed = global::<Pool>().reached();
+        global::<Pool>().arm(at: 0);
+        isize now = global::<Pool>().liveCount();
+        isize twice = global::<Pool>().doubleFrees();
+        if (now != start || twice != 0) { println(s: "case ${c}, allocation ${at}: ${start} -> ${now} blocks, ${twice} freed twice"); return false; }
+        if (!failed) {
+            if (v != want) { println(s: "case ${c} ran whole and gave ${v}, not ${want}"); }
+            return v == want;
+        }
+        if (v != -1 && v != -2) { println(s: "case ${c}, allocation ${at}: gave ${v}"); return false; }
+    }
+    return false;
+}
+
+fn string jsonOf(Serializable v) { return match (serializeJsonBuffer(v: v)) { case Ok(value: s): give s; case Err(error: e): ""; }; }
+
+fn uint8 main() {
+    string none = "";
+    string rec = "{\"a\": \"a string long enough to allocate\", \"xs\": [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20], \"n\": 7}";
+    string orig = "{\"a\": \"x\", \"xs\": [], \"inner\": {\"s\": \"i\", \"k\": 1}, \"tags\": {\"p\": 1}, \"n\": 1}";
+    string patch = "{\"a\": \"a string long enough to allocate\", \"xs\": [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20], \"inner\": {\"s\": \"another long string to allocate\"}, \"tags\": {\"q\": 2, \"r\": 3, \"p\": null}, \"n\": 7}";
+    string en = "{\"tag\": \"Pair\", \"value\": {\"name\": \"a name long enough to allocate\", \"xs\": [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]}}";
+    string mode = "\"Medium speed, which is not a case\"";
+    Scene sc = Scene.make();
+    string scene = jsonOf(v: sc);
+    string scenePatch = "{\"one\": {\"type\": \"Ring\", \"value\": {\"side\": 1, \"name\": \"a patched name, long enough\", \"r\": 9, \"label\": \"a patched label, long enough\"}}, \"ring\": {\"type\": \"Ring\", \"value\": {\"side\": 2, \"name\": \"the ring's new name, long enough\", \"r\": 3, \"label\": \"the ring's new label\"}}}";
+    Holder h = Holder.make();
+    string holder = jsonOf(v: h);
+    Owned<Area> area = new Rect.make(w: 3, h: 4);
+    string areaJson = jsonOf(v: area);
+    Owned<Shape> shape = new Ring.make(r: 2, label: "a root ring's label, long enough");
+    string shapeJson = jsonOf(v: shape);
+    if (scene.length() == 0 || holder.length() == 0 || areaJson.length() == 0 || shapeJson.length() == 0) { return 1; }
+    R r0 = R.make();
+    int32 written = cast<int32>(jsonOf(v: r0).length());
+
+    if (!sweep(c: 1, src: ref rec, patch: ref none, want: 7 + 20 + 41)) { return 2; }
+    if (!sweep(c: 2, src: ref orig, patch: ref patch, want: mergeRecord(orig: ref orig, patch: ref patch))) { return 3; }
+    if (!sweep(c: 3, src: ref en, patch: ref none, want: 30 + 17)) { return 4; }
+    if (!sweep(c: 4, src: ref mode, patch: ref none, want: -3)) { return 5; }
+    if (!sweep(c: 5, src: ref none, patch: ref none, want: written)) { return 6; }
+    if (!sweep(c: 6, src: ref scene, patch: ref none, want: sc.sig())) { return 7; }
+    if (!sweep(c: 7, src: ref scene, patch: ref scenePatch, want: mergeScene(orig: ref scene, patch: ref scenePatch))) { return 8; }
+    if (!sweep(c: 8, src: ref holder, patch: ref none, want: h.sig())) { return 9; }
+    if (!sweep(c: 9, src: ref areaJson, patch: ref none, want: 12)) { return 10; }
+    if (!sweep(c: 10, src: ref shapeJson, patch: ref none, want: shape.area())) { return 11; }
+    if (mergeScene(orig: ref scene, patch: ref scenePatch) < 0 || mergeRecord(orig: ref orig, patch: ref patch) < 0) { return 12; }
+    return 42;
+}

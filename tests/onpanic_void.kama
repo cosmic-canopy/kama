@@ -1,15 +1,17 @@
 // A `void` region takes no `recover:` — a recovered panic simply returns. The counter proves the region ran
-// up to the fault and nothing after it.
-static int32 reached = 0;
-@noheap @onPanic
-fn void step(InlineArray<int32>#(2) a, isize i) {
-    reached = reached + 1;
+// up to the fault and nothing after it. It sits behind the pointer the region receives: a region writes only
+// what it owns, and state it shares with its caller crosses as an `UnsafePtr`, where `unsafe` vouches for it.
+@onPanic
+unsafe fn void step(UnsafePtr<int32> reached, InlineArray<int32>#(2) a, isize i) {
+    reached[0] = reached[0] + 1;
     int32 x = a[i];                  // i = 7 -> bounds miss -> return
-    reached = reached + 10;          // not reached on the faulting call
+    reached[0] = reached[0] + 10;    // not reached on the faulting call
 }
-fn uint8 main() {
+unsafe fn uint8 run() {
+    InlineArray<int32>#(1) cell = [0; 1];
     InlineArray<int32>#(2) a = [0; 2];
-    step(a: a, i: 0);                // reached = 11
-    step(a: a, i: 7);                // reached = 12
-    return cast<uint8>(reached + 30);             // 42
+    step(reached: addr(of: cell[0]), a: a, i: 0);    // 11
+    step(reached: addr(of: cell[0]), a: a, i: 7);    // 12
+    return cast<uint8>(cell[0] + 30);                 // 42
 }
+fn uint8 main() { return run(); }

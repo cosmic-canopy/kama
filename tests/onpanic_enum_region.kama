@@ -1,0 +1,15 @@
+// A region may be an enum's method, and the only one in the program: the C then still carries the recovery (through
+// 0.9.1145 it had none, and the build failed in the C compiler). A method that returns its own type is no constructor,
+// and may be a region too (it was refused as one), recovering to a case with no payload.
+type enum Op { Div(int32 d), Nop;
+    @onPanic(recover: -1)
+    public const fn int32 run(int32 x) { return match (this) { case Div(d: d): x / d; case Nop: x; }; }
+    @onPanic(recover: Op::Nop)
+    public const fn Op halve(int32 x) { return match (this) { case Div(d: d): Op::Div(d: x / d); case Nop: Op::Nop; }; }
+}
+fn uint8 main() {
+    if (Op::Div(d: 0).run(x: 10) != -1 || Op::Div(d: 2).run(x: 10) != 5) { return 1; }
+    bool nop = match (Op::Div(d: 0).halve(x: 10)) { case Div(d: d): false; case Nop: true; };
+    if (!nop) { return 2; }
+    return 42;
+}

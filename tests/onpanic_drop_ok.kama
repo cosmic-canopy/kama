@@ -10,19 +10,20 @@ type resource E {
     public ctor make(int32 id) { this.id = id; made = made + 1; }
     ~E() { drops = drops + 1; }
 }
-@noheap @onPanic(recover: 7)
-fn int32 wipeThenFault(ref DynamicArray<E> xs, int32 n) { xs.clear(); return 10 / n; }   // the fault comes after two drops
-@noheap @onPanic(recover: 9)
+@onPanic(recover: 7)
+unsafe fn int32 wipeThenFault(UnsafePtr<DynamicArray<E>> xs, int32 n) { xs[0].clear(); return 10 / n; }   // two drops, then the fault
+@onPanic(recover: 9)
 fn int32 fault(int32 n) { return 10 / n; }
-fn uint8 main() {
+unsafe fn uint8 run() {
     DynamicArray<E> xs = DynamicArray.empty();
     xs.add(item: E.make(id: 0));
     xs.add(item: E.make(id: 1));
-    int32 a = wipeThenFault(xs: ref xs, n: 0);           // 7: recovered after the destructors ran
+    int32 a = wipeThenFault(xs: addr(of: xs), n: 0);           // 7: recovered after the destructors ran
     xs.add(item: E.make(id: 2));
-    int32 b = wipeThenFault(xs: ref xs, n: 5);           // 2: no fault
+    int32 b = wipeThenFault(xs: addr(of: xs), n: 5);           // 2: no fault
     int32 c = fault(n: 0);                               // 9
     int32 d = fault(n: 2);                               // 5
     if (made != 3 || drops != 3 || xs.length() != 0) { return cast<uint8>(100 + drops); }
     return cast<uint8>(a + b + c + d + 19);              // 7 + 2 + 9 + 5 + 19 = 42
 }
+fn uint8 main() { return run(); }

@@ -1,0 +1,22 @@
+// An input that holds a writable `Shared` reaches the caller's object (KR-502 D11e): a copy of the handle is a second
+// name for it. On a build without this rule the caller read `a=1 b=0` after the recovery. Checked structurally, at any
+// depth, by value or `const ref`; a `Shared<immutable T>` passes, and so does a `Shared` the region makes itself.
+import { std::memory::Shared };
+type value Core {
+    public int32 a; public int32 b;
+    public ctor make() { this.a = 0; this.b = 0; }
+    public fn void bump(int32 z) { this.a = this.a + 1; int32 x = 10 / z; this.b = this.b + x; }
+}
+type resource Holder {
+    Shared<Core> c;
+    public ctor make(Shared<Core> c) { this.c = c; }
+    public const fn Shared<Core> core() { return this.c; }
+}
+@onPanic
+fn void step(const ref Holder h, int32 z) { Shared<Core> mine = h.core(); mine.bump(z: z); }   // ERROR: `h.c`
+fn uint8 main() {
+    Shared<Core> c = new Core.make();
+    Holder h = Holder.make(c: c);
+    step(h: h, z: 0);
+    return cast<uint8>(c.a * 10 + c.b);
+}

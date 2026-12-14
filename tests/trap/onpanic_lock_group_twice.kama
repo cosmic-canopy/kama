@@ -1,0 +1,29 @@
+// A `borrow` naming one lock through two handles traps before it takes either (KR-226), so a region recovers that trap
+// with no lock held (KR-502). The guards of a lock group hold nothing until the group's end takes them all, so their
+// frame entries are set after it: through 0.9.1145 they were set as each guard was made, and the recovered trap ran
+// both guards' drops, releasing a lock never taken and driving the held counts below zero. A panic under a lock was then
+// recovered, past the rule that it never is. Here the trap is recovered twice, the lock still takes and gives back, and
+// then a panic under it ends the process.
+import { std::concurrent::Locked };
+type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
+@onPanic(recover: -1)
+fn int32 twice(ref Locked<Counter> a) {
+    Locked<Counter> b = copy a;
+    borrow a.lock().value() as x, b.lock().value() as y { x.n = y.n + 1; }
+    return 0;
+}
+@onPanic(recover: -1)
+fn int32 underLock(ref Locked<Counter> a, int32 d) {
+    int32 seen = 0;
+    borrow a.lock().value() as x { x.n = 10 / d; seen = x.n; }
+    return seen;
+}
+fn uint8 main() {
+    Locked<Counter> a = Locked.make(value: Counter.zero());
+    if (twice(a: ref a) != -1 || twice(a: ref a) != -1) { return 1; }
+    int32 n = 0;
+    borrow a.lock().value() as x { x.n = 7; n = x.n; }
+    if (n != 7 || underLock(a: ref a, d: 2) != 5) { return 2; }
+    int32 r = underLock(a: ref a, d: 0);   // ends the process: this thread holds a lock
+    return cast<uint8>(3 + r);
+}

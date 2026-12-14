@@ -79,8 +79,12 @@ type resource Shared<T, A: Allocator = GlobalAllocator> implements Deref<T>, Der
         UnsafePtr<T> old = owned.release();
         usize bytes = sizeof(ptr: old);
         usize align = alignof(ptr: old);
-        UnsafePtr block = unwrapPtr(o: alloc.allocate(bytes: kama_head_bytes(hsize: sizeof(Ctrl), n: bytes, align: align),
-                                                    align: kama_head_align(halign: alignof(Ctrl), align: align)));
+        Optional<UnsafePtr> got = alloc.allocate(bytes: kama_head_bytes(hsize: sizeof(Ctrl), n: bytes, align: align),
+                                                 align: kama_head_align(halign: alignof(Ctrl), align: align));
+        // No room: the object goes back into an owner before the panic, which may be recovered (KR-502) — through
+        // 0.9.1145 it was released and left to nobody.
+        if (got.isNone()) { Owned<T, A> back = Owned.adoptIn(raw: old, allocator: alloc); panic(msg: "out of memory"); }
+        UnsafePtr block = unwrapPtr(o: got);
         UnsafePtr obj = kama_head_place(block: block, hsize: sizeof(Ctrl), align: align);
         UnsafePtr<uint8> to = cast<UnsafePtr<uint8>>(obj);
         UnsafePtr<uint8> was = cast<UnsafePtr<uint8>>(old);

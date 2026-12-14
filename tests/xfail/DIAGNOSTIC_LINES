@@ -723,7 +723,6 @@ foreach_char_over_string	foreach_char_over_string.kama:12:4
 foreach_closing_const_receiver	foreach_closing_const_receiver.kama:14:67
 foreach_closing_ctor_operand	foreach_closing_ctor_operand.kama:10:57
 foreach_closing_nested_same_host	foreach_closing_nested_same_host.kama:15:103
-foreach_closing_onpanic	foreach_closing_onpanic.kama:15:0
 foreach_closing_ref_return	foreach_closing_ref_return.kama:16:71
 foreach_closing_ref_return_field	foreach_closing_ref_return_field.kama:17:70
 foreach_closing_temp_receiver	foreach_closing_temp_receiver.kama:15:31
@@ -1309,23 +1308,35 @@ null_safe_compare	null_safe_compare.kama:17:8
 null_safe_declaration	null_safe_declaration.kama:14:0 null_safe_declaration.kama:16:0 null_safe_declaration.kama:21:4
 of_on_resource	of_on_resource.kama:2:0
 of_private_field	of_private_field.kama:2:0
-onpanic_destructible_callee	onpanic_destructible_callee.kama:9:0
-onpanic_destructible_local	onpanic_destructible_local.kama:11:0
+onpanic_bindable_input	onpanic_bindable_input.kama:7:0
+onpanic_contract_input	onpanic_contract_input.kama:7:0
+onpanic_extensible_input	onpanic_extensible_input.kama:18:0
+onpanic_iter_mut_input	onpanic_iter_mut_input.kama:6:0
 onpanic_method_out_param	onpanic_method_out_param.kama:7:0
+onpanic_method_writes_receiver	onpanic_method_writes_receiver.kama:7:0
 onpanic_missing_recover	onpanic_missing_recover.kama:4:0
-onpanic_not_noheap	onpanic_not_noheap.kama:4:0
 onpanic_on_fnptr	onpanic_on_fnptr.kama:2:21
 onpanic_out_param	onpanic_out_param.kama:6:0
 onpanic_parallel_for	onpanic_parallel_for.kama:10:0
 onpanic_park_channel	onpanic_park_channel.kama:11:0 onpanic_park_channel.kama:13:0
-onpanic_park_join	onpanic_park_join.kama:13:0 onpanic_park_join.kama:9:0
+onpanic_park_join	onpanic_park_join.kama:13:0
 onpanic_park_socket	onpanic_park_socket.kama:12:0 onpanic_park_socket.kama:14:0
+onpanic_pool_write	onpanic_pool_write.kama:21:0
 onpanic_recover_case_other	onpanic_recover_case_other.kama:5:0
 onpanic_recover_case_payload	onpanic_recover_case_payload.kama:4:0
 onpanic_recover_place	onpanic_recover_place.kama:4:0
 onpanic_recover_range	onpanic_recover_range.kama:4:0
-onpanic_slot_destructible_local	onpanic_slot_destructible_local.kama:6:0
+onpanic_ref_param	onpanic_ref_param.kama:7:0
+onpanic_scope_join	onpanic_scope_join.kama:7:0
+onpanic_shared_input	onpanic_shared_input.kama:16:0
 onpanic_spawn_job	onpanic_spawn_job.kama:8:0
+onpanic_static_borrow_alias	onpanic_static_borrow_alias.kama:14:0 onpanic_static_borrow_alias.kama:19:0 onpanic_static_borrow_alias.kama:25:0
+onpanic_static_ctor_write	onpanic_static_ctor_write.kama:8:0
+onpanic_static_ref_fn	onpanic_static_ref_fn.kama:7:0
+onpanic_static_ref_method	onpanic_static_ref_method.kama:14:0 onpanic_static_ref_method.kama:19:0
+onpanic_static_write	onpanic_static_write.kama:5:0
+onpanic_view_in_optional	onpanic_view_in_optional.kama:5:0
+onpanic_writable_view	onpanic_writable_view.kama:5:0
 op_compare_usize	op_compare_usize.kama:1:51
 op_compound	op_compound.kama:1:47
 op_int_float	op_int_float.kama:1:52
@@ -1961,7 +1972,6 @@ view_closes_copy	view_closes_copy.kama:17:29
 view_closes_foreach	view_closes_foreach.kama:20:28
 view_closes_generic	view_closes_generic.kama:18:39
 view_closes_local	view_closes_local.kama:17:4
-view_closes_onpanic	view_closes_onpanic.kama:15:0
 view_closes_out	view_closes_out.kama:14:0 view_closes_out.kama:14:41
 view_closes_outside_borrow	view_closes_outside_borrow.kama:17:4
 view_closes_return	view_closes_return.kama:15:0

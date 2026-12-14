@@ -565,9 +565,9 @@ Such a view is **pinned to its window**, because a second one is a transaction n
 commits nothing the window sees. A helper takes it `ref`/`const ref`; refused are a local of it, a copy of the alias, <!-- xfail: view_closes_local, view_closes_copy, view_closes_by_value, view_closes_out -->
 a by-value or `out` parameter, a return from anything but its own constructor or a granted mint, a type argument, <!-- xfail: view_closes_return, view_closes_generic, view_closes_outside_borrow, view_closes_foreach -->
 a mint anywhere but a window (`conn.begin().commit()`), and a `foreach` over one a window already holds, which would
-copy it out of that window. A trap aborts without running it, as for every destructor; an `@onPanic` region may not <!-- xfail: view_closes_onpanic, foreach_closing_onpanic -->
-reach one, since recovery skips it — the same rule as for any owner with a destructor. (A database server rolls back
-an uncommitted transaction when its connection drops, so an abort loses nothing the server kept.)
+copy it out of that window. A trap aborts without running it, as for every destructor; a panic an `@onPanic` region <!-- test: view_closes_onpanic, foreach_closing_onpanic -->
+recovers runs it, as it runs every destructor of the frames it leaves, so the transaction rolls back. (A database
+server rolls back an uncommitted transaction when its connection drops, so an abort loses nothing the server kept.)
 
 **A `foreach` is the other window such a view lives in** (KR-263), when it is an iterator: the loop makes it — its <!-- test: foreach_view_closes -->
 operand is the mint (`foreach (Entry<K, V> e in live.drain())`), or the container's own `iterator()`/`iterMut()`/
@@ -1395,9 +1395,9 @@ says which. The threading contract of a C API is knowledge only the seam author 
 A panic — a bounds miss, a narrowing or arithmetic fault, division by zero, a bad shift, a float cast,
 `panic`, `assert`, out of memory — terminates the process, and in a real-time callback it does so from a
 thread the player cannot see: the mixer dies and the game goes silent. `@onPanic` names a **region** that
-**recovers instead**: the fault leaf still writes its message (a glitch stays visible on stderr), then
-control returns to the region's prologue, which returns the value the region declared. The mixer glitches
-and degrades. <!-- test: onpanic_bounds, onpanic_nested, onpanic_void -->
+**recovers instead**: the fault leaf still writes its message (a glitch stays visible on stderr), every frame
+between the fault and the region drops what it owns, and the region returns the value it declared. The mixer
+glitches and degrades. <!-- test: onpanic_bounds, onpanic_nested, onpanic_void -->
 
 ```kama fragment
 @foreignEntry @noheap @onPanic(recover: 1)      // a C loop's tick returns 1 to keep running
@@ -1410,25 +1410,65 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   `Optional::None` and its caller needs no number set aside to mean "failed". A case that carries a payload has <!-- xfail: onpanic_recover_case_payload -->
   nothing to be built from, and a case of another type is no value of the region's. A `void` region takes <!-- xfail: onpanic_recover_case_other -->
   none, and a value-returning one must give it. <!-- xfail: onpanic_missing_recover -->
-- **`@noheap` is mandatory beside it**, and the region may own no destructible local — in the root or in
-  anything it reaches, walked transitively over the same call graph the no-heap proof uses. Recovery is a <!-- xfail: onpanic_not_noheap, onpanic_destructible_local, onpanic_destructible_callee -->
-  longjmp from the fault to the prologue, which frees nothing and runs no destructor; the gate is what
-  makes it sound rather than merely fast. Keep the region's state behind the pointer the callback receives.
+- **A recovery runs the destructor of everything the frames it leaves own**, in every body the region reaches: <!-- test: onpanic_destructible_local, onpanic_destructible_callee -->
+  locals and by-value parameters, temporaries and values in flight to a call, the fields a constructor has built, <!-- test: onpanic_ctor_half_built, onpanic_slot_destructible_local -->
+  the windows they hold (a closing view rolls back), the copies an element loop has placed in a container's spare <!-- test: onpanic_std_copies, onpanic_frame_gaps -->
+  capacity or a fixed array, and a `new`'s block (a `try new`'s too) before the box adopts the object built in it. <!-- test: onpanic_new_box -->
+  A field a constructor's prologue builds (its type's `default`, its own initializer) counts from the line that <!-- test: onpanic_ctor_fill -->
+  builds it, before the next is built, and a value is never dropped before it is built. A `slot` an `out`
+  argument fills counts once the call has returned, so a callee that faults before its fill leaves nothing to drop.
+  A constructor's `this` counts whole from the moment every field holds a value, and is then dropped through its
+  destructor, as a constructor's abandoning `return` drops it (*Fallible construction*); a derived constructor's base
+  counts from `this.base`'s install, as C++ destroys a base built before the derived constructor threw. What a derived
+  `Deserializable` reader, a merge and an object graph's walk hold is dropped too: the key in hand, the value being <!-- test: onpanic_serde_oom, onpanic_graph_oom -->
+  built (its `@field(default)` values as each is built, and not the field whose read faulted, which holds nothing <!-- test: onpanic_serde_built -->
+  yet), a merge's commit log, a graph's table of nodes. So is what the runtime draws before a panic of its own. <!-- test: onpanic_runtime_oom -->
+  Each body a region reaches keeps a frame record of its owners in a per-thread chain, which the
+  recovery walks newest first before it lands: kama's own chain, so it works where the toolchain's unwinder does not
+  (wasm, MSVC's C, bare metal). A body no region reaches keeps none, and a program with no region is unchanged. So a
+  region may allocate and own; `@noheap` beside it is the author's choice, for a callback that must not allocate. <!-- test: onpanic_not_noheap -->
+- **A region writes only what it owns**, so a recovery leaves nothing half-written that outlives it. State comes in
+  by value and goes back through the return value, which `recover:` fills on a fault (`recover: Optional::None`), or
+  behind an `UnsafePtr`, where `unsafe` vouches for it. Refused, each with the reason and the way out:
+  - a writable `ref` parameter, as `out` is. An `Atomic` is the exception, whole at every instant, and so is a <!-- xfail: onpanic_ref_param -->
+    synchronized handle (`Locked`, `ReadWriteLocked`, `ConcurrentMap`, `Waker`), whose writes are made under a lock
+    a fault is never recovered from (below);
+  - a writable view, at any depth of an input (inside an `Optional`, a field of a `type view`, a receiver's), and an <!-- xfail: onpanic_writable_view, onpanic_view_in_optional -->
+    iterator that writes (`DynamicArrayIterMut`, `MapValueIterMut`, any view that implements `IteratorMut` or hands <!-- xfail: onpanic_iter_mut_input -->
+    out a writable place);
+  - a method region that writes its receiver in place. A `const fn` region reads it and a `give fn` region owns it, <!-- xfail: onpanic_method_writes_receiver -->
+    each judged as an input;
+  - an input that carries a writable `Shared` or `Weak` in any field, element or payload, by value or by `const ref`: <!-- xfail: onpanic_shared_input -->
+    a copy of the handle is a second name for the caller's object. A `Shared<immutable T>` passes, as does a `Shared` <!-- test: onpanic_inputs -->
+    the region makes itself. Where a type hides what it holds the rule is `Sendable`'s, so the verdict stays local: a <!-- xfail: onpanic_contract_input -->
+    contract value passes only when its contract requires `Sendable` of every implementor, a class others may extend <!-- xfail: onpanic_bindable_input -->
+    only when it declares `Sendable` (which each class extending it is then held to), and a `BindableFunctionPtr` <!-- xfail: onpanic_extensible_input -->
+    never does;
+  - a write to a module `static` in any body the region reaches with recovery on, named with the chain, however it <!-- xfail: onpanic_static_write -->
+    is reached: a mutating method or a `ref` loop on it, a function or method that hands out its place, a `borrow` <!-- xfail: onpanic_static_ref_fn, onpanic_static_ref_method, onpanic_pool_write -->
+    of one of its elements or fields, a constructor the region runs, and `global::<T>()`, the program's one pool or <!-- xfail: onpanic_static_borrow_alias, onpanic_static_ctor_write -->
+    board clock, which is a static by another spelling. A destructor and a body C can enter run with recovery off
+    (below), so no recovery stops one of their writes part-way, and they may write one; so may anything through an
+    `UnsafePtr` static, the vouched way out.
+
+  Rust's `UnwindSafe` draws the same lines (`&mut T` is not unwind safe, `&T` is when `T` is, an `Rc<T>` only over a
+  `T` with nothing to write) and leaves them advisory; here they are the gate.
 - **No park inside a region**: a recovered panic is a longjmp, and one across a fiber switch would land on another
   fiber's stack, so a region that reaches a `join`, a `Fiber`'s drop or a `scope`'s close is refused with the chain <!-- xfail: onpanic_park_join -->
+  in every program, since a child may hold pointers into the frame that started it, which the longjmp leaves; <!-- xfail: onpanic_scope_join -->
   (KR-3 decision 15), and so, in a program that runs fibers, is one that makes a socket call or waits on a channel. <!-- xfail: onpanic_park_socket, onpanic_park_channel -->
   In a program that runs none neither is a park, and a region may make one. <!-- test: onpanic_socket_no_fibers, onpanic_channel_no_fibers -->
 - **Regions nest** (each saves the previous slot), and the slot is **per thread**, so a foreign audio
-  thread's region never sees another isolate's. A region is a *body*: on a `fnptr` type, a constructor or
-  a destructor it is refused. <!-- xfail: onpanic_on_fnptr -->
+  thread's region never sees another isolate's. A region is a *body*, a function's or any method's (an enum's <!-- test: onpanic_enum_region -->
+  or an adapter's too, whatever it returns): on a `fnptr` type, a constructor or a destructor it is refused. <!-- xfail: onpanic_on_fnptr -->
 - **Recovery crosses only frames the gate proved: never a drop in progress, never C.** A panic raised while a
   destructor runs inside a region is not recovered, and the process ends as it would with no region. A destructor's <!-- test: onpanic_drop_ok -->
   owner still counts the value as live, so recovering there would drop it again: through `0.9.1107`, a panic in an <!-- test: trap/onpanic_drop_panics, trap/onpanic_arena_drop_panics -->
   element's destructor during `xs.clear()` gave two elements four destructor runs, and in an arena a use-after-free.
-  A destructor reached through a `@noheap` `fnptr`, a contract member or a virtual method is reached like any other, as <!-- test: trap/onpanic_slot_drop_panics -->
-  is a local with a destructor there, which the gate refuses. <!-- xfail: onpanic_slot_destructible_local -->
-  The same holds for a body C can enter: an `expose fn` (an `@interrupt` handler is one), a `@foreignEntry` body, and a
-  function bound to a `@callerThread` or `@foreignEntry` signature. Each turns recovery off for its extent, however it <!-- test: trap/onpanic_callback_fault -->
+  A destructor reached through a `fnptr`, a contract member or a virtual method is reached like any other. <!-- test: trap/onpanic_slot_drop_panics -->
+  The same holds for a body C can enter: an `expose fn` (an `@interrupt` handler is one), a `@foreignEntry` body, a
+  function bound to a `@callerThread` or `@foreignEntry` signature, and the `@globalAllocator` pool's three entries, <!-- test: trap/onpanic_pool_fault -->
+  which the allocation funnel calls. Each turns recovery off for its extent, however it <!-- test: trap/onpanic_callback_fault -->
   is reached. A `qsort` comparator that faulted used to be recovered through `qsort`'s own frames, and an interrupt
   handler that faulted on bare metal would have left handler mode by a longjmp. The rule is C++'s (destructors are
   `noexcept`) and Rust's (a panic in a drop while unwinding, or at an `extern "C"` frame, aborts). A destructor that
@@ -1442,12 +1482,14 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
 - **std's containers stay sound when user code they call faults mid-update.** A `hash()`, an `equals()` or a `compareTo()`
   that panics while a `Map`, `Set`, `OrderedMap`, `OrderedSet`, a sort, a `PriorityQueue` or a search is mid-update is <!-- test: onpanic_map_user_panic, onpanic_ordered_user_panic -->
   recovered like any fault. It may leave the container logically wrong (a key not put, or put but not found) and may <!-- test: onpanic_order_user_panic -->
-  leak, but every element it reports is there, once, and it grows and drops whole. Recovery runs no destructor or guard,
-  so each container is written to be safe at the call itself, a stricter bar than Rust's "minimal exception safety".
+  leak, but every element it reports is there, once, and it grows and drops whole. The container is the caller's, behind
+  the region's pointer, so a recovery drops none of it, and each is written to be safe at the call itself, a stricter
+  bar than Rust's "minimal exception safety".
 - **A panic while this thread holds a lock that may write its value is not recovered**, wherever the region stands: <!-- test: trap/onpanic_lock_window -->
   the value is shared by every handle, so a recovery would leave it half-written for the next window (*`Locked`*). The
   line `kama: not recovered: this thread holds a lock …` follows the panic's own, and the process ends. A shared window <!-- test: onpanic_shared_window -->
-  cannot write its value and does not stop a recovery, as Rust poisons an `RwLock` only in write mode.
+  cannot write its value and does not stop a recovery, as Rust poisons an `RwLock` only in write mode. A `borrow` that
+  names one lock through two handles traps before it takes either, so that trap is recovered, with no lock held. <!-- test: trap/onpanic_lock_group_twice -->
 - **The process-level panic hook does not run** for a recovered panic: the region's declared recovery *is*
   the handling, and `setPanicHandler`'s hook keeps its contract of running only when the process is about
   to terminate. <!-- test: onpanic_handler_not_run -->

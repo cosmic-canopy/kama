@@ -324,18 +324,20 @@ static inline int kama__channel_wait_by(kama_channel_t* ch, kama__chan_cond* c, 
 // Returns an opaque handle held by kama as an `UnsafePtr`. Panics on allocation failure (spawn-like: not a
 // recoverable condition in the M3 surface).
 static inline void* kama_channel_new(size_t elemSize, size_t cap) {
-    kama_channel_t* ch = (kama_channel_t*)kama_alloc(sizeof(kama_channel_t), _Alignof(kama_channel_t));
-    if (!ch) kama_panic(kama_string_lit("channel alloc failed", 20));
     // The element's alignment is not passed across this seam, so the ring takes the fundamental one: enough for
     // every element short of an over-aligned (`@align(32)`+) type — which is also the most a byte ring can use,
     // since elements are memcpy'd in and out rather than read in place. The ring's bytes are checked before they are
     // asked for, against the bound every allocation keeps (PTRDIFF_MAX): unchecked, a capacity of 2^61 `int64`s
-    // wrapped to a 0-byte ring and the first sends wrote past it (KR-422).
+    // wrapped to a 0-byte ring and the first sends wrote past it (KR-422). Checked before anything is drawn, and the
+    // header handed back if the ring cannot be had, since a panic here may be recovered (KR-502): through 0.9.1145 both
+    // left the header to nobody.
     size_t slots = cap ? cap : 1;
     if (elemSize && slots > (size_t)PTRDIFF_MAX / elemSize)
         kama_panic(kama_string_lit("capacity overflow: the channel's ring of capacity elements does not fit an isize", 80));
+    kama_channel_t* ch = (kama_channel_t*)kama_alloc(sizeof(kama_channel_t), _Alignof(kama_channel_t));
+    if (!ch) kama_panic(kama_string_lit("channel alloc failed", 20));
     ch->buf = (unsigned char*)kama_alloc(slots * elemSize, _Alignof(max_align_t));
-    if (!ch->buf) kama_panic(kama_string_lit("channel alloc failed", 20));
+    if (!ch->buf) { kama_free(ch, sizeof(kama_channel_t), _Alignof(kama_channel_t)); kama_panic(kama_string_lit("channel alloc failed", 20)); }
 #if defined(_WIN32)
     InitializeSRWLock(&ch->mu);
     InitializeConditionVariable(&ch->notEmpty);

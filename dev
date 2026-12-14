@@ -176,8 +176,10 @@ case "$task" in
       msan)   leg KAMA_MSAN ;;
       # KR-502: every program built with a frame in every body, linked only where a region reaches it, each entry checked where the program drops
       # or moves its owner and at every exit (kama__frame_fault): a missed set would leak on a recovery, a missed clear
-      # would drop twice. A region program's own frames are what this checks, on code no region reaches today.
-      frames) build_host; KAMA_CHECK_FRAMES=1 ./run_tests.sh ;;
+      # would drop twice. A region program's own frames are what this checks, on code no region reaches today. The
+      # fixtures only: a guard builds for bare metal, reads line tables, counts what is pruned, which a frame in every
+      # body changes by design (every one of those failed here), and the native leg runs every guard as it stands.
+      frames) build_host; KAMA_SKIP_CHECKS=1 KAMA_CHECK_FRAMES=1 ./run_tests.sh ;;
       wasm)   leg KAMA_WASM; mac_browser_guard ;;
       browsers)
         [ "$(uname -s)" = Darwin ] || { echo "dev test browsers: macOS only — elsewhere \`test wasm\` drives the host's browsers" >&2; exit 2; }

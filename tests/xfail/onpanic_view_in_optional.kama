@@ -1,0 +1,13 @@
+// A writable view is refused at any depth of an input (KR-502 D11), here inside an `Optional`: through 0.9.1145 the
+// check read the parameter's own type only, and the caller's storage was left half-written (`99 2`).
+import { std::collections::DynamicArray, std::collections::View };
+@onPanic
+fn void scale(Optional<View<int32>> o, int32 d) {   // ERROR: `o[…]` is a writable view
+    match (o) { case Some(value: v): { v[0] = 99; int32 x = 10 / d; v[1] = 99; } case None: { } };
+}
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1); xs.add(item: 2);
+    borrow xs.viewMut() as v { scale(o: Optional::Some(value: v), d: 0); }
+    return 0;
+}

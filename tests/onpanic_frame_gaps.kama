@@ -1,0 +1,109 @@
+// Owners the frames missed through 0.9.1145, each recovered with made == dropped (KR-502):
+// - a `slot` filled by an `out` argument: its entry is set once the call returns, so a callee that faults before its fill
+//   leaves nothing to drop (the destructor used to run on the never-built value);
+// - an `InlineArray` literal's elements, a `[v; N]` fill's copies and a `copy` of the array: each built element is held
+//   until the array takes it, and a fill or copy counts the copies it placed;
+// - the fresh receiver of a `give fn`, held while the call's other arguments run;
+// - an enum's copy: each payload copied is held until the copy is whole;
+// - a derived constructor's base, a value of its own from the moment `this.base` is installed (`~B` runs on it, as C++
+//   destroys a constructed base when the derived constructor throws);
+// - a callee's own `out` parameter, held from its fill to its return;
+// - and a call returning a place that fills an `out` argument stays a place (through 0.9.1145's frames it was emitted as
+//   an rvalue, and the C did not compile).
+// A copy is made once its `this` is complete: from there a recovered panic drops it through `~C`, as a constructor's
+// abandoning `return` would, so `C.copy` counts it there.
+type resource T {
+    int32 id; UnsafePtr<int32> n;                                   // n[0] made, n[1] dropped, n[2] copies so far
+    public unsafe ctor make(int32 id, UnsafePtr<int32> n) { this.id = id; this.n = n; n[0] = n[0] + 1; }
+    public const fn int32 get() { return this.id; }
+    public give fn int32 eat(T other) { return this.id + other.get(); }
+    unsafe ~T() { this.n[1] = this.n[1] + 1; }
+}
+type resource C implements Copyable<This>(bare: give) {
+    UnsafePtr<int32> n;
+    public unsafe ctor make(UnsafePtr<int32> n) { this.n = n; n[0] = n[0] + 1; }
+    public unsafe ctor copy(ref C source) { this.n = source.n; this.n[0] = this.n[0] + 1; this.n[2] = this.n[2] + 1; int32 q = 10 / (3 - this.n[2]); }
+    unsafe ~C() { this.n[1] = this.n[1] + 1; }
+}
+type enum E { Two(C a, C b), Empty }
+type virtual(maxDepth: 1) resource B {
+    UnsafePtr<int32> n;
+    public unsafe ctor make(UnsafePtr<int32> n) { this.n = n; n[0] = n[0] + 1; }
+    public const fn int32 get() { return this.extra(); }
+    protected virtual const fn int32 extra() { return 0; }
+    unsafe ~B() { this.n[1] = this.n[1] + 1; }
+}
+type final resource D extends B {
+    T t;
+    public unsafe ctor make(UnsafePtr<int32> n, int32 d) { this.base = B.make(n: n); this.t = mk(id: 4, n: n, d: d); }
+    protected override const fn int32 extra() { return this.t.get(); }
+}
+unsafe fn T mk(int32 id, UnsafePtr<int32> n, int32 d) { int32 q = 10 / d; return T.make(id: id, n: n); }
+unsafe fn void fill(out T t, UnsafePtr<int32> n, int32 d) { int32 q = 10 / d; t = T.make(id: 9, n: n); }
+unsafe fn bool filled(out T t, UnsafePtr<int32> n, int32 d) { fill(t: out t, n: n, d: d); return true; }
+unsafe fn void fillThenFault(out T t, UnsafePtr<int32> n, int32 d) { t = T.make(id: 9, n: n); int32 q = 10 / d; }
+type value Cell { public int32 v; public ctor zero() { this.v = 0; } public unsafe fn ref int32 at(out T t, UnsafePtr<int32> n) { t = T.make(id: 6, n: n); return this.v; } }
+
+@onPanic(recover: -1)
+unsafe fn int32 outSlot(UnsafePtr<int32> n, int32 d) { slot T x; fill(t: out x, n: n, d: d); return x.get(); }
+@onPanic(recover: -1)
+unsafe fn int32 outSlotCond(UnsafePtr<int32> n, int32 d) { slot T x; if (filled(t: out x, n: n, d: d)) { return x.get(); } return 0; }
+@onPanic(recover: -1)
+unsafe fn int32 literal(UnsafePtr<int32> n, int32 d) { InlineArray<T>#(3) xs = [T.make(id: 1, n: n), T.make(id: 2, n: n), mk(id: 3, n: n, d: d)]; return xs[0].get(); }
+@onPanic(recover: -1)
+unsafe fn int32 fillArr(UnsafePtr<int32> n) { C c = C.make(n: n); InlineArray<C>#(4) xs = [c; 4]; return 0; }
+@onPanic(recover: -1)
+unsafe fn int32 copyArr(UnsafePtr<int32> n, int32 d) {
+    InlineArray<C>#(3) xs = [C.make(n: n), C.make(n: n), C.make(n: n)];
+    n[2] = d;                                                       // d = 0: the third copy faults
+    InlineArray<C>#(3) ys = copy xs;
+    return 0;
+}
+@onPanic(recover: -1)
+unsafe fn int32 consuming(UnsafePtr<int32> n, int32 d) { return T.make(id: 1, n: n).eat(other: mk(id: 2, n: n, d: d)); }
+
+@onPanic(recover: -1)
+unsafe fn int32 enumCopy(UnsafePtr<int32> n, int32 d) {
+    E e = E::Two(a: C.make(n: n), b: C.make(n: n));
+    n[2] = d;                                                       // d = 1: the second payload's copy faults
+    E f = copy e;
+    return 0;
+}
+@onPanic(recover: -1)
+unsafe fn int32 derived(UnsafePtr<int32> n, int32 d) { D x = D.make(n: n, d: d); return x.get(); }
+@onPanic(recover: -1)
+unsafe fn int32 calleeOut(UnsafePtr<int32> n, int32 d) { slot T x; fillThenFault(t: out x, n: n, d: d); return x.get(); }
+@onPanic(recover: -1)
+unsafe fn int32 placeOut(UnsafePtr<int32> n, int32 d) { Cell c = Cell.zero(); slot T x; c.at(t: out x, n: n) = 10 / d; return x.get() + c.v; }
+
+unsafe fn int32 balanced(InlineArray<int32>#(3) c) { return c[0] == c[1] ? 0 : 1; }
+unsafe fn uint8 run() {
+    InlineArray<int32>#(3) a = [0; 3];
+    if (outSlot(n: addr(of: a[0]), d: 0) != -1 || a[1] != 0) { return 1; }          // nothing built, nothing dropped
+    if (outSlot(n: addr(of: a[0]), d: 1) != 9 || balanced(c: a) != 0) { return 2; }
+    InlineArray<int32>#(3) b = [0; 3];
+    if (outSlotCond(n: addr(of: b[0]), d: 0) != -1 || b[1] != 0) { return 3; }
+    InlineArray<int32>#(3) c = [0; 3];
+    if (literal(n: addr(of: c[0]), d: 0) != -1 || balanced(c: c) != 0) { return 4; }
+    InlineArray<int32>#(3) e = [0; 3];
+    if (fillArr(n: addr(of: e[0])) != -1 || balanced(c: e) != 0) { return 5; }
+    InlineArray<int32>#(3) f = [0; 3];
+    if (copyArr(n: addr(of: f[0]), d: 0) != -1 || balanced(c: f) != 0) { return 6; }
+    InlineArray<int32>#(3) g = [0; 3];
+    if (consuming(n: addr(of: g[0]), d: 0) != -1 || balanced(c: g) != 0) { return 7; }
+    if (consuming(n: addr(of: g[0]), d: 1) != 3 || balanced(c: g) != 0) { return 8; }
+    InlineArray<int32>#(3) h = [0; 3];
+    if (enumCopy(n: addr(of: h[0]), d: 1) != -1 || h[0] != 4 || balanced(c: h) != 0) { return 9; }   // two made, two copies begun
+    InlineArray<int32>#(3) i = [0; 3];
+    if (enumCopy(n: addr(of: i[0]), d: 0) != 0 || i[0] != 4 || balanced(c: i) != 0) { return 10; }
+    InlineArray<int32>#(3) j = [0; 3];
+    if (derived(n: addr(of: j[0]), d: 0) != -1 || j[0] != 1 || balanced(c: j) != 0) { return 11; }
+    if (derived(n: addr(of: j[0]), d: 1) != 4 || balanced(c: j) != 0) { return 12; }
+    InlineArray<int32>#(3) k = [0; 3];
+    if (calleeOut(n: addr(of: k[0]), d: 0) != -1 || k[0] != 1 || balanced(c: k) != 0) { return 13; }
+    InlineArray<int32>#(3) m = [0; 3];
+    if (placeOut(n: addr(of: m[0]), d: 0) != -1 || balanced(c: m) != 0) { return 14; }
+    if (placeOut(n: addr(of: m[0]), d: 2) != 11 || balanced(c: m) != 0) { return 15; }
+    return 42;
+}
+fn uint8 main() { return run(); }

@@ -1,0 +1,24 @@
+// A window over a `Shared` that spawns fibers and keeps them, in a program with a region elsewhere (`safe`), was refused
+// as reaching `Fiber`'s join: the call graph counted a constructor's frame drop, which runs `Fiber`'s destructor over a
+// complete `this`, as the constructor's call, though no region reaches it and its frame never links. A frame's drop is
+// its body's call only where a region reaches the body.
+import { std::concurrent::Fiber, std::memory::Shared, std::collections::DynamicArray };
+fn int32 child(int32 n) { return n; }
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray::<int32>.empty(); this.xs.add(item: 1); this.xs.add(item: 2); }
+    public fn int32 sum() {
+        DynamicArray<Fiber<int32>> fs = DynamicArray::<Fiber<int32>>.empty();
+        int32 total = 0;
+        foreach (int32 x in this.xs) { Fiber<int32> f = spawn fiber child(n: x); fs.add(item: give f); total = total + x; }
+        return total;   // `fs` joins its fibers as it drops, after the window
+    }
+}
+@onPanic(recover: 0)
+fn int32 safe(int32 n) { return n + 1; }
+fn int32 walk(Shared<Box> s) { return s.sum(); }
+fn uint8 main() {
+    Shared<Box> b = new Box.make();
+    Fiber<int32> w = spawn fiber walk(s: copy b);
+    return cast<uint8>((give w.join()) + safe(n: 38));
+}
