@@ -1526,13 +1526,20 @@ C++ and Rust were run on this box (x86-64 Linux, 2026-12-13). Swift was not.
 - **C++**, `std::enable_shared_from_this<T>`, opt-in by deriving from it: a hidden `weak_ptr` in the object, which
   `make_shared` fills in. Measured with clang 18, `-std=c++17`: a `Node { int id; }` deriving from it is 24 bytes,
   not 4. Off a `shared_ptr`, `weak_from_this()` is empty and `shared_from_this()` throws `bad_weak_ptr`.
-- **Rust** has two answers.
-  - `Rc::new_cyclic(|me: &Weak<T>| …)` hands the value a `Weak` to its own box while it is built. It works only at
-    construction.
-  - For `add`, a method whose receiver is the handle: `fn add(self: &Rc<Self>, child: Rc<Node>)`, stable since 1.33.
-    Measured on 1.97.1: it borrows the caller's `Rc` (the strong count stays 1 across the call), `Rc::downgrade(self)`
-    makes the child's parent link, and calling it on a plain `Node` is refused (E0599). This section used to say Rust
-    has "no way back from `&self`". That is true and beside the point: Rust's method asks for the handle instead.
+- **Rust** has two answers, and both solve `add`. Measured on 1.97.1.
+  - **A stored `Weak` to itself, set by `Rc::new_cyclic`** (stable since 1.60). `Rc::new_cyclic(|me| Node { me:
+    me.clone(), … })` hands the value a `Weak` to its own box while it is built, and the value keeps it in a field.
+    An ordinary `&self` method then copies that field: `fn add(&self, child) { *child.up.borrow_mut() =
+    self.me.clone(); … }`. It costs one `Weak` per object (8 bytes in Rust: a node went from 56 to 64). While the
+    value is being built `me.upgrade()` answers `None`, and a method wanting an `Rc` to itself gets an `Option`.
+  - **A method whose receiver is the handle** (stable since 1.33): `fn add(self: &Rc<Self>, child: Rc<Node>)`. It
+    borrows the caller's `Rc` (the strong count stays 1 across the call), `Rc::downgrade(self)` makes the child's
+    parent link, and calling it on a plain `Node` is refused (E0599). Rust's own library uses it:
+    `std::task::Wake` declares `fn wake(self: Arc<Self>)` and `fn wake_by_ref(self: &Arc<Self>)`.
+  - **Why Rust has both.** An `Rc`'s value cannot be changed after it is built without a `RefCell`, so before
+    `new_cyclic` a self link was a `RefCell<Weak<Self>>` set in a second step and checked on every use.
+- **C++23's explicit `this` parameter does not do it.** `void add(this std::shared_ptr<Node> self)` called as
+  `p->add()` is refused by clang 18: "no viable conversion from `Node` to `std::shared_ptr<Node>`".
 - **Swift**: a class value is its reference, so `self` is the handle, and a back link is `weak var parent`.
 - **Java, C#, Go**: garbage-collected, so `this` is the reference.
 
@@ -1561,6 +1568,11 @@ C++ and Rust were run on this box (x86-64 Linux, 2026-12-13). Swift was not.
   mutation of it is in progress … the mutation may free what the access points into". SPEC's run-time access rule
   (*Two handles to one value cannot pull its storage out from under each other*) already keeps a receiver's object in
   place for the length of a call.
+- **A `const` handle today.**
+  - Through a `const Shared<Node>` only `const fn` methods of `Node` may be called.
+  - `downgrade()` is refused on a `const Shared`, and `tryUpgrade()` on a `const Weak`: neither is a `const fn`.
+  - A bare copy of a `const` handle is accepted, and the copy is an ordinary handle. A `const fn` that copies its
+    `Shared` field into a local and calls a mutating method through the copy builds and runs.
 - **`shared` is already a name in std.** The tar reader uses it for a field and two parameters.
 - **kama has contextual words already.** `fiber` and `job` are words only directly after `spawn`, decided in the lexer.
 
@@ -1623,9 +1635,18 @@ How it works:
   - Con: every object grows. C++ adds 20 bytes to a 4-byte node, and a kama `Weak` is three words.
   - Con: a missing handle is found when the program runs, as a `None` every caller must handle.
   - Con: the field is hidden, and `new` must fill it behind the constructor's back.
-- **Rust's cyclic constructor** (the value is handed a `Weak` to itself while it is built).
-  - Pro: no new method marker.
-  - Con: it works only during construction, and `add` is not a constructor. It does not solve the problem filed.
+- **Rust's cyclic constructor, with a stored `Weak`** (the value is handed a `Weak` to itself while it is built, and
+  keeps it in a field of its own).
+  - Pro: it solves `add`: any ordinary method copies the stored `Weak`, so no marker spreads.
+  - Pro: it works where no handle can be passed along, such as a method called through a borrow by code the type's
+    author does not control.
+  - Pro: the field is written by the author, in plain sight.
+  - Con: every object carries a `Weak`. A kama `Weak` is 24 bytes today.
+  - Con: a method that wants a `Shared` to itself gets an `Optional` from `tryUpgrade()`.
+  - Con: it is a second way to build an object. The counts must be set before the constructor runs, with a state
+    in which `tryUpgrade()` answers `None`, and every form of `new` has to carry it (`try new`, an allocator, a box
+    over a contract).
+  - Con: a type built that way can only ever be built into a `Shared`.
 - **A type that only ever lives in a `Shared`**, as a Swift class does (every method's `this` is then the handle).
   - Pro: no marker spreads, and no `None`.
   - Con: the type can never be a local, a field, an element or an `Owned`.
@@ -1647,6 +1668,11 @@ How it works:
    - `copy this` retains, and `give this` is refused as it is in every method (SPEC, *`this` is a named value*).
    - It is never dropped, and it cannot be reassigned.
    - The counts are the type's own kind: atomic for an `immutable` type, plain otherwise.
+   - **In a `shared const fn`** the object is read-only through `this`, and `copy this` and `this.downgrade()` still
+     work, since they change a count and not the object.
+   - **Two std methods become `const fn` for that:** `Shared.downgrade()` and `Weak.tryUpgrade()`. Neither changes
+     its handle or the object, and a `const fn parent()` cannot upgrade its link without the second. It opens
+     nothing a bare copy of a `const` handle does not already allow.
 4. **Where it may be called.**
    - **On any place holding a `Shared<T>`:** a local, a parameter, a field, an element, or a fresh `new`. The call
      changes no count.
@@ -1678,10 +1704,15 @@ How it works:
    - A contract member may be a `shared fn`, and a conformance matches the marker exactly, as it does for `give fn`.
    - It is called through a `Shared<Contract>`, never through a contract value: that is a borrow, with no handle
      behind it.
-8. **Two non-goals, each answered by decision 1.**
-   - **Rust's cyclic constructor.** A node is built, then wired by a `shared fn`, inside one factory function.
-   - **C++'s `weakSelf()` on any receiver.** A node never stores a `Weak` to itself: any `shared fn` makes one when it
-     needs it.
+8. **The stored `Weak`, and the constructor that fills it.**
+   - **C++'s hidden field: a non-goal.** Decision 1 answers it, at no cost to the object.
+   - **Rust's cyclic constructor: a non-goal** (recommended), or its own row if ruled otherwise.
+     - A type that needs a `Weak` to itself where no handle reaches it keeps one in an `Optional<Weak<This>>`
+       field, set once by a `shared fn` that its factory calls after `new`.
+     - What the cyclic constructor would add is that field without the `Optional`.
+     - Rust needed it more than kama does. There the two-step form is a `RefCell` checked on every use. Here a
+       `Shared`'s object can be written through its handle, so the second step is one plain assignment.
+     - The price is a second way to build an object, carried by every form of `new`.
 
 **The build, once ruled,** in three steps, each with its fixtures and one `tests/xfail/` per refusal:
 1. The marker, the call rule, `this` as a handle, and the C, for concrete types and hierarchies over the global
