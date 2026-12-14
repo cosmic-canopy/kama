@@ -889,8 +889,6 @@ the steps after it build on:
 - **D7's device names are the OS's answer.** A component is asked of `RtlIsDosDeviceName_U`, as Go does: `NUL` and
   `COM1` are outside in any directory, and `CON.txt` is a file on the Windows that says so (11) and a device where it
   still is one. D7 said "with or without an extension".
-- **`openFileWith` moved to step 2.** On Windows a file born with its access list needs the descriptor handed to the
-  create, which is what `createDirWith` needs too; the two land together.
 - **Proved:** `tests/fs_root` (every case of D9, the facts through a root against the facts by path) and
   `tests/fs_root_race` (a directory swapped for a link out while another isolate reads through the root).
   - *Windows 11 (the Windows box):* both fixtures on the UCRT and the MSVC ABI; `tools/check-fs-root-junction.sh`
@@ -906,11 +904,56 @@ the steps after it build on:
   Whether `OBJ_DONT_REPARSE` stops at a cloud-file placeholder is unmeasured (kama answers `Unsupported` for a
   reparse point it does not know, if the kernel reports one).
 
+**Step 2 shipped in `0.9.1164`:** the write half of D1 (`openFileWith`, `exists`, `createDir`, `createDirWith`,
+`createDirAll`, `remove`, `removeDir`, `removeDirAll`, `rename`, `symlink`, `hardLink`, `setPermissions`, `readFile`,
+`writeFile`, `readText`, `writeText`). What it settled:
+
+- **An entry call stops the resolution at the entry's parent.** On POSIX the walk hands back the directory it reached
+  and the entry's bare name, and the OS's own `…at` call is made there (`mkdirat`, `unlinkat`, `renameat`, `linkat`,
+  `symlinkat`), none of which follows a link at the name. These always walk, on Linux too, as Go's do: `openat2`
+  opens, and has no form that stops one short. On Windows the entry is opened itself beneath the root
+  (`FILE_OPEN_REPARSE_POINT` under `OBJ_DONT_REPARSE`) and removed, renamed or linked through that handle
+  (`FileDispositionInfoEx`; `NtSetInformationFile` with `FileRenameInformationEx` or `FileLinkInformation`, the new
+  name one component under the destination directory's handle). These are Go's `os.Root` calls, read from its source.
+- **A separator at the end of a name is never handed to the OS.** BSD follows a link named `link/`. It is dropped for
+  a call that means a directory and is `ENOTDIR` for one that cannot (`remove`, `symlink`, `hardLink`).
+- **`setPermissions` on Linux goes through `/proc`.** The walk follows a link at the end, then the mode is set without
+  following: `fchmodat(AT_SYMLINK_NOFOLLOW)` on macOS, the BSDs and emscripten, and on Linux an `O_PATH` descriptor of
+  the entry named through `/proc/self/fd`, which is how glibc 2.32 and bionic implement that flag (older glibc answers
+  `ENOTSUP` for it always). Without `/proc` mounted it answers `Unsupported`.
+- **`Root.removeDirAll` unlinks a link at its own path** (Rust's `remove_dir_all`, Go's `RemoveAll`). A directory is
+  opened itself (`O_NOFOLLOW`; on Windows `FILE_OPEN_REPARSE_POINT` and a check, so one swapped for a link after the
+  question is refused) and emptied through that descriptor, one held per level of the tree.
+  `std::fs::removeDirAll` lists its path by name, which follows a link there: KR-538, below.
+- **`createDirAll` does not make the parents of a path that leaves.** `exists` answers `false` for such a path, so
+  the first probe asks `stat` and returns `OutsideRoot` itself.
+- **`hardLink` of a symbolic link names the link** (`linkat` with no `AT_SYMLINK_FOLLOW`, Go's choice), on every
+  system.
+- **Windows `Root.symlink` is not built: it answers `Unsupported`.** No Win32 call makes a link beneath a handle. Go
+  creates the file with `NtCreateFile`, writes the reparse data with `FSCTL_SET_REPARSE_POINT`, and enables
+  `SeCreateSymbolicLinkPrivilege` on an impersonation token around the two (`CreateSymbolicLinkW` does that itself).
+  The Windows box has neither the privilege nor Developer Mode, so the success path could not be run there, and on
+  CI a call made without the privilege dance would answer `PermissionDenied` and skip the fixture's link half
+  silently. It is built on a box that can make a link.
+- **Proved:** `tests/fs_root_write` (every call inside the root, every call refused at `..`, a leading separator and
+  a link out, with a file outside read back unchanged at the end) on Windows 11 (UCRT and MSVC ABI), Linux 6.18 by
+  `openat2` and by the walk (the seccomp launcher answering `ENOSYS`, `EPERM` and `EAGAIN`; `EIO` fails it), ASan and
+  UBSan, Android API 34 on the emulator, and wasm under node. `tools/check-fs-root-junction.sh` adds the Windows
+  cases a symbolic link cannot reach there: every entry call stopped at a junction, a junction renamed and removed
+  as itself, a tree removed around one, a hard link and a rename by handle, the read-only attribute cleared.
+- **Owed:** macOS and iOS, as for step 1. On Windows the link half of `fs_root_write` (a symbolic link on the way to
+  an entry, the splice again) runs on CI's runner alone.
+
 **Still to build, each a VERSION:**
-2. The write half of D1: `openFileWith`, `exists`, `createDir`, `createDirWith`, `createDirAll`, `remove`,
-   `removeDir`, `removeDirAll`, `rename`, `symlink`, `hardLink`, `setPermissions`, `readFile`, `writeFile`,
-   `readText`, `writeText`.
-3. D8: `removeDirAll`, `TempDir` and `extractInto` moved onto a `Root`.
+- **KR-538, a defect, first.** `std::fs::removeDirAll(path:)` of a path that is itself a link to a directory removes
+  every entry of the directory the link points at, then fails to remove the link. Measured on `0.9.1164`, Linux: a
+  link `link -> target`, `removeDirAll(path: "link")` answers `Err`, `target/keep.txt` is gone and the link is left.
+  It lists `path` by name (`readDir`), which follows a link at the end; the check for a link is made of each entry
+  and never of the path itself. `TempDir` removes through it. Rust's `remove_dir_all` asks `lstat` of the path first
+  and unlinks a link. The fix is D8's first half: the tree is removed through a `Root` of the path's parent, where a
+  link at the name is unlinked and nothing is listed through it.
+- `Root.symlink` on Windows, as above. Before `extractInto` moves, since an archive's link entries go through it.
+- Step 3, D8: `removeDirAll` and `TempDir` (with KR-538), then `extractInto`, moved onto a `Root`.
 
 <a id="s1-recovery-unwinds"></a>
 

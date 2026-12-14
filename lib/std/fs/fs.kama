@@ -83,7 +83,16 @@ extern fn int32  kama_EINTR();
 extern fn isize  kama_root_open(UnsafeConstPtr<cchar> path);
 extern fn void   kama_root_close(isize root);
 extern fn int32  kama_root_open_file(isize root, UnsafeConstPtr<cchar> path, int32 how);
-extern fn isize  kama_root_open_dir(isize root, UnsafeConstPtr<cchar> path);
+extern fn isize  kama_root_open_dir(isize root, UnsafeConstPtr<cchar> path, int32 follow);
+extern fn int32  kama_root_open_create_mode(isize root, UnsafeConstPtr<cchar> path, uint32 mode, int32 how);
+extern fn int32  kama_root_mkdir(isize root, UnsafeConstPtr<cchar> path);
+extern fn int32  kama_root_mkdir_mode(isize root, UnsafeConstPtr<cchar> path, uint32 mode);
+extern fn int32  kama_root_set_permissions(isize root, UnsafeConstPtr<cchar> path, uint32 mode);
+extern fn int32  kama_root_unlink(isize root, UnsafeConstPtr<cchar> path);
+extern fn int32  kama_root_rmdir(isize root, UnsafeConstPtr<cchar> path);
+extern fn int32  kama_root_rename(isize root, UnsafeConstPtr<cchar> from, UnsafeConstPtr<cchar> to);
+extern fn int32  kama_root_symlink(isize root, UnsafeConstPtr<cchar> original, UnsafeConstPtr<cchar> at);
+extern fn int32  kama_root_hard_link(isize root, UnsafeConstPtr<cchar> original, UnsafeConstPtr<cchar> at);
 @compileFor(!WIN32)
 extern fn int32  kama_root_meta(isize root, UnsafeConstPtr<cchar> path, int32 follow, UnsafePtr<uint64> outSize,
                                 UnsafePtr<int32> outKind, UnsafePtr<int64> outMtimeNs, UnsafePtr<uint32> outMode,
@@ -699,7 +708,7 @@ type resource Root implements Sendable {
     // A directory beneath this root, as a root of its own: what was beneath the first may be outside the second.
     @parks
     public unsafe const fn Result<Root, IoError> openRoot(const ref string path) {
-        isize d = kama_root_open_dir(root: this.h, path: path.cstr());
+        isize d = kama_root_open_dir(root: this.h, path: path.cstr(), follow: 1);
         if (d < 0) { return Result::Err(error: rootError(rc: d)); }
         return Result::Ok(value: Root.make(h: d));
     }
@@ -713,7 +722,7 @@ type resource Root implements Sendable {
     // `readDir`, beneath the root: the entries of the directory the resolution reached. `"."` lists the root.
     @parks
     public unsafe const fn Result<DynamicArray<string>, IoError> readDir(const ref string path) {
-        isize d = kama_root_open_dir(root: this.h, path: path.cstr());
+        isize d = kama_root_open_dir(root: this.h, path: path.cstr(), follow: 1);
         if (d < 0) { return Result::Err(error: rootError(rc: d)); }
         UnsafePtr dirp = match (nonNull(p: kama_root_dirlist(dir: d))) {
             case Some(value: p): p;
@@ -731,8 +740,190 @@ type resource Root implements Sendable {
         return Result::Ok(value: give names);
     }
 
+    // Is there something at the path, beneath the root? `stat`'s answer as a `bool`: a link is followed, and a
+    // path that leaves the root is not there. A snapshot, as `std::fs::exists` is.
+    @parks
+    public unsafe const fn bool exists(const ref string path) {
+        return match (this.stat(path: path)) { case Ok(value: m): true; case Err(error: e): false; };
+    }
+
+    // `File.openWith`, beneath the root: a file with exactly these permissions, in `openWith`'s order (born with
+    // them, or given them before it is emptied). `Read` creates nothing and is `Err(InvalidInput)`.
+    @parks
+    public unsafe const fn Result<File, IoError> openFileWith(const ref string path, OpenMode mode, Permissions permissions) {
+        if (mode == OpenMode::Read) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
+        int32 how = match (mode) { case Append: 1; case ReadWrite: 2; case CreateNew: 3; case _: 0; };
+        int32 fd = kama_root_open_create_mode(root: this.h, path: path.cstr(), mode: permissions.mode(), how: how);
+        if (fd < 0) { return Result::Err(error: rootError(rc: cast<isize>(fd))); }
+        return Result::Ok(value: File.make(fd: fd));
+    }
+
+    // `readFile`, `writeFile`, `readText` and `writeText`, beneath the root: one open, and the whole file.
+    @parks
+    public unsafe const fn Result<DynamicArray<uint8>, IoError> readFile(const ref string path) {
+        Result<File, IoError> r = this.openFile(path: path, mode: OpenMode::Read);
+        return match (r) {
+            case Ok(value: f):  f.readAll();
+            case Err(error: e): Result::Err(error: e);
+        };
+    }
+    @parks
+    public unsafe const fn Result<isize, IoError> writeFile(const ref string path, const ref DynamicArray<uint8> bytes) {
+        Result<File, IoError> r = this.openFile(path: path, mode: OpenMode::Write);
+        return match (r) {
+            case Ok(value: f):  f.writeAll(bytes: bytes);
+            case Err(error: e): Result::Err(error: e);
+        };
+    }
+    @parks
+    public unsafe const fn Result<string, IoError> readText(const ref string path) {
+        Result<DynamicArray<uint8>, IoError> r = this.readFile(path: path);
+        return match (r) {
+            case Err(error: e): Result::Err(error: e);
+            case Ok(value: b):  textOf(bytes: ref b);
+        };
+    }
+    @parks
+    public unsafe const fn Result<isize, IoError> writeText(const ref string path, const ref string text) {
+        Result<File, IoError> r = this.openFile(path: path, mode: OpenMode::Write);
+        File f = match (give r) {
+            case Ok(value: opened): give opened;
+            case Err(error: e):     { return Result::Err(error: e); }
+        };
+        return match (writeAll(w: f, bytes: text.bytes())) {
+            case Ok(value: u):  Result::Ok(value: text.length());
+            case Err(error: e): Result::Err(error: e);
+        };
+    }
+
+    // The calls below name an ENTRY: the path is resolved beneath the root to the directory the entry is in, a
+    // link on the way followed while it stays inside, and the entry is made, removed or renamed there. A link AT
+    // the entry's own name is the entry, as it is to the `std::fs` call of the same name.
+
+    // `createDir`, `createDirWith` and `createDirAll`, beneath the root.
+    @parks
+    public unsafe const fn Result<Unit, IoError> createDir(const ref string path) {
+        return rootUnit(rc: kama_root_mkdir(root: this.h, path: path.cstr()));
+    }
+    @parks
+    public unsafe const fn Result<Unit, IoError> createDirWith(const ref string path, Permissions permissions) {
+        return rootUnit(rc: kama_root_mkdir_mode(root: this.h, path: path.cstr(), mode: permissions.mode()));
+    }
+    @parks
+    public unsafe const fn Result<Unit, IoError> createDirAll(const ref string path) {
+        if (path.isEmpty()) { return Result::Ok(value: Unit::Unit); }
+        match (this.stat(path: path)) {
+            case Ok(value: m): { return Result::Ok(value: Unit::Unit); }
+            case Err(error: e): {
+                // A path that leaves the root is not one whose parents get made.
+                bool outside = match (e.kind()) { case OutsideRoot: true; case _: false; };
+                if (outside) { return Result::Err(error: e); }
+            }
+        };
+        match (parent(path: path)) {
+            case None: { }
+            case Some(value: up): {
+                match (this.createDirAll(path: up)) {
+                    case Err(error: e): { return Result::Err(error: e); }
+                    case Ok(value: u): { }
+                };
+            }
+        };
+        return match (this.createDir(path: path)) {
+            case Ok(value: u): Result::Ok(value: Unit::Unit);
+            // Made meanwhile by someone else: what `mkdir -p` absorbs.
+            case Err(error: e): this.exists(path: path) ? Result::Ok(value: Unit::Unit) : Result::Err(error: e);
+        };
+    }
+
+    // `setPermissions`, beneath the root. It follows a link at the end, as `chmod` does, while the link stays inside.
+    @parks
+    public unsafe const fn Result<Unit, IoError> setPermissions(const ref string path, Permissions permissions) {
+        return rootUnit(rc: kama_root_set_permissions(root: this.h, path: path.cstr(), mode: permissions.mode()));
+    }
+
+    // `remove` and `removeDir`, beneath the root: a file or a link itself, and one empty directory.
+    @parks
+    public unsafe const fn Result<Unit, IoError> remove(const ref string path) {
+        return rootUnit(rc: kama_root_unlink(root: this.h, path: path.cstr()));
+    }
+    @parks
+    public unsafe const fn Result<Unit, IoError> removeDir(const ref string path) {
+        return rootUnit(rc: kama_root_rmdir(root: this.h, path: path.cstr()));
+    }
+
+    // Remove a directory and everything under it, with no moment at which a link can be put in the way: each
+    // directory is opened ITSELF beneath the one that lists it (a link there is refused, never entered), and its
+    // entries are removed through that open directory. So a link inside the tree is unlinked, and a directory
+    // swapped for a link while this runs is not descended. A `path` that names a link removes the link and leaves
+    // what it points at, as Rust's `remove_dir_all` and Go's `RemoveAll` do. One directory is held open for each
+    // level of the tree being removed.
+    @parks
+    public unsafe const fn Result<Unit, IoError> removeDirAll(const ref string path) {
+        bool isLink = match (this.symlinkStat(path: path)) {
+            case Ok(value: m): m.isSymlink();
+            case Err(error: e): { return Result::Err(error: e); }
+        };
+        if (isLink) { return this.remove(path: path); }
+        isize d = kama_root_open_dir(root: this.h, path: path.cstr(), follow: 0);
+        if (d < 0) { return Result::Err(error: rootError(rc: d)); }
+        match (this.emptied(dir: d)) {
+            case Err(error: e): { return Result::Err(error: e); }
+            case Ok(value: u): { }
+        };
+        return this.removeDir(path: path);
+    }
+    // Everything in the directory `dir` removed, and `dir` closed on the way out, so its own removal finds no one in it.
+    @parks
+    unsafe const fn Result<Unit, IoError> emptied(isize dir) {
+        Root held = Root.make(h: dir);
+        DynamicArray<string> names = match (held.readDir(path: ".")) {
+            case Ok(value: n): give n;
+            case Err(error: e): { return Result::Err(error: e); }
+        };
+        foreach (ref string name in names) {
+            bool isDir = match (held.symlinkStat(path: name)) {
+                case Ok(value: m): m.isDir();
+                case Err(error: e): { return Result::Err(error: e); }
+            };
+            Result<Unit, IoError> gone = isDir ? held.removeDirAll(path: name) : held.remove(path: name);
+            match (gone) {
+                case Err(error: e): { return Result::Err(error: e); }
+                case Ok(value: u): { }
+            };
+        }
+        return Result::Ok(value: Unit::Unit);
+    }
+
+    // `rename`, beneath the root: both names are resolved beneath it, and what is at `to` is replaced.
+    @parks
+    public unsafe const fn Result<Unit, IoError> rename(const ref string from, const ref string to) {
+        return rootUnit(rc: kama_root_rename(root: this.h, from: from.cstr(), to: to.cstr()));
+    }
+
+    // A symbolic link at `link`, beneath the root, holding `original` as written. The target is not checked now:
+    // it is read when the link is followed, and a link that points out is `OutsideRoot` to the path that meets it.
+    // ⚠️ `Err(Unsupported)` on Windows for now, which has no call that makes a link beneath an open directory.
+    @parks
+    public unsafe const fn Result<Unit, IoError> symlink(const ref string original, const ref string link) {
+        return rootUnit(rc: kama_root_symlink(root: this.h, original: original.cstr(), at: link.cstr()));
+    }
+
+    // A second name, `link`, for the entry `original` names, both beneath the root. Where `original` is a symbolic
+    // link the second name is the link's, not its target's: the target is not a file this path reached.
+    @parks
+    public unsafe const fn Result<Unit, IoError> hardLink(const ref string original, const ref string link) {
+        return rootUnit(rc: kama_root_hard_link(root: this.h, original: original.cstr(), at: link.cstr()));
+    }
+
     @parks
     unsafe ~Root() { if (this.h != -1) { kama_root_close(root: this.h); } }
+}
+
+// A root call that answers 0, or as `rootError` reads it.
+unsafe fn Result<Unit, IoError> rootUnit(int32 rc) {
+    if (rc == 0) { return Result::Ok(value: Unit::Unit); }
+    return Result::Err(error: rootError(rc: cast<isize>(rc)));
 }
 
 // What a failed resolution answers: the path leaving the root (-2), which kama raises, or the OS's own error.

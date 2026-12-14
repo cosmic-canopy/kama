@@ -125,7 +125,7 @@ fn int32 links(const ref string dir) {
     if (made != 0) { return 41; }
 
     // A link that stays inside is followed, wherever in the path it sits.
-    if (readLen(r: root, path: "link_in/file.txt") != 6) { return 42; }
+    if (readLen(r: root, path: "link_in/file.txt") != 6) { return 76; }
     if (kindCode(m: root.stat(path: "link_in")) != 2 || kindCode(m: root.symlinkStat(path: "link_in")) != 3) { return 43; }
     if (countIn(r: root, path: "link_in") != 2) { return 44; }
     if (linkCode(original: "a/file.txt", link: dir + "/root/link_file") != 0) { return 45; }

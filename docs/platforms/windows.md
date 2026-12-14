@@ -396,6 +396,11 @@ Worth knowing before debugging, because each of these produced a confident wrong
   `OBJ_DONT_REPARSE`, which is Windows 10 1607's. This box can make junctions and no symbolic links, so the relative
   link cases of `tests/fs_root.kama` run on CI's runner alone. `tools/check-fs-root-junction.sh` holds the junction
   cases on any Windows box, with the DOS device names, streams and drive paths that are outside a root too.
+  A `Root`'s `remove`, `rename` and `hardLink` open the entry itself and act through its handle
+  (`NtSetInformationFile`, with the new name as one component under the destination directory's handle), so a
+  junction AT the name is the entry: it is moved or removed, and what it names is left. `Root.symlink` answers
+  `Unsupported`: `CreateSymbolicLinkW` takes a path, and the handle-relative way (`NtCreateFile`, then
+  `FSCTL_SET_REPARSE_POINT` under `SeCreateSymbolicLinkPrivilege`) wants a box that can make a link to be run on.
 - **`system()` is cmd.exe, and cmd's `echo` does not strip quotes** the way `/bin/sh` does. That matters
   to any guard using `--cc "echo <compiler>"` to read a command line back: kama quotes every input path,
   so the identical, correct command reads `…app.c ` on POSIX and `…app.c" ` here. Match on a

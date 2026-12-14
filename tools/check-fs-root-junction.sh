@@ -15,7 +15,12 @@
 #     directory), an alternate stream, a drive path, a path from the drive's root;
 #   - a name is cleaned as every Windows call cleans one (`nope\..\a` is `a`, a trailing dot is dropped, either
 #     separator, any case);
-#   - `root.stat` reports what `stat` reports for the same file: one file, read two ways.
+#   - `root.stat` reports what `stat` reports for the same file: one file, read two ways;
+#   - the calls that make, remove, rename and re-permission an entry refuse a junction on the way as an open does,
+#     and nothing is made or removed past one. A junction AT the entry is the entry: `rename` moves it, `remove`
+#     and `removeDir` take it away and leave what it names, and `removeDirAll` unlinks one, inside its tree or
+#     named as the tree, and never enters it;
+#   - `setPermissions` clears the old read-only attribute through the file's own handle.
 #
 # The junction a level down is the one that takes the walk: the kernel refuses the whole open at the first link
 # (`OBJ_DONT_REPARSE`), and only then is the name opened a component at a time to find which one it was.
@@ -36,7 +41,8 @@ w=$(cygpath -w "$tmp/tree")
 # The junctions go first, as junctions (`rmdir` removes the link, never what it names). All three point inside
 # `$tmp`, so even an `rm -rf` that followed one could reach nothing else.
 cleanup() {
-    cmd //c "rmdir $w\\root\\junc_out & rmdir $w\\root\\junc_in & rmdir $w\\root\\d1\\junc_deep" > /dev/null 2>&1 || true
+    cmd //c "rmdir $w\\root\\junc_out & rmdir $w\\root\\junc_in & rmdir $w\\root\\junc_moved & rmdir $w\\root\\d1\\junc_deep & rmdir $w\\root\\d1\\d2\\junc_tree" > /dev/null 2>&1 || true
+    cmd //c "attrib -R $w\\root\\a\\ro.txt" > /dev/null 2>&1 || true
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -45,12 +51,16 @@ fail() { echo "check-fs-root-junction: FAIL — $*" >&2; exit 1; }
 mkdir -p "$tmp/tree/root/a" "$tmp/tree/root/d1/d2"
 printf 'inside' > "$tmp/tree/root/a/file.txt"
 printf 'outside' > "$tmp/tree/outside.txt"
+printf 'kept' > "$tmp/tree/root/a/ro.txt"
+cmd //c "attrib +R $w\\root\\a\\ro.txt" > /dev/null || fail "attrib +R could not mark a file read-only in $w"
 cmd //c "mklink /J $w\\root\\junc_out $w" > /dev/null || fail "mklink /J could not make a junction in $w"
 cmd //c "mklink /J $w\\root\\junc_in $w\\root\\a" > /dev/null || fail "mklink /J could not make a junction in $w"
 cmd //c "mklink /J $w\\root\\d1\\junc_deep $w\\root\\a" > /dev/null || fail "mklink /J could not make a junction in $w"
+cmd //c "mklink /J $w\\root\\d1\\d2\\junc_tree $w\\root\\a" > /dev/null || fail "mklink /J could not make a junction in $w"
 
 cat > "$tmp/app.kama" <<'KAMA'
-import { std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::Metadata, std::fs::stat, std::fs::exists, std::io::IoError };
+import { std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::Metadata, std::fs::Permissions, std::fs::stat, std::fs::exists,
+         std::io::IoError };
 
 // -1 `OutsideRoot`, -2 `NotFound`, -3 `AlreadyExists`, -9 any other.
 fn int32 errCode(IoError e) {
@@ -72,6 +82,10 @@ fn int32 kindCode(Result<Metadata, IoError> m) {
 }
 fn int32 countIn(const ref Root r, const ref string path) {
     return match (r.readDir(path: path)) { case Ok(value: names): cast<int32>(names.length()); case Err(error: e): errCode(e: e); };
+}
+fn int32 code(Result<Unit, IoError> r) { return match (r) { case Ok(value: u): 0; case Err(error: e): errCode(e: e); }; }
+fn int32 put(const ref Root r, const ref string path) {
+    return match (r.writeText(path: path, text: "x")) { case Ok(value: n): 0; case Err(error: e): errCode(e: e); };
 }
 fn int32 subRead(const ref Root r, const ref string path) {
     return match (r.openRoot(path: path)) { case Ok(value: s): readLen(r: s, path: "file.txt"); case Err(error: e): errCode(e: e); };
@@ -105,7 +119,7 @@ fn uint8 main() {
     if (readLen(r: root, path: "NUL") != -1 || openAs(r: root, path: "a/nul", mode: OpenMode::Write) != -1) { return 30; }
     if (openAs(r: root, path: "COM1", mode: OpenMode::Write) != -1) { return 31; }
     // Neither became a file. (Asked of the listings: to Win32 the path `a\nul` IS the device, so `exists` says yes.)
-    if (countIn(r: root, path: "a") != 1 || countIn(r: root, path: ".") != 4) { return 32; }
+    if (countIn(r: root, path: "a") != 2 || countIn(r: root, path: ".") != 4) { return 32; }
     if (readLen(r: root, path: "a/file.txt:stream") != -1) { return 33; }
     if (readLen(r: root, path: "C:\\Windows\\win.ini") != -1 || readLen(r: root, path: "\\Windows\\win.ini") != -1) { return 34; }
     // One file, read two ways.
@@ -126,6 +140,42 @@ fn uint8 main() {
         case Err(error: e): false;
     };
     if (!sameDir) { return 41; }
+
+    // The entry calls: nothing is made, removed, moved or re-permissioned past a junction.
+    Permissions priv = Permissions::OwnerRead | Permissions::OwnerWrite;
+    if (code(r: root.createDir(path: "junc_out/made")) != -1 || code(r: root.createDir(path: "d1/junc_deep/made")) != -1) { return 50; }
+    if (code(r: root.createDirAll(path: "junc_in/x/y")) != -1 || code(r: root.createDirWith(path: "junc_in/p", permissions: priv)) != -1) { return 51; }
+    if (code(r: root.remove(path: "junc_out/outside.txt")) != -1 || code(r: root.removeDir(path: "d1/junc_deep/made")) != -1) { return 52; }
+    if (code(r: root.rename(from: "a/file.txt", to: "junc_out/moved.txt")) != -1) { return 53; }
+    if (code(r: root.rename(from: "junc_out/outside.txt", to: "a/in.txt")) != -1) { return 54; }
+    if (code(r: root.hardLink(original: "a/file.txt", link: "junc_in/h.txt")) != -1) { return 55; }
+    if (code(r: root.hardLink(original: "junc_out/outside.txt", link: "a/h.txt")) != -1) { return 56; }
+    if (code(r: root.setPermissions(path: "junc_out/outside.txt", permissions: priv)) != -1) { return 57; }
+    if (put(r: root, path: "junc_in/w.txt") != -1) { return 58; }
+    match (root.openFileWith(path: "junc_in/s.txt", mode: OpenMode::Write, permissions: priv)) {
+        case Ok(value: f): { return 59; }
+        case Err(error: e): { if (errCode(e: e) != -1) { return 59; } }
+    };
+    if (code(r: root.createDir(path: "NUL")) != -1 || code(r: root.createDir(path: "a/con")) != -1) { return 60; }
+    if (code(r: root.rename(from: "a/file.txt", to: "a/nul")) != -1 || code(r: root.remove(path: "a/file.txt:s")) != -1) { return 61; }
+    if (countIn(r: root, path: "a") != 2 || readLen(r: root, path: "a/file.txt") != 6) { return 62; }
+    // Within the root they work, both names resolved by the handle: a hard link, a rename over it, a directory.
+    if (code(r: root.hardLink(original: "a/file.txt", link: "d1/d2/second.txt")) != 0 || readLen(r: root, path: "d1/d2/second.txt") != 6) { return 63; }
+    if (put(r: root, path: "d1/x.txt") != 0 || code(r: root.rename(from: "d1/x.txt", to: "d1/d2/second.txt")) != 0) { return 64; }
+    if (readLen(r: root, path: "d1/d2/second.txt") != 1 || readLen(r: root, path: "a/file.txt") != 6) { return 65; }
+    // The old read-only attribute refuses a write whatever the access list says; `setPermissions` clears it.
+    if (openAs(r: root, path: "a/ro.txt", mode: OpenMode::Append) == 0) { return 66; }
+    if (code(r: root.setPermissions(path: "a/ro.txt", permissions: priv)) != 0) { return 67; }
+    if (openAs(r: root, path: "a/ro.txt", mode: OpenMode::Append) != 0 || readLen(r: root, path: "a/ro.txt") != 4) { return 68; }
+    // A junction AT the name is the entry: to `removeDir`, to `rename` and `remove`, and to a tree's removal, which
+    // unlinks one named as the tree and one inside it, and leaves what each names.
+    if (code(r: root.removeDir(path: "d1/junc_deep")) != 0 || readLen(r: root, path: "a/file.txt") != 6) { return 69; }
+    if (code(r: root.removeDirAll(path: "d1")) != 0 || root.exists(path: "d1")) { return 70; }
+    if (readLen(r: root, path: "a/file.txt") != 6 || countIn(r: root, path: "a") != 2) { return 71; }
+    if (code(r: root.rename(from: "junc_in", to: "junc_moved")) != 0 || kindCode(m: root.symlinkStat(path: "junc_moved")) != 3) { return 72; }
+    if (code(r: root.remove(path: "junc_moved")) != 0 || kindCode(m: root.symlinkStat(path: "junc_moved")) != -2) { return 73; }
+    if (code(r: root.removeDirAll(path: "junc_out")) != 0 || kindCode(m: root.symlinkStat(path: "junc_out")) != -2) { return 74; }
+    if (countIn(r: root, path: ".") != 1 || readLen(r: root, path: "a/file.txt") != 6) { return 75; }
     return 0;
 }
 KAMA
@@ -137,5 +187,6 @@ rc=0
 # The tree is as it was: nothing was written through a junction, and no device name became a file.
 [ ! -e "$tmp/tree/escaped.txt" ] || fail "a write through a junction made a file outside the root"
 [ "$(cat "$tmp/tree/outside.txt")" = outside ] || fail "the file outside the root changed"
+[ "$(ls "$tmp/tree")" = "$(printf 'outside.txt\nroot')" ] || fail "an entry call made or moved something outside the root: $(ls "$tmp/tree" | tr '\n' ' ')"
 
-echo "check-fs-root-junction: PASS (a junction is outside wherever it points, by the one open and by the walk; devices, streams and drive paths are outside; root.stat agrees with stat)"
+echo "check-fs-root-junction: PASS (a junction is outside wherever it points, by the one open and by the walk; devices, streams and drive paths are outside; root.stat agrees with stat; the entry calls stop at a junction on the way and act on one at the name; a tree's removal unlinks a junction and leaves its target)"

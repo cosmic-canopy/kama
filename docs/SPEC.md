@@ -2987,6 +2987,22 @@ inside is followed wherever it sits in the path, forty of them at most in one re
 link makes its target, and `CreateNew` finds the link there. `openRoot` hands back a root of its own, so what was
 beneath the first root may be outside the second. `"."` names the root itself, and an empty path is `NotFound`. <!-- test: fs_root -->
 
+A root makes, removes and renames beneath itself by the same rule, each call the `std::fs` call of the same name:
+`root.createDir(path:)`, `createDirWith(path:, permissions:)` and `createDirAll(path:)`; `root.remove(path:)`,
+`removeDir(path:)` and `removeDirAll(path:)`; `root.rename(from:, to:)`, `root.symlink(original:, link:)` and
+`root.hardLink(original:, link:)`, with both names beneath the root; `root.setPermissions(path:, permissions:)` and
+`root.openFileWith(path:, mode:, permissions:)`; and `root.exists(path:)`, `readFile`, `writeFile`, `readText` and
+`writeText`. A call that names an entry resolves its path to the directory the entry is in, following a link on the way
+while it stays inside, and acts there on the entry's own name. A link at that name is the entry: `remove` and `rename`
+take the link and leave what it points at, where an open and `setPermissions` follow it. `symlink` stores its target as
+written, and the target is judged when a path meets the link; `hardLink` of a link gives the link the second name.
+`root.removeDirAll` opens each directory itself beneath the one that lists it and removes its entries through that open
+directory, so a link inside the tree is unlinked and never entered, a directory swapped for a link while it runs is not
+descended, and a path that names a link removes the link. It holds one directory open for each level of the tree.
+`std::fs::removeDirAll` checks each path and then uses it. `root.exists` answers `false` for a path that leaves the
+root. On Windows `root.symlink` answers `Unsupported` for now: Windows makes a link by path, and the call that makes
+one beneath an open directory is not built yet. <!-- test: fs_root_write -->
+
 Each system keeps the rule with what its kernel offers. Linux asks for it in one call, `openat2`, where the kernel has
 it (5.6); everywhere else, and on Android always, each directory in the path is opened in turn without following
 links, a link is read and put into the path in its place, and `..` is taken out together with the directory before it.
@@ -2995,7 +3011,9 @@ when it does. Paths keep each system's own meaning: on Windows a name is cleaned
 `a\..\b` is `b` whatever `a` is and `/` is a separator, where on the others `..` is the parent of the directory
 actually reached. On Windows a junction always points out, since it holds a full path, and a name with a `:` (a drive,
 an alternate stream) or a DOS device name (`NUL`, `COM1`) answers `OutsideRoot` too. Another kind of reparse point
-that redirects a name answers `Unsupported`.
+that redirects a name answers `Unsupported`. The calls that name an entry use the walk on every system but Windows,
+and make the system's own call in the directory it reaches (`mkdirat`, `unlinkat`, `renameat`); on Windows they open the
+entry itself beneath the root's handle and remove, rename or link it through that handle.
 
 What a `Root` does not promise: a hard link inside the tree to a file outside it is that file, since nothing in a path
 tells the two apart; a mount point beneath the root is crossed; opening a device or a FIFO beneath the root does what

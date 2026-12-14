@@ -1240,6 +1240,7 @@ typedef kama__ntstatus (NTAPI *kama__NtCreateFile)(PHANDLE, ACCESS_MASK, kama__o
                                                    ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
 typedef ULONG (NTAPI *kama__RtlNtStatusToDosError)(kama__ntstatus);
 typedef ULONG (NTAPI *kama__RtlIsDosDeviceName_U)(PCWSTR);
+typedef kama__ntstatus (NTAPI *kama__NtSetInformationFile)(HANDLE, kama__iosb*, PVOID, ULONG, ULONG);
 #define KAMA__STATUS_REPARSE_ENCOUNTERED ((kama__ntstatus)0xC000050BL)
 #define KAMA__STATUS_IS_A_DIRECTORY      ((kama__ntstatus)0xC00000BAL)
 #define KAMA__FSCTL_GET_REPARSE_POINT    0x000900A8UL
@@ -1247,10 +1248,11 @@ typedef ULONG (NTAPI *kama__RtlIsDosDeviceName_U)(PCWSTR);
 #define KAMA__ROOT_LINKS 40             /* links followed in one resolution, Linux's own limit */
 #define KAMA__ROOT_PREFIX 6             /* `\\?\?\`, the stand-in root a name is cleaned under */
 
-// 0 NtCreateFile, 1 RtlNtStatusToDosError, 2 RtlIsDosDeviceName_U. NULL with ENOSYS where ntdll has none.
+// 0 NtCreateFile, 1 RtlNtStatusToDosError, 2 RtlIsDosDeviceName_U, 3 NtSetInformationFile. NULL with ENOSYS where
+// ntdll has none.
 static inline void* kama__ntdll(int which) {
-    static void* fns[3];
-    static const char* const names[3] = { "NtCreateFile", "RtlNtStatusToDosError", "RtlIsDosDeviceName_U" };
+    static void* fns[4];
+    static const char* const names[4] = { "NtCreateFile", "RtlNtStatusToDosError", "RtlIsDosDeviceName_U", "NtSetInformationFile" };
     void* f = __atomic_load_n(&fns[which], __ATOMIC_ACQUIRE);
     if (!f) {
         HMODULE nt = GetModuleHandleW(L"ntdll.dll");
@@ -1264,7 +1266,7 @@ static inline void kama__nt_fail(kama__ntstatus st) {
     const kama__RtlNtStatusToDosError f = (kama__RtlNtStatusToDosError)kama__ntdll(1);
     if (!f) return;                                    // ENOSYS, set by the lookup
     const DWORD e = f(st);
-    kama__os_fail(e, kama__win_path_errno(e));
+    kama__os_fail(e, e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY : e == ERROR_NOT_SAME_DEVICE ? EXDEV : kama__win_path_errno(e));
 }
 
 // Clean `in` — `\\?\?\` and then a relative name — as Win32 cleans a path, and leave the name alone in `out`
@@ -1332,15 +1334,15 @@ KAMA_NOINLINE static int kama__root_splice(kama__wpathbuf* b, size_t* n, size_t 
 
 // One NtCreateFile for `len` units of `name` beneath `dir`, refusing to cross a link (OBJ_DONT_REPARSE, 0x1000),
 // names compared as Win32 compares them (OBJ_CASE_INSENSITIVE, 0x40), shared as every kama open is (KR-224).
-// An empty name opens `dir` itself again.
+// An empty name opens `dir` itself again. `sd` is the security descriptor a file this call makes is born with.
 static inline kama__ntstatus kama__root_nt(HANDLE dir, const wchar_t* name, size_t len, ACCESS_MASK access,
-                                           ULONG disposition, ULONG options, HANDLE* out) {
+                                           ULONG disposition, ULONG options, PVOID sd, HANDLE* out) {
     const kama__NtCreateFile create = (kama__NtCreateFile)kama__ntdll(0);
     *out = NULL;
     if (!create) return (kama__ntstatus)0xC0000002L;   // STATUS_NOT_IMPLEMENTED
     kama__ustr us; us.kama_len = (USHORT)(len * sizeof(wchar_t)); us.kama_max = us.kama_len; us.kama_buf = (PWSTR)name;
     kama__objattr oa; oa.kama_len = (ULONG)sizeof oa; oa.kama_root = dir; oa.kama_name = &us; oa.kama_attrs = 0x40UL | 0x1000UL;
-    oa.kama_sd = NULL; oa.kama_qos = NULL;
+    oa.kama_sd = sd; oa.kama_qos = NULL;
     kama__iosb io;
     return create(out, access | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL,
                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, disposition,
@@ -1374,47 +1376,49 @@ static inline int kama__root_is_link(HANDLE h) {     // a symbolic link or a jun
         && (ti.ReparseTag == IO_REPARSE_TAG_SYMLINK || ti.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT);
 }
 
-// Resolve `path` beneath `root` and open what it names. `what` is std::fs::OpenMode's order for a file (0 read,
-// 1 write, 2 append, 3 read and write, 4 a new file), 5 a directory, 6 the facts of what the path names, 7 the
-// facts of a link itself. 0 with the handle in `*out`, -1 with errno set, KAMA__ROOT_ESCAPE where the path
-// leaves the root. `drop` takes access bits away again (a stat retried without READ_CONTROL).
-//
-// A file open matches kama__open's CreateFileW disposition for the same mode. A create-new opens a link itself
-// (FILE_OPEN_REPARSE_POINT), so anything already there, a dangling link included, is EEXIST (KR-177).
-KAMA_NOINLINE static int kama__root_resolve(HANDLE root, const char* path, int what, ACCESS_MASK drop, HANDLE* out) {
-    static const struct { ACCESS_MASK access; ULONG disposition; ULONG options; } ops[8] = {
-        { GENERIC_READ,                 1 /* FILE_OPEN */,         0x40UL /* FILE_NON_DIRECTORY_FILE */ },
-        { GENERIC_WRITE,                5 /* FILE_OVERWRITE_IF */, 0x40UL },
-        { GENERIC_WRITE,                3 /* FILE_OPEN_IF */,      0x40UL },
-        { GENERIC_READ | GENERIC_WRITE, 3,                         0x40UL },
-        { GENERIC_WRITE,                2 /* FILE_CREATE */,       0x40UL | 0x00200000UL /* FILE_OPEN_REPARSE_POINT */ },
-        { FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, 1, 0x01UL /* FILE_DIRECTORY_FILE */ },
-        { FILE_READ_ATTRIBUTES | READ_CONTROL, 1, 0x00200000UL },
-        { FILE_READ_ATTRIBUTES | READ_CONTROL, 1, 0x00200000UL },
-    };
-    kama__wpathbuf b; size_t n = 0;
-    int r = kama__root_name(path, &b, &n);
-    if (r != 0) return r;
-    const ACCESS_MASK access = ops[what].access & ~drop;
+// What a resolution opens at its end: NtCreateFile's access, disposition and options, and the security
+// descriptor of a file it makes. FILE_OPEN_REPARSE_POINT (0x00200000) in the options opens a link at the end
+// itself; without it the link is met like one in the middle, and followed. `follow` 1 follows one that was
+// opened itself all the same (the facts of what a path names), and 2 only where a separator ended the name, as
+// `lstat("link/")` does.
+typedef struct kama__root_op { ACCESS_MASK access; ULONG disposition; ULONG options; int follow; PVOID sd; } kama__root_op;
+// std::fs::OpenMode's order for a file (0 read, 1 write, 2 append, 3 read and write, 4 a new file), 5 a directory,
+// 6 the facts of what the path names, 7 the facts of a link itself. A file open matches kama__open's CreateFileW
+// disposition for the same mode. A create-new opens a link itself, so anything already there, a dangling link
+// included, is EEXIST (KR-177).
+static const kama__root_op kama__root_ops[8] = {
+    { GENERIC_READ,                 1 /* FILE_OPEN */,         0x40UL /* FILE_NON_DIRECTORY_FILE */, 0, NULL },
+    { GENERIC_WRITE,                5 /* FILE_OVERWRITE_IF */, 0x40UL, 0, NULL },
+    { GENERIC_WRITE,                3 /* FILE_OPEN_IF */,      0x40UL, 0, NULL },
+    { GENERIC_READ | GENERIC_WRITE, 3,                         0x40UL, 0, NULL },
+    { GENERIC_WRITE,                2 /* FILE_CREATE */,       0x40UL | 0x00200000UL, 0, NULL },
+    { FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, 1, 0x01UL /* FILE_DIRECTORY_FILE */, 0, NULL },
+    { FILE_READ_ATTRIBUTES | READ_CONTROL, 1, 0x00200000UL, 1, NULL },
+    { FILE_READ_ATTRIBUTES | READ_CONTROL, 1, 0x00200000UL, 2, NULL },
+};
+
+// Resolve the cleaned name in `b` (`n` units) beneath `root` and open what it names, as `op` says. 0 with the
+// handle in `*out`, -1 with errno set, KAMA__ROOT_ESCAPE where the name leaves the root. `b` is rewritten as
+// links are followed. KAMA_NOINLINE: 16 KB of reparse data.
+KAMA_NOINLINE static int kama__root_resolve_w(HANDLE root, kama__wpathbuf* b, size_t n, const kama__root_op* op, HANDLE* out) {
     ULONG rb[4096];                                    // 16 KB, aligned for the names inside it
     for (int links = 0;;) {
-        // A separator at the end asks for what the name points at, as `lstat("link/")` does.
-        const int follow = what == 6 || (what == 7 && n && b.w[n - 1] == L'\\');
-        size_t end = n; if (end && b.w[end - 1] == L'\\') end--;
-        size_t i = end; while (i && b.w[i - 1] != L'\\') i--;                  // [i, end): the last component
+        const int follow = op->follow == 1 || (op->follow == 2 && n && b->w[n - 1] == L'\\');
+        size_t end = n; if (end && b->w[end - 1] == L'\\') end--;
+        size_t i = end; while (i && b->w[i - 1] != L'\\') i--;                 // [i, end): the last component
         size_t j = end;
         HANDLE lh = NULL;
-        kama__ntstatus st = kama__root_nt(root, b.w, n, access, ops[what].disposition, ops[what].options, out);
+        kama__ntstatus st = kama__root_nt(root, b->w, n, op->access, op->disposition, op->options, op->sd, out);
         if (st == KAMA__STATUS_REPARSE_ENCOUNTERED) {
             // Somewhere in the name is a link. Find it: each component opened beneath the one before.
             HANDLE cur = root;
             for (i = 0;;) {
-                j = i; while (j < end && b.w[j] != L'\\') j++;
+                j = i; while (j < end && b->w[j] != L'\\') j++;
                 HANDLE h;
-                st = j >= end ? kama__root_nt(cur, b.w + i, n - i, access, ops[what].disposition, ops[what].options, &h)
-                              : kama__root_nt(cur, b.w + i, j - i, FILE_TRAVERSE, 1, 0x01UL, &h);
+                st = j >= end ? kama__root_nt(cur, b->w + i, n - i, op->access, op->disposition, op->options, op->sd, &h)
+                              : kama__root_nt(cur, b->w + i, j - i, FILE_TRAVERSE, 1, 0x01UL, NULL, &h);
                 if (st == KAMA__STATUS_REPARSE_ENCOUNTERED)
-                    st = kama__root_nt(cur, b.w + i, j - i, FILE_READ_ATTRIBUTES, 1, 0x00200000UL, &lh);
+                    st = kama__root_nt(cur, b->w + i, j - i, FILE_READ_ATTRIBUTES, 1, 0x00200000UL, NULL, &lh);
                 if (cur != root) CloseHandle(cur);
                 if (st < 0 || lh) break;
                 if (j >= end) { *out = h; break; }     // no link after all: one was there, and is gone
@@ -1422,7 +1426,8 @@ KAMA_NOINLINE static int kama__root_resolve(HANDLE root, const char* path, int w
             }
         }
         if (st < 0) {
-            if (what == 4 && st == KAMA__STATUS_IS_A_DIRECTORY) kama__os_fail(ERROR_FILE_EXISTS, EEXIST);   // kama__new_errno's ruling
+            if (op->disposition == 2 && (op->options & 0x40UL) && st == KAMA__STATUS_IS_A_DIRECTORY)
+                kama__os_fail(ERROR_FILE_EXISTS, EEXIST);                      // a new file: kama__new_errno's ruling
             else kama__nt_fail(st);
             return -1;
         }
@@ -1431,13 +1436,19 @@ KAMA_NOINLINE static int kama__root_resolve(HANDLE root, const char* path, int w
             lh = *out; *out = NULL;                    // the facts of what a link names: follow it
         }
         const wchar_t* target = NULL; size_t tn = 0;
-        r = kama__root_target(lh, rb, &target, &tn);
+        int r = kama__root_target(lh, rb, &target, &tn);
         { const int e = errno; CloseHandle(lh); errno = e; }
         if (r != 0) return r;
         if (++links > KAMA__ROOT_LINKS) { kama__os_fail(ERROR_CANT_RESOLVE_FILENAME, ELOOP); return -1; }
-        r = kama__root_splice(&b, &n, i, j, target, tn);
+        r = kama__root_splice(b, &n, i, j, target, tn);
         if (r != 0) return r;
     }
+}
+// The same for the UTF-8 `path` a caller gave. KAMA_NOINLINE: the name's buffer.
+KAMA_NOINLINE static int kama__root_resolve(HANDLE root, const char* path, const kama__root_op* op, HANDLE* out) {
+    kama__wpathbuf b; size_t n = 0;
+    const int r = kama__root_name(path, &b, &n);
+    return r != 0 ? r : kama__root_resolve_w(root, &b, n, op, out);
 }
 
 // A directory to resolve beneath: its own path is followed like any other (the caller chose it).
@@ -1457,16 +1468,40 @@ static inline void kama_root_close(intptr_t root) { CloseHandle((HANDLE)root); }
 // A file beneath the root, as a CRT descriptor like every other open here. `how` is std::fs::OpenMode's order.
 static inline int32_t kama_root_open_file(intptr_t root, const char* path, int32_t how) {
     HANDLE h;
-    const int r = kama__root_resolve((HANDLE)root, path, (int)how, 0, &h);
+    const int r = kama__root_resolve((HANDLE)root, path, &kama__root_ops[how], &h);
     if (r != 0) return (int32_t)r;
     const int fd = _open_osfhandle((intptr_t)h, _O_BINARY | _O_NOINHERIT | (how == 2 ? _O_APPEND : 0));
     if (fd < 0) { const int e = errno; CloseHandle(h); errno = e; return -1; }
     return (int32_t)fd;
 }
-// A directory beneath the root, as a handle: a root of its own, or one to list. -1, or KAMA__ROOT_ESCAPE.
-static inline intptr_t kama_root_open_dir(intptr_t root, const char* path) {
+// The cleaned name of an ENTRY, one to make, remove or rename: `*sep` says a separator ended it, which is dropped
+// (the caller decides what it asked for). 1 where the name is the root itself, which is no entry beneath it.
+static inline int kama__root_entry_name(const char* path, kama__wpathbuf* b, size_t* n, int* sep) {
+    const int r = kama__root_name(path, b, n);
+    if (r != 0) return r;
+    *sep = *n && b->w[*n - 1] == L'\\';
+    if (*sep) b->w[--*n] = L'\0';
+    return *n == 0;
+}
+// The directory a path names itself: a link there is ENOTDIR, since a tree is removed through this handle and
+// never through a link.
+KAMA_NOINLINE static intptr_t kama__root_dir_itself(HANDLE root, const char* path) {
+    static const kama__root_op op = { FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, 1, 0x01UL | 0x00200000UL, 0, NULL };
+    kama__wpathbuf b; size_t n = 0; int sep = 0;
+    int r = kama__root_entry_name(path, &b, &n, &sep);
+    if (r < 0) return (intptr_t)r;
     HANDLE h;
-    const int r = kama__root_resolve((HANDLE)root, path, 5, 0, &h);
+    r = kama__root_resolve_w(root, &b, n, &op, &h);
+    if (r != 0) return (intptr_t)r;
+    if (kama__root_is_link(h)) { CloseHandle(h); kama__os_fail(ERROR_DIRECTORY, ENOTDIR); return -1; }
+    return (intptr_t)h;
+}
+// A directory beneath the root, as a handle: a root of its own, or one to list. -1, or KAMA__ROOT_ESCAPE.
+// `follow` 0 asks for the directory the path names itself.
+static inline intptr_t kama_root_open_dir(intptr_t root, const char* path, int32_t follow) {
+    if (!follow) return kama__root_dir_itself((HANDLE)root, path);
+    HANDLE h;
+    const int r = kama__root_resolve((HANDLE)root, path, &kama__root_ops[5], &h);
     return r != 0 ? (intptr_t)r : (intptr_t)h;
 }
 // kama_path_meta's facts, read from an open handle so they describe the one file the resolution reached. The
@@ -1501,8 +1536,9 @@ static inline int32_t kama_root_meta(intptr_t root, const char* path, int32_t fo
     const kama__fileids ids = { outOwner, outOwnerLen, outGroup, outGroupLen };
     *outOwnerLen = 0; *outGroupLen = 0;
     HANDLE h;
-    int r = kama__root_resolve((HANDLE)root, path, follow ? 6 : 7, 0, &h);
-    if (r == -1 && errno == EACCES) r = kama__root_resolve((HANDLE)root, path, follow ? 6 : 7, READ_CONTROL, &h);
+    kama__root_op op = kama__root_ops[follow ? 6 : 7];
+    int r = kama__root_resolve((HANDLE)root, path, &op, &h);
+    if (r == -1 && errno == EACCES) { op.access &= ~(ACCESS_MASK)READ_CONTROL; r = kama__root_resolve((HANDLE)root, path, &op, &h); }
     if (r != 0) return (int32_t)r;
     const int32_t m = kama__handle_meta(h, outSize, outKind, outMtimeNs, outMode, &ids, outCtimeNs, outVol, outIdLo, outIdHi);
     { const int e = errno; CloseHandle(h); errno = e; }
@@ -1546,6 +1582,236 @@ static inline kama_string kama_root_dirnext(void* dirp) {
     r.kama_data = s; r.kama_len = len; r.kama_cap = len + 1;
     return r;
 }
+
+// The calls that name an ENTRY (make it, remove it, rename it). Each opens the entry itself beneath the root
+// (FILE_OPEN_REPARSE_POINT: a link at the end is the entry, never what it points at) and acts through that handle,
+// so nothing is done by a path a second walk could read differently. These are Go's `os.Root` calls.
+
+// Remove what `h` (opened with DELETE) names, as DeleteFileW does: with POSIX semantics, where the name is gone
+// at once whoever holds the file open (NTFS, Windows 10 1607), and the older way where the volume has none (FAT).
+static inline int kama__root_dispose(HANDLE h) {
+    ULONG flags = 0x1UL | 0x2UL;                       // FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS
+    if (SetFileInformationByHandle(h, (FILE_INFO_BY_HANDLE_CLASS)21 /* FileDispositionInfoEx */, &flags, sizeof flags)) return 0;
+    DWORD e = GetLastError();
+    if (e == ERROR_INVALID_PARAMETER || e == ERROR_NOT_SUPPORTED || e == ERROR_INVALID_FUNCTION) {
+        BOOLEAN gone = TRUE;                           // FILE_DISPOSITION_INFO, whose one member windows.h renames by macro
+        if (SetFileInformationByHandle(h, FileDispositionInfo, &gone, sizeof gone)) return 0;
+        e = GetLastError();
+    }
+    kama__os_fail(e, e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY : kama__win_path_errno(e));
+    return -1;
+}
+static inline int32_t kama__root_closed(HANDLE h, int r) { const int e = errno; CloseHandle(h); errno = e; return (int32_t)r; }
+// kama_unlink beneath a root: a file or a link, a link to a directory and a junction included; a directory is
+// refused as kama_unlink refuses it. `dir` 1 is kama_rmdir: a directory, which must be empty.
+KAMA_NOINLINE static int32_t kama__root_remove(intptr_t root, const char* path, int dir) {
+    static const kama__root_op ops[2] = { { DELETE | FILE_READ_ATTRIBUTES, 1, 0x00200000UL, 0, NULL },
+                                          { DELETE | FILE_READ_ATTRIBUTES, 1, 0x01UL | 0x00200000UL, 0, NULL } };
+    kama__wpathbuf b; size_t n = 0; int sep = 0;
+    int r = kama__root_entry_name(path, &b, &n, &sep);
+    if (r > 0) { kama__os_fail(ERROR_INVALID_PARAMETER, EINVAL); return -1; }
+    if (r != 0) return (int32_t)r;
+    if (sep && !dir) { kama__os_fail(ERROR_DIRECTORY, ENOTDIR); return -1; }
+    HANDLE h;
+    r = kama__root_resolve_w((HANDLE)root, &b, n, &ops[dir], &h);
+    if (r != 0) return (int32_t)r;
+    BY_HANDLE_FILE_INFORMATION fi;
+    const DWORD link = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY;
+    if (!GetFileInformationByHandle(h, &fi)) { const DWORD e = GetLastError(); kama__os_fail(e, kama__win_path_errno(e)); r = -1; }
+    else if (!dir && (fi.dwFileAttributes & link) == FILE_ATTRIBUTE_DIRECTORY) { kama__os_fail(ERROR_ACCESS_DENIED, EACCES); r = -1; }
+    else r = kama__root_dispose(h);
+    return kama__root_closed(h, r);
+}
+static inline int32_t kama_root_unlink(intptr_t root, const char* path) { return kama__root_remove(root, path, 0); }
+static inline int32_t kama_root_rmdir(intptr_t root, const char* path)  { return kama__root_remove(root, path, 1); }
+// A directory made beneath a root; with `sd`, born with that access list, which must then read back as `mode`
+// (a volume that keeps none loses the directory again, as kama_mkdir_mode's does).
+KAMA_NOINLINE static int32_t kama__root_mkdir(intptr_t root, const char* path, PVOID sd, uint32_t mode) {
+    kama__wpathbuf b; size_t n = 0; int sep = 0;
+    int r = kama__root_entry_name(path, &b, &n, &sep);
+    if (r > 0) { kama__os_fail(ERROR_ALREADY_EXISTS, EEXIST); return -1; }
+    if (r != 0) return (int32_t)r;
+    const kama__root_op op = { FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | DELETE, 2 /* FILE_CREATE */,
+                               0x01UL | 0x00200000UL, 0, sd };
+    HANDLE h;
+    r = kama__root_resolve_w((HANDLE)root, &b, n, &op, &h);
+    if (r != 0) return (int32_t)r;
+#if KAMA__WIN_DESKTOP
+    if (sd) {
+        const int is = kama__mode_is(h, NULL, mode);
+        if (is <= 0) { const int e = is == 0 ? EPERM : errno; (void)kama__root_dispose(h); errno = e; r = -1; }
+    }
+#else
+    (void)mode;
+#endif
+    return kama__root_closed(h, r);
+}
+static inline int32_t kama_root_mkdir(intptr_t root, const char* path) { return kama__root_mkdir(root, path, NULL, 0); }
+
+// FILE_RENAME_INFORMATION and FILE_LINK_INFORMATION, which are one shape: the new name, relative to a directory
+// handle. The flags' low byte is the older classes' `ReplaceIfExists`.
+typedef struct kama__root_link { ULONG kama_flags; HANDLE kama_dir; ULONG kama_len; WCHAR kama_name[256]; } kama__root_link;
+// The directory the entry named in `b` is in, opened beneath `root` into `li` (the root itself for an entry
+// directly beneath it), and the entry's own name beside it. The new name is handed to the kernel as ONE
+// component under that handle: a longer relative name would be walked by the kernel, links and all.
+static inline int kama__root_entry_dir(HANDLE root, kama__wpathbuf* b, size_t n, kama__root_link* li) {
+    size_t i = n; while (i && b->w[i - 1] != L'\\') i--;
+    if (n - i > 255) { kama__os_fail(ERROR_FILENAME_EXCED_RANGE, ENAMETOOLONG); return -1; }
+    memcpy(li->kama_name, b->w + i, (n - i) * sizeof(wchar_t));
+    li->kama_name[n - i] = L'\0';
+    li->kama_len = (ULONG)((n - i) * sizeof(wchar_t));
+    li->kama_dir = root;
+    if (i == 0) return 0;
+    b->w[i - 1] = L'\0';
+    return kama__root_resolve_w(root, b, i - 1, &kama__root_ops[5], &li->kama_dir);
+}
+static inline kama__ntstatus kama__root_set_name(HANDLE h, kama__root_link* li, ULONG infoClass) {
+    const kama__NtSetInformationFile set = (kama__NtSetInformationFile)kama__ntdll(3);
+    if (!set) return (kama__ntstatus)0xC0000002L;      // STATUS_NOT_IMPLEMENTED
+    kama__iosb io;
+    return set(h, &io, li, (ULONG)sizeof *li, infoClass);
+}
+// kama_rename (`link` 0) and kama_hard_link (`link` 1) beneath a root: the entry `from` names is opened itself, and
+// given `to`'s name in `to`'s directory. A rename replaces what is there, with POSIX semantics where the volume
+// has them (FileRenameInformationEx, 65) and without where it does not (FileRenameInformation, 10); a hard link
+// (FileLinkInformation, 11) replaces nothing. A separator at the end of a name means a directory is renamed.
+KAMA_NOINLINE static int32_t kama__root_move(intptr_t root, const char* from, const char* to, int link) {
+    static const kama__root_op ops[2] = { { DELETE | FILE_READ_ATTRIBUTES, 1, 0x00200000UL, 0, NULL },
+                                          { FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES, 1, 0x00200000UL, 0, NULL } };
+    kama__wpathbuf bf, bt; size_t nf = 0, nt = 0; int sf = 0, st = 0;
+    int r = kama__root_entry_name(from, &bf, &nf, &sf);
+    if (r == 0) r = kama__root_entry_name(to, &bt, &nt, &st);
+    if (r > 0) { kama__os_fail(ERROR_INVALID_PARAMETER, EINVAL); return -1; }
+    if (r != 0) return (int32_t)r;
+    if (link && (sf || st)) { kama__os_fail(ERROR_DIRECTORY, ENOTDIR); return -1; }
+    HANDLE h;
+    r = kama__root_resolve_w((HANDLE)root, &bf, nf, &ops[link], &h);
+    if (r != 0) return (int32_t)r;
+    BY_HANDLE_FILE_INFORMATION fi;
+    if ((sf || st) && GetFileInformationByHandle(h, &fi) && !(fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        kama__os_fail(ERROR_DIRECTORY, ENOTDIR);
+        return kama__root_closed(h, -1);
+    }
+    kama__root_link li;
+    r = kama__root_entry_dir((HANDLE)root, &bt, nt, &li);
+    if (r == 0) {
+        kama__ntstatus s;
+        if (link) { li.kama_flags = 0; s = kama__root_set_name(h, &li, 11); }
+        else {
+            li.kama_flags = 0x1UL | 0x2UL;             // FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+            s = kama__root_set_name(h, &li, 65);
+            if (s < 0) { li.kama_flags = 0x1UL; s = kama__root_set_name(h, &li, 10); }
+        }
+        if (s < 0) { kama__nt_fail(s); r = -1; }
+        if (li.kama_dir != (HANDLE)root) { const int e = errno; CloseHandle(li.kama_dir); errno = e; }
+    }
+    return kama__root_closed(h, r);
+}
+static inline int32_t kama_root_rename(intptr_t root, const char* from, const char* to)        { return kama__root_move(root, from, to, 0); }
+static inline int32_t kama_root_hard_link(intptr_t root, const char* original, const char* at) { return kama__root_move(root, original, at, 1); }
+// A symbolic link beneath a root has no Win32 call: CreateSymbolicLinkW takes a path. It is NtCreateFile and
+// FSCTL_SET_REPARSE_POINT under a privilege enabled for the call, which is not built yet (ENOSYS, `Unsupported`).
+static inline int32_t kama_root_symlink(intptr_t root, const char* original, const char* at)
+    { (void)root; (void)original; (void)at; kama__os_fail(ERROR_CALL_NOT_IMPLEMENTED, ENOSYS); return -1; }
+
+#if KAMA__WIN_DESKTOP
+// The descriptor a new file or directory is born with: the process's user and group, and `mode` as an access list.
+typedef struct kama__newsd { kama__tokid t; BYTE acl[KAMA__ACL_CAP]; SECURITY_DESCRIPTOR sd; } kama__newsd;
+static inline int kama__newsd_init(kama__newsd* s, uint32_t mode, int isDir) {
+    PSID user, group; kama__wk k;
+    if (kama__token_ids(&s->t, &user, &group) != 0 || kama__wk_init(&k) != 0
+        || kama__acl_build((PACL)s->acl, mode, isDir, user, group, &k) != 0
+        || !InitializeSecurityDescriptor(&s->sd, SECURITY_DESCRIPTOR_REVISION)
+        || !SetSecurityDescriptorOwner(&s->sd, user, FALSE) || !SetSecurityDescriptorGroup(&s->sd, group, FALSE)
+        || !SetSecurityDescriptorDacl(&s->sd, TRUE, (PACL)s->acl, FALSE)
+        || !SetSecurityDescriptorControl(&s->sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) { kama__os_fail(GetLastError(), EINVAL); return -1; }
+    return 0;
+}
+static inline int32_t kama_root_mkdir_mode(intptr_t root, const char* path, uint32_t mode) {
+    kama__newsd s;
+    return kama__newsd_init(&s, mode, 1) != 0 ? -1 : kama__root_mkdir(root, path, &s.sd, mode);
+}
+// kama_open_create_mode beneath a root, in its order: born with the list, or opened without emptying, given the
+// list and checked, and only then emptied. A new file that fails the check is removed through its own handle.
+static inline int32_t kama_root_open_create_mode(intptr_t root, const char* path, uint32_t mode, int32_t how) {
+    kama__newsd s;
+    if (kama__newsd_init(&s, mode, 0) != 0) return -1;
+    const ACCESS_MASK access = GENERIC_WRITE | READ_CONTROL | WRITE_DAC | (how == 2 ? GENERIC_READ : 0);
+    kama__root_op op = { access | DELETE, 2 /* FILE_CREATE */, 0x40UL | 0x00200000UL, 0, &s.sd };
+    int made = 1, relist = 1;
+    HANDLE h;
+    int r = kama__root_resolve((HANDLE)root, path, &op, &h);
+    if (r == -1 && errno == EEXIST && how != 3) {
+        made = 0;
+        op.access = access; op.disposition = 1 /* FILE_OPEN */; op.options = 0x40UL; op.sd = NULL;
+        r = kama__root_resolve((HANDLE)root, path, &op, &h);
+        if (r == -1 && errno == EACCES) {
+            relist = 0;
+            op.access = access & ~(ACCESS_MASK)WRITE_DAC;
+            r = kama__root_resolve((HANDLE)root, path, &op, &h);
+        } else if (r == -1 && errno == ENOENT) {       // a link to nothing yet: its target is made, born with the list
+            op.disposition = 3 /* FILE_OPEN_IF */; op.sd = &s.sd;
+            r = kama__root_resolve((HANDLE)root, path, &op, &h);
+        }
+    }
+    if (r != 0) return (int32_t)r;
+    int bad = 0;
+    if (made || !relist) {
+        const int is = kama__mode_is(h, NULL, mode);
+        if (is <= 0) { if (is == 0) kama__os_fail(0, made ? EPERM : EACCES); bad = -1; }
+    } else {
+        bad = kama__apply_mode(h, mode, 0);
+    }
+    if (!bad && !made && how == 0) {
+        LARGE_INTEGER zero; zero.QuadPart = 0;
+        if (!SetFilePointerEx(h, zero, NULL, FILE_BEGIN) || !SetEndOfFile(h)) { kama__os_fail(GetLastError(), EACCES); bad = -1; }
+    }
+    if (bad) {
+        const int e = errno;
+        if (made) (void)kama__root_dispose(h);
+        CloseHandle(h);
+        errno = e;
+        return -1;
+    }
+    const int fd = _open_osfhandle((intptr_t)h, _O_BINARY | _O_NOINHERIT | (how == 1 ? _O_APPEND : 0));
+    if (fd < 0) { const int e = errno; if (made) (void)kama__root_dispose(h); CloseHandle(h); errno = e; return -1; }
+    return (int32_t)fd;
+}
+// kama_set_permissions beneath a root: a link at the end is followed by the resolution, and the list is written
+// through the handle it reached. The old read-only attribute is cleared on that same file, reopened by its
+// handle for the one more right that takes.
+static inline int32_t kama_root_set_permissions(intptr_t root, const char* path, uint32_t mode) {
+    static const kama__root_op op = { READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES, 1, 0, 0, NULL };
+    HANDLE h;
+    int r = kama__root_resolve((HANDLE)root, path, &op, &h);
+    if (r != 0) return (int32_t)r;
+    BY_HANDLE_FILE_INFORMATION fi;
+    if (!GetFileInformationByHandle(h, &fi)) { kama__os_fail(GetLastError(), EACCES); return kama__root_closed(h, -1); }
+    const DWORD attrs = fi.dwFileAttributes;
+    const int isDir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    r = (int)kama__apply_mode(h, mode, isDir);
+    if (r == 0 && !isDir && (mode & 0222u) && (attrs & FILE_ATTRIBUTE_READONLY)) {
+        const HANDLE wh = ReOpenFile(h, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     FILE_FLAG_BACKUP_SEMANTICS);
+        FILE_BASIC_INFO bi; memset(&bi, 0, sizeof bi);   // a zero time is left as it is
+        const DWORD cleared = attrs & ~(DWORD)FILE_ATTRIBUTE_READONLY;
+        bi.FileAttributes = cleared ? cleared : FILE_ATTRIBUTE_NORMAL;
+        if (wh == INVALID_HANDLE_VALUE || !SetFileInformationByHandle(wh, FileBasicInfo, &bi, sizeof bi)) {
+            kama__os_fail(GetLastError(), EACCES); r = -1;
+        }
+        if (wh != INVALID_HANDLE_VALUE) { const int e = errno; CloseHandle(wh); errno = e; }
+    }
+    return kama__root_closed(h, r);
+}
+#else
+// The console keeps no access list to write (see kama_open_create_mode).
+static inline int32_t kama_root_mkdir_mode(intptr_t root, const char* path, uint32_t mode)
+    { (void)root; (void)path; (void)mode; kama__os_fail(0, ENOSYS); return -1; }
+static inline int32_t kama_root_open_create_mode(intptr_t root, const char* path, uint32_t mode, int32_t how)
+    { (void)root; (void)path; (void)mode; (void)how; kama__os_fail(0, ENOSYS); return -1; }
+static inline int32_t kama_root_set_permissions(intptr_t root, const char* path, uint32_t mode)
+    { (void)root; (void)path; (void)mode; kama__os_fail(0, ENOSYS); return -1; }
+#endif
 
 // ---- TCP sockets (Winsock2) ------------------------------------------------
 // A SOCKET is UINT_PTR; INVALID_SOCKET reinterpreted as ptrdiff_t is -1, preserving `< 0 == error`.
@@ -2884,6 +3150,10 @@ static inline kama_string kama_dirnext(void* dirp) {
 // by `..`. A link swapped in between two steps is therefore met by `O_NOFOLLOW` or read as a link: it changes
 // what the path names beneath the root, never whether it stays there.
 extern ssize_t readlinkat(int, const char*, char*, size_t);   // <unistd.h>'s, which this file deliberately does not pull
+extern int unlinkat(int, const char*, int);
+extern int symlinkat(const char*, int, const char*);
+extern int linkat(int, const char*, int, const char*, int);
+extern int renameat(int, const char*, int, const char*);      // <stdio.h>'s
 #define KAMA__ROOT_ESCAPE (-2)          /* the path leaves the root: std::io::IoErrorKind::OutsideRoot */
 #define KAMA__ROOT_LINKS 40             /* links followed in one resolution, Linux's own limit */
 // What a component on the way is opened as: a place to resolve from, which needs search permission alone where
@@ -2897,28 +3167,41 @@ extern ssize_t readlinkat(int, const char*, char*, size_t);   // <unistd.h>'s, w
 #else
 #define KAMA__O_WALK O_RDONLY
 #endif
-// `what`: std::fs::OpenMode's order for a file (0 read, 1 write, 2 append, 3 read and write, 4 a new file),
-// 5 a directory, 6 the facts of what the path names, 7 the facts of a link itself. The flags of 0..4 are
+// The flags of std::fs::OpenMode, in its order (0 read, 1 write, 2 append, 3 read and write, 4 a new file):
 // kama_open_*'s for the same mode.
-static inline int kama__root_flags(int what) {
-    switch (what) {
+static inline int kama__root_flags(int how) {
+    switch (how) {
         case 0:  return O_RDONLY;
         case 1:  return O_WRONLY | O_CREAT | O_TRUNC;
         case 2:  return O_WRONLY | O_CREAT | O_APPEND;
         case 3:  return O_RDWR | O_CREAT;
-        case 4:  return O_WRONLY | O_CREAT | O_EXCL;
-        default: return O_RDONLY | O_DIRECTORY;
+        default: return O_WRONLY | O_CREAT | O_EXCL;
     }
 }
-// A descriptor (0..5) or 0 with `*st` filled (6, 7); -1 with errno set; KAMA__ROOT_ESCAPE.
-// KAMA_NOINLINE: two PATH_MAX buffers, which no caller's frame should carry.
-KAMA_NOINLINE static int32_t kama__root_walk(int root, const char* path, int what, struct stat* st) {
+// What a resolution ends in:
+//   OPEN    what the path names, opened with `flags` (and `mode`, where they create). O_EXCL or O_NOFOLLOW in
+//           them means a link at the end is not followed: it is EEXIST to the first and ENOTDIR to the second.
+//   STAT    the facts of what the path names, in `*st`; LSTAT those of a link itself.
+//   ENTRY   the directory an entry is in, and the entry's own name in `leaf`: what `mkdirat`, `unlinkat` and
+//           `renameat` take, none of which follows a link at the end. A separator at the end is dropped (the
+//           caller decides what it asked for). ENTRY_FOLLOW is the same once a link at the end has been followed.
+#define KAMA__ROOT_OPEN 0
+#define KAMA__ROOT_STAT 1
+#define KAMA__ROOT_LSTAT 2
+#define KAMA__ROOT_ENTRY 3
+#define KAMA__ROOT_ENTRY_FOLLOW 4
+#define KAMA__ROOT_LEAF 256             /* NAME_MAX and its NUL: the longest name a directory holds */
+// A descriptor (OPEN; ENTRY, where it is `root` itself for an entry directly beneath) or 0 (STAT, LSTAT); -1 with
+// errno set; KAMA__ROOT_ESCAPE. KAMA_NOINLINE: two PATH_MAX buffers, which no caller's frame should carry.
+KAMA_NOINLINE static int32_t kama__root_walk(int root, const char* path, int what, int flags, uint32_t mode,
+                                             struct stat* st, char* leaf) {
     char p[PATH_MAX + 1], t[PATH_MAX + 1];
-    const size_t n = strlen(path);
+    size_t n = strlen(path);
     if (n == 0) { errno = ENOENT; return -1; }
     if (n > PATH_MAX) { errno = ENAMETOOLONG; return -1; }
     if (path[0] == '/') return KAMA__ROOT_ESCAPE;
     memcpy(p, path, n + 1);
+    if (what >= KAMA__ROOT_ENTRY) while (n > 1 && p[n - 1] == '/') p[--n] = '\0';
     int cur = root, links = 0, steps = 0, restarts = 0;
     size_t pos = 0;                                    // p[0, pos) is walked: `cur` is that directory
     int32_t r = -1;
@@ -2946,14 +3229,24 @@ KAMA_NOINLINE static int32_t kama__root_walk(int root, const char* path, int wha
         if (!last) {
             const int fd = openat(cur, name, KAMA__O_WALK | O_DIRECTORY | O_NOFOLLOW | KAMA__O_CLOEXEC);
             if (fd >= 0) { c[len] = sep; if (cur != root) close(cur); cur = fd; pos += len + 1; continue; }
-        } else if (what >= 6) {
+        } else if (what == KAMA__ROOT_STAT || what == KAMA__ROOT_LSTAT) {
             if (fstatat(cur, name, st, AT_SYMLINK_NOFOLLOW) != 0) break;
-            if (what == 7 || !S_ISLNK(st->st_mode)) { r = 0; break; }
+            if (what == KAMA__ROOT_LSTAT || !S_ISLNK(st->st_mode)) { r = 0; break; }
             errno = ELOOP;                             // a link to follow: read below
+        } else if (what >= KAMA__ROOT_ENTRY) {
+            struct stat ls; ls.st_mode = 0;
+            if (what == KAMA__ROOT_ENTRY_FOLLOW && fstatat(cur, name, &ls, AT_SYMLINK_NOFOLLOW) != 0) break;
+            if (what == KAMA__ROOT_ENTRY || !S_ISLNK(ls.st_mode)) {
+                const size_t nl = strlen(name);
+                if (nl >= KAMA__ROOT_LEAF) { errno = ENAMETOOLONG; break; }
+                memcpy(leaf, name, nl + 1);
+                return (int32_t)cur;                   // the caller's to close, unless it is the root
+            }
+            errno = ELOOP;
         } else {
-            const int fd = openat(cur, name, kama__root_flags(what) | O_NOFOLLOW | KAMA__O_CLOEXEC, 0666);
+            const int fd = openat(cur, name, flags | O_NOFOLLOW | KAMA__O_CLOEXEC, (mode_t)mode);
             if (fd >= 0) { r = (int32_t)fd; break; }
-            if (what == 4) break;                      // a new file: anything there is EEXIST, a link included (KR-177)
+            if (flags & O_EXCL) break;                 // a new file: anything there is EEXIST, a link included (KR-177)
         }
         // It did not open. A link is spliced into the path where it stood; anything else is the error it was.
         // (Asking is the one test every OS agrees on: a link refused by O_NOFOLLOW is ELOOP, EMLINK or ENOTDIR.)
@@ -2961,6 +3254,7 @@ KAMA_NOINLINE static int32_t kama__root_walk(int root, const char* path, int wha
         const ssize_t tn = readlinkat(cur, name, t, PATH_MAX);
         if (name == c) c[len] = sep;
         if (tn < 0) { errno = e; break; }
+        if (last && what == KAMA__ROOT_OPEN && (flags & O_NOFOLLOW)) { errno = ENOTDIR; break; }   // the link itself was asked for
         if (tn == 0) { errno = ENOENT; break; }
         if (t[0] == '/') { r = KAMA__ROOT_ESCAPE; break; }
         if (++links > KAMA__ROOT_LINKS) { errno = ELOOP; break; }
@@ -2976,18 +3270,18 @@ KAMA_NOINLINE static int32_t kama__root_walk(int root, const char* path, int wha
 extern long syscall(long, ...);                        // <unistd.h>'s
 struct kama__open_how { uint64_t kama_flags; uint64_t kama_mode; uint64_t kama_resolve; };
 // The walk's answers, or -3: this open is the walk's.
-static inline int32_t kama__root_openat2(int root, const char* path, int what, struct stat* st) {
+static inline int32_t kama__root_openat2(int root, const char* path, int what, int flags, uint32_t mode, struct stat* st) {
     static int missing;                                // 1 once the kernel has said ENOSYS
-    if (__atomic_load_n(&missing, __ATOMIC_RELAXED)) return -3;
+    if (what >= KAMA__ROOT_ENTRY || __atomic_load_n(&missing, __ATOMIC_RELAXED)) return -3;
     struct kama__open_how how;
-    how.kama_flags = what >= 6 ? (uint64_t)(KAMA__O_WALK | O_CLOEXEC | (what == 7 ? O_NOFOLLOW : 0))
-                               : (uint64_t)(kama__root_flags(what) | O_CLOEXEC);
-    how.kama_mode = (how.kama_flags & O_CREAT) ? 0666u : 0u;
+    how.kama_flags = what != KAMA__ROOT_OPEN ? (uint64_t)(KAMA__O_WALK | O_CLOEXEC | (what == KAMA__ROOT_LSTAT ? O_NOFOLLOW : 0))
+                                             : (uint64_t)(flags | O_CLOEXEC);
+    how.kama_mode = (how.kama_flags & O_CREAT) ? (uint64_t)mode : 0u;
     how.kama_resolve = 0x08u /* RESOLVE_BENEATH */ | 0x02u /* RESOLVE_NO_MAGICLINKS */;
     for (int tries = 0; tries < 4; tries++) {
         const long fd = syscall(437 /* SYS_openat2, one number on every architecture */, root, path, &how, sizeof how);
         if (fd >= 0) {
-            if (what < 6) return (int32_t)fd;
+            if (what == KAMA__ROOT_OPEN) return (int32_t)fd;
             const int rc = fstat((int)fd, st);
             const int e = errno; close((int)fd); errno = e;
             return (int32_t)rc;
@@ -2995,31 +3289,37 @@ static inline int32_t kama__root_openat2(int root, const char* path, int what, s
         if (errno == EXDEV) return KAMA__ROOT_ESCAPE;
         if (errno == ENOSYS) { __atomic_store_n(&missing, 1, __ATOMIC_RELAXED); return -3; }
         if (errno == EPERM) return -3;
+        if (errno == ELOOP && what == KAMA__ROOT_OPEN && (flags & O_NOFOLLOW) && !(flags & O_EXCL)) return -3;   // a link at the end, or 40 on the way: the walk says which
         if (errno != EAGAIN) return -1;
     }
     return -3;
 }
 #endif
-static inline int32_t kama__root_do(intptr_t root, const char* path, int what, struct stat* st) {
+static inline int32_t kama__root_do(intptr_t root, const char* path, int what, int flags, uint32_t mode, struct stat* st, char* leaf) {
 #if defined(__linux__) && !defined(__ANDROID__) && defined(__LP64__)
-    const int32_t r = kama__root_openat2((int)root, path, what, st);
+    const int32_t r = kama__root_openat2((int)root, path, what, flags, mode, st);
     if (r != -3) return r;
 #endif
-    return kama__root_walk((int)root, path, what, st);
+    return kama__root_walk((int)root, path, what, flags, mode, st, leaf);
 }
 // A directory to resolve beneath: its own path is followed like any other (the caller chose it).
 static inline intptr_t kama_root_open(const char* path) { return (intptr_t)open(path, O_RDONLY | O_DIRECTORY | KAMA__O_CLOEXEC); }
 static inline void     kama_root_close(intptr_t root)   { (void)close((int)root); }
 // A file beneath the root. `how` is std::fs::OpenMode's order. -1, or KAMA__ROOT_ESCAPE.
-static inline int32_t  kama_root_open_file(intptr_t root, const char* path, int32_t how) { return kama__root_do(root, path, (int)how, NULL); }
-// A directory beneath the root, as a descriptor: a root of its own, or one to list.
-static inline intptr_t kama_root_open_dir(intptr_t root, const char* path) { return (intptr_t)kama__root_do(root, path, 5, NULL); }
+static inline int32_t  kama_root_open_file(intptr_t root, const char* path, int32_t how) {
+    return kama__root_do(root, path, KAMA__ROOT_OPEN, kama__root_flags((int)how), 0666u, NULL, NULL);
+}
+// A directory beneath the root, as a descriptor: a root of its own, or one to list. `follow` 0 asks for the
+// directory the path names itself, and a link there is ENOTDIR: a tree is removed through it, never through a link.
+static inline intptr_t kama_root_open_dir(intptr_t root, const char* path, int32_t follow) {
+    return (intptr_t)kama__root_do(root, path, KAMA__ROOT_OPEN, O_RDONLY | O_DIRECTORY | (follow ? 0 : O_NOFOLLOW), 0, NULL, NULL);
+}
 // kama_path_meta's facts for a path beneath the root.
 static inline int32_t kama_root_meta(intptr_t root, const char* path, int32_t follow, uint64_t* outSize, int32_t* outKind,
                                      int64_t* outMtimeNs, uint32_t* outMode, uint32_t* outUid, uint32_t* outGid,
                                      int64_t* outCtimeNs, uint64_t* outDev, uint64_t* outIno) {
     struct stat st;
-    const int32_t r = kama__root_do(root, path, follow ? 6 : 7, &st);
+    const int32_t r = kama__root_do(root, path, follow ? KAMA__ROOT_STAT : KAMA__ROOT_LSTAT, 0, 0, &st, NULL);
     if (r == 0) kama__stat_facts(&st, outSize, outKind, outMtimeNs, outMode, outUid, outGid, outCtimeNs, outDev, outIno);
     return r;
 }
@@ -3032,6 +3332,143 @@ static inline void* kama_root_dirlist(intptr_t dir) {
 }
 static inline kama_string kama_root_dirnext(void* dirp)  { return kama_dirnext(dirp); }
 static inline int32_t     kama_root_dirclose(void* dirp) { return kama_dirclose(dirp); }
+
+// The calls that name an ENTRY (make it, remove it, rename it): the path is resolved to the directory the entry
+// is in, and the OS's own `…at` call is made there with the entry's bare name. None of them follows a link at
+// that name, and the name holds no separator and is never `..`, so nothing they do can land outside.
+// A separator at the end is never handed to the OS (BSD follows a link named `link/`): it is dropped for a call
+// that means a directory, and ENOTDIR for one that cannot.
+static inline int kama__root_ends_sep(const char* path) { const size_t n = strlen(path); return n > 1 && path[n - 1] == '/'; }
+static inline int32_t kama__root_entry(intptr_t root, const char* path, int follow, char* leaf) {
+    return kama__root_do(root, path, follow ? KAMA__ROOT_ENTRY_FOLLOW : KAMA__ROOT_ENTRY, 0, 0, NULL, leaf);
+}
+static inline int32_t kama__root_done(intptr_t root, int32_t dir, int rc) {
+    if (dir != (int32_t)root) { const int e = errno; close((int)dir); errno = e; }
+    return (int32_t)rc;
+}
+static inline int32_t kama_root_mkdir(intptr_t root, const char* path) {
+    char leaf[KAMA__ROOT_LEAF];
+    const int32_t d = kama__root_entry(root, path, 0, leaf);
+    return d < 0 ? d : kama__root_done(root, d, mkdirat((int)d, leaf, 0777));
+}
+static inline int32_t kama_root_unlink(intptr_t root, const char* path) {
+    char leaf[KAMA__ROOT_LEAF];
+    if (kama__root_ends_sep(path)) { errno = ENOTDIR; return -1; }
+    const int32_t d = kama__root_entry(root, path, 0, leaf);
+    return d < 0 ? d : kama__root_done(root, d, unlinkat((int)d, leaf, 0));
+}
+static inline int32_t kama_root_rmdir(intptr_t root, const char* path) {
+    char leaf[KAMA__ROOT_LEAF];
+    const int32_t d = kama__root_entry(root, path, 0, leaf);
+    return d < 0 ? d : kama__root_done(root, d, unlinkat((int)d, leaf, AT_REMOVEDIR));
+}
+// kama_mkdir_mode beneath a root: the mode set exactly, on a descriptor of the directory just made.
+static inline int32_t kama_root_mkdir_mode(intptr_t root, const char* path, uint32_t mode) {
+    char leaf[KAMA__ROOT_LEAF];
+    const int32_t d = kama__root_entry(root, path, 0, leaf);
+    if (d < 0) return d;
+    int rc = mkdirat((int)d, leaf, (mode_t)(mode | 0400u));
+    if (rc == 0) {
+        const int fd = openat((int)d, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | KAMA__O_CLOEXEC);
+        if (fd < 0 || kama__mode_exact(fd, mode) != 0) {
+            const int e = errno;
+            (void)unlinkat((int)d, leaf, AT_REMOVEDIR);
+            errno = e; rc = -1;
+        }
+        if (fd >= 0) { const int e = errno; close(fd); errno = e; }
+    }
+    return kama__root_done(root, d, rc);
+}
+// Both names beneath the root. A separator at the end of either means a directory is being renamed.
+static inline int32_t kama_root_rename(intptr_t root, const char* from, const char* to) {
+    char lf[KAMA__ROOT_LEAF], lt[KAMA__ROOT_LEAF];
+    const int32_t df = kama__root_entry(root, from, 0, lf);
+    if (df < 0) return df;
+    const int32_t dt = kama__root_entry(root, to, 0, lt);
+    if (dt < 0) return kama__root_done(root, df, (int)dt);
+    int rc = 0;
+    if (kama__root_ends_sep(from) || kama__root_ends_sep(to)) {
+        struct stat st;
+        rc = fstatat((int)df, lf, &st, AT_SYMLINK_NOFOLLOW);
+        if (rc == 0 && !S_ISDIR(st.st_mode)) { errno = ENOTDIR; rc = -1; }
+    }
+    if (rc == 0) rc = renameat((int)df, lf, (int)dt, lt);
+    (void)kama__root_done(root, dt, 0);
+    return kama__root_done(root, df, rc);
+}
+// `original` is stored as written: a link's target is read when the link is followed, and judged then.
+static inline int32_t kama_root_symlink(intptr_t root, const char* original, const char* at) {
+    char leaf[KAMA__ROOT_LEAF];
+    if (kama__root_ends_sep(at)) { errno = ENOTDIR; return -1; }
+    const int32_t d = kama__root_entry(root, at, 0, leaf);
+    return d < 0 ? d : kama__root_done(root, d, symlinkat(original, (int)d, leaf));
+}
+// A second name for the entry `original` names: a link there is itself given the name (`linkat` without
+// AT_SYMLINK_FOLLOW), since the file it points at is not one this resolution reached.
+static inline int32_t kama_root_hard_link(intptr_t root, const char* original, const char* at) {
+    char lo[KAMA__ROOT_LEAF], la[KAMA__ROOT_LEAF];
+    if (kama__root_ends_sep(original) || kama__root_ends_sep(at)) { errno = ENOTDIR; return -1; }
+    const int32_t dorig = kama__root_entry(root, original, 0, lo);
+    if (dorig < 0) return dorig;
+    const int32_t da = kama__root_entry(root, at, 0, la);
+    if (da < 0) return kama__root_done(root, dorig, (int)da);
+    const int rc = linkat((int)dorig, lo, (int)da, la, 0);
+    (void)kama__root_done(root, da, 0);
+    return kama__root_done(root, dorig, rc);
+}
+// kama_set_permissions beneath a root. A link at the end is followed by the walk, so the name handed over is
+// not one, and the mode is set without following (should a link be swapped in there, it is the link that is
+// refused or changed, never what it points at). Linux has no such `chmod`: glibc learned AT_SYMLINK_NOFOLLOW in
+// 2.32, by the route taken here, an O_PATH descriptor of the entry itself named through /proc. Where /proc is
+// not mounted that is ENOTSUP, as glibc answers.
+static inline int32_t kama_root_set_permissions(intptr_t root, const char* path, uint32_t mode) {
+    char leaf[KAMA__ROOT_LEAF];
+    const int32_t d = kama__root_entry(root, path, 1, leaf);
+    if (d < 0) return d;
+    struct stat st;
+    int rc;
+#if defined(__linux__)
+    const int fd = openat((int)d, leaf, KAMA__O_WALK | O_NOFOLLOW | KAMA__O_CLOEXEC);
+    rc = fd < 0 ? -1 : fstat(fd, &st);
+    if (rc == 0 && S_ISLNK(st.st_mode)) { errno = ELOOP; rc = -1; }
+    if (rc == 0) {
+        char proc[32] = "/proc/self/fd/"; char digits[12]; int k = 0, at = 14;
+        for (int v = fd; v > 0 || k == 0; v /= 10) digits[k++] = (char)('0' + v % 10);
+        while (k > 0) proc[at++] = digits[--k];
+        proc[at] = '\0';
+        rc = chmod(proc, (mode_t)mode);
+        if (rc != 0 && errno == ENOENT) errno = ENOTSUP;
+        if (rc == 0) rc = fstat(fd, &st);
+    }
+    if (fd >= 0) { const int e = errno; close(fd); errno = e; }
+#else
+    rc = fchmodat((int)d, leaf, (mode_t)mode, AT_SYMLINK_NOFOLLOW);
+    if (rc == 0) rc = fstatat((int)d, leaf, &st, AT_SYMLINK_NOFOLLOW);
+#endif
+    if (rc == 0 && ((uint32_t)st.st_mode & 0777u) != mode) { errno = EPERM; rc = -1; }
+    return kama__root_done(root, d, rc);
+}
+// kama_open_create_mode beneath a root: the same order (made new, or opened without emptying; the mode made
+// exact; only then emptied), each open a resolution of its own.
+static inline int32_t kama_root_open_create_mode(intptr_t root, const char* path, uint32_t mode, int32_t how) {
+    const int flags = (how == 2 ? O_RDWR : O_WRONLY) | (how == 1 ? O_APPEND : 0);
+    int made = 1;
+    int32_t fd = kama__root_do(root, path, KAMA__ROOT_OPEN, flags | O_CREAT | O_EXCL, mode, NULL, NULL);
+    if (fd == -1 && errno == EEXIST && how != 3) {
+        made = 0;
+        fd = kama__root_do(root, path, KAMA__ROOT_OPEN, flags, 0, NULL, NULL);
+        if (fd == -1 && errno == ENOENT) fd = kama__root_do(root, path, KAMA__ROOT_OPEN, flags | O_CREAT, mode, NULL, NULL);
+    }
+    if (fd < 0) return fd;
+    if (kama__mode_exact((int)fd, mode) != 0 || (how == 0 && !made && ftruncate((int)fd, 0) != 0)) {
+        const int e = errno;
+        close((int)fd);
+        if (made) (void)kama_root_unlink(root, path);
+        errno = e;
+        return -1;
+    }
+    return fd;
+}
 
 // ---- process (std::process; POSIX fork/exec) -------------------------------
 // A child's argv/envp are built HERE as copied `char*[]` (kama__sized_strdup) — owned independently of the kama `string` RAII,

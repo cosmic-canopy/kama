@@ -1,0 +1,221 @@
+// `std::fs::Root`'s write half (KR-311): the calls that make, remove, rename and re-permission an entry, each
+// resolved beneath the root like an open. A name that would leave is `OutsideRoot` and nothing outside is touched:
+// `outside/keep.txt` is 7 bytes at the start and at the end. A link that stays inside is followed on the way to an
+// entry; a link AT the entry is the entry (removed, renamed), except to `setPermissions` and an open, which follow
+// it. Windows wants Developer Mode or a privilege for a symbolic link, and where neither is held the link half is
+// skipped (`PermissionDenied`, as in fs_links); a hard link is skipped where the platform has none. Returns 42.
+import { std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::Metadata, std::fs::Permissions, std::fs::stat, std::fs::symlinkStat,
+         std::fs::symlink, std::fs::hardLink, std::fs::writeText, std::fs::readText, std::fs::createDirAll, std::fs::removeDirAll,
+         std::fs::exists, std::io::IoError, std::collections::DynamicArray };
+
+// 0 `Ok`; -1 `OutsideRoot`, -2 `NotFound`, -3 `AlreadyExists`, -4 `PermissionDenied`, -5 `Unsupported`,
+// -6 `InvalidInput`, -9 any other.
+fn int32 errCode(IoError e) {
+    return match (e.kind()) {
+        case OutsideRoot: -1; case NotFound: -2; case AlreadyExists: -3; case PermissionDenied: -4; case Unsupported: -5;
+        case InvalidInput: -6; case _: -9;
+    };
+}
+fn int32 code(Result<Unit, IoError> r) { return match (r) { case Ok(value: u): 0; case Err(error: e): errCode(e: e); }; }
+
+// 1 a file, 2 a directory, 3 a symbolic link, 4 anything else, or the code of what refused it.
+fn int32 kindCode(Result<Metadata, IoError> m) {
+    return match (m) {
+        case Ok(value: d): d.isFile() ? 1 : d.isDir() ? 2 : d.isSymlink() ? 3 : 4;
+        case Err(error: e): errCode(e: e);
+    };
+}
+fn int32 modeOf(const ref string path) {
+    return match (stat(path: path)) { case Ok(value: m): cast<int32>(m.permissions.mode()); case Err(error: e): -1; };
+}
+fn string textOf(const ref string path) {
+    return match (readText(path: path)) { case Ok(value: t): give t; case Err(error: e): "<unreadable>"; };
+}
+fn string textIn(const ref Root r, const ref string path) {
+    return match (r.readText(path: path)) { case Ok(value: t): give t; case Err(error: e): "<unreadable>"; };
+}
+fn int32 put(const ref Root r, const ref string path, const ref string text) {
+    return match (r.writeText(path: path, text: text)) { case Ok(value: n): 0; case Err(error: e): errCode(e: e); };
+}
+// Open with exact permissions and write `text`: 0, or the code of what refused the open (-8: the write failed).
+fn int32 putWith(const ref Root r, const ref string path, OpenMode mode, Permissions permissions, const ref string text) {
+    return match (r.openFileWith(path: path, mode: mode, permissions: permissions)) {
+        case Ok(value: f): match (f.write(bytes: text.bytes())) { case Ok(value: n): 0; case Err(error: e): -8; };
+        case Err(error: e): errCode(e: e);
+    };
+}
+fn bool kept(const ref string dir) { return textOf(path: dir + "/outside/keep.txt") == "outside"; }
+
+fn int32 plain(const ref string dir) {
+    Root root = match (Root.open(path: dir + "/root")) { case Ok(value: r): give r; case Err(error: e): { return 1; } };
+    string at = dir + "/root/";
+    Permissions priv = Permissions::OwnerRead | Permissions::OwnerWrite;
+    Permissions mine = priv | Permissions::OwnerExecute;
+
+    // A directory: made once, beneath the root, with its parent there already.
+    if (code(r: root.createDir(path: "d")) != 0 || kindCode(m: stat(path: at + "d")) != 2) { return 2; }
+    if (code(r: root.createDir(path: "d")) != -3) { return 3; }
+    if (code(r: root.createDir(path: "no/such")) != -2) { return 4; }
+    if (code(r: root.createDir(path: "../x")) != -1 || code(r: root.createDir(path: "/x")) != -1) { return 5; }
+    if (code(r: root.createDir(path: "d/../../x")) != -1 || exists(path: dir + "/x")) { return 6; }
+    if (code(r: root.createDir(path: "e/")) != 0 || kindCode(m: stat(path: at + "e")) != 2) { return 7; }
+    if (code(r: root.createDir(path: ".")) != -3) { return 8; }
+    if (code(r: root.createDirAll(path: "p/q/r")) != 0 || kindCode(m: stat(path: at + "p/q/r")) != 2) { return 9; }
+    if (code(r: root.createDirAll(path: "p/q/r")) != 0 || code(r: root.createDirAll(path: "p")) != 0) { return 10; }
+    if (code(r: root.createDirAll(path: "../p2/q")) != -1 || exists(path: dir + "/p2")) { return 11; }
+
+    // Whole files, and whether a name is there.
+    if (put(r: root, path: "d/t.txt", text: "hello") != 0 || textOf(path: at + "d/t.txt") != "hello") { return 12; }
+    if (textIn(r: root, path: "d/t.txt") != "hello") { return 13; }
+    DynamicArray<uint8> bytes = match (root.readFile(path: "d/t.txt")) { case Ok(value: b): give b; case Err(error: e): { return 14; } };
+    match (root.writeFile(path: "d/copy.bin", bytes: bytes)) { case Ok(value: n): { if (n != 5) { return 15; } } case Err(error: e): { return 15; } };
+    if (textOf(path: at + "d/copy.bin") != "hello") { return 16; }
+    if (put(r: root, path: "../stray.txt", text: "x") != -1 || exists(path: dir + "/stray.txt")) { return 17; }
+    if (!root.exists(path: "d/t.txt") || !root.exists(path: "d") || root.exists(path: "d/nope")) { return 18; }
+    if (root.exists(path: "../outside/keep.txt")) { return 19; }     // it is there, and not beneath the root
+
+    // A rename: both names beneath the root, a file over a file, a directory to a new place.
+    if (code(r: root.rename(from: "d/t.txt", to: "p/q/moved.txt")) != 0) { return 20; }
+    if (textOf(path: at + "p/q/moved.txt") != "hello" || exists(path: at + "d/t.txt")) { return 21; }
+    if (put(r: root, path: "d/a.txt", text: "A") != 0 || put(r: root, path: "d/b.txt", text: "BB") != 0) { return 22; }
+    if (code(r: root.rename(from: "d/a.txt", to: "d/b.txt")) != 0 || textOf(path: at + "d/b.txt") != "A") { return 23; }
+    if (code(r: root.rename(from: "d/b.txt", to: "../stolen.txt")) != -1 || exists(path: dir + "/stolen.txt")) { return 24; }
+    if (code(r: root.rename(from: "../outside/keep.txt", to: "d/in.txt")) != -1 || !kept(dir: dir)) { return 25; }
+    if (code(r: root.rename(from: "d/nope", to: "d/x")) != -2) { return 26; }
+    if (code(r: root.rename(from: "e", to: "p/e2")) != 0 || kindCode(m: stat(path: at + "p/e2")) != 2) { return 27; }
+
+    // A second name for a file, where the platform has hard links; a name outside is refused before it is asked.
+    if (code(r: root.hardLink(original: "../outside/keep.txt", link: "d/stolen")) != -1) { return 28; }
+    if (code(r: root.hardLink(original: "d/b.txt", link: "../out.txt")) != -1 || exists(path: dir + "/out.txt")) { return 29; }
+    if (code(r: hardLink(original: at + "d/b.txt", link: at + "d/probe")) == 0) {
+        if (code(r: root.hardLink(original: "d/b.txt", link: "p/b2.txt")) != 0 || textOf(path: at + "p/b2.txt") != "A") { return 30; }
+        if (code(r: root.hardLink(original: "d/b.txt", link: "p/b2.txt")) != -3) { return 31; }
+        if (code(r: root.hardLink(original: "d/nope", link: "p/b3.txt")) != -2) { return 32; }
+        if (code(r: root.remove(path: "p/b2.txt")) != 0 || code(r: root.remove(path: "d/probe")) != 0) { return 33; }
+    }
+
+    // Removing a file and an empty directory, each by the call that means it.
+    if (code(r: root.remove(path: "d/copy.bin")) != 0 || exists(path: at + "d/copy.bin")) { return 34; }
+    if (code(r: root.remove(path: "d/copy.bin")) != -2) { return 35; }
+    int32 dirAsFile = code(r: root.remove(path: "d"));
+    if (dirAsFile == 0 || dirAsFile == -1 || !exists(path: at + "d")) { return 36; }
+    if (code(r: root.remove(path: "../outside/keep.txt")) != -1 || !kept(dir: dir)) { return 37; }
+    int32 full = code(r: root.removeDir(path: "p/q"));
+    if (full == 0 || full == -1 || !exists(path: at + "p/q/moved.txt")) { return 38; }
+    if (code(r: root.removeDir(path: "p/e2")) != 0 || exists(path: at + "p/e2")) { return 39; }
+    if (code(r: root.removeDir(path: "p/e2")) != -2) { return 40; }
+    if (code(r: root.removeDir(path: "../outside")) != -1 || !kept(dir: dir)) { return 41; }
+    int32 itself = code(r: root.removeDir(path: "."));
+    if (itself == 0 || !exists(path: at + "d")) { return 66; }
+
+    // Exact permissions: a file born with them, an existing one narrowed before it is emptied, a directory.
+    if (putWith(r: root, path: "d/secret", mode: OpenMode::Write, permissions: priv, text: "secret") != 0) { return 43; }
+    if (modeOf(path: at + "d/secret") != 0o600 || textOf(path: at + "d/secret") != "secret") { return 44; }
+    if (code(r: root.setPermissions(path: "d/secret", permissions: priv | Permissions::GroupRead | Permissions::OtherRead)) != 0) { return 45; }
+    if (modeOf(path: at + "d/secret") != 0o644) { return 46; }
+    if (putWith(r: root, path: "d/secret", mode: OpenMode::Write, permissions: priv, text: "new") != 0) { return 47; }
+    if (modeOf(path: at + "d/secret") != 0o600 || textOf(path: at + "d/secret") != "new") { return 48; }
+    if (putWith(r: root, path: "d/secret", mode: OpenMode::Append, permissions: priv, text: "er") != 0 || textOf(path: at + "d/secret") != "newer") { return 49; }
+    if (putWith(r: root, path: "d/secret", mode: OpenMode::CreateNew, permissions: priv, text: "x") != -3) { return 50; }
+    if (putWith(r: root, path: "d/fresh", mode: OpenMode::CreateNew, permissions: priv, text: "x") != 0 || modeOf(path: at + "d/fresh") != 0o600) { return 51; }
+    if (putWith(r: root, path: "d/secret", mode: OpenMode::Read, permissions: priv, text: "x") != -6) { return 52; }
+    if (putWith(r: root, path: "../leak", mode: OpenMode::Write, permissions: priv, text: "x") != -1 || exists(path: dir + "/leak")) { return 53; }
+    if (code(r: root.createDirWith(path: "d/priv", permissions: mine)) != 0 || modeOf(path: at + "d/priv") != 0o700) { return 54; }
+    if (code(r: root.createDirWith(path: "d/priv", permissions: mine)) != -3) { return 55; }
+    if (code(r: root.createDirWith(path: "../priv", permissions: mine)) != -1 || exists(path: dir + "/priv")) { return 56; }
+    int32 before = modeOf(path: dir + "/outside/keep.txt");
+    if (code(r: root.setPermissions(path: "../outside/keep.txt", permissions: priv)) != -1) { return 57; }
+    if (modeOf(path: dir + "/outside/keep.txt") != before) { return 58; }
+    if (code(r: root.setPermissions(path: "d/nope", permissions: priv)) != -2) { return 59; }
+    if (code(r: root.setPermissions(path: "d/priv", permissions: mine | Permissions::GroupRead | Permissions::GroupExecute)) != 0) { return 60; }
+    if (modeOf(path: at + "d/priv") != 0o750) { return 61; }
+
+    // A whole tree, through the directory itself.
+    if (code(r: root.removeDirAll(path: "p")) != 0 || exists(path: at + "p")) { return 62; }
+    if (code(r: root.removeDirAll(path: "p")) != -2) { return 63; }
+    if (code(r: root.removeDirAll(path: "../outside")) != -1 || !kept(dir: dir)) { return 64; }
+    int32 notDir = code(r: root.removeDirAll(path: "d/secret"));
+    if (notDir == 0 || !exists(path: at + "d/secret")) { return 65; }
+    return 0;
+}
+
+fn int32 links(const ref string dir) {
+    Root root = match (Root.open(path: dir + "/root")) { case Ok(value: r): give r; case Err(error: e): { return 70; } };
+    string at = dir + "/root/";
+    Permissions priv = Permissions::OwnerRead | Permissions::OwnerWrite;
+    int32 made = code(r: symlink(original: "../outside", link: at + "link_out"));
+    if (made == -4) { return 0; }                 // Windows, without the privilege
+    if (made != 0) { return 71; }
+
+    // Through a link out, nothing is made, removed, moved or re-permissioned.
+    if (code(r: root.createDir(path: "link_out/x")) != -1 || exists(path: dir + "/outside/x")) { return 72; }
+    if (put(r: root, path: "link_out/w.txt", text: "x") != -1 || exists(path: dir + "/outside/w.txt")) { return 73; }
+    if (code(r: root.remove(path: "link_out/keep.txt")) != -1 || !kept(dir: dir)) { return 74; }
+    if (code(r: root.rename(from: "d/secret", to: "link_out/s.txt")) != -1 || exists(path: dir + "/outside/s.txt")) { return 75; }
+    if (code(r: root.rename(from: "link_out/keep.txt", to: "d/k.txt")) != -1 || !kept(dir: dir)) { return 76; }
+    if (code(r: root.hardLink(original: "link_out/keep.txt", link: "d/k2.txt")) != -1 || exists(path: at + "d/k2.txt")) { return 77; }
+    int32 before = modeOf(path: dir + "/outside/keep.txt");
+    if (code(r: root.setPermissions(path: "link_out/keep.txt", permissions: priv)) != -1) { return 78; }
+    if (code(r: symlink(original: "../outside/keep.txt", link: at + "file_out")) != 0) { return 79; }
+    if (code(r: root.setPermissions(path: "file_out", permissions: priv)) != -1 || modeOf(path: dir + "/outside/keep.txt") != before) { return 80; }
+    if (putWith(r: root, path: "file_out", mode: OpenMode::Write, permissions: priv, text: "x") != -1 || !kept(dir: dir)) { return 81; }
+    if (code(r: root.createDirAll(path: "link_out/m/n")) != -1 || exists(path: dir + "/outside/m")) { return 82; }
+
+    // A tree is removed through the directory itself: a link named in its place is unlinked, and so is one inside
+    // the tree, neither entered.
+    if (code(r: root.removeDirAll(path: "link_out")) != 0 || !kept(dir: dir)) { return 83; }
+    if (kindCode(m: symlinkStat(path: at + "link_out")) != -2 || code(r: symlink(original: "../outside", link: at + "link_out")) != 0) { return 67; }
+    if (code(r: root.createDirAll(path: "t/u")) != 0 || put(r: root, path: "t/u/f.txt", text: "f") != 0) { return 84; }
+    if (code(r: symlink(original: "../../../outside", link: at + "t/u/lnk")) != 0) { return 85; }
+    if (code(r: root.removeDirAll(path: "t")) != 0 || exists(path: at + "t") || !kept(dir: dir)) { return 86; }
+
+    // A link AT the name is the entry: removed and renamed itself.
+    if (code(r: root.rename(from: "link_out", to: "link_moved")) != 0 || kindCode(m: symlinkStat(path: at + "link_moved")) != 3) { return 87; }
+    if (code(r: root.remove(path: "link_moved")) != 0 || !kept(dir: dir)) { return 88; }
+    if (kindCode(m: symlinkStat(path: at + "link_moved")) != -2) { return 89; }
+
+    // A link that stays inside is followed on the way to an entry, and by `setPermissions` and an open at the end.
+    if (code(r: symlink(original: "d", link: at + "link_in")) != 0) { return 90; }
+    if (code(r: root.createDir(path: "link_in/via")) != 0 || kindCode(m: stat(path: at + "d/via")) != 2) { return 91; }
+    if (put(r: root, path: "link_in/v.txt", text: "v") != 0 || textOf(path: at + "d/v.txt") != "v") { return 92; }
+    if (code(r: root.rename(from: "link_in/v.txt", to: "link_in/via/w.txt")) != 0 || textOf(path: at + "d/via/w.txt") != "v") { return 93; }
+    if (code(r: symlink(original: "d/via/w.txt", link: at + "file_in")) != 0) { return 94; }
+    if (code(r: root.setPermissions(path: "file_in", permissions: priv)) != 0 || modeOf(path: at + "d/via/w.txt") != 0o600) { return 95; }
+    if (kindCode(m: symlinkStat(path: at + "file_in")) != 3) { return 96; }
+    if (code(r: symlink(original: "d/born.txt", link: at + "dangling")) != 0) { return 97; }
+    if (putWith(r: root, path: "dangling", mode: OpenMode::Write, permissions: priv, text: "born") != 0) { return 98; }
+    if (textOf(path: at + "d/born.txt") != "born" || modeOf(path: at + "d/born.txt") != 0o600) { return 99; }
+    if (code(r: symlink(original: "../outside/born.txt", link: at + "dangling_out")) != 0) { return 100; }
+    if (putWith(r: root, path: "dangling_out", mode: OpenMode::Write, permissions: priv, text: "x") != -1) { return 101; }
+    if (exists(path: dir + "/outside/born.txt")) { return 102; }
+    if (code(r: root.removeDir(path: "link_in/via")) == 0) { return 103; }                     // not empty
+    if (code(r: root.remove(path: "link_in/via/w.txt")) != 0 || code(r: root.removeDir(path: "link_in/via")) != 0) { return 104; }
+    if (exists(path: at + "d/via")) { return 105; }
+
+    // A link made through the root holds its target as written, which is judged when the link is followed.
+    int32 linked = code(r: root.symlink(original: "d", link: "made_link"));
+    if (linked == -5) { return 0; }               // Windows: no call makes a link beneath a handle yet
+    if (linked != 0 || kindCode(m: symlinkStat(path: at + "made_link")) != 3) { return 106; }
+    if (textIn(r: root, path: "made_link/secret") != "newer") { return 107; }
+    if (code(r: root.symlink(original: "x", link: "made_link")) != -3) { return 108; }
+    if (code(r: root.symlink(original: "x", link: "../out_link")) != -1) { return 109; }
+    if (code(r: root.symlink(original: "x", link: "no/such/link")) != -2) { return 110; }
+    if (code(r: root.symlink(original: "../../outside", link: "d/stored")) != 0) { return 111; }
+    if (textIn(r: root, path: "d/stored/keep.txt") != "<unreadable>" || kindCode(m: root.stat(path: "d/stored")) != -1) { return 112; }
+    return 0;
+}
+
+fn uint8 main() {
+    string dir = "fs_root_write.tmp";
+    if (exists(path: dir)) { match (removeDirAll(path: dir)) { case Ok(value: u): { } case Err(error: e): { return 120; } }; }
+    match (createDirAll(path: dir + "/root")) { case Ok(value: u): { } case Err(error: e): { return 121; } };
+    match (createDirAll(path: dir + "/outside")) { case Ok(value: u): { } case Err(error: e): { return 122; } };
+    match (writeText(path: dir + "/outside/keep.txt", text: "outside")) { case Ok(value: n): { } case Err(error: e): { return 123; } };
+    int32 a = plain(dir: dir);
+    if (a != 0) { return cast<uint8>(a); }
+    int32 b = links(dir: dir);
+    if (b != 0) { return cast<uint8>(b); }
+    if (!kept(dir: dir)) { return 124; }
+    match (removeDirAll(path: dir)) { case Ok(value: u): { } case Err(error: e): { return 125; } };
+    return 42;
+}
