@@ -1281,6 +1281,7 @@ noheap_optional_dtor	noheap_optional_dtor.kama:7:0
 noheap_owned_drop	noheap_owned_drop.kama:6:0
 noheap_parallel_for_stack	noheap_parallel_for_stack.kama:6:4
 noheap_pool_resolve	app.kama:68:0
+noheap_secure_heap	app.kama:62:0
 noheap_spawn	noheap_spawn.kama:14:0
 noheap_spawn_fiber	noheap_spawn_fiber.kama:5:33
 noheap_spawn_job_stack	noheap_spawn_job_stack.kama:4:46
@@ -2042,6 +2043,7 @@ void_return_void_call	void_return_void_call.kama:6:4
 wasm_boot_clock	main.kama:5:0
 wasm_child_process	main.kama:8:9
 wasm_file_watch	main.kama:5:9
+wasm_secure_heap	main.kama:5:9
 weak_needs_downgrade	weak_needs_downgrade.kama:12:36 weak_needs_downgrade.kama:15:4 weak_needs_downgrade.kama:17:4 weak_needs_downgrade.kama:18:14 weak_needs_downgrade.kama:19:10 weak_needs_downgrade.kama:21:4 weak_needs_downgrade.kama:23:4 weak_needs_downgrade.kama:25:4 weak_needs_downgrade.kama:9:74
 weak_no_deref	weak_no_deref.kama:23:11
 when_generic_contract_arg_mismatch	when_generic_contract_arg_mismatch.kama:12:11
@@ -2055,3 +2057,4 @@ when_unknown_param	when_unknown_param.kama:7:0 when_unknown_param.kama:9:0
 when_value_method_owning	when_value_method_owning.kama:10:14
 widen_local	widen_local.kama:1:31
 withcapacity_custom_alloc	withcapacity_custom_alloc.kama:12:46
+xbox_secure_heap	main.kama:5:9

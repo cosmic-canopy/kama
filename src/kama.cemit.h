@@ -862,7 +862,8 @@ private:
 bool kamaIsBuildConfigFlag(const std::string& name);
 
 // The names kama derives from the TARGET: the triple components below, and the facts read off the triple — `HOSTED`,
-// `SIMD128`, `CHILD_PROCESSES`, `FILE_WATCH`, `DARWIN`, the pointer width and the byte order (kamaLayoutFamilies).
+// `SIMD128`, `CHILD_PROCESSES`, `FILE_WATCH`, `LOCKED_MEMORY`, `DARWIN`, the pointer width and the byte order
+// (kamaLayoutFamilies).
 // derivedTargetFlags (kama.driver.cpp) produces them, and this is the ONE list of their names: kamaIsBuildConfigFlag
 // reads it, and so does the covering check when it decides that a gate varies the target (coverGates). Two copies of
 // it had to agree before; a name added to one and not the other would be a fact the cover never varies.

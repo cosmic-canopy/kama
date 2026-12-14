@@ -5809,6 +5809,239 @@ static inline int32_t kama_capture2_parked(int32_t outFd, int32_t errFd,
 #endif
 }
 
+// ---- the secure heap (std::memory::SecureHeap, KR-522) --------------------------------------------------------------
+// One process-wide pool of pages that are LOCKED, so the OS never writes them to swap, and EXCLUDED from core dumps,
+// cut into blocks by a buddy allocator under one lock (OpenSSL's secure heap has the same shape).
+//   - A chunk is max(16 KiB, page): one mapping with a guard page at each end, locked and excluded when it is made,
+//     and kept for the life of the process. The first one is made on first use, so a program that holds no secret
+//     locks nothing. A block larger than a chunk gets a locked, excluded mapping of its own, unmapped when freed.
+//   - A lock the OS refuses is retried once after raising the limit as far as an unprivileged process may: the soft
+//     RLIMIT_MEMLOCK up to the hard one on POSIX, the working set's minimum and maximum on Windows. Past that, and on
+//     any exclusion the OS refuses, the chunk is not made and the allocation answers NULL: a block is never handed
+//     out unlocked.
+//   - Exclusion: MADV_DONTDUMP (and MADV_DONTFORK: a child kama forks execs at once) on Linux and Android,
+//     MAP_NOCORE on FreeBSD, MAP_CONCEAL on OpenBSD, WerRegisterExcludedMemoryBlock on Windows (512 blocks a process,
+//     so one per chunk, never one per secret). macOS and iOS have no exclusion; SPEC says so.
+//   - Every block is wiped before it goes back to the pool, and a block on a free list is zero but for its two link
+//     words, which are cleared as it leaves the list: every block is handed out zeroed.
+// Not on wasm (nothing there can lock: std refuses SecureHeap by name), on bare metal (nothing pages or dumps there:
+// std's SecureHeap is the wiped heap) or in the console's Win32, whose partition has no VirtualLock.
+#if !defined(__EMSCRIPTEN__) && !defined(KAMA_TARGET_EMBEDDED) && (!defined(_WIN32) || KAMA__WIN_DESKTOP)
+#define KAMA__SECURE 1
+#if defined(_WIN32)
+#include <werapi.h>       // WerRegisterExcludedMemoryBlock
+#define KAMA__SECURE_LOCK_T    SRWLOCK
+#define KAMA__SECURE_LOCK_INIT SRWLOCK_INIT
+#else
+#include <sys/mman.h>     // mmap, mprotect, mlock, madvise
+#include <pthread.h>      // the pool's lock
+#include <unistd.h>       // sysconf(_SC_PAGESIZE)
+#define KAMA__SECURE_LOCK_T    pthread_mutex_t
+#define KAMA__SECURE_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
+#endif
+#define KAMA__SECURE_MIN    16   // the smallest block: room for its two link words while it is free
+#define KAMA__SECURE_ORDERS 16   // block sizes 16 B .. 512 KiB, so a chunk fits any page up to 512 KiB
+typedef struct kama__secure_link { struct kama__secure_link* next; struct kama__secure_link* prev; } kama__secure_link;
+typedef struct kama__secure_chunk {
+    struct kama__secure_chunk* next;
+    unsigned char* base;
+    unsigned char free[];         // one bit per node of the chunk's buddy tree, set while that block is on a free list
+} kama__secure_chunk;
+typedef struct kama__secure_pool {
+    KAMA__SECURE_LOCK_T lock;
+    size_t page, chunk;           // 0 until first use
+    unsigned top;                 // a whole chunk's order
+    kama__secure_chunk* chunks;
+    kama__secure_link* lists[KAMA__SECURE_ORDERS];
+} kama__secure_pool;
+#define KAMA__SECURE_POOL_INIT { KAMA__SECURE_LOCK_INIT, 0, 0, 0, NULL, { NULL } }
+// One definition, in the entry TU (kama.cemit.cpp emits it), as the reaper's park.
+extern kama__secure_pool kama__secure;
+
+#if defined(_WIN32)
+static inline void kama__secure_take(void) { AcquireSRWLockExclusive(&kama__secure.lock); }
+static inline void kama__secure_drop(void) { ReleaseSRWLockExclusive(&kama__secure.lock); }
+static inline size_t kama__secure_page(void) { SYSTEM_INFO si; GetSystemInfo(&si); return (size_t)si.dwPageSize; }
+// Raise the working set's minimum and maximum by `len`, Microsoft's documented way to lock more: an unprivileged
+// process raised it to 200 MiB (measured 2026-12-13; 44 pages lock by default).
+static inline int kama__secure_raise(size_t len) {
+    SIZE_T mn = 0, mx = 0;
+    if (!GetProcessWorkingSetSize(GetCurrentProcess(), &mn, &mx)) return 0;
+    return SetProcessWorkingSetSize(GetCurrentProcess(), mn + len, mx + len) != 0;
+}
+#else
+#if defined(__linux__)
+#  if !defined(MADV_DONTDUMP)
+#    define MADV_DONTDUMP 16
+#  endif
+#  if !defined(MADV_DONTFORK)
+#    define MADV_DONTFORK 10
+#  endif
+#endif
+static inline void kama__secure_take(void) { pthread_mutex_lock(&kama__secure.lock); }
+static inline void kama__secure_drop(void) { pthread_mutex_unlock(&kama__secure.lock); }
+static inline size_t kama__secure_page(void) { return (size_t)sysconf(_SC_PAGESIZE); }
+// Raise the soft RLIMIT_MEMLOCK to the hard one, all an unprivileged process may (Botan does the same). 0 when there
+// is nothing to raise: soft = hard is the default on Linux (64 MiB) and on Android (64 KiB for every app).
+static inline int kama__secure_raise(size_t len) {
+    (void)len;
+    struct rlimit r;
+    if (getrlimit(RLIMIT_MEMLOCK, &r) != 0 || r.rlim_cur == r.rlim_max) return 0;
+    r.rlim_cur = r.rlim_max;
+    return setrlimit(RLIMIT_MEMLOCK, &r) == 0;
+}
+#endif
+// `len` bytes between two guard pages, kept out of core dumps and locked; NULL if the OS refuses any of it. One body
+// with an arm per OS, so a no-heap refusal names every arm's mapping call (the scan reads them all).
+static inline unsigned char* kama__secure_map(size_t len) {
+    const size_t page = kama__secure.page;
+#if defined(_WIN32)
+    unsigned char* r = (unsigned char*)VirtualAlloc(NULL, len + 2 * page, MEM_RESERVE, PAGE_NOACCESS);
+    if (!r) return NULL;
+    unsigned char* p = r + page;  // the guard pages stay reserved and never committed: a touch faults
+    if (!VirtualAlloc(p, len, MEM_COMMIT, PAGE_READWRITE)) { VirtualFree(r, 0, MEM_RELEASE); return NULL; }
+    if (FAILED(WerRegisterExcludedMemoryBlock(p, (DWORD)len))) { VirtualFree(r, 0, MEM_RELEASE); return NULL; }
+    if (!VirtualLock(p, len)
+        && (GetLastError() != ERROR_WORKING_SET_QUOTA || !kama__secure_raise(len) || !VirtualLock(p, len))) {
+        WerUnregisterExcludedMemoryBlock(p);
+        VirtualFree(r, 0, MEM_RELEASE);
+        return NULL;
+    }
+    return p;
+#else
+    int flags = MAP_PRIVATE | MAP_ANON;
+#if defined(MAP_CONCEAL)
+    flags |= MAP_CONCEAL;         // OpenBSD: out of core dumps
+#elif defined(MAP_NOCORE)
+    flags |= MAP_NOCORE;          // FreeBSD: the same
+#endif
+    unsigned char* r = (unsigned char*)mmap(NULL, len + 2 * page, PROT_NONE, flags, -1, 0);
+    if (r == (unsigned char*)MAP_FAILED) return NULL;
+    unsigned char* p = r + page;  // the guard pages stay PROT_NONE
+    int bad = mprotect(p, len, PROT_READ | PROT_WRITE) != 0;
+#if defined(__linux__)
+    bad = bad || madvise(p, len, MADV_DONTDUMP) != 0 || madvise(r, len + 2 * page, MADV_DONTFORK) != 0;
+#endif
+    bad = bad || (mlock(p, len) != 0 && (!kama__secure_raise(len) || mlock(p, len) != 0));
+    if (bad) { munmap(r, len + 2 * page); return NULL; }
+    return p;
+#endif
+}
+static inline void kama__secure_unmap(unsigned char* p, size_t len) {
+    kama_wipe(p, len);
+#if defined(_WIN32)
+    VirtualUnlock(p, len);
+    WerUnregisterExcludedMemoryBlock(p);
+    VirtualFree(p - kama__secure.page, 0, MEM_RELEASE);
+#else
+    munlock(p, len);
+    munmap(p - kama__secure.page, len + 2 * kama__secure.page);
+#endif
+}
+
+// The block size for a request no larger than a chunk, a power of two of at least KAMA__SECURE_MIN; a buddy block is
+// aligned to its size within a page-aligned chunk, so any `align` up to the page is met.
+static inline size_t kama__secure_size(size_t bytes, size_t align) {
+    size_t need = bytes > align ? bytes : align, s = KAMA__SECURE_MIN;
+    while (s < need) s <<= 1;
+    return s;
+}
+static inline unsigned kama__secure_order(size_t size) { unsigned k = 0; while (((size_t)KAMA__SECURE_MIN << k) < size) k++; return k; }
+static inline kama__secure_chunk* kama__secure_owner(const unsigned char* p) {
+    for (kama__secure_chunk* c = kama__secure.chunks; c; c = c->next)
+        if (p >= c->base && p < c->base + kama__secure.chunk) return c;
+    return NULL;
+}
+static inline size_t kama__secure_bit(unsigned k, size_t off) {
+    return ((size_t)1 << (kama__secure.top - k)) - 1 + (off >> (k + 4));
+}
+static inline int kama__secure_is_free(kama__secure_chunk* c, unsigned k, size_t off) {
+    const size_t b = kama__secure_bit(k, off);
+    return (c->free[b >> 3] >> (b & 7)) & 1;
+}
+static inline void kama__secure_push(kama__secure_chunk* c, unsigned k, size_t off) {
+    kama__secure_link* l = (kama__secure_link*)(c->base + off);
+    l->prev = NULL;
+    l->next = kama__secure.lists[k];
+    if (l->next) l->next->prev = l;
+    kama__secure.lists[k] = l;
+    const size_t b = kama__secure_bit(k, off);
+    c->free[b >> 3] = (unsigned char)(c->free[b >> 3] | (1u << (b & 7)));
+}
+static inline void kama__secure_unlink(kama__secure_chunk* c, unsigned k, size_t off) {
+    kama__secure_link* l = (kama__secure_link*)(c->base + off);
+    if (l->prev) l->prev->next = l->next; else kama__secure.lists[k] = l->next;
+    if (l->next) l->next->prev = l->prev;
+    l->next = NULL; l->prev = NULL;   // the block is now zero throughout
+    const size_t b = kama__secure_bit(k, off);
+    c->free[b >> 3] = (unsigned char)(c->free[b >> 3] & ~(1u << (b & 7)));
+}
+// A new chunk, pushed whole onto the top list. 0 when the OS refuses it.
+static inline int kama__secure_grow(void) {
+    const size_t bits = (size_t)2 << kama__secure.top;            // nodes in the tree, rounded up
+    kama__secure_chunk* c = (kama__secure_chunk*)kama_alloc(sizeof(kama__secure_chunk) + bits / 8, _Alignof(kama__secure_chunk));
+    if (!c) return 0;
+    c->base = kama__secure_map(kama__secure.chunk);
+    if (!c->base) { kama_free(c, sizeof(kama__secure_chunk) + bits / 8, _Alignof(kama__secure_chunk)); return 0; }
+    for (size_t i = 0; i < bits / 8; i++) c->free[i] = 0;
+    c->next = kama__secure.chunks;
+    kama__secure.chunks = c;
+    kama__secure_push(c, kama__secure.top, 0);
+    return 1;
+}
+static inline void* kama_secure_alloc(size_t bytes, size_t align) {
+    void* out = NULL;
+    kama__secure_take();
+    if (!kama__secure.page) {
+        kama__secure.page = kama__secure_page();
+        kama__secure.chunk = kama__secure.page > 16384 ? kama__secure.page : 16384;
+        kama__secure.top = kama__secure_order(kama__secure.chunk);
+    }
+    if (align > kama__secure.page || kama__secure.top >= KAMA__SECURE_ORDERS || bytes > (size_t)-1 / 2) {
+        // refused: a page-aligned block is all a pool of pages can promise
+    } else if (bytes > kama__secure.chunk) {
+        out = kama__secure_map((bytes + kama__secure.page - 1) / kama__secure.page * kama__secure.page);
+    } else {
+        const unsigned k = kama__secure_order(kama__secure_size(bytes, align));
+        unsigned j = k;
+        while (j <= kama__secure.top && !kama__secure.lists[j]) j++;
+        if (j > kama__secure.top && kama__secure_grow()) j = kama__secure.top;
+        if (j <= kama__secure.top) {
+            unsigned char* b = (unsigned char*)kama__secure.lists[j];
+            kama__secure_chunk* c = kama__secure_owner(b);
+            const size_t off = (size_t)(b - c->base);
+            kama__secure_unlink(c, j, off);
+            while (j > k) { j--; kama__secure_push(c, j, off + ((size_t)KAMA__SECURE_MIN << j)); }
+            out = b;
+        }
+    }
+    kama__secure_drop();
+    return out;
+}
+static inline void kama_secure_free(void* p, size_t bytes, size_t align) {
+    if (!p) return;
+    kama__secure_take();
+    if (bytes > kama__secure.chunk) {
+        kama__secure_unmap((unsigned char*)p, (bytes + kama__secure.page - 1) / kama__secure.page * kama__secure.page);
+    } else {
+        const size_t size = kama__secure_size(bytes, align);
+        kama_wipe(p, size);
+        kama__secure_chunk* c = kama__secure_owner((unsigned char*)p);
+        unsigned k = kama__secure_order(size);
+        size_t off = (size_t)((unsigned char*)p - c->base);
+        while (k < kama__secure.top) {   // merge with a free buddy of the same size, as far as it goes
+            const size_t buddy = off ^ ((size_t)KAMA__SECURE_MIN << k);
+            if (!kama__secure_is_free(c, k, buddy)) break;
+            kama__secure_unlink(c, k, buddy);
+            if (buddy < off) off = buddy;
+            k++;
+        }
+        kama__secure_push(c, k, off);
+    }
+    kama__secure_drop();
+}
+#endif  // the secure heap
+
 #if defined(KAMA__OS_FIBERS)
 #include "kama_sched.h"
 #endif

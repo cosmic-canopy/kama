@@ -1,0 +1,6 @@
+// The Xbox's Win32 is the SDK's Games partition, which declares no `VirtualLock` and no `SetProcessWorkingSetSize`
+// (SDK 10.0.26100's memoryapi.h). So `x86_64-xbox-msvc` does not derive `LOCKED_MEMORY`, and `std::memory`'s
+// `SecureHeap` is refused by name there (KR-522), as `Command` is, until a console port proves a lock. The refusal is
+// the only error: the use below is silent (KR-389).
+import { std::memory::SecureHeap };
+fn uint8 main() { SecureHeap heap = SecureHeap.make(); return 0; }

@@ -4194,11 +4194,70 @@ unsafe fn void demo() {
 **What neither promises**, as Zig's `secureZero` and Rust's `zeroize` say of themselves:
 - copies in registers, and stack spills the compiler made;
 - copies the program made: a `string` built from the bytes, a `copy` of the buffer, a value passed by value;
-- bytes already written to swap, a hibernation file or a core dump (keeping a secret out of them is KR-522);
+- bytes already written to swap, a hibernation file or a core dump (`SecureHeap`, below, keeps them out);
 - another process that can read this one's memory.
 
 A `string` takes no allocator, so a secret read into one cannot be wiped. A program reads a secret into a `Wiping`
 buffer instead.
+
+### Secrets kept out of swap and core dumps (`std::memory::SecureHeap`) ✅
+
+`import { std::memory::SecureHeap };` is an allocator whose blocks the operating system keeps in RAM and leaves out of
+core dumps. A `Wiping` buffer is wiped when it is freed, but until then the OS may write its pages to swap or a
+hibernation file, and a crash may write them into a core dump. A secret's buffer is `DynamicArray<uint8, SecureHeap>`. <!-- test: secure_heap_wipe, secure_heap_os -->
+
+- **One pool for the whole process.** `SecureHeap` is a stateless handle, `Sendable` as `GlobalAllocator` is, and
+  every isolate draws from one pool of locked pages under one lock: OpenSSL's secure heap has this shape. The pool
+  maps a chunk at a time. A chunk is 16 KiB or a page, whichever is larger, with a guard page at each end, and a buddy
+  allocator cuts it into blocks, so a 32-byte key takes a 32-byte block and no system call. A block larger than a
+  chunk gets a locked mapping of its own. The first chunk is mapped on first use, so a program that holds no secret
+  locks nothing. A chunk, once mapped, stays for the life of the process.
+- **It wipes.** Every block is wiped before it goes back to the pool, and growth takes a new block, copies and wipes
+  the old one, as `Wiping` does. `Wiping<SecureHeap>` would only wipe twice. A block is handed out zeroed.
+- **A block it cannot lock is never handed out.** An operating system limits what a process may lock: by default
+  176 KiB on Windows, 64 MiB on Linux, and 64 KiB for every Android app. Where a lock is refused, the pool raises the <!-- test: secure_heap_os -->
+  limit once, as far as an unprivileged process may. On Windows it grows the working set's minimum and maximum, which
+  is Microsoft's documented route. On POSIX it raises the soft `RLIMIT_MEMLOCK` to the hard one. Then it retries.
+  Past that, `allocate` answers `None`, so a container's `add` panics and its `tryReserve(n:)` answers
+  `Err(AllocError)`. libsodium and Botan carry on unlocked in silence instead, which is availability over secrecy. A
+  program that prefers availability uses `Wiping` over the ordinary heap.
+- **Kept out of dumps, per OS, at each chunk's creation.** An exclusion the OS refuses is a refused chunk.
+
+  | target | locked by | kept out of core dumps by |
+  |---|---|---|
+  | Linux, Android | `mlock` | `MADV_DONTDUMP`, and `MADV_DONTFORK`: a child kama starts execs at once |
+  | FreeBSD, OpenBSD | `mlock` | `MAP_NOCORE`, `MAP_CONCEAL` |
+  | Windows | `VirtualLock` | `WerRegisterExcludedMemoryBlock`, one per chunk or larger block. Windows Error Reporting excludes 512 blocks a process, so once 512 are held a new chunk is refused <!-- test: secure_heap_os --> |
+  | macOS, iOS | `mlock` | nothing: XNU has no such flag |
+- **Where it is refused.** A wasm build refuses `SecureHeap` by name: nothing in a wasm module can lock a page, and <!-- xfail: wasm_secure_heap -->
+  the browser's or node's own memory is its host's to swap or dump. The Xbox target refuses it too, because its Win32 <!-- xfail: xbox_secure_heap -->
+  partition has no `VirtualLock`. On bare metal nothing pages and nothing dumps, so `SecureHeap` is the ordinary heap,
+  wiped, and a portable crypto package builds there unchanged.
+- An `align` above the page size answers `None`. Linux's `memfd_secret` is not offered. It takes pages out of the
+  kernel's own map, which is more than `SecureHeap` promises. Past its limit, though, it fails with a `SIGBUS` on the
+  first touch, where an allocator needs an error it can answer with `None`. It also keeps the whole machine from
+  hibernating while one exists.
+
+```kama
+import { std::memory::SecureHeap, std::collections::DynamicArray, std::collections::ConstView };
+fn void use(ConstView<uint8> key) { }
+unsafe fn bool demo() {
+    DynamicArray<uint8, SecureHeap> key = DynamicArray.empty();
+    // Ask for the whole key first: an OS that will lock no more answers here, and an `add` within it allocates nothing.
+    match (key.tryReserve(n: 32)) { case Ok(value: _): { } case Err(error: _): { return false; } };
+    isize i = 0;
+    while (i < 32) { key.add(item: cast<uint8>(i * 7)); i = i + 1; }
+    use(key: key.view());
+    return true;
+}   // the drop wipes the block and gives it back to the pool
+```
+
+**What it does not promise**, beside everything `Wiping` does not:
+- suspend and hibernation, which write locked pages to disk (Linux's `mlock` page says so, and so does Windows);
+- a virtual machine's snapshot or migration;
+- a reader with the privilege to read the process: root, a debugger, the kernel;
+- on Windows, a dump written by anything but Windows Error Reporting, such as Task Manager's or a debugger's;
+- on macOS and iOS, a core dump.
 
 ### UUID (`std::uuid`) ✅
 

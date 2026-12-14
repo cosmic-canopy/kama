@@ -720,10 +720,11 @@ if [ "$WASM" = 0 ] && [ "$need_procutil" = 1 ] && [ -f "$TESTS_DIR/support/procu
     fi
 fi
 
-# A leg cannot run what its target cannot, and three such refusals are by name: a target that does not derive
+# A leg cannot run what its target cannot, and four such refusals are by name: a target that does not derive
 # `CHILD_PROCESSES` (wasm; iOS) refuses `std::process`'s `Command` (KR-281 decision 3), one that does not derive
-# `FILE_WATCH` refuses `std::fs`'s `Watcher` (KR-330), and a target with no clock that counts a suspend (wasm) refuses
-# `bootNow()`, with the chain (KR-373). On the wasm leg each is a SKIP. Each is read from the compiler's own sentence
+# `FILE_WATCH` refuses `std::fs`'s `Watcher` (KR-330), a target with no clock that counts a suspend (wasm) refuses
+# `bootNow()`, with the chain (KR-373), and one that does not derive `LOCKED_MEMORY` (wasm) refuses `std::memory`'s
+# `SecureHeap` (KR-522). On the wasm leg each is a SKIP. Each is read from the compiler's own sentence
 # rather than from the import text, so a fixture importing only `homeDirectory` from `std::process`, or `std::time`
 # without reaching `bootNow()`, still runs there. On any other leg the same refusal is a failure like any other, with one
 # exception: `FILE_WATCH` is not derived on every native target yet. A native leg on macOS (until its FSEvents backend,
@@ -743,6 +744,7 @@ target_refused() {
     if LC_ALL=C grep -q 'needs a child process, and' "$1"; then echo "std::process: a wasm build cannot start a child process"
     elif LC_ALL=C grep -q 'needs a file watcher, and' "$1"; then echo "std::fs: a wasm build has no file watcher"
     elif LC_ALL=C grep -q 'has no clock that counts a suspend' "$1"; then echo "std::time: a wasm build has no clock that counts a suspend"
+    elif LC_ALL=C grep -q 'needs memory kept out of swap and core dumps, and' "$1"; then echo "std::memory: a wasm build cannot lock memory"
     else return 1; fi
 }
 

@@ -1,0 +1,94 @@
+// `std::memory::SecureHeap` (KR-522) wipes every block it is given back, and hands every block out zeroed. Its pool's
+// pages stay mapped for the life of the process and its free lists are last in, first out, so a block freed and taken
+// again at the same size is the same block: what it holds then is what the free left there. The cases:
+//   1  a block filled with a secret, freed and taken again, is the same block, all zero;
+//   2  a block is zero when first handed out, a chunk's first block and the halves split off for it alike;
+//   4  a `DynamicArray<uint8, SecureHeap>` that grows through several blocks keeps its bytes;
+//   8  a block larger than a chunk (a mapping of its own) holds its bytes, and the pool takes it back;
+//   16 a block is aligned as asked up to the page, and an `align` above any page answers `None`.
+// That the pages are locked and kept out of dumps is tests/secure_heap_os.d's. Returns 42.
+import { std::memory::SecureHeap, std::collections::DynamicArray };
+
+fn uint8 secretByte(isize i) { return cast<uint8>(1 + i % 250); }   // never zero
+
+// A block from the pool, or null when it is refused.
+unsafe fn UnsafePtr take(usize bytes, usize align) {
+    UnsafePtr p = null;
+    match (SecureHeap.make().allocate(bytes: bytes, align: align)) {
+        case Some(value: v): { p = v; }
+        case None: { }
+    };
+    return p;
+}
+unsafe fn void release(UnsafePtr p, usize bytes, usize align) { SecureHeap.make().deallocate(pointer: p, bytes: bytes, align: align); }
+unsafe fn bool isNull(UnsafePtr p) { return cast<usize>(p) == cast<usize>(0); }
+
+unsafe fn bool zeroed(UnsafePtr p, isize n) {
+    UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(p);
+    isize i = 0;
+    while (i < n) { if (b[i] != 0ui8) { return false; } i = i + 1; }
+    return true;
+}
+unsafe fn void fill(UnsafePtr p, isize n) {
+    UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(p);
+    isize i = 0;
+    while (i < n) { b[i] = secretByte(i: i); i = i + 1; }
+}
+unsafe fn bool holds(UnsafePtr p, isize n) {
+    UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(p);
+    isize i = 0;
+    while (i < n) { if (b[i] != secretByte(i: i)) { return false; } i = i + 1; }
+    return true;
+}
+
+unsafe fn int32 wipedAndReused() {
+    int32 bad = 0;
+    UnsafePtr p = take(bytes: 64, align: 8);
+    UnsafePtr small = take(bytes: 16, align: 8);   // split off a larger block: zero too
+    if (isNull(p: p) || isNull(p: small)) { return 1 | 2; }
+    if (!zeroed(p: p, n: 64) || !zeroed(p: small, n: 16)) { bad = bad | 2; }
+    fill(p: p, n: 64);
+    release(p: p, bytes: 64, align: 8);
+    UnsafePtr q = take(bytes: 64, align: 8);
+    if (cast<usize>(q) != cast<usize>(p) || !zeroed(p: q, n: 64)) { bad = bad | 1; }
+    release(p: q, bytes: 64, align: 8);
+    release(p: small, bytes: 16, align: 8);
+    return bad;
+}
+
+unsafe fn int32 grows() {
+    int32 bad = 0;
+    scope {
+        DynamicArray<uint8, SecureHeap> s = DynamicArray.empty();
+        isize i = 0;
+        while (i < 1000) { s.add(item: secretByte(i: i)); i = i + 1; }
+        i = 0;
+        while (i < 1000) { if (s[i] != secretByte(i: i)) { bad = 4; } i = i + 1; }
+    }
+    return bad;
+}
+
+unsafe fn int32 large() {
+    UnsafePtr p = take(bytes: 40000, align: 16);
+    if (isNull(p: p)) { return 8; }
+    bool ok = zeroed(p: p, n: 40000);
+    fill(p: p, n: 40000);
+    ok = ok && holds(p: p, n: 40000);
+    release(p: p, bytes: 40000, align: 16);
+    return ok ? 0 : 8;
+}
+
+unsafe fn int32 aligned() {
+    UnsafePtr a = take(bytes: 24, align: 64);
+    UnsafePtr b = take(bytes: 1, align: 4096);
+    UnsafePtr c = take(bytes: 8, align: 1048576);   // above any page
+    bool ok = !isNull(p: a) && cast<usize>(a) % 64 == 0 && !isNull(p: b) && cast<usize>(b) % 4096 == 0 && isNull(p: c);
+    if (!isNull(p: a)) { release(p: a, bytes: 24, align: 64); }
+    if (!isNull(p: b)) { release(p: b, bytes: 1, align: 4096); }
+    return ok ? 0 : 16;
+}
+
+fn uint8 main() {
+    int32 bad = wipedAndReused() | grows() | large() | aligned();
+    return bad == 0 ? 42 : cast<uint8>(bad);
+}

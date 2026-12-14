@@ -1,0 +1,67 @@
+file @compileFor(LOCKED_MEMORY);
+// Secrets kept out of swap and core dumps (KR-522). `Wiping` wipes a key when it is freed, but until then the OS may
+// write its pages to swap or a hibernation file, and a crash may write them into a core dump. `SecureHeap` takes its
+// blocks from one pool of pages the OS keeps in RAM (`mlock`, `VirtualLock`) and leaves out of core dumps
+// (`MADV_DONTDUMP`, `MAP_NOCORE`, `MAP_CONCEAL`, WER's excluded blocks), and wipes each block it is given back. The
+// pool is kama_os.h's: chunks of 16 KiB or a page with a guard page at each end, cut into blocks by a buddy allocator
+// under one lock, the shape of OpenSSL's secure heap. A block the OS will not lock is never handed out: `allocate`
+// answers `None`, after raising the limit as far as an unprivileged process may.
+//
+// The file is gated on LOCKED_MEMORY, so a wasm build, whose memory is its host's to swap or dump, refuses
+// `SecureHeap` by name. On bare metal nothing pages or dumps, so there it is the ordinary heap, wiped.
+export { SecureHeap };
+
+@compileFor(HOSTED) extern "kama_os.h";
+@compileFor(HOSTED) extern fn UnsafePtr kama_secure_alloc(usize bytes, usize align);
+@compileFor(HOSTED) extern fn void kama_secure_free(UnsafePtr p, usize bytes, usize align);
+extern "kama_runtime.h";
+extern fn void kama_wipe(UnsafePtr p, usize n);
+
+@compileFor(HOSTED) unsafe fn Optional<UnsafePtr> secureTake(usize bytes, usize align) {
+    UnsafePtr p = null;
+    p = kama_secure_alloc(bytes: bytes, align: align);
+    if (cast<usize>(p) == cast<usize>(0)) { return Optional::None; }
+    return Optional::Some(value: p);
+}
+@compileFor(HOSTED) unsafe fn void secureGive(UnsafePtr p, usize bytes, usize align) {
+    kama_secure_free(p: p, bytes: bytes, align: align);
+}
+@compileFor(!HOSTED) unsafe fn Optional<UnsafePtr> secureTake(usize bytes, usize align) {
+    return GlobalAllocator.make().allocate(bytes: bytes, align: align);
+}
+@compileFor(!HOSTED) unsafe fn void secureGive(UnsafePtr p, usize bytes, usize align) {
+    kama_wipe(p: p, n: bytes);
+    GlobalAllocator.make().deallocate(pointer: p, bytes: bytes, align: align);
+}
+
+// An allocator over the process's one pool of locked pages kept out of core dumps. A secret's buffer is
+// `DynamicArray<uint8, SecureHeap>`. Every isolate draws from the same pool, so it is `Sendable`, as `GlobalAllocator` is.
+//   - `deallocate` wipes the block before the pool takes it back, so `Wiping<SecureHeap>` would only wipe twice.
+//   - `reallocate` never resizes in place: it takes a new block, copies, and gives the old one back wiped.
+//   - `None` when the OS refuses to lock more (the limit is 64 KiB for an Android app), and for an `align` above the
+//     page size.
+type value SecureHeap implements Allocator, Sendable {
+    public default ctor make() { return this; }
+
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        return secureTake(bytes: bytes, align: align);
+    }
+
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = secureTake(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): {
+                UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q);
+                UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer);
+                copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes));
+                secureGive(p: pointer, bytes: bytes, align: align);
+            }
+            case None: { }   // the OS would not lock more: the old block is untouched and still the caller's
+        };
+        return fresh;
+    }
+
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        secureGive(p: pointer, bytes: bytes, align: align);
+    }
+}

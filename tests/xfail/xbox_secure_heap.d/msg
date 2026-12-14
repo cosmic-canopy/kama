@@ -1,0 +1,1 @@
+`SecureHeap` needs memory kept out of swap and core dumps, and the console's Win32 cannot lock any: its partition has no `VirtualLock`. `std::memory` declares it in a file gated `file @compileFor(LOCKED_MEMORY);`

@@ -1,0 +1,1 @@
+`SecureHeap` needs memory kept out of swap and core dumps, and a wasm build cannot lock any: a page's memory is its host's to swap or dump. `std::memory` declares it in a file gated `file @compileFor(LOCKED_MEMORY);`

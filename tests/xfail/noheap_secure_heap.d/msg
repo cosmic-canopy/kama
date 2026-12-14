@@ -1,0 +1,1 @@
+reaches `VirtualAlloc` and `mmap`, which allocate outside kama's control

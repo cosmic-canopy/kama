@@ -1,0 +1,6 @@
+// Nothing in a wasm module can lock a page: the browser's or node's own memory is its host's to swap or dump. So a wasm
+// target does not derive `LOCKED_MEMORY`, and `std::memory`'s `SecureHeap`, declared in a file gated on it, is refused
+// by name (KR-522) rather than built as an allocator that promises what it cannot keep. The refusal is the only error:
+// the use below is silent (KR-389).
+import { std::memory::SecureHeap };
+fn uint8 main() { SecureHeap heap = SecureHeap.make(); return 0; }

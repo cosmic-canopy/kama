@@ -1,0 +1,110 @@
+// `std::memory::SecureHeap` (KR-522), as the operating system reports it. The C half asks each OS about one page of
+// this process. The cases:
+//   1  a block from the pool is locked, and on Linux and Android kept out of core dumps (smaps' `lo dd`); Windows says
+//      locked through its working set, macOS and iOS through Mach's wired count;
+//   2  the control: a block of the ordinary heap is neither;
+//   4  the limit is raised where a lock is refused. POSIX: with the soft RLIMIT_MEMLOCK lowered to 0, a block larger
+//      than a chunk is still handed out locked, since the pool raises the soft limit to the hard one. Windows: a 4 MiB
+//      block, far past the 176 KiB the working set locks by default, is handed out locked;
+//   8  past the limit, the pool answers `None`, never an unlocked block. POSIX: with both limits at 0, which this
+//      process cannot undo, a large block and a new chunk are refused (a process the limit does not bind, root on
+//      Linux, gets them). Windows: Windows Error Reporting excludes 512 blocks a process, so chunk-sized blocks run
+//      out at no more than 512 chunks;
+//   16 ...and a refused block takes nothing: after the blocks are freed, the pool hands one out again.
+// Returns 42.
+import { std::memory::SecureHeap, std::collections::DynamicArray };
+extern "secureos.h";
+extern fn int32 secure_os_state(UnsafePtr p);
+extern fn int32 secure_os_privileged();
+extern fn int32 secure_os_lower(int32 hard);
+
+// What `secure_os_state` reports of a locked block on this OS.
+@compileFor(OS_LINUX) fn int32 lockedState() { return 3; }    // `lo` and `dd`; Android is OS_LINUX
+@compileFor(!OS_LINUX) fn int32 lockedState() { return 1; }   // locked; no OS but Linux answers for dumps
+
+unsafe fn UnsafePtr take(usize bytes) {
+    UnsafePtr p = null;
+    match (SecureHeap.make().allocate(bytes: bytes, align: 16)) {
+        case Some(value: v): { p = v; }
+        case None: { }
+    };
+    return p;
+}
+unsafe fn void release(UnsafePtr p, usize bytes) { SecureHeap.make().deallocate(pointer: p, bytes: bytes, align: 16); }
+unsafe fn bool isNull(UnsafePtr p) { return cast<usize>(p) == cast<usize>(0); }
+unsafe fn void touch(UnsafePtr p) { UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(p); b[0] = 7ui8; }
+
+unsafe fn int32 locked() {
+    int32 bad = 0;
+    UnsafePtr p = take(bytes: 32);
+    if (isNull(p: p)) { return 1; }
+    touch(p: p);
+    if (secure_os_state(p: p) != lockedState()) { bad = bad | 1; }
+    release(p: p, bytes: 32);
+    match (GlobalAllocator.make().allocate(bytes: 32, align: 16)) {
+        case Some(value: h): {
+            touch(p: h);
+            if (secure_os_state(p: h) != 0) { bad = bad | 2; }
+            GlobalAllocator.make().deallocate(pointer: h, bytes: 32, align: 16);
+        }
+        case None: { bad = bad | 2; }
+    };
+    return bad;
+}
+
+@compileFor(!OS_WINDOWS) unsafe fn int32 limits() {
+    int32 bad = 0;
+    if (secure_os_lower(hard: 0) != 0) { return 4; }
+    UnsafePtr p = take(bytes: 40000);
+    if (isNull(p: p)) { bad = bad | 4; }
+    else {
+        touch(p: p);
+        if (secure_os_state(p: p) != lockedState()) { bad = bad | 4; }
+        release(p: p, bytes: 40000);
+    }
+    // A block held in the first chunk, so that a chunk-sized block cannot be that chunk and needs a new one.
+    UnsafePtr anchor = take(bytes: 32);
+    if (isNull(p: anchor)) { return bad | 8; }
+    if (secure_os_lower(hard: 1) != 0) { return bad | 8; }
+    bool unbound = secure_os_privileged() != 0;
+    UnsafePtr big = take(bytes: 40000);
+    UnsafePtr chunk = take(bytes: 16384);
+    if (isNull(p: big) == unbound || isNull(p: chunk) == unbound) { bad = bad | 8; }
+    if (!isNull(p: big)) { release(p: big, bytes: 40000); }
+    if (!isNull(p: chunk)) { release(p: chunk, bytes: 16384); }
+    UnsafePtr again = take(bytes: 32);   // the first chunk still serves a small block
+    if (isNull(p: again)) { bad = bad | 16; } else { release(p: again, bytes: 32); }
+    release(p: anchor, bytes: 32);
+    return bad;
+}
+
+@compileFor(OS_WINDOWS) unsafe fn int32 limits() {
+    int32 bad = 0;
+    usize four = 4194304;
+    UnsafePtr p = take(bytes: four);
+    if (isNull(p: p)) { bad = bad | 4; }
+    else {
+        UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(p);
+        isize i = 0;
+        while (i < 4194304) { b[i] = 1ui8; i = i + 4096; }
+        if (secure_os_state(p: p) != 1 || secure_os_state(p: cast<UnsafePtr>(addr(of: b[4190208]))) != 1) { bad = bad | 4; }
+        release(p: p, bytes: four);
+    }
+    DynamicArray<UnsafePtr> held = DynamicArray.empty();
+    bool refused = false;
+    while (!refused && held.length() < 600) {
+        UnsafePtr c = take(bytes: 16384);
+        if (isNull(p: c)) { refused = true; } else { held.add(item: c); }
+    }
+    if (!refused || held.length() < 1 || held.length() > 512) { bad = bad | 8; }
+    isize i = 0;
+    while (i < held.length()) { release(p: held[i], bytes: 16384); i = i + 1; }
+    UnsafePtr again = take(bytes: 16384);
+    if (isNull(p: again)) { bad = bad | 16; } else { release(p: again, bytes: 16384); }
+    return bad;
+}
+
+fn uint8 main() {
+    int32 bad = locked() | limits();
+    return bad == 0 ? 42 : cast<uint8>(bad);
+}

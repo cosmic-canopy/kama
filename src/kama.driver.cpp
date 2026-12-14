@@ -3255,6 +3255,12 @@ static std::set<std::string> derivedTargetFlags(const TargetSpec& t, bool nameIs
     // iOS's kqueue (KR-281 decision 15) are built; macOS's FSEvents and FreeBSD's kqueue join when their backends land.
     if (t.os == "linux" || t.os == "windows" || t.os == "ios")
         f.insert("FILE_WATCH");
+    // LOCKED_MEMORY — "a program here may hold memory the OS keeps out of swap and core dumps" (KR-522).
+    // `std::memory`'s `SecureHeap` lives in a file gated on it. A positive list for CHILD_PROCESSES's reason. Bare metal
+    // is on it, because nothing pages or dumps there. wasm is not: a page's memory is its host's to swap or dump. Nor
+    // is the Xbox, whose Win32 partition has no VirtualLock.
+    if (t.os == "linux" || t.os == "macos" || t.os == "ios" || t.os == "windows" || t.os == "freebsd" || t.os == "none")
+        f.insert("LOCKED_MEMORY");
     // PTR16/PTR32/PTR64 and LITTLE_ENDIAN/BIG_ENDIAN — the pointer width and the byte order (KR-385), as C's `__LP64__`
     // and `__BYTE_ORDER__`, Rust's `target_pointer_width` and `target_endian` and D's `LittleEndian` name them. Read
     // off the layout model `sizeof` folds with, so "64-bit" is a fact rather than `!ARCH_WASM32`, which a declared

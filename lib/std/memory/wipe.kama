@@ -6,7 +6,8 @@
 //
 // What neither reaches, as Zig's `secureZero` and Rust's `zeroize` say of themselves: copies in registers and stack
 // spills the compiler made; copies the program made (a `string` built from the bytes, a `copy` of the buffer); bytes
-// already in swap, a hibernation file or a core dump (KR-522); another process that can read this one's memory.
+// already in swap, a hibernation file or a core dump (`SecureHeap` keeps them out); another process that can read this
+// one's memory.
 // `std::digest::constantTimeEquals` is the sibling that compares a secret without leaking it through timing.
 import { std::collections::View };
 export { wipe, Wiping };

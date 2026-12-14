@@ -32150,6 +32150,10 @@ void CEmitter::emitRuntimeSlotDefinitions()
               << "size_t kama_reap_cap = 0;\n"
               << "int kama_reap_lock = 0;\n"
               << "int kama__fork_gate = 0;\n"
+              << "#endif\n"
+              // KR-522: the secure heap's pool (kama_os.h), one per process for the same reason.
+              << "#if defined(KAMA__SECURE)\n"
+              << "kama__secure_pool kama__secure = KAMA__SECURE_POOL_INIT;\n"
               << "#endif\n";
     *_out << "\n";
 }
@@ -42663,6 +42667,8 @@ const std::set<std::string>& CEmitter::foreignAllocators()
         "_beginthreadex",           // kama_isolate.h: kama__thread_start (Win32) — the thread's stack
         "CreateThread",             // kama_os.h: kama_capture2 (Win32)
         "CreateProcessW",           // kama_os.h: kama_proc_spawn (Win32)
+        "mmap",                     // kama_os.h: kama_secure_alloc's pages (POSIX); kama_fiber.h: a fiber's stack
+        "VirtualAlloc",             // kama_os.h: kama_secure_alloc's pages (Win32)
         "malloc", "calloc", "realloc", "strdup", "_strdup", "strndup",
         "aligned_alloc", "_aligned_malloc", "posix_memalign",
         // DEFENSIVE: Win32 calls that ALWAYS hand back memory of their own, and that no header calls today —
@@ -54713,11 +54719,12 @@ bool kamaIsCcFamilyFlag(const std::string& n)
 
 bool kamaIsTargetFact(const std::string& n)
 {
-    // SIMD128, CHILD_PROCESSES, FILE_WATCH, DARWIN, WIN32 and the layout families sit beside the namespaced prefixes: each
+    // SIMD128, CHILD_PROCESSES, FILE_WATCH, LOCKED_MEMORY, DARWIN, WIN32 and the layout families sit beside the namespaced prefixes: each
     // is derived from the triple like an ARCH_ or OS_ flag, but is a CAPABILITY or a FAMILY rather than a triple component,
     // so it has no namespace to sit in. Each is a name on every host, active or not: a Linux build reads `DARWIN` in
     // std's gates, and a 64-bit one reads `PTR16`.
-    if (n == "HOSTED" || n == "SIMD128" || n == "CHILD_PROCESSES" || n == "FILE_WATCH" || n == "DARWIN" || n == "WIN32")
+    if (n == "HOSTED" || n == "SIMD128" || n == "CHILD_PROCESSES" || n == "FILE_WATCH" || n == "LOCKED_MEMORY" || n == "DARWIN"
+        || n == "WIN32")
         return true;
     for (const auto& fam : kamaLayoutFamilies())
         for (const auto& m : fam.members)
@@ -55766,9 +55773,9 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                         const std::string gate = _gatedOutOfBuild ? _gatedOutOfBuild(named, n) : std::string();
                         bool bare = false;
                         for (const auto& f : _activeFlags) bare = bare || f == "OS_NONE";
-                        // Starting a process (KR-281 decision 3) and watching a file (KR-330): a target that cannot is
-                        // named with its reason. Each needs an operating system too, so on bare metal the sentence
-                        // below says that instead.
+                        // Starting a process (KR-281 decision 3), watching a file (KR-330) and memory kept out of swap
+                        // (KR-522): a target that cannot is named with its reason. The first two need an operating
+                        // system too, so on bare metal the sentence below says that instead.
                         const auto gatedOn = [&](const std::string& flag) {
                             return gate.find(flag) != std::string::npos && gate.find("!" + flag) == std::string::npos;
                         };
@@ -55790,6 +55797,14 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                                 cannot = "a wasm build has none: a wasm module's file system reports no change";
                             else
                                 cannot = "this target has none yet";
+                        } else if (gatedOn("LOCKED_MEMORY")) {   // KR-522; bare metal has it, so never `bare` here
+                            needs = "memory kept out of swap and core dumps";
+                            if (_activeFlags.count("OS_EMSCRIPTEN"))
+                                cannot = "a wasm build cannot lock any: a page's memory is its host's to swap or dump";
+                            else if (_activeFlags.count("OS_XBOX"))
+                                cannot = "the console's Win32 cannot lock any: its partition has no `VirtualLock`";
+                            else
+                                cannot = "this target has none kama has proven";
                         }
                         if (shown == "core" && movedToEnv.count(n))
                             unsupported(("`core::" + n + "` is `core::env::" + n + "` — the command line and the "
