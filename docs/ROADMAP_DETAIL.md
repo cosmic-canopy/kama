@@ -1504,8 +1504,8 @@ language-completeness residual is **closed**; what remains here is genuinely lat
 
 ### A method cannot reach the `Shared` that holds its object (KR-395)
 
-**Briefed 2026-12-13 on `0.9.1152`. All eight decisions were ruled as recommended the same day (user).** One part
-waits on KR-531: what a `shared const fn` may do with its handle (decision 3).
+**Briefed 2026-12-13 on `0.9.1152`. All eight decisions were ruled as recommended the same day (user).** What a
+`shared const fn` may do with its handle follows KR-531's rule (decision 3). KR-531 is a defect and is built first.
 
 #### The problem
 
@@ -1669,10 +1669,13 @@ How it works:
    - `copy this` retains, and `give this` is refused as it is in every method (SPEC, *`this` is a named value*).
    - It is never dropped, and it cannot be reassigned.
    - The counts are the type's own kind: atomic for an `immutable` type, plain otherwise.
-   - **In a `shared const fn`** the object is read-only through `this`.
-   - **Held for KR-531:** whether `copy this` and `this.downgrade()` work there, and whether `Shared.downgrade()` and
-     `Weak.tryUpgrade()` become `const fn`. As briefed they did, on the ground that a bare copy of a `const` handle
-     already hands out an ordinary one. That copy is the defect KR-531 files, so its ruling decides these.
+   - **In a `shared const fn`** the object is read-only through `this`, and `this` is a `const` handle under KR-531's
+     rule:
+     - `copy this` goes only into a `const` local or a `const` parameter;
+     - `this.downgrade()` is refused, as it is on any `const Shared` today;
+     - std's `downgrade()` and `tryUpgrade()` stay as they are.
+   - **When KR-532 lands,** `copy this` there is a read-only handle that can be returned and kept, and `downgrade()`
+     gives its weak form.
 4. **Where it may be called.**
    - **On any place holding a `Shared<T>`:** a local, a parameter, a field, an element, or a fresh `new`. The call
      changes no count.
@@ -1716,9 +1719,19 @@ How it works:
 
 **The build,** in three steps, each with its fixtures and one `tests/xfail/` per refusal:
 1. The marker, the call rule, `this` as a handle, and the C, for concrete types and hierarchies over the global
-   allocator. `shared const fn` parses and reads from the first step, and its handle operations follow KR-531.
+   allocator, `shared const fn` included.
 2. The allocator on the marker.
 3. Contract members.
+
+**Where step 1 lands** (read on `0.9.1152`):
+- **The word.** `contextualWord` in the lexer decides `fiber` and `job` after `spawn`. `shared` is decided there,
+  directly before `fn`, `const fn` or `(allocator:`.
+- **The marker.** `method_marker_opt` in the grammar holds `const` and `give`, and each method rule sets `isConst` and
+  `isConsuming` from it. A third flag sits beside those on `ClassMethodDeclarationNode`.
+- **The checks.** `isConsuming` is read at 22 sites in the emitter, and they are the map of where a receiver marker
+  matters: the call, the conformance, the override, the hierarchy, the query answer.
+- **The refusals' wording.** The `const` receiver's five messages ("cannot call non-const method … on a const
+  receiver") are the model for "`add` is a `shared fn`: call it on a `Shared<Node>`".
 
 SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap files.
 
@@ -1727,7 +1740,8 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
 
 ### `const` is not deep through a copied `Shared` or `Weak` (KR-531)
 
-**Found 2026-12-13 on `0.9.1152`, while briefing KR-395. The direction awaits a ruling.**
+**Found 2026-12-13 on `0.9.1152`, while briefing KR-395. Ruled the same day (user): option 1 is the fix, and
+option 2 is scheduled as KR-532.**
 
 #### The problem
 
@@ -1804,13 +1818,60 @@ C++ and Rust were compiled on this box. The rest were not run.
    - Con: a `const fn` may change what it shares, and itself through a cycle.
    - Con: the three SPEC sentences above get smaller, and the direct refusal stays as a rule a copy steps around.
 
-**Recommendation: option 1 as this defect's fix, and option 2 filed as a feature for its own design pass.**
+**Ruled 2026-12-13 (user): option 1 is this defect's fix, and option 2 is scheduled as KR-532.** Option 3 is not
+taken. Why option 1:
 - SPEC states the deep rule three times, and the story of what isolates may share is told in its terms.
 - std already refuses the two direct routes, so the copy reads as the one that was missed.
-- Before it is built, the rule is prototyped and the corpus counted, so the ruling is made on a number.
+- It is stricter than C++ and of a kind with Rust and D. kama was already stricter than C++ on the direct path.
+- A `const` method that must change shared state still has `Locked<T>`: `tests/scope_nested_children` copies a
+  `const ref Locked<int32>` and locks it. The rule leaves that alone.
 
-**For KR-395:** under options 1 and 2, a `shared const fn` binds `copy this` to a `const` handle only, `this.downgrade()`
-stays refused there, and std's two methods stay as they are. Under option 3 they become `const fn` as first briefed.
+**The build:**
+1. **Count first.** Prototype the rule as a warning and run the corpus (`lib/`, `prelude/`, `examples/`, `bench/`,
+   `tests/`). Record here how many hand-offs it names, and of which kind, before any is changed.
+2. **The rule.** A hand-off that copies a value whose type reaches a writable `Shared` or `Weak`, out of a `const`
+   place, bare or with `copy`:
+   - **Accepted** as the initializer of a `const` local, and as the argument of a `const` by-value parameter.
+   - **Refused,** each naming its remedy: into a local that is not `const`, a field or an element, a variant's
+     payload, a `return`, and an argument whose parameter is not `const`.
+   - **The test for "reaches a writable `Shared` or `Weak`"** is the one `regionInputReason` makes for an
+     `@onPanic` input. A `Locked<T>`, a `Shared<immutable T>` and a plain value pass it untouched.
+   - **Where it sits:** beside the check that refuses a `give` out of a `const` binding, which the emitter calls the
+     single choke point for moves. The copy has had no twin there.
+3. **std.** Whatever step 1 names. `sameObject`'s two parameters become `const` if a `const` caller is among them.
+4. **SPEC and fixtures.**
+   - The rule goes under *`const fn`*, and the three sentences quoted above then hold as written.
+   - One `tests/xfail/` per route measured: a local, an element, a `return`, an argument, a `const` local into a
+     plain one, a copied `Weak` upgraded, and the handle to itself.
+   - One passing fixture for the `const` local, the `const` parameter and the `Locked` copy.
+
+**For KR-395:** a `shared const fn`'s `this` is a `const` handle under this rule (its decision 3).
+
+<a id="s2-const-handle-kept"></a>
+
+### A read-only handle that can be kept (KR-532)
+
+**Filed 2026-12-13 with KR-531, whose rule it completes. Verdict: scheduled, design first (ruled the same day: wanted,
+as the read-only half of KR-531's rule).**
+
+- **The need.** KR-531 keeps `const` deep: a writable handle copied out of a `const` place goes only into a `const`
+  local or a `const` parameter. Three things then have no spelling:
+  - a renderer handed a `const ref` scene keeps handles to the meshes it will draw;
+  - a `const fn` follows a `Weak` link to read its parent;
+  - a `shared const fn` (KR-395) returns or stores its own handle.
+- **What kama can say today** (`0.9.1152`). No handle type is read-only in itself: `Shared<const Leaf>` does not
+  parse. `const` is written on a local and a parameter, and not on a return, a field or an element.
+- **What others do.**
+  - **C++:** `shared_ptr<const T>`. Compiled with clang 18: a `shared_ptr<Leaf>` converts to it, and so does its
+    `weak_ptr`; a mutating call through it and the conversion back are both refused.
+  - **Rust:** the plain `Rc<T>` is the read-only handle, and the writable one is spelled `Rc<RefCell<T>>`.
+  - **D:** `const(T)`, which is transitive. Not run here.
+- **For the brief, three shapes to weigh:**
+  1. **A std pair,** `ConstShared<T>` and `ConstWeak<T>`, as `ConstView<T>` is to `View<T>`. A copy out of a `const`
+     place is one.
+  2. **`const T` as a type argument,** `Shared<const T>`, which is C++'s shape. It reaches every generic type.
+  3. **`const` on a return,** as it is on a local and a parameter. It returns a handle and cannot store one.
+- **The brief starts from KR-531's count,** since the hand-offs that rule refuses are the programs this row gives back.
 
 <a id="s2-reach-properties"></a>
 
