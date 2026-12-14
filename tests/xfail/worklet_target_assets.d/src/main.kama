@@ -1,0 +1,2 @@
+// A target that runs only in an AudioWorklet names `assets`: a worklet fetches no file, so they would ship nowhere.
+fn uint8 main() { return 0; }

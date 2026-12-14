@@ -4401,6 +4401,50 @@ static std::vector<std::pair<std::string, std::vector<std::pair<std::string, EmV
 static std::vector<std::pair<std::string, std::string>> g_depPermissions;   // { dependency, permission }
 static std::set<std::string> g_depReproFloat;
 
+// An `emSettings` value as emcc reads it: a list comma-joined.
+static std::string emValueText(const EmValue& v)
+{
+    if (!v.isList) return v.scalar;
+    std::string s;
+    for (const std::string& x : v.list) s += (s.empty() ? "" : ",") + x;
+    return s;
+}
+
+// A raw `-s<key>` in `ldflags`, which come after the settings on emcc's line and so have the last word: the last one's
+// value, `1` for a bare `-s<key>`. False when none sets it.
+static bool ldflagSetting(const std::vector<FlagArg>& fl, const std::string& key, std::string& value)
+{
+    bool set = false;
+    for (size_t i = 0; i < fl.size(); ++i) {
+        std::string s = fl[i].text;
+        if (s == "-s" && i + 1 < fl.size()) s = "-s" + fl[++i].text;
+        if (s.compare(0, 2 + key.size(), "-s" + key) != 0) continue;
+        const std::string rest = s.substr(2 + key.size());
+        if (rest.empty())        { value = "1"; set = true; }
+        else if (rest[0] == '=') { value = rest.substr(1); set = true; }
+    }
+    return set;
+}
+
+// Where a web build's JS may run, as its `ENVIRONMENT` says (KR-528). An AudioWorklet has no `fetch`, so a build that runs
+// only there packs no file, and one that may run there beside a page skips its loader there. Unset, emcc's default is
+// web, webview, worker and node (settings.js); set but empty, it is every environment, the worklet among them.
+enum class WorkletReach { Never, Also, Only };
+static WorkletReach workletReach(bool set, const std::string& environment)
+{
+    if (!set) return WorkletReach::Never;
+    bool worklet = false, other = false;
+    for (size_t i = 0; i <= environment.size();) {
+        size_t j = environment.find(',', i);
+        if (j == std::string::npos) j = environment.size();
+        const std::string part = environment.substr(i, j - i);
+        if (part == "worklet") worklet = true; else if (!part.empty()) other = true;
+        i = j + 1;
+    }
+    if (!worklet) return other ? WorkletReach::Never : WorkletReach::Also;
+    return other ? WorkletReach::Also : WorkletReach::Only;
+}
+
 static std::string shellArg(const std::string& a);
 
 // `-s<KEY>=<value>` as emcc takes it, a list comma-joined, as ONE argument of the command the host's shell reads. Up to
@@ -5394,6 +5438,19 @@ struct ManifestReader {
                 return fail("the target `" + name + "` adopts `" + t.from + "`'s, so its `" + ownKey + "` is the package's "
                             "to say — an adopting entry takes `from`, `default` and `packagerInputs` alone (a machine's "
                             "own change goes in kama.local.json)");
+            // A target that runs only in an AudioWorklet packs no file (KR-528), so its own `assets` or `preloadFiles`
+            // would ship nowhere. What joins every build, the project's `assets` and a dependency's `preloadFiles`, is
+            // simply left out of it.
+            if (!t.assets.empty() || !t.preloadFiles.empty()) {
+                std::string env;
+                bool set = false;
+                for (const auto& kv : t.emSettings) if (kv.first == "ENVIRONMENT") { env = emValueText(kv.second); set = true; }
+                if (ldflagSetting(t.ldflags, "ENVIRONMENT", env)) set = true;
+                if (workletReach(set, env) == WorkletReach::Only)
+                    return fail("the target `" + name + "` runs only in an AudioWorklet (its `ENVIRONMENT`), which "
+                                "fetches no file, so its `" + (t.assets.empty() ? "preloadFiles" : "assets") + "` would "
+                                "ship nowhere — a file the worklet reads goes in its `embedFiles`, compiled into the module");
+            }
             for (const auto& in : t.packagerInputs)
                 if (!t.from.empty() && !in.second.type.empty())
                     return fail("the target `" + name + "` adopts `" + t.from + "`'s, whose packager declares what it takes "
@@ -20468,8 +20525,10 @@ static int kamaMain(int argc, char** argv)
         // merge over them: a LIST unions, a SCALAR is last-wins with the project winning. So a project
         // adds `ccall` to the exported methods rather than replacing the two the stdlib's glue needs.
         // kama's own packing of `preloadFiles` (KR-479, below): the packager, its command, the data file and the script it
-        // writes, and the `--pre-js` the link takes from them.
+        // writes, and the `--pre-js` the link takes from them. `packSkipsWorklet`: the build may run in an AudioWorklet as
+        // well as on a page, so the script does nothing there (KR-528, at `pack` below).
         std::string packager, packCmd, preloadData, preloadScript, preloadPreJs, preloadPost;
+        bool packSkipsWorklet = false;
         if (wasm && !stopsAtObject) {
             std::vector<EmSetting> em;
             auto setScalar = [&](const std::string& k, const std::string& v) {
@@ -20558,29 +20617,24 @@ static int kamaMain(int argc, char** argv)
                             f.owner.empty() ? "the project" : ("dependency `" + f.owner + "`").c_str());
                     return 1;
                 }
+            // A setting as emcc will see it: the merged `emSettings`, then a raw `-s` in `ldflags`, later on the line.
+            auto setting = [&](const std::string& key, std::string& value) {
+                bool set = false;
+                for (const auto& e : em) if (e.key == key) { value = emValueText(e.value); set = true; }
+                return ldflagSetting(g_target.ldflags, key, value) || set;
+            };
+            // A worklet has no `fetch` (KR-528). A build that runs only in one packs none of the files, which it could never
+            // load: its release waited forever on the data file, and its debug started without them. One that may also run
+            // in a worklet packs them for the page, and its loader does nothing in the worklet, as in emscripten's own
+            // worklet model, whose packager skips a Wasm Worker (`-sAUDIO_WORKLET` makes the worklet one).
+            WorkletReach worklet;
+            { std::string env; const bool set = setting("ENVIRONMENT", env); worklet = workletReach(set, env); }
+            const bool packs = !g_preloadFiles.empty() && worklet != WorkletReach::Only;
             std::string packWhy;
-            if (!g_preloadFiles.empty()) packager = emFilePackager(compiler, packWhy);
+            if (packs) packager = emFilePackager(compiler, packWhy);
             if (!packWhy.empty()) { fprintf(stderr, "kama: cannot pack `preloadFiles`: %s\n", packWhy.c_str()); return 1; }
             if (!packager.empty()) {
-                // A setting as emcc will see it: the merged `emSettings`, then a raw `-s` in `ldflags`, later on the line.
-                auto setting = [&](const std::string& key, std::string& value) {
-                    bool set = false;
-                    for (const auto& e : em) if (e.key == key) {
-                        value = e.value.isList ? std::string() : e.value.scalar;
-                        if (e.value.isList) for (const std::string& v : e.value.list) value += (value.empty() ? "" : ",") + v;
-                        set = true;
-                    }
-                    const auto& fl = g_target.ldflags;
-                    for (size_t i = 0; i < fl.size(); ++i) {
-                        std::string s = fl[i].text;
-                        if (s == "-s" && i + 1 < fl.size()) s = "-s" + fl[++i].text;
-                        if (s.compare(0, 2 + key.size(), "-s" + key) != 0) continue;
-                        const std::string rest = s.substr(2 + key.size());
-                        if (rest.empty())        { value = "1"; set = true; }
-                        else if (rest[0] == '=') { value = rest.substr(1); set = true; }
-                    }
-                    return set;
-                };
+                packSkipsWorklet = worklet == WorkletReach::Also;
                 auto hasFlag = [&](const char* flag) {
                     for (const FlagArg& f : g_target.ldflags) if (f.text == flag) return true;
                     return false;
@@ -20688,7 +20742,7 @@ static int kamaMain(int argc, char** argv)
             // and the same program differed by host. LF everywhere, as kama writes its own files.
             link << "--output-eol linux ";
             for (const CSourceRef& f : g_embedFiles)   link << "--embed-file \"" << f.path << "\" ";
-            if (packager.empty())
+            if (packager.empty() && packs)
                 for (const CSourceRef& f : g_preloadFiles) link << "--preload-file \"" << f.path << "\" ";
         }
         // The target's own link flags from kama.json, last so they can override anything above.
@@ -20902,10 +20956,26 @@ static int kamaMain(int argc, char** argv)
         };
         std::string failedTool = compiler;   // what a nonzero `rc` below is reported against
         // kama packs `preloadFiles` (KR-479) before the command that links its script in. The script ends with the
-        // newline the packager's standard output ends with, which is what emcc links: `--js-output` leaves it off.
+        // newline the packager's standard output ends with, which is what emcc links: `--js-output` leaves it off. In a
+        // build that may also run in an AudioWorklet, the whole script is skipped there (KR-528): the packager returns
+        // early in a pthread or a Wasm Worker, and otherwise starts the fetch the moment its script runs, so a worklet,
+        // which has no `fetch`, logged a rejection and a release then waited on the data file forever. The script's only
+        // top-level statements are its download count and one arrow function it calls, so the block scopes nothing.
         auto pack = [&]() {
             const int r = runCmd(packCmd);
-            if (r == 0) if (FILE* f = fopen(osp(preloadScript).c_str(), "ab")) { fputc('\n', f); fclose(f); }
+            if (r != 0) return r;
+            std::string script;
+            if (packSkipsWorklet) {
+                { std::ifstream in(osp(preloadScript), std::ios::binary);   // closed before the file is written again
+                  script.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
+                script = "if (!(typeof ENVIRONMENT_IS_AUDIO_WORKLET !== 'undefined' && ENVIRONMENT_IS_AUDIO_WORKLET)) {\n"
+                       + script + "\n}";
+            }
+            if (FILE* f = fopen(osp(preloadScript).c_str(), packSkipsWorklet ? "wb" : "ab")) {
+                fwrite(script.data(), 1, script.size(), f);
+                fputc('\n', f);
+                fclose(f);
+            }
             return r;
         };
         if (!packCmd.empty() && (rc = pack()) != 0) failedTool = packager;

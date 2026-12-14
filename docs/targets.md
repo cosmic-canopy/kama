@@ -1305,6 +1305,21 @@ folders it was built in, a user name among them. A `--preload-file` in `ldflags`
 `preloadFiles`. As with emcc, preloading cannot be combined with `MINIMAL_RUNTIME`, `NODERAWFS` or
 `MODULARIZE=instance`.
 
+**An AudioWorklet fetches no file**, so where a build's JS runs decides what it packs. kama reads that from
+`emSettings.ENVIRONMENT`, or a `-sENVIRONMENT=` in `ldflags`, as emcc does:
+- **`"worklet"` alone:** the build packs no file. It gets no `<name>.data` and no loader, and it starts in the worklet,
+  debug and release alike. The project's `assets` and a dependency's `preloadFiles` join every build and are left out
+  of this one. A target that runs only in a worklet and names `assets` or `preloadFiles` itself is refused: they would
+  ship nowhere. A file the worklet reads goes in `embedFiles`, compiled into the module. <!-- xfail: worklet_target_assets -->
+- **`worklet` beside others** (`"web,worklet"`, or an empty `ENVIRONMENT`, which is every environment): the build packs
+  the files for the page, and the loader does nothing in the worklet. The worklet's copy starts without them. This is
+  emscripten's own worklet model, whose packager skips a Wasm Worker, and `-sAUDIO_WORKLET` makes the worklet one.
+
+Before `0.9.1186`, either build packed its files for the worklet too. The release waited on the data file forever
+without a word, and the debug started without the files. Unset, `ENVIRONMENT` is emscripten's default, `web`,
+`webview`, `worker` and `node`, which leaves the worklet out. `std::asset` answers `Unsupported` where the files did not
+arrive (SPEC § *std::asset*). `tools/check-web-worklet.sh` holds all of this on the wasm leg.
+
 A **`select.TARGET` entry takes all five keys**, so one wasm configuration can carry its own page, assets and
 glue. Its lists follow the project's, as its `ldflags` do; it has the last word on `shellFile` and on an
 `emSettings` scalar, and an `emSettings` list unions with the project's.

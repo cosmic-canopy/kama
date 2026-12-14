@@ -4111,6 +4111,12 @@ host. Where the files are:
   directories instead;
 - on the web, `/assets`, preloaded before `main`.
 
+**Where the files did not arrive, a name is `Unsupported`**, never `NotFound`. That is the web program in an AudioWorklet,
+which has no `fetch`, or in a Wasm Worker: the build ships no file there (targets.md, *An AudioWorklet fetches no file*).
+Every name the build recorded answers so. A file such code reads goes in `embedFiles`, and `std::fs` reads it. What is
+asked is whether `/assets` is present in that copy of the program, not where it runs. A program that records no names
+answers `NotFound`, as on every host, and a malformed name is `InvalidInput` first, everywhere.
+
 A name follows Go's `io/fs` rules on every host: `/`-separated, with no leading or trailing `/`, no empty, `.` or `..`
 part, and no `\`. A name outside them is `InvalidInput`. **A name is the build's record's, exactly.** `kama build`
 records every file under the directory, leaving out hidden ones (a leading `.`), and a name not in the record is

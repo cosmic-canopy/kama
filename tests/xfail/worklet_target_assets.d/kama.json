@@ -1,0 +1,10 @@
+{
+  "name": "workletassets",
+  "version": "0.1.0",
+  "kind": "executable",
+  "entry": "src/main.kama",
+  "select": { "TARGET": {
+    "AUDIO": { "triple": "wasm32-emscripten-none", "assets": "sounds",
+               "emSettings": { "ENVIRONMENT": ["worklet"], "MODULARIZE": 1 } } } },
+  "modules": { ".": { "visibility": "internal" } }
+}

@@ -2168,4 +2168,5 @@ when_unknown_param	when_unknown_param.kama:7:0 when_unknown_param.kama:9:0
 when_value_method_owning	when_value_method_owning.kama:10:14
 widen_local	widen_local.kama:1:31
 withcapacity_custom_alloc	withcapacity_custom_alloc.kama:12:46
+worklet_target_assets	-
 xbox_secure_heap	main.kama:5:9

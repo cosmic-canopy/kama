@@ -1,6 +1,6 @@
 file @compileFor(HOSTED);
 // The files a program ships with it: hosted targets only (KR-341); a bare-metal board has no file system to ship them in.
-import { std::fs::File, std::fs::OpenMode, std::fs::SeekFrom, std::io::IoError, std::io::IoErrorKind, std::io::Reader,
+import { std::fs::File, std::fs::OpenMode, std::fs::SeekFrom, std::fs::stat, std::io::IoError, std::io::IoErrorKind, std::io::Reader,
          std::collections::DynamicArray, std::collections::FixedArray, std::collections::View, std::path::join,
          std::path::parent, std::encoding::utf8::decode, std::encoding::utf8::Utf8Error, core::env::env,
          core::env::programPath };
@@ -20,12 +20,16 @@ export { Asset, read, readText };
 //   - an Android app: the APK's `assets/`, read through the NDK's AAssetManager (kama_asset.h);
 //   - natively: `assets/` beside the executable, which `kama build` copies there, or under `kama run` the project's
 //     own directories, which it lists in `$KAMA_ASSET_DIR` rather than copying them for every run;
-//   - the web: `/assets` in emscripten's file system, preloaded before `main`, so a read never waits.
+//   - the web: `/assets` in emscripten's file system, preloaded before `main`, so a read never waits. Not in an
+//     AudioWorklet, which has no `fetch`: a build that runs only there packs none, one that may also run there loads
+//     none there, and std::asset answers `Unsupported` for every name the build recorded (KR-528). A file the worklet
+//     reads goes in `embedFiles`, compiled into the module, and std::fs reads it.
 // Not std::fs, since on Android an asset is not a file. A small file the program owns could be compiled in instead
 // (KR-345).
 
 extern "kama_asset.h";
 extern fn int32 kama_asset_known(UnsafeConstPtr<uint8> name, isize len);
+extern fn int32 kama_asset_recorded();
 extern fn int32 kama_asset_manager();
 extern fn UnsafePtr kama_asset_open(UnsafeConstPtr<uint8> name, isize len);
 extern fn isize kama_asset_read(UnsafePtr a, UnsafePtr<uint8> into, isize n);
@@ -42,10 +46,11 @@ type resource Asset implements Reader {
     ctor fromFile(File f, int64 size) { this.file = Optional::Some(value: give f); this.size = size; }
     unsafe ctor fromHandle(UnsafePtr handle) { this.file = Optional::None; this.handle = handle; this.size = kama_asset_length(a: handle); }
 
-    // Open the asset `name`. `InvalidInput` for a name outside the rules above, `NotFound` for one the build did not
-    // record, exactly.
+    // Open the asset `name`. `InvalidInput` for a name outside the rules above, `Unsupported` where the program runs
+    // without the files it ships (`filesHere`), `NotFound` for a name the build did not record, exactly.
     public unsafe ctor Result<Asset, IoError> open(const ref string name) {
         if (!validName(name: name)) { return Result::Err(error: IoError.make(kind: IoErrorKind::InvalidInput)); }
+        if (!filesHere()) { return Result::Err(error: IoError.make(kind: IoErrorKind::Unsupported)); }
         if (kama_asset_known(name: name.bytes().dataPtr(), len: name.length()) == 0) {
             return Result::Err(error: IoError.make(kind: IoErrorKind::NotFound));
         }
@@ -188,6 +193,19 @@ fn DynamicArray<string> roots() {
     DynamicArray<string> dirs = DynamicArray.empty();
     dirs.add(item: "/assets");
     return dirs;
+}
+
+// Whether this copy of the program holds the files its build records (KR-528). Natively and in an Android app they are
+// where the build put them. On the web the loader puts them at `/assets`, and a copy without one has none to read: in an
+// AudioWorklet (no `fetch`) and in a Wasm Worker (no file system of the page's). What is asked is whether the files
+// arrived, not where the program runs, so a worklet that shares the page's file system (WasmFS) still reads them. A
+// program that records no names answers `NotFound`, as everywhere.
+@compileFor(!ARCH_WASM32)
+fn bool filesHere() { return true; }
+@compileFor(ARCH_WASM32)
+unsafe fn bool filesHere() {
+    if (kama_asset_recorded() == 0) { return true; }
+    return match (stat(path: "/assets")) { case Ok(value: m): m.isDir(); case Err(error: e): false; };
 }
 @compileFor(WIN32)              fn string listSeparator() { return ";"; }
 @compileFor(!WIN32, !ARCH_WASM32) fn string listSeparator() { return ":"; }

@@ -1,0 +1,1 @@
+runs only in an AudioWorklet (its `ENVIRONMENT`), which fetches no file, so its `assets` would ship nowhere — a file the worklet reads goes in its `embedFiles`

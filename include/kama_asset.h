@@ -17,6 +17,9 @@
 extern const char* const kama__asset_names[];
 extern const int kama__asset_count;
 
+/* How many names the record holds: none when the program ships no assets. */
+static inline int32_t kama_asset_recorded(void) { return kama__asset_count; }
+
 /* 1 when the `len` bytes at `name` are a name in the record, exactly; the order is std::sort's over std::string. */
 static inline int32_t kama_asset_known(const uint8_t* name, intptr_t len) {
     int lo = 0, hi = kama__asset_count;
