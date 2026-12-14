@@ -14750,6 +14750,37 @@ static bool findBrowser(std::string& exe, std::string& why)
     return false;
 }
 
+#if defined(__linux__)
+// The snap a browser runs in, or "" (KR-535). A snap has a /tmp of its own, so it cannot open a profile made in the host's
+// ("Could not find profile folder"). Ubuntu installs Firefox and Chromium as snaps. A browser is a snap's when it is snapd's
+// launcher (`/snap/bin/<snap>[.<app>]`, a link to `/usr/bin/snap`, which picks the snap by the name it is run as), or a
+// `#!` script that runs one, as Ubuntu's `/usr/bin/firefox` and `chromium-browser` do. Geckodriver's proposed fix
+// recognizes the same forms (Mozilla bug 1819377). A wrong answer moves only the run's directory, which any browser reads.
+static std::string browserSnap(const std::string& exe)
+{
+    auto launcher = [](const std::string& p) {
+        if (absolutePath(p) != "/usr/bin/snap") return std::string();
+        const std::string app = baseName(p);
+        return app.substr(0, app.find('.'));
+    };
+    std::string snap = launcher(exe);
+    if (!snap.empty()) return snap;
+    std::ifstream in(exe, std::ios::binary);
+    char head[16384];
+    in.read(head, sizeof head);
+    const std::string text(head, (size_t)in.gcount());
+    if (text.rfind("#!", 0) != 0) return "";
+    auto pathChar = [](char c) { return isalnum((unsigned char)c) || c == '/' || c == '.' || c == '_' || c == '-'; };
+    for (size_t at = text.find("/snap/bin/"); at != std::string::npos; at = text.find("/snap/bin/", at + 1)) {
+        size_t b = at, e = at;
+        while (b > 0 && pathChar(text[b - 1])) --b;
+        while (e < text.size() && pathChar(text[e])) ++e;
+        if (!(snap = launcher(text.substr(b, e - b))).empty()) return snap;
+    }
+    return "";
+}
+#endif
+
 // The network security configuration a `vr` app carries (KR-283 step 4, decision 4): written beside the APK as
 // res/xml/network_security_config.xml, compiled by `aapt2 compile`, and named by the manifest kama writes (a project's
 // own may name it too). Cleartext refused, the shape Meta's Unity tooling writes.
@@ -19218,7 +19249,14 @@ static int kamaMain(int argc, char** argv)
         const bool runShares = runMode && !deviceApp && !noCache && !projectOutDir.empty();
         const bool runTemp = runMode && !deviceApp && !runShares;
         std::string runOut;
-        if (runMode && !deviceApp) runDir = tempDir() + "/kama-run-" + std::to_string((long)getpid());
+        // A snap browser's (KR-535) goes in the snap's own `~/snap/<snap>/common`, which the snap reads and writes whatever
+        // its plugs, since the profile in it is the browser's to open and the snap's /tmp is not the host's.
+        std::string runBase = tempDir();
+#if defined(__linux__)
+        const std::string snap = runMode && wasm ? browserSnap(webRunBrowser) : "";
+        if (!snap.empty()) if (const char* home = getenv("HOME")) if (*home) runBase = std::string(home) + "/snap/" + snap + "/common";
+#endif
+        if (runMode && !deviceApp) runDir = runBase + "/kama-run-" + std::to_string((long)getpid());
         if (runMode && wasm) {
             runOut = runDir + "/page/" + runStem + ".html";
             auto write = [](const std::string& path, const char* body) {

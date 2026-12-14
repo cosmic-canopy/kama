@@ -10133,33 +10133,39 @@ first step. Candidates are the window's activation, the page's `document.hasFocu
 each over the first second, with a click made every 100 ms. Then check whether Puppeteer or Playwright wait on anything
 after `Target.createTarget` before they make input. Visible Firefox on the Mac has not been checked for the same loss.
 
-<a id="s10-snap-firefox-profile"></a>
+<a id="s10-browser-unsignalled"></a>
 
-### `kama run` cannot start a snap Firefox: the profile is under `/tmp` (KR-535)
+### `kama run` cannot end a browser it may not signal (KR-539)
 
-**Found 2026-12-14** on the Linux box (x86-64, Ubuntu), running `./dev matrix` on `0.9.1157`. Its Firefox is the snap Ubuntu
-installs by default (160.0-1, revision 9181), and no Chromium is installed, so it is the browser kama picks.
+**Found 2026-12-14** on the Linux box (x86-64, Ubuntu, snap Firefox 160, revision 9181), while fixing the snap's profile
+(`0.9.1168`) from a session VS Code started.
 
-- **What fails.** Three runs end with status 129. Each prints *"*** You are running in headless mode"* and then
-  *"Could not find profile folder."*:
-  - the wasm leg's `net_rtc_loopback` and `net_rtc_signaling`;
-  - `tools/check-wasm-run.sh`'s `return 7`.
-
-  Each fails alone too, so it is not a race between browsers. `net_rtc_smoke` passed in the same leg.
-- **Why.** `src/webrun/runner.mjs` keeps the profile at `<run dir>/profile`, and the driver makes the run's directory
-  under `$TMPDIR` or `/tmp`. A snap has a private `/tmp`, so the snap cannot see a directory made in the host's.
-- **Measured by hand.** `firefox -profile <dir> -no-remote -headless --screenshot x.png about:blank` fails with
-  *"Could not find profile folder."* for a dir made by `mktemp -d /tmp/…`, and writes the screenshot for one under
-  `~/snap/firefox/common/`.
-- **Prior art, not run here.** geckodriver has a `--profile-root` option for the Firefox snap, so the profile can sit
-  where the snap can read it.
-- **Where it lands** (read on `0.9.1157`). The driver makes the run's directory, `tempDir() + "/kama-run-<pid>"`
-  (`src/kama.driver.cpp`, `tempDir()` near line 151), and the runner puts the profile in it as `<run dir>/profile`
-  (`src/webrun/runner.mjs`), so moving the directory moves the profile. `findBrowser` picks the browser; on this box
-  it picks `/usr/bin/firefox`, a shell script that runs `/snap/bin/firefox`, so a snap shows only by following it.
-- **For the fix.** When the Firefox kama picks is a snap, keep the run's directory where the snap can read it. A snap
-  reads its own `~/snap/<name>/common`, and does not read a hidden directory in `$HOME`, so `~/.cache` will not do.
-  Then the failing three run here, and on every Ubuntu desktop.
+- **What happens.** The runner ends the browser with a signal (`kill()`, then SIGKILL after 5 s). The Firefox snap's
+  AppArmor profile (`snap.firefox.firefox`) takes a signal only from an unconfined process, and on Ubuntu VS Code and
+  everything it starts run under the `vscode` profile, which is in `unconfined` mode and restricts nothing else. The
+  kernel logs `apparmor="DENIED" operation="signal" … profile="snap.firefox.firefox" … signal=term peer="vscode"`, and
+  the `kill` answers EACCES (the shell's `kill` says "Permission denied").
+- **What the runner does** (`0.9.1168`). It prints the program's output, says *"the browser (…, pid N) is still running:
+  the system refused the signal that ends it (EACCES)"*, removes the run's directory and exits with the program's
+  status. The browser stays: a headless one unseen, a visible one with its window open, its profile deleted under it.
+  Before `0.9.1168` node's `'error'` for the refused signal was taken for a failed start, and the runner threw 5 s later
+  (`browserProc.kill` on null), leaving its directory behind.
+- **Who meets it.** Anyone running `kama run --target WASM` from VS Code's terminal on Ubuntu with a snap browser, and
+  any harness under a profile the snap does not take signals from. A plain terminal is unconfined and is not affected,
+  and neither is Ctrl-C, which the kernel sends.
+- **Measured.**
+  - `systemd-run --user --wait kill <pid>` ends it: what the user's service manager starts is unconfined.
+  - A page's `window.close()` did not end headless Firefox, with `dom.allow_scripts_to_close_windows` set in its profile
+    (one probe, a `data:` page closing itself after 1.5 s, watched for 30 s). A visible Firefox and Chromium are
+    unmeasured.
+- **For the brief: ending a browser without a signal.**
+  1. **Over the automation protocol.** WebDriver BiDi's `browser.close` on Firefox, the DevTools protocol's
+     `Browser.close` on Chromium. The runner speaks both already, but only to a program that can ask for input, since
+     attaching makes the page's `navigator.webdriver` true. Attaching on every run overturns that rule.
+  2. **The page closes itself** when the program ends. It did not end headless Firefox, and it cannot end a page that
+     hangs.
+  3. **A launcher that can signal it.** On Linux the user's service manager is unconfined (above), so a browser started
+     as a transient unit (`systemd-run --user`) is ended by stopping the unit. Linux with systemd only, unmeasured.
 
 <a id="s10-firefox-inflight-blur"></a>
 

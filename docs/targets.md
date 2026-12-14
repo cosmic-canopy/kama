@@ -1358,7 +1358,9 @@ program here and an Android app on a device:
    then on PATH. Safari is never chosen: it has no headless mode and takes no profile on its command line. With none
    found, the run is refused, naming every place kama looked.
 2. **It links the page into a directory of its own**, in the temp directory, with a script linked in (`--pre-js`) that
-   reports the program's output and its end. A project's run compiles where its `kama build` does, into `out/` and
+   reports the program's output and its end. For a browser that is a snap, as Ubuntu's Firefox and Chromium are, the
+   directory is in the snap's own `~/snap/<snap>/common` instead: the browser's profile is in it, and a snap has a
+   `/tmp` of its own. A project's run compiles where its `kama build` does, into `out/` and
    the object cache, as a native run does ([packages.md](packages.md#a-minimal-project)). Only the page is the run's,
    so `out/` never holds one that reports to a runner. A loose file, or `--no-cache`, builds wholly in the run's
    directory. A project's `shellFile` is the page, and keeps its own `Module` hooks beside the run's. With none, the page
@@ -1392,7 +1394,9 @@ program here and an Android app on a device:
    newline arrives with one, since the page hands over whole lines.
 
 `-- <args>` reach the program's `args()`, through the page's URL. Ctrl-C ends the browser and exits 130, and a signal
-that ends `kama run` ends the browser with it, saying so if the browser had not yet asked for the page. There is no time
+that ends `kama run` ends the browser with it, saying so if the browser had not yet asked for the page. Where the system
+refuses the signal that ends the browser, as Ubuntu refuses one from VS Code's terminal to a snap, the run ends with the
+program's status and says the browser is still running (KR-539). There is no time
 limit on the program, as there is none for a native run: a harness bounds a run. The page reports over plain HTTP, so
 any of those browsers runs the program, and no automation protocol is attached unless the program can ask for input
 (below).
