@@ -79,7 +79,7 @@ type resource KbinNumberedSerializer<W: Writer> implements Serializer {
     // serializer is still in use; this ends the serializer.
     public give fn W intoInner() { return give this.sink; }
 
-    public fn Result<Unit, Owned<Error>> encodeValue(Serializable v) {
+    public fn Result<Unit, Owned<Error>> encodeValue(const Serializable v) {
         Serializer s = this;
         Result<Unit, Owned<Error>> r = v.serialize(w: ref s);
         match (give r) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
@@ -429,7 +429,7 @@ type resource KbinNumberedDeserializer implements Deserializer {
     public fn bool atKeyedMap() { return false; }
 }
 
-fn Result<DynamicArray<uint8>, Owned<Error>> serializeKbinNumberedBuffer(Serializable v) {
+fn Result<DynamicArray<uint8>, Owned<Error>> serializeKbinNumberedBuffer(const Serializable v) {
     KbinNumberedSerializer<StringWriter> w = KbinNumberedSerializer::<StringWriter>.make(sink: StringWriter.make());
     Serializer s = w;
     Result<Unit, Owned<Error>> r = v.serialize(w: ref s);
@@ -481,7 +481,7 @@ fn Result<Unit, Owned<Error>> mergeKbinNumberedStream<T: MergeDeserializable<T>>
 // one connection carries many messages (JSON-RPC, line-delimited JSON) with no copy through memory:
 // `match (serializeKbinNumberedStream(v: m, to: give sock)) { case Ok(value: s): { sock = give s; } case Err(error: e): { … } };` (KR-261).
 // To write several values with one serializer, build it, call `encodeValue`, and `intoInner` when done.
-fn Result<W, Unserialized<W>> serializeKbinNumberedStream<W: Writer>(Serializable v, W to) {
+fn Result<W, Unserialized<W>> serializeKbinNumberedStream<W: Writer>(const Serializable v, W to) {
     KbinNumberedSerializer<W> w = KbinNumberedSerializer::<W>.make(sink: give to);
     Result<Unit, Owned<Error>> r = w.encodeValue(v: v);
     W sink = give w.intoInner();

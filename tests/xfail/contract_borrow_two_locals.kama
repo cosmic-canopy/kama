@@ -1,0 +1,18 @@
+// A contract local stands for the place it borrows (KR-534), so two locals over one object are one place to a call
+// that takes both (accepted to 0.9.1170). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn void both(Counter a, Counter b) { a.bump(); b.bump(); }
+fn uint8 main() {
+    Leaf l = Leaf.make();
+    Counter x = l;
+    Counter y = l;
+    both(a: x, b: y);                  // ERROR: `x` and `y` both borrow `l`
+    return cast<uint8>(l.get());
+}

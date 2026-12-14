@@ -1,0 +1,81 @@
+// A contract value borrows its object: for writing, unless it is `const` (KR-534). This is what the rule leaves
+// legal, beside tests/xfail/contract_borrow_*, each of which built and wrote to 0.9.1170.
+//   - A `const` contract parameter or local takes every `const` place: a `const` local, a `const ref` parameter, a
+//     `const fn`'s `this` and field, an element of a `const ref` collection, a `const Shared`, a module constant.
+//   - Two `const` contract parameters share one object, as two `const ref` ones do.
+//   - A contract parameter that is not `const` still writes a place its caller may write, two of them take two
+//     objects, and two elements of one container whose indices differ (written out, or found when the call runs).
+//   - A fresh value is nobody's place: a call's result goes to a writable contract parameter though the call was
+//     made on a `const` place. A widened primitive is copied, so a `const` one goes there too.
+//   - A contract local stands for its place, and may be written through wherever that place may be.
+//   - An operator's contract operand says `const` as a parameter does.
+import { std::collections::DynamicArray };
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+    public const fn int32 viaThis() { return read(c: this); }         // `this` in a `const fn`
+    public const fn Leaf twin() { return Leaf.make(n: this.n); }      // a fresh value, made through a `const` place
+}
+type resource Holder {
+    Leaf leaf;
+    public ctor make() { this.leaf = Leaf.make(n: 5); }
+    public const fn int32 viaField() { return read(c: this.leaf); }   // a `const fn`'s field
+}
+type contract Counts for value { const fn int32 count(); }
+type value Seven implements Counts { public int32 n; public ctor make(int32 n) { this.n = n; } public const fn int32 count() { return this.n; } }
+comptime Seven SEVEN = Seven.make(n: 7);
+type value Sum {
+    public int32 k;
+    public ctor make(int32 k) { this.k = k; }
+    public Sum operator+(const Counter rhs) { return Sum.make(k: this.k + rhs.get()); }   // an operand that is only read
+    public Sum operator-(Counter rhs) { rhs.bump(); return Sum.make(k: this.k - rhs.get()); }
+}
+fn int32 read(const Counter c) { return c.get(); }
+fn int32 sum(const Counter a, const Counter b) { return a.get() + b.get(); }
+fn void poke(Counter d) { d.bump(); }
+fn void both(Counter a, Counter b) { a.bump(); b.bump(); }
+fn int32 width(Formattable f) { string s = "${f}"; return cast<int32>(s.length()); }
+fn int32 viaRef(const ref Leaf l) { const Counter c = l; return c.get() + read(c: l); }
+fn int32 viaElement(const ref DynamicArray<Leaf> xs) { return read(c: xs[0]) + read(c: xs[1]); }
+fn isize pick(isize k) { return k; }
+fn uint8 main() {
+    const Leaf fixed = Leaf.make(n: 3);
+    if (read(c: fixed) != 3 || viaRef(l: ref fixed) != 6 || fixed.viaThis() != 3) { return 1; }
+    if (sum(a: fixed, b: fixed) != 6) { return 2; }                    // two readers of one object
+    Holder h = Holder.make();
+    if (h.viaField() != 5) { return 3; }
+    const Shared<Leaf> held = new Leaf.make(n: 4);
+    if (read(c: held) != 4) { return 4; }
+    const Counts k = SEVEN;                                            // a module constant, borrowed read-only
+    if (k.count() != 7) { return 5; }
+    const Sum s = Sum.make(k: 1) + fixed;                              // a `const` place as a `const` operand
+    if (s.k != 4) { return 6; }
+
+    Leaf a = Leaf.make(n: 0);
+    Leaf b = Leaf.make(n: 10);
+    poke(d: a);                                                        // a place the caller may write
+    both(a: a, b: b);
+    if (a.get() != 2 || b.get() != 11) { return 7; }
+    Sum t = Sum.make(k: 20) - a;                                       // a writable operand: `a` is 3
+    if (t.k != 17 || a.get() != 3) { return 8; }
+    Counter d = a;                                                     // a local that stands for `a`
+    d.bump();
+    d = b;                                                             // ...and now for `b` too
+    d.bump();
+    if (a.get() != 4 || b.get() != 12) { return 9; }
+
+    DynamicArray<Leaf> xs = DynamicArray.empty();
+    xs.add(item: Leaf.make(n: 0));
+    xs.add(item: Leaf.make(n: 0));
+    both(a: xs[0], b: xs[1]);                                          // two elements, told apart as written
+    both(a: xs[pick(k: 1)], b: xs[pick(k: 0)]);                        // ...and when the call runs
+    if (viaElement(xs: ref xs) != 4) { return 10; }
+
+    poke(d: fixed.twin());                                             // a fresh value: nobody's place
+    const int32 n = 12345;
+    if (width(f: n) != 5) { return 11; }                               // a widened primitive is a copy
+    return 42;
+}

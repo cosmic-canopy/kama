@@ -1,0 +1,21 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). An operator's contract operand is one: an operand that is not `const` may not
+// take a `const` place. Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+type value Sum {
+    public int32 k;
+    public ctor make(int32 k) { this.k = k; }
+    public Sum operator+(Counter rhs) { rhs.bump(); return Sum.make(k: this.k + rhs.get()); }
+}
+fn int32 look(const ref Leaf l) {
+    Sum s = Sum.make(k: 1);
+    s = s + l;                         // ERROR: the operand `rhs` borrows `l` for writing
+    return s.k;
+}
+fn uint8 main() { Leaf l = Leaf.make(); return cast<uint8>(look(l: ref l)); }

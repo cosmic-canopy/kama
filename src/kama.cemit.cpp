@@ -626,6 +626,7 @@ void CEmitter::unsupportedAt(const char* rawWhat, int srcLine, int column, int e
     if (_indexWalk) return;
     ++_diagAttempts;
     std::string display = _diagVerbatim ? std::string(rawWhat) : demangleForDisplay(rawWhat);
+    display += _writeVia;   // a write made by a contract borrow says what borrows (judgeContractBorrow)
     std::string dfile = reportPath(diagFile());
     {
         const std::string f0 = dfile; const int l0 = srcLine;
@@ -5295,10 +5296,14 @@ SharedParameterList CEmitter::operatorParamList(ClassOperatorDeclaratorNode* d)
 {
     if (!_synthCtx) _synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<operator>"));
     auto list = std::make_shared<ParameterList>();
-    if (d->param1Type)
+    if (d->param1Type) {
         list->push_back(std::make_shared<FunctionParameterNode>(*_synthCtx, SharedModifier(), d->param1Type, d->param1Name));
-    if (d->param2Type)
+        list->back()->isConst = d->param1Const;
+    }
+    if (d->param2Type) {
         list->push_back(std::make_shared<FunctionParameterNode>(*_synthCtx, SharedModifier(), d->param2Type, d->param2Name));
+        list->back()->isConst = d->param2Const;
+    }
     return list;
 }
 
@@ -6011,7 +6016,7 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
             rejectContractNonConformance(p.className, e, what.c_str(), line);
             const std::string t = hoistCtorIfInline(e);
             if (t.empty()) rejectUnhoistableCtor(e);
-            return contractBorrowOf(p.className, e, t.empty() ? emitExpression(e) : t, !t.empty(), what, line);
+            return contractBorrowOf(p.className, e, t.empty() ? emitExpression(e) : t, !t.empty(), what, line, p.isConst);
         }
         const std::string val = emitOperandByValue(e);
         if (_probingTemplate || pi >= mi->params.size() || mi->params[pi].byRef) return val;
@@ -6242,7 +6247,8 @@ std::string CEmitter::emitTaggedInterpolation(InterpolatedStringNode* is)
                             .c_str(), is);
                 continue;
             }
-            holeVars.push_back(contractBorrowOf(hct, h, emitPlace(h), false, where, is->line));   // borrowed in place
+            // borrowed in place, and read-only: a tag reaches a hole through `Template.hole(at:)`, a `const ref` place
+            holeVars.push_back(contractBorrowOf(hct, h, emitPlace(h), false, where, is->line, /*readOnly=*/true));
             continue;
         }
         std::string hf = "kama_thf" + std::to_string(_tempCounter++);
@@ -7096,7 +7102,16 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         const bool intoContract = isInterface(lc) && exprClass(v->expression) != lc;
         std::string rhs = intoContract ? emitPlace(v->expression) : emitExpression(v->expression);
         if (v->token == EQ) rhs = narrowViewValue(lc, v->expression, rhs, v->line);
-        if (intoContract) rhs = contractBorrowOf(lc, v->expression, rhs, false, "a contract local", v->line);
+        if (isInterface(lc)) {   // KR-534: the binding borrows what it is given, and stands for it from here on
+            const auto* lid = dynamic_cast<IdentifierNode*>(v->unaryExpression.get());
+            const std::string ln = lid && lid->value && (!lid->qualifier || lid->qualifier->empty()) ? *lid->value : std::string();
+            const std::string what = ln.empty() ? std::string("the contract binding") : "the contract local `" + ln + "`";
+            const long said = _diagAttempts;
+            if (intoContract) rhs = contractBorrowOf(lc, v->expression, rhs, false, what, v->line, /*readOnly=*/false);
+            else judgeContractBorrow(v->expression, " — " + what + " borrows it for writing; declare it `const "
+                                                    + demangleForDisplay(lc) + "` if it only reads", v->line);
+            if (_diagAttempts == said) bindContractLocal(ln, v->expression, /*rebind=*/true);
+        }
         return "(" + lhs + " " + assignmentOperator(v->token) + " " + rhs + ")";
     }
 
@@ -10841,7 +10856,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     ConstCopyDest cd;   // KR-531
                     cd.what = "the local `" + vn + "`"; cd.accepted = isConstDecl;
                     cd.remedy = "declare it `const " + (declType ? kamaTypeText(declType) : std::string("T")) + " " + vn + "`";
-                    checkConstCopy(v, cd, n->line);
+                    // A contract local over a place borrows it, which the declaration judges below (KR-534).
+                    std::vector<SharedExpression> borrowed;
+                    if (isInterface(cType(declType))) contractBorrowPlaces(v, borrowed);
+                    if (borrowed.empty()) checkConstCopy(v, cd, n->line);
                 }
             };
             if (lvd) noteInits(lvd->variables.get());
@@ -11061,6 +11079,15 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // `isClass(c)` branch, which cheerfully emitted `Plain__kama_as_Hashable` for clang to
                         // discover did not exist.
                         rejectContractNonConformance(ty, d->initializer, "a local", n->line);
+                        // KR-534: the local borrows its initializer, for writing unless it is `const`.
+                        if (!isConstDecl) {
+                            const long said = _diagAttempts;
+                            judgeContractBorrow(d->initializer, " — the contract local `" + nm + "` borrows it for writing; "
+                                                "declare it `const " + demangleForDisplay(ty) + " " + nm + "` if it only reads",
+                                                n->line, /*constantInPlace=*/true);
+                            // Refused, it stands for nothing: a write through it would only say the same thing again.
+                            if (_diagAttempts == said) bindContractLocal(nm, d->initializer, /*rebind=*/false);
+                        }
                         if (!c.empty() && isClass(c) && dynamic_cast<ThisAccessNode*>(d->initializer.get()))
                             // `this` is ALREADY a pointer to the concrete object; fatPointer's `&(lvalue)` would
                             // wrongly take the address OF the `this` pointer. Bind the pointer directly.
@@ -11070,7 +11097,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                             *_out << " = " << fatPointer(ty, c, emitPlace(d->initializer));
                         else if (!c.empty() && isInterface(c))   // a contract value: this one, or a refining one's upcast
                             *_out << " = " << contractBorrowOf(ty, d->initializer, emitExpression(d->initializer), true,
-                                                               "a local", n->line);
+                                                               "a local", n->line, /*readOnly: judged above*/true);
                         else if (!primWidenKey(d->initializer, ty).empty()) {
                             // A PRIMITIVE widened to a contract value. `&(int32_t){ n }` takes the address
                             // of a C99 COMPOUND LITERAL, which has the enclosing block's storage duration —
@@ -31078,9 +31105,67 @@ std::vector<CEmitter::ImplEmit> CEmitter::implEmitsOf(SharedCompilationUnit u)
 // The value is typed as a RECEIVER is: a borrow takes its object in place, as a method call does, so an element
 // reached through a raw pointer (`q[0]`, `hp[0].c`) is its pointee. Typed by `exprClass` alone, it fell to the last
 // arm and the struct itself was handed to the contract parameter, for clang to refuse (KR-527).
-std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpression e, std::string val, bool hoisted,
-                                       const std::string& what, int line)
+// What a contract value made from `e` borrows: the place itself, each arm of a ternary of places, and for a contract
+// local, the places it stands for. A fresh value is nobody's place, and a primitive is widened over storage of its
+// own, so neither is borrowed. A constant handed to a parameter is copied into a temporary. A local declared over
+// one borrows it where it lies (`constantInPlace`): `Bumper k = SEVEN; k.bump();` wrote a `static const` object, and
+// through 0.9.1170 the program ended on a SIGSEGV.
+void CEmitter::contractBorrowPlaces(SharedExpression e, std::vector<SharedExpression>& out, bool constantInPlace)
 {
+    if (!e) return;
+    if (auto* h = dynamic_cast<HandoffNode*>(e.get())) { contractBorrowPlaces(h->value, out, constantInPlace); return; }
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) {
+        contractBorrowPlaces(t->LHS, out, constantInPlace); contractBorrowPlaces(t->RHS, out, constantInPlace);
+        return;
+    }
+    if (!isNamedValue(e.get()) || (!constantInPlace && !constantTempCType(e).empty())) return;
+    const std::string c = receiverClass(e);
+    if (c.empty() || !(isClass(c) || isInterface(c))) return;
+    out.push_back(e);
+    if (const std::vector<SharedExpression>* ps = contractLocalPlaces(e)) out.insert(out.end(), ps->begin(), ps->end());
+}
+
+void CEmitter::judgeContractBorrow(SharedExpression e, const std::string& via, int line, bool constantInPlace)
+{
+    std::vector<SharedExpression> places;
+    contractBorrowPlaces(e, places, constantInPlace);
+    if (places.empty()) return;
+    ScopedStr v(_writeVia, via);
+    for (auto& p : places) checkConstWrite(p, line);
+}
+
+const std::vector<SharedExpression>* CEmitter::contractLocalPlaces(SharedExpression e)
+{
+    auto* id = dynamic_cast<IdentifierNode*>(e.get());
+    if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return nullptr;
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+        auto it = _scopes[i].contractPlaces.find(*id->value);
+        if (it != _scopes[i].contractPlaces.end()) return &it->second;
+    }
+    return nullptr;
+}
+
+// The contract local `name` borrows `from`. A rebinding adds to what it stands for, since which binding is live at a
+// later write is not followed: the local is judged against every place it has held.
+void CEmitter::bindContractLocal(const std::string& name, SharedExpression from, bool rebind)
+{
+    if (name.empty() || _scopes.empty()) return;
+    std::vector<SharedExpression> places;
+    contractBorrowPlaces(from, places);
+    int si = rebind ? findScopeDeclaring(name) : (int)_scopes.size() - 1;
+    if (si < 0) si = 0;   // a parameter, rebound
+    std::vector<SharedExpression>& held = _scopes[si].contractPlaces[name];
+    // A contract value passed on stands for what it stood for, not for its own name.
+    for (auto& p : places)
+        if (!(isInterface(receiverClass(p)) && dynamic_cast<IdentifierNode*>(p.get()))) held.push_back(p);
+}
+
+std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpression e, std::string val, bool hoisted,
+                                       const std::string& what, int line, bool readOnly)
+{
+    if (!readOnly)
+        judgeContractBorrow(e, " — " + what + " borrows it for writing; declare it `const "
+                               + demangleForDisplay(iface) + "` if it only reads", line);
     std::string c = receiverClass(e);
     if (c.empty() && _classes.count(constantTempCType(e))) c = constantTempCType(e);   // `Level::Low` into a contract
     // by value: wrap a concrete object as an interface fat pointer (the borrow);
@@ -33149,7 +33234,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     // value is. Two elements of one container are decided as KR-3's decision 12 decides two `spawn`s over one: distinct
     // constant indices pass, equal ones are refused, and any other pair is compared when the call runs (aliasChecks).
     // judgeBorrowPair holds the rule, which the receiver's own check in emitMethodCall shares.
-    struct RefArg { std::vector<std::string> place; std::string name; bool isConst; size_t pi; SharedExpression expr; };
+    struct RefArg { std::vector<std::string> place; std::string name; bool isConst; size_t pi; SharedExpression expr;
+                    bool contract = false; };   // a contract argument, which borrows as a `ref` one does (KR-534)
     std::vector<RefArg> refArgs;
     struct AliasCheck { size_t a, b; std::string shownA, shownB; };
     std::vector<AliasCheck> aliasChecks;
@@ -33170,8 +33256,9 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             const RefArg& c = x.isConst ? x : y;
             const RefArg& m = x.isConst ? y : x;
             const std::string ac = unparseExpr(c.expr), am = unparseExpr(m.expr);
-            unsupported(("`" + shown + "` is passed both as the read-only `const ref` argument `" + c.name
-                         + "` and as the mutable `ref`/`out` argument `" + m.name + "` in one call"
+            unsupported(("`" + shown + "` is passed both as the read-only " + (c.contract ? "`const` contract" : "`const ref`")
+                         + " argument `" + c.name + "` and as the mutable " + (m.contract ? "contract" : "`ref`/`out`")
+                         + " argument `" + m.name + "` in one call"
                          + (ac != am ? " (as `" + ac + "` and `" + am + "`)" : "") + why + " — the callee could "
                          "change or free what it reads through `" + c.name + "`. Pass distinct places, or copy one "
                          "into a local first").c_str(), srcLine);
@@ -33371,6 +33458,18 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             cd.remedy = "declare the parameter `const`, or take the place it is read through mutably";
             checkConstCopy(argExpr, cd, srcLine);
         }
+        // A contract parameter borrows a place, which is judged where the borrow is made (contractBorrowOf). A fresh
+        // value it is handed is no place, and is kept as any by-value parameter keeps one (KR-534).
+        else if (!p.byRef && !p.isOut && isInterface(p.className)) {
+            std::vector<SharedExpression> borrowed;
+            contractBorrowPlaces(argExpr, borrowed);
+            if (borrowed.empty()) {
+                ConstCopyDest cd;
+                cd.what = "the argument `" + p.name + "`"; cd.accepted = p.isConst;
+                cd.remedy = "declare the parameter `const`";
+                checkConstCopy(argExpr, cd, srcLine);
+            }
+        }
         // A callback crossing to C must state which thread it runs on — see checkForeignCrossing. Here
         // rather than at the extern call sites for the same reason the call EDGE is recorded here: this
         // is the one funnel every resolved call passes through, and a check spread over the sites that
@@ -33401,15 +33500,27 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // Borrow uniqueness — see `refPairConflict` above. Read `byRef` and `isConst` off the RESOLVED callee
         // signature, never the call-site marker: the `ref` marker is optional (only `out` is mandatory), so the
         // marker would miss the commonest spelling.
-        if (p.byRef) {
+        // A contract argument borrows too (KR-534): what it borrows is held apart from the call's other borrows as a
+        // `ref` argument's place is, or a `const ref` one's when the parameter is `const`. Through 0.9.1170
+        // `both(a: l, b: l)` handed the callee two writable borrows of one object.
+        const bool contractArg = !p.byRef && !p.isOut && isInterface(p.className);
+        std::vector<SharedExpression> borrowed;
+        if (p.byRef) borrowed.push_back(argExpr);
+        else if (contractArg) contractBorrowPlaces(argExpr, borrowed);
+        if (!borrowed.empty()) {
             std::vector<std::vector<std::string>> mes;
-            elemPlaces(argExpr, mes);
+            std::vector<RefArg> mine;
+            for (auto& b : borrowed) {
+                std::vector<std::vector<std::string>> bs;
+                elemPlaces(b, bs);
+                for (auto& me : bs) { mes.push_back(me); mine.push_back(RefArg{ me, p.name, p.isConst, pi, b, contractArg }); }
+            }
             std::set<size_t> decided;   // one diagnostic or check per pair of arguments, however many roots each has
-            for (auto& me : mes)
+            for (auto& m : mine)
                 for (auto& seen : refArgs)
-                    if (!decided.count(seen.pi) && refPairConflict(seen, RefArg{ me, p.name, p.isConst, pi, argExpr }))
+                    if (!decided.count(seen.pi) && refPairConflict(seen, m))
                         decided.insert(seen.pi);
-            for (auto& me : mes) refArgs.push_back({ me, p.name, p.isConst, pi, argExpr });
+            for (auto& m : mine) refArgs.push_back(m);
             if (p.isConst) {   // a reader beside a written view of its buffer (KR-487)
                 ViewBorrow rb; rb.places = mes; rb.name = p.name; rb.text = unparseExpr(argExpr);
                 for (auto& vb : viewBorrows)
@@ -33776,7 +33887,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 s += "&(" + val + ")";
             } else {
                 s += contractBorrowOf(p.className, argExpr, val, valHoisted,
-                                      "contract parameter '" + p.name + "'", srcLine);
+                                      "the contract parameter `" + p.name + "`", srcLine, p.isConst);
             }
         } else if (p.byRef) {
             // Soundness: a non-const `ref`/`out` param can MUTATE its argument, so a
@@ -33975,10 +34086,16 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         }
         holdLead();
         auto distinct = [&](const std::string& a, const std::string& b, const std::string& sa, const std::string& sb) {
-            accessSeq += "kama_args_distinct(" + a + ", sizeof(*" + a + "), " + b + ", sizeof(*" + b + "), \""
+            accessSeq += "kama_args_distinct(" + a + ", " + b + ", \""
                        + cEscapeStringBody(sa) + "\", \"" + cEscapeStringBody(sb) + "\", " + trapLoc(srcLine) + "); ";
         };
-        for (auto& c : aliasChecks) distinct(argC[c.a], argC[c.b], c.shownA, c.shownB);
+        // An argument's storage, as `pointer, length`. A contract argument is a fat pointer, compared by the object it
+        // borrows: two elements of one container never share a first byte, so one byte tells them apart (KR-534).
+        auto span = [&](size_t i) {
+            const bool fat = i < params.size() && !params[i].byRef && isInterface(params[i].className);
+            return fat ? "(" + argC[i] + ").kama_obj, 1" : argC[i] + ", sizeof(*" + argC[i] + ")";
+        };
+        for (auto& c : aliasChecks) distinct(span(c.a), span(c.b), c.shownA, c.shownB);
         for (auto& c : recvAlias) {
             size_t pi = params.size();
             for (size_t i = 0; i < params.size(); ++i) if (params[i].name == c.param) { pi = i; break; }
@@ -33986,7 +34103,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 unsupported((c.shownArg + " and the receiver " + c.shownRecv + " may name one element, and this call "
                              "has no place to compare them when it runs — pass a distinct place, or copy one into a "
                              "local first").c_str(), srcLine);
-            else distinct(lead, argC[pi], c.shownRecv, c.shownArg);
+            else distinct(lead + ", sizeof(*" + lead + ")", span(pi), c.shownRecv, c.shownArg);
         }
     }
     std::string callArgs = lead;
@@ -54500,6 +54617,18 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     }
     // a non-const method may not be called on a const receiver (deep const).
     // The method lives on the pointee for a smart-pointer receiver (auto-deref).
+    // KR-534: a contract local stands for the places it borrows, so a member that is not `const`, called through it,
+    // writes them, here.
+    if (isInterface(cls))
+        if (const std::vector<SharedExpression>* held = contractLocalPlaces(receiver))
+            if (const std::vector<InterfaceMethod>* need = contractMethods(cls))
+                for (auto& nm : *need)
+                    if (nm.name == method && !nm.isConst) {
+                        ScopedStr via(_writeVia, " — `" + unparseExpr(receiver) + "` borrows it, and `" + method
+                                                 + "` is not a `const fn`");
+                        for (auto& p : *held) checkConstWrite(p, call->line);
+                        break;
+                    }
     if (isConstReceiver(receiver)) {
         std::string mcls = isSmartPtrClass(cls) ? _classes[cls].collElemClass : cls;
         ClassInfo* owner = nullptr;
@@ -54666,17 +54795,25 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                                     call);
                     continue;
                 }
-                if (!ps || !ps->byRef) continue;
+                // A contract argument borrows what it is made from, as a `ref` one does (KR-534): `l.merge(other: l)` over
+                // `fn void merge(Counter other)` hands the method its receiver a second time.
+                const bool contractParam = ps && !ps->byRef && !ps->isOut && isInterface(ps->className);
+                if (!ps || !(ps->byRef || contractParam)) continue;
                 if (ps->isConst && !mutating) continue;   // the method and the argument both only read
                 SharedExpression ax = a->expression;
                 if (auto* h = dynamic_cast<HandoffNode*>(ax.get())) ax = h->value;
-                std::vector<std::vector<std::string>> aps;
-                elemPlaces(ax, aps);
+                std::vector<SharedExpression> borrowed;
+                if (ps->byRef) borrowed.push_back(ax); else contractBorrowPlaces(ax, borrowed);
                 std::string shown, why;
                 BorrowPair bp = BorrowPair::Apart;
-                for (auto& rp : recvElems) {
-                    for (auto& ap : aps) if ((bp = judgeBorrowPair(rp, receiver, ap, ax, shown, why)) != BorrowPair::Apart) break;
-                    if (bp != BorrowPair::Apart) break;
+                for (auto& b : borrowed) {
+                    std::vector<std::vector<std::string>> aps;
+                    elemPlaces(b, aps);
+                    for (auto& rp : recvElems) {
+                        for (auto& ap : aps) if ((bp = judgeBorrowPair(rp, receiver, ap, b, shown, why)) != BorrowPair::Apart) break;
+                        if (bp != BorrowPair::Apart) break;
+                    }
+                    if (bp != BorrowPair::Apart) { ax = b; break; }
                 }
                 if (bp == BorrowPair::Apart) continue;
                 const std::string at = unparseExpr(ax);
@@ -54687,7 +54824,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                 // A READ-ONLY borrow of the receiver's own storage is no safer: `d.appendAll(src: d)` may grow
                 // `d` and leave `src` pointing at the buffer it freed.
                 if (ps->isConst)
-                    unsupported(("`" + at + "` is passed as the `const ref` argument `" + ps->name
+                    unsupported(("`" + at + "` is passed as the " + (contractParam ? "`const` contract" : "`const ref`")
+                                 + " argument `" + ps->name
                                  + "` while `" + recvText() + "` is the receiver of non-`const fn` `"
                                  + method + "`" + why + " — the method may change or free what it reads through `"
                                  + ps->name + "`. Pass a distinct place, copy it into a local first, or "

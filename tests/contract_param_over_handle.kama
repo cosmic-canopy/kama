@@ -7,7 +7,7 @@ type value Box implements Formattable {
     public ctor make(int32 w) { this.w = w; }
     public const fn void format(ref Formatter f) { f.writeI64(v: cast<int64>(this.w)); }
 }
-fn int32 width(Formattable f) { string s = "${f}"; return cast<int32>(s.length()); }
+fn int32 width(const Formattable f) { string s = "${f}"; return cast<int32>(s.length()); }
 fn int32 viaConst(const ref Box b) { return width(f: b); }
 fn uint8 main() {
     Shared<Box> sh = new Box.make(w: 123);

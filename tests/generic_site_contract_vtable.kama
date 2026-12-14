@@ -7,7 +7,7 @@ import { std::collections::DynamicArray, std::uuid::Uuid };
 type resource Sink {
     isize n = 0;
     public ctor make() { this.n = 0; }
-    public fn void add(Serializable value) { this.n = this.n + 1; }
+    public fn void add(const Serializable value) { this.n = this.n + 1; }
     public const fn isize count() { return this.n; }
 }
 

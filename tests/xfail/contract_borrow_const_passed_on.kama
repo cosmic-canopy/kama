@@ -1,0 +1,15 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). A `const` contract value passed on to a parameter that is not `const` wrote the
+// object (to 0.9.1170). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn int32 look(const Counter c) {
+    poke(d: c);                        // ERROR: `d` is not `const`
+    return c.get();
+}
+fn uint8 main() { Leaf l = Leaf.make(); return cast<uint8>(look(c: l)); }

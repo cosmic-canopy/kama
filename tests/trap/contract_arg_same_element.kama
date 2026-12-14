@@ -1,0 +1,22 @@
+// Two elements of one container, handed to two contract parameters, whose indices turn out equal when the call
+// runs: it traps, as two `ref` arguments do (ref_arg_same_element), instead of handing `both` two mutable borrows
+// of one element. A contract argument is a fat pointer, so the comparison is of the objects it borrows.
+import { std::collections::DynamicArray };
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void both(Counter a, Counter b) { a.bump(); b.bump(); }
+fn isize pick(isize k) { return k; }
+fn uint8 main() {
+    DynamicArray<Leaf> xs = DynamicArray.empty();
+    xs.add(item: Leaf.make());
+    xs.add(item: Leaf.make());
+    isize i = pick(k: 1);
+    isize j = pick(k: 1);
+    both(a: xs[i], b: xs[j]);
+    return cast<uint8>(xs[0].get());
+}

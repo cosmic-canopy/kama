@@ -1187,6 +1187,7 @@ public:
     SharedIdentifier param1Name;
     SharedIdentifier param2Type;
     SharedIdentifier param2Name;
+    bool param1Const = false, param2Const = false;   // `const` on an operand, as on any parameter
     bool refReturn = false;   // `ref T operator[](…)` — returns a PLACE (a T*), not a value
     bool constRefReturn = false;   // `const ref T operator[](…)` — the place is READ-ONLY (a `T const*`); implies refReturn
     ClassOperatorDeclaratorNode(CodeGenContext& context, SharedIdentifier returnType,

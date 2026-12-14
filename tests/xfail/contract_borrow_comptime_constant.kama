@@ -1,0 +1,16 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). A local declared over a module constant borrows it where it lies, and a member
+// that is not `const`, called through the local, wrote a read-only object: the program ended on a SIGSEGV (to
+// 0.9.1170). Must fail.
+type contract Bumper for value { fn void bump(); const fn int32 count(); }
+type value Tally implements Bumper {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 count() { return this.n; }
+}
+comptime Tally SEVEN = Tally.make(n: 7);
+fn uint8 main() {
+    Bumper k = SEVEN;                  // ERROR: `k` borrows the constant for writing
+    k.bump();
+    return cast<uint8>(k.count());
+}

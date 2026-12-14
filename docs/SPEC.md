@@ -2076,6 +2076,11 @@ A container indexed through its own `operator[]` is refused instead, and so is a
 element's own storage, as `grid[k][l]` beside `grid[i]` is: growing `grid[i]` frees what `grid[k][l]` points <!-- xfail: ref_arg_element_in_element -->
 into, at any `l`. Two `const ref` elements only read, so they may name the same one.
 
+**A contract argument borrows as well:** as `ref` does, or as `const ref` does when the parameter is `const`. So <!-- xfail: contract_borrow_two_args, contract_borrow_const_and_mutable -->
+`both(a: l, b: l)`, `mix(a: l, b: l)` over a `const` and a writable parameter, and `a.merge(other: a)` are refused, <!-- xfail: contract_borrow_receiver -->
+two contract locals over one object are one place, and two elements are told apart as two `ref` elements are, when <!-- xfail: contract_borrow_two_locals -->
+the call runs if their indices are computed. Two `const` contract parameters share an object. <!-- test: contract_arg_same_element, contract_borrow_const -->
+
 "Every path" is a real flow merge, not "assigned somewhere": an `if`/`else` in which **both** arms assign
 counts, a lone `if` does not, and an arm that ends in `return`/`break`/`continue` never reaches the join
 and so owes nothing to it.
@@ -6600,7 +6605,7 @@ is compile-time evaluation; see *Compile-time constants*.) It appears in exactly
 |---|---|
 | `const T x = init;` | a **local** — no reassign, no write through it, no `++`/`--` |
 | `const T f;` in a type body | a **field** — write-once, assignable only in a constructor |
-| `const T x` / `const ref T x` parameter | a **read-only** argument; `const ref` is a read-only borrow |
+| `const T x` / `const ref T x` parameter | a **read-only** argument; `const ref` is a read-only borrow, and so is a `const` contract value (`const Counter c`) |
 | `const UnsafePtr<T> p` parameter | lowers to C `const T*`, for const-correct FFI — a const *binding* of a mutable pointer; the read-only pointer *type* is `UnsafeConstPtr<T>` (see *`unsafe fn`*) |
 | `const fn` on a method | the method does not mutate its receiver |
 | `comptime(int32 N)` parameter list | a **comptime parameter** — a compile-time value, an unrelated feature |
@@ -7204,6 +7209,23 @@ variable and a handle is none. A <!-- test: contract_local_rebind -->
 contract local may be rebound (`fo = y`) to any object that outlives it; one declared in a block nested inside
 the local's is refused, as a view store from a nested window is (rule 4 of *The window*). <!-- xfail: contract_local_store_inner -->
 
+**A contract value is a borrow, and is judged as one.** Made from a place (an argument, a local's initializer, a <!-- test: contract_borrow_const -->
+rebinding, an operator's operand), it borrows that place for writing, as a `ref` parameter does, unless the contract
+value is `const`, which borrows it as `const ref` does. So a `const` place goes only to a `const` contract value:
+a `const` local, a `const ref` parameter or loop variable, `this` and a field in a `const fn`, an element of a <!-- xfail: contract_borrow_const_local, contract_borrow_const_ref_param, contract_borrow_const_loop_var, contract_borrow_const_fn_this, contract_borrow_const_fn_field, contract_borrow_const_element -->
+`const ref` collection, a `const` handle, a payload a `match` binds over a `const` subject, a `const` contract value <!-- xfail: contract_borrow_const_shared, contract_borrow_const_match_binding -->
+passed on, copied or rebound, a module constant a local is declared over, and an element behind an `UnsafeConstPtr`. <!-- xfail: contract_borrow_const_passed_on, contract_borrow_const_copy, contract_borrow_const_rebind, contract_borrow_comptime_constant, contract_borrow_const_raw_element -->
+It holds for every contract, whatever its members: one whose members are all `const fn` is no exception, so adding a
+writing member to a contract breaks its implementers and no caller. A contract value that is not `const` answers to
+every other rule a `ref` argument answers to: a loop or a window that froze the place, a `scope` child reading it, a <!-- xfail: contract_borrow_frozen_loop, contract_borrow_scope_body -->
+parallel body's capture. A contract local stands for the place it was made from, so a member that is not `const`, <!-- xfail: contract_borrow_parfor_capture -->
+called through it, writes that place where the call is, and a rebinding adds to what the local stands for. <!-- xfail: contract_borrow_local_frozen_loop -->
+A fresh value is nobody's place: a contract parameter keeps a call's result as any by-value parameter keeps one
+(*A copy out of a `const` place stays read-only*), and a widened primitive is a copy. Until `0.9.1171` none of this
+was judged. A contract parameter wrote a `const` place and grew a collection under the loop iterating it, a local
+declared over a module constant wrote read-only storage, and four `scope` readers sharing a `const ref` place lost <!-- xfail: contract_borrow_scope_readers -->
+40 to 60% of 8,000,000 increments through one.
+
 **Owned contracts — `Owned`/`Shared`/`Weak<Shape>`.** A smart pointer *over a contract* owns the concrete
 object behind a fat handle `{obj, vtbl}` (`Shared`/`Weak` add a `ctrl` block). `new Circle.make(...)` boxes a
 concrete implementer into it; `p.draw()` dispatches polymorphically through the vtable; dropping the handle
@@ -7741,7 +7763,8 @@ and with a resource that has no `Copyable` it is refused where that instance is 
 operand was handed over bitwise, so `other + x` and `2.0 * x` released a reference `x` still held: a use-after-free in
 safe code. Until `0.9.962` a temporary left operand (a call's or an operator's result) was never dropped.
 An operand whose parameter is a contract value is borrowed, as a contract argument is: it stays the caller's, and the <!-- test: operator_contract_operand -->
-operator reads and writes it in place.
+operator reads and writes it in place. It says `const` as a parameter does (`Sum operator+(const Counter rhs)`), and one <!-- test: contract_borrow_const -->
+that does not may not take a `const` place. <!-- xfail: contract_borrow_operand -->
 
 **Type-based dispatch.** A type may carry several `operator*` distinguished by **operand type** — `mat * vec` <!-- test: operator_operand_types -->
 *and* `mat * mat`, `v * v` *and* `v * s`, `v * s` for an `s` of each width, `v * s` *and* `s * v` — exactly as

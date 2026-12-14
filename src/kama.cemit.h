@@ -2749,6 +2749,8 @@ private:
                        std::string dropExpr; bool trackOnly = false;
                        int frameIx = -1; };   // its entry in the body's frame (KR-502), or -1
     struct Scope { std::vector<LiveLocal> locals; std::vector<std::string> declaredNames;
+                   // KR-534: what each contract local declared here borrows (bindContractLocal).
+                   std::map<std::string, std::vector<SharedExpression>> contractPlaces;
                    bool isLoopBoundary = false; bool isFunctionRoot = false;
                    bool frameRoot = false;   // the root its body's frame unlinks at (KR-502), not an inner root a fill opens
                    // A loop body's `break` lands just past the C loop — unless a `match` arm's C `switch`
@@ -3144,7 +3146,15 @@ private:
     // `boxExpr` one level out (`DeError::inField`): a nested read's path gains this field's wire name.
     std::string deErrorInField(const std::string& boxExpr, const std::string& name);
     std::string contractBorrowOf(const std::string& iface, SharedExpression e, std::string val, bool hoisted,
-                                 const std::string& what, int line);
+                                 const std::string& what, int line, bool readOnly);
+    // KR-534. A contract value borrows its object, and is judged as the borrow it is: made from a place and not
+    // `const`, it writes that place, under every rule a `ref` argument answers to (checkConstWrite). A contract local
+    // stands for the places it was made from, so a write through it is judged against them where it happens.
+    void judgeContractBorrow(SharedExpression e, const std::string& via, int line, bool constantInPlace = false);
+    void bindContractLocal(const std::string& name, SharedExpression from, bool rebind);
+    const std::vector<SharedExpression>* contractLocalPlaces(SharedExpression e);
+    void contractBorrowPlaces(SharedExpression e, std::vector<SharedExpression>& out, bool constantInPlace = false);
+    std::string _writeVia;   // ends a refusal made while a contract borrow is judged: what borrows, and the remedy
     bool methodTrackCaller(ClassMethodDeclarationNode* md, const std::string& cName);   // KR-179, every member kind
     MethodInfo enumMethodInfo(ClassMethodDeclarationNode* md, const std::string& tkey, const std::string& contract);
     std::vector<std::string> instanceInterfaces(const ClassInfo& ci, const std::string& mangled,

@@ -87,7 +87,7 @@ type resource KbinNamedSerializer<W: Writer> implements Serializer {
     // Stream a `Serializable` value's KBIN into this writer's owned sink, then flush — the streaming twin of the
     // `serializeKbinNamedBuffer` sugar (a generic free fn can't instantiate `KbinNamedSerializer<W>`, so this is an instance method the
     // caller builds at a concrete site). Mirrors JsonSerializer.encodeValue.
-    public fn Result<Unit, Owned<Error>> encodeValue(Serializable v) {
+    public fn Result<Unit, Owned<Error>> encodeValue(const Serializable v) {
         Serializer s = this;
         Result<Unit, Owned<Error>> r = v.serialize(w: ref s);
         match (give r) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
@@ -375,7 +375,7 @@ fn Optional<T> parsedNumber<T: Parseable<T>>(const ref string text) {
 
 // Serializable any `Serializable` value to a KBIN byte buffer. Byte-oriented (binary is not valid UTF-8): returns a
 // `DynamicArray<uint8>`, not a `string`. A concrete value auto-wraps behind the `Serializable` interface.
-fn Result<DynamicArray<uint8>, Owned<Error>> serializeKbinNamedBuffer(Serializable v) {
+fn Result<DynamicArray<uint8>, Owned<Error>> serializeKbinNamedBuffer(const Serializable v) {
     KbinNamedSerializer<StringWriter> w = KbinNamedSerializer::<StringWriter>.make(sink: StringWriter.make());
     Serializer s = w;
     Result<Unit, Owned<Error>> r = v.serialize(w: ref s);
@@ -431,7 +431,7 @@ fn Result<Unit, Owned<Error>> mergeKbinNamedStream<T: MergeDeserializable<T>>(Re
 // one connection carries many messages (JSON-RPC, line-delimited JSON) with no copy through memory:
 // `match (serializeKbinNamedStream(v: m, to: give sock)) { case Ok(value: s): { sock = give s; } case Err(error: e): { … } };` (KR-261).
 // To write several values with one serializer, build it, call `encodeValue`, and `intoInner` when done.
-fn Result<W, Unserialized<W>> serializeKbinNamedStream<W: Writer>(Serializable v, W to) {
+fn Result<W, Unserialized<W>> serializeKbinNamedStream<W: Writer>(const Serializable v, W to) {
     KbinNamedSerializer<W> w = KbinNamedSerializer::<W>.make(sink: give to);
     Result<Unit, Owned<Error>> r = w.encodeValue(v: v);
     W sink = give w.intoInner();

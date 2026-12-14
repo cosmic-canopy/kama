@@ -83,7 +83,7 @@ type resource KbinPositionalSerializer<W: Writer> implements Serializer {
 
     // Stream a `Serializable` value's POS into this writer's owned sink, then flush — the streaming twin of
     // `serializeKbinPositionalBuffer`, without materializing the whole buffer. Mirrors BinaryWriter.encodeValue.
-    public fn Result<Unit, Owned<Error>> encodeValue(Serializable v) {
+    public fn Result<Unit, Owned<Error>> encodeValue(const Serializable v) {
         Serializer s = this;
         Result<Unit, Owned<Error>> r = v.serialize(w: ref s);
         match (give r) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
@@ -327,7 +327,7 @@ type resource KbinPositionalDeserializer implements Deserializer {
 
 // Encode any `Serializable` value to a POS byte buffer. Byte-oriented (not valid UTF-8): returns a
 // `DynamicArray<uint8>`, not a `string`.
-fn Result<DynamicArray<uint8>, Owned<Error>> serializeKbinPositionalBuffer(Serializable v) {
+fn Result<DynamicArray<uint8>, Owned<Error>> serializeKbinPositionalBuffer(const Serializable v) {
     KbinPositionalSerializer<StringWriter> w = KbinPositionalSerializer::<StringWriter>.make(sink: StringWriter.make());
     Serializer s = w;
     Result<Unit, Owned<Error>> r = v.serialize(w: ref s);
@@ -383,7 +383,7 @@ fn Result<Unit, Owned<Error>> mergeKbinPositionalStream<T: MergeDeserializable<T
 // one connection carries many messages (JSON-RPC, line-delimited JSON) with no copy through memory:
 // `match (serializeKbinPositionalStream(v: m, to: give sock)) { case Ok(value: s): { sock = give s; } case Err(error: e): { … } };` (KR-261).
 // To write several values with one serializer, build it, call `encodeValue`, and `intoInner` when done.
-fn Result<W, Unserialized<W>> serializeKbinPositionalStream<W: Writer>(Serializable v, W to) {
+fn Result<W, Unserialized<W>> serializeKbinPositionalStream<W: Writer>(const Serializable v, W to) {
     KbinPositionalSerializer<W> w = KbinPositionalSerializer::<W>.make(sink: give to);
     Result<Unit, Owned<Error>> r = w.encodeValue(v: v);
     W sink = give w.intoInner();

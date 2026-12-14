@@ -1,0 +1,15 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). A `const` contract parameter reads what a second parameter of the same call
+// may change or free, when both are handed one object (accepted to 0.9.1170). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn int32 mix(const Counter a, Counter b) { b.bump(); return a.get(); }
+fn uint8 main() {
+    Leaf l = Leaf.make();
+    return cast<uint8>(mix(a: l, b: l));   // ERROR: read through `a`, written through `b`
+}

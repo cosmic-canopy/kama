@@ -1,0 +1,22 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). A `const ref` loop variable handed to a contract parameter that is not `const`
+// was written (to 0.9.1170). Must fail.
+import { std::collections::DynamicArray };
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn int32 look(const ref DynamicArray<Leaf> xs) {
+    foreach (const ref Leaf e in xs) {
+        poke(d: e);                    // ERROR: `e` is a read-only place
+    }
+    return xs[0].get();
+}
+fn uint8 main() {
+    DynamicArray<Leaf> xs = DynamicArray.empty();
+    xs.add(item: Leaf.make());
+    return cast<uint8>(look(xs: ref xs));
+}

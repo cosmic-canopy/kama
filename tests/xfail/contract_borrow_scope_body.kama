@@ -1,0 +1,20 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). So a `scope`'s body may not hand a contract parameter what a child is reading:
+// it built, and wrote beside the readers (to 0.9.1170). Must fail.
+import { std::concurrent::Isolate };
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn void reader(const ref Leaf s) { int32 a = 0; for (int32 i = 0; i < 1000; i = i + 1) { a = a + s.get(); } }
+fn uint8 main() {
+    Leaf l = Leaf.make();
+    scope {
+        spawn reader(s: ref l);
+        poke(d: l);                    // ERROR: the child reads `l` until the brace
+    }
+    return cast<uint8>(l.get());
+}

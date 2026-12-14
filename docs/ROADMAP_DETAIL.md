@@ -1715,11 +1715,27 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
 ### A contract value is a borrow that no borrow rule sees (KR-534)
 
 **Briefed 2026-12-14 on `0.9.1158`, on the Linux box, and rebriefed the same day. All nine decisions were ruled as
-recommended that day (user), beside the ruling made on the Windows box's count: the rule holds for every contract.** The
-first brief recommended one rule, that a `const` place converts only into a `const` contract value. Asked whether that
-was the production-grade answer, it was probed, and it is not: it left a crash, a second race and four other forms
-open. This brief replaces it. Found while building the copy rule for handles (SPEC, *A copy out of a `const` place
-stays read-only*).
+recommended that day (user), beside the ruling made on the Windows box's count: the rule holds for every contract.**
+The first brief recommended one rule, that a `const` place converts only into a `const` contract value. Asked whether
+that was the production-grade answer, it was probed, and it is not: it left a crash, a second race and four other
+forms open. This brief replaces it. Found while building the copy rule for handles (SPEC, *A copy out of a `const`
+place stays read-only*).
+
+**Step 1 is built (`0.9.1171`): decisions 1 to 4 and 9.** The record is SPEC, *Contracts* (*A contract value is a
+borrow, and is judged as one*). What the build changed or found:
+- **The corpus's refusals were 5 lines, not 8.** A widened primitive is a copy and is not judged, which the
+  prototype did not know. The 5 are four parameters and locals that only read, and one contract whose `get` was
+  not a `const fn`.
+- **`std`'s migration was 14 edits:** the 12 counted, and `serializeKbinNumberedStream` and
+  `serializeKbinPositionalStream`, which no fixture instantiates.
+- **One more form, found by the build:** a local declared over a module constant borrows it where it lies, and a
+  member that is not `const`, called through the local, wrote read-only storage: the program ended on a SIGSEGV.
+  It is refused with the rest.
+- **A rebinding adds to what a contract local stands for.** Which binding is live at a later write is not followed,
+  so the local is judged against every place it has held.
+- **An operator's operand says `const`** (`Sum operator+(const Counter rhs)`), which the grammar did not take.
+
+**Steps 2 and 3 are next:** decision 5 (the signature), then decisions 6 to 8 (the bound method pointer).
 
 #### The problem
 
@@ -1979,10 +1995,6 @@ argument; `Atomic<T>` and `Locked<T>`, the sanctioned shared-mutable cells.
 **Beside this row.** A parallel body's capture is a `const` place while the body is emitted, since `0.9.1170` (SPEC,
 *Data parallelism*), so decision 1 covers a parallel body with nothing added. Through `0.9.1169` that body's gate
 read a write off the call's spelling, and a plain `ref` argument written without its optional marker built and raced.
-
-**Found while fixing a neighbour (`0.9.1169`).** An operator's parameter cannot be written `const`: `int32
-operator*(const Counter rhs)` is a parse error. Under decision 1 an operator that only reads its contract operand
-must say so to take a `const` place, so step 1 adds `const` to the operator declarator's parameter.
 
 <a id="s2-const-handle-kept"></a>
 

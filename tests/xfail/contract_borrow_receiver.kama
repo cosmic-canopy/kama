@@ -1,0 +1,15 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). A method that is not `const` borrows its receiver mutably, and a contract
+// parameter handed the same object was a second mutable borrow of it (accepted to 0.9.1170). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Acc implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+    public fn void merge(Counter other) { other.bump(); this.n = this.n + other.get(); }
+}
+fn uint8 main() {
+    Acc a = Acc.make();
+    a.merge(other: a);                 // ERROR: `a` is the receiver and the argument
+    return cast<uint8>(a.get());
+}

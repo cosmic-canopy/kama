@@ -70,7 +70,7 @@ type resource JsonSerializer<W: Writer> implements Serializer {
     // caller builds at a concrete site):
     //   JsonSerializer<StringWriter> w = JsonSerializer::<StringWriter>.make(sink: give mySink);
     //   Result<Unit, Owned<Error>> r = w.encodeValue(v: myValue);
-    public fn Result<Unit, Owned<Error>> encodeValue(Serializable v) {
+    public fn Result<Unit, Owned<Error>> encodeValue(const Serializable v) {
         Serializer s = this;   // borrow self behind the Serializer interface
         Result<Unit, Owned<Error>> r = v.serialize(w: ref s);
         match (give r) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
@@ -215,7 +215,7 @@ type resource JsonSerializer<W: Writer> implements Serializer {
 // (dynamic dispatch), so a concrete value auto-wraps at the call site (`json::serializeJsonBuffer(v: point)`); the
 // value's vtable travels in the fat pointer, sidestepping cross-module static-vtable visibility. A `value`
 // copies cheaply; pass `copy`/`give` for a `resource` you want to keep or move.
-fn Result<string, Owned<Error>> serializeJsonBuffer(Serializable v) {
+fn Result<string, Owned<Error>> serializeJsonBuffer(const Serializable v) {
     JsonSerializer<StringWriter> w = JsonSerializer::<StringWriter>.make(sink: StringWriter.make());
     Serializer s = w;              // borrow the writer behind the Serializer interface
     Result<Unit, Owned<Error>> r = v.serialize(w: ref s);
@@ -715,7 +715,7 @@ fn Result<Unit, Owned<Error>> mergeJsonStream<T: MergeDeserializable<T>>(Reader 
 // one connection carries many messages (JSON-RPC, line-delimited JSON) with no copy through memory:
 // `match (serializeJsonStream(v: m, to: give sock)) { case Ok(value: s): { sock = give s; } case Err(error: e): { … } };` (KR-261).
 // To write several values with one serializer, build it, call `encodeValue`, and `intoInner` when done.
-fn Result<W, Unserialized<W>> serializeJsonStream<W: Writer>(Serializable v, W to) {
+fn Result<W, Unserialized<W>> serializeJsonStream<W: Writer>(const Serializable v, W to) {
     JsonSerializer<W> w = JsonSerializer::<W>.make(sink: give to);
     Result<Unit, Owned<Error>> r = w.encodeValue(v: v);
     W sink = give w.intoInner();

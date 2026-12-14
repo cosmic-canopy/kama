@@ -1,0 +1,22 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). So it answers to the loop's freeze as a `ref` argument does: a contract
+// parameter grew the collection a `foreach` was iterating, the storage moved under the iterator, and the program
+// aborted (to 0.9.1170). Must fail.
+import { std::collections::DynamicArray };
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Bag implements Counter {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 7); }
+    public fn void bump() { for (int32 i = 0; i < 4096; i = i + 1) { this.items.add(item: i); } }
+    public const fn int32 get() { return cast<int32>(this.items.length()); }
+    public const fn const ref DynamicArray<int32> all() { return this.items; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn uint8 main() {
+    Bag b = Bag.make();
+    int32 s = 0;
+    foreach (const ref int32 x in b.all()) {
+        poke(d: b);                    // ERROR: `b` is frozen by the loop
+        s = s + x;
+    }
+    return cast<uint8>(s % 256);
+}

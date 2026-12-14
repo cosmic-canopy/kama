@@ -26,7 +26,7 @@ fn uint8 main() {
     Formattable f = seven();                           // a widened scalar: a copy, not a borrow
     string s = "${f}";
     if (s != "7") { return 3; }
-    Counts k = SEVEN;                                  // a module constant
+    const Counts k = SEVEN;                                // a module constant
     if (k.count() != 7) { return 4; }
     return 40;
 }

@@ -9,5 +9,5 @@ type value P implements Same<This> {
     public const fn bool same(ref P other) { other.x = 99; return this.x == other.x; }   // -> REJECT: contract says `const ref`
     public const fn int32 get() { return this.x; }
 }
-fn bool viaContract(const ref P a, const ref P b) { Same<P> s = a; return s.same(other: b); }
+fn bool viaContract(const ref P a, const ref P b) { const Same<P> s = a; return s.same(other: b); }
 fn uint8 main() { P a = P.make(x: 1); const P b = P.make(x: 2); bool r = viaContract(a: a, b: b); return cast<uint8>(b.get()); }

@@ -1,0 +1,17 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). A payload bound by a `match` over a `const` subject, handed to a contract
+// parameter that is not `const`, was written (to 0.9.1170). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn int32 look(const ref Optional<Leaf> o) {
+    match (o) {
+        case Some(value: v): { poke(d: v); return v.get(); }   // ERROR: `v` is read through a `const` place
+        case None: { return 0; }
+    };
+}
+fn uint8 main() { Optional<Leaf> o = Optional::Some(value: Leaf.make()); return cast<uint8>(look(o: ref o)); }

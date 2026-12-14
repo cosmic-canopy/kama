@@ -15,17 +15,17 @@ import {
 @generate(Serializable)
 type value P { @field int32 a; public ctor make(int32 a) { this.a = a; } }
 
-type contract Bump for value, resource { fn void bump(); fn int32 get(); }
+type contract Bump for value, resource { fn void bump(); const fn int32 get(); }
 type value Counter implements Bump {
     public int32 n;
     public ctor make(int32 n) { this.n = n; }
     public fn void bump() { this.n = this.n + 1; }
-    public fn int32 get() { return this.n; }
+    public const fn int32 get() { return this.n; }
 }
 type value Holder { public Counter c; public ctor make() { this.c = Counter.make(n: 20); } }
 
 fn void bumpIt(Bump b) { b.bump(); }
-fn int32 read(Bump b) { return b.get(); }
+fn int32 read(const Bump b) { return b.get(); }
 
 unsafe fn int32 written(UnsafePtr<P> q) {
     return match (serializeJsonBuffer(v: q[0])) {

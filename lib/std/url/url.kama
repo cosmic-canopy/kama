@@ -651,12 +651,12 @@ type resource Url implements Copyable<This>(bare: give), Equatable<This>, Compar
     public const fn bool equals(const ref Url other) { return this.text == other.text; }
 
     public const fn Ordering compareTo(const ref Url other) {
-        Comparable<string> c = this.text;
+        const Comparable<string> c = this.text;
         return c.compareTo(other: other.text);
     }
 
     public const fn uint64 hash() {
-        Hashable h = this.text;
+        const Hashable h = this.text;
         return h.hash();
     }
 

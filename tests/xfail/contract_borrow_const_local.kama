@@ -1,0 +1,16 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). A contract local that is not `const`, declared over a `const` local, wrote it
+// (to 0.9.1170). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn uint8 main() {
+    const Leaf l = Leaf.make();
+    Counter d = l;                     // ERROR: `d` borrows `l` for writing
+    d.bump();
+    return cast<uint8>(l.get());
+}

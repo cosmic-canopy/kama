@@ -1,0 +1,22 @@
+// A `scope`'s readers share a `const ref` place because nothing a reader can call writes it. A contract parameter
+// that is not `const` did (KR-534): four readers each passing the place to `poke` 2,000,000 times ended at
+// 4,622,610, then 4,082,778, then 3,105,909 of 8,000,000, in safe code (to 0.9.1170). Must fail.
+import { std::concurrent::Isolate };
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn void reader(const ref Leaf s) {
+    for (int32 i = 0; i < 2000000; i = i + 1) {
+        poke(d: s);                    // ERROR: a reader may not lend its place for writing
+    }
+}
+fn uint8 main() {
+    Leaf l = Leaf.make();
+    scope { spawn reader(s: ref l); spawn reader(s: ref l); spawn reader(s: ref l); spawn reader(s: ref l); }
+    return cast<uint8>(l.get() % 256);
+}

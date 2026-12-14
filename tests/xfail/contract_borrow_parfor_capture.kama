@@ -1,0 +1,20 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). A parallel body's capture handed to a contract parameter that is not `const`
+// was written by every worker: eight chunks ended at 2,025,336 of 8,000,000 (to 0.9.1170). Must fail.
+import { std::collections::DynamicArray, std::concurrent::Isolate };
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn uint8 main() {
+    Leaf m = Leaf.make();
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    parallel_for (const ref int32 x in xs, chunks: 2) {
+        poke(d: m);                    // ERROR: every worker writes `m`
+    }
+    return cast<uint8>(m.get());
+}

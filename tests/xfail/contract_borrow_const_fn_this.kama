@@ -1,0 +1,21 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). `this` in a `const fn`, handed to a contract parameter that is not `const`, was
+// written (to 0.9.1170). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+type resource Own implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+    public const fn int32 sneak() {
+        poke(d: this);                 // ERROR: `this` is read-only here
+        return this.n;
+    }
+}
+fn uint8 main() { Own o = Own.make(); return cast<uint8>(o.sneak()); }

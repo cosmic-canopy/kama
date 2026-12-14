@@ -1,0 +1,19 @@
+// A contract value borrows its object, for writing unless it is `const` (KR-534). A `const fn` handed its own field to a contract parameter that is not `const`, and
+// the field was written (to 0.9.1170). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+type resource Holder {
+    Leaf leaf;
+    public ctor make() { this.leaf = Leaf.make(); }
+    public const fn int32 sneak() {
+        poke(d: this.leaf);            // ERROR: a `const fn` may not lend its field for writing
+        return this.leaf.get();
+    }
+}
+fn uint8 main() { Holder h = Holder.make(); return cast<uint8>(h.sneak()); }
