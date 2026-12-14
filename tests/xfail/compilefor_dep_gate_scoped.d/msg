@@ -1,0 +1,1 @@
+`extra` is declared in a file of `gated` that its `file @compileFor(LIB_EXTRA);` gate keeps out of this build

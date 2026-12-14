@@ -1,0 +1,7 @@
+// A program imports a function its dependency declares in a file the dependency's own flag gates off, and does not
+// turn the flag on. The refusal names the gate whatever the package is called: up to 0.9.1149 a scoped package
+// (`@acme/gated`, imported by its local name `gated`) was said not to export `extra`, which it plainly does, while
+// the same library named `gated` was told which gate keeps the file out.
+import { gated::always, gated::extra };   // ERROR: `extra` is gated off by LIB_EXTRA
+
+fn uint8 main() { return cast<uint8>(always() + extra()); }

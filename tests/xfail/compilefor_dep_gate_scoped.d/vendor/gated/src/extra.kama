@@ -1,0 +1,6 @@
+file @compileFor(LIB_EXTRA);
+
+export { extra };
+
+// A feature a program opts into by turning on LIB_EXTRA.
+fn int32 extra() { return 42; }

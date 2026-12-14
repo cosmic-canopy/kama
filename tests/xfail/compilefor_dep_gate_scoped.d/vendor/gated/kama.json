@@ -1,0 +1,5 @@
+{
+  "name": "@acme/gated", "version": "1.0.0", "kind": "library",
+  "modules": { ".": { "visibility": "public" } },
+  "flags": { "LIB_EXTRA": { "default": false } }
+}

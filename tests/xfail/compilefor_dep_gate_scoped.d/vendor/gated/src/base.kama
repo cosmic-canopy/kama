@@ -1,0 +1,3 @@
+export { always };
+
+fn int32 always() { return 1; }

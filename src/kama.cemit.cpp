@@ -55758,7 +55758,12 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                         // 4. ITS FILE IS GATED OUT of this build (KR-341): the module declares and exports it, in a
                         //    file whose `file @compileFor(...)` keeps it out. Say which gate; and say it plainly for
                         //    std on bare metal, where the gate is an operating system the build does not have.
-                        const std::string gate = _gatedOutOfBuild ? _gatedOutOfBuild(shown, n) : std::string();
+                        //    The driver records it under the module's identity, so it is asked by that, as the reach check
+                        //    above asks: a scoped package's import spells its local name (`gated`, for `@kama/gated`),
+                        //    and asking by the spelling told a program the module "does not export" a name it gates.
+                        std::string named = throughRoots(_nsCtx.importRoots, path);
+                        for (size_t p; (p = named.find('.')) != std::string::npos; ) named.replace(p, 1, "::");
+                        const std::string gate = _gatedOutOfBuild ? _gatedOutOfBuild(named, n) : std::string();
                         bool bare = false;
                         for (const auto& f : _activeFlags) bare = bare || f == "OS_NONE";
                         // Starting a process (KR-281 decision 3) and watching a file (KR-330): a target that cannot is
