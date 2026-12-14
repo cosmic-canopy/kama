@@ -35,8 +35,10 @@ type view BitSetIter implements Iterator<isize> {
 // clear. `set`/`toggle` past the current capacity auto-grow (doubling the word count); `test`/`clear` on an
 // out-of-range bit are a no-op / `false` (never grow). `capacity()` reports the addressable bit range (word
 // count × 64, ≥ the highest set bit). A move-only value that owns its buffer, but Copyable via a deep word copy.
+// A set of indices, not a bit vector of a chosen length (KR-537): two sets are equal and hash alike when the same bits
+// are set, whatever their capacity (Java's `BitSet`, Rust's `bit-set`), so a BitSet keys a `Map`.
 type resource BitSet<A: Allocator = GlobalAllocator> implements Copyable<This>(bare: give), Iterable<isize>, Sendable when [A: Sendable],
-                                                          Formattable {
+                                                          Formattable, Equatable<This>, Hashable {
     UnsafePtr<uint64> words = null; isize wordCount = 0; uint32 mods = 0; A alloc;
 
     // The four-ctor matrix (M8c) — `withCapacity` is sized in BITS. `empty()` is the `default` zero-arg build.
@@ -163,7 +165,7 @@ type resource BitSet<A: Allocator = GlobalAllocator> implements Copyable<This>(b
     // In-place set union: this |= other. Grows to cover `other`'s words; `other`'s absent (higher) words are 0.
     // The operand shares this BitSet's allocator TYPE `A` (set algebra only READS `other`, so no allocation
     // crosses — it's purely a type-naming constraint; mixing a Global and an Arena BitSet isn't supported).
-    public unsafe fn void unionWith(ref BitSet<A> other) {
+    public unsafe fn void unionWith(const ref BitSet<A> other) {
         isize ow = other.rawWordCount();
         if (ow > 0) { this.ensureWords(wordIndex: ow - 1); }
         isize i = 0;
@@ -171,15 +173,51 @@ type resource BitSet<A: Allocator = GlobalAllocator> implements Copyable<This>(b
     }
 
     // In-place set intersection: this &= other. Own words past `other`'s range mask against 0 (get cleared).
-    public unsafe fn void intersectWith(ref BitSet<A> other) {
+    public unsafe fn void intersectWith(const ref BitSet<A> other) {
         isize i = 0;
         while (i < this.wordCount) { this.words[i] = this.words[i] & other.rawWord(i: i); i = i + 1; }
     }
 
     // In-place set difference: this &= ~other. Only own words that overlap `other` change.
-    public unsafe fn void differenceWith(ref BitSet<A> other) {
+    public unsafe fn void differenceWith(const ref BitSet<A> other) {
         isize i = 0;
         while (i < this.wordCount) { this.words[i] = this.words[i] & (~ other.rawWord(i: i)); i = i + 1; }
+    }
+
+    // True iff no bit is set in both (this ∩ other = ∅): an AND over the words the two share, with no allocation.
+    public unsafe const fn bool isDisjoint(const ref BitSet<A> other) {
+        isize n = other.rawWordCount();
+        if (this.wordCount < n) { n = this.wordCount; }
+        isize i = 0;
+        while (i < n) {
+            if ((this.words[i] & other.rawWord(i: i)) != 0ui64) { return false; }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    // The same bits set, whatever either capacity: a word past one set's range reads 0 (`rawWord`).
+    public unsafe const fn bool equals(const ref BitSet<A> other) {
+        isize n = other.rawWordCount();
+        if (this.wordCount > n) { n = this.wordCount; }
+        isize i = 0;
+        while (i < n) {
+            if (this.rawWord(i: i) != other.rawWord(i: i)) { return false; }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    // The words up to the last non-zero one (Java's range), so a trailing zero word, which `equals` ignores, changes
+    // nothing. They are combined by FNV-1a, as `@generate(Hashable)` combines fields, so a word's position counts:
+    // Java's `words[i] * (i + 1)` sum gives {1} and {64} the same hash. The Map's `Hasher` avalanches the result.
+    public unsafe const fn uint64 hash() {
+        isize n = this.wordCount;
+        while (n > 0 && this.words[n - 1] == 0ui64) { n = n - 1; }
+        uint64 h = 2166136261ui64;
+        isize i = 0;
+        while (i < n) { h = (h ^ this.words[i]) * 16777619ui64; i = i + 1; }
+        return h;
     }
 
     // True iff every set bit of this is also set in `other` (this ⊆ other).

@@ -740,62 +740,6 @@ KR-373's brief, read 2026-11-13: [SE-0329](https://github.com/swiftlang/swift-ev
 [QueryInterruptTimePrecise](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttimeprecise),
 and Linux's WireGuard `drivers/net/wireguard/timers.h`.
 
-<a id="s1-bitset-reach"></a>
-
-#### A `BitSet` that answers a shared bit, keys a map, and takes a `const` operand (KR-537)
-
-**Filed, briefed and ruled 2026-12-14 (user): D1–D3 as recommended. Claimed by the Windows box for the next session.**
-
-Who needs it: a program that keys a table by pairs of sets of any size and tests each new pair, as collision layers do
-(the layers a body is in, and those it meets; two bodies meet when each one's layers share a bit with the other's).
-Reproduced on `0.9.1161`, each from a program of a dozen lines:
-
-- **No shared-bit test.** `a.intersects(other: b)` is "`std::collections::BitSet` has no method `intersects`". The way
-  today is a copy of one set, `intersectWith`, then `isEmpty()`: an allocation per test, where a word-by-word AND answers.
-- **Neither `Equatable` nor `Hashable`.** `Map<BitSet, int32>` does "not satisfy bound `Hashable`" nor "`Equatable<K>`",
-  and `a.equals(other: c)` has no method, so a set keys nothing and two sets are compared by `isSubsetOf` both ways.
-- **A `const` operand is refused.** `fn void widen(ref BitSet into, const ref BitSet from) { into.unionWith(other:
-  from); }` is "cannot write to `const from`". `unionWith`, `intersectWith` and `differenceWith` call only `const`
-  members of `other` (`rawWordCount`, `rawWord`), their comment says "set algebra only READS `other`", and
-  `isSubsetOf` already takes `const ref`. They are std's only read-only operands taken by `ref` (every `copy` ctor
-  takes `ref`, which is that convention's, not this row's). No call site in the repo writes `other: ref`.
-
-**What others do with equality, read from source or official docs, 2026-12-14.** The rule follows what the type is:
-
-| Type | A length the caller chose? | Equality | Hash |
-|---|---|---|---|
-| Java `BitSet` | no (`size()` is storage) | the set bits: "The current sizes of the two bit sets are not compared." | "depends only on which bits are set" |
-| Rust `bit-set` 0.11 | no (a set over a `BitVec`) | `self.iter().eq(other)`, the members | each member's position |
-| Swift Collections `BitSet` | no | "equal if they contain the same elements" | its storage, which `_shrink` trims of trailing empty words |
-| Rust `bit-vec` 0.10 | yes (`nbits`) | `nbits`, then the words | `nbits`, then the words |
-| Rust `fixedbitset` | yes (`length`) | `length` and the words | `length` and the words |
-| Go `bits-and-blooms/bitset` | yes (`length`) | "False if they are of different sizes" | — |
-| boost `dynamic_bitset` | yes (`size()`) | `size()` and every bit | — |
-| C++ `std::bitset<N>` | N, in the type | the bits; another N does not compile | — |
-| .NET `BitArray` | yes (`Length`) | reference equality only | identity |
-
-A bit vector's length is a value its caller chose, so it is part of the value; a set of indices has only a storage size,
-and equality ignores it. The Rust pair shows it plainest: the same authors' `bit-vec` compares `nbits`, and their
-`bit-set`, built on a `bit-vec`, compares members. kama's `BitSet` is a set of indices: `capacity()` is "the addressable
-bit range … not the highest set bit", it iterates its members, and a test past the capacity is `false`.
-
-**Decisions, ruled as recommended:**
-
-- **D1. `public unsafe const fn bool isDisjoint(const ref BitSet<A> other)`**: true when no bit is shared, a
-  word-by-word AND over the shorter of the two, with no allocation. Rust's std (`HashSet`/`BTreeSet::is_disjoint`) and
-  its `bit-set` crate, Python's `isdisjoint` and Swift's `isDisjoint(with:)` name it so, and it joins the `is…`
-  predicates `isSubsetOf` and `isEmpty` already form. Java's `intersects` and C#'s `Overlaps` are the positive form.
-- **D2. `Equatable<This>` and `Hashable` over the set bits alone.** Capacity and trailing zero words are no part of
-  the value: a set made `withCapacity(bits: 1000)` holding {3} equals an `empty()` one holding {3} and hashes alike. The
-  hash covers the words up to the last non-zero one (Java's rule), so it costs what the set's highest bit costs. The
-  allocator type matches, as it does for the set operations.
-- **D3. `const ref` on the operand of `unionWith`, `intersectWith` and `differenceWith`.** A `ref` argument is also a
-  `const ref` one, so no caller changes.
-
-**Build:** `lib/std/collections/bit_set.kama` alone; one fixture over D1 (across a word boundary and between sets of
-unequal word counts), D2 (a `Map<BitSet, int32>` keyed by equal sets of different capacities, and `equals`), and D3
-(an operand through a `const ref`); SPEC's `BitSet` text; the row and this section deleted; a VERSION bump.
-
 <a id="s1-fs-root"></a>
 
 #### Opening a file under a root without a race (KR-311)

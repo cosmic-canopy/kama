@@ -865,6 +865,9 @@ only (exact `==`) — intentionally not hash-keyable. A third prelude contract,
 `type adapter` blocks — the bound for `PriorityQueue` and the sorted containers. A **user key** declares `implements Hashable, Equatable<This>`
 and provides the two methods. Bounds are **nominal**: the `implements` is required (a coincidental `equals`
 is not enough), the same rule as `foreach`.
+A `BitSet` keys a map too. It is a set of indices, not a bit vector of a chosen length, so two sets are equal and hash
+alike when the same bits are set, whatever their capacity, as Java's `BitSet` and Rust's `bit-set` compare members.
+`isDisjoint` asks whether two sets share a bit without building their intersection. <!-- test: bit_set_reach -->
 
 ```kama
 import { std::collections::Map, std::collections::Set };
@@ -6673,7 +6676,7 @@ that is legal there has to stay legal for whatever subclass sits behind the slot
 
 ### What the standard library marks
 
-The query surface: `length`/`isEmpty`/`capacity`/`count`, `contains`/`indexOf`/`test`/`isSubsetOf`,
+The query surface: `length`/`isEmpty`/`capacity`/`count`, `contains`/`indexOf`/`test`/`isSubsetOf`/`isDisjoint`,
 `get`/`peek`/`first`/`last`/`floor`/`ceil`, `iterator` (but not `iterMut`), all of `std::math`'s vectors,
 quaternions and matrices and of `Duration`/`Instant`/`Fixed`, and the protocols — `Hashable.hash`, `Equatable.equals`,
 `Comparable.compareTo`, `Error.message`, `Formattable.format`, `Serializable.serialize`, `Real`'s twenty-one

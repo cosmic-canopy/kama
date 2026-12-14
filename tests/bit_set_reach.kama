@@ -1,0 +1,62 @@
+// A BitSet is a set of indices (KR-537). `isDisjoint` answers a shared bit with no allocation, across a word
+// boundary and between sets of unequal word counts. `equals` and `hash` cover the set bits alone, never the capacity
+// or a trailing zero word, so a BitSet keys a `Map` and an equal set of another capacity finds its entry. The set
+// operations read their operand through a `const ref`.
+import { std::collections::BitSet, std::collections::Map };
+
+fn void widen(ref BitSet into, const ref BitSet from) { into.unionWith(other: from); }
+fn void narrow(ref BitSet into, const ref BitSet from) { into.intersectWith(other: from); }
+fn void without(ref BitSet into, const ref BitSet from) { into.differenceWith(other: from); }
+fn bool meets(const ref BitSet a, const ref BitSet b) { return !a.isDisjoint(other: b); }
+
+fn uint8 main() {
+    int32 r = 0;
+
+    // (a) isDisjoint: one word against two against four, both ways, and the empty set.
+    BitSet a = BitSet.empty(); a.set(index: 3); a.set(index: 70);         // two words
+    BitSet b = BitSet.empty(); b.set(index: 4);                           // one word
+    BitSet c = BitSet.empty(); c.set(index: 70); c.set(index: 200);       // four words; shares 70 with a
+    BitSet none = BitSet.empty();
+    if (a.isDisjoint(other: b) && b.isDisjoint(other: a)) { r = r + 5; }
+    if (!a.isDisjoint(other: c)) { r = r + 5; }                          // the shared bit is in word 1
+    if (!c.isDisjoint(other: a)) { r = r + 5; }
+    if (a.isDisjoint(other: none) && none.isDisjoint(other: a)) { r = r + 5; }
+    if (meets(a: a, b: c) && !meets(a: b, b: c)) { r = r + 5; }          // through a const ref
+
+    // (b) equals and hash: capacity and trailing zero words are no part of the value.
+    BitSet big = BitSet.withCapacity(bits: 1000); big.set(index: 3);
+    BitSet small = BitSet.empty(); small.set(index: 3);
+    if (big.equals(other: small) && small.equals(other: big)) { r = r + 5; }
+    if (big.hash() == small.hash()) { r = r + 5; }
+    BitSet grown = BitSet.empty(); grown.set(index: 3); grown.set(index: 500); grown.clear(index: 500);
+    if (grown.equals(other: small) && grown.hash() == small.hash()) { r = r + 5; }
+    BitSet roomy = BitSet.withCapacity(bits: 128);
+    if (none.equals(other: roomy) && none.hash() == roomy.hash()) { r = r + 5; }   // two empty sets
+    if (!a.equals(other: c) && !c.equals(other: a) && !small.equals(other: none)) { r = r + 5; }
+    BitSet one = BitSet.empty(); one.set(index: 1);
+    BitSet sixtyFour = BitSet.empty(); sixtyFour.set(index: 64);
+    if (one.hash() != sixtyFour.hash()) { r = r + 5; }                   // a word's position is part of its hash
+
+    // (c) a Map keyed by a BitSet: an equal set of another capacity finds the entry, and replaces it.
+    Map<BitSet, int32> m = Map.empty();
+    BitSet k1 = BitSet.withCapacity(bits: 512); k1.set(index: 3); k1.set(index: 70);
+    m.put(key: k1, value: 7);
+    BitSet probe = BitSet.empty(); probe.set(index: 70); probe.set(index: 3);
+    match (m.get(key: probe)) { case Some(value: v): { if (v == 7) { r = r + 5; } } case None: { } };
+    if (!m.contains(key: b)) { r = r + 5; }
+    BitSet k2 = copy probe;
+    m.put(key: k2, value: 9);
+    if (m.length() == 1) { r = r + 5; }
+    match (m.get(key: a)) { case Some(value: v): { if (v == 9) { r = r + 5; } } case None: { } };   // a is {3,70}
+
+    // (d) the set operations through a const ref operand.
+    BitSet u = BitSet.empty(); u.set(index: 1);
+    widen(into: u, from: c);                                              // {1,70,200}
+    if (u.count() == 3 && u.test(index: 200)) { r = r + 5; }
+    narrow(into: u, from: a);                                             // {70}
+    if (u.count() == 1 && u.test(index: 70)) { r = r + 5; }
+    widen(into: u, from: b); without(into: u, from: c);                   // {4,70} less {70,200}
+    if (u.count() == 1 && u.test(index: 4)) { r = r + 5; }
+
+    return cast<uint8>(r);   // 18 asserts * 5 = 90
+}
