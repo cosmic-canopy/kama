@@ -4641,7 +4641,9 @@ through a field one, a module `static` one, or one a call or a method returns (`
 bounded `T`'s method on a `T` element (`samples[0].abs()` under `T: Real<T>`) the same. Nor is a **member** of the <!-- test: raw_elem_pointee -->
 element (`p[0].x`, `p[0].inner.x`), and one the pointee does not have is refused, a call's pointer too: <!-- xfail: raw_ptr_call_element_unknown_field -->
 it names the pointee's field, spelled the way the pointee's type spells it — a `type extern value`'s fields
-are the header's — and private to that type as it is anywhere else. What stays <!-- xfail: raw_elem_private_field -->
+are the header's — and private to that type as it is anywhere else. <!-- xfail: raw_elem_private_field -->
+Nor is a value bound to a **contract**: it borrows the element in place, as a method call does, so <!-- test: unsafeptr_contract_arg -->
+`serializeJsonBuffer(v: p[0])` and `bump(b: p[0].inner)` hand over the pointee's own object. What stays
 refused is a **`drop`** of the element: it takes the POINTER, not the element — `drop(ptr: p)` destroys `*p` and <!-- test: drop_raw_pointee -->
 `drop(ptr: addr(of: p[i]))` destroys one element — so the thing being destroyed is named rather than
 inferred from an untyped slot. To take the value out or

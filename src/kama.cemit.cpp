@@ -11006,7 +11006,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     line(n->line); indent(depth);
                     *_out << ty << " " << kName(nm);
                     if (d->initializer) {
-                        std::string c = exprClass(d->initializer);
+                        std::string c = receiverClass(d->initializer);   // a raw element too: borrowed in place (KR-527)
                         // Conformance, ahead of the cascade. The `else` at the bottom used to be the only
                         // thing standing here, and it fires only when `exprClass` answers NOTHING — so it
                         // caught a plain enum and let every non-conforming CLASS through to the
@@ -30949,10 +30949,13 @@ std::vector<CEmitter::ImplEmit> CEmitter::implEmitsOf(SharedCompilationUnit u)
 // primitive widened over block-scoped storage, or an existing contract value passed through. `val` is `e`
 // already emitted, and `hoisted` says it is already a temp, so an rvalue needs no second one. `what` names the
 // position in a diagnostic (a contract parameter, a typed hole of a tagged string).
+// The value is typed as a RECEIVER is: a borrow takes its object in place, as a method call does, so an element
+// reached through a raw pointer (`q[0]`, `hp[0].c`) is its pointee. Typed by `exprClass` alone, it fell to the last
+// arm and the struct itself was handed to the contract parameter, for clang to refuse (KR-527).
 std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpression e, std::string val, bool hoisted,
                                        const std::string& what, int line)
 {
-    std::string c = exprClass(e);
+    std::string c = receiverClass(e);
     if (c.empty() && _classes.count(constantTempCType(e))) c = constantTempCType(e);   // `Level::Low` into a contract
     // by value: wrap a concrete object as an interface fat pointer (the borrow);
     // pass an existing interface value straight through.
@@ -33570,7 +33573,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             unsupported("`give`/`copy` transfer ownership by value — they don't apply to a `ref`/`out` "
                         "or contract borrow", srcLine);
         if (isInterface(p.className)) {
-            std::string c = exprClass(argExpr);
+            std::string c = receiverClass(argExpr);   // a raw element is its pointee (KR-527)
             if (c.empty() && _classes.count(constantTempCType(argExpr))) c = constantTempCType(argExpr);   // `Level::Low` into a contract
             if (p.byRef) {
                 // `ref`/`out` interface: the callee may reseat the caller's handle, so the

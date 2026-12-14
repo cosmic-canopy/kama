@@ -1,0 +1,51 @@
+// An element read through a raw pointer, passed where a contract value is wanted, is borrowed in place as its
+// pointee: `serializeJsonBuffer(v: q[0])` over an `UnsafePtr<P>`, a user contract whose method writes (the write
+// lands in the pointee, so it is no copy), and a field of such an element (`hp[0].c`). The same holds through an
+// `UnsafeConstPtr`.
+//
+// Through 0.9.1152 the contract argument was typed by `exprClass`, which leaves a raw element untyped, so the struct
+// itself was handed to the contract parameter: `kama check` passed, and clang refused "passing 'P' to parameter of
+// incompatible type 'kama__Serializable'".
+//
+// Exit 42.
+import {
+    std::serialization::text::json::serializeJsonBuffer,
+};
+
+@generate(Serializable)
+type value P { @field int32 a; public ctor make(int32 a) { this.a = a; } }
+
+type contract Bump for value, resource { fn void bump(); fn int32 get(); }
+type value Counter implements Bump {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public fn int32 get() { return this.n; }
+}
+type value Holder { public Counter c; public ctor make() { this.c = Counter.make(n: 20); } }
+
+fn void bumpIt(Bump b) { b.bump(); }
+fn int32 read(Bump b) { return b.get(); }
+
+unsafe fn int32 written(UnsafePtr<P> q) {
+    return match (serializeJsonBuffer(v: q[0])) {
+        case Ok(value: s): cast<int32>(s.length());
+        case Err(error: e): 100;
+    };
+}
+
+unsafe fn int32 run() {
+    P p = P.make(a: 7);
+    int32 total = written(q: addr(of: p));             // `{"a":7}` is 7 bytes
+    Counter c = Counter.make(n: 1);
+    UnsafePtr<Counter> q = addr(of: c);
+    bumpIt(b: q[0]);                                   // in place: c.n is 2
+    bumpIt(b: q[0]);                                   // 3
+    Holder h = Holder.make();
+    UnsafePtr<Holder> hp = addr(of: h);
+    bumpIt(b: hp[0].c);                                // a field of a raw element: h.c.n is 21
+    UnsafeConstPtr<Counter> cq = addr(of: c);
+    return total + c.n + h.c.n + read(b: cq[0]) + 8;   // 7 + 3 + 21 + 3 + 8
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

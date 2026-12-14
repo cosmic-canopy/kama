@@ -1332,7 +1332,7 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
      What held, by its list: containers under every failed allocation, language owners, exit paths, partial moves,
      owners in conditions, copies, binary and graph serde, owning iterators, destructors that panic, locks, and the
      static-write gate over every other route it tried. Filed, not region defects (each is wrong with no region):
-     KR-525, KR-526, KR-527.
+     KR-525, KR-526, and a raw element bound to a contract (fixed `0.9.1153`).
    - The gate on that build found one more, and two defects of 0.9.1138's own: the call graph, which is read off the
      emitted C, took a body's reference to its frame's drop for a call, in every body of a region program, so once a
      constructor's frame held its complete `this`, a window calling `Fiber`'s constructor outside any region was refused
@@ -2024,21 +2024,25 @@ the boundary frees the block without the destructor. M, for the box's mark (`kam
 
 **Size:** M.
 
-<a id="s2-unsafeptr-contract-arg"></a>
+<a id="s2-ref-contract-element-advice"></a>
 
-### A value read through an `UnsafePtr` is not converted to a contract value (KR-527)
+### An element passed to a `ref` contract parameter is told to bind a contract local, which is refused (KR-533)
 
-Found 2026-12-13 by KR-502's third review. Measured on `0.9.1149`:
+Found 2026-12-14 while fixing a raw element bound to a contract (`0.9.1153`). Measured on `0.9.1152` (a list's element) and `0.9.1153` (a raw element too):
 
 ```kama
-@generate(Serializable) type value P { @field int32 a; … }
-unsafe fn int32 wr(UnsafePtr<P> q) { return match (serializeJsonBuffer(v: q[0])) { … }; }
-// clang: passing 'P' to parameter of incompatible type 'kama__Serializable'
+fn void reseat(ref Bump b) { b.bump(); }
+reseat(b: ref xs[0]);   // "bind it to a `Bump` first (`Bump s = xs[0]; … ref s`)"
+Bump s = xs[0];         // "`s` would borrow `xs[0]`, whose storage can move or be freed while `s` lives …"
 ```
 
-The same call over a local `P` boxes it into the contract value; an element read through a raw pointer reaches the
-argument without that conversion. Look where an argument bound to a contract parameter is converted, and what type it
-reads from `q[0]` (`rawPtrIndexPointee`). Two tools disagree, so a defect.
+A `ref` contract parameter reseats the caller's contract variable, so the argument must be one, and the refusal's
+advice (`emitReorderedCall`, the `isClass(c)` arm of a `ref` contract parameter) builds it from the argument as written.
+For a name that is right. For an element, or anything rooted in one, the advised local is refused by the window rule
+(`checkContractObject`, `contractObjectDepth` answering `kViewUnbounded`). The advice should follow the same depth test:
+where the root has a view, a local inside its window (`borrow xs.view() as v { Bump s = v[0]; … ref s }`); where it has
+none (a raw pointer's element), the by-value contract parameter, which borrows the object for the call. Two diagnostics
+that contradict each other, so a defect.
 
 **Size:** S.
 

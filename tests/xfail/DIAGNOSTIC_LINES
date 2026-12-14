@@ -1943,6 +1943,7 @@ unsafe_ptr_local_outside	unsafe_ptr_local_outside.kama:7:25 unsafe_ptr_local_out
 unsafe_ptr_match_binding	unsafe_ptr_match_binding.kama:13:4 unsafe_ptr_match_binding.kama:13:63 unsafe_ptr_match_binding.kama:13:76
 unsafe_ptr_signature_param	unsafe_ptr_signature_param.kama:4:9
 unsafe_ptr_signature_return	unsafe_ptr_signature_return.kama:6:13 unsafe_ptr_signature_return.kama:6:36
+unsafeptr_contract_ref_arg	unsafeptr_contract_ref_arg.kama:9:4
 upcast_bad	upcast_bad.kama:8:4
 use_after_give_shared	use_after_give_shared.kama:8:23
 use_after_move	use_after_move.kama:8:23
