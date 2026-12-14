@@ -10139,6 +10139,30 @@ first step. Candidates are the window's activation, the page's `document.hasFocu
 each over the first second, with a click made every 100 ms. Then check whether Puppeteer or Playwright wait on anything
 after `Target.createTarget` before they make input. Visible Firefox on the Mac has not been checked for the same loss.
 
+<a id="s10-snap-firefox-profile"></a>
+
+### `kama run` cannot start a snap Firefox: the profile is under `/tmp` (KR-535)
+
+**Found 2026-12-14** on the Linux box (x86-64, Ubuntu), running `./dev matrix` on `0.9.1157`. Its Firefox is the snap Ubuntu
+installs by default (160.0-1, revision 9181), and no Chromium is installed, so it is the browser kama picks.
+
+- **What fails.** Three runs end with status 129. Each prints *"*** You are running in headless mode"* and then
+  *"Could not find profile folder."*:
+  - the wasm leg's `net_rtc_loopback` and `net_rtc_signaling`;
+  - `tools/check-wasm-run.sh`'s `return 7`.
+
+  Each fails alone too, so it is not a race between browsers. `net_rtc_smoke` passed in the same leg.
+- **Why.** `src/webrun/runner.mjs` keeps the profile at `<run dir>/profile`, and the driver makes the run's directory
+  under `$TMPDIR` or `/tmp`. A snap has a private `/tmp`, so the snap cannot see a directory made in the host's.
+- **Measured by hand.** `firefox -profile <dir> -no-remote -headless --screenshot x.png about:blank` fails with
+  *"Could not find profile folder."* for a dir made by `mktemp -d /tmp/…`, and writes the screenshot for one under
+  `~/snap/firefox/common/`.
+- **Prior art, not run here.** geckodriver has a `--profile-root` option for the Firefox snap, so the profile can sit
+  where the snap can read it.
+- **For the fix.** When the Firefox kama picks is a snap, keep the run's directory where the snap can read it. A snap
+  reads its own `~/snap/<name>/common`, and does not read a hidden directory in `$HOME`, so `~/.cache` will not do.
+  Then the failing three run here, and on every Ubuntu desktop.
+
 <a id="s10-firefox-inflight-blur"></a>
 
 ### A Firefox request in flight at the macOS blur loses the focus (KR-513)

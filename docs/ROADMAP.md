@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-535**
+**Next id: KR-536**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -53,6 +53,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-528 | *Claimed: Mac, 2026-12-13; ruled the same day: pack none, `std::asset` answers `Unsupported`.* **A build whose `ENVIRONMENT` is `worklet` alone packs the program's files, which a worklet cannot fetch, and its release build never starts** — a program with `assets`, or a dependency with `preloadFiles`, built for a target whose `emSettings` say `"ENVIRONMENT": "worklet"`, gets `<name>.data` and emscripten's loader; in an AudioWorklet the fetch fails, release waits forever with one run dependency, and debug starts with none of the files (`0.9.1150`, emsdk 7.0.4) | M | [§10](ROADMAP_DETAIL.md#s10-worklet-files) |
 | KR-533 | *Claimed: Windows box, 2026-12-14, for the next session.* **An element passed to a `ref` contract parameter is told to bind a contract local, which kama then refuses** — `reseat(b: ref xs[0])` against `ref Bump b` says "bind it to a `Bump` first (`Bump s = xs[0]; … ref s`)", and `Bump s = xs[0];` is refused because a list's element can move while `s` lives (`0.9.1152`); an element through a raw pointer, `ref q[0]`, gets the same advice since `0.9.1153` | S | [§2](ROADMAP_DETAIL.md#s2-ref-contract-element-advice) |
 | KR-534 | **`const` is not deep through a contract borrow** — a contract value borrows the caller's object, and a `const` place converts into a writable one: a `const fn` passes its own field to `fn poke(Counter d)`, which writes it, and a `const Counter c` copied into a plain `Counter d` writes through `d` (both build, `0.9.1156`). `const Counter c; c.bump()` is refused, so the read-only form exists. Found while building the copy rule for handles, which leaves borrows alone. Wants a brief: the `ref` rule for a contract value, `const` compared on a contract-typed parameter across implementations, its count, and whether a `BindableFunctionPtr` is the same hole | M? | [§2](ROADMAP_DETAIL.md#s2-const-contract-borrow) |
+| KR-535 | **`kama run` cannot start a snap Firefox, the default on Ubuntu: the profile is under `/tmp`, which a snap does not see** — the runner keeps the browser's profile in the run's directory under `$TMPDIR` or `/tmp` (`src/webrun/runner.mjs`), and a snap has a private `/tmp`, so Firefox 160 (snap) exits at once with *"Could not find profile folder"*. On `0.9.1157` the wasm leg's `net_rtc_loopback` and `net_rtc_signaling` end with status 129, and `check-wasm-run`'s `return 7` too. Run by hand, `firefox -profile <dir> -headless` fails with that message for a dir under `/tmp`, and runs for one under `~/snap/firefox/common` | S? | [§10](ROADMAP_DETAIL.md#s10-snap-firefox-profile) |
 
 ## NOW — the next features, in build order
 
