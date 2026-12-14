@@ -1504,33 +1504,193 @@ language-completeness residual is **closed**; what remains here is genuinely lat
 
 ### A method cannot reach the `Shared` that holds its object (KR-395)
 
-**Filed 2026-11-15 from a downstream report; reproduced on `0.9.959`.** A scene graph holds its nodes through
-`Shared`, with a `Weak` link from each child to its parent. Three.js spells adding a child `scene.add(cube)`, a method
-of the parent. Inside that method `this` is the object and never the `Shared` holding it, and nothing reaches the
-holder: `public fn void add(Shared<Node> child) { Weak<Node> me = this.downgrade(); … }` is refused, "`Node` has no
-method `downgrade`".
+**Briefed 2026-12-13 on `0.9.1152`. Eight decisions await rulings.**
+
+#### The problem
+
+- **A method cannot name the handle that holds its object.** Inside a method `this` is the object, never the `Shared`
+  holding it, and nothing reaches the holder.
+- **Where it was met.** A scene graph holds its nodes through `Shared`, with a `Weak` link from each child to its
+  parent. Three.js spells adding a child `scene.add(cube)`, a method of the parent, and that method must give the child
+  a `Weak` to the parent. `public fn void add(Shared<Node> child) { Weak<Node> me = this.downgrade(); … }` is refused:
+  "`Node` has no method `downgrade`". Filed 2026-11-15 from a downstream report; reproduced on `0.9.959` and again on
+  `0.9.1152`.
 - **The workaround** gives each node a small `Shared` part, made in its constructor, holding its children and world
   matrix, and a child's parent link is a `Weak` to that part. It costs an allocation and an indirection per node.
-- **What it cannot do:** `parent()` cannot hand back the parent node itself, since the part does not know which
-  `Shared` holds its owner.
+- **What the workaround cannot do:** `parent()` cannot hand back the parent node itself, since the part does not know
+  which `Shared` holds its owner.
 
-**What others do:**
-- **C++**, `std::enable_shared_from_this<T>`, opt-in by deriving from it. `shared_from_this()` and `weak_from_this()`
-  read a weak pointer that `make_shared` fills in. Off a `shared_ptr`, since C++17, `shared_from_this()` throws
-  `bad_weak_ptr` and `weak_from_this()` is empty.
-- **Rust**, `Rc::new_cyclic(|me: &Weak<T>| …)`: the value is built already holding a `Weak` to its own box, and there
-  is no way back from `&self`.
+#### What others do
+
+C++ and Rust were run on this box (x86-64 Linux, 2026-12-13). Swift was not.
+- **C++**, `std::enable_shared_from_this<T>`, opt-in by deriving from it: a hidden `weak_ptr` in the object, which
+  `make_shared` fills in. Measured with clang 18, `-std=c++17`: a `Node { int id; }` deriving from it is 24 bytes,
+  not 4. Off a `shared_ptr`, `weak_from_this()` is empty and `shared_from_this()` throws `bad_weak_ptr`.
+- **Rust** has two answers.
+  - `Rc::new_cyclic(|me: &Weak<T>| …)` hands the value a `Weak` to its own box while it is built. It works only at
+    construction.
+  - For `add`, a method whose receiver is the handle: `fn add(self: &Rc<Self>, child: Rc<Node>)`, stable since 1.33.
+    Measured on 1.97.1: it borrows the caller's `Rc` (the strong count stays 1 across the call), `Rc::downgrade(self)`
+    makes the child's parent link, and calling it on a plain `Node` is refused (E0599). This section used to say Rust
+    has "no way back from `&self`". That is true and beside the point: Rust's method asks for the handle instead.
 - **Swift**: a class value is its reference, so `self` is the handle, and a back link is `weak var parent`.
 - **Java, C#, Go**: garbage-collected, so `this` is the reference.
 
-**For the brief** (verdict: scheduled, design first), three shapes to weigh. The brief first measures how kama's
-`Shared` lays out its object and control block, which decides what a method can recover.
-1. **C++'s shape.** An opt-in contract, which `new` into a `Shared` fills, and a `this.weakSelf()` answering
-   `Optional<Weak<This>>`: `None` for an object not held by one, rather than C++'s throw.
-2. **Rust's shape.** A cyclic constructor that hands the value a `Weak<This>` to itself while it is built. It needs no
-   hidden field, but works only at construction, and the scene graph's `add` is not one.
-3. **Recovery from the allocation.** Possible if the object sits in its `Shared`'s block, but it needs a mark for an
-   object that does not, or it reads a control block that is not there.
+#### Measured on `0.9.1152`
+
+- **Where the counts are.** A `Shared`'s counts head its object's own block, immediately before the object, whatever
+  `T`'s alignment and whatever the allocator: `kama_ctrl_of(obj)` is `obj - sizeof(Ctrl)`.
+  - A box over a contract is laid out the same way (read in the emitted C: `kama_ctrl = kama_ctrl_of(kama_obj)`).
+  - So is a derived object held as its base, since the base sits at offset 0: a `Shared<Mesh>` copied into a
+    `Shared<Obj>` answered the same through both.
+- **The counts are set late.** `new T.make()` into a `Shared` draws the block, runs the constructor in place, and only
+  then does `adopt` set the counts. Inside a constructor they are not set yet.
+- **What a method receives.** A method called through a handle gets the object's address and nothing else
+  (`Node__add(Node* self, …)`), and the handle stays with the caller. So when `this` came through a `Shared`, its
+  counts are one fixed step back, but nothing tells the method whether it did.
+- **The allocator is not in the block.** Each handle carries its allocator's value (`A alloc`), and the block does not.
+  - For `GlobalAllocator` the value carries nothing.
+  - For a `BumpAllocator` it is the arena's handle, which no object address leads back to.
+  - A `Shared` or `Weak` over an allocator other than the global one appears in 19 files, all of them `tests/`
+    fixtures of the arena feature itself.
+- **kama has no borrowed handle, on purpose.** A `ref Shared<T>` parameter is refused ("borrow the object with
+  `ref Node`, or transfer ownership by value"). A handle's place can move while its object stays put, as an element
+  of a growing array does, so the object's address is the stable one.
+- **A method cannot free its own object.** A child's method upgraded its parent link and had the parent remove the
+  child's only handle, then read its own field. It trapped before the removal: "a `Shared` value is accessed while a
+  mutation of it is in progress … the mutation may free what the access points into". SPEC's run-time access rule
+  (*Two handles to one value cannot pull its storage out from under each other*) already keeps a receiver's object in
+  place for the length of a call.
+- **`shared` is already a name in std.** The tar reader uses it for a field and two parameters.
+- **kama has contextual words already.** `fiber` and `job` are words only directly after `spawn`, decided in the lexer.
+
+#### The solution: a `shared fn`
+
+**A `shared fn` is a method whose receiver is the `Shared` holding its object.** It is Rust's `self: &Rc<Self>` in
+kama's `const fn` / `give fn` family.
+
+```kama fragment
+type resource Node {
+    DynamicArray<Shared<Node>> kids;
+    Optional<Weak<Node>> up;
+    public ctor make() { this.kids = DynamicArray.empty(); this.up = Optional::None; }
+    public shared fn void add(Shared<Node> child) {
+        child.up = Optional::Some(value: this.downgrade());    // `this` is the parent's `Shared`
+        this.kids.add(item: give child);
+    }
+}
+Shared<Node> scene = new Node.make();
+scene.add(child: new Node.make());
+```
+
+How it works:
+- **The call site is the proof.** Only a call on a `Shared` reaches a `shared fn`, so inside it the handle exists. The
+  compiler checks that where the call is written. Nothing is checked when the program runs.
+- **The method still receives the object's address**, as every method does, and never the address of the caller's
+  handle, which can move. Inside, `this` used as a handle is rebuilt from the layout: `{self, kama_ctrl_of(self),
+  allocator}`. It is borrowed and never dropped.
+- **The allocator comes with the call when it carries a value.** Over `GlobalAllocator` the C is the ordinary method's,
+  argument for argument. Over a stateful allocator, its value is one more argument.
+- **The object stays in place for the call** by the access rule measured above, exactly as it does for an ordinary
+  method.
+
+**Pros:**
+- **Nothing is added to the object.** No hidden field and no extra count.
+- **Nothing is added to the call** over the global allocator, and one small argument over a stateful one.
+- **No `None` and no throw.** A missing handle is a compile error at the call, not a failure when the program runs.
+- **It covers every case:** every allocator, and static, virtual and contract dispatch alike.
+- **It is local and explicit.** The marker sits on the declaration, as `const fn` and `give fn` do, and
+  `grep -rn 'shared fn'` lists every such method.
+- **The type stays an ordinary type.** It can still be a local, a field, an element or an `Owned`. Only its marked
+  methods ask for a handle.
+- **No new safety rule.** The rules that protect every method's receiver protect this one.
+
+**Cons:**
+- **The marker spreads up the call chain.** A method that calls a `shared fn` on `this` must be one itself, since an
+  ordinary method's `this` is the object alone. Rust pays the same. It spreads only along methods that need the handle.
+- **A borrowed object cannot call one.** Code holding a `ref Node` has no handle, so it must be handed the `Shared`
+  instead.
+- **Not in a constructor or a destructor.** No handle exists there, so a node is wired in a second step: `new`, then a
+  `shared fn`, usually inside one factory function.
+- **One more word in the language**, and a third receiver marker to learn.
+- **It leans on the one-block layout** (the counts immediately before the object). SPEC states that layout, and
+  `adopt` already depends on it.
+
+#### The alternatives
+
+- **C++'s hidden `Weak`** (an opt-in contract; `new` fills the field; `this.weakSelf()` answers an `Optional`).
+  - Pro: any method can call it, so no marker spreads.
+  - Con: every object grows. C++ adds 20 bytes to a 4-byte node, and a kama `Weak` is three words.
+  - Con: a missing handle is found when the program runs, as a `None` every caller must handle.
+  - Con: the field is hidden, and `new` must fill it behind the constructor's back.
+- **Rust's cyclic constructor** (the value is handed a `Weak` to itself while it is built).
+  - Pro: no new method marker.
+  - Con: it works only during construction, and `add` is not a constructor. It does not solve the problem filed.
+- **A type that only ever lives in a `Shared`**, as a Swift class does (every method's `this` is then the handle).
+  - Pro: no marker spreads, and no `None`.
+  - Con: the type can never be a local, a field, an element or an `Owned`.
+  - Con: that is a new rule at every position a type can appear, generic arguments included, for what one method
+    marker does.
+
+#### Decisions, awaiting rulings
+
+1. **The shape: a `shared fn`** (recommended), over the three alternatives above.
+2. **The spelling.**
+   - `shared fn`, and `shared const fn` for a method that changes nothing through `this`.
+   - The word sits in the slot directly before `fn` where `const` and `give` go, after the other modifiers:
+     `public shared fn`, `protected virtual shared fn`.
+   - It is a contextual word, by the lexer rule that makes `fiber` a word only after `spawn`. The tar reader's
+     `shared` field and parameters keep their names.
+3. **What `this` is inside: the caller's handle, typed `Shared<This>`.**
+   - Members reach the object as in any method (`this.kids`), with the handle's own members first
+     (`this.downgrade()`).
+   - `copy this` retains, and `give this` is refused as it is in every method (SPEC, *`this` is a named value*).
+   - It is never dropped, and it cannot be reassigned.
+   - The counts are the type's own kind: atomic for an `immutable` type, plain otherwise.
+4. **Where it may be called.**
+   - **On any place holding a `Shared<T>`:** a local, a parameter, a field, an element, or a fresh `new`. The call
+     changes no count.
+   - **Through a `Shared<Derived>`, to a base's `shared fn`.** The upcast is free.
+   - **On `this` in another `shared fn`.**
+   - **Refused, naming the reason, everywhere else:**
+     - on a `ref T`;
+     - on a `T` that is a local, a field or an element;
+     - on an `Owned<T>`;
+     - on `this` in an ordinary method, a constructor or a destructor;
+     - on a `Weak`, which takes `tryUpgrade()` first.
+5. **Every allocator, spelled on the marker.**
+   - `this` is `Shared<This, A>`, and `A` is `GlobalAllocator` unless the marker names another:
+     `public shared(allocator: BumpAllocator) fn …`.
+   - `A` may be a type parameter in scope, so a `Node<A>` writes `shared(allocator: A) fn`.
+   - The receiver must be a `Shared` over that allocator. Any other is refused, naming both.
+   - It follows the rule a box already has: the allocator is spelled on the type, never inferred (SPEC,
+     *Allocator-aware `new`*).
+   - Not recommended: the global allocator only (an arena-held graph would have no method form), or a method
+     silently generic over its allocator (the body's types would hang on something no declaration names).
+6. **Where it may be declared.**
+   - **On a method of any type a `Shared` can hold.** A `view` is stack-only, so not on one.
+   - **In a hierarchy too:** `virtual`, `abstract` and `override` all apply, and an override matches the marker
+     exactly, allocator included.
+   - **Refused:**
+     - on a `static fn`, which has no receiver;
+     - as `give shared fn`, since nothing takes an object out of its `Shared`.
+7. **Contracts.**
+   - A contract member may be a `shared fn`, and a conformance matches the marker exactly, as it does for `give fn`.
+   - It is called through a `Shared<Contract>`, never through a contract value: that is a borrow, with no handle
+     behind it.
+8. **Two non-goals, each answered by decision 1.**
+   - **Rust's cyclic constructor.** A node is built, then wired by a `shared fn`, inside one factory function.
+   - **C++'s `weakSelf()` on any receiver.** A node never stores a `Weak` to itself: any `shared fn` makes one when it
+     needs it.
+
+**The build, once ruled,** in three steps, each with its fixtures and one `tests/xfail/` per refusal:
+1. The marker, the call rule, `this` as a handle, and the C, for concrete types and hierarchies over the global
+   allocator.
+2. The allocator on the marker.
+3. Contract members.
+
+SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap files.
+
 
 <a id="s2-reach-properties"></a>
 
