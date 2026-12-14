@@ -1,0 +1,1 @@
+`processCpuTime` needs the operating system's account of CPU time, and a wasm build keeps none: its host answers a constant or the wall clock. `std::process` declares it in a file gated `file @compileFor(CPU_TIME);`

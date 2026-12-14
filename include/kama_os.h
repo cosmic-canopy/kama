@@ -1991,18 +1991,36 @@ static inline int32_t kama_group_signal(ptrdiff_t job, int32_t pgid, int32_t sig
 }
 #endif
 static inline void kama_job_close(ptrdiff_t job) { if (job) CloseHandle((HANDLE)job); }
+// A FILETIME duration (100 ns units) in nanoseconds.
+static inline int64_t kama__filetime_ns(FILETIME t) {
+    return (int64_t)(((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime) * 100ll;
+}
 // Wait on the process HANDLE. flags&1 (kama_WNOHANG) -> poll (timeout 0). Returns >0 (reaped; exit code in
-// *outStatus + the HANDLE closed), 0 (WNOHANG: still running, HANDLE kept), -1 (error).
-static inline int32_t kama_proc_wait(ptrdiff_t handle, int32_t* outStatus, int32_t flags) {
+// *outStatus, the child's CPU time in *outUser/*outSys when they are not NULL, and the HANDLE closed), 0 (WNOHANG:
+// still running, HANDLE kept), -1 (error). The times are read before the close, the last moment the handle holds them.
+static inline int32_t kama_proc_wait(ptrdiff_t handle, int32_t* outStatus, int32_t flags, int64_t* outUser, int64_t* outSys) {
     HANDLE h = (HANDLE)handle;
     DWORD r = WaitForSingleObject(h, (flags & 1) ? 0 : INFINITE);
     if (r == WAIT_TIMEOUT) return 0;                       // still running
     if (r != WAIT_OBJECT_0) { kama__os_fail(r == WAIT_FAILED ? GetLastError() : 0, EINVAL); return -1; }
     DWORD code = 0;
     if (!GetExitCodeProcess(h, &code)) { kama__os_fail(GetLastError(), EINVAL); return -1; }
+    FILETIME made, ended, kernel, user;
+    if ((outUser || outSys) && !GetProcessTimes(h, &made, &ended, &kernel, &user)) { kama__os_fail(GetLastError(), EINVAL); return -1; }
     CloseHandle(h);                                        // reaped: release the handle (Windows auto-cleans)
     *outStatus = (int32_t)code;
+    if (outUser) *outUser = kama__filetime_ns(user);
+    if (outSys) *outSys = kama__filetime_ns(kernel);
     return 1;
+}
+// This process's CPU time so far, user and system, in nanoseconds; it moves in timer ticks (15.625 ms by default).
+// 0, or -1 on error, which the pseudo-handle's full access leaves no way to reach.
+static inline int32_t kama_cpu_time(int64_t* outUser, int64_t* outSys) {
+    FILETIME made, ended, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user)) { kama__os_fail(GetLastError(), EINVAL); return -1; }
+    *outUser = kama__filetime_ns(user);
+    *outSys = kama__filetime_ns(kernel);
+    return 0;
 }
 // No wait-status bit-packing on Windows: the status int IS the 32-bit exit code (a child is never "signalled"), which
 // std::process's Windows `ExitStatus` reads with a `bitcast<uint32>` — so there are no WIF* accessors to stub.
@@ -2660,13 +2678,31 @@ static inline int32_t kama_group_signal(ptrdiff_t job, int32_t pgid, int32_t sig
     return (int32_t)killpg((pid_t)pgid, (int)sig);
 }
 static inline void kama_job_close(ptrdiff_t job) { (void)job; }
-// waitpid folded to scalar; `handle` is the pid on POSIX. Returns >0 (reaped; status in *outStatus),
-// 0 (WNOHANG: still running), -1 (err).
-static inline int32_t kama_proc_wait(ptrdiff_t handle, int32_t* outStatus, int32_t flags) {
+// A `struct timeval` duration in nanoseconds.
+static inline int64_t kama__timeval_ns(struct timeval t) { return (int64_t)t.tv_sec * 1000000000ll + (int64_t)t.tv_usec * 1000ll; }
+extern pid_t wait4(pid_t, int*, int, struct rusage*);   // <sys/wait.h>'s, BSD's: past POSIX, so musl hides it from -std=c11
+// wait4 folded to scalar; `handle` is the pid on POSIX. Returns >0 (reaped; status in *outStatus, and the child's
+// CPU time in *outUser/*outSys when they are not NULL), 0 (WNOHANG: still running), -1 (err). `wait4` is the
+// reap that keeps the child's usage, which no later call can read: it is gone with the child.
+static inline int32_t kama_proc_wait(ptrdiff_t handle, int32_t* outStatus, int32_t flags, int64_t* outUser, int64_t* outSys) {
     int st = 0;
-    int r = (int)waitpid((int)handle, &st, (int)flags);
-    if (r > 0) *outStatus = (int32_t)st;
+    struct rusage ru;
+    int r = (int)wait4((pid_t)handle, &st, (int)flags, &ru);
+    if (r > 0) {
+        *outStatus = (int32_t)st;
+        if (outUser) *outUser = kama__timeval_ns(ru.ru_utime);
+        if (outSys) *outSys = kama__timeval_ns(ru.ru_stime);
+    }
     return (int32_t)r;
+}
+// This process's CPU time so far, user and system, in nanoseconds; `getrusage` counts in microseconds. 0, or -1 on
+// error, which only a bad pointer reaches.
+static inline int32_t kama_cpu_time(int64_t* outUser, int64_t* outSys) {
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) != 0) return -1;
+    *outUser = kama__timeval_ns(ru.ru_utime);
+    *outSys = kama__timeval_ns(ru.ru_stime);
+    return 0;
 }
 static inline int32_t kama_proc_exited(int32_t st)      { return WIFEXITED(st)   ? 1 : 0; }
 static inline uint8_t kama_proc_exit_code(int32_t st)   { return (uint8_t)WEXITSTATUS(st); }   // POSIX keeps one byte
@@ -5682,12 +5718,12 @@ static inline void kama_file_settle(int32_t fd, void** io, int32_t* mode) {
 // that doubles from 1 ms to 64 ms. Nothing process-wide is installed: no SIGCHLD handler for a host or a library to
 // collide with. On Windows the fiber parks on the process handle itself, through a wait completion packet into its
 // scheduler's port (KR-3 step 8, C7), and the reap after it finds the child gone. Off a fiber, the blocking wait.
-// kama_proc_wait's answers.
-static inline int32_t kama_proc_wait_parked(ptrdiff_t handle, int32_t* outStatus) {
+// kama_proc_wait's answers, the child's CPU time included.
+static inline int32_t kama_proc_wait_parked(ptrdiff_t handle, int32_t* outStatus, int64_t* outUser, int64_t* outSys) {
 #if defined(KAMA__OS_FIBERS) && !defined(_WIN32)
     if (kama__net_here()) {
         for (int32_t attempt = 0;; attempt++) {
-            const int32_t r = kama_proc_wait(handle, outStatus, WNOHANG);
+            const int32_t r = kama_proc_wait(handle, outStatus, WNOHANG, outUser, outSys);
             if (r != 0) return r;
             if (kama__proc_park((int)handle) != 0) kama_sleep_ns((uint64_t)1000000 << (attempt < 6 ? attempt : 6));
         }
@@ -5695,7 +5731,7 @@ static inline int32_t kama_proc_wait_parked(ptrdiff_t handle, int32_t* outStatus
 #elif defined(KAMA__OS_FIBERS)
     if (kama__net_here()) (void)kama__handle_park((void*)handle, 0);   // -1: nothing here can watch it, so the wait blocks
 #endif
-    return kama_proc_wait(handle, outStatus, 0);
+    return kama_proc_wait(handle, outStatus, 0, outUser, outSys);
 }
 
 #if defined(_WIN32)

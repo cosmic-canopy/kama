@@ -16,7 +16,8 @@ file @compileFor(CHILD_PROCESSES);
 // (0.9.217), and `tests/proc_*` run there; its one residual is the ≤260 cwd/executable limit noted on
 // `cwd()` below. wasm has no fork/exec.
 
-import { std::io::IoError, std::io::IoErrorKind, std::io::lastError, std::io::Descriptor, std::memory::replace, std::fs::File, std::collections::DynamicArray, std::ptr::nonNull };
+import { std::io::IoError, std::io::IoErrorKind, std::io::lastError, std::io::Descriptor, std::memory::replace, std::fs::File, std::collections::DynamicArray, std::ptr::nonNull,
+         std::time::Duration, CpuTime };
 
 export { Command, Process, ExitStatus, Output, OutputParts, Stdio, ProcessGroup };
 
@@ -32,8 +33,9 @@ extern fn int32 kama_pipe(int32 parentWrites, UnsafePtr<int32> outRd, UnsafePtr<
 extern fn int32 kama_proc_spawn(UnsafePtr argv, UnsafePtr envp, UnsafeConstPtr<cchar> cwd, int32 inFd, int32 outFd, int32 errFd, int32 group, int32 pgid, UnsafePtr<isize> outHandle, UnsafePtr<int32> outPid, UnsafePtr<isize> outJob);
 extern fn int32 kama_group_signal(isize job, int32 pgid, int32 sig);
 extern fn void  kama_job_close(isize job);
-extern fn int32 kama_proc_wait(isize handle, UnsafePtr<int32> outStatus, int32 flags);
-extern fn int32 kama_proc_wait_parked(isize handle, UnsafePtr<int32> outStatus);   // on a fiber: parks (KR-7)
+// A reap also answers the child's CPU time (KR-272), which nothing can read once the child is reaped.
+extern fn int32 kama_proc_wait(isize handle, UnsafePtr<int32> outStatus, int32 flags, UnsafePtr<int64> outUser, UnsafePtr<int64> outSys);
+extern fn int32 kama_proc_wait_parked(isize handle, UnsafePtr<int32> outStatus, UnsafePtr<int64> outUser, UnsafePtr<int64> outSys);   // on a fiber: parks (KR-7)
 // The POSIX wait-status accessors (WIFEXITED & co.). Windows has no such encoding: its status IS the exit code.
 @compileFor(!WIN32) extern fn int32 kama_proc_exited(int32 st);
 @compileFor(!WIN32) extern fn uint8 kama_proc_exit_code(int32 st);
@@ -116,18 +118,21 @@ type enum ExitStatus implements Sendable {
 }
 
 // The captured result of `run()`: the finished status plus the fully-drained stdout/stderr bytes. Move-only
-// (owns the buffers); read via the accessors — `status()` (a value copy), `stdout()`/`stderr()` (borrows,
-// e.g. `out.stdout().length()`).
+// (owns the buffers); read via the accessors — `status()` and `cpuTime()` (value copies), `stdout()`/`stderr()`
+// (borrows, e.g. `out.stdout().length()`).
 type resource Output implements Sendable {
     ExitStatus st;
+    CpuTime cpu;
     DynamicArray<uint8> outBytes;
     DynamicArray<uint8> errBytes;
     // Internal — produced by Command.run() (a resource ctor is type-private, so this is exposed like
     // TcpStream.make; not meant to be called directly).
-    public ctor make(ExitStatus status, DynamicArray<uint8> stdout, DynamicArray<uint8> stderr) {
-        this.st = status; this.outBytes = give stdout; this.errBytes = give stderr;
+    public ctor make(ExitStatus status, CpuTime cpuTime, DynamicArray<uint8> stdout, DynamicArray<uint8> stderr) {
+        this.st = status; this.cpu = cpuTime; this.outBytes = give stdout; this.errBytes = give stderr;
     }
     public const fn ExitStatus status() { return this.st; }
+    // The child's CPU time, user and system (KR-272). `run()` reaps the child, so its caller has no `Process` to ask.
+    public const fn CpuTime cpuTime() { return this.cpu; }
     public const fn const ref DynamicArray<uint8> stdout() { return this.outBytes; }
     public const fn const ref DynamicArray<uint8> stderr() { return this.errBytes; }
     // Take the result apart, consuming it (KR-261): the captured bytes move out rather than being copied off the
@@ -437,26 +442,29 @@ type resource Command implements Sendable {
             case Ok(value: s): s;
             case Err(error: e): { return Result::Err(error: e); }
         };
-        return Result::Ok(value: Output.make(status: status, stdout: give outBuf, stderr: give errBuf));
+        return Result::Ok(value: Output.make(status: status, cpuTime: p.cpu, stdout: give outBuf, stderr: give errBuf));
     }
 }
 
 // A spawned child. Move-only, RAII. Holds the pid + the parent-side pipe ends (a File per Piped stream, else
 // an empty File, -1, the drop-guard skips).
 type resource Process implements Sendable {
+    friend Command[cpu];      // `run()` reads it once its `wait()` has reaped the child
     isize handle;             // OS wait handle (POSIX: pid; Windows: (isize)hProcess). != 0 live/reapable;
                               //   0 = reaped / moved-from sentinel. wait/kill/dtor act on THIS.
     int32 pid;                // the real OS pid, reported by id() on both platforms
     int32 group;              // KR-170: the process group it runs in, when it is its own (0: the parent's)
     isize job;                // KR-170, Windows: the Job Object a `New` group is (0 otherwise); closed at drop
     bool  reaped;
-    File  inPipe;             // parent write end  (child stdin)  when inCfg==Piped
+    CpuTime cpu;              // KR-272: the child's CPU time, set by the reap that sets `reaped`
+    File  inPipe;            // parent write end  (child stdin)  when inCfg==Piped
     File  outPipe;            // parent read end   (child stdout) when outCfg==Piped
     File  errPipe;            // parent read end   (child stderr) when errCfg==Piped
 
     // Internal — produced by Command.start() (exposed like TcpStream.make; not meant to be called directly).
     public ctor make(isize handle, int32 pid, int32 group, isize job, File inKeep, File outKeep, File errKeep) {
         this.handle = handle; this.pid = pid; this.group = group; this.job = job; this.reaped = false;
+        this.cpu = CpuTime.of(user: Duration.zero(), system: Duration.zero());
         this.inPipe = give inKeep; this.outPipe = give outKeep; this.errPipe = give errKeep;
     }
 
@@ -488,9 +496,11 @@ type resource Process implements Sendable {
     public unsafe fn Result<ExitStatus, IoError> wait() {
         if (this.reaped) { return Result::Err(error: IoError.make(kind: IoErrorKind::Other)); }
         int32 st = 0;
+        int64 user = 0i64;
+        int64 sys = 0i64;
         while (true) {
-            int32 r = kama_proc_wait_parked(handle: this.handle, outStatus: addr(of: st));
-            if (r >= 0) { this.reaped = true; this.handle = 0; this.pid = 0; return Result::Ok(value: statusOf(st: st)); }
+            int32 r = kama_proc_wait_parked(handle: this.handle, outStatus: addr(of: st), outUser: addr(of: user), outSys: addr(of: sys));
+            if (r >= 0) { this.reapedWith(user: user, sys: sys); return Result::Ok(value: statusOf(st: st)); }
             if (kama_last_error() != kama_EINTR()) { return Result::Err(error: lastError()); }
         }
     }
@@ -499,13 +509,26 @@ type resource Process implements Sendable {
     public unsafe fn Result<Optional<ExitStatus>, IoError> tryWait() {
         if (this.reaped) { return Result::Ok(value: Optional::None); }
         int32 st = 0;
+        int64 user = 0i64;
+        int64 sys = 0i64;
         while (true) {
-            int32 r = kama_proc_wait(handle: this.handle, outStatus: addr(of: st), flags: kama_WNOHANG());
+            int32 r = kama_proc_wait(handle: this.handle, outStatus: addr(of: st), flags: kama_WNOHANG(),
+                                     outUser: addr(of: user), outSys: addr(of: sys));
             if (r == 0) { return Result::Ok(value: Optional::None); }
-            if (r > 0)  { this.reaped = true; this.handle = 0; this.pid = 0; return Result::Ok(value: Optional::Some(value: statusOf(st: st))); }
+            if (r > 0)  { this.reapedWith(user: user, sys: sys); return Result::Ok(value: Optional::Some(value: statusOf(st: st))); }
             if (kama_last_error() != kama_EINTR()) { return Result::Err(error: lastError()); }
         }
     }
+    fn void reapedWith(int64 user, int64 sys) {
+        this.reaped = true; this.handle = 0; this.pid = 0;
+        this.cpu = CpuTime.of(user: Duration.fromNanos(n: user), system: Duration.fromNanos(n: sys));
+    }
+
+    // The child's CPU time, user and system, once `wait()` or `tryWait()` has reaped it, and `None` before: the reap is
+    // the last moment the OS answers it (KR-272; Go's `ProcessState.UserTime`). Every thread's together. On POSIX it
+    // counts the children the child reaped in turn as well, as `wait4` reports them (Linux, measured: a child's 100 ms
+    // and its reaped grandchild's 300 ms read 396 ms); on Windows it is the child's alone.
+    public const fn Optional<CpuTime> cpuTime() { return this.reaped ? Optional::Some(value: this.cpu) : Optional::None; }
 
     // Send a signal to the child. No-op if already reaped/detached (handle == 0). On Windows any signal maps
     // to TerminateProcess — see kama_kill; `signal(sig)` fidelity is POSIX-only.

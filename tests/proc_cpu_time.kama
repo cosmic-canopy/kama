@@ -1,0 +1,52 @@
+// std::process — a reaped child's CPU time (KR-272). The helper's `spin 50` runs until it has used 50 ms of user time by
+// its own account, so the parent's reading, taken at the reap, is at least that. Before the reap there is nothing to read:
+// `cpuTime()` is `None`. `wait()`, `tryWait()` and `run()` each reap, and each keeps the time.
+import { core::env::envOr, std::process::Command, std::process::Process, std::process::Output, std::process::ExitStatus,
+         std::process::CpuTime, std::io::IoError, std::time::Duration };
+
+fn Command spinner() {
+    Command c = Command.make(program: envOr(name: "KAMA_PROCUTIL", dflt: "procutil"));
+    c.arg(a: "spin"); c.arg(a: "50");
+    return c;
+}
+
+// 0 when `t` holds at least 50 ms of user time and adds up, else the failing check.
+fn int32 judged(CpuTime t) {
+    if (t.user() < Duration.fromMillis(ms: 50i64)) { return 1; }
+    if (t.total() != t.user() + t.system()) { return 2; }
+    return 0;
+}
+
+fn uint8 main() {
+    // wait()
+    Command c = spinner();
+    Result<Process, IoError> sr = c.start();
+    Process p = match (give sr) { case Ok(value: pr): { := give pr; } case Err(error: e): { return 80; } };
+    if (p.cpuTime().isSome()) { return 81; }
+    Result<ExitStatus, IoError> wr = p.wait();
+    if (wr.isErr()) { return 82; }
+    int32 w = match (p.cpuTime()) { case Some(value: t): judged(t: t); case None: 9; };
+    if (w != 0) { return cast<uint8>(83 + w); }
+
+    // tryWait(), polled until the child is reaped
+    Command c2 = spinner();
+    Result<Process, IoError> sr2 = c2.start();
+    Process q = match (give sr2) { case Ok(value: pr): { := give pr; } case Err(error: e): { return 90; } };
+    bool done = false;
+    while (!done) {
+        Result<Optional<ExitStatus>, IoError> tr = q.tryWait();
+        done = match (tr) { case Ok(value: o): o.isSome(); case Err(error: e): { return 91; } };
+        if (!done && q.cpuTime().isSome()) { return 92; }
+    }
+    int32 tw = match (q.cpuTime()) { case Some(value: t): judged(t: t); case None: 9; };
+    if (tw != 0) { return cast<uint8>(93 + tw); }
+
+    // run(): it reaps inside, and `Output` carries the time
+    Command c3 = spinner();
+    Result<Output, IoError> rr = c3.run();
+    Output out = match (give rr) { case Ok(value: o): { := give o; } case Err(error: e): { return 100; } };
+    if (!out.status().success()) { return 101; }
+    int32 rw = judged(t: out.cpuTime());
+    if (rw != 0) { return cast<uint8>(102 + rw); }
+    return 42;
+}

@@ -1,0 +1,4 @@
+// Nothing on bare metal accounts the CPU a program has used: there is no operating system to keep the count. So a
+// board target does not derive `CPU_TIME`, and `std::process`'s `processCpuTime` is refused by name (KR-272).
+import { std::process::processCpuTime };
+fn uint8 main() { processCpuTime(); return 0; }

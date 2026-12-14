@@ -1,0 +1,37 @@
+file @compileFor(CPU_TIME);
+// The CPU a process has used (KR-272): user time, running its own code, and system time, the kernel's work on its
+// behalf. A benchmark reads it beside the wall clock, and a supervisor reads a finished child's (`Process.cpuTime()`).
+//
+// Only a target that accounts for it derives `CPU_TIME` (Linux, Android, macOS, iOS, Windows, the Xbox, FreeBSD). A wasm
+// build answers a constant or the wall clock (emscripten's `getrusage` and `CLOCK_PROCESS_CPUTIME_ID`, measured), and
+// bare metal has nothing that accounts, so there `processCpuTime` is refused by name rather than answering a number
+// that only looks like one.
+//
+// The resolution is the OS's: `getrusage` counts in microseconds, and Windows in timer ticks, 15.625 ms by default.
+import { std::time::Duration };
+
+export { CpuTime, processCpuTime };
+
+extern "kama_os.h";
+extern fn int32 kama_cpu_time(UnsafePtr<int64> outUser, UnsafePtr<int64> outSys);
+
+// User and system time together, each a `Duration`; `total()` is their sum, Python's `process_time`.
+type value CpuTime implements Sendable {
+    Duration userTime;
+    Duration systemTime;
+    public ctor of(Duration user, Duration system) { this.userTime = user; this.systemTime = system; }
+    public const fn Duration user()   { return this.userTime; }
+    public const fn Duration system() { return this.systemTime; }
+    public const fn Duration total()  { return this.userTime + this.systemTime; }
+}
+
+// This process's CPU time so far, every thread's together. The call cannot fail (`getrusage` fails only on a bad
+// argument, and Windows' pseudo-handle has every right), so a failure is a broken seam, and it panics.
+unsafe fn CpuTime processCpuTime() {
+    int64 user = 0i64;
+    int64 sys = 0i64;
+    if (kama_cpu_time(outUser: addr(of: user), outSys: addr(of: sys)) != 0) {
+        panic(msg: "the operating system did not answer this process's CPU time");
+    }
+    return CpuTime.of(user: Duration.fromNanos(n: user), system: Duration.fromNanos(n: sys));
+}

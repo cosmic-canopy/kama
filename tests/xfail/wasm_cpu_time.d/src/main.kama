@@ -1,0 +1,7 @@
+// A wasm module's host keeps no account of the CPU it ran: emscripten answers `getrusage` with a constant and
+// `CLOCK_PROCESS_CPUTIME_ID` with the wall clock (measured). So a wasm target does not derive `CPU_TIME`, and
+// `std::process`'s `processCpuTime` and `CpuTime`, declared in a file gated on it, are refused by name (KR-272) rather
+// than answering a number that only looks like CPU time. Each refusal is the only error its name draws: the uses below,
+// a call through an alias among them, are silent (KR-389). Up to 0.9.1158 each call added "call to unknown function".
+import { std::process::processCpuTime as cpu, std::process::CpuTime };
+fn uint8 main() { CpuTime a = cpu(); CpuTime b = cpu(); return cast<uint8>(a.user().nanos + b.total().nanos); }

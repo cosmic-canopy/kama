@@ -42108,9 +42108,14 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
                          "result to a `comptime` constant and use that").c_str(), call);
             return "0";
         }
+        // Its import was refused, and said why (KR-389): a call is one more use of the name. Up to 0.9.1158 a
+        // function's was not covered, and wasm's `processCpuTime()` added "call to unknown function … no function of
+        // that name is declared or imported" under the refusal of the very import that names it.
+        const bool bare = !call->identifier->qualifier || call->identifier->qualifier->empty();
+        if (bare && _nsCtx.refusedImports.count(name)) return "0";
         // The SUBJECT, so an editor can offer the import: a free `fn` is an importable name like any
         // other, and "unknown function" is what a missing import looks like from here.
-        if (!call->identifier->qualifier || call->identifier->qualifier->empty()) {
+        if (bare) {
             // A `comptime fn` is reached exactly as a function is (KR-95), so it is one here too (KR-102).
             if (!reportDeclaredElsewhere("function", name, [&](const std::string& k) {
                                              return _funcs.count(k) > 0 || _comptimeFns.count(k) > 0; },
@@ -55110,12 +55115,12 @@ bool kamaIsCcFamilyFlag(const std::string& n)
 
 bool kamaIsTargetFact(const std::string& n)
 {
-    // SIMD128, CHILD_PROCESSES, FILE_WATCH, LOCKED_MEMORY, DARWIN, WIN32 and the layout families sit beside the namespaced prefixes: each
+    // SIMD128, CHILD_PROCESSES, FILE_WATCH, LOCKED_MEMORY, CPU_TIME, DARWIN, WIN32 and the layout families sit beside the namespaced prefixes: each
     // is derived from the triple like an ARCH_ or OS_ flag, but is a CAPABILITY or a FAMILY rather than a triple component,
     // so it has no namespace to sit in. Each is a name on every host, active or not: a Linux build reads `DARWIN` in
     // std's gates, and a 64-bit one reads `PTR16`.
-    if (n == "HOSTED" || n == "SIMD128" || n == "CHILD_PROCESSES" || n == "FILE_WATCH" || n == "LOCKED_MEMORY" || n == "DARWIN"
-        || n == "WIN32")
+    if (n == "HOSTED" || n == "SIMD128" || n == "CHILD_PROCESSES" || n == "FILE_WATCH" || n == "LOCKED_MEMORY" || n == "CPU_TIME"
+        || n == "DARWIN" || n == "WIN32")
         return true;
     for (const auto& fam : kamaLayoutFamilies())
         for (const auto& m : fam.members)
@@ -56164,15 +56169,17 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                         const std::string gate = _gatedOutOfBuild ? _gatedOutOfBuild(named, n) : std::string();
                         bool bare = false;
                         for (const auto& f : _activeFlags) bare = bare || f == "OS_NONE";
-                        // Starting a process (KR-281 decision 3), watching a file (KR-330) and memory kept out of swap
-                        // (KR-522): a target that cannot is named with its reason. The first two need an operating
-                        // system too, so on bare metal the sentence below says that instead.
+                        // Starting a process (KR-281 decision 3), watching a file (KR-330), memory kept out of swap
+                        // (KR-522) and a process's CPU time (KR-272): a target that cannot is named with its reason.
+                        // Watching, starting and accounting need an operating system too, so on bare metal the
+                        // sentence below says that instead.
                         const auto gatedOn = [&](const std::string& flag) {
                             return gate.find(flag) != std::string::npos && gate.find("!" + flag) == std::string::npos;
                         };
                         const bool child = gatedOn("CHILD_PROCESSES");
                         const bool watch = gatedOn("FILE_WATCH");
-                        const bool hosted = child || watch || gatedOn("HOSTED");
+                        const bool cpu = gatedOn("CPU_TIME");
+                        const bool hosted = child || watch || cpu || gatedOn("HOSTED");
                         std::string needs, cannot;
                         if (child && !bare) {
                             needs = "a child process";
@@ -56188,6 +56195,12 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                                 cannot = "a wasm build has none: a wasm module's file system reports no change";
                             else
                                 cannot = "this target has none yet";
+                        } else if (cpu && !bare) {
+                            needs = "the operating system's account of CPU time";
+                            if (_activeFlags.count("OS_EMSCRIPTEN"))
+                                cannot = "a wasm build keeps none: its host answers a constant or the wall clock";
+                            else
+                                cannot = "this target has none kama has proven";
                         } else if (gatedOn("LOCKED_MEMORY")) {   // KR-522; bare metal has it, so never `bare` here
                             needs = "memory kept out of swap and core dumps";
                             if (_activeFlags.count("OS_EMSCRIPTEN"))

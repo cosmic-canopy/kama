@@ -578,79 +578,13 @@ looked up by name (TZif v2+ with its POSIX footer rule from `/usr/share/zoneinfo
 10 1903, or bundled data), the local zone (`TZ`, `/etc/localtime`, `GetDynamicTimeZoneInformation`), and the offset
 and abbreviation at an instant, with a civil time in a gap or a fold answered explicitly rather than guessed.
 
-<a id="s1-cpu-time"></a>
-
-#### A process's CPU time (KR-272)
-
-**Ruled 2026-12-14 (user): D1–D7 as recommended.** Filed 2026-10-30; briefed 2026-12-14 (Windows box). std cannot say
-how much CPU a process has used, user and system time, which a benchmark and a resource limit both need; std has a
-process's liveness and start time, not this.
-
-**Measured 2026-12-14.**
-- **Windows 11** (Ryzen AI 9 465):
-  - `GetProcessTimes` moved user time in steps of exactly 15.625 ms (156,250 × 100 ns), the timer tick, in each of 20
-    steps. A call costs 165 ns.
-  - An exited child's times read from its still-open handle: user 281 ms and kernel 31 ms of a 300 ms spin.
-  - The CRT's `clock()` advanced 201 ms across a `Sleep(200)` while CPU time moved 0: it is wall time, as Microsoft's
-    page says ("doesn't strictly conform to ISO C").
-- **Linux** (WSL2, kernel 6.18):
-  - `getrusage(RUSAGE_SELF)` moved in 1 µs steps, 446 ns a call.
-  - `CLOCK_PROCESS_CPUTIME_ID` resolves 1 ns at 376 ns a call. It is a total only, with no user/system split.
-  - `wait4` handed back the child's usage (user 300 ms of a 300 ms spin), and `RUSAGE_CHILDREN` agreed.
-- **wasm** (emscripten 7.0.4 under node): `getrusage` answered a constant 1.000002 s, unmoved by 200 ms of work.
-  `CLOCK_PROCESS_CPUTIME_ID` answered 201 ms and `clock()` 199 ms, which is wall time.
-- **Xbox:** `GetProcessTimes` is declared for `WINAPI_PARTITION_GAMES` (Windows SDK 10.0.26100, `processthreadsapi.h`).
-- **macOS and iOS:** not measured here (the Mac's or CI's to prove). `getrusage` and `wait4` are BSD's own.
-
-**Prior art, read from source.** Columns: the current process / one waited child / every reaped child together / the
-calling thread.
-
-| | current process | a waited child | reaped children together | a thread |
-|---|---|---|---|---|
-| C, POSIX | `getrusage(RUSAGE_SELF)`, µs; `CLOCK_PROCESS_CPUTIME_ID`, a total | `wait4` (4.3BSD, not POSIX) | `RUSAGE_CHILDREN`, `times()` | `CLOCK_THREAD_CPUTIME_ID`; `RUSAGE_THREAD` on Linux only |
-| Windows | `GetProcessTimes`, 100 ns units, steps of a tick | `GetProcessTimes` on the handle, after exit too | none (a Job object's accounting) | `GetThreadTimes` |
-| Go | only `syscall.Getrusage` / `syscall.GetProcessTimes` | `ProcessState.UserTime/SystemTime`: `wait4` (`waitid` on a pidfd) keeps the rusage; Windows calls `GetProcessTimes` before releasing the handle | `syscall` only | `syscall` only |
-| .NET | `Environment.CpuUsage` (.NET 9): `GetProcessTimes`, `getrusage(RUSAGE_SELF)` | `Process.UserProcessorTime` and its siblings: Windows after exit; on Unix it throws once the child has exited | none | `ProcessThread` |
-| Python | `time.process_time` (`CLOCK_PROF`, then `CLOCK_PROCESS_CPUTIME_ID`, then `getrusage`; Windows `GetProcessTimes`); `os.times` | `os.wait4` (Unix) | `os.times` `children_*` (hard-coded 0 on Windows) | `time.thread_time` |
-| Rust std | none (the `cpu-time` crate) | none: it reaps with `waitpid`/`waitid` and drops the usage | none | none |
-| Java | `OperatingSystemMXBean.getProcessCpuTime` (−1 if unsupported) | `ProcessHandle.Info.totalCpuDuration`, an `Optional` | none | `ThreadMXBean` |
-
-**Decisions (recommended answer first):**
-- **D1. The value.** A `CpuTime` value with `user()`, `system()` and `total()`, each a `Duration`. Go, .NET and
-  `os.times` keep the two apart; `process_time` sums them, which `total()` gives.
-- **D2. The current process: `std::process::processCpuTime() -> CpuTime`.**
-  - Source: POSIX `getrusage(RUSAGE_SELF)`, the one call with both halves; `CLOCK_PROCESS_CPUTIME_ID` is finer but a
-    total only. Windows and the Xbox use `GetProcessTimes(GetCurrentProcess())`. This is .NET 9's pair.
-  - It cannot fail: `getrusage` fails only on a bad pointer or `who`, and the pseudo-handle has every right. So a
-    failure is a broken seam and panics, as `monotonicNow` does. .NET answers zeros instead, which hides it.
-- **D3. A waited child: `Process.cpuTime() -> Optional<CpuTime>`** (Go's shape). It is `None` until `wait()` or
-  `tryWait()` has reaped the child, and `wait()` keeps its signature.
-  - POSIX: the reap moves from `waitpid` to `wait4` and keeps the usage. That covers Linux, Android, macOS, iOS and
-    FreeBSD, and the fiber's parked reap too.
-  - Windows: `GetProcessTimes` on the handle at the reap, before it closes.
-  - `Output` from `run()` carries it as `Output.cpuTime() -> CpuTime`, since `run()` reaps inside and its caller has
-    no other door.
-- **D4. Every reaped child together (`RUSAGE_CHILDREN`): a non-goal.** It is POSIX's alone (Python answers 0 on
-  Windows), and it also counts grandchildren that a child reaped. What answers the need instead: each child kama
-  started answers D3, and the caller sums them. A whole group's total is a Job object's or a cgroup's to answer, so it
-  belongs to `ProcessGroup`.
-- **D5. A thread's CPU time: scheduled, as its own row (KR-536).** `CLOCK_THREAD_CPUTIME_ID`, `GetThreadTimes`, and
-  Mach's `thread_info`, as in Python's `thread_time` and Java's `ThreadMXBean`. It is its own row because under fibers
-  (KR-3) a thread's time is all of its fibers' together, so the API must say whether it means the thread or the fiber.
-- **D6. Where it builds.** A derived flag, `CPU_TIME`, from a positive list: Linux, Android, macOS, iOS, Windows, the
-  Xbox and FreeBSD. wasm is refused by name: emscripten's answers are a constant and wall time (measured), and a page's
-  CPU belongs to its host. Bare metal is refused too, since nothing accounts there. `Process.cpuTime()` sits in the file
-  already gated on `CHILD_PROCESSES`.
-- **D7. The resolution is the OS's.** SPEC states that Windows counts in timer ticks (15.625 ms by default) and that
-  POSIX's `getrusage` counts in microseconds, and promises nothing finer. `QueryProcessCycleTime` counts cycles, which
-  Microsoft says not to convert to time (on its thread twin's page), so it is not used.
-
 <a id="s1-thread-cpu-time"></a>
 
 #### A thread's CPU time (KR-536)
 
-**Filed 2026-12-14 from KR-272's D5. Verdict: scheduled; it wants a brief.** std has no CPU time for the calling
-thread. The OS calls exist:
+**Filed 2026-12-14, when std gained the CPU time of a process and of a child (`processCpuTime`,
+`Process.cpuTime`, 0.9.1159). Verdict: scheduled; it wants a brief.** std has no CPU time for the calling thread. The
+OS calls exist:
 - `CLOCK_THREAD_CPUTIME_ID` (POSIX);
 - `GetThreadTimes` (Windows);
 - Mach's `thread_info` (Apple);

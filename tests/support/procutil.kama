@@ -17,9 +17,10 @@
 //   fiberin          read stdin to EOF ON A FIBER while another fiber ticks every 5 ms; print "<bytes> ticked" if the
 //                    ticker ran 3+ times while the reader waited, else "<bytes> still"; exit 0   (KR-7: stdin parks)
 //   lines            two isolates at once each println 2000 lines: 63 'a's, or 63 'b's; exit 0   (KR-276: whole lines)
+//   spin <ms>        run on the CPU until this process has used ms of user time; exit 0   (KR-272: a child's CPU time)
 import { core::env::env, core::env::args, core::eprintln, core::println, std::fs::File, std::fs::OpenMode, std::io::IoError, std::io::pump, std::io::stdin, std::io::stdout,
          std::io::StdIn, std::collections::DynamicArray, std::collections::FixedArray, std::concurrent::Fiber,
-         std::concurrent::Atomic, std::time::sleep, std::time::Duration };
+         std::concurrent::Atomic, std::time::sleep, std::time::Duration, std::process::processCpuTime };
 
 extern "kama_os.h";
 extern fn void kama_sleep_ms(int32 ms);
@@ -101,6 +102,11 @@ unsafe fn int32 run() {
     }
     if (cmd == "sleep") {
         kama_sleep_ms(ms: parseIntArg(s: argAt(i: 1)));
+        return 0;
+    }
+    if (cmd == "spin") {
+        Duration want = Duration.fromMillis(ms: cast<int64>(parseIntArg(s: argAt(i: 1))));
+        while (processCpuTime().user() < want) { }
         return 0;
     }
     if (cmd == "printenv") {

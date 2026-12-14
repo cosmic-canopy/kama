@@ -1,0 +1,19 @@
+// std::process — this process's CPU time (KR-272). Running on the CPU moves user time forward by at least what was
+// asked, within the OS's own step (Windows counts timer ticks of 15.625 ms), and `total()` is user and system together.
+// Neither half ever moves back. A clock that never moved would fail on the wall-clock limit rather than hang.
+import { std::process::processCpuTime, std::process::CpuTime, std::time::Duration, std::time::Instant,
+         std::time::monotonicNow };
+
+fn uint8 main() {
+    CpuTime t0 = processCpuTime();
+    Instant start = monotonicNow();
+    CpuTime t1 = processCpuTime();
+    while (t1.user() - t0.user() < Duration.fromMillis(ms: 50i64)) {
+        if (monotonicNow() - start > Duration.fromSecs(s: 30i64)) { return 80; }
+        t1 = processCpuTime();
+    }
+    if (t1.total() != t1.user() + t1.system()) { return 81; }
+    if (t1.system() < t0.system()) { return 82; }
+    if (t1.total() < t0.total()) { return 83; }
+    return 42;
+}

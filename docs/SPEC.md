@@ -3397,6 +3397,19 @@ Signaled(int32 signal) }`. On Windows it only exits, with all 32 bits: `Exited(u
 code with `case Exited(code: c): …` beside a `case _:`, and `success()` asks the same question on both. Neither
 needs a sentinel: a signalled child used to report `code = -1`. <!-- test: proc_exit_code, proc_run_status -->
 
+**The CPU a process has used (`std::process`).** `processCpuTime()` answers this process's so far, every thread's
+together, as a `CpuTime`: `user()`, its own code, `system()`, the kernel's work on its behalf, and `total()`, the two
+summed, each a `Duration`. <!-- test: process_cpu_time --> A child's is `Process.cpuTime() -> Optional<CpuTime>`, `None` until `wait()` or `tryWait()`
+reaps it, since the reap is the last moment the OS answers for it; `run()` reaps inside, so its `Output` carries the
+child's as `cpuTime()`. Go's `ProcessState.UserTime` has the same shape. <!-- test: proc_cpu_time --> On POSIX a child's time counts the children it
+reaped in turn, as `wait4` reports them, and on Windows it is the child's alone. The resolution is the OS's and kama
+promises nothing finer: `getrusage` counts microseconds, and Windows counts timer ticks, 15.625 ms by default. A
+reading cannot fail, so a failure is a broken seam and panics. Every reaped child's time together (POSIX's
+`RUSAGE_CHILDREN`) is not offered: each child kama started answers for itself, and a whole group's is the group's to
+answer. Only a target whose OS keeps the count derives `CPU_TIME`: Linux (Android too), macOS, iOS, Windows, the Xbox
+and FreeBSD. A wasm build refuses `processCpuTime` and `CpuTime` by name, since its host answers a constant or the <!-- xfail: wasm_cpu_time -->
+wall clock, and bare metal, with no OS to keep the count, refuses `std::process` whole. <!-- xfail: bare_metal_cpu_time -->
+
 **Where a process works (`std::process`, `std::fs`).** `currentDirectory()` reads what a relative path is relative
 to and `setCurrentDirectory(path:)` changes it — process-wide, so it races every isolate resolving a relative path
 at the time (set it at startup, or pass absolute paths), and MAX_PATH-bound on Windows. `std::fs::canonicalPath(path:)`
@@ -4816,7 +4829,7 @@ and platform (`OS_WINDOWS`/`ARCH_WASM32`/…) are the **same primitive**: a decl
 
 ⚠️ **A platform flag is DERIVED FROM THE TRIPLE, and a built-in target NAME is not a flag.** The
 derived set is `ARCH_<arch>`, `OS_<os>`, `ABI_<abi>`, the synthesized `HOSTED`, `SIMD128`, `CHILD_PROCESSES`,
-`FILE_WATCH`, `DARWIN` (the Apple family: macOS and iOS, as LLVM's `isOSDarwin()` names it) and `WIN32` (the Win32
+`FILE_WATCH`, `LOCKED_MEMORY`, `CPU_TIME`, `DARWIN` (the Apple family: macOS and iOS, as LLVM's `isOSDarwin()` names it) and `WIN32` (the Win32
 family: desktop Windows on either ABI, and the Xbox, as C's `_WIN32` names it; `OS_WINDOWS` stays desktop's), the pointer width
 `PTR16`/`PTR32`/`PTR64` and the byte order `LITTLE_ENDIAN`/`BIG_ENDIAN`, plus the
 name of a target the *project* declared. So `NATIVE`, `WASM`, `EMBEDDED` and `WINDOWS` are **not gates

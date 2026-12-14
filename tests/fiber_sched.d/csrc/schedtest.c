@@ -63,7 +63,7 @@ static void devNull(void* a) {
 static int procStatus = -1, procEndWr = -1;
 static void procWaiter(void* a) {
     int32_t st = 0;
-    if (kama_proc_wait_parked((ptrdiff_t)(intptr_t)a, &st) > 0 && WIFEXITED(st)) procStatus = WEXITSTATUS(st);
+    if (kama_proc_wait_parked((ptrdiff_t)(intptr_t)a, &st, NULL, NULL) > 0 && WIFEXITED(st)) procStatus = WEXITSTATUS(st);
     pdone = 1;
 }
 static void* procEnder(void* a) { (void)a; awaitTurns(&pticks); if (procEndWr >= 0) close(procEndWr); procEndWr = -1; return NULL; }
@@ -87,7 +87,7 @@ static int pipeUp(void) {
 static int winStatus = -1, winDone, winEndWr = -1; static long winTicks, winTurns; static uint64_t winWaitNs;
 static void winWaiter(void* a) {
     const uint64_t t0 = kama_now_mono_ns(); int32_t st = 0;
-    if (kama_proc_wait_parked((ptrdiff_t)a, &st) > 0) winStatus = st;
+    if (kama_proc_wait_parked((ptrdiff_t)a, &st, NULL, NULL) > 0) winStatus = st;
     winWaitNs = kama_now_mono_ns() - t0; winDone = 1;
 }
 static void winTicker(void* a) { (void)a; while (!winDone) { TURN(winTicks); kama_sched_sleep(1000000); } }

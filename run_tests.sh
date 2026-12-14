@@ -720,11 +720,12 @@ if [ "$WASM" = 0 ] && [ "$need_procutil" = 1 ] && [ -f "$TESTS_DIR/support/procu
     fi
 fi
 
-# A leg cannot run what its target cannot, and four such refusals are by name: a target that does not derive
+# A leg cannot run what its target cannot, and five such refusals are by name: a target that does not derive
 # `CHILD_PROCESSES` (wasm; iOS) refuses `std::process`'s `Command` (KR-281 decision 3), one that does not derive
 # `FILE_WATCH` refuses `std::fs`'s `Watcher` (KR-330), a target with no clock that counts a suspend (wasm) refuses
-# `bootNow()`, with the chain (KR-373), and one that does not derive `LOCKED_MEMORY` (wasm) refuses `std::memory`'s
-# `SecureHeap` (KR-522). On the wasm leg each is a SKIP. Each is read from the compiler's own sentence
+# `bootNow()`, with the chain (KR-373), one that does not derive `LOCKED_MEMORY` (wasm) refuses `std::memory`'s
+# `SecureHeap` (KR-522), and one that does not derive `CPU_TIME` (wasm) refuses `std::process`'s `processCpuTime`
+# (KR-272). On the wasm leg each is a SKIP. Each is read from the compiler's own sentence
 # rather than from the import text, so a fixture importing only `homeDirectory` from `std::process`, or `std::time`
 # without reaching `bootNow()`, still runs there. On any other leg the same refusal is a failure like any other, with one
 # exception: `FILE_WATCH` is not derived on every native target yet. A native leg on macOS (until its FSEvents backend,
@@ -745,6 +746,7 @@ target_refused() {
     elif LC_ALL=C grep -q 'needs a file watcher, and' "$1"; then echo "std::fs: a wasm build has no file watcher"
     elif LC_ALL=C grep -q 'has no clock that counts a suspend' "$1"; then echo "std::time: a wasm build has no clock that counts a suspend"
     elif LC_ALL=C grep -q 'needs memory kept out of swap and core dumps, and' "$1"; then echo "std::memory: a wasm build cannot lock memory"
+    elif LC_ALL=C grep -q "needs the operating system's account of CPU time, and" "$1"; then echo "std::process: a wasm build has no CPU time"
     else return 1; fi
 }
 

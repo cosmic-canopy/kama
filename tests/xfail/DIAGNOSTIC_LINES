@@ -97,6 +97,7 @@ bare_generic_contract_type_arg	bare_generic_contract_type_arg.kama:4:20
 bare_metal_boot_clock_unsupplied	main.kama:7:0
 bare_metal_channel	main.kama:3:9
 bare_metal_clock_unsupplied	main.kama:5:0
+bare_metal_cpu_time	main.kama:3
 bare_metal_entropy	main.kama:4:0
 bare_metal_isolate	main.kama:4:9
 bare_metal_parallel_for_stack	main.kama:5:4
@@ -260,7 +261,7 @@ compilefor_dangling	compilefor_dangling.kama:8:37
 compilefor_dep_consumer_only_flag	which.kama:3:0 which.kama:4:0
 compilefor_dep_file_named	which.kama:3:0 which.kama:4:0
 compilefor_dep_flag_unshared	-
-compilefor_dep_gate_scoped	main.kama:5:24 main.kama:7:48
+compilefor_dep_gate_scoped	main.kama:5:24
 compilefor_dep_group_inherits	-
 compilefor_dep_group_program_name	-
 compilefor_implied_never	main.kama:3:28
@@ -668,7 +669,7 @@ extern_enum_width	-
 extern_members_twice	b.kama:2:0
 extern_on_member	extern_on_member.kama:4:0 extern_on_member.kama:5:0
 extern_type_leak	lib.kama:7:10
-extern_undeclared	main.kama:3:9 main.kama:4:39 main.kama:4:67 main.kama:4:86
+extern_undeclared	main.kama:3:9 main.kama:4:39 main.kama:4:67
 extern_value_layout	-
 extern_value_nameless	extern_value_nameless.kama:6:18
 extern_value_plain_enum_field	extern_value_plain_enum_field.kama:6:0
@@ -915,7 +916,7 @@ import_alias_shadows_project	import_alias_shadows_project.kama:6:9
 import_declared_here	view.kama:5:27
 import_empty_braces	import_empty_braces.kama:3:9
 import_gated_out	main.kama:5:9
-import_loose_root	app.kama:1:9 app.kama:2:25
+import_loose_root	app.kama:1:9
 import_missing_symbol_module	main.kama:4:9
 import_module_private	b.kama:1:9 b.kama:2:24
 import_name_unloaded	b.kama:2:9
@@ -1159,7 +1160,7 @@ mod_call_private	main.kama:4:18 main.kama:4:25 main.kama:4:33
 mod_collision	main.kama:1:20
 mod_contract_not_visible	app.kama:1:9
 mod_ctor_private	main.kama:1:18 main.kama:1:25 main.kama:1:33
-mod_export_private	main.kama:1:9 main.kama:2:25
+mod_export_private	main.kama:1:9
 mod_export_undefined	mod_export_undefined.kama:1:0
 mod_imports_only_core_env	sim.kama:3:24
 mod_imports_only_dep	sim.kama:3:9
@@ -1498,7 +1499,7 @@ protected_on_value_operator	protected_on_value_operator.kama:6:0 protected_on_va
 ptr_arithmetic	ptr_arithmetic.kama:5:11
 public_field_on_resource	public_field_on_resource.kama:3:0
 public_virtual	public_virtual.kama:2:0 public_virtual.kama:2:43
-quit_windows_off_windows	main.kama:4:9 main.kama:6:18
+quit_windows_off_windows	main.kama:4:9
 raw_elem_const_field_hop	raw_elem_const_field_hop.kama:10:4
 raw_elem_const_write	raw_elem_const_write.kama:8:4
 raw_elem_private_field	raw_elem_private_field.kama:12:11
@@ -2060,6 +2061,7 @@ void_return_value_method	void_return_value_method.kama:7:21
 void_return_void_call	void_return_void_call.kama:6:4
 wasm_boot_clock	main.kama:5:0
 wasm_child_process	main.kama:8:9
+wasm_cpu_time	main.kama:6:46 main.kama:6:9
 wasm_file_watch	main.kama:5:9
 wasm_refused_type_arg	main.kama:7:64 main.kama:7:9
 wasm_secure_heap	main.kama:5:9

@@ -3261,6 +3261,13 @@ static std::set<std::string> derivedTargetFlags(const TargetSpec& t, bool nameIs
     // is the Xbox, whose Win32 partition has no VirtualLock.
     if (t.os == "linux" || t.os == "macos" || t.os == "ios" || t.os == "windows" || t.os == "freebsd" || t.os == "none")
         f.insert("LOCKED_MEMORY");
+    // CPU_TIME — "the OS here accounts the CPU a process has used" (KR-272). `std::process`'s `processCpuTime` and
+    // `CpuTime` live in a file gated on it. A positive list for CHILD_PROCESSES's reason: `getrusage` on Linux, Android,
+    // macOS, iOS and FreeBSD, `GetProcessTimes` on Windows and the Xbox. wasm is not on it: emscripten answers a constant
+    // for `getrusage` and the wall clock for `CLOCK_PROCESS_CPUTIME_ID` (measured). Nor is bare metal, where nothing
+    // accounts.
+    if (t.os == "linux" || t.isDarwin() || t.isWin32() || t.os == "freebsd")
+        f.insert("CPU_TIME");
     // PTR16/PTR32/PTR64 and LITTLE_ENDIAN/BIG_ENDIAN — the pointer width and the byte order (KR-385), as C's `__LP64__`
     // and `__BYTE_ORDER__`, Rust's `target_pointer_width` and `target_endian` and D's `LittleEndian` name them. Read
     // off the layout model `sizeof` folds with, so "64-bit" is a fact rather than `!ARCH_WASM32`, which a declared
