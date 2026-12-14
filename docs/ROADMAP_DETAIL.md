@@ -755,17 +755,119 @@ Two of std's own promises stop at the same place. `removeDirAll` says so in its 
 directory HANDLE"). `extractInto` asks `symlinkStat` of each parent and then opens by path, which settles what an archive can
 do and leaves the same window for a second writer in that directory while it runs (read from the source, not run).
 
-| | Under a root (from their documentation, not run here) |
-|---|---|
-| Go | `os.Root` (1.24): a name that leaves the directory is an error; a link is followed, and may not leave |
-| nginx | `disable_symlinks on from=$document_root`: any link in the path is refused; needs `openat` and `fstatat` |
-| Linux | `openat2` with `RESOLVE_BENEATH`, since 5.6 |
-| Rust | nothing in std; the `cap-std` crate's `Dir` |
+**Briefed 2026-12-14** (Windows box). The prior art was read from source at pinned commits: Go master `e2f51fb9`,
+cap-std `21eea9c`, Rust `302d110`, nginx master, xnu, bionic's tags, and the man pages. Each platform's answer was
+measured with a probe in C.
 
-**The verdict: scheduled, design first.** The questions: whether a link that stays inside is followed (Go) or every link is
-refused (nginx's `on`, the smaller form); the per-platform types, since Linux has `openat2`, other POSIX systems walk each
-component with `openat` and `O_NOFOLLOW`, Windows opens relative to a handle, and wasm's virtual filesystem has neither; and
-whether `removeDirAll` and `extractInto` move onto it, which would close their windows too.
+**What others do, read from source:**
+
+| | Link inside | Link out, absolute link, a dip out and back | `..` | Escape answer | How |
+|---|---|---|---|---|---|
+| Go `os.Root` (1.24; 1.25 filled in every `os` path call) | followed | refused, all three (`root_test.go`: `link => ../ROOT/target` is an error) | allowed while inside; the walk restarts from the root, never `openat(dir, "..")` | `errPathEscapes`, "path escapes from parent" | Unix: an `openat` walk with `O_NOFOLLOW` (no `openat2`); Windows: `NtCreateFile` relative to the handle with `OBJ_DONT_REPARSE`, then a walk; js: a name, "vulnerable to TOCTOU" |
+| Rust `cap-std` `Dir` (and wasmtime, which vendors it) | followed | refused, all three | allowed while inside; a stack of held directories, popped | `PermissionDenied`, "a path led outside of the filesystem" | Linux: `openat2(BENEATH \| NO_MAGICLINKS)`, `EAGAIN` retried 4 times, `ENOSYS` remembered, `EPERM` falls back to the walk; Android: never `openat2`; FreeBSD: `O_RESOLVE_BENEATH` after a probe; macOS: the walk; Windows: `NtCreateFile` relative, a walk |
+| Rust std | — | — | — | — | `remove_dir_all` (CVE-2022-21658): `openat`/`unlinkat` with `O_NOFOLLOW` on Unix, `NtOpenFile` relative to the parent with `OBJ_DONT_REPARSE` on Windows; a link is a leaf |
+| WASI (path-resolution.md) | followed | refused: "not permitted to use paths that temporarily step outside the sandbox" | allowed while inside | `notcapable` | `RESOLVE_BENEATH`'s rule; on Windows `NtCreateFile` "can behave like an openat function" |
+| Linux `openat2` (5.6) | followed | refused (`EXDEV`) under `RESOLVE_BENEATH`; under `RESOLVE_IN_ROOT` the root is `/`, so they land inside | as for links | `EXDEV`; `EAGAIN` when a race leaves `..` unsure | the kernel |
+| FreeBSD 13+, macOS 15.4+ | followed | refused, "even the temporal escape" | as for links | `ENOTCAPABLE` | `O_RESOLVE_BENEATH`; FreeBSD 13 re-opened the root on `..`, 14 fixed it |
+| nginx `disable_symlinks` | `on`: refused; `if_not_owner`: owners compared | refused | left to the URI's normalization | 403 | an `openat` walk with `O_NOFOLLOW`; default `off`; no Windows |
+| Java | — | — | no beneath rule | — | `SecureDirectoryStream`: relative opens, `NOFOLLOW_LINKS` on the last name; Unix only, never Windows |
+| Zig, .NET | — | — | — | — | Zig's `resolve_beneath` is ignored where the OS lacks the flag (Linux, Windows); .NET's `PhysicalFileProvider` checks a path prefix and ignores links |
+
+Every general-purpose answer that holds a root holds `RESOLVE_BENEATH`'s rule: a link is followed only while everything it
+resolves to stays under the root, and an absolute link or a step outside, even one that comes back, is refused.
+
+**Measured 2026-12-14** (probes `winroot.c`, `dontreparse.c`, `lxroot.c`, `emroot.c`; a 4-deep path; junctions stand in for
+links on Windows, which needs Developer Mode for a symlink):
+
+- **Windows 11 (26200, NTFS):**
+  - `NtCreateFile` relative to a directory handle refuses `..`, `a\..\b`, `/` and an empty component itself
+    (`STATUS_OBJECT_NAME_INVALID`), and an absolute name with a root is `INVALID_PARAMETER`.
+  - A junction in a middle component is followed, `FILE_OPEN_REPARSE_POINT` or not, since that flag covers the last
+    component only. **With `OBJ_DONT_REPARSE` a reparse point in any component is refused**
+    (`STATUS_REPARSE_POINT_ENCOUNTERED`), for 19.7 µs an open against `CreateFileW`'s 18.5. A walk of one
+    `NtCreateFile` per component, reading each one's reparse tag, costs 94 µs.
+  - No DOS cleaning happens there: `NUL` and `CON.txt` are created as real files no Win32 program can open by path, and a
+    trailing dot or space is a different name.
+- **Linux 6.18 (WSL2):**
+  - `openat2(RESOLVE_BENEATH)` refuses `..` out, an absolute name, a link out, an absolute link, and a link that dips out
+    and back in (`../root/a`), each with `EXDEV`. `a/../a/file.txt` and a link inside open.
+  - Per open: 2.98 µs, against `open`'s 3.28; an `O_NOFOLLOW` walk takes 9.35 µs, or 6.17 with `O_PATH` directories.
+- **Android:** `openat2` is on the app seccomp allowlist only from `android-16.0.0_r3` (September 2025), so it is
+  guaranteed from API 37. Before that the call is `SECCOMP_RET_TRAP`, which kills the app (bionic's
+  `SECCOMP_ALLOWLIST_COMMON.TXT`). kama's Android floor is API 29.
+- **wasm (emscripten 7.0.4, MEMFS):** `openat`, `readlinkat` and `O_NOFOLLOW` work, and a link opened `O_NOFOLLOW |
+  O_DIRECTORY` answers `ENOTDIR`. A directory's descriptor holds a name, not a node: after the root is renamed, an open
+  through its descriptor fails, and a decoy made at the old name opens. That is Go's js caveat.
+
+**Decisions, recommended:**
+
+- **D1. `std::fs::Root`: a directory held open, with every path operation `std::fs` has.** `Root.open(path:)` opens the
+  root, and the root's own path is trusted and followed. The members take a path relative to it:
+  - `openFile` and `openFileWith(path:, mode:, permissions:)`, and `openRoot`;
+  - `stat`, `symlinkStat`, `readDir` and `exists`;
+  - `createDir`, `createDirWith` and `createDirAll`;
+  - `remove`, `removeDir` and `removeDirAll`;
+  - `rename`, with both names inside; `symlink`, whose target is stored as written, as in Go; `hardLink`;
+  - `setPermissions`;
+  - `readFile`, `writeFile`, `readText` and `writeText`.
+
+  Go's 1.24 shipped ten of these and 1.25 added the rest, and cap-std's `Dir` mirrors Rust's `std::fs` whole. A static
+  server, an extractor and a recursive remove together need nearly all of them. `canonicalPath` has no root form
+  (cap-std's answers a relative path), and Go has none.
+- **D2. A link is followed while everything it resolves to stays under the root (`RESOLVE_BENEATH`'s rule).**
+  - An absolute link, and a resolution that steps outside even for a moment, is an escape. So is a Windows junction,
+    whose target is always a full path (Go).
+  - Expansions are capped at 40, Linux's own limit, so the kernel's answer and the walk's agree (cap-std: 40; Go: 8).
+  - Rejected: nginx's `on`, where every link is refused. It is the smaller form, but it is opt-in there and breaks a
+    deployment that links its releases. Also rejected: `RESOLVE_IN_ROOT`, a chroot, where an absolute link quietly
+    lands on a different file inside.
+- **D3. `..` is allowed while it stays inside, and climbing above the root is an escape.** `a/../b` names `b` when `a`
+  is a directory. The walk pops a directory it holds (cap-std, WASI's algorithm) and never opens `..`, which "may have
+  moved" (Go).
+- **D4. An escape answers `IoErrorKind::OutsideRoot`, a new kind.** A server tells a hostile name from an OS refusal by
+  it, and an extractor names the rule. Go has its own error. cap-std borrows `PermissionDenied` only because Rust's kind
+  set is closed to it. FreeBSD and macOS answer `ENOTCAPABLE`, Linux `EXDEV`.
+- **D5. Each platform's arm:**
+  - **Linux:** `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)`, one call. `EXDEV` is the escape. `EAGAIN` is retried 4
+    times and then the walk runs. `ENOSYS` (before 5.6) is remembered and `EPERM` (a container's seccomp) is not;
+    both fall back to the walk. These are wasmtime's rules.
+  - **Android:** the walk below API 37, and `openat2` from 37, read at run time (wasmtime's rule). Below 37 the call
+    kills the app.
+  - **macOS, iOS, FreeBSD:** the walk, the one arm every floor kama builds for has. macOS's `O_RESOLVE_BENEATH` begins at
+    15.4, and FreeBSD 13's misreads `..` (cap-std walks on macOS too).
+  - **The walk** opens one component at a time with `openat(O_NOFOLLOW | O_DIRECTORY)`, `O_PATH` where the platform
+    has it. `ELOOP` (`EMLINK` on FreeBSD, `ENOTDIR` for a directory open) means a link: it is read with `readlinkat` and
+    its target spliced in, and an absolute target is the escape.
+  - **Windows:** the name is first cleaned as Win32 cleans it, separators and trailing dots and spaces, with `..`
+    resolved lexically (Go's `GetFullPathName` pass), since NT does neither. Then one `NtCreateFile` relative to the
+    root's handle with `OBJ_DONT_REPARSE`. On `STATUS_REPARSE_POINT_ENCOUNTERED` the walk runs: one component at a time
+    with `FILE_OPEN_REPARSE_POINT`, the reparse data read, a relative symlink spliced in, and a junction or an absolute
+    link refused. This is Go's arm. An open that meets no link costs what `CreateFileW` costs.
+- **D6. wasm keeps `Root`, with Go's js caveat in SPEC.** The walk holds links and `..` to the root over emscripten's
+  filesystem, and the hostile name is the case a server meets. A rename racing the walk is not held, because emscripten
+  keeps a directory as a name (measured). A browser's in-memory filesystem has no other writer. Refusing `Root` on wasm by
+  name would stop every portable server and extractor from building there at all.
+- **D7. On Windows a name with `:` (a stream, a drive), a reserved device name (`NUL`, `CON`, `COM1`…, with or without
+  an extension) or a leading separator is refused.** These are Go's `IsLocal` rules; cap-std refuses device names too.
+  Measured: a relative open creates `NUL` and `CON.txt` as files no other Windows program can open by path.
+- **D8. std's own users move onto it.** `removeDirAll`, and with it `TempDir`'s drop, remove through a `Root` of the
+  parent. That is Rust std's fix for CVE-2022-21658 and Go's `removeAllFrom`, so a link is a leaf and a directory swapped
+  for one mid-way is never descended. `extractInto` writes through a `Root` of its destination, which closes the
+  second-writer window its comment names.
+- **D9. The proof is a fixture per case on every leg, with no switch only a test sets.**
+  - The cases: a link inside followed; a link out, an absolute link, a dip out and back, and `..` above the root all
+    answering `OutsideRoot`; `a/../b` opening. On Windows, a junction inside and out.
+  - Each arm is reached by a platform that takes it: the kernel's on Linux and Windows, the walk on Android's API 34
+    emulator, macOS and wasm, and Windows' walk whenever a junction is met.
+  - A race fixture: a thread swaps a directory for a link out, in a loop, while the program opens through the root. Every
+    open answers the inside file or an error, and one read of the outside file fails it, so the verdict does not
+    depend on timing. Its wasm half is the stated caveat.
+
+**Build, in steps, each a VERSION:**
+1. `kama_os.h`'s arms, and `Root` with `open`, `openFile`, `openFileWith`, `openRoot`, `stat`, `symlinkStat` and
+   `readDir`; `OutsideRoot`; the fixtures; SPEC's section.
+2. The rest of D1.
+3. D8: `removeDirAll`, `TempDir` and `extractInto`.
 
 <a id="s1-recovery-unwinds"></a>
 
