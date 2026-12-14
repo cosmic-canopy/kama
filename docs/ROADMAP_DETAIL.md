@@ -1500,6 +1500,27 @@ language-completeness residual is **closed**; what remains here is genuinely lat
   on `0.9.542`: a member depending on `audio`, which path-depends on `voice` (C sources included), builds without
   naming `voice`. A consumer that imports `voice` itself must declare it.
 
+<a id="s2-refused-type-arg"></a>
+
+### A refused import used as a type argument still sends the reader elsewhere (KR-530)
+
+Found 2026-12-14 building `SecureHeap`'s wasm xfail. Since `0.9.951` an import refused by name is the only error: a
+later use of the refused name is silent, at a declared type (`rejectUnknownType`), a bare name (`rejectUnresolvedName`)
+and a receiver (the method-call fallback), each through `_nsCtx.refusedImports`. A type argument is none of those, so
+the declared type `DynamicArray<Command>` does not resolve, and two errors follow the refusal on wasm (`0.9.1151`):
+
+```
+main.kama:1:9: error: `Command` needs a child process, and a wasm build cannot start one: …
+main.kama:2:45: error: cannot tell which `DynamicArray` to construct — give the type arguments …
+main.kama:2:67: error: `std::collections::DynamicArray<Command, GlobalAllocator>` has no method `clear` — …
+```
+
+The second names a fix that would not help, and the third a missing contract. The same holds for `SecureHeap` in
+`DynamicArray<uint8, SecureHeap>`, the shape a secret's buffer has. **Fix:** a declared type whose type arguments
+name a refused import, at any depth, is treated as the refused name is: the binding joins `_refusedBindings`, so
+its initializer and every use are silent. Proof: an xfail with both uses whose DIAGNOSTIC_LINES row holds only the
+import's position, RED on `0.9.1151`.
+
 <a id="s2-shared-self"></a>
 
 ### A method cannot reach the `Shared` that holds its object (KR-395)
