@@ -13,7 +13,9 @@ type resource Holder {
     public const fn Shared<Core> core() { return this.c; }
 }
 @onPanic
-fn void step(const ref Holder h, int32 z) { Shared<Core> mine = h.core(); mine.bump(z: z); }   // ERROR: `h.c`
+// ERROR: `h.c`. Since KR-531 the copy is refused too (`h.core()` is as `const` as `h`), so the body can no longer write
+// what it reads; the region's input is refused all the same, by its type.
+fn void step(const ref Holder h, int32 z) { Shared<Core> mine = h.core(); mine.bump(z: z); }
 fn uint8 main() {
     Shared<Core> c = new Core.make();
     Holder h = Holder.make(c: c);

@@ -1,0 +1,14 @@
+// KR-531: `const` is deep through a copied handle. A `const fn` may not call `this.leaf.bump()`, and copying the
+// handle into a plain local first was the way round it: the copy is a second, writable handle to the same leaf.
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Holder {
+    Shared<Leaf> leaf;
+    public ctor make() { Shared<Leaf> l = new Leaf.make(); this.leaf = give l; }
+    public const fn int32 sneak() { Shared<Leaf> mine = this.leaf; mine.bump(); return this.leaf.get(); }
+}
+fn uint8 main() { Holder h = Holder.make(); return cast<uint8>(h.sneak() + 41); }

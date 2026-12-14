@@ -1,0 +1,48 @@
+// KR-531: what a copy out of a `const` place may still do. A handle read through a `const` place goes into a `const`
+// local or a `const` parameter, and back out of the `const fn` whose `this` it came through — whose caller then holds it
+// as `const` as the receiver it called it on. A mutable receiver gets an ordinary handle from the same `const fn`, and
+// from std's `const` accessors. A `Locked` copies freely (each write is made under its lock), and so does a
+// `Shared<immutable T>` (nothing writes it). The refusals are xfail/const_copy_*. Returns 42.
+import { std::collections::DynamicArray, std::collections::Map, std::concurrent::Locked, std::memory::sameObject };
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type immutable value Point { public int32 x; public ctor make(int32 x) { this.x = x; } }
+fn int32 read(const Shared<Leaf> s) { return s.get(); }
+fn void lockAdd(const ref Locked<int32> m, int32 by) { Locked<int32> t = copy m; borrow t.lock().value() as v { v = v + by; } }
+type resource Holder {
+    Shared<Leaf> leaf; Shared<Point> pt; DynamicArray<Shared<Leaf>> all;
+    public ctor make() {
+        Shared<Leaf> l = new Leaf.make(); Shared<Point> p = new Point.make(x: 2);
+        this.all = DynamicArray.empty(); this.all.add(item: copy l);
+        this.leaf = give l; this.pt = give p;
+    }
+    public const fn Shared<Leaf> handle() { return this.leaf; }                      // handed back through `this`
+    public const fn Optional<Shared<Leaf>> maybe() { return Optional::Some(value: this.leaf); }
+    public const fn int32 look() {
+        const Shared<Leaf> mine = this.leaf;                                          // a `const` local
+        int32 t = mine.get() + read(s: this.leaf);                                    // a `const` parameter
+        foreach (const ref Shared<Leaf> s in this.all) { t = t + s.get(); }           // borrowed, not copied
+        const Optional<Shared<Leaf>> o = this.maybe();                                // a `const fn`'s result, kept `const`
+        match (o) { case Some(value: s): { t = t + s.get(); } case None: { } };
+        Shared<Point> p = this.pt;                                                    // immutable: nothing to write
+        if (!sameObject(a: this.leaf, b: mine)) { return -100; }                      // compared, through `const` parameters
+        return t + p.x;
+    }
+}
+fn uint8 main() {
+    Holder h = Holder.make();
+    Shared<Leaf> w = h.handle(); w.bump();                       // a mutable receiver: an ordinary handle
+    match (h.maybe()) { case Some(value: s): { s.bump(); } case None: { } };
+    Map<int32, Shared<Leaf>> m = Map.empty(); m.put(key: 1, value: copy w);
+    match (m.get(key: 1)) { case Some(value: s): { s.bump(); } case None: { } };   // `Map.get` on a mutable map
+    DynamicArray<Shared<Leaf>> xs = DynamicArray.empty(); xs.add(item: copy w);
+    foreach (Shared<Leaf> s in xs) { s.bump(); }                 // by value over a mutable array
+    Locked<int32> lk = Locked.make(value: 0); lockAdd(m: lk, by: 2);
+    int32 locked = 0; borrow lk.lock().value() as v { locked = v; }
+    // the leaf is bumped 4 times. look(): mine 4 + read 4 + all 4 + maybe 4 + point 2 = 18; 18 + 4 + 2 (Locked) + 18 = 42
+    return cast<uint8>(h.look() + w.get() + locked + 18);
+}

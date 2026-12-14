@@ -1,0 +1,13 @@
+// KR-531: what a `const fn` hands back is as `const` as the receiver it was called on. `Map.get` copies the value out in
+// unsafe code, so the result is judged at the call: on a `const ref` map, the `match` binds the handle `const`.
+import { std::collections::Map };
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 look(const ref Map<int32, Shared<Leaf>> m) {
+    match (m.get(key: 1)) { case Some(value: s): { s.bump(); return s.get(); } case None: { return 0; } };
+}
+fn uint8 main() { Map<int32, Shared<Leaf>> m = Map.empty(); m.put(key: 1, value: new Leaf.make()); return cast<uint8>(look(m: m) + 41); }

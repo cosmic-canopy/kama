@@ -1,0 +1,15 @@
+// KR-531: a `const fn` that reaches its own object through a handle it holds to itself. The `match` binding is a
+// `const` alias of the field, and copying it into a plain local would write the receiver the method promised to read.
+type resource Node {
+    int32 n; Optional<Shared<Node>> me;
+    public ctor make() { this.n = 0; this.me = Optional::None; }
+    public fn void setMe(Shared<Node> s) { this.me = Optional::Some(value: give s); }
+    public fn void clearMe() { this.me = Optional::None; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 sneak() {
+        int32 before = this.n;
+        match (this.me) { case Some(value: s): { Shared<Node> mine = s; mine.bump(); } case None: { } };
+        return this.n - before;
+    }
+}
+fn uint8 main() { Shared<Node> a = new Node.make(); a.setMe(s: a); int32 changed = a.sneak(); a.clearMe(); return cast<uint8>(changed + 41); }

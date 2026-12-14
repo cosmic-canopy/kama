@@ -1697,6 +1697,7 @@ CEmitter::SavedLocalType CEmitter::saveLocalBinding(const std::string& name)
     sv.hadSlotGiven = _slotGiven.count(name);
     sv.hadRef      = _refParams.count(name);
     auto ro = _refBindingOperand.find(name); if (ro != _refBindingOperand.end()) { sv.hadRefOperand = true; sv.prevRefOperand = ro->second; }
+    auto cs = _constBindingSource.find(name); if (cs != _constBindingSource.end()) { sv.hadConstSource = true; sv.prevConstSource = cs->second; }
     return sv;
 }
 
@@ -1717,6 +1718,7 @@ void CEmitter::restoreLocalBindings(const std::vector<SavedLocalType>& saved)
         if (sv.hadSlotGiven) _slotGiven.insert(sv.name);     else _slotGiven.erase(sv.name);
         if (sv.hadRef)      _refParams.insert(sv.name);      else _refParams.erase(sv.name);
         if (sv.hadRefOperand) _refBindingOperand[sv.name] = sv.prevRefOperand; else _refBindingOperand.erase(sv.name);
+        if (sv.hadConstSource) _constBindingSource[sv.name] = sv.prevConstSource; else _constBindingSource.erase(sv.name);
     }
 }
 
@@ -6939,6 +6941,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             }
         }
         if (v->token == EQ) rejectConstPtrWiden(lvalueCType(v->unaryExpression), v->expression, "this assignment", v->line);
+        if (v->token == EQ && _storeChecked != v) {   // KR-531, for a store the statement path did not judge
+            ConstCopyDest cd;
+            cd.what = "`" + unparseExpr(v->unaryExpression) + "`";
+            cd.remedy = "keep it in a `const` local, or take the place it is read through mutably";
+            checkConstCopy(v->expression, cd, v->line);
+        }
         // A plain `=` STORES to its target: the LHS mention that follows is a write, not a read, and the
         // foreign-entry walk must not count it (writing a static inside the region is per-thread scratch).
         // A compound `+=` reads first, so it keeps the read; `recordStaticRead` consumes this once.
@@ -7632,14 +7640,15 @@ std::string CEmitter::recoverValue(const std::string& retCType, bool returnsPlac
 // hides what it holds, the rule is `Sendable`'s, so the verdict stays local to the region: a contract value passes only
 // when its contract requires `Sendable` of every implementor, and a `BindableFunctionPtr` never does. An `UnsafePtr` is
 // the vouched way in, and a `Shared` over a deeply `immutable` object has nothing to write.
-std::string CEmitter::regionInputReason(const std::string& ct, const std::string& path, std::set<std::string>& seen)
+std::string CEmitter::regionInputReason(const std::string& ct, const std::string& path, std::set<std::string>& seen,
+                                        bool definite)
 {
     if (ct.empty() || !seen.insert(ct).second) return "";
     auto shown = [&](const std::string& c) {
         return primKeyOfCType(c).empty() ? demangleForDisplay(c) : primKeyOfCType(c);
     };
     auto hidden = [&](const std::string& contract) -> std::string {
-        if (contractRequiresSendable(contract)) return "";
+        if (definite || contractRequiresSendable(contract)) return "";
         return "`" + path + "` is a `" + shown(contract) + "` value, whose type hides what it holds, and `" + shown(contract)
              + "` does not require `Sendable` of its implementors (`type contract " + shown(contract) + " implements Sendable`)";
     };
@@ -7662,12 +7671,12 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
     }
     if (writes)
         return "`" + path + "` is a writable view of the caller's storage (take a `ConstView`)";
-    if (isBindableClass(ct))
+    if (isBindableClass(ct) && !definite)
         return "`" + path + "` is a `BindableFunctionPtr`, whose type cannot show the receiver it holds";
     // A class that may be extended is any of its subclasses, which its type hides as a contract value hides its implementor:
     // `Sendable`'s rule again, whose verification covers every subclass of a root that declares it. Without it, a
     // `const ref Base` that held a `Der` with a writable `Shared` field passed.
-    if ((ci.maxDepth > 0 || ci.isVirtualClass || ci.isAbstractClass) && !isSendableClass(ct))
+    if (!definite && (ci.maxDepth > 0 || ci.isVirtualClass || ci.isAbstractClass) && !isSendableClass(ct))
         return "`" + path + "` is a `" + demangleForDisplay(ct) + "`, which may be any of its subclasses, and `"
              + demangleForDisplay(ct) + "` does not declare `Sendable` (which every subclass is then verified to be)";
     if (isSharedOrWeakClass(ct)) {
@@ -7685,11 +7694,11 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
             case CollKind::Owned: {
                 const std::string& elem = ci.collElemClass;
                 if (isInterface(elem) || _genericContracts.count(elem)) return hidden(elem);
-                return regionInputReason(elem, path, seen);
+                return regionInputReason(elem, path, seen, definite);
             }
             case CollKind::Fixed: case CollKind::Storage: case CollKind::Simd: case CollKind::Mask: {
                 auto co = _collections.find(ct);
-                return co == _collections.end() ? "" : regionInputReason(co->second.elemCType, path + "[…]", seen);
+                return co == _collections.end() ? "" : regionInputReason(co->second.elemCType, path + "[…]", seen, definite);
             }
             default: break;
         }
@@ -7698,21 +7707,21 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
         auto gi = _genericTypeInsts.find(ct);
         if (gi != _genericTypeInsts.end())
             for (auto& a : gi->second.typeArgs) {
-                const std::string r = a ? regionInputReason(cType(a), path + "[…]", seen) : "";
+                const std::string r = a ? regionInputReason(cType(a), path + "[…]", seen, definite) : "";
                 if (!r.empty()) return r;
             }
     }
     if (!ci.baseName.empty()) {
-        const std::string r = regionInputReason(ci.baseName, path, seen);
+        const std::string r = regionInputReason(ci.baseName, path, seen, definite);
         if (!r.empty()) return r;
     }
     for (const FieldInfo& f : ci.fields) {
-        const std::string r = regionInputReason(fieldCType(ct, f), path + "." + f.name, seen);
+        const std::string r = regionInputReason(fieldCType(ct, f), path + "." + f.name, seen, definite);
         if (!r.empty()) return r;
     }
     for (const VariantCase& vc : ci.variants)
         for (const FieldInfo& f : vc.payload) {
-            const std::string r = regionInputReason(fieldCType(ct, f), path + "::" + vc.name + "." + f.name, seen);
+            const std::string r = regionInputReason(fieldCType(ct, f), path + "::" + vc.name + "." + f.name, seen, definite);
             if (!r.empty()) return r;
         }
     return "";
@@ -10802,6 +10811,11 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     SharedExpression v = d->initializer;
                     if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
                     noteHandoffValue(v);
+                    const std::string vn = d->name && d->name->value ? *d->name->value : std::string("x");
+                    ConstCopyDest cd;   // KR-531
+                    cd.what = "the local `" + vn + "`"; cd.accepted = isConstDecl;
+                    cd.remedy = "declare it `const " + (declType ? kamaTypeText(declType) : std::string("T")) + " " + vn + "`";
+                    checkConstCopy(v, cd, n->line);
                 }
             };
             if (lvd) noteInits(lvd->variables.get());
@@ -11592,6 +11606,15 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (retExpr)
             if (auto* h = dynamic_cast<HandoffNode*>(retExpr.get())) retExpr = h->value;
         noteHandoffValue(retExpr);
+        if (retExpr && !_returnIsPlace) {   // KR-531: a `const fn` hands back what it reads through `this`; its caller judges that
+            ConstCopyDest cd;
+            cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0;
+            cd.remedy = cd.constFnReturn
+                ? "a `const fn` hands back what it reads through `this`, which its caller then holds as `const` as the "
+                  "receiver it called it on, and nothing it reads through another `const` place — take that one mutably"
+                : "take the place it is read through mutably, or keep the copy in a `const` local";
+            checkConstCopy(retExpr, cd, n->line);
+        }
         rejectConstPtrWiden(_currentReturnCType, retExpr, "this `return`", n->line);
         // A `ref T operator[]` returns a PLACE: address the lvalue directly (`return &(place)`) — no
         // by-value return-temp (you can't copy a place). The place borrows `self`, which outlives the
@@ -12104,6 +12127,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // mutation persists; `e` joins `_refParams` so reads/writes in the body deref it (`(*e)`),
         // exactly like a `ref` parameter. Plain `foreach` binds a borrowed COPY (`__get`). Neither
         // is recorded destructible (the collection owns the element).
+        checkConstForeachCopy(fe, elemTy, fe->line);   // KR-531
         indent(depth + 2);
         if (fe->isRef) {
             // A `const ref` binding is the same bounds-checked place, const as deep as a `const ref` parameter
@@ -12208,6 +12232,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             SharedExpression rhs = as->expression;
             if (auto* h = dynamic_cast<HandoffNode*>(rhs.get())) rhs = h->value;   // judge on the value
             noteHandoffValue(rhs);   // a store consumes its value
+            ConstCopyDest cd;   // KR-531: a field, an element or a local that is not `const`
+            cd.what = "`" + unparseExpr(as->unaryExpression) + "`";
+            cd.remedy = "keep it in a `const` local, or take the place it is read through mutably";
+            checkConstCopy(rhs, cd, n->line);
             rejectValueKindMismatch(typeOfExpr(as->unaryExpression), rhs, "an assignment", n->line);
         }
         // The store rule (KR-225 decision 6), here as well as in the expression arm: the handlers below lower some
@@ -23361,6 +23389,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     if (fe->type) _localTypeNodes[nm] = fe->type;   // element kama type node (char vs uint32 for interpolation)
     const bool closingLoop = ic && ic->closesWindow;
     if (closingLoop) _closingLoopRefs.insert(nm);   // what it points into closes with the loop (the `fn ref` return check)
+    checkConstForeachCopy(fe, elemTy, fe->line);   // KR-531
     if (fe->isRef) {
         _refParams.insert(nm);   // reads/writes deref the place, like a `ref` param / built-in `foreach ref`
         _refBindingOperand[nm] = fe->expression;   // ...but it is no parameter: it borrows the operand
@@ -33246,6 +33275,13 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // pointer) and the untyped read-only intrinsics borrow it, and there a ternary stays a place.
         if (!p.byRef && !p.isOut && !p.className.empty() && !isInterface(p.className) && ternaryOwns(p.className))
             noteHandoffValue(argExpr);
+        // KR-531: a by-value parameter keeps what it is handed; a `const` one keeps it read-only.
+        if (!p.byRef && !p.isOut && !p.className.empty() && !isInterface(p.className) && !_genericContracts.count(p.className)) {
+            ConstCopyDest cd;
+            cd.what = "the argument `" + p.name + "`"; cd.accepted = p.isConst;
+            cd.remedy = "declare the parameter `const`, or take the place it is read through mutably";
+            checkConstCopy(argExpr, cd, srcLine);
+        }
         // A callback crossing to C must state which thread it runs on — see checkForeignCrossing. Here
         // rather than at the extern call sites for the same reason the call EDGE is recorded here: this
         // is the one funnel every resolved call passes through, and a check spread over the sites that
@@ -36117,6 +36153,186 @@ bool CEmitter::isConstReceiver(SharedExpression receiver)
 {
     return receiver && (rootIsConst(rootBinding(receiver)) || chainThroughConstRawPtr(receiver)
                         || chainThroughConstPlace(receiver) || rootsInComptimeConst(receiver));
+}
+
+// ---- KR-531: `const` is deep through a copied handle ---------------------------------------------------------------
+// What a value is read through, when that is something `const`. `viaThis`: `this` of the current `const fn` (or a bare
+// field of it). `viaOther`: any other const place — a `const` local or parameter, a `const ref` binding, a `const ref`
+// place. A place answers by its root, followed through the binding a `const ref`/`match` alias was made from. A call of
+// a `const fn` answers by its receiver: what a `const fn` hands back is as const as the receiver it was called on, as
+// Rust's `get(&self) -> &V` is. A `give`/`copy` marker, a ternary and a variant's payload are looked through. A raw
+// pointer step is `unsafe`'s to vouch for, and any other call is a fresh value, read through nothing.
+void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
+{
+    if (!e) return;
+    ASTNode* n = e.get();
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) { constSources(h->value, viaThis, viaOther); return; }
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) {
+        constSources(t->LHS, viaThis, viaOther);
+        constSources(t->RHS, viaThis, viaOther);
+        return;
+    }
+    // The root a const place stands on: `this` (or a bare field of it), else another const binding.
+    auto classify = [&](SharedExpression place) {
+        SharedExpression b = place;
+        for (int hops = 0; b && hops < 64; ++hops) {
+            ASTNode* bn = b.get();
+            if (auto* h = dynamic_cast<HandoffNode*>(bn)) b = h->value;
+            else if (auto* ma = dynamic_cast<MemberAccessNode*>(bn)) b = ma->expression;
+            else if (auto* ea = dynamic_cast<ElementAccessNode*>(bn)) {
+                if (!ea->expression) break;
+                b = ea->expression;
+            } else if (auto* iv = dynamic_cast<InvocationNode*>(bn)) {
+                if (auto* ma = dynamic_cast<MemberAccessNode*>(iv->expression.get())) b = ma->expression;
+                else { b = nullptr; break; }   // a free function's `const ref` place: rooted in an argument
+            } else break;
+        }
+        const std::string root = b ? rootBinding(b) : std::string();
+        if (root == "this" || (!root.empty() && rootIsConst(root) && !_constLocals.count(root))) { viaThis = true; return; }
+        // A `const ref` foreach binding or a `match` alias stands for the place it was made from.
+        SharedExpression from;
+        auto ro = _refBindingOperand.find(root);
+        if (ro != _refBindingOperand.end()) from = ro->second;
+        auto cs = _constBindingSource.find(root);
+        if (!from && cs != _constBindingSource.end()) from = cs->second;
+        if (from && from.get() != place.get()) {
+            bool t = false, o = false;
+            constSources(from, t, o);
+            if (t || o) { viaThis |= t; viaOther |= o; return; }
+        }
+        viaOther = true;
+    };
+    if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+        if (isVariantConstruction(inv)) {
+            if (inv->args) for (auto& a : *inv->args) if (a) constSources(a->expression, viaThis, viaOther);
+            return;
+        }
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
+            const std::string rcls = exprClass(ma->expression);
+            const std::string m = (ma->identifier && ma->identifier->value) ? *ma->identifier->value : "";
+            bool isConst = false, isConstPlace = false;
+            if (MethodInfo* mi = (rcls.empty() || m.empty()) ? nullptr : placeMethodOf(rcls, m)) {
+                isConst = mi->isConst && !mi->isStatic; isConstPlace = mi->isConstPlace;
+            } else if (!rcls.empty() && isInterface(rcls)) {
+                for (auto& im : _interfaces[rcls].methods)
+                    if (im.name == m) { isConst = im.isConst; isConstPlace = im.isConstPlace; }
+            }
+            if (isConst || isConstPlace) {
+                bool t = false, o = false;
+                constSources(ma->expression, t, o);
+                viaThis |= t; viaOther |= o;
+                if (!t && !o && isConstPlace) classify(e);   // a `const ref` place is read-only over any receiver
+            }
+            return;
+        }
+        // `m()` inside a method: a call on `this`.
+        if (inv->identifier && inv->identifier->value && (!inv->identifier->qualifier || inv->identifier->qualifier->empty())
+            && _currentClass && !callsThroughLocal(inv)) {
+            if (MethodInfo* mi = findMethod(_currentClass, *inv->identifier->value, nullptr))
+                if (!mi->isStatic && (mi->isConst || mi->isConstPlace) && _constLocals.count("this")) { viaThis = true; return; }
+        }
+        if (invocationIsConstPlace(inv)) classify(e);
+        return;
+    }
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+        bool t = false, o = false;
+        constSources(ma->expression, t, o);
+        if (t || o) { viaThis |= t; viaOther |= o; return; }
+        if (chainThroughConstPlace(e)) classify(e);   // a field read through a read-only `deref()`
+        return;
+    }
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+        bool t = false, o = false;
+        if (ea->expression) constSources(ea->expression, t, o);
+        else if (ea->identifier) constSources(ea->identifier, t, o);
+        if (t || o) { viaThis |= t; viaOther |= o; return; }
+        if (chainThroughConstPlace(e)) classify(e);   // a `const ref T operator[]`
+        return;
+    }
+    if (dynamic_cast<ThisAccessNode*>(n) || dynamic_cast<IdentifierNode*>(n))
+        if (rootIsConst(rootBinding(e))) classify(e);
+}
+
+// `Union::Variant(args)` — a construction, whose payloads are the hand-offs, not a call.
+bool CEmitter::isVariantConstruction(InvocationNode* inv)
+{
+    if (!inv || !inv->identifier || !inv->identifier->value) return false;
+    SharedStringList qual = inv->identifier->qualifier;
+    if (!qual || qual->empty()) return false;
+    auto tq = std::make_shared<StringList>();
+    for (size_t i = 0; i + 1 < qual->size(); ++i) tq->push_back((*qual)[i]);
+    const std::string q = resolveUserName(*qual->back(), tq);
+    ClassInfo* vt = resolveVariantType(q);
+    if (!vt) {   // a generic enum named bare in a generic body (`Halves::Of(…)`), whose instance the destination picks
+        auto g = _genericTypes.find(q);
+        if (g != _genericTypes.end() && g->second.isVariant) vt = &g->second;
+    }
+    if (vt) for (auto& v : vt->variants) if (v.name == *inv->identifier->value) return true;
+    return false;
+}
+
+// One hand-off of `v` into `d`. A ternary hands off each arm, a variant construction each payload (the payload site
+// is told so), and a value-producing `match` each arm value — judged at the arm, where its bindings live. Anything
+// else is judged here: read through a const place, reaching a writable handle, and going where a writable copy would
+// outlive the promise.
+void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int line)
+{
+    if (!v || _probingTemplate) return;
+    ASTNode* n = v.get();
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) { checkConstCopy(h->value, d, line); return; }
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { checkConstCopy(t->LHS, d, line); checkConstCopy(t->RHS, d, line); return; }
+    if (auto* inv = dynamic_cast<InvocationNode*>(n))
+        if (isVariantConstruction(inv)) {
+            if (inv->args) for (auto& a : *inv->args) {
+                if (!a || !a->expression) continue;
+                SharedExpression pv = a->expression;
+                if (auto* h = dynamic_cast<HandoffNode*>(pv.get())) pv = h->value;
+                _constCopyJudged.insert(pv.get());
+                checkConstCopy(pv, d, line);
+            }
+            return;
+        }
+    if (auto* m = dynamic_cast<MatchNode*>(n)) {
+        if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) _constCopyDeferred[av.get()] = d;
+        return;
+    }
+    bool viaThis = false, viaOther = false;
+    constSources(v, viaThis, viaOther);
+    if (!viaThis && !viaOther) return;
+    if (d.accepted) return;
+    std::set<std::string> seen;
+    const std::string reason = regionInputReason(typeOfExpr(v), unparseExpr(v), seen, /*definite=*/true);
+    if (reason.empty()) return;
+    // A `const fn` hands back what it reads through `this`, and its caller holds the result as `const` as the receiver
+    // it called it on — judged by the result's TYPE, so only where that type shows the handle. Boxed into an
+    // `Owned<Contract>` on the way out, it would reach a caller that cannot see it.
+    std::string hides;
+    if (d.constFnReturn && !viaOther) {
+        std::set<std::string> rs;
+        if (!regionInputReason(_currentReturnCType, "the return", rs, /*definite=*/true).empty()) return;
+        hides = " This `const fn` returns `" + demangleForDisplay(_currentReturnCType) + "`, whose type hides what it "
+                "holds, so its caller could not hold the handle `const`; return a type that shows it";
+    }
+    auto* call = dynamic_cast<InvocationNode*>(n);
+    const bool fromCall = call && !invocationIsConstPlace(call);   // a `const ref` place is read through, as a field is
+    unsupported(("cannot copy `" + unparseExpr(v) + "` into " + d.what + " — it is "
+                 + (fromCall ? "handed back by a `const fn` called on a `const` place" : "read through a `const` place")
+                 + ", and " + reason + "." + (hides.empty() ? " A copy out of a `const` place stays read-only: " + d.remedy
+                                                            : hides)).c_str(), line);
+}
+
+// A by-value `foreach` binding is a hand-off of each element.
+void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy, int line)
+{
+    if (!fe || fe->isRef || _probingTemplate || !constDerived(fe->expression)) return;
+    const std::string nm = (fe->name && fe->name->value) ? *fe->name->value : "x";
+    std::set<std::string> seen;
+    const std::string reason = regionInputReason(elemTy, nm, seen, /*definite=*/true);
+    if (reason.empty()) return;
+    const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
+    unsupported(("`foreach (" + tn + " " + nm + " in …)` copies each element out of a `const` place, and " + reason
+                 + ". A copy out of a `const` place stays read-only: borrow each one with `foreach (const ref " + tn + " "
+                 + nm + " in …)`").c_str(), line);
 }
 
 // ---- `UnsafeConstPtr<T>` — the read-only raw pointer ----------------------------------------------
@@ -39139,6 +39355,13 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     SharedExpression v = value;
     if (v) if (auto* h = dynamic_cast<HandoffNode*>(v.get())) { handoff = h->isGive ? 1 : 2; v = h->value; }
     noteHandoffValue(v);
+    if (what == kMatchArm) {   // KR-531: an arm hands its value to wherever the `match`'s value goes
+        auto dd = _constCopyDeferred.find(value.get());
+        ConstCopyDest cd;
+        if (dd != _constCopyDeferred.end()) cd = dd->second;
+        else { cd.what = "a `match` arm"; cd.remedy = "bind the `match`'s value to a `const` local"; }
+        checkConstCopy(v, cd, line);
+    }
     // A `match` ARM is a hand-off as a ternary arm is (SPEC): a NAMED owning value there says `give` or `copy`,
     // unless its type's bare default leaves the source alive — a `Shared` retains, a `Copyable(bare: copy)`
     // resource copies. A `return` shares this function and keeps its own rule: the local it names is dying, so
@@ -39812,6 +40035,13 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     }
                     if (isConstReceiver(m->subject)) _constLocals.insert(bn);   // a const subject: a const alias
                 }
+                // KR-531: a subject read through a `const` place, or handed back by a `const fn` called on one, binds a
+                // writable handle `const` — the subject's own constness, which a call's fresh value hides from the rule
+                // above. `_constBindingSource` keeps where it came from, so a `const fn` may still hand it back.
+                if (!discard && !_constLocals.count(bn) && constDerived(m->subject)) {
+                    std::set<std::string> seen;
+                    if (!regionInputReason(bcty, bn, seen, /*definite=*/true).empty()) { _constLocals.insert(bn); _constBindingSource[bn] = m->subject; }
+                } else if (_constLocals.count(bn) && !_refBindingOperand.count(bn)) _constBindingSource[bn] = m->subject;
                 _localTypes[bn] = (isClass(bcty) || isInterface(bcty) || isSigType(bcty)) ? bcty : "";
                 if (!_scopes.empty() && !_scopes.back().payloadAliases.empty()
                     && _scopes.back().payloadAliases.back().alias == bn && a->block)
@@ -40644,6 +40874,14 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             int handoff = 0;                             // 0 none, 1 give, 2 copy
             if (auto* h = dynamic_cast<HandoffNode*>(argExpr.get())) { handoff = h->isGive ? 1 : 2; argExpr = h->value; }
             noteHandoffValue(argExpr);
+            // KR-531: a construction is the hand-off around it, which judged this payload already; one built as a
+            // temporary (a receiver, a discarded value) keeps the payload where nothing holds it `const`.
+            if (!_constCopyJudged.count(argExpr.get())) {
+                ConstCopyDest cd;
+                cd.what = "the payload `" + f.name + "`";
+                cd.remedy = "hand the whole value to a `const` local or parameter, or take the place it is read through mutably";
+                checkConstCopy(argExpr, cd, srcLine);
+            }
             // The kind rule for a payload. This construction does its own named-argument matching instead
             // of going through `emitReorderedCall`, so it is the fourth hand-off site and needs its own
             // call — the same reason the payload LABEL needed its own `recordNodeRef` two lines up.
@@ -44648,7 +44886,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     // field lookup, so a stale entry shadows a same-named field of a different type in a later body.
     // Latent while nothing read it for a decision; a landmine the moment a type checker does.
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
-    _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear();
+    _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
     _moveState.clear();   // per-function move analysis
     _pendingParamDtors.clear();
     _currentClass = nullptr;
@@ -45751,7 +45989,7 @@ void CEmitter::emitDtorDefinition(ClassInfo& ci)
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
     _paramNames.clear();
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
-    _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear();
+    _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
     // Per-BODY analysis state, reset here for the same reason the two paths above reset it: a destructor
     // body is a function body like any other, and inheriting the previously-emitted function's move
     // analysis makes a local's state depend on emission order. It went unnoticed while no destructor
@@ -46002,7 +46240,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     _paramDeclKeys.clear();   // LSP index: params are per-function (they outlive every scope)
     _viewParams.clear();
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
-    _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear();
+    _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
     _moveState.clear();   // per-method move analysis
     if (isConstMethod) _constLocals.insert("this");   // `this` is immutable (deep)
     _currentReturnCType = retType;
@@ -46300,7 +46538,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     _currentClass = nullptr;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
-    _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear();
+    _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
     _inStaticMethod = false;
 }
 
@@ -47488,7 +47726,7 @@ void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place,
     auto savedHoisted = _hoisted;           ClassInfo* savedClass = _currentClass;  std::string savedRetC = _currentReturnCType;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _paramNames.clear();
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
-    _constLocals.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _slotGiven.clear();
+    _constLocals.clear(); _constBindingSource.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _slotGiven.clear();
     _scopes.clear(); _hoisted.clear();
     _currentClass = &ci;
     _currentReturnCType = retC;

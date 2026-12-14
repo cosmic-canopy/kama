@@ -1,0 +1,10 @@
+// KR-531: a `const` local is a `const` place too, so a handle copied out of one into a plain local is refused — the
+// rule closes over itself.
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 look(const Shared<Leaf> s) { const Shared<Leaf> t = s; Shared<Leaf> u = t; u.bump(); return s.get(); }
+fn uint8 main() { Shared<Leaf> a = new Leaf.make(); return cast<uint8>(look(s: a) + 41); }

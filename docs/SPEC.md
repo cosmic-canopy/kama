@@ -6540,6 +6540,35 @@ int32 v = c.value();      // fine
 c.bump();                 // error: cannot call non-const method `bump` on a const receiver
 ```
 
+**A copy out of a `const` place stays read-only.** A `Shared` or `Weak` is a second handle to its object, so a <!-- xfail: const_copy_local, const_copy_weak, const_copy_self -->
+writable one copied out of a `const` place would write what the place only reads. A value that reaches one is
+judged by its type: a writable `Shared` or `Weak`, or a writable view, through its fields, variants and type
+arguments. A `Locked<T>` (each write is made under its lock), a `Shared<immutable T>` and a plain value copy freely.
+Such a copy may initialize a `const` local or a `const` by-value parameter, and go nowhere else: not a plain local, <!-- xfail: const_copy_const_local, const_copy_element, const_copy_argument -->
+a field or an element, an argument to a parameter that is not `const`, or the `return` of a function that read it <!-- xfail: const_copy_return, const_copy_payload_field -->
+through a `const` parameter. A variant built around it and a value-producing `match` are judged where their whole
+value goes. A by-value `foreach` over a `const` place copies each element, so it borrows them instead: <!-- xfail: const_copy_foreach -->
+`foreach (const ref T x in …)`. `sameObject` takes `const` handles, so it compares them too.
+
+**What a `const fn` hands back is as `const` as its receiver** — Rust's `get(&self) -> &V`. Called on a `const` <!-- xfail: const_copy_const_fn_result, const_copy_map_get -->
+place, its result is judged as a copy out of that place, and a `match` over it binds a handle `const`. Called on a
+mutable receiver, the same call hands back an ordinary value. So inside a `const fn`, a `return` read through
+`this` is accepted, since the caller judges it, as long as the return type shows the handle: boxed into an <!-- xfail: const_copy_boxed_return -->
+`Owned<Error>`, it would reach a caller that cannot see it.
+
+```kama fragment
+type resource Holder {
+    Shared<Leaf> leaf;
+    public const fn Shared<Leaf> handle() { return this.leaf; }   // the caller judges it
+    public const fn int32 look() {
+        const Shared<Leaf> mine = this.leaf;    // fine: read-only
+        Shared<Leaf> sneak = this.leaf;         // error: cannot copy `this.leaf` into the local `sneak`
+        return mine.get();
+    }
+}
+Shared<Leaf> w = h.handle(); w.bump();          // fine: `h` is held mutably
+```
+
 **`const fn` is ABI-neutral.** It is a front-end rule only — the emitted C signature is identical either
 way, so marking a method costs nothing and changes no generated code.
 

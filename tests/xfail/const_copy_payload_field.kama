@@ -1,0 +1,14 @@
+// KR-531: a variant built around a handle read through a `const` place is judged where the whole value goes — here a
+// field, which would keep a writable handle to what the parameter only lent.
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Cache {
+    Optional<Shared<Leaf>> last;
+    public ctor make() { this.last = Optional::None; }
+    public fn void remember(const Shared<Leaf> s) { this.last = Optional::Some(value: s); }
+}
+fn uint8 main() { Cache c = Cache.make(); Shared<Leaf> a = new Leaf.make(); c.remember(s: a); return 42; }

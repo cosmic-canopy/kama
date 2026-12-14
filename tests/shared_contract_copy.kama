@@ -17,7 +17,7 @@ type resource Registry {
     public fn void enroll(uint64 id, Shared<Node> h) { this.reg.put(key: id, value: give h); }
     public fn Optional<Shared<Node>> resolve(uint64 id) {
         if (!this.reg.contains(key: id)) { return Optional::None; }
-        Shared<Node> res = copy this.reg.getRef(key: id);    // the fat copy: a retain
+        Shared<Node> res = copy this.reg.getRefMut(key: id);    // the fat copy: a retain (out of the writable place: KR-531)
         return Optional::Some(value: give res);
     }
 }

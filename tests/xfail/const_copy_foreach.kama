@@ -1,0 +1,11 @@
+// KR-531: a by-value `foreach` copies each element out of what it loops over, so over a `const` place it would hand
+// out writable handles. `foreach (const ref Shared<Leaf> s in xs)` borrows each one instead.
+import { std::collections::DynamicArray };
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 look(const ref DynamicArray<Shared<Leaf>> xs) { foreach (Shared<Leaf> s in xs) { s.bump(); } return xs[0].get(); }
+fn uint8 main() { DynamicArray<Shared<Leaf>> xs = DynamicArray.empty(); xs.add(item: new Leaf.make()); return cast<uint8>(look(xs: xs) + 41); }

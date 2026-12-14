@@ -346,6 +346,18 @@ cond_raw_pointer	cond_raw_pointer.kama:5:4 cond_raw_pointer.kama:6:4 cond_raw_po
 const_addr	const_addr.kama:9:53
 const_contract_impl	const_contract_impl.kama:9:0
 const_contract_recv	const_contract_recv.kama:11:38
+const_copy_argument	const_copy_argument.kama:13:36
+const_copy_boxed_return	const_copy_boxed_return.kama:17:43
+const_copy_const_fn_result	const_copy_const_fn_result.kama:14:36
+const_copy_const_local	const_copy_const_local.kama:9:64
+const_copy_element	const_copy_element.kama:9:57
+const_copy_foreach	const_copy_foreach.kama:10:57
+const_copy_local	const_copy_local.kama:12:36
+const_copy_map_get	const_copy_map_get.kama:11:51
+const_copy_payload_field	const_copy_payload_field.kama:12:52
+const_copy_return	const_copy_return.kama:9:45
+const_copy_self	const_copy_self.kama:11:49
+const_copy_weak	const_copy_weak.kama:13:8
 const_escape_obj	const_escape_obj.kama:4:44
 const_escape_ref	const_escape_ref.kama:3:37
 const_generic_qualified_private_local	main.kama:4:29 main.kama:4:4
@@ -1330,7 +1342,7 @@ onpanic_recover_place	onpanic_recover_place.kama:4:0
 onpanic_recover_range	onpanic_recover_range.kama:4:0
 onpanic_ref_param	onpanic_ref_param.kama:7:0
 onpanic_scope_join	onpanic_scope_join.kama:7:0
-onpanic_shared_input	onpanic_shared_input.kama:16:0
+onpanic_shared_input	onpanic_shared_input.kama:18:0 onpanic_shared_input.kama:18:44
 onpanic_spawn_job	onpanic_spawn_job.kama:8:0
 onpanic_static_borrow_alias	onpanic_static_borrow_alias.kama:14:0 onpanic_static_borrow_alias.kama:19:0 onpanic_static_borrow_alias.kama:25:0
 onpanic_static_ctor_write	onpanic_static_ctor_write.kama:8:0

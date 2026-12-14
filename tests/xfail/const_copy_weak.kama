@@ -1,0 +1,18 @@
+// KR-531: a `Weak` copied out of a `const` place upgrades to a writable `Shared`, so the copy is refused as a
+// `Shared`'s is. (`tryUpgrade()` on the `const` field itself was already refused: it is not a `const fn`.)
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Holder {
+    Shared<Leaf> keep; Weak<Leaf> w;
+    public ctor make() { Shared<Leaf> l = new Leaf.make(); this.w = l.downgrade(); this.keep = give l; }
+    public const fn int32 viaWeak() {
+        Weak<Leaf> mine = this.w;
+        match (mine.tryUpgrade()) { case Some(value: s): { s.bump(); } case None: { } };
+        return this.keep.get();
+    }
+}
+fn uint8 main() { Holder h = Holder.make(); return cast<uint8>(h.viaWeak() + 41); }

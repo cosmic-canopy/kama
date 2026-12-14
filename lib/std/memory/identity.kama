@@ -8,7 +8,8 @@
 // compare equal, and its address cannot be reused while either holds it.
 //
 // The handles come by value: a parameter borrows an object, never a handle (a `ref` to one is refused), and a named
-// `Shared` or `Weak` passed bare is a copy, one count up for the call and down after it.
+// `Shared` or `Weak` passed bare is a copy, one count up for the call and down after it. They are `const`, so a handle
+// read through a `const` place may be compared too (KR-531): a comparison writes through neither.
 export { sameObject };
 
-fn bool sameObject<H>(H a, H b) { return __kama_same_object(a: a, b: b); }
+fn bool sameObject<H>(const H a, const H b) { return __kama_same_object(a: a, b: b); }

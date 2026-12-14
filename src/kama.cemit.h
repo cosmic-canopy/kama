@@ -1711,9 +1711,9 @@ private:
         std::string name;
         bool had = false, hadC = false, hadNode = false, hadConst = false, hadConstVal = false,
              hadSlot = false, hadSlotDecl = false, hadSlotGiven = false, hadRef = false, hadMove = false,
-             hadRefOperand = false;
+             hadRefOperand = false, hadConstSource = false;
         std::string prev, prevC; SharedIdentifier prevNode; int64_t prevConstVal = 0;
-        SharedExpression prevRefOperand;
+        SharedExpression prevRefOperand, prevConstSource;
         MoveState prevMove = MoveState::NotMoved;
     };
     SavedLocalType saveLocalBinding(const std::string& name);
@@ -2370,7 +2370,10 @@ private:
     // part of `ct`, reached as `path`, does ("" for none).
     void        checkRegionInputs(const std::string& display, SharedParameterList params, ClassInfo* receiver,
                                   bool receiverConst, bool receiverGiven, int line);
-    std::string regionInputReason(const std::string& ct, const std::string& path, std::set<std::string>& seen);
+    // `definite` (KR-531): only what the type itself shows — a contract value, a class that may be extended and a bindable
+    // hide what they hold, and pass.
+    std::string regionInputReason(const std::string& ct, const std::string& path, std::set<std::string>& seen,
+                                  bool definite = false);
     // KR-494 O1: recovery crosses only kama frames a region's gate proved, never a drop in progress or a C frame. In a
     // program that declares a region, each destructor, free function and method body opens with a DISARM guarded by
     // `kama__dg_<body>`: a tentative `static unsigned char` written before the body, defined 1 at the end of its unit
@@ -5213,6 +5216,24 @@ private:
     // fires; `kind` names the binder. See the definition for why the binders were ever outside it.
     void        checkBinderShadow(const std::string& nm, const char* kind, int srcLine);
     bool        isConstReceiver(SharedExpression receiver);             // const-call restriction (a const root, or a const raw pointer step)
+    // KR-531: `const` is deep through a copied handle. A value read through a const place, or handed back by a `const
+    // fn` called on one, that reaches a writable `Shared`/`Weak` (regionInputReason's test) goes only into a `const`
+    // local or a `const` parameter, or back out of the `const fn` whose `this` it came through. One destination, as
+    // each hand-off site describes it; see checkConstCopy.
+    struct ConstCopyDest {
+        std::string what;               // "the local `x`", "an argument", … — the destination, in the message
+        std::string remedy;             // what to write instead
+        bool accepted = false;          // a `const` local or parameter: the copy stays read-only there
+        bool constFnReturn = false;     // the `return` of a `const fn`: a value read only through `this` is the caller's to judge
+    };
+    void        constSources(SharedExpression e, bool& viaThis, bool& viaOther);
+    bool        constDerived(SharedExpression e) { bool t = false, o = false; constSources(e, t, o); return t || o; }
+    bool        isVariantConstruction(InvocationNode* inv);
+    void        checkConstCopy(SharedExpression v, const ConstCopyDest& d, int line);
+    void        checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy, int line);
+    std::set<const ASTNode*>                 _constCopyJudged;      // a variant payload the hand-off around it judged
+    std::map<const ASTNode*, ConstCopyDest>  _constCopyDeferred;    // a `match` arm value, judged at the arm (its bindings live there)
+    std::map<std::string, SharedExpression>  _constBindingSource;   // a `match` binding made `const` by its subject: that subject
     // Never-null definite assignment for `Owned`/`Shared` fields (Stage 1): each must be set before the
     // ctor returns and never read before it is set. `Weak` is exempt (nullable). v1 = straight-line.
     std::string ctorFieldRef(SharedExpression e, ClassInfo& owner, const std::set<std::string>& locals);

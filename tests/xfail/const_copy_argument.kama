@@ -1,0 +1,15 @@
+// KR-531: a by-value parameter keeps what it is handed, so a handle read through a `const` place goes only to a
+// `const` one.
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Shared<Leaf> s) { s.bump(); }
+type resource Holder {
+    Shared<Leaf> leaf;
+    public ctor make() { Shared<Leaf> l = new Leaf.make(); this.leaf = give l; }
+    public const fn int32 sneak() { poke(s: this.leaf); return this.leaf.get(); }
+}
+fn uint8 main() { Holder h = Holder.make(); return cast<uint8>(h.sneak() + 41); }

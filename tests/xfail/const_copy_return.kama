@@ -1,0 +1,10 @@
+// KR-531: a function handed a handle `const` may not hand it back writable. Only a `const fn` hands back what it reads
+// through `this`, which its caller then holds as `const` as the receiver it called it on.
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn Shared<Leaf> leak(const Shared<Leaf> s) { return s; }
+fn uint8 main() { Shared<Leaf> a = new Leaf.make(); Shared<Leaf> b = leak(s: a); b.bump(); return cast<uint8>(a.get() + 41); }

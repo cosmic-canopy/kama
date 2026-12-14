@@ -1,0 +1,15 @@
+// KR-531: a `const fn` may hand back the handle it holds, and called on a `const` place its result is `const` too —
+// so it goes into a `const` local, and a plain one is refused.
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource Holder {
+    Shared<Leaf> leaf;
+    public ctor make() { Shared<Leaf> l = new Leaf.make(); this.leaf = give l; }
+    public const fn Shared<Leaf> handle() { return this.leaf; }
+}
+fn int32 look(const ref Holder h) { Shared<Leaf> s = h.handle(); s.bump(); return s.get(); }
+fn uint8 main() { Holder h = Holder.make(); return cast<uint8>(look(h: h) + 41); }
