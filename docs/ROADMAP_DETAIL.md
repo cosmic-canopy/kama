@@ -1504,7 +1504,8 @@ language-completeness residual is **closed**; what remains here is genuinely lat
 
 ### A method cannot reach the `Shared` that holds its object (KR-395)
 
-**Briefed 2026-12-13 on `0.9.1152`. Eight decisions await rulings.**
+**Briefed 2026-12-13 on `0.9.1152`. All eight decisions were ruled as recommended the same day (user).** One part
+waits on KR-531: what a `shared const fn` may do with its handle (decision 3).
 
 #### The problem
 
@@ -1653,9 +1654,9 @@ How it works:
   - Con: that is a new rule at every position a type can appear, generic arguments included, for what one method
     marker does.
 
-#### Decisions, awaiting rulings
+#### Decisions, ruled as recommended 2026-12-13
 
-1. **The shape: a `shared fn`** (recommended), over the three alternatives above.
+1. **The shape: a `shared fn`**, over the three alternatives above.
 2. **The spelling.**
    - `shared fn`, and `shared const fn` for a method that changes nothing through `this`.
    - The word sits in the slot directly before `fn` where `const` and `give` go, after the other modifiers:
@@ -1668,11 +1669,10 @@ How it works:
    - `copy this` retains, and `give this` is refused as it is in every method (SPEC, *`this` is a named value*).
    - It is never dropped, and it cannot be reassigned.
    - The counts are the type's own kind: atomic for an `immutable` type, plain otherwise.
-   - **In a `shared const fn`** the object is read-only through `this`, and `copy this` and `this.downgrade()` still
-     work, since they change a count and not the object.
-   - **Two std methods become `const fn` for that:** `Shared.downgrade()` and `Weak.tryUpgrade()`. Neither changes
-     its handle or the object, and a `const fn parent()` cannot upgrade its link without the second. It opens
-     nothing a bare copy of a `const` handle does not already allow.
+   - **In a `shared const fn`** the object is read-only through `this`.
+   - **Held for KR-531:** whether `copy this` and `this.downgrade()` work there, and whether `Shared.downgrade()` and
+     `Weak.tryUpgrade()` become `const fn`. As briefed they did, on the ground that a bare copy of a `const` handle
+     already hands out an ordinary one. That copy is the defect KR-531 files, so its ruling decides these.
 4. **Where it may be called.**
    - **On any place holding a `Shared<T>`:** a local, a parameter, a field, an element, or a fresh `new`. The call
      changes no count.
@@ -1706,7 +1706,7 @@ How it works:
      behind it.
 8. **The stored `Weak`, and the constructor that fills it.**
    - **C++'s hidden field: a non-goal.** Decision 1 answers it, at no cost to the object.
-   - **Rust's cyclic constructor: a non-goal** (recommended), or its own row if ruled otherwise.
+   - **Rust's cyclic constructor: a non-goal.**
      - A type that needs a `Weak` to itself where no handle reaches it keeps one in an `Optional<Weak<This>>`
        field, set once by a `shared fn` that its factory calls after `new`.
      - What the cyclic constructor would add is that field without the `Optional`.
@@ -1714,14 +1714,103 @@ How it works:
        `Shared`'s object can be written through its handle, so the second step is one plain assignment.
      - The price is a second way to build an object, carried by every form of `new`.
 
-**The build, once ruled,** in three steps, each with its fixtures and one `tests/xfail/` per refusal:
+**The build,** in three steps, each with its fixtures and one `tests/xfail/` per refusal:
 1. The marker, the call rule, `this` as a handle, and the C, for concrete types and hierarchies over the global
-   allocator.
+   allocator. `shared const fn` parses and reads from the first step, and its handle operations follow KR-531.
 2. The allocator on the marker.
 3. Contract members.
 
 SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap files.
 
+
+<a id="s2-const-handle-copy"></a>
+
+### `const` is not deep through a copied `Shared` or `Weak` (KR-531)
+
+**Found 2026-12-13 on `0.9.1152`, while briefing KR-395. The direction awaits a ruling.**
+
+#### The problem
+
+- **What SPEC promises.** "Inside a `const fn` the receiver is immutable, deeply." Children of a `scope` may share a
+  `const ref` because "`const` is deep, so nothing a reader can call writes it". And: "Rust needs a second trait for
+  this (`Sync`), because its safe code can mutate through `&`; kama's cannot."
+- **What the compiler holds.** Through a `const` handle the object is read-only: `this.leaf.bump()` in a `const fn` is
+  refused. A copy of that handle is an ordinary handle, and the copy is accepted.
+
+```kama fragment
+public const fn int32 sneak() { Shared<Leaf> mine = this.leaf; mine.bump(); return this.leaf.get(); }   // builds, and answers 1
+```
+
+#### Measured on `0.9.1152`
+
+- **Which handles.**
+  - `Shared`: yes.
+  - `Weak`: yes. A copy of a `const Weak` upgrades to an ordinary `Shared`.
+  - `Owned`: no. It cannot be copied, and a `give` out of a `const` place is refused.
+- **Every way a copy leaves a `const` place gets through:**
+  - into a local;
+  - out of a collection's element;
+  - as the return of a `const fn` (`return copy this.leaf;`), read through a `const ref` parameter;
+  - as a by-value argument;
+  - out of a `const` local that was itself copied from a `const` one.
+- **What it reaches.**
+  - **Another object:** a `const fn` changed the object its field names.
+  - **Its own object:** a `const fn` changed its own field, through a handle to itself.
+  - **A reader beside a reader:** two fibers of one `scope` took one place `const ref`. One wrote through a copied
+    handle, and the other read 0 and then 1.
+- **What it does not reach.**
+  - **Another thread.** A type holding a writable `Shared` is refused at the isolate boundary: declared `Sendable`
+    ("its type argument `Leaf` is not `Immutable`"), left undeclared, and hidden in an `Owned` over a contract (the
+    contract "does not require `Sendable` of its implementors").
+  - **Memory.** A `const fn` that grew its own array while iterating it, and one that grew it under a `const ref`
+    argument, both trapped under ASan with the access rule's message, before any stale read.
+- **What std already refuses.** `downgrade()` on a `const Shared` and `tryUpgrade()` on a `const Weak`: neither is a
+  `const fn`. The bare copy is the one open route.
+- **What kama can say today.**
+  - A `const Shared<T>` local and a `const Shared<T>` by-value parameter both exist, and both are read-only.
+  - No handle type is read-only in itself: `Shared<const Leaf>` does not parse.
+- **How much code does it.** No `const fn` in `lib/`, `prelude/`, `examples/` or `bench/` returns a `Shared` or a
+  `Weak`; one in `tests/` does. Copies into locals and arguments are not counted yet.
+
+#### What others do
+
+C++ and Rust were compiled on this box. The rest were not run.
+- **C++: `const` stops at a pointer.** A `const` method calls `leaf->bump()` on a `shared_ptr` member directly (clang
+  18). `std::experimental::propagate_const` is the opt-in wrapper that makes it deep.
+- **Swift, Java, C#:** a constant reference to an object leaves the object writable.
+- **Rust: refused.** `self.leaf.clone()` and then a mutating call is E0596, "cannot borrow data in an `Rc` as
+  mutable". A shared value is read-only unless its type says otherwise with a `RefCell`.
+- **D: `const` is transitive.** What is read through a `const` object is itself `const`, a copy included.
+
+#### The options
+
+1. **Keep `const` deep: a writable handle copied out of a `const` place is `const`.** The copy may initialize a
+   `const` local or a `const` by-value parameter, and nothing else: it is not stored, and not returned.
+   - Pro: SPEC's promise holds everywhere, by a rule at the copy.
+   - Pro: the rule closes over itself, since a `const` local is a `const` place.
+   - Pro: it reuses a test the compiler has: "carries a writable `Shared` or `Weak`" is the `Sendable` gate's and the
+     `@onPanic` input rule's.
+   - Con: a `const` method cannot hand out a handle to keep, nor follow a `Weak` link, which it cannot do today
+     either except through the copy.
+   - Con: code that does either must hold its owner mutably, so `const` is dropped up that call chain.
+2. **Option 1, and a read-only handle that can be kept.** A `ConstShared<T>` and `ConstWeak<T>` pair, as `ConstView`
+   is to `View`: a copy out of a `const` place is one, and it can be stored, returned and upgraded.
+   - Pro: a renderer handed a `const ref` scene keeps read-only handles to its meshes, and a `const fn` follows a
+     parent link.
+   - Con: two more handle types, through boxes over contracts, allocators and the object graph.
+3. **Say `const` stops at a shared object,** as C++ and Swift do. SPEC changes and the compiler does not.
+   - Pro: nothing to build, and nothing breaks.
+   - Pro: it is honest about a value that many holders can change.
+   - Con: a `const fn` may change what it shares, and itself through a cycle.
+   - Con: the three SPEC sentences above get smaller, and the direct refusal stays as a rule a copy steps around.
+
+**Recommendation: option 1 as this defect's fix, and option 2 filed as a feature for its own design pass.**
+- SPEC states the deep rule three times, and the story of what isolates may share is told in its terms.
+- std already refuses the two direct routes, so the copy reads as the one that was missed.
+- Before it is built, the rule is prototyped and the corpus counted, so the ruling is made on a number.
+
+**For KR-395:** under options 1 and 2, a `shared const fn` binds `copy this` to a `const` handle only, `this.downgrade()`
+stays refused there, and std's two methods stay as they are. Under option 3 they become `const fn` as first briefed.
 
 <a id="s2-reach-properties"></a>
 
