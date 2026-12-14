@@ -1,0 +1,16 @@
+// The same call in a `parallel_spawn` body: a capture passed to a `ref` parameter with the optional marker left off
+// built to 0.9.1169 (2,505,881 of 8,000,000 arrived). Must fail.
+import { std::collections::DynamicArray, std::concurrent::Isolate };
+type value Tally implements Sendable { public int32 n; public ctor make() { this.n = 0; } }
+fn void bump(ref Tally d) { d.n = d.n + 1; }
+fn uint8 main() {
+    Tally m = Tally.make();
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    scope {
+        parallel_spawn (const ref int32 x in xs) {
+            bump(d: m);                // ERROR: every worker writes `m`
+        }
+    }
+    return cast<uint8>(m.n);
+}

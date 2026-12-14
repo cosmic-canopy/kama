@@ -9093,6 +9093,10 @@ argument, so each faces the same sendability gate: a user element type must decl
 A body reads a capture wherever a local can be named: a `match` arm, an interpolation hole, an index, a nested form. <!-- test: parfor_capture_shapes -->
 It writes none but an `Atomic<T>`. An assignment, `++`, a non-`const` method, a `ref` argument, a `foreach (ref …)`, a mutable view, a nested
 `parallel_for (ref …)` and a `give` each write what they reach, since every worker would reach the same place, and each is refused. <!-- xfail: parfor_write_capture, parfor_write_capture_arm, parfor_foreach_ref_capture, parfor_viewmut_capture, parfor_nested_ref_capture, parfor_give_capture -->
+In the body a capture is a place that is only read, as a `const` one is, so a write of any other spelling is refused too: <!-- xfail: parfor_ref_unmarked_capture, parallel_spawn_ref_unmarked_capture -->
+a `ref` argument written without its optional marker, and a member that is not `const` called on a captured contract <!-- xfail: parfor_contract_capture -->
+value or through a captured `Owned`. Until `0.9.1170` the body's writes were read off eight spellings, and those three <!-- xfail: parfor_owned_capture -->
+built: eight chunks each calling `bump(d: m)` a million times, where `bump(d: ref m)` was refused, ended at 1,704,985.
 A `Locked<T>` is shared as it is anywhere, by a `copy` of its handle, taken here in the body.
 What a `ref` split splits, the body reaches only through its element: naming the container, a place overlapping it, or the <!-- xfail: parfor_read_split, parfor_read_split_whole, parfor_read_split_host -->
 host of a view it splits reads what another worker writes, and is refused, read or write. A disjoint sibling field, a `copy` <!-- test: parfor_split_reads -->

@@ -1,0 +1,19 @@
+// A method that is not `const`, called through a captured `Owned`, writes the object the handle holds. The gate
+// looked for the method on the handle's own type, found none, and this built to 0.9.1169 (2,283,919 of 8,000,000
+// arrived). Must fail.
+import { std::collections::DynamicArray, std::concurrent::Isolate };
+type resource Leaf implements Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn uint8 main() {
+    Owned<Leaf> s = new Leaf.make();
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    parallel_for (const ref int32 x in xs, chunks: 2) {
+        s.bump();                      // ERROR: every worker writes the object `s` holds
+    }
+    return cast<uint8>(s.get());
+}

@@ -1417,6 +1417,7 @@ parallel_spawn_chunks	parallel_spawn_chunks.kama:15:8
 parallel_spawn_in_loop	parallel_spawn_in_loop.kama:12:12
 parallel_spawn_nested_block	parallel_spawn_nested_block.kama:16:12
 parallel_spawn_no_scope	parallel_spawn_no_scope.kama:13:4
+parallel_spawn_ref_unmarked_capture	parallel_spawn_ref_unmarked_capture.kama:12:12
 parallel_spawn_then_nested_spawn	parallel_spawn_then_nested_spawn.kama:10:16
 parallel_spawn_then_spawn	parallel_spawn_then_spawn.kama:11:8
 parallel_spawn_then_spawn_value	parallel_spawn_then_spawn_value.kama:10:0
@@ -1429,6 +1430,7 @@ parfor_chunk_operand_use	parfor_chunk_operand_use.kama:9:0
 parfor_chunk_reads	parfor_chunk_reads.kama:7:60
 parfor_clause_twice	parfor_clause_twice.kama:6:48
 parfor_const_view	parfor_const_view.kama:9:8
+parfor_contract_capture	parfor_contract_capture.kama:16:8
 parfor_elem_undeclared	parfor_elem_undeclared.kama:11:0
 parfor_foreach_ref_capture	parfor_foreach_ref_capture.kama:9:4
 parfor_give_capture	parfor_give_capture.kama:7:4 parfor_give_capture.kama:8:8
@@ -1447,10 +1449,12 @@ parfor_job_std_static	parfor_job_std_static.kama:7:0
 parfor_nested_ref_capture	parfor_nested_ref_capture.kama:8:4
 parfor_no_chunks	parfor_no_chunks.kama:14:4
 parfor_noncontiguous	parfor_noncontiguous.kama:9:4
+parfor_owned_capture	parfor_owned_capture.kama:16:8
 parfor_read_split	parfor_read_split.kama:12:0
 parfor_read_split_host	parfor_read_split_host.kama:8:8
 parfor_read_split_whole	parfor_read_split_whole.kama:10:4
 parfor_ref_const_ref	parfor_ref_const_ref.kama:7:4
+parfor_ref_unmarked_capture	parfor_ref_unmarked_capture.kama:12:8
 parfor_return	parfor_return.kama:7:21
 parfor_this	parfor_this.kama:11:8
 parfor_view_escape	parfor_view_escape.kama:16:8

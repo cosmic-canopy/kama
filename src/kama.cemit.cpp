@@ -9105,7 +9105,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             if (!mmi->isIntrinsic && !canAccess(&_classes[mcls], mmi->visibility, mint, bn->line)) return false;
             if (!mmi->isConst) recordStaticWrite(mrecv);   // a writable mint writes its receiver (see emitMethodCall)
             if (!mmi->isConst && isConstReceiver(mrecv)) {
-                unsupported(("cannot call non-const method `" + mint + "` on a const receiver — `" + unparseExpr(mrecv)
+                if (!rejectCaptureWrite(mrecv, bn->line)) unsupported(("cannot call non-const method `" + mint + "` on a const receiver — `" + unparseExpr(mrecv)
                              + "` is read-only here").c_str(), bn);
                 return false;
             }
@@ -9292,7 +9292,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             if (!vmi->isConst) recordStaticWrite(recvExpr);   // a writable window writes its host (see emitMethodCall)
             if (!vmi->isConst && isConstReceiver(recvExpr)) {
                 const bool bytesMint = mint == "bytesMut";   // a byte view's read-only twin is `bytes()` (KR-127)
-                unsupported(("cannot call non-const method `" + mint + "` on a const receiver — a window over "
+                if (!rejectCaptureWrite(recvExpr, bn->line)) unsupported(("cannot call non-const method `" + mint + "` on a const receiver — a window over "
                              "a `const` place is the read-only one; open it with `" + (bytesMint ? "bytes" : "view")
                              + "()` (a `const fn`, yielding a `ConstView<" + (bytesMint ? "uint8" : "T") + ">`)").c_str(),
                             bn);
@@ -9932,6 +9932,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         auto savedLocalCTypes         = _localCTypes;
         auto savedLocalTypeNodes      = _localTypeNodes;
         auto savedConstLocals         = _constLocals;
+        auto savedParCaptures         = _parCaptures;
         auto savedSlotLocals          = _slotLocals;
         auto savedSlotDeclared        = _slotDeclared;
         auto savedSlotGiven           = _slotGiven;
@@ -9953,7 +9954,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         _out = &body;
         _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _viewParams.clear(); _viewBindingOperand.clear(); _paramNames.clear();
         _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
-        _constLocals.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _slotGiven.clear(); _scopes.clear(); _hoisted.clear();
+        _constLocals.clear(); _parCaptures.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _slotGiven.clear(); _scopes.clear(); _hoisted.clear();
         _currentClass = nullptr;
         _consumingThis = false;
         _currentReturnCType = "void";
@@ -9973,6 +9974,17 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
             _refParams.insert(c.name);                 // a `ref` param: reads/writes deref via _refParams
             _localTypes[c.name]  = c.className;         // "" if primitive
             _localCTypes[c.name] = c.cType;
+            // Every worker holds the capture, so in the body it is a place that is only read. The scan above
+            // reads a write off the body's syntax and knows eight shapes of one; through 0.9.1169 any other shape
+            // built and raced: a `ref` argument written without its optional marker, a member that is not `const`
+            // called on a captured contract value or through a captured `Owned`. As a `const` place, the capture is
+            // refused by every write path there is.
+            if (!capWrites[c.name] && !isAtomicClass(c.className) && !isSyncHandle(c.className)) {
+                _constLocals.insert(c.name);
+                _parCaptures[c.name] = KW + " body writes to captured `" + c.name + "` — a non-atomic capture is shared "
+                    "across all workers and would race; make it an `Atomic<T>`, `copy` a `Locked<T>` handle in "
+                    "the body, or write only through " + through;
+            }
         }
 
         Scope root; root.isFunctionRoot = true; root.isParallelForRoot = true;
@@ -10000,6 +10012,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         _refBindingOperand = savedRefOperand; _viewParams     = savedViewParams;  _viewBindingOperand = savedViewOperand;
         _localTypes      = savedLocalTypes;  _localCTypes     = savedLocalCTypes;
         _localTypeNodes  = savedLocalTypeNodes; _constLocals  = savedConstLocals;
+        _parCaptures     = savedParCaptures;
         _slotLocals      = savedSlotLocals;  _slotDeclared    = savedSlotDeclared;  _slotGiven = savedSlotGiven;
         _moveState       = savedMoveState;   _scopes          = savedScopes;
         _hoisted         = savedHoisted;     _currentClass    = savedClass;
@@ -23215,7 +23228,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         if (mi->isConst) return true;
         recordStaticWrite(fe->expression);   // a writing loop writes its container (see emitMethodCall)
         if (isConstReceiver(fe->expression)) {
-            unsupported(("cannot call non-const method `" + std::string(mint) + "` on a const receiver — `"
+            if (!rejectCaptureWrite(fe->expression, fe->line)) unsupported(("cannot call non-const method `" + std::string(mint) + "` on a const receiver — `"
                          + unparseExpr(fe->expression) + "` is read-only here").c_str(), fe);
             *_out << "\n"; return false;
         }
@@ -36182,6 +36195,15 @@ void CEmitter::beginAccess(const AccessTarget& t, bool modify, const std::string
     _lockRegions[scopeRegion(line, depth)].accesses.push_back(ra);
 }
 
+bool CEmitter::rejectCaptureWrite(SharedExpression place, int line)
+{
+    if (_parCaptures.empty() || !place) return false;
+    auto it = _parCaptures.find(rootBinding(place));
+    if (it == _parCaptures.end()) return false;
+    unsupported(it->second.c_str(), line);
+    return true;
+}
+
 void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
 {
     if (!target) return;
@@ -36199,6 +36221,7 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
     const auto* tid = dynamic_cast<IdentifierNode*>(target.get());
     const bool externConst = tid && tid->value && !_localTypes.count(*tid->value) && !_paramNames.count(*tid->value)
                           && !resolveExternConst(*tid->value, tid->qualifier).empty();
+    if (rejectCaptureWrite(target, srcLine)) return;
     if (!root.empty() && _comptimeSubst.count(root))
         unsupported(("cannot assign to `" + root + "` — it is a comptime parameter, a compile-time "
                      "value fixed at instantiation").c_str(), srcLine);
@@ -52282,7 +52305,7 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
                 // `Deref<T>`), the pointee is a const receiver — only its `const fn`s are reachable. Said here
                 // in kama's words; the C backstop (`T const*` into a `T*` self) would otherwise say it.
                 if (roDeref && !tmi->isConst && !tmi->isStatic)
-                    unsupported(("cannot call non-const method `" + method + "` through `deref()` — a "
+                    if (!rejectCaptureWrite(recvExpr, srcLine)) unsupported(("cannot call non-const method `" + method + "` through `deref()` — a "
                                  "read-only place. Implement `DerefMut<T>` on `" + clsName + "` (the writable "
                                  "half, `derefMut()`), or hold the handle mutably").c_str(), srcLine);
                 std::string derefed = dref->cName + "((" + clsName + "*)" + recvPtr + ")";
@@ -54482,7 +54505,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         ClassInfo* owner = nullptr;
         MethodInfo* mi = _classes.count(mcls) ? findMethod(&_classes[mcls], method, &owner) : nullptr;
         if (mi && !mi->isConst && !isConsumingMethod(mi))   // a consuming call's own refusal says it, once (KR-261)
-            unsupported(("cannot call non-const method `" + method + "` on a const receiver "
+            if (!rejectCaptureWrite(receiver, call->line)) unsupported(("cannot call non-const method `" + method + "` on a const receiver "
                          "(declare it `const fn` if it does not mutate)").c_str(), call);
         // A CONTRACT-typed receiver resolves in `_interfaces`, not `_classes`, so the lookup above comes
         // back null and the call sails through. The contract member is the only thing visible here — the
@@ -54492,7 +54515,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             if (const std::vector<InterfaceMethod>* need = contractMethods(mcls))
                 for (auto& nm : *need)
                     if (nm.name == method && !nm.isConst)
-                        unsupported(("cannot call non-const contract method `" + method + "` on a const "
+                        if (!rejectCaptureWrite(receiver, call->line)) unsupported(("cannot call non-const contract method `" + method + "` on a const "
                                      "receiver (declare it `const fn` on `" + mcls
                                      + "` if it does not mutate)").c_str(), call);
     }

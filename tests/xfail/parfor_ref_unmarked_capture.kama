@@ -1,0 +1,15 @@
+// A capture passed to a `ref` parameter is written by the callee, whether or not the call writes the optional `ref`
+// marker. The gate read the marker: `bump(d: ref m)` was refused and `bump(d: m)`, the same call, built to 0.9.1169,
+// where eight chunks making it 1,000,000 times each ended at 1,704,985 of 8,000,000. Must fail.
+import { std::collections::DynamicArray, std::concurrent::Isolate };
+type value Tally implements Sendable { public int32 n; public ctor make() { this.n = 0; } }
+fn void bump(ref Tally d) { d.n = d.n + 1; }
+fn uint8 main() {
+    Tally m = Tally.make();
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    parallel_for (const ref int32 x in xs, chunks: 2) {
+        bump(d: m);                    // ERROR: every worker writes `m`
+    }
+    return cast<uint8>(m.n);
+}

@@ -1,0 +1,20 @@
+// A captured contract value borrows one object, which every worker then holds: a call of a member that is not `const`
+// writes it from all of them. The gate read class receivers only, and this built to 0.9.1169 (2,030,327 of 8,000,000
+// arrived). Must fail.
+import { std::collections::DynamicArray, std::concurrent::Isolate };
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter, Sendable {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 run(Counter c) {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    parallel_for (const ref int32 x in xs, chunks: 2) {
+        c.bump();                      // ERROR: every worker writes the object `c` borrows
+    }
+    return c.get();
+}
+fn uint8 main() { Leaf l = Leaf.make(); return cast<uint8>(run(c: l)); }

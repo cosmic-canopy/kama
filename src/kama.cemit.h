@@ -4822,6 +4822,11 @@ private:
 
     // Const-correctness (deep): a const binding is immutable.
     std::set<std::string> _constLocals;                       // const local names in scope
+    // A parallel body's captures while that body is emitted, each with the refusal a write of it gets. A capture
+    // is a `const` place there (it is in `_constLocals` too), so every write path refuses it; rejectCaptureWrite says
+    // it in the capture's own words. An `Atomic`, a synchronized handle, and one the body's scan already refused are not in it.
+    std::map<std::string, std::string> _parCaptures;
+    bool rejectCaptureWrite(SharedExpression place, int line);
     std::map<std::string, int64_t> _constLocalVals;           // 6b-2: local `const` name -> folded int (comptime uses: sizes/fills)
     std::set<std::string> _typeConstDenied;                   // KR-93: `Owner::NAME@line` already refused (one report per read,
                                                               // though collection and emission both resolve a size)
