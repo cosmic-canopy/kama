@@ -23,7 +23,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail() { echo "check-kama-lane: FAIL — $*" >&2; exit 1; }
 
-MEMBERS='bytes|compareTo|equals|expired|format|hash|mergeFrom|serialize|tryUpgrade|valid'
+MEMBERS='bytes|compareTo|equals|expired|format|hash|intoBytes|mergeFrom|serialize|tryUpgrade|valid'
 
 # Every `what` handed to kamaMember/preludeMember: the quoted words of the call's LAST argument, which is `"dtor"`,
 # `"as_" + C`, or `isSize ? "vsize" : "valign"`. A word holds a letter: the `"__"` of `contract + "__" + n` is a separator,
