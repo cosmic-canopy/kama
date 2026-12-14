@@ -582,11 +582,86 @@ and abbreviation at an instant, with a civil time in a gap or a fold answered ex
 
 #### A process's CPU time (KR-272)
 
-Filed 2026-10-30. std cannot say how much CPU a process has used, user and system time, which a benchmark and a
-resource limit both need; std has a process's liveness and start time, not this. C has `getrusage` and `clock()`, Windows
-`GetProcessTimes`, Python `time.process_time()` and `resource.getrusage`; Rust and Go leave it to crates or
-`syscall.Getrusage`. **Recommended:** the current process's user and system time as `Duration`s
-(`getrusage(RUSAGE_SELF)`, `GetProcessTimes`), and a waited child's from its exit (`wait4`'s rusage).
+**Ruled 2026-12-14 (user): D1–D7 as recommended.** Filed 2026-10-30; briefed 2026-12-14 (Windows box). std cannot say
+how much CPU a process has used, user and system time, which a benchmark and a resource limit both need; std has a
+process's liveness and start time, not this.
+
+**Measured 2026-12-14.**
+- **Windows 11** (Ryzen AI 9 465):
+  - `GetProcessTimes` moved user time in steps of exactly 15.625 ms (156,250 × 100 ns), the timer tick, in each of 20
+    steps. A call costs 165 ns.
+  - An exited child's times read from its still-open handle: user 281 ms and kernel 31 ms of a 300 ms spin.
+  - The CRT's `clock()` advanced 201 ms across a `Sleep(200)` while CPU time moved 0: it is wall time, as Microsoft's
+    page says ("doesn't strictly conform to ISO C").
+- **Linux** (WSL2, kernel 6.18):
+  - `getrusage(RUSAGE_SELF)` moved in 1 µs steps, 446 ns a call.
+  - `CLOCK_PROCESS_CPUTIME_ID` resolves 1 ns at 376 ns a call. It is a total only, with no user/system split.
+  - `wait4` handed back the child's usage (user 300 ms of a 300 ms spin), and `RUSAGE_CHILDREN` agreed.
+- **wasm** (emscripten 7.0.4 under node): `getrusage` answered a constant 1.000002 s, unmoved by 200 ms of work.
+  `CLOCK_PROCESS_CPUTIME_ID` answered 201 ms and `clock()` 199 ms, which is wall time.
+- **Xbox:** `GetProcessTimes` is declared for `WINAPI_PARTITION_GAMES` (Windows SDK 10.0.26100, `processthreadsapi.h`).
+- **macOS and iOS:** not measured here (the Mac's or CI's to prove). `getrusage` and `wait4` are BSD's own.
+
+**Prior art, read from source.** Columns: the current process / one waited child / every reaped child together / the
+calling thread.
+
+| | current process | a waited child | reaped children together | a thread |
+|---|---|---|---|---|
+| C, POSIX | `getrusage(RUSAGE_SELF)`, µs; `CLOCK_PROCESS_CPUTIME_ID`, a total | `wait4` (4.3BSD, not POSIX) | `RUSAGE_CHILDREN`, `times()` | `CLOCK_THREAD_CPUTIME_ID`; `RUSAGE_THREAD` on Linux only |
+| Windows | `GetProcessTimes`, 100 ns units, steps of a tick | `GetProcessTimes` on the handle, after exit too | none (a Job object's accounting) | `GetThreadTimes` |
+| Go | only `syscall.Getrusage` / `syscall.GetProcessTimes` | `ProcessState.UserTime/SystemTime`: `wait4` (`waitid` on a pidfd) keeps the rusage; Windows calls `GetProcessTimes` before releasing the handle | `syscall` only | `syscall` only |
+| .NET | `Environment.CpuUsage` (.NET 9): `GetProcessTimes`, `getrusage(RUSAGE_SELF)` | `Process.UserProcessorTime` and its siblings: Windows after exit; on Unix it throws once the child has exited | none | `ProcessThread` |
+| Python | `time.process_time` (`CLOCK_PROF`, then `CLOCK_PROCESS_CPUTIME_ID`, then `getrusage`; Windows `GetProcessTimes`); `os.times` | `os.wait4` (Unix) | `os.times` `children_*` (hard-coded 0 on Windows) | `time.thread_time` |
+| Rust std | none (the `cpu-time` crate) | none: it reaps with `waitpid`/`waitid` and drops the usage | none | none |
+| Java | `OperatingSystemMXBean.getProcessCpuTime` (−1 if unsupported) | `ProcessHandle.Info.totalCpuDuration`, an `Optional` | none | `ThreadMXBean` |
+
+**Decisions (recommended answer first):**
+- **D1. The value.** A `CpuTime` value with `user()`, `system()` and `total()`, each a `Duration`. Go, .NET and
+  `os.times` keep the two apart; `process_time` sums them, which `total()` gives.
+- **D2. The current process: `std::process::processCpuTime() -> CpuTime`.**
+  - Source: POSIX `getrusage(RUSAGE_SELF)`, the one call with both halves; `CLOCK_PROCESS_CPUTIME_ID` is finer but a
+    total only. Windows and the Xbox use `GetProcessTimes(GetCurrentProcess())`. This is .NET 9's pair.
+  - It cannot fail: `getrusage` fails only on a bad pointer or `who`, and the pseudo-handle has every right. So a
+    failure is a broken seam and panics, as `monotonicNow` does. .NET answers zeros instead, which hides it.
+- **D3. A waited child: `Process.cpuTime() -> Optional<CpuTime>`** (Go's shape). It is `None` until `wait()` or
+  `tryWait()` has reaped the child, and `wait()` keeps its signature.
+  - POSIX: the reap moves from `waitpid` to `wait4` and keeps the usage. That covers Linux, Android, macOS, iOS and
+    FreeBSD, and the fiber's parked reap too.
+  - Windows: `GetProcessTimes` on the handle at the reap, before it closes.
+  - `Output` from `run()` carries it as `Output.cpuTime() -> CpuTime`, since `run()` reaps inside and its caller has
+    no other door.
+- **D4. Every reaped child together (`RUSAGE_CHILDREN`): a non-goal.** It is POSIX's alone (Python answers 0 on
+  Windows), and it also counts grandchildren that a child reaped. What answers the need instead: each child kama
+  started answers D3, and the caller sums them. A whole group's total is a Job object's or a cgroup's to answer, so it
+  belongs to `ProcessGroup`.
+- **D5. A thread's CPU time: scheduled, as its own row (KR-536).** `CLOCK_THREAD_CPUTIME_ID`, `GetThreadTimes`, and
+  Mach's `thread_info`, as in Python's `thread_time` and Java's `ThreadMXBean`. It is its own row because under fibers
+  (KR-3) a thread's time is all of its fibers' together, so the API must say whether it means the thread or the fiber.
+- **D6. Where it builds.** A derived flag, `CPU_TIME`, from a positive list: Linux, Android, macOS, iOS, Windows, the
+  Xbox and FreeBSD. wasm is refused by name: emscripten's answers are a constant and wall time (measured), and a page's
+  CPU belongs to its host. Bare metal is refused too, since nothing accounts there. `Process.cpuTime()` sits in the file
+  already gated on `CHILD_PROCESSES`.
+- **D7. The resolution is the OS's.** SPEC states that Windows counts in timer ticks (15.625 ms by default) and that
+  POSIX's `getrusage` counts in microseconds, and promises nothing finer. `QueryProcessCycleTime` counts cycles, which
+  Microsoft says not to convert to time (on its thread twin's page), so it is not used.
+
+<a id="s1-thread-cpu-time"></a>
+
+#### A thread's CPU time (KR-536)
+
+**Filed 2026-12-14 from KR-272's D5. Verdict: scheduled; it wants a brief.** std has no CPU time for the calling
+thread. The OS calls exist:
+- `CLOCK_THREAD_CPUTIME_ID` (POSIX);
+- `GetThreadTimes` (Windows);
+- Mach's `thread_info` (Apple);
+- `RUSAGE_THREAD` (Linux only).
+
+Python has `time.thread_time` and Java `ThreadMXBean`; .NET reads it per `ProcessThread`; Go and Rust std have none.
+A profiler wants it, and so does a per-worker budget.
+
+**Why it is its own row:** under fibers (KR-3), a thread's time is the sum of every fiber it ran. So the brief settles
+whether std answers for the thread, for the fiber (which needs the scheduler to account it at each switch), or for
+both, each under its own name.
 
 <a id="s1-instant-awake"></a>
 
@@ -762,12 +837,71 @@ whether `removeDirAll` and `extractInto` move onto it, which would close their w
 
 #### A `string` from owned bytes without a copy (KR-273)
 
-Filed 2026-10-30. Every way from bytes to a `string` copies them (`utf8::decode` validates and copies,
-`kama_string_from_raw` copies), so a program that already holds UTF-8 in a `DynamicArray<uint8>` pays a copy, and one
-that knows its bytes are valid pays the validation too. Rust has `String::from_utf8(Vec<u8>)`, which validates and
-moves the buffer, and `unsafe from_utf8_unchecked`; Go's `string(b)` copies and `unsafe.String` does not. std has the
-mechanism inside it since `0.9.779` (a `StringWriter`'s consuming `finish` adopts its buffer); this row is the public
-surface: a moving constructor that validates and hands the bytes back in its error, and an `unsafe` one that does not.
+**Ruled 2026-12-14 (user): D1–D7 as recommended.** Filed 2026-10-30. Briefed 2026-12-14 (Windows box).
+
+**The gap.** Every way from bytes to a `string` copies them: `utf8::decode` validates, then copies, and
+`kama_string_from_raw` copies. So a program that already holds UTF-8 in a `DynamicArray<uint8>` pays a copy, and one
+that knows its bytes are valid pays the validation too. std has had the mechanism inside it since `0.9.779`: a
+`StringWriter`'s consuming `finish` adopts its buffer, through `DynamicArray.releaseData` (a friend grant) and
+`kama_string_adopt`. This row is the public surface.
+
+**Measured 2026-12-14** (this box, release, 64 MiB of ASCII, 5 rounds on a loaded box):
+- validation alone took 19–32 ms;
+- `decode` (validate, allocate, copy, free) took 37–66 ms.
+
+So the copy is about half of `decode`, and for as long as both exist it holds a second 64 MiB.
+
+**Prior art, read from source:**
+- **Rust.**
+  - `String::from_utf8(Vec<u8>) -> Result<String, FromUtf8Error>` moves the `Vec` in as it is, capacity kept ("will
+    take care to not copy the vector").
+  - `FromUtf8Error` gives the bytes back: `into_bytes`, `as_bytes`, `utf8_error`, and `into_utf8_lossy`.
+  - `unsafe from_utf8_unchecked`.
+  - `into_bytes` is the reverse, also free.
+  - `from_utf8_lossy_owned` reuses the `Vec` when it is valid.
+- **Go.**
+  - `string(b)` copies.
+  - `unsafe.String(ptr, len)` adopts, and the bytes "must not be modified as long as the returned string value exists".
+  - `strings.Builder.String()` is kama's `finish`, built on `unsafe.String`.
+- **C++.**
+  - Nothing adopts a buffer: P1072R10 §6.4 rejected "externally-allocated buffer injection" as "overly constraining to
+    implementers".
+  - C++23's `resize_and_overwrite` fills a string's own storage, and C++20's `stringbuf::str() &&` moves a string out
+    of a stream.
+- **Swift.**
+  - `String(decoding:as:)` copies.
+  - `init(unsafeUninitializedCapacity:initializingUTF8With:)` fills new storage and repairs bad input.
+- **.NET:** UTF-16 strings, and nothing adopts bytes.
+- **Zig:** no string type; bytes are used as they are.
+
+**Decisions (recommended answer first):**
+- **D1. The moving constructor: `std::encoding::utf8::adopt(bytes: give DynamicArray<uint8>) -> Result<string, …>`.**
+  It sits beside `decode`, the copying one over a view. std spells every ownership transfer `adopt`
+  (`Descriptor.adopt`), so `kama query --refs` finds each place a program hands a buffer over.
+  - Rejected: an overload of `decode` by ownership, which gives one name two costs.
+  - Rejected: a constructor on `string`, a primitive whose members are the compiler's.
+- **D2. The error gives the bytes back: a `resource` (`Utf8BytesError`) implementing `Error`**, with
+  `intoBytes()` (consuming, the buffer as it came), `error() -> Utf8Error` (the offset, `decode`'s error) and
+  `message()`. This is Rust's `FromUtf8Error`: a caller that falls back to `decodeLossy`, or reports the offset, loses
+  nothing.
+- **D3. The unchecked twin: `utf8::adoptUnchecked(bytes: give DynamicArray<uint8>) -> string`**, carrying
+  `StringWriter.finish`'s `debugAssert`: checked in a debug build, free in a release one. kama's `unsafe` marks a body,
+  never a caller (SPEC), so the caller sees no marker; the name says what is skipped. An ill-formed result gives wrong
+  answers, never a stray read: `Chars.next` bounds every read by the length. `finish` then becomes a call to it, so std
+  has one mechanism. (Rust's `from_utf8_unchecked`, Go's `unsafe.String`.)
+- **D4. The NUL.** A heap `string` keeps a NUL after its bytes, inside its block. A buffer with no spare byte grows by
+  one to make room (`reserve`, which reallocates in place when the allocator can and copies when it cannot). A buffer
+  made with `withCapacity(n + 1)` is never copied. Rust has no NUL, so it never pays this; SPEC states it.
+- **D5. The default allocator only.** The parameter is `DynamicArray<uint8>`, whose allocator is the global one,
+  because a `string`'s drop frees through that funnel. A `Wiping` or arena buffer does not convert, and it should not:
+  the string would free it without wiping, or free it into the wrong allocator.
+- **D6. The reverse: `give s.intoBytes() -> DynamicArray<uint8>`, scheduled in this row.** kama's `into…` names a
+  consuming conversion (`intoParts`, `intoDescriptor`). A heap string's block becomes the array's buffer, and the NUL
+  becomes spare capacity. A literal or empty string has no block, so it copies. It completes the round trip, so a
+  parser can edit text as bytes in place. Rust has it.
+- **D7. An owned lossy decode (Rust's `from_utf8_lossy_owned`): a non-goal.** It gains only when the bytes are already
+  valid, and `adopt` with `decodeLossy` over the error's bytes covers that case exactly. Invalid input needs a new
+  buffer anyway, since a replacement changes the length.
 
 <a id="s1-recovery-unwinds"></a>
 
@@ -1775,6 +1909,38 @@ which judges what a value's type definitely reaches and so leaves a contract val
   - **The count, first.** The copy rule's method: print the rule's hits instead of refusing (an environment switch,
     never committed), run `kama check` over every `tests/*.kama`, `tests/trap/*.kama`, `tests/*.d`, each `examples/`
     and `bench/` project or directory, and every `lib/` and `prelude/` file, then dedupe by file and line.
+
+**Found on the Windows box the same day (`0.9.1155`), and ruled.** The Windows box found this defect independently,
+while fixing a `ref` contract parameter's advice. It hands over what it measured.
+- **More routes, each built and wrote (exit 42):**
+  - a `ConstView`'s element bound to a contract local (`borrow xs.view() as v { Bump s = v[0]; s.bump(); }`);
+  - `this` in a `const fn` bound to a contract local;
+  - a `const ref` parameter passed on to a by-value contract parameter;
+  - a `const` local bound to a contract local;
+  - a `const Bump` copied into a plain `Bump`.
+
+  The direct call is refused on each of them.
+- **A first count.**
+  - The prototype was narrower than the method above. At a contract local, a store and a by-value argument that are
+    not `const`, it refused a place that `isConstReceiver` holds read-only (the direct call's own test). It ran over
+    1,566 fixtures, examples and benches, std included, with no `trap/` and no `lib/` file checked alone.
+  - **Sites:** 16 distinct.
+  - **15** are contracts whose every method is a `const fn`:
+    - std's `url.kama` 654 and 659 (`Comparable<string> c = this.text` and `Hashable h = this.text`, in `const fn`s);
+    - ten values passed to std's `serializeJsonBuffer(v:)` and its kbin twins, whose parameter is a plain
+      `Serializable`;
+    - one each of `Formattable`, `Counts` and `Coded`.
+  - **1** has a writing method, a true hole: `tests/unsafeptr_contract_arg.kama`'s `read(b: cq[0])` hands a
+    by-value `Bump` a read-only raw pointer's element.
+  - **A false positive to exempt:** a call's fresh value is a new object (`doc.getRef(…).reader(strict: true)` into a
+    `Deserializer`).
+- **Ruled 2026-12-14 (user): every contract.** A `const` place converts only into a `const` contract value, whatever
+  the contract's methods. That is C++'s rule and Rust's: the binding's own mutability decides, so Rust refuses a
+  `&mut dyn Display` from a `&T` although `Display` has only `&self` methods.
+  - Rejected: exempting a contract whose every method is `const`. It is implicit, and adding a writing method to a
+    contract would then break every caller, not only its implementers.
+  - std's read-only contract parameters are re-signed `const` (`serializeJsonBuffer(v: const Serializable)` and its
+    twins), as Rust's take `&T`.
 
 <a id="s2-const-handle-kept"></a>
 
