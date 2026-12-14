@@ -5646,6 +5646,17 @@ another task, no module `static`, no call through an unmarked `fnptr`. It is a p
 it is refused whether or not a job ever makes the call. It marks a type only, and on a body or an `extern fn` it is refused: <!-- xfail: noparks_on_body, noparks_extern -->
 a job reads a named function's body for itself, and C has none to read. See *Data parallelism*.
 
+A signature may be a **`const fnptr`**, which carries the receiver's promise: `const fnptr int32 Get();` takes only a <!-- test: const_fnptr -->
+`const fn` where a method is bound to it (`BindableFunctionPtr.bind`), as a `@noheap fnptr` takes only `@noheap` <!-- xfail: const_fnptr_bind_writing_method -->
+functions. A free function binds to it freely, since it holds no object, and a `const fn` still binds to a plain
+signature. In exchange a `BindableFunctionPtr` over a `const fnptr` may be called through a `const` place (a field in
+a `const fn`, a `const` local, a `const ref` parameter), where one over a plain `fnptr` may not: a bindable holds its <!-- xfail: bindable_call_const_fn_field, bindable_call_const_local, bindable_call_const_ref_param -->
+object writable, and a call runs whatever method it was bound to. `bind`'s `obj:` is a hand-off the copy rule judges
+(*A copy out of a `const` place stays read-only*): a handle read through a `const` place is bound only onto a <!-- xfail: bindable_bind_const_handle -->
+`const fnptr`. Until `0.9.1173` a `const fn` that called its bindable field wrote the bound object, and `bind` kept a
+`const Shared` and wrote through it. C++ carried the same hole in `std::function`, whose call is `const`, until C++23's
+`std::move_only_function<void() const>`; Rust splits `Fn` from `FnMut`.
+
 **Unbound method references** — `Type::method` (zero-cost). A method lowers to `Class__method(Class* self,
 …)`, so it's a function pointer whose **first parameter is the receiver**; the object is passed explicitly:
 
@@ -6607,7 +6618,7 @@ not from a funnel). Constructor **overloading** is a standing non-goal — named
 
 `const` is **runtime immutability**, and it is **deep**: neither the binding nor anything reached through
 it may be mutated. (The other two axes are orthogonal — `static` is runtime associated storage, `comptime`
-is compile-time evaluation; see *Compile-time constants*.) It appears in exactly six positions:
+is compile-time evaluation; see *Compile-time constants*.) It appears in exactly seven positions:
 
 | form | what it binds |
 |---|---|
@@ -6616,6 +6627,7 @@ is compile-time evaluation; see *Compile-time constants*.) It appears in exactly
 | `const T x` / `const ref T x` parameter | a **read-only** argument; `const ref` is a read-only borrow, and so is a `const` contract value (`const Counter c`) |
 | `const UnsafePtr<T> p` parameter | lowers to C `const T*`, for const-correct FFI — a const *binding* of a mutable pointer; the read-only pointer *type* is `UnsafeConstPtr<T>` (see *`unsafe fn`*) |
 | `const fn` on a method | the method does not mutate its receiver |
+| `const fnptr R Name(…);` | a signature to which only a `const fn` binds, so a bindable over it may be called through a `const` place (see *Function pointers*) |
 | `comptime(int32 N)` parameter list | a **comptime parameter** — a compile-time value, an unrelated feature |
 
 A free function has no receiver, so `const fn` does not apply to one; nor to a `ctor`, a destructor, or an

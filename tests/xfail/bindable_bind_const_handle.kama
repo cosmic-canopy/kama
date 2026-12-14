@@ -1,0 +1,16 @@
+// `bind`'s `obj:` is handed to the bindable, which keeps it: a handle read through a `const` place is kept only
+// where nothing can write through it, as the copy rule keeps every other copy of one (KR-534). Bound onto a
+// signature that is not a `const fnptr`, a `const Shared` was written through (to 0.9.1172). Must fail.
+fnptr void Bump();
+type value Tally {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn uint8 main() {
+    const Shared<Tally> t = new Tally.make();
+    BindableFunctionPtr<Bump> b = BindableFunctionPtr.bind(obj: t, method: Tally::bump);   // ERROR: `t` is `const`
+    b();
+    return cast<uint8>(t.n);
+}

@@ -1,0 +1,19 @@
+// A `BindableFunctionPtr` holds its object writable, and a call runs whatever method it was bound to (KR-534). Called
+// through a `const ref` parameter, it writes the bound object. Must fail.
+fnptr void Bump();
+type value Tally {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void run(const ref BindableFunctionPtr<Bump> f) {
+    f();                               // ERROR: `f` is lent read-only
+}
+fn uint8 main() {
+    Shared<Tally> t = new Tally.make();
+    Shared<Tally> u = copy t;
+    BindableFunctionPtr<Bump> b = BindableFunctionPtr.bind(obj: u, method: Tally::bump);
+    run(f: ref b);
+    return cast<uint8>(t.n);
+}

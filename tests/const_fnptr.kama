@@ -1,0 +1,38 @@
+// A `const fnptr` is a signature to which only a `const fn` binds, so a `BindableFunctionPtr` over one may be
+// called through a `const` place: a field in a `const fn`, a `const` local, a `const ref` parameter. It also keeps a
+// handle read through a `const` place, since nothing bound to it writes. A free function binds freely, holding
+// no object. A bindable over a plain `fnptr` still writes, through a place that may be written.
+// tests/xfail/bindable_call_const_*, bindable_bind_const_handle and const_fnptr_bind_writing_method are the
+// refusals, each of which built and wrote to 0.9.1172 (KR-534).
+const fnptr int32 Get();
+fnptr void Bump();
+type value Tally {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 seven() { return 7; }
+type resource H {
+    BindableFunctionPtr<Get> g;
+    BindableFunctionPtr<Bump> b;
+    public ctor make(BindableFunctionPtr<Get> g, BindableFunctionPtr<Bump> b) { this.g = give g; this.b = give b; }
+    public const fn int32 read() { return this.g(); }          // a `const fn` calls its `const fnptr` field
+    public fn void touch() { this.b(); }                       // a method that writes calls the other
+}
+fn int32 viaRef(const ref H h) { return h.read(); }
+fn int32 viaParam(const ref BindableFunctionPtr<Get> g) { return g(); }
+fn uint8 main() {
+    const Shared<Tally> fixed = new Tally.make(n: 5);
+    Shared<Tally> free = new Tally.make(n: 0);
+    Shared<Tally> mine = copy free;
+    BindableFunctionPtr<Get> g = BindableFunctionPtr.bind(obj: fixed, method: Tally::get);   // a `const` handle, kept read-only
+    BindableFunctionPtr<Bump> b = BindableFunctionPtr.bind(obj: mine, method: Tally::bump);
+    if (viaParam(g: ref g) != 5) { return 1; }                 // through a `const ref` parameter
+    const BindableFunctionPtr<Get> plain = seven;              // a free function, through a `const` local
+    if (plain() != 7) { return 2; }
+    H h = H.make(g: give g, b: give b);
+    h.touch(); h.touch();
+    if (viaRef(h: ref h) != 5 || free.n != 2) { return 3; }
+    return 42;
+}

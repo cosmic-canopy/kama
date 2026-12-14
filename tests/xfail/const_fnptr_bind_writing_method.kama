@@ -1,0 +1,15 @@
+// A `const fnptr` is the signature a `const` place may call through, so every method bound to one is a `const fn`
+// (KR-534), as every function bound to a `@noheap fnptr` is `@noheap`. Must fail.
+fnptr void Bump();
+type value Tally {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+const fnptr void Quiet();
+fn uint8 main() {
+    Shared<Tally> t = new Tally.make();
+    BindableFunctionPtr<Quiet> b = BindableFunctionPtr.bind(obj: t, method: Tally::bump);   // ERROR: `bump` is not a `const fn`
+    return 0;
+}

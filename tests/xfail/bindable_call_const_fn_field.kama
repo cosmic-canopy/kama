@@ -1,0 +1,23 @@
+// A `BindableFunctionPtr` holds its object writable, and a call runs whatever method it was bound to (KR-534). A `const fn`
+// that called its bindable field ran a method that wrote the bound object (to 0.9.1172). Only a bindable over a
+// `const fnptr`, to which a `const fn` alone binds, is called through a `const` place. Must fail.
+fnptr void Bump();
+type value Tally {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type resource H {
+    BindableFunctionPtr<Bump> f;
+    Shared<Tally> t;
+    public ctor make(Shared<Tally> t) {
+        this.t = copy t;
+        Shared<Tally> mine = copy t;
+        BindableFunctionPtr<Bump> b = BindableFunctionPtr.bind(obj: mine, method: Tally::bump);
+        this.f = give b;
+    }
+    public const fn void run() { this.f(); }           // ERROR: `this` is read-only here
+    public const fn int32 seen() { return this.t.n; }
+}
+fn uint8 main() { Shared<Tally> t = new Tally.make(); H h = H.make(t: give t); h.run(); return cast<uint8>(h.seen()); }

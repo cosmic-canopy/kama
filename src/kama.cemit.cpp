@@ -13430,7 +13430,9 @@ void CEmitter::collectSignatures(SharedCompilationUnit unit)
             si.foreignEntry = hasAttr(fn->attributes, "foreignEntry");   // ...and of the threading one
             si.callerThread = hasAttr(fn->attributes, "callerThread");
             si.noParks = hasAttr(fn->attributes, "noparks");             // ...and of the job rule (KR-3 decision 5)
-            si.shown = "fnptr " + (fn->returnType ? spellTypeNode(fn->returnType) : std::string("void")) + " "
+            si.isConst = fn->isConstSig;                                 // ...and the receiver's promise (KR-534)
+            si.shown = std::string(si.isConst ? "const " : "") + "fnptr "
+                     + (fn->returnType ? spellTypeNode(fn->returnType) : std::string("void")) + " "
                      + *fn->name->value + "(";
             if (fn->parameters)
                 for (size_t i = 0; i < fn->parameters->size(); ++i) {
@@ -39451,6 +39453,22 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
         unsupported(("method '" + cls + "::" + *mid->value + "' is bound to `" + demangleForDisplay(sigCName)
                      + "`, which is `@noheap` — declare `" + cls + "::" + *mid->value + "` `@noheap` too, "
                        "so a no-heap caller calling through the slot still gets the guarantee").c_str(), ln);
+    // ...and the receiver's promise (KR-534): a `const fnptr` is what a `const` place may call through, so every
+    // method bound to one is a `const fn`.
+    if (_sigs.at(sigCName).isConst && !mi->isConst)
+        unsupported(("method '" + cls + "::" + *mid->value + "' is bound to `" + demangleForDisplay(sigCName)
+                     + "`, which is a `const fnptr` — a `const` place may call through one, so every method bound to "
+                       "it is a `const fn`. Declare `" + cls + "::" + *mid->value + "` a `const fn`, or bind it to a "
+                       "signature that is not `const`").c_str(), ln);
+    // The object is handed to the bindable, which keeps it: a handle read through a `const` place is kept only where
+    // nothing can write through it, as the copy rule keeps any copy of one. Through 0.9.1172 `bind(obj: s, …)` retained
+    // a `const Shared` and ran a method that wrote its object.
+    {
+        ConstCopyDest cd;
+        cd.what = "the `BindableFunctionPtr` that binds it"; cd.accepted = _sigs.at(sigCName).isConst;
+        cd.remedy = "bind it onto a `const fnptr` signature, to which only a `const fn` binds";
+        checkConstCopy(objArg, cd, ln);
+    }
     noteNoParksBind(sigCName, mi->cName, "method '" + cls + "::" + *mid->value + "'", ln);
 
     // The release: give the object back to the handle it came from. A thunk rebuilds that library owner from
@@ -39597,9 +39615,17 @@ static std::string provenSlot(const SigInfo& sig, const std::string& f)
 // invoke a bindable — branch on obj (bound: pass it first; free: call directly).
 // The signature drives the fn-pointer casts and the named-arg reorder.
 std::string CEmitter::emitBindableInvoke(const std::string& shown, const std::string& recv, const std::string& cls,
-                                         SharedArgumentList args, int line)
+                                         SharedArgumentList args, int line, bool throughConst)
 {
     const SigInfo& sig = _sigs.at(_classes[cls].collElemClass);
+    // KR-534: a bindable holds its object writable, and a call runs whatever method it was bound to. Through a `const`
+    // place that is a write the place's `const` promised against, unless the signature is a `const fnptr`, to which
+    // only a `const fn` binds. Through 0.9.1172 a `const fn` calling its bindable field wrote the bound object.
+    if (throughConst && !sig.isConst)
+        unsupported(("cannot call `" + shown + "` through a `const` place — a `BindableFunctionPtr` may hold an object, and `"
+                     + demangleForDisplay(_classes[cls].collElemClass) + "` lets it run a method that writes that object. "
+                     "Declare the signature `const fnptr`, to which only a `const fn` binds, or call it through a place "
+                     "that may be written").c_str(), line);
     noteSigCall(_classes[cls].collElemClass);   // a region reaches what this call can run (KR-494)
     // No-heap gate, and the same escape as the bare `fnptr`: a bindable's `Sig` IS an `fnptr` type, so a
     // `@noheap` signature has had every promotion and every `obj:`/`method:` bind checked against the
@@ -41801,7 +41827,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         // A `ref` parameter is a pointer to the caller's bindable, as it is for a plain `fnptr` above: read bare, the
         // call was `k_f.kama_fn` on a pointer, which passed `kama check` and failed in the C compiler.
         return emitBindableInvoke(name, _refParams.count(name) ? "(*" + kName(name) + ")" : kName(name),
-                                  _localTypes[name], call->args, call->line);
+                                  _localTypes[name], call->args, call->line, rootIsConst(name));
     }
 
     // FFI: `addr(x)` is a builtin — the address of a local/value (`&(x)`), for out-params and passing a
@@ -52501,7 +52527,8 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
                         if (isBindableClass(fc)) {
                             canAccess(fo, f.visibility, method, srcLine);
                             recordFieldRef(fo, method, site);
-                            return emitBindableInvoke(method, "(" + recvPtr + ")->" + kMember(*fo, method), fc, args, srcLine);
+                            return emitBindableInvoke(method, "(" + recvPtr + ")->" + kMember(*fo, method), fc, args, srcLine,
+                                                      recvExpr ? isConstReceiver(recvExpr) : _constLocals.count("this") != 0);
                         }
                     }
         }

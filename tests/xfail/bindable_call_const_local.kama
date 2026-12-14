@@ -1,0 +1,16 @@
+// A `BindableFunctionPtr` holds its object writable, and a call runs whatever method it was bound to (KR-534). Called
+// through a `const` local, it wrote the bound object (to 0.9.1172). Must fail.
+fnptr void Bump();
+type value Tally {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn uint8 main() {
+    Shared<Tally> t = new Tally.make();
+    Shared<Tally> u = copy t;
+    const BindableFunctionPtr<Bump> b = BindableFunctionPtr.bind(obj: u, method: Tally::bump);
+    b();                               // ERROR: `b` is `const`, and `Bump` is not a `const fnptr`
+    return cast<uint8>(t.n);
+}

@@ -142,6 +142,8 @@ struct SigInfo {
                          // is what lets the proof cross — the signature PROMISES the callee allocates
                          // nothing, every function bound to it is checked against that promise, and a
                          // `@noheap` caller may then call through it.
+    bool                   isConst = false;   // `const fnptr`: every method bound to it is a `const fn`, so a
+                                              // bindable over it may be called through a `const` place (KR-534)
     bool                   noHeap = false;
                          // The THREADING contract of the C API this signature is handed to (ROADMAP row
                          // 1). A callback crossing to C must say which, and it is a declaration rather
@@ -5293,7 +5295,7 @@ private:
     void        emitBindablePromote(const std::string& nm, const std::string& ty,
                                     SharedExpression init, int depth, int handoff);
     std::string emitBindableInvoke(const std::string& shown, const std::string& recv, const std::string& cls,
-                                   SharedArgumentList args, int line);
+                                   SharedArgumentList args, int line, bool throughConst);
     // Emit `cName(leadArg, <args reordered to params>)`. leadArg "" omits self.
     // `trailingArg` is a RAW C argument appended after the declared ones — the mirror of `leadArg`, which
     // has always carried `self` the same way. It exists for the serde graph parameter, which is a C fact

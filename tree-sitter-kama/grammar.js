@@ -514,9 +514,12 @@ module.exports = grammar({
         ';',
       ),
 
+    // `const fnptr`: a signature to which only a `const fn` binds, so a bindable over it may be called through a
+    // `const` place.
     fnptr_declaration: ($) =>
       seq(
         optional($.attribute_list),
+        optional('const'),
         'fnptr',
         field('return_type', $._function_return_type),
         field('name', $._function_name),

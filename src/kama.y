@@ -1291,6 +1291,15 @@ plain_function_declaration
       STAMP_LOC(fn->name, @3);
       $$ = fn;
   }
+  | CONST FNPTR function_return_type IDENTIFIER LPAREN parameter_list_opt RPAREN SEMICOLON   {
+      /* `const fnptr ret Name(params);` — a signature whose bound methods are all `const fn`, so a
+         `BindableFunctionPtr` over it may be called through a `const` place (KR-534). */
+      auto fn = std::make_shared<FunctionDeclarationNode>(SCANNER_CODEGENCONTEXT,  SharedModifier(), $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, SharedBlock() );
+      STAMP_LOC(fn->name, @4);
+      STAMP_START(fn, @1);
+      fn->isConstSig = true;
+      $$ = fn;
+  }
   ;
 /* Generic type parameters on a fn declaration: `fn max<T, U>(...)` / `fn sort<T: Comparable>(...)`
    with contract bounds. Yields a list of type-param IdentifierNodes (each carrying its `bounds`);

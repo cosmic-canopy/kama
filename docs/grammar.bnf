@@ -555,6 +555,8 @@ plain_function_declaration
 
   | FNPTR function_return_type IDENTIFIER LPAREN parameter_list_opt RPAREN SEMICOLON
 
+  | CONST FNPTR function_return_type IDENTIFIER LPAREN parameter_list_opt RPAREN SEMICOLON
+
   ;
 /* Generic type parameters on a fn declaration: `fn max<T, U>(...)` / `fn sort<T: Comparable>(...)`
    with contract bounds. Yields a list of type-param IdentifierNodes (each carrying its `bounds`);
