@@ -1,0 +1,62 @@
+// `const` on a parameter that borrows (a `ref` one, a contract value) is part of a signature (KR-534): a function
+// binds to a `fnptr`, a method implements a contract member and an `override` replaces a method only where each
+// such parameter agrees on it. This is every position with the spelling matched, each of which binds and runs;
+// tests/xfail/fnptr_const_*, bindable_*_const_param and const_contract_param_* are the mismatches, which built to
+// 0.9.1171 and wrote `const` places.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fnptr int32 Looker(const Counter d);
+fnptr void Writer(Counter d);
+fnptr int32 Reader(const ref Leaf l);
+fnptr void Bumper(ref Leaf l);
+fn int32 look(const Counter d) { return d.get(); }
+fn void poke(Counter d) { d.bump(); }
+fn int32 read(const ref Leaf l) { return l.get(); }
+fn void bumpIt(ref Leaf l) { l.bump(); }
+type value Hooks { public Looker see; public Writer touch; public ctor make(Looker see, Writer touch) { this.see = see; this.touch = touch; } }
+type value Tool {
+    public int32 k;
+    public ctor make() { this.k = 0; }
+    public fn int32 see(const Counter d) { this.k = this.k + 1; return d.get(); }
+    public fn void touch(Counter d) { d.bump(); }
+}
+type contract Usable for resource { fn int32 use(const Counter d); fn void change(Counter d); }
+type resource Probe implements Usable {
+    int32 uses;
+    public ctor make() { this.uses = 0; }
+    public fn int32 use(const Counter d) { this.uses = this.uses + 1; return d.get(); }
+    public fn void change(Counter d) { d.bump(); }
+}
+fn int32 through(Usable u, const ref Leaf fixed, ref Leaf free) { u.change(d: free); return u.use(d: fixed); }
+fn uint8 main() {
+    const Leaf fixed = Leaf.make(n: 3);
+    Leaf free = Leaf.make(n: 0);
+    Looker a = look;                                   // a local
+    Writer b = poke;
+    Reader c = read;
+    Bumper d = bumpIt;
+    b(d: free); d(l: ref free);
+    if (a(d: fixed) != 3 || c(l: ref fixed) != 3 || free.get() != 2) { return 1; }
+    Hooks h = Hooks.make(see: look, touch: poke);       // a constructor argument, kept in a field
+    h.touch(d: free);
+    if (h.see(d: fixed) != 3 || free.get() != 3) { return 2; }
+    BindableFunctionPtr<Looker> p = look;               // a promoted free function
+    BindableFunctionPtr<Writer> q = poke;
+    q(d: free);
+    if (p(d: fixed) != 3 || free.get() != 4) { return 3; }
+    Shared<Tool> t = new Tool.make();
+    Shared<Tool> t1 = copy t;
+    Shared<Tool> t2 = copy t;
+    BindableFunctionPtr<Looker> m = BindableFunctionPtr.bind(obj: t1, method: Tool::see);     // a bound method
+    BindableFunctionPtr<Writer> w = BindableFunctionPtr.bind(obj: t2, method: Tool::touch);
+    w(d: free);
+    if (m(d: fixed) != 3 || t.k != 1 || free.get() != 5) { return 4; }
+    Probe u = Probe.make();                             // a conformance: a `const` place through the member
+    if (through(u: u, fixed: ref fixed, free: ref free) != 3 || free.get() != 6) { return 5; }
+    return cast<uint8>(free.get() * 7);
+}

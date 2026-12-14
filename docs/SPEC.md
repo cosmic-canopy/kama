@@ -5629,6 +5629,14 @@ one definition in every build: in a build of several C units, one the shared hea
 a generic type's or a prelude type's member, a built-in module's function) is defined once, in the first, as C++'s <!-- test: fnptr_prelude_member_units -->
 one-definition rule gives a template instance one address.
 
+**`const` on a parameter that borrows is part of a `fnptr`'s signature**: a `ref` parameter, and a contract value. <!-- test: fnptr_const_param -->
+A function binds only to a `fnptr` that agrees on each one, in every bind position: a local, an assignment, a call <!-- xfail: fnptr_const_ref_bind_drops, fnptr_const_contract_bind, fnptr_const_bind_field -->
+argument, a field, a function promoted into a `BindableFunctionPtr` and a method bound into one. It is compared <!-- xfail: bindable_promote_const_param, bindable_bind_const_param -->
+exactly, as a conformance is, so a function that is more `const` than the signature does not bind either: one <!-- xfail: fnptr_const_ref_bind_adds -->
+spelling per signature, as C++'s and Rust's function pointer types have. Until `0.9.1172` it was not compared at all:
+`fnptr void Looker(const ref Leaf d);` took `fn void write(ref Leaf d)`, and a call through it wrote a `const ref`
+place.
+
 A signature may carry **`@noheap`**, which makes non-allocating part of the type: `@noheap fnptr int32 <!-- test: noheap_fnptr -->
 Op(int32 x);` requires every function bound to it to be `@noheap` too, and in exchange a call through the
 slot is legal inside a no-heap region — the one slot whose target no build can see. See *No-heap subset*.
@@ -6704,7 +6712,10 @@ The same holds for a **parameter** passed `ref`/`out`: a contract member declari
 be implemented as `ref T other` (a caller holding a `const` place hands it through the slot, and the body <!-- xfail: const_param_contract_drops -->
 would write through it), nor the reverse, and an `override` may not change it either. One spelling per <!-- xfail: const_param_override_drops -->
 member, so a reader knows where const is without opening the implementation. A by-value `const T x` is the
-callee's own copy, invisible to every caller, and is not compared.
+callee's own copy, invisible to every caller, and is not compared. A contract value is no copy: it borrows the <!-- xfail: const_contract_param_impl_drops, const_contract_param_impl_adds -->
+caller's object (*Contracts*), so `const Counter d` is compared as `const ref` is, in both directions, at a
+conformance and at an `override`. Until `0.9.1172` an implementation could drop it, and wrote the `const` place a <!-- xfail: const_contract_param_override_drops -->
+caller handed through the contract.
 
 Unlike `const fn`, **`const ref T` is not ABI-neutral**: it lowers to `T const*` where `ref T` lowers to
 `T*`, so the C compiler's own pointer-qualifier check agrees with the front end, and a body that returns

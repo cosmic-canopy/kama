@@ -123,9 +123,11 @@ bind_foreach_operand	bind_foreach_operand.kama:3:100
 bind_match_narrow	bind_match_narrow.kama:4:18 bind_match_narrow.kama:4:27
 bind_match_operand	bind_match_operand.kama:3:74
 bindable_bare_move_needs_give	bindable_bare_move_needs_give.kama:16:33
+bindable_bind_const_param	bindable_bind_const_param.kama:14:4
 bindable_bind_not_local	bindable_bind_not_local.kama:8:11
 bindable_copy_refused	bindable_copy_refused.kama:16:38
 bindable_new	bindable_new.kama:8:4
+bindable_promote_const_param	bindable_promote_const_param.kama:13:36
 bindable_promote_takes_no_marker	bindable_promote_takes_no_marker.kama:7:38
 bindable_stateful_allocator	bindable_stateful_allocator.kama:10:4
 binder_shadow_for_local	binder_shadow_for_local.kama:10:4
@@ -346,6 +348,9 @@ cond_null_fnptr	cond_null_fnptr.kama:5:4 cond_null_fnptr.kama:6:13 cond_null_fnp
 cond_raw_pointer	cond_raw_pointer.kama:5:4 cond_raw_pointer.kama:6:4 cond_raw_pointer.kama:7:13 cond_raw_pointer.kama:8:13 cond_raw_pointer.kama:9:11
 const_addr	const_addr.kama:9:53
 const_contract_impl	const_contract_impl.kama:9:0
+const_contract_param_impl_adds	const_contract_param_impl_adds.kama:14:0
+const_contract_param_impl_drops	const_contract_param_impl_drops.kama:15:0
+const_contract_param_override_drops	const_contract_param_override_drops.kama:21:0
 const_contract_recv	const_contract_recv.kama:11:38
 const_copy_argument	const_copy_argument.kama:13:36
 const_copy_boxed_return	const_copy_boxed_return.kama:17:43
@@ -743,6 +748,10 @@ fnptr_bind_arg_shape	fnptr_bind_arg_shape.kama:11:37
 fnptr_bind_extern_agg_shape	fnptr_bind_extern_agg_shape.kama:16:13
 fnptr_call_result_narrowed	fnptr_call_result_narrowed.kama:12:4 fnptr_call_result_narrowed.kama:13:4 fnptr_call_result_narrowed.kama:14:4
 fnptr_callee_untyped	fnptr_callee_untyped.kama:8:23
+fnptr_const_bind_field	fnptr_const_bind_field.kama:14:15
+fnptr_const_contract_bind	fnptr_const_contract_bind.kama:13:4
+fnptr_const_ref_bind_adds	fnptr_const_ref_bind_adds.kama:13:4
+fnptr_const_ref_bind_drops	fnptr_const_ref_bind_drops.kama:14:4
 fnptr_ctor	fnptr_ctor.kama:11:4
 fnptr_fixedarray_make	fnptr_fixedarray_make.kama:9:24
 fnptr_generic_bare_name	fnptr_generic_bare_name.kama:8:4

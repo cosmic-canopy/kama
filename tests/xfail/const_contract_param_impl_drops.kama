@@ -1,0 +1,18 @@
+// A contract value borrows its caller's object, so its `const` is the caller's business and part of the member's
+// signature, as a `const ref`'s is (KR-534). An implementation that dropped it wrote the `const` place a caller
+// handed through the contract (to 0.9.1171). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type contract Usable for resource { fn void use(const Counter d); }
+type resource Tool implements Usable {
+    int32 k;
+    public ctor make() { this.k = 0; }
+    public fn void use(Counter d) { d.bump(); }        // ERROR: the member says `const Counter d`
+}
+fn void via(Usable u, const ref Leaf l) { u.use(d: l); }
+fn uint8 main() { Leaf l = Leaf.make(); Tool t = Tool.make(); via(u: t, l: ref l); return cast<uint8>(l.get()); }

@@ -1,0 +1,23 @@
+// An `override` may not drop `const` from a contract parameter: the caller sees the base's declaration, and hands
+// it a `const` place (KR-534). It built to 0.9.1171. Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type virtual(maxDepth: 1) resource Base
+{
+    int32 n;
+    public ctor make() { this.n = 1; }
+    public fn int32 read(const Counter c) { return this.peek(c: c); }
+    protected virtual fn int32 peek(const Counter c) { return c.get(); }
+}
+type final resource Derived extends Base
+{
+    int32 m;
+    public ctor make() { this.base = Base.make(); this.m = 2; }
+    protected override fn int32 peek(Counter c) { c.bump(); return c.get(); }   // ERROR: drops `const`
+}
+fn uint8 main() { Derived d = Derived.make(); const Leaf q = Leaf.make(); return cast<uint8>(d.read(c: q)); }

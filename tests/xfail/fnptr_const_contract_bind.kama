@@ -1,0 +1,17 @@
+// `const` on a parameter that borrows is part of a signature (KR-534). A function that writes through its contract parameter was bound to a
+// `fnptr` whose parameter says `const`, and a call through it wrote a `const ref` place (to 0.9.1171). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fnptr void Looker(const Counter d);
+fn void poke(Counter d) { d.bump(); }
+fn int32 look(const ref Leaf l) {
+    Looker f = poke;                   // ERROR: `poke` may write `d`, and `Looker` says `const`
+    f(d: l);
+    return l.get();
+}
+fn uint8 main() { Leaf l = Leaf.make(); return cast<uint8>(look(l: ref l)); }

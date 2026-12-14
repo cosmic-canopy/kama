@@ -1,0 +1,16 @@
+// `const` on a parameter that borrows is part of a signature (KR-534). A method bound into a `BindableFunctionPtr` is held to it (accepted to
+// 0.9.1171). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fnptr void Looker(const Counter d);
+type value Tool { public int32 k; public ctor make() { this.k = 0; } public fn void use(Counter d) { d.bump(); } }
+fn uint8 main() {
+    Owned<Tool> t = new Tool.make();
+    BindableFunctionPtr<Looker> f = BindableFunctionPtr.bind(obj: t, method: Tool::use);   // ERROR: `use` may write `d`
+    return 0;
+}

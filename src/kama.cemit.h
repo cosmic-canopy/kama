@@ -5283,6 +5283,9 @@ private:
     void checkForeignCrossing(const std::string& calleeCName, const ParamSig& p,
                               SharedExpression argExpr, int line);
     bool        sigMatches(const SigInfo& sig, const FuncSig& fn) const;
+    // KR-534: `const` on a borrowed parameter (a `ref` one, a contract value) is part of a signature, so a function
+    // binds only to a `fnptr` that agrees on it. What to say when that alone keeps `fn` from `sig`; "" otherwise.
+    std::string sigConstMismatch(const SigInfo& sig, const FuncSig& fn) const;
     // BindableFunctionPtr<Sig> — construct/promote/invoke a bindable callable.
     void        emitBindableBind(const std::string& nm, const std::string& octy,
                                  const SharedArgumentList& args, int ln, int depth);

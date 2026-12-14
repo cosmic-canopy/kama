@@ -1,0 +1,16 @@
+// One spelling per member: an implementation may not add `const` to a contract parameter its member declares
+// writable, as it may not turn a `ref` into a `const ref` (KR-534). Must fail.
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type contract Usable for resource { fn void use(Counter d); }
+type resource Tool implements Usable {
+    int32 k;
+    public ctor make() { this.k = 0; }
+    public fn void use(const Counter d) { this.k = d.get(); }   // ERROR: the member says `Counter d`
+}
+fn uint8 main() { return 0; }

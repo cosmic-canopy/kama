@@ -29535,6 +29535,17 @@ void CEmitter::reportSigMismatch(const ConfSig& want, const ConfSig& have, const
             unsupported((lead + "declares " + pos + " " + spell(have.isOut[i], have.isConst[i]) + " — " + authority
                          + " declares it " + spell(want.isOut[i], want.isConst[i]) + tail).c_str(), at);
         }
+        // ...with one exception: a contract value is no copy. It borrows the caller's object, so its `const` is the
+        // caller's business as a `const ref`'s is, and is compared the same way (KR-534). Through 0.9.1171 an
+        // implementation dropped it: `fn void use(Counter d) { d.bump(); }` under a member declared `use(const
+        // Counter d)` wrote the `const` place a caller handed through the contract.
+        else if (!want.byRef[i] && isInterface(want.cParam[i]) && want.isConst[i] != have.isConst[i]) {
+            auto spell = [&](const ConfSig& s) {
+                return std::string(s.isConst[i] ? "`const " : "`") + shownType(s.kamaParam[i], s.cParam[i]) + "`";
+            };
+            unsupported((lead + "declares " + pos + " " + spell(have) + " — " + authority + " declares it " + spell(want)
+                         + ", and a contract value borrows its object, so its `const` is part of the signature" + tail).c_str(), at);
+        }
     }
 }
 
@@ -34140,8 +34151,11 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     return seq + call + "; })";
 }
 
-// does a free function match a FunctionPtr signature? Positional, by C type.
-bool CEmitter::sigMatches(const SigInfo& sig, const FuncSig& fn) const
+// does a free function match a FunctionPtr signature? Positional, by C type, and by the `const` of each parameter
+// that borrows: a `ref` one, and a contract value (KR-534). Through 0.9.1171 `const` was not compared, so
+// `fnptr void Looker(const ref Leaf d);` took `fn void write(ref Leaf d)`, and a call through it wrote a `const ref`
+// place. Exact, as a conformance is: one spelling per signature.
+static bool sigShapeMatches(const SigInfo& sig, const FuncSig& fn)
 {
     if (sig.retCType != fn.retCType) return false;
     if (sig.params.size() != fn.params.size()) return false;
@@ -34150,6 +34164,27 @@ bool CEmitter::sigMatches(const SigInfo& sig, const FuncSig& fn) const
         if (sig.params[i].byRef    != fn.params[i].byRef)    return false;
     }
     return true;
+}
+bool CEmitter::sigMatches(const SigInfo& sig, const FuncSig& fn) const
+{
+    return sigShapeMatches(sig, fn) && sigConstMismatch(sig, fn).empty();
+}
+std::string CEmitter::sigConstMismatch(const SigInfo& sig, const FuncSig& fn) const
+{
+    if (!sigShapeMatches(sig, fn)) return "";
+    for (size_t i = 0; i < sig.params.size(); ++i) {
+        const ParamSig& want = sig.params[i];
+        const ParamSig& have = fn.params[i];
+        const bool contract = !want.byRef && isInterface(want.className);
+        if (!(want.byRef || contract) || want.isConst == have.isConst) continue;
+        auto spell = [&](const ParamSig& p) {
+            return contract ? std::string(p.isConst ? "a `const` contract value" : "a contract value it may write")
+                            : std::string(p.isConst ? "`const " : "`") + (p.isOut ? "out`" : "ref`");
+        };
+        return ": parameter " + std::to_string(i + 1) + " (`" + have.name + "`) is " + spell(have) + ", and the signature's is "
+             + spell(want) + " — `const` on a parameter that borrows is part of the signature";
+    }
+    return "";
 }
 
 // Is the ROOT of a member/element chain a by-value call result — a temporary that dies with the statement?
@@ -39009,7 +39044,7 @@ void CEmitter::checkFnPtrBind(const std::string& sigCName, const FnPtrTarget& t,
     if (!sigMatches(sit->second, t.sig)) {
         unsupported((t.display + " does not match the " + (t.kind == FnPtrTarget::Method ? "fnptr" : "FunctionPtr")
                      + " signature" + (sit->second.shown.empty() ? std::string() : " `" + sit->second.shown + "`")
-                     + t.mismatchNote).c_str(), line);
+                     + t.mismatchNote + sigConstMismatch(sit->second, t.sig)).c_str(), line);
         return;   // a shape mismatch already tells the author to look at this bind; one defect, one message
     }
     if (sit->second.noHeap && !t.noHeap)
@@ -39407,7 +39442,8 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
     FuncSig stripped;
     stripped.cName = mi->cName; stripped.retCType = cType(mi->returnType); stripped.params = mi->params;
     if (!sigMatches(_sigs.at(sigCName), stripped))
-        unsupported("the method does not match the BindableFunctionPtr signature (the receiver is hidden)", ln);
+        unsupported(("the method does not match the BindableFunctionPtr signature (the receiver is hidden)"
+                     + sigConstMismatch(_sigs.at(sigCName), stripped)).c_str(), ln);
     // ...and the same `@noheap` promise the bare `fnptr` bind is held to. A bindable is called through
     // the identical blind seam, so a signature that promises must be satisfied here too, or binding an
     // allocating method would launder the guarantee the `fnptr` form refuses to launder.
@@ -39525,7 +39561,8 @@ void CEmitter::emitBindablePromote(const std::string& nm, const std::string& ty,
                     unsupported("a free function is PROMOTED into a `BindableFunctionPtr`, not handed over "
                                 "— it owns nothing; drop the `give`/`copy`", init);
                 if (!sigMatches(_sigs.at(sigCName), fit->second))
-                    unsupported("function does not match the BindableFunctionPtr signature", init);
+                    unsupported(("function does not match the BindableFunctionPtr signature"
+                                 + sigConstMismatch(_sigs.at(sigCName), fit->second)).c_str(), init);
                 else if (_sigs.at(sigCName).noHeap && !fnHasNoHeap(fit->second.node))
                     unsupported(("function '" + *id->value + "' is bound to `" + demangleForDisplay(sigCName)
                                  + "`, which is `@noheap` — declare `" + *id->value + "` `@noheap` too, so a "

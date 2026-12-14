@@ -1735,7 +1735,12 @@ borrow, and is judged as one*). What the build changed or found:
   so the local is judged against every place it has held.
 - **An operator's operand says `const`** (`Sum operator+(const Counter rhs)`), which the grammar did not take.
 
-**Steps 2 and 3 are next:** decision 5 (the signature), then decisions 6 to 8 (the bound method pointer).
+**Step 2 is built (`0.9.1172`): decision 5.** The record is SPEC, *Constness in a contract* and *Function
+pointers*. `const` on a `ref` parameter and on a contract value is compared exactly where a function is bound to a
+`fnptr`, in every bind position, and a contract value's `const` is compared at a conformance and an override. No
+corpus line is refused.
+
+**Step 3 is next:** decisions 6 to 8, the bound method pointer.
 
 #### The problem
 
