@@ -1,0 +1,57 @@
+// A store through a `ref` method's place drops the place's old value and moves or copies the new one in, as a store
+// through `operator[]` does: one rule for a place a call returns. Through 0.9.1156 a method's place took a bit copy,
+// so the old value leaked, and a named source was dropped under the place at its scope's end. Each store below
+// replaces an owning value, so the san leg (ASan + LeakSanitizer) is what this fixture is for: a missed drop leaks,
+// and a missed move frees twice. The refusal of a bare named source is xfail/ref_place_assign_named. Returns 42.
+import { core::println, std::collections::DynamicArray };
+type resource Part {
+    string tag;
+    public ctor make(string tag) { this.tag = give tag; }
+    public const fn const ref string get() { return this.tag; }
+}
+type resource Target { int32 id; public ctor make(int32 id) { this.id = id; } public const fn int32 at() { return this.id; } }
+type resource Box {
+    string label = ""; Part part; Optional<Shared<Target>> target; Shared<Target> primary;
+    public ctor make() {
+        this.part = Part.make(tag: "a part long enough to live on the heap, the first");
+        this.target = Optional::None;
+        Shared<Target> t = new Target.make(id: 1); this.primary = give t;
+    }
+    public fn ref string nameMut() { return this.label; }
+    public fn ref Part partMut() { return this.part; }
+    public fn ref Optional<Shared<Target>> targetMut() { return this.target; }
+    public fn ref Shared<Target> primaryMut() { return this.primary; }
+    public const fn const ref string name() { return this.label; }
+    public const fn int32 targetId() { match (this.target) { case Some(value: t): { return t.at(); } case None: { return 0; } }; }
+}
+fn ref string labelOf(ref Box b) { return b.nameMut(); }   // a free function's place
+fn string spelled(int32 n) { return "a name long enough to live on the heap, number ${n}"; }
+fn uint8 main() {
+    DynamicArray<string> names = DynamicArray.empty();
+    names.add(item: "a name long enough to live on the heap, from the list");
+    Box b = Box.make();
+    string a = copy names[0];
+    b.nameMut() = give a;                               // named: moved
+    b.nameMut() = copy names[0];                        // copied out of a place
+    b.nameMut() = spelled(n: 3);                        // fresh: the old name is dropped
+    labelOf(b: ref b) = spelled(n: 4);
+    Part p = Part.make(tag: "a part long enough to live on the heap, the second");
+    b.partMut() = give p;                               // a resource
+    b.partMut() = Part.make(tag: "a part long enough to live on the heap, the third");
+    Shared<Target> t = new Target.make(id: 7);
+    b.targetMut() = Optional::Some(value: copy t);      // re-targeting releases the old count
+    b.targetMut() = Optional::Some(value: copy t);
+    b.primaryMut() = copy t;                            // the first target goes with its last count
+    b.primaryMut() = give t;
+    DynamicArray<Optional<string>> xs = DynamicArray.empty();
+    xs.add(item: Optional::None);
+    xs[0] = Optional::Some(value: spelled(n: 5));       // an element place, from a variant built there
+    xs[0] = Optional::Some(value: spelled(n: 6));
+    string n = copy b.name();
+    string g = copy b.partMut().get();
+    println(s: give n); println(s: give g);
+    int32 seen = 0;
+    match (xs[0]) { case Some(value: s): { seen = s.length() > 0 ? 1 : 0; } case None: { } };
+    // 7 (the target) + 7 (the primary) + 1 (the element) + 27
+    return cast<uint8>(b.targetId() + b.primaryMut().at() + seen + 27);
+}

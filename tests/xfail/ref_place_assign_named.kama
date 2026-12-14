@@ -1,0 +1,13 @@
+// A named owning value stored through a `ref` method's place says `give` or `copy`, as one stored into a field or
+// through `operator[]` does: bare, it would leave two owners of one string.
+type resource Box {
+    string label = "";
+    public ctor make() { }
+    public fn ref string nameMut() { return this.label; }
+}
+fn uint8 main() {
+    Box b = Box.make();
+    string label = "a name long enough to live on the heap";
+    b.nameMut() = label;
+    return 0;
+}

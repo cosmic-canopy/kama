@@ -5260,7 +5260,9 @@ be written **in the language** rather than baked into the compiler. Three builti
   a `const fn`). Taking an address is safe (either pointer is safe to hold); dereferencing stays `unsafe`. Lets a library type hold a live
   back-pointer to another's field (e.g. an iterator to its container's mutation counter).
 - **A place-returning method** — `public fn ref T at(usize i) { … }` returns a place, exactly like
-  `operator[]`, so `v.at(i) = x` works. A `ref T` result must borrow **`this`, a `ref` parameter, or static
+  `operator[]`, so `v.at(i) = x` works, and a store there is a store through `operator[]`: the place's old value <!-- test: ref_place_assign -->
+  is dropped and the new one moved or copied in, and a named owning source says `give` or `copy`, as it does <!-- xfail: ref_place_assign_named -->
+  into a field. A `ref T` result must borrow **`this`, a `ref` parameter, or static
   storage** — a module `static`, or the `@globalAllocator` instance via `global::<Pool>()`. Those three
   outlive the call; a place rooted in a **local** is refused, because it would dangle. <!-- xfail: reffn_local, reffn_static_local -->
   A static is the least conditional of the three — `this` and a `ref` param outlive the call only because the

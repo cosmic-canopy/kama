@@ -12399,19 +12399,30 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // an `unsafe fn` doing an ordinary `xs[0] = give s` on a COLLECTION skipped the release entirely,
         // and the `give` then fell through to the generic "bare sub-expression" reject. Probed. The two
         // paths are disjoint by their own tests, so the guard was redundant as well as harmful.
+        //
+        // A `ref T` method's place (`b.nameMut() = …`) is the same store: an `operator[]` is a place-returning call
+        // too, so both take one rule. Through 0.9.1156 a method's place took the plain store below, a bit copy: the
+        // old value was never dropped (a renamed `Box` leaked its name), a named source was dropped under the place
+        // at its scope's end (use after free), and `give`/`copy` there were refused as a bare sub-expression.
         if (as->token == EQ) {
+            std::string et;
+            auto* placeCall = dynamic_cast<InvocationNode*>(as->unaryExpression.get());
             if (auto* ea = dynamic_cast<ElementAccessNode*>(as->unaryExpression.get())) {
                 // The element's class, read from the receiver's TYPE: collectionElemAccess would emit the
                 // receiver, and hold a value receiver in a temporary the assignment then holds a second time.
                 SharedExpression erecv = ea->expression ? ea->expression
                                                         : std::static_pointer_cast<ExpressionNode>(ea->identifier);
                 const std::string rcls = erecv ? receiverClass(erecv) : std::string();
-                std::string et;
                 if (!rcls.empty() && _classes.count(rcls) && _classes[rcls].isIntrinsicColl
                     && _collections.count(_classes[rcls].name))
                     et = _collections[_classes[rcls].name].elemClass;   // "" for a primitive element
                 else if (indexesUserOp(ea))
                     et = exprClass(as->unaryExpression);            // user `ref T operator[]` element
+            } else if (placeCall && invocationReturnsPlace(placeCall)) {
+                et = exprClass(as->unaryExpression);                // a `ref T` method or function's place
+                if (et.empty()) et = typeOfExpr(as->unaryExpression);   // a `string` or collection, which no class names
+            }
+            {
                 if (!et.empty() && _classes.count(et) && _classes[et].destructible) {
                     SharedExpression rhs = as->expression;
                     int handoff = 0;
@@ -12422,16 +12433,19 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     bool copyable = isFixedColl(et) ? payloadCopyable(et) : (isColl || isCopyable(et));
                     bool doCopy;
                     if (handoff == 2) {
-                        if (!copyable) unsupported(("`copy` of a `" + et + "` element needs a `Copyable` element "
-                                                    "— use `give` to move it").c_str(), n);
+                        if (!copyable) unsupported(("`copy` into `" + unparseExpr(as->unaryExpression) + "` needs a "
+                                                    "`Copyable` `" + et + "` — use `give` to move it").c_str(), n);
                         doCopy = true;
                     } else if (handoff == 1) {
                         doCopy = false;                                                 // give = move
                     } else {
                         // bare: a NAMED owning source needs a marker; a FRESH owned rvalue (`"…"`, `List()`,
                         // a call result) moves in with no marker.
-                        if (named) unsupported("an owned element hand-off must say `give` (move) or `copy` "
-                                               "(deep) — write `a[i] = give …` or `a[i] = copy …`", n);
+                        if (named) {
+                            const std::string w = unparseExpr(as->unaryExpression);
+                            unsupported(("an owned hand-off into `" + w + "` must say `give` (move) or `copy` (deep) — "
+                                         "write `" + w + " = give …` or `" + w + " = copy …`").c_str(), n);
+                        }
                         doCopy = false;
                     }
                     // Evaluate the RHS into a temp FIRST (it may read the old `a[i]`, e.g. `a[i] = a[i].concat`),
@@ -12439,9 +12453,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     // element, and move/copy the new one in. An inline ctor/`new` RHS (`a[i] = Tag(…)`)
                     // materializes into a hoisted temp from the element type.
                     bool ph = _hoistOK; _hoistOK = true;
-                    std::string src = tryHoistInlineCtor(rhs, et, n->line);
-                    if (src.empty()) src = tryHoistInlineValue(rhs, et, n->line);
-                    if (src.empty()) src = doCopy ? emitPlace(rhs) : emitExpression(rhs);   // a `copy` reads a place
+                    std::string src;
+                    {   // the place's type is what a variant (`Optional::Some(…)`) or a `match` on the right builds
+                        ScopedStr _tv(_variantTargetType, et), _tm(_matchTargetCType, et);
+                        src = tryHoistInlineCtor(rhs, et, n->line);
+                        if (src.empty()) src = tryHoistInlineValue(rhs, et, n->line);
+                        if (src.empty()) src = doCopy ? emitPlace(rhs) : emitExpression(rhs);   // a `copy` reads a place
+                    }
                     _hoistOK = ph;
                     std::string tv = "kama_elv" + std::to_string(_tempCounter++);
                     std::string sp = "kama_esl" + std::to_string(_tempCounter++);

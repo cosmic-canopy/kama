@@ -1655,6 +1655,7 @@ ref_local	ref_local.kama:8:10
 ref_marker_by_value	ref_marker_by_value.kama:4:50
 ref_marker_to_pointer	ref_marker_to_pointer.kama:4:44
 ref_on_slot	ref_on_slot.kama:12:0 ref_on_slot.kama:13:0 ref_on_slot.kama:14:0
+ref_place_assign_named	ref_place_assign_named.kama:11:4
 ref_return_temporary_pointer	ref_return_temporary_pointer.kama:8:41
 ref_rvalue_mutable	ref_rvalue_mutable.kama:9:4
 ref_string_literal_mutable	ref_string_literal_mutable.kama:10:4
