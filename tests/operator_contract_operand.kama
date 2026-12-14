@@ -1,0 +1,39 @@
+// An operator whose operand is a contract value borrows it, as a contract argument does. Through 0.9.1168 the
+// operand was handed over by value: the object itself went where the operator takes a fat pointer, which passed
+// `kama check` and failed in the C compiler, and a named resource was moved into the borrow (`use of l after it
+// was moved`). The operand stays the caller's: it is read after, written through, and dropped exactly once
+// (trace fold: three leaves, one drop each -> 8937; a missing or an extra drop gives another number).
+extern fn void kama_trace(int32 code);
+extern fn int32 kama_trace_get();
+unsafe fn int32 traceGet() { return kama_trace_get(); }
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    unsafe ~Leaf() { kama_trace(code: 9); }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type value Sum {
+    public int32 k;
+    public ctor make(int32 k) { this.k = k; }
+    public Sum operator+(Counter rhs) { rhs.bump(); return Sum.make(k: this.k + rhs.get()); }
+    public int32 operator*(Counter rhs) { return this.k * rhs.get(); }
+}
+fn int32 use() {
+    Leaf a = Leaf.make(n: 4);
+    Leaf b = Leaf.make(n: 10);
+    Sum s = Sum.make(k: 1);
+    s = s + a;                       // bumps `a` to 5: s.k is 6
+    s = s + a + b;                   // `a` again (6), then `b` (11): s.k is 6 + 6 + 11
+    if (a.get() != 6 || b.get() != 11) { return 0; }         // both still the caller's, and written in place
+    if (s.k != 23) { return 0; }
+    Sum z = s + Leaf.make(n: 2);     // a fresh operand, borrowed for the call and dropped after it
+    if (z.k != 26) { return 0; }
+    return s * b - 23 * 10;          // an operand that is only read: 23 * 11 - 230
+}
+fn uint8 main() {
+    if (use() != 23) { return 1; }
+    if (traceGet() != 8937) { return 2; }                    // three leaves, each dropped once
+    return 42;
+}

@@ -7740,6 +7740,8 @@ its type is known: `a + a + a` under an `Arithmetic` bound copies a number, a va
 and with a resource that has no `Copyable` it is refused where that instance is made. Until `0.9.960` a by-value <!-- xfail: operator_operand_moved_generic -->
 operand was handed over bitwise, so `other + x` and `2.0 * x` released a reference `x` still held: a use-after-free in
 safe code. Until `0.9.962` a temporary left operand (a call's or an operator's result) was never dropped.
+An operand whose parameter is a contract value is borrowed, as a contract argument is: it stays the caller's, and the <!-- test: operator_contract_operand -->
+operator reads and writes it in place.
 
 **Type-based dispatch.** A type may carry several `operator*` distinguished by **operand type** — `mat * vec` <!-- test: operator_operand_types -->
 *and* `mat * mat`, `v * v` *and* `v * s`, `v * s` for an `s` of each width, `v * s` *and* `s * v` — exactly as

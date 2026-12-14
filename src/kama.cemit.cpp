@@ -6002,19 +6002,30 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
     // where that instance is made.
     auto operand = [&](size_t pi, SharedExpression e) -> std::string {
         const long said = _diagAttempts;
+        // A contract operand borrows its object, as a contract argument does. Handed over by value, the object itself
+        // was passed where the operator takes a fat pointer (it passed `kama check` and failed in the C compiler), and
+        // a named resource was moved into a borrow.
+        if (!_probingTemplate && pi < mi->params.size() && !mi->params[pi].byRef && isInterface(mi->params[pi].className)) {
+            const ParamSig& p = mi->params[pi];
+            const std::string what = "the operand `" + p.name + "`";
+            rejectContractNonConformance(p.className, e, what.c_str(), line);
+            const std::string t = hoistCtorIfInline(e);
+            if (t.empty()) rejectUnhoistableCtor(e);
+            return contractBorrowOf(p.className, e, t.empty() ? emitExpression(e) : t, !t.empty(), what, line);
+        }
         const std::string val = emitOperandByValue(e);
         if (_probingTemplate || pi >= mi->params.size() || mi->params[pi].byRef) return val;
         return byValueArg(mi->params[pi], e, 0, val, line, said);
     };
     if (mi->arity == 1) {   // method form: `A__op(&lhs, rhs)` (rvalue lhs -> compound-literal temporary)
-        if (!mi->params.empty())
+        if (!mi->params.empty() && !isInterface(mi->params[0].className))
             rejectValueKindMismatch(mi->params[0].className, rhs, "the right-hand operand", line);
         const std::string self = addrOfOperand(lhs, lc, line);
         return mi->cName + "(" + self + ", " + operand(0, rhs) + ")";
     }
     if (mi->params.size() >= 2) {   // free form: both by value
-        rejectValueKindMismatch(mi->params[0].className, lhs, "the left-hand operand", line);
-        rejectValueKindMismatch(mi->params[1].className, rhs, "the right-hand operand", line);
+        if (!isInterface(mi->params[0].className)) rejectValueKindMismatch(mi->params[0].className, lhs, "the left-hand operand", line);
+        if (!isInterface(mi->params[1].className)) rejectValueKindMismatch(mi->params[1].className, rhs, "the right-hand operand", line);
     }
     const std::string left = operand(0, lhs);
     return mi->cName + "(" + left + ", " + operand(1, rhs) + ")";
@@ -41610,7 +41621,10 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         // of a moved-from value is a diagnostic; this one was a SIGSEGV.
         checkNotMoved(name, call->line);
         recordRef(bindingKeyOf(name), call->identifier.get());
-        return emitBindableInvoke(name, kName(name), _localTypes[name], call->args, call->line);
+        // A `ref` parameter is a pointer to the caller's bindable, as it is for a plain `fnptr` above: read bare, the
+        // call was `k_f.kama_fn` on a pointer, which passed `kama check` and failed in the C compiler.
+        return emitBindableInvoke(name, _refParams.count(name) ? "(*" + kName(name) + ")" : kName(name),
+                                  _localTypes[name], call->args, call->line);
     }
 
     // FFI: `addr(x)` is a builtin — the address of a local/value (`&(x)`), for out-params and passing a

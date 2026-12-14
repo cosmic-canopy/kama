@@ -1,0 +1,26 @@
+// A `BindableFunctionPtr` called through a `ref` parameter. The parameter is a pointer to the caller's bindable, and
+// through 0.9.1168 the call read it bare (`k_f.kama_fn` on a pointer): it passed `kama check` and failed in the C
+// compiler. A plain `fnptr` through a `ref` parameter was already right. Both arms of a bindable are called: one
+// bound to an object, which the call writes, and one promoted from a free function.
+fnptr int32 Step(int32 by);
+type value Tally {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 add(int32 by) { this.n = this.n + by; return this.n; }
+}
+fn int32 twice(int32 by) { return by * 2; }
+fn int32 run(ref BindableFunctionPtr<Step> f, int32 by) { return f(by: by); }
+fn int32 runPlain(ref Step f, int32 by) { return f(by: by); }
+fn uint8 main() {
+    Shared<Tally> t = new Tally.make();
+    Shared<Tally> held = copy t;
+    BindableFunctionPtr<Step> bound = BindableFunctionPtr.bind(obj: held, method: Tally::add);
+    BindableFunctionPtr<Step> free = twice;
+    Step plain = twice;
+    if (run(f: ref bound, by: 5) != 5) { return 1; }
+    if (run(f: ref bound, by: 6) != 11) { return 2; }       // the same object, written through the caller's bindable
+    if (t.n != 11) { return 3; }
+    if (run(f: ref free, by: 8) != 16) { return 4; }
+    if (runPlain(f: ref plain, by: 7) != 14) { return 5; }
+    return cast<uint8>(bound(by: 31));                       // still the caller's: 11 + 31
+}
