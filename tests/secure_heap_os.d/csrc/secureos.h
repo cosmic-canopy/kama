@@ -7,3 +7,7 @@ int secure_os_privileged(void);
 // POSIX: `hard` 0 sets the soft RLIMIT_MEMLOCK to 0 and keeps the hard limit; 1 sets both to 0, which an unprivileged
 // process cannot undo. 0 on success. Windows: -1.
 int secure_os_lower(int hard);
+// 1 when this build runs under a sanitizer. Each one's runtime takes `mlock` over and does nothing with it
+// ("AddressSanitizer ignores mlock/mlockall/munlock/munlockall", and ThreadSanitizer and MemorySanitizer say the same),
+// so no page is ever locked and no lock limit is ever reached.
+int secure_os_sanitized(void);

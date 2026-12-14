@@ -11,12 +11,16 @@
 //      Linux, gets them). Windows: Windows Error Reporting excludes 512 blocks a process, so chunk-sized blocks run
 //      out at no more than 512 chunks;
 //   16 ...and a refused block takes nothing: after the blocks are freed, the pool hands one out again.
-// Returns 42.
+// Under a sanitizer (the san, tsan and msan legs) the runtime takes `mlock` over and does nothing with it, so the OS
+// reports no page locked and no limit is reached: none of the cases above can be seen. There the fixture runs what the
+// sanitizer is for, the pool's own memory: blocks taken, written and released, one from a chunk and one larger than a
+// chunk. The native leg checks what the OS reports. Returns 42.
 import { std::memory::SecureHeap, std::collections::DynamicArray };
 extern "secureos.h";
 extern fn int32 secure_os_state(UnsafePtr p);
 extern fn int32 secure_os_privileged();
 extern fn int32 secure_os_lower(int32 hard);
+extern fn int32 secure_os_sanitized();
 
 // What `secure_os_state` reports of a locked block on this OS.
 @compileFor(OS_LINUX) fn int32 lockedState() { return 3; }    // `lo` and `dd`; Android is OS_LINUX
@@ -104,7 +108,30 @@ unsafe fn int32 locked() {
     return bad;
 }
 
+// Under a sanitizer: the pool's memory alone, each block written to its last byte before it is released.
+unsafe fn int32 poolOnly() {
+    int32 bad = 0;
+    UnsafePtr small = take(bytes: 32);
+    UnsafePtr large = take(bytes: 40000);
+    if (isNull(p: small) || isNull(p: large)) { return 1; }
+    UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(small);
+    UnsafePtr<uint8> l = cast<UnsafePtr<uint8>>(large);
+    s[31] = 9ui8; l[39999] = 9ui8;
+    if (s[31] != 9ui8 || l[39999] != 9ui8) { bad = 2; }
+    release(p: small, bytes: 32);
+    release(p: large, bytes: 40000);
+    UnsafePtr again = take(bytes: 32);
+    if (isNull(p: again)) { bad = bad | 16; } else { release(p: again, bytes: 32); }
+    return bad;
+}
+
+unsafe fn bool sanitized() { return secure_os_sanitized() != 0; }
+
 fn uint8 main() {
+    if (sanitized()) {
+        int32 pool = poolOnly();
+        return pool == 0 ? 42 : cast<uint8>(pool);
+    }
     int32 bad = locked() | limits();
     return bad == 0 ? 42 : cast<uint8>(bad);
 }

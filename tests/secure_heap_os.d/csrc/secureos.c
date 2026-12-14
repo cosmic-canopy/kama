@@ -1,5 +1,15 @@
 // The C half of tests/secure_heap_os.d (KR-522): each OS's own answer about one page of this process.
 #include "secureos.h"
+int secure_os_sanitized(void) {
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    return 1;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+    return 1;
+#endif
+#endif
+    return 0;
+}
 #if defined(_WIN32)
 #include <windows.h>
 #include <psapi.h>
