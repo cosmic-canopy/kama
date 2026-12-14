@@ -1,0 +1,5 @@
+// A `ref` marker does not make a pointer: `first(p: ref x)` against an `UnsafePtr<int32>` passed kama through 0.9.1152,
+// and clang refused the integer for the pointer. A pointer to a place is `addr(of: x)`.
+unsafe fn int32 first(UnsafePtr<int32> p) { return p[0]; }
+unsafe fn int32 run() { int32 x = 4; return first(p: ref x); }
+fn uint8 main() { return cast<uint8>(run()); }

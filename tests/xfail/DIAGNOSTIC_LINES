@@ -1640,6 +1640,8 @@ ref_field	ref_field.kama:4:14
 ref_handle	ref_handle.kama:5:14
 ref_literal_mutable	ref_literal_mutable.kama:16:4
 ref_local	ref_local.kama:8:10
+ref_marker_by_value	ref_marker_by_value.kama:4:50
+ref_marker_to_pointer	ref_marker_to_pointer.kama:4:44
 ref_on_slot	ref_on_slot.kama:12:0 ref_on_slot.kama:13:0 ref_on_slot.kama:14:0
 ref_return_temporary_pointer	ref_return_temporary_pointer.kama:8:41
 ref_rvalue_mutable	ref_rvalue_mutable.kama:9:4
@@ -1943,6 +1945,7 @@ unsafe_ptr_local_outside	unsafe_ptr_local_outside.kama:7:25 unsafe_ptr_local_out
 unsafe_ptr_match_binding	unsafe_ptr_match_binding.kama:13:4 unsafe_ptr_match_binding.kama:13:63 unsafe_ptr_match_binding.kama:13:76
 unsafe_ptr_signature_param	unsafe_ptr_signature_param.kama:4:9
 unsafe_ptr_signature_return	unsafe_ptr_signature_return.kama:6:13 unsafe_ptr_signature_return.kama:6:36
+unsafeptr_as_pointee	unsafeptr_as_pointee.kama:10:4 unsafeptr_as_pointee.kama:11:4 unsafeptr_as_pointee.kama:12:4 unsafeptr_as_pointee.kama:13:4 unsafeptr_as_pointee.kama:14:4 unsafeptr_as_pointee.kama:15:11 unsafeptr_as_pointee.kama:15:30 unsafeptr_as_pointee.kama:17:35
 unsafeptr_contract_ref_arg	unsafeptr_contract_ref_arg.kama:9:4
 upcast_bad	upcast_bad.kama:8:4
 use_after_give_shared	use_after_give_shared.kama:8:23

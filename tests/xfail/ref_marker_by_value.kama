@@ -1,0 +1,4 @@
+// `ref` names a place for a `ref` or `const ref` parameter only. On a by-value parameter it meant nothing, and through
+// 0.9.1152 it was accepted.
+fn int32 twice(int32 v) { return v * 2; }
+fn uint8 main() { int32 x = 4; return cast<uint8>(twice(v: ref x)); }

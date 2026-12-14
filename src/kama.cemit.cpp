@@ -3178,6 +3178,7 @@ void CEmitter::rejectValueKindMismatch(const std::string& dstCType, SharedExpres
                                        const char* what, int line)
 {
     if (rejectStrongToWeak(dstCType, value, what, line)) return;
+    if (rejectRawPtrAsValue(dstCType, value, what, line)) return;   // a pointer for its pointee (KR-523)
     noteNumericHandoff(dstCType, value, what, line);   // M5a: measure first, then judge
     noteTypeIdentity(dstCType, value, what, line);     // the identity measurement, same discipline
     // Independent of the kind rule below, and ahead of it so its early returns cannot shadow this one.
@@ -10832,11 +10833,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                                      && (*lvd->variables)[0]->name->value
                                                         ? *(*lvd->variables)[0]->name->value
                                                         : std::string("?")) + "`").c_str(), n->line);
+            std::set<const void*> rawPtrInits;   // initializers a raw pointer stood in for: indexed, not lowered (KR-523)
             if (lvd && lvd->variables)
                 for (auto& d : *lvd->variables)
                     if (d) { rejectNullInit(declType, d->initializer, "a local", n->line);
                              rejectInitKindMismatch(declType, d->initializer, "a local", n->line);
-                             rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line); }
+                             rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line);
+                             if (rejectRawPtrAsValue(ty, d->initializer, "a local", n->line)) rawPtrInits.insert(d.get()); }
             // Inside a `comptime fn` body a local holds a compile-time value, on every path (KR-102).
             if (_ctFnBody && !n->synthesized) {
                 CTValue proto, ep; int64_t n64 = 0; std::string ect;
@@ -10851,7 +10854,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 for (auto& d : *cvd->variables)
                     if (d) { rejectNullInit(declType, d->initializer, "a local", n->line);
                              rejectInitKindMismatch(declType, d->initializer, "a local", n->line);
-                             rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line); }
+                             rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line);
+                             if (rejectRawPtrAsValue(ty, d->initializer, "a local", n->line)) rawPtrInits.insert(d.get()); }
             bool cls = isClass(ty);
             bool iface = isInterface(ty);
             auto emitDeclarator = [&](auto& d) {
@@ -10959,8 +10963,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // A slot written with an initializer is refused above, and stays a hole here so that is the one message.
                 if (lvd && lvd->isSlot) { _slotLocals.insert(nm); _slotDeclared.insert(nm); _moveState[nm] = MoveState::Moved; }
                 // Its type names a refused import, which said why (KR-530): the initializer is indexed, not lowered,
-                // so building a value of that type says nothing more.
-                if (refusedTy) {
+                // so building a value of that type says nothing more. A raw pointer refused as the value it points at
+                // (KR-523) is the same: lowered, `DynamicArray<int32> c = xs;` also said that `xs` takes no `give`.
+                if (refusedTy || rawPtrInits.count(d.get())) {
                     if (d->initializer) indexOnly([&] { emitExpression(d->initializer); });
                     return;
                 }
@@ -33222,6 +33227,18 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             else if (!p.isOut && markedOut)
                 unsupported(("`" + p.name + "` is not an `out` parameter — drop the `out` marker"
                              + std::string(p.byRef ? " (it is a `ref` borrow)" : "")).c_str(), srcLine);
+            // ...and `ref` names a place for a parameter that borrows it: a `ref`/`const ref` one, or a contract value,
+            // which borrows its object for the call (as Rust's `&mut x` meets a `&mut dyn T`). On a plain by-value one
+            // it meant nothing, and against a raw pointer it stood in for one: `first(p: ref x)` over
+            // `UnsafePtr<int32> p` passed kama and clang refused an integer for a pointer (KR-523). A pointer to a place
+            // is `addr(of: x)`.
+            else if (!p.byRef && am && *am == "ref" && !isInterface(p.className)) {
+                const bool rawPtr = !p.className.empty() && p.className.back() == '*';
+                unsupported(("`" + p.name + "` is not a `ref` parameter — it takes "
+                             + (rawPtr ? std::string("a raw pointer, which `addr(of: …)` makes from a place")
+                                       : std::string("its argument by value"))
+                             + ", so drop the `ref` marker").c_str(), srcLine);
+            }
         }
         int handoff = 0;   // 0 none, 1 give, 2 copy
         if (auto* h = dynamic_cast<HandoffNode*>(argExpr.get())) { handoff = h->isGive ? 1 : 2; argExpr = h->value; }
@@ -36168,6 +36185,49 @@ void CEmitter::rejectConstPtrWiden(const std::string& dstCType, SharedExpression
                  + " would make a read-only pointer writable. Take the mutable form where the pointer was "
                    "made (`dataPtrMut()`, `viewMut()`), or `cast<UnsafePtr<T>>(…)` in an `unsafe fn` to "
                    "say the launder out loud").c_str(), line);
+}
+
+// The C type of `e` when its KAMA type is a raw pointer (`T*` or `T const*`), else "". Read as exprIsConstRawPtr
+// reads it — a cast's named type, a call's return, a place's `lvalueCType` — so a C pointer the emitter makes for
+// its own plumbing (`this` is `self`, a `T*`) is never mistaken for one.
+std::string CEmitter::exprRawPtrCType(SharedExpression e)
+{
+    if (!e || dynamic_cast<ThisAccessNode*>(e.get())) return "";
+    if (auto* h = dynamic_cast<HandoffNode*>(e.get())) return exprRawPtrCType(h->value);
+    std::string t;
+    if (auto* c = dynamic_cast<CastNode*>(e.get())) { if (!isRawPtrName(c->type)) return ""; t = typeOfExpr(e); }
+    else if (auto* inv = dynamic_cast<InvocationNode*>(e.get())) t = callReturnTypeRaw(inv);
+    else t = lvalueCType(e);
+    return isConstRawCType(t) || isMutRawCType(t) ? t : "";
+}
+
+// A raw pointer where a VALUE is wanted (KR-523). `UnsafePtr<T>` lowers to `T*`, a C type no kind covers, so every rule
+// above stayed silent and the pointer went where its pointee was asked for: `DynamicArray<int32> c = copy xs;` copied
+// the pointer variable's own bytes as a list (a segfault), and `P v = q;`, `int32 n = p;`, `take(v: q)` and
+// `return q;` reached the C compiler. The pointee is `p[0]`; nothing converts a pointer into it. Asked at every sink a
+// value lands in — a local, an assignment, an argument, a `return` — with or without a `give`/`copy` marker.
+// A destination that is itself a pointer, or a contract (which a pointer never implements, and which its own rule
+// names), is not this mistake.
+bool CEmitter::rejectRawPtrAsValue(const std::string& dstCType, SharedExpression src, const char* what, int line)
+{
+    if (!src || dstCType.empty() || dstCType.back() == '*' || isInterface(dstCType) || isSigType(dstCType)) return false;
+    const std::string pt = exprRawPtrCType(src);
+    if (pt.empty() || !wrapperHint(dstCType, pt).empty()) return false;   // `Optional<UnsafePtr<T>> o = p;` names its variant
+    const bool ro = isConstRawCType(pt);
+    std::string pointee = pt.substr(0, pt.size() - (ro ? std::string(" const*").size() : 1));
+    while (!pointee.empty() && pointee.back() == ' ') pointee.pop_back();
+    auto shown = [&](const std::string& ct) {
+        const std::string pk = primKeyOfCType(ct);
+        return pk.empty() || pk == ct ? demangleForDisplay(ct) : pk;
+    };
+    SharedExpression v = src;
+    if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+    const std::string name = unparseExpr(v);
+    const std::string ptr = std::string(ro ? "UnsafeConstPtr<" : "UnsafePtr<") + (pointee == "void" ? "" : shown(pointee)) + ">";
+    unsupported((std::string(what) + " expects " + aOrAn(shown(dstCType)) + ", and `" + name + "` is " + aOrAn(ptr)
+                 + " — a pointer is not the value it points at"
+                 + (pointee == dstCType ? std::string("; that value is `") + name + "[0]`" : std::string())).c_str(), line);
+    return true;
 }
 
 // ---- `ConstView<T>` — the read-only window ----------------------------------------------------------

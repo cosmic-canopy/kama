@@ -2009,7 +2009,10 @@ before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with 
 `ref` and `out` parameters both pass by pointer, but they are **different promises**:
 
 - **`ref T x`** — a read-write **borrow** of a value that is already live. The marker at the call site is
-  optional (`f(x: ref v)` and `f(x: v)` are both fine), because nothing is riding on it.
+  optional (`f(x: ref v)` and `f(x: v)` are both fine), because nothing is riding on it. It marks a parameter
+  that borrows its argument: a `ref` or `const ref` one, or a contract value, which borrows its object for the
+  call. On any other by-value parameter it would mean nothing, and is refused, and it never makes <!-- xfail: ref_marker_by_value -->
+  a pointer: a raw pointer parameter takes `addr(of: v)`, not `ref v`. <!-- xfail: ref_marker_to_pointer -->
 - **`out T x`** — the callee **must assign it** on every path before returning, and may not read the <!-- xfail: out_read_before_assign -->
   incoming value. **The call site must say `out`** (`divmod(a: 17, b: 5, q: out quotient, r: out rem)`).
   The marker is mandatory because both forms lower to the same `T*`: without it neither a reader nor the
@@ -4631,6 +4634,8 @@ A pointer to a struct is read the same way, through its element: `p[0].x`. The p
 `p.x` is refused with that spelling — there is no `->`, since `[0]` already is the one way to reach a pointee. <!-- xfail: raw_ptr_field_access -->
 A method is reached the same way: `p[0].get()`, and `p.get()` is refused with that spelling. <!-- xfail: raw_ptr_method -->
 `(*p)` and `p->x`, the C spellings, are refused with a note naming `p[0]`. <!-- xfail: raw_ptr_deref_star --> <!-- xfail: raw_ptr_arrow -->
+And a pointer is never the value it points at: given where a value is wanted (a local, an assignment, an
+argument, a `return`, with or without `give`/`copy`), it is refused, naming `p[0]` when that is the value asked for. <!-- xfail: unsafeptr_as_pointee -->
 
 **The raw seam is a seam, not a second ownership system.** An element `p[i]` of a raw `UnsafePtr<T>` is
 **untyped to ownership**: `p[i] = v` is a plain store (the old bytes are overwritten, no destructor runs),

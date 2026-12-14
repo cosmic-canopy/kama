@@ -3822,6 +3822,8 @@ private:
     static std::string placeRetSuffix(bool isPlace, bool isConstPlace);   // "" / "*" / " const*" — the C return of a place-returner
     static std::string placeKamaPrefix(bool isPlace, bool isConstPlace);  // "" / "ref " / "const ref " — its kama spelling
     void        rejectConstPtrWiden(const std::string& dstCType, SharedExpression src, const char* what, int line);
+    std::string exprRawPtrCType(SharedExpression e);      // the C type of an expression whose kama type is a raw pointer, else ""
+    bool        rejectRawPtrAsValue(const std::string& dstCType, SharedExpression src, const char* what, int line);   // KR-523
     // Diagnose an expression position whose type is a raw pointer outside an `unsafe fn`.
     // No-op inside one. Returns true if it rejected.
     bool grantedMint(const ClassInfo& ci, const std::string& member) const;  // `member` is a nullary member of a `@viewable` contract `ci` implements

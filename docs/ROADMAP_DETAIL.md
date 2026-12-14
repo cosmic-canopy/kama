@@ -1227,7 +1227,8 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
      `onpanic_std_copies`; `onpanic_inputs` holds every accepted input; seven xfails hold the refusals (`onpanic_ref_param`,
      D11's own problem program, `_static_write`, `_method_writes_receiver`, `_writable_view`, `_shared_input`,
      `_contract_input`, `_bindable_input`).
-   - Filed while building: KR-523 (an `UnsafePtr<T>` stands in for a `T` under `copy`, and a `ref` for a pointer).
+   - Filed while building, since fixed (`0.9.1155`): an `UnsafePtr<T>` stood in for a `T` under `copy`, and a `ref` for a
+     pointer.
    - The independent review (a fresh agent with the code and a compiler snapshot, trying to break it from safe code)
      found ten breaks, each fixed with its program as a fixture:
      1. A `scope` whose isolate child borrows the frame: the longjmp skipped the join and the child wrote a dead frame.
@@ -2027,27 +2028,6 @@ none (a raw pointer's element), the by-value contract parameter, which borrows t
 that contradict each other, so a defect.
 
 **Size:** S.
-
-<a id="s2-unsafeptr-stand-in"></a>
-
-### An `UnsafePtr<T>` stands in for a `T`, and a `ref` for a pointer, with no type check (KR-523)
-
-Found 2026-12-13 while moving region fixtures behind pointers (KR-502 step 1). Measured on `0.9.1142`:
-
-```kama
-unsafe fn int32 f(UnsafePtr<DynamicArray<int32>> xs) { DynamicArray<int32> c = copy xs; return cast<int32>(c.length()); }
-// C: `DynamicArray__copy((DynamicArray*)&(k_xs))`, the pointer variable read as a list: exit 139
-unsafe fn int32 first(UnsafePtr<int32> p) { return p[0]; }
-first(p: ref x);                   // accepted; clang: "incompatible integer to pointer conversion"
-fn int32 twice(int32 v) { … }  twice(v: ref x);   // accepted, and the `ref` means nothing
-```
-
-`DynamicArray<int32> c = xs;` is refused, though by a sentence about `give` that does not name the mismatch. Each of the
-three should be a type error naming both types: `copy` takes a value of the destination's type (the pointee is `xs[0]`),
-and `ref` names a place for a `ref` or `const ref` parameter only. Both kama-checked paths need `unsafe`, so no safe
-program reaches the segfault; the C compiler's refusal is a defect on its own (two tools disagree).
-
-**Size:** S. A defect: an unchecked conversion, and a C compile error behind a kama acceptance.
 
 <a id="s2-probe-inner-calls"></a>
 
