@@ -1,5 +1,7 @@
 // A raw element is no contract variable, so a `ref` contract parameter (which may reseat one) cannot take it — kama
 // says so. Through 0.9.1152 it was untyped here, passed `kama check`, and clang refused a `Counter*` for a `Bump*`.
+// No window holds a raw pointer's element still, so no contract local can borrow it either: the advice is the
+// by-value parameter. Through 0.9.1157 it advised `Bump s = q[0]; … ref s`, which the window rule refuses.
 type contract Bump for value, resource { fn void bump(); }
 type value Counter implements Bump { public int32 n; public ctor make(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
 fn void reseat(ref Bump b) { b.bump(); }

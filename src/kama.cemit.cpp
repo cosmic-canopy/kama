@@ -6231,7 +6231,7 @@ std::string CEmitter::emitTaggedInterpolation(InterpolatedStringNode* is)
                             .c_str(), is);
                 continue;
             }
-            holeVars.push_back(contractBorrowOf(hct, h, emitExpression(h), false, where, is->line));
+            holeVars.push_back(contractBorrowOf(hct, h, emitPlace(h), false, where, is->line));   // borrowed in place
             continue;
         }
         std::string hf = "kama_thf" + std::to_string(_tempCounter++);
@@ -7075,15 +7075,14 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             return pre.empty() ? call : "({ " + pre + call + "; })";
         }
         std::string lhs = emitExpression(v->unaryExpression);
-        std::string rhs = emitExpression(v->expression);
-        if (v->token == EQ) rhs = narrowViewValue(lvalueCType(v->unaryExpression), v->expression, rhs, v->line);
-        // An object stored into a contract binding is bound as its declaration binds one — a fat pointer to it. Through
-        // 0.9.720 `fo = y` passed `kama check` and reached the C compiler as `k_fo = k_y`.
-        if (v->token == EQ) {
-            const std::string lc = lvalueCType(v->unaryExpression);
-            if (isInterface(lc) && exprClass(v->expression) != lc)
-                rhs = contractBorrowOf(lc, v->expression, rhs, false, "a contract local", v->line);
-        }
+        // An object stored into a contract binding is bound as its declaration binds one — a fat pointer to it, so
+        // it is emitted as a place (a fixed array's element too). Through 0.9.720 `fo = y` passed `kama check` and
+        // reached the C compiler as `k_fo = k_y`.
+        const std::string lc = v->token == EQ ? lvalueCType(v->unaryExpression) : std::string();
+        const bool intoContract = isInterface(lc) && exprClass(v->expression) != lc;
+        std::string rhs = intoContract ? emitPlace(v->expression) : emitExpression(v->expression);
+        if (v->token == EQ) rhs = narrowViewValue(lc, v->expression, rhs, v->line);
+        if (intoContract) rhs = contractBorrowOf(lc, v->expression, rhs, false, "a contract local", v->line);
         return "(" + lhs + " " + assignmentOperator(v->token) + " " + rhs + ")";
     }
 
@@ -11040,8 +11039,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                             // wrongly take the address OF the `this` pointer. Bind the pointer directly.
                             *_out << " = (" << ty << "){ (void*)(" << emitExpression(d->initializer)
                                   << "), &" << contractVtblOf(c, ty) << " }";
-                        else if (!c.empty() && isClass(c))
-                            *_out << " = " << fatPointer(ty, c, emitExpression(d->initializer));
+                        else if (!c.empty() && isClass(c))   // the object's place: a fixed array's element too
+                            *_out << " = " << fatPointer(ty, c, emitPlace(d->initializer));
                         else if (!c.empty() && isInterface(c))   // a contract value: this one, or a refining one's upcast
                             *_out << " = " << contractBorrowOf(ty, d->initializer, emitExpression(d->initializer), true,
                                                                "a local", n->line);
@@ -33504,10 +33503,11 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             std::string t = tryHoistInlineValue(argExpr, p.className, srcLine);
             val = t.empty() ? emitExpression(argExpr) : t;   // "" => no Optional param; emitExpression diagnoses
             valHoisted = true;
-        } else if (p.byRef && dynamic_cast<ElementAccessNode*>(argExpr.get())) {
+        } else if ((p.byRef || isInterface(p.className)) && dynamic_cast<ElementAccessNode*>(argExpr.get())) {
             // `ref a[i]` borrows the ELEMENT: emit it as a place (`*NAME__at(...)`) so the `&(...)`
             // below is the bounds-checked `T*` (index evaluated once), not the address of a by-value
-            // `__get` rvalue. Folds to `NAME__at(&a, i)`.
+            // `__get` rvalue. Folds to `NAME__at(&a, i)`. A contract parameter borrows its object the same
+            // way: `poke(b: xs[0])` over a fixed array took the address of `__get(…)`, which clang refused.
             val = emitPlace(argExpr);
             valHoisted = true;   // an addressable place — `&(...)` below is already legal
         } else {
@@ -33666,11 +33666,39 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                                  "for the call, writes included").c_str(), srcLine);
                 } else if (!c.empty() && isClass(c) && !ctorToRefContract) {
                     const std::string ic = demangleForDisplay(p.className), arg = unparseExpr(argExpr);
-                    const std::string how = isNamedValue(argExpr.get())
-                        ? ic + " s = " + arg + "; … ref s"
-                        : demangleForDisplay(c) + " v = " + arg + "; " + ic + " s = v; … ref s";
-                    unsupported(("cannot pass '" + demangleForDisplay(c) + "' by `ref`/`out` to contract parameter '"
-                                 + p.name + "'; bind it to " + aOrAn(ic) + " first (`" + how + "`)").c_str(), srcLine);
+                    const std::string head = "cannot pass '" + demangleForDisplay(c) + "' by `ref`/`out` to contract parameter '"
+                                           + p.name + "'";
+                    // The advised contract local must pass the window rule (KR-533), which refuses one over storage
+                    // that can move: an element is bound inside a window over its container, and what no window
+                    // holds still (a raw pointer's element, a place behind a handle) goes to a by-value parameter.
+                    if (isNamedValue(argExpr.get()) && contractObjectDepth(argExpr, p.className) == kViewUnbounded) {
+                        SharedExpression elem = argExpr;   // the element a member chain is rooted in, if any
+                        while (elem && !dynamic_cast<ElementAccessNode*>(elem.get())) {
+                            auto* ma = dynamic_cast<MemberAccessNode*>(elem.get());
+                            elem = ma ? ma->expression : nullptr;
+                        }
+                        auto* ea = dynamic_cast<ElementAccessNode*>(elem.get());
+                        SharedExpression b = !ea ? nullptr : ea->expression ? ea->expression
+                                           : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+                        const std::string bc = b ? exprClass(b) : std::string(), mint = p.isConst ? "view" : "viewMut";
+                        const std::string et = elem ? unparseExpr(elem) : std::string(), bt = b ? unparseExpr(b) : std::string();
+                        if (b && _classes.count(bc) && grantedMint(_classes[bc], mint)
+                            && et.compare(0, bt.size(), bt) == 0 && arg.compare(0, et.size(), et) == 0) {
+                            const std::string inner = "v" + et.substr(bt.size()) + arg.substr(et.size());   // `v[0].c`
+                            unsupported((head + "; bind it to " + aOrAn(ic) + " first, in a window that holds `" + bt
+                                         + "` still (`borrow " + bt + "." + mint + "() as v { " + (p.isConst ? "const " : "")
+                                         + ic + " s = " + inner + "; … ref s }`)").c_str(), srcLine);
+                        } else
+                            unsupported((head + " — `ref " + ic + "` reseats a contract variable, and none can borrow `"
+                                         + arg + "`, whose storage nothing holds still; take `" + ic + " " + p.name
+                                         + "` by value, which borrows the object for the call, writes included").c_str(),
+                                        srcLine);
+                    } else {
+                        const std::string how = isNamedValue(argExpr.get())
+                            ? ic + " s = " + arg + "; … ref s"
+                            : demangleForDisplay(c) + " v = " + arg + "; " + ic + " s = v; … ref s";
+                        unsupported((head + "; bind it to " + aOrAn(ic) + " first (`" + how + "`)").c_str(), srcLine);
+                    }
                 }
                 if (!p.isConst) checkConstWrite(argExpr, srcLine);
                 s += "&(" + val + ")";
@@ -34881,8 +34909,10 @@ int CEmitter::contractObjectDepth(SharedExpression e, const std::string& iface)
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n))   // a field is stored inline in its object
         return ma->expression ? contractObjectDepth(ma->expression, iface) : kViewUnbounded;
     if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
-        // A view's elements stay where they are for its window; a container's move when it grows.
+        // A view's elements stay where they are for its window; a container's move when it grows. An inline array's
+        // are stored in it, as a field is in its object, so they live where the array does (KR-533).
         SharedExpression b = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        if (b && isFixedColl(exprClass(b))) return contractObjectDepth(b, iface);
         return b && isViewCType(exprClass(b)) ? viewDepthOf(b) : kViewUnbounded;
     }
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) {

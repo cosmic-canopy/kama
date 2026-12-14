@@ -1648,6 +1648,7 @@ ref_arg_receiver_element	ref_arg_receiver_element.kama:13:28
 ref_arg_rvalue_mut	ref_arg_rvalue_mut.kama:10:23 ref_arg_rvalue_mut.kama:8:28 ref_arg_rvalue_mut.kama:8:34 ref_arg_rvalue_mut.kama:8:50
 ref_arg_same_element	ref_arg_same_element.kama:6:4
 ref_arg_unlabeled	ref_arg_unlabeled.kama:7:16
+ref_contract_element_advice	ref_contract_element_advice.kama:11:4
 ref_field	ref_field.kama:4:14
 ref_handle	ref_handle.kama:5:14
 ref_literal_mutable	ref_literal_mutable.kama:16:4
@@ -1959,7 +1960,7 @@ unsafe_ptr_match_binding	unsafe_ptr_match_binding.kama:13:4 unsafe_ptr_match_bin
 unsafe_ptr_signature_param	unsafe_ptr_signature_param.kama:4:9
 unsafe_ptr_signature_return	unsafe_ptr_signature_return.kama:6:13 unsafe_ptr_signature_return.kama:6:36
 unsafeptr_as_pointee	unsafeptr_as_pointee.kama:10:4 unsafeptr_as_pointee.kama:11:4 unsafeptr_as_pointee.kama:12:4 unsafeptr_as_pointee.kama:13:4 unsafeptr_as_pointee.kama:14:4 unsafeptr_as_pointee.kama:15:11 unsafeptr_as_pointee.kama:15:30 unsafeptr_as_pointee.kama:17:35
-unsafeptr_contract_ref_arg	unsafeptr_contract_ref_arg.kama:9:4
+unsafeptr_contract_ref_arg	unsafeptr_contract_ref_arg.kama:11:4
 upcast_bad	upcast_bad.kama:8:4
 use_after_give_shared	use_after_give_shared.kama:8:23
 use_after_move	use_after_move.kama:8:23

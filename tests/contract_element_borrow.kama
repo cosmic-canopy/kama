@@ -1,0 +1,46 @@
+// An element borrowed as a contract value, in each form the window rule accepts:
+// - an element of a list, bound inside a window over the list — the form kama advises for `ref xs[0]` to a `ref`
+//   contract parameter (`borrow xs.viewMut() as v { Bump s = v[0]; … ref s }`) — and its `const` twin over `view()`;
+// - an element of a fixed array, which lives where the array does, as a field lives in its object: bound to a
+//   contract local, stored into one, passed to a by-value contract parameter, and reached through a field.
+// Through 0.9.1157 a contract local over a fixed array's element was refused as storage that can move, and the
+// by-value argument (`poke(b: fx[1])`) passed `kama check` and was refused by clang: the element was read through
+// its by-value accessor and its address taken.
+//
+// Exit 42.
+import { std::collections::DynamicArray };
+
+type contract Bump for value, resource { fn void bump(); const fn int32 get(); }
+type value Counter implements Bump {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+type value Row { public InlineArray<Counter>#(2) arr; public ctor make() { this.arr = [Counter.make(n: 0), Counter.make(n: 0)]; } }
+
+fn void reseat(ref Bump b) { b.bump(); }
+fn int32 peek(const ref Bump b) { return b.get(); }
+fn void poke(Bump b) { b.bump(); }
+
+fn uint8 main() {
+    DynamicArray<Counter> xs = DynamicArray.empty();
+    xs.add(item: Counter.make(n: 5));
+    borrow xs.viewMut() as v { Bump s = v[0]; reseat(b: ref s); }            // xs[0] is 6
+    int32 seen = 0;
+    borrow xs.view() as v { const Bump s = v[0]; seen = peek(b: ref s); }    // 6
+    InlineArray<Counter>#(2) fx = [Counter.make(n: 24), Counter.make(n: 0)];
+    Bump a = fx[0];
+    reseat(b: ref a);                                                        // fx[0] is 25
+    Counter keep = Counter.make(n: 0);
+    Bump held = keep;
+    held = fx[1];
+    held.bump();                                                             // fx[1] is 1
+    poke(b: fx[1]);                                                          // 2
+    Row r = Row.make();
+    Bump c = r.arr[0];
+    c.bump();
+    c.bump();                                                                // r.arr[0] is 2
+    poke(b: r.arr[1]);                                                       // r.arr[1] is 1
+    return cast<uint8>(xs[0].n + seen + fx[0].n + fx[1].n + r.arr[0].n + r.arr[1].n);   // 6+6+25+2+2+1
+}

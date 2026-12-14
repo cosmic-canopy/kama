@@ -1946,28 +1946,6 @@ the boundary frees the block without the destructor. M, for the box's mark (`kam
 
 **Size:** M.
 
-<a id="s2-ref-contract-element-advice"></a>
-
-### An element passed to a `ref` contract parameter is told to bind a contract local, which is refused (KR-533)
-
-Found 2026-12-14 while fixing a raw element bound to a contract (`0.9.1153`). Measured on `0.9.1152` (a list's element) and `0.9.1153` (a raw element too):
-
-```kama
-fn void reseat(ref Bump b) { b.bump(); }
-reseat(b: ref xs[0]);   // "bind it to a `Bump` first (`Bump s = xs[0]; … ref s`)"
-Bump s = xs[0];         // "`s` would borrow `xs[0]`, whose storage can move or be freed while `s` lives …"
-```
-
-A `ref` contract parameter reseats the caller's contract variable, so the argument must be one, and the refusal's
-advice (`emitReorderedCall`, the `isClass(c)` arm of a `ref` contract parameter) builds it from the argument as written.
-For a name that is right. For an element, or anything rooted in one, the advised local is refused by the window rule
-(`checkContractObject`, `contractObjectDepth` answering `kViewUnbounded`). The advice should follow the same depth test:
-where the root has a view, a local inside its window (`borrow xs.view() as v { Bump s = v[0]; … ref s }`); where it has
-none (a raw pointer's element), the by-value contract parameter, which borrows the object for the call. Two diagnostics
-that contradict each other, so a defect.
-
-**Size:** S.
-
 <a id="s2-probe-inner-calls"></a>
 
 ### The as-written probe solves a generic call inside a generic body (KR-286)

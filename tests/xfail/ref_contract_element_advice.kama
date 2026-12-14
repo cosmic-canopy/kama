@@ -1,0 +1,13 @@
+// An element passed to a `ref` contract parameter is told to bind a contract local INSIDE a window over its
+// container, the one form of that local the window rule accepts. Through 0.9.1157 the advice was
+// `Bump s = xs[0]; … ref s`, a contract local over storage that can move, which kama then refused.
+import { std::collections::DynamicArray };
+type contract Bump for value, resource { fn void bump(); }
+type value Counter implements Bump { public int32 n; public ctor make(int32 n) { this.n = n; } public fn void bump() { this.n = this.n + 1; } }
+fn void reseat(ref Bump b) { b.bump(); }
+fn uint8 main() {
+    DynamicArray<Counter> xs = DynamicArray.empty();
+    xs.add(item: Counter.make(n: 41));
+    reseat(b: ref xs[0]);
+    return cast<uint8>(xs[0].n);
+}

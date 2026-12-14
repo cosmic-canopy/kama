@@ -7080,7 +7080,10 @@ contract value whose contract does not refine the wanted one is refused, whateve
   `Shape` variable (its address is passed, so the reseat sticks); `out` additionally requires the callee to
   assign it and the call site to say `out`. Passing a **concrete type** by `ref`/`out`
   is a compile error — bind it first (`Shape s = c; measure(sh: ref s)`). Mutable references are *invariant*: <!-- xfail: iface_ref_concrete -->
-  a `Circle` variable isn't a slot that could hold an arbitrary shape, so it can't back a `ref Shape`.
+  a `Circle` variable isn't a slot that could hold an arbitrary shape, so it can't back a `ref Shape`. An element
+  of a container that grows is bound inside a window over it (`borrow xs.viewMut() as v { Shape s = v[0]; … ref s }`), <!-- xfail: ref_contract_element_advice -->
+  since a contract local must not borrow storage that can move (below); one that no window holds still, such as a raw
+  pointer's element, goes to a by-value `Shape sh` instead. <!-- xfail: unsafeptr_contract_ref_arg -->
 
 **Borrow vs. storage — a contract value is second-class.** The fat pointer *borrows* its object, so a bare
 contract value is fine as a **parameter or local** (the zero-copy polymorphic view above) but **cannot be <!-- xfail: iface_field, iface_return, iface_collection -->
@@ -7092,7 +7095,8 @@ never in storage; storage requires ownership"** — the same reason a `ref` para
 returnable "reference" is always an owned smart-pointer handle.
 
 A contract **local** borrows its object for as long as the local lives, so the object must stay where it is: a
-local, a parameter, `this`, a field of one, or an element a `borrow` window holds still. A temporary is none of these:
+local, a parameter, `this`, a field or an inline array's element of one, or an element a `borrow` window holds <!-- test: contract_element_borrow -->
+still. A temporary is none of these:
 `Counts c = W.make();` (a constructor, a call's value, an operator's, a `?:`, a `copy`) is refused in a declaration <!-- xfail: contract_local_temporary, contract_local_temporary_call, contract_local_ternary, contract_local_copy -->
 and in a rebind alike, since nothing holds the value beyond the statement — bind it to a local first. A contract <!-- xfail: contract_local_temporary_rebind -->
 PARAMETER takes one, since its borrow ends with the call. A widened scalar (`Formattable f = 5`) is a copy, not a <!-- test: contract_param_temporary, iface_arg_inline_ctor -->

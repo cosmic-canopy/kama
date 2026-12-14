@@ -1,1 +1,1 @@
-cannot pass 'Counter' by `ref`/`out` to contract parameter 'b'
+none can borrow `q[0]`, whose storage nothing holds still; take `Bump b` by value
