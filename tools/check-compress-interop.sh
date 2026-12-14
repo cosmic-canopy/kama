@@ -313,6 +313,10 @@ import collections, errno, gzip, io, os, random, shutil, subprocess, struct, sys
 exe, unix = sys.argv[1], sys.argv[2] == 'unix'
 random.seed(1234)
 fails = []
+# What the process umask takes from a new file or directory. An extraction asks for the usual bits and lets the umask
+# narrow them (SPEC, *A new file's permissions*): `rwxrwxr-x` under a group-shared `002`, `rwxr-xr-x` under `022`. A
+# bit the umask would have taken is one the archive kept.
+UMASK = os.umask(0); os.umask(UMASK)
 def bad(*a):
     fails.append(' '.join(str(x) for x in a)[:200])
 def run(mode):
@@ -485,7 +489,7 @@ if unix:
                     if real != dest and not real.startswith(dest + '/'): bad('a link leads out', p, os.readlink(p), real)
                 else:
                     st = os.lstat(p)
-                    if st.st_mode & 0o7000 or st.st_mode & 0o022: bad('a mode kept', p, oct(st.st_mode))
+                    if st.st_mode & 0o7000 or st.st_mode & UMASK: bad('a mode kept', p, oct(st.st_mode))
     print('links left behind', links)
 for f in fails[:20]: print('FAIL', f)
 print('fails', len(fails))
