@@ -755,7 +755,7 @@ Two of std's own promises stop at the same place. `removeDirAll` says so in its 
 directory HANDLE"). `extractInto` asks `symlinkStat` of each parent and then opens by path, which settles what an archive can
 do and leaves the same window for a second writer in that directory while it runs (read from the source, not run).
 
-**Briefed 2026-12-14** (Windows box). The prior art was read from source at pinned commits: Go master `e2f51fb9`,
+**Briefed and ruled 2026-12-14 (user): D1–D10 as recommended.** The prior art was read from source at pinned commits: Go master `e2f51fb9`,
 cap-std `21eea9c`, Rust `302d110`, nginx master, xnu, bionic's tags, and the man pages. Each platform's answer was
 measured with a probe in C.
 
@@ -799,7 +799,7 @@ links on Windows, which needs Developer Mode for a symlink):
   O_DIRECTORY` answers `ENOTDIR`. A directory's descriptor holds a name, not a node: after the root is renamed, an open
   through its descriptor fails, and a decoy made at the old name opens. That is Go's js caveat.
 
-**Decisions, recommended:**
+**Decisions, ruled as recommended:**
 
 - **D1. `std::fs::Root`: a directory held open, with every path operation `std::fs` has.** `Root.open(path:)` opens the
   root, and the root's own path is trusted and followed. The members take a path relative to it:
@@ -818,12 +818,15 @@ links on Windows, which needs Developer Mode for a symlink):
   - An absolute link, and a resolution that steps outside even for a moment, is an escape. So is a Windows junction,
     whose target is always a full path (Go).
   - Expansions are capped at 40, Linux's own limit, so the kernel's answer and the walk's agree (cap-std: 40; Go: 8).
-  - Rejected: nginx's `on`, where every link is refused. It is the smaller form, but it is opt-in there and breaks a
-    deployment that links its releases. Also rejected: `RESOLVE_IN_ROOT`, a chroot, where an absolute link quietly
-    lands on a different file inside.
+  - **Refusing every link (nginx's `on`) is a non-goal.** It is the smaller form, but it is opt-in there and serves
+    nothing from a tree that links its releases. The need behind it is a tenant linking out of their own tree, and a
+    `Root` per tree answers that under this rule.
+  - Rejected: `RESOLVE_IN_ROOT`, a chroot, where an absolute link quietly lands on a different file inside.
 - **D3. `..` is allowed while it stays inside, and climbing above the root is an escape.** `a/../b` names `b` when `a`
   is a directory. The walk pops a directory it holds (cap-std, WASI's algorithm) and never opens `..`, which "may have
   moved" (Go).
+  - On Windows `a\..\b` is `b` whether or not `a` exists, since Win32 resolves `..` before any lookup. A `Root` opens
+    what `File.open` would open on that OS, as Go's and cap-std's do. SPEC states the difference.
 - **D4. An escape answers `IoErrorKind::OutsideRoot`, a new kind.** A server tells a hostile name from an OS refusal by
   it, and an extractor names the rule. Go has its own error. cap-std borrows `PermissionDenied` only because Rust's kind
   set is closed to it. FreeBSD and macOS answer `ENOTCAPABLE`, Linux `EXDEV`.
@@ -831,8 +834,8 @@ links on Windows, which needs Developer Mode for a symlink):
   - **Linux:** `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)`, one call. `EXDEV` is the escape. `EAGAIN` is retried 4
     times and then the walk runs. `ENOSYS` (before 5.6) is remembered and `EPERM` (a container's seccomp) is not;
     both fall back to the walk. These are wasmtime's rules.
-  - **Android:** the walk below API 37, and `openat2` from 37, read at run time (wasmtime's rule). Below 37 the call
-    kills the app.
+  - **Android:** always the walk (cap-std's rule). Below API 37 `openat2` kills the app, kama's floor is 29, and no
+    emulator here reaches 37, so a branch on the API level could not be run.
   - **macOS, iOS, FreeBSD:** the walk, the one arm every floor kama builds for has. macOS's `O_RESOLVE_BENEATH` begins at
     15.4, and FreeBSD 13's misreads `..` (cap-std walks on macOS too).
   - **The walk** opens one component at a time with `openat(O_NOFOLLOW | O_DIRECTORY)`, `O_PATH` where the platform
@@ -846,7 +849,8 @@ links on Windows, which needs Developer Mode for a symlink):
 - **D6. wasm keeps `Root`, with Go's js caveat in SPEC.** The walk holds links and `..` to the root over emscripten's
   filesystem, and the hostile name is the case a server meets. A rename racing the walk is not held, because emscripten
   keeps a directory as a name (measured). A browser's in-memory filesystem has no other writer. Refusing `Root` on wasm by
-  name would stop every portable server and extractor from building there at all.
+  name would stop every portable server and extractor from building there at all. `SecureHeap` is refused on wasm
+  because wasm holds none of its promise; here only the second writer's case is lost.
 - **D7. On Windows a name with `:` (a stream, a drive), a reserved device name (`NUL`, `CON`, `COM1`…, with or without
   an extension) or a leading separator is refused.** These are Go's `IsLocal` rules; cap-std refuses device names too.
   Measured: a relative open creates `NUL` and `CON.txt` as files no other Windows program can open by path.
@@ -862,10 +866,16 @@ links on Windows, which needs Developer Mode for a symlink):
   - A race fixture: a thread swaps a directory for a link out, in a loop, while the program opens through the root. Every
     open answers the inside file or an error, and one read of the outside file fails it, so the verdict does not
     depend on timing. Its wasm half is the stated caveat.
+- **D10. SPEC states what a `Root` does not promise:**
+  - a hard link an inside writer makes to a file outside, which is no path at all;
+  - a mount point inside the tree (Go and cap-std cross them too; no `RESOLVE_NO_XDEV`);
+  - a device file or a FIFO under the root, which opens as what it is;
+  - a directory moved out of the root while the walk holds it;
+  - the root's own path, which is trusted and followed when the root is opened.
 
 **Build, in steps, each a VERSION:**
 1. `kama_os.h`'s arms, and `Root` with `open`, `openFile`, `openFileWith`, `openRoot`, `stat`, `symlinkStat` and
-   `readDir`; `OutsideRoot`; the fixtures; SPEC's section.
+   `readDir`; `OutsideRoot`; the fixtures; SPEC's section, with D10's list.
 2. The rest of D1.
 3. D8: `removeDirAll`, `TempDir` and `extractInto`.
 
