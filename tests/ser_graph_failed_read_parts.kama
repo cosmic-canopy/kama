@@ -1,0 +1,226 @@
+// The parts of a graph read that hold what the wire did not build (KR-526, found by its adversarial review):
+//  - an expired `Weak` is written as id 0 and read back holding no block; it upgrades to nothing. Through 0.9.1186
+//    `tryUpgrade` dereferenced the missing block (signal 11), after a read that succeeded;
+//  - a declared value that holds a live node is that node, complete: pass 2 leaves its edge alone (through 0.9.1186 it
+//    looked the pointer up as a wire id, failed the read and dropped the edge half-nulled), and when the wire's key
+//    replaces it, or its node does not complete, it goes through its destructor;
+//  - a collection the program writes keeps its elements behind a raw pointer, and its elements are not its fields: it is
+//    dropped through its destructor, the one drop that frees them, whether an element holds a complete node or not;
+//  - the first failure is the one a read reports: an edge to an entry the reader never reached, after it failed, is not.
+//
+// Exit 42, or the number of the case that failed.
+import {
+    core::println,
+    std::concurrent::Atomic,
+    std::memory::Shared,
+    std::memory::Weak,
+    std::serialization::text::json::serializeJsonBuffer,
+    std::serialization::text::json::deserializeJsonBuffer,
+};
+
+// A counting pool: 4 KiB slots, taken back one by one; a slot given back twice is counted and not taken.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(524288) storage;   // 1024 slots of 4 KiB
+    InlineArray<uint8>#(1024) used;
+    Atomic<isize> live;
+    Atomic<isize> twice;
+    public fn isize liveCount() { return this.live.load(); }
+    public fn isize doubleFrees() { return this.twice.load(); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        if (bytes > 4096) { return Optional::None; }
+        for (isize s = 0; s < 1024; s++) {
+            if (this.used[s] == 0) {
+                this.used[s] = 1;
+                this.live.fetchAdd(delta: 1);
+                UnsafePtr<uint64> p = addr(of: this.storage[0]);
+                return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 4096));
+            }
+        }
+        return Optional::None;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        if (cast<usize>(pointer) == 0) { return; }
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 4096);
+        if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
+        this.used[s] = 0;
+        this.live.fetchSub(delta: 1);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+
+// cn[3] ~RawList, cn[4] ~Node, cn[5] ~Leaf, cn[6] ~Inner.
+static UnsafePtr<int32> cn = null;
+
+// A list that keeps its elements behind a raw pointer, as std's do: only its destructor frees them.
+type view RawIterMut<T> implements IteratorMut<T> {
+    UnsafePtr<T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    public const fn bool hasNext() { return this.pos < this.len; }
+    public unsafe fn ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
+}
+type resource RawList<T> implements Serializable when [T: Serializable], Deserializable<This> when [T: Deserializable<T>], IterableMut<T> {
+    UnsafePtr<T> data;
+    isize len;
+    public unsafe ctor empty() {
+        this.data = cast<UnsafePtr<T>>(unwrapPtr(o: global::<Pool>().allocate(bytes: 8 * sizeof(T), align: alignof(T))));
+        this.len = 0;
+    }
+    public unsafe fn void add(T item) { if (this.len >= 8) { panic(msg: "full"); } this.data[this.len] = give item; this.len = this.len + 1; }
+    public fn isize length() { return this.len; }
+    @serializedGraphEdges
+    public unsafe fn RawIterMut<T> iterMut() { return RawIterMut::<T>.make(data: this.data, len: this.len); }
+    public unsafe const fn Result<Unit, Owned<Error>> serialize(ref Serializer w) when [T: Serializable] {
+        w.beginArray(count: cast<usize>(this.len));
+        isize i = 0;
+        while (i < this.len) {
+            Result<Unit, Owned<Error>> sr = this.data[i].serialize(w: w);
+            match (give sr) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
+            i = i + 1;
+        }
+        w.endArray();
+        return Result::Ok(value: Unit::Unit);
+    }
+    public unsafe ctor Result<RawList<T>, Owned<Error>> deserialize(Deserializer r) when [T: Deserializable<T>] {
+        this.data = cast<UnsafePtr<T>>(unwrapPtr(o: global::<Pool>().allocate(bytes: 8 * sizeof(T), align: alignof(T))));
+        this.len = 0;
+        r.beginArray();
+        while (r.moreElems()) {
+            Result<T, Owned<Error>> er = T.deserialize(r: r);
+            match (give er) {
+                case Err(error: e): { return Result::Err(error: give e); }
+                case Ok(value: v): { this.add(item: give v); }
+            };
+        }
+        return Result::Ok(value: give this);
+    }
+    unsafe ~RawList() {
+        cn[3] = cn[3] + 1;
+        drop(ptr: this.data, count: this.len);
+        global::<Pool>().deallocate(pointer: cast<UnsafePtr>(this.data), bytes: 8 * sizeof(T), align: alignof(T));
+    }
+}
+
+@generate(Serializable, Deserializable)
+type resource Leaf {
+    @field int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    unsafe ~Leaf() { cn[5] = cn[5] + 1; }
+}
+fn Shared<Leaf> freshLeaf() { Shared<Leaf> x = new Leaf.make(v: 77); return x; }
+@generate(Serializable, Deserializable)
+type resource Inner {
+    @field Shared<Leaf> l;
+    public ctor make(Shared<Leaf> l) { this.l = give l; }
+    public const fn int32 get() { return this.l.get(); }
+    unsafe ~Inner() { cn[6] = cn[6] + 1; }
+}
+@generate(Serializable, Deserializable)
+type resource Node {
+    @field int32 v;
+    @field(default) Inner dflt = Inner.make(l: freshLeaf());
+    @skip Inner kept = Inner.make(l: freshLeaf());
+    @field Optional<Shared<Node>> next;
+    @field Optional<Weak<Node>> w;
+    @field RawList<Shared<Leaf>> ls;
+    public unsafe ctor make(int32 v) {
+        this.v = v; this.next = Optional::None; this.w = Optional::None; this.ls = RawList.empty();
+        this.dflt = Inner.make(l: freshLeaf()); this.kept = Inner.make(l: freshLeaf());
+    }
+    public fn void setW(Weak<Node> w) { this.w = Optional::Some(value: give w); }
+    public unsafe fn void put(Shared<Leaf> l) { this.ls.add(item: give l); }
+    public fn int32 value() { return this.v; }
+    public fn bool upgrades() {
+        return match (this.w) { case Some(value: k): match (k.tryUpgrade()) { case Some(value: n): true; case None: false; }; case None: false; };
+    }
+    public fn bool copyUpgrades() {
+        match (this.w) {
+            case Some(value: k): { Weak<Node> k2 = copy k; return match (k2.tryUpgrade()) { case Some(value: n): true; case None: false; }; }
+            case None: { return false; }
+        };
+    }
+    unsafe ~Node() { cn[4] = cn[4] + 1; }
+}
+
+// What a read gave: its node's `v`, or minus the kind of error it reported.
+fn int32 read(const ref string src, bool strict) {
+    return match (deserializeJsonBuffer::<Shared<Node>>(src: copy src, strict: strict)) {
+        case Ok(value: h): h.value();
+        case Err(error: e): match (e.as<DeError>()) {
+            case Some(value: de): match (de.kind()) {
+                case UnresolvedReference: -1;
+                case Malformed: -2;
+                case TypeMismatch: -4;
+                case _: -21;
+            };
+            case None: -22;
+        };
+    };
+}
+
+// Reads `src` once, and checks what it gave, each destructor's count, and the pool.
+unsafe fn bool check(string name, const ref string src, bool strict, int32 want, int32 lists, int32 nodes, int32 leaves, int32 inners) {
+    for (int32 i = 0; i < 8; i++) { cn[i] = 0; }
+    isize start = global::<Pool>().liveCount();
+    int32 got = read(src: ref src, strict: strict);
+    isize now = global::<Pool>().liveCount();
+    isize twice = global::<Pool>().doubleFrees();
+    bool ok = got == want && cn[3] == lists && cn[4] == nodes && cn[5] == leaves && cn[6] == inners && now == start && twice == 0;
+    if (!ok) {
+        println(s: "${name}: gave ${got} (want ${want}); ~RawList ${cn[3]} (want ${lists}), ~Node ${cn[4]} (want ${nodes}), ~Leaf ${cn[5]} (want ${leaves}), ~Inner ${cn[6]} (want ${inners}); blocks ${start} -> ${now}, ${twice} freed twice");
+    }
+    return ok;
+}
+
+unsafe fn uint8 go() {
+    InlineArray<int32>#(8) c = [0; 8];
+    cn = addr(of: c[0]);
+    string wire = "";
+    {
+        Shared<Node> head = new Node.make(v: 1);
+        head.put(l: new Leaf.make(v: 7));
+        head.put(l: new Leaf.make(v: 8));
+        {
+            Shared<Node> gone = new Node.make(v: 0);
+            head.setW(w: gone.downgrade());
+        }   // `gone` is dropped: head's `Weak` has expired, and is written as id 0
+        wire = match (serializeJsonBuffer(v: head)) { case Ok(value: x): give x; case Err(error: e): { return 1; } };
+    }
+    // An expired `Weak` read back upgrades to nothing, and a copy of it too.
+    {
+        Shared<Node> back = match (deserializeJsonBuffer::<Shared<Node>>(src: copy wire, strict: true)) { case Ok(value: h): give h; case Err(error: e): { return 2; } };
+        if (back.upgrades()) { return 3; }
+        if (back.copyUpgrades()) { return 4; }
+    }
+    // Read whole: two declared values built (the wire replaces `dflt`, so that one goes through its destructor at once),
+    // the list's two leaves and the read's own; each dropped once.
+    if (!check(name: "whole", src: ref wire, strict: true, want: 1, lists: 1, nodes: 1, leaves: 5, inners: 3)) { return 6; }
+    // `dflt` left out keeps its declared value, whose edge holds a live leaf from outside the read: pass 2 leaves it be.
+    string kept = wire.replace(old: "\"dflt\":{\"l\":2},", with: "");
+    if (!check(name: "declared value kept", src: ref kept, strict: true, want: 1, lists: 1, nodes: 1, leaves: 5, inners: 2)) { return 7; }
+    // An element dangles: the node is not complete, and is dropped field by field. Its declared values reach live leaves,
+    // so they go through their destructors; so does the list, which frees its elements.
+    string dangles = wire.replace(old: "\"ls\":[3,4]", with: "\"ls\":[3,99]");
+    if (!check(name: "element dangles", src: ref dangles, strict: true, want: -1, lists: 1, nodes: 0, leaves: 5, inners: 3)) { return 8; }
+    // The list given twice, a lenient read that succeeds: the first copy, its elements not yet wired, goes through its
+    // destructor, which frees them.
+    string twice = wire.replace(old: "\"ls\":[3,4]", with: "\"ls\":[3,4],\"ls\":[3,4]");
+    if (!check(name: "list given twice", src: ref twice, strict: false, want: 1, lists: 2, nodes: 1, leaves: 5, inners: 3)) { return 9; }
+    // The reader fails at entry 2, before it reaches entry 3, which node 1's `next` names: the failure is entry 2's.
+    string n1 = "{\"id\":1,\"type\":\"Node\",\"value\":{\"v\":1,\"dflt\":{\"l\":9},\"next\":3,\"w\":null,\"ls\":[]}}";
+    string n2 = "{\"id\":2,\"type\":\"Node\",\"value\":{\"v\":\"x\",\"dflt\":{\"l\":9},\"next\":null,\"w\":null,\"ls\":[]}}";
+    string n3 = "{\"id\":3,\"type\":\"Node\",\"value\":{\"v\":3,\"dflt\":{\"l\":9},\"next\":null,\"w\":null,\"ls\":[]}}";
+    string first = "{\"root\":1,\"objects\":[${n1},{\"id\":9,\"type\":\"Leaf\",\"value\":{\"v\":1}},${n2},${n3}]}";
+    if (!check(name: "first failure", src: ref first, strict: true, want: -4, lists: 1, nodes: 0, leaves: 5, inners: 5)) { return 10; }
+    return 42;
+}
+
+fn uint8 main() { return go(); }

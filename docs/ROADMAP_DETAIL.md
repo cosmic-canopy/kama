@@ -1296,8 +1296,9 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
      What held, by its list: containers under every failed allocation, language owners, exit paths, partial moves,
      owners in conditions, copies, binary and graph serde, owning iterators, destructors that panic, locks, and the
      static-write gate over every other route it tried. Filed, not region defects (each is wrong with no region):
-     a `slot` an `out` argument fills leaking its field defaults (fixed `0.9.1177`), KR-526, and a raw element bound to
-     a contract (fixed `0.9.1153`).
+     a `slot` an `out` argument fills leaking its field defaults (fixed `0.9.1177`), a failed graph read running
+     destructors over values it never built (fixed `0.9.1187`), and a raw element bound to a contract (fixed
+     `0.9.1153`).
    - The gate on that build found one more, and two defects of 0.9.1138's own: the call graph, which is read off the
      emitted C, took a body's reference to its frame's drop for a call, in every body of a region program, so once a
      constructor's frame held its complete `this`, a window calling `Fiber`'s constructor outside any region was refused
@@ -3008,27 +3009,108 @@ the destination is a type parameter another argument has already bound. Rust inf
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
 
-<a id="s2-graph-half-node"></a>
+<a id="s2-graph-unknown-case"></a>
 
-### A graph read that fails inside a node drops fields it never read (KR-526)
+### A graph read names an enum's unknown case less than a by-value read does (KR-558)
 
-Found 2026-12-13 while closing KR-502's third review. Measured on `0.9.1149`, with no region:
+Found 2026-12-14 while writing `ser_graph_failed_read`. Measured on `0.9.1187` (through `0.9.1186` the graph read blamed a
+field that was there, "missing field `l`", because a reader that had failed also reported the fields it never reached):
 
 ```kama
-@generate(Serializable, Deserializable) type resource Node { @field int32 a; @field D p; … }
-// {"root":1,"objects":[…,{"id":2,"type":"Node","value":{"a":"no"}},…]}: the read fails at `a`, and `~D` runs over `p`, a zero `D`
+@generate(Serializable, Deserializable) type enum Slot { Full(int32 x), Empty }
+@generate(Serializable, Deserializable) type resource Holder { @field Slot slot; … }
+@generate(Serializable, Deserializable) type resource Node { @field Slot slot; @field Shared<Leaf> l; … }
+// {"slot":{"tag":"Gone","value":{"x":1}}} read as a Holder:  `Gone` is not a `Slot` (at `slot`): expected `Full` or `Empty`
+// the same slot inside a graph's Node:                       unknown case
+// a Slot that holds a `Shared<Leaf>`, so a graph enum node:  malformed input
 ```
 
-A graph's boundary drops every box through `__kama_graph_dropBox`, which runs the node's destructor over the whole node.
-A record reader knows which fields it holds (`kama_seen`, `serDropHeld`) and drops only those; a graph node read in
-place has no such record, so a read that stops part-way drops the fields after it as zero values. A destructor over a
-value nobody built is a `close` on descriptor 0, a count decremented for nothing. A recovered panic inside a node's read
-reaches the same drop, from any field, and from a `@field(default)` value whose constructor faults. The fix is the record
-reader's: a node in the middle of its read drops what it holds field by field and marks its box as holding no value, so
-the boundary frees the block without the destructor. M, for the box's mark (`kama_de_box` gains it, in
-`kama_runtime.h`) and the per-node drop, in pass 1 and in its frame.
+Two readers disagree on one input. An enum read by value latches `UnknownCase` on the reader and returns
+`DeError.unknownCase(key:, type:, cases:)` (`deUnknownCaseReturn`), which names the value read and every case. A graph's
+boundary builds its error afresh from a kind and a path (`DeError.at`), so the reader's richer error never reaches the
+caller, and the path is lost when only the reader failed. An enum node's own pass 1 (`emitGraphReadIntoVariant`) fails a
+tag it does not know with `k_fail` and `Malformed`.
 
-**Size:** M.
+The fix: the graph keeps the first error a reader built, whole, and the boundary returns it, each enclosing field
+wrapping it as `DeError::inField` does for a by-value read; an enum node's unknown tag builds `unknownCase` as the
+by-value reader does.
+
+A field whose own read answers `Err` and leaves the reader whole (a hand-written `deserialize` that refuses what it read)
+has the same gap: through `0.9.1186` the graph read accepted the node with that field zero; since `0.9.1187` it
+fails, but as `Malformed`, where a by-value read reports the field's own error.
+
+**Size:** S–M: the graph's first-error slot in the runtime, its path wrapping where pass 1 now prefixes `g->at`, and the
+enum node's tag branch.
+
+<a id="s2-graph-hand-body-ids"></a>
+
+### A hand-written graph type's own `deserialize` can drop a value whose edge holds a wire id (KR-559)
+
+Found 2026-12-14 by the adversarial review of `0.9.1187`'s failed graph read. Measured on `0.9.1186` and `0.9.1187`, no unsafe code:
+
+```kama
+type resource HNode implements Serializable, Deserializable<This> {
+    int32 t; Shared<Leaf> l; Optional<Weak<HNode>> back;
+    ~HNode() { if (this.l.get() == 0) { println(s: "unbuilt"); } }   // reads through its edge
+    public ctor Result<HNode, Owned<Error>> deserialize(Deserializer r) {
+        …
+        Shared<Leaf> l = match (Shared::<Leaf>.deserialize(r: r)) { … };
+        HNode nd = HNode.make(t: t, l: give l);
+        if (t > 1000) { return Result::Err(error: DeError.make(kind: DeErrorKind::Malformed)); }   // signal 11 here
+        …
+    }
+}
+```
+
+A hand-written graph type's body is emitted a second time with the graph threaded through it. In that twin, an edge read
+in pass 1 holds the wire id in its pointer slot and no control block, until pass 2 wires it. The body sees a `Shared<Leaf>`
+like any other, so a value it builds and then drops — an error return after construction, or a panic recovered inside
+the body — runs `~HNode`, and `this.l.get()` reads address 0x1. A derived node's pass 1 never hands a user body such an
+edge, and since `0.9.1187` a failed read drops a node through its destructor only once every edge holds a complete node; a
+hand-written body is the one place user code still meets an unwired edge.
+
+Wants a brief: what a hand-written body may see of an edge before pass 2 (one that cannot be read through until wired,
+a trap rather than a wild read, or a placeholder node from the table), and what that costs a body that never drops one.
+
+**Size:** M?: unprobed past the measurement.
+
+<a id="s2-skip-no-value"></a>
+
+### A `@skip` field with no declared value reads back as zero (KR-560)
+
+Found 2026-12-14 by the adversarial review of `0.9.1187`'s failed graph read. Measured on `0.9.1186` and `0.9.1187`:
+
+```kama
+@generate(Serializable, Deserializable)
+type resource Rec { @field int32 a; @skip D extra; public ctor make() { this.a = 1; this.extra = D.make(t: 5); } }
+// read from {"a":1}, by value or as a graph node: `extra` is zero, and `~D` runs over it
+```
+
+SPEC (*Serialization*, the missing-field rule) says a `@skip` field, never on the wire, keeps its declared value, and a
+`@field(default)` field that has none to keep is refused (`ser_field_default_no_value`). A `@skip` field without one is
+not refused, so the reader leaves it zero: a value nobody built, which its destructor then drops. The fix is the same
+refusal for `@skip`, which breaks any program that declares one; pre-1.0 that is allowed, and it wants the maintainer's
+nod as a source break.
+
+**Size:** S: the refusal beside the `@field(default)` one, an xfail fixture, and the SPEC sentence.
+
+<a id="s2-graph-failed-cycle"></a>
+
+### A failed graph read leaks a strong cycle of complete nodes (KR-561)
+
+Found 2026-12-14 by the adversarial review of `0.9.1187`'s failed graph read, and its fuzzing. Measured on `0.9.1186` and
+`0.9.1187` alike: a graph whose node's `next` names itself, with the root dangling, leaves 2 blocks; a two-node cycle
+with a later entry that names no type, 4. Changing one byte of a KBIN named graph (a 1 made 3, early in the table: the
+read then fails) leaves 15 on `0.9.1187`; `0.9.1186` crashed on that input instead (signal 11).
+
+A read that fails hands out nothing, so nothing outside the read can break a cycle its data forged. Each box drops its
+construction reference, and a complete node's destructor drops its edges, but the cycle's own edges keep every count
+above zero. A read that succeeds with a forged strong cycle leaks too, by reference counting's rules — but that one is
+the program's: it holds the root. Every node of a failed read is known to be unreachable from outside it, so the read
+could free them all; doing it soundly means every complete node's destructor body runs while every node is still whole,
+and only then are the fields dropped, which wants the destructor's body and its field drops apart.
+
+**Size:** M?: unprobed past the measurement.
 
 <a id="s2-probe-inner-calls"></a>
 

@@ -46558,9 +46558,12 @@ void CEmitter::emitGraphTwinProtos(ClassInfo& ci)
     if (graphTwinNeeded(ci, /*write=*/false)) {
         *_out << stat << cType(ci.methods["deserialize"].returnType) << " " << kamaMember(ci.name, "deserializeFrom") << "("
               << "kama__Deserializer r, struct kama_de_graph* g);\n";
-        if (graphWireElementsNeeded(ci))
+        if (graphWireElementsNeeded(ci)) {
             *_out << stat << "void " << kamaMember(ci.name, "wireParts") << "(" << ci.name
                   << "* self, struct kama_de_graph* g);\n";
+            *_out << stat << "int " << kamaMember(ci.name, "reachParts") << "(" << ci.name
+                  << "* self, struct kama_de_graph* g, int elems);\n";
+        }
         const std::string rootC = graphHandleRootType(ci);
         if (!rootC.empty())
             *_out << stat << rootC << " " << kamaMember(ci.name, "deserializeRoot") << "(kama__Deserializer r);\n";
@@ -48087,7 +48090,9 @@ void CEmitter::emitDeFieldRead(SharedIdentifier ty, const std::string& dst, int 
             std::string tmp = "kama_ov" + std::to_string(_tempCounter++);
             indent(depth+1); *_out << cType(ty->genericArg) << " " << tmp << ";\n";
             emitDeFieldRead(ty->genericArg, tmp, depth+1, resultCType, cleanup);
-            indent(depth+1); *_out << dst << " = (" << oc << "){ .kama_tag = " << enumConst(oc, "Some") << ", .kama_u.k_Some = { .k_value = " << tmp << " } };\n";
+            // In a graph's pass 1 a failed read returns nothing to wrap: the field stays as it was, and is not held (KR-526).
+            const std::string onlyIf = resultCType.empty() && !_graphOk.empty() ? "if (" + _graphOk + ") " : "";
+            indent(depth+1); *_out << onlyIf << dst << " = (" << oc << "){ .kama_tag = " << enumConst(oc, "Some") << ", .kama_u.k_Some = { .k_value = " << tmp << " } };\n";
         }
         indent(depth); *_out << "}\n";
         return;
@@ -48126,6 +48131,9 @@ void CEmitter::emitDeFieldRead(SharedIdentifier ty, const std::string& dst, int 
         std::string b = "kama_ob" + std::to_string(_tempCounter++);
         indent(depth); *_out << pc << " " << v << ";\n";
         emitDeFieldRead(pointee, v, depth, resultCType, cleanup);
+        // In a graph's pass 1 a failed read has nothing to box (KR-526).
+        const bool guard = resultCType.empty() && !_graphOk.empty();
+        if (guard) { indent(depth); *_out << "if (" << _graphOk << ") {\n"; ++depth; }
         indent(depth); *_out << pc << "* " << b << " = (" << pc << "*)kama_alloc(" << layoutOf(pc) << ");\n";
         // The value read is held by nobody but `v` until the box takes it: in a program that declares a region, a
         // recovered panic drops it first (kama_box_value_d's rule); through 0.9.1145 it was left to nobody.
@@ -48134,6 +48142,7 @@ void CEmitter::emitDeFieldRead(SharedIdentifier ty, const std::string& dst, int 
                              << "kama_panic(kama_string_lit(\"out of memory\", 13));" << (dropV ? " }" : "") << "\n";
         indent(depth); *_out << "*" << b << " = " << v << ";\n";
         indent(depth); *_out << dst << " = " << adoptM->cName << "(" << b << ");\n";
+        if (guard) { --depth; indent(depth); *_out << "}\n"; }
         return;
     }
     if (serdeRejectsPrimitive(ty, dst, /*writing=*/false, ty ? ty->line : 0)) return;
@@ -48146,7 +48155,7 @@ void CEmitter::emitDeFieldRead(SharedIdentifier ty, const std::string& dst, int 
         // graph-shell context: no `Result` to return here, and the sticky flag already carries the failure to
         // the graph boundary — so on Err just drop the redundant box (leak-clean), else take the value.
         indent(depth); *_out << "if (" << t << ".kama_tag == " << enumConst(innerRes, "Err") << ") { "
-                             << kamaMember(cType(ownedErrorTypeNode()), "dtor") << "(&" << t << ".kama_u.k_Err.k_error); }\n";
+                             << kamaMember(cType(ownedErrorTypeNode()), "dtor") << "(&" << t << ".kama_u.k_Err.k_error);" << graphFailed() << " }\n";
         indent(depth); *_out << "else " << dst << " = " << t << ".kama_u.k_Ok.k_value;\n";
         return;
     }
@@ -50046,7 +50055,10 @@ void CEmitter::emitGraphNodeHelperProtos(ClassInfo& ci)
     }
     if (graphNodeReads(ci)) {
         *_out << stat << "void " << kamaMember(K, "wireEdges") << "(" << K << "* self, struct kama_de_graph* g);\n";
-        *_out << stat << "void " << K << "____readInto(" << K << "* self, kama__Deserializer r, struct kama_de_graph* g);\n";
+        // KR-526: whether the read left the node holding every field, its edges' verdict, and its field-by-field drop.
+        *_out << stat << "bool " << K << "____readInto(" << K << "* self, kama__Deserializer r, struct kama_de_graph* g);\n";
+        *_out << stat << "int " << kamaMember(K, "reachEdges") << "(" << K << "* self, struct kama_de_graph* g);\n";
+        *_out << stat << "void " << kamaMember(K, "unbuild") << "(" << K << "* self, struct kama_de_graph* g);\n";
     }
 }
 
@@ -50133,7 +50145,7 @@ void CEmitter::emitPolyContractResolvers()
     // KR-502: in a program that declares a region the shell is held by a frame while its node is read (emitSynthFrame),
     // through its box, which is why the box is drawn first: `__kama_graph_dropBox` drops whatever of it exists.
     const bool sf = _usesOnPanic;
-    if (sf) *_out << "static inline void __kama_graph_dropBox(kama_de_box* __b);\n";
+    if (sf) *_out << "static inline void __kama_graph_freeShell(kama_de_box* __b);\n";
     *_out << "static " << (sf ? "" : "inline ") << "kama_de_box* __kama_graph_readShell" << (sf ? "__fr" : "")
           << "(kama_string* which, kama__Deserializer r, struct kama_de_graph* g" << (sf ? ", void** kama__fe" : "") << ")\n{\n";
     indent(1); *_out << "int32_t __slot = -1;\n";
@@ -50151,23 +50163,29 @@ void CEmitter::emitPolyContractResolvers()
         indent(1); *_out << "case " << _classes[K].graphTypeId << ": {\n";
         indent(2); *_out << "__b = (kama_de_box*)kama_alloc(" << layoutOf("kama_de_box") << ");\n";
         indent(2); *_out << "if (!__b) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-        indent(2); *_out << "__b->ptr = 0; __b->kama_ctrl = 0; __b->type_id = " << _classes[K].graphTypeId << "u;" << (sf ? " kama__fe[0] = __b;" : "") << "\n";
+        indent(2); *_out << "__b->ptr = 0; __b->kama_ctrl = 0; __b->type_id = " << _classes[K].graphTypeId << "u; __b->held = 0; __b->complete = 0;"
+                         << (sf ? " kama__fe[0] = __b;" : "") << "\n";
         // One block, the counts and then the node (KR-399): what the `Shared<K>` the root takes frees, whole.
         indent(2); *_out << K << "* __obj = (" << K << "*)kama_head_place(kama_alloc_zeroed(kama_head_bytes(sizeof(kama_ctrl), "
                          << layoutOf(K) << "), kama_head_align(_Alignof(kama_ctrl), _Alignof(" << K << "))), sizeof(kama_ctrl), _Alignof("
                          << K << "));\n";
         indent(2); *_out << "if (!__obj) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
         indent(2); *_out << "__b->ptr = (void*)__obj; __b->kama_ctrl = kama_ctrl_of(__obj); kama_ctrl_init(__b->kama_ctrl);\n";
-        indent(2); *_out << K << "____readInto(__obj, r, g);\n";   // which stamps the vptr (emitReaderVptr)
+        indent(2); *_out << "__b->held = (uint8_t)" << K << "____readInto(__obj, r, g);\n";   // which stamps the vptr (emitReaderVptr)
         indent(2); *_out << "break;\n";
         indent(1); *_out << "}\n";
     }
     indent(1); *_out << "default: break;\n";
     indent(1); *_out << "}\n";
+    // A node that holds nothing is a failed read, whatever failed: a value read for a field may answer `Err` and leave the
+    // reader whole, and nothing would then stop the graph handing the node out.
+    indent(1); *_out << "if (__b && !__b->held && !g->failed && !r.kama_vtbl->k_failed(r.kama_obj)) kama_de_graph_fail(g, "
+                     << preludeConst("DeErrorKind", "Malformed") << ");\n";
     indent(1); *_out << "return __b;\n";
     *_out << "}\n\n";
+    // A panic inside the node's read: its own frame dropped what it held (emitGraphReadInto), so the block goes back bare.
     if (sf) emitSynthFrame("kama_de_box*", "__kama_graph_readShell", "kama_string* which, kama__Deserializer r, struct kama_de_graph* g",
-                           "which, r, g", 1, "    if (kama_e[0]) __kama_graph_dropBox((kama_de_box*)kama_e[0]);\n", "static inline ");
+                           "which, r, g", 1, "    if (kama_e[0]) __kama_graph_freeShell((kama_de_box*)kama_e[0]);\n", "static inline ");
     // Drop one shell's CONSTRUCTION-strong reference and free its box. Every shell gets exactly one of
     // these on the way out, so a node the root reaches survives on the reference the root took and a node
     // nothing reaches — which is what a forged or cyclic-but-unreachable wire produces — is freed here.
@@ -50191,6 +50209,70 @@ void CEmitter::emitPolyContractResolvers()
     indent(2); *_out << "}\n";
     indent(1); *_out << "}\n";
     indent(1); *_out << "kama_free(__b, " << layoutOf("kama_de_box") << ");\n";
+    *_out << "}\n\n";
+    emitGraphUnreadHelpers();
+}
+
+// KR-526: what a failed read does with its shells — the constructor rule, an edge counted as a field (kama_de_graph_settle).
+// A shell whose node is not complete never reaches its destructor: what it holds is dropped field by field while every
+// shell still pins its node, so no edge released there can free one, and then its block goes back bare.
+void CEmitter::emitGraphUnreadHelpers()
+{
+    auto each = [&](const std::function<void(const std::string& K)>& f) {
+        for (auto& K : _graphNodeOrder) if (graphNodeReads(_classes[K]) && !_classes[K].isAbstractClass) f(K);
+    };
+    // The block alone, back to where readShell drew it, once nothing holds it; then the box.
+    *_out << "static inline void __kama_graph_freeShell(kama_de_box* __b)\n{\n";
+    indent(1); *_out << "if (!__b) return;\n";
+    indent(1); *_out << "if (__b->ptr && __b->kama_ctrl && --__b->kama_ctrl->kama_strong == 0 && __b->kama_ctrl->kama_weak == 0) {\n";
+    indent(2); *_out << "switch (__b->type_id) {\n";
+    each([&](const std::string& K) {
+        indent(2); *_out << "case " << _classes[K].graphTypeId << "u: kama_free(kama_head_block(__b->ptr, sizeof(kama_ctrl), _Alignof(" << K
+                         << ")), kama_head_bytes(sizeof(kama_ctrl), " << layoutOf(K) << "), kama_head_align(_Alignof(kama_ctrl), _Alignof(" << K
+                         << "))); break;\n";
+    });
+    indent(2); *_out << "default: break;\n";
+    indent(2); *_out << "}\n";
+    indent(1); *_out << "}\n";
+    indent(1); *_out << "kama_free(__b, " << layoutOf("kama_de_box") << ");\n";
+    *_out << "}\n\n";
+    *_out << "static inline int __kama_graph_reachBox(kama_de_box* __b, struct kama_de_graph* g)\n{\n";
+    indent(1); *_out << "switch (__b->type_id) {\n";
+    each([&](const std::string& K) {
+        indent(1); *_out << "case " << _classes[K].graphTypeId << "u: return " << kamaMember(K, "reachEdges") << "((" << K << "*)__b->ptr, g);\n";
+    });
+    indent(1); *_out << "default: return 1;\n";
+    indent(1); *_out << "}\n";
+    *_out << "}\n\n";
+    *_out << "static inline void __kama_graph_unbuildBox(kama_de_box* __b, struct kama_de_graph* g)\n{\n";
+    indent(1); *_out << "switch (__b->type_id) {\n";
+    each([&](const std::string& K) {
+        indent(1); *_out << "case " << _classes[K].graphTypeId << "u: " << kamaMember(K, "unbuild") << "((" << K << "*)__b->ptr, g); break;\n";
+    });
+    indent(1); *_out << "default: break;\n";
+    indent(1); *_out << "}\n";
+    *_out << "}\n\n";
+    // One shell outside the table — a refused duplicate, or the one a panic caught before it was enrolled. Its edges were
+    // never wired, so it is complete only when none of them had to hold a node.
+    *_out << "static inline void __kama_graph_dropShell(kama_de_box* __b, struct kama_de_graph* g)\n{\n";
+    indent(1); *_out << "if (!__b) return;\n";
+    indent(1); *_out << "if (__b->held && __kama_graph_reachBox(__b, g)) { __kama_graph_dropBox(__b); return; }\n";
+    indent(1); *_out << "if (__b->held) __kama_graph_unbuildBox(__b, g);\n";
+    indent(1); *_out << "__kama_graph_freeShell(__b);\n";
+    *_out << "}\n\n";
+    // A failed read, once settled: first every incomplete node drops what it holds, all pinned...
+    *_out << "static inline void __kama_graph_unbuildAll(struct kama_de_graph* g)\n{\n";
+    indent(1); *_out << "for (size_t __i = 0; __i < kama_de_graph_count(g); __i++) {\n";
+    indent(2); *_out << "kama_de_box* __b = kama_de_graph_at(g, __i);\n";
+    indent(2); *_out << "if (__b->held && !__b->complete) __kama_graph_unbuildBox(__b, g);\n";
+    indent(1); *_out << "}\n";
+    *_out << "}\n\n";
+    // ...then each shell lets go: a complete node through its destructor, once nothing else holds it, any other bare.
+    *_out << "static inline void __kama_graph_releaseAll(struct kama_de_graph* g)\n{\n";
+    indent(1); *_out << "for (size_t __i = 0; __i < kama_de_graph_count(g); __i++) {\n";
+    indent(2); *_out << "kama_de_box* __b = kama_de_graph_at(g, __i);\n";
+    indent(2); *_out << "if (__b->complete) __kama_graph_dropBox(__b); else __kama_graph_freeShell(__b);\n";
+    indent(1); *_out << "}\n";
     *_out << "}\n\n";
 }
 
@@ -50446,11 +50528,16 @@ void CEmitter::emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, i
             indent(depth); *_out << "if (" << t << ".kama_tag == " << enumConst(innerRes, "Ok") << ") " << dst << " = " << t
                                  << ".kama_u.k_Ok.k_value;\n";
             indent(depth); *_out << "else { " << kamaMember(cType(ownedErrorTypeNode()), "dtor") << "(&" << t
-                                 << ".kama_u.k_Err.k_error); kama_de_graph_fail(g, " << preludeConst("DeErrorKind", "Malformed") << "); }\n";
+                                 << ".kama_u.k_Err.k_error); kama_de_graph_fail(g, " << preludeConst("DeErrorKind", "Malformed") << ");" << graphFailed() << " }\n";
             return;
         }
     }
     auto nest = graphNestOf(ty);
+    // KR-526: a node read in place that stopped dropped what it held, and its block goes back bare.
+    // Read whole, it is the slot's from that moment: a fault in a class frame's trailing keys, after it, must find it held.
+    auto readNode = [&](const std::string& K, const std::string& p, const std::string& bare) {
+        return "if (!" + K + "____readInto(" + p + ", r, g)) {" + bare + graphFailed() + " }" + (_graphBuilt.empty() ? "" : " else {" + _graphBuilt + " }");
+    };
     if (nest.first == "contract") {   // the implementor the frame names, read into a block of its own size
         const std::string C = nest.second;
         emitClassFrameReadOpen("__tn", depth);
@@ -50462,12 +50549,12 @@ void CEmitter::emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, i
             indent(depth + 1); *_out << K << "* __kb = (" << K << "*)kama_alloc_zeroed(" << layoutOf(K) << ");\n";
             indent(depth + 1); *_out << "if (!__kb) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
             indent(depth + 1); *_out << "(" << dst << ").kama_obj = (void*)__kb; (" << dst << ").kama_vtbl = &" << kamaMember(K, "as_" + C) << ";\n";
-            indent(depth + 1); *_out << K << "____readInto(__kb, r, g);\n";
+            indent(depth + 1); *_out << readNode(K, "__kb", " kama_free(__kb, " + layoutOf(K) + "); (" + dst + ").kama_obj = 0;") << "\n";
             indent(depth); *_out << "}\n";
             first = false;
         }
         indent(depth); *_out << (first ? "" : "else ") << "{ kama_de_graph_fail(g, " << preludeConst("DeErrorKind", "TypeMismatch")
-                             << "); r.kama_vtbl->k_failWith(r.kama_obj, " << preludeConst("DeErrorKind", "TypeMismatch") << "); }\n";
+                             << "); r.kama_vtbl->k_failWith(r.kama_obj, " << preludeConst("DeErrorKind", "TypeMismatch") << ");" << graphFailed() << " }\n";
         indent(depth); *_out << (_synthTnEntry.empty() ? "" : _synthTnEntry + " = 0; ") << "kama_string__kama_dtor(&__tn);\n";
         emitClassFrameReadClose(depth, "", "");
         return;
@@ -50495,7 +50582,7 @@ void CEmitter::emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, i
         if (serExtended(_classes[nest.second])) {
             const std::string X = nest.second;
             const std::string mismatch = "{ kama_de_graph_fail(g, " + preludeConst("DeErrorKind", "TypeMismatch") + "); r.kama_vtbl->k_failWith(r.kama_obj, "
-                                       + preludeConst("DeErrorKind", "TypeMismatch") + "); }";
+                                       + preludeConst("DeErrorKind", "TypeMismatch") + ");" + graphFailed() + " }";
             emitClassFrameReadOpen("__tn", depth);
             bool first = true;
             if (nest.first == "owned") {
@@ -50504,13 +50591,13 @@ void CEmitter::emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, i
                     indent(depth); *_out << (first ? "if" : "else if") << " (kama_string__equals(&__tn, " << kamaStrLit(graphWireName(_classes[K])) << ")) {\n";
                     indent(depth + 1); *_out << "(" << dst << ").k_p = (" << X << "*)kama_alloc_zeroed(" << layoutOf(K) << ");\n";
                     indent(depth + 1); *_out << "if (!(" << dst << ").k_p) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-                    indent(depth + 1); *_out << K << "____readInto((" << K << "*)(" << dst << ").k_p, r, g);\n";
+                    indent(depth + 1); *_out << readNode(K, "(" + K + "*)(" + dst + ").k_p", " kama_free((" + dst + ").k_p, " + layoutOf(K) + "); (" + dst + ").k_p = 0;") << "\n";
                     indent(depth); *_out << "}\n";
                     first = false;
                 }
             } else {
-                indent(depth); *_out << "if (kama_string__equals(&__tn, " << kamaStrLit(graphWireName(_classes[X])) << ")) "
-                                     << X << "____readInto(&(" << dst << "), r, g);\n";
+                indent(depth); *_out << "if (kama_string__equals(&__tn, " << kamaStrLit(graphWireName(_classes[X])) << ")) { "
+                                     << readNode(X, "&(" + dst + ")", "") << " }\n";
                 first = false;
             }
             indent(depth); *_out << (first ? "" : "else ") << mismatch << "\n";
@@ -50521,9 +50608,9 @@ void CEmitter::emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, i
         if (nest.first == "owned") {
             indent(depth); *_out << "(" << dst << ").k_p = (" << nest.second << "*)kama_alloc_zeroed(" << layoutOf(nest.second) << ");\n";
             indent(depth); *_out << "if (!(" << dst << ").k_p) kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-            indent(depth); *_out << nest.second << "____readInto((" << dst << ").k_p, r, g);\n";
+            indent(depth); *_out << readNode(nest.second, "(" + dst + ").k_p", " kama_free((" + dst + ").k_p, " + layoutOf(nest.second) + "); (" + dst + ").k_p = 0;") << "\n";
         } else {
-            indent(depth); *_out << nest.second << "____readInto(&(" << dst << "), r, g);\n";
+            indent(depth); *_out << readNode(nest.second, "&(" + dst + ")", "") << "\n";
         }
         return;
     }
@@ -50549,7 +50636,10 @@ void CEmitter::emitGraphFieldWire(SharedIdentifier ty, const std::string& dst, i
         std::string X = e.elemC;
         std::string slot = e.elemIsContract ? "(" + dst + ").kama_obj" : "(" + dst + ").k_p";
         const char* cnt = (e.kind == "Weak") ? "kama_weak" : "kama_strong";
-        indent(depth); *_out << "{ uint64_t __rid = (uint64_t)(uintptr_t)" << slot << "; " << slot << " = NULL;\n";
+        // An edge that already holds a control block holds a live node: a declared value put it there, not the wire, and
+        // its pointer is no id. Through 0.9.1186 it was looked up as one, failed the read and was dropped half-nulled.
+        const std::string ctrl = "(" + dst + ")." + (e.elemIsContract ? "kama_ctrl" : "k_c");
+        indent(depth); *_out << "if (!" << ctrl << ") { uint64_t __rid = (uint64_t)(uintptr_t)" << slot << "; " << slot << " = NULL;\n";
         indent(depth + 1); *_out << "if (__rid != 0) {\n";
         indent(depth + 2); *_out << "kama_de_box* __t = kama_de_graph_lookup(g, __rid);\n";
         indent(depth + 2); *_out << "if (!__t) kama_de_graph_fail(g, " << preludeConst("DeErrorKind", "UnresolvedReference") << ");\n";
@@ -50606,6 +50696,157 @@ void CEmitter::emitGraphFieldWire(SharedIdentifier ty, const std::string& dst, i
     indent(depth); *_out << kamaMember(nest.second, "wireEdges") << "(" << (nest.first == "owned" ? "(" + dst + ").k_p" : "&(" + dst + ")") << ", g);\n";
 }
 
+// KR-526: one field's edges, as emitGraphFieldWire walks them, each answering through kama_de_graph_reach into `__ok`
+// (every one is asked: while the read settles, each wired edge is recorded).
+void CEmitter::emitGraphFieldReach(SharedIdentifier ty, const std::string& dst, int depth)
+{
+    ty = deepSubstType(ty);
+    if (graphOptional(ty)) {
+        SharedIdentifier inner = ty->genericArg;
+        if (graphEdgeOf(inner).kind.empty() && graphNestOf(inner).first.empty()) return;
+        std::string oc = cType(ty);
+        indent(depth); *_out << "if ((" << dst << ").kama_tag == " << enumConst(oc, "Some") << ") {\n";
+        emitGraphFieldReach(inner, "(" + dst + ").kama_u.k_Some.k_value", depth + 1);
+        indent(depth); *_out << "}\n";
+        return;
+    }
+    GraphEdge e = graphEdgeOf(ty);
+    if (!e.kind.empty()) {
+        indent(depth); *_out << "__ok &= kama_de_graph_reach(g, (const void*)(" << dst << ")." << (e.elemIsContract ? "kama_ctrl" : "k_c")
+                             << ", " << (e.kind == "Shared" ? 1 : 0) << ");\n";
+        return;
+    }
+    {
+        const std::string fc = cType(ty);
+        auto it = _classes.find(fc);
+        if (it != _classes.end() && graphWireElementsNeeded(it->second)) {
+            indent(depth); *_out << "__ok &= " << kamaMember(fc, "reachParts") << "(&(" << dst << "), g, 1);\n";
+            return;
+        }
+    }
+    auto nest = graphNestOf(ty);
+    if (nest.first == "contract") {
+        const std::string C = nest.second;
+        indent(depth); *_out << "if ((" << dst << ").kama_obj) switch (" << kamaMember(C, "graphTypeId") << "((" << dst << ").kama_vtbl, ("
+                             << dst << ").kama_obj)) {\n";
+        for (auto& K : _graphNodeOrder) {
+            if (!classDeclaresContract(K, C) || contractIsStaticOnlyFor(_classes[K], C) || _classes[K].isAbstractClass || !graphNodeReads(_classes[K])) continue;
+            indent(depth); *_out << "case " << _classes[K].graphTypeId << "u: __ok &= " << kamaMember(K, "reachEdges") << "((" << K << "*)("
+                                 << dst << ").kama_obj, g); break;\n";
+        }
+        indent(depth); *_out << "default: break;\n";
+        indent(depth); *_out << "}\n";
+        return;
+    }
+    if (nest.first.empty() || !typeHasGraphAdapters(nest.second)) return;
+    if (nest.first == "owned" && serExtended(_classes[nest.second])) {
+        indent(depth); *_out << "if ((" << dst << ").k_p) {\n";
+        emitGraphNestByClass(nest.second, "(" + dst + ").k_p", depth + 1, [&](const std::string& K, const std::string& kp) {
+            indent(depth + 2); *_out << "__ok &= " << kamaMember(K, "reachEdges") << "(" << kp << ", g);\n";
+        });
+        indent(depth); *_out << "}\n";
+        return;
+    }
+    if (nest.first == "owned") {
+        indent(depth); *_out << "if ((" << dst << ").k_p) __ok &= " << kamaMember(nest.second, "reachEdges") << "((" << dst << ").k_p, g);\n";
+        return;
+    }
+    indent(depth); *_out << "__ok &= " << kamaMember(nest.second, "reachEdges") << "(&(" << dst << "), g);\n";
+}
+
+// KR-526: drop one field a node holds, by the constructor rule. An edge and a collection of edges go through their own
+// drop: neither reads the node it holds. A node inside this one — by value, behind an `Owned`, behind an `Owned` of a
+// contract — goes through its destructor when it is complete (its edges each hold a complete node) and otherwise drops
+// what it holds the same way, its block going back bare. Any other value was built by its own read, whole.
+void CEmitter::emitGraphPartDrop(SharedIdentifier ty, const std::string& dst, int depth)
+{
+    ty = deepSubstType(ty);
+    const std::string tc = cType(ty);
+    auto plain = [&]() {
+        auto c = _classes.find(tc);
+        if (c != _classes.end() && c->second.destructible) { indent(depth); *_out << kamaMember(tc, "dtor") << "(&(" << dst << "));\n"; }
+    };
+    if (graphOptional(ty)) {
+        SharedIdentifier inner = ty->genericArg;
+        if (graphNestOf(inner).first.empty() && !graphPartIsNode(inner)) { plain(); return; }
+        indent(depth); *_out << "if ((" << dst << ").kama_tag == " << enumConst(tc, "Some") << ") {\n";
+        emitGraphPartDrop(inner, "(" + dst + ").kama_u.k_Some.k_value", depth + 1);
+        indent(depth); *_out << "}\n";
+        return;
+    }
+    if (!graphEdgeOf(ty).kind.empty()) { plain(); return; }
+    // A participant — a collection of edges, or a holder of them — is judged by its FIELDS: a holder's edges are fields,
+    // and when one holds no complete node, its fields go one by one and its body does not run. A collection's elements
+    // are not fields: its destructor drops them as the read left them, and is the one drop that frees what it keeps
+    // behind a raw pointer (std's collections and one the program writes alike).
+    {
+        auto it = _classes.find(tc);
+        if (it != _classes.end() && graphWireElementsNeeded(it->second) && !graphPartIsNode(ty)) {
+            indent(depth); *_out << "if (" << kamaMember(tc, "reachParts") << "(&(" << dst << "), g, 0)) " << kamaMember(tc, "dtor") << "(&(" << dst << "));\n";
+            indent(depth); *_out << "else {\n";
+            const std::vector<DerivedField> all = derivedChainFields(it->second);
+            for (auto df = all.rbegin(); df != all.rend(); ++df) {   // newest first, as a destructor drops
+                const std::string fct = fieldCType(df->owner->name, *df->f);
+                auto fc = _classes.find(fct);
+                if (fc != _classes.end() && fc->second.destructible) { indent(depth + 1); *_out << kamaMember(fct, "dtor") << "(&(" << dst << ")." << df->path << ");\n"; }
+            }
+            indent(depth); *_out << "}\n";
+            return;
+        }
+    }
+    // A hand-written node held by value is read through its own body (emitGraphFieldRead), and judged as a node.
+    if (graphPartIsNode(ty)) {
+        indent(depth); *_out << "if (" << kamaMember(tc, "reachEdges") << "(&(" << dst << "), g)) { ";
+        auto c = _classes.find(tc);
+        if (c != _classes.end() && c->second.destructible) *_out << kamaMember(tc, "dtor") << "(&(" << dst << ")); ";
+        *_out << "} else " << kamaMember(tc, "unbuild") << "(&(" << dst << "), g);\n";
+        return;
+    }
+    auto nest = graphNestOf(ty);
+    auto bare = [&](const std::string& K, const std::string& p, int d) {   // the block an `Owned` drew, without its destructor
+        indent(d); *_out << "if (" << kamaMember(K, "reachEdges") << "((" << K << "*)" << p << ", g)) " << kamaMember(tc, "dtor") << "(&(" << dst << "));\n";
+        indent(d); *_out << "else { " << kamaMember(K, "unbuild") << "((" << K << "*)" << p << ", g); kama_free(" << p << ", " << layoutOf(K) << "); }\n";
+    };
+    if (nest.first == "contract") {
+        const std::string C = nest.second;
+        indent(depth); *_out << "if ((" << dst << ").kama_obj) switch (" << kamaMember(C, "graphTypeId") << "((" << dst << ").kama_vtbl, ("
+                             << dst << ").kama_obj)) {\n";
+        for (auto& K : _graphNodeOrder) {
+            if (!classDeclaresContract(K, C) || contractIsStaticOnlyFor(_classes[K], C) || _classes[K].isAbstractClass || !graphNodeReads(_classes[K])) continue;
+            indent(depth); *_out << "case " << _classes[K].graphTypeId << "u: {\n";
+            bare(K, "(" + dst + ").kama_obj", depth + 1);
+            indent(depth + 1); *_out << "break;\n";
+            indent(depth); *_out << "}\n";
+        }
+        indent(depth); *_out << "default: break;\n";
+        indent(depth); *_out << "}\n";
+        return;
+    }
+    if (nest.first.empty() || !typeHasGraphAdapters(nest.second)) { plain(); return; }
+    if (nest.first == "owned") {
+        indent(depth); *_out << "if ((" << dst << ").k_p) {\n";
+        if (serExtended(_classes[nest.second]))
+            emitGraphNestByClass(nest.second, "(" + dst + ").k_p", depth + 1, [&](const std::string& K, const std::string& kp) {
+                bare(K, kp, depth + 2);
+            });
+        else bare(nest.second, "(" + dst + ").k_p", depth + 1);
+        indent(depth); *_out << "}\n";
+        return;
+    }
+    const std::string& X = nest.second;
+    indent(depth); *_out << "if (" << kamaMember(X, "reachEdges") << "(&(" << dst << "), g)) { ";
+    if (_classes[X].destructible) *_out << kamaMember(X, "dtor") << "(&(" << dst << ")); ";
+    *_out << "} else " << kamaMember(X, "unbuild") << "(&(" << dst << "), g);\n";
+}
+
+// A field read through its own body whose type is a NODE — a hand-written one, held by value. A participant that is not a
+// node (a collection of edges) is dropped through its own destructor, which reads no node.
+bool CEmitter::graphPartIsNode(SharedIdentifier ty)
+{
+    auto it = _classes.find(cType(ty));
+    return it != _classes.end() && it->second.isGraphNode && graphTwinNeeded(it->second, /*write=*/false) && graphNodeReads(it->second);
+}
+
 // ---- bodies ----------------------------------------------------------------------------------------------
 // `K____readInto`: pass 1 of the graph read for ONE node — the keyed field loop every by-value derive has,
 // with an edge field stashing its id and a nested node read in place. Shared by the shell reader chain (into
@@ -50618,44 +50859,86 @@ void CEmitter::emitGraphReadInto(ClassInfo& ci)
     // that needs a handle, and that gets its own entry point.
     if (graphTwinNeeded(ci, /*write=*/false)) {
         const std::string resC = cType(ci.methods["deserialize"].returnType);
-        *_out << (_emitStaticClass ? "static inline " : "") << "void " << ci.name << "____readInto(" << ci.name
+        *_out << (_emitStaticClass ? "static inline " : "") << "bool " << ci.name << "____readInto(" << ci.name
               << "* self, kama__Deserializer r, struct kama_de_graph* g)\n{\n";
         indent(1); *_out << resC << " __t = " << kamaMember(ci.name, "deserializeFrom") << "(r, g);\n";
-        indent(1); *_out << "if (__t.kama_tag == " << enumConst(resC, "Ok") << ") *self = __t.kama_u.k_Ok.k_value;\n";
-        indent(1); *_out << "else { " << kamaMember(cType(ownedErrorTypeNode()), "dtor") << "(&__t.kama_u.k_Err.k_error); "
-                            "kama_de_graph_fail(g, " + preludeConst("DeErrorKind", "Malformed") + "); }\n";
+        indent(1); *_out << "if (__t.kama_tag == " << enumConst(resC, "Ok") << ") { *self = __t.kama_u.k_Ok.k_value; return 1; }\n";
+        indent(1); *_out << kamaMember(cType(ownedErrorTypeNode()), "dtor") << "(&__t.kama_u.k_Err.k_error); "
+                            "kama_de_graph_fail(g, " + preludeConst("DeErrorKind", "Malformed") + ");\n";
+        indent(1); *_out << "return 0;\n";
         *_out << "}\n\n";
         return;
     }
     if (!serDerives(ci, /*write=*/false)) return;
     // KR-502: what the body reads lands in `self`, which its caller holds; the body itself holds only keys and a class
-    // frame's name (SynthFrameSet: 0 `__tn`, 1 a variant's tag, 2 the field's key, 3 a frame's closing key).
-    SynthFrameSet sf(*this, 4);
+    // frame's name (SynthFrameSet: 0 `__tn`, 1 a variant's tag, 2 the field's key, 3 the held record, 4 a frame's closing key).
+    // KR-526: the body answers whether `self` holds every field. When it does not, it has already dropped what it held, so
+    // its caller holds nothing of it: a destructor run over it would read what never arrived.
+    SynthFrameSet sf(*this, 5);
     const std::string fn = ci.name + "____readInto", params = ci.name + "* self, kama__Deserializer r, struct kama_de_graph* g";
     sf.drops[1] = "    " + keyEntryDrop(1) + "\n";
     sf.drops[2] = "    " + keyEntryDrop(2) + "\n";
-    sf.signature("void", fn, params);
-    if (ci.isVariant || ci.isScalarEnum()) { emitGraphReadIntoVariant(ci); sf.finish("void", fn, params, "self, r, g"); return; }
+    sf.signature("bool", fn, params);
+    if (ci.isVariant || ci.isScalarEnum()) {
+        const std::string held = emitGraphReadIntoVariant(ci);
+        if (sf.on && !held.empty()) sf.drops[3] = held;
+        sf.finish("bool", fn, params, "self, r, g");
+        return;
+    }
     // The fields the data may leave out start from their declared value, as in the by-value reader. The vptr is stamped
-    // first: the fill may panic, and the class's drop reaches its fields through it.
+    // first, as every reader of this class's block does.
     const std::set<const FieldInfo*> filled = serDeclaredValueFields(ci);
     emitReaderVptr(ci, "self->", 1);   // a table shell, a by-value node field and an `Owned` pointee alike
-    emitSerDeclaredValueFill(ci, "(*self)", "void");
-    if (!filled.empty()) emitReaderVptr(ci, "self->", 1);   // the fill stamps each class's own as it goes
     emitReaderOptionalNone(ci, "self->", filled);   // the block is zeroed, and zero is `Some(0)`
     const std::vector<DerivedField> rf = serWireFields(ci, /*forWrite=*/false);
+    const std::map<const FieldInfo*, int> slots = graphHeldSlots(ci, rf, filled);
+    // `kama_held[i]`: slot i holds a value — `None`, its declared one once the fill has built it, or one read in full;
+    // past the wire's slots, one for each declared value the wire does not carry. `kama_fok`: the read of the field in
+    // hand built it; `kama_ok`: every one so far did. The record is armed before the fill: a declared value that panics
+    // leaves those built before it to this frame.
     if (!rf.empty()) { indent(1); *_out << "bool kama_seen[" << rf.size() << "] = {0};\n"; }   // which keys arrived
+    if (!slots.empty()) {
+        indent(1); *_out << "bool kama_held[" << slots.size() << "] = {";
+        for (size_t i = 0; i < slots.size(); ++i)
+            *_out << (i ? ", " : " ") << ((i < rf.size() && !filled.count(rf[i].f) && (graphOptional(rf[i].f->type) ||
+                                           (rf[i].f->type && rf[i].f->type->value && *rf[i].f->type->value == "Optional"))) ? 1 : 0);
+        *_out << " };\n";
+    }
+    indent(1); *_out << "bool kama_ok = 1, kama_fok = 1; (void)kama_fok;\n";
+    if (sf.on) {
+        // `kama_rd`: the slot being read, whose `Owned` block a fault inside its read leaves to this frame (its own frame
+        // dropped what the block held).
+        indent(1); *_out << "int32_t kama_rd = -1; void* kama__hsp[4] = { self, " << (slots.empty() ? "0" : "kama_held")
+                         << ", &kama_rd, g }; kama__fe[3] = kama__hsp;\n";
+    }
+    FillHook markHeld = [&](const std::string&, const FieldInfo& f, const std::string&) {
+        auto it = slots.find(&f);
+        if (it != slots.end()) { indent(1); *_out << "kama_held[" << it->second << "] = 1;\n"; }
+    };
+    emitSerDeclaredValueFill(ci, "(*self)", "void", &markHeld);
+    if (!filled.empty()) emitReaderVptr(ci, "self->", 1);   // the fill stamps each class's own as it goes
     indent(1); *_out << "r.kama_vtbl->k_beginObject(r.kama_obj, " << serWireFields(ci, /*forWrite=*/true).size() << ");\n";
     indent(1); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
     emitFieldKeySlot(rf, 2);
     if (sf.on) { indent(2); *_out << "kama__fe[2] = &kama_key;\n"; }
     indent(2); *_out << "switch (__slot) {\n";
     for (size_t i = 0; i < rf.size(); ++i) {
+        const std::string dst = "self->" + rf[i].path;
         indent(3); *_out << "case " << i << ": {\n";
         emitDuplicateKeyGraph(4, "kama_seen[" + std::to_string(i) + "]", "");
-        emitSerFieldReadPrologue(rf[i], i, "self->" + rf[i].path, filled, 4);
-        { ScopedStr _sf(_serdeField, rf[i].f->name); FieldHome home(*this, ci, rf[i]);
-          emitGraphFieldRead(rf[i].f->type, "self->" + rf[i].path, 4); }
+        {   // what the slot holds — its declared value, or the same key read earlier — goes first, judged as a node part is
+            ScopedStr _sf(_serdeField, rf[i].f->name); FieldHome home(*this, ci, rf[i]);
+            const std::string drop = graphPartDropText(rf[i].f->type, dst, 5);
+            const std::string fct = fieldCType(rf[i].owner->name, *rf[i].f);
+            auto fc = _classes.find(fct);
+            const std::string zero = fc != _classes.end() && fc->second.destructible ? "            " + dst + " = (" + fct + "){0};\n" : "";
+            if (!drop.empty()) { indent(4); *_out << "if (kama_held[" << i << "]) {\n" << drop << zero; indent(4); *_out << "}\n"; }
+        }
+        indent(4); *_out << "kama_seen[" << i << "] = 1; kama_held[" << i << "] = 0; kama_fok = 1;" << (sf.on ? " kama_rd = " + std::to_string(i) + ";" : "") << "\n";
+        { ScopedStr _sf(_serdeField, rf[i].f->name); FieldHome home(*this, ci, rf[i]); ScopedStr _ok(_graphOk, "kama_fok");
+          ScopedStr _built(_graphBuilt, sf.on ? " kama_held[" + std::to_string(i) + "] = 1; kama_rd = -1;" : "");
+          emitGraphFieldRead(rf[i].f->type, dst, 4); }
+        indent(4); *_out << "kama_held[" << i << "] = kama_fok; kama_ok &= kama_fok;" << (sf.on ? " kama_rd = -1;" : "") << "\n";
         indent(3); *_out << "break;\n";
         indent(3); *_out << "}\n";
     }
@@ -50668,33 +50951,144 @@ void CEmitter::emitGraphReadInto(ClassInfo& ci)
     indent(1); *_out << "}\n";
     indent(1); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
     const std::string missing = serMissingFieldTest(rf);   // a field the data had to carry
+    indent(1); *_out << "bool kama_miss = " << (missing.empty() ? "0" : missing) << ";\n";
     if (!missing.empty()) {   // named, as the by-value reader names it
         std::vector<std::pair<std::string, std::string>> missNames;
         for (size_t i : serRequiredFields(rf))
             missNames.push_back({ "!kama_seen[" + std::to_string(i) + "]", rf[i].f->serName.empty() ? rf[i].f->name : rf[i].f->serName });
-        indent(1); *_out << "if (" << missing << ") kama_de_graph_fail_at(g, " << preludeConst("DeErrorKind", "MissingField") << ", "
-                         << serPathChoice(missNames) << ");\n";
+        // A reader that stopped at a field never reached those after it: its own failure is the one the read reports.
+        indent(1); *_out << "if (kama_miss && !r.kama_vtbl->k_failed(r.kama_obj)) kama_de_graph_fail_at(g, "
+                         << preludeConst("DeErrorKind", "MissingField") << ", " << serPathChoice(missNames) << ");\n";
     }
+    indent(1); *_out << "if (kama_ok && !kama_miss && !r.kama_vtbl->k_failed(r.kama_obj)) {" << (sf.on ? " kama__fe[3] = 0;" : "") << " return 1; }\n";
+    if (sf.on) { indent(1); *_out << "kama__fe[3] = 0;\n"; }
+    *_out << graphHeldDrop(ci, rf, filled, "self->", "");
+    indent(1); *_out << "return 0;\n";
     *_out << "}\n\n";
-    sf.finish("void", fn, params, "self, r, g");
+    if (sf.on) {
+        std::string d = "    if (kama_e[3]) { void** d = (void**)kama_e[3]; " + ci.name + "* self = (" + ci.name + "*)d[0]; bool* kama_held = (bool*)d[1]; "
+                        "int32_t* kama_rd = (int32_t*)d[2]; struct kama_de_graph* g = (struct kama_de_graph*)d[3]; "
+                        "(void)self; (void)kama_held; (void)kama_rd; (void)g;\n";
+        d += graphHeldDrop(ci, rf, filled, "self->", "*kama_rd");
+        d += "    }\n";
+        sf.drops[3] = d;
+    }
+    sf.finish("bool", fn, params, "self, r, g");
+}
+
+// KR-526: the held record's slot for each field a node's read can hold — a wire field's own, then one past them for each
+// field filled from its declared value that the wire does not carry.
+std::map<const FieldInfo*, int> CEmitter::graphHeldSlots(const ClassInfo& ci, const std::vector<DerivedField>& rf,
+                                                         const std::set<const FieldInfo*>& filled) const
+{
+    std::map<const FieldInfo*, int> out;
+    for (size_t i = 0; i < rf.size(); ++i) out[rf[i].f] = (int)i;
+    int next = (int)rf.size();
+    for (const DerivedField& df : derivedChainFields(ci))
+        if (filled.count(df.f) && !out.count(df.f)) out[df.f] = next++;
+    return out;
+}
+
+// KR-526: a field's drop by the constructor rule (emitGraphPartDrop) as text, "" when the field owns nothing.
+std::string CEmitter::graphPartDropText(SharedIdentifier ty, const std::string& dst, int depth)
+{
+    std::ostringstream os;
+    std::ostream* saved = _out;
+    _out = &os;
+    emitGraphPartDrop(ty, dst, depth);
+    _out = saved;
+    return os.str();
+}
+
+// What a node whose read stopped holds, dropped field by field: the slots `kama_held` marks, among them each declared value
+// the data cannot name (graphHeldSlots). In a frame's drop `reading` names the slot a fault came inside; it holds nothing yet, but
+// an `Owned` read in place has drawn its block, which its pointee's own frame emptied and this one gives back.
+std::string CEmitter::graphHeldDrop(ClassInfo& ci, const std::vector<DerivedField>& rf,
+                                    const std::set<const FieldInfo*>& filled, const std::string& self, const std::string& reading)
+{
+    std::string out;
+    const std::map<const FieldInfo*, int> slots = graphHeldSlots(ci, rf, filled);
+    const std::vector<DerivedField> all = derivedChainFields(ci);
+    for (auto it = all.rbegin(); it != all.rend(); ++it) {
+        auto at = slots.find(it->f);
+        if (at == slots.end()) continue;   // a field neither read nor filled holds nothing
+        const int slot = at->second;
+        ScopedStr _sf(_serdeField, it->f->name);
+        FieldHome home(*this, ci, *it);
+        const std::string dst = self + it->path;
+        const std::string drop = graphPartDropText(it->f->type, dst, 2);
+        if (!drop.empty()) out += "    if (kama_held[" + std::to_string(slot) + "]) {\n" + drop + "    }\n";
+        if (!reading.empty() && slot < (int)rf.size()) {
+            const std::string bare = graphReadingBareText(it->f->type, dst, 2);
+            if (!bare.empty()) out += "    if (" + reading + " == " + std::to_string(slot) + ") {\n" + bare + "    }\n";
+        }
+    }
+    return out;
+}
+
+// The block an `Owned` node field drew before a fault inside its pointee's read, given back bare.
+std::string CEmitter::graphReadingBareText(SharedIdentifier ty, const std::string& dst, int depth)
+{
+    ty = deepSubstType(ty);
+    std::ostringstream os;
+    std::ostream* saved = _out;
+    _out = &os;
+    if (graphOptional(ty)) {
+        const std::string inner = graphReadingBareText(ty->genericArg, "(" + dst + ").kama_u.k_Some.k_value", depth + 1);
+        if (!inner.empty()) {
+            indent(depth); *_out << "if ((" << dst << ").kama_tag == " << enumConst(cType(ty), "Some") << ") {\n" << inner;
+            indent(depth); *_out << "}\n";
+        }
+        _out = saved;
+        return os.str();
+    }
+    auto nest = graphNestOf(ty);
+    if (nest.first == "contract") {
+        const std::string C = nest.second;
+        indent(depth); *_out << "if ((" << dst << ").kama_obj) switch (" << kamaMember(C, "graphTypeId") << "((" << dst << ").kama_vtbl, ("
+                             << dst << ").kama_obj)) {\n";
+        for (auto& K : _graphNodeOrder) {
+            if (!classDeclaresContract(K, C) || contractIsStaticOnlyFor(_classes[K], C) || _classes[K].isAbstractClass || !graphNodeReads(_classes[K])) continue;
+            indent(depth); *_out << "case " << _classes[K].graphTypeId << "u: kama_free((" << dst << ").kama_obj, " << layoutOf(K) << "); break;\n";
+        }
+        indent(depth); *_out << "default: break;\n";
+        indent(depth); *_out << "}\n";
+    } else if (nest.first == "owned" && typeHasGraphAdapters(nest.second)) {
+        indent(depth); *_out << "if ((" << dst << ").k_p) {\n";
+        if (serExtended(_classes[nest.second]))
+            emitGraphNestByClass(nest.second, "(" + dst + ").k_p", depth + 1, [&](const std::string& K, const std::string& kp) {
+                indent(depth + 2); *_out << "kama_free(" << kp << ", " << layoutOf(K) << ");\n";
+            });
+        else { indent(depth + 1); *_out << "kama_free((" << dst << ").k_p, " << layoutOf(nest.second) << ");\n"; }
+        indent(depth); *_out << "}\n";
+    }
+    _out = saved;
+    return os.str();
 }
 
 // An enum shell's pass 1: the by-value enum frame (emitEnumDeserializeDefinition), read straight into the
 // shell — tag first, then the payload fields in place, so an edge's id is stashed in its own handle and no
 // temporary carries it. An unknown tag, or a frame that breaks off, fails the graph read; the shell then holds
 // a valid variant (tag set before any payload is read, the rest zeroed), which is all its dtor needs.
-void CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
+std::string CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
 {
     const bool fr = _usesOnPanic;   // KR-502: the frame emitGraphReadInto opened (SynthFrameSet)
     auto closeObj = [&](int d) {   // trailing keys: a strict reader refuses them (KR-126)
         indent(d); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
-        indent(d + 1); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);" << (fr ? " kama__fe[3] = &kama_key;" : "") << "\n";
+        indent(d + 1); *_out << "kama__FieldKey kama_key = r.kama_vtbl->k_field(r.kama_obj);" << (fr ? " kama__fe[4] = &kama_key;" : "") << "\n";
         emitUnknownKeyGraph(d + 1, "");
-        indent(d + 1); *_out << (fr ? "kama__fe[3] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
+        indent(d + 1); *_out << (fr ? "kama__fe[4] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_key);\n";
         indent(d); *_out << "}\n";
         indent(d); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
     };
     const bool unit = ci.isScalarEnum();
+    // KR-526: as a class node's pass 1 (emitGraphReadInto), with the held record over the payload of the variant read.
+    size_t most = 1;
+    for (auto& v : ci.variants) most = std::max(most, v.payload.size());
+    indent(1); *_out << "bool kama_held[" << most << "] = {0}; bool kama_ok = 1, kama_fok = 1, kama_miss = 0; (void)kama_held; (void)kama_fok;\n";
+    if (fr) { indent(1); *_out << "int32_t kama_rd = -1; void* kama__hsp[4] = { self, kama_held, &kama_rd, g }; kama__fe[3] = kama__hsp;\n"; }
+    auto isOptional = [](const FieldInfo& f) { return f.type && f.type->value && *f.type->value == "Optional"; };
+    auto dstOf = [&](const std::string& vname, const FieldInfo& f) { return "self->kama_u." + kName(vname) + "." + kMember(ci, f.name); };
     if (!unit) {
         indent(1); *_out << "r.kama_vtbl->k_beginObject(r.kama_obj, 0);\n";
         indent(1); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj);\n";
@@ -50706,10 +51100,10 @@ void CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
         auto& v = ci.variants[vi];
         indent(1); *_out << (vi ? "else if" : "if") << " (__vslot == " << vi << ") {\n";
         indent(2); *_out << (ci.isScalarEnum() ? "*self = " : "self->kama_tag = ") << enumConst(ci.name, v.name) << ";\n";
-        for (auto& f : v.payload)   // zero is `Some(0)` for an Optional — start every one at None
-            if (f.type && f.type->value && *f.type->value == "Optional") {
-                std::string oc = cType(f.type);
-                indent(2); *_out << "self->kama_u." << kName(v.name) << "." << kMember(ci, f.name) << " = (" << oc << "){ .kama_tag = " << enumConst(oc, "None") << " };\n";
+        for (size_t i = 0; i < v.payload.size(); ++i)   // zero is `Some(0)` for an Optional — start every one at None
+            if (isOptional(v.payload[i])) {
+                std::string oc = cType(v.payload[i].type);
+                indent(2); *_out << dstOf(v.name, v.payload[i]) << " = (" << oc << "){ .kama_tag = " << enumConst(oc, "None") << " }; kama_held[" << i << "] = 1;\n";
             }
         if (!v.payload.empty()) {
             indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj);\n";
@@ -50725,19 +51119,24 @@ void CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
             for (size_t i = 0; i < v.payload.size(); ++i) {
                 const FieldInfo& f = v.payload[i];
                 const std::string fc = cType(f.type);
-                const std::string dst = "self->kama_u." + kName(v.name) + "." + kMember(ci, f.name);
+                const std::string dst = dstOf(v.name, f);
                 indent(4); *_out << "case " << i << ": {\n";
                 emitDuplicateKeyGraph(5, "kama_pseen[" + std::to_string(i) + "]", v.name);
-                auto c = _classes.find(fc);
-                if (c != _classes.end() && c->second.destructible) {
-                    indent(5); *_out << "if (kama_pseen[" << i << "]) { " << kamaMember(fc, "dtor") << "(&" << dst << "); " << dst << " = (" << fc << "){0}; }\n";
+                {   // the same key read earlier goes first, judged as a node part is
+                    ScopedStr _sf(_serdeField, f.name);
+                    const std::string drop = graphPartDropText(f.type, dst, 6);
+                    auto c = _classes.find(fc);
+                    const std::string zero = c != _classes.end() && c->second.destructible ? "            " + dst + " = (" + fc + "){0};\n" : "";
+                    if (!drop.empty()) { indent(5); *_out << "if (kama_held[" << i << "]) {\n" << drop << zero; indent(5); *_out << "}\n"; }
                 }
-                indent(5); *_out << "kama_pseen[" << i << "] = 1;\n";
-                { ScopedStr _sf(_serdeField, f.name); emitGraphFieldRead(f.type, dst, 5); }
+                indent(5); *_out << "kama_pseen[" << i << "] = 1; kama_held[" << i << "] = 0; kama_fok = 1;" << (fr ? " kama_rd = " + std::to_string(i) + ";" : "") << "\n";
+                { ScopedStr _sf(_serdeField, f.name); ScopedStr _ok(_graphOk, "kama_fok");
+                  ScopedStr _built(_graphBuilt, fr ? " kama_held[" + std::to_string(i) + "] = 1; kama_rd = -1;" : "");
+                  emitGraphFieldRead(f.type, dst, 5); }
+                indent(5); *_out << "kama_held[" << i << "] = kama_fok; kama_ok &= kama_fok;" << (fr ? " kama_rd = -1;" : "") << "\n";
                 indent(5); *_out << "break;\n";
                 indent(4); *_out << "}\n";
-                if (!(f.type && f.type->value && *f.type->value == "Optional"))
-                    missNames.push_back({ "!kama_pseen[" + std::to_string(i) + "]", v.name + "." + f.name });
+                if (!isOptional(f)) missNames.push_back({ "!kama_pseen[" + std::to_string(i) + "]", v.name + "." + f.name });
             }
             indent(4); *_out << "default: {\n";
             emitUnknownKeyGraph(5, v.name);
@@ -50750,16 +51149,49 @@ void CEmitter::emitGraphReadIntoVariant(ClassInfo& ci)
             if (!missNames.empty()) {
                 std::string test;
                 for (auto& m : missNames) test += (test.empty() ? "" : " || ") + m.first;
-                indent(2); *_out << "if (" << test << ") kama_de_graph_fail_at(g, " << preludeConst("DeErrorKind", "MissingField") << ", "
-                                 << serPathChoice(missNames) << ");\n";
+                indent(2); *_out << "if (" << test << ") { kama_miss = 1; if (!r.kama_vtbl->k_failed(r.kama_obj)) kama_de_graph_fail_at(g, "
+                                 << preludeConst("DeErrorKind", "MissingField") << ", " << serPathChoice(missNames) << "); }\n";
             }
         }
         if (!unit) closeObj(2);   // the outer object
         indent(1); *_out << "}\n";
     }
-    indent(1); *_out << "else { r.kama_vtbl->k_fail(r.kama_obj); kama_de_graph_fail(g, " << preludeConst("DeErrorKind", "Malformed") << "); }\n";
+    indent(1); *_out << "else { r.kama_vtbl->k_fail(r.kama_obj); kama_de_graph_fail(g, " << preludeConst("DeErrorKind", "Malformed") << "); kama_ok = 0; }\n";
     indent(1); *_out << (fr ? "kama__fe[1] = 0; " : "") << preludeMember("FieldKey", "dtor") << "(&kama_tag);\n";
+    indent(1); *_out << "if (kama_ok && !kama_miss && !r.kama_vtbl->k_failed(r.kama_obj)) {" << (fr ? " kama__fe[3] = 0;" : "") << " return 1; }\n";
+    if (fr) { indent(1); *_out << "kama__fe[3] = 0;\n"; }
+    // What the variant read holds, field by field; a tag that never matched left no payload (kama_held all 0).
+    auto heldDrop = [&](const std::string& reading) {
+        std::string out;
+        if (unit) return out;
+        std::string cases;
+        for (auto& v : ci.variants) {
+            std::string body;
+            for (size_t i = v.payload.size(); i-- > 0; ) {
+                const FieldInfo& f = v.payload[i];
+                ScopedStr _sf(_serdeField, f.name);
+                const std::string dst = dstOf(v.name, f);
+                const std::string drop = graphPartDropText(f.type, dst, 3);
+                if (!drop.empty()) body += "        if (kama_held[" + std::to_string(i) + "]) {\n" + drop + "        }\n";
+                if (!reading.empty()) {
+                    const std::string bare = graphReadingBareText(f.type, dst, 3);
+                    if (!bare.empty()) body += "        if (" + reading + " == " + std::to_string(i) + ") {\n" + bare + "        }\n";
+                }
+            }
+            if (!body.empty()) cases += "    case " + enumConst(ci.name, v.name) + ": {\n" + body + "        break;\n    }\n";
+        }
+        if (!cases.empty()) out = "    switch (self->kama_tag) {\n" + cases + "    default: break;\n    }\n";
+        return out;
+    };
+    *_out << heldDrop("");
+    indent(1); *_out << "return 0;\n";
     *_out << "}\n\n";
+    if (!fr) return "";
+    const std::string held = heldDrop("*kama_rd");
+    if (held.empty()) return "";
+    return "    if (kama_e[3]) { void** d = (void**)kama_e[3]; " + ci.name + "* self = (" + ci.name + "*)d[0]; bool* kama_held = (bool*)d[1]; "
+           "int32_t* kama_rd = (int32_t*)d[2]; struct kama_de_graph* g = (struct kama_de_graph*)d[3]; "
+           "(void)self; (void)kama_held; (void)kama_rd; (void)g;\n" + held + "    }\n";
 }
 
 void CEmitter::emitGraphNodeHelpers(ClassInfo& ci)
@@ -50789,6 +51221,7 @@ void CEmitter::emitGraphNodeHelpers(ClassInfo& ci)
         if (graphWireElementsNeeded(ci)) { indent(1); *_out << kamaMember(K, "wireParts") << "(self, g);\n"; }
         else                             { indent(1); *_out << "(void)self; (void)g;\n"; }
         *_out << "}\n\n";
+        emitGraphReachUnbuild(ci);
     }
     if (serDerives(ci, /*write=*/true)) {
         // PASS 1 — discovery. Interning every reachable pointee before a byte is written is what lets the
@@ -50835,7 +51268,53 @@ void CEmitter::emitGraphNodeHelpers(ClassInfo& ci)
             emitGraphFieldWire(df.f->type, "self->" + df.path, 1);
         }
         *_out << "}\n\n";
+        emitGraphReachUnbuild(ci);
     }
+}
+
+// KR-526: a node's verdict on its edges (every one holds a complete node — kama_de_graph_reach) and its drop of what it
+// holds, field by field, which a node that is not complete takes instead of its destructor. Every field holds a value
+// here: a node whose read stopped dropped what it held in its own pass 1 (emitGraphReadInto).
+void CEmitter::emitGraphReachUnbuild(ClassInfo& ci)
+{
+    const std::string& K = ci.name;
+    const char* stat = _emitStaticClass ? "static inline " : "";
+    const bool hand = graphTwinNeeded(ci, /*write=*/false);
+    *_out << stat << "int " << kamaMember(K, "reachEdges") << "(" << K << "* self, struct kama_de_graph* g)\n{\n";
+    if (hand) {
+        if (graphWireElementsNeeded(ci)) { indent(1); *_out << "return " << kamaMember(K, "reachParts") << "(self, g, 1);\n"; }
+        else                             { indent(1); *_out << "(void)self; (void)g; return 1;\n"; }
+    } else {
+        indent(1); *_out << "int __ok = 1; (void)g;\n";
+        if (ci.isVariant)
+            emitVariantPayloadWalk(ci, [&](const FieldInfo& f, const std::string& a, int d) { emitGraphFieldReach(f.type, a, d); });
+        for (const DerivedField& df : serWireFields(ci, /*forWrite=*/false)) {
+            ScopedStr _sf(_serdeField, df.f->name);
+            FieldHome home(*this, ci, df);
+            emitGraphFieldReach(df.f->type, "self->" + df.path, 1);
+        }
+        indent(1); *_out << "return __ok;\n";
+    }
+    *_out << "}\n\n";
+    *_out << stat << "void " << kamaMember(K, "unbuild") << "(" << K << "* self, struct kama_de_graph* g)\n{\n";
+    indent(1); *_out << "(void)self; (void)g;\n";
+    if (ci.isVariant)
+        emitVariantPayloadWalk(ci, [&](const FieldInfo& f, const std::string& a, int d) { emitGraphPartDrop(f.type, a, d); });
+    else if (!ci.isScalarEnum()) {
+        // A derived node holds its fields on the wire and the ones with a declared value; a hand-written one, every field
+        // its own body built. Newest first, as its destructor drops them.
+        const std::set<const FieldInfo*> filled = hand ? std::set<const FieldInfo*>() : serDeclaredValueFields(ci);
+        std::set<const FieldInfo*> wire;
+        if (!hand) for (const DerivedField& df : serWireFields(ci, /*forWrite=*/false)) wire.insert(df.f);
+        const std::vector<DerivedField> all = derivedChainFields(ci);
+        for (auto it = all.rbegin(); it != all.rend(); ++it) {
+            if (!hand && !wire.count(it->f) && !filled.count(it->f)) continue;   // a field nothing filled holds nothing
+            ScopedStr _sf(_serdeField, it->f->name);
+            FieldHome home(*this, ci, *it);
+            emitGraphPartDrop(it->f->type, "self->" + it->path, 1);
+        }
+    }
+    *_out << "}\n\n";
 }
 
 // ---- the walker ------------------------------------------------------------------------------------------
@@ -51101,6 +51580,38 @@ void CEmitter::emitGraphWireElements(ClassInfo& ci)
 {
     if (!graphWireElementsNeeded(ci)) return;
     const char* stat = _emitStaticClass ? "static inline " : "";
+    // KR-526: the same walk, asking each edge whether it holds a complete node (emitGraphFieldReach). Emitted on every path
+    // wireParts takes, since its prototype is. `elems` 0 asks of the fields alone: a collection's elements are not its
+    // fields, and its own drop is its destructor, which drops them (emitGraphPartDrop). A node asks of both, since its
+    // destructor may read through an element.
+    auto reachParts = [&](const MutIter* m) {
+        *_out << stat << "int " << kamaMember(ci.name, "reachParts") << "(" << ci.name << "* self, struct kama_de_graph* g, int elems)\n{\n";
+        indent(1); *_out << "int __ok = 1; (void)self; (void)g; (void)elems;\n";
+        for (auto& f : ci.fields)
+            if (!f.serSkip) { ScopedStr _sf(_serdeField, f.name); emitGraphFieldReach(f.type, "self->" + kMember(ci, f.name), 1); }
+        if (m) {
+            indent(1); *_out << "if (!elems) return __ok;\n";
+            indent(1); *_out << m->iterC << " __it = " << m->iter->cName << "(self);\n";
+            indent(1); *_out << "while (" << m->hasNext->cName << "(&__it)) {\n";
+            indent(2); *_out << cTypeInInstance(m->iterC, m->next->returnType) << "* __e = " << m->next->cName << "(&__it);\n";
+            NsCtx savedCtx = _nsCtx;
+            std::map<std::string, SharedIdentifier> savedSubst = _typeSubst;
+            auto gi = _genericTypeInsts.find(m->iterC);
+            if (gi != _genericTypeInsts.end()) {
+                _typeSubst.clear();
+                const std::vector<std::string>& ps = _genericTypeParams[gi->second.templateKey];
+                for (size_t i = 0; i < ps.size() && i < gi->second.typeArgs.size(); ++i)
+                    _typeSubst[ps[i]] = gi->second.typeArgs[i];
+                _nsCtx = _genericTypeInstCtx.count(m->iterC) ? _genericTypeInstCtx[m->iterC]
+                                                             : _genericTypeCtx[gi->second.templateKey];
+            }
+            emitGraphFieldReach(m->next->returnType, "(*__e)", 2);
+            _typeSubst = savedSubst; _nsCtx = savedCtx;
+            indent(1); *_out << "}\n";
+        }
+        indent(1); *_out << "return __ok;\n";
+        *_out << "}\n\n";
+    };
     *_out << stat << "void " << kamaMember(ci.name, "wireParts") << "(" << ci.name
           << "* self, struct kama_de_graph* g)\n{\n";
     // FIELDS first — the same walk `K__kama_wireEdges` does for a node. A container's own fields are an
@@ -51113,10 +51624,11 @@ void CEmitter::emitGraphWireElements(ClassInfo& ci)
     auto gi = _genericTypeInsts.find(ci.name);
     if (gi != _genericTypeInsts.end())
         for (auto& a : gi->second.typeArgs) if (graphPartIsEdge(a)) { wantElems = true; break; }
-    if (!wantElems) { indent(1); *_out << "(void)self; (void)g;\n}\n\n"; return; }
+    if (!wantElems) { indent(1); *_out << "(void)self; (void)g;\n}\n\n"; reachParts(nullptr); return; }
     MutIter m = mutIterOf(ci);
     if (!m.ic) {   // no mutable iteration: say so where the author can act on it
         indent(1); *_out << "(void)self; (void)g;\n}\n\n";
+        reachParts(nullptr);
         unsupported(("`" + demangleForDisplay(ci.name) + "` holds graph edges as ELEMENTS, so reading it back "
                      "needs to revisit them — which means iterating it mutably, and saying WHICH iterator "
                      "does it. Mark the accessor `@serializedGraphEdges`: a nullary method handing out an "
@@ -51150,6 +51662,7 @@ void CEmitter::emitGraphWireElements(ClassInfo& ci)
     }
     indent(1); *_out << "}\n";
     *_out << "}\n\n";
+    reachParts(&m);
 }
 
 // One per edge type: interning an edge is a STATEMENT sequence (a temp, a null guard, a type id), but the
@@ -51345,18 +51858,27 @@ void CEmitter::emitGraphRootOpen(const std::string& resC, const std::string& fn)
     else *_out << (_emitStaticClass ? "static inline " : "") << resC << " " << fn << "(kama__Deserializer r)\n{\n";
 }
 
-void CEmitter::emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC)
+void CEmitter::emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC, SharedIdentifier partTy)
 {
     if (!_usesOnPanic) return;
-    std::string d;
+    // KR-526: a fault comes in pass 1, before any edge is wired, or while a failed read settles; either way the table is
+    // settled BLIND, allocating nothing, and dropped by the constructor rule as a failed read's is. A participant root
+    // (`partTy`, the Ok arm of the `valueC` the frame holds) is judged as a failed read's is, before the table goes:
+    // blind, an edge that holds a node is not known complete, so a holder's fields go one by one.
+    std::string d = "    struct kama_de_graph* g = (struct kama_de_graph*)kama_e[0]; if (g) g->blind = 1;\n";
     auto v = _classes.find(valueC);
-    if (v != _classes.end() && v->second.destructible)
-        d += "    if (kama_e[3]) " + kamaMember(valueC, "dtor") + "((" + valueC + "*)kama_e[3]);\n";
-    d += "    if (kama_e[2]) __kama_graph_dropBox((kama_de_box*)kama_e[2]);\n";
+    if (v != _classes.end() && v->second.destructible) {
+        const std::string part = partTy ? graphPartDropText(partTy, "__rv->kama_u.k_Ok.k_value", 2) : std::string();
+        if (part.empty())
+            d += "    if (kama_e[3]) " + kamaMember(valueC, "dtor") + "((" + valueC + "*)kama_e[3]);\n";
+        else
+            d += "    if (kama_e[3]) { " + valueC + "* __rv = (" + valueC + "*)kama_e[3];\n"
+                 "        if (g && __rv->kama_tag == " + enumConst(valueC, "Ok") + ") {\n" + part + "        }\n"
+                 "        else " + kamaMember(valueC, "dtor") + "(__rv);\n    }\n";
+    }
+    d += "    if (kama_e[2]) __kama_graph_dropShell((kama_de_box*)kama_e[2], g);\n";
     d += "    if (kama_e[1]) kama_string__kama_dtor((kama_string*)kama_e[1]);\n";
-    d += "    if (kama_e[0]) { struct kama_de_graph* g = (struct kama_de_graph*)kama_e[0];\n"
-         "        for (size_t i = 0; i < kama_de_graph_count(g); i++) __kama_graph_dropBox(kama_de_graph_at(g, i));\n"
-         "        kama_de_graph_free(g); }\n";
+    d += "    if (g) { kama_de_graph_settle(g, __kama_graph_reachBox); __kama_graph_unbuildAll(g); __kama_graph_releaseAll(g); kama_de_graph_free(g); }\n";
     d += "    if (kama_e[4]) kama_string__kama_dtor((kama_string*)kama_e[4]);\n";
     emitSynthFrame(resC, fn, "kama__Deserializer r", "r", 5, d);
 }
@@ -51417,7 +51939,7 @@ void CEmitter::emitGraphNodeReadBody(ClassInfo& ci, const std::string& fname,
     indent(2); *_out << "if (!__b) kama_de_graph_fail(&__g, " << preludeConst("DeErrorKind", "TypeMismatch") << ");\n";
     // A table id may appear once, and 0 is never a live id. On refusal the shell just read is dropped.
     indent(2); *_out << "else if (!kama_de_graph_enroll(&__g, __eid, __b, " << preludeConst("DeErrorKind", "DuplicateId") << ")) {\n";
-    indent(3); *_out << (_usesOnPanic ? "kama__fe[2] = 0; " : "") << "__kama_graph_dropBox(__b);\n";
+    indent(3); *_out << (_usesOnPanic ? "kama__fe[2] = 0; " : "") << "__kama_graph_dropShell(__b, &__g);\n";
     indent(2); *_out << "}\n";
     if (_usesOnPanic) { indent(2); *_out << "kama__fe[2] = 0;\n"; }   // the table holds it now
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj);\n";
@@ -51426,9 +51948,12 @@ void CEmitter::emitGraphNodeReadBody(ClassInfo& ci, const std::string& fname,
     indent(1); *_out << "}\n";
     indent(1); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj);\n";
     indent(1); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
-    // PASS 2 — ids become handles, in read order.
+    // PASS 2 — ids become handles, in read order. A reader that failed first reports first: what pass 2 finds after it
+    // (an edge to an entry it never reached) is fallout.
+    indent(1); *_out << "const int __rfirst = r.kama_vtbl->k_failed(r.kama_obj) && !__g.failed;\n";
     indent(1); *_out << "for (size_t __i = 0; __i < kama_de_graph_count(&__g); __i++) {\n";
     indent(2); *_out << "kama_de_box* __b = kama_de_graph_at(&__g, __i);\n";
+    indent(2); *_out << "if (!__b->held) continue;\n";   // KR-526: its read stopped, and it dropped what it held
     indent(2); *_out << "switch (__b->type_id) {\n";
     for (auto& K : _graphNodeOrder) {
         if (!graphNodeReads(_classes[K])) continue;
@@ -51438,32 +51963,35 @@ void CEmitter::emitGraphNodeReadBody(ClassInfo& ci, const std::string& fname,
     indent(2); *_out << "default: break;\n";
     indent(2); *_out << "}\n";
     indent(1); *_out << "}\n";
-    // ROOT — the walker's construction-strong reference MOVES into the returned handle; a dangling or
-    // wrong-typed root is a forged wire.
+    // ROOT — a dangling or wrong-typed root is a forged wire. The walker's construction-strong reference MOVES into the
+    // returned handle, and only once the read has succeeded.
     indent(1); *_out << sharedT << " __ret = {0};" << (_usesOnPanic ? " kama__fe[3] = &__ret;" : "") << "\n";
     indent(1); *_out << "kama_de_box* __rb = kama_de_graph_lookup(&__g, kama_root);\n";
     indent(1); *_out << "if (!__rb) kama_de_graph_fail(&__g, " << preludeConst("DeErrorKind", "UnresolvedReference") << ");\n";
     indent(1); *_out << "else if " << graphTidOutside(ci, "__rb->type_id") << " kama_de_graph_fail(&__g, " << preludeConst("DeErrorKind", "TypeMismatch") << ");\n";
-    indent(1); *_out << "else { __ret.k_p = (" << T << "*)__rb->ptr; __ret.k_c = (void*)__rb->kama_ctrl; __rb->kama_ctrl->kama_strong++; }\n";
+    // BOUNDARY. The reader's sticky flag and the walker's own are both failures; the walker's carries the
+    // sharper code (DuplicateId, UnresolvedReference, TypeMismatch) where the reader would only say
+    // Malformed, so it is reported first. A failed read builds nothing it hands out: by the constructor rule (KR-526) a
+    // complete node goes through its destructor and any other drops what it holds.
+    indent(1); *_out << "if (__g.failed || r.kama_vtbl->k_failed(r.kama_obj)) {\n";
+    indent(2); *_out << "kama_de_graph_settle(&__g, __kama_graph_reachBox);\n";
+    indent(2); *_out << (_usesOnPanic ? "kama__fe[0] = 0; " : "") << "__kama_graph_unbuildAll(&__g); __kama_graph_releaseAll(&__g);\n";
+    indent(2); *_out << "kama_de_graph_free(&__g);\n";
+    indent(2); *_out << "if (__g.failed && !__rfirst) {\n";
+    indent(3); *_out << "r.kama_vtbl->k_failWith(r.kama_obj, (kama__DeErrorKind)__g.code);\n";
+    std::string gbox = deErrorBox("(kama__DeErrorKind)__g.code", "__g.at");   // the walker's own, not the reader's first
+    if (_usesOnPanic) { indent(3); *_out << "kama__fe[4] = 0;\n"; }   // the error takes it
+    indent(3); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << gbox << " } };\n";
+    indent(2); *_out << "}\n";
+    indent(2); *_out << (_usesOnPanic ? "kama__fe[4] = 0; " : "") << "kama_string__kama_dtor(&__g.at);\n";   // a path the walker named, unreported
+    std::string rbox = deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""));
+    indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << rbox << " } };\n";
+    indent(1); *_out << "}\n";
+    indent(1); *_out << "__ret.k_p = (" << T << "*)__rb->ptr; __ret.k_c = (void*)__rb->kama_ctrl; __rb->kama_ctrl->kama_strong++;\n";
     // CLEANUP — drop each shell's construction strong. A node no live edge reaches dies here, so a forged
     // wire cannot leak; one the root reaches survives on the reference just taken.
     indent(1); *_out << (_usesOnPanic ? "kama__fe[0] = 0; " : "") << "for (size_t __i = 0; __i < kama_de_graph_count(&__g); __i++) __kama_graph_dropBox(kama_de_graph_at(&__g, __i));\n";
     indent(1); *_out << "kama_de_graph_free(&__g);\n";
-    // BOUNDARY. The reader's sticky flag and the walker's own are both failures; the walker's carries the
-    // sharper code (DuplicateId, UnresolvedReference, TypeMismatch) where the reader would only say
-    // Malformed, so it is reported first.
-    indent(1); *_out << "if (__g.failed) {\n";
-    indent(2); *_out << (_usesOnPanic ? "kama__fe[3] = 0; " : "") << kamaMember(sharedT, "dtor") << "(&__ret);\n";
-    indent(2); *_out << "r.kama_vtbl->k_failWith(r.kama_obj, (kama__DeErrorKind)__g.code);\n";
-    std::string gbox = deErrorBox("(kama__DeErrorKind)__g.code", "__g.at");   // the walker's own, not the reader's first
-    if (_usesOnPanic) { indent(2); *_out << "kama__fe[4] = 0;\n"; }   // the error takes it
-    indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << gbox << " } };\n";
-    indent(1); *_out << "}\n";
-    indent(1); *_out << "if (r.kama_vtbl->k_failed(r.kama_obj)) {\n";
-    indent(2); *_out << (_usesOnPanic ? "kama__fe[3] = 0; " : "") << kamaMember(sharedT, "dtor") << "(&__ret);\n";
-    std::string rbox = deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""));
-    indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << rbox << " } };\n";
-    indent(1); *_out << "}\n";
     indent(1); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Ok") << ", .kama_u.k_Ok = { .k_value = __ret } };\n";
     *_out << "}\n\n";
     emitGraphRootClose(resC, fname, sharedT);
@@ -51504,7 +52032,7 @@ void CEmitter::emitGraphReadRootDriver(ClassInfo& ci)
     indent(2); *_out << (_usesOnPanic ? "kama__fe[1] = 0; " : "") << "kama_string__kama_dtor(&__ty);\n";
     indent(2); *_out << "if (!__b) kama_de_graph_fail(&__g, " << preludeConst("DeErrorKind", "TypeMismatch") << ");\n";
     indent(2); *_out << "else if (!kama_de_graph_enroll(&__g, __eid, __b, " << preludeConst("DeErrorKind", "DuplicateId") << ")) {\n";
-    indent(3); *_out << (_usesOnPanic ? "kama__fe[2] = 0; " : "") << "__kama_graph_dropBox(__b);\n";
+    indent(3); *_out << (_usesOnPanic ? "kama__fe[2] = 0; " : "") << "__kama_graph_dropShell(__b, &__g);\n";
     indent(2); *_out << "}\n";
     if (_usesOnPanic) { indent(2); *_out << "kama__fe[2] = 0;\n"; }   // the table holds it now
     indent(2); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj);\n";
@@ -51513,9 +52041,11 @@ void CEmitter::emitGraphReadRootDriver(ClassInfo& ci)
     indent(1); *_out << "}\n";
     indent(1); *_out << "r.kama_vtbl->k_moreFields(r.kama_obj);\n";
     indent(1); *_out << "r.kama_vtbl->k_endObject(r.kama_obj);\n";
-    // PASS 2 — the shells first, then the root's own elements.
+    // PASS 2 — the shells first, then the root's own elements. As a node root's: a reader that failed first reports first.
+    indent(1); *_out << "const int __rfirst = r.kama_vtbl->k_failed(r.kama_obj) && !__g.failed;\n";
     indent(1); *_out << "for (size_t __i = 0; __i < kama_de_graph_count(&__g); __i++) {\n";
     indent(2); *_out << "kama_de_box* __b = kama_de_graph_at(&__g, __i);\n";
+    indent(2); *_out << "if (!__b->held) continue;\n";   // KR-526: its read stopped, and it dropped what it held
     indent(2); *_out << "switch (__b->type_id) {\n";
     for (auto& K : _graphNodeOrder) {
         if (!graphNodeReads(_classes[K])) continue;
@@ -51529,21 +52059,35 @@ void CEmitter::emitGraphReadRootDriver(ClassInfo& ci)
         indent(1); *_out << "if (__rv.kama_tag == " << enumConst(resC, "Ok") << ") " << kamaMember(T, "wireParts")
                          << "(&__rv.kama_u.k_Ok.k_value, &__g);\n";
     }
+    // A failed read builds nothing it hands out (KR-526): the root's value lets go of its edges while every shell still
+    // pins its node, and then the shells go by the constructor rule, as a node root's do.
+    indent(1); *_out << "if (__g.failed || r.kama_vtbl->k_failed(r.kama_obj) || __rv.kama_tag != " << enumConst(resC, "Ok") << ") {\n";
+    indent(2); *_out << "kama_de_graph_settle(&__g, __kama_graph_reachBox);\n";
+    indent(2); *_out << (_usesOnPanic ? "kama__fe[0] = 0; " : "") << "__kama_graph_unbuildAll(&__g);\n";
+    if (_usesOnPanic) { indent(2); *_out << "kama__fe[3] = 0;\n"; }
+    indent(2); *_out << "if (__rv.kama_tag == " << enumConst(resC, "Ok") << ") { struct kama_de_graph* g = &__g; (void)g;\n";
+    emitGraphPartDrop(retNode->genericArgs->at(0), "__rv.kama_u.k_Ok.k_value", 3);
+    indent(2); *_out << "}\n";
+    indent(2); *_out << "__kama_graph_releaseAll(&__g);\n";
+    indent(2); *_out << "kama_de_graph_free(&__g);\n";
+    // The root's own value is read first of all, so its error, whole, is the first failure.
+    indent(2); *_out << "if (__g.failed && !__rfirst && __rv.kama_tag == " << enumConst(resC, "Ok") << ") {\n";
+    indent(3); *_out << "r.kama_vtbl->k_failWith(r.kama_obj, (kama__DeErrorKind)__g.code);\n";
+    std::string gbox = deErrorBox("(kama__DeErrorKind)__g.code", "__g.at");   // the walker's own, not the reader's first
+    if (_usesOnPanic) { indent(3); *_out << "kama__fe[4] = 0;\n"; }   // the error takes it
+    indent(3); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << gbox << " } };\n";
+    indent(2); *_out << "}\n";
+    indent(2); *_out << (_usesOnPanic ? "kama__fe[4] = 0; " : "") << "kama_string__kama_dtor(&__g.at);\n";   // a path the walker named, unreported
+    indent(2); *_out << "if (__rv.kama_tag != " << enumConst(resC, "Ok") << ") return __rv;\n";
+    std::string rbox = deErrorBox("r.kama_vtbl->k_errorKind(r.kama_obj)", kamaStrLit(""));
+    indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << rbox << " } };\n";
+    indent(1); *_out << "}\n";
     indent(1); *_out << (_usesOnPanic ? "kama__fe[0] = 0; " : "") << "for (size_t __i = 0; __i < kama_de_graph_count(&__g); __i++) __kama_graph_dropBox(kama_de_graph_at(&__g, __i));\n";
     indent(1); *_out << "kama_de_graph_free(&__g);\n";
-    indent(1); *_out << "if (__g.failed) {\n";
-    indent(2); *_out << "r.kama_vtbl->k_failWith(r.kama_obj, (kama__DeErrorKind)__g.code);\n";
-    std::string gbox = deErrorBox("(kama__DeErrorKind)__g.code", "__g.at");   // the walker's own, not the reader's first
-    if (_usesOnPanic) { indent(2); *_out << "kama__fe[3] = 0;\n"; }
-    indent(2); *_out << "if (__rv.kama_tag == " << enumConst(resC, "Ok") << ") " << kamaMember(cType(retNode->genericArgs->at(0)), "dtor")
-                     << "(&__rv.kama_u.k_Ok.k_value);\n";
-    indent(2); *_out << "else " << kamaMember(cType(ownedErrorTypeNode()), "dtor") << "(&__rv.kama_u.k_Err.k_error);\n";
-    if (_usesOnPanic) { indent(2); *_out << "kama__fe[4] = 0;\n"; }   // the error takes it
-    indent(2); *_out << "return (" << resC << "){ .kama_tag = " << enumConst(resC, "Err") << ", .kama_u.k_Err = { .k_error = " << gbox << " } };\n";
-    indent(1); *_out << "}\n";
+    if (_usesOnPanic) { indent(1); *_out << "kama__fe[3] = 0;\n"; }
     indent(1); *_out << "return __rv;\n";
     *_out << "}\n\n";
-    emitGraphRootClose(resC, T + "__deserialize", resC);
+    emitGraphRootClose(resC, T + "__deserialize", resC, retNode->genericArgs->at(0));
 }
 
 // emit one specialized generic-type instance under its binding. phase 0 = struct typedef+body,

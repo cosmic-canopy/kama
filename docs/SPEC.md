@@ -9991,6 +9991,15 @@ collection elements and `Owned`/`Optional` payloads alike — and enum variant p
   schema wants one — `"port": "x"` — is a `TypeMismatch`, input that ends early is `UnexpectedEnd`, and the
   first failure is the one reported. A failed read constructs nothing, so the type's destructor never runs for
   it: what the reader read in full is dropped field by field, and a collection drops the elements it holds.
+  A failed **graph** read hands out no node but has built some, and drops them by the rule of *Fallible <!-- test: ser_graph_failed_read, onpanic_graph_failed_read, onpanic_graph_failed_read_frames -->
+  construction*, an edge counted as a field: a node is complete when every field holds a value and every edge holds
+  a complete node. Only a complete node is dropped through its destructor, body and all; any other drops what it
+  holds, field by field, so no node's destructor reads a field that never arrived, an edge left unresolved, or a node
+  that reaches one. A node counts the edges among its collections' elements as its own, since its destructor may <!-- test: ser_graph_failed_read_parts -->
+  read them; a collection's elements are not its fields, so a collection is dropped through its destructor, the one
+  drop that frees what it keeps behind a raw pointer, and that destructor drops its elements as the read left them. A
+  declared value that holds a node holds a live, complete one. An expired `Weak` is written as id 0 and read back
+  holding no block, and upgrades to nothing.
 - **Enums** serialize externally-tagged: `{"tag":"V"}` (no payload) / `{"tag":"V","value":{fields…}}` (payload);
   deserialize reads the tag, dispatches, constructs; an unknown tag → `DeError` of kind `UnknownCase`, whose message <!-- test: de_unknown_case -->
   names the value and the cases: "`Updte` is not a `Phase` (at `phase`): expected `Input`, `Update` or `Output`". The **variant selector** has

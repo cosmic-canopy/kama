@@ -1,0 +1,209 @@
+// A graph read that fails, or that a recovered panic cuts short, drops only what it built (KR-526): no destructor observes
+// a value nobody built, no block is left behind and none is freed twice. Every allocation of a read is failed in turn
+// inside a region, and every constructor a read runs (the declared values of the fields the data may leave out, and one
+// the wire never carries), over a graph read whole and over the same graph broken in each of the places
+// `ser_graph_failed_read` breaks it. A failed read settles which of its nodes are complete, which allocates: a panic
+// there is the read's frame, which then counts no node that holds an edge to another as complete.
+//
+// Exit 42, or the number of the sweep that failed.
+import {
+    core::println,
+    std::concurrent::Atomic,
+    std::memory::Shared,
+    std::memory::Weak,
+    std::serialization::text::json::serializeJsonBuffer,
+    std::serialization::text::json::deserializeJsonBuffer,
+};
+
+// A counting pool that refuses the allocation numbered `failAt` (0: none). 4 KiB slots, taken back one by one; a slot
+// given back twice is counted and not taken.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(524288) storage;   // 1024 slots of 4 KiB: the san leg heads each block with its layout
+    InlineArray<uint8>#(1024) used;
+    Atomic<isize> live;
+    Atomic<isize> twice;
+    Atomic<isize> failAt;
+    Atomic<isize> count;
+    public fn isize liveCount() { return this.live.load(); }
+    public fn isize doubleFrees() { return this.twice.load(); }
+    public fn void arm(isize at) { this.failAt.store(value: at); this.count.store(value: 0); }
+    public fn bool reached() { return this.failAt.load() != 0 && this.count.load() >= this.failAt.load(); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        isize n = this.count.fetchAdd(delta: 1) + 1;
+        if (n == this.failAt.load() || bytes > 4096) { return Optional::None; }
+        for (isize s = 0; s < 1024; s++) {
+            if (this.used[s] == 0) {
+                this.used[s] = 1;
+                this.live.fetchAdd(delta: 1);
+                UnsafePtr<uint64> p = addr(of: this.storage[0]);
+                return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 4096));
+            }
+        }
+        return Optional::None;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        if (cast<usize>(pointer) == 0) { return; }
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 4096);
+        if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
+        this.used[s] = 0;
+        this.live.fetchSub(delta: 1);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+
+// cn[0]: `D`s built, cn[1]: the one whose constructor panics (0: none), cn[2]: a value nobody built, observed by a destructor.
+static UnsafePtr<int32> cn = null;
+
+@generate(Serializable, Deserializable)
+type resource D {
+    @field int32 tag;
+    @field string s;
+    public unsafe ctor make(int32 tag) {
+        cn[0] = cn[0] + 1;
+        if (cn[0] == cn[1]) { panic(msg: "a constructor faults"); }
+        this.tag = tag; this.s = "a value's text, long enough to allocate ${tag}";
+    }
+    public const fn int32 get() { return this.tag; }
+    unsafe ~D() { if (this.tag == 0) { cn[2] = cn[2] + 1; } }
+}
+@generate(Serializable, Deserializable)
+type resource Leaf {
+    @field D d;
+    public unsafe ctor make(int32 t) { this.d = D.make(tag: t); }
+    public const fn int32 get() { return this.d.get(); }
+    unsafe ~Leaf() { if (this.d.get() == 0) { cn[2] = cn[2] + 1; } }
+}
+@generate(Serializable, Deserializable)
+type resource Inner {
+    @field D d;
+    @field Shared<Leaf> l;
+    public unsafe ctor make(int32 t, Shared<Leaf> l) { this.d = D.make(tag: t); this.l = give l; }
+    unsafe ~Inner() { if (this.d.get() == 0 || this.l.get() == 0) { cn[2] = cn[2] + 1; } }
+}
+@generate(Serializable, Deserializable)
+type enum Slot { Full(D x, Shared<Leaf> l, D y), Empty }
+@generate(Serializable, Deserializable)
+type resource Node {
+    @field D q;
+    @field int32 a;
+    @field D p;
+    @field(default) D c = D.make(tag: 8);
+    @field(default) D e = D.make(tag: 28);
+    @skip D k = D.make(tag: 38);
+    @field Shared<Leaf> l;
+    @field Optional<Shared<Node>> next;
+    @field Inner nest;
+    @field Owned<Inner> boxed;
+    @field Slot slot;
+    @field Optional<Weak<Node>> back;
+    public unsafe ctor make(int32 at, Shared<Leaf> l, Optional<Shared<Node>> next) {
+        this.q = D.make(tag: at + 1); this.a = 7; this.p = D.make(tag: at + 2); this.c = D.make(tag: at + 3);
+        this.e = D.make(tag: at + 9); this.k = D.make(tag: 38);
+        this.nest = Inner.make(t: at + 4, l: copy l);
+        Owned<Inner> b = new Inner.make(t: at + 5, l: copy l);
+        this.boxed = give b;
+        this.slot = Slot::Full(x: D.make(tag: at + 6), l: copy l, y: D.make(tag: at + 7));
+        this.l = give l; this.next = give next; this.back = Optional::None;
+    }
+    public fn void setBack(Weak<Node> w) { this.back = Optional::Some(value: give w); }
+    public const fn int32 sig() { return this.q.get() + this.p.get() + this.c.get() + this.e.get() + this.k.get() + this.l.get(); }
+    unsafe ~Node() {
+        if (this.q.get() == 0 || this.p.get() == 0 || this.c.get() == 0 || this.e.get() == 0 || this.k.get() == 0 || this.l.get() == 0) { cn[2] = cn[2] + 1; }
+        match (this.next) { case Some(value: n): { if (n.q.get() == 0 || n.l.get() == 0) { cn[2] = cn[2] + 1; } } case None: { } };
+        match (this.back) {
+            case Some(value: w): {
+                match (w.tryUpgrade()) { case Some(value: h): { if (h.q.get() == 0 || h.l.get() == 0) { cn[2] = cn[2] + 1; } } case None: { } };
+            }
+            case None: { }
+        };
+    }
+}
+
+// What a read gave: its result's sum, minus the kind of error it reported, or -100 for a panic recovered.
+@onPanic(recover: -100)
+fn int32 read(const ref string src) {
+    return match (deserializeJsonBuffer::<Shared<Node>>(src: copy src, strict: true)) {
+        case Ok(value: h): h.sig();
+        case Err(error: e): match (e.as<DeError>()) {
+            case Some(value: de): match (de.kind()) {
+                case UnresolvedReference: -1;
+                case Malformed: -2;
+                case TypeMismatch: -4;
+                case MissingField: -5;
+                case DuplicateId: -7;
+                case _: -21;
+            };
+            case None: -22;
+        };
+    };
+}
+
+// Fails the 1st allocation (`ctor` false) or the 1st constructor of a read, then the 2nd, … until a read reaches none:
+// that one ran whole, and gave `want`. A failed one gives -100 (the panic, recovered) or an error the read reported.
+unsafe fn bool sweep(bool faultCtor, const ref string src, int32 want) {
+    isize start = global::<Pool>().liveCount();
+    for (int32 at = 1; at <= 2000; at++) {
+        cn[0] = 0; cn[2] = 0; cn[1] = faultCtor ? at : 0;
+        global::<Pool>().arm(at: faultCtor ? 0 : cast<isize>(at));
+        int32 v = read(src: ref src);
+        bool failed = faultCtor ? cn[0] >= at : global::<Pool>().reached();
+        global::<Pool>().arm(at: 0);
+        cn[1] = 0;
+        isize now = global::<Pool>().liveCount();
+        isize twice = global::<Pool>().doubleFrees();
+        string what = faultCtor ? "constructor" : "allocation";
+        if (now != start || twice != 0 || cn[2] != 0) {
+            println(s: "${what} ${at} (want ${want}): gave ${v}; ${start} -> ${now} blocks, ${twice} freed twice, unbuilt seen ${cn[2]}");
+            return false;
+        }
+        if (!failed) {
+            if (v != want) { println(s: "${what} sweep ran whole at ${at} and gave ${v}, not ${want}"); }
+            return v == want;
+        }
+    }
+    return false;
+}
+
+unsafe fn uint8 go() {
+    InlineArray<int32>#(8) c = [0; 8];
+    cn = addr(of: c[0]);
+    string wire = "";
+    int32 sum = 0;
+    {
+        Shared<Leaf> l = new Leaf.make(t: 9);
+        Shared<Node> tail = new Node.make(at: 10, l: copy l, next: Optional::None);
+        Shared<Node> head = new Node.make(at: 0, l: copy l, next: Optional::Some(value: copy tail));
+        tail.setBack(w: head.downgrade());
+        sum = head.sig();
+        wire = match (serializeJsonBuffer(v: head)) { case Ok(value: x): give x; case Err(error: e): { return 1; } };
+    }
+    InlineArray<string>#(10) srcs = [
+        copy wire,
+        wire.replace(old: "{\"tag\":12,", with: "{\"tag\":\"x\","),                    // the tail stops at `p`
+        wire.replace(old: "\"l\":2,\"next\":null", with: "\"l\":99,\"next\":null"),  // the tail's `l` dangles
+        wire.replace(old: "\"l\":2,\"next\":3", with: "\"l\":99,\"next\":3"),        // the head's, reached weakly
+        wire.replace(old: "]}", with: ",{\"id\":2,\"type\":\"Leaf\",\"value\":{\"d\":{\"tag\":19,\"s\":\"a value's text, long enough to allocate 19\"}}}]}"),
+        wire.replace(old: "{\"tag\":17,", with: "{\"tag\":\"x\","),                    // the tail's slot stops in its payload
+        wire.replace(old: "{\"tag\":\"Full\",\"value\":{\"x\":{\"tag\":16,", with: "{\"tag\":\"Gone\",\"value\":{\"x\":{\"tag\":16,"),
+        wire.replace(old: "{\"tag\":14,", with: "{\"tag\":\"x\","),                    // the tail's nested inner stops
+        wire.replace(old: "allocate 15\"},\"l\":2", with: "allocate 15\"},\"l\":99"),  // the tail's boxed inner dangles
+        wire.replace(old: "\"a\":7,\"p\":{\"tag\":12,", with: "\"p\":{\"tag\":12,")      // the tail is missing `a`
+    ];
+    // What each gives read whole. (A graph enum node reports a case it does not have as `Malformed` until KR-558.)
+    InlineArray<int32>#(10) want = [sum, -4, -1, -1, -7, -4, -2, -4, -1, -5];
+    for (int32 i = 0; i < 10; i++) {
+        if (!sweep(faultCtor: false, src: ref srcs[i], want: want[i])) { return cast<uint8>(2 + i); }
+        if (!sweep(faultCtor: true, src: ref srcs[i], want: want[i])) { return cast<uint8>(12 + i); }
+    }
+    return 42;
+}
+
+fn uint8 main() { return go(); }

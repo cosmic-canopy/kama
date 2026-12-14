@@ -2457,7 +2457,8 @@ private:
     void        emitGraphWriteOpen(const std::string& resC, const std::string& T);
     void        emitGraphWriteClose(const std::string& resC, const std::string& T);
     void        emitGraphFailNamed(int depth, const std::string& kind, const std::string& variant);
-    void        emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC);
+    void        emitGraphRootClose(const std::string& resC, const std::string& fn, const std::string& valueC,
+                                   SharedIdentifier partTy = nullptr);
     std::string _synthKeyClear;   // a framed synthesized body's clear of its key's entry, ahead of each drop of the key
     std::string _synthTnEntry;    // ...the entry a class frame's name takes (emitClassFrameReadOpen)
     std::string _synthKeyEntry;   // ...and the one a class frame's closing key takes (emitClassFrameReadClose)
@@ -4024,7 +4025,9 @@ private:
     void emitGraphNodeHelperProtos(ClassInfo& ci);  // visitEdges / writeNode / wireEdges / __readInto prototypes
     void emitGraphNodeHelpers(ClassInfo& ci);       // …their bodies
     void emitGraphReadInto(ClassInfo& ci);          // `K____readInto`: pass-1 field read into a shell
-    void emitGraphReadIntoVariant(ClassInfo& ci);   // …its enum arm: the tagged frame, read in place
+    std::string emitGraphReadIntoVariant(ClassInfo& ci);   // …its enum arm: the tagged frame, read in place; its frame's held drop
+    std::string graphPartDropText(SharedIdentifier ty, const std::string& dst, int depth);
+    std::string graphReadingBareText(SharedIdentifier ty, const std::string& dst, int depth);
     void emitGraphSerializeDefinition(ClassInfo& ci);     // the write driver, as the node's own `serialize`
     void emitGraphDeserializeDefinition(ClassInfo& ci);   // the read driver — returns `Shared<T>`
     std::string graphHandleRootType(ClassInfo& ci);       // `Result<Shared<K>, Owned<Error>>`, or ""
@@ -4035,6 +4038,19 @@ private:
     void emitGraphFieldVisit(SharedIdentifier ty, const std::string& access, int depth);   // visitEdges: one field
     void emitGraphFieldRead(SharedIdentifier ty, const std::string& dst, int depth);       // readInto: one field
     void emitGraphFieldWire(SharedIdentifier ty, const std::string& dst, int depth);       // wireEdges: one field
+    // KR-526: a failed read follows the constructor rule, an edge counted as a field (kama_de_graph_settle).
+    void emitGraphFieldReach(SharedIdentifier ty, const std::string& dst, int depth);      // reachEdges: one field
+    void emitGraphPartDrop(SharedIdentifier ty, const std::string& dst, int depth);        // unbuild: one field it holds
+    bool graphPartIsNode(SharedIdentifier ty);      // a field read through its own body whose type is a node
+    void emitGraphReachUnbuild(ClassInfo& ci);      // `K__kama_reachEdges` / `K__kama_unbuild`
+    void emitGraphUnreadHelpers();                  // the program's shells, dropped after a failed read
+    std::string graphHeldDrop(ClassInfo& ci, const std::vector<DerivedField>& rf,
+                              const std::set<const FieldInfo*>& filled, const std::string& self, const std::string& reading);
+    std::map<const FieldInfo*, int> graphHeldSlots(const ClassInfo& ci, const std::vector<DerivedField>& rf,
+                                                   const std::set<const FieldInfo*>& filled) const;   // `kama_held`'s slots
+    std::string _graphOk;     // inside a node's pass 1: the flag a read clears when it did not build the field's value
+    std::string _graphBuilt;  // ...and what marks the slot held once a node read in place is whole (a frame's program)
+    std::string graphFailed() const { return _graphOk.empty() ? std::string() : " " + _graphOk + " = 0;"; }
     bool typeHasGraphAdapters(const std::string& cls) const;   // a nested by-value / Owned pointee that is itself a node
     // One field's graph-edge classification (empty kind => not an edge: scalar/string/nested/collection/
     // Owned, which flow through the by-value helpers). kind: Shared/Weak. elemIsContract => the pointee is a

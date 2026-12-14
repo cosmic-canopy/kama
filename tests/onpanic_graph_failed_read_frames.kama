@@ -1,0 +1,203 @@
+// Two places a recovered panic in a graph read met a value held across a frame (KR-526, found by its adversarial
+// review). Every allocation of each read is failed in turn inside a region; each recovered panic must leave no block
+// behind, free none twice, and run no destructor that reads through an edge holding no node.
+//  - A participant read as the root, by value, is held by the read's frame from the moment pass 1 reads it. Through
+//    0.9.1186 the frame dropped it through its destructor, before any edge was wired: `~Hand`, which reads through its
+//    edges, read a wire id as a pointer (signal 11). It is judged as a failed read's root is: blind, a holder whose edge
+//    holds a node is not known complete, so its fields go one by one.
+//  - A class frame (`Owned<Contract>`, `Owned<Base>` of an extended class, a by-value extended class) is read whole
+//    before its trailing keys, and a fault in one of those (drawing an unknown key's name) found the slot not yet held,
+//    so the block went back bare and what the implementor held was left to nobody.
+//
+// Exit 42, or the number of the sweep that failed.
+import {
+    core::println,
+    std::concurrent::Atomic,
+    std::memory::Shared,
+    std::serialization::text::json::serializeJsonBuffer,
+    std::serialization::text::json::deserializeJsonBuffer,
+};
+
+// A counting pool that refuses the allocation numbered `failAt` (0: none). 4 KiB slots, taken back one by one; a slot
+// given back twice is counted and not taken.
+@globalAllocator type resource Pool implements GlobalHeap {
+    InlineArray<uint64>#(524288) storage;   // 1024 slots of 4 KiB: the san leg heads each block with its layout
+    InlineArray<uint8>#(1024) used;
+    Atomic<isize> live;
+    Atomic<isize> twice;
+    Atomic<isize> failAt;
+    Atomic<isize> count;
+    public fn isize liveCount() { return this.live.load(); }
+    public fn isize doubleFrees() { return this.twice.load(); }
+    public fn void arm(isize at) { this.failAt.store(value: at); this.count.store(value: 0); }
+    public fn bool reached() { return this.failAt.load() != 0 && this.count.load() >= this.failAt.load(); }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        isize n = this.count.fetchAdd(delta: 1) + 1;
+        if (n == this.failAt.load() || bytes > 4096) { return Optional::None; }
+        for (isize s = 0; s < 1024; s++) {
+            if (this.used[s] == 0) {
+                this.used[s] = 1;
+                this.live.fetchAdd(delta: 1);
+                UnsafePtr<uint64> p = addr(of: this.storage[0]);
+                return Optional::Some(value: cast<UnsafePtr>(cast<usize>(p) + cast<usize>(s) * 4096));
+            }
+        }
+        return Optional::None;
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        if (cast<usize>(pointer) == 0) { return; }
+        UnsafePtr<uint64> p = addr(of: this.storage[0]);
+        isize s = cast<isize>((cast<usize>(pointer) - cast<usize>(p)) / 4096);
+        if (this.used[s] == 0) { this.twice.fetchAdd(delta: 1); return; }
+        this.used[s] = 0;
+        this.live.fetchSub(delta: 1);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): { UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q); UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer); copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes)); this.deallocate(pointer: pointer, bytes: bytes, align: align); }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+
+@generate(Serializable, Deserializable)
+type resource Leaf {
+    @field int32 v;
+    @field string s;
+    public ctor make(int32 v) { this.v = v; this.s = "a leaf's text, long enough to allocate a block"; }
+    public const fn int32 get() { return this.v; }
+}
+
+// A hand-written holder of two edges: no identity, so it is the root by value. Its destructor reads through both.
+type resource Hand implements Serializable, Deserializable<This> {
+    Shared<Leaf> a;
+    Shared<Leaf> b;
+    public ctor make(Shared<Leaf> a, Shared<Leaf> b) { this.a = give a; this.b = give b; }
+    public const fn int32 sum() { return this.a.get() + this.b.get(); }
+    ~Hand() { if (this.a.get() + this.b.get() == 0) { println(s: "a hand with no leaves"); } }
+    public const fn Result<Unit, Owned<Error>> serialize(ref Serializer w) {
+        w.beginObject(count: 2);
+        w.field(name: "a", id: 0);
+        Result<Unit, Owned<Error>> r1 = this.a.serialize(w: w);
+        match (give r1) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
+        w.field(name: "b", id: 1);
+        Result<Unit, Owned<Error>> r2 = this.b.serialize(w: w);
+        match (give r2) { case Err(error: e): { return Result::Err(error: give e); } case Ok(value: _): {} };
+        w.endObject();
+        return Result::Ok(value: Unit::Unit);
+    }
+    public ctor Result<Hand, Owned<Error>> deserialize(Deserializer r) {
+        r.beginObject(count: 2);
+        r.moreFields(); { FieldKey k1 = r.field(); }
+        Result<Shared<Leaf>, Owned<Error>> ra = Shared::<Leaf>.deserialize(r: r);
+        Shared<Leaf> a = match (give ra) { case Ok(value: x): give x; case Err(error: e): { return Result::Err(error: give e); } };
+        r.moreFields(); { FieldKey k2 = r.field(); }
+        Result<Shared<Leaf>, Owned<Error>> rb = Shared::<Leaf>.deserialize(r: r);
+        Shared<Leaf> b = match (give rb) { case Ok(value: x): give x; case Err(error: e): { return Result::Err(error: give e); } };
+        r.moreFields();
+        r.endObject();
+        return Result::Ok(value: Hand.make(a: give a, b: give b));
+    }
+}
+
+type contract Area for resource { fn int32 area(); }
+@generate(Serializable, Deserializable)
+type resource Sq implements Area {
+    @field string tag;
+    @field Shared<Leaf> l;
+    public ctor make(Shared<Leaf> l) { this.tag = "a square's tag, long enough to allocate a block"; this.l = give l; }
+    public fn int32 area() { return 4; }
+}
+@generate(Serializable, Deserializable)
+type virtual(maxDepth: 1) resource Base {
+    @field string s;
+    public ctor make() { this.s = "a base string long enough to allocate a block"; }
+    public fn int32 k() { return this.extra(); }
+    protected virtual fn int32 extra() { return 1; }
+}
+type final resource Kid extends Base {
+    @field string t;
+    @field Shared<Leaf> l;
+    public ctor make(Shared<Leaf> l) { this.base = Base.make(); this.t = "a kid's string long enough to allocate a block"; this.l = give l; }
+    protected override fn int32 extra() { return 2; }
+}
+@generate(Serializable, Deserializable)
+type resource Node {
+    @field Owned<Area> shape;
+    @field Owned<Base> kid;
+    @field Base plain;
+    @field Shared<Leaf> l;
+    public ctor make(Shared<Leaf> l) {
+        Owned<Area> sh = new Sq.make(l: copy l);
+        this.shape = give sh;
+        Owned<Base> kd = new Kid.make(l: copy l);
+        this.kid = give kd;
+        this.plain = Base.make();
+        this.l = give l;
+    }
+    public fn int32 sig() { return this.shape.area() + this.kid.k() + this.plain.k(); }
+}
+
+// What a read gave: its sum, -2 for an error it reported, -100 for a panic recovered.
+@onPanic(recover: -100)
+fn int32 readHand(const ref string src) {
+    return match (deserializeJsonBuffer::<Hand>(src: copy src, strict: true)) { case Ok(value: h): h.sum(); case Err(error: e): -2; };
+}
+@onPanic(recover: -100)
+fn int32 readNode(const ref string src, bool strict) {
+    return match (deserializeJsonBuffer::<Shared<Node>>(src: copy src, strict: strict)) { case Ok(value: h): h.sig(); case Err(error: e): -2; };
+}
+
+fn int32 run(bool hand, const ref string src, bool strict) { return hand ? readHand(src: ref src) : readNode(src: ref src, strict: strict); }
+
+// Fails the 1st allocation of a read, then the 2nd, … until a read reaches none: that one ran whole, and gave `want`.
+fn bool sweep(bool hand, const ref string src, bool strict, int32 want) {
+    isize start = global::<Pool>().liveCount();
+    for (isize at = 1; at <= 3000; at++) {
+        global::<Pool>().arm(at: at);
+        int32 v = run(hand: hand, src: ref src, strict: strict);
+        bool failed = global::<Pool>().reached();
+        global::<Pool>().arm(at: 0);
+        isize now = global::<Pool>().liveCount();
+        isize twice = global::<Pool>().doubleFrees();
+        if (now != start || twice != 0) { println(s: "allocation ${at} (want ${want}): gave ${v}; ${start} -> ${now} blocks, ${twice} freed twice"); return false; }
+        if (!failed) {
+            if (v != want) { println(s: "ran whole at ${at} and gave ${v}, not ${want}"); }
+            return v == want;
+        }
+    }
+    return false;
+}
+
+fn uint8 main() {
+    string hand = "";
+    string node = "";
+    {
+        Shared<Leaf> one = new Leaf.make(v: 9);
+        Shared<Leaf> two = new Leaf.make(v: 4);
+        Hand h = Hand.make(a: give one, b: give two);
+        hand = match (serializeJsonBuffer(v: h)) { case Ok(value: x): give x; case Err(error: e): { return 1; } };
+        Shared<Leaf> l = new Leaf.make(v: 1);
+        Shared<Node> n = new Node.make(l: give l);
+        node = match (serializeJsonBuffer(v: n)) { case Ok(value: x): give x; case Err(error: e): { return 1; } };
+    }
+    if (!sweep(hand: true, src: ref hand, strict: true, want: 13)) { return 2; }
+    // `b` names no entry: the read fails, and the hand's fields go one by one.
+    string dangles = hand.replace(old: "\"b\":2}", with: "\"b\":99}");
+    if (dangles == hand) { return 3; }
+    if (!sweep(hand: true, src: ref dangles, strict: true, want: -2)) { return 4; }
+    // A key after each class frame's value: a lenient read steps over it, a strict one refuses it.
+    string key = ",\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\":1}";
+    string t1 = node.replace(old: "\"l\":2}},\"kid\"", with: "\"l\":2}${key},\"kid\"");
+    string t2 = node.replace(old: "block\",\"l\":2}},\"plain\"", with: "block\",\"l\":2}${key},\"plain\"");
+    string t3 = node.replace(old: "block\"}},\"l\"", with: "block\"}${key},\"l\"");
+    if (t1 == node || t2 == node || t3 == node) { return 5; }
+    InlineArray<string>#(3) frames = [give t1, give t2, give t3];
+    for (int32 i = 0; i < 3; i++) {
+        if (!sweep(hand: false, src: ref frames[i], strict: false, want: 7)) { return cast<uint8>(6 + i); }
+        if (!sweep(hand: false, src: ref frames[i], strict: true, want: -2)) { return cast<uint8>(9 + i); }
+    }
+    return 42;
+}
