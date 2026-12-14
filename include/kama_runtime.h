@@ -1888,6 +1888,23 @@ static inline kama_string kama_string_adopt(uint8_t* data, ptrdiff_t len, ptrdif
     r.kama_data = (char*)data; r.kama_len = (size_t)len; r.kama_cap = (size_t)cap;
     return r;
 }
+// The reverse (KR-273): a string's bytes as a block a `DynamicArray<uint8>` takes over, `*s` left empty, for
+// `give s.intoBytes()`. A heap string gives its own block up, and the NUL after its bytes becomes spare capacity. A
+// literal has no block, so its bytes are copied into one, drawn as `kama__str_alloc` draws (a `DynamicArray<uint8>`'s
+// alignment). The empty string answers NULL, 0, 0. Emptying `*s` in place keeps any later drop of it a no-op.
+static inline uint8_t* kama_string_release(kama_string* s, ptrdiff_t* len, ptrdiff_t* cap) {
+    uint8_t* d = NULL;
+    *len = (ptrdiff_t)s->kama_len;
+    *cap = 0;
+    if (s->kama_cap > 0) {
+        d = (uint8_t*)s->kama_data; *cap = (ptrdiff_t)s->kama_cap;
+    } else if (s->kama_len > 0) {
+        d = (uint8_t*)kama__str_alloc(s->kama_len);
+        kama_copy(d, s->kama_data, s->kama_len); *cap = (ptrdiff_t)s->kama_len;
+    }
+    s->kama_data = NULL; s->kama_len = 0; s->kama_cap = 0;
+    return d;
+}
 
 // ---- Number / char -> string -----------------------------------------------
 // The formatting primitives behind `std::fmt` AND the prelude `Display`/`Formatter`. They live HERE (not

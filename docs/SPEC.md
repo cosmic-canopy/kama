@@ -95,6 +95,13 @@ Two ways to traverse it, kept distinct by type so bytes and characters never blu
   There is no writable twin — `string` is immutable. Needs `std::collections` in the program (the view is
   a stdlib type); <!-- test: string_bytes -->
   without it `.bytes()` is refused with the import it needs. <!-- xfail: string_bytes_no_constview -->
+  `give s.intoBytes()` moves the bytes out as a **`DynamicArray<uint8>`** that takes the string's block as its own,
+  the reverse of `utf8::adopt` (Rust's `String::into_bytes`), so `adopt(bytes: give s.intoBytes())` copies nothing;
+  a literal owns no block and is copied once. <!-- test: string_into_bytes -->
+  It consumes the string: a named one says `give`, <!-- xfail: string_into_bytes_unmarked -->
+  a later use of it is a use after a move, <!-- xfail: string_into_bytes_moved -->
+  and a fresh one (`(a + b).intoBytes()`) needs no marker. Like `.bytes()`, it needs its stdlib type in the
+  program, `std::collections::DynamicArray`, and is refused with that import without it. <!-- xfail: string_into_bytes_no_dynamicarray -->
   `foreach (char c in s)` is a type error — the byte/codepoint distinction is enforced. <!-- xfail: foreach_char_over_string -->
   That is one case of a general rule: a `foreach` binding must have the type the collection actually
   yields, and a mismatch is rejected rather than left to C's implicit conversions <!-- xfail: foreach_elem_type_mismatch -->
@@ -3062,7 +3069,8 @@ The checked conversion itself is **`std::encoding::utf8`**: `decode(bytes:) -> R
 and `validate(bytes:) -> bool` over a `ConstView<uint8>`, with `Utf8Error::Invalid(at:)` carrying the byte
 offset where the text stopped being well-formed (Rust's `valid_up_to`). Rejection is full RFC 3629 — a
 non-lead byte, a truncated tail, an overlong encoding, a UTF-16 surrogate, and anything above U+10FFFF.
-There is deliberately **no `encode`**: a `string` *is* UTF-8 bytes, so that direction is `s.bytes()`.
+There is deliberately **no `encode`**: a `string` *is* UTF-8 bytes, so that direction is `s.bytes()`, borrowed, or
+`give s.intoBytes()`, owned (*Strings*).
 <!-- test: encoding_utf8 --> For text shown to a person — a log line, a file name — `decodeLossy(bytes:) -> string`
 replaces each ill-formed sequence with U+FFFD, one per **maximal subpart** (Unicode §3.9, WHATWG's decoder, Rust's
 `from_utf8_lossy`): `ED A0 80` is three, a four-byte sequence cut short is one. It is named apart on purpose,

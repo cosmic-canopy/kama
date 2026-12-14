@@ -71,9 +71,9 @@ type value void { }        // no value — a return type only, never a variable'
 
 // ---- string ---------------------------------------------------------------------------------------
 //
-// IMMUTABLE and owned. Every method below reads; the ones that appear to change a string (`concat`,
-// `trim`, `substring`, the case pair) return a NEW owned string and leave the receiver untouched, which
-// is why each is safe to call on a borrowed one.
+// IMMUTABLE and owned. Every method below reads but `intoBytes`, which consumes the string; the ones that
+// appear to change a string (`concat`, `trim`, `substring`, the case pair) return a NEW owned string and
+// leave the receiver untouched, which is why each is safe to call on a borrowed one.
 //
 // It indexes to BYTES — `s[i]` is a `uint8` — and iterates codepoints only through `.chars()`. That
 // split is deliberate and is the one thing to know before writing string code: a byte offset is not a
@@ -87,6 +87,7 @@ type value string {
     public fn uint8 get(isize index);                           // `s[i]` — the i-th BYTE
     public fn Chars chars();                                    // codepoint iterator (see the prelude)
     public fn ConstView<uint8> bytes();                         // the UTF-8 bytes, BORROWED — needs std::collections
+    public give fn DynamicArray<uint8> intoBytes();             // the UTF-8 bytes, MOVED out: `give s.intoBytes()`
 
     public fn string substring(isize start, isize end);         // traps on a non-boundary offset
     public fn isize floorCharBoundary(isize at);                // snap DOWN to a safe offset, total, O(1)

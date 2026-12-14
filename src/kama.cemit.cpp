@@ -6916,11 +6916,14 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         }
         if (!v->consumesReceiver) return emitInvocation(v);
         // `give` before a call (KR-261) belongs to a consuming method's call, which emitMethodCall claims. Anything
-        // else — a free function, a constructor — is a fresh value, and is told so here, once.
+        // else — a free function, a constructor — is a fresh value, and is told so here, once. Not when the call
+        // itself was refused (`give s.nosuch()`): a method that does not exist cannot be judged consuming or not,
+        // and the one error is the missing method.
         const InvocationNode* prevCall = _consumeCall; const bool prevClaimed = _consumeClaimed;
         _consumeCall = v; _consumeClaimed = false;
+        const int errsBefore = _unsupported;
         std::string r = emitInvocation(v);
-        if (!_consumeClaimed)
+        if (!_consumeClaimed && _unsupported == errsBefore)
             unsupported("`give`/`copy` apply to a named value — a fresh `new`/constructor/call result needs no marker", v);
         _consumeCall = prevCall; _consumeClaimed = prevClaimed;
         return r;
@@ -9257,7 +9260,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             if (!vmi || !vmi->params.empty()) {
                 // Same fixable cause as at the method-dispatch site: an intrinsic's mint exists only when
                 // the program has a `std::collections` view type for it to return.
-                const std::string why = missingViewCause(hostCls, mint);
+                const std::string why = missingStdTypeCause(hostCls, mint);
                 if (!why.empty())
                     unsupported(why.c_str(), bn);
                 else if (!whenGateReason(hostCls, mint).empty())   // a derived byte view the instance did not get
@@ -9590,7 +9593,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         viewExpr  = emitExpression(pf->expression);
     } else if (reads) {
         MethodInfo* viewMi = findMethod(&_classes[itCls], "view", nullptr);
-        const std::string cause = viewMi ? std::string() : missingViewCause(itCls, "view");
+        const std::string cause = viewMi ? std::string() : missingStdTypeCause(itCls, "view");
         if (!cause.empty()) { unsupported(cause.c_str(), pf); return; }
         if (!viewMi || !viewMi->params.empty() || !viewMi->isConst
             || !isViewCType(cTypeInInstance(itCls, viewMi->returnType))) {
@@ -9622,7 +9625,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         viewExpr  = emitExpression(pf->expression);
     } else {
         MethodInfo* viewMi = findMethod(&_classes[itCls], "viewMut", nullptr);
-        const std::string cause = viewMi ? std::string() : missingViewCause(itCls, "viewMut");
+        const std::string cause = viewMi ? std::string() : missingStdTypeCause(itCls, "viewMut");
         if (!cause.empty()) { unsupported(cause.c_str(), pf); return; }
         if (!viewMi || !viewMi->params.empty()
             || !isViewCType(cTypeInInstance(itCls, viewMi->returnType))) {
@@ -17055,6 +17058,32 @@ void CEmitter::registerIntrinsicViews()
         for (auto& n : want) registerByteViews(n);
         _byteViewPhase = 2;
     }
+    // `give s.intoBytes()` -> `DynamicArray<uint8>`: the string's block moved into an array, the reverse of
+    // `utf8::adopt` (KR-273, Rust's `String::into_bytes`). Consuming, so the call says `give` and the receiver is moved,
+    // through KR-261's machinery as a `give fn` is. Registered only where the program has std's `DynamicArray`, as
+    // `bytes()` is only where it has `ConstView`. Its C is emitStringIntoBytes.
+    {
+        std::string daTmpl;
+        for (const auto& t : _contiguousTmpls)
+            if (t.size() > 14 && t.compare(t.size() - 14, 14, "__DynamicArray") == 0) { daTmpl = t; break; }
+        auto sc = _classes.find("kama_string");
+        if (!daTmpl.empty() && sc != _classes.end() && sc->second.collKind == CollKind::String
+            && !sc->second.methods.count("intoBytes")) {
+            auto u8 = synthId("uint8", IDENTIFIER_UINT8_VAL);
+            auto args = std::make_shared<IdentifierList>();
+            args->push_back(u8);
+            registerGenericTypeInst(daTmpl, args);
+            auto ret = viewQualifiedNode(daTmpl);
+            ret->genericArg  = u8;
+            ret->genericArgs = std::make_shared<IdentifierList>();
+            ret->genericArgs->push_back(u8);
+            MethodInfo mi; mi.cName = "kama_string__intoBytes";
+            mi.returnType = ret; mi.isIntrinsic = true; mi.isConsuming = true;
+            mi.visibility = Visibility::Public;
+            ClassInfo& sci = _classes["kama_string"];   // re-looked-up: the instantiation may grow _classes
+            sci.methods["intoBytes"] = mi;
+        }
+    }
     const std::string viewTmpl  = viewTemplateKey();
     const std::string constTmpl = constViewTemplateKey();
     if (viewTmpl.empty() || constTmpl.empty()) return;   // one module declares both; neither, or both
@@ -17247,11 +17276,15 @@ bool CEmitter::contractInstOf(const std::string& key, GenericTypeInst& out) cons
 // CAUSE, not a typo, and every site that would say "no such method" says this instead: the dispatch site, the
 // `borrow` gate, and a call made ON the missing result (`s.bytes().length()`), whose receiver has no type.
 // `s.bytes()` read "`kama_string` has no method `bytes`", and `borrow s.bytes() as v` blamed
-// the string for not being a container.
-std::string CEmitter::missingViewCause(const std::string& cls, const std::string& method)
+// the string for not being a container. `give s.intoBytes()` is the same case over `DynamicArray` (KR-273).
+std::string CEmitter::missingStdTypeCause(const std::string& cls, const std::string& method)
 {
-    if ((!viewTemplateKey().empty() && !constViewTemplateKey().empty()) || !_classes.count(cls)) return "";
+    if (!_classes.count(cls)) return "";
     const ClassInfo& ci = _classes[cls];
+    if (method == "intoBytes" && ci.collKind == CollKind::String && !ci.methods.count("intoBytes"))
+        return "`string.intoBytes()` returns a `DynamicArray<uint8>`, and this program has no "
+               "`std::collections::DynamicArray` — add `import { std::collections::DynamicArray };`";
+    if (!viewTemplateKey().empty() && !constViewTemplateKey().empty()) return "";
     std::string elem, owner;
     if (method == "bytes" && ci.collKind == CollKind::String) { elem = "uint8"; owner = "`string.bytes()`"; }
     else if ((method == "view" || method == "viewMut") && ci.isIntrinsicColl && ci.collKind == CollKind::Fixed
@@ -22416,6 +22449,21 @@ void CEmitter::emitStringBytes(const CollectionInfo& info)
           << "}\n";
 }
 
+// `give s.intoBytes()` -> `DynamicArray<uint8>` (KR-273): the runtime empties the string and hands over its block (a
+// literal's bytes copied into one), and the array is built round it. The fields not named start as the array's own
+// field defaults do, at zero. Its sibling `bytes()` builds a `ConstView` the same way.
+void CEmitter::emitStringIntoBytes(const CollectionInfo& info)
+{
+    auto mi = _classes[info.cName].methods.find("intoBytes");
+    if (mi == _classes[info.cName].methods.end()) return;   // no stdlib DynamicArray -> unregistered
+    const std::string at = cType(mi->second.returnType);
+    *_out << "static inline " << at << " " << info.cName << "__intoBytes(" << info.cName << "* self) {\n"
+          << "    ptrdiff_t n, c;\n"
+          << "    uint8_t* d = kama_string_release(self, &n, &c);\n"
+          << "    return (" << at << "){ .k_data = d, .k_len = n, .k_cap = c };\n"
+          << "}\n";
+}
+
 // `InlineArray<T,N>.view()` -> `View<T>`, the wrapper KAMA_FIXED_FUNCS cannot supply: a runtime macro has
 // no way to name the program-specific `View_<T>` struct. Sibling of emitStringFind, and the same shape —
 // a static inline that builds the generic instance's struct literal directly.
@@ -22721,7 +22769,7 @@ void CEmitter::emitCollectionDefs(bool typesOnly)
             // kama_string itself is predefined in the runtime header; only the wrappers that need a
             // program-specific struct are emitted here, in the FUNCS phase: `.find()`'s Optional_usize
             // and `.bytes()`'s ConstView_uint8.
-            if (!typesOnly) { emitStringFind(info); emitStringBytes(info); }
+            if (!typesOnly) { emitStringFind(info); emitStringBytes(info); emitStringIntoBytes(info); }
         }
     }
     if (!_collections.empty()) *_out << "\n";
@@ -52227,11 +52275,11 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
             }
         }
         if (rejectUnprovenBound(clsName, method, srcLine)) return "0";   // the BOUND, not the type
-        // An intrinsic's view accessor is the one method whose absence has a fixable CAUSE rather than
+        // An intrinsic's stdlib-typed accessor is the one method whose absence has a fixable CAUSE rather than
         // being a typo: unlike `FixedArray` — which drags View in through its own module — a prelude builtin
         // drags in nothing. Without this the user is told the method does not exist, which is true and useless.
         {
-            const std::string why = missingViewCause(clsName, method);
+            const std::string why = missingStdTypeCause(clsName, method);
             if (!why.empty()) { unsupported(why.c_str(), srcLine); return "0"; }
         }
         // A FIELD of signature type, invoked: `reg.handler(x: 1)`. The other half of the stored-`fnptr`
@@ -54771,7 +54819,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         if (auto* rinv = dynamic_cast<InvocationNode*>(receiver.get()))
             if (auto* rma = dynamic_cast<MemberAccessNode*>(rinv->expression.get()))
                 if (rma->expression && rma->identifier && rma->identifier->value)
-                    viewWhy = missingViewCause(exprClass(rma->expression), *rma->identifier->value);
+                    viewWhy = missingStdTypeCause(exprClass(rma->expression), *rma->identifier->value);
         const std::string unpinned = unpinnedCtorReceiver(receiver);
         if (isGlobalCall(receiver.get()) && _globalAllocator.empty() && _monotonicClock.empty() && _wallClock.empty()
             && _bootClock.empty())

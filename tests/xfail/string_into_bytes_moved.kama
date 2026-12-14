@@ -1,0 +1,9 @@
+// `intoBytes` consumes its string (KR-273): the call says `give`, and the string is moved by it, so a use after it is
+// the use-after-move error a `give fn` gives.
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    string a = "ab";
+    string s = a + "cd";
+    DynamicArray<uint8> b = give s.intoBytes();
+    return cast<uint8>(s.length() + b.length());
+}

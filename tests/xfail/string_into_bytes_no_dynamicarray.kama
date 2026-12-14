@@ -1,0 +1,9 @@
+// `string.intoBytes()` exists only when the program has `std::collections::DynamicArray`: the array it returns is a
+// stdlib type, as `bytes()`'s view is (string_bytes_no_constview). The message names `string` and the import, and it
+// is the only error — the `give` before the call is not blamed for a method the program cannot have.
+fn uint8 main() {
+    string a = "ab";
+    string s = a + "c";
+    _ = give s.intoBytes();
+    return 0;
+}

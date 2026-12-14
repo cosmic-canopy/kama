@@ -1,0 +1,8 @@
+// `intoBytes` consumes its string (KR-273), and the move is written where it happens: `give s.intoBytes()`.
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    string a = "ab";
+    string s = a + "cd";
+    DynamicArray<uint8> b = s.intoBytes();
+    return cast<uint8>(b.length());
+}

@@ -1,0 +1,31 @@
+// `give s.intoBytes()` — a string's bytes, moved into a `DynamicArray<uint8>` (KR-273; Rust's `String::into_bytes`), the
+// reverse of `utf8::adopt`. A heap string's block becomes the array's buffer, at the same address, and the NUL after its
+// bytes becomes spare capacity. A literal has no block, so it is copied. A parser edits the bytes in place and adopts
+// them back, with no copy either way.
+import { std::collections::DynamicArray, std::encoding::utf8::adopt, std::encoding::utf8::Utf8BytesError };
+
+unsafe fn uint8 run() {
+    string a = "ab";
+    string s = a + "cd";                                       // a heap string
+    UnsafeConstPtr<uint8> at = cast<UnsafeConstPtr<uint8>>(s.cstr());
+    DynamicArray<uint8> b = give s.intoBytes();
+    if (b.length() != 4 || b[0] != 97ui8 || b[3] != 100ui8) { return 1; }
+    if (b.view().dataPtr() != at) { return 2; }                // the same block, not a copy
+    if (b.capacity() != 5) { return 3; }                       // its NUL is spare capacity now
+
+    b[0] = 65ui8;                                              // edit as bytes...
+    Result<string, Utf8BytesError> r = adopt(bytes: give b);   // ...and back, the block still the same
+    string t = match (give r) { case Ok(value: x): { := give x; } case Err(error: e): { return 4; } };
+    if (t != "Abcd" || cast<UnsafeConstPtr<uint8>>(t.cstr()) != at) { return 5; }
+
+    string lit = "xyz";                                        // a literal: copied into a block of its own
+    DynamicArray<uint8> lb = give lit.intoBytes();
+    if (lb.length() != 3 || lb[2] != 122ui8) { return 6; }
+    string none = "";
+    DynamicArray<uint8> eb = give none.intoBytes();
+    if (eb.length() != 0) { return 7; }
+    DynamicArray<uint8> fresh = (a + "!").intoBytes();         // a fresh string is the call's own: no `give`
+    if (fresh.length() != 3 || fresh[2] != 33ui8) { return 8; }
+    return 42;
+}
+fn uint8 main() { return run(); }

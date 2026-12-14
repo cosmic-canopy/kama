@@ -1,0 +1,9 @@
+// `give` before a call to a method that does not exist draws ONE error: the missing method. Through 0.9.1160 it drew a
+// second, that `give` applies only to a named value, which blamed the marker when the author meant a `give fn`. Both
+// sat at the same column, so DIAGNOSTIC_LINES (one entry per position) could not tell one from two: the `.msg` counts.
+fn uint8 main() {
+    string a = "ab";
+    string s = a + "c";
+    _ = give s.nosuch();
+    return 0;
+}

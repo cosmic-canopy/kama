@@ -839,6 +839,7 @@ give_copyable_local	give_copyable_local.kama:9:14
 give_inline_ctor_arg	give_inline_ctor_arg.kama:7:22
 give_positional_call	give_positional_call.kama:6:18
 give_ptr_local_reuse	give_ptr_local_reuse.kama:13:34 give_ptr_local_reuse.kama:16:11
+give_unknown_method	give_unknown_method.kama:7:13
 global_allocator_ctor	global_allocator_ctor.kama:3:0
 global_allocator_field_init	global_allocator_field_init.kama:3:0
 global_allocator_generic	global_allocator_generic.kama:2:0
@@ -1877,6 +1878,9 @@ static_virtual	static_virtual.kama:5:4
 string_bytes_no_constview	string_bytes_no_constview.kama:6:14
 string_bytes_no_constview_borrow	string_bytes_no_constview_borrow.kama:5:4 string_bytes_no_constview_borrow.kama:5:47
 string_bytes_no_constview_chained	string_bytes_no_constview_chained.kama:5:23
+string_into_bytes_moved	string_into_bytes_moved.kama:8:23
+string_into_bytes_no_dynamicarray	string_into_bytes_no_dynamicarray.kama:7:13
+string_into_bytes_unmarked	string_into_bytes_unmarked.kama:6:28
 string_plus_number	string_plus_number.kama:6:17
 struct_cycle_mutual	struct_cycle_mutual.kama:1:0
 tag_hole_not_contract	tag_hole_not_contract.kama:8:20

@@ -3342,6 +3342,7 @@ private:
     void emitWeakTryUpgrade(const CollectionInfo& info);           // the tryUpgrade wrapper (builds the Optional)
     void emitStringFind(const CollectionInfo& info);
     void emitStringBytes(const CollectionInfo& info);              // string.bytes() -> ConstView<uint8>
+    void emitStringIntoBytes(const CollectionInfo& info);          // give string.intoBytes() -> DynamicArray<uint8> (KR-273)
     void emitFixedView(const CollectionInfo& info);                // InlineArray<T,N>.view() -> View<T>               // `.find()` wrapper: kama_string__find_raw -> Optional<usize>
     void emitSharedToWeakDowngrade(const CollectionInfo& info);    // a library `Rc<Shape>`'s downgrade() (Shared IFACE -> Weak partner)
     void registerBindable(SharedIdentifier elem);                  // BindableFunctionPtr<Sig>
@@ -3437,14 +3438,14 @@ private:
     // (zero type args), like an all-defaulted `BitSet<A = GlobalAllocator>` written just `BitSet`.
     // Its defaults then fill in at genericTypeMangle / registerGenericTypeInst (empty args).
     bool allTypeParamsDefaulted(const std::string& tmpl) const;
-    void registerIntrinsicViews();                  // late pass: InlineArray<T,N> gains view() + the Viewable grant; string gains bytes()
+    void registerIntrinsicViews();                  // late pass: InlineArray<T,N> gains view() + the Viewable grant; string gains bytes(), intoBytes()
     SharedIdentifier viewQualifiedNode(const std::string& tmplKey);   // "a__b__View" -> `a::b::View` node
     SharedIdentifier findMethodReturn(ClassInfo& ci, const std::string& member);   // one method's return type
     const std::string& viewTemplateKey();       // the stdlib `type view View<T>` template key (cached)
     const std::string& constViewTemplateKey();  // ...and its read-only twin, `ConstView<T>`
-    // Why an intrinsic's view accessor is missing, when it is: "" unless `method` on `cls` is one that
-    // registerIntrinsicViews would have added, had the program a `std::collections` view type.
-    std::string missingViewCause(const std::string& cls, const std::string& method);
+    // Why an intrinsic's stdlib-typed accessor is missing, when it is: "" unless `method` on `cls` is one that
+    // registerIntrinsicViews would have added, had the program the `std::collections` type it returns.
+    std::string missingStdTypeCause(const std::string& cls, const std::string& method);
     bool contractInstOf(const std::string& key, GenericTypeInst& out) const;   // `kama__Comparable_string` -> Comparable<string>
     std::map<std::string, GenericTypeInst> _contractInstSpelling;   // a conformance's instance, as resolveInterfaceNames minted it
     const std::string& viewTemplateKeyFor(const std::string& tail);   // identified by bare tail + `type view` shape
