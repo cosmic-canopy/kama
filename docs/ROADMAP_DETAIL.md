@@ -1290,7 +1290,8 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
         the stdlib's `Shared<T>` and the compiler's box over a contract alike: the object is re-owned before the panic.
      11. Fix 2's wrapper made a call that returns a place and fills an `out` argument an rvalue, and the C did not compile:
         it stays a place (`onpanic_frame_gaps`).
-     Not a region defect, filed as KR-524: `borrow arr[0].lock().value()` over an `InlineArray<Locked<T>>`.
+     Not a region defect, filed and since fixed (`0.9.1154`): `borrow arr[0].lock().value()` over an
+     `InlineArray<Locked<T>>`.
    - Found by the sweeps while building fix 5, each fixed:
      - **A complete `this` is dropped through its destructor.** A constructor's field entries became one entry for `this`
        whole once every field holds a value, dropped through `~T`: SPEC's rule for a constructor's abandoning `return`
@@ -1960,25 +1961,6 @@ bare `DynamicArray.empty()` has no type arguments to build with. A literal is ty
 the destination is a type parameter another argument has already bound. Rust infers `mem::replace(&mut v,
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
-
-<a id="s2-borrow-element-receiver"></a>
-
-### A `borrow` through a method of a fixed array's element takes the element by value (KR-524)
-
-Found 2026-12-12 by KR-502's second review, outside any region. Measured on `0.9.1142` and `0.9.1149`:
-
-```kama
-InlineArray<Locked<Counter>>#(2) arr = [Locked.make(value: Counter.zero()), Locked.make(value: Counter.zero())];
-borrow arr[0].lock().value() as c { c.n = 5; }
-// C: `Locked__lock(&(InlineArray__get(…)))` — clang: "cannot take the address of an rvalue of type Locked<Counter>"
-```
-
-The `lock()` call's receiver is the element read through the array's by-value accessor, `get`, where every other use of
-`arr[0]` reaches the element's place. A `Locked` is a resource, so a by-value read of one is never right: the receiver of
-a method on an element must be the place. Look where the `borrow` lowering builds a mint's receiver from an index
-expression. Two tools disagree, so it is a defect.
-
-**Size:** S.
 
 <a id="s2-slot-default-leak"></a>
 

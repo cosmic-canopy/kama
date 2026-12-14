@@ -1,0 +1,29 @@
+// A `borrow` that mints a view off an element of a fixed array takes the element's PLACE as the mint's receiver, as
+// every other use of `arr[0]` does: a closing mint reached through (`arr[0].lock().value() as c`), two of them made
+// together as a lock group (`arr[0]…, brr[0]…`), a bare guard (`arr[1].lock() as g`), and a plain view
+// (`a[1].viewMut() as v`). Each write lands in the array's own element, read back after its window closes.
+//
+// Through 0.9.1152 each of the three places a `borrow` makes a mint emitted the receiver as a value, which for a
+// fixed array is its by-value accessor (`InlineArray__get(…)`), and took its address: `kama check` passed, and clang
+// refused "cannot take the address of an rvalue". A `DynamicArray`'s element was already a place.
+//
+// Exit 42.
+import { std::concurrent::Locked, std::collections::DynamicArray };
+
+type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
+
+fn uint8 main() {
+    InlineArray<Locked<Counter>>#(2) arr = [Locked.make(value: Counter.zero()), Locked.make(value: Counter.zero())];
+    InlineArray<Locked<Counter>>#(1) brr = [Locked.make(value: Counter.zero())];
+    borrow arr[0].lock().value() as c { c.n = 5; }                                      // one mint, through
+    borrow arr[0].lock().value() as a, brr[0].lock().value() as b { a.n = a.n + 6; b.n = 20; }   // a group: 11, 20
+    borrow arr[1].lock() as g { g.value().n = 4; }                                       // a bare guard
+    InlineArray<DynamicArray<int32>>#(2) xs = [DynamicArray.empty(), DynamicArray.empty()];
+    xs[1].add(item: 3);
+    borrow xs[1].viewMut() as v { v[0] = 7; }                                            // a plain view
+    int32 total = xs[1][0];
+    borrow arr[0].lock().value() as c { total = total + c.n; }
+    borrow arr[1].lock().value() as c { total = total + c.n; }
+    borrow brr[0].lock().value() as c { total = total + c.n; }
+    return cast<uint8>(total);                                                           // 7 + 11 + 4 + 20
+}

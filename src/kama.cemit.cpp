@@ -8968,7 +8968,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 for (const Pre& p : pres) {
                     const std::string t = "kama_lr" + std::to_string(_tempCounter++);
                     bool ph = _hoistOK; _hoistOK = true;
-                    const std::string rc = emitExpression(p.recv);
+                    const std::string rc = emitPlace(p.recv);   // the mint's receiver is a place (KR-524, below)
                     _hoistOK = ph;
                     flushHoisted(depth + 1);
                     indent(depth + 1); *_out << p.cls << "* " << t << " = (" << p.cls << "*)&(" << rc << ");\n";
@@ -9098,7 +9098,10 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             if (!_closingMintTemps.count(cm)) {   // C8: a mint the group pass made is reused
             const std::string tmp = "kama_win" + std::to_string(_tempCounter++);
             bool mh = _hoistOK; _hoistOK = true;
-            const std::string recvC = emitExpression(mrecv);
+            // The mint takes its receiver's address, so the receiver is emitted as a PLACE: an element of a fixed
+            // array is `(*…__at(…))`, as everywhere else it is reached, where `emitExpression` read it through the
+            // by-value `…__get(…)` and clang refused the address of an rvalue (KR-524). A value host was refused above.
+            const std::string recvC = emitPlace(mrecv);
             _hoistOK = mh;
             flushHoisted(depth + 1);
             indent(depth + 1);
@@ -9299,7 +9302,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             if (!preMinted) {
                 indent(depth + 1);
                 *_out << viewCType << " " << kName(alias) << " = " << vmi->cName
-                      << "(&(" << emitExpression(recvExpr) << "));\n";
+                      << "(&(" << emitPlace(recvExpr) << "));\n";   // a place, as a mint's receiver is (KR-524)
             }
             noteScopedBinding(alias);   // the window's scope owns the alias — popScope retires all three entries
             _localTypes[alias] = viewCType;
