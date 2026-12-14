@@ -1,0 +1,190 @@
+// `std::fs::Root` (KR-311): a directory opened once, with every later path resolved beneath it. A path that would
+// leave it is `OutsideRoot`, whether it leaves by `..`, by a leading separator or by a link; a link that stays inside
+// is followed. The files are told apart by their lengths: `inside` is 6 bytes, `outside` 7 and `leaf` 4, so a read
+// that reached the wrong file cannot pass for the right one. Windows wants Developer Mode or a privilege for a
+// symbolic link, and where neither is held the link half is skipped (`PermissionDenied`, as in fs_links). Returns 42.
+import { std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::Metadata, std::fs::stat, std::fs::symlink, std::fs::writeText, std::fs::readText,
+         std::fs::createDirAll, std::fs::removeDirAll, std::fs::exists, std::fs::canonicalPath, std::io::IoError,
+         std::collections::DynamicArray };
+
+// -1 `OutsideRoot`, -2 `NotFound`, -3 `AlreadyExists`, -4 `PermissionDenied`, -9 any other.
+fn int32 errCode(IoError e) {
+    return match (e.kind()) { case OutsideRoot: -1; case NotFound: -2; case AlreadyExists: -3; case PermissionDenied: -4; case _: -9; };
+}
+
+// The length of what a read through the root finds, or the code of what refused it (-8: opened, and the read failed).
+fn int32 readLen(const ref Root r, const ref string path) {
+    return match (r.openFile(path: path, mode: OpenMode::Read)) {
+        case Ok(value: f): match (f.readAll()) { case Ok(value: b): cast<int32>(b.length()); case Err(error: e): -8; };
+        case Err(error: e): errCode(e: e);
+    };
+}
+
+fn int32 writeIn(const ref Root r, const ref string path, OpenMode mode, const ref string text) {
+    return match (r.openFile(path: path, mode: mode)) {
+        case Ok(value: f): match (f.write(bytes: text.bytes())) { case Ok(value: n): 0; case Err(error: e): -8; };
+        case Err(error: e): errCode(e: e);
+    };
+}
+
+// 1 a file, 2 a directory, 3 a symbolic link, 4 anything else, or the code of what refused it.
+fn int32 kindCode(Result<Metadata, IoError> m) {
+    return match (m) {
+        case Ok(value: d): d.isFile() ? 1 : d.isDir() ? 2 : d.isSymlink() ? 3 : 4;
+        case Err(error: e): errCode(e: e);
+    };
+}
+
+// How many entries a directory under the root lists, or the code of what refused it.
+fn int32 countIn(const ref Root r, const ref string path) {
+    return match (r.readDir(path: path)) { case Ok(value: names): cast<int32>(names.length()); case Err(error: e): errCode(e: e); };
+}
+
+fn bool lists(const ref Root r, const ref string path, const ref string name) {
+    DynamicArray<string> names = match (r.readDir(path: path)) { case Ok(value: n): give n; case Err(error: e): { return false; } };
+    foreach (ref string n in names) { if (n == name) { return true; } }
+    return false;
+}
+
+fn string textOf(const ref string path) {
+    return match (readText(path: path)) { case Ok(value: t): give t; case Err(error: e): "<unreadable>"; };
+}
+
+fn int32 linkCode(const ref string original, const ref string link) {
+    return match (symlink(original: original, link: link)) { case Ok(value: u): 0; case Err(error: e): errCode(e: e); };
+}
+
+fn int32 plain(const ref string dir) {
+    match (Root.open(path: dir + "/nope")) { case Ok(value: r): { return 1; } case Err(error: e): { if (errCode(e: e) != -2) { return 1; } } };
+    match (Root.open(path: dir + "/outside.txt")) { case Ok(value: r): { return 2; } case Err(error: e): { } };
+    Root root = match (Root.open(path: dir + "/root")) { case Ok(value: r): give r; case Err(error: e): { return 3; } };
+
+    if (readLen(r: root, path: "a/file.txt") != 6) { return 4; }
+    // Leaving by `..`, by a leading separator, and by more `..` than the path has gone down.
+    if (readLen(r: root, path: "../outside.txt") != -1) { return 5; }
+    if (readLen(r: root, path: "a/../../outside.txt") != -1) { return 6; }
+    if (readLen(r: root, path: "/etc/hostname") != -1) { return 7; }
+    // `..` that stays inside is a path like any other.
+    if (readLen(r: root, path: "a/../a/file.txt") != 6) { return 8; }
+    if (readLen(r: root, path: "./a//file.txt") != 6) { return 9; }
+    if (readLen(r: root, path: "") != -2) { return 10; }
+    if (readLen(r: root, path: "a/nope") != -2) { return 11; }
+    int32 through = readLen(r: root, path: "a/file.txt/x");
+    if (through >= 0 || through == -1) { return 12; }
+    if (readLen(r: root, path: "a") >= 0) { return 13; }
+
+    // Writing lands inside, and only inside.
+    if (writeIn(r: root, path: "a/new.txt", mode: OpenMode::Write, text: "fresh") != 0) { return 14; }
+    if (textOf(path: dir + "/root/a/new.txt") != "fresh") { return 15; }
+    if (writeIn(r: root, path: "a/new.txt", mode: OpenMode::CreateNew, text: "x") != -3) { return 16; }
+    if (writeIn(r: root, path: "a/new.txt", mode: OpenMode::Append, text: "er") != 0) { return 17; }
+    if (textOf(path: dir + "/root/a/new.txt") != "fresher") { return 18; }
+    if (writeIn(r: root, path: "../escaped.txt", mode: OpenMode::Write, text: "x") != -1) { return 19; }
+    if (exists(path: dir + "/escaped.txt")) { return 20; }
+
+    if (kindCode(m: root.stat(path: "a/file.txt")) != 1) { return 21; }
+    if (kindCode(m: root.stat(path: "a")) != 2 || kindCode(m: root.stat(path: ".")) != 2) { return 22; }
+    if (kindCode(m: root.stat(path: "a/")) != 2 || kindCode(m: root.stat(path: "a/..")) != 2) { return 23; }
+    if (kindCode(m: root.stat(path: "..")) != -1 || kindCode(m: root.symlinkStat(path: "../outside.txt")) != -1) { return 24; }
+    if (kindCode(m: root.stat(path: "a/nope")) != -2) { return 25; }
+    usize size = match (root.stat(path: "a/file.txt")) { case Ok(value: m): m.size; case Err(error: e): 0; };
+    if (size != 6) { return 26; }
+
+    if (countIn(r: root, path: "a") != 2) { return 27; }
+    if (!lists(r: root, path: ".", name: "a") || !lists(r: root, path: ".", name: "d1")) { return 28; }
+    if (lists(r: root, path: ".", name: ".") || lists(r: root, path: ".", name: "..")) { return 29; }
+    if (countIn(r: root, path: "..") != -1) { return 30; }
+    int32 notDir = countIn(r: root, path: "a/file.txt");
+    if (notDir >= 0 || notDir == -1) { return 31; }
+
+    // A root opened under a root is a root: what was inside the first may be outside the second.
+    Root sub = match (root.openRoot(path: "a")) { case Ok(value: r): give r; case Err(error: e): { return 32; } };
+    if (readLen(r: sub, path: "file.txt") != 6) { return 33; }
+    if (readLen(r: sub, path: "../d1/d2/leaf.txt") != -1) { return 34; }
+    if (readLen(r: root, path: "d1/d2/leaf.txt") != 4) { return 35; }
+    match (root.openRoot(path: "..")) { case Ok(value: r): { return 36; } case Err(error: e): { if (errCode(e: e) != -1) { return 36; } } };
+    match (root.openRoot(path: "a/file.txt")) { case Ok(value: r): { return 37; } case Err(error: e): { if (errCode(e: e) == -1) { return 37; } } };
+
+    // The facts through the root are the facts by path: one file, read two ways.
+    bool same = match (root.stat(path: "a/file.txt")) {
+        case Ok(value: x): match (stat(path: dir + "/root/a/file.txt")) {
+            case Ok(value: y): x.id == y.id && x.size == y.size && x.modified == y.modified && x.changed == y.changed
+                               && x.permissions == y.permissions;
+            case Err(error: e): false;
+        };
+        case Err(error: e): false;
+    };
+    if (!same) { return 38; }
+    return 0;
+}
+
+fn int32 links(const ref string dir) {
+    Root root = match (Root.open(path: dir + "/root")) { case Ok(value: r): give r; case Err(error: e): { return 40; } };
+    int32 made = linkCode(original: "a", link: dir + "/root/link_in");
+    if (made == -4) { return 0; }                 // Windows, without the privilege
+    if (made != 0) { return 41; }
+
+    // A link that stays inside is followed, wherever in the path it sits.
+    if (readLen(r: root, path: "link_in/file.txt") != 6) { return 42; }
+    if (kindCode(m: root.stat(path: "link_in")) != 2 || kindCode(m: root.symlinkStat(path: "link_in")) != 3) { return 43; }
+    if (countIn(r: root, path: "link_in") != 2) { return 44; }
+    if (linkCode(original: "a/file.txt", link: dir + "/root/link_file") != 0) { return 45; }
+    if (readLen(r: root, path: "link_file") != 6 || kindCode(m: root.stat(path: "link_file")) != 1) { return 46; }
+    if (linkCode(original: "link_in", link: dir + "/root/link_twice") != 0) { return 47; }
+    if (readLen(r: root, path: "link_twice/file.txt") != 6) { return 48; }
+    // One that climbs and stays inside.
+    if (linkCode(original: "../d1", link: dir + "/root/a/link_up") != 0) { return 49; }
+    if (readLen(r: root, path: "a/link_up/d2/leaf.txt") != 4) { return 50; }
+
+    // A link out, in a directory's place and in the file's.
+    if (linkCode(original: "..", link: dir + "/root/link_out") != 0) { return 51; }
+    if (readLen(r: root, path: "link_out/outside.txt") != -1) { return 52; }
+    if (kindCode(m: root.stat(path: "link_out")) != -1 || kindCode(m: root.symlinkStat(path: "link_out")) != 3) { return 53; }
+    if (countIn(r: root, path: "link_out") != -1) { return 54; }
+    if (writeIn(r: root, path: "link_out/escaped.txt", mode: OpenMode::Write, text: "x") != -1) { return 55; }
+    if (exists(path: dir + "/escaped.txt")) { return 56; }
+    if (linkCode(original: "../outside.txt", link: dir + "/root/link_file_out") != 0) { return 57; }
+    if (readLen(r: root, path: "link_file_out") != -1) { return 58; }
+    if (kindCode(m: root.stat(path: "link_file_out")) != -1 || kindCode(m: root.symlinkStat(path: "link_file_out")) != 3) { return 59; }
+    // Out and back in again is out: the path left the root on the way.
+    if (linkCode(original: "../root/a", link: dir + "/root/link_dip") != 0) { return 60; }
+    if (readLen(r: root, path: "link_dip/file.txt") != -1) { return 61; }
+    // An absolute target is out, even one that names a file inside.
+    string here = match (canonicalPath(path: dir)) { case Ok(value: p): give p; case Err(error: e): { return 62; } };
+    if (linkCode(original: here + "/root/a/file.txt", link: dir + "/root/link_abs") != 0) { return 63; }
+    if (readLen(r: root, path: "link_abs") != -1) { return 64; }
+
+    // A dangling link is written through, as a plain open writes through one, and is something to a create-new.
+    if (linkCode(original: "a/made.txt", link: dir + "/root/dangling") != 0) { return 65; }
+    if (writeIn(r: root, path: "dangling", mode: OpenMode::Write, text: "through") != 0) { return 66; }
+    if (textOf(path: dir + "/root/a/made.txt") != "through") { return 67; }
+    if (linkCode(original: "nowhere", link: dir + "/root/dangling2") != 0) { return 68; }
+    if (writeIn(r: root, path: "dangling2", mode: OpenMode::CreateNew, text: "x") != -3) { return 69; }
+    if (exists(path: dir + "/root/nowhere")) { return 70; }
+    // A link to itself ends, and not as an escape.
+    if (linkCode(original: "loop", link: dir + "/root/loop") != 0) { return 71; }
+    int32 looped = readLen(r: root, path: "loop");
+    if (looped >= 0 || looped == -1) { return 72; }
+
+    // A root opened through a link is the directory the link names.
+    Root sub = match (root.openRoot(path: "link_in")) { case Ok(value: r): give r; case Err(error: e): { return 73; } };
+    if (readLen(r: sub, path: "file.txt") != 6) { return 74; }
+    match (root.openRoot(path: "link_out")) { case Ok(value: r): { return 75; } case Err(error: e): { if (errCode(e: e) != -1) { return 75; } } };
+    return 0;
+}
+
+fn uint8 main() {
+    string dir = "fs_root.tmp";
+    if (exists(path: dir)) { match (removeDirAll(path: dir)) { case Ok(value: u): { } case Err(error: e): { return 100; } }; }
+    match (createDirAll(path: dir + "/root/a")) { case Ok(value: u): { } case Err(error: e): { return 101; } };
+    match (createDirAll(path: dir + "/root/d1/d2")) { case Ok(value: u): { } case Err(error: e): { return 102; } };
+    match (writeText(path: dir + "/root/a/file.txt", text: "inside")) { case Ok(value: n): { } case Err(error: e): { return 103; } };
+    match (writeText(path: dir + "/outside.txt", text: "outside")) { case Ok(value: n): { } case Err(error: e): { return 104; } };
+    match (writeText(path: dir + "/root/d1/d2/leaf.txt", text: "leaf")) { case Ok(value: n): { } case Err(error: e): { return 105; } };
+    int32 a = plain(dir: dir);
+    if (a != 0) { return cast<uint8>(a); }
+    int32 b = links(dir: dir);
+    if (b != 0) { return cast<uint8>(b); }
+    match (removeDirAll(path: dir)) { case Ok(value: u): { } case Err(error: e): { return 106; } };
+    return 42;
+}

@@ -54,6 +54,9 @@ export { IoError, IoErrorKind, lastError, Unfinished };
 // `Unsupported` is a call this platform does not have: a wasm build's file lock, the Xbox's file permissions. The OS
 // says so with ENOSYS, ENOTSUP or EOPNOTSUPP (Win32's ERROR_CALL_NOT_IMPLEMENTED, Winsock's WSAEOPNOTSUPP), as Rust's
 // `Unsupported` reads them; a program falls back on it where `Other` would leave it guessing.
+// `OutsideRoot` is a path given to a `std::fs::Root` that would leave the root's directory: by `..`, by a leading
+// separator, or by a link that points out of it (KR-311). kama raises it, so it carries no OS code: Linux answers
+// EXDEV for it, which is also a rename across filesystems, and the other systems have no code of their own.
 @nonExhaustive
 type enum IoErrorKind implements Sendable {
     NotFound,
@@ -77,6 +80,7 @@ type enum IoErrorKind implements Sendable {
     InvalidData,
     LimitExceeded,
     Unsupported,
+    OutsideRoot,
     Other;
 
     public const fn string message() {
@@ -102,6 +106,7 @@ type enum IoErrorKind implements Sendable {
             case InvalidData:       "invalid data";
             case LimitExceeded:     "limit exceeded";
             case Unsupported:       "unsupported";
+            case OutsideRoot:       "path leaves the root";
             case Other:             "i/o error";
         };
     }

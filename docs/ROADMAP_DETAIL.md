@@ -742,9 +742,9 @@ and Linux's WireGuard `drivers/net/wireguard/timers.h`.
 
 <a id="s1-fs-root"></a>
 
-#### Opening a file under a root without a race (KR-311)
+#### The rest of `std::fs::Root` (KR-311)
 
-Filed 2026-11-04. A server of static files takes a path from a stranger and opens it under a root. `File.open` takes a path
+Filed 2026-11-04 as *opening a file under a root without a race*. A server of static files takes a path from a stranger and opens it under a root. `File.open` takes a path
 and follows links, and `canonicalPath` and `symlinkStat` answer about a path, so the check and the open are two walks, and a
 link swapped between them leaves the root. Measured on `0.9.842` with the swap made between the two calls: the check says the
 page is under the root, and a read of that same name returns the file outside it. `File.metadata().id` can show afterwards
@@ -873,11 +873,44 @@ links on Windows, which needs Developer Mode for a symlink):
   - a directory moved out of the root while the walk holds it;
   - the root's own path, which is trusted and followed when the root is opened.
 
-**Build, in steps, each a VERSION:**
-1. `kama_os.h`'s arms, and `Root` with `open`, `openFile`, `openFileWith`, `openRoot`, `stat`, `symlinkStat` and
-   `readDir`; `OutsideRoot`; the fixtures; SPEC's section, with D10's list.
-2. The rest of D1.
-3. D8: `removeDirAll`, `TempDir` and `extractInto`.
+**Step 1 shipped in `0.9.1163`:** every OS's arm in `kama_os.h`, `Root` with `open`, `openFile`, `openRoot`, `stat`,
+`symlinkStat` and `readDir`, `OutsideRoot`, and SPEC's *A directory as a root* with D10's list. What it settled that
+the steps after it build on:
+
+- **One seam per OS.** `kama__root_do(root, path, what, …)` on POSIX and `kama__root_resolve(root, path, what, …)` on
+  Windows resolve a path beneath a root and do one last operation there (`what`: a file by `OpenMode`, a directory,
+  a stat). A step-2 call is a new `what`, or for the calls that name an entry (`remove`, `rename`, `symlink`,
+  `createDir`) the same resolution stopped at the entry's parent.
+- **`..` in the walk is Go's, where D3 named cap-std's.** The component before a `..` was opened as a real directory,
+  so the pair is taken out of the path and the walk starts again from the root; cap-std keeps every directory it
+  passed open and steps back. Both never open `..`. A stack of held descriptors needs a heap or a depth limit, and
+  the walk allocates nothing. The cost is Go's bound: a path past 255 steps that also restarts more than 8 times
+  answers `ENAMETOOLONG`.
+- **D7's device names are the OS's answer.** A component is asked of `RtlIsDosDeviceName_U`, as Go does: `NUL` and
+  `COM1` are outside in any directory, and `CON.txt` is a file on the Windows that says so (11) and a device where it
+  still is one. D7 said "with or without an extension".
+- **`openFileWith` moved to step 2.** On Windows a file born with its access list needs the descriptor handed to the
+  create, which is what `createDirWith` needs too; the two land together.
+- **Proved:** `tests/fs_root` (every case of D9, the facts through a root against the facts by path) and
+  `tests/fs_root_race` (a directory swapped for a link out while another isolate reads through the root).
+  - *Windows 11 (the Windows box):* both fixtures on the UCRT and the MSVC ABI; `tools/check-fs-root-junction.sh`
+    (a junction met by the one open and by the walk, device names, streams, drive paths, `root.stat` against
+    `stat`); the headers under the console's Games partition (`check-win32-games`).
+  - *Linux 6.18 (WSL2):* both fixtures by `openat2`, and by the walk with a seccomp filter answering `ENOSYS`,
+    `EPERM` and `EAGAIN` for the call (an `EIO` answer fails the fixture, so `openat2` is the path taken);
+    ASan/UBSan; the race under TSan.
+  - *Android (API 34 emulator, x86_64):* both fixtures, the walk on bionic; arm64 builds.
+  - *wasm (emscripten 7.0.4 under node):* both fixtures.
+- **Owed:** macOS and iOS, which are CI's or the Mac's. A Windows symbolic link, which this box cannot make: the
+  splice of a relative link's target on Windows has run nowhere yet, and CI's runner is the first place it does.
+  Whether `OBJ_DONT_REPARSE` stops at a cloud-file placeholder is unmeasured (kama answers `Unsupported` for a
+  reparse point it does not know, if the kernel reports one).
+
+**Still to build, each a VERSION:**
+2. The write half of D1: `openFileWith`, `exists`, `createDir`, `createDirWith`, `createDirAll`, `remove`,
+   `removeDir`, `removeDirAll`, `rename`, `symlink`, `hardLink`, `setPermissions`, `readFile`, `writeFile`,
+   `readText`, `writeText`.
+3. D8: `removeDirAll`, `TempDir` and `extractInto` moved onto a `Root`.
 
 <a id="s1-recovery-unwinds"></a>
 

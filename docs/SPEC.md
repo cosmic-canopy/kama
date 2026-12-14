@@ -2909,7 +2909,9 @@ compressed stream that is corrupt or fails its checksum, an archive header that 
 caller's own argument. `LimitExceeded` is a bound the caller set being reached, such as a decoder's limit on its output.
 `Unsupported` is Rust's name for a call this platform does not have, such as a file lock on wasm or a file's <!-- test: fs_file_lock -->
 permissions on the Xbox: ENOSYS, ENOTSUP or EOPNOTSUPP (Win32's `ERROR_CALL_NOT_IMPLEMENTED`, Winsock's `WSAEOPNOTSUPP`),
-which `Other` would leave a program unable to tell from a failure it cannot name.
+which `Other` would leave a program unable to tell from a failure it cannot name. `OutsideRoot` is a path given to a
+`std::fs::Root` that would leave the root's directory (*A directory as a root*, below). kama raises it, so it carries
+no OS code: Linux's own answer is EXDEV, which is also a rename across file systems. <!-- test: fs_root -->
 
 **A write to a peer that has gone is an error, not the end of the program.** Writing to a socket whose peer <!-- test: net_write_closed_peer -->
 closed, or to the stdin of a child that exited, returns an error of kind `BrokenPipe` (or `ConnectionReset` or `NotConnected`, as the <!-- test: proc_write_exited_child -->
@@ -2970,6 +2972,37 @@ access list, as in every language; the wasm target's virtual filesystem applies 
 (the CVE-2022-21658 shape) — and says in its doc comment what it still cannot promise (atomicity against
 a racing writer, which needs `openat`). `exists` returns a `bool`, and is a snapshot: to *use* a file, open
 it and handle the error.
+
+**A directory as a root (`Root`).** A name that comes from outside the program, such as an archive entry, a request
+path or an upload's name, is opened inside one directory and nowhere else by opening the directory first:
+`Root.open(path:)`, then `root.openFile(path:, mode:)`, `root.stat(path:)`, `root.symlinkStat(path:)`,
+`root.readDir(path:)` and `root.openRoot(path:)`, each the plain call of the same name with its path resolved beneath
+the root. Joining the name to the directory and checking the result first is a check and then a use, and a link put
+into the path between the two is followed; a `Root` asks the operating system the whole question at once. The rule is
+Linux's `RESOLVE_BENEATH`, which Go's `os.Root` and Rust's `cap-std` hold too: a path may use `..` and may pass through
+a symbolic link while every step of it stays beneath the root, and one that would leave answers
+`Err(OutsideRoot)`. That is `..` above the root, a leading separator, and a link that points out of the root: one whose
+target is an absolute path, even a path to a file inside, and one that leaves and comes back in. A link that stays
+inside is followed wherever it sits in the path, forty of them at most in one resolution; a write through a dangling
+link makes its target, and `CreateNew` finds the link there. `openRoot` hands back a root of its own, so what was
+beneath the first root may be outside the second. `"."` names the root itself, and an empty path is `NotFound`. <!-- test: fs_root -->
+
+Each system keeps the rule with what its kernel offers. Linux asks for it in one call, `openat2`, where the kernel has
+it (5.6); everywhere else, and on Android always, each directory in the path is opened in turn without following
+links, a link is read and put into the path in its place, and `..` is taken out together with the directory before it.
+Windows opens the whole name beneath the root's handle with the kernel told to stop at a link, and walks the name only
+when it does. Paths keep each system's own meaning: on Windows a name is cleaned as every Windows call cleans one, so
+`a\..\b` is `b` whatever `a` is and `/` is a separator, where on the others `..` is the parent of the directory
+actually reached. On Windows a junction always points out, since it holds a full path, and a name with a `:` (a drive,
+an alternate stream) or a DOS device name (`NUL`, `COM1`) answers `OutsideRoot` too. Another kind of reparse point
+that redirects a name answers `Unsupported`.
+
+What a `Root` does not promise: a hard link inside the tree to a file outside it is that file, since nothing in a path
+tells the two apart; a mount point beneath the root is crossed; opening a device or a FIFO beneath the root does what
+opening one does; if the root's own directory is moved, its paths move with it; and `Root.open`'s own path is trusted,
+links and all. On wasm the file system is a model inside the program with no second process to race it, so the rule
+holds by the same walk and promises nothing about a host directory mapped into it, which is what Go documents for
+`js/wasm`.
 
 **A temporary directory (`TempDir`).** `TempDir.make(prefix:)` makes a fresh directory under `temporaryDirectory()`
 (*Where a process works*, below), named the prefix and 16 random hex digits, which only its owner can enter: `mkdtemp`'s

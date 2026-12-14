@@ -1217,6 +1217,336 @@ static inline kama_string kama_dirnext(void* dirp) {
     return r;
 }
 
+// ---- a directory as a root (std::fs::Root, KR-311) ---------------------------------------------------------
+// A path resolved beneath a directory HANDLE, so that no name in it can lead outside: Linux's `RESOLVE_BENEATH`
+// rule, held here by the kernel's own refusal to cross a link. The name is cleaned the way Win32 cleans every
+// path (so `a\..\b` is `b`, as it is to CreateFileW), then opened by ONE NtCreateFile relative to the root with
+// `OBJ_DONT_REPARSE`: the kernel fails the whole open at the first symbolic link or junction
+// (STATUS_REPARSE_POINT_ENCOUNTERED) instead of following it. Only then is the name walked a component at a
+// time to find the link; a relative symbolic link is read, spliced into the name in its place, and the open
+// tried again, and a junction or an absolute target is the escape it names. This is Go's `os.Root`, with the
+// walk kept for the case that needs it: 20 µs for the one open against 94 µs walking four levels (measured,
+// Windows 11). `OBJ_DONT_REPARSE` is Windows 10 1607's.
+//
+// ntdll is mapped into every process, so its entry points are looked up by name and no import library is needed;
+// the declarations are kama's own so that none can collide with a program's <winternl.h>.
+typedef LONG kama__ntstatus;
+typedef struct kama__iosb { union { kama__ntstatus kama_status; PVOID kama_ptr; } kama_u; ULONG_PTR kama_info; } kama__iosb;
+typedef struct kama__ustr { USHORT kama_len; USHORT kama_max; PWSTR kama_buf; } kama__ustr;
+typedef struct kama__objattr {
+    ULONG kama_len; HANDLE kama_root; kama__ustr* kama_name; ULONG kama_attrs; PVOID kama_sd; PVOID kama_qos;
+} kama__objattr;
+typedef kama__ntstatus (NTAPI *kama__NtCreateFile)(PHANDLE, ACCESS_MASK, kama__objattr*, kama__iosb*, PLARGE_INTEGER,
+                                                   ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
+typedef ULONG (NTAPI *kama__RtlNtStatusToDosError)(kama__ntstatus);
+typedef ULONG (NTAPI *kama__RtlIsDosDeviceName_U)(PCWSTR);
+#define KAMA__STATUS_REPARSE_ENCOUNTERED ((kama__ntstatus)0xC000050BL)
+#define KAMA__STATUS_IS_A_DIRECTORY      ((kama__ntstatus)0xC00000BAL)
+#define KAMA__FSCTL_GET_REPARSE_POINT    0x000900A8UL
+#define KAMA__ROOT_ESCAPE (-2)          /* the path leaves the root: std::io::IoErrorKind::OutsideRoot */
+#define KAMA__ROOT_LINKS 40             /* links followed in one resolution, Linux's own limit */
+#define KAMA__ROOT_PREFIX 6             /* `\\?\?\`, the stand-in root a name is cleaned under */
+
+// 0 NtCreateFile, 1 RtlNtStatusToDosError, 2 RtlIsDosDeviceName_U. NULL with ENOSYS where ntdll has none.
+static inline void* kama__ntdll(int which) {
+    static void* fns[3];
+    static const char* const names[3] = { "NtCreateFile", "RtlNtStatusToDosError", "RtlIsDosDeviceName_U" };
+    void* f = __atomic_load_n(&fns[which], __ATOMIC_ACQUIRE);
+    if (!f) {
+        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+        f = nt ? (void*)GetProcAddress(nt, names[which]) : NULL;
+        if (!f) { kama__os_fail(ERROR_PROC_NOT_FOUND, ENOSYS); return NULL; }
+        __atomic_store_n(&fns[which], f, __ATOMIC_RELEASE);
+    }
+    return f;
+}
+static inline void kama__nt_fail(kama__ntstatus st) {
+    const kama__RtlNtStatusToDosError f = (kama__RtlNtStatusToDosError)kama__ntdll(1);
+    if (!f) return;                                    // ENOSYS, set by the lookup
+    const DWORD e = f(st);
+    kama__os_fail(e, kama__win_path_errno(e));
+}
+
+// Clean `in` — `\\?\?\` and then a relative name — as Win32 cleans a path, and leave the name alone in `out`
+// (`*n` units, a trailing separator kept: it asks for a directory). GetFullPathNameW does the cleaning, so every
+// rule is the OS's own: `/` is a separator, `.` and `..` fold, a trailing dot or space is dropped. `..` cannot
+// climb past a root, so a name that climbed out of the stand-in root has eaten its `?` — and no name may hold a
+// `?` of its own to put back. A `:` (a drive, an alternate stream) and a DOS device name (`NUL`, `COM1`; with an
+// extension where this Windows still says so) are not names under this directory at all: both are the escape.
+// `in` and `out->w` must be different buffers (GetFullPathNameW does not say that they may overlap).
+static inline int kama__root_clean(wchar_t* in, kama__wpathbuf* out, size_t* n) {
+    for (const wchar_t* q = in + KAMA__ROOT_PREFIX; *q; q++)
+        if (*q == L'?') { kama__os_fail(ERROR_INVALID_NAME, ENOENT); return -1; }
+    const DWORD got = GetFullPathNameW(in, KAMA__WPATH_CAP, out->w, NULL);
+    if (got == 0) { kama__os_fail(GetLastError(), ENOENT); return -1; }
+    if (got >= KAMA__WPATH_CAP) { kama__os_fail(ERROR_FILENAME_EXCED_RANGE, ENAMETOOLONG); return -1; }
+    wchar_t* w = out->w;
+    if (got < 5 || w[0] != L'\\' || w[1] != L'\\' || w[2] != L'?' || w[3] != L'\\' || w[4] != L'?'
+        || (w[5] != L'\\' && w[5] != L'\0')) return KAMA__ROOT_ESCAPE;
+    size_t len = (size_t)got - 5;
+    const size_t skip = (len && w[5] == L'\\') ? 6 : 5;
+    len = (size_t)got - skip;
+    memmove(w, w + skip, (len + 1) * sizeof(wchar_t));
+    const kama__RtlIsDosDeviceName_U isDevice = (kama__RtlIsDosDeviceName_U)kama__ntdll(2);
+    if (!isDevice) return -1;
+    for (size_t i = 0; i < len; ) {
+        size_t j = i;
+        while (j < len && w[j] != L'\\') { if (w[j] == L':') return KAMA__ROOT_ESCAPE; j++; }
+        const wchar_t keep = w[j]; w[j] = L'\0';
+        const ULONG device = isDevice(w + i);
+        w[j] = keep;
+        if (device) return KAMA__ROOT_ESCAPE;
+        i = j + 1;
+    }
+    if (len > 32767) { kama__os_fail(ERROR_FILENAME_EXCED_RANGE, ENAMETOOLONG); return -1; }   // a UNICODE_STRING counts bytes in 16 bits
+    *n = len;
+    return 0;
+}
+// The UTF-8 `path` a caller gave, cleaned into `out`. An empty path names nothing; a leading separator is a path
+// from some other root. KAMA_NOINLINE, and its scratch its own frame, for the reason kama__wpath_long says.
+KAMA_NOINLINE static int kama__root_name(const char* path, kama__wpathbuf* out, size_t* n) {
+    kama__wpathbuf x;
+    const int got = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, x.w + KAMA__ROOT_PREFIX,
+                                        KAMA__WPATH_CAP - KAMA__ROOT_PREFIX);
+    if (got <= 0) { const DWORD e = GetLastError(); kama__os_fail(e, e == ERROR_INSUFFICIENT_BUFFER ? ENAMETOOLONG : EINVAL); return -1; }
+    if (got == 1) { kama__os_fail(ERROR_FILE_NOT_FOUND, ENOENT); return -1; }
+    if (x.w[KAMA__ROOT_PREFIX] == L'\\' || x.w[KAMA__ROOT_PREFIX] == L'/') return KAMA__ROOT_ESCAPE;
+    memcpy(x.w, L"\\\\?\\?\\", KAMA__ROOT_PREFIX * sizeof(wchar_t));
+    return kama__root_clean(x.w, out, n);
+}
+// The name in `b` with its component [i, j) replaced by the link target found there, cleaned again: a target is
+// read from the directory its link is in, and `..` in it folds as it does in any Win32 path.
+KAMA_NOINLINE static int kama__root_splice(kama__wpathbuf* b, size_t* n, size_t i, size_t j, const wchar_t* target, size_t tn) {
+    kama__wpathbuf x;
+    if (tn == 0) { kama__os_fail(ERROR_FILE_NOT_FOUND, ENOENT); return -1; }
+    if (target[0] == L'\\' || target[0] == L'/') return KAMA__ROOT_ESCAPE;       // rooted on the link's drive
+    if (KAMA__ROOT_PREFIX + i + tn + (*n - j) + 1 > KAMA__WPATH_CAP) { kama__os_fail(ERROR_FILENAME_EXCED_RANGE, ENAMETOOLONG); return -1; }
+    size_t k = KAMA__ROOT_PREFIX;
+    memcpy(x.w, L"\\\\?\\?\\", KAMA__ROOT_PREFIX * sizeof(wchar_t));
+    memcpy(x.w + k, b->w, i * sizeof(wchar_t)); k += i;
+    memcpy(x.w + k, target, tn * sizeof(wchar_t)); k += tn;
+    memcpy(x.w + k, b->w + j, (*n - j) * sizeof(wchar_t)); k += *n - j;
+    x.w[k] = L'\0';
+    return kama__root_clean(x.w, b, n);
+}
+
+// One NtCreateFile for `len` units of `name` beneath `dir`, refusing to cross a link (OBJ_DONT_REPARSE, 0x1000),
+// names compared as Win32 compares them (OBJ_CASE_INSENSITIVE, 0x40), shared as every kama open is (KR-224).
+// An empty name opens `dir` itself again.
+static inline kama__ntstatus kama__root_nt(HANDLE dir, const wchar_t* name, size_t len, ACCESS_MASK access,
+                                           ULONG disposition, ULONG options, HANDLE* out) {
+    const kama__NtCreateFile create = (kama__NtCreateFile)kama__ntdll(0);
+    *out = NULL;
+    if (!create) return (kama__ntstatus)0xC0000002L;   // STATUS_NOT_IMPLEMENTED
+    kama__ustr us; us.kama_len = (USHORT)(len * sizeof(wchar_t)); us.kama_max = us.kama_len; us.kama_buf = (PWSTR)name;
+    kama__objattr oa; oa.kama_len = (ULONG)sizeof oa; oa.kama_root = dir; oa.kama_name = &us; oa.kama_attrs = 0x40UL | 0x1000UL;
+    oa.kama_sd = NULL; oa.kama_qos = NULL;
+    kama__iosb io;
+    return create(out, access | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL,
+                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, disposition,
+                  options | 0x20UL /* FILE_SYNCHRONOUS_IO_NONALERT */, NULL, 0);
+}
+// Where the link open as `lh` points: a relative symbolic link's target, `*tn` units inside `rb` (16 KB, the
+// largest reparse buffer). A junction and an absolute symbolic link name a place by its full path, which is
+// outside every root. Any other reparse point that redirected the name is one kama cannot resolve beneath a
+// root, and says so (ENOTSUP).
+static inline int kama__root_target(HANDLE lh, ULONG* rb, const wchar_t** target, size_t* tn) {
+    DWORD got = 0;
+    if (!DeviceIoControl(lh, KAMA__FSCTL_GET_REPARSE_POINT, NULL, 0, rb, 16384, &got, NULL)) {
+        const DWORD e = GetLastError(); kama__os_fail(e, kama__win_path_errno(e)); return -1;
+    }
+    if (rb[0] == IO_REPARSE_TAG_MOUNT_POINT) return KAMA__ROOT_ESCAPE;
+    if (rb[0] != IO_REPARSE_TAG_SYMLINK || got < 20) { kama__os_fail(ERROR_REPARSE_TAG_MISMATCH, ENOTSUP); return -1; }
+    // REPARSE_DATA_BUFFER's symbolic-link form: tag, length, reserved (8 bytes), then the substitute name's offset
+    // and length, the print name's, the flags, and the names themselves from byte 20.
+    const BYTE* p = (const BYTE*)rb;
+    USHORT off, len; ULONG flags;
+    memcpy(&off, p + 8, 2); memcpy(&len, p + 10, 2); memcpy(&flags, p + 16, 4);
+    if (!(flags & 1UL)) return KAMA__ROOT_ESCAPE;      // SYMLINK_FLAG_RELATIVE unset: a full path
+    if ((off & 1) || 20u + off + len > got) { kama__os_fail(ERROR_INVALID_REPARSE_DATA, EINVAL); return -1; }
+    *target = (const wchar_t*)(p + 20 + off); *tn = (size_t)len / sizeof(wchar_t);
+    return 0;
+}
+static inline int kama__root_is_link(HANDLE h) {     // a symbolic link or a junction, itself
+    FILE_ATTRIBUTE_TAG_INFO ti;
+    return GetFileInformationByHandleEx(h, FileAttributeTagInfo, &ti, sizeof ti)
+        && (ti.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        && (ti.ReparseTag == IO_REPARSE_TAG_SYMLINK || ti.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT);
+}
+
+// Resolve `path` beneath `root` and open what it names. `what` is std::fs::OpenMode's order for a file (0 read,
+// 1 write, 2 append, 3 read and write, 4 a new file), 5 a directory, 6 the facts of what the path names, 7 the
+// facts of a link itself. 0 with the handle in `*out`, -1 with errno set, KAMA__ROOT_ESCAPE where the path
+// leaves the root. `drop` takes access bits away again (a stat retried without READ_CONTROL).
+//
+// A file open matches kama__open's CreateFileW disposition for the same mode. A create-new opens a link itself
+// (FILE_OPEN_REPARSE_POINT), so anything already there, a dangling link included, is EEXIST (KR-177).
+KAMA_NOINLINE static int kama__root_resolve(HANDLE root, const char* path, int what, ACCESS_MASK drop, HANDLE* out) {
+    static const struct { ACCESS_MASK access; ULONG disposition; ULONG options; } ops[8] = {
+        { GENERIC_READ,                 1 /* FILE_OPEN */,         0x40UL /* FILE_NON_DIRECTORY_FILE */ },
+        { GENERIC_WRITE,                5 /* FILE_OVERWRITE_IF */, 0x40UL },
+        { GENERIC_WRITE,                3 /* FILE_OPEN_IF */,      0x40UL },
+        { GENERIC_READ | GENERIC_WRITE, 3,                         0x40UL },
+        { GENERIC_WRITE,                2 /* FILE_CREATE */,       0x40UL | 0x00200000UL /* FILE_OPEN_REPARSE_POINT */ },
+        { FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, 1, 0x01UL /* FILE_DIRECTORY_FILE */ },
+        { FILE_READ_ATTRIBUTES | READ_CONTROL, 1, 0x00200000UL },
+        { FILE_READ_ATTRIBUTES | READ_CONTROL, 1, 0x00200000UL },
+    };
+    kama__wpathbuf b; size_t n = 0;
+    int r = kama__root_name(path, &b, &n);
+    if (r != 0) return r;
+    const ACCESS_MASK access = ops[what].access & ~drop;
+    ULONG rb[4096];                                    // 16 KB, aligned for the names inside it
+    for (int links = 0;;) {
+        // A separator at the end asks for what the name points at, as `lstat("link/")` does.
+        const int follow = what == 6 || (what == 7 && n && b.w[n - 1] == L'\\');
+        size_t end = n; if (end && b.w[end - 1] == L'\\') end--;
+        size_t i = end; while (i && b.w[i - 1] != L'\\') i--;                  // [i, end): the last component
+        size_t j = end;
+        HANDLE lh = NULL;
+        kama__ntstatus st = kama__root_nt(root, b.w, n, access, ops[what].disposition, ops[what].options, out);
+        if (st == KAMA__STATUS_REPARSE_ENCOUNTERED) {
+            // Somewhere in the name is a link. Find it: each component opened beneath the one before.
+            HANDLE cur = root;
+            for (i = 0;;) {
+                j = i; while (j < end && b.w[j] != L'\\') j++;
+                HANDLE h;
+                st = j >= end ? kama__root_nt(cur, b.w + i, n - i, access, ops[what].disposition, ops[what].options, &h)
+                              : kama__root_nt(cur, b.w + i, j - i, FILE_TRAVERSE, 1, 0x01UL, &h);
+                if (st == KAMA__STATUS_REPARSE_ENCOUNTERED)
+                    st = kama__root_nt(cur, b.w + i, j - i, FILE_READ_ATTRIBUTES, 1, 0x00200000UL, &lh);
+                if (cur != root) CloseHandle(cur);
+                if (st < 0 || lh) break;
+                if (j >= end) { *out = h; break; }     // no link after all: one was there, and is gone
+                cur = h; i = j + 1;
+            }
+        }
+        if (st < 0) {
+            if (what == 4 && st == KAMA__STATUS_IS_A_DIRECTORY) kama__os_fail(ERROR_FILE_EXISTS, EEXIST);   // kama__new_errno's ruling
+            else kama__nt_fail(st);
+            return -1;
+        }
+        if (!lh) {
+            if (!follow || !kama__root_is_link(*out)) return 0;
+            lh = *out; *out = NULL;                    // the facts of what a link names: follow it
+        }
+        const wchar_t* target = NULL; size_t tn = 0;
+        r = kama__root_target(lh, rb, &target, &tn);
+        { const int e = errno; CloseHandle(lh); errno = e; }
+        if (r != 0) return r;
+        if (++links > KAMA__ROOT_LINKS) { kama__os_fail(ERROR_CANT_RESOLVE_FILENAME, ELOOP); return -1; }
+        r = kama__root_splice(&b, &n, i, j, target, tn);
+        if (r != 0) return r;
+    }
+}
+
+// A directory to resolve beneath: its own path is followed like any other (the caller chose it).
+KAMA_NOINLINE static intptr_t kama_root_open(const char* path) {
+    kama__wpathbuf b; wchar_t* w = kama__wpath(path, &b); if (!w) return -1;
+    HANDLE h = CreateFileW(w, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) { const DWORD e = GetLastError(); kama__os_fail(e, kama__win_path_errno(e)); return -1; }
+    BY_HANDLE_FILE_INFORMATION fi;
+    if (GetFileInformationByHandle(h, &fi) && !(fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        CloseHandle(h); kama__os_fail(ERROR_DIRECTORY, ENOTDIR); return -1;
+    }
+    return (intptr_t)h;
+}
+static inline void kama_root_close(intptr_t root) { CloseHandle((HANDLE)root); }
+// A file beneath the root, as a CRT descriptor like every other open here. `how` is std::fs::OpenMode's order.
+static inline int32_t kama_root_open_file(intptr_t root, const char* path, int32_t how) {
+    HANDLE h;
+    const int r = kama__root_resolve((HANDLE)root, path, (int)how, 0, &h);
+    if (r != 0) return (int32_t)r;
+    const int fd = _open_osfhandle((intptr_t)h, _O_BINARY | _O_NOINHERIT | (how == 2 ? _O_APPEND : 0));
+    if (fd < 0) { const int e = errno; CloseHandle(h); errno = e; return -1; }
+    return (int32_t)fd;
+}
+// A directory beneath the root, as a handle: a root of its own, or one to list. -1, or KAMA__ROOT_ESCAPE.
+static inline intptr_t kama_root_open_dir(intptr_t root, const char* path) {
+    HANDLE h;
+    const int r = kama__root_resolve((HANDLE)root, path, 5, 0, &h);
+    return r != 0 ? (intptr_t)r : (intptr_t)h;
+}
+// kama_path_meta's facts, read from an open handle so they describe the one file the resolution reached. The
+// time is cut to whole seconds for a file or a directory, to agree with kama_path_meta's `_wstat64`.
+static inline int32_t kama__handle_meta(HANDLE h, uint64_t* outSize, int32_t* outKind, int64_t* outMtimeNs, uint32_t* outMode,
+                                        const kama__fileids* ids, int64_t* outCtimeNs, uint64_t* outVol,
+                                        uint64_t* outIdLo, uint64_t* outIdHi) {
+    BY_HANDLE_FILE_INFORMATION fi;
+    if (!GetFileInformationByHandle(h, &fi)) { const DWORD e = GetLastError(); kama__os_fail(e, kama__win_path_errno(e)); return -1; }
+    ULARGE_INTEGER t; t.LowPart = fi.ftLastWriteTime.dwLowDateTime; t.HighPart = fi.ftLastWriteTime.dwHighDateTime;
+    const int64_t ns = ((int64_t)t.QuadPart - 116444736000000000ll) * 100ll;
+    *outSize = ((uint64_t)fi.nFileSizeHigh << 32) | fi.nFileSizeLow;
+    if (kama__root_is_link(h)) {
+        *outKind = 2; *outMtimeNs = ns; *outMode = 0777u;
+        kama__sd_read_ids(h, ids);
+    } else {
+        const int dir = (fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const unsigned short crt = dir ? (unsigned short)(_S_IFDIR | _S_IREAD | _S_IWRITE | _S_IEXEC)
+            : (unsigned short)(_S_IFREG | _S_IREAD | ((fi.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0 : _S_IWRITE));
+        *outKind = dir ? 1 : 0;
+        *outMtimeNs = ns - (ns % 1000000000ll + 1000000000ll) % 1000000000ll;
+        *outMode = kama__path_mode(h, NULL, crt, ids);
+    }
+    return kama__file_ident(h, outCtimeNs, outVol, outIdLo, outIdHi);
+}
+// A handle that may not read the access list (another account's private file) is opened again without asking
+// to, and the nine bits fall back as kama_path_meta's do.
+static inline int32_t kama_root_meta(intptr_t root, const char* path, int32_t follow, uint64_t* outSize, int32_t* outKind,
+                                     int64_t* outMtimeNs, uint32_t* outMode, uint8_t* outOwner, int32_t* outOwnerLen,
+                                     uint8_t* outGroup, int32_t* outGroupLen, int64_t* outCtimeNs, uint64_t* outVol,
+                                     uint64_t* outIdLo, uint64_t* outIdHi) {
+    const kama__fileids ids = { outOwner, outOwnerLen, outGroup, outGroupLen };
+    *outOwnerLen = 0; *outGroupLen = 0;
+    HANDLE h;
+    int r = kama__root_resolve((HANDLE)root, path, follow ? 6 : 7, 0, &h);
+    if (r == -1 && errno == EACCES) r = kama__root_resolve((HANDLE)root, path, follow ? 6 : 7, READ_CONTROL, &h);
+    if (r != 0) return (int32_t)r;
+    const int32_t m = kama__handle_meta(h, outSize, outKind, outMtimeNs, outMode, &ids, outCtimeNs, outVol, outIdLo, outIdHi);
+    { const int e = errno; CloseHandle(h); errno = e; }
+    return m;
+}
+// A directory's entries, read through its handle (FileFullDirectoryInfo: 15 starts the listing, 14 continues
+// it), so the directory listed is the one the resolution reached. The cursor owns the handle. An empty string
+// ends the listing, as kama_dirnext's does.
+typedef struct kama__full_dir {
+    ULONG kama_next; ULONG kama_index; LARGE_INTEGER kama_times[4]; LARGE_INTEGER kama_eof; LARGE_INTEGER kama_alloc;
+    ULONG kama_attrs; ULONG kama_nameLen; ULONG kama_ea; WCHAR kama_name[1];
+} kama__full_dir;
+typedef struct kama__rdir { HANDLE h; kama__full_dir* next; int started; int done; ULONGLONG buf[1025]; } kama__rdir;
+static inline void* kama_root_dirlist(intptr_t dir) {
+    kama__rdir* d = (kama__rdir*)kama_alloc(sizeof *d, _Alignof(kama__rdir));
+    if (!d) { CloseHandle((HANDLE)dir); kama__os_fail(ERROR_NOT_ENOUGH_MEMORY, ENOMEM); return NULL; }
+    d->h = (HANDLE)dir; d->next = NULL; d->started = 0; d->done = 0;
+    return d;
+}
+static inline int32_t kama_root_dirclose(void* dirp) {
+    kama__rdir* d = (kama__rdir*)dirp;
+    const BOOL ok = CloseHandle(d->h); kama_free(d, sizeof *d, _Alignof(kama__rdir)); return ok ? 0 : -1;
+}
+static inline kama_string kama_root_dirnext(void* dirp) {
+    kama__rdir* d = (kama__rdir*)dirp;
+    kama_string r; r.kama_data = NULL; r.kama_len = 0; r.kama_cap = 0;
+    if (!d->next) {
+        // The last 8 bytes stay out of the kernel's reach: a name is NUL-terminated in place below.
+        if (d->done || !GetFileInformationByHandleEx(d->h, (FILE_INFO_BY_HANDLE_CLASS)(d->started ? 14 : 15), d->buf,
+                                                     (DWORD)(sizeof d->buf - sizeof d->buf[0]))) { d->done = 1; return r; }
+        d->started = 1; d->next = (kama__full_dir*)d->buf;
+    }
+    kama__full_dir* e = d->next;
+    d->next = e->kama_next ? (kama__full_dir*)((BYTE*)e + e->kama_next) : NULL;
+    wchar_t* end = e->kama_name + e->kama_nameLen / sizeof(wchar_t);
+    const wchar_t keep = *end; *end = L'\0';           // the next entry's first bytes, put back below
+    size_t len = 0;
+    char* s = kama__utf8(e->kama_name, &len);
+    *end = keep;
+    if (!s) { d->done = 1; d->next = NULL; return r; }
+    r.kama_data = s; r.kama_len = len; r.kama_cap = len + 1;
+    return r;
+}
+
 // ---- TCP sockets (Winsock2) ------------------------------------------------
 // A SOCKET is UINT_PTR; INVALID_SOCKET reinterpreted as ptrdiff_t is -1, preserving `< 0 == error`.
 static inline int32_t kama_net_init(void) {
@@ -2535,6 +2865,174 @@ static inline kama_string kama_dirnext(void* dirp) {
     return kama_string_from_raw((const uint8_t*)e->d_name, 0, (int32_t)strlen(e->d_name));
 }
 
+// ---- a directory as a root (std::fs::Root, KR-311) ---------------------------------------------------------
+// A path resolved beneath a directory descriptor, so that no name in it can lead outside: Linux's
+// `RESOLVE_BENEATH` rule. A link is followed while the path stays beneath the root; `..` above it, a leading
+// separator and a link that leaves — an absolute target included — are the escape.
+//
+// Linux asks the kernel: `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)` (5.6) decides the whole path in one
+// call and is the fastest way in (2.98 µs against 3.28 for a plain open, 6.17 for the walk; measured, four
+// levels deep). EXDEV is its escape. ENOSYS (an older kernel) is remembered; EPERM (a sandbox that filters the
+// call) and EAGAIN four times over (a rename racing the kernel's own check) are not, and each sends this one
+// open to the walk. Android always walks: its app seccomp filter kills the process on a call it does not list,
+// and lists openat2 only from API 37. 32-bit Linux walks too (glibc's `openat` is what knows O_LARGEFILE there).
+//
+// The walk is Go's `os.Root`, and every other OS's way in: each component is opened with `O_NOFOLLOW`, so a
+// link is never crossed by the kernel. One that will not open as a directory is read (`readlinkat`) and spliced
+// into the path in its place; `..` is removed with the component before it — which was opened as a real
+// directory, never a link — and the walk starts again from the root, so no descriptor ever names a directory
+// by `..`. A link swapped in between two steps is therefore met by `O_NOFOLLOW` or read as a link: it changes
+// what the path names beneath the root, never whether it stays there.
+extern ssize_t readlinkat(int, const char*, char*, size_t);   // <unistd.h>'s, which this file deliberately does not pull
+#define KAMA__ROOT_ESCAPE (-2)          /* the path leaves the root: std::io::IoErrorKind::OutsideRoot */
+#define KAMA__ROOT_LINKS 40             /* links followed in one resolution, Linux's own limit */
+// What a component on the way is opened as: a place to resolve from, which needs search permission alone where
+// the OS has O_PATH. emscripten's VFS defines the flag and does not implement it; glibc hides it behind _GNU_SOURCE.
+#if defined(__EMSCRIPTEN__)
+#define KAMA__O_WALK O_RDONLY
+#elif defined(O_PATH)
+#define KAMA__O_WALK O_PATH
+#elif defined(__linux__)
+#define KAMA__O_WALK 010000000
+#else
+#define KAMA__O_WALK O_RDONLY
+#endif
+// `what`: std::fs::OpenMode's order for a file (0 read, 1 write, 2 append, 3 read and write, 4 a new file),
+// 5 a directory, 6 the facts of what the path names, 7 the facts of a link itself. The flags of 0..4 are
+// kama_open_*'s for the same mode.
+static inline int kama__root_flags(int what) {
+    switch (what) {
+        case 0:  return O_RDONLY;
+        case 1:  return O_WRONLY | O_CREAT | O_TRUNC;
+        case 2:  return O_WRONLY | O_CREAT | O_APPEND;
+        case 3:  return O_RDWR | O_CREAT;
+        case 4:  return O_WRONLY | O_CREAT | O_EXCL;
+        default: return O_RDONLY | O_DIRECTORY;
+    }
+}
+// A descriptor (0..5) or 0 with `*st` filled (6, 7); -1 with errno set; KAMA__ROOT_ESCAPE.
+// KAMA_NOINLINE: two PATH_MAX buffers, which no caller's frame should carry.
+KAMA_NOINLINE static int32_t kama__root_walk(int root, const char* path, int what, struct stat* st) {
+    char p[PATH_MAX + 1], t[PATH_MAX + 1];
+    const size_t n = strlen(path);
+    if (n == 0) { errno = ENOENT; return -1; }
+    if (n > PATH_MAX) { errno = ENAMETOOLONG; return -1; }
+    if (path[0] == '/') return KAMA__ROOT_ESCAPE;
+    memcpy(p, path, n + 1);
+    int cur = root, links = 0, steps = 0, restarts = 0;
+    size_t pos = 0;                                    // p[0, pos) is walked: `cur` is that directory
+    int32_t r = -1;
+    for (;;) {
+        // Go's bound on a path built to restart the walk over and over (`a/../a/../…` through long links).
+        if (++steps > 255 && restarts > 8) { errno = ENAMETOOLONG; break; }
+        char* c = p + pos;
+        size_t len = 0; while (c[len] != '\0' && c[len] != '/') len++;
+        const int last = c[len] == '\0';
+        const char* name = c;
+        if (len == 0 || (len == 1 && c[0] == '.')) {
+            if (!last) { memmove(c, c + len + 1, strlen(c + len + 1) + 1); continue; }
+            name = ".";                                // nothing left to resolve: the directory itself
+        } else if (len == 2 && c[0] == '.' && c[1] == '.') {
+            if (pos == 0) { r = KAMA__ROOT_ESCAPE; break; }
+            size_t prev = pos - 1;                     // p[pos - 1] is the separator after the component to drop
+            while (prev > 0 && p[prev - 1] != '/') prev--;
+            if (last) p[prev] = '\0'; else memmove(p + prev, c + len + 1, strlen(c + len + 1) + 1);
+            if (cur != root) close(cur);
+            cur = root; pos = 0; restarts++;
+            continue;
+        }
+        const char sep = c[len];
+        if (name == c) c[len] = '\0';
+        if (!last) {
+            const int fd = openat(cur, name, KAMA__O_WALK | O_DIRECTORY | O_NOFOLLOW | KAMA__O_CLOEXEC);
+            if (fd >= 0) { c[len] = sep; if (cur != root) close(cur); cur = fd; pos += len + 1; continue; }
+        } else if (what >= 6) {
+            if (fstatat(cur, name, st, AT_SYMLINK_NOFOLLOW) != 0) break;
+            if (what == 7 || !S_ISLNK(st->st_mode)) { r = 0; break; }
+            errno = ELOOP;                             // a link to follow: read below
+        } else {
+            const int fd = openat(cur, name, kama__root_flags(what) | O_NOFOLLOW | KAMA__O_CLOEXEC, 0666);
+            if (fd >= 0) { r = (int32_t)fd; break; }
+            if (what == 4) break;                      // a new file: anything there is EEXIST, a link included (KR-177)
+        }
+        // It did not open. A link is spliced into the path where it stood; anything else is the error it was.
+        // (Asking is the one test every OS agrees on: a link refused by O_NOFOLLOW is ELOOP, EMLINK or ENOTDIR.)
+        const int e = errno;
+        const ssize_t tn = readlinkat(cur, name, t, PATH_MAX);
+        if (name == c) c[len] = sep;
+        if (tn < 0) { errno = e; break; }
+        if (tn == 0) { errno = ENOENT; break; }
+        if (t[0] == '/') { r = KAMA__ROOT_ESCAPE; break; }
+        if (++links > KAMA__ROOT_LINKS) { errno = ELOOP; break; }
+        const size_t rest = strlen(c + len);           // the separator and what follows, or nothing
+        if (pos + (size_t)tn + rest > PATH_MAX) { errno = ENAMETOOLONG; break; }
+        memmove(c + tn, c + len, rest + 1);
+        memcpy(c, t, (size_t)tn);
+    }
+    if (cur != root) { const int e = errno; close(cur); errno = e; }
+    return r;
+}
+#if defined(__linux__) && !defined(__ANDROID__) && defined(__LP64__)
+extern long syscall(long, ...);                        // <unistd.h>'s
+struct kama__open_how { uint64_t kama_flags; uint64_t kama_mode; uint64_t kama_resolve; };
+// The walk's answers, or -3: this open is the walk's.
+static inline int32_t kama__root_openat2(int root, const char* path, int what, struct stat* st) {
+    static int missing;                                // 1 once the kernel has said ENOSYS
+    if (__atomic_load_n(&missing, __ATOMIC_RELAXED)) return -3;
+    struct kama__open_how how;
+    how.kama_flags = what >= 6 ? (uint64_t)(KAMA__O_WALK | O_CLOEXEC | (what == 7 ? O_NOFOLLOW : 0))
+                               : (uint64_t)(kama__root_flags(what) | O_CLOEXEC);
+    how.kama_mode = (how.kama_flags & O_CREAT) ? 0666u : 0u;
+    how.kama_resolve = 0x08u /* RESOLVE_BENEATH */ | 0x02u /* RESOLVE_NO_MAGICLINKS */;
+    for (int tries = 0; tries < 4; tries++) {
+        const long fd = syscall(437 /* SYS_openat2, one number on every architecture */, root, path, &how, sizeof how);
+        if (fd >= 0) {
+            if (what < 6) return (int32_t)fd;
+            const int rc = fstat((int)fd, st);
+            const int e = errno; close((int)fd); errno = e;
+            return (int32_t)rc;
+        }
+        if (errno == EXDEV) return KAMA__ROOT_ESCAPE;
+        if (errno == ENOSYS) { __atomic_store_n(&missing, 1, __ATOMIC_RELAXED); return -3; }
+        if (errno == EPERM) return -3;
+        if (errno != EAGAIN) return -1;
+    }
+    return -3;
+}
+#endif
+static inline int32_t kama__root_do(intptr_t root, const char* path, int what, struct stat* st) {
+#if defined(__linux__) && !defined(__ANDROID__) && defined(__LP64__)
+    const int32_t r = kama__root_openat2((int)root, path, what, st);
+    if (r != -3) return r;
+#endif
+    return kama__root_walk((int)root, path, what, st);
+}
+// A directory to resolve beneath: its own path is followed like any other (the caller chose it).
+static inline intptr_t kama_root_open(const char* path) { return (intptr_t)open(path, O_RDONLY | O_DIRECTORY | KAMA__O_CLOEXEC); }
+static inline void     kama_root_close(intptr_t root)   { (void)close((int)root); }
+// A file beneath the root. `how` is std::fs::OpenMode's order. -1, or KAMA__ROOT_ESCAPE.
+static inline int32_t  kama_root_open_file(intptr_t root, const char* path, int32_t how) { return kama__root_do(root, path, (int)how, NULL); }
+// A directory beneath the root, as a descriptor: a root of its own, or one to list.
+static inline intptr_t kama_root_open_dir(intptr_t root, const char* path) { return (intptr_t)kama__root_do(root, path, 5, NULL); }
+// kama_path_meta's facts for a path beneath the root.
+static inline int32_t kama_root_meta(intptr_t root, const char* path, int32_t follow, uint64_t* outSize, int32_t* outKind,
+                                     int64_t* outMtimeNs, uint32_t* outMode, uint32_t* outUid, uint32_t* outGid,
+                                     int64_t* outCtimeNs, uint64_t* outDev, uint64_t* outIno) {
+    struct stat st;
+    const int32_t r = kama__root_do(root, path, follow ? 6 : 7, &st);
+    if (r == 0) kama__stat_facts(&st, outSize, outKind, outMtimeNs, outMode, outUid, outGid, outCtimeNs, outDev, outIno);
+    return r;
+}
+// A directory's entries, read through its descriptor, so the directory listed is the one the resolution
+// reached. The cursor owns the descriptor (`closedir` closes it); kama_dirnext's and kama_dirclose's DIR*.
+static inline void* kama_root_dirlist(intptr_t dir) {
+    DIR* d = fdopendir((int)dir);
+    if (!d) { const int e = errno; close((int)dir); errno = e; }
+    return (void*)d;
+}
+static inline kama_string kama_root_dirnext(void* dirp)  { return kama_dirnext(dirp); }
+static inline int32_t     kama_root_dirclose(void* dirp) { return kama_dirclose(dirp); }
+
 // ---- process (std::process; POSIX fork/exec) -------------------------------
 // A child's argv/envp are built HERE as copied `char*[]` (kama__sized_strdup) — owned independently of the kama `string` RAII,
 // so they survive across fork even after the parent frees the source strings. kama holds only the opaque
@@ -3403,8 +3901,7 @@ static inline void kama__waker_seen(kama__waker* w) { __atomic_store_n(&w->pendi
 // Poller; the same port will carry overlapped I/O's completions too (KR-229's TransmitFile, KR-3's scheduler). An AFD
 // handle serves at most 32 sockets, wepoll's and mio's figure. ntdll's four entry points are looked up at `create`
 // (ntdll is mapped into every process), so no import library is needed and no declaration here can collide with a
-// program's own <winternl.h>.
-typedef LONG kama__ntstatus;
+// program's own <winternl.h>. The NT types they share with std::fs::Root's opens are declared with those, above.
 #define KAMA__STATUS_PENDING   ((kama__ntstatus)0x00000103L)
 #define KAMA__STATUS_CANCELLED ((kama__ntstatus)0xC0000120L)
 #define KAMA__IOCTL_AFD_POLL   0x00012024UL
@@ -3423,23 +3920,15 @@ typedef LONG kama__ntstatus;
 #define KAMA__SIO_BSP_HANDLE_POLL    0x4800001DUL
 #define KAMA__SIO_BSP_HANDLE         0x4800001BUL
 
-typedef struct kama__iosb { union { kama__ntstatus kama_status; PVOID kama_ptr; } kama_u; ULONG_PTR kama_info; } kama__iosb;
-typedef struct kama__ustr { USHORT kama_len; USHORT kama_max; PWSTR kama_buf; } kama__ustr;
-typedef struct kama__objattr {
-    ULONG kama_len; HANDLE kama_root; kama__ustr* kama_name; ULONG kama_attrs; PVOID kama_sd; PVOID kama_qos;
-} kama__objattr;
 typedef struct kama__afd_handle { HANDLE kama_handle; ULONG kama_events; kama__ntstatus kama_status; } kama__afd_handle;
 typedef struct kama__afd_poll {
     LARGE_INTEGER kama_timeout; ULONG kama_count; ULONG kama_exclusive; kama__afd_handle kama_handles[1];
 } kama__afd_poll;
 typedef OVERLAPPED_ENTRY kama__poll_os_ev;   // what a wait fills: std::net::Events' array
 
-typedef kama__ntstatus (NTAPI *kama__NtCreateFile)(PHANDLE, ACCESS_MASK, kama__objattr*, kama__iosb*, PLARGE_INTEGER,
-                                                   ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
 typedef kama__ntstatus (NTAPI *kama__NtDeviceIoControlFile)(HANDLE, HANDLE, PVOID, PVOID, kama__iosb*, ULONG, PVOID,
                                                             ULONG, PVOID, ULONG);
 typedef kama__ntstatus (NTAPI *kama__NtCancelIoFileEx)(HANDLE, kama__iosb*, kama__iosb*);
-typedef ULONG (NTAPI *kama__RtlNtStatusToDosError)(kama__ntstatus);
 // A wait completion packet (KR-3 step 8, C1): queued on a port when a waitable object is signaled. Microsoft Learn
 // documents the three and says to reach them through GetProcAddress; Go relies on them on every Windows 10.
 typedef kama__ntstatus (NTAPI *kama__NtCreateWaitCompletionPacket)(PHANDLE, ACCESS_MASK, PVOID);

@@ -1,0 +1,64 @@
+// `std::fs::Root` against a race (KR-311). One isolate swaps a directory beneath the root for a link that points out
+// of it, and back, three hundred times; another reads `swap/file.txt` through the root the whole time. The file inside
+// is 6 bytes and the one outside 9, so a read that followed the link out would show. Every read through the root is the
+// file inside, `OutsideRoot` (the link was there), or `NotFound` (the name was absent for a moment): never the file
+// outside, which is what a path joined by hand and opened finds whenever it loses this race. Each step of the swap may
+// fail and is tried again the next round: Windows will not rename a directory while a file in it is open, and makes
+// no link without a privilege, in which case there is nothing to race and every read finds the file inside. Returns 42.
+import { std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::symlink, std::fs::rename, std::fs::remove, std::fs::writeText,
+         std::fs::createDirAll, std::fs::removeDirAll, std::fs::exists, std::io::IoError, std::concurrent::Isolate,
+         std::concurrent::Atomic };
+
+fn void flip(string dir, ref Atomic<int32> done) {
+    string swap = dir + "/root/swap";
+    string held = dir + "/root/held";
+    int32 i = 0;
+    while (i < 300) {
+        Result<Unit, IoError> away = rename(from: swap, to: held);
+        Result<Unit, IoError> link = symlink(original: "../outside", link: swap);
+        Result<Unit, IoError> gone = remove(path: swap);
+        Result<Unit, IoError> back = rename(from: held, to: swap);
+        i = i + 1;
+    }
+    done.store(value: 1);
+}
+
+// 0 the file inside, 1 `OutsideRoot`, 2 `NotFound`, 3 any other error, 9 THE FILE OUTSIDE.
+fn int32 readThrough(const ref Root root) {
+    return match (root.openFile(path: "swap/file.txt", mode: OpenMode::Read)) {
+        case Ok(value: f): match (f.readAll()) { case Ok(value: b): b.length() == 6 ? 0 : b.length() == 9 ? 9 : 3; case Err(error: e): 3; };
+        case Err(error: e): match (e.kind()) { case OutsideRoot: 1; case NotFound: 2; case _: 3; };
+    };
+}
+
+fn void watch(string dir, ref Atomic<int32> done, ref Atomic<int32> leaked, ref Atomic<int32> reads) {
+    match (Root.open(path: dir + "/root")) {
+        case Ok(value: root): {
+            while (done.load() == 0) {
+                if (readThrough(root: root) == 9) { leaked.fetchAdd(delta: 1); }
+                reads.fetchAdd(delta: 1);
+            }
+        }
+        case Err(error: e): { leaked.fetchAdd(delta: 1000); }
+    };
+}
+
+fn uint8 main() {
+    string dir = "fs_root_race.tmp";
+    if (exists(path: dir)) { match (removeDirAll(path: dir)) { case Ok(value: u): { } case Err(error: e): { return 1; } }; }
+    match (createDirAll(path: dir + "/root/swap")) { case Ok(value: u): { } case Err(error: e): { return 2; } };
+    match (createDirAll(path: dir + "/outside")) { case Ok(value: u): { } case Err(error: e): { return 3; } };
+    match (writeText(path: dir + "/root/swap/file.txt", text: "inside")) { case Ok(value: n): { } case Err(error: e): { return 4; } };
+    match (writeText(path: dir + "/outside/file.txt", text: "outside!!")) { case Ok(value: n): { } case Err(error: e): { return 5; } };
+    Atomic<int32> done = Atomic.make(value: 0);
+    Atomic<int32> leaked = Atomic.make(value: 0);
+    Atomic<int32> reads = Atomic.make(value: 0);
+    scope {
+        spawn watch(dir: copy dir, done: ref done, leaked: ref leaked, reads: ref reads);
+        spawn flip(dir: copy dir, done: ref done);
+    }
+    if (leaked.load() != 0) { return 6; }
+    if (reads.load() == 0) { return 7; }
+    match (removeDirAll(path: dir)) { case Ok(value: u): { } case Err(error: e): { return 8; } };
+    return 42;
+}

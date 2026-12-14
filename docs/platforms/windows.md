@@ -390,6 +390,12 @@ Worth knowing before debugging, because each of these produced a confident wrong
   install cannot depend on. So a resolved dependency tree is **not relocatable here**, and
   `tools/check-packages.sh`'s relative-link case asserts only what survives: the link is made, and the tree builds
   where it was resolved.
+- **To a `std::fs::Root` a junction always points out**, for the same reason: its target is a full path, so nothing
+  in it says the path stays beneath the root (Go's `os.Root` rules the same). A `Root` opened on a project therefore
+  answers `OutsideRoot` for a path through `.kama/deps/<name>`. The rule is held by `NtCreateFile`'s
+  `OBJ_DONT_REPARSE`, which is Windows 10 1607's. This box can make junctions and no symbolic links, so the relative
+  link cases of `tests/fs_root.kama` run on CI's runner alone. `tools/check-fs-root-junction.sh` holds the junction
+  cases on any Windows box, with the DOS device names, streams and drive paths that are outside a root too.
 - **`system()` is cmd.exe, and cmd's `echo` does not strip quotes** the way `/bin/sh` does. That matters
   to any guard using `--cc "echo <compiler>"` to read a command line back: kama quotes every input path,
   so the identical, correct command reads `…app.c ` on POSIX and `…app.c" ` here. Match on a

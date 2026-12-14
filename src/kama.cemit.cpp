@@ -43106,6 +43106,7 @@ const std::set<std::string>& CEmitter::foreignAllocators()
         "GetAddrInfoExW",           // kama_os.h: kama_resolve_host (Win32), the same
         "GetEnvironmentStringsW",   // kama_os.h: kama_envp_build
         "opendir",                  // kama_os.h: kama_diropen (POSIX) — the DIR* is libc-owned
+        "fdopendir",                // kama_os.h: kama_root_dirlist (POSIX), the same DIR* from a descriptor
         "pthread_create",           // kama_isolate.h: kama__isolate_start — the thread's stack
         "_beginthreadex",           // kama_isolate.h: kama__thread_start (Win32) — the thread's stack
         "CreateThread",             // kama_os.h: kama_capture2 (Win32)
