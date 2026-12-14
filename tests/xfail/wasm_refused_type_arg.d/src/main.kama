@@ -1,0 +1,26 @@
+// An import refused by name is the only error, and that holds where the refused type is a type ARGUMENT too (KR-530).
+// A wasm build has no `Command` (no `fork` or `exec`) and no `SecureHeap` (no page it can lock), so both imports are
+// refused. Every use below builds or reaches a value whose type names one of them. Until 0.9.1151 each added a
+// second error that pointed somewhere else: "cannot tell which `DynamicArray` to construct", "… has no method
+// `clear`", "cannot resolve `None`", and "a value-producing `match` / variant construction here needs a typed
+// assignment target". Thirteen of them, after the two refusals. DIAGNOSTIC_LINES holds the two import positions only.
+import { std::process::Command, std::collections::DynamicArray, std::memory::SecureHeap };
+type resource Job {
+    DynamicArray<Command> steps;
+    public ctor make() { this.steps = DynamicArray.empty(); }
+    public fn void reset() { this.steps.clear(); }
+}
+fn void addAll(DynamicArray<Command> cs) { cs.clear(); }
+fn DynamicArray<Command> fresh() { return DynamicArray.empty(); }
+fn Optional<Command> none() { return None; }
+fn uint8 main() {
+    DynamicArray<Command> cs = DynamicArray.empty();
+    cs.clear();
+    cs = DynamicArray.empty();
+    addAll(cs: DynamicArray.empty());
+    DynamicArray<uint8, SecureHeap> secret = DynamicArray.empty();
+    secret.add(item: 1);
+    Optional<Command> oc = None;
+    usize n = secret.length();
+    return 0;
+}

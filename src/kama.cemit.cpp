@@ -3452,6 +3452,22 @@ void CEmitter::forEachTypeArg(const SharedIdentifier& t, const std::function<voi
     if (t->qualifierGenericArgs) for (auto& a : *t->qualifierGenericArgs) if (a) f(a);
 }
 
+// A spelling that names a refused import anywhere in it: the head (`Command`) or a type argument at any depth
+// (`DynamicArray<Command>`, `Optional<DynamicArray<Command>>`). The import said why, so a value of this type is
+// built and used without a second word (KR-389 for the bare name): a destination of this type — a local, a place
+// assigned, a `return`, a parameter — takes its value indexed, not lowered, and a call on such a receiver says
+// nothing. Before this a type argument escaped it: on wasm, `DynamicArray<Command> cs = DynamicArray.empty();
+// cs.clear();` added "cannot tell which `DynamicArray` to construct" and "… has no method `clear`" to the refusal,
+// each pointing at something that is not wrong (KR-530).
+bool CEmitter::namesRefusedImport(const SharedIdentifier& t)
+{
+    if (!t || !t->value || _nsCtx.refusedImports.empty()) return false;
+    if ((!t->qualifier || t->qualifier->empty()) && _nsCtx.refusedImports.count(*t->value)) return true;
+    bool hit = false;
+    forEachTypeArg(t, [&](const SharedIdentifier& a) { hit = hit || namesRefusedImport(a); });
+    return hit;
+}
+
 // The `#(…)` values a spelling writes that are NAMES (`#(K)`, `#(geo::CAP)`) — a literal or an expression
 // needs no resolution.
 void CEmitter::forEachConstArgName(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f)
@@ -4718,7 +4734,16 @@ static bool typeNamesThis(const SharedIdentifier& t)
     return false;
 }
 
+// Every spelling passes here, so this is where one that names a refused import is noted by the C type it lowers to
+// (KR-530). Never a C type that is a real class: a refused spelling's instance is never registered.
 std::string CEmitter::cType(SharedIdentifier type)
+{
+    std::string c = cTypeSpelled(type);
+    if (namesRefusedImport(type) && c != "void" && !_classes.count(c)) _refusedCTypes.insert(c);
+    return c;
+}
+
+std::string CEmitter::cTypeSpelled(SharedIdentifier type)
 {
     if (!type) return "void";
     // inside a generic instantiation, a bare type-param name (`T`, no <...> of its own)
@@ -10792,6 +10817,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // mangles to some name regardless — and a `#(K)` constant's reach (`constArgN` folds a qualified
             // private one, so `#(geo::HIDK)` compiled). An unresolved `K` is left to the fold's diagnostic.
             checkBodyType(declType, "a local declaration", n->line);
+            const bool refusedTy = namesRefusedImport(declType);
             if (_typeSubst.empty()) rejectBareCChar(declType, "a local", n->line);   // not during a poisoned instance's re-walk
             rejectMintProtocolValue(declType, "a local", n->line);
             // Containment: a local BINDING of raw-pointer type. Declaring an `UnsafePtr` FIELD stays legal
@@ -10929,6 +10955,12 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // their own bookkeeping, which resets the state.
                 // A slot written with an initializer is refused above, and stays a hole here so that is the one message.
                 if (lvd && lvd->isSlot) { _slotLocals.insert(nm); _slotDeclared.insert(nm); _moveState[nm] = MoveState::Moved; }
+                // Its type names a refused import, which said why (KR-530): the initializer is indexed, not lowered,
+                // so building a value of that type says nothing more.
+                if (refusedTy) {
+                    if (d->initializer) indexOnly([&] { emitExpression(d->initializer); });
+                    return;
+                }
                 if (isConstDecl) {
                     if (!d->initializer)
                         unsupported("a const must be initialized (it is immutable)", n);
@@ -11544,6 +11576,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                   "its own, then `return;`", n);
             return;
         }
+        // A return type that names a refused import, which said why (KR-530): the value is indexed, not lowered.
+        if (ret->expression && refusedCType(_currentReturnCType)) { indexOnly([&] { emitExpression(ret->expression); }); return; }
         // Unwrap a give/copy marker for the place-return check below; the value path passes the original
         // `ret->expression` (marker and all) to emitOwnedValueInto, which re-unwraps + applies the matrix.
         SharedExpression retExpr = ret->expression;
@@ -12151,6 +12185,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
 #endif
         // `this` is never assigned whole (KR-140): once refused, nothing else is said about the statement.
         if (dynamic_cast<ThisAccessNode*>(as->unaryExpression.get())) { rejectThisAssign(as->expression, n->line); return; }
+        // A place whose type names a refused import, which said why (KR-530): the value is indexed, not lowered.
+        if (namesRefusedImport(receiverTypeNode(as->unaryExpression))) { indexOnly([&] { emitExpression(as->expression); }); return; }
         // The kind rule in ASSIGNMENT position — the SIXTH hand-off, and the one the spine missed. It
         // wired the five that hand a value into a *declared* destination (initializer, return, `match`
         // arm, argument, variant payload) and left the plainest one open: `int32 x = 0; x = "oops";`
@@ -33162,6 +33198,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // the marker (give=move / copy=retain) only matters for a smart pointer passed
         // BY VALUE (ownership transfer) — it's meaningless on a borrow.
         SharedExpression argExpr = f->second->expression;
+        // A parameter whose type names a refused import, which said why (KR-530): the value is indexed, not lowered.
+        if (refusedCType(p.className)) { indexOnly([&] { emitExpression(argExpr); }); s += "0"; continue; }
         const long argSaid = _diagAttempts;   // what this argument's own emission reports — see the ownership rule
         // `out` is a REQUIRED call-site marker, not decoration. `out` and `ref` lower to the same `T*`,
         // so without the marker a reader (and the caller's definite-assignment analysis) cannot tell a
@@ -54320,6 +54358,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         if (auto* rid = dynamic_cast<IdentifierNode*>(receiver.get())) if (rid->value) who = *rid->value;
         // Its declaration was refused, or its import (KR-389), and said why.
         if (!who.empty() && (_refusedBindings.count(who) || _nsCtx.refusedImports.count(who))) return "0";
+        if (namesRefusedImport(receiverTypeNode(receiver))) return "0";   // `DynamicArray<Command>` (KR-530)
         // A generic enum's bare member (`Slot::Empty.isEmpty()`) names no instance — say THAT, as a read of it does.
         if (auto* rid = dynamic_cast<IdentifierNode*>(receiver.get()))
             if (rid->value && rid->qualifier && !rid->qualifier->empty()) {

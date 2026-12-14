@@ -2043,6 +2043,7 @@ void_return_void_call	void_return_void_call.kama:6:4
 wasm_boot_clock	main.kama:5:0
 wasm_child_process	main.kama:8:9
 wasm_file_watch	main.kama:5:9
+wasm_refused_type_arg	main.kama:7:64 main.kama:7:9
 wasm_secure_heap	main.kama:5:9
 weak_needs_downgrade	weak_needs_downgrade.kama:12:36 weak_needs_downgrade.kama:15:4 weak_needs_downgrade.kama:17:4 weak_needs_downgrade.kama:18:14 weak_needs_downgrade.kama:19:10 weak_needs_downgrade.kama:21:4 weak_needs_downgrade.kama:23:4 weak_needs_downgrade.kama:25:4 weak_needs_downgrade.kama:9:74
 weak_no_deref	weak_no_deref.kama:23:11

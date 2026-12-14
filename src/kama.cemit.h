@@ -4203,6 +4203,7 @@ private:
     bool isTypeKey(const std::string& k) const;   // a class/enum/contract/generic table holds `k`
     void checkBodyType(const SharedIdentifier& t, const char* what, int line);   // a type written in a body, whole spelling
     static void forEachTypeArg(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
+    bool namesRefusedImport(const SharedIdentifier& t);   // `DynamicArray<Command>` with `Command`'s import refused (KR-530)
     static void forEachConstArgName(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
     bool constArgReaches(const SharedIdentifier& k, const char* what, const std::string& refFile);
     void checkModulePaths(const std::vector<SharedCompilationUnit>& units);    // `a::b::X` outside an import (KR-87)
@@ -5269,6 +5270,11 @@ private:
 
     // Helpers
     std::string cType(SharedIdentifier type);
+    std::string cTypeSpelled(SharedIdentifier type);   // cType's body; cType also notes a refused spelling (KR-530)
+    // The C types of spellings that name a refused import (`DynamicArray<Command>`), for a destination known only by
+    // its C type — a `return`, a parameter. A node at hand asks `namesRefusedImport` instead: the same rule.
+    std::set<std::string> _refusedCTypes;
+    bool refusedCType(const std::string& c) const { return !_refusedCTypes.empty() && _refusedCTypes.count(c); }
     // The conformance-registry key: the KAMA spelling for a scalar primitive, `cType` for everything else.
     // `cType` is not injective (`char` and `uint32` both emit `uint32_t`), and a conformance must be.
     std::string primKey(SharedIdentifier type);
