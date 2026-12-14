@@ -9849,6 +9849,42 @@ C has no zero-size object, so the fix is one of these:
 
 Not yet briefed. The first is the least code if `Map` can tell at compile time.
 
+<a id="s9-packed-le-reads"></a>
+
+### Safe code reads packed little-endian samples out of bytes at under half C's speed (KR-529)
+
+**Found 2026-12-12** by an audio package holding its WAV reader in kama against dr_wav. A WAV's samples are bytes: int16
+or 24-bit little-endian integers, to be turned into float32. Over typed views, a counted loop bounded by the views' own
+lengths is at C's speed in safe kama, since clang hoists the checks. Over bytes it is not:
+
+```kama
+fn void s16(ConstView<uint8> b, View<float32> out) {
+    isize n = b.length() / 2 < out.length() ? b.length() / 2 : out.length();
+    for (isize i = 0; i < n; i = i + 1) {
+        int32 v = cast<int32>(b[2 * i]) | (cast<int32>(b[2 * i + 1]) << 8);
+        ...
+```
+
+Measured on `0.9.1150` (Apple M4, `--release`, fastest of 7, four rounds interleaved, 5,760,000 samples):
+
+| the read | time |
+|---|---|
+| `ConstView<int16>` to float32, safe | 0.32–0.38 ms |
+| the same, the range checked once over raw pointers | 0.34–0.38 ms |
+| 16-bit from bytes, `b[2 * i]` and `b[2 * i + 1]` (or a byte counter) | 0.92 ms |
+| 24-bit from bytes, `b[3 * i + k]` | 3.7 ms |
+
+The package measured the same shape on `0.9.1113` (natively 0.95 and 3.9 ms; in node 2.2 to 2.4 and 4.9 ms against 1.19
+and 2.1 with the range checked once). `std::num::loadU16(from:, at:, order:)` checks its range and loops over the width
+at every call. The fast form today is `unsafe` alone: check the range once, then cast the bytes' pointer to
+`UnsafeConstPtr<int16>` or read byte by byte through `UnsafeConstPtr<uint8>`, which is what the package ships.
+
+**Asked:** either a safe view of a byte view's little-endian integers, its length checked once when it is made (the
+package cites Rust's `chunks_exact` with `i16::from_le_bytes`, and bytemuck's `cast_slice` where alignment holds), or
+the per-byte checks of a strided index (`3 * i + k` under `i < b.length() / 3`) hoisted as unit-stride checks already
+are. A slow safe path is a feature, not a defect. **A brief is owed:** the two directions, the comparison read and
+cited, 24-bit (which has no primitive) and the wasm numbers, measured on the brief's own day.
+
 <a id="s10"></a>
 
 ## 10. Tooling / distribution (deferred)
@@ -9921,6 +9957,63 @@ a key released elsewhere, a drag released outside, a touch drag, pointer lock ta
 again) pass under `kama run`, and its separate driver retires. That is done in its repository; the row closes on it.
 Ported on 2026-12-11, the cases hit four defects on the Mac, fixed in `0.9.1122`–`0.9.1125` (Chromium's pointer lock,
 Firefox's focus, the key codes, a fractional wheel), each now held by `tools/check-wasm-run.sh` on the Mac host.
+
+<a id="s10-worklet-files"></a>
+
+### A worklet build packs files it cannot fetch, and its release never starts (KR-528)
+
+**Found 2026-12-13** by a package whose web audio plays through an AudioWorklet. A program adopts the package's
+worklet target, a second build of the same program loaded into an `AudioWorkletGlobalScope`, which has no `fetch`:
+
+```json
+"AUDIO_WORKLET_INSTANCE": { "triple": "wasm32-emscripten-none",
+  "emSettings": { "ENVIRONMENT": "worklet", "SINGLE_FILE": 1, "MODULARIZE": 1, "EXPORT_ES6": 1, "INVOKE_RUN": 0 } }
+```
+
+Measured on `0.9.1150` with emsdk 7.0.4, node standing in for the worklet (no `fetch`, no `XMLHttpRequest`):
+
+| the program | debug | release |
+|---|---|---|
+| `assets`, or a dependency's `preloadFiles`, nothing read | starts, with none of the files | never starts: one run dependency, forever |
+| `assets`, read with `std::asset::readText` | starts; the read answers `NotFound` | never starts |
+| `embedFiles`, read with `std::fs::readText` | starts, reads it | starts, reads it |
+| no files | starts | starts |
+
+kama packs a web build's files with emscripten's file packager (`docs/targets.md`): `<name>.data`, and a loader whose fetch must
+finish before the module may start. A 19-byte file took `engine.js` from 9,456 bytes to 27,858. In a worklet the fetch
+fails. In release the loader's run dependency is never removed, so the factory's promise never settles, without a word.
+In debug, emcc's assertions-only pre-js, which kama copies (`<name>.preload-pre.js`), empties `Module.preRun` under
+`ENVIRONMENT_IS_AUDIO_WORKLET`, dropping the loader with it, so the module starts with no files. The program cannot keep
+them out: an adopting entry refuses `assets` (they are the package's to say), and a dependency's `preloadFiles` join
+every build.
+
+**Ruled 2026-12-13 (the user): a worklet-only build packs none, and `std::asset` answers `Unsupported` there.**
+Considered:
+- **A, pack none** (ruled). The manifest already says where the build runs, and emscripten's own debug check already
+  drops the loader there. The sacrifice, worklet code opening a program's file and finding none, is why point 2 exists.
+- **B, embed them instead** (`--embed-file`). Every declared file copied into the worklet's JS (base64 under
+  `SINGLE_FILE`) and its memory: a game's whole content in its audio thread, which reads none of it. Rejected.
+- **C, a target key saying its builds ship no files.** It says again what `ENVIRONMENT` says, and only the target's
+  package could set it. Rejected.
+- **Refusing `std::asset` at the import**, as a bare-metal build refuses `Channel`. The worklet build compiles the whole
+  program, `main` included, so this would refuse every program whose page code reads assets. Rejected.
+
+**To build:**
+1. A build whose `emSettings.ENVIRONMENT` lists `worklet` alone packs no file: no `<name>.data`, no loader, nothing set
+   for preloading. Debug and release both start.
+2. `std::asset` in that build answers `IoErrorKind::Unsupported` for every name, never `NotFound`: the build ships no
+   assets, which is a different mistake from a misspelled name.
+3. A worklet-only target's own entry naming `assets` or `preloadFiles` is refused by `kama check`, naming `embedFiles`
+   (a file the worklet itself reads goes in the module). What joins every build, the root's `assets` and a dependency's
+   `preloadFiles`, is simply not packed for it.
+4. A guard that a worklet-only build starts in both modes and that an embedded file reads (node standing in, on the
+   wasm leg); an xfail for point 3; the rule in `docs/targets.md` and SPEC.
+
+**Owed before code:**
+- An `ENVIRONMENT` listing `worklet` beside `web` or `worker` (one build used in a page and in a worklet) is not probed.
+  The page's instance must still load; the worklet's should skip the loader in both modes, as emcc's debug check does.
+- How other toolchains treat a program's files in a worklet, read and cited here. Only emscripten's own check, the one
+  kama copies, has been read.
 
 <a id="s10-webrun-visible-start"></a>
 
