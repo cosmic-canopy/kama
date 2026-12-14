@@ -4367,6 +4367,9 @@ hibernation file, and a crash may write them into a core dump. A secret's buffer
   | FreeBSD, OpenBSD | `mlock` | `MAP_NOCORE`, `MAP_CONCEAL` |
   | Windows | `VirtualLock` | `WerRegisterExcludedMemoryBlock`, one per chunk or larger block. Windows Error Reporting excludes 512 blocks a process, so once 512 are held a new chunk is refused <!-- test: secure_heap_os --> |
   | macOS, iOS | `mlock` | nothing: XNU has no such flag |
+- **Under a sanitizer it locks nothing.** A build under a compiler-rt sanitizer (ASan, TSan, MSan) locks nothing where
+  the pool locks with `mlock`: the sanitizer replaces `mlock` with a no-op that answers success. Its blocks are still
+  kept out of dumps and wiped. Only test builds use a sanitizer.
 - **Where it is refused.** A wasm build refuses `SecureHeap` by name: nothing in a wasm module can lock a page, and <!-- xfail: wasm_secure_heap -->
   the browser's or node's own memory is its host's to swap or dump. The Xbox target refuses it too, because its Win32 <!-- xfail: xbox_secure_heap -->
   partition has no `VirtualLock`. On bare metal nothing pages and nothing dumps, so `SecureHeap` is the ordinary heap,
