@@ -9658,6 +9658,38 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         unsupported((KW + " needs a `View<T>` or a contiguous container with `.viewMut()` "
                     "(DynamicArray/FixedArray) — the operand is not a collection").c_str(), pf);
     std::string viewCType, viewExpr;
+    // A container a call returned (`make()`), or a view minted from one (`make().view()`), has no home. The C took its
+    // address (`&(make())`), which `kama check` passed and clang refused, or kept it in a compound literal nothing
+    // dropped. A loop that reads keeps it for as long as its workers read it, as `foreach` keeps one for its loop
+    // (KR-165): `parallel_for`'s in the loop's own block, dropped once every chunk has run (relocated below), and
+    // `parallel_spawn`'s in its `scope`, of which it is a direct statement, dropped after the join (emitScope joins
+    // before it drops). A loop that writes is refused, as a `foreach (ref …)` over a temporary is: what the workers
+    // wrote would be dropped unread.
+    SharedExpression owner = pf->expression;
+    if (isViewCType(itCls)) {
+        auto* inv = dynamic_cast<InvocationNode*>(pf->expression.get());
+        auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
+        owner = ma ? ma->expression : nullptr;
+    }
+    const bool fromTemp = owner && rootIsTemporary(owner);
+    if (fromTemp && !reads) {
+        unsupported((KW + " binds " + writes + ", so every worker writes its slice, and `" + unparseExpr(owner)
+                     + "` is a temporary with no home: what the workers wrote would be dropped unread. Bind it to a "
+                       "local first (`" + demangleForDisplay(exprClass(owner)) + " xs = …;`), then split that").c_str(), pf);
+        return;
+    }
+    const size_t heldPre = _scopes.empty() ? 0 : _scopes.back().locals.size();
+    auto hoisting = [&](const std::function<std::string()>& emit) {   // a temporary operand into a local the scope drops
+        const bool ph = _hoistOK;
+        _hoistOK = ph || fromTemp;
+        std::string c = emit();
+        _hoistOK = ph;
+        return c;
+    };
+    auto operandAddr = [&]() {
+        return fromTemp ? hoisting([&] { return addrOfOperand(pf->expression, itCls, pf->line); })
+                        : "&(" + emitExpression(pf->expression) + ")";
+    };
     // A `ref` worker writes its slice, so the operand must be writable: a read-only place is refused here, where
     // `viewMut()` is called straight from the lowering and no dispatch-site check would see it (KR-175).
     if (!reads && isConstReceiver(pf->expression)) {
@@ -9669,7 +9701,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     // bound as what it is, so a `ConstView<T>` chunk of a `View` goes through the view's own `view()`, as a container's does.
     if (reads && isViewCType(itCls) && !(pf->bindsChunk && isMutViewCType(itCls))) {
         viewCType = itCls;
-        viewExpr  = emitExpression(pf->expression);
+        viewExpr  = hoisting([&] { return emitExpression(pf->expression); });
     } else if (reads) {
         MethodInfo* viewMi = findMethod(&_classes[itCls], "view", nullptr);
         const std::string cause = viewMi ? std::string() : missingStdTypeCause(itCls, "view");
@@ -9689,7 +9721,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
             return;
         }
         viewCType = cTypeInInstance(itCls, viewMi->returnType);
-        viewExpr  = viewMi->cName + "(&(" + emitExpression(pf->expression) + "))";
+        viewExpr  = viewMi->cName + "(" + operandAddr() + ")";
     } else if (isViewCType(itCls)) {
         // `ref` is mandatory here — every worker WRITES its slice — so the read-only window cannot serve.
         // Said here, or the foreach lowering below would report a missing `iterMut()` and leave the reader
@@ -9721,7 +9753,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
             return;
         }
         viewCType = cTypeInInstance(itCls, viewMi->returnType);
-        viewExpr  = viewMi->cName + "(&(" + emitExpression(pf->expression) + "))";
+        viewExpr  = viewMi->cName + "(" + operandAddr() + ")";
     }
     ClassInfo* viewCI = &_classes[viewCType];
     MethodInfo* lenMi   = findMethod(viewCI, "length", nullptr);
@@ -10112,12 +10144,19 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
 
         // Each chunk's stack, evaluated once for all of them, when the loop states one.
         const std::string stkExpr = isolateStackArg(pf->stack, pf->line, "each chunk's stack in bytes");
-        flushHoisted(depth);
         const std::string sfx = std::to_string(seq);
         const std::string V = "__pfv" + sfx, LEN = "__pflen" + sfx, K = "__pfk" + sfx, CH = "__pfch" + sfx,
                           X = "__pfx" + sfx, I = "__pfi" + sfx, S = "__pfs" + sfx;
         const int d = depth + 1;
+        // What the operand and the stack hoisted is declared in the loop's block and dropped once every chunk has run.
+        Scope held;
+        if (!_scopes.empty() && _scopes.back().locals.size() > heldPre) {
+            held.locals.assign(_scopes.back().locals.begin() + heldPre, _scopes.back().locals.end());
+            _scopes.back().locals.resize(heldPre);
+        }
         indent(depth); *_out << "{\n";
+        _scopes.push_back(held);
+        flushHoisted(d);
         indent(d); *_out << viewCType << " " << V << " = " << viewExpr << ";\n";
         indent(d); *_out << "int32_t " << LEN << " = " << lenMi->cName << "(&" << V << ");\n";
         // K is what `chunks:` asked for — see the thread lowering below, which this keeps — bounded by the elements.
@@ -10148,6 +10187,8 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
             indent(d+1); *_out << kJobHandOut << "(&" << chunkFn << ", &" << X << ", " << count << ");\n";
         }
         indent(d); *_out << "}\n";
+        emitScopeCleanup(_scopes.back(), d);
+        popScope();
         indent(depth); *_out << "}\n";
         return;
     }

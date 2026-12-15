@@ -1,0 +1,38 @@
+// A loop that reads may split a container a call returned, or a view minted from one: `parallel_for` keeps it for the
+// loop and drops it once every chunk has run, as `foreach` keeps one (KR-165), and `parallel_spawn` keeps it in its
+// `scope` and drops it after the join. Through 0.9.1189 the C took the address of the call (`&(make())`), which
+// `kama check` passed and clang refused, or a view of one kept it in a compound literal nothing dropped. A loop that
+// writes over one is refused (xfail/parfor_ref_temporary).
+import { std::collections::DynamicArray, std::concurrent::Atomic, std::concurrent::Isolate, std::time::sleep,
+         std::time::Duration };
+
+fn DynamicArray<int64> make(int64 from) {
+    DynamicArray<int64> xs = DynamicArray.empty();
+    int64 i = 0i64;
+    while (i < 8i64) { xs.add(item: from + i); i = i + 1i64; }
+    return xs;
+}
+
+fn uint8 main() {
+    Atomic<int64> total = Atomic.make(value: 0i64);
+    parallel_for (const ref int64 x in make(from: 1i64), chunks: 3) { total.fetchAdd(delta: x); }
+    if (total.load() != 36i64) { return 1; }
+    parallel_for (const ref int64 x in make(from: 1i64).view(), chunks: 3) { total.fetchAdd(delta: x); }
+    if (total.load() != 72i64) { return 2; }
+    // The workers outlive the statement: what they read is dropped only after the scope joins them.
+    scope {
+        parallel_spawn (const ref int64 x in make(from: 10i64)) {
+            sleep(d: Duration.fromMillis(ms: 20i64));
+            total.fetchAdd(delta: x);
+        }
+    }
+    if (total.load() != 72i64 + 108i64) { return 3; }
+    scope {
+        parallel_spawn (const ref int64 x in make(from: 10i64).view()) {
+            sleep(d: Duration.fromMillis(ms: 20i64));
+            total.fetchAdd(delta: x);
+        }
+    }
+    if (total.load() != 72i64 + 216i64) { return 4; }
+    return 42;
+}

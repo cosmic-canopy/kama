@@ -1,0 +1,10 @@
+// A loop that writes over a container a call returned is refused, as a `foreach (ref …)` over one is: what the workers
+// wrote would be dropped unread.
+import { std::collections::DynamicArray };
+
+fn DynamicArray<int64> make() { DynamicArray<int64> xs = DynamicArray.empty(); xs.add(item: 1i64); return xs; }
+
+fn uint8 main() {
+    parallel_for (ref int64 x in make(), chunks: 2) { x = 7i64; }   // -> REJECT
+    return 0;
+}

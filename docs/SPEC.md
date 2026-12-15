@@ -9287,6 +9287,9 @@ safe **by disjointness** — two workers never touch the same element — so it 
 borrow checker. Workers that only READ say so — `parallel_for (const ref T e in coll)` — and then the operand may
 be read-only (a `const ref` parameter): the slices are `ConstView`s through `view()`, and each binding is a
 read-only place. A `ref` worker over a read-only operand is refused, naming that form. <!-- test: foreach_const_ref --> <!-- xfail: parfor_ref_const_ref -->
+A container a call returns, or a view minted from one (`parallel_for (const ref int64 x in totals(), chunks: 4)`), is
+kept for a loop that reads it and dropped once every chunk has run, as `foreach` keeps one; a loop that writes needs a <!-- test: parallel_temporary_operand -->
+place, since what its workers wrote would be dropped unread. <!-- xfail: parfor_ref_temporary -->
 
 ```kama
 import { std::collections::DynamicArray, std::concurrent::cpuCount };
@@ -9496,6 +9499,8 @@ it spawns *and joins* in one statement, so the producer above would never run an
   join-before-drop guarantee a bare `spawn` gets. So it needs an enclosing `scope`
   <!-- xfail: parallel_spawn_no_scope --> and must be a direct statement of it, in no nested block or loop.
   <!-- xfail: parallel_spawn_nested_block, parallel_spawn_in_loop -->
+  A container a call returns, or a view minted from one, is the `scope`'s for the same span: built where the statement
+  stands and dropped after the join. Workers that write need a place, as `parallel_for`'s do. <!-- test: parallel_temporary_operand --> <!-- xfail: parallel_spawn_ref_temporary -->
 
 ⚠️ **The coarse-isolate rule still binds, and this construct makes it easy to break.** An isolate is an OS
 thread (a Web Worker on wasm), so `parallel_spawn` over a container of *work items* is the anti-pattern

@@ -1,0 +1,10 @@
+// A `parallel_spawn` whose workers write a view minted from a container a call returned is refused: what they wrote
+// would be dropped unread.
+import { std::collections::DynamicArray, std::concurrent::Isolate };
+
+fn DynamicArray<int64> make() { DynamicArray<int64> xs = DynamicArray.empty(); xs.add(item: 1i64); return xs; }
+
+fn uint8 main() {
+    scope { parallel_spawn (ref int64 x in make().viewMut()) { x = 7i64; } }   // -> REJECT
+    return 0;
+}
