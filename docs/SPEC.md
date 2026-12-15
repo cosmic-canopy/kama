@@ -6623,7 +6623,7 @@ is compile-time evaluation; see *Compile-time constants*.) It appears in exactly
 | form | what it binds |
 |---|---|
 | `const T x = init;` | a **local** — no reassign, no write through it, no `++`/`--` |
-| `const T f;` in a type body | a **field** — write-once, assignable only in a constructor |
+| `const T f;` in a type body | a **field** — built in a constructor, and read-only from then on (see *A `const` field*) |
 | `const T x` / `const ref T x` parameter | a **read-only** argument; `const ref` is a read-only borrow, and so is a `const` contract value (`const Counter c`) |
 | `const UnsafePtr<T> p` parameter | lowers to C `const T*`, for const-correct FFI — a const *binding* of a mutable pointer; the read-only pointer *type* is `UnsafeConstPtr<T>` (see *`unsafe fn`*) |
 | `const fn` on a method | the method does not mutate its receiver |
@@ -6633,6 +6633,24 @@ is compile-time evaluation; see *Compile-time constants*.) It appears in exactly
 A free function has no receiver, so `const fn` does not apply to one; nor to a `ctor`, a destructor, or an
 `operator` member. The qualifier follows the modifiers: `public unsafe const fn` parses, `const public fn`
 does not.
+
+### A `const` field
+
+A `const` field is built in its type's constructors and is a read-only place from then on, as deeply as a `const` <!-- test: const_field_deep -->
+local is. In a method that is not a `const fn`, `this` is writable and the field is not: assigning it, writing a
+field or an element of it, a call on it that is not `const`, a `foreach (ref …)` over it and a call that is not <!-- xfail: const_field_write_through, const_field_element, const_field_call, const_field_collection_call, const_field_foreach_ref -->
+`const` through a `Shared` or an `Owned` it holds are all refused, through the bare field name as through `this.`. <!-- xfail: const_field_shared_call, const_field_owned_call, const_field_bare -->
+A handle in it copies out as it does from any `const` place: into a `const` local, and not into a plain one or a <!-- xfail: const_field_copy -->
+`return`, which no caller judges when the method is not `const`. <!-- xfail: const_field_return -->
+
+- **A constructor builds the field,** so there it is written freely: assigned, and then filled by calls that are not
+  `const` (`this.list.add(item: 30);`). That holds for the object's own fields only. Another object's `const` field is <!-- xfail: const_field_other_in_ctor -->
+  read-only in a constructor too.
+- **The destructor may close it** (a call that is not `const`, since the object's life is over) and may not assign it. <!-- xfail: const_field_assign_in_dtor -->
+- **`const` is the field's, not the value's.** The whole object is still replaced (`h = Holder.make(id: 7);`, or an
+  element of a list of them), which builds a new one in its place.
+
+Until `0.9.1176` only assigning the field itself was refused, and every other write through one was accepted.
 
 ### `const fn` — a non-mutating method
 
@@ -9593,8 +9611,8 @@ ordered span of builtin type values that `isize`/`usize` are deliberately append
 
 It is a **type** qualifier and nothing smaller. `immutable` on a field or a method is a hard error, not <!-- xfail: immutable_on_field, immutable_on_method -->
 a silent no-op: the guarantee is deep and whole-type — one mutable field anywhere breaks it — so a
-per-member spelling could promise nothing. `const` is the per-field promise (write-once, constructor
-only) and `const fn` the per-method one.
+per-member spelling could promise nothing. `const` is the per-field promise (built in a
+constructor, read-only after) and `const fn` the per-method one.
 
 A `Shared<T>` over a deeply-immutable `T` is Sendable — `std::memory` writes it as `Sendable when
 [T: Immutable]` on the type itself — so any number of isolates can hold and read

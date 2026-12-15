@@ -1747,40 +1747,6 @@ How it works:
 SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap files.
 
 
-<a id="s2-const-field-shallow"></a>
-
-### A `const` field is write-once, where SPEC says `const` is deep (KR-541)
-
-**Found 2026-12-14 on `0.9.1175`,** asking whether a `const` field could keep a handle read through a `const` place
-(KR-532).
-
-- **What SPEC says.** *Immutability — `const`* opens: "`const` is runtime immutability, and it is deep: neither the
-  binding nor anything reached through it may be mutated. It appears in exactly seven positions", and the second is
-  "`const T f;` in a type body: a field, write-once, assignable only in a constructor".
-- **What happens.** With `const int32 n; const Text own; const Shared<Text> shared; const Owned<Text> owned;` in a
-  `type resource Holder`, and a method `touch()` that is not `const`:
-
-  | in `touch()` | answer |
-  |---|---|
-  | `this.n = 2;` | refused: *"cannot assign to a `const` field outside the constructor"* |
-  | reassigning `this.shared` | refused, the same |
-  | `this.own.clear();` (a method that is not `const`) | accepted |
-  | `this.shared.clear();` | accepted |
-  | `this.owned.clear();` | accepted |
-  | `Shared<Text> o = copy this.shared; o.clear();` | accepted |
-
-  The same three on a `const` local are refused: *"cannot call non-const method `clear` on a const receiver"*, *"…
-  through `deref()` — a read-only place"*, and the copy rule's message.
-- **Why it matters now.** A deep `const` field would be a read-only handle that is kept, in the one position a field
-  covers, and the copy rule would take it as a destination beside the `const` local and parameter. Today that copy is
-  refused (*"cannot copy `text` into `this.text`"*), while the field it is refused for is itself writable through.
-- **To decide.** Either the field form is deep, as the section's first sentence says of all seven, and these four are
-  refused with an xfail each; or SPEC says the field form is write-once only.
-- **Counted 2026-12-15** (the `const` audit, below). No program calls a method that is not `const` through a `const`
-  field: std, `examples/`, `bench/` and twelve packages write no `const` field at all, and `tests/` writes one,
-  `const int32 id;` in `tests/const_field.kama`. The audit's matrix found 29 of 35 writes through the field form
-  accepted. Making it deep breaks nothing that exists, and the audit recommends it (its decision 1).
-
 <a id="s2-const-call-result"></a>
 
 ### A call made directly on what a `const fn` handed back writes through a `const` place (KR-542)
@@ -1803,8 +1769,11 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
   | `s.handle().bump();`, `s` a `const Shared<Holder>` | accepted, and run |
 
   It is accepted where `h` is a `const` local, a `const` parameter, a `const ref` parameter, `this.h` in a `const fn`,
-  a `foreach (const ref …)` binding, and a field or element of any of those. Only a `const ref` place handed back by a
-  `const fn` refuses it.
+  a `foreach (const ref …)` binding, and a field or element of any of those. A `const ref` place handed back by a
+  `const fn` refuses it, and so does a `const` field since `0.9.1176`: both are found by a walk of the place
+  (`chainThroughConstPlace`) that goes through a call to its receiver. That walk is also too strict: through either,
+  a call that is not `const` on a plain value a `const fn` returned (`this.c.point().bump()`, a temporary) is refused
+  as well, where a `const` local accepts it.
 - **Why.** The copy rule judges a handle where it is stored. The gate on a call's receiver (`isConstReceiver`,
   `src/kama.cemit.cpp`) answers by the receiver's root binding, and a call's result has none. The copy rule's own
   reader, `constSources`, already answers "a call of a `const fn` answers by its receiver".
@@ -1904,7 +1873,7 @@ Writes through each position, of those whose control compiles:
 | a field of a `const` local | 34 | 1 |
 | an element of a `const ref` list | 33 | 1 |
 | a `match` payload of a `const` subject | 28 | 1, and 6 that write the binding's own copy of a value |
-| **`const T c;` field, in a method that is not `const`** | **6** | **29** |
+| **`const T c;` field, in a method that is not `const`** | **6** | **29** (fixed in `0.9.1176`: all 35 refused) |
 
 - The one accepted write in eight of the rows is the same program, the second defect below.
 - A `match` over a `const Optional<Value>` binds a copy of the payload: run, the subject keeps its value. Those six are
@@ -1917,15 +1886,16 @@ Writes through each position, of those whose control compiles:
   wraps a `Shared`; a write two fields down; an enum payload.
 
 **Three defects.**
-1. **The field form** (KR-541): 29 of 35 writes accepted. Only a write to the field itself is refused: assignment,
-   compound assignment, a `ref` argument.
+1. **The field form:** 29 of 35 writes accepted. Only a write to the field itself was refused: assignment, compound
+   assignment, a `ref` argument. **Fixed in `0.9.1176`** (SPEC, *A `const` field*): the field is a read-only place
+   once its object is built, and the matrix refuses all 35.
 2. **A call made directly on what a `const fn` handed back** (KR-542). The copy rule judges a handle where it is
    stored (a local, an argument, a return, a field, an element) and not where it is the receiver of the next call.
 3. **A raw pointer copied out of a `const` place** (KR-543), which is also how a handle type a program writes itself
    loses its depth: the copy rule reads `Shared`, `Weak` and views, and an `UnsafePtr` field is not one.
 
 **One refusal that is too strict.** A `const Weak<T>` cannot be upgraded even to read (`tryUpgrade()` is not a
-`const fn`), and a `const Shared<T>` cannot `downgrade()`. Both are KR-532's: what they would hand back is a read-only
+`const fn`), and a `const Shared<T>` cannot `downgrade()`; since `0.9.1176` that holds of a `const` field too. Both are KR-532's: what they would hand back is a read-only
 handle, which has no type yet.
 
 #### Is it a twin for every generic?
@@ -1979,7 +1949,7 @@ Each C++ line compiled and run with g++ 13.3 and clang 18.1; each kama answer is
   | `const T& at() const` | `const fn const ref T at()`. `const fn ref T` is refused where it is declared |
   | `T& at()` and `const T& at() const`, overloads | two names, `atMut()` and `at()` |
   | `const T x = …;` local | the same |
-  | `const T f;` member: refuses a mutating call on it | accepts one today (KR-541) |
+  | `const T f;` member: refuses a mutating call on it | the same since `0.9.1176` |
   | `const T*` | `UnsafeConstPtr<T>`, a twin |
   | `std::span<const T>`, which `span<T>` narrows to and not back | `ConstView<T>`, a twin with the same narrowing |
   | `vector<T>::const_iterator`, a second type in C++ too | each collection's `…IterConst`, a twin |
@@ -2003,8 +1973,8 @@ conversation, and KR-532's brief below is written from it:
   its return type says so.
 
 **Decisions that are the audit's own:**
-1. **KR-541, the field form, is made deep now.** **Ruled 2026-12-15: yes.** SPEC says so, one fixture in all the code measured
-   writes a `const` field and it is an `int32`, and KR-532's brief needs the field to be a `const` place.
+1. **The field form is made deep.** Ruled 2026-12-15 and shipped in `0.9.1176`: nothing measured wrote a `const`
+   field but one fixture, an `int32`, and KR-532's brief needs the field to be a `const` place.
 2. **KR-542** has no place to occur under KR-532's brief, and lands with its step 2. Fixing it in today's rule first is
    S and refuses `m.fresh().bump()` as well; that is worth it only if step 2 is far off.
 3. **KR-543:** `kama check` refuses now the copy clang already refuses. Whether a raw pointer field makes its type a
@@ -2251,9 +2221,8 @@ why the pointer's twin folds with the rest.
    half) is decided after counting what that refuses in std, where iterators and frames hold one.
 10. **A spike first:** `UnsafePtr<const T>` and `Shared<const T>` only, to choose where the argument's `const` lives
     in the emitter and to size the rest. **Ruled 2026-12-15: yes.**
-11. **KR-541 and KR-542.** The field form is made a `const` place now (S, independent of the shape, and R3 needs it;
-    **ruled 2026-12-15: yes**).
-    KR-542 has no place to occur under R3, so it lands with step 2 here, or in today's rule first if step 2 is far.
+11. **KR-542.** It has no place to occur under R3, so it lands with step 2 here, or in today's rule first if step 2
+    is far. (The field form, which R3 needs as a `const` place, is one since `0.9.1176`.)
 
 **The build,** each step with its fixtures and a `tests/xfail/` per refusal. The grammar changes in step 1, so the
 tree-sitter grammar and its pin commit follow that step.

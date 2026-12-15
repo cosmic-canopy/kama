@@ -370,6 +370,18 @@ const_copy_self	const_copy_self.kama:11:49
 const_copy_weak	const_copy_weak.kama:13:8
 const_escape_obj	const_escape_obj.kama:4:44
 const_escape_ref	const_escape_ref.kama:3:37
+const_field_assign_in_dtor	const_field_assign_in_dtor.kama:29:16
+const_field_bare	const_field_bare.kama:29:36
+const_field_call	const_field_call.kama:29:36
+const_field_collection_call	const_field_collection_call.kama:29:29
+const_field_copy	const_field_copy.kama:29:29
+const_field_element	const_field_element.kama:29:29
+const_field_foreach_ref	const_field_foreach_ref.kama:29:29
+const_field_other_in_ctor	const_field_other_in_ctor.kama:33:8
+const_field_owned_call	const_field_owned_call.kama:29:36
+const_field_return	const_field_return.kama:29:38
+const_field_shared_call	const_field_shared_call.kama:29:36
+const_field_write_through	const_field_write_through.kama:29:29
 const_fnptr_bind_writing_method	const_fnptr_bind_writing_method.kama:13:4
 const_generic_qualified_private_local	main.kama:4:29 main.kama:4:4
 const_give	const_give.kama:7:4

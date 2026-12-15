@@ -1,0 +1,31 @@
+// `const` is deep in the field position too (`0.9.1176`): a `const` field is built in a constructor and read-only from
+// then on. A call that is not `const` through a `const Shared` field: the object it shares is read-only through it.
+import { std::collections::DynamicArray };
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+    public const fn int32 get() { return this.n; }
+}
+type value Pt {
+    public int32 x;
+    public ctor make() { this.x = 0; }
+    public fn int32 bump() { this.x = this.x + 1; return this.x; }
+}
+type resource Holder {
+    const Pt pt;
+    const DynamicArray<int32> list;
+    const Shared<Leaf> leaf;
+    const Owned<Leaf> own;
+    public ctor make() {
+        this.pt = Pt.make();
+        this.list = DynamicArray.empty();
+        this.list.add(item: 1);
+        Shared<Leaf> l = new Leaf.make();
+        this.leaf = give l;
+        Owned<Leaf> o = new Leaf.make();
+        this.own = give o;
+    }
+    public fn int32 work() { return this.leaf.bump(); }                   // REJECT
+}
+fn uint8 main() { Holder h = Holder.make(); return cast<uint8>(h.work()); }

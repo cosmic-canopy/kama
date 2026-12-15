@@ -5226,7 +5226,10 @@ private:
     bool        isSafeViewRoot(const std::string& root) const;
     bool        rootIsConst(const std::string& root) const;   // const local/param/this/field
     bool        rootsInComptimeConst(SharedExpression e);      // KR-93: a `comptime` constant, or a place inside one
-    bool        isConstFieldWrite(SharedExpression target);   // writing a const data member
+    // A `const` field is a read-only place once its object is built. `constFieldStep`: is this ONE step a read of
+    // such a field ("" if not, else its name)? `constFieldInChain`: the first one some step of the place passes through.
+    std::string constFieldStep(ASTNode* n, bool teardown = true);
+    std::string constFieldInChain(SharedExpression e);
     // Access control.
     Visibility  visibilityOf(SharedModifierList mods, Visibility dflt, int line);
     Visibility  fieldVisibility(const ClassInfo& ci, SharedModifierList mods, int line);   // per-field

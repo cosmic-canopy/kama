@@ -1,0 +1,54 @@
+// A `const` field is built in a constructor and is read-only from then on, DEEPLY (`0.9.1176`). Until then only
+// assigning the field itself was refused, and a call that is not `const`, a write through it and a writable copy of a
+// handle in it were all accepted in any method that was not `const`. The refusals are tests/xfail/const_field_*.
+// What stays allowed, and is run here: the constructor building the field with calls that are not `const`, the
+// destructor closing it, every read, a copy of a plain value, a copy of a handle into a `const` local, and replacing
+// the whole object. Returns 42.
+import { std::collections::DynamicArray };
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+    public const fn int32 get() { return this.n; }
+}
+type value Pt {
+    public int32 x;
+    public ctor make() { this.x = 0; }
+    public fn int32 bump() { this.x = this.x + 1; return this.x; }
+    public const fn int32 get() { return this.x; }
+}
+type resource Holder {
+    const int32 id;
+    const Pt pt;
+    const DynamicArray<int32> list;
+    const Shared<Leaf> leaf;
+    const Owned<Leaf> own;
+    int32 ticks;
+    public ctor make(int32 id) {
+        this.id = id;
+        this.pt = Pt.make();
+        this.pt.bump();                        // the field is being built...
+        this.list = DynamicArray.empty();
+        this.list.add(item: 30);               // ...with calls that are not `const`
+        Shared<Leaf> l = new Leaf.make();
+        this.leaf = give l;
+        this.leaf.bump();
+        Owned<Leaf> o = new Leaf.make();
+        this.own = give o;
+        this.ticks = 0;
+    }
+    ~Holder() { this.own.bump(); }             // and torn down: the object's life is over
+    public fn int32 work() {                   // NOT a `const fn`: the `const` fields are read-only all the same
+        this.ticks = this.ticks + 1;
+        Pt mine = this.pt;                     // a plain value copies out freely
+        mine.bump();
+        const Shared<Leaf> seen = this.leaf;   // a handle copies into a `const` local
+        return this.id + this.list[0] + this.pt.get() + mine.get() + seen.get() + this.own.get() + this.ticks;
+        //       7     +     30       +      1        +     2      +     1      +      0         +     1     = 42
+    }
+}
+fn uint8 main() {
+    Holder h = Holder.make(id: 3);
+    h = Holder.make(id: 7);                    // the whole object is replaced: `const` is the field's, not the value's
+    return cast<uint8>(h.work());
+}

@@ -12156,7 +12156,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // binding exists to write back, and there is nothing writable to bind to.
         if (fe->isRef && !fe->isConstRef && (constRecv || isConstReceiver(fe->expression))) {
             const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
-            const std::string root = rootBinding(fe->expression);
+            // A `const` field is the read-only thing, not the `this` it hangs from.
+            const std::string viaField = constRecv ? std::string() : constFieldInChain(fe->expression);
+            const std::string root = !viaField.empty() ? "const " + viaField : rootBinding(fe->expression);
             unsupported(("a `ref` loop binding writes through each element, and `" + (root.empty() ? coll : root)
                          + (constRecv ? "` is a `comptime` constant" : "` is read-only here")
                          + " — read each element in place with `foreach (const ref " + tn + " " + nm
@@ -23331,7 +23333,8 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     // say so — `emitBorrow` says the same thing for its mint for the same reason — so without it the loop wrote
     // into the caller's collection while `a[0] = 9` beside it was refused. The read is `foreach (const ref …)`.
     if (fe->isRef && !fe->isConstRef && isConstReceiver(fe->expression)) {
-        const std::string root = rootBinding(fe->expression);
+        const std::string viaField = constFieldInChain(fe->expression);   // the field is the read-only thing, not `this`
+        const std::string root = !viaField.empty() ? "const " + viaField : rootBinding(fe->expression);
         const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
         unsupported(("a `ref` loop binding writes through each element, and `" + (root.empty() ? container : root)
                      + "` is read-only here — read each element in place with `foreach (const ref " + tn
@@ -35732,26 +35735,55 @@ bool CEmitter::rootIsConst(const std::string& root) const
 
 // is `target` a write to a `const` data member? (`this.f`, bare `f`, or `obj.f`
 // where f is declared const). Used to forbid such writes outside the constructor.
-bool CEmitter::isConstFieldWrite(SharedExpression target)
+// A `const` field is built in its type's constructors and is a read-only place from then on, deeply: a write through
+// it, a call that is not `const`, a `ref` pass, a `give` and a writable copy of a handle in it are all refused where
+// every other const place refuses them, through `chainThroughConstPlace`. Until `0.9.1176` only assigning the field
+// itself was refused, and 29 of the 35 ways of writing through one were accepted.
+//
+// Two bodies are exempt, and only for the object's OWN fields (a place rooted at `this`, or a bare field name): a
+// constructor, where the field is being built, and with `teardown` the destructor, where the object's life is over
+// and a field may still be closed or flushed. Another object's `const` field is read-only in both.
+std::string CEmitter::constFieldStep(ASTNode* n, bool teardown)
 {
-    ASTNode* n = target.get();
+    const bool exempt = _inNamedCtorBody || (teardown && _inDtorBody);
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
-        std::string field = (ma->identifier && ma->identifier->value) ? *ma->identifier->value : "";
-        std::string cls;
-        if (ma->expression) {
-            cls = dynamic_cast<ThisAccessNode*>(ma->expression.get())
-                ? (_currentClass ? _currentClass->name : "")
-                : exprClass(ma->expression);
-        }
+        if (!ma->identifier || !ma->identifier->value || !ma->expression) return "";
+        const bool own = dynamic_cast<ThisAccessNode*>(ma->expression.get()) != nullptr;
+        if (own && exempt) return "";
+        std::string cls = own ? (_currentClass ? _currentClass->name : std::string()) : exprClass(ma->expression);
         if (!cls.empty() && isSmartPtrClass(cls)) cls = _classes.at(cls).collElemClass;   // pointee
         auto it = _classes.find(cls);
-        return it != _classes.end() && it->second.constFields.count(field);
+        if (it == _classes.end()) return "";
+        ClassInfo* owner = findFieldOwner(&it->second, *ma->identifier->value);
+        return owner && owner->constFields.count(*ma->identifier->value) ? *ma->identifier->value : std::string();
     }
     if (auto* id = dynamic_cast<IdentifierNode*>(n)) {       // bare field inside a method
-        return id->value && (!id->qualifier || id->qualifier->empty()) && _currentClass
-            && !_localTypes.count(*id->value) && _currentClass->constFields.count(*id->value);
+        if (exempt || !id->value || (id->qualifier && !id->qualifier->empty()) || !_currentClass || _inStaticMethod)
+            return "";
+        if (_localTypes.count(*id->value) || _paramNames.count(*id->value)) return "";
+        return _currentClass->constFields.count(*id->value) ? *id->value : std::string();
     }
-    return false;
+    return "";
+}
+
+// The walk is chainThroughConstPlace's, step for step, so the two agree on what a place passes through.
+std::string CEmitter::constFieldInChain(SharedExpression e)
+{
+    if (!e) return "";
+    ASTNode* n = e.get();
+    if (chainLinkIsFreshValue(n)) return "";
+    if (auto* h = dynamic_cast<HandoffNode*>(n)) return constFieldInChain(h->value);
+    if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) return constFieldInChain(ma->expression);
+        return "";
+    }
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(n))
+        return constFieldInChain(ea->expression ? ea->expression
+                                                : std::static_pointer_cast<ExpressionNode>(ea->identifier));
+    const std::string here = constFieldStep(n);
+    if (!here.empty()) return here;
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return constFieldInChain(ma->expression);
+    return "";
 }
 
 // A body-level binder may not take a comptime parameter's name. `emitExpression` resolves a const
@@ -36132,6 +36164,7 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
         return chainThroughConstPlace(base);
     }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+        if (!constFieldStep(n).empty()) return true;   // a `const` field, once its object is built
         // A FIELD reached by auto-deref (`w.x` where `x` lives on the pointee) goes through `deref()` — a
         // read-only place — whenever the type has no `derefMut()` or the receiver is const.
         if (ma->identifier && ma->identifier->value) {
@@ -36144,7 +36177,7 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
         }
         return chainThroughConstPlace(ma->expression);
     }
-    return false;
+    return !constFieldStep(n).empty();   // a bare `const` field name inside a method
 }
 
 // KR-211: may an object of `cls` be the value a mutable `Shared` holds, so that another handle may reach it while code
@@ -36573,8 +36606,12 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
     else if (rootIsConst(root))
         unsupported(("cannot write to `const " + root + "` (const is deep — neither the "
                      "binding nor anything reached through it may be mutated)").c_str(), srcLine);
-    else if (!_inNamedCtorBody && isConstFieldWrite(target))
+    else if (!constFieldStep(target.get(), /*teardown=*/false).empty())
         unsupported("cannot assign to a `const` field outside the constructor", srcLine);
+    else if (!constFieldInChain(target).empty())
+        unsupported(("cannot write through the `const` field `" + constFieldInChain(target) + "` — const is deep: a "
+                     "`const` field is built in a constructor, and neither it nor anything reached through it is "
+                     "written afterwards").c_str(), srcLine);
     // The read-only raw pointer. The root binding may be perfectly mutable — `UnsafeConstPtr<uint8> p`
     // is an ordinary local — and it is the `[i]` step that reaches memory this pointer only reads.
     else if (chainThroughConstRawPtr(target))
@@ -36660,6 +36697,9 @@ void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
             } else break;
         }
         const std::string root = b ? rootBinding(b) : std::string();
+        // A `const` field read in a method that holds `this` writably: no caller judges what that method returns, so
+        // the field answers as any other const place does.
+        if (!rootIsConst("this") && !constFieldInChain(place).empty()) { viaOther = true; return; }
         if (root == "this" || (!root.empty() && rootIsConst(root) && !_constLocals.count(root))) { viaThis = true; return; }
         // A `const ref` foreach binding or a `match` alias stands for the place it was made from.
         SharedExpression from;
@@ -36721,8 +36761,10 @@ void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
         if (chainThroughConstPlace(e)) classify(e);   // a `const ref T operator[]`
         return;
     }
-    if (dynamic_cast<ThisAccessNode*>(n) || dynamic_cast<IdentifierNode*>(n))
+    if (dynamic_cast<ThisAccessNode*>(n) || dynamic_cast<IdentifierNode*>(n)) {
         if (rootIsConst(rootBinding(e))) classify(e);
+        else if (!constFieldStep(n).empty()) viaOther = true;   // a bare `const` field name, `this` held writably
+    }
 }
 
 // `Union::Variant(args)` — a construction, whose payloads are the hand-offs, not a call.
