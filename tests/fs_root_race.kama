@@ -4,7 +4,8 @@
 // file inside, `OutsideRoot` (the link was there), or `NotFound` (the name was absent for a moment): never the file
 // outside, which is what a path joined by hand and opened finds whenever it loses this race. Each step of the swap may
 // fail and is tried again the next round: Windows will not rename a directory while a file in it is open, and makes
-// no link without a privilege, in which case there is nothing to race and every read finds the file inside. Returns 42.
+// no link without a privilege, in which case there is nothing to race and every read finds the file inside. The wasm
+// leg skips it: a directory's descriptor there is its name, so the race is not held, as SPEC says. Returns 42.
 import { std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::symlink, std::fs::rename, std::fs::remove, std::fs::writeText,
          std::fs::createDirAll, std::fs::removeDirAll, std::fs::exists, std::io::IoError, std::concurrent::Isolate,
          std::concurrent::Atomic };

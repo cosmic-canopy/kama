@@ -898,7 +898,8 @@ the steps after it build on:
     `EPERM` and `EAGAIN` for the call (an `EIO` answer fails the fixture, so `openat2` is the path taken);
     ASan/UBSan; the race under TSan.
   - *Android (API 34 emulator, x86_64):* both fixtures, the walk on bionic; arm64 builds.
-  - *wasm (emscripten 7.0.4 under node):* both fixtures.
+  - *wasm (emscripten 7.0.4 under node):* `fs_root`. `fs_root_race` passed here by timing and failed on CI's wasm
+    leg (#613: the isolate's read found the file outside), which is D6's caveat, so that leg skips it.
 - **Owed:** macOS and iOS, which are CI's or the Mac's. The splice of a relative link's target on Windows, CI-only
   when step 1 shipped, runs on the Windows box since it turned Developer Mode on (2026-12-14). Whether
   `OBJ_DONT_REPARSE` stops at a cloud-file placeholder is unmeasured (kama answers `Unsupported` for a reparse point

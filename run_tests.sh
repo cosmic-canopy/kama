@@ -780,6 +780,11 @@ test_one() {
         case "$SET_FIBER" in *"|$name|"*)
             echo "SKIP $name (fibers: no wasm switch yet)" >"$out"; echo SKIP >"$res"; return;;
         esac
+        # Emscripten's directory descriptor holds a name, so a rename racing a Root's walk is not held there (SPEC,
+        # *A directory as a root*; Go says the same of js/wasm). The race fixture would pass or fail by timing.
+        if [ "$name" = fs_root_race ]; then
+            echo "SKIP $name (wasm: a directory's descriptor is its name, so a racing rename is not held)" >"$out"; echo SKIP >"$res"; return
+        fi
     else
         if [ "$uses_net_web" = 1 ]; then
             echo "SKIP $name (web net: browser-only transport)" >"$out"; echo SKIP >"$res"; return

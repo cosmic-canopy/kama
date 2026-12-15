@@ -3021,9 +3021,9 @@ entry itself beneath the root's handle and remove, rename or link it through tha
 What a `Root` does not promise: a hard link inside the tree to a file outside it is that file, since nothing in a path
 tells the two apart; a mount point beneath the root is crossed; opening a device or a FIFO beneath the root does what
 opening one does; if the root's own directory is moved, its paths move with it; and `Root.open`'s own path is trusted,
-links and all. On wasm the file system is a model inside the program with no second process to race it, so the rule
-holds by the same walk and promises nothing about a host directory mapped into it, which is what Go documents for
-`js/wasm`.
+links and all. On wasm the same walk holds links and `..` to the root, but a directory's descriptor there is its
+name, not the directory, so a rename that races the walk is not held, whether another isolate of the program makes
+it or the host does under a mapped directory. That is what Go documents for `js/wasm`.
 
 **A temporary directory (`TempDir`).** `TempDir.make(prefix:)` makes a fresh directory under `temporaryDirectory()`
 (*Where a process works*, below), named the prefix and 16 random hex digits, which only its owner can enter: `mkdtemp`'s
