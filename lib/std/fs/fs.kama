@@ -902,7 +902,8 @@ type resource Root implements Sendable {
 
     // A symbolic link at `link`, beneath the root, holding `original` as written. The target is not checked now:
     // it is read when the link is followed, and a link that points out is `OutsideRoot` to the path that meets it.
-    // ⚠️ `Err(Unsupported)` on Windows for now, which has no call that makes a link beneath an open directory.
+    // On Windows a link to a directory must say so when it is made, and is one when `original` names a directory
+    // beneath the root now; making one takes Developer Mode or a privilege, as `std::fs::symlink` does.
     @parks
     public unsafe const fn Result<Unit, IoError> symlink(const ref string original, const ref string link) {
         return rootUnit(rc: kama_root_symlink(root: this.h, original: original.cstr(), at: link.cstr()));

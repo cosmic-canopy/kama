@@ -1233,6 +1233,7 @@ typedef kama__ntstatus (NTAPI *kama__NtSetInformationFile)(HANDLE, kama__iosb*, 
 #define KAMA__STATUS_REPARSE_ENCOUNTERED ((kama__ntstatus)0xC000050BL)
 #define KAMA__STATUS_IS_A_DIRECTORY      ((kama__ntstatus)0xC00000BAL)
 #define KAMA__FSCTL_GET_REPARSE_POINT    0x000900A8UL
+#define KAMA__FSCTL_SET_REPARSE_POINT    0x000900A4UL
 #define KAMA__ROOT_ESCAPE (-2)          /* the path leaves the root: std::io::IoErrorKind::OutsideRoot */
 #define KAMA__ROOT_LINKS 40             /* links followed in one resolution, Linux's own limit */
 #define KAMA__ROOT_PREFIX 6             /* `\\?\?\`, the stand-in root a name is cleaned under */
@@ -1256,6 +1257,15 @@ static inline void kama__nt_fail(kama__ntstatus st) {
     if (!f) return;                                    // ENOSYS, set by the lookup
     const DWORD e = f(st);
     kama__os_fail(e, e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY : e == ERROR_NOT_SAME_DEVICE ? EXDEV : kama__win_path_errno(e));
+}
+// A create's failure (FILE_CREATE): anything already at the name is EEXIST, as O_CREAT | O_EXCL answers, which is
+// kama__new_errno's ruling. NT answers by the KIND of what is there when the create asked for the other kind: a
+// file's create over a directory or a junction is STATUS_FILE_IS_A_DIRECTORY (measured), and a directory's over a
+// file STATUS_NOT_A_DIRECTORY.
+static inline void kama__root_create_fail(kama__ntstatus st) {
+    if (st == KAMA__STATUS_IS_A_DIRECTORY || st == (kama__ntstatus)0xC0000103L /* STATUS_NOT_A_DIRECTORY */)
+        kama__os_fail(ERROR_FILE_EXISTS, EEXIST);
+    else kama__nt_fail(st);
 }
 
 // Clean `in` — `\\?\?\` and then a relative name — as Win32 cleans a path, and leave the name alone in `out`
@@ -1415,8 +1425,7 @@ KAMA_NOINLINE static int kama__root_resolve_w(HANDLE root, kama__wpathbuf* b, si
             }
         }
         if (st < 0) {
-            if (op->disposition == 2 && (op->options & 0x40UL) && st == KAMA__STATUS_IS_A_DIRECTORY)
-                kama__os_fail(ERROR_FILE_EXISTS, EEXIST);                      // a new file: kama__new_errno's ruling
+            if (op->disposition == 2) kama__root_create_fail(st);
             else kama__nt_fail(st);
             return -1;
         }
@@ -1667,14 +1676,16 @@ static inline kama__ntstatus kama__root_set_name(HANDLE h, kama__root_link* li, 
 KAMA_NOINLINE static int32_t kama__root_move(intptr_t root, const char* from, const char* to, int link) {
     static const kama__root_op ops[2] = { { DELETE | FILE_READ_ATTRIBUTES, 1, 0x00200000UL, 0, NULL },
                                           { FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES, 1, 0x00200000UL, 0, NULL } };
-    kama__wpathbuf bf, bt; size_t nf = 0, nt = 0; int sf = 0, st = 0;
-    int r = kama__root_entry_name(from, &bf, &nf, &sf);
-    if (r == 0) r = kama__root_entry_name(to, &bt, &nt, &st);
+    // ONE name buffer, each name cleaned into it again when it is used: a second 64 KB buffer would put this call's
+    // deepest frame (a link in the destination's directory, spliced) past 200 KB, most of a fiber's 256.
+    kama__wpathbuf b; size_t n = 0; int sf = 0, st = 0;
+    int r = kama__root_entry_name(to, &b, &n, &st);
+    if (r == 0) r = kama__root_entry_name(from, &b, &n, &sf);
     if (r > 0) { kama__os_fail(ERROR_INVALID_PARAMETER, EINVAL); return -1; }
     if (r != 0) return (int32_t)r;
     if (link && (sf || st)) { kama__os_fail(ERROR_DIRECTORY, ENOTDIR); return -1; }
     HANDLE h;
-    r = kama__root_resolve_w((HANDLE)root, &bf, nf, &ops[link], &h);
+    r = kama__root_resolve_w((HANDLE)root, &b, n, &ops[link], &h);
     if (r != 0) return (int32_t)r;
     BY_HANDLE_FILE_INFORMATION fi;
     if ((sf || st) && GetFileInformationByHandle(h, &fi) && !(fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -1682,7 +1693,9 @@ KAMA_NOINLINE static int32_t kama__root_move(intptr_t root, const char* from, co
         return kama__root_closed(h, -1);
     }
     kama__root_link li;
-    r = kama__root_entry_dir((HANDLE)root, &bt, nt, &li);
+    r = kama__root_entry_name(to, &b, &n, &st);
+    if (r > 0) { kama__os_fail(ERROR_INVALID_PARAMETER, EINVAL); r = -1; }
+    if (r == 0) r = kama__root_entry_dir((HANDLE)root, &b, n, &li);
     if (r == 0) {
         kama__ntstatus s;
         if (link) { li.kama_flags = 0; s = kama__root_set_name(h, &li, 11); }
@@ -1698,10 +1711,127 @@ KAMA_NOINLINE static int32_t kama__root_move(intptr_t root, const char* from, co
 }
 static inline int32_t kama_root_rename(intptr_t root, const char* from, const char* to)        { return kama__root_move(root, from, to, 0); }
 static inline int32_t kama_root_hard_link(intptr_t root, const char* original, const char* at) { return kama__root_move(root, original, at, 1); }
-// A symbolic link beneath a root has no Win32 call: CreateSymbolicLinkW takes a path. It is NtCreateFile and
-// FSCTL_SET_REPARSE_POINT under a privilege enabled for the call, which is not built yet (ENOSYS, `Unsupported`).
+// A symbolic link beneath a root. CreateSymbolicLinkW takes a path, so the link is made as Go's `os.Root` makes it:
+// the file created beneath the directory's handle (NtCreateFile, FILE_CREATE), then given its reparse data
+// (FSCTL_SET_REPARSE_POINT). Developer Mode lets an unelevated process do both (measured, Windows 11 26H2, with a
+// token that does not hold the privilege). Without it the write is ERROR_PRIVILEGE_NOT_HELD, and the whole make is
+// tried again with SeCreateSymbolicLinkPrivilege enabled, which an elevated administrator holds disabled: Go's
+// `withPrivilege`, and what CreateSymbolicLinkW does for itself. Past that it is EACCES, as kama_symlink's is.
+#if KAMA__WIN_DESKTOP
+// The reparse data CreateSymbolicLinkW writes for `original`, so a link made beneath a root is byte for byte the link
+// `std::fs::symlink` makes (measured, Windows 11 26H2): `/` becomes `\`; a relative target, and one rooted on no
+// drive (`\x`), is kept as written and flagged SYMLINK_FLAG_RELATIVE; one with a drive or a share is made full, its
+// print name the Win32 path and its substitute the NT one (`\??\C:\x`, `\??\UNC\srv\share\x`). The print name comes
+// first. KAMA_NOINLINE: two 16 KB names, in a frame that is gone before the root is walked.
+#define KAMA__LINK_CAP ((16384 - 20) / 2)
+KAMA_NOINLINE static int kama__symlink_data(const char* original, BYTE* rb, DWORD* len) {
+    wchar_t t[KAMA__LINK_CAP], f[KAMA__LINK_CAP];
+    const int got = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, original, -1, t, KAMA__LINK_CAP);
+    if (got <= 0) { const DWORD e = GetLastError(); kama__os_fail(e, e == ERROR_INSUFFICIENT_BUFFER ? ENAMETOOLONG : EINVAL); return -1; }
+    const size_t tn = (size_t)got - 1;
+    if (tn == 0) { kama__os_fail(ERROR_INVALID_PARAMETER, EINVAL); return -1; }
+    for (size_t k = 0; k < tn; k++) if (t[k] == L'/') t[k] = L'\\';
+    const wchar_t* print = t; size_t pn = tn;
+    const wchar_t* pre = L""; const wchar_t* rest = t; size_t rn = tn;
+    ULONG flags = 1UL;                                 // SYMLINK_FLAG_RELATIVE
+    if (tn >= 4 && t[0] == L'\\' && (t[1] == L'\\' || t[1] == L'?') && t[2] == L'?' && t[3] == L'\\') {
+        pre = L"\\??\\"; rest = t + 4; rn = tn - 4; flags = 0;                  // `\\?\…` and `\??\…`: already full
+    } else if ((tn >= 2 && t[1] == L':') || (tn >= 2 && t[0] == L'\\' && t[1] == L'\\')) {
+        const DWORD fn = GetFullPathNameW(t, KAMA__LINK_CAP, f, NULL);           // `C:x` is made full against C:'s directory
+        if (fn == 0) { kama__os_fail(GetLastError(), EINVAL); return -1; }
+        if (fn >= KAMA__LINK_CAP) { kama__os_fail(ERROR_FILENAME_EXCED_RANGE, ENAMETOOLONG); return -1; }
+        print = f; pn = fn; flags = 0;
+        if (f[0] == L'\\' && f[1] == L'\\') { pre = L"\\??\\UNC\\"; rest = f + 2; rn = fn - 2; }
+        else { pre = L"\\??\\"; rest = f; rn = fn; }
+    }
+    const size_t prn = wcslen(pre), sn = prn + rn;
+    if (pn + sn > KAMA__LINK_CAP) { kama__os_fail(ERROR_FILENAME_EXCED_RANGE, ENAMETOOLONG); return -1; }
+    wchar_t* names = (wchar_t*)(rb + 20);
+    memcpy(names, print, pn * sizeof(wchar_t));
+    memcpy(names + pn, pre, prn * sizeof(wchar_t));
+    memcpy(names + pn + prn, rest, rn * sizeof(wchar_t));
+    // REPARSE_DATA_BUFFER's symbolic-link form: tag, data length, reserved, substitute offset and length, print offset
+    // and length, flags, then the names (kama__root_target reads the same layout).
+    const ULONG tag = IO_REPARSE_TAG_SYMLINK;
+    const USHORT dl = (USHORT)(12 + (pn + sn) * sizeof(wchar_t)), zero = 0;
+    const USHORT so = (USHORT)(pn * sizeof(wchar_t)), sl = (USHORT)(sn * sizeof(wchar_t)), pl = (USHORT)(pn * sizeof(wchar_t));
+    memcpy(rb, &tag, 4); memcpy(rb + 4, &dl, 2); memcpy(rb + 6, &zero, 2);
+    memcpy(rb + 8, &so, 2); memcpy(rb + 10, &sl, 2); memcpy(rb + 12, &zero, 2); memcpy(rb + 14, &pl, 2); memcpy(rb + 16, &flags, 4);
+    *len = (DWORD)(20 + (pn + sn) * sizeof(wchar_t));
+    return 0;
+}
+// A link to a directory must say so when it is made (Go's `os.Root` asks the same): does the target `t`, read from the
+// directory of the entry [i, n) in `b`, name a directory beneath the root now? A target the root cannot follow is a
+// file's link. The asking splices over `b`; the caller cleans its name again.
+static inline int kama__root_link_is_dir(HANDLE root, kama__wpathbuf* b, size_t n, size_t i, const wchar_t* t, size_t tn) {
+    static const kama__root_op op = { FILE_READ_ATTRIBUTES, 1, 0x00200000UL, 1, NULL };
+    size_t m = n;
+    if (kama__root_splice(b, &m, i, n, t, tn) != 0) return 0;
+    HANDLE h;
+    if (kama__root_resolve_w(root, b, m, &op, &h) != 0) return 0;
+    BY_HANDLE_FILE_INFORMATION fi;
+    const int dir = GetFileInformationByHandle(h, &fi) && (fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    CloseHandle(h);
+    return dir;
+}
+// The link made in `li`'s directory under `li`'s name: 0, or -1 with errno set and the file it made removed again.
+static inline int kama__root_make_link(const kama__root_link* li, int isDir, const ULONG* rb, DWORD rlen) {
+    HANDLE h;
+    const kama__ntstatus st = kama__root_nt(li->kama_dir, li->kama_name, li->kama_len / sizeof(wchar_t), FILE_WRITE_ATTRIBUTES | DELETE,
+                                            2 /* FILE_CREATE */, 0x00200000UL | (isDir ? 0x01UL : 0x40UL), NULL, &h);
+    if (st < 0) { kama__root_create_fail(st); return -1; }
+    DWORD got = 0;
+    if (DeviceIoControl(h, KAMA__FSCTL_SET_REPARSE_POINT, (LPVOID)rb, rlen, NULL, 0, &got, NULL)) { CloseHandle(h); return 0; }
+    const DWORD e = GetLastError();
+    (void)kama__root_dispose(h);                       // a file that never became a link
+    CloseHandle(h);
+    kama__os_fail(e, e == ERROR_PRIVILEGE_NOT_HELD ? EACCES : kama__win_path_errno(e));
+    return -1;
+}
+// The privilege enabled on the copy of the process's token this thread wears after ImpersonateSelf, so the process's
+// own token never changes; the caller reverts. A failure is ignored: the call it was for then says why.
+static inline void kama__privilege_on(const wchar_t* name) {
+    HANDLE tok; TOKEN_PRIVILEGES tp;
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, FALSE, &tok)) return;
+    tp.PrivilegeCount = 1; tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (LookupPrivilegeValueW(NULL, name, &tp.Privileges[0].Luid)) (void)AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+    CloseHandle(tok);
+}
+KAMA_NOINLINE static int32_t kama_root_symlink(intptr_t root, const char* original, const char* at) {
+    ULONG rb[4096];                                    // the reparse data: 16 KB at most
+    DWORD len = 0;
+    if (kama__symlink_data(original, (BYTE*)rb, &len) != 0) return -1;
+    kama__wpathbuf b; size_t n = 0; int sep = 0;
+    int r = kama__root_entry_name(at, &b, &n, &sep);
+    if (r > 0) { kama__os_fail(ERROR_ALREADY_EXISTS, EEXIST); return -1; }
+    if (r != 0) return (int32_t)r;
+    if (sep) { kama__os_fail(ERROR_DIRECTORY, ENOTDIR); return -1; }
+    ULONG flags; USHORT pl;
+    memcpy(&flags, (BYTE*)rb + 16, 4); memcpy(&pl, (BYTE*)rb + 14, 2);
+    int isDir = 0;
+    if (flags & 1UL) {
+        size_t i = n; while (i && b.w[i - 1] != L'\\') i--;
+        isDir = kama__root_link_is_dir((HANDLE)root, &b, n, i, (const wchar_t*)((BYTE*)rb + 20), pl / sizeof(wchar_t));
+        r = kama__root_entry_name(at, &b, &n, &sep);
+        if (r != 0) return r > 0 ? -1 : (int32_t)r;
+    }
+    kama__root_link li;
+    r = kama__root_entry_dir((HANDLE)root, &b, n, &li);
+    if (r != 0) return (int32_t)r;
+    r = kama__root_make_link(&li, isDir, rb, len);
+    if (r != 0 && kama_last_os_error() == ERROR_PRIVILEGE_NOT_HELD && ImpersonateSelf(SecurityImpersonation)) {
+        kama__privilege_on(L"SeCreateSymbolicLinkPrivilege");
+        r = kama__root_make_link(&li, isDir, rb, len);
+        const int e = errno; RevertToSelf(); errno = e;
+    }
+    if (li.kama_dir != (HANDLE)root) { const int e = errno; CloseHandle(li.kama_dir); errno = e; }
+    return (int32_t)r;
+}
+#else
+// The console's Win32 makes no symbolic link (see kama_symlink).
 static inline int32_t kama_root_symlink(intptr_t root, const char* original, const char* at)
-    { (void)root; (void)original; (void)at; kama__os_fail(ERROR_CALL_NOT_IMPLEMENTED, ENOSYS); return -1; }
+    { (void)root; (void)original; (void)at; kama__os_fail(0, ENOSYS); return -1; }
+#endif
 
 #if KAMA__WIN_DESKTOP
 // The descriptor a new file or directory is born with: the process's user and group, and `mode` as an access list.

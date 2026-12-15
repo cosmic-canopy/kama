@@ -899,10 +899,10 @@ the steps after it build on:
     ASan/UBSan; the race under TSan.
   - *Android (API 34 emulator, x86_64):* both fixtures, the walk on bionic; arm64 builds.
   - *wasm (emscripten 7.0.4 under node):* both fixtures.
-- **Owed:** macOS and iOS, which are CI's or the Mac's. A Windows symbolic link, which this box cannot make: the
-  splice of a relative link's target on Windows has run nowhere yet, and CI's runner is the first place it does.
-  Whether `OBJ_DONT_REPARSE` stops at a cloud-file placeholder is unmeasured (kama answers `Unsupported` for a
-  reparse point it does not know, if the kernel reports one).
+- **Owed:** macOS and iOS, which are CI's or the Mac's. The splice of a relative link's target on Windows, CI-only
+  when step 1 shipped, runs on the Windows box since it turned Developer Mode on (2026-12-14). Whether
+  `OBJ_DONT_REPARSE` stops at a cloud-file placeholder is unmeasured (kama answers `Unsupported` for a reparse point
+  it does not know, if the kernel reports one).
 
 **Step 2 shipped in `0.9.1164`:** the write half of D1 (`openFileWith`, `exists`, `createDir`, `createDirWith`,
 `createDirAll`, `remove`, `removeDir`, `removeDirAll`, `rename`, `symlink`, `hardLink`, `setPermissions`, `readFile`,
@@ -928,20 +928,28 @@ the steps after it build on:
   the first probe asks `stat` and returns `OutsideRoot` itself.
 - **`hardLink` of a symbolic link names the link** (`linkat` with no `AT_SYMLINK_FOLLOW`, Go's choice), on every
   system.
-- **Windows `Root.symlink` is not built: it answers `Unsupported`.** No Win32 call makes a link beneath a handle. Go
-  creates the file with `NtCreateFile`, writes the reparse data with `FSCTL_SET_REPARSE_POINT`, and enables
-  `SeCreateSymbolicLinkPrivilege` on an impersonation token around the two (`CreateSymbolicLinkW` does that itself).
-  The Windows box has neither the privilege nor Developer Mode, so the success path could not be run there, and on
-  CI a call made without the privilege dance would answer `PermissionDenied` and skip the fixture's link half
-  silently. It is built on a box that can make a link.
+- **Windows `Root.symlink` shipped a version later (`0.9.1166`).** No Win32 call makes a link beneath a handle, so it is
+  Go's way: `NtCreateFile` beneath the directory's handle, then `FSCTL_SET_REPARSE_POINT`. Measured on the Windows box
+  once Developer Mode was on (26H2): an unelevated process whose token does not hold `SeCreateSymbolicLinkPrivilege`
+  makes file and directory links this way, so Developer Mode covers it as it covers `CreateSymbolicLinkW`. Without
+  it the write is `ERROR_PRIVILEGE_NOT_HELD`; the half-made file is removed and the make is tried again with the
+  privilege enabled on the thread's copy of the token (`ImpersonateSelf`, Go's `withPrivilege`), which is what an
+  elevated process needs. The reparse bytes are the ones `CreateSymbolicLinkW` writes for each spelling of a target
+  (measured): relative and drive-less rooted targets as written with `SYMLINK_FLAG_RELATIVE`; drive and share paths
+  made full, print name first, substitute `\??\…`/`\??\UNC\…`. A directory's link is decided as Go decides it, from
+  what the target names beneath the root now.
+- **A Windows entry call holds one name buffer.** Each is 64 KB, and a fiber has 256 KB: `rename`'s second buffer
+  put its deepest frame (a link spliced in the destination's directory) past 200 KB. It cleans each name again into
+  the one buffer when it needs it, as `symlink` does; every entry call now peaks where an open does, about 144 KB.
 - **Proved:** `tests/fs_root_write` (every call inside the root, every call refused at `..`, a leading separator and
   a link out, with a file outside read back unchanged at the end) on Windows 11 (UCRT and MSVC ABI), Linux 6.18 by
   `openat2` and by the walk (the seccomp launcher answering `ENOSYS`, `EPERM` and `EAGAIN`; `EIO` fails it), ASan and
   UBSan, Android API 34 on the emulator, and wasm under node. `tools/check-fs-root-junction.sh` adds the Windows
   cases a symbolic link cannot reach there: every entry call stopped at a junction, a junction renamed and removed
   as itself, a tree removed around one, a hard link and a rename by handle, the read-only attribute cleared.
-- **Owed:** macOS and iOS, as for step 1. On Windows the link half of `fs_root_write` (a symbolic link on the way to
-  an entry, the splice again) runs on CI's runner alone.
+- **Owed:** macOS and iOS, as for step 1. The Windows link halves, CI-only when step 2 shipped, run on the Windows
+  box since it turned Developer Mode on (2026-12-14), where `fs_root`, `fs_root_write` and `fs_remove_tree` pass with
+  them. Not run anywhere: `Root.symlink`'s privileged retry, which needs an elevated process without Developer Mode.
 
 **Step 3's first half shipped in `0.9.1165`:** `std::fs::removeDirAll(path:)` is `Root.removeDirAll` on a root of
 the path's parent, and `TempDir` removes through it. It closed a defect found while proving step 2: the old one
@@ -952,7 +960,6 @@ guard holds the Windows form. A path with no name in a parent (`.`, `..`, a root
 call too.
 
 **Still to build, each a VERSION:**
-- `Root.symlink` on Windows, as above. Before `extractInto` moves, since an archive's link entries go through it.
 - Step 3's second half, D8: `extractInto` moved onto a `Root` of its destination.
 
 <a id="s1-recovery-unwinds"></a>

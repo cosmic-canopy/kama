@@ -393,14 +393,21 @@ Worth knowing before debugging, because each of these produced a confident wrong
 - **To a `std::fs::Root` a junction always points out**, for the same reason: its target is a full path, so nothing
   in it says the path stays beneath the root (Go's `os.Root` rules the same). A `Root` opened on a project therefore
   answers `OutsideRoot` for a path through `.kama/deps/<name>`. The rule is held by `NtCreateFile`'s
-  `OBJ_DONT_REPARSE`, which is Windows 10 1607's. This box can make junctions and no symbolic links, so the relative
-  link cases of `tests/fs_root.kama` run on CI's runner alone. `tools/check-fs-root-junction.sh` holds the junction
-  cases on any Windows box, with the DOS device names, streams and drive paths that are outside a root too.
+  `OBJ_DONT_REPARSE`, which is Windows 10 1607's. `tools/check-fs-root-junction.sh` holds the junction cases on any
+  Windows box, with the DOS device names, streams and drive paths that are outside a root too; the symbolic-link
+  cases of the `fs_root*` fixtures skip on a box that cannot make a link (see the next entry).
   A `Root`'s `remove`, `rename` and `hardLink` open the entry itself and act through its handle
   (`NtSetInformationFile`, with the new name as one component under the destination directory's handle), so a
-  junction AT the name is the entry: it is moved or removed, and what it names is left. `Root.symlink` answers
-  `Unsupported`: `CreateSymbolicLinkW` takes a path, and the handle-relative way (`NtCreateFile`, then
-  `FSCTL_SET_REPARSE_POINT` under `SeCreateSymbolicLinkPrivilege`) wants a box that can make a link to be run on.
+  junction AT the name is the entry: it is moved or removed, and what it names is left. `Root.symlink` makes the link
+  beneath the directory's handle (`NtCreateFile`, then `FSCTL_SET_REPARSE_POINT`), writing the bytes
+  `CreateSymbolicLinkW` writes for the same target.
+- **A symbolic link wants Developer Mode, or an elevated process.** Without either, `symlink` answers
+  `PermissionDenied` and every fixture's link half skips, so only junctions are tested. Developer Mode is Settings →
+  System → **Advanced** → Developer Mode on Windows 11 24H2 and later (the page was *For developers* before), or the
+  `AllowDevelopmentWithoutDevLicense` DWORD set to 1 under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock`;
+  it takes effect at once, with no sign-out. It covers both ways kama makes a link, by path and beneath a handle: an
+  unelevated process whose token does not hold `SeCreateSymbolicLinkPrivilege` made both (measured, 26H2). An
+  elevated process holds the privilege disabled, and kama enables it on a thread's copy of the token for the call.
 - **`system()` is cmd.exe, and cmd's `echo` does not strip quotes** the way `/bin/sh` does. That matters
   to any guard using `--cc "echo <compiler>"` to read a command line back: kama quotes every input path,
   so the identical, correct command reads `…app.c ` on POSIX and `…app.c" ` here. Match on a

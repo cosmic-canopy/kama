@@ -3001,8 +3001,10 @@ written, and the target is judged when a path meets the link; `hardLink` of a li
 directory, so a link inside the tree is unlinked and never entered, a directory swapped for a link while it runs is not
 descended, and a path that names a link removes the link. It holds one directory open for each level of the tree.
 `std::fs::removeDirAll` is this call, on a root of its path's parent. `root.exists` answers `false` for a path that
-leaves the root. On Windows `root.symlink` answers `Unsupported` for now: Windows makes a link by path, and the call that makes
-one beneath an open directory is not built yet. <!-- test: fs_root_write -->
+leaves the root. On Windows a link to a directory must say so when it is made, and `root.symlink` makes one when its target names
+a directory beneath the root at that moment. A target the root cannot follow (one that leaves it, or one with a drive,
+a share or a leading separator) is not looked up and makes a file's link, where `std::fs::symlink` looks it up by
+path. The link's bytes are otherwise the ones `std::fs::symlink` writes. <!-- test: fs_root_write -->
 
 Each system keeps the rule with what its kernel offers. Linux asks for it in one call, `openat2`, where the kernel has
 it (5.6); everywhere else, and on Android always, each directory in the path is opened in turn without following

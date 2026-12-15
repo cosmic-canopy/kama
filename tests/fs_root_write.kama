@@ -67,6 +67,8 @@ fn int32 plain(const ref string dir) {
     // Whole files, and whether a name is there.
     if (put(r: root, path: "d/t.txt", text: "hello") != 0 || textOf(path: at + "d/t.txt") != "hello") { return 12; }
     if (textIn(r: root, path: "d/t.txt") != "hello") { return 13; }
+    // Something already there is `AlreadyExists` to a create, whatever its kind.
+    if (code(r: root.createDir(path: "d/t.txt")) != -3 || code(r: root.createDirWith(path: "d/t.txt", permissions: mine)) != -3) { return 118; }
     DynamicArray<uint8> bytes = match (root.readFile(path: "d/t.txt")) { case Ok(value: b): give b; case Err(error: e): { return 14; } };
     match (root.writeFile(path: "d/copy.bin", bytes: bytes)) { case Ok(value: n): { if (n != 5) { return 15; } } case Err(error: e): { return 15; } };
     if (textOf(path: at + "d/copy.bin") != "hello") { return 16; }
@@ -192,10 +194,15 @@ fn int32 links(const ref string dir) {
     if (code(r: root.remove(path: "link_in/via/w.txt")) != 0 || code(r: root.removeDir(path: "link_in/via")) != 0) { return 104; }
     if (exists(path: at + "d/via")) { return 105; }
 
-    // A link made through the root holds its target as written, which is judged when the link is followed.
-    int32 linked = code(r: root.symlink(original: "d", link: "made_link"));
-    if (linked == -5) { return 0; }               // Windows: no call makes a link beneath a handle yet
-    if (linked != 0 || kindCode(m: symlinkStat(path: at + "made_link")) != 3) { return 106; }
+    // A link made through the root holds its target as written, which is judged when the link is followed. One to a
+    // directory is a directory's link (Windows asks), and one to a file is read through, from the link's own directory.
+    if (code(r: root.symlink(original: "d", link: "made_link")) != 0 || kindCode(m: symlinkStat(path: at + "made_link")) != 3) { return 106; }
+    if (code(r: root.symlink(original: "secret", link: "d/flink")) != 0 || textIn(r: root, path: "d/flink") != "newer") { return 113; }
+    if (textOf(path: at + "d/flink") != "newer" || kindCode(m: stat(path: at + "made_link")) != 2) { return 114; }
+    if (code(r: root.symlink(original: "../../d", link: "d/priv/up")) != 0 || textIn(r: root, path: "d/priv/up/secret") != "newer") { return 115; }
+    if (code(r: root.symlink(original: "d/", link: "slashed")) != 0 || textIn(r: root, path: "slashed/secret") != "newer") { return 116; }
+    if (code(r: root.symlink(original: "", link: "empty")) == 0 || code(r: root.symlink(original: "x", link: "d/flink/")) == 0) { return 117; }
+    if (code(r: root.symlink(original: "d", link: "d/flink")) != -3 || code(r: root.symlink(original: "x", link: "d/priv")) != -3) { return 119; }
     if (textIn(r: root, path: "made_link/secret") != "newer") { return 107; }
     if (code(r: root.symlink(original: "x", link: "made_link")) != -3) { return 108; }
     if (code(r: root.symlink(original: "x", link: "../out_link")) != -1) { return 109; }
