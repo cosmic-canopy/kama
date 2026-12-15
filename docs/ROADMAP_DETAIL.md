@@ -588,6 +588,18 @@ A profiler wants it, and so does a per-worker budget.
 whether std answers for the thread, for the fiber (which needs the scheduler to account it at each switch), or for
 both, each under its own name.
 
+<a id="s1-isolate-try-join"></a>
+
+#### An isolate handle cannot ask whether its isolate has ended without waiting (KR-562)
+
+**Filed 2026-12-14, when KR-502's naming ruling kept `tryJoin()` for it. Verdict: scheduled, after KR-502 step 2, which
+gives the handle the record of how its isolate ended.** `Process` has `wait()` and `tryWait()`, a non-blocking reap
+that answers `Ok(None)` while the child runs; an `Isolate` has only `join()`, which waits. Rust has
+`JoinHandle::is_finished` ("Checks if the associated thread has finished running its main function", since 1.61) and
+Java 19 `Future.state()`. A supervisor that polls its workers, or a frame loop that must not block on one, wants it.
+Owed at the brief: what `tryJoin()` answers for an isolate that ended in a panic (D5's `joinResult()` answer, or the
+panic raised again as `join()` does), and whether a scoped isolate, which has no handle, needs one.
+
 <a id="s1-instant-awake"></a>
 
 #### What `Instant` counts across a sleep (KR-373)
@@ -834,7 +846,7 @@ or moves it today. Recovery walks the chain to the boundary's mark, running each
 - **D5. A panic that ended an isolate is raised again in whoever joins it** (re-ruled 2026-12-12 after the probes,
   which found an enum would be dropped silently by `give h.join();`). `join()` stays `void`. The explicit `join`, the
   handle's drop and the scope's brace each raise the child's message and place again. A spawner that contains it asks
-  with a second method answering `Result<Unit, Panicked>` (name open; `joinCaught()` is a placeholder), which the
+  with a second method, `joinResult()` (named 2026-12-14, below), answering `Result<Unit, Panicked>`, which the
   discarded-`Result` rule holds to being handled. A drop-join's raise is inside a destructor, so it ends the process
   (D10): only an explicit join can be caught by the joiner's boundary.
 - **D6. A panic while the thread holds a lock that may write its value is never recovered** (re-ruled 2026-12-12 after
@@ -874,7 +886,7 @@ or moves it today. Recovery walks the chain to the boundary's mark, running each
 **Build order, each step its own commits and gate:**
 1. The chain, and regions that run destructors. The gate's owner refusals retire (their xfails become passing
    fixtures), and the half-built constructor's defect closes.
-2. The isolate boundary. `join` raises again and `joinCaught()` answers (D5), an isolate's fibers end with it, and the
+2. The isolate boundary. `join` raises again and `joinResult()` answers (D5), an isolate's fibers end with it, and the
    server measurement is taken.
 3. (Lock poisoning, retired by D6's re-ruling: the check ships in step 1.)
 4. Propagation from children that borrow (scoped spawns, jobs, `parallel_for`).
@@ -977,7 +989,7 @@ scope and Erlang's link.
 **Correction for D5, ruled 2026-12-12: `join()` stays `void`, and a panic that ended the isolate is raised
 again in whoever joins it.** That covers the explicit `join`, the handle's drop and the scope's brace, with the child's
 message and place. A spawner that contains it asks with a second method answering `Result<Unit, Panicked>`, which
-kama's discard rule then holds to being handled. (The name is open; `joinCaught()` is a placeholder.)
+kama's discard rule then holds to being handled. Its name, `joinResult()`, was ruled 2026-12-14 (*The name*, below).
 - There is one rule for every implicit join, Rust's `scope` and Erlang's link: a panic is never lost.
 - The common case stays the short spelling: the 22 statements and 15 drops keep their meaning, "wait for it; its failure
   is mine", with no source break.
@@ -987,6 +999,23 @@ kama's discard rule then holds to being handled. (The name is open; `joinCaught(
 The fork: D5 as ruled, or Rust's own shape (`join()` answers the `Result`), is defensible. It is one method, at the
 cost of editing the 22 statements to `_ = give h.join();`, which reads as "ignore a failure" on isolates that cannot
 return one.
+
+*The name, ruled 2026-12-14 (user): `joinResult()`.* The corpus spells `try` two ways, decided by what the plain form
+does when it cannot go on. Where the plain form traps, `try` answers: `reserve`/`tryReserve` (twelve types),
+`new`/`try new`, `cast`/`try cast`, `FixedArray`'s `withAllocator`/`tryWithAllocator`. Where it waits, `try` returns at
+once: `recv`/`tryRecv`, `send`/`trySend`, `lock`/`tryLock`, `lockShared`/`tryLockShared`, `Process.wait`/`tryWait`
+("Non-blocking reap"). That is five waiting forms of five, and none of them uses `try` to answer, since each plain form
+already answers. `join` is the first form that both waits and traps, and its nearest sibling, `Process`, reads
+`tryWait()` as "has it ended?", so `tryJoin()` would read as a join that does not wait. That name is kept for one
+(KR-562). std has no other spelling for "answers instead of trapping" (no `checked…`, `…OrNone`, `…Result`), so the
+name is new, and it follows Swift, the one language read that pairs both forms on one type: `Task.value` "propagates
+that error", and `Task.result` is "The result or error from a throwing task, after it completes"
+([Task.swift](https://github.com/swiftlang/swift/blob/main/stdlib/public/Concurrency/Task.swift)). Read beside it:
+Rust's `join` answers the `Result` itself and std has no `try_join`
+([JoinHandle](https://doc.rust-lang.org/std/thread/struct.JoinHandle.html)); tokio's `try_join!` means "returning when
+all branches complete with `Ok(_)` or on the first `Err(_)`" ([try_join](https://docs.rs/tokio/latest/tokio/macro.try_join.html));
+Java 19's `Future.resultNow()` and `exceptionNow()` read a finished task "without waiting"
+([Future](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/Future.html)).
 
 *Reporting* (D10 unchanged): a recovered panic is reported in kama as in the prior art. The fault leaf writes its
 message before recovery (every probe above printed it). Only the user's hook stays reserved for termination.
