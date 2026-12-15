@@ -179,6 +179,10 @@ typedef std::shared_ptr<CodeGenContext> SharedCodeGenContext;
 #define CreateCompilationUnit std::make_shared<CompilationUnit>
 #define CreateCodegenContext std::make_shared<CodeGenContext>
 
+// KR-395: the hidden local a `shared fn` holds its caller's `Shared` in, which is what `this` names there. The `__`
+// inside it is what no source name may contain, so nothing a program declares can meet it.
+#define KAMA_THIS_HANDLE "kama__this"
+
 #define KAMA_LEXERINSTANCE_DEFAULT_LINE_ONE 1
 #define KAMA_LEXERINSTANCE_DEFAULT_COLUMN_ONE 0
 

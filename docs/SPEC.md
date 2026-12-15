@@ -6831,6 +6831,59 @@ Box b = give w.unwrap();                                         // `w` is moved
 
 The declaration is always `give fn` and a use never is, so `grep -rn 'give fn'` lists the consuming methods.
 
+## Methods that receive their `Shared` — `shared fn` ✅
+
+A method marked `shared fn` receives the `Shared` that holds its object, not the object alone. Inside it `this` is
+that handle, typed `Shared<This>`, so a parent can hand a child a `Weak` back to itself, and a method can hand out a
+`Shared` to its own object. It is Rust's `self: &Rc<Self>` (KR-395).
+
+```kama fragment
+type resource Node {
+    DynamicArray<Shared<Node>> kids;
+    Optional<Weak<Node>> up;
+    public ctor make() { this.kids = DynamicArray.empty(); this.up = Optional::None; }
+    public shared fn void add(Shared<Node> child) {
+        child.up = Optional::Some(value: this.downgrade());    // `this` is the parent's `Shared`
+        this.kids.add(item: give child);
+    }
+}
+Shared<Node> scene = new Node.make();
+scene.add(child: new Node.make());
+```
+
+- **The call is the proof.** A `shared fn` is called on a place holding a `Shared` of its type: a local, a <!-- test: shared_fn -->
+  parameter, a field, an element, a call's result or a `new`, and through a `Shared<Derived>` to a base's <!-- test: shared_fn_hierarchy -->
+  method. Inside another `shared fn` it is called on `this`. The call changes no count, and nothing is checked
+  when the program runs.
+- **Everywhere else it is refused, naming why:** on a `ref T` or a `T` itself, which has no handle behind it; <!-- xfail: shared_fn_on_ref, shared_fn_on_value -->
+  on an `Owned<T>`, which has one owner and no counts; on a `Weak`, which reaches its object only through <!-- xfail: shared_fn_on_owned, shared_fn_on_weak -->
+  `tryUpgrade()`; and on `this` in an ordinary method, a constructor or a destructor, where no `Shared` is known <!-- xfail: shared_fn_this_plain, shared_fn_this_ctor -->
+  to hold the object. <!-- xfail: shared_fn_this_dtor -->
+- **`this` is the caller's handle, borrowed for the call.** Members reach the object as in any method
+  (`this.kids`), and the handle's own members come first (`this.downgrade()`). `copy this` retains, as a bare
+  hand-off of `this` does, and is a handle of the method's own. The borrowed one is never dropped, replaced or <!-- xfail: shared_fn_assign_this, shared_fn_give_this -->
+  moved.
+- **`shared const fn`** writes nothing through `this`, which is a `const` handle: `this.downgrade()` is refused as <!-- xfail: shared_fn_const_write, shared_fn_const_downgrade -->
+  on any `const Shared`, and `copy this` goes only into a `const` local or parameter (*A copy out of a `const` <!-- xfail: shared_fn_const_copy -->
+  place stays read-only*). A `shared fn` that is not `const` is not called through a `const Shared`. <!-- xfail: shared_fn_const_handle -->
+- **The allocator.** The marker names the allocator of the `Shared` the method receives, since a copy of `this`
+  frees through it: a `Shared` over another allocator is refused, naming both. Until the allocator can be <!-- xfail: shared_fn_other_allocator -->
+  spelled on the marker (KR-395 step 2) it is `GlobalAllocator`.
+- **Where it is declared:** on a method of any type a `Shared` can hold. Not on a `view`, which lives on the stack; <!-- xfail: shared_fn_on_view, shared_fn_static -->
+  not on a `static fn`, which has no receiver. `give shared fn` is refused, since nothing takes an object out of <!-- xfail: shared_fn_give -->
+  its `Shared`. In a hierarchy `virtual`, `abstract` and `override` apply, and an override matches the marker
+  exactly, in both directions. A contract member is not a `shared fn` until KR-395 step 3, and a conformance <!-- xfail: shared_fn_override_drops, shared_fn_override_adds -->
+  matches the marker exactly, so a `shared fn` does not answer an ordinary member. <!-- xfail: shared_fn_contract_member, shared_fn_conform -->
+- **A pointer to one** is a bindable over a `Shared`, which keeps the handle for as long as it can be called: <!-- test: shared_fn_bind -->
+  `BindableFunctionPtr.bind(obj: s, method: Node::add)`. Over an `Owned` it is refused, and so is `Node::add` as <!-- xfail: shared_fn_bind_owned, shared_fn_unbound_ref -->
+  a plain `fnptr`, which would be handed the object alone.
+- **The C is an ordinary method's:** the receiver stays `T* self`, and the handle is rebuilt from it, since a
+  `Shared` keeps its counts at the head of its object's own block (`{self, kama_ctrl_of(self)}`). Nothing is added
+  to the object or to the call. A call the compiler itself writes by name is held to the same rule: the build reads
+  the C it produced for every use of a `shared fn` that the rule did not prove.
+
+The declaration is always `shared fn` and a use never is, so `grep -rn 'shared fn'` lists every such method.
+
 ## Uninitialized storage — `slot` ✅
 
 A `slot` names the storage an **`out` parameter is about to fill** — declared externally so the reader can

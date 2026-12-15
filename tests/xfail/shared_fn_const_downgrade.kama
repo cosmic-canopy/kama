@@ -1,0 +1,8 @@
+// In a `shared const fn` `this` is a `const` handle, so `downgrade()`, which is not a `const fn`, is refused as on any
+// `const Shared` (KR-395). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared const fn Weak<Node> k() { return this.downgrade(); }
+}
+fn uint8 main() { return 0; }

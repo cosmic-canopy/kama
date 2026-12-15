@@ -1,0 +1,7 @@
+// `this` in a `shared fn` is the caller's `Shared`, borrowed for the call, so it is not replaced (KR-395). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void k(Shared<Node> o) { this = o; }
+}
+fn uint8 main() { return 0; }

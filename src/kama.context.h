@@ -55,6 +55,13 @@ public:
     // only, and judging each occurrence where it was written is what makes that rule total. Resolution asks
     // about qualified names from ~80 places, many with no node to report at, so it cannot be the judge.
     // Moved onto the CompilationUnit when the unit reduces.
+    // KR-395: a `shared fn` is being parsed. Its `this` is the caller's `Shared`, so the grammar builds the hidden
+    // local's name where `this` is written. `sharedThisMembers` is every `this.name` read since the marker, which the
+    // method takes when it reduces; `sharedFns` is every such method of the file, which the CompilationUnit takes.
+    bool sharedFn = false;
+    std::vector<MemberAccessNode*> sharedThisMembers;
+    std::vector<std::shared_ptr<ClassMethodDeclarationNode>> sharedFns;
+
     std::vector<SharedIdentifier> qualifiedIds;
     void unjudgeQualified(const IdentifierNode* id)       // a `friend` grant's path — see friend_declaration
     {

@@ -1,0 +1,9 @@
+// A `shared fn` receives the `Shared` holding its object (KR-395), so it is called on one. A `ref` parameter is
+// the object alone, with no handle behind it. Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void poke() { this.id = 2; }
+}
+fn void f(ref Node n) { n.poke(); }
+fn uint8 main() { Shared<Node> s = new Node.make(); f(n: s); return 0; }

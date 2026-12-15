@@ -1,0 +1,8 @@
+// A constructor's `this` is still being built, and no `Shared` holds it yet, so it cannot call a `shared fn` on it
+// (KR-395). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; this.poke(); }
+    public shared fn void poke() { this.id = 2; }
+}
+fn uint8 main() { Shared<Node> s = new Node.make(); return 0; }

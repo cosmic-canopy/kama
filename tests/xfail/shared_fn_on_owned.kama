@@ -1,0 +1,8 @@
+// A `shared fn` is called on a `Shared` (KR-395). An `Owned` has one owner and no counts, so there is no `Shared` to
+// receive. Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void poke() { this.id = 2; }
+}
+fn uint8 main() { Owned<Node> n = new Node.make(); n.poke(); return 0; }

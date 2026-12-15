@@ -1,0 +1,14 @@
+// A `shared fn` receives a `Shared` over the allocator its marker names, the global one until KR-395's second step;
+// a copy of `this` frees through it, so a `Shared` over an arena is refused. Must fail.
+import { std::collections::Arena, std::collections::BumpAllocator };
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void poke() { this.id = 2; }
+}
+fn uint8 main() {
+    Arena arena = Arena.make(capacity: 1024);
+    Shared<Node, BumpAllocator> s = new(allocator: arena.handle()) Node.make();
+    s.poke();
+    return 0;
+}

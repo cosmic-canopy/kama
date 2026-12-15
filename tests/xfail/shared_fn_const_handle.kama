@@ -1,0 +1,8 @@
+// A `shared fn` that is not `const` is not called through a `const Shared` (KR-395). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void poke() { this.id = 2; }
+}
+fn void f(const Shared<Node> s) { s.poke(); }
+fn uint8 main() { Shared<Node> s = new Node.make(); f(s: s); return 0; }

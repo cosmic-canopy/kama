@@ -99,6 +99,7 @@
 
 static int getToken(const char *);
 static int contextualWord(int t, char hold, const char* after, struct LexerInstanceData* data);
+static bool sharedMarker(char hold, const char* after);
 bool cIsReservedWord(const char *);
 bool hasInnerDoubleUnderscore(const char *s)   /* `__` after the leading underscores */
 {
@@ -396,7 +397,7 @@ identifier                  ({letter_char}|"_"){ident_char}*
      the parser attaches this STRING_TAG to the resulting node. `foo "x"` (with a space) is NOT a tag. Placed
      before the plain {identifier} rule so it wins the same-length tie on quote-adjacency. */
 {identifier}/\"                                 { int leng = yyleng; SAVE_TOKEN(yytext, leng, leng); RESERVED_CHECK(yytext); RECORD_IDENT(yytext, leng); return STRING_TAG; }
-{identifier}                                   { int leng = yyleng; SAVE_TOKEN(yytext, leng, leng); if (yyextra && yyextra->taskAt == yytext) { yyextra->taskAt = nullptr; yyextra->taskLine = yyextra->codeGenContext->line; yyextra->taskWord = yytext; return *yytext == 'f' ? FIBER : JOB; } int t = contextualWord(getToken(yytext), yyg->yy_hold_char, yyg->yy_c_buf_p, yyextra); if (t == IDENTIFIER) { RESERVED_CHECK(yytext); RECORD_IDENT(yytext, leng); } else if (t == COPY_NAME || t == GIVE_NAME || t == TRUNCATE_NAME || t == SPAWN_NAME || t == OUT_NAME || t == WHEN) RECORD_IDENT(yytext, leng); return t; }
+{identifier}                                   { int leng = yyleng; SAVE_TOKEN(yytext, leng, leng); if (yyextra && yyextra->taskAt == yytext) { yyextra->taskAt = nullptr; yyextra->taskLine = yyextra->codeGenContext->line; yyextra->taskWord = yytext; return *yytext == 'f' ? FIBER : JOB; } if (leng == 6 && std::strcmp(yytext, "shared") == 0 && sharedMarker(yyg->yy_hold_char, yyg->yy_c_buf_p)) return SHARED; int t = contextualWord(getToken(yytext), yyg->yy_hold_char, yyg->yy_c_buf_p, yyextra); if (t == IDENTIFIER) { RESERVED_CHECK(yytext); RECORD_IDENT(yytext, leng); } else if (t == COPY_NAME || t == GIVE_NAME || t == TRUNCATE_NAME || t == SPAWN_NAME || t == OUT_NAME || t == WHEN) RECORD_IDENT(yytext, leng); return t; }
 
 ","     { RETURN_TOKEN(COMMA, 1); }
 "["     { RETURN_TOKEN(LEFT_BRACKET, 1); }
@@ -658,6 +659,34 @@ unsigned decodeUTF8Codepoint(const char* bytes, int len)
    one clause (`spawn(stack: …) f(…)`). Anywhere else, and always directly after a `.`, it is SPAWN_NAME, so a method
    is free to be called `spawn`, as engines name creating an entity (Bevy's `commands.spawn`). The one spelling that
    cannot be a name is a call of a `spawn` with `stack:` as its first label, which reads as the clause. */
+/* `shared` (KR-395) is a method's receiver marker only directly before `fn` or `const fn`, and a name everywhere else,
+   as std's tar reader uses it for a field. `hold` and `after` are contextualWord's. */
+static bool sharedMarker(char hold, const char* after)
+{
+  size_t k = 0;
+  auto at = [&](size_t j) -> char { return j == 0 ? hold : after[j]; };
+  auto blank = [&]() {
+    for (;;) {
+      const char c = at(k);
+      if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { ++k; continue; }
+      if (c == '/' && at(k + 1) == '/') { while (at(k) && at(k) != '\n') ++k; continue; }
+      if (c == '/' && at(k + 1) == '*') { k += 2; while (at(k) && !(at(k) == '*' && at(k + 1) == '/')) ++k; if (at(k)) k += 2; continue; }
+      return;
+    }
+  };
+  /* A word starts past a blank or a comment, so `k` is never 0 here and `after + k` is the text itself. */
+  auto word = [&](const char* w, size_t n) {
+    if (k == 0 || std::strncmp(after + k, w, n) != 0 || std::isalnum((unsigned char)after[k + n]) || after[k + n] == '_') return false;
+    k += n;
+    return true;
+  };
+  blank();
+  if (word("fn", 2)) return true;
+  if (!word("const", 5)) return false;
+  blank();
+  return word("fn", 2);
+}
+
 static int contextualWord(int t, char hold, const char* after, struct LexerInstanceData* data)
 {
   if (t == SPAWN && data) {

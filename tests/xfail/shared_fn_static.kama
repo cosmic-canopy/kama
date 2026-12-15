@@ -1,0 +1,7 @@
+// A `static fn` has no receiver, so it cannot be a `shared fn` (KR-395). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public static shared fn int32 k() { return 1; }
+}
+fn uint8 main() { return 0; }

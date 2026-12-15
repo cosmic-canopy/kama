@@ -1,0 +1,14 @@
+// A `shared fn` is bound only over a `Shared`, which the bindable keeps; an `Owned` has no counts (KR-395). Must
+// fail.
+fnptr void Poke();
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void poke() { this.id = 2; }
+}
+fn uint8 main() {
+    Owned<Node> s = new Node.make();
+    BindableFunctionPtr<Poke> b = BindableFunctionPtr.bind(obj: s, method: Node::poke);
+    b();
+    return 0;
+}

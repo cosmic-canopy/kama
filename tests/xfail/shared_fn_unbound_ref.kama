@@ -1,0 +1,14 @@
+// A function pointer to a `shared fn` would be handed the object alone, without the `Shared` the method receives
+// (KR-395). Must fail.
+fnptr void Poke(ref Node n);
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void poke() { this.id = 2; }
+}
+fn uint8 main() {
+    Poke p = Node::poke;
+    Node n = Node.make();
+    p(n: n);
+    return 0;
+}

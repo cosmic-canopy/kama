@@ -578,10 +578,14 @@ module.exports = grammar({
       seq(
         optional($.attribute_list),
         repeat($.modifier),
-        // The receiver's marker: `const fn` reads it, `give fn` consumes it (KR-261); `give const fn` parses and the
-        // compiler refuses it with its reason. `give` comes from the scanner, never a string literal (see externals).
+        // The receiver's marker: `const fn` reads it, `give fn` consumes it (KR-261), `shared fn` receives the `Shared`
+        // holding the object (KR-395); `give const fn` and `give shared fn` parse and the compiler refuses them with its
+        // reason. `give` comes from the scanner, never a string literal (see externals). `shared` is a word only here,
+        // as in kama.l, so the tar reader's `shared` field still names one.
         choice(seq('comptime', 'fn'),
-               seq(optional(choice('const', seq(field('consumes', alias($._give_keyword, 'give')), optional('const')))), 'fn')),
+               seq(optional(choice('const',
+                                   seq(field('consumes', alias($._give_keyword, 'give')), optional(choice('const', 'shared'))),
+                                   seq(field('shared', 'shared'), optional('const')))), 'fn')),
         field('return_type', $._function_return_type),
         field('name', $.method_name),
         field('parameters', $.parameter_list),

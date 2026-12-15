@@ -1893,6 +1893,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
 
     // --- places -------------------------------------------------------------------------------------
     if (dynamic_cast<ThisAccessNode*>(n)) return _currentClass ? _currentClass->name : "";
+    if (dynamic_cast<ThisHandleNode*>(n)) return _sharedThisC;   // a `shared fn`'s handle, rebuilt (KR-395)
     if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<MemberAccessNode*>(n)) {
         // `lvalueCType` answers a local/param and a field of the current class; `receiverScalarCType`
         // reaches a PRIMITIVE field through an arbitrary receiver, which lvalueCType's own path already
@@ -5025,11 +5026,12 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
     ASTNode* n = expr.get();
 
     if (auto* v = dynamic_cast<IdentifierNode*>(n)) {
+        if (v->thisHandle) return "this";   // a `shared fn`'s handle, as it was written (KR-395)
         std::string s;
         if (v->qualifier) for (auto& q : *v->qualifier) if (q) s += *q + ".";
         return s + (v->value ? *v->value : "");
     }
-    if (dynamic_cast<ThisAccessNode*>(n)) return "this";
+    if (dynamic_cast<ThisAccessNode*>(n) || dynamic_cast<ThisHandleNode*>(n)) return "this";
     if (auto* v = dynamic_cast<BooleanNode*>(n)) return v->value ? "true" : "false";
     if (dynamic_cast<NullNode*>(n))              return "null";
     if (auto* v = dynamic_cast<Int8Node*>(n))    return std::to_string((int)v->value);
@@ -6587,6 +6589,11 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
 
     if (auto* is = dynamic_cast<InterpolatedStringNode*>(n)) return emitInterpolation(is);
 
+    // KR-395: the handle a `shared fn` was called through, rebuilt from the object's address. A `Shared` keeps its
+    // counts at the head of its object's own block (std's `Shared`, `kama_ctrl_of`), and the call rule has shown that
+    // a `Shared` holds this object. It retains nothing: the hidden local it initializes is never dropped.
+    if (dynamic_cast<ThisHandleNode*>(n))
+        return "((" + _sharedThisC + "){ ." + kName("p") + " = self, ." + kName("c") + " = (void*)kama_ctrl_of(self) })";
     if (auto* v = dynamic_cast<IdentifierNode*>(n)) {
         // Variable/parameter reference. Qualified/member resolution is later.
         std::string nm = v->value ? *v->value : "";
@@ -6949,6 +6956,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     if (auto* v = dynamic_cast<AssignmentNode*>(n)) {
         // Before the const rule: in a `const fn` the thing wrong with `this = …` is not the const.
         if (dynamic_cast<ThisAccessNode*>(v->unaryExpression.get())) { rejectThisAssign(v->expression, v->line); return "0"; }
+        if (rejectThisHandleWrite(v->unaryExpression, v->line)) return "0";   // a `shared fn`'s handle (KR-395)
         checkConstWrite(v->unaryExpression, v->line);   // no write to/through const
         // A write in an expression is an access too (KR-211); a statement's was checked before it (emitStatement).
         if (_writeChecked != v) {
@@ -8621,6 +8629,8 @@ void CEmitter::noteParksBlind(int line, bool noParks)
 
 void CEmitter::recordDestructibleLocal(const std::string& cVar, const std::string& className, bool userName)
 {
+    // A `shared fn`'s handle is the caller's, on loan (KR-395): never dropped here, and never moved (moveOnlySource).
+    if (userName && cVar == KAMA_THIS_HANDLE) return;
     recordDestructibleOwner(cVar, className);   // the `@onPanic` walk's fact, at the one registration point
     if (!_scopes.empty()) {
         _scopes.back().locals.push_back({cVar, className, userName});
@@ -10820,6 +10830,12 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         return;
     }
 
+    // KR-395: the hidden handle the parser declares first in a `shared fn`. A declaration that checkSharedDecl refused
+    // (a view's, a scalar's, a static one's) has no handle to rebuild, and declaring it anyway only adds an error.
+    if (n->synthesized && !_sharedFnBody
+        && (dynamic_cast<LocalVariableDeclaration*>(n) || dynamic_cast<ConstLocalVariableDeclaration*>(n)))
+        return;
+
     // `asm("...")` — inline assembly (MCU 6a). Requires an `unsafe fn` (same greppable seam as raw pointer
     // ops); lowers to the volatile + memory-clobber form so it is never elided/reordered.
     if (auto* a = dynamic_cast<AsmNode*>(n)) {
@@ -12270,6 +12286,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
 #endif
         // `this` is never assigned whole (KR-140): once refused, nothing else is said about the statement.
         if (dynamic_cast<ThisAccessNode*>(as->unaryExpression.get())) { rejectThisAssign(as->expression, n->line); return; }
+        if (rejectThisHandleWrite(as->unaryExpression, n->line)) return;   // a `shared fn`'s handle (KR-395)
         // A place whose type names a refused import, which said why (KR-530): the value is indexed, not lowered.
         if (namesRefusedImport(receiverTypeNode(as->unaryExpression))) { indexOnly([&] { emitExpression(as->expression); }); return; }
         // The kind rule in ASSIGNMENT position — the SIXTH hand-off, and the one the spine missed. It
@@ -13845,6 +13862,8 @@ void CEmitter::collectInterfaces(SharedCompilationUnit unit)
                         ii.methods.back().isConstPlace = md->isConstRef;   // `const ref T` member — see InterfaceMethod
                         ii.methods.back().isConsuming = md->isConsuming;   // `give fn` member (KR-261)
                         checkConsumingDecl(md, ii.name, nullptr, false);
+                        ii.methods.back().isShared = md->isShared;   // `shared fn` member (KR-395)
+                        checkSharedDecl(md, ii.name, "a contract");
                         // `@noheap` on a contract member. It parsed and was silently DISCARDED before this
                         // — the attribute reached `ClassMemberDeclarationNode::attributes` and nothing ever
                         // read it here, so a contract could promise a real-time guarantee that no
@@ -15301,6 +15320,8 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                         checkConsumingDecl(md, ci.name, ci.isBorrow ? "a `type view`"   // a view's kind reads Value
                                                       : ci.kind == TypeKind::Value ? "a `type value`" : nullptr,
                                            !ci.baseName.empty() || ci.isVirtualClass || ci.isAbstractClass);
+                        mi.isShared = md->isShared;   // `shared fn …` (KR-395)
+                        checkSharedDecl(md, ci.name, ci.isBorrow ? "a `type view`" : nullptr);
                         checkConstPlaceReturn(md->isConst, md->isRef, md->isConstRef, *md->name->value, md->line);
                         checkWhenParams(md->whenParams, cd->typeParams, ci.name, md->line);
                         if (md->whenParams)   // `fn … when [P: B, …]` — conditional method (AND of all)
@@ -21823,6 +21844,7 @@ std::vector<std::string> CEmitter::buildOpaqueParams(const std::string& template
                 }
                 mi.isConst      = m.isConst;
                 mi.isConsuming  = m.isConsuming;
+                mi.isShared     = m.isShared;
                 mi.isStatic     = m.isStatic;
                 mi.isCtor       = m.isCtor;
                 mi.isPlaceReturn = m.isPlaceReturn;
@@ -25241,6 +25263,7 @@ bool CEmitter::giveOfBorrowedBinding(SharedExpression e, int line)
 std::string CEmitter::moveOnlySource(SharedExpression e, int line)
 {
     if (giveOfBorrowedBinding(e, line)) return "";
+    if (rejectThisHandleWrite(e, line)) return "";   // a `shared fn`'s handle is the caller's (KR-395)
     // A method's receiver is the CALLER's: moving it out would leave the caller holding a moved-from value it
     // never gave up. (A ctor's `this` is its own, and `give this` hands it back — below.)
     if (dynamic_cast<ThisAccessNode*>(e.get()) && !_inNamedCtorBody) {
@@ -25459,6 +25482,142 @@ void CEmitter::checkConsumingDecl(ClassMethodDeclarationNode* md, const std::str
     else if (md->isRef)
         unsupported(("`give fn ref " + m + "` — the place it would return is inside the receiver the call "
                      "consumes; return the value").c_str(), line);
+}
+
+bool CEmitter::isSharedMethod(const MethodInfo* mi) const
+{
+    return mi && (mi->isShared || (mi->node && mi->node->isShared));
+}
+
+// Who may declare `shared fn` (KR-395 decision 6). `refusedKind` names a declaring type no `Shared` can stand behind
+// a method of: a view, which lives on the stack; a scalar, whose methods take the value itself and so have no object
+// address to find the handle from; and, until its step lands, a contract.
+void CEmitter::checkSharedDecl(ClassMethodDeclarationNode* md, const std::string& typeShown, const char* refusedKind)
+{
+    if (!md || !md->isShared) return;
+    const std::string m = md->name && md->name->value ? *md->name->value : std::string("?");
+    const std::string kind = refusedKind ? refusedKind : "";
+    const int line = md->line;
+    // A refused one has no handle to rebuild, so the hidden local the parser declared goes: every pass that walks the
+    // body would otherwise meet a `Shared` of a type no `Shared` may hold, and say so as well.
+    if ((refusedKind || md->isConsuming || modHas(md->modifiers, "static")) && md->body && md->body->statements
+        && !md->body->statements->empty() && md->body->statements->front()->synthesized)
+        md->body->statements->erase(md->body->statements->begin());
+    if (md->isConsuming)
+        unsupported(("`give shared fn " + m + "` — a `Shared` holds its object for every handle, so no method takes "
+                     "the object out of one; write `shared fn`").c_str(), line);
+    else if (modHas(md->modifiers, "static"))
+        unsupported(("`shared fn " + m + "` is `static` — a static function has no receiver, so there is no `Shared` "
+                     "for it to receive").c_str(), line);
+    else if (kind == "a contract")
+        unsupported(("`shared fn " + m + "` in the contract `" + demangleForDisplay(typeShown) + "` — a contract member "
+                     "cannot be a `shared fn` in this version; declare it on the type that implements the "
+                     "contract").c_str(), line);
+    else if (kind == "a scalar")
+        unsupported(("`shared fn " + m + "` on `" + demangleForDisplay(typeShown) + "`, whose methods take the value "
+                     "itself — there is no object address to find the `Shared` from; a function that takes the "
+                     "`Shared<" + demangleForDisplay(typeShown) + ">` does it").c_str(), line);
+    else if (refusedKind)
+        unsupported(("`shared fn " + m + "` on " + kind + " — a view lives on the stack, and no `Shared` holds "
+                     "one").c_str(), line);
+}
+
+// `this.name(…)` in a `shared fn` (KR-395 decision 3): the handle's own methods come first, as they do through any
+// `Shared`, and everything else reaches the object as in any method. The parser kept both receivers; this picks, now
+// that std's `Shared` is known and before any body is read. It picks again on every analysis of a cached unit.
+void CEmitter::bindSharedThis(const std::vector<SharedCompilationUnit>& units)
+{
+    auto t = _genericTypes.find(_sharedTmpl);
+    for (auto& u : units)
+        if (u) for (auto& m : u->sharedFns)
+            if (m) for (MemberAccessNode* ma : m->sharedThisMembers) {
+                bool handle = false;
+                if (ma->called && t != _genericTypes.end() && ma->identifier && ma->identifier->value) {
+                    auto mi = t->second.methods.find(*ma->identifier->value);
+                    handle = mi != t->second.methods.end() && !mi->second.isCtor && !mi->second.isStatic;
+                }
+                ma->expression = handle ? ma->handleThis : ma->objectThis;
+            }
+}
+
+// The call rule (KR-395 decision 4): a `shared fn` is called on a place holding a `Shared` of its type, or on `this`
+// in another `shared fn`. `derefFrom` is the class the call was auto-dereferenced from, "" when the receiver is the
+// object itself.
+bool CEmitter::sharedReceiverOk(const MethodInfo* mi, const std::string& method, const std::string& owner,
+                                const std::string& derefFrom, SharedExpression recvExpr, int line)
+{
+    if (_probingTemplate) return true;   // every instance is judged
+    auto g = _genericTypeInstOf.find(derefFrom);
+    const std::string tmpl = g != _genericTypeInstOf.end() ? g->second : std::string();
+    const std::string T = demangleForDisplay(owner);
+    const std::string head = "`" + method + "` is a `shared fn`, called on a `Shared<" + T + ">`, and ";
+    const std::string recv = recvExpr ? unparseExpr(recvExpr) : std::string("the receiver");
+    if (!_sharedTmpl.empty() && tmpl == _sharedTmpl) {
+        // Decision 5: the handle is rebuilt as a `Shared` over the allocator the marker names, and a copy of it frees
+        // through that allocator, so the receiver's must be the same one. The marker names the global one until the
+        // allocator can be spelled on it (KR-395 step 2).
+        auto gi = _genericTypeInsts.find(derefFrom);
+        const std::string a = gi != _genericTypeInsts.end() && gi->second.typeArgs.size() > 1 && gi->second.typeArgs[1]
+                            ? cType(gi->second.typeArgs[1]) : preludeName("GlobalAllocator");
+        if (a == preludeName("GlobalAllocator")) return true;
+        unsupported(("`" + method + "` is a `shared fn` over `GlobalAllocator`, the allocator its marker names, and `" + recv
+                     + "` is a `" + demangleForDisplay(derefFrom) + "` — a copy of `this` frees through the method's "
+                     "allocator, so the receiver's must be the same one").c_str(), line);
+        return false;
+    }
+    if (dynamic_cast<ThisAccessNode*>(recvExpr.get())) {
+        if (_sharedFnBody) return true;
+        unsupported((head + "`this` is the object here"
+                     + (_inNamedCtorBody ? " — no `Shared` holds an object that is still being built; call it "
+                                           "on the `Shared` once `new` has made it"
+                        : _inDtorBody    ? " — a destructor runs as the last handle lets the object go, and no "
+                                           "`Shared` holds it any more"
+                                         : " — only a `shared fn` has the handle; make this method a `shared fn` "
+                                           "too")).c_str(), line);
+        return false;
+    }
+    if (!tmpl.empty() && tmpl == _ownedTmpl)
+        unsupported((head + "`" + recv + "` is an `Owned<" + T + ">`, which has one owner and no counts — "
+                     "`Shared.from(owned: give …)` makes a `Shared` of it").c_str(), line);
+    else if (!derefFrom.empty())
+        unsupported((head + "`" + recv + "` reaches its `" + T + "` through `" + demangleForDisplay(derefFrom)
+                     + "`, which is not a `Shared`").c_str(), line);
+    else
+        unsupported((head + "`" + recv + "` is the `" + T + "` itself — a borrow or a value, with no handle behind "
+                     "it for the method to receive. Hand this code the `Shared<" + T + ">`").c_str(), line);
+    return false;
+}
+
+// `this` in a `shared fn` is the caller's handle, on loan: it is not this method's to replace, to move, or to lend
+// for writing. Every other rule it has is a `Shared` local's.
+bool CEmitter::rejectThisHandleWrite(SharedExpression place, int line)
+{
+    auto* id = dynamic_cast<IdentifierNode*>(place.get());
+    if (!id || !id->thisHandle) return false;
+    unsupported("`this` in a `shared fn` is the caller's `Shared`, borrowed for the call — it cannot be replaced or "
+                "moved; `copy this` makes a handle of this method's own", line);
+    return true;
+}
+
+// What the call rule did not see (KR-395). A `shared fn` rebuilds its handle from the object's address, which is
+// sound only when a `Shared` holds that object, and the call is where that is known. A call the compiler writes by
+// hand — a loop's `next()`, a synthesized body — passes no such check, so the C the build produced is read for every
+// use of a `shared fn`'s name the rule did not mark (scanCBodies), and each is refused here.
+void CEmitter::reportUnprovenSharedCalls()
+{
+    // A backstop: where the build is refused already, the C it read may be the C of a refused construct (a function
+    // pointer to a `shared fn` is written though refused), and saying it again only repeats that error.
+    for (const Diagnostic& d : _diagnostics)
+        if (d.severity == DiagSeverity::Error) { _unprovenSharedCalls.clear(); return; }
+    std::set<std::string> said;
+    for (auto& u : _unprovenSharedCalls) {
+        if (!said.insert(u.file + ":" + std::to_string(u.line) + ":" + u.callee).second) continue;
+        ScopedStr _f(_emitDeclFile, u.file);
+        unsupported(("`" + _sharedFnNames[u.callee] + "` is a `shared fn`, and this use of it is not a call on a "
+                     "`Shared` — the compiler reaches the method here by name, with the object alone. Make the "
+                     "method an ordinary one, or call it yourself on the `Shared`").c_str(), u.line);
+    }
+    _unprovenSharedCalls.clear();
 }
 
 std::string CEmitter::lvalueMoveKey(SharedExpression lhs) const
@@ -29458,6 +29617,16 @@ void CEmitter::checkConformanceSignature(ClassInfo& tci, const std::string& cont
                          + "; a conformance must match the signature the contract declares").c_str(), at);
             continue;
         }
+        // `shared fn` too (KR-395): a call through the contract reaches the object with no `Shared` behind it.
+        if (!m.isCtor && m.isShared != isSharedMethod(mi)) {
+            unsupported(("`" + tkey + "` implements `" + shown + "`, but its `" + member + "` "
+                         + (isSharedMethod(mi) ? "is `shared fn` where the contract declares a method that borrows "
+                                                 "its receiver, so a call through the contract would reach it with no "
+                                                 "`Shared` behind the object"
+                                               : "borrows its receiver where the contract declares `shared fn`")
+                         + "; a conformance must match the signature the contract declares").c_str(), at);
+            continue;
+        }
         // A contract's bare `ctor make(…)` yields the implementing type itself, so it has no return for the comparison
         // below to hold a fallible `make` to: a `Result`-returning one passed, and `new` through it (a `HeapOwner`'s
         // `adopt`) emitted C that clang refused. The other direction was already refused there.
@@ -29607,6 +29776,16 @@ void CEmitter::checkOverrideSignatures()
                 unsupported(("`" + ci.name + "." + mkv.first + "` overrides `" + baseOwner->name + "."
                              + mkv.first + "`, which is `@noheap` — mark this override `@noheap` too, or a "
                                "no-heap caller dispatching through the base loses the guarantee").c_str(), at);
+            // `shared fn` is the receiver's marker, matched exactly (KR-395): a call through the base is judged by the
+            // base's marker, and the override that runs receives what that call proved.
+            if (isSharedMethod(bmi) != isSharedMethod(&mi))
+                unsupported(("`" + demangleForDisplay(ci.name) + "." + mkv.first + "` overrides `"
+                             + demangleForDisplay(baseOwner->name) + "." + mkv.first + "`, which "
+                             + (isSharedMethod(bmi) ? "is a `shared fn` — mark the override `shared fn` too"
+                                                    : "borrows its receiver — an override cannot be a `shared fn` where "
+                                                      "the base's method is not, since a call through the base proves "
+                                                      "no `Shared`")
+                             + "; an override matches the receiver's marker exactly").c_str(), at);
             reportSigMismatch(implSigOf(*baseOwner, baseOwner, bmi), implSigOf(ci, &ci, &mi),
                               "`" + ci.name + "` overrides `" + baseOwner->name + "." + mkv.first
                                   + "`, but its `" + mkv.first + "` ",
@@ -30124,6 +30303,11 @@ MethodInfo CEmitter::enumMethodInfo(ClassMethodDeclarationNode* md, const std::s
         const bool hier = tc != _classes.end() && (!tc->second.baseName.empty() || tc->second.isVirtualClass
                                                    || tc->second.isAbstractClass);
         checkConsumingDecl(md, tkey, ok ? nullptr : ("`" + demangleForDisplay(tkey) + "`").c_str(), hier);
+    }
+    mi.isShared     = md->isShared;      // `shared fn …` (KR-395)
+    if (md->isShared) {
+        auto tc = _classes.find(tkey);
+        checkSharedDecl(md, tkey, tc != _classes.end() && tc->second.isScalarRecv ? "a scalar" : nullptr);
     }
     checkConstPlaceReturn(md->isConst, md->isRef, md->isConstRef, mname, md->line);
     mi.isUnsafe     = modHas(md->modifiers, "unsafe");
@@ -33186,6 +33370,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
 {
     const bool leadInFlight = _inFlightLead;   // this call's own receiver; a call among its arguments is another's
     _inFlightLead = false;
+    // KR-395: a call of a `shared fn` that the call rule accepted. Marked in the C, where scanCBodies reads it; taken
+    // here so no call among the arguments inherits it.
+    const std::string sharedMark = _sharedCallOk ? "/*kama:sh*/" : "";
+    _sharedCallOk = false;
     // A call through a `fnptr` local or static names no body, so its call region is blind (KR-3 step 4). Taken here,
     // before any argument is emitted, so a call nested in an argument never inherits it.
     const int blindCallee = _blindCallee; _blindCallee = 0;
@@ -34127,7 +34315,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     // The graph parameter rides here, after every declared argument — see the header note.
     if (!trailingArg.empty()) { if (!first) callArgs += ", "; callArgs += trailingArg; }
     // Two direct calls, one taken: the C compiler can inline either (a select of function pointers it could not).
-    std::string call = localAlt.empty() ? cName + "(" + callArgs + ")"
+    std::string call = localAlt.empty() ? sharedMark + cName + "(" + callArgs + ")"
                                         : "(__builtin_expect(kama_tclean, 1) ? " + localAlt + "(" + callArgs + ") : " + cName
                                           + "(" + callArgs + "))";
     if (!heldShown.empty()) {
@@ -38982,6 +39170,13 @@ bool CEmitter::resolveTypeMemberFn(IdentifierNode* id, FnPtrTarget& out)
         out.refusal = "`" + *id->qualifier->back() + "::" + *id->value + "` names a constructor, and a constructor is "
                       "not a function value — bind a function that calls `" + *id->qualifier->back() + "."
                       + *id->value + "(...)`";
+    // KR-395: a `shared fn` receives the `Shared` holding its object, and a pointer to it would be handed the object
+    // alone. A bindable over a `Shared` keeps the handle, so it is the form that works.
+    else if (isSharedMethod(mi))
+        out.refusal = "`" + *id->qualifier->back() + "::" + *id->value + "` is a `shared fn`, which receives the `Shared` "
+                      "holding its object, and a function pointer would be handed the object alone — bind it over the "
+                      "`Shared` instead: `BindableFunctionPtr.bind(obj: <the Shared>, method: " + *id->qualifier->back()
+                      + "::" + *id->value + ")`";
     out.noHeap       = mi->noHeap;
     out.name         = demangleForDisplay(cls) + "::" + *id->value;
     out.id           = id;
@@ -39470,6 +39665,10 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
         checkConstCopy(objArg, cd, ln);
     }
     noteNoParksBind(sigCName, mi->cName, "method '" + cls + "::" + *mid->value + "'", ln);
+    // KR-395: a `shared fn` bound over a `Shared` is called on the object that handle holds, and the bindable keeps the
+    // handle for as long as it can be called, so the bind passes the call rule. Over an `Owned` it does not.
+    const bool sharedBind = isSharedMethod(mi);
+    if (sharedBind && !sharedReceiverOk(mi, *mid->value, cls, objCls, objArg, ln)) return;
 
     // The release: give the object back to the handle it came from. A thunk rebuilds that library owner from
     // (obj, ctrl) and runs ITS destructor, so the bindable never re-derives how the object is dropped (a
@@ -39508,7 +39707,7 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
     // layout is `kama_ctrl`-compatible (`usize` counts for this).
     indent(depth); *_out << nm << ".kama_obj = (void*)" << derefFnName(objCls, true) << "(&(" << objE << "));\n";
     if (retain) { indent(depth); *_out << nm << ".kama_ctrl = (kama_ctrl*)(" << objE << ").k_c;\n"; }
-    indent(depth); *_out << nm << ".kama_fn = (void (*)(void))" << mi->cName << ";\n";
+    indent(depth); *_out << nm << ".kama_fn = (void (*)(void))" << (sharedBind ? "/*kama:sh*/" : "") << mi->cName << ";\n";
     indent(depth); *_out << nm << ".kama_release = " << releaseFn << ";\n";
     // Ownership transfer: a shared owner RETAINS (bump strong); a unique owner MOVES — consume the source at
     // COMPILE time so its dtor is skipped (the bindable now owns the pointee and releases it).
@@ -43543,6 +43742,7 @@ void CEmitter::buildCallGraph()
     defined.erase("kama_alloc"); defined.erase("kama_alloc_zeroed"); defined.erase("kama_free");
 
     _callEdges.clear();
+    _unprovenSharedCalls.clear();
     readVtableInstances(_emittedC);   // KR-39: what each dispatch slot can run, before any body is scanned
     // Emitted C first, so a fact it already recorded wins: it names the CONSTRUCT ("a deep `copy` of `X`"),
     // and a derived one can only name the symbol.
@@ -43566,6 +43766,7 @@ void CEmitter::buildCallGraph()
             if (drops != _callEdges.end()) kv.second.insert(drops->second.begin(), drops->second.end());
         }
     }
+    reportUnprovenSharedCalls();   // KR-395: read by the same scan, so a build and a check both refuse
 }
 
 // KR-39 — every vtable instance in the emitted C: a file-scope `[static ]const V Name = { .slot = …, … };`, as the three
@@ -43697,6 +43898,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
         }
         std::string prevTok;   // the previous significant token: an identifier, or one punctuation char
         bool lineStart = false;
+        bool sharedNext = false;   // KR-395: `/*kama:sh*/` was just read, so the name after it is a call the rule accepted
         // Parenthesis depth, and the depth INSIDE the innermost `KAMA_NOHEAP_SLOT(` still open (0 = none).
         // A slot call is an allocation fact unless the emitter proved it from a declaration and wrapped it
         // in that marker — see kama_runtime.h for why the unmarked case is the one that must be sound.
@@ -43720,6 +43922,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             lineStart = false;
             if (header) line = countedLine(i);   // no directives here: the position IS the line
             if (c == '/' && i + 1 < n && (s[i + 1] == '/' || s[i + 1] == '*')) {
+                if (!header && s.compare(i, 11, "/*kama:sh*/") == 0) sharedNext = true;   // KR-395: the next name is a judged call
                 if (!header && s.compare(i, 9, "/*kama:lw") == 0 && i + 10 < n) {   // a lock-window region edge
                     const int r = atoi(s.c_str() + i + 10);
                     if (s[i + 9] == '+') { regions.insert(r); _lockRegionBody.emplace(r, b.name); } else regions.erase(r);
@@ -43742,6 +43945,10 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             size_t f = e; while (f < b.close && (s[f] == ' ' || s[f] == '\t' || s[f] == '\r' || s[f] == '\n')) ++f;
             const char next = f < b.close ? s[f] : '\0';
             const bool member = prevTok == "." || prevTok == "->";
+            // KR-395: a `shared fn`'s name, used where the call rule did not mark it. Reported once the scan is done.
+            if (!header && !member && !sharedNext && _sharedFnNames.count(id))
+                _unprovenSharedCalls.push_back(UnprovenSharedCall{ b.name, id, file, line });
+            sharedNext = false;
             // A local declaration: `T name =`, `T* name;`, `T name[` — a type token (or `*`) then the name.
             const bool afterType = prevTok == "*" || (!prevTok.empty() && identStart(prevTok[0]) && !kNotAType.count(prevTok));
             if (!member && afterType && (next == '=' || next == ';' || next == ',' || next == '['))
@@ -46419,8 +46626,26 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     // escape an enclosing no-heap region.
     // KR-211: how this method spares the checks of its writes through `this` (cleanForm). A twinned one's checked twin
     // is emitted first, so the wrapper below can call it.
+    // KR-395: a `shared fn`, whose body holds its caller's `Shared` in a hidden local the parser declared first. One
+    // body under one C name, so every use of that name in the C is a call the rule judged (reportUnprovenSharedCalls).
+    bool isShared = false;
+    if (memberName && !isStatic && !_inNamedCtorBody && !owner.isBorrow && !owner.isScalarRecv) {
+        auto mit = owner.methods.find(memberName);
+        if (mit != owner.methods.end() && mit->second.cName == cName) isShared = isSharedMethod(&mit->second);
+    }
+    std::string sharedThisC;
+    if (isShared && body && body->statements && !body->statements->empty()) {
+        ASTNode* hd = body->statements->front().get();
+        if (hd && hd->synthesized) {
+            if (auto* lv = dynamic_cast<LocalVariableDeclaration*>(hd)) sharedThisC = cType(lv->type);
+            if (auto* cv = dynamic_cast<ConstLocalVariableDeclaration*>(hd)) sharedThisC = cType(cv->type);
+        }
+    }
+    if (isShared && !_probingTemplate) _sharedFnNames[cName] = demangleForDisplay(owner.name) + "." + memberName;
+    ScopedBool _shb(_sharedFnBody, isShared);
+    ScopedStr  _shc(_sharedThisC, sharedThisC);
     const CleanForm form = (_emittingCheckedTwin || _probingTemplate || !_serGraphArg.empty() || !_deGraphArg.empty()
-                            || isConsuming)
+                            || isConsuming || isShared)
                          ? CleanForm::None
                          : cleanForm(cName, owner, isStatic, isConstMethod, _inNamedCtorBody, body, memberName);
     if (form == CleanForm::Twinned) {
@@ -51844,6 +52069,7 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
 
     if (dynamic_cast<ThisAccessNode*>(n))
         return _currentClass ? _currentClass->name : "";
+    if (dynamic_cast<ThisHandleNode*>(n)) return _sharedThisC;   // a `shared fn`'s handle, rebuilt (KR-395)
 
     if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
         if (!id->value) return "";
@@ -52426,6 +52652,8 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
     // The caller's word on its receiver, for this lookup alone: emitting the arguments below must not inherit it.
     const bool concreteRecv = _concreteReceiver;
     _concreteReceiver = false;
+    const std::string derefFrom = _derefFrom;   // ...and the handle this dispatch was auto-dereferenced from (KR-395)
+    _derefFrom.clear();
     if (!_classes.count(clsName)) { unsupported("call on unknown class", srcLine); return "0"; }
     // OBJECT-GRAPH EDGE. Inside a serde twin, `elem.serialize(w)` on a `Shared`/`Weak` to a node writes an
     // ID, not the pointee. It must be decided HERE, before anything else: the triad is method-free, so
@@ -52489,6 +52717,7 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
                                  "read-only place. Implement `DerefMut<T>` on `" + clsName + "` (the writable "
                                  "half, `derefMut()`), or hold the handle mutably").c_str(), srcLine);
                 std::string derefed = dref->cName + "((" + clsName + "*)" + recvPtr + ")";
+                _derefFrom = clsName;
                 return emitDispatch(tgt, derefed, method, args, srcLine, site, recvExpr);   // the receiver, for its access
             }
         }
@@ -52532,7 +52761,21 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
                         }
                     }
         }
-        unsupported(("`" + clsName + "` has no method `" + method + "`" + whenGateReason(clsName, method)).c_str(),
+        // A `Weak` reaches nothing until it is upgraded: say so when its object has the method.
+        std::string weakHint;
+        {
+            auto wg = _genericTypeInstOf.find(clsName);
+            auto wi = _genericTypeInsts.find(clsName);
+            if (wg != _genericTypeInstOf.end() && wg->second == _weakTmpl && wi != _genericTypeInsts.end()
+                && !wi->second.typeArgs.empty() && wi->second.typeArgs[0]) {
+                const std::string t = cType(wi->second.typeArgs[0]);
+                ClassInfo* wo = nullptr;
+                if (_classes.count(t) && findMethod(&_classes[t], method, &wo))
+                    weakHint = " — a `Weak` reaches its `" + demangleForDisplay(t) + "` only through `tryUpgrade()`, "
+                               "which answers the `Shared` while one still holds it";
+            }
+        }
+        unsupported(("`" + clsName + "` has no method `" + method + "`" + whenGateReason(clsName, method) + weakHint).c_str(),
                     srcLine);
         return "0";
     }
@@ -52589,6 +52832,10 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
         && (method == "shuffle" || method == "blend"))
         return emitSimdShuffle(owner->name, method, recvPtr, args, srcLine);
 
+    // KR-395: a `shared fn` receives the `Shared` that holds its object, so the call must be on one. Judged before any
+    // form of the call is emitted, the virtual slot included.
+    const bool sharedFn = isSharedMethod(mi);
+    if (sharedFn && !sharedReceiverOk(mi, method, owner ? owner->name : clsName, derefFrom, recvExpr, srcLine)) return "0";
 #if KAMA_INHERITANCE
     if (mi->isVirtual) {
         // Devirtualize when the concrete target is unique for every possible dynamic type: a
@@ -52671,6 +52918,7 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
     const bool local = twinnedCallee && recvIsFrameStorage(recvExpr, &viaThis);
     // ...and a one-body method, which knows only at run time whether `this` was clean, selects it then.
     if (twinnedCallee && !local && viaThis) _localAlt = mi->cName + "__kama_local";
+    _sharedCallOk = sharedFn;   // the rule above accepted it: emitReorderedCall says so in the C (KR-395)
     return emitReorderedCall(clsName + "." + method, local ? mi->cName + "__kama_local" : mi->cName, self, mi->params,
                              args, srcLine, mi->takesLoc ? trapLoc(srcLine) : std::string());
 }
@@ -56040,6 +56288,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
         collectInterfaces(u);
         collectClasses(u);
     }
+    bindSharedThis(units); // `this.name(…)` in a `shared fn`: the handle's method or the object's (KR-395)
     markViewEnums();       // an enum holding a view is one (KR-225) — before anything asks whether a type is a view
     checkDisjointEnums();  // ...and std's `View` is known, which is what a `@disjoint` enum must hold two of
     checkViewSurfaces();   // a public view ctor and a view's place returns, now that every field and class is known

@@ -1,0 +1,7 @@
+// A `shared const fn` writes nothing through `this` (KR-395). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared const fn void k() { this.id = 2; }
+}
+fn uint8 main() { return 0; }

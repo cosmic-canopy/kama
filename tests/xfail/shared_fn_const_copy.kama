@@ -1,0 +1,9 @@
+// In a `shared const fn` `this` is a `const` handle: a copy of it stays read-only, so it goes only into a `const`
+// local (KR-395, and SPEC's copy rule). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public fn void bump() { this.id = this.id + 1; }
+    public shared const fn void k() { Shared<Node> h = copy this; h.bump(); }
+}
+fn uint8 main() { return 0; }

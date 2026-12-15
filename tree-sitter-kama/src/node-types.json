@@ -5754,6 +5754,16 @@
             "named": true
           }
         ]
+      },
+      "shared": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "shared",
+            "named": false
+          }
+        ]
       }
     },
     "children": {
@@ -10080,6 +10090,10 @@
   },
   {
     "type": "scope",
+    "named": false
+  },
+  {
+    "type": "shared",
     "named": false
   },
   {

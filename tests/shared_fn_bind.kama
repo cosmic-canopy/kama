@@ -1,0 +1,19 @@
+// A `shared fn` bound over a `Shared` (KR-395): the bindable keeps the handle, so every call through it is a call on
+// an object a `Shared` holds, and `this` inside is that handle.
+fnptr int32 Grow();
+type resource Node {
+    int32 id;
+    Optional<Weak<Node>> me;
+    public ctor make() { this.id = 40; this.me = Optional::None; }
+    public shared fn int32 grow() {
+        this.me = Optional::Some(value: this.downgrade());
+        this.id = this.id + 1;
+        return this.id;
+    }
+}
+fn uint8 main() {
+    Shared<Node> s = new Node.make();
+    BindableFunctionPtr<Grow> g = BindableFunctionPtr.bind(obj: s, method: Node::grow);
+    int32 a = g();
+    return cast<uint8>(g() + a - 41);                // 42 + 41 - 41
+}

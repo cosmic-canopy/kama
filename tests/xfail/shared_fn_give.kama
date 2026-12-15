@@ -1,0 +1,7 @@
+// `give shared fn`: nothing takes an object out of the `Shared` that holds it (KR-395). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public give shared fn void k() { }
+}
+fn uint8 main() { return 0; }

@@ -1660,6 +1660,11 @@ method_marker_opt
   | CONST
   | GIVE
   | GIVE CONST
+  /* `shared fn` (KR-395): the receiver is the `Shared` holding the object. From here to the end of the method `this`
+     is that handle (thisNode). `give shared fn` parses for the same reason `give const fn` does. */
+  | SHARED
+  | SHARED CONST
+  | GIVE SHARED
   ;
 /* `unsafe fn …` — the raw-memory qualifier on a FREE function. C#'s meaning, not Rust's: it marks the
    BODY as doing dangerous things, so CALLING an `unsafe fn` is unrestricted and its visibility is

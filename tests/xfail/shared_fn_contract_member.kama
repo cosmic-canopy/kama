@@ -1,0 +1,3 @@
+// A contract member cannot be a `shared fn` until KR-395's third step. Must fail.
+type contract Thing for resource { shared fn void k(); }
+fn uint8 main() { return 0; }

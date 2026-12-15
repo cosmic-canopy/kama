@@ -98,10 +98,12 @@ check_pair scanStmtForCollections scanStmtForGenerics
 #
 # - BooleanNode, CharNode, NullNode, StringNode, ZeroValueNode: literals.
 # - ThisAccessNode: `this`.
+# - ThisHandleNode: what a `shared fn`'s hidden handle is built from (KR-395), the object's address and nothing else;
+#   the handle's type is registered where the hidden local is declared, as any local's is.
 # - InterpolatedStringNode: a hole is lexed as a place (a name with `.field`/`[index]`), so no call can be
 #   written in one (tests/xfail/interp_hole_operator), and a place is registered where it was declared.
 # - BaseAccessNode: only `base.field` lowers; `base[…]` is refused at emission, so its list never reaches C.
-LEAVES="BooleanNode CharNode NullNode StringNode ZeroValueNode ThisAccessNode InterpolatedStringNode BaseAccessNode"
+LEAVES="BooleanNode CharNode NullNode StringNode ZeroValueNode ThisAccessNode ThisHandleNode InterpolatedStringNode BaseAccessNode"
 awk '/^std::string CEmitter::emitExpressionNode\(/,/^}/' "$SRC" | grep -oE 'dynamic_cast<[A-Za-z_]+\*>\(n\)' \
     | sed -E 's/dynamic_cast<([A-Za-z_]+)\*>.*/\1/' | sort -u > "$tmp/emitted"
 if [ ! -s "$tmp/emitted" ]; then

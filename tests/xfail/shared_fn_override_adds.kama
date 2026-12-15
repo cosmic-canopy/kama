@@ -1,0 +1,12 @@
+// An override matches its base's receiver marker exactly (KR-395): a call through the base's ordinary method
+// proves no `Shared`, so the override cannot be a `shared fn`. Must fail.
+type virtual(maxDepth: 1) resource Base {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    protected virtual fn void k() { this.id = 2; }
+}
+type final resource Derived extends Base {
+    public ctor make() { this.base = Base.make(); }
+    protected override shared fn void k() { }
+}
+fn uint8 main() { return 0; }

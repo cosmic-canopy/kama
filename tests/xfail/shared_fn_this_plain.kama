@@ -1,0 +1,9 @@
+// In an ordinary method `this` is the object alone, so it cannot call a `shared fn` on `this`: only a `shared fn`
+// has the handle (KR-395). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void poke() { this.id = 2; }
+    public fn void plain() { this.poke(); }
+}
+fn uint8 main() { Shared<Node> s = new Node.make(); s.plain(); return 0; }

@@ -252,6 +252,8 @@ struct MethodInfo {
     bool                         isConst = false;     // `const fn …` — non-mutating
     bool                         isConsuming = false; // `give fn …` — consumes its receiver (KR-261); read it through
                                                       // isConsumingMethod, which also asks the declaration
+    bool                         isShared = false;    // `shared fn …` — its receiver is the `Shared` holding the object
+                                                      // (KR-395); read it through isSharedMethod, as above
     // `@serializedGraphEdges` — this nullary accessor hands out the mutable iterator over the elements
     // that carry this container's graph EDGES, so the serde read half rewires them through it. Opt-in and
     // mandatory, the same rule `@field` already applies to a `@generate`d product's fields: serde walks
@@ -729,7 +731,9 @@ struct InterfaceMethod { std::string name; SharedIdentifier returnType; SharedPa
                          bool isConstPlace = false;
                          // `give fn` on the member (KR-261): a conformance matches it exactly, as `static`. Last, set
                          // beside the push_back, as the two above.
-                         bool isConsuming = false; };
+                         bool isConsuming = false;
+                         // `shared fn` on the member (KR-395): matched exactly too.
+                         bool isShared = false; };
 // The kinds that may `implements` a contract — its `for` clause (`type contract C for value, view`).
 // A BITMASK, not a set<string>: the gate is a test in the inner loop of a `_classes × interfaces`
 // sweep, the domain is CLOSED at five, and the clause has to render back into a diagnostic in a
@@ -4372,6 +4376,28 @@ private:
     std::string consumeReceiverKey(SharedExpression receiver, int line);
     void checkConsumingDecl(ClassMethodDeclarationNode* md, const std::string& typeShown, const char* refusedKind,
                             bool inHierarchy);
+    // KR-395, a `shared fn`: a method whose receiver is the `Shared` holding its object. The call is the proof, so
+    // every call is judged where it is emitted (emitDispatch), and what that leaves is read out of the C the build
+    // produced (scanCBodies): a use of the method's C name that the rule did not mark is refused.
+    //   _sharedFnBody   emitting a `shared fn`'s body, where `this` is the handle and a `shared fn` may be called on it
+    //   _sharedThisC    there, the C type of `Shared<This>`: what the hidden local is, and what ThisHandleNode builds
+    //   _derefFrom      the class a call was auto-dereferenced from, for the dispatch it reaches and no other
+    //   _sharedCallOk   the next direct call emitted is one the rule accepted: emitReorderedCall marks it in the C
+    //   _sharedFnNames  each `shared fn`'s C name -> the method as written, for the refusal
+    bool               _sharedFnBody = false;
+    std::string        _sharedThisC;
+    std::string        _derefFrom;
+    bool               _sharedCallOk = false;
+    std::map<std::string, std::string> _sharedFnNames;
+    struct UnprovenSharedCall { std::string caller, callee, file; int line; };
+    std::vector<UnprovenSharedCall> _unprovenSharedCalls;
+    bool isSharedMethod(const MethodInfo* mi) const;
+    void checkSharedDecl(ClassMethodDeclarationNode* md, const std::string& typeShown, const char* refusedKind);
+    void bindSharedThis(const std::vector<SharedCompilationUnit>& units);
+    bool sharedReceiverOk(const MethodInfo* mi, const std::string& method, const std::string& owner,
+                          const std::string& derefFrom, SharedExpression recvExpr, int line);
+    bool rejectThisHandleWrite(SharedExpression place, int line);
+    void reportUnprovenSharedCalls();
     bool valueReachesContract(SharedExpression e, const std::string& c, const std::string& itf);
     // A concrete value bound to a contract it does not implement. One-sided: silent unless certain.
     void rejectContractNonConformance(const std::string& itf, SharedExpression value,

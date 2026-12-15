@@ -1,0 +1,8 @@
+// A view lives on the stack and no `Shared` holds one, so a view declares no `shared fn` (KR-395). Must fail.
+import { std::collections::View };
+type view V {
+    View<int32> xs;
+    public ctor make(View<int32> xs) { this.xs = xs; }
+    public shared fn int32 k() { return 1; }
+}
+fn uint8 main() { return 0; }

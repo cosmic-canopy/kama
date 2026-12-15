@@ -1,0 +1,8 @@
+// A `shared fn` is called on a `Shared` (KR-395). A local `Node` is the object itself, and no `Shared` holds it.
+// Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void poke() { this.id = 2; }
+}
+fn uint8 main() { Node n = Node.make(); n.poke(); return 0; }

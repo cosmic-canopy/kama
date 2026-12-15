@@ -85,6 +85,9 @@ public:
     std::vector<SrcRange> exportListPos;      // one span per exportList entry (M6 B3f), or empty
     std::vector<SharedIdentifier> qualifiedIds;   // every `::`-qualified name outside the imports (KR-87)
     SharedStatementList codeDeclarationList;
+    // Every `shared fn` this file declares (KR-395), kept here so the emitter reaches each one's `this.name` list
+    // whatever became of the declaration around it.
+    std::vector<std::shared_ptr<ClassMethodDeclarationNode>> sharedFns;
     // Names `@compileFor` dropped from codeDeclarationList — recorded HERE, on the unit, and not only on
     // the emitter that did the pruning. pruneInactiveDecls rewrites the decl list IN PLACE, so a second
     // emitter over the same unit (a cached unit reused across analyses: `kama lsp` per keystroke, `kama
@@ -391,6 +394,9 @@ public:
     SharedIdentifierList bounds;       // when this node is a type-PARAMETER (`K` in `<K: I + J>`),
                                        // its contract bounds [I, J]; empty/unset otherwise.
     bool isComptimeParam = false;         // comptime PARAMETER (`const N: int`) — a value, not a type
+    // KR-395: `this` written in a `shared fn`, where it is the caller's `Shared`: this node names the hidden local
+    // that holds it (KAMA_THIS_HANDLE), so every rule a `Shared` local has is the rule `this` has.
+    bool thisHandle = false;
     // The declared integral type of that parameter (`int32` in `const N: int32`). Carried because the
     // param is READ as a value in the body: a bare literal would be a C `int`, so `const N: uint32` or
     // `int8` would promote and compare differently from a real local of the type the author wrote.
@@ -748,10 +754,16 @@ public:
     SharedIdentifier identifier;
     SharedExpression expression;
     SharedIdentifier classType;
+    // KR-395: `this.name` in a `shared fn`. A member reaches the object, as in any method, unless the handle itself
+    // has a method of that name (`this.downgrade()`). Only the emitter knows std's `Shared`, so both receivers are
+    // kept and CEmitter::bindSharedThis points `expression` at one of them before any body is read.
+    SharedExpression objectThis, handleThis;
+    bool called = false;   // the callee of an invocation: only a call can reach a method of the handle
+    void splitSharedThis(CodeGenContext& context);
     MemberAccessNode(CodeGenContext& context, SharedIdentifier identifier, SharedExpression expression)
         : ASTNode(context),  ExpressionNode(context)
         , identifier(identifier)
-        , expression(expression) { }
+        , expression(expression) { splitSharedThis(context); }
     MemberAccessNode(CodeGenContext& context, SharedIdentifier identifier, SharedIdentifier classType)
         : ASTNode(context),  ExpressionNode(context)
         , identifier(identifier)
@@ -826,6 +838,13 @@ class ThisAccessNode : public ExpressionNode {
 public:
     bool given = false;   // `give this` — inside a consuming method (`give fn`) it is the receiver's VALUE, `(*self)`
     ThisAccessNode(CodeGenContext& context) : ASTNode(context),  ExpressionNode(context) { }
+};
+
+// KR-395: what a `shared fn`'s hidden local is built from: the handle the caller called through, rebuilt from the
+// object's address. A fresh `Shared<This>` to the emitter, and never written in source.
+class ThisHandleNode : public ExpressionNode {
+public:
+    ThisHandleNode(CodeGenContext& context) : ASTNode(context),  ExpressionNode(context) { synthesized = true; }
 };
 
 class BaseAccessNode : public ExpressionNode {
@@ -986,7 +1005,7 @@ public:
     InvocationNode(CodeGenContext& context, SharedExpression expression, SharedArgumentList args)
         : ASTNode(context),  ExpressionStatementNode(context)
         , expression(expression)
-        , args(args) { }
+        , args(args) { if (auto* ma = dynamic_cast<MemberAccessNode*>(expression.get())) ma->called = true; }
     InvocationNode(CodeGenContext& context, SharedIdentifier identifier, SharedArgumentList args)
         : ASTNode(context),  ExpressionStatementNode(context)
         , identifier(identifier)
@@ -1147,6 +1166,10 @@ public:
     SharedBlock body;
     bool isConst = false;   // `const fn …` — a non-mutating method
     bool isConsuming = false; // `give fn …` — consumes its receiver (KR-261); `give const fn` sets both and is refused
+    // `shared fn …` — the receiver is the `Shared` holding the object (KR-395); `give shared fn` sets both and is
+    // refused. `sharedThisMembers`: every `this.name` in the body (see MemberAccessNode::handleThis).
+    bool isShared = false;
+    std::vector<MemberAccessNode*> sharedThisMembers;
     bool isRef = false;     // `fn ref T …` — returns a PLACE (a T*), deref'd at the caller
     bool isConstRef = false; // `fn const ref T …` — the place is READ-ONLY (a `T const*`); implies isRef
     bool isCtor = false;    // `ctor name(…)` — a named constructor (static factory returning the enclosing

@@ -1,0 +1,9 @@
+// A conformance matches the receiver marker exactly (KR-395): a call through the contract reaches the object with no
+// `Shared` behind it, so a `shared fn` does not answer an ordinary member. Must fail.
+type contract Thing for resource { fn void k(); }
+type resource Node implements Thing {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void k() { this.id = 2; }
+}
+fn uint8 main() { return 0; }

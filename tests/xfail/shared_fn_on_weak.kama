@@ -1,0 +1,7 @@
+// A `Weak` reaches its object only through `tryUpgrade()`, so a `shared fn` is not called on one (KR-395). Must fail.
+type resource Node {
+    int32 id;
+    public ctor make() { this.id = 1; }
+    public shared fn void poke() { this.id = 2; }
+}
+fn uint8 main() { Shared<Node> s = new Node.make(); Weak<Node> w = s.downgrade(); w.poke(); return 0; }

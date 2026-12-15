@@ -173,6 +173,58 @@ static void splitFnParams(const std::shared_ptr<FunctionDeclarationNode>& fn,
 
 #define SCANNER_CODEGENCONTEXT *(yyget_extra(scanner)->codeGenContext)
 
+/* KR-395 — `this`. In a `shared fn` it is the caller's `Shared`, and the grammar builds the name of the hidden local
+   that holds it, so the emitter judges it by the rules every `Shared` local already has. Everywhere else it is the
+   object. A member read (`this.kids`) turns it back into the object: MemberAccessNode::splitSharedThis. */
+static SharedExpression thisNode(yyscan_t scanner)
+{
+    CodeGenContext& ctx = SCANNER_CODEGENCONTEXT;
+    if (!ctx.sharedFn) return std::make_shared<ThisAccessNode>(ctx);
+    auto id = std::make_shared<IdentifierNode>(ctx, std::make_shared<std::string>(KAMA_THIS_HANDLE));
+    id->thisHandle = true;
+    return id;
+}
+/* A method's receiver marker, and what a `shared fn` adds to its body: the hidden local, declared first, as
+   `Shared<This> <hidden> = <the caller's handle>;`. A declaration and not a parameter, so the method's signature in C
+   is the one every method has. */
+static void finishMethod(yyscan_t scanner, const std::shared_ptr<ClassMethodDeclarationNode>& m, const SharedString& marker)
+{
+    const std::string k = marker ? *marker : std::string();
+    m->isConst     = k.find("const")  != std::string::npos;
+    m->isConsuming = k.find("give")   != std::string::npos;
+    m->isShared    = k.find("shared") != std::string::npos;
+    CodeGenContext& ctx = SCANNER_CODEGENCONTEXT;
+    ctx.sharedFn = false;
+    if (!m->isShared) return;
+    m->sharedThisMembers = std::move(ctx.sharedThisMembers);
+    ctx.sharedThisMembers.clear();
+    ctx.sharedFns.push_back(m);
+    if (!m->body || !m->body->statements) return;
+    auto name = [&](const char* n) { auto i = std::make_shared<IdentifierNode>(ctx, std::make_shared<std::string>(n)); i->synthesized = true; return i; };
+    auto self = name("This");
+    auto qual = std::make_shared<StringList>();
+    qual->push_back(std::make_shared<std::string>("std"));
+    qual->push_back(std::make_shared<std::string>("memory"));
+    auto type = std::make_shared<IdentifierNode>(ctx, std::make_shared<std::string>("Shared"), qual, self);
+    type->synthesized = true;
+    type->genericArgs = std::make_shared<IdentifierList>();
+    type->genericArgs->push_back(self);
+    /* In a `shared const fn` the handle is a `const` local, so SPEC's copy rule keeps what it reaches read-only. */
+    SharedStatement decl;
+    if (m->isConst) {
+        auto vars = std::make_shared<ConstVariableDeclaratorList>();
+        vars->push_back(std::make_shared<ConstVariableDeclarator>(ctx, name(KAMA_THIS_HANDLE), std::make_shared<ThisHandleNode>(ctx)));
+        decl = std::make_shared<ConstLocalVariableDeclaration>(ctx, type, vars);
+    } else {
+        auto vars = std::make_shared<VariableDeclaratorList>();
+        vars->push_back(std::make_shared<VariableDeclarator>(ctx, name(KAMA_THIS_HANDLE), std::make_shared<ThisHandleNode>(ctx)));
+        decl = std::make_shared<LocalVariableDeclaration>(ctx, type, vars);
+    }
+    decl->synthesized = true;
+    decl->line = m->body->line; decl->column = m->body->column;
+    m->body->statements->insert(m->body->statements->begin(), decl);
+}
+
 /* LSP source spans (M0). With %locations the lexer stamps each token's true [start,end) into yylloc, so
  * Bison computes an accurate span (@$) for every rule from its RHS symbols' positions — free of the
  * one-token lookahead skew that plagued the old "read the lexer counter at reduce time" scheme. This
@@ -455,6 +507,7 @@ struct kamayystype {
 %token <string> FILE_KW "file"
 %token <string> FIBER "fiber"
 %token <string> JOB "job"
+%token <string> SHARED "shared"
 /* `copy`, `give`, `truncate` and `spawn` used as a NAME: the lexer's own decision (contextualWord in kama.l), so the
    keyword tokens COPY/GIVE/TRUNCATE/SPAWN mean only the hand-off, the conversion and the spawn, and never begin a name.
    Admitted exactly where SLOT is. Aliased for FILE_KW's reason: a diagnostic names the word, and reservedWordNote
@@ -637,6 +690,7 @@ compilation_unit
                                                                 yyget_extra(scanner)->identTokens.end());
       yyget_extra(scanner)->compilationUnit->lineFlags = std::move(yyget_extra(scanner)->lineFlags);
       yyget_extra(scanner)->compilationUnit->spawnsFiber = yyget_extra(scanner)->spawnsFiber;
+      yyget_extra(scanner)->compilationUnit->sharedFns = std::move((SCANNER_CODEGENCONTEXT).sharedFns);
       yyget_extra(scanner)->compilationUnit->jobForm = yyget_extra(scanner)->jobForm; }
   ;
 
@@ -805,7 +859,7 @@ interp_body
   ;
 interp_hole
   : IDENTIFIER   { $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); }
-  | THIS         { $$ = std::make_shared<ThisAccessNode>(SCANNER_CODEGENCONTEXT); }
+  | THIS         { $$ = thisNode(scanner); }
   | interp_hole DOT IDENTIFIER   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }
   | interp_hole LEFT_BRACKET interp_index RIGHT_BRACKET   { CHAIN_LINK(@$); $$ = std::make_shared<ElementAccessNode>(SCANNER_CODEGENCONTEXT, $1, $3); }
   ;
@@ -2178,7 +2232,7 @@ element_access
   | qualified_identifier_no_generic LEFT_BRACKET expression_list RIGHT_BRACKET   { $$ = std::make_shared<ElementAccessNode>(SCANNER_CODEGENCONTEXT, $1, $3); }
   ;
 this_access
-  : THIS   { $$ = std::make_shared<ThisAccessNode>(SCANNER_CODEGENCONTEXT); }
+  : THIS   { $$ = thisNode(scanner); }
   ;
 base_access
   : BASE DOT IDENTIFIER   { auto ba = std::make_shared<BaseAccessNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3) ); STAMP_LOC(ba->identifier, @3); $$ = ba; }
@@ -2522,10 +2576,10 @@ field_declaration
   ;
 method_declaration
   : modifiers_opt COMPTIME FN type method_name LPAREN parameter_list_opt RPAREN block   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $9); STAMP_LOC(m->name, @5); m->isComptime = true; if (!$1 || $1->empty()) STAMP_START(m, @2); $$ = m; }   /* `comptime fn T name(…)` — a type-associated compile-time-only function (6b-3), read `Type::name()` */
-  | modifiers_opt method_marker_opt FN type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10); STAMP_LOC(m->name, @5); m->isConst = ($2 && *$2 != "give"); m->isConsuming = ($2 && *$2 != "const"); if ($9) { m->whenParams = $9->whenParams; m->whenBounds = $9->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }
-  | modifiers_opt method_marker_opt FN VOID method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4, IDENTIFIER_VOID_VAL), std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10); STAMP_LOC(m->name, @5); m->isConst = ($2 && *$2 != "give"); m->isConsuming = ($2 && *$2 != "const"); if ($9) { m->whenParams = $9->whenParams; m->whenBounds = $9->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }
-  | modifiers_opt method_marker_opt FN REF type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $11); STAMP_LOC(m->name, @6); m->isConst = ($2 && *$2 != "give"); m->isConsuming = ($2 && *$2 != "const"); m->isRef = true; if ($10) { m->whenParams = $10->whenParams; m->whenBounds = $10->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }   /* `fn ref T at(…)` — a place-returning method */
-  | modifiers_opt method_marker_opt FN CONST REF type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), $9, $12); STAMP_LOC(m->name, @7); m->isConst = ($2 && *$2 != "give"); m->isConsuming = ($2 && *$2 != "const"); m->isRef = true; m->isConstRef = true; if ($11) { m->whenParams = $11->whenParams; m->whenBounds = $11->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }   /* `const fn const ref T at(…)` — a READ-ONLY place-returning method (the form a `const fn` may return) */
+  | modifiers_opt method_marker_opt FN type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10); STAMP_LOC(m->name, @5); finishMethod(scanner, m, $2); if ($9) { m->whenParams = $9->whenParams; m->whenBounds = $9->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }
+  | modifiers_opt method_marker_opt FN VOID method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4, IDENTIFIER_VOID_VAL), std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10); STAMP_LOC(m->name, @5); finishMethod(scanner, m, $2); if ($9) { m->whenParams = $9->whenParams; m->whenBounds = $9->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }
+  | modifiers_opt method_marker_opt FN REF type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $11); STAMP_LOC(m->name, @6); finishMethod(scanner, m, $2); m->isRef = true; if ($10) { m->whenParams = $10->whenParams; m->whenBounds = $10->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }   /* `fn ref T at(…)` — a place-returning method */
+  | modifiers_opt method_marker_opt FN CONST REF type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), $9, $12); STAMP_LOC(m->name, @7); finishMethod(scanner, m, $2); m->isRef = true; m->isConstRef = true; if ($11) { m->whenParams = $11->whenParams; m->whenBounds = $11->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }   /* `const fn const ref T at(…)` — a READ-ONLY place-returning method (the form a `const fn` may return) */
   ;
 /* `fn … when [T: Bound, …]` — a method present only when every gated type-param satisfies its bound (the
    value `iterator()` needs a Copyable element; `Map.copy()` needs both K AND V Copyable). The holder
@@ -2560,6 +2614,11 @@ method_marker_opt
   | CONST           { $$ = $1; }
   | GIVE            { $$ = $1; }
   | GIVE CONST      { $$ = std::make_shared<std::string>("give const"); }
+  /* `shared fn` (KR-395): the receiver is the `Shared` holding the object. From here to the end of the method `this`
+     is that handle (thisNode). `give shared fn` parses for the same reason `give const fn` does. */
+  | SHARED          { $$ = $1; (SCANNER_CODEGENCONTEXT).sharedFn = true; }
+  | SHARED CONST    { $$ = std::make_shared<std::string>("shared const"); (SCANNER_CODEGENCONTEXT).sharedFn = true; }
+  | GIVE SHARED     { $$ = std::make_shared<std::string>("give shared"); (SCANNER_CODEGENCONTEXT).sharedFn = true; }
   ;
 /* `unsafe fn …` — the raw-memory qualifier on a FREE function. C#'s meaning, not Rust's: it marks the
    BODY as doing dangerous things, so CALLING an `unsafe fn` is unrestricted and its visibility is

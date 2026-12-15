@@ -14,3 +14,17 @@ ASTNode::ASTNode(CodeGenContext& context)
     , endColumn(context.endCol)
 {
 }
+
+// KR-395: `this.name` in a `shared fn`. The grammar built the hidden local's name for `this`; a member reads the object
+// instead, as it does in every method, and the handle is kept beside it for the one case that wants it.
+void MemberAccessNode::splitSharedThis(CodeGenContext& context)
+{
+    auto* id = dynamic_cast<IdentifierNode*>(expression.get());
+    if (!id || !id->thisHandle) return;
+    auto obj = std::make_shared<ThisAccessNode>(context);
+    obj->line = id->line; obj->column = id->column; obj->endLine = id->endLine; obj->endColumn = id->endColumn;
+    handleThis = expression;
+    objectThis = obj;
+    expression = obj;
+    context.sharedThisMembers.push_back(this);
+}

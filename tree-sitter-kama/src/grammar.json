@@ -2551,6 +2551,40 @@
                               "type": "CHOICE",
                               "members": [
                                 {
+                                  "type": "CHOICE",
+                                  "members": [
+                                    {
+                                      "type": "STRING",
+                                      "value": "const"
+                                    },
+                                    {
+                                      "type": "STRING",
+                                      "value": "shared"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "BLANK"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "SEQ",
+                          "members": [
+                            {
+                              "type": "FIELD",
+                              "name": "shared",
+                              "content": {
+                                "type": "STRING",
+                                "value": "shared"
+                              }
+                            },
+                            {
+                              "type": "CHOICE",
+                              "members": [
+                                {
                                   "type": "STRING",
                                   "value": "const"
                                 },

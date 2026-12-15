@@ -604,7 +604,8 @@ void CEmitter::fillDeclSignature(ASTNode* node, DefSite& d)
             d.returns = (md->isConstRef ? "const ref " : md->isRef ? "ref " : "")
                       + (md->returnType ? kamaTypeText(md->returnType) : std::string("void"));
             d.returnsPath = md->returnType ? typePathText(md->returnType) : std::string("void");
-            head = mods + (md->isConsuming ? "give " : "") + (md->isConst ? "const " : "") + "fn " + d.returns + " ";
+            head = mods + (md->isConsuming ? "give " : "") + (md->isShared ? "shared " : "") + (md->isConst ? "const " : "")
+                 + "fn " + d.returns + " ";
         }
         tail = whenText(md->whenParams, md->whenBounds);   // a gated member: `fn T get() when [T: Copyable<T>]`
     } else if (auto* cd = dynamic_cast<ClassConstructorDeclarationNode*>(node)) {
@@ -1616,6 +1617,7 @@ void CEmitter::registerBinding(const IdentifierNode* declSite, SymKind kind, con
                                const std::string& words)
 {
     if (!_analysis || !_refUnit || !declSite || !declSite->value) return;
+    if (declSite->synthesized) return;   // no source names it: a `shared fn`'s hidden handle (KR-395) is `this` there
     std::string key = bindingKey(declSite);
     if (key.empty()) return;
     _localDefs.push_back(RecordedDef{ _refUnit, declSite, key, kind, "", type, words, _probingTemplate });

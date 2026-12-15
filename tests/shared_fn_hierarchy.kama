@@ -1,0 +1,37 @@
+// A `shared fn` in a hierarchy and on a generic type (KR-395): a base's `shared fn` through a `Shared<Derived>`, an
+// override that is a `shared fn` reached through the base's slot from another `shared fn`, and a `Shared` that a
+// call hands back.
+type virtual(maxDepth: 1) resource Shape {
+    int32 unit;
+    Optional<Weak<Shape>> me;
+    public ctor make() { this.unit = 1; this.me = Optional::None; }
+    public shared fn void remember() { this.me = Optional::Some(value: this.downgrade()); }
+    protected virtual shared fn int32 area() { return this.unit; }
+    public shared fn int32 total() { return this.area() + this.alive(); }
+    public fn int32 alive() {
+        return match (this.me) { case Some(value: w): match (w.tryUpgrade()) { case Some(value: s): 1; case None: 0; };
+                                 case None: 0; };
+    }
+}
+type final resource Square extends Shape {
+    int32 side;
+    public ctor make(int32 side) { this.base = Shape.make(); this.side = side; }
+    protected override shared fn int32 area() { return this.side * this.side; }
+}
+type resource Cell<T> {
+    T v;
+    int32 n;
+    public ctor make(T v) { this.v = give v; this.n = 0; }
+    public shared fn Shared<Cell<T>> bump() { this.n = this.n + 1; return copy this; }
+    public const fn int32 count() { return this.n; }
+}
+fn int32 measure(Shared<Shape> s) { return s.total(); }
+fn uint8 main() {
+    Shared<Square> sq = new Square.make(side: 6);
+    sq.remember();                                   // through `Shared<Square>`, to the base's `shared fn`
+    Shared<Shape> asShape = sq;
+    int32 a = measure(s: asShape);                   // 36 + 1, the override through the base
+    Shared<Cell<int32>> c = new Cell<int32>.make(v: 9);
+    Shared<Cell<int32>> again = c.bump().bump();     // a call's result is a `Shared` too
+    return cast<uint8>(a + c.count() + again.count() + 1);   // 37 + 2 + 2 + 1
+}

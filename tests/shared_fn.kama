@@ -1,0 +1,52 @@
+// A `shared fn` receives the `Shared` holding its object (KR-395). The scene graph: a parent hands each child a `Weak`
+// back to itself, and `parent()` answers the parent node. `this` is the caller's handle, borrowed: `copy this` and a
+// bare hand-off retain, members reach the object, and the handle's own members come first. `shared` is a word only
+// directly before `fn`, so it still names a field and a parameter.
+import { std::collections::DynamicArray };
+fn int32 readId(const ref Node n) { return n.getId(); }
+fn void touch(ref Node n) { n.bumpShared(); }
+fn int32 holdAndCount(Shared<Node> keep) { return keep.count(); }
+type resource Node {
+    int32 id;
+    int32 shared;                                              // still a name
+    DynamicArray<Shared<Node>> kids;
+    Optional<Weak<Node>> up;
+    public ctor make(int32 id) { this.id = id; this.shared = 0; this.kids = DynamicArray.empty(); this.up = Optional::None; }
+    public shared fn void add(Shared<Node> child) {
+        child.up = Optional::Some(value: this.downgrade());   // `this` is the parent's `Shared`
+        this.kids.add(item: give child);
+    }
+    public const fn int32 getId() { return this.id; }
+    public fn void bumpShared() { this.shared = this.shared + 1; }
+    public fn void setShared(int32 shared) { this.shared = shared; }
+    public fn Optional<Shared<Node>> parent() {
+        return match (this.up) { case Some(value: w): w.tryUpgrade(); case None: Optional::None; };
+    }
+    public fn Shared<Node> kid(isize i) { return copy this.kids[i]; }
+    public shared fn Shared<Node> self() { return copy this; }
+    public shared fn int32 depthSum(int32 d) {                 // a `shared fn` calling `shared fn`s on elements
+        int32 t = d * this.id;
+        foreach (ref Shared<Node> k in this.kids) { t = t + k.depthSum(d: d + 1); }
+        return t;
+    }
+    public shared const fn int32 count() { return cast<int32>(this.kids.length()); }
+    public shared fn void addTwo() { this.add(child: new Node.make(id: 5)); this.add(child: new Node.make(id: 6)); }
+    public shared fn void addTwoToFirst() { this.kids[0].addTwo(); }   // an element, inside the class
+    public shared fn int32 lend() {
+        touch(n: this);                                        // the object, lent for writing
+        return readId(n: this) + holdAndCount(keep: this) - 1; // read; then a bare hand-off retains
+    }
+}
+fn uint8 main() {
+    Shared<Node> scene = new Node.make(id: 1);
+    scene.add(child: new Node.make(id: 2));
+    Shared<Node> again = scene.self();
+    scene.addTwoToFirst();
+    Optional<Shared<Node>> p = scene.kid(i: 0).kid(i: 1).parent();   // a call's result
+    int32 pid = match (p) { case Some(value: n): n.getId(); case None: -100; };   // 2
+    scene.setShared(shared: 0);
+    if (scene.lend() != 1) { return 1; }                       // id 1, one kid, less 1
+    if (readId(n: scene) != 1) { return 2; }
+    // 1*1 + 2*2 + 3*5 + 3*6 = 38; the parent is 2; the scene and `again` are one node with one kid
+    return cast<uint8>(scene.depthSum(d: 1) + pid + scene.count() + again.count());
+}
