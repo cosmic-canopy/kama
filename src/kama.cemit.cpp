@@ -12974,6 +12974,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
 
     if (dynamic_cast<ExpressionStatementNode*>(n)) {
         line(n->line);
+        if (emitAssertStatement(dynamic_cast<InvocationNode*>(n), depth)) return;
         if (emitDiscardedValue(std::dynamic_pointer_cast<ExpressionNode>(stmt), depth)) return;
         bool ph = _hoistOK; _hoistOK = true;                       // allow inline-ctor hoisting
         std::string s = emitExpression(std::dynamic_pointer_cast<ExpressionNode>(stmt));
@@ -12988,6 +12989,50 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     indent(depth);
     unsupported("statement", n);
     *_out << "\n";
+}
+
+// A `panic`'s or an `assert`'s message is borrowed when it names a string, and the trap's own when it is built for it (an
+// interpolation, a call's result), which the runtime drops once it has copied the bytes: a region that recovers would
+// otherwise keep it. A literal owns nothing either way.
+bool CEmitter::messageIsBuilt(const SharedExpression& m)
+{
+    return !isNamedValue(m.get()) && !dynamic_cast<StringNode*>(m.get());
+}
+
+// `assert(cond:, msg:);` as a statement builds its message only once the condition has failed, as Rust's `assert!`
+// evaluates its format arguments. As one C expression, `(cond) ? (void)0 : kama_assert_own(…, msg, …)`, the message's
+// Formatter was hoisted ahead of the statement: built on every pass that held, and before the condition was tested, so
+// `assert(cond: i < a.length(), msg: "${a[i]}")` trapped on the hole's index instead of reporting the assertion
+// (through 0.9.1189). The message's temporaries are declared and dropped inside the failing branch, as the log facade's
+// are inside its filter. Any other position keeps the expression form, below.
+bool CEmitter::emitAssertStatement(InvocationNode* call, int depth)
+{
+    if (!call || !call->identifier || !call->identifier->value || !isFloorBuiltinCall(call->identifier.get())) return false;
+    const std::string& name = *call->identifier->value;
+    if (name != "assert" && name != "debugAssert") return false;
+    SharedExpression cond, msg;
+    if (call->args)
+        for (auto& a : *call->args)
+            if (a && a->name && a->name->value) {
+                if (*a->name->value == "cond") cond = a->expression;
+                else if (*a->name->value == "msg") msg = a->expression;
+            }
+    if (!cond || !msg) return false;                   // the expression form says what is missing
+    if (name == "debugAssert" && _release) return true;   // stripped in release builds, its message with it
+    const bool ph = _hoistOK; _hoistOK = true;
+    const std::string c = emitExpression(cond);
+    flushHoisted(depth);                               // the condition's temporaries, dropped at the statement's end
+    indent(depth); *_out << "if (!(" << c << ")) {\n";
+    const size_t msgPre = _scopes.empty() ? 0 : _scopes.back().locals.size();
+    const std::string m = emitExpression(msg);
+    flushHoisted(depth + 1);
+    indent(depth + 1);
+    *_out << (messageIsBuilt(msg) ? "kama_assert_own(\"" : "kama_assert_fail(\"") << cEscapeStringBody(unparseExpr(cond))
+          << "\", " << m << ", " << trapLoc(call->line) << ");\n";
+    dropCondTemps(msgPre, depth + 1);
+    indent(depth); *_out << "}\n";
+    _hoistOK = ph;
+    return true;
 }
 
 bool CEmitter::isDiscardTarget(SharedExpression lhs) const
@@ -40864,6 +40909,8 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         } else if (resultTemp && !exprDiverges(a->body.get())) {   // a `panic(…)` arm has no value: emitted as a statement
             emitOwnedValueInto(*resultTemp, _matchTargetCType, a->body, a->line, depth + 2, kMatchArm);   // `case X: give x;`
             emitScopeCleanup(_scopes.back(), depth + 2);   // drop owned sub-expr temps (e.g. concat intermediates)
+        } else if (emitAssertStatement(dynamic_cast<InvocationNode*>(a->body.get()), depth + 2)) {   // `case X: assert(…);`
+            emitScopeCleanup(_scopes.back(), depth + 2);
         } else if (emitArmStore(a->body, depth + 2)) {   // `case X: s = f();` is the statement it reads as
             emitScopeCleanup(_scopes.back(), depth + 2);
         } else if (emitDiscardedValue(a->body, depth + 2)) {   // an arm whose value owns: dropped as a statement's is
@@ -41214,6 +41261,8 @@ void CEmitter::emitMatchPlainEnum(MatchNode* m, const std::string& enumTy, const
         } else if (resultTemp && !exprDiverges(a->body.get())) {   // a `panic(…)` arm has no value: emitted as a statement
             emitOwnedValueInto(*resultTemp, _matchTargetCType, a->body, a->line, depth + 2, kMatchArm);   // `case X: give x;`
             emitScopeCleanup(_scopes.back(), depth + 2);   // drop owned sub-expr temps (e.g. concat intermediates)
+        } else if (emitAssertStatement(dynamic_cast<InvocationNode*>(a->body.get()), depth + 2)) {   // `case X: assert(…);`
+            emitScopeCleanup(_scopes.back(), depth + 2);
         } else if (emitArmStore(a->body, depth + 2)) {   // `case X: s = f();` is the statement it reads as
             emitScopeCleanup(_scopes.back(), depth + 2);
         } else if (emitDiscardedValue(a->body, depth + 2)) {   // an arm whose value owns: dropped as a statement's is
@@ -42331,12 +42380,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         std::string fileLit = _trackCallerBody ? "kama_cf" : "\"" + cEscapeStringBody(programLocation()) + "\"";
         std::string lineLit = _trackCallerBody ? "kama_cl" : std::to_string(call->line);
 
-        // The message is borrowed when it names a string, and the panic's own when it is built for it (an
-        // interpolation, a call's result), which the runtime drops once it has copied the bytes: a region that recovers
-        // would otherwise keep it. A literal owns nothing either way.
-        auto owns = [&](const SharedExpression& m) {
-            return !isNamedValue(m.get()) && !dynamic_cast<StringNode*>(m.get());
-        };
+        auto owns = [&](const SharedExpression& m) { return messageIsBuilt(m); };
         if (name == "panic") {
             SharedExpression msg = argByName("msg");
             if (!msg) { unsupported("`panic` requires `msg:`", call); return "(void)0"; }

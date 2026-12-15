@@ -1840,6 +1840,8 @@ private:
     std::map<std::string, std::string> _programLocations;   // diagFile() -> its package-relative spelling
     std::string programLocation();                           // the file a location in the program names
     std::string trapLoc(int line);                           // `"file", line` — the location a trap reports
+    bool messageIsBuilt(const SharedExpression& m);         // a panic's/assert's message built for it, the runtime's to drop
+    bool emitAssertStatement(InvocationNode* call, int depth);   // `assert(…);` builds its message only when it fails
     // `@trackCaller` (KR-179): the C names of every function and method that takes its caller's location as two
     // hidden trailing arguments, and whether the body being emitted is one — where `trapLoc` then answers
     // `kama_cf, kama_cl`, the location it was handed, so a trap or `panic` in it names the caller's line.

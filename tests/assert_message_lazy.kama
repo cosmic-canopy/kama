@@ -1,0 +1,52 @@
+// An assertion builds its message only once its condition has failed, as Rust's `assert!` evaluates its format
+// arguments. Through 0.9.1189 the message was built on every pass, before the condition was tested: an assertion that
+// HELD aborted when its message read past the end, and every held one with a hole allocated. A failing one still
+// reports the message it built.
+import { std::collections::DynamicArray, std::concurrent::Isolate, std::concurrent::Panicked };
+
+type enum Pick { A, B }
+type enum Held { Has(int32 v), Empty }
+
+@onPanic
+fn void fails(int32 first) {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: first);
+    assert(cond: a.length() > 5, msg: "only ${first} in");
+}
+
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 5);
+    isize i = 3;
+    // Held, with a message that would read past the end: never built.
+    assert(cond: i >= a.length(), msg: "still in range: ${a[i]}");
+    debugAssert(cond: i >= a.length(), msg: "still in range: ${a[i]}");
+    // An arm of a statement `match` is a statement too: a plain enum's, and one with a payload.
+    Pick o = Pick::A;
+    match (o) {
+        case A: assert(cond: i >= a.length(), msg: "in an arm: ${a[i]}");
+        case B: {}
+    };
+    Held h = Held::Has(v: 1);
+    match (h) {
+        case Has(v: x): assert(cond: i >= a.length(), msg: "in an arm: ${a[i]}");
+        case Empty: {}
+    };
+    int32 n = 0;
+    while (n < 1000) {
+        assert(cond: n >= 0, msg: "negative ${n} beside ${a[i]}");
+        n = n + 1;
+    }
+    // Failed: the message is built and reported.
+    Isolate t = spawn fails(first: 7);
+    Result<Unit, Panicked> r = give t.joinResult();
+    match (give r) {
+        case Ok(value: _): { return 10; }
+        case Err(error: p): {
+            string m = p.message();
+            if (m != "assertion failed: a.length() > 5 — only 7 in") { return 11; }
+            if (p.line() != 14) { return 12; }
+        }
+    };
+    return 42;
+}
