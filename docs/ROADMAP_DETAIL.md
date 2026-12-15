@@ -2003,7 +2003,7 @@ conversation, and KR-532's brief below is written from it:
   its return type says so.
 
 **Decisions that are the audit's own:**
-1. **KR-541, the field form, is made deep now.** Recommended. SPEC says so, one fixture in all the code measured
+1. **KR-541, the field form, is made deep now.** **Ruled 2026-12-15: yes.** SPEC says so, one fixture in all the code measured
    writes a `const` field and it is an `int32`, and KR-532's brief needs the field to be a `const` place.
 2. **KR-542** has no place to occur under KR-532's brief, and lands with its step 2. Fixing it in today's rule first is
    S and refuses `m.fresh().bump()` as well; that is worth it only if step 2 is far off.
@@ -2230,7 +2230,8 @@ why the pointer's twin folds with the rest.
 
 #### Decisions to rule
 
-1. **The shape:** `const` as a type argument only for what a handle points at, and refused by value. Recommended.
+1. **The shape:** `const` as a type argument only for what a handle points at, and refused by value. **Agreed
+   2026-12-15,** with depth as type checking (R3), decision 5 and the fold of decision 7.
 2. **How a parameter is marked as what the type points at.** Recommended: an attribute on the type that names the
    parameter, checked: every field that mentions the parameter does so through a pointer or another marked parameter,
    so a type that stores a `T` by value cannot claim it. It sits beside `@viewable` and `@disjoint`, needs no grammar,
@@ -2249,8 +2250,9 @@ why the pointer's twin folds with the rest.
 9. **What stays of the copy rule** is R6. Whether a raw pointer field makes its type a handle to R6 (KR-543's general
    half) is decided after counting what that refuses in std, where iterators and frames hold one.
 10. **A spike first:** `UnsafePtr<const T>` and `Shared<const T>` only, to choose where the argument's `const` lives
-    in the emitter and to size the rest.
-11. **KR-541 and KR-542.** The field form is made a `const` place now (S, independent of the shape, and R3 needs it).
+    in the emitter and to size the rest. **Ruled 2026-12-15: yes.**
+11. **KR-541 and KR-542.** The field form is made a `const` place now (S, independent of the shape, and R3 needs it;
+    **ruled 2026-12-15: yes**).
     KR-542 has no place to occur under R3, so it lands with step 2 here, or in today's rule first if step 2 is far.
 
 **The build,** each step with its fixtures and a `tests/xfail/` per refusal. The grammar changes in step 1, so the
