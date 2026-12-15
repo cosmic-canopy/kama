@@ -1947,6 +1947,11 @@ No for most generics, yes for every handle, and that second half is already larg
   | methods | 30 `name` / `nameMut` pairs in std; 112 `…Mut` methods in the packages, 102 of them handing back `ref T` |
 
   `Shared` and `Weak` would be the eleventh and twelfth type families.
+- **Two types exist only because they hold a twinned handle:** `ConstViewHalves<T>` beside `ViewHalves<T>`, an enum of
+  two views, and `BTreeConstFrame` beside `BTreeFrame` inside `SortedMap`. That is the case the question asks about,
+  and std already has it twice. In all, 12 of std's 399 declared types are a read-only second form, and 3 contracts.
+- **Who writes them.** The packages name `UnsafeConstPtr` 314 times and `ConstView` 263, and never an iterator twin:
+  those sit behind `foreach`.
 - **A handle type a program writes itself needs its own twin, written by its author,** and has no way to tell the
   compiler the two are a pair. The fixtures write such handles: `Rc<T>` 8 times, `Box<T>` 5, `RcWeak<T>` 3, `Own<T>`,
   `Tagged<T>`. Today `const` does not reach through one at all (KR-543).
@@ -2042,6 +2047,28 @@ on, so what is said of D and Zig here is from their references.
 
    To weigh in the re-brief: one method then serves a `const` and a mutable object under two names, as `at()` and
    `atMut()` do, where today one name serves both. Recommended: yes, GOALS' explicit over implicit.
+
+#### Where the maintainer stands (2026-12-15, in conversation; not yet rulings)
+
+- **Keeps:** every binding and `const ref` form in the C++ table, kama being deeper than C++, the `name` / `nameMut`
+  pair over overloading on `const`, and `UnsafeConstPtr<T>` as a twin, since a raw pointer is an `unsafe` corner.
+- **Leans to `const` as a type argument for what a handle points at** (`Shared<const T>`, `Weak<const T>`) over new
+  twins. Corrected a reading above: `std::span<const T>` is one template with a `const` argument, and it is
+  `ConstView<T>` that is the second type. C++'s own twin in that table is `const_iterator`.
+- **Asked about `Owned`.** Measured:
+  - No soundness need: an `Owned` is its object's only handle, and `const Owned<T>` on a binding is deep.
+  - The same gap in what can be said: `const ref DynamicArray<Owned<Leaf>>` refuses both `add` and a write to an
+    element, the mutable list accepts both, and nothing between has a spelling.
+  - C++'s `unique_ptr<const T>` is that spelling (g++ 13.3 and clang 18.1, compiled and run): it moves in from
+    `unique_ptr<T>` and not back, a `vector` of them grows and replaces an element, and a write through one is refused.
+  - Under twins a `ConstOwned` was called a non-goal (KR-532's decision 8). Under a type argument `Owned<const T>`
+    comes with the mechanism, and refusing it would be the special case.
+- **Open inside that shape, for the re-brief:**
+  - whether `ConstView<T>` becomes `View<const T>` (169 mentions in std, 263 in the packages, and `ConstViewHalves`
+    goes with it) or stays as a second way;
+  - whether the iterator twins fold or stay, as C++'s do;
+  - whether a `const` argument is allowed only where a type parameter is what a handle points at, or for any `T`: a
+    by-value `const` element, which cannot be assigned or given.
 
 <a id="s2-const-handle-kept"></a>
 
