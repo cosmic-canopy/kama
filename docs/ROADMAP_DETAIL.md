@@ -1533,6 +1533,65 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
 3. Frames per fiber: the frame head, the region slot and the access list saved and restored at every switch, and a
    recovery that walks every fiber of the isolate (a fiber parked in a join on another fiber of the same isolate is
    ended, not waited on), so the fiber park rule retires under the boundary.
+   **Briefed 2026-12-15: F1–F4 for the user; the ruled line above left them open.**
+
+   *The problem.* On an isolate that runs fibers, a boundary's wait parks, and the rule refuses it
+   (`xfail/onpanic_boundary_fiber_park`), so a server's fiber arm cannot be under a boundary, and item 4 cannot be measured.
+   Today a fiber switch saves no recovery state, because the rule keeps every frame, region and access off a parked
+   fiber (`kama__sched_parkClean`). Under a boundary each fiber has its own: its frame chain, its open accesses, and the
+   boundary's mark. A panic on any fiber ends the isolate, so every other fiber must end too. And a parked fiber is
+   registered with things other isolates touch: a channel's waiter list, the poller, a joined isolate's `joiner`. A
+   fiber dropped without undoing those leaves another isolate's wake pointing at a dead stack.
+
+   ```kama
+   @onPanic
+   fn void serve(TcpListener l) {                     // the isolate's boundary, on an isolate that runs fibers
+       scope {
+           spawn fiber accept(l: ref l);              // parked in the poller
+           spawn fiber drain(rx: give rx);            // parked in a channel another isolate sends on
+           int32 x = 10 / z;                          // the fault: both fibers must end, and the isolate with them
+       }
+   }
+   ```
+
+   *What others do* (read 2026-12-14):
+   - Kotlin: "a cancelled coroutine throws CancellationException in suspension points"; a failing child "cancels its
+     parent with that exception", and "The original exception is handled by the parent only when all its children
+     terminate"; "the first exception wins" ([exception handling](https://kotlinlang.org/docs/exception-handling.html)).
+   - Tokio: an aborted task "will stop running at whichever `.await` it has yielded at", and "All local variables are
+     destroyed by running their destructor"; "shutting down a Tokio runtime … immediately cancels all tasks on it"
+     ([task](https://docs.rs/tokio/latest/tokio/task/index.html)).
+   - Java: `ShutdownOnFailure` "shuts down the task scope to interrupt unfinished threads", and `close()` "waits for the
+     threads executing any unfinished tasks to finish"
+     ([StructuredTaskScope](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/StructuredTaskScope.html)).
+
+   In all three a parked task ends where it parked, its own cleanup running there, and the failure is reported once
+   every task has ended.
+
+   *kama's own precedents:* S5 (a `scope`'s brace waits for every child, then raises the first panic); every park
+   already loops and tolerates a stale wake, and a timed park already leaves its wait when its deadline passes (the
+   channel's `kama__channel_wait_by`, the timer heap), which is the path a cancellation would take.
+
+   *Decisions:*
+   - **F1. Where a parked fiber's destructors run.** Recommended: **where it parked**. The landing wakes it cancelled,
+     its park leaves the wait as a timeout does (the channel's waiter list, the poller, the timer heap), and the fiber
+     unwinds through its own frames on its own stack to its start, as Kotlin and Tokio do. The fork: drop each parked
+     fiber's frames from the panicking stack without resuming it, which must undo every seam's registration from
+     outside and runs its destructors away from its access list. Uncertainty: low.
+   - **F2. A wait that must finish.** An isolate's join and a fiber's join wait for what may hold pointers into the
+     frame. Recommended: **a cancelled join keeps waiting**, while every other fiber ends; a channel, socket, sleep or
+     pipe wait leaves at once. Sacrifice: a landing whose fiber joins a child isolate that never ends hangs, as that
+     join would without the panic. Against the ruled line above (a fiber parked in a join on a sibling "is ended, not
+     waited on"): the sibling is being ended too, so under F2 the joiner ends once the sibling has, never before, since the
+     sibling may hold a pointer into the joiner's frame. Uncertainty: low, but it re-reads a ruled line.
+   - **F3. A destructor that parks while its fiber is cancelled** (a `Fiber`'s drop joins it; an `Isolate`'s joins).
+     Recommended: **it waits, and the scheduler keeps running the other ending fibers**; Kotlin wants
+     `NonCancellable` for a cleanup that suspends, which kama's seams decide for themselves (F2). Uncertainty: moderate.
+   - **F4. The panic the isolate keeps** when fibers panic in turn. Recommended: **the first recorded**, as S5 and
+     Kotlin's "the first exception wins"; the others were written to stderr where they happened. Uncertainty: low.
+
+   *Cost:* three words saved and restored at every switch (the frame head, the recovery slot, the access list), in a
+   program that declares a region; item 4 measures it with the rest.
 4. The measurement, D2's gate: `examples/httpd` and `bench/server`'s fiber arm with their handlers under the boundary,
    interleaved (15 rounds, min), against today's. Parity is the bar; if it misses, step 2 is re-ruled before 3 ships.
 
