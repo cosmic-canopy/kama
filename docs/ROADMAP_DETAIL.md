@@ -2207,9 +2207,24 @@ why the pointer's twin folds with the rest.
    so a type that stores a `T` by value cannot claim it. It sits beside `@viewable` and `@disjoint`, needs no grammar,
    and reads at the declaration. The name is open (`@pointee(T)` is a placeholder). The alternative is to infer it from
    the fields, which would mark `DynamicArray<T>` too, since it also keeps its elements behind an `UnsafePtr<T>`.
+   - **The maintainer (2026-12-15) finds the marker reasonable,** since it lets a package write a handle of its own,
+     and prefers the word *handle*: `@isHandleFor(T)`. SPEC already calls a `Shared` "a handle to its object".
+     Suggested back: `@handleFor(T)`, since no attribute in std starts with `is` (`@viewable`, `@disjoint`,
+     `@nonExhaustive`, `@parks`). Not yet ruled.
+   - It also reads for a type that only *holds* handles to its parameter, the way a `Graph<N>` over
+     `DynamicArray<Shared<N>>` does: the check passes (`N` is reached only through a `Shared`), and `Graph<const N>`
+     is then its read-only form. That is the way out of R6 for a type whose author wants one.
+   - **Its scope is the whole cost of decision 3.** An unmarked type never receives a `const` argument, so no method
+     of `DynamicArray`, `Map` or a package's own generic says anything. "A type that takes only a `T` that is not
+     `const`" is the default, written by writing nothing.
 3. **How a writing method says so.** Recommended: a bound, `when [T: Writable]`, on a contract the compiler knows as it
    knows `Immutable` and `Sendable`: every type satisfies it, and a `const` argument does not. It is the form std
    already uses (`when [T: Copyable<T>]`). The name is open.
+   - **The maintainer (2026-12-15): not a new word for it.** kama says `const` and never "readable", so the bound
+     should be said in that vocabulary: *nonconst* or similar. The compiler's own messages already say "non-const
+     method", std has `@nonExhaustive`, and a `when` bound already takes a lowercase word that is not a contract
+     (`when [A: default]`, 65 times in std, and `when [T: value]`). Suggested back: `when [T: nonconst]`, a word the
+     clause knows and no contract. "Mutable" is out: `immutable` already means a whole type that nothing writes.
 4. **Narrowing** is implicit at the places `View` narrows today, and there is no way back.
 5. **A `const fn`'s result is what its return type says** (R4), and the caller-judges rule goes.
 6. **`downgrade()` and `tryUpgrade()` become `const fn`.**
