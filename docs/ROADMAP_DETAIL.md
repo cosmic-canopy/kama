@@ -2210,7 +2210,7 @@ why the pointer's twin folds with the rest.
    - **The maintainer (2026-12-15) finds the marker reasonable,** since it lets a package write a handle of its own,
      and prefers the word *handle*: `@isHandleFor(T)`. SPEC already calls a `Shared` "a handle to its object".
      Suggested back: `@handleFor(T)`, since no attribute in std starts with `is` (`@viewable`, `@disjoint`,
-     `@nonExhaustive`, `@parks`). Not yet ruled.
+     `@nonExhaustive`, `@parks`). **Decided 2026-12-15: `@handleFor(T)`.**
    - It also reads for a type that only *holds* handles to its parameter, the way a `Graph<N>` over
      `DynamicArray<Shared<N>>` does: the check passes (`N` is reached only through a `Shared`), and `Graph<const N>`
      is then its read-only form. That is the way out of R6 for a type whose author wants one.
@@ -2223,8 +2223,8 @@ why the pointer's twin folds with the rest.
    - **The maintainer (2026-12-15): not a new word for it.** kama says `const` and never "readable", so the bound
      should be said in that vocabulary: *nonconst* or similar. The compiler's own messages already say "non-const
      method", std has `@nonExhaustive`, and a `when` bound already takes a lowercase word that is not a contract
-     (`when [A: default]`, 65 times in std, and `when [T: value]`). Suggested back: `when [T: nonconst]`, a word the
-     clause knows and no contract. "Mutable" is out: `immutable` already means a whole type that nothing writes.
+     (`when [A: default]`, 65 times in std, and `when [T: value]`). **Decided 2026-12-15: `when [T: nonconst]`,** a
+     word the clause knows and no contract. "Mutable" is out: `immutable` already means a whole type that nothing writes.
 4. **Narrowing** is implicit at the places `View` narrows today, and there is no way back.
 5. **A `const fn`'s result is what its return type says** (R4), and the caller-judges rule goes.
 6. **`downgrade()` and `tryUpgrade()` become `const fn`.**
@@ -2238,6 +2238,46 @@ why the pointer's twin folds with the rest.
     in the emitter and to size the rest. **Ruled 2026-12-15: yes.**
 11. **KR-542.** It has no place to occur under R3, so it lands with step 2 here, or in today's rule first if step 2
     is far. (The field form, which R3 needs as a `const` place, is one since `0.9.1176`.)
+
+#### Before the build (2026-12-15): what the rules do not settle, and what the spike must prove
+
+Asked by the maintainer: what is needed so that nothing is found half-way through. Three things.
+
+**1. Points the rules above leave open,** each with a recommendation, to be ruled on paper and then held to by the
+spike:
+
+| | the point | recommended |
+|---|---|---|
+| a | **A generic function's parameter.** `fn f<T>(Shared<T> h)` handed a `Shared<const X>`: may `T` be `const X`? | No. A function's parameter is never `const`. One that only reads writes `Shared<const T>`, which both forms narrow into; one that hands back the kind it was given is a pair of functions, as methods are. Std has three such functions |
+| b | **Two types that are one under a `const` path.** A `const ref DynamicArray<Shared<Mesh>>` reads its elements as `Shared<const Mesh>` (R3), so it must also accept a list of `Shared<const Mesh>`, and the two parameter types say one thing | Under a `const` path, `H<T>` and `H<const T>` compare equal, at any depth. SPEC teaches the shorter spelling, and the longer is accepted |
+| c | **`const Shared<T> x` beside `Shared<const T> x`.** Both read only; the first also cannot be reassigned | Both stay: `const` on a binding is uniform over every type. SPEC says the argument form is the one that can be stored, and is what a handle parameter writes |
+| d | **The last read-only handle destroys the object.** A handle's destructor drops through a pointer whose `T` is `const` | Dropping is not writing, as a `const` field is closed in its destructor: `drop` and the deallocation take the read-only pointer |
+| e | **A contract with a `const` argument.** `IteratorMut<const T>` replaces `IteratorConst<T>`, and `foreach (const ref …)` is lowered by the compiler against that contract by name | A contract's parameter is marked as a type's is, and the `foreach` lowering moves with step 4 |
+| f | **In C the two forms must be one struct.** Generated C is compiled with strict aliasing on (no `-fno-strict-aliasing` anywhere; the runtime reinterprets by `memcpy`). R3 reads the same bytes under the other form, which a second struct of the same layout does not allow | One C struct per handle instance, whatever its argument's `const`. A direct `UnsafePtr<const T>` still lowers to `const T*`, so a C signature keeps its qualifier |
+
+**2. The spike's exit criteria.** A branch that is thrown away, over the thinnest slice: `UnsafePtr<const T>`,
+`Shared<const T>`, and one handle written in the fixture and marked `@handleFor(T)`. It is done when each of these is
+shown or shown impossible:
+- where the argument's `const` lives in the emitter, chosen and working (point f already rules out a second C struct);
+- R3 as typing, not as a rule over places: a handle read through a `const` local, a `const fn`'s `this`, a `const`
+  field and an element of a `const ref` list each has the read-only type; KR-542's program is refused with no code of
+  its own; a `const fn` returning a new object's handle is accepted;
+- narrowing at an argument, an initializer, an assignment and a `return`, and each way back refused;
+- one method with `when [T: nonconst]`, refused on the read-only form and naming the clause;
+- both waiting programs, in miniature, compile and run with their `const` back;
+- the generated C compiles under `-Werror` with clang and gcc, and the fixtures pass on the native, sanitizer and wasm
+  legs;
+- the audit's matrix, with the type-argument positions added, finds no accepted write;
+- two numbers: emitter lines changed, and the corpus's `kama check` time before and after.
+
+**If R3 cannot be done as typing,** the spike stops there and this brief is redone, since "depth is type checking"
+is what the shape was agreed for. Its other output is a size for each build step.
+
+**3. Guards while it is built.**
+- The matrix becomes a guard before step 1, not after step 5, so a step that opens a hole fails the gate.
+- Each step lands green by itself, and an old name leaves in the step that replaces it.
+- Steps 1 and 3 break every package that names `UnsafeConstPtr` (314 mentions) or `ConstView` (263). Each ships with
+  the mechanical rewrite as a script, and the packages move in the same release.
 
 **The build,** each step with its fixtures and a `tests/xfail/` per refusal. The grammar changes in step 1, so the
 tree-sitter grammar and its pin commit follow that step.
