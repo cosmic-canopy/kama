@@ -1336,6 +1336,69 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
      `./dev test frames` ran every guard with a frame in every body, which no bare-metal build, line table or pruning
      count can pass: it runs the fixtures, and the native leg the guards. `check-onpanic-disarm`'s region took a `ref`.
 
+**Step 2's brief: the isolate boundary** (probed 2026-12-14 on `0.9.1187`, `.scratch/kr502-step2/`). *Decisions S1–S5
+await the user's ruling; the build order below is the recommendation's.*
+
+*The problem.* An `@onPanic` entry is today a region that happens to be spawned. It recovers, the destructors run, and the
+spawner cannot tell:
+
+```kama
+@onPanic
+fn void worker(int32 z) { Tok t = Tok.make(id: 1); int32 x = 10 / z; println(s: "worker done ${x}"); }
+Isolate h = spawn worker(z: 0); give h.join(); println(s: "main after join");
+// kama: division by zero (p1_handle.kama:6)
+// ~Tok 1
+// main after join            <- the join returned normally; so does a `scope`'s brace
+```
+
+And the region's gate, written for a callback that returns into its caller, holds the isolate to rules its own end
+already answers: a write to its own module `static` is refused (D11), though the statics end with the isolate; so is a
+`scope` or `join` inside it ("waits for an isolate"), and in a program that runs fibers every park, which the scheduler
+also asserts at run time (`kama__sched_parkClean`: no frame, region or access linked across a switch). So a server's
+isolate cannot be a boundary at all, and step 2's measurement cannot be taken.
+
+*What step 2 builds (ruled already: D4, D5, D8):* an `@onPanic` entry, spawned, is the isolate's boundary. A panic
+anywhere in the isolate, in any of its fibers, drops what every frame of every fiber owns, ends the isolate, and is
+recorded in its handle: `join()` raises it again, `joinResult()` answers `Err`, the handle's drop raises it (ending the
+process, D10), and a `scope`'s brace raises it once every child has joined. D6 and D10 stand.
+
+*Decisions for the user:*
+- **S1. One `@onPanic` function, two uses.** A function can be spawned and also called. Spawned, its gate is the
+  isolate's (its statics and waits are its own, S2); called, it is a region and D11 holds.
+  Recommended: **a spawned `@onPanic` entry is not called as a function**; the call is refused, naming the spawn. Each
+  `@onPanic` function then has one meaning and one rule set, and code both want goes in a plain function each calls.
+  Sacrifice: a test cannot call the worker directly to run it on one thread; it calls the plain function. The fork:
+  judge each use by its own rules (a function both spawned and called passes only the region's), which keeps the
+  double use and makes a function's verdict depend on its callers. Uncertainty: moderate.
+- **S2. What the boundary admits: the isolate's own statics and waits** (follows from D4 and *Isolates*: "its own
+  stack, heap and module statics"). D11's static rule and the park rule do not apply under a spawned entry; the inputs
+  are already moved in and `Sendable`. A `scope` inside it joins its children before the boundary lands (the scope is a
+  frame entry whose drop joins), as the longjmp otherwise leaves a child writing a dead frame. Not a fork.
+- **S3. `Panicked`, what `joinResult()`'s `Err` carries.** Recommended: **`PanicInfo`'s three accessors, owned**:
+  `message()`, `file()`, `line()`, as `string`, `string`, `int32`, a `value` that implements `Sendable` and `Formattable`
+  (`division by zero (p1_handle.kama:6)`). `PanicInfo` points into the panicking thread's buffer and cannot outlive
+  it, so the record copies it when the boundary lands. Rust's `Err` is the payload (`Box<dyn Any>`, no place); the
+  place is what a supervisor logs. Uncertainty: low.
+- **S4. What a raise in the joiner says.** Recommended: **the child's message and place, as they were**, so the
+  joiner's own boundary or the process hook gets the original fault: stderr shows
+  `kama: division by zero (p1_handle.kama:6), raised again by the join at p1_handle.kama:11`, and `PanicInfo` holds the
+  child's message, file and line. The fork: a new message naming the join ("an isolate panicked"), as Rust's scope
+  does, which loses the fault from the hook's view. Uncertainty: moderate (the stderr suffix's wording).
+- **S5. A `scope` whose children panic more than once.** Recommended: **the brace waits for every child, then raises
+  the panic recorded first**; the others were each written to stderr where they happened. Rust's `thread::scope`
+  raises one panic for all. Uncertainty: low.
+
+*Build order, each its own commit and gate; an independent review before each that changes a safety rule:*
+1. The record and D5: `kama__isolate` keeps how the isolate ended; a spawned `@onPanic` entry records the recovered
+   panic in it (S3's copy); `join()`, the handle's drop and the scope's brace raise it (S4, S5); `joinResult()` and
+   `Panicked`. No gate change: a fiber program's entry still may not park.
+2. The boundary's gate: S1's refusal, S2's statics and scopes under a spawned entry.
+3. Frames per fiber: the frame head, the region slot and the access list saved and restored at every switch, and a
+   recovery that walks every fiber of the isolate (a fiber parked in a join on another fiber of the same isolate is
+   ended, not waited on), so the fiber park rule retires under the boundary.
+4. The measurement, D2's gate: `examples/httpd` and `bench/server`'s fiber arm with their handlers under the boundary,
+   interleaved (15 rounds, min), against today's. Parity is the bar; if it misses, step 2 is re-ruled before 3 ships.
+
 **D11 (briefed and ruled 2026-12-12, user: B, with D11a–D11d as briefed, and D11e–D11f the same day): a recovery leaves nothing half-written that outlives its boundary.** It
 was opened by the maintainer's goal behind the D5/D6 ruling, "I definitely want to prevent corrupt and incorrect data".
 
