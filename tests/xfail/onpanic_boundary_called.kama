@@ -1,0 +1,12 @@
+// KR-502 step 2, S1: an `@onPanic` entry an isolate starts is that isolate's boundary, and has no other use. Spawned, it
+// may write the isolate's statics and wait for an isolate; called, it would be a region that recovers into its caller,
+// which may not, so one function would have two rule sets. The call is refused, naming the spawn.
+import { std::concurrent::Isolate, std::concurrent::Panicked };
+@onPanic
+fn void worker(int32 z) { int32 x = 10 / z; }
+fn uint8 main() {
+    worker(z: 1);                                            // ERROR: a boundary is not called
+    Isolate h = spawn worker(z: 0);
+    Result<Unit, Panicked> r = give h.joinResult();
+    return 0;
+}

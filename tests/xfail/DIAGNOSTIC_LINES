@@ -771,6 +771,7 @@ fnptr_const_contract_bind	fnptr_const_contract_bind.kama:13:4
 fnptr_const_ref_bind_adds	fnptr_const_ref_bind_adds.kama:13:4
 fnptr_const_ref_bind_drops	fnptr_const_ref_bind_drops.kama:14:4
 fnptr_ctor	fnptr_ctor.kama:11:4
+fnptr_field_default_signature	fnptr_field_default_signature.kama:8:0
 fnptr_fixedarray_make	fnptr_fixedarray_make.kama:9:24
 fnptr_generic_bare_name	fnptr_generic_bare_name.kama:8:4
 fnptr_generic_bare_name_arg	fnptr_generic_bare_name_arg.kama:8:32
@@ -1375,6 +1376,16 @@ null_safe_declaration	null_safe_declaration.kama:14:0 null_safe_declaration.kama
 of_on_resource	of_on_resource.kama:2:0
 of_private_field	of_private_field.kama:2:0
 onpanic_bindable_input	onpanic_bindable_input.kama:7:0
+onpanic_boundary_bound	onpanic_boundary_bound.kama:7:0
+onpanic_boundary_called	onpanic_boundary_called.kama:8:0
+onpanic_boundary_exposed	onpanic_boundary_exposed.kama:4:0
+onpanic_boundary_fiber	onpanic_boundary_fiber.kama:7:0
+onpanic_boundary_fiber_park	onpanic_boundary_fiber_park.kama:7:0
+onpanic_boundary_job	onpanic_boundary_job.kama:7:0
+onpanic_boundary_parallel_for	onpanic_boundary_parallel_for.kama:6:0
+onpanic_boundary_pool_write	onpanic_boundary_pool_write.kama:21:0
+onpanic_boundary_recursive	onpanic_boundary_recursive.kama:8:0
+onpanic_boundary_static_table	onpanic_boundary_static_table.kama:11:0
 onpanic_contract_input	onpanic_contract_input.kama:7:0
 onpanic_extensible_input	onpanic_extensible_input.kama:18:0
 onpanic_fnptr_scope_join	onpanic_fnptr_scope_join.kama:16:0

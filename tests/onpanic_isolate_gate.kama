@@ -1,0 +1,116 @@
+// KR-502 step 2 (S2): an isolate whose entry is `@onPanic` is its boundary, and its gate is the isolate's, not a region's.
+// It writes the isolate's own statics, which end with it. It waits for an isolate: a `scope`'s children, a
+// `parallel_spawn`'s and a held `Isolate`, each of which its landing joins before it leaves the frame they were started
+// from (a child may still be writing it). A scope child that is its own boundary may take `ref`, since a panic in it is
+// raised again at the brace, so its parent never reads what it half-wrote. A child of a landing boundary that panicked too
+// is joined, and its panic, written to stderr where it happened, is not raised again: the boundary keeps its own, as Rust's
+// `thread::scope` resumes its closure's panic and not a thread's.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver, std::collections::DynamicArray, std::time::sleep, std::time::Duration };
+
+static int32 served = 0;
+
+fn void note() { served = served + 1; }
+
+// Its statics, written before the fault and after it; `main`'s own `served` is another isolate's.
+@onPanic
+fn void counts(Sender<int32> tx, int32 z) {
+    note();
+    served = served + 10;
+    _ = tx.send(item: served);
+    int32 x = 10 / z;
+    served = served + x;
+}
+
+// A scope's child still writes the boundary's frame after the fault: the landing waits for it.
+fn void slow(ref int32 c, Sender<int32> tx) {
+    sleep(d: Duration.fromMillis(ms: 50i64));
+    c = 5;
+    _ = tx.send(item: c);
+}
+@onPanic
+fn void scoped(Sender<int32> tx, int32 z) {
+    int32 counter = 0;
+    scope {
+        spawn slow(c: ref counter, tx: give tx);
+        int32 x = 10 / z;
+    }
+}
+
+// ...and a `parallel_spawn`'s isolates.
+@onPanic
+fn void pooled(DynamicArray<Sender<int32>> txs, int32 z) {
+    scope {
+        parallel_spawn (ref Sender<int32> tx in txs) { sleep(d: Duration.fromMillis(ms: 30i64)); _ = tx.send(item: 1); }
+        int32 x = 10 / z;
+    }
+}
+
+// Its join raises a child's panic, which ends it with the child's message and place.
+@onPanic
+fn void inner(int32 z) { int32 x = 10 / z; }
+@onPanic
+fn void joins(int32 z) { Isolate c = spawn inner(z: z); give c.join(); }
+
+// A landing joins a held child that panicked too, and keeps its own panic.
+@onPanic
+fn void abandons(int32 z) {
+    Isolate c = spawn inner(z: z);
+    sleep(d: Duration.fromMillis(ms: 30i64));
+    panic(msg: "abandoned");
+}
+
+// A scope child that is its own boundary takes `ref`.
+@onPanic
+fn void fill(ref int32 out, int32 v) { out = v * 2; }
+
+fn int32 lineOf(Result<Unit, Panicked> r) { return match (r) { case Ok(value: _): 0; case Err(error: p): p.line(); }; }
+
+fn bool next(ref Receiver<int32> rx, int32 want) {
+    return match (rx.tryRecv()) { case Ok(value: v): v == want; case Err(error: _): false; };
+}
+
+fn uint8 main() {
+    Channel<int32> ch = Channel.bounded(capacity: 8);
+    Receiver<int32> rx = ch.receiver();
+
+    Isolate a = spawn counts(tx: ch.sender(), z: 0);
+    if (lineOf(r: give a.joinResult()) != 21) { return 1; }
+    if (served != 0) { return 2; }
+    if (!next(rx: ref rx, want: 11)) { return 3; }
+
+    Isolate b = spawn scoped(tx: ch.sender(), z: 0);
+    if (lineOf(r: give b.joinResult()) != 36) { return 4; }
+    if (!next(rx: ref rx, want: 5)) { return 5; }   // there at once: the landing waited for it
+
+    DynamicArray<Sender<int32>> txs = DynamicArray.empty();
+    txs.add(item: ch.sender());
+    txs.add(item: ch.sender());
+    txs.add(item: ch.sender());
+    Isolate c = spawn pooled(txs: give txs, z: 0);
+    if (lineOf(r: give c.joinResult()) != 45) { return 6; }
+    if (!next(rx: ref rx, want: 1) || !next(rx: ref rx, want: 1) || !next(rx: ref rx, want: 1)) { return 7; }
+
+    Isolate d = spawn joins(z: 0);
+    Result<Unit, Panicked> rd = give d.joinResult();
+    match (give rd) {
+        case Ok(value: _): { return 8; }
+        case Err(error: p): { string m = p.message(); if (m != "division by zero" || p.line() != 51) { return 9; } }
+    };
+
+    Isolate e = spawn abandons(z: 0);
+    Result<Unit, Panicked> re = give e.joinResult();
+    match (give re) {
+        case Ok(value: _): { return 10; }
+        case Err(error: p): { string m = p.message(); if (m != "panic: abandoned" || p.line() != 60) { return 11; } }
+    };
+
+    int32 x = 0;
+    int32 y = 0;
+    scope {
+        spawn fill(out: ref x, v: 3);
+        spawn fill(out: ref y, v: 4);
+    }
+    if (x != 6 || y != 8) { return 12; }
+    return 42;
+}

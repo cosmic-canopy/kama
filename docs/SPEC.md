@@ -1248,8 +1248,8 @@ unaffected: its destructor is a direct call the analysis already reads. With a d
 
 The **`fnptr` seam has the same escape, spelled on the signature**: `@noheap fnptr int32 Op(int32 x);` <!-- test: noheap_fnptr -->
 makes the promise part of the named type, so every function bound to it must itself be `@noheap` — in <!-- xfail: noheap_fnptr_bind, noheap_fnptr_bind_arg -->
-**every** bind position, a local initializer, an assignment, a call argument, a field and a module
-`static` alike — and a call through such a slot is then legal inside a no-heap region
+**every** bind position, a local initializer, an assignment, a call argument, a field, a field's default and a
+module `static` alike — and a call through such a slot is then legal inside a no-heap region
 ([tests/noheap_fnptr.kama](../tests/noheap_fnptr.kama)). One direction, as on a contract: a `@noheap`
 function may be bound to a plain signature, which constrains only itself. `BindableFunctionPtr<Sig>`
 inherits it, because its `Sig` *is* an `fnptr` type. Without this a callback — the shape a real-time
@@ -1470,7 +1470,8 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   (KR-3 decision 15), and so, in a program that runs fibers, is one that makes a socket call or waits on a channel. <!-- xfail: onpanic_park_socket, onpanic_park_channel -->
   In a program that runs none neither is a park, and a region may make one. <!-- test: onpanic_socket_no_fibers, onpanic_channel_no_fibers -->
 - **An isolate's entry may be a region, and is then the isolate's boundary**: a panic ends the isolate, and the join <!-- test: onpanic_isolate_result -->
-  raises it again or answers it as a `Result` (*Isolates — An isolate that panics*).
+  raises it again or answers it as a `Result` (*Isolates — An isolate that panics*). Its gate is the isolate's: the
+  static, input and wait rules above are a region's, which a boundary is not, and a boundary has no other use.
 - **Regions nest** (each saves the previous slot), and the slot is **per thread**, so a foreign audio
   thread's region never sees another isolate's. A region is a *body*, a function's or any method's (an enum's <!-- test: onpanic_enum_region -->
   or an adapter's too, whatever it returns): on a `fnptr` type, a constructor or a destructor it is refused. <!-- xfail: onpanic_on_fnptr -->
@@ -5629,9 +5630,9 @@ local or argument — the name is refused, naming the call that was meant (`pi()
 op(…) }` — the core callback shape), and it can be **stored and invoked later** — in a field or a module <!-- test: fnptr_stored -->
 `static` — which is the callback-registry shape: install a handler now, dispatch through it on a later
 call ([tests/fnptr_stored.kama](../tests/fnptr_stored.kama)). Binding is checked in **every** one of those <!-- xfail: fnptr_bind_arg_shape -->
-positions, not only in a local's initializer: a shape-mismatched bind elsewhere used to compile, and the
-call through it then passed the wrong number of arguments — an indirect call through a mismatched
-function-pointer type, which is undefined behavior.
+positions, not only in a local's initializer, a field's default and an element of a `static` table included: a <!-- xfail: fnptr_field_default_signature -->
+shape-mismatched bind elsewhere used to compile, and the call through it then passed the wrong number of arguments —
+an indirect call through a mismatched function-pointer type, which is undefined behavior.
 
 Any **value** of an `fnptr` type binds another of that type — a field, an element, a module `static`, a call's <!-- test: fnptr_bind_from_expr -->
 result — and a call through any of them has the signature's return type, so the numeric, kind and identity <!-- xfail: fnptr_call_result_narrowed -->
@@ -8830,6 +8831,8 @@ of RAII in field order (dropping the `Sender` closes the channel, which ends the
 loop, which the `Isolate` drop then joins). Either way a forgotten join is impossible: there is no
 detach-by-forgetting. (A handle held in a `Shared` cycle is never dropped, as nothing in a cycle is; `Weak` breaks it.)
 An isolate handed its own handle that joins it would wait for its own end forever, so the join panics instead. <!-- test: trap/isolate_join_self -->
+Its drop waits the same way, inside a destructor, so the process ends even under a boundary, which keeps the join's <!-- test: trap/onpanic_isolate_join_self -->
+panic and then drops the handle: a handle is never its own isolate's to hold.
 
 #### An isolate that panics ✅
 
@@ -8863,8 +8866,33 @@ give h.join();                                 // raises the worker's panic agai
 
 The boundary is the isolate's because the isolate is what discards everything a panic may have damaged: Rust's
 `JoinHandle::join` answers `Err` when "the associated thread panics", and Erlang's supervisor restarts a process
-"if something goes wrong". An entry's region is held to every region's rules today: it may not wait for another
-isolate, and in a program that runs fibers it may not park.
+"if something goes wrong".
+
+**The boundary's gate is the isolate's, not a region's.** A region is held to its rules because its caller goes on
+after it; nothing of the isolate goes on after its boundary, so:
+
+- **It writes the isolate's own statics**, which end with it. `global::<T>()` is not one: it is the program's one pool <!-- test: onpanic_isolate_gate -->
+  or board clock, which every isolate shares, and a boundary is held to it as a region is. <!-- xfail: onpanic_boundary_pool_write -->
+- **It waits for an isolate.** A `scope`'s children and a `parallel_spawn`'s are entries of its frame, and a held <!-- test: onpanic_isolate_gate -->
+  `Isolate` is an owner, so a landing joins each before it leaves the frame they were started from, where a child <!-- test: onpanic_boundary_reach -->
+  may still be writing, however that frame's body was reached (a `fnptr` in a field's default or a `static` table
+  included). A spawn that fails (the thread is refused) panics, and what was moved into it is dropped with the rest <!-- test: onpanic_spawn_failed -->
+  of what the boundary owned. It raises nothing more: the boundary keeps its own panic, and a child's was written to stderr
+  where it happened, as Rust's `thread::scope` resumes its closure's panic and not a thread's. The children are
+  joined before anything older in the frame is dropped, as at a `scope`'s brace on every exit, so a child waiting for
+  what an older owner would send (a `Sender` the boundary was handed) waits forever, as it would after a `return`
+  out of the `scope`, and as a thread of Rust's `thread::scope` would.
+- **Its inputs are its spawn's**: moved in, or lent by the `scope` that started it, whose brace raises its panic <!-- test: onpanic_isolate_gate -->
+  again, so the frame that lent them is abandoned too. A scope child that is its own boundary may take `ref`.
+- A region it calls is a region, held to every rule above.
+
+**A boundary has no other use.** Anywhere else it would be a region that recovers into its caller, held to rules the
+boundary is not, so one function would have two rule sets and its verdict would turn on who uses it. A call (its <!-- xfail: onpanic_boundary_called, onpanic_boundary_bound, onpanic_boundary_recursive -->
+own to itself included), a `fnptr` bind (an element of a `static` table included), a fiber's or a job's start, and a <!-- xfail: onpanic_boundary_static_table, onpanic_boundary_fiber, onpanic_boundary_job -->
+body C can call are each refused, naming the spawn; what both want goes in a plain function each calls. <!-- xfail: onpanic_boundary_exposed -->
+
+Not yet: a job (a `parallel_for`, a `spawn job`) under a boundary is refused as it is in a region (KR-563), and in a <!-- xfail: onpanic_boundary_parallel_for -->
+program that runs fibers a boundary's wait parks, and is refused until each fiber keeps its own frames. <!-- xfail: onpanic_boundary_fiber_park -->
 
 #### The stack ✅
 

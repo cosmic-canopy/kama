@@ -1,0 +1,15 @@
+// KR-502 step 2: a boundary waits for an isolate (S2), but not yet for a job. A `parallel_for`'s chunks hold pointers into
+// the frame that handed them out, a chunk that panics on a pool thread ends the process, and the landing has nothing that
+// withdraws the chunks no thread has taken: KR-563.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::cpuCount, std::collections::DynamicArray };
+@onPanic
+fn void worker(int32 z) {                                    // ERROR: a boundary holds no `parallel_for` yet
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: z);
+    parallel_for (ref int32 e in xs, chunks: cpuCount()) { e = e + 1; }
+}
+fn uint8 main() {
+    Isolate h = spawn worker(z: 0);
+    Result<Unit, Panicked> r = give h.joinResult();
+    return 0;
+}

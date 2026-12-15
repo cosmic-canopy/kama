@@ -1,0 +1,18 @@
+// KR-502 step 2, S1: a boundary that calls itself. The inner call's region recovers into the outer one, which is no end
+// of the isolate, but it would carry the boundary's gate: here it half-writes the place `main` lent, and the outer call
+// returns normally, so no panic reaches the `scope`'s brace and `main` reads a torn pair. The call graph keeps no edge
+// from a body to itself, so S1 reads a body's calls to itself on their own (through 0.9.1188 this built).
+import { std::concurrent::Isolate };
+@onPanic
+fn void fill(ref InlineArray<int32>#(2) out, int32 depth, int32 z) {
+    if (depth > 0) { fill(out: ref out, depth: depth - 1, z: z); return; }   // ERROR: a boundary is not called
+    out[0] = 1;
+    int32 x = 10 / z;
+    out[1] = 1;
+}
+fn uint8 main() {
+    InlineArray<int32>#(2) pair = [0, 0];
+    scope { spawn fill(out: ref pair, depth: 1, z: 0); }
+    if (pair[0] != pair[1]) { return 1; }
+    return 0;
+}

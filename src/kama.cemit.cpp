@@ -7545,6 +7545,41 @@ static std::string spawnText(const IsolateNode* iso) { return iso->fiber ? "spaw
 // A frame's unlink, written at each exit and settled when the body is done (closeFrame, KR-502).
 static const char kFrameUnlink = '\x03';
 
+// KR-502 step 2 (S2): a `scope`'s isolate children are entries of the body's frame, which a boundary's landing joins
+// before its longjmp leaves the frame they were started from (a child may hold pointers into it). The brace clears the
+// entry as it joins them itself. `count` names a `parallel_spawn` group's count of those started so far; empty, one handle.
+// A landing joins them and raises nothing: the boundary keeps its own panic, and a child's was written to stderr where
+// it happened, as Rust's `thread::scope` resumes its closure's panic and not a thread's. -1 with no frame.
+// A spawn's argument record, from when it is built until a thread has taken it: the spawn panics when the thread cannot
+// be started, and a boundary that recovers would otherwise keep what was moved into the record, and a held handle's
+// box with it. Rust's `Thread::new` likewise drops the boxed closure when `pthread_create` fails. "" without a frame, or
+// with nothing to hold; `clear` lets it go.
+std::string CEmitter::holdSpawnRecord(const SpawnArgs& args, const std::string& at, bool boxed, std::string& clear)
+{
+    clear.clear();
+    if (!boxed && !args.owns) return "";
+    std::string free = args.owns ? kamaMember(args.rec, "drop") + "((" + args.rec + "*)%P);" : std::string();
+    if (boxed) free += " kama_free(%P, " + layoutOf(args.rec) + ");";
+    const int ix = addFrameBlock("{ " + free + " }");
+    if (ix < 0) return "";
+    const std::string b = "kama_fb" + std::to_string(_tempCounter++), e = "kama__fe[" + std::to_string(ix) + "]";
+    clear = e + " = 0;";
+    return "kama_frame_block " + b + " = { " + at + ", 0 }; " + e + " = &" + b + ";";
+}
+
+int CEmitter::holdTaskChild(const std::string& handle, const std::string& count, int depth)
+{
+    if (!_frame || _probingTemplate) return -1;
+    const int ix = addFrameBlock(count.empty() ? std::string("kama_isolate_join((kama_isolate_t)%P)")
+                                               : "{ for (int kama_k = 0; kama_k < *(int*)%A; ++kama_k) "
+                                                 "kama_isolate_join(((kama_isolate_t*)%P)[kama_k]); }");
+    if (ix < 0) return -1;
+    const std::string b = "kama_fb" + std::to_string(_tempCounter++);
+    indent(depth); *_out << "kama_frame_block " << b << " = { " << handle << ", " << (count.empty() ? "0" : "&" + count)
+                         << " }; kama__fe[" << ix << "] = &" << b << ";\n";
+    return ix;
+}
+
 void CEmitter::emitScopeCleanup(const Scope& s, int depth)
 {
     // KR-3: a scope's fibers end first (on the root its wait runs them), then its jobs, then its isolates are joined: a
@@ -7561,6 +7596,7 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
     // the two differ if the container was empty, and joining an unwritten handle is undefined.
     for (auto& c : s.taskChildren) {
         indent(depth);
+        if (c.frameIx >= 0) *_out << frameClearText(c.frameIx, "join", "") << " ";   // joined here, not by a landing
         if (c.bound) { *_out << "kama_isolate_join_first(" << c.handle << ", &" << s.firstPanic << ");\n"; }
         else if (c.count.empty()) { *_out << "kama_isolate_join(" << c.handle << ");\n"; }
         else {
@@ -7774,21 +7810,23 @@ std::string CEmitter::regionInputReason(const std::string& ct, const std::string
 // input that reaches a writable `Shared`/`Weak` or hides what it holds (D11e). Rust draws the same lines: `&mut T` is
 // not unwind safe, `&T` is when `T` is.
 void CEmitter::checkRegionInputs(const std::string& display, SharedParameterList params, ClassInfo* receiver,
-                                 bool receiverConst, bool receiverGiven, int line)
+                                 bool receiverConst, bool receiverGiven, int line,
+                                 std::vector<std::pair<std::string, int>>* defer)
 {
+    auto refuse = [&](const std::string& msg) { if (defer) defer->push_back({ msg, line }); else unsupported(msg.c_str(), line); };
     const std::string fix = "Take the state by value and hand it back (`recover: Optional::None`), or keep it behind the "
                             "pointer the callback receives";
     if (receiver && !receiverConst && !receiverGiven) {
-        unsupported(("`" + display + "` is `@onPanic`, but it writes its receiver in place (it is neither a `const fn` nor a "
-                     "`give fn`) — a recovered panic could leave the caller's `" + receiver->name + "` half-written. " + fix
-                     + "; a `const fn` region reads its receiver and a `give fn` region owns it").c_str(), line);
+        refuse("`" + display + "` is `@onPanic`, but it writes its receiver in place (it is neither a `const fn` nor a "
+               "`give fn`) — a recovered panic could leave the caller's `" + receiver->name + "` half-written. " + fix
+               + "; a `const fn` region reads its receiver and a `give fn` region owns it");
     } else if (receiver) {
         std::set<std::string> seen;
         const std::string r = regionInputReason(receiver->name, "this", seen);
         if (!r.empty())
-            unsupported(("`" + display + "` is `@onPanic`, but its receiver reaches what the caller still holds: " + r
-                         + " — a recovered panic could leave it half-written. A region takes in only what it owns, so "
-                           "share an `immutable` object, or pass an `UnsafePtr`").c_str(), line);
+            refuse("`" + display + "` is `@onPanic`, but its receiver reaches what the caller still holds: " + r
+                   + " — a recovered panic could leave it half-written. A region takes in only what it owns, so "
+                   "share an `immutable` object, or pass an `UnsafePtr`");
     }
     if (!params) return;
     for (auto& p : *params) {
@@ -7800,16 +7838,16 @@ void CEmitter::checkRegionInputs(const std::string& display, SharedParameterList
         // every write is made under its lock, which a fault never recovers from (D6): a `ref` to one writes nothing
         // half-way. A `static` cannot hold one (it holds values), so a `ref` is how a region reaches a shared counter.
         if (byRef && !p->isConst && !isAtomicClass(ct) && !isSyncHandle(ct)) {
-            unsupported(("`" + display + "` is `@onPanic`, but it takes `ref " + nm + "` — a recovered panic could leave what "
-                         "it points at half-written for the caller. " + fix).c_str(), line);
+            refuse("`" + display + "` is `@onPanic`, but it takes `ref " + nm + "` — a recovered panic could leave what "
+                   "it points at half-written for the caller. " + fix);
             continue;
         }
         std::set<std::string> seen;
         const std::string r = regionInputReason(ct, nm, seen);
         if (!r.empty())
-            unsupported(("`" + display + "` is `@onPanic`, but its input reaches what the caller still holds: " + r
-                         + " — a recovered panic could leave it half-written. A region takes in only what it owns, so share "
-                           "an `immutable` object, or pass an `UnsafePtr`").c_str(), line);
+            refuse("`" + display + "` is `@onPanic`, but its input reaches what the caller still holds: " + r
+                   + " — a recovered panic could leave it half-written. A region takes in only what it owns, so share "
+                   "an `immutable` object, or pass an `UnsafePtr`");
     }
 }
 
@@ -9949,6 +9987,10 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         ScopedStr _cb(_chunkBody, bodyFn);   // a blind call or a static the body reaches is the worker's fact, not its spawner's
         ScopedStr _dgOff(_disarmGuard, std::string());   // ...nor its spawner's guard: a worker turns no recovery off (KR-494)
         ScopedPtr<FrameState> _noFrame(_frame, nullptr);   // ...nor its spawner's frame: no region reaches a worker (KR-502)
+        // ...nor is it its spawner's region: a worker's root scope has no landing pad to disarm. Reached only since a
+        // boundary may hold a `parallel_spawn` (KR-502 step 2); a region still may not.
+        ScopedBool _noRegion(_onPanicArmed, false);
+        ScopedStr _noRecover(_onPanicRecover, std::string());
         std::ostream* savedOut        = _out;
         auto savedRefParams           = _refParams;
         auto savedOutParams           = _outParams;
@@ -10156,6 +10198,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     // joins over the spawned COUNT, not the array extent — joins nothing.
     indent(d); *_out << "kama_isolate_t " << H << "[" << K << " > 0 ? " << K << " : 1];\n";
     indent(d); *_out << "int " << SP << " = 0;\n";
+    const int fx = holdTaskChild(H, SP, d);   // before the first spawn: it joins as many as SP counts
     indent(d); *_out << "for (int " << W << " = 0; " << W << " < " << K << "; ++" << W << ") {\n";
     indent(d+1); *_out << argTy << "* " << A << " = (" << argTy << "*)kama_alloc(" << layoutOf(argTy) << ");\n";
     indent(d+1); *_out << "if (!" << A << ") kama_panic(kama_string_lit(\"out of memory\", 13));\n";
@@ -10167,12 +10210,19 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         indent(d+1); *_out << A << "->c" << i << " = " << caps[i].addr << ";\n";
     }
     noteThreadSpawn();
-    indent(d+1); *_out << H << "[" << SP << "++] = " << spawnFn << trampFn << ", " << A << spawnTail;
+    // The handle is stored, and only then counted: `H[SP++] = spawn(…)` leaves the increment unsequenced against the
+    // call, and a spawn that panics after a count taken first would leave the landing joining a handle never written.
+    // The worker's box is held while the spawn runs, as a spawn's record is (holdSpawnRecord).
+    const int ax = addFrameBlock("kama_free(%P, " + layoutOf(argTy) + ")");
+    const std::string fb = "kama_fb" + std::to_string(_tempCounter++);
+    if (ax >= 0) { indent(d+1); *_out << "kama_frame_block " << fb << " = { " << A << ", 0 }; kama__fe[" << ax << "] = &" << fb << ";\n"; }
+    indent(d+1); *_out << H << "[" << SP << "] = " << spawnFn << trampFn << ", " << A << spawnTail;
+    indent(d+1); *_out << (ax >= 0 ? "kama__fe[" + std::to_string(ax) + "] = 0; " : std::string()) << "++" << SP << ";\n";
     indent(d); *_out << "}\n";
     // Hand the join to the enclosing `scope`, which runs it on EVERY exit path (fall-through and the
     // return/break/continue unwinds) before dropping any local — the same join-before-drop guarantee
     // a bare `spawn` gets, which is what lets a child borrow a scope-local.
-    innermostTaskScope()->taskChildren.push_back({ H, SP });
+    innermostTaskScope()->taskChildren.push_back({ H, SP, false, fx });
 }
 
 // write hoisted temp statements (inline-ctor-in-arg materialization) at `depth`, then clear.
@@ -10590,8 +10640,15 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
                 _hoistOK = ph;
                 flushHoisted(depth);
                 indent(depth); *_out << st << ";\n";
-            } else
+            } else {
+                // A function named as a `fnptr` field's default is a bind like any other, judged by the one funnel
+                // (checkFnPtrBind): its signature, `@noheap`, the crossing contracts, and what a call through the slot
+                // may run. The kind rule this skips was judged at the declaration, which judges no bind, so through
+                // 0.9.1188 `Act j = other;` built with `other` of another signature and into a `@noheap` slot with
+                // a body that allocates, and a region reached through the slot went unseen.
+                if (isSigType(fct)) checkFnPtrValueBind(fct, f.initializer, at);
                 emitOwnedValueInto(target, fct, f.initializer, at, depth, "a field initializer", /*kindChecked=*/true);
+            }
             _fieldDefaultHidden.swap(hidden);
             _currentClass = enclosing;
             _localTypes.swap(hiddenLocals); _paramNames.swap(hiddenParams); _refParams.swap(hiddenRefs);
@@ -25931,6 +25988,7 @@ void CEmitter::addFileScopeHelper(const std::string& key, const std::string& ahe
 // while a template is probed as written, since discovery never walks that body and each instance's walk judges the spawn.
 const FuncSig* CEmitter::spawnEntry(IsolateNode* iso, InvocationNode* inv)
 {
+    const FuncSig* entry = [&]() -> const FuncSig* {
     const std::string& fname = *inv->identifier->value;
     const std::string key = resolveFunc(fname, inv->identifier->qualifier);
     auto it = _funcs.find(key);
@@ -25955,6 +26013,13 @@ const FuncSig* CEmitter::spawnEntry(IsolateNode* iso, InvocationNode* inv)
     sig.params = instParamSigs(gi);
     if (SharedIdentifier r = genericCallReturnNode(inv, key)) sig.retCType = cType(r);
     return &(_instSigs[inst] = sig);
+    }();
+    // KR-502 step 2: an `@onPanic` entry an isolate starts is its boundary; started as a fiber or a job it is a region a
+    // trampoline calls, which S1 refuses beside the boundary use (checkOnPanicRegions). First of each wins.
+    if (entry && !_probingTemplate && entry->node && hasAttr(entry->node->attributes, "onPanic"))
+        (iso->fiber || iso->job ? _entryUses : _boundaryEntries)
+            .emplace(symbolOf(*entry), BoundaryUse{ iso->line, diagFile(), "the entry of a `" + spawnText(iso) + "`" });
+    return entry;
 }
 
 // KR-313: a `spawn`'s arguments, any number of them, each crossing by its own rule: a `ref` is held to the scope's rules
@@ -26030,16 +26095,24 @@ bool CEmitter::spawnArgs(IsolateNode* iso, InvocationNode* inv, const FuncSig& s
     const std::string sym = symbolOf(sig);
     out.kind = SpawnArgs::Record;
     out.rec = "__kama_spawnrec_" + sym;
-    std::string fields, params, sets;
+    std::string fields, params, sets, drops;
     for (size_t i = 0; i < sig.params.size(); ++i) {
         const std::string ct = sig.params[i].className + (sig.params[i].byRef ? "*" : ""), f = "a" + std::to_string(i);
         fields += ct + " " + f + "; ";
         params += (i ? ", " : "") + ct + " " + f;
         sets += " __r." + f + " = " + f + ";";
+        auto pc = _classes.find(sig.params[i].className);
+        if (!sig.params[i].byRef && pc != _classes.end() && (pc->second.destructible || pc->second.closesWindow))
+            drops = " " + kamaMember(sig.params[i].className, "dtor") + "(&r->" + f + ");" + drops;   // newest first
     }
+    // What the record owns, dropped when no thread took it: a spawn that fails panics, and a boundary that recovers it
+    // would otherwise keep what was moved in (KR-502).
+    out.owns = !drops.empty();
     addFileScopeHelper("spawnrec:" + sym, "typedef struct { " + fields + "} " + out.rec + ";\n"
                        "static inline " + out.rec + " " + out.rec + "__make(" + params + ") {" + " " + out.rec + " __r;"
-                       + sets + " return __r; }\n", "");
+                       + sets + " return __r; }\n"
+                       + (out.owns ? "static inline void " + kamaMember(out.rec, "drop") + "(" + out.rec + "* r) {" + drops + " }\n"
+                                   : std::string()), "");
     out.val = emitReorderedCall(fname, out.rec + "__make", "", sig.params, inv->args, iso->line);
     return true;
 }
@@ -26165,9 +26238,12 @@ void CEmitter::emitIsolate(IsolateNode* iso, int depth)
     // free. The child copies its arguments out as it starts, and the parent never touches the record again.
     indent(depth); *_out << "kama_isolate_t " << hnd << ";\n";
     std::string arg = args.kind == SpawnArgs::None ? "(void*)0" : args.val;
+    std::string unhold;   // the record's entry, let go once a thread has taken what it holds
     if (args.kind == SpawnArgs::Record) {
         const std::string r = "kama_kama_iso_rec" + std::to_string(_tempCounter++);
-        indent(depth); *_out << args.rec << " " << r << " = " << args.val << ";\n";
+        indent(depth); *_out << args.rec << " " << r << " = " << args.val << ";";
+        const std::string hold = holdSpawnRecord(args, "&" + r, false, unhold);
+        *_out << (hold.empty() ? "" : " " + hold) << "\n";
         arg = "&" + r;
     }
     noteThreadSpawn();
@@ -26181,10 +26257,11 @@ void CEmitter::emitIsolate(IsolateNode* iso, int depth)
         innermostTaskScope()->firstPanic = fp;
     }
     indent(depth); *_out << hnd << " = kama_isolate_spawn" << (stk.empty() ? "" : "_sized") << "(&" << tramp << ", "
-                         << arg << (stk.empty() ? "" : ", " + stk) << ");\n";
+                         << arg << (stk.empty() ? "" : ", " + stk) << ");" << (unhold.empty() ? "" : " " + unhold) << "\n";
+    const int fx = holdTaskChild(hnd, "", depth);
     // Register into the innermost scope AFTER emission (re-fetch: isolatePrep may have grown _scopes and
     // invalidated an earlier pointer). The scope joins this handle at its closing brace.
-    innermostTaskScope()->taskChildren.push_back({ hnd, "", bound });
+    innermostTaskScope()->taskChildren.push_back({ hnd, "", bound, fx });
 }
 
 // `Isolate h = spawn worker(p: give x);` — the HANDLE form: spawn now and wrap the (heap-boxed) thread
@@ -26205,17 +26282,22 @@ std::string CEmitter::emitIsolateExpr(IsolateNode* iso)
     if (!_classes.count(iso_t))
         unsupported("the `isolate` handle form needs `std::concurrent::Isolate` in scope — add `import std::concurrent;`", iso);
     const std::string tramp = isolateTrampoline(*sig, args, /*boxed=*/true);
-    std::string box, arg = "(void*)0";
+    std::string box, arg = "(void*)0", unhold;
     if (args.kind == SpawnArgs::Record) {
         arg = "kama_kama_iso_arg" + std::to_string(_tempCounter++);
         box = args.rec + "* " + arg + " = (" + args.rec + "*)kama_alloc(" + layoutOf(args.rec) + "); "
             + "if (!" + arg + ") kama_panic(kama_string_lit(\"out of memory\", 13)); "
             + "*" + arg + " = " + args.val + "; ";
+        const std::string hold = holdSpawnRecord(args, arg, true, unhold);
+        if (!hold.empty()) box += hold + " ";
     }
     const std::string stk = isolateStackArg(iso->stack, iso->line, "the isolate's stack in bytes, rounded up to a multiple of 64 KiB");
     noteThreadSpawn();
-    return "({ " + box + iso_t + "__fromRaw(kama_isolate_spawn_boxed" + (stk.empty() ? "" : "_sized") + "(&" + tramp
-         + ", " + arg + (stk.empty() ? "" : ", " + stk) + ")); })";
+    const std::string spawned = "kama_isolate_spawn_boxed" + std::string(stk.empty() ? "" : "_sized") + "(&" + tramp + ", "
+                              + arg + (stk.empty() ? "" : ", " + stk) + ")";
+    if (unhold.empty()) return "({ " + box + iso_t + "__fromRaw(" + spawned + "); })";
+    const std::string h = "kama_kama_isoh" + std::to_string(_tempCounter++);
+    return "({ " + box + "void* " + h + " = " + spawned + "; " + unhold + " " + iso_t + "__fromRaw(" + h + "); })";
 }
 
 // ── KR-3 step 3: `spawn job` ─────────────────────────────────────────────────────────────────────────────────────────
@@ -39408,6 +39490,8 @@ void CEmitter::checkFnPtrBind(const std::string& sigCName, const FnPtrTarget& t,
 void CEmitter::noteNoParksBind(const std::string& sigCName, const std::string& cName, const std::string& shown, int line)
 {
     if (!_probingTemplate && !cName.empty()) _sigTargets[sigCName].insert(cName);   // what a call through it may run (KR-494)
+    if (!_probingTemplate && !cName.empty())   // a value that may be called, which a boundary may not be (KR-502 S1)
+        _entryUses.emplace(cName, BoundaryUse{ line, diagFile(), "bound to `" + demangleForDisplay(sigCName) + "`" });
     auto sit = _sigs.find(sigCName);
     if (_probingTemplate || cName.empty() || sit == _sigs.end() || !sit->second.noParks || _jobRoots.count(cName)) return;
     _jobRoots[cName] = JobRoot{ shown + ", bound to `" + demangleForDisplay(sigCName) + "`, which is `@noparks`,", line, diagFile() };
@@ -42247,10 +42331,17 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         std::string fileLit = _trackCallerBody ? "kama_cf" : "\"" + cEscapeStringBody(programLocation()) + "\"";
         std::string lineLit = _trackCallerBody ? "kama_cl" : std::to_string(call->line);
 
+        // The message is borrowed when it names a string, and the panic's own when it is built for it (an
+        // interpolation, a call's result), which the runtime drops once it has copied the bytes: a region that recovers
+        // would otherwise keep it. A literal owns nothing either way.
+        auto owns = [&](const SharedExpression& m) {
+            return !isNamedValue(m.get()) && !dynamic_cast<StringNode*>(m.get());
+        };
         if (name == "panic") {
             SharedExpression msg = argByName("msg");
             if (!msg) { unsupported("`panic` requires `msg:`", call); return "(void)0"; }
-            return "kama_panic_at(" + emitExpression(msg) + ", " + fileLit + ", " + lineLit + ")";
+            return std::string(owns(msg) ? "kama_panic_own(" : "kama_panic_at(") + emitExpression(msg) + ", " + fileLit
+                 + ", " + lineLit + ")";
         }
         SharedExpression cond = argByName("cond");
         SharedExpression msg  = argByName("msg");
@@ -42258,7 +42349,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         if (!msg)  { unsupported("`assert`/`debugAssert` requires `msg:` (use `msg: \"\"` for none)", call); return "(void)0"; }
         if (name == "debugAssert" && _release) return "(void)0";   // stripped in release builds
         std::string condText = unparseExpr(cond);
-        return "((" + emitExpression(cond) + ") ? (void)0 : kama_assert_fail(\""
+        return "((" + emitExpression(cond) + ") ? (void)0 : " + (owns(msg) ? "kama_assert_own(\"" : "kama_assert_fail(\"")
              + cEscapeStringBody(condText) + "\", " + emitExpression(msg) + ", " + fileLit + ", " + lineLit + "))";
     }
     // `sizeof(ptr: p)` / `alignof(ptr: p)` — the layout of the object `p` points at, which is what
@@ -44081,7 +44172,12 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             const bool afterType = prevTok == "*" || (!prevTok.empty() && identStart(prevTok[0]) && !kNotAType.count(prevTok));
             if (!member && afterType && (next == '=' || next == ';' || next == ',' || next == '['))
                 declared.insert(id);
-            if (!member && id != b.name && defined.count(id)) { refs.push_back(Ref{ id, line, next == '(' }); refIn.push_back(regions); }
+            if (!member && id != b.name && defined.count(id)) {
+                refs.push_back(Ref{ id, line, next == '(' }); refIn.push_back(regions);
+                if (!header && _onPanicFns.count(id)) _onPanicCallFiles.emplace(std::make_pair(b.name, id), file);
+            }
+            else if (!member && !header && id == b.name && next == '(' && _onPanicFns.count(id))
+                _selfCalls.emplace(id, BoundaryUse{ line, file, "called by itself" });
             // THE FUNNEL — the first of the two derived leaves, and BOTH its arms are handled here, which is
             // the whole distinction the declared allocator bought (KR-49): with `@globalAllocator` the funnel
             // IS the pool, so a use is an EDGE into the pool's entry and the pool's own body decides; without
@@ -44828,6 +44924,54 @@ void CEmitter::checkParkWindows()
 void CEmitter::checkOnPanicRegions()
 {
     if (_onPanicFns.empty()) return;
+    // KR-502 step 2, S1: an `@onPanic` entry an isolate starts is that isolate's boundary, and has no other use. Spawned,
+    // its gate is the isolate's (S2): a panic in it ends the isolate, so it may write the isolate's own statics and wait
+    // for an isolate, both of which end with it. Anywhere else it would be a region that recovers into its caller, held
+    // to D11, and one function would have two rule sets, its verdict turning on who uses it. The trampoline that starts
+    // it is the spawn itself; a value that may be called, a fiber's or a job's start, a call, and a body C can enter are
+    // refused, at the use.
+    for (auto& be : _boundaryEntries) {
+        const std::string& e = be.first;
+        auto op = _onPanicFns.find(e);
+        if (op == _onPanicFns.end()) continue;
+        BoundaryUse use;
+        auto o = _entryUses.find(e);
+        auto self = _selfCalls.find(e);
+        if (o != _entryUses.end()) use = o->second;
+        // A call to itself: the inner call's region recovers into the outer one, which is no end of the isolate.
+        else if (self != _selfCalls.end()) use = self->second;
+        else {
+            // A direct call, read off the graph: the first in the spawn's own file, else the first anywhere. The C
+            // `main` that starts the program is no call the program wrote: it is the program's entry.
+            for (auto& kv : _callEdges) {
+                const std::string& c = kv.first;
+                if (c == "__kama_iso_" + e || c == "__kama_isoh_" + e || c.compare(0, 11, "__kama_fib_") == 0
+                    || c.compare(0, 12, "__kama_fibv_") == 0 || c.compare(0, 11, "__kama_job_") == 0) continue;
+                auto hop = kv.second.find(e);
+                if (hop == kv.second.end()) continue;
+                auto cf = _onPanicCallFiles.find(std::make_pair(c, e));
+                const std::string by = c.compare(0, 17, "kama_kama_pf_body") == 0 ? std::string("called in a parallel loop's body")
+                                                                                 : "called by `" + displayBody(c) + "`";
+                const BoundaryUse u = c == "main"
+                    ? BoundaryUse{ op->second.line, op->second.file, "the program's entry" }
+                    : BoundaryUse{ hop->second.line, cf != _onPanicCallFiles.end() ? cf->second : op->second.file, by };
+                const bool home = u.file == be.second.file, wasHome = use.file == be.second.file;
+                if (use.how.empty() || (home && !wasHome) || (home == wasHome && u.file == use.file && u.line < use.line))
+                    use = u;
+            }
+        }
+        if (use.how.empty() && (_cCallableFns.count(e) || _foreignEntryFns.count(e) || _entryBodies.count(e)))
+            use = BoundaryUse{ op->second.line, op->second.file, "a body C can call" };
+        if (use.how.empty()) continue;
+        const std::string spawned = use.file == be.second.file ? "line " + std::to_string(be.second.line)
+                                                               : be.second.file + ":" + std::to_string(be.second.line);
+        ScopedStr _f(_emitDeclFile, use.file);
+        unsupported(("`" + op->second.display + "` is `@onPanic` and `spawn`ed at " + spawned + ", which makes it its "
+                     "isolate's boundary, and a boundary has no other use: here it is " + use.how + ". Spawned, a panic "
+                     "in it ends the isolate, so it may write the isolate's statics and wait for an isolate; used anywhere "
+                     "else it would be a region that recovers into its caller, which may not. Put what both want in a "
+                     "plain function each calls").c_str(), use.line);
+    }
     // KR-3 decision 15: no park inside a region. A recovered panic is a longjmp to the region's prologue, and one taken
     // across a fiber switch would land on another fiber's stack. Today a park also trips `@noheap` and the RAII walk
     // below (a `Fiber` owns a destructor, a spawn allocates); this one names the switch, and alone holds the rule for a
@@ -44837,9 +44981,13 @@ void CEmitter::checkOnPanicRegions()
         std::vector<std::string> q{ kv.first };
         std::set<std::string> seen{ kv.first };
         std::string hit;
+        // A boundary waits for an isolate (S2): a `scope`'s children are its frame's entries, which a landing joins
+        // before the longjmp (emitIsolate), and a held `Isolate` is an owner the frame drops, which joins. The walk goes on
+        // through the join, which still switches fibers on an isolate that runs them.
+        const bool boundary = _boundaryEntries.count(kv.first) > 0;
         for (size_t qi = 0; qi < q.size() && hit.empty(); ++qi) {
             const std::string f = q[qi];
-            if (f == "kama_fiber_switch" || isJobHandOut(f) || isIsolateJoin(f)) { hit = f; break; }
+            if (f == "kama_fiber_switch" || isJobHandOut(f) || (!boundary && isIsolateJoin(f))) { hit = f; break; }
             // Every callee the frames walk too: a call through a `fnptr` value reaches each function bound to its
             // signature. Through 0.9.1187 this walk followed only direct calls, so a region that called a function
             // value which closed a `scope` over an isolate child passed, and its recovery left the child writing a frame
@@ -44911,6 +45059,10 @@ void CEmitter::checkOnPanicRegions()
     // with recovery off however it is reached). A body it calls is judged when the region reaches it by another path.
     for (auto& kv : _onPanicFns) {
         const std::string& root = kv.first;
+        // A boundary's module statics are its isolate's own (`KAMA_ISOLATE_LOCAL`) and end with it (S2); `global::<T>()`
+        // is the program's one pool or board clock, which every isolate shares, so a boundary is still held to it. A
+        // region the boundary calls is a root of its own.
+        const bool boundary = _boundaryEntries.count(root) > 0;
         std::map<std::string, std::string> parent;
         std::vector<std::string> queue{ root };
         std::set<std::string> region{ root };
@@ -44934,6 +45086,7 @@ void CEmitter::checkOnPanicRegions()
             // `unsafe`, and the pointer itself is one word, never half-stored.
             const StaticRead* hit = nullptr;
             for (auto& sw : w->second) {
+                if (boundary && sw.first.compare(0, 9, "global::<") != 0) continue;
                 auto st = _moduleStatics.find(sw.first);
                 const std::string sc = st != _moduleStatics.end() && st->second ? cType(st->second) : std::string();
                 if (!sc.empty() && sc.back() == '*') continue;
@@ -44952,6 +45105,14 @@ void CEmitter::checkOnPanicRegions()
                          "(`recover: Optional::None`), or keep it behind the pointer the callback receives").c_str(), hit->line);
             break;   // one sentence per region: the nearest frame, shortest chain
         }
+    }
+    // D11's rule on what a function's region takes in. A boundary's inputs are its spawn's: moved in, or lent by the
+    // `scope` that started it, whose brace raises its panic again (S5), so the frame that lent them is abandoned too, by
+    // its own boundary or by the process. It is not held to the rule (S2).
+    for (auto& kv : _onPanicFns) {
+        if (kv.second.inputs.empty() || _boundaryEntries.count(kv.first)) continue;
+        ScopedStr _f(_emitDeclFile, kv.second.file);
+        for (auto& r : kv.second.inputs) unsupported(r.first.c_str(), r.second);
     }
 }
 
@@ -45642,7 +45803,9 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
             }
         if (!_probingTemplate) {
             _onPanicFns[name] = OnPanicFn{ demangleForDisplay(name), fn->line, diagFile() };
-            checkRegionInputs(demangleForDisplay(name), fn->parameters, nullptr, false, false, fn->line);
+            // Said once the program is known: a function `spawn`ed as an isolate's entry is its boundary (S2).
+            checkRegionInputs(demangleForDisplay(name), fn->parameters, nullptr, false, false, fn->line,
+                              &_onPanicFns[name].inputs);
         }
     }
     if (fn->block) {

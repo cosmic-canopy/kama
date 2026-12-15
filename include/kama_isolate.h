@@ -299,12 +299,15 @@ static inline int32_t kama_isolate_panic_line(void* h) {
     (void)h; return 0;
 #endif
 }
-// `~Isolate`: the join the handle owns, then its free. A panic no join took is raised here, after the free.
+// `~Isolate`: the join the handle owns, then its free. A panic no join took is raised here, after the free, unless this
+// isolate's own boundary is landing, whose record is filled before its frames drop: it keeps its own panic, and the
+// child's was written to stderr where it happened (a `scope`'s children are joined the same way, kama_runtime.h). Rust's
+// `thread::scope` resumes its closure's panic and not a thread's; raised here, inside a drop, it would end the process.
 static inline void kama_isolate_drop(void* h) {
     kama__isolate* c = (kama__isolate*)h;
     kama__isolate_wait(c, 0, 0);
 #if defined(KAMA_ONPANIC)
-    if (c->end.seq && !c->taken) {
+    if (c->end.seq && !c->taken && !(kama_isolate_end && kama_isolate_end->seq)) {
         kama_panic_end e = c->end;
         kama_free(c, sizeof *c, _Alignof(kama__isolate));
         kama__raise_again(&e, ", raised again when its `Isolate` was dropped", 0, 0);

@@ -1,0 +1,63 @@
+// KR-502 step 2: a spawn that fails under a boundary. The thread cannot be started (here a stated stack the OS refuses;
+// in a server, `pthread_create`'s EAGAIN under load), the spawn panics, and the boundary ends its isolate. What was moved
+// into the spawn is dropped as it ends, as everything else it owned is: through 0.9.1188 nobody owned the spawn's record,
+// so the `Sender` in it was kept and its channel never closed. Rust's `Thread::new` drops the boxed closure when
+// `pthread_create` fails. A `parallel_spawn` whose spawn fails joins only the workers it started.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver, std::concurrent::RecvError, std::collections::DynamicArray };
+
+fn void child(Sender<int32> tx) { _ = tx.send(item: 1); }
+@onPanic
+fn void held(Sender<int32> tx, usize st) {
+    Isolate h = spawn(stack: st) child(tx: give tx);
+    give h.join();
+}
+@onPanic
+fn void scoped(Sender<int32> tx, usize st) {
+    scope { spawn(stack: st) child(tx: give tx); }
+}
+@onPanic
+fn void pooled(DynamicArray<int32> xs, usize st) {
+    scope { parallel_spawn (ref int32 x in xs, stack: st) { x = x + 1; } }
+}
+
+fn void dropChannel(Channel<int32> c) { }   // what the channel holds of its own is let go: the child's `Sender` is the last
+
+// The isolate ended at the spawn's panic, and the channel its `Sender` held is closed: nothing was kept.
+fn int32 check(Result<Unit, Panicked> r, ref Receiver<int32> rx) {
+    int32 bad = match (r) {
+        case Ok(value: _): 1;
+        case Err(error: p): p.message() == "panic: isolate spawn failed: the stack size was refused" ? 0 : 2;
+    };
+    if (bad != 0) { return bad; }
+    return match (rx.tryRecv()) {
+        case Ok(value: _): 3;
+        case Err(error: e): e == RecvError::Closed ? 0 : 4;
+    };
+}
+
+fn uint8 main() {
+    usize huge = ~cast<usize>(0);   // past what rounding to a whole 64 KiB can hold, on every width
+    Channel<int32> a = Channel.bounded(capacity: 1);
+    Receiver<int32> ra = a.receiver();
+    Isolate ha = spawn held(tx: a.sender(), st: huge);
+    dropChannel(c: give a);
+    int32 c = check(r: give ha.joinResult(), rx: ref ra);
+    if (c != 0) { return cast<uint8>(10 + c); }
+    Channel<int32> b = Channel.bounded(capacity: 1);
+    Receiver<int32> rb = b.receiver();
+    Isolate hb = spawn scoped(tx: b.sender(), st: huge);
+    dropChannel(c: give b);
+    c = check(r: give hb.joinResult(), rx: ref rb);
+    if (c != 0) { return cast<uint8>(20 + c); }
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    xs.add(item: 2);
+    Isolate hp = spawn pooled(xs: give xs, st: huge);
+    Result<Unit, Panicked> rp = give hp.joinResult();
+    match (give rp) {
+        case Ok(value: _): { return 30; }
+        case Err(error: p): { if (p.message() != "panic: isolate spawn failed: the stack size was refused") { return 31; } }
+    };
+    return 42;
+}

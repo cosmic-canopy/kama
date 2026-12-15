@@ -1,0 +1,18 @@
+// KR-502 step 2, S1: a boundary bound in a `static` table is called through it as a region that recovers into its caller,
+// with the boundary's gate: here it half-writes a static `main` then reads. A static's initializer was judged only by
+// the walk of compile-time code, after every graph walk, so the bind went unseen (through 0.9.1188 this built). Each
+// element of a table of `fnptr`s is now judged where the static is written.
+import { std::concurrent::Isolate, std::concurrent::Panicked };
+fnptr void Job(int32 z);
+static InlineArray<int32>#(2) pair = [0, 0];
+@onPanic
+fn void worker(int32 z) { pair[0] = 1; int32 x = 10 / z; pair[1] = 1; }
+fn void other(int32 z) { }
+static InlineArray<Job>#(2) table = [worker, other];                   // ERROR: a boundary is not bound
+fn uint8 main() {
+    table[0](z: 0);
+    if (pair[0] != pair[1]) { return 1; }
+    Isolate h = spawn worker(z: 0);
+    Result<Unit, Panicked> r = give h.joinResult();
+    return 0;
+}

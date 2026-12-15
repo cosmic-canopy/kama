@@ -2355,7 +2355,9 @@ private:
     // process from a thread the player cannot see. Gated so the longjmp skips no destructor: the region —
     // the root plus everything it reaches over `_callEdges` — may own no destructible local (facts recorded
     // at recordDestructibleLocal and the two parameter sites, walked after emission like the no-heap proof).
-    struct OnPanicFn        { std::string display; int line = 0; std::string file; };
+    // `inputs`: a function's D11 input refusals, said once the program is known (checkOnPanicRegions), since a spawned
+    // entry is its isolate's boundary and not held to them (KR-502 step 2, S2); a method's are said where it is written.
+    struct OnPanicFn        { std::string display; int line = 0; std::string file; std::vector<std::pair<std::string, int>> inputs; };
     // `borrow`: not a destructor but a borrow into a `Shared` value whose end a recovered panic would skip (KR-211).
     std::map<std::string, OnPanicFn>        _onPanicFns;          // C name -> root of the walk
     std::map<std::string, std::map<std::string, int>> _dropSiteLines;  // fn -> `T__kama_dtor` -> the owner's declaration line
@@ -2370,7 +2372,20 @@ private:
     // an input that carries a writable `Shared`/`Weak` or hides what it carries (D11e); `regionInputReason` says which
     // part of `ct`, reached as `path`, does ("" for none).
     void        checkRegionInputs(const std::string& display, SharedParameterList params, ClassInfo* receiver,
-                                  bool receiverConst, bool receiverGiven, int line);
+                                  bool receiverConst, bool receiverGiven, int line,
+                                  std::vector<std::pair<std::string, int>>* defer = nullptr);
+    // KR-502 step 2: an `@onPanic` function `spawn`ed as an isolate's entry is that isolate's boundary (C name -> its first
+    // spawn), and S1 holds it to that one use. `_entryUses` keeps every function's first use as a value that may be
+    // called (a `fnptr` bind) and every `@onPanic` function's first start as a fiber's or a job's entry, which S1 reads
+    // for a boundary; a direct call is read off the graph, and a body C can enter off its own sets.
+    struct BoundaryUse { int line = 0; std::string file; std::string how; };
+    std::map<std::string, BoundaryUse> _boundaryEntries;
+    std::map<std::string, BoundaryUse> _entryUses;
+    // Read off the C with the call edges: the file each first call into an `@onPanic` body is written in (a body's own
+    // first directive is not it: an outlined `parallel_spawn` worker opens in the stdlib's iteration), and a body that
+    // calls itself, which the graph keeps no edge for.
+    std::map<std::pair<std::string, std::string>, std::string> _onPanicCallFiles;
+    std::map<std::string, BoundaryUse> _selfCalls;
     // `definite` (KR-531): only what the type itself shows — a contract value, a class that may be extended and a bindable
     // hide what they hold, and pass.
     std::string regionInputReason(const std::string& ct, const std::string& path, std::set<std::string>& seen,
@@ -2427,6 +2442,7 @@ private:
     void        emitFrameDrop(const FrameState& fs);      // after the body: `kama__fd_<body>`
     void        emitFrameGuards(const std::set<std::string>& reach, const std::set<std::string>& disarmed);
     int         addFrameEntry(const std::string& className);   // a new owner's entry index, or -1 (no frame / no drop)
+    int         holdTaskChild(const std::string& handle, const std::string& count, int depth);   // a scope child's entry
     int         addFrameRange(const std::string& elemClass);   // ...for a run of placed elements
     int         addFrameBlock(const std::string& freeCode);     // ...for a `new`'s block until it is adopted
     std::string holdNewBlock(const std::string& raw, const std::string& ap, const std::string& allocType,
@@ -2802,7 +2818,8 @@ private:
                    // `length()`). `count` empty means the single-handle form.
                    // `bound`: the child's entry is its isolate's boundary (KR-502 step 2), joined through `firstPanic`,
                    // the record its brace raises again at `raiseAt` once every child has joined.
-                   struct TaskChild { std::string handle; std::string count; bool bound = false; };
+                   // `frameIx`: its entry in the body's frame (KR-502 step 2), which joins it if a boundary lands first.
+                   struct TaskChild { std::string handle; std::string count; bool bound = false; int frameIx = -1; };
                    bool isTaskScope = false; std::vector<TaskChild> taskChildren;
                    std::string firstPanic, raiseAt;
                    // KR-3 step 3: the C statement that joins each of its `spawn job`s (`jobJoin` on its `JobChild`, or, for a
@@ -4649,7 +4666,9 @@ private:
     std::string logSpanOf(SharedExpression e, int depth);
     std::string isolateStackArg(SharedExpression stack, int line, const std::string& whose);   // a `stack:` clause, or ""; `whose` says what it sizes
     // KR-313: what a child starts with — nothing, one place's address, or a record of every argument (spawnArgs).
-    struct SpawnArgs { enum Kind { None, Place, Record } kind = None; std::string rec, val; };
+    // `owns`: a field of the record has a destructor, and `<rec>__kama_drop` drops them (a spawn that fails, KR-502).
+    struct SpawnArgs { enum Kind { None, Place, Record } kind = None; std::string rec, val; bool owns = false; };
+    std::string holdSpawnRecord(const SpawnArgs& args, const std::string& at, bool boxed, std::string& clear);
     bool spawnArgs(IsolateNode* iso, InvocationNode* inv, const FuncSig& sig, bool held, SpawnArgs& out);
     const FuncSig* isolatePrep(IsolateNode* iso, bool held, SpawnArgs& args);   // shared front half of both forms
     std::string isolateTrampoline(const FuncSig& sig, const SpawnArgs& args, bool boxed);

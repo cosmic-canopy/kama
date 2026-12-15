@@ -1,0 +1,63 @@
+// KR-502 step 2, S2: a boundary's landing waits for every `scope` child below it, however the body that started the child
+// was reached, here through a `fnptr` bound only as a field's default, and through one bound only in a `static` table.
+// Neither bind was among what a call through the slot may run (a field default never reached the bind funnel, and a
+// static's binds were recorded after every walk), so the body's frame was never linked: through 0.9.1188 the landing
+// left the child running, and one that wrote the body's frame wrote a stack that had ended.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver, std::time::sleep, std::time::Duration };
+
+// Each route has its own `fnptr` type and its own function, so neither bind can stand in for the other.
+fnptr void ByField(Sender<int32> tx, int32 z);
+fnptr void ByTable(Sender<int32> tx, int32 z);
+fn void slow(Sender<int32> tx, int32 v) {
+    sleep(d: Duration.fromMillis(ms: 50i64));
+    _ = tx.send(item: v);
+}
+fn void fieldScope(Sender<int32> tx, int32 z) {
+    scope {
+        spawn slow(tx: give tx, v: 7);
+        int32 x = 10 / z;
+    }
+}
+fn void tableScope(Sender<int32> tx, int32 z) {
+    scope {
+        spawn slow(tx: give tx, v: 7);
+        int32 x = 10 / z;
+    }
+}
+fn void other(Sender<int32> tx, int32 z) { }
+type value H implements Sendable {
+    ByField j = fieldScope;
+    public ctor make() { }
+    public const fn void go(Sender<int32> tx, int32 z) { this.j(tx: give tx, z: z); }
+}
+static InlineArray<ByTable>#(2) table = [tableScope, other];
+@onPanic
+fn void viaField(H hh, Sender<int32> tx, int32 z) { hh.go(tx: give tx, z: z); }
+@onPanic
+fn void viaTable(Sender<int32> tx, int32 z) { table[0](tx: give tx, z: z); }
+
+// The boundary ended at the division, and its child had sent before the join returned: the item is there at once.
+fn int32 check(Result<Unit, Panicked> r, ref Receiver<int32> rx, int32 line) {
+    int32 bad = match (give r) {
+        case Ok(value: _): 1;
+        case Err(error: p): p.message() == "division by zero" && p.line() == line ? 0 : 2;
+    };
+    if (bad != 0) { return bad; }
+    return match (rx.tryRecv()) { case Ok(value: v): v == 7 ? 0 : 3; case Err(error: _): 4; };
+}
+
+fn uint8 main() {
+    Channel<int32> a = Channel.bounded(capacity: 1);
+    Receiver<int32> ra = a.receiver();
+    H hh = H.make();
+    Isolate ha = spawn viaField(hh: hh, tx: a.sender(), z: 0);
+    int32 c = check(r: give ha.joinResult(), rx: ref ra, line: 19);
+    if (c != 0) { return cast<uint8>(10 + c); }
+    Channel<int32> b = Channel.bounded(capacity: 1);
+    Receiver<int32> rb = b.receiver();
+    Isolate hb = spawn viaTable(tx: b.sender(), z: 0);
+    c = check(r: give hb.joinResult(), rx: ref rb, line: 25);
+    if (c != 0) { return cast<uint8>(20 + c); }
+    return 42;
+}

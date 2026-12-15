@@ -831,9 +831,10 @@ test_one() {
         echo FAIL >"$res"; return
     fi
     # Any sanitizer output fails — but a RECOVERED panic inside an `@onPanic` region writes its `kama: …`
-    # line and carries on by design (tests/onpanic_bounds). A sanitizer line never starts with `kama: `
+    # line and carries on by design (tests/onpanic_bounds), and a recovered `assert` its `assertion failed: …`
+    # line, which has no prefix (SPEC; tests/onpanic_message_owned). A sanitizer line starts with neither
     # (`==…`, `SUMMARY:`, `file:line: runtime error:`), so the test is "any line the runtime did not write".
-    if [ ${#SAN_FLAGS[@]} -gt 0 ] && grep -qv '^kama: ' "$TMP/$name.san" 2>/dev/null; then
+    if [ ${#SAN_FLAGS[@]} -gt 0 ] && grep -qvE '^(kama: |assertion failed)' "$TMP/$name.san" 2>/dev/null; then
         { echo "FAIL $name (sanitizer)"; head -20 "$TMP/$name.san"; } >"$out"; echo FAIL >"$res"; return
     fi
     if [ "$actual" = "$expected" ]; then
@@ -1019,9 +1020,10 @@ multi_one() {
         echo FAIL >"$res"; return
     fi
     # Any sanitizer output fails — but a RECOVERED panic inside an `@onPanic` region writes its `kama: …`
-    # line and carries on by design (tests/onpanic_bounds). A sanitizer line never starts with `kama: `
+    # line and carries on by design (tests/onpanic_bounds), and a recovered `assert` its `assertion failed: …`
+    # line, which has no prefix (SPEC; tests/onpanic_message_owned). A sanitizer line starts with neither
     # (`==…`, `SUMMARY:`, `file:line: runtime error:`), so the test is "any line the runtime did not write".
-    if [ ${#SAN_FLAGS[@]} -gt 0 ] && grep -qv '^kama: ' "$TMP/$name.san" 2>/dev/null; then
+    if [ ${#SAN_FLAGS[@]} -gt 0 ] && grep -qvE '^(kama: |assertion failed)' "$TMP/$name.san" 2>/dev/null; then
         { echo "FAIL $name (sanitizer)"; head -20 "$TMP/$name.san"; } >"$out"; echo FAIL >"$res"; return
     fi
 

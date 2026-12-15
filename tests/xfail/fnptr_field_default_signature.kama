@@ -1,0 +1,11 @@
+// A function named as a `fnptr` field's default is a bind, judged as every other bind position is (checkFnPtrBind): its
+// signature, `@noheap`, the crossing contracts, and what a call through the slot may run. Through 0.9.1188 a field
+// default skipped the bind funnel entirely, so this built and a call through `j` passed an `int32` where `other` reads
+// an `int64`.
+fnptr void Act(int32 z);
+fn void other(int64 z) { }
+type value H {
+    Act j = other;                                                     // ERROR: another signature
+    public ctor make() { }
+}
+fn uint8 main() { H h = H.make(); return 0; }

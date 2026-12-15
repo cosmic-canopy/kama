@@ -1,0 +1,26 @@
+// KR-502: a message built for a panic or a failed assertion (an interpolation, a call's result) is the panic's own, and is
+// dropped once its bytes are recorded; a named one stays its owner's, which the frame drops. Through 0.9.1188 a region
+// that recovered kept every built message forever, which the sanitizer leg reports as a leak.
+@onPanic(recover: 1)
+fn int32 named(int32 n) { string s = "named ${n}"; panic(msg: s); }
+@onPanic(recover: 2)
+fn int32 called(int32 n) { string s = "called ${n}"; panic(msg: s.concat(other: "!")); }
+@onPanic(recover: 3)
+fn int32 built(int32 n) { panic(msg: "built ${n}"); }
+@onPanic(recover: 4)
+fn int32 asserted(int32 n) { assert(cond: n < 0, msg: "asserted ${n}"); return 0; }
+@onPanic(recover: 5)
+fn int32 joined(int32 n) { string m = "x"; assert(cond: n < 0, msg: m.concat(other: "y")); return 0; }
+@onPanic(recover: 6)
+fn int32 literal(int32 n) { panic(msg: "literal"); }
+
+fn uint8 main() {
+    int32 i = 0;
+    int32 t = 0;
+    while (i < 3) {
+        t = t + named(n: i) + called(n: i) + built(n: i) + asserted(n: i) + joined(n: i) + literal(n: i);
+        i = i + 1;
+    }
+    if (t != 63) { return 1; }
+    return 42;
+}

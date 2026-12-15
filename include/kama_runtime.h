@@ -2936,6 +2936,10 @@ static inline void kama_access_end(kama_access* a) {
 #define KAMA_CALL_NONE(ka, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line) \
     (__builtin_expect(kama_tclean, 1) ? (void)0 : kama_access_check(obj, olen, ocls, lo, len, mod, file, line))
 
+// The message's bytes, after `panic: ` or after `assertion failed[: cond] — `, into the failure's own buffer.
+static inline void kama__fail_text(char* buf, size_t* p, size_t cap, kama_string msg) {
+    for (size_t i = 0; i < msg.kama_len && *p < cap; ++i) buf[(*p)++] = ((const char*)msg.kama_data)[i];
+}
 static inline KAMA_NORETURN void kama_panic_at(kama_string msg, const char* file, int line) {
 #if defined(KAMA_TARGET_EMBEDDED)
     (void)msg; (void)file; (void)line;
@@ -2945,12 +2949,41 @@ static inline KAMA_NORETURN void kama_panic_at(kama_string msg, const char* file
 #else
     KAMA__FAIL_BUF;
     kama_fail_puts(buf, &p, cap, "panic: ");
-    for (size_t i = 0; i < msg.kama_len && p < cap; ++i) buf[p++] = ((const char*)msg.kama_data)[i];
+    kama__fail_text(buf, &p, cap, msg);
+    kama__fail(buf, sizeof buf, 6, p, file, (int32_t)line);
+#endif
+}
+// A message built for this panic alone (an interpolation, a call's result) is the panic's own: its bytes are copied into
+// the failure's buffer and it is then dropped, as a call that takes a `string` drops it. Without that a region that
+// recovers kept it forever: through 0.9.1188 every recovered `panic(msg: "… ${n}")` leaked its message. A named string
+// is borrowed (`kama_panic_at`), and stays its owner's, which a frame drops. Two functions and not a flag, so the call
+// graph, which reads these bodies, sees the drop's reach into the allocator only where a message was built: a
+// `@globalAllocator` pool that panics with a literal does not reach itself.
+static inline KAMA_NORETURN void kama_panic_own(kama_string msg, const char* file, int line) {
+#if defined(KAMA_TARGET_EMBEDDED)
+    (void)file; (void)line;
+    kama_string__kama_dtor(&msg);
+    kama_try_recover();
+    kama_panic_handler();
+    for (;;) {}
+#else
+    KAMA__FAIL_BUF;
+    kama_fail_puts(buf, &p, cap, "panic: ");
+    kama__fail_text(buf, &p, cap, msg);
+    kama_string__kama_dtor(&msg);
     kama__fail(buf, sizeof buf, 6, p, file, (int32_t)line);
 #endif
 }
 // A failed `assert`/`debugAssert` → "assertion failed: <cond>[ — <msg>] (file:line)". `cond` is the
 // auto-stringified condition text (may be ""); `msg` is the user message (may be "").
+static inline void kama__assert_text(char* buf, size_t* p, size_t cap, const char* cond, kama_string msg) {
+    kama_fail_puts(buf, p, cap, "assertion failed");
+    if (cond && *cond) { kama_fail_puts(buf, p, cap, ": "); kama_fail_puts(buf, p, cap, cond); }
+    if (msg.kama_len) {
+        kama_fail_puts(buf, p, cap, " \xE2\x80\x94 ");   // em dash (U+2014), UTF-8
+        kama__fail_text(buf, p, cap, msg);
+    }
+}
 static inline void kama_assert_fail(const char* cond, kama_string msg, const char* file, int line) {
 #if defined(KAMA_TARGET_EMBEDDED)
     (void)cond; (void)msg; (void)file; (void)line;
@@ -2959,12 +2992,22 @@ static inline void kama_assert_fail(const char* cond, kama_string msg, const cha
     for (;;) {}
 #else
     char buf[1024]; size_t p = 0; const size_t cap = sizeof buf - 1;
-    kama_fail_puts(buf, &p, cap, "assertion failed");
-    if (cond && *cond) { kama_fail_puts(buf, &p, cap, ": "); kama_fail_puts(buf, &p, cap, cond); }
-    if (msg.kama_len) {
-        kama_fail_puts(buf, &p, cap, " \xE2\x80\x94 ");   // em dash (U+2014), UTF-8
-        for (size_t i = 0; i < msg.kama_len && p < cap; ++i) buf[p++] = ((const char*)msg.kama_data)[i];
-    }
+    kama__assert_text(buf, &p, cap, cond, msg);
+    kama__fail(buf, sizeof buf, 0, p, file, (int32_t)line);
+#endif
+}
+// ...and one whose message was built for it, dropped once copied (`kama_panic_own`).
+static inline void kama_assert_own(const char* cond, kama_string msg, const char* file, int line) {
+#if defined(KAMA_TARGET_EMBEDDED)
+    (void)cond; (void)file; (void)line;
+    kama_string__kama_dtor(&msg);
+    kama_try_recover();
+    kama_panic_handler();
+    for (;;) {}
+#else
+    char buf[1024]; size_t p = 0; const size_t cap = sizeof buf - 1;
+    kama__assert_text(buf, &p, cap, cond, msg);
+    kama_string__kama_dtor(&msg);
     kama__fail(buf, sizeof buf, 0, p, file, (int32_t)line);
 #endif
 }

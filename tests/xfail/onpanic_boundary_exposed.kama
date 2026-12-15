@@ -1,0 +1,9 @@
+// KR-502 step 2, S1: C can call an `expose fn`, so a boundary is not one; the refusal is at the function.
+import { std::concurrent::Isolate, std::concurrent::Panicked };
+@onPanic
+expose fn void worker(int32 z) { int32 x = 10 / z; }     // ERROR: a boundary C can call
+fn uint8 main() {
+    Isolate h = spawn worker(z: 0);
+    Result<Unit, Panicked> r = give h.joinResult();
+    return 0;
+}

@@ -600,6 +600,50 @@ Java 19 `Future.state()`. A supervisor that polls its workers, or a frame loop t
 Owed at the brief: what `tryJoin()` answers for an isolate that ended in a panic (D5's `joinResult()` answer, or the
 panic raised again as `join()` does), and whether a scoped isolate, which has no handle, needs one.
 
+<a id="s1-boundary-jobs"></a>
+
+#### A job under an isolate's boundary (KR-563)
+
+**Filed 2026-12-14, while building KR-502 step 2's gate. Verdict: scheduled, after KR-502 step 2; a brief before code.**
+A boundary waits for an isolate (S2): a `scope`'s children, a `parallel_spawn`'s and a held `Isolate` are entries of its
+frame, which a landing joins before it leaves the frame. A job is not one yet: a `parallel_for` or a `spawn job` under a
+boundary is refused as it is in a region (`xfail/onpanic_boundary_parallel_for`), so a server's isolate cannot split a
+request's work across the pool. Two halves are missing:
+- *The landing's.* A hand-out a panic abandons leaves chunks in the pool's deques that point into the frame. An entry
+  would have to withdraw the chunks no thread has taken and wait for the rest, and the hand-out's own state
+  (`JobPool.handOut`, `std::concurrent::jobs`) would be left by a longjmp, which it is not written for.
+- *The chunk's.* A chunk that panics on a pool thread ends the process, as any panic with no region does. Admitted as it
+  stands, one loop's panic would end the isolate when the caller's thread ran the chunk and the process when a worker did.
+
+Owed at the brief: where a chunk's panic goes (to the hand-out's caller once every chunk is done, as a `scope`'s brace
+raises an isolate child's, S5, or elsewhere), whether the chunks no thread has taken are dropped, and what other pools do
+(Rayon, Go's `errgroup`, .NET's `Parallel.For`), read and cited.
+
+<a id="s1-static-lend-race"></a>
+
+#### A `scope` child lent a module `static`, written by a call (KR-564)
+
+**Filed 2026-12-14, found by KR-502 step 2's adversarial review. Older than KR-502: it reproduces with no region.**
+
+```kama
+static int32 g = 0;
+fn void reader(const ref int32 c) { int32 s = 0; for (int32 i = 0; i < 100000; i = i + 1) { s = c; } }
+fn void bump() { g = g + 1; }
+fn uint8 main() {
+    scope {
+        spawn reader(c: ref g);
+        for (int32 i = 0; i < 100000; i = i + 1) { bump(); }   // ThreadSanitizer: a data race on `g`
+    }
+    return 0;
+}
+```
+
+The lend freezes `g` in the body that makes it: `g = g + 1;` written in the `scope` is refused while the child holds it.
+`bump()` writes it one call down, and that write is known only to the call graph (`_staticWrites`, read after every
+body is written), which the lend never consults. The fix judges the lend there too: a call in the lending `scope`, after
+the spawn, whose reach writes a `static` a child holds (by `ref`, or `const ref` against a write) is refused at the call,
+naming the path, as D11's walk names a region's.
+
 <a id="s1-instant-awake"></a>
 
 #### What `Instant` counts across a sleep (KR-373)
@@ -1338,7 +1382,7 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
 
 **Step 2's brief: the isolate boundary** (probed 2026-12-14 on `0.9.1187`, `.scratch/kr502-step2/`). *S1–S5 ruled
 2026-12-14 (user: as recommended). Item 1 of the build order shipped in `0.9.1188`; its record is SPEC *Isolates — An
-isolate that panics*, and what building it settled is under item 1.*
+isolate that panics*, and what building it settled is under item 1. Item 2 shipped in `0.9.1189`, settled under item 2.*
 
 *The problem.* An `@onPanic` entry is today a region that happens to be spawned. It recovers, the destructors run, and the
 spawner cannot tell:
@@ -1426,7 +1470,66 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      another module's, `spawn(stack:)`), D6 and D10 inside the boundary, scopes left by `return` and `break` and nested,
      six children panicking at once (one raise, TSan clean), a handle relayed to a third isolate, every panic kind's
      message and place, wasm under node, and `@trackCaller` on an `extern fn` (a `fnptr` bind and arguments refused).
-2. The boundary's gate: S1's refusal, S2's statics and scopes under a spawned entry.
+2. The boundary's gate: S1's refusal, S2's statics and scopes under a spawned entry. **Shipped `0.9.1189`.** Settled
+   building it:
+   - *S1's uses.* A call is read off the call graph, at the caller's line in the file the call is written in. A call to
+     itself is read there too, though the graph keeps no self-edge. A `fnptr` bind and a fiber's or a job's start are
+     taken where emission sees them, since their trampolines are the graph's callers. A body C can call is refused at
+     the function, and `main` as the program's entry. Each message names the spawn (`xfail/onpanic_boundary_*`).
+   - *S2's waits are joins the frame owns.* A `scope`'s children and a `parallel_spawn`'s are entries of the body's
+     frame (a `kama_frame_block` whose free is the join; the brace clears it as it joins them itself), and a held
+     `Isolate` was an owner already. A landing joins each before the longjmp. Mutated to skip the entries,
+     `onpanic_isolate_gate` exits 5: the child's value is not there when the join returns.
+   - *A child of a landing boundary that panicked too is joined and not raised again* (ruled while building, not in the
+     brief): the drop of its handle would otherwise raise inside a destructor and end the process (D10). The boundary
+     keeps its own panic, and the child's was written to stderr where it happened, as S5 says of a scope's others. Rust
+     does the same, read 2026-12-14 in [`scoped.rs`](https://doc.rust-lang.org/src/std/thread/scoped.rs.html): `scope`
+     waits for every thread, then `Err(e) => resume_unwind(e)` resumes its closure's panic, and reads
+     `a_thread_panicked` only in the `Ok` arm. A boundary landing is recognized by its record: `kama_isolate_end->seq` is
+     set before its frames drop.
+   - *S2's statics are the isolate's own:* a module `static` is `KAMA_ISOLATE_LOCAL`, one object per thread, but
+     `global::<T>()` is the program's one pool or board clock, which D11 counts as a static and every isolate shares. A
+     first draft skipped the whole static walk for a boundary and admitted a boundary half-writing the pool
+     (`xfail/onpanic_boundary_pool_write`); the walk now skips only the isolate's own.
+   - *S2's inputs.* The brief had a boundary's inputs "moved in and `Sendable`", which holds for a held `Isolate` but not
+     for a scope child, which may borrow its parent's places by `ref`. D11's input rule is a region's, and a scope child's
+     panic is raised again at its brace (S5), so the frame that lent the place is abandoned by its own boundary or by the
+     process; a boundary is not held to it. A function's input refusals are now said once the program is known, since a
+     spawn may come after the function is written.
+   - *A `parallel_spawn`'s outlined body inherited the region flag* of the body it sat in and wrote the region's disarm into
+     its own root: never reached before, since a region refused the join.
+   - *An adversarial review* (a fresh agent with the code and a compiler snapshot, 2026-12-14) broke it three ways from
+     safe code, each fixed with a fixture or an xfail before the commit:
+     - A boundary that calls itself: the inner call's region recovered into the outer one with the boundary's gate,
+       half-writing a place `main` then read. The call graph keeps no self-edge; S1 now reads a body's calls to itself
+       (`xfail/onpanic_boundary_recursive`).
+     - A function bound only by a field default (`Act j = scoper;`) never reached the bind funnel at all, so its
+       signature, `@noheap` and what a call through the slot may run went unjudged. The landing then skipped a `scope`
+       child in a frame that was never linked, and the child wrote a dead stack. Older than KR-502: it also built a
+       field default of another signature (`xfail/fnptr_field_default_signature`). The field default now binds through
+       `checkFnPtrBind` as every other position does.
+     - A boundary bound in a `static` table (`[worker, other]`): its binds were recorded only by the walk of
+       compile-time code, which runs after every graph walk, so a region wrote a static through the table unseen. Each
+       element is now judged where the static is written (`xfail/onpanic_boundary_static_table`).
+     - It found two behaviours wrong, also fixed: a spawn that fails (a refused stack; `pthread_create`'s EAGAIN under
+       load) panics, which a boundary now recovers, and the record it was handed (a moved `Sender`, a held handle's box)
+       was owned by nobody. The record is an entry of the frame until a thread takes it (`onpanic_spawn_failed`).
+       Rust's `Thread::new` does the same, read 2026-12-14 in
+       [`sys/thread/unix.rs`](https://doc.rust-lang.org/src/std/sys/thread/unix.rs.html) lines 108–115: "The thread
+       failed to start and as a result `data` was not consumed", then `drop(Box::from_raw(data))`. And
+       `H[SP++] = spawn(…)` left the count unsequenced against a spawn that panics; it is stored, then counted.
+     - Settled, not changed: a boundary handed its own handle ends the process, since the handle's drop waits for
+       itself inside a destructor (D10), with a boundary or without (`trap/onpanic_isolate_join_self`). Detaching it
+       instead would leave a thread no one waits for. And a landing joins a `scope`'s children before it drops anything
+       older, so a child waiting for what an older `Sender` would send waits forever, as it does after a `return` out of
+       the `scope`, and as a thread of Rust's `thread::scope` does. SPEC states both.
+     - Filed: KR-564, a `scope` child lent a `static` that a call in the parent writes (TSan, no region needed).
+   - *A recovered panic kept its message.* `panic(msg: "… ${n}")` built the message and handed it to the runtime, which
+     copied its bytes and never dropped it: harmless while a panic ended the process, a leak at every recovery since step
+     1 (the sanitizer leg's LeakSanitizer named it, on `onpanic_isolate_result`). A message built for the panic or a
+     failed assertion is now the runtime's to drop; a named one stays its owner's (`onpanic_message_owned`).
+   - Still refused, each with its fixture: a job (KR-563), and, in a program that runs fibers, any wait that parks
+     (item 3).
 3. Frames per fiber: the frame head, the region slot and the access list saved and restored at every switch, and a
    recovery that walks every fiber of the isolate (a fiber parked in a join on another fiber of the same isolate is
    ended, not waited on), so the fiber park rule retires under the boundary.

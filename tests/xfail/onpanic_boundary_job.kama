@@ -1,0 +1,11 @@
+// KR-502 step 2, S1: a job's entry is called by a pool thread or by the scope's brace, as a region, so a boundary is not
+// one.
+import { std::concurrent::Isolate, std::concurrent::Panicked };
+@onPanic
+fn void worker(int32 z) { int32 x = 10 / z; }
+fn uint8 main() {
+    scope { spawn job worker(z: 1); }                        // ERROR: a boundary is not a job's entry
+    Isolate h = spawn worker(z: 0);
+    Result<Unit, Panicked> r = give h.joinResult();
+    return 0;
+}

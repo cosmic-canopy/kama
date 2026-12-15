@@ -2458,6 +2458,14 @@ bool CEmitter::ctEvalConstInit(SharedExpression init, SharedIdentifier type, con
     const bool isArrayConst = ctArrayInfo(type, elemProto, an, aelem);
     const std::string dest = ctDest(type);   // the declared type names a bare generic ctor's or variant's instance
     if (isSigType(dest) && !_ctQuiet && !_indexWalk) checkFnPtrValueBind(dest, init, line);   // a function of its shape
+    // ...and each element of a table of them, here, where the static is written: the walk of compile-time code that also
+    // judges it runs after every graph walk, so through 0.9.1188 what a call through `table[0]` may run went unseen by
+    // them all (`@noparks`, a region's reach, an isolate's boundary). A twin it reports is dropped (dropUnlocatedTwins).
+    if (isArrayConst && isSigType(aelem) && !_ctQuiet && !_indexWalk)
+        if (auto* al = dynamic_cast<ArrayLiteralNode*>(init.get())) {
+            if (al->elements) for (auto& el : *al->elements) if (el) checkFnPtrValueBind(aelem, el, el->line > 0 ? el->line : line);
+            if (al->fillValue) checkFnPtrValueBind(aelem, al->fillValue, al->fillValue->line > 0 ? al->fillValue->line : line);
+        }
     bool ok;
     if (isArrayConst && dynamic_cast<ArrayLiteralNode*>(init.get())) {
         v = CTValue{};

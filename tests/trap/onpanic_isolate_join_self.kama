@@ -1,0 +1,22 @@
+// KR-502: a boundary handed its own handle. The join panics (an isolate cannot wait for its own end), and the boundary
+// keeps that panic; but the handle is the isolate's own, and the landing's drop of it waits for itself again. That is a
+// panic in a destructor, which no boundary recovers, so the process ends, as it does with no boundary. A handle is
+// never its own isolate's to hold: detaching it there instead would leave a thread running that no one waits for.
+import { std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Receiver, std::concurrent::Sender };
+@onPanic
+fn void child(Receiver<Isolate> rx, Sender<int32> done) {
+    Optional<Isolate> h = rx.recv();
+    match (give h) {
+        case Some(value: me): { give me.join(); }
+        case None: { }
+    };
+}
+fn uint8 main() {
+    Channel<Isolate> ch = Channel.bounded(capacity: 1);
+    Channel<int32> end = Channel.bounded(capacity: 1);
+    Receiver<int32> ended = end.receiver();
+    Isolate h = spawn child(rx: ch.receiver(), done: end.sender());
+    _ = ch.sender().send(item: give h);
+    Optional<int32> never = ended.recv();
+    return 0;
+}
