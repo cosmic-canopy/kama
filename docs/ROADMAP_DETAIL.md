@@ -10121,19 +10121,95 @@ after `Target.createTarget` before they make input. Visible Firefox on the Mac h
 - **Who meets it.** Anyone running `kama run --target WASM` from VS Code's terminal on Ubuntu with a snap browser, and
   any harness under a profile the snap does not take signals from. A plain terminal is unconfined and is not affected,
   and neither is Ctrl-C, which the kernel sends.
-- **Measured.**
-  - `systemd-run --user --wait kill <pid>` ends it: what the user's service manager starts is unconfined.
-  - A page's `window.close()` did not end headless Firefox, with `dom.allow_scripts_to_close_windows` set in its profile
-    (one probe, a `data:` page closing itself after 1.5 s, watched for 30 s). A visible Firefox and Chromium are
-    unmeasured.
-- **For the brief: ending a browser without a signal.**
-  1. **Over the automation protocol.** WebDriver BiDi's `browser.close` on Firefox, the DevTools protocol's
-     `Browser.close` on Chromium. The runner speaks both already, but only to a program that can ask for input, since
-     attaching makes the page's `navigator.webdriver` true. Attaching on every run overturns that rule.
-  2. **The page closes itself** when the program ends. It did not end headless Firefox, and it cannot end a page that
-     hangs.
-  3. **A launcher that can signal it.** On Linux the user's service manager is unconfined (above), so a browser started
-     as a transient unit (`systemd-run --user`) is ended by stopping the unit. Linux with systemd only, unmeasured.
+
+#### Measured on `0.9.1175` (Linux box, Firefox 160 snap rev 9181, Chrome for Testing 156)
+
+Each run was started from VS Code's terminal (label `vscode`), the condition that fails, with the profile under
+`~/snap/firefox/common` as `kama run` keeps it since `0.9.1168`. The probe served a page that reported
+`navigator.webdriver` over HTTP, then ended the browser one way and listed the processes still naming the profile.
+
+- **Why the kernel refuses.** The snap's profile (`/var/lib/snapd/apparmor/profiles/snap.firefox.firefox`) takes a signal
+  only from its own snap (`signal peer=snap.firefox.*`), from any snap (`signal (receive) peer=snap.*`), and from an
+  unconfined process (`signal (receive) peer=unconfined`, "eg, systemd"). VS Code's processes read `vscode (unconfined)`:
+  the profile is in unconfined *mode*, but its name is `vscode`, and that is the peer the rule compares.
+- **A signal, as today:** EACCES, and Firefox still running 15 s later (the defect, reproduced).
+- **The service manager delivers it** (`systemd-run --user --quiet --wait --collect kill -TERM <pid>` after the refusal):
+  Firefox ended about 0.1 s later, headless 3 of 3 and visible 1 of 1, with no process left. The page read
+  `navigator.webdriver` false.
+- **Over the automation protocol.** Starting the browser with the agent on, and no session yet, already makes the page
+  read `navigator.webdriver` **true**: Firefox with `--remote-debugging-port=0`, and Chromium with
+  `--remote-debugging-pipe`. Both browsers read false without the flag. A BiDi session made at the end, then
+  `browser.close`, ended Firefox in 0.5 s with status 0 and no process left. CDP's `Browser.close` did the same for
+  Chromium in 0.3 s. Attaching only at the end therefore does not keep the page unautomated.
+- **A transient unit** (`systemd-run --user --pipe --wait --unit=…`, then `systemctl --user stop`): Firefox ended at once,
+  `webdriver` false, nothing left. SIGTERM to the `systemd-run` bridge ended the bridge alone, and the unit and the
+  browser kept running.
+- **The page closes itself** (`window.close()` with `dom.allow_scripts_to_close_windows`): an http page ended Firefox,
+  visible and headless, about 1 s after the call, with status 0. The earlier negative was one probe of a `data:` page.
+- **Prior art, read.** emrun ends its browser by signal too (`Popen.kill()`, then `os.kill(pid, 9)`, then `killall` by
+  name), so it has the same defect in a confined terminal. Playwright is always attached and closes over the protocol,
+  which suits a test tool, whose pages are automated anyway. Neither was run here.
+
+#### The problem
+
+The runner ends the browser by signal, and on Ubuntu a snap browser accepts a signal only from an unconfined peer or a
+snap. Any runner whose own label is something else gets EACCES: VS Code's terminal, its tasks and its debugger, and any
+harness started from them. The run then ends and leaves the browser running: a visible window stays open, a headless
+browser runs unseen, and in both its profile is deleted underneath it.
+
+#### The solution (recommended): the service manager delivers a refused signal
+
+- **The mechanism.** The runner sends every signal through one function. When the kernel answers EACCES or EPERM on
+  Linux, that function asks the user's service manager to deliver the same signal:
+  `systemd-run --user --quiet --wait --collect kill -<SIG> <pids>`. The manager is unconfined, the sender the snap's
+  rule names.
+- **Where it applies.** The three places the runner signals today all go through that function: the end, the SIGKILL
+  5 s later, and the stragglers' SIGKILL.
+- **Where no manager answers** (a container, a session without one), the run says what it says today, adding that
+  `systemd-run` could not deliver the signal.
+- **Pros.**
+  - A run that works today is unchanged: the same start, the same process group, Ctrl-C and `timeout` reach the
+    browser as before.
+  - The page is never automated.
+  - Visible and headless runs both work (measured).
+  - It costs one short-lived process, and only on a refusal.
+- **Cons.**
+  - Linux with a user service manager only. snapd requires systemd, so every system with a snap browser has one in a
+    login session; a container without one keeps today's message.
+  - It runs a system command. It is only ever `kill`, in the user's own manager, against the user's own processes.
+
+#### The alternatives
+
+- **Close over the automation protocol** (BiDi `browser.close`, CDP `Browser.close`).
+  - Pros: no signal and no external command; it works on every OS; it ends a browser whose page hangs.
+  - Cons: the agent has to be on from the start, and that alone makes every page read `navigator.webdriver` true. That
+    overturns KR-378's rule that only a program that asks for input is attached, for every run on every OS, to fix a
+    Linux-only refusal.
+  - Cons: until the runner attaches at the end, the port is open with no session, so another local process could take
+    the browser's one session. Firefox's agent also needs node 22.
+- **Start every Linux browser as a transient unit**, and stop the unit to end it.
+  - Pros: the stop always comes from the manager, so no refusal ever happens.
+  - Cons: it changes how every Linux run starts. A visible browser needs the session's display environment passed on
+    explicitly, since the manager's environment is not the shell's. The browser leaves the terminal's process group, so
+    Ctrl-C and `timeout` no longer reach it.
+  - Cons: a runner killed with SIGKILL leaves the unit running (the bridge's SIGTERM already does, measured). A container
+    without a manager still needs today's path, so there would be two ways to start a browser.
+- **The page closes itself** when the program ends.
+  - Pros: measured to work in Firefox, visible and headless.
+  - Cons: it cannot end a page that hangs, one that never loaded, or a run ended by Ctrl-C or a harness while the
+    program is still running, so it needs another way anyway. It would be a second way to do what the signal does.
+    Chromium's rule for a window that a script did not open is unmeasured.
+
+#### Decisions to rule
+
+1. **The shape:** the service manager delivers a refused signal, over the three alternatives.
+2. **One function for every signal the runner sends** (the end, the escalation, the stragglers), so that no place can
+   skip the fallback.
+3. **Where no manager answers,** the run ends as it does today and says that it could not deliver the signal either way.
+4. **The guard.** CI's runners are unconfined and cannot reproduce the refusal. `tools/check-wasm-run.sh`'s "nothing
+   left" case already fails when it is run from a confined shell, which is why this box's sessions run browsers
+   through `systemd-run`. That case holds the fix wherever the guard runs confined. Recommended: say so in the guard,
+   and run the matrix from VS Code's terminal on this box once the fix lands.
 
 <a id="s10-firefox-inflight-blur"></a>
 
