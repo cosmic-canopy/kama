@@ -10402,6 +10402,7 @@ with no trap line starts again from the push that carries this.
 on a green job):** no trap line on CI #596 (`593999e2`, pushed 2026-12-12 18:09Z) through #604 (`34d79d2a`), that is 7
 runs to their end and #600 and #601 cancelled by the next push. The week ends 2026-12-19: quiet to then is the proof
 this section asks for, and a capture before then names, in its `ps -W` and its kills, what ran at that second.
+Checked again 2026-12-14: no trap line on #605 through #613 (`ab82a732`), #606 cancelled by the next push.
 
 <a id="s10-device-input"></a>
 
