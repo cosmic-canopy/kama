@@ -1,0 +1,93 @@
+// `extractInto` against a second writer in its destination (KR-311, D8). One isolate swaps the directory `d` the
+// archive writes into for a link that points out of the destination, and back, over and over; another extracts an
+// archive of files under `d/` into a fresh destination, round after round. Whatever each extraction answers, nothing is
+// ever written outside the destination: a write that followed the link out would land in `outside`, which must stay
+// empty. That holds by timing on no system. Each step of the swap may fail and is tried again (Windows will not rename
+// a directory with a file in it open). The wasm leg skips it: a directory's descriptor there is its name, so the race
+// is not held, as SPEC says. Returns 42.
+import { std::archive::tar::TarWriter, std::archive::tar::TarReader, std::archive::tar::TarHeader, std::archive::tar::TarKind,
+         std::archive::tar::TarOwner, std::archive::tar::TarEndMarker, std::archive::tar::extractInto, std::archive::tar::TarExtractError,
+         std::archive::tar::TarRefusal, std::collections::DynamicArray, std::collections::ConstView, std::io::Writer, std::io::SliceReader,
+         std::io::IoError, std::time::Timestamp, std::fs::rename, std::fs::symlink, std::fs::remove, std::fs::createDirAll,
+         std::fs::removeDirAll, std::fs::readDir, std::fs::exists, std::concurrent::Isolate, std::concurrent::Atomic };
+
+type resource Sink implements Writer {
+    DynamicArray<uint8> got;
+    public ctor make() { this.got = DynamicArray.empty(); }
+    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+        for (isize k = 0; k < bytes.length(); k = k + 1) { this.got.add(item: bytes[k]); }
+        return Result::Ok(value: bytes.length());
+    }
+    public fn Result<Unit, IoError> flush() { return Result::Ok(value: Unit::Unit); }
+    public give fn DynamicArray<uint8> bytes() { return give this.got; }
+}
+
+fn void begin(ref TarWriter<Sink> w, TarHeader h) {
+    match (w.begin(header: h)) { case Ok(value: _): { } case Err(error: e): { panic(msg: "begin"); } };
+}
+
+// `d/`, then `d/f0` … `d/f4`, each holding `inside`.
+fn DynamicArray<uint8> archive() {
+    TarWriter<Sink> w = TarWriter.make(sink: Sink.make());
+    Timestamp t = Timestamp.fromUnixSecs(s: 315532800i64);
+    begin(w: ref w, h: TarHeader.make(path: "d/".bytes(), kind: TarKind::Directory, mode: 0o755, mtime: t, owner: TarOwner::None));
+    for (int32 k = 0; k < 5; k = k + 1) {
+        string path = "d/f${k}";
+        begin(w: ref w, h: TarHeader.make(path: path.bytes(), kind: TarKind::File(size: 6ui64), mode: 0o644, mtime: t, owner: TarOwner::None));
+        match (w.write(bytes: "inside".bytes())) { case Ok(value: n): { } case Err(error: e): { panic(msg: "write"); } };
+    }
+    return match (give w.finish()) {
+        case Ok(value: s): { Sink d = give s; := give d.bytes(); }
+        case Err(error: u): { panic(msg: "finish"); }
+    };
+}
+
+fn void flip(string dir, ref Atomic<int32> done) {
+    string d = dir + "/dest/d";
+    string held = dir + "/dest/held";
+    while (done.load() == 0) {
+        Result<Unit, IoError> away = rename(from: d, to: held);
+        Result<Unit, IoError> link = symlink(original: "../outside", link: d);
+        Result<Unit, IoError> gone = remove(path: d);
+        Result<Unit, IoError> back = rename(from: held, to: d);
+    }
+}
+
+// Extracts into a fresh `dest` until two thousand rounds have run or one has written outside; `reached` counts the
+// rounds that got past the destination's check. A round mostly ends early, at a swap (`UnderALink`, or `d` made again
+// while it was away), so the race is many short rounds.
+fn void extract(string dir, ref Atomic<int32> done, ref Atomic<int32> reached) {
+    DynamicArray<uint8> tar = archive();
+    string dest = dir + "/dest";
+    for (int32 round = 0; round < 2000 && empty(path: dir + "/outside"); round = round + 1) {
+        if (exists(path: dest)) { Result<Unit, IoError> gone = removeDirAll(path: dest); }
+        Result<Unit, IoError> made = createDirAll(path: dest);
+        TarReader<SliceReader> t = TarReader.make(source: SliceReader.fromBytes(bytes: copy tar), endMarker: TarEndMarker::Required);
+        bool past = match (extractInto(archive: ref t, dir: dest)) {
+            case Ok(value: _): true;
+            case Err(error: e): match (e) { case Refused(entry: n, rule: r): match (r) { case DestinationInUse: false; case _: true; }; case Failed(entry: n, error: x): true; };
+        };
+        if (past) { reached.fetchAdd(delta: 1); }
+    }
+    done.store(value: 1);
+}
+
+fn bool empty(const ref string path) {
+    return match (readDir(path: path)) { case Ok(value: names): names.length() == 0; case Err(error: e): false; };
+}
+
+fn uint8 main() {
+    string dir = "archive_tar_extract_race.tmp";
+    if (exists(path: dir)) { match (removeDirAll(path: dir)) { case Ok(value: u): { } case Err(error: e): { return 1; } }; }
+    match (createDirAll(path: dir + "/outside")) { case Ok(value: u): { } case Err(error: e): { return 2; } };
+    Atomic<int32> done = Atomic.make(value: 0);
+    Atomic<int32> reached = Atomic.make(value: 0);
+    scope {
+        spawn flip(dir: copy dir, done: ref done);
+        spawn extract(dir: copy dir, done: ref done, reached: ref reached);
+    }
+    if (!empty(path: dir + "/outside")) { return 6; }
+    if (reached.load() == 0) { return 7; }
+    match (removeDirAll(path: dir)) { case Ok(value: u): { } case Err(error: e): { return 8; } };
+    return 42;
+}

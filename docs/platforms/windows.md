@@ -408,6 +408,8 @@ Worth knowing before debugging, because each of these produced a confident wrong
   it takes effect at once, with no sign-out. It covers both ways kama makes a link, by path and beneath a handle: an
   unelevated process whose token does not hold `SeCreateSymbolicLinkPrivilege` made both (measured, 26H2). An
   elevated process holds the privilege disabled, and kama enables it on a thread's copy of the token for the call.
+  `Root.symlink`'s side of that (a retry after `ERROR_PRIVILEGE_NOT_HELD`) has not been run yet: it wants an elevated
+  process on a box with Developer Mode off.
 - **`system()` is cmd.exe, and cmd's `echo` does not strip quotes** the way `/bin/sh` does. That matters
   to any guard using `--cc "echo <compiler>"` to read a command line back: kama quotes every input path,
   so the identical, correct command reads `…app.c ` on POSIX and `…app.c" ` here. Match on a
