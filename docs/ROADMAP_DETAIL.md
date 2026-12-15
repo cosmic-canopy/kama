@@ -1747,6 +1747,37 @@ How it works:
 SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap files.
 
 
+<a id="s2-const-field-shallow"></a>
+
+### A `const` field is write-once, where SPEC says `const` is deep (KR-541)
+
+**Found 2026-12-14 on `0.9.1175`,** asking whether a `const` field could keep a handle read through a `const` place
+(KR-532).
+
+- **What SPEC says.** *Immutability — `const`* opens: "`const` is runtime immutability, and it is deep: neither the
+  binding nor anything reached through it may be mutated. It appears in exactly seven positions", and the second is
+  "`const T f;` in a type body: a field, write-once, assignable only in a constructor".
+- **What happens.** With `const int32 n; const Text own; const Shared<Text> shared; const Owned<Text> owned;` in a
+  `type resource Holder`, and a method `touch()` that is not `const`:
+
+  | in `touch()` | answer |
+  |---|---|
+  | `this.n = 2;` | refused: *"cannot assign to a `const` field outside the constructor"* |
+  | reassigning `this.shared` | refused, the same |
+  | `this.own.clear();` (a method that is not `const`) | accepted |
+  | `this.shared.clear();` | accepted |
+  | `this.owned.clear();` | accepted |
+  | `Shared<Text> o = copy this.shared; o.clear();` | accepted |
+
+  The same three on a `const` local are refused: *"cannot call non-const method `clear` on a const receiver"*, *"…
+  through `deref()` — a read-only place"*, and the copy rule's message.
+- **Why it matters now.** A deep `const` field would be a read-only handle that is kept, in the one position a field
+  covers, and the copy rule would take it as a destination beside the `const` local and parameter. Today that copy is
+  refused (*"cannot copy `text` into `this.text`"*), while the field it is refused for is itself writable through.
+- **To decide.** Either the field form is deep, as the section's first sentence says of all seven, and these four are
+  refused with an xfail each; or SPEC says the field form is write-once only. How many programs in the corpus call a
+  method that is not `const` through a `const` field is unmeasured, and is the first thing to count.
+
 <a id="s2-const-handle-kept"></a>
 
 ### A read-only handle that can be kept (KR-532)
@@ -1876,6 +1907,34 @@ guarantee the rule exists for.
 - **Shallow `const` through a handle, as C++ has.**
   - Cons: overturns the ruling that made `const` deep (`0.9.1156`), and a `const` place would again hand out writable
     handles. Not recommended.
+
+#### Raised before the ruling (2026-12-14): why `const` is not in types, and a fourth shape
+
+- **The record.** No decision against a `const` type is written down. `const` began on bindings (a local, a field, a
+  parameter, `const fn`), and each time a read-only *type* was needed a twin was added: `UnsafeConstPtr<T>`,
+  `ConstView<T>`, and `const ref T` as a parameter's form. The recommendation above continues that, and its case
+  against `Shared<const T>` is cost and consistency, not a refusal on the merits.
+- **What a binding cannot reach.** A `const` binding has no spelling for an element of a collection, a return type or
+  a type argument, which is where both waiting programs keep their handle. A field does take `const`, but that form is
+  write-once only today (KR-541).
+- **Who has it** (C++ and Rust compiled above; the rest from each language's reference, not run here):
+  - A qualifier on what a pointer points at: C and C++ (`const T*`, `shared_ptr<const T>`), Zig (`*const T`,
+    `[]const T`), D (`const(T)`, transitive).
+  - In the reference type, not on a smart pointer: Rust (`&T` and `&mut T`; `Rc<T>` is always read-only).
+  - Not at all, with read-only twins or interfaces instead: Kotlin (`List` beside `MutableList`), C#
+    (`IReadOnlyList<T>`), Java, Swift, Go.
+- **A fourth shape, not weighed above: `const` on a pointee only.** `Shared<const T>`, `Weak<const T>`,
+  `View<const T>` and `UnsafePtr<const T>`, for a type whose parameter is what it points at, and for a user's handle
+  type that declares the same. `DynamicArray<const T>` stays a non-thing, as in C++ in practice and as Zig's rule is.
+  - Pros: one mechanism for every handle, a user's own included, where twins need a second type written for each.
+    Generic code takes both (`fn f<T>(Shared<T> h)` binds `T` to `const X`). It is the spelling C++, D and Zig
+    programmers bring.
+  - Cons: a qualified type argument is new to the type system (identity, mangling, inference: when `T` binds to
+    `const X` and when the `const` is dropped). `ConstView` and `UnsafeConstPtr` would move to it or stand as a second
+    way. A `const Shared<T>` binding and a `Shared<const T>` type then both exist and differ only in whether the handle
+    can be kept or reassigned.
+  - It needs its own measurements before it can be recommended or ruled out: what `T = const X` means in a generic
+    body under deep `const`, and what the twins' migration touches.
 
 #### How it relates to what kama has
 

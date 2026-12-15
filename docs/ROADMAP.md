@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-541**
+**Next id: KR-542**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -52,6 +52,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-526 | *Claimed: Mac, 2026-12-13.* **A graph read that fails part-way through a node runs the node's destructor over fields it never read** — the graph's boundary drops each box whole (`~T`), so a required `@field D p` the read never reached is dropped as a zero `D`: a user destructor runs over a value nobody built (`0.9.1149`, no panic). A panic recovered inside a node's read, from any field or a `@field(default)` value, does the same | M | [§2](ROADMAP_DETAIL.md#s2-graph-half-node) |
 | KR-528 | *Claimed: Mac, 2026-12-13; ruled the same day: pack none, `std::asset` answers `Unsupported`.* **A build whose `ENVIRONMENT` is `worklet` alone packs the program's files, which a worklet cannot fetch, and its release build never starts** — a program with `assets`, or a dependency with `preloadFiles`, built for a target whose `emSettings` say `"ENVIRONMENT": "worklet"`, gets `<name>.data` and emscripten's loader; in an AudioWorklet the fetch fails, release waits forever with one run dependency, and debug starts with none of the files (`0.9.1150`, emsdk 7.0.4) | M | [§10](ROADMAP_DETAIL.md#s10-worklet-files) |
 | KR-539 | *Claimed: Linux box, 2026-12-14: it reproduces here.* **`kama run` cannot end a browser the system will not let it signal, and leaves it running** — on Ubuntu a snap browser (Firefox 160, the default) takes a signal only from an unconfined process, and VS Code's terminal runs under an AppArmor profile of its own (`vscode`), so the runner's `kill` answers EACCES. The run ends with the program's status and says the browser is still running (`0.9.1168`), its profile removed under it, a visible run's window left open. **Briefed 2026-12-14, awaiting a ruling:** recommended, the user's service manager delivers a signal the kernel refused (measured: about 0.1 s, nothing left, the page not automated); enabling either browser's automation agent alone makes the page read `navigator.webdriver` true | S? | [§10](ROADMAP_DETAIL.md#s10-browser-unsignalled) |
+| KR-541 | **A `const` field is write-once and nothing more, where SPEC says `const` is deep** — in a method that is not `const`, a mutating call on a `const Text own;` field, a mutating call through a `const Shared<Text>` or `const Owned<Text>` field, and a copy of that `Shared` into a writable local are all accepted; a `const` local refuses each (measured `0.9.1175`). Only reassigning the field is refused. Decide: the field is deep as SPEC's *Immutability* says, or SPEC says write-once | S? | [§2](ROADMAP_DETAIL.md#s2-const-field-shallow) |
 
 ## NOW — the next features, in build order
 
