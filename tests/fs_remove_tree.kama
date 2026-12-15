@@ -1,0 +1,68 @@
+// `std::fs::removeDirAll` removes a tree and never what a link points at. A link inside the tree is unlinked; a path
+// that IS a link removes the link and leaves the directory it names, as Rust's `remove_dir_all` and Go's `RemoveAll`
+// do. (It once listed its path by name, which follows a link there: `removeDirAll(path: "link")` emptied the
+// directory the link pointed at and then failed to remove the link.) Windows wants Developer Mode or a privilege for
+// a symbolic link, and where neither is held the link half is skipped (`PermissionDenied`, as in fs_links);
+// tools/check-fs-root-junction.sh asks the same of a junction. Returns 42.
+import { std::fs::removeDirAll, std::fs::createDirAll, std::fs::writeText, std::fs::readText, std::fs::symlink, std::fs::symlinkStat,
+         std::fs::exists, std::fs::canonicalPath, std::io::IoError };
+
+// 0 `Ok`; -2 `NotFound`, -4 `PermissionDenied`, -9 any other.
+fn int32 code(Result<Unit, IoError> r) {
+    return match (r) {
+        case Ok(value: u): 0;
+        case Err(error: e): match (e.kind()) { case NotFound: -2; case PermissionDenied: -4; case _: -9; };
+    };
+}
+fn bool put(const ref string path) { return match (writeText(path: path, text: "keep")) { case Ok(value: n): true; case Err(error: e): false; }; }
+fn bool kept(const ref string path) { return match (readText(path: path)) { case Ok(value: t): t == "keep"; case Err(error: e): false; }; }
+fn bool there(const ref string path) { return match (symlinkStat(path: path)) { case Ok(value: m): true; case Err(error: e): false; }; }
+
+fn int32 trees(const ref string dir) {
+    // A tree, by a relative path, by one with a separator at its end, and by an absolute one.
+    if (code(r: createDirAll(path: dir + "/t1/a/b")) != 0 || !put(path: dir + "/t1/a/b/f.txt") || !put(path: dir + "/t1/g.txt")) { return 1; }
+    if (code(r: removeDirAll(path: dir + "/t1")) != 0 || there(path: dir + "/t1")) { return 2; }
+    if (code(r: createDirAll(path: dir + "/t2/a")) != 0 || !put(path: dir + "/t2/a/f.txt")) { return 3; }
+    if (code(r: removeDirAll(path: dir + "/t2/")) != 0 || there(path: dir + "/t2")) { return 4; }
+    string here = match (canonicalPath(path: dir)) { case Ok(value: p): give p; case Err(error: e): { return 5; } };
+    if (code(r: createDirAll(path: dir + "/t3/a")) != 0 || !put(path: dir + "/t3/a/f.txt")) { return 6; }
+    if (code(r: removeDirAll(path: here + "/t3")) != 0 || there(path: dir + "/t3")) { return 7; }
+    // What is not there, and what is not a directory.
+    if (code(r: removeDirAll(path: dir + "/nope")) != -2 || code(r: removeDirAll(path: dir + "/nope/deeper")) != -2) { return 8; }
+    if (!put(path: dir + "/file.txt") || code(r: removeDirAll(path: dir + "/file.txt")) == 0 || !kept(path: dir + "/file.txt")) { return 9; }
+    return 0;
+}
+
+fn int32 links(const ref string dir) {
+    if (code(r: createDirAll(path: dir + "/target/sub")) != 0 || !put(path: dir + "/target/keep.txt") || !put(path: dir + "/target/sub/keep.txt")) { return 20; }
+    int32 made = code(r: symlink(original: "target", link: dir + "/link"));
+    if (made == -4) { return 0; }                 // Windows, without the privilege
+    if (made != 0) { return 21; }
+    // The path is a link: the link goes, and the directory it names is as it was.
+    if (code(r: removeDirAll(path: dir + "/link")) != 0) { return 22; }
+    if (there(path: dir + "/link")) { return 23; }
+    if (!kept(path: dir + "/target/keep.txt") || !kept(path: dir + "/target/sub/keep.txt")) { return 24; }
+    // A link inside the tree, to a directory and to a file: unlinked, never entered.
+    if (code(r: createDirAll(path: dir + "/t4/a")) != 0 || !put(path: dir + "/t4/a/f.txt")) { return 25; }
+    if (code(r: symlink(original: "../../target", link: dir + "/t4/a/out")) != 0) { return 26; }
+    if (code(r: symlink(original: "../target/keep.txt", link: dir + "/t4/file_out")) != 0) { return 27; }
+    if (code(r: symlink(original: "nowhere", link: dir + "/t4/dangling")) != 0) { return 28; }
+    if (code(r: removeDirAll(path: dir + "/t4")) != 0 || there(path: dir + "/t4")) { return 29; }
+    if (!kept(path: dir + "/target/keep.txt") || !kept(path: dir + "/target/sub/keep.txt")) { return 30; }
+    // A link on the way to the tree is followed, as in any path: the tree it leads to is the one removed.
+    if (code(r: symlink(original: "target", link: dir + "/way")) != 0) { return 31; }
+    if (code(r: removeDirAll(path: dir + "/way/sub")) != 0 || there(path: dir + "/target/sub") || !kept(path: dir + "/target/keep.txt")) { return 32; }
+    return 0;
+}
+
+fn uint8 main() {
+    string dir = "fs_remove_tree.tmp";
+    if (exists(path: dir) && code(r: removeDirAll(path: dir)) != 0) { return 100; }
+    if (code(r: createDirAll(path: dir)) != 0) { return 101; }
+    int32 a = trees(dir: dir);
+    if (a != 0) { return cast<uint8>(a); }
+    int32 b = links(dir: dir);
+    if (b != 0) { return cast<uint8>(b); }
+    if (code(r: removeDirAll(path: dir)) != 0 || there(path: dir)) { return 102; }
+    return 42;
+}

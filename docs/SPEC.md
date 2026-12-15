@@ -2968,9 +2968,10 @@ Rust, Python, Node, Zig, Java and .NET. Until `0.9.446` a file was a hardcoded `
 stripped the group-write bit the user's own umask granted. On Windows a plain create inherits its directory's
 access list, as in every language; the wasm target's virtual filesystem applies the umask as POSIX does.
 
-`removeDirAll` does **not** follow a symlink — a link inside the tree is unlinked, never descended into
-(the CVE-2022-21658 shape) — and says in its doc comment what it still cannot promise (atomicity against
-a racing writer, which needs `openat`). `exists` returns a `bool`, and is a snapshot: to *use* a file, open
+`removeDirAll` does **not** follow a symlink: a link inside the tree is unlinked, never descended into
+(the CVE-2022-21658 shape), and a path that is itself a link removes the link and leaves what it names. It removes
+the tree through a `Root` of the path's parent (*A directory as a root*, below), so a directory swapped for a link
+while it runs is not entered either. `exists` returns a `bool`, and is a snapshot: to *use* a file, open <!-- test: fs_remove_tree -->
 it and handle the error.
 
 **A directory as a root (`Root`).** A name that comes from outside the program, such as an archive entry, a request
@@ -2999,8 +3000,8 @@ written, and the target is judged when a path meets the link; `hardLink` of a li
 `root.removeDirAll` opens each directory itself beneath the one that lists it and removes its entries through that open
 directory, so a link inside the tree is unlinked and never entered, a directory swapped for a link while it runs is not
 descended, and a path that names a link removes the link. It holds one directory open for each level of the tree.
-`std::fs::removeDirAll` checks each path and then uses it. `root.exists` answers `false` for a path that leaves the
-root. On Windows `root.symlink` answers `Unsupported` for now: Windows makes a link by path, and the call that makes
+`std::fs::removeDirAll` is this call, on a root of its path's parent. `root.exists` answers `false` for a path that
+leaves the root. On Windows `root.symlink` answers `Unsupported` for now: Windows makes a link by path, and the call that makes
 one beneath an open directory is not built yet. <!-- test: fs_root_write -->
 
 Each system keeps the rule with what its kernel offers. Linux asks for it in one call, `openat2`, where the kernel has
@@ -3627,7 +3628,7 @@ gzip trailer to the caller, whose own `finish` then insists on it.
 a body is `InvalidInput` with nothing taken, and too short is `InvalidInput` from the next `begin` or `finish`. Over `GzipWriter` at `Frozen`, an archive of regular <!-- test: archive_tar_frozen -->
 files with `kama publish`'s fields is publish's bytes.
 
-`extractInto(archive: ref t, dir: "out")` writes an archive under one directory and never outside it, and never traverses a link. The destination must be new or empty. That is a promise about the archive: a second writer in that directory while it runs has the window `removeDirAll` states, which needs `openat`. <!-- test: archive_tar_extract -->
+`extractInto(archive: ref t, dir: "out")` writes an archive under one directory and never outside it, and never traverses a link. The destination must be new or empty. That is a promise about the archive: a second writer in that directory while it runs has a window, since each parent is asked about and then opened by path. <!-- test: archive_tar_extract -->
 Each entry's parents are asked of the operating system one at a time, so a parent that is a link is refused however it is spelled, and files are opened `CreateNew`, <!-- test: archive_tar_extract -->
 so nothing is written through a final link, and the same name twice is refused, where GNU tar, bsdtar and Python leave the last. It refuses, as a `TarExtractError` <!-- test: archive_tar_extract -->
 naming the entry and the `TarRefusal`: an absolute path, a `..` component, a NUL, a name that is not UTF-8, a device, a FIFO or a type it does not know, a link whose target is

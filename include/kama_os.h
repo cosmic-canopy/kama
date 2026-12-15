@@ -1064,17 +1064,6 @@ KAMA_NOINLINE static int32_t kama_rmdir(const char* path) {
     kama__wpathbuf b; wchar_t* w = kama__wpath(path, &b); if (!w) return -1;
     return (int32_t)_wrmdir(w);
 }
-KAMA_NOINLINE static DWORD kama__attrs(const char* path) {
-    kama__wpathbuf b; wchar_t* w = kama__wpath(path, &b); if (!w) return INVALID_FILE_ATTRIBUTES;
-    return GetFileAttributesW(w);
-}
-// Is this path a symlink (a reparse point here), WITHOUT following it? The distinction only matters to a
-// recursive delete, which must not walk through a link and empty a directory somewhere else.
-static inline int32_t kama_is_symlink(const char* path) {
-    DWORD a = kama__attrs(path);
-    if (a == INVALID_FILE_ATTRIBUTES) return 0;
-    return (a & FILE_ATTRIBUTE_REPARSE_POINT) ? 1 : 0;
-}
 // `rename` replaces its target, as POSIX's does, even while some handle holds the target open (KR-224).
 // MoveFileExW refuses that with ERROR_ACCESS_DENIED even when every handle shares delete (measured on CI by
 // tests/fs_open_rename_remove), so on that error the rename is retried with POSIX semantics, `FileRenameInfoEx`
@@ -3106,13 +3095,6 @@ static inline int32_t kama_set_permissions(const char* path, uint32_t mode)
     return 0;
 }
 
-// Is this path a symlink, WITHOUT following it? `lstat`, not `stat`, and the distinction is the whole
-// point: a recursive delete that follows a link empties a directory somewhere else entirely. That is
-// CVE-2022-21658 in Rust's `remove_dir_all` and the same bug in Go, Python and npm before it.
-static inline int32_t kama_is_symlink(const char* path) {
-    struct stat st; if (lstat(path, &st) != 0) return 0;
-    return S_ISLNK(st.st_mode) ? 1 : 0;
-}
 static inline int32_t kama_rename(const char* from, const char* to) { return (int32_t)rename(from, to); }
 static inline int32_t kama_symlink(const char* original, const char* at) { return (int32_t)symlink(original, at); }
 static inline int32_t kama_hard_link(const char* original, const char* at) { return (int32_t)link(original, at); }

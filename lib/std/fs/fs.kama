@@ -10,7 +10,7 @@ import {
     std::collections::FixedArray,
     std::collections::View, std::collections::ConstView,
     std::time::Timestamp,
-    std::path::parent,
+    std::path::parent, std::path::fileName,
     std::path::join,
     std::ptr::nonNull,
     std::encoding::utf8::decode, std::encoding::utf8::Utf8Error,
@@ -67,7 +67,6 @@ extern fn int32  kama_unlink(UnsafeConstPtr<cchar> path);
 extern fn isize  kama_desc_dup(isize h, int32 kind);
 extern fn int32  kama_mkdir(UnsafeConstPtr<cchar> path);
 extern fn int32  kama_rmdir(UnsafeConstPtr<cchar> path);
-extern fn int32  kama_is_symlink(UnsafeConstPtr<cchar> path);
 extern fn int32  kama_rename(UnsafeConstPtr<cchar> from, UnsafeConstPtr<cchar> to);
 extern fn int32  kama_symlink(UnsafeConstPtr<cchar> original, UnsafeConstPtr<cchar> at);
 extern fn int32  kama_hard_link(UnsafeConstPtr<cchar> original, UnsafeConstPtr<cchar> at);
@@ -1150,46 +1149,32 @@ unsafe fn Result<Unit, IoError> removeDir(const ref string path) {
 // Remove a directory and everything under it — `rm -rf`, and the one function in this module that can
 // destroy data it was not pointed at, so it is worth saying exactly what it will and will not do.
 //
-// ⚠️ It does NOT follow a symlink. An entry that is a link is UNLINKED, never descended into. Without
-// that check a link inside the tree pointing anywhere at all — `/`, a home directory — gets emptied
-// instead: that is CVE-2022-21658 in Rust's `remove_dir_all`, and the same bug in Go, Python and npm.
-// The check is `lstat`-based, so it is honest about the type without resolving it.
+// ⚠️ It does NOT follow a symlink. A link inside the tree is UNLINKED, never descended into, and a `path` that
+// is itself a link removes the link and leaves the directory it names. Following one empties a directory
+// somewhere else entirely: that is CVE-2022-21658 in Rust's `remove_dir_all`, and the same bug in Go, Python
+// and npm before it.
 //
-// ⚠️ What it still cannot promise is atomicity against a racing attacker: between the type check and the
-// recursion, a directory could be swapped for a link. Closing that needs `openat`/`unlinkat` against a
-// directory HANDLE rather than a path, which this seam does not carry. Safe for your own temp trees;
-// do not aim it at a directory another user can write to.
+// And there is no moment at which a link can be put in the way. The tree is removed through a `Root` of the
+// directory `path` is in (`Root.removeDirAll`): each directory is opened itself beneath the one that lists it,
+// and emptied through that open directory, so one swapped for a link while this runs is not entered. The path
+// TO the tree is an ordinary path, followed like any other.
 @parks
 unsafe fn Result<Unit, IoError> removeDirAll(const ref string path) {
-    match (readDir(path: path)) {
-        case Err(error: e): { return Result::Err(error: e); }
-        case Ok(value: names): {
-            isize i = 0;
-            while (i < names.length()) {
-                string child = join(path: path, with: names[i]);
-                i = i + 1;
-                if (kama_is_symlink(path: child.cstr()) != 0) {
-                    // A link: remove the LINK. Descending would delete whatever it points at.
-                    if (kama_unlink(path: child.cstr()) != 0) { return Result::Err(error: lastError()); }
-                    continue;
-                }
-                bool isDir = false;
-                match (stat(path: child)) {
-                    case Err(error: e2): { return Result::Err(error: e2); }
-                    case Ok(value: m): { isDir = m.isDir(); }
-                };
-                if (isDir) {
-                    match (removeDirAll(path: child)) {
-                        case Err(error: e3): { return Result::Err(error: e3); }
-                        case Ok(value: u): { }
-                    };
-                } else if (kama_unlink(path: child.cstr()) != 0) {
-                    return Result::Err(error: lastError());
-                }
-            }
+    // `.`, `..` and a file system's root have no name in a parent. Such a path is a directory, never a link:
+    // it is opened and removed as its own `.`, which empties it and then answers what removing `.` answers.
+    string dir = copy path;
+    string name = ".";
+    match (fileName(path: path)) {
+        case None: { }
+        case Some(value: leaf): {
+            name = give leaf;
+            dir = match (parent(path: path)) { case Some(value: up): give up; case None: "."; };
         }
     };
-    return removeDir(path: path);
+    return match (Root.open(path: dir)) {
+        case Ok(value: r):  r.removeDirAll(path: name);
+        case Err(error: e): Result::Err(error: e);
+    };
 }
 
 // ---- a temporary directory, removed with its tree (KR-266) -----------------------------------------------------------

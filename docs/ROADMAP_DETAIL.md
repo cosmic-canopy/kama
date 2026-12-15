@@ -924,7 +924,6 @@ the steps after it build on:
 - **`Root.removeDirAll` unlinks a link at its own path** (Rust's `remove_dir_all`, Go's `RemoveAll`). A directory is
   opened itself (`O_NOFOLLOW`; on Windows `FILE_OPEN_REPARSE_POINT` and a check, so one swapped for a link after the
   question is refused) and emptied through that descriptor, one held per level of the tree.
-  `std::fs::removeDirAll` lists its path by name, which follows a link there: KR-538, below.
 - **`createDirAll` does not make the parents of a path that leaves.** `exists` answers `false` for such a path, so
   the first probe asks `stat` and returns `OutsideRoot` itself.
 - **`hardLink` of a symbolic link names the link** (`linkat` with no `AT_SYMLINK_FOLLOW`, Go's choice), on every
@@ -944,16 +943,17 @@ the steps after it build on:
 - **Owed:** macOS and iOS, as for step 1. On Windows the link half of `fs_root_write` (a symbolic link on the way to
   an entry, the splice again) runs on CI's runner alone.
 
+**Step 3's first half shipped in `0.9.1165`:** `std::fs::removeDirAll(path:)` is `Root.removeDirAll` on a root of
+the path's parent, and `TempDir` removes through it. It closed a defect found while proving step 2: the old one
+listed its path by name, so aimed at a link it emptied the directory the link pointed at (on Linux then failing to
+remove the link; on Windows, aimed at a junction, answering `Ok`). `tests/fs_remove_tree` holds it, and the junction
+guard holds the Windows form. A path with no name in a parent (`.`, `..`, a root) is opened and removed as its own
+`.`. A Windows name the root refuses (a DOS device, a drive-relative `C:name`) now answers `OutsideRoot` from this
+call too.
+
 **Still to build, each a VERSION:**
-- **KR-538, a defect, first.** `std::fs::removeDirAll(path:)` of a path that is itself a link to a directory removes
-  every entry of the directory the link points at, then fails to remove the link. Measured on `0.9.1164`, Linux: a
-  link `link -> target`, `removeDirAll(path: "link")` answers `Err`, `target/keep.txt` is gone and the link is left.
-  It lists `path` by name (`readDir`), which follows a link at the end; the check for a link is made of each entry
-  and never of the path itself. `TempDir` removes through it. Rust's `remove_dir_all` asks `lstat` of the path first
-  and unlinks a link. The fix is D8's first half: the tree is removed through a `Root` of the path's parent, where a
-  link at the name is unlinked and nothing is listed through it.
 - `Root.symlink` on Windows, as above. Before `extractInto` moves, since an archive's link entries go through it.
-- Step 3, D8: `removeDirAll` and `TempDir` (with KR-538), then `extractInto`, moved onto a `Root`.
+- Step 3's second half, D8: `extractInto` moved onto a `Root` of its destination.
 
 <a id="s1-recovery-unwinds"></a>
 

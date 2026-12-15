@@ -20,7 +20,9 @@
 #     and nothing is made or removed past one. A junction AT the entry is the entry: `rename` moves it, `remove`
 #     and `removeDir` take it away and leave what it names, and `removeDirAll` unlinks one, inside its tree or
 #     named as the tree, and never enters it;
-#   - `setPermissions` clears the old read-only attribute through the file's own handle.
+#   - `setPermissions` clears the old read-only attribute through the file's own handle;
+#   - `std::fs::removeDirAll` of a path that is a junction removes the junction and leaves what it names (it once
+#     listed the path by name, emptied the directory the junction pointed at, and answered `Ok`).
 #
 # The junction a level down is the one that takes the walk: the kernel refuses the whole open at the first link
 # (`OBJ_DONT_REPARSE`), and only then is the name opened a component at a time to find which one it was.
@@ -41,7 +43,7 @@ w=$(cygpath -w "$tmp/tree")
 # The junctions go first, as junctions (`rmdir` removes the link, never what it names). All three point inside
 # `$tmp`, so even an `rm -rf` that followed one could reach nothing else.
 cleanup() {
-    cmd //c "rmdir $w\\root\\junc_out & rmdir $w\\root\\junc_in & rmdir $w\\root\\junc_moved & rmdir $w\\root\\d1\\junc_deep & rmdir $w\\root\\d1\\d2\\junc_tree" > /dev/null 2>&1 || true
+    cmd //c "rmdir $w\\root\\junc_out & rmdir $w\\root\\junc_in & rmdir $w\\root\\junc_moved & rmdir $w\\root\\d1\\junc_deep & rmdir $w\\root\\d1\\d2\\junc_tree & rmdir $w\\junc_free" > /dev/null 2>&1 || true
     cmd //c "attrib -R $w\\root\\a\\ro.txt" > /dev/null 2>&1 || true
     rm -rf "$tmp"
 }
@@ -57,10 +59,11 @@ cmd //c "mklink /J $w\\root\\junc_out $w" > /dev/null || fail "mklink /J could n
 cmd //c "mklink /J $w\\root\\junc_in $w\\root\\a" > /dev/null || fail "mklink /J could not make a junction in $w"
 cmd //c "mklink /J $w\\root\\d1\\junc_deep $w\\root\\a" > /dev/null || fail "mklink /J could not make a junction in $w"
 cmd //c "mklink /J $w\\root\\d1\\d2\\junc_tree $w\\root\\a" > /dev/null || fail "mklink /J could not make a junction in $w"
+cmd //c "mklink /J $w\\junc_free $w\\root\\a" > /dev/null || fail "mklink /J could not make a junction in $w"
 
 cat > "$tmp/app.kama" <<'KAMA'
 import { std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::Metadata, std::fs::Permissions, std::fs::stat, std::fs::exists,
-         std::io::IoError };
+         std::fs::symlinkStat, std::fs::removeDirAll, std::io::IoError };
 
 // -1 `OutsideRoot`, -2 `NotFound`, -3 `AlreadyExists`, -9 any other.
 fn int32 errCode(IoError e) {
@@ -176,6 +179,9 @@ fn uint8 main() {
     if (code(r: root.remove(path: "junc_moved")) != 0 || kindCode(m: root.symlinkStat(path: "junc_moved")) != -2) { return 73; }
     if (code(r: root.removeDirAll(path: "junc_out")) != 0 || kindCode(m: root.symlinkStat(path: "junc_out")) != -2) { return 74; }
     if (countIn(r: root, path: ".") != 1 || readLen(r: root, path: "a/file.txt") != 6) { return 75; }
+    // The same by a plain path: a tree's removal aimed at a junction takes the junction.
+    if (code(r: removeDirAll(path: "tree/junc_free")) != 0 || kindCode(m: symlinkStat(path: "tree/junc_free")) != -2) { return 76; }
+    if (countIn(r: root, path: "a") != 2 || readLen(r: root, path: "a/file.txt") != 6) { return 77; }
     return 0;
 }
 KAMA
@@ -189,4 +195,4 @@ rc=0
 [ "$(cat "$tmp/tree/outside.txt")" = outside ] || fail "the file outside the root changed"
 [ "$(ls "$tmp/tree")" = "$(printf 'outside.txt\nroot')" ] || fail "an entry call made or moved something outside the root: $(ls "$tmp/tree" | tr '\n' ' ')"
 
-echo "check-fs-root-junction: PASS (a junction is outside wherever it points, by the one open and by the walk; devices, streams and drive paths are outside; root.stat agrees with stat; the entry calls stop at a junction on the way and act on one at the name; a tree's removal unlinks a junction and leaves its target)"
+echo "check-fs-root-junction: PASS (a junction is outside wherever it points, by the one open and by the walk; devices, streams and drive paths are outside; root.stat agrees with stat; the entry calls stop at a junction on the way and act on one at the name; a tree's removal unlinks a junction and leaves its target, through a root and by a plain path)"
