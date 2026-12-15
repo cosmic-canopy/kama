@@ -1767,11 +1767,6 @@ the read-only half of that rule).**
     `weak_ptr`; a mutating call through it and the conversion back are both refused.
   - **Rust:** the plain `Rc<T>` is the read-only handle, and the writable one is spelled `Rc<RefCell<T>>`.
   - **D:** `const(T)`, which is transitive. Not run here.
-- **For the brief, three shapes to weigh:**
-  1. **A std pair,** `ConstShared<T>` and `ConstWeak<T>`, as `ConstView<T>` is to `View<T>`. A copy out of a `const`
-     place is one.
-  2. **`const T` as a type argument,** `Shared<const T>`, which is C++'s shape. It reaches every generic type.
-  3. **`const` on a return,** as it is on a local and a parameter. It returns a handle and cannot store one.
 - **The copy rule's count** (2026-12-14, the rule as a warning on `0.9.1152`, then refusing on `0.9.1156`). Over
   `lib/`, `prelude/`, `examples/`, `bench/` and `tests/`, the first pass named 40 source lines:
   - 32 were a value whose type hides what it holds. 31 were serializer results (`Result<Unit, Owned<Error>> r =
@@ -1783,7 +1778,145 @@ the read-only half of that rule).**
   - 1 was a place `return`, which the prototype judged by mistake.
 
   So no program in the corpus keeps a handle read through a `const` place, and none is given back by this row. Its
-  need is the three shapes above, and "no consumer yet" is not a verdict.
+  need is the three shapes the brief weighs, and "no consumer yet" is not a verdict.
+
+#### Two programs waiting on it (2026-12-14)
+
+Each was a `const` declaration that the copy rule refused once it landed, and each was made writable as a stopgap.
+Both are reproduced in miniature on `0.9.1175` and refused with the copy rule's message.
+
+- **A request that keeps what it reads.** A shader module's `const fn compilationInfo()` returns a request holding
+  `copy this.text`, a `Shared<ShaderText>`. The request only calls `ShaderText`'s `const fn`s, as it polls. Refused:
+  *"cannot copy `this.text` into the argument `text` — it is read through a `const` place"*. The stopgap made
+  `compilationInfo()` a plain `fn`.
+- **A list kept for later.** A renderer's `compileViews(const ref DynamicArray<Shared<View>> views)` copies each handle
+  into a deferred request when the GPU is not ready yet, and compiles from them later, only reading. Refused at
+  `held.add(item: copy views[i])`. The stopgap takes the views by `ref`.
+
+Both keep the handle in a field or a collection, so `const` on a return (the third shape the row named) answers
+neither. The same package has two more of the shape ahead of it: a `const fn` that returns a child handle
+(`copy this.kids[i]`) and a `const fn` that returns its parent's `Weak`.
+
+#### Measured on `0.9.1175`
+
+- **`const` lives on bindings only.** `_constLocals` holds names, and a type node has no `const`. A type argument cannot
+  be `const`: `Shared<const N>` is a parse error.
+- **kama already has two read-only twins** that narrow implicitly at every sink and refuse the reverse:
+  `UnsafePtr<T>` → `UnsafeConstPtr<T>`, and `View<T>` → `ConstView<T>` (SPEC, *Slices / spans*).
+  - View's is a structural test in the emitter (`constViewOf`, `narrowViewValue`) at the argument, initializer,
+    assignment and `return` sinks, plus a generic `ConstView<T>` parameter inferring `T` from a `View<T>`.
+  - The reverse is refused naming `viewMut()` (`rejectClassIdentityMismatch`).
+- **The handles.** `Shared<T, A>` and `Weak<T, A>` are std types (`lib/std/memory/`).
+  - `Shared` implements `Deref<T>` and `DerefMut<T>`, and auto-deref picks `deref()` on a `const` receiver.
+  - `Shared.downgrade()` and `Weak.tryUpgrade()` are plain `fn`s, so a `const` place can call neither.
+  - About 290 emitter lines test for one of the three handles, mostly through helpers (`isSmartPtrClass`,
+    `smartKind`, `isSharedOrWeakClass`).
+- **Code that reads through either handle needs nothing new.** `fn int32 total<H: Deref<View>>(const ref
+  DynamicArray<H> vs)` reads `vs[i].rank()` through a `DynamicArray<Shared<View>>` and runs.
+
+#### What others do, compiled
+
+- **C++** (clang 18 and g++ 13, both run): `shared_ptr<const T>` serves both programs. A `shared_ptr<T>` converts to it
+  wherever it is passed or stored, and a `weak_ptr<const T>` upgrades to one. Three things are refused: a write through
+  it, the conversion back to `shared_ptr<T>`, and the same for its `weak_ptr`.
+  - C++ keeps an explicit way back, `const_pointer_cast`.
+  - C++'s `const` is shallow: a `const` member function may still return a writable `shared_ptr<T>` to its member.
+  - `const T` is general as a type argument, yet `vector<const T>` is ill-formed, so in practice it lives on handles.
+- **Rust** (1.97.1, run): the writable shared handle is `Rc<RefCell<T>>`, and std has no read-only handle to it. A
+  program writes a newtype exposing only `borrow()`, plus a weak twin. A never-written object uses plain `Rc<T>`.
+- **D** (`const(T)`, transitive like kama's): not installed, not run.
+
+#### The problem
+
+`const` is deep through a copied handle (`0.9.1156`), and the only read-only destinations are a `const` local and a
+`const` parameter. A program that reads an object through a `const` place cannot keep a handle to it in a field, an
+element or a return value. Its choices are to make the place writable or to drop the `const`, and both give up the
+guarantee the rule exists for.
+
+#### The solution (recommended): a read-only twin of each handle, as `ConstView` is of `View`
+
+- **The types.** `std::memory` gains `ConstShared<T, A: Allocator = GlobalAllocator>` and `ConstWeak<T, A>`.
+  - They have `Shared`'s and `Weak`'s layout and counts, so narrowing copies one pointer pair and counts once.
+  - `ConstShared` implements `Deref<T>` and not `DerefMut<T>`. A write through it, or a call to a non-`const fn`, is
+    refused as a write through a `const ref` place.
+  - `ConstShared.downgrade()` is a `const fn` answering `ConstWeak`, and `ConstWeak.tryUpgrade()` is a `const fn`
+    answering `Optional<ConstShared<T, A>>`.
+- **Narrowing.** `Shared<T, A>` narrows to `ConstShared<T, A>`, and `Weak<T, A>` to `ConstWeak<T, A>`, implicitly at
+  every sink `View` narrows at. The reverse is refused, naming the writable handle the caller should keep instead.
+- **The copy rule gains the read-only destination.** A copy out of a `const` place is accepted where it lands in a
+  `ConstShared` or `ConstWeak`, as it is in a `const` local or parameter today, and the diagnostic names that way.
+  - The request's field becomes `ConstShared<ShaderText>`, and `compilationInfo()` is a `const fn` again.
+  - The deferred list becomes `DynamicArray<ConstShared<View>>`.
+  - A `const fn` returns `ConstShared<Object3D>`.
+  - A `Weak` read in a `const fn` is upgraded through its twin: `ConstWeak<Anchor> up = copy this.up;`.
+- **One table of read-only pairs in the emitter.** View's structural test becomes the first entry, and `Shared` and
+  `Weak` join it, so every sink narrows every pair by the same code.
+- **Pros.**
+  - It is the shape kama already teaches twice, with the same rule and the same refusals: one way to do a thing.
+  - No change to the type system: `const` stays on bindings.
+  - Code that only reads takes either handle through `Deref<T>`, measured.
+  - Every allocator is carried, since `A` is the twin's own parameter.
+- **Cons.**
+  - Two more names in std.
+  - A `DynamicArray<Shared<T>>` does not become a `DynamicArray<ConstShared<T>>`; no collection converts its elements,
+    in kama or in C++. Code that takes either list is generic over `H: Deref<T>`.
+
+#### The alternatives
+
+- **`Shared<const T>`, `const` as a type argument (C++'s shape).**
+  - Pros: one qualifier instead of two names; reads naturally; reaches every generic type.
+  - Cons: `const` would move from bindings into types. Every type comparison, mangling, substitution and inference
+    would carry it, and so would the ~290 lines that test for a handle.
+  - Cons: it would be a second way beside `ConstView`, `UnsafeConstPtr` and `const ref`, unless they all moved too.
+  - Cons: once `DynamicArray<const T>`, `Optional<const T>` and `Map<K, const V>` exist, each needs a meaning, and
+    C++'s answer for most of them is to forbid them.
+- **`const` on a return, as on a local and a parameter.**
+  - Pros: no new type.
+  - Cons: it answers neither program, since both keep the handle in a field or an element.
+- **Shallow `const` through a handle, as C++ has.**
+  - Cons: overturns the ruling that made `const` deep (`0.9.1156`), and a `const` place would again hand out writable
+    handles. Not recommended.
+
+#### How it relates to what kama has
+
+| | reads the object | writes it | keeps it (field, element, return) | from a `const` place |
+|---|---|---|---|---|
+| `Shared<T>` | yes | yes | yes | no: the copy rule refuses it |
+| `const Shared<T>` local or parameter | yes | no | no | yes |
+| `ConstShared<T>` (new) | yes | no | yes | yes, by narrowing |
+| `View<T>` / `ConstView<T>` | the pair this copies | | a view keeps only in a view | `ConstView` |
+
+#### Decisions to rule
+
+1. **The shape:** the std pair `ConstShared<T, A>` and `ConstWeak<T, A>`, over `Shared<const T>` and `const` on a
+   return.
+2. **Narrowing:** implicit at every sink `View` narrows at, the reverse refused naming the writable handle. There is no
+   way back: C++'s `const_pointer_cast` has no counterpart, and a program that writes keeps the writable handle.
+3. **One table of read-only pairs** in the emitter, View's test its first entry. Not a contract a user type could
+   implement: that would be a general implicit conversion, which GOALS' explicit-over-implicit rules out.
+4. **The copy rule** accepts a copy out of a `const` place into either twin, and its message says so.
+5. **The methods:**
+   - `ConstShared` gets `deref()` and a `const fn downgrade()`.
+   - `ConstWeak` gets a `const fn tryUpgrade()`.
+   - `Shared` and `Weak` keep theirs, so a `Weak` in a `const` place is upgraded through its twin.
+   - `sameObject` takes the two handles of a pair, which infer through the pair as `ConstView`'s parameters do.
+6. **Every allocator,** carried by `A`, and over a contract: `ConstShared<Contract>` dispatches the contract's `const`
+   members only (the intrinsic box's twin).
+7. **`Sendable` unchanged.** A `ConstShared<T>` is `Sendable` when `T` is `Immutable`, as `Shared` is. A read-only
+   handle does not stop the object's other holders writing it; sharing read-only data across tasks is KR-329's.
+8. **No `ConstOwned`: a non-goal.** An `Owned` is its object's only handle, so no other holder exists to keep the
+   object from. A holder that does not write needs no type to say so.
+9. **KR-395's deferred half.** In a `shared const fn`, `copy this` into a `ConstShared<This>` is accepted, and its
+   `downgrade()` gives the `ConstWeak` that decision 3 there waited on.
+
+**The build,** in three steps, each with its fixtures and a `tests/xfail/` per refusal:
+1. The pair, narrowing through the one table, the copy rule's new destination, and SPEC beside *A copy out of a
+   `const` place stays read-only*.
+   - Fixtures: the two programs above, a `const fn` returning a `ConstShared`, a `Weak` followed in a `const fn`, a
+     `Deref<T>`-bound reader over both lists, and `sameObject` across a pair.
+   - Refusals: a write through the twin, a non-`const` call through it, and each conversion back.
+2. Over a contract: the intrinsic box's twin.
+3. A `shared const fn`'s own handle, with or after KR-395 step 2.
 
 <a id="s2-reach-properties"></a>
 
