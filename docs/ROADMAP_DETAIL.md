@@ -1775,8 +1775,224 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
   covers, and the copy rule would take it as a destination beside the `const` local and parameter. Today that copy is
   refused (*"cannot copy `text` into `this.text`"*), while the field it is refused for is itself writable through.
 - **To decide.** Either the field form is deep, as the section's first sentence says of all seven, and these four are
-  refused with an xfail each; or SPEC says the field form is write-once only. How many programs in the corpus call a
-  method that is not `const` through a `const` field is unmeasured, and is the first thing to count.
+  refused with an xfail each; or SPEC says the field form is write-once only.
+- **Counted 2026-12-15** (the `const` audit, below). No program calls a method that is not `const` through a `const`
+  field: std, `examples/`, `bench/` and twelve packages write no `const` field at all, and `tests/` writes one,
+  `const int32 id;` in `tests/const_field.kama`. The audit's matrix found 29 of 35 writes through the field form
+  accepted. Making it deep breaks nothing that exists, and the audit recommends it (its decision 2).
+
+<a id="s2-const-call-result"></a>
+
+### A call made directly on what a `const fn` handed back writes through a `const` place (KR-542)
+
+**Found 2026-12-15 on `0.9.1175` by the `const` audit** (below).
+
+- **What SPEC says.** *Immutability — `const`*: "What a `const fn` hands back is as `const` as its receiver. Called on a
+  `const` place, its result is judged as a copy out of that place."
+- **What happens.** With `public const fn Shared<Leaf> handle() { return this.leaf; }` on a `type resource Holder`, and
+  `h` a `const Holder`:
+
+  | on `h` | answer |
+  |---|---|
+  | `Shared<Leaf> o = h.handle();` | refused, the copy rule |
+  | `takes(s: h.handle());` | refused, the copy rule |
+  | `h.handle().bump();` | accepted. Run: `h` reads 1 where it read 0 |
+  | `b.get().bump();`, `b` a `const ref Box<Shared<Leaf>>` and `get()` a generic `const fn T` | accepted |
+  | `h.handles()[0].bump();`, a `const fn` returning a copy of its list | accepted |
+  | `match (h.up().tryUpgrade()) { case Some(value: u): u.bump(); … }`, a `const fn` returning its `Weak` | accepted, and run |
+  | `s.handle().bump();`, `s` a `const Shared<Holder>` | accepted, and run |
+
+  It is accepted where `h` is a `const` local, a `const` parameter, a `const ref` parameter, `this.h` in a `const fn`,
+  a `foreach (const ref …)` binding, and a field or element of any of those. Only a `const ref` place handed back by a
+  `const fn` refuses it.
+- **Why.** The copy rule judges a handle where it is stored. The gate on a call's receiver (`isConstReceiver`,
+  `src/kama.cemit.cpp`) answers by the receiver's root binding, and a call's result has none. The copy rule's own
+  reader, `constSources`, already answers "a call of a `const fn` answers by its receiver".
+- **The fix:** the receiver gate asks `constSources` when the receiver is a call's result, or an index or field of
+  one, and its type reaches a writable handle. An xfail per row accepted above. **Size:** S.
+
+<a id="s2-const-raw-copy"></a>
+
+### A raw pointer copied out of a `const` place is writable (KR-543)
+
+**Found 2026-12-15 on `0.9.1175` by the `const` audit** (below). Two things, one cause: the copy rule reads `Shared`,
+`Weak` and views, and an `UnsafePtr` is none of them.
+
+| program | `kama check` | built |
+|---|---|---|
+| `unsafe fn f(const UnsafePtr<int32> p) { p[0] = 1; }` | refused: *"cannot write to `const p`"* | |
+| `… { UnsafePtr<int32> q = p; q[0] = 1; }` | accepted | clang refuses: *"initializing 'int32_t *' with an expression of type 'const int32_t *' discards qualifiers"* |
+| an `unsafe const fn` copying its `UnsafePtr<int32>` field to a local and writing through it | accepted | builds |
+| `type value Rc { UnsafePtr<Pt> p; … }` with an `unsafe fn poke()`, then a safe `fn reader(const Rc c) { Rc q = c; q.poke(); … }` | accepted | builds. Run: the object is written twice |
+
+- **The first is two tools disagreeing:** `kama check` passes a program the C compiler refuses, since a `const
+  UnsafePtr<T>` parameter lowers to `const T*`. `kama check` should refuse the copy as it refuses the write, naming
+  `UnsafeConstPtr<T>` as the local's type.
+- **The last is the general case.** `Rc` is a handle type a program writes itself: a value whose copies reach one
+  object. Its author marks `poke()` as not `const`, the gate refuses `c.poke()`, and one plain copy later the same
+  call is accepted in safe code. The author has no way to say a copy out of a `const` place stays read-only.
+- **To decide** (the audit's decision 4): refuse the copy of a `const UnsafePtr<T>` binding now; whether an `UnsafePtr`
+  field makes its type a handle to the copy rule waits on where read-only lives (KR-532), since a qualifier on the
+  pointee and a twin answer it differently. **Size:** S for the first.
+
+<a id="s2-const-audit"></a>
+
+### The `const` audit (2026-12-15)
+
+**Asked by the maintainer before KR-532 is ruled:** what `const` is used for today, whether it is deep where SPEC says
+it is, and whether a read-only type means a twin for every generic. Everything below was run on `0.9.1175`.
+
+**How it was measured.** A generator wrote one program per position and operation, each beside a control: the same
+text without the `const`, so a probe counts only where the control compiles.
+- Ten types of value: `int32`, a value type, `DynamicArray<int32>`, a `DynamicArray` of the value type, `Shared<Leaf>`,
+  `Owned<Leaf>`, `Weak<Leaf>`, `Optional<Shared<Leaf>>`, `DynamicArray<Shared<Leaf>>`, and a resource holding a
+  `Shared<Leaf>` behind a `const fn` that returns it.
+- Ten positions: the ones in the table below.
+- 51 operations, 40 of them writes: assignment, compound assignment, a `ref` argument, a field write, a call that is
+  not `const`, an element write, `foreach (ref …)`, `viewMut()`, `give`, a handle copied to a plain local, to an
+  argument and into an element, `derefMut()`, `downgrade()` then `tryUpgrade()`, a `match` binding, and a call made
+  directly on what a `const fn` handed back.
+- 510 pairs through `kama check`, 41 more written by hand (views, raw pointers, `shared const fn`, a contract value,
+  generic bodies, a handle type a program writes itself), and five programs built and run to see each hole write.
+
+#### What the keyword is used for
+
+| where `const` is written | what it says | in `lib/` + `prelude/` | in 12 packages' `src/` |
+|---|---|---|---|
+| `const fn` on a method, with `give const fn` and `shared const fn` | the receiver is read-only | 847 | 1,094 |
+| `const ref T` on a parameter, a `foreach` or a `parallel for` binding | a read-only borrow | 560 | 736 |
+| `fn const ref T`, `const ref T operator[]` | a read-only place handed back | 50 | 143 |
+| `const T x` on a by-value parameter, a contract value, an operator's operand | the callee reads its argument | 14 | 0 |
+| `const T x = init;` | a read-only local | 8 | 0 |
+| `const T f;` in a type body | a field set once, in a constructor | 0 | 0 |
+| `const fnptr R Name(…);` | a signature only a `const fn` binds to | 0 | 0 |
+| `extern const T name;` | a C constant | 0 | 0 |
+
+The field form is written once in everything measured: `const int32 id;` in `tests/const_field.kama`. The last two
+forms are written in fixtures only.
+
+**Where it is refused** (each a parse error today): a type argument (`Shared<const Leaf>`), an element type
+(`DynamicArray<const Shared<Leaf>>`), a by-value return type (`fn const Shared<Leaf> f()`), a module-level constant
+(that is `comptime`), a by-value `foreach` binding, and a `match` binding.
+
+**Read-only that is not the keyword.** Two types, `ConstView<T>` and `UnsafeConstPtr<T>` (426 mentions in std, 577 in
+the packages), and `type immutable`, which is a property of a whole type and licenses sharing across isolates.
+
+So in the code that exists, `const` is a method marker and a borrow, and read-only *types* are separate names. The three
+forms that bind a value (local, field, by-value parameter) are 22 uses in std and none in the packages. Counts are of
+source with comments stripped.
+
+#### Where it is deep
+
+Writes through each position, of those whose control compiles:
+
+| position | writes refused | writes accepted |
+|---|---|---|
+| `const T c = …;` local | 38 | 1 |
+| `const T c` parameter | 38 | 1 |
+| `const ref T c` parameter | 22 | 1 |
+| `this.c` in a `const fn` | 34 | 1 |
+| a `const fn const ref T` place | 33 | 0 |
+| `foreach (const ref T c in …)` | 34 | 1 |
+| a field of a `const` local | 34 | 1 |
+| an element of a `const ref` list | 33 | 1 |
+| a `match` payload of a `const` subject | 28 | 1, and 6 that write the binding's own copy of a value |
+| **`const T c;` field, in a method that is not `const`** | **6** | **29** |
+
+- The one accepted write in eight of the rows is the same program, the second defect below.
+- A `match` over a `const Optional<Value>` binds a copy of the payload: run, the subject keeps its value. Those six are
+  right.
+- By hand, all refused: a write in a `shared const fn` and a copy of its `this`; a call that is not `const` on a
+  `const` contract value and on a `const ref T` in a generic body; a write through a `const View<T>` binding and
+  through a `ConstView<T>`, and either passed where a `View<T>` is wanted; a write through an `UnsafeConstPtr<T>` and
+  its conversion to `UnsafePtr<T>` without a cast; `addr(of:)` a `const` local into an `UnsafePtr<T>`; a copy out of a
+  `const T` in a generic body where `T` is a `Shared` (judged at the instantiation); a copy of a `const` resource that
+  wraps a `Shared`; a write two fields down; an enum payload.
+
+**Three defects.**
+1. **The field form** (KR-541): 29 of 35 writes accepted. Only a write to the field itself is refused: assignment,
+   compound assignment, a `ref` argument.
+2. **A call made directly on what a `const fn` handed back** (KR-542). The copy rule judges a handle where it is
+   stored (a local, an argument, a return, a field, an element) and not where it is the receiver of the next call.
+3. **A raw pointer copied out of a `const` place** (KR-543), which is also how a handle type a program writes itself
+   loses its depth: the copy rule reads `Shared`, `Weak` and views, and an `UnsafePtr` field is not one.
+
+**One refusal that is too strict.** A `const Weak<T>` cannot be upgraded even to read (`tryUpgrade()` is not a
+`const fn`), and a `const Shared<T>` cannot `downgrade()`. Both are KR-532's: what they would hand back is a read-only
+handle, which has no type yet.
+
+#### Is it a twin for every generic?
+
+No for most generics, yes for every handle, and that second half is already larger than the two types KR-532 names.
+
+- **A generic that owns what it holds needs none.** `DynamicArray`, `Map`, `Optional`, `Owned`, a program's own
+  `Box<T>`: `const` on the binding is deep through all of them (the table above), and a collection of read-only handles
+  is that collection with the read-only handle as its element.
+- **A type that is a second way to reach something needs a read-only form,** and std already writes that by hand ten
+  times as types and five as contracts:
+
+  | family | the forms |
+  |---|---|
+  | `View<T>` | `ConstView<T>` |
+  | `UnsafePtr<T>` | `UnsafeConstPtr<T>` |
+  | eight iterator families (`DynamicArray`, `Deque`, `FixedArray`, `InlineDynamicArray`, `View`, and the values of `Map`, `SortedMap`, `SlotMap`) | `…Iter`, `…IterConst`, `…IterMut` each: 24 of std's 43 `type view`s |
+  | contracts | `Iterator` / `IteratorConst` / `IteratorMut`, `Iterable` / `IterableConst` / `IterableMut`, `ValuesIterable` / `…Const` / `…Mut`, `Viewable` / `ViewableMut`, `Deref` / `DerefMut` |
+  | methods | 30 `name` / `nameMut` pairs in std; 112 `…Mut` methods in the packages, 102 of them handing back `ref T` |
+
+  `Shared` and `Weak` would be the eleventh and twelfth type families.
+- **A handle type a program writes itself needs its own twin, written by its author,** and has no way to tell the
+  compiler the two are a pair. The fixtures write such handles: `Rc<T>` 8 times, `Box<T>` 5, `RcWeak<T>` 3, `Own<T>`,
+  `Tagged<T>`. Today `const` does not reach through one at all (KR-543).
+- **A generic that holds a handle to its own parameter** (a `Graph<N>` over `DynamicArray<Shared<N>>`) needs a second
+  type, or a parameter for the handle, to have a read-only form that can be kept. Std and the packages have none
+  today, which says only that they were written in a language with no spelling for one.
+
+#### What this says about KR-532
+
+The brief there recommends a std pair for `Shared` and `Weak`. The audit widens the question past those two types,
+and it is one question: **where read-only lives.** Three shapes answer it.
+
+1. **On bindings, with a twin per handle** (today, and the brief's recommendation).
+   - Each handle type is written twice, by std or by a package's author.
+   - Depth is a rule that follows a handle to each place it can go. KR-542 is a place the rule did not list, and
+     KR-543 a handle type it does not read.
+2. **A qualifier on what a handle points at** (`Shared<const T>`, `View<const T>`, `UnsafePtr<const T>`, and a
+   program's own `Rc<const T>`): C++'s, Zig's.
+   - One mechanism for every handle, a program's own included. Each family above is one type shorter, and a generic
+     over `T` takes both forms.
+   - A copy of a handle out of a `const` place has a type of its own, so the next call, the argument and the element
+     are refused by the type and not by a list of places.
+   - A resource that only *contains* a handle (not generic over it) still has no read-only form that can be kept, so
+     the copy rule stays for those.
+3. **`const T` as a type, for any `T`**: D's `const(T)`, which is transitive as kama's `const` is.
+   - kama's rules are already D's: deep, what a `const fn` hands back is as `const` as its receiver (D's `inout`), and
+     a value with no handle in it copies out freely (D's rule for dropping `const`). Here they are enforced on
+     bindings.
+   - Every position in the table is then one rule, and a field, an element and a return need no rule of their own.
+   - The largest change: a `const` element cannot be assigned or given, so what a collection of them may do has to be
+     said, and every generic body is checked with `T` possibly `const`.
+
+**Not measured yet, and needed before any of the three can be recommended:** what `T = const X` costs in the emitter
+(`const fn` is ABI-neutral, so a qualified type argument may not need a second C type: unverified); what a generic
+body may do with a `const` element; what moving `ConstView`, `UnsafeConstPtr` and the iterator families to a qualifier
+touches in std and the packages; and D's and Zig's behaviour compiled. Neither compiler is on the box this was run
+on, so what is said of D and Zig here is from their references.
+
+#### Decisions to rule
+
+1. **KR-532 is re-briefed as "where read-only lives",** the three shapes above each measured, and its std-pair
+   recommendation stands withdrawn until then. Recommended: yes. Both waiting programs are unblocked by any of the
+   three, so the choice is not hurried by them, and a pair built now is a thirteenth and fourteenth type to migrate if
+   shape 2 or 3 is chosen.
+2. **KR-541, the field form, is made deep.** Recommended: yes, now. SPEC says so, one fixture in all the code measured
+   writes a `const` field and it is an `int32`, and all three shapes need it.
+3. **KR-542 is fixed in today's rule,** by judging the receiver of a call as one more place a handle goes.
+   Recommended: yes, now. It writes through a `const` place in safe code under every shape until one of them replaces
+   the rule.
+4. **KR-543:** `kama check` refuses the copy clang already refuses (now); whether an `UnsafePtr` field counts as a
+   handle to the copy rule waits on decision 1, since shapes 2 and 3 answer it differently.
+5. **The matrix becomes a guard** when the holes close: positions times operations, each with its control, so a new
+   position or a new handle cannot ship shallow. Recommended: yes, with KR-541's fix.
 
 <a id="s2-const-handle-kept"></a>
 
@@ -1784,6 +2000,10 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
 
 **Filed 2026-12-13 beside the copy rule it completes. Verdict: scheduled, design first (ruled the same day: wanted, as
 the read-only half of that rule).**
+
+**2026-12-15: the recommendation below is on hold.** The `const` audit above found the question wider than `Shared` and
+`Weak`: std already writes a read-only form by hand for ten type families, and a handle type a program writes itself
+has no way in. Its decision 1 asks for this brief to be redone as "where read-only lives", across three shapes.
 
 - **The need.** `const` is deep through a copied handle (SPEC, *A copy out of a `const` place stays read-only*,
   `0.9.1156`): a writable handle copied out of a `const` place goes only into a `const` local or a `const` parameter,
