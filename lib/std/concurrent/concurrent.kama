@@ -1,5 +1,5 @@
 
-export { Isolate, cpuCount };
+export { Isolate, Panicked, cpuCount };
 
 // The concurrency module: the native isolate seam. The `isolate` statement is a compiler keyword, but
 // importing this module is what makes the seam header (and, off Windows, its `-lpthread` link) available to a program:
@@ -19,7 +19,12 @@ export { Isolate, cpuCount };
 // The bundle is MOVED into the isolate (`give`), so any post-spawn use of the source is a compile error —
 // no memory is shared, which is what makes an isolate data-race-free by construction.
 extern "kama_isolate.h";
-@compileFor(HOSTED) extern fn void kama_isolate_join_boxed(UnsafePtr h);
+@compileFor(HOSTED) @trackCaller extern fn void kama_isolate_join_raise(UnsafePtr h);
+@compileFor(HOSTED) extern fn bool kama_isolate_join_take(UnsafePtr h);
+@compileFor(HOSTED) extern fn string kama_isolate_panic_message(UnsafePtr h);
+@compileFor(HOSTED) extern fn string kama_isolate_panic_file(UnsafePtr h);
+@compileFor(HOSTED) extern fn int32 kama_isolate_panic_line(UnsafePtr h);
+@compileFor(HOSTED) extern fn void kama_isolate_drop(UnsafePtr h);
 extern fn int32 kama_parfor_workers();
 
 // How many isolates this process can actually run at once — the same number `parallel_for` sizes its
@@ -37,12 +42,16 @@ fn int32 cpuCount() { return rawCpuCount(); }
 // An RAII handle to a running isolate. Hosted targets only: on bare metal one core is one isolate, and the compiler
 // refuses every form that would start another (KR-341). Produced by `Isolate h = isolate worker(...)`; owns the join.
 // `give h.join()` waits for completion — on an isolate that runs fibers it parks only the joining fiber (KR-3 step 6) —
-// and CONSUMES the handle (KR-261), so a second join is a compile error rather than a run-time no-op; the join nulls the
-// handle, so the destructor that runs at its end finds nothing left to join. Dropping the handle joins, so a forgotten
-// join can never orphan the thread. This is the seed of the M4 structured-concurrency scope.
+// and CONSUMES the handle (KR-261), so a second join is a compile error rather than a run-time no-op. The destructor
+// that runs at the join's end frees the handle without waiting again. Dropping the handle joins, so a forgotten join can
+// never orphan the thread. This is the seed of the M4 structured-concurrency scope.
+//
+// An isolate whose entry is `@onPanic` ends at a panic, and its handle keeps the panic (KR-502 D5): `join()` raises it
+// again where the join is written, `joinResult()` hands it back as a `Panicked`, and dropping the handle unjoined raises
+// it inside the destructor, which ends the process.
 @compileFor(HOSTED)
 type resource Isolate implements Sendable {   // a join handle may itself be handed to another isolate
-    UnsafePtr handle;   // the isolate's handle (kama_isolate.h), which its join frees; null once joined
+    UnsafePtr handle;   // the isolate's handle (kama_isolate.h), which the destructor frees
 
     // Wrap a raw handle from the isolate seam. The compiler lowers the `isolate …` expression form
     // to this ctor; it is not meant to be called directly (the handle must come from the spawn wrapper).
@@ -50,15 +59,55 @@ type resource Isolate implements Sendable {   // a join handle may itself be han
         this.handle = handle;
     }
 
-    // Wait until the isolate finishes, consuming the handle: `give h.join();`.
+    // Wait until the isolate finishes, consuming the handle: `give h.join();`. A panic that ended the isolate is raised
+    // again here, with its own message and place, and stderr names this line as the join that raised it.
     @parks
+    @trackCaller
     public unsafe give fn void join() {
-        kama_isolate_join_boxed(h: this.handle);
-        this.handle = cast<UnsafePtr>(null);   // what the destructor finds at this method's end
+        kama_isolate_join_raise(h: this.handle);
+    }
+
+    // Wait until the isolate finishes, consuming the handle, and answer how it ended: `Err` holds the panic that ended
+    // it, which is then the caller's, and nothing is raised. The discarded-`Result` rule holds a caller to handling it.
+    @parks
+    public unsafe give fn Result<Unit, Panicked> joinResult() {
+        if (!kama_isolate_join_take(h: this.handle)) { return Result::Ok(value: Unit::Unit); }
+        return Result::Err(error: Panicked.make(message: kama_isolate_panic_message(h: this.handle),
+                                                file: kama_isolate_panic_file(h: this.handle),
+                                                line: kama_isolate_panic_line(h: this.handle)));
     }
 
     @parks
     unsafe ~Isolate() {
-        if (this.handle != null) { kama_isolate_join_boxed(h: this.handle); }
+        kama_isolate_drop(h: this.handle);
+    }
+}
+
+// The panic that ended an isolate, as `joinResult()` hands it back: what `PanicInfo` said in the isolate that panicked,
+// copied out of that isolate, so it outlives it and may be sent on. Formats as stderr showed it:
+// `division by zero (main.kama:6)`.
+type resource Panicked implements Error, Formattable, Sendable {
+    friend Isolate[make];
+
+    string text;
+    string place;
+    int32 at;
+    ctor make(string message, string file, int32 line) { this.text = give message; this.place = give file; this.at = line; }
+
+    // The message, as stderr showed it after `kama: `: "panic: boom", "index 8 out of bounds (length 2)".
+    public const fn string message() { return copy this.text; }
+    // The file the fault is in, as it printed (`main.kama`), or "" when the runtime knew none.
+    public const fn string file() { return copy this.place; }
+    // Its line, or 0 when the runtime knew none.
+    public const fn int32 line() { return this.at; }
+    public const fn void format(ref Formatter f) {
+        f.writeStr(s: this.text);
+        if (this.place.length() > 0) {
+            f.writeStr(s: " (");
+            f.writeStr(s: this.place);
+            f.writeStr(s: ":");
+            f.writeI64(v: cast<int64>(this.at));
+            f.writeStr(s: ")");
+        }
     }
 }

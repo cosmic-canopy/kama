@@ -1464,10 +1464,13 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   Rust's `UnwindSafe` draws the same lines (`&mut T` is not unwind safe, `&T` is when `T` is, an `Rc<T>` only over a
   `T` with nothing to write) and leaves them advisory; here they are the gate.
 - **No park inside a region**: a recovered panic is a longjmp, and one across a fiber switch would land on another
-  fiber's stack, so a region that reaches a `join`, a `Fiber`'s drop or a `scope`'s close is refused with the chain <!-- xfail: onpanic_park_join -->
+  fiber's stack, so a region that reaches a `join`, a `Fiber`'s drop or a `scope`'s close, a call through a function <!-- xfail: onpanic_park_join -->
+  value included (it reaches every function bound to its signature), is refused with the chain <!-- xfail: onpanic_fnptr_scope_join -->
   in every program, since a child may hold pointers into the frame that started it, which the longjmp leaves; <!-- xfail: onpanic_scope_join -->
   (KR-3 decision 15), and so, in a program that runs fibers, is one that makes a socket call or waits on a channel. <!-- xfail: onpanic_park_socket, onpanic_park_channel -->
   In a program that runs none neither is a park, and a region may make one. <!-- test: onpanic_socket_no_fibers, onpanic_channel_no_fibers -->
+- **An isolate's entry may be a region, and is then the isolate's boundary**: a panic ends the isolate, and the join <!-- test: onpanic_isolate_result -->
+  raises it again or answers it as a `Result` (*Isolates — An isolate that panics*).
 - **Regions nest** (each saves the previous slot), and the slot is **per thread**, so a foreign audio
   thread's region never sees another isolate's. A region is a *body*, a function's or any method's (an enum's <!-- test: onpanic_enum_region -->
   or an adapter's too, whatever it returns): on a `fnptr` type, a constructor or a destructor it is refused. <!-- xfail: onpanic_on_fnptr -->
@@ -5334,7 +5337,8 @@ be written **in the language** rather than baked into the compiler. Three builti
   which is why it is refused where no direct call reaches: a function bound to a `fnptr`, a contract member's <!-- xfail: track_caller_fnptr, track_caller_contract, track_caller_virtual -->
   implementation, a `virtual` method, an `expose fn` (a host calls it), a destructor (nothing calls one) and a <!-- xfail: track_caller_expose, track_caller_dtor, track_caller_ctor -->
   constructor (built into storage too — a constructor whose input can be wrong returns `Result`). It takes no <!-- xfail: track_caller_args -->
-  arguments.
+  arguments. On an `extern fn` it hands the C function its caller's location as two trailing arguments
+  (`const char* file, int32_t line`), which is how std's `Isolate.join()` names the join that raises a child's panic. <!-- test: trap/onpanic_isolate_join -->
   `debugAssert` is identical but **stripped under `--release`** (dev-only checks); `assert` is always-on.
   For a premise that can be settled before the program runs, use
   **[`comptime assert`](#compile-time-assertions--comptime-assert-)** — same arguments, checked at build. For
@@ -8824,7 +8828,43 @@ travels with the handle, which may be moved into a **field**. That is how a long
 isolate is written — its join is owned by an object rather than by a block, and shutdown falls out
 of RAII in field order (dropping the `Sender` closes the channel, which ends the worker's `recv`
 loop, which the `Isolate` drop then joins). Either way a forgotten join is impossible: there is no
-detach-by-forgetting.
+detach-by-forgetting. (A handle held in a `Shared` cycle is never dropped, as nothing in a cycle is; `Weak` breaks it.)
+An isolate handed its own handle that joins it would wait for its own end forever, so the join panics instead. <!-- test: trap/isolate_join_self -->
+
+#### An isolate that panics ✅
+
+A panic ends the process, as everywhere (*Recoverable regions*), unless the isolate's entry is `@onPanic`. Then the
+entry is the isolate's **boundary**: a panic in it, at any depth, drops what every frame owns (its `Sender`s close
+their channels, its sockets close), and the isolate ends. Its own stack, heap and statics are gone with it, so nothing
+it half-wrote outlives it. The panic is not lost: **whoever joins the isolate is told.**
+
+```kama fragment
+@onPanic
+fn void worker(Job j) { … }                    // a panic in here ends this isolate, not the process
+
+Isolate h = spawn worker(j: give job);
+give h.join();                                 // raises the worker's panic again, here
+```
+
+- **`join()` raises it again**, with the child's own message and place, so the joiner's boundary keeps the original <!-- test: trap/onpanic_isolate_join -->
+  fault and the process's panic hook is handed it. Stderr shows the child's line where it happened, then the join's: <!-- test: trap/onpanic_isolate_hook -->
+  `kama: division by zero (worker.kama:6), raised again by the join at main.kama:11`.
+- **`joinResult()` answers `Result<Unit, Panicked>`** instead, for a spawner that contains the panic, and raises <!-- test: onpanic_isolate_result -->
+  nothing. `Panicked` holds what `PanicInfo` held in the isolate that panicked, owned (`message()`, `file()`,
+  `line()`; a message the fault leaf's 1 KiB line cut ends at the last whole character, and the file is kept whole), implements `Error`, `Formattable` (`division by zero (worker.kama:6)`) and `Sendable`, and is a
+  `resource`, since it owns its strings. The discarded-`Result` rule holds a caller to handling it. <!-- xfail: onpanic_isolate_result_discarded -->
+- **Dropping the handle unjoined raises it too.** The raise is inside a destructor, so it ends the process (*Recoverable <!-- test: trap/onpanic_isolate_drop -->
+  regions*: a panic while a destructor runs is never recovered); only an explicit join can be caught by the joiner's
+  own boundary.
+- **A `scope`'s brace waits for every child, then raises the panic recorded first.** The others were each written to <!-- test: trap/onpanic_isolate_scope -->
+  stderr where they happened. Rust's `thread::scope` likewise panics once every thread has joined.
+- **Only the entry's own region is the boundary.** A region the isolate enters and recovers itself (a callback's) <!-- test: onpanic_isolate_result -->
+  returns its value and the isolate goes on, under a boundary or not.
+
+The boundary is the isolate's because the isolate is what discards everything a panic may have damaged: Rust's
+`JoinHandle::join` answers `Err` when "the associated thread panics", and Erlang's supervisor restarts a process
+"if something goes wrong". An entry's region is held to every region's rules today: it may not wait for another
+isolate, and in a program that runs fibers it may not park.
 
 #### The stack ✅
 

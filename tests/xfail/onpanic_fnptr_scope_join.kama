@@ -1,0 +1,20 @@
+// A region reaches a `scope`'s close over an isolate child through a `fnptr` value. Through 0.9.1187 the gate followed
+// only direct calls, so this built: the scope's body faulted, the recovery longjmped past the scope's join, and the child
+// kept writing `counter` in a frame the region had abandoned (a stack use after return under ASan). A call through a
+// function value reaches every function bound to its signature, as the frames a recovery walks already did.
+import { std::concurrent::Atomic, std::concurrent::Isolate };
+fn void bump(ref Atomic<int32> c) { c.store(value: 1i32); }
+fnptr void Work(int32 z);
+fn void phase(int32 z) {
+    Atomic<int32> counter = Atomic.make(value: 0i32);
+    scope {
+        spawn bump(c: ref counter);
+        int32 x = 10 / z;
+    }
+}
+@onPanic(recover: -1)
+fn int32 region(Work w, int32 z) { w(z: z); return 1; }
+fn uint8 main() {
+    Work w = phase;
+    return cast<uint8>(region(w: w, z: 0) + 1);
+}

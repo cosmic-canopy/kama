@@ -490,6 +490,11 @@ struct kama_lockgroup;
 typedef struct kama_lock_state { int32_t held; struct kama_lockgroup* group; int32_t exclusive; } kama_lock_state;
 extern KAMA_ISOLATE_LOCAL kama_lock_state kama_locks;   /* defined in the entry TU */
 
+// What a panic handler is handed (KR-179): the message stderr shows — the text after `kama: ` and before the
+// location — and the location when one is known (`kama_file` is "" and `kama_line` 0 when not). It lives on the
+// panicking thread's stack and points into that thread's message buffer, so nothing allocates on the way to
+// `abort()`, and two isolates panicking at once share nothing. kama names it `core::PanicInfo`.
+typedef struct kama_panic_info { const char* kama_msg; size_t kama_len; const char* kama_file; int32_t kama_line; } kama_panic_info;
 #if defined(KAMA_ONPANIC)
 #include <setjmp.h>
 // KR-502: a recovery runs the destructors of every frame it leaves. Each body a region reaches links one record onto
@@ -509,14 +514,62 @@ typedef struct kama_frame_block { void* p; void* a; } kama_frame_block;
 // stops there.
 typedef struct kama_recover { jmp_buf jb; struct kama_recover* prev; kama_access_state accesses; kama_frame* frames; } kama_recover_t;
 extern KAMA_ISOLATE_LOCAL kama_recover_t* kama_recover_top;   /* defined in the entry TU */
+// KR-502 step 2: an isolate whose entry is `@onPanic` ends at a panic, and its handle keeps how. The entry's trampoline
+// puts this mark in the recovery slot before it calls the entry, so the entry's own region is the one whose `prev` is
+// the mark: that region, and no other, is the isolate's boundary. A region opened where recovery is off (a destructor's
+// callee) finds the slot empty instead, so it is never taken for the boundary. The mark is never landed on: nothing
+// between the trampoline's write and the entry's prologue can panic, and the trampoline clears it when the entry returns.
+#define KAMA_RECOVER_BOUNDARY ((kama_recover_t*)1)
+// What the boundary keeps, in the isolate's own record (kama_isolate.h): the message and the place, copied out of the
+// panicking thread's buffer as the boundary lands, since that buffer is gone once it has. A fixed block, so recording a
+// panic allocates nothing (the panic may be the heap's). It holds the longest message the fault leaf writes (its
+// 1024-byte line less `kama: `) beside a file of up to 512 bytes, so a long message never costs the place. `seq` is 0
+// while no panic has ended the isolate, and otherwise the order the panic was recorded in, process-wide, so a `scope`
+// whose children panicked raises the first.
+#define KAMA_PANIC_END_FILE 512
+#define KAMA_PANIC_END_TEXT (1024 + KAMA_PANIC_END_FILE)
+typedef struct kama_panic_end {
+    uint64_t seq;
+    int32_t  line;
+    uint32_t msgLen;                  /* text[0..msgLen) is the message; the file follows it, NUL-terminated */
+    char     text[KAMA_PANIC_END_TEXT];
+} kama_panic_end;
+extern KAMA_ISOLATE_LOCAL kama_panic_end* kama_isolate_end;   /* this isolate's record; defined in the entry TU */
+extern uint64_t kama_panic_seq;                               /* the last `seq` handed out; defined in the entry TU */
+// `n` bytes of `s`, less a character a cut left incomplete: the fault leaf's buffer stops at a byte count, and the
+// record is read back as a `string`, which holds whole UTF-8 characters.
+static inline size_t kama__utf8_whole(const char* s, size_t n) {
+    size_t i = n, back = 0;
+    while (i > 0 && back < 4 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) { --i; ++back; }   /* continuation bytes */
+    if (i == 0) return n;
+    const unsigned char lead = (unsigned char)s[i - 1];
+    const size_t want = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : (lead & 0xF8) == 0xF0 ? 4 : 1;
+    return back + 1 < want ? i - 1 : n;
+}
+static inline void kama__panic_record(kama_panic_end* e, const kama_panic_info* info) {
+    size_t m = info ? info->kama_len : 0, f = 0;
+    const char* file = info && info->kama_file ? info->kama_file : "";
+    while (file[f]) ++f;
+    if (f > KAMA_PANIC_END_FILE - 1) f = kama__utf8_whole(file, KAMA_PANIC_END_FILE - 1);
+    if (m > KAMA_PANIC_END_TEXT - 1 - f) m = kama__utf8_whole(info->kama_msg, KAMA_PANIC_END_TEXT - 1 - f);
+    else if (m) m = kama__utf8_whole(info->kama_msg, m);
+    for (size_t i = 0; i < m; ++i) e->text[i] = info->kama_msg[i];
+    for (size_t i = 0; i < f; ++i) e->text[m + i] = file[i];
+    e->text[m + f] = 0;
+    e->msgLen = (uint32_t)m;
+    e->line = info ? info->kama_line : 0;
+    e->seq = __atomic_add_fetch(&kama_panic_seq, 1, __ATOMIC_RELAXED);
+}
 // A panic while this thread holds a lock that may write its value is never recovered (KR-502 D6). The panic may have
 // left that value half-written, and the value is shared: every isolate holding a handle reads it once the window
 // closes, so no boundary short of the process discards it. Through 0.9.1129 a region called inside a window recovered
 // there, the window closed normally, and another isolate read the half-written value. A shared window cannot write,
 // so it does not count, as Rust poisons an RwLock only in write mode.
-static inline void kama_try_recover(void) {
+// `info` is what the panic said, which an isolate's boundary keeps; null where the runtime knows nothing to say (bare
+// metal, which starts no isolate).
+static inline void kama__recover(const kama_panic_info* info) {
     kama_recover_t* r = kama_recover_top;
-    if (!r) return;
+    if (!r || r == KAMA_RECOVER_BOUNDARY) return;
     if (kama_locks.exclusive > 0) {
 #if !defined(KAMA_TARGET_EMBEDDED)
         static const char note[] = "kama: not recovered: this thread holds a lock whose value the panic may have left "
@@ -525,6 +578,8 @@ static inline void kama_try_recover(void) {
 #endif
         return;
     }
+    // The isolate's boundary keeps what the panic said first, while the buffer it is in is alive.
+    if (r->prev == KAMA_RECOVER_BOUNDARY && kama_isolate_end) kama__panic_record(kama_isolate_end, info);
     // The frames the region entered drop what they own, innermost first, while their stack is still there (the longjmp
     // comes after). Recovery is off meanwhile: a panic in one of these drops ends the process (KR-502 D10), as one in
     // any destructor does.
@@ -536,19 +591,18 @@ static inline void kama_try_recover(void) {
     kama_frame_top = r->frames;
     kama_recover_top = r->prev; longjmp(r->jb, 1);
 }
+static inline void kama_try_recover(void) { kama__recover(0); }
 // Would a panic raised now be recovered? Runtime code that holds a value nobody else does drops it before such a panic
 // (KR-502), and only then: before a panic that ends the process, a destructor's effects would be seen.
-static inline int kama_recovering(void) { return kama_recover_top && kama_locks.exclusive <= 0; }
+static inline int kama_recovering(void) {
+    return kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY && kama_locks.exclusive <= 0;
+}
 #else
+static inline void kama__recover(const kama_panic_info* info) { (void)info; }
 static inline void kama_try_recover(void) { }
 static inline int kama_recovering(void) { return 0; }
 #endif
 
-// What a panic handler is handed (KR-179): the message stderr shows — the text after `kama: ` and before the
-// location — and the location when one is known (`kama_file` is "" and `kama_line` 0 when not). It lives on the
-// panicking thread's stack and points into that thread's message buffer, so nothing allocates on the way to
-// `abort()`, and two isolates panicking at once share nothing. kama names it `core::PanicInfo`.
-typedef struct kama_panic_info { const char* kama_msg; size_t kama_len; const char* kama_file; int32_t kama_line; } kama_panic_info;
 // The bounded appends every trap message is written with: a stack buffer of `cap` bytes, never overrun — an
 // over-long message or path truncates. A number needs at most 20 digits and a sign.
 static inline void kama_fail_puts(char* buf, size_t* p, size_t cap, const char* s) {
@@ -709,7 +763,7 @@ extern int kama_in_panic_hook;
 extern KAMA_ISOLATE_LOCAL int kama__panicking_here;
 static inline void kama_set_panic_handler(void (*h)(kama_panic_info*)) { if (!kama_panic_hook) kama_panic_hook = h; }
 static inline void kama_run_panic_hook(kama_panic_info* info) {
-    kama_try_recover();   /* an armed `@onPanic` region recovers here and never reaches the hook */
+    kama__recover(info);   /* an armed `@onPanic` region recovers here and never reaches the hook */
     if (!kama_panic_hook || kama__panicking_here) return;
     kama__panicking_here = 1;
     if (__atomic_exchange_n(&kama_in_panic_hook, 1, __ATOMIC_ACQ_REL)) {
@@ -746,6 +800,39 @@ static inline KAMA_NORETURN void kama__fail(char* buf, size_t cap, size_t msg, s
 #define KAMA__FAIL_BUF char buf[1024]; size_t p = 0; const size_t cap = sizeof buf - 1; \
                        kama_fail_puts(buf, &p, cap, "kama: ")
 #if defined(KAMA_ONPANIC)
+// KR-502 D5: a panic that ended an isolate, raised again in the thread that joins it. It carries the child's message and
+// place as they were (S4), so the joiner's own boundary keeps the original fault and the process's hook is handed it;
+// stderr's line adds `how` the join raised it and, when there is one, where (`file`). The child's own line was written
+// where it happened. `e` is the caller's copy, alive while the hook runs.
+static inline KAMA_NORETURN void kama__raise_again(const kama_panic_end* e, const char* how, const char* file, int32_t line) {
+    extern void abort(void);
+    char buf[KAMA_PANIC_END_TEXT + 256]; size_t p = 0; const size_t cap = sizeof buf - 1;
+    const char* efile = e->text + e->msgLen;
+    kama_fail_puts(buf, &p, cap, "kama: ");
+    for (uint32_t i = 0; i < e->msgLen && p < cap; ++i) buf[p++] = e->text[i];
+    if (*efile) {
+        kama_fail_puts(buf, &p, cap, " (");
+        kama_fail_puts(buf, &p, cap, efile);
+        kama_fail_puts(buf, &p, cap, ":");
+        kama_fail_putu(buf, &p, cap, (unsigned long long)(e->line < 0 ? 0 : e->line));
+        kama_fail_puts(buf, &p, cap, ")");
+    }
+    kama_fail_puts(buf, &p, cap, how);
+    if (file) {
+        kama_fail_puts(buf, &p, cap, file);
+        kama_fail_puts(buf, &p, cap, ":");
+        kama_fail_putu(buf, &p, cap, (unsigned long long)(line < 0 ? 0 : line));
+    }
+    buf[p++] = '\n';   /* `cap` keeps room for it */
+    (void)kama_raw_write(2, buf, p);
+#if defined(__ANDROID__)
+    { extern void android_set_abort_message(const char*); buf[p - 1] = 0; android_set_abort_message(buf); }
+#endif
+    kama_panic_info info;
+    info.kama_msg = e->text; info.kama_len = e->msgLen; info.kama_file = efile; info.kama_line = e->line;
+    kama_run_panic_hook(&info);
+    abort();
+}
 // KR-502's frame check (hosted only, where `abort` is declared) (`KAMA_CHECK_FRAMES=1` at build time): every body keeps a frame, none is linked, and each one's
 // entries are checked against the drops the program makes, so the corpus's normal paths prove the list a recovery walks.
 // A drop or move of an owner whose entry was never set would leak on a recovery; an entry still set at an exit would

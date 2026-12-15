@@ -1,0 +1,17 @@
+// KR-502 D5: a panic that ended an isolate is raised again in whoever joins it. Through 0.9.1187 the isolate's
+// `@onPanic` entry recovered as any region does, the destructors ran, and `join()` returned as if it had finished: the
+// spawner could not tell. The join raises the child's own message and place, and stderr names the join.
+import { core::println, std::concurrent::Isolate };
+type resource Tok { int32 id; public ctor make(int32 id) { this.id = id; } ~Tok() { println(s: "~Tok ${this.id}"); } }
+@onPanic
+fn void worker(int32 z) {
+    Tok t = Tok.make(id: 1);
+    int32 x = 10 / z;
+    println(s: "worker done ${x}");
+}
+fn uint8 main() {
+    Isolate h = spawn worker(z: 0);
+    give h.join();
+    println(s: "never: the join raised");
+    return 0;
+}

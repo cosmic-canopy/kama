@@ -1,0 +1,14 @@
+// KR-502 D5: a handle dropped unjoined joins, and raises the panic that ended its isolate. The raise is inside a
+// destructor, so it ends the process (D10): only an explicit join can be caught by the joiner's own boundary.
+import { core::println, std::concurrent::Isolate };
+@onPanic
+fn void worker(int32 z) { int32 x = 10 / z; println(s: "worker ${x}"); }
+fn void dropIt() {
+    Isolate h = spawn worker(z: 0);
+    println(s: "dropping the handle");
+}
+fn uint8 main() {
+    dropIt();
+    println(s: "never: the drop raised");
+    return 0;
+}

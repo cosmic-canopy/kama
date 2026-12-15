@@ -1336,8 +1336,9 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
      `./dev test frames` ran every guard with a frame in every body, which no bare-metal build, line table or pruning
      count can pass: it runs the fixtures, and the native leg the guards. `check-onpanic-disarm`'s region took a `ref`.
 
-**Step 2's brief: the isolate boundary** (probed 2026-12-14 on `0.9.1187`, `.scratch/kr502-step2/`). *Decisions S1–S5
-await the user's ruling; the build order below is the recommendation's.*
+**Step 2's brief: the isolate boundary** (probed 2026-12-14 on `0.9.1187`, `.scratch/kr502-step2/`). *S1–S5 ruled
+2026-12-14 (user: as recommended). Item 1 of the build order shipped in `0.9.1188`; its record is SPEC *Isolates — An
+isolate that panics*, and what building it settled is under item 1.*
 
 *The problem.* An `@onPanic` entry is today a region that happens to be spawned. It recovers, the destructors run, and the
 spawner cannot tell:
@@ -1391,7 +1392,40 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
 *Build order, each its own commit and gate; an independent review before each that changes a safety rule:*
 1. The record and D5: `kama__isolate` keeps how the isolate ended; a spawned `@onPanic` entry records the recovered
    panic in it (S3's copy); `join()`, the handle's drop and the scope's brace raise it (S4, S5); `joinResult()` and
-   `Panicked`. No gate change: a fiber program's entry still may not park.
+   `Panicked`. No gate change: a fiber program's entry still may not park. **Shipped `0.9.1188`.** Settled building it:
+   - *Which region is the boundary.* The entry's trampoline puts a mark (`KAMA_RECOVER_BOUNDARY`) in the recovery slot
+     before it calls the entry, so the entry's own region is the one whose `prev` is the mark. Asking "the outermost
+     region on the thread" instead would take a region opened inside a destructor, where recovery is off and the slot
+     is empty, for the boundary, and the join would raise a panic that region had recovered (`onpanic_isolate_result`'s
+     `dropsTok`). Regions pay nothing: the mark is written once per isolate, and read only on the panic path.
+   - *The record allocates nothing*: a fixed block in the isolate's own record (the panic may be the heap's), room for
+     the fault leaf's longest message beside a 512-byte file, filled before the drops while the panicking thread's
+     buffer is alive. `joinResult()` copies it into the joiner's strings. `seq`, a process-wide counter taken as the
+     panic is recorded, is S5's "first".
+   - *`Panicked` is a `type resource`*, not the brief's "value": a kama `value` owns nothing, and its strings are owned
+     (std's `GzipHeader` is the same shape). It moves.
+   - *The join's place reached C by widening `@trackCaller` to an `extern fn`*: the C function takes the caller's location
+     as two trailing arguments, as a kama `@trackCaller` body does. Refused through `0.9.1187` only by the generic "needs a
+     body" rule; SPEC named no refusal and no fixture held one.
+   - *The handle is freed by its drop alone*, so a `join()` whose raise a boundary recovers (step 2's gate) leaves the
+     handle to the frame that drops it; `joinResult()` marks the panic taken, so that drop raises nothing.
+   - The independent review (a fresh agent with the code and a compiler snapshot, 140 probes, plain, ASan+UBSan and TSan)
+     found no unsound break in the new code. Fixed, each with its program in a fixture:
+     1. The record gave the file what room the message left, so a long message cut the file (`adv_lo`) in `Panicked`,
+        the hook and the raise's line, the only line left naming the place once the child's own had no room for it.
+     2. A message the fault leaf's line cut mid-character reached user code as a `string` ending in a lone lead byte:
+        the record ends it at the last whole character.
+     3. (Unsound since step 1; reproduced on `0.9.1158`.) The region gate's join walk followed direct calls only, so a region reaching a
+        `scope`'s close or a join through a `fnptr` value passed, and its recovery left the child writing an abandoned
+        frame. It walks what the frames walk (`forEachRegionCallee`); `xfail/onpanic_fnptr_scope_join`.
+     4. (Older than this arc.) An isolate joining its own handle returned at once (`pthread_join`'s EDEADLK unread) and
+        freed the record under the running thread, whose boundary would then write a panic into it; on Windows it hung.
+        It panics at the join (`trap/isolate_join_self`).
+     Not a defect: a handle in a `Shared` cycle is never dropped, so never joined, as nothing in a cycle is (SPEC now says
+     so beside "no detach-by-forgetting"). What held, by its list: every entry form (`@foreignEntry`, `expose`, generic,
+     another module's, `spawn(stack:)`), D6 and D10 inside the boundary, scopes left by `return` and `break` and nested,
+     six children panicking at once (one raise, TSan clean), a handle relayed to a third isolate, every panic kind's
+     message and place, wasm under node, and `@trackCaller` on an `extern fn` (a `fnptr` bind and arguments refused).
 2. The boundary's gate: S1's refusal, S2's statics and scopes under a spawned entry.
 3. Frames per fiber: the frame head, the region slot and the access list saved and restored at every switch, and a
    recovery that walks every fiber of the isolate (a fiber parked in a join on another fiber of the same isolate is

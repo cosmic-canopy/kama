@@ -1,0 +1,1 @@
+kama: panic: an isolate joined itself, and would wait for its own end forever (isolate_join_self.kama:11)

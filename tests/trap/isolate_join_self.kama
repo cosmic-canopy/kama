@@ -1,0 +1,23 @@
+// An isolate handed its own handle that joins it would wait for its own end forever. Through 0.9.1187 `pthread_join`
+// refused it (EDEADLK), the refusal went unread, and the join returned at once: the handle was freed under a thread still
+// running, which read it to its last instruction, and `main` returned without the child having ended. On Windows the
+// wait never returned. It is a panic, at the join.
+import { core::println, std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Receiver,
+         std::concurrent::Sender };
+// `done` closes when the child ends, which is what `main` waits for: it holds no handle to join.
+fn void child(Receiver<Isolate> rx, Sender<int32> done) {
+    Optional<Isolate> h = rx.recv();
+    match (give h) {
+        case Some(value: me): { give me.join(); println(s: "never: the join returned"); }
+        case None: { }
+    };
+}
+fn uint8 main() {
+    Channel<Isolate> ch = Channel.bounded(capacity: 1);
+    Channel<int32> end = Channel.bounded(capacity: 1);
+    Receiver<int32> ended = end.receiver();
+    Isolate h = spawn child(rx: ch.receiver(), done: end.sender());
+    _ = ch.sender().send(item: give h);
+    Optional<int32> never = ended.recv();
+    return 0;
+}

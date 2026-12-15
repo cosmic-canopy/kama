@@ -1,0 +1,1 @@
+kama: division by zero (onpanic_isolate_scope.kama:15), raised again by the `scope` at onpanic_isolate_scope.kama:22

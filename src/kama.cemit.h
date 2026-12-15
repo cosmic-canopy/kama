@@ -2800,8 +2800,11 @@ private:
                    // A child is either ONE handle (a bare `spawn`) or a GROUP — a `kama_isolate_t[]`
                    // plus the count actually spawned into it (`parallel_spawn`, whose K is a runtime
                    // `length()`). `count` empty means the single-handle form.
-                   struct TaskChild { std::string handle; std::string count; };
+                   // `bound`: the child's entry is its isolate's boundary (KR-502 step 2), joined through `firstPanic`,
+                   // the record its brace raises again at `raiseAt` once every child has joined.
+                   struct TaskChild { std::string handle; std::string count; bool bound = false; };
                    bool isTaskScope = false; std::vector<TaskChild> taskChildren;
+                   std::string firstPanic, raiseAt;
                    // KR-3 step 3: the C statement that joins each of its `spawn job`s (`jobJoin` on its `JobChild`, or, for a
                    // stated stack where the target has no switch, its thread's join), in spawn order; its brace runs them
                    // newest first, after its fibers and before its isolates.

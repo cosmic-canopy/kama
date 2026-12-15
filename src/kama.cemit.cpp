@@ -7532,6 +7532,13 @@ static std::string jobHandOutText(const std::string& f)
     const char* k = jobSeam(f);
     return k == kJobPost ? "a `spawn job`" : k == kJobJoin ? "the brace of a `scope` holding jobs" : "a `parallel_for`'s brace";
 }
+// A body that waits for an isolate to end: a `scope`'s join of a child (with the record of the first panic when the child
+// is its boundary, KR-502 step 2), and the wait every join reaches, `join()`'s and the handle's drop's included.
+static bool isIsolateJoin(const std::string& f)
+{
+    return f == "kama_isolate_join" || f == "kama_isolate_join_first" || f == "kama__isolate_wait";
+}
+
 // A `spawn`, as it is written.
 static std::string spawnText(const IsolateNode* iso) { return iso->fiber ? "spawn fiber" : iso->job ? "spawn job" : "spawn"; }
 
@@ -7554,13 +7561,16 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
     // the two differ if the container was empty, and joining an unwritten handle is undefined.
     for (auto& c : s.taskChildren) {
         indent(depth);
-        if (c.count.empty()) { *_out << "kama_isolate_join(" << c.handle << ");\n"; }
+        if (c.bound) { *_out << "kama_isolate_join_first(" << c.handle << ", &" << s.firstPanic << ");\n"; }
+        else if (c.count.empty()) { *_out << "kama_isolate_join(" << c.handle << ");\n"; }
         else {
             std::string j = "kama_kama_pj" + std::to_string(_tempCounter++);
             *_out << "for (int " << j << " = 0; " << j << " < " << c.count << "; ++" << j << ") "
                   << "kama_isolate_join(" << c.handle << "[" << j << "]);\n";
         }
     }
+    // ...and once every child has joined, the panic that ended one of them first is raised again here (KR-502 D5, S5).
+    if (!s.firstPanic.empty()) { indent(depth); *_out << "kama_isolate_raise_first(&" << s.firstPanic << ", " << s.raiseAt << ");\n"; }
     for (auto it = s.locals.rbegin(); it != s.locals.rend(); ++it) {
         // KR-261: a consuming method's fields went with `this` once it was handed on whole (`give this`); a `this`
         // moved on some paths is reported once, by its own entry.
@@ -8747,6 +8757,7 @@ void CEmitter::emitScope(ScopeNode* sc, int depth)
     line(sc->line);
     indent(depth);
     Scope s; s.isTaskScope = true;
+    s.raiseAt = trapLoc(sc->line);   // where a child's panic is raised again (KR-502 D5)
     // Its fiber children are a runtime list, declared before the body: a `return` written ahead of a `spawn fiber` in a
     // loop must still wait for the fibers an earlier pass started.
     if (_fiberScopes.count(sc)) s.fiberScope = "kama_kama_fs" + std::to_string(_tempCounter++);
@@ -26083,19 +26094,24 @@ const FuncSig* CEmitter::isolatePrep(IsolateNode* iso, bool held, SpawnArgs& arg
 
 // The function an isolate's thread starts in: it takes what spawnArgs made and calls the entry. `boxed`: a held
 // `Isolate`'s record, on the heap, which the child frees; a scope child's sits on the parent's frame until the join.
+// An entry that is its isolate's boundary is called with the boundary's mark in the recovery slot, which its own
+// region takes for its `prev` (kama_runtime.h, KAMA_RECOVER_BOUNDARY).
 std::string CEmitter::isolateTrampoline(const FuncSig& sig, const SpawnArgs& args, bool boxed)
 {
     const std::string sym = symbolOf(sig), name = (boxed ? "__kama_isoh_" : "__kama_iso_") + sym;
     const std::string head = "static inline void* " + name + "(void* __p)";
+    const bool bound = sig.node && hasAttr(sig.node->attributes, "onPanic");   // the entry is its isolate's boundary
+    const std::string arm = bound ? "    kama_recover_top = KAMA_RECOVER_BOUNDARY;   /* the entry's region is this isolate's boundary */\n" : "";
     std::string body;
     if (args.kind == SpawnArgs::None)
-        body = "    (void)__p;\n    " + sym + "();\n";
+        body = "    (void)__p;\n" + arm + "    " + sym + "();\n";
     else if (args.kind == SpawnArgs::Place)
-        body = "    " + sym + "((" + sig.params[0].className + "*)__p);   /* __p IS the place: no box, no free, no move */\n";
+        body = arm + "    " + sym + "((" + sig.params[0].className + "*)__p);   /* __p IS the place: no box, no free, no move */\n";
     else
         body = "    " + args.rec + " __r = *(" + args.rec + "*)__p;   /* the arguments, out of their record */\n"
              + (boxed ? "    kama_free(__p, " + layoutOf(args.rec) + ");\n" : "")
-             + "    " + spawnRecordCall(sym, sig.params.size(), "__r") + ";   /* the entry owns what was moved in */\n";
+             + arm + "    " + spawnRecordCall(sym, sig.params.size(), "__r") + ";   /* the entry owns what was moved in */\n";
+    if (bound) body += "    kama_recover_top = 0;\n";
     addFileScopeHelper((boxed ? "isoh:" : "iso:") + sym, head + ";\n", head + " {\n" + body + "    return (void*)0;\n}\n");
     return name;
 }
@@ -26156,11 +26172,19 @@ void CEmitter::emitIsolate(IsolateNode* iso, int depth)
     }
     noteThreadSpawn();
     const std::string stk = isolateStackArg(iso->stack, iso->line, "the isolate's stack in bytes, rounded up to a multiple of 64 KiB");
+    // A child that is its isolate's boundary hands its panic to the brace (KR-502 D5, S5): the record the brace raises is
+    // declared with the scope's first such child, at the scope's own depth, so every exit's join can name it.
+    const bool bound = sig->node && hasAttr(sig->node->attributes, "onPanic");
+    if (bound && innermostTaskScope()->firstPanic.empty()) {
+        const std::string fp = "kama_kama_pf" + std::to_string(_tempCounter++);
+        indent(depth); *_out << "kama_panic_end " << fp << "; " << fp << ".seq = 0;\n";
+        innermostTaskScope()->firstPanic = fp;
+    }
     indent(depth); *_out << hnd << " = kama_isolate_spawn" << (stk.empty() ? "" : "_sized") << "(&" << tramp << ", "
                          << arg << (stk.empty() ? "" : ", " + stk) << ");\n";
     // Register into the innermost scope AFTER emission (re-fetch: isolatePrep may have grown _scopes and
     // invalidated an earlier pointer). The scope joins this handle at its closing brace.
-    innermostTaskScope()->taskChildren.push_back({ hnd, "" });
+    innermostTaskScope()->taskChildren.push_back({ hnd, "", bound });
 }
 
 // `Isolate h = spawn worker(p: give x);` — the HANDLE form: spawn now and wrap the (heap-boxed) thread
@@ -32483,6 +32507,7 @@ void CEmitter::emitRuntimeSlotDefinitions()
     *_out << "#if defined(KAMA_ONPANIC)\n"
           << "KAMA_ISOLATE_LOCAL kama_recover_t* kama_recover_top = 0;\n"
           << (_usesOnPanic ? "KAMA_ISOLATE_LOCAL kama_frame* kama_frame_top = 0;\n" : "")   // KR-502; the C of a program with none is unchanged
+          << (_usesOnPanic ? "KAMA_ISOLATE_LOCAL kama_panic_end* kama_isolate_end = 0;\nuint64_t kama_panic_seq = 0;\n" : "")   // KR-502 step 2
           << "#endif\n";
     *_out << "KAMA_ISOLATE_LOCAL kama_access_state kama_accesses = { 0, 0, 0 };\n";   // KR-211: this thread's open accesses
     *_out << "KAMA_ISOLATE_LOCAL kama_lock_state kama_locks = { 0 };\n";              // KR-226: the locks this thread holds
@@ -44611,7 +44636,7 @@ void CEmitter::checkLockWindows()
             const std::string f = q[qi];   // a copy: the pushes below may move `q`
             if (kAcquire.count(f))       { hit = f; why = "takes another lock"; break; }
             if (_parksFns.count(f))      { hit = f; why = "waits (it is `@parks`)"; break; }
-            if (kRuntimeWaits.count(f))  { hit = f; why = f == "kama_isolate_join" ? "waits for the isolate to finish"
+            if (kRuntimeWaits.count(f) || isIsolateJoin(f)) { hit = f; why = isIsolateJoin(f) ? "waits for the isolate to finish"
                                                          : f == "kama_sched_scopeWait" ? "waits for the scope's fibers"
                                                                                         : "waits on the log's sink"; break; }
             if (isJobHandOut(f))         { hit = f; why = jobSeam(f) == kJobHandOut ? "waits for the chunks other threads took"
@@ -44627,7 +44652,7 @@ void CEmitter::checkLockWindows()
         std::string path;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
             const std::string d = kAcquire.count(*it) ? std::string("the runtime's lock")
-                                : *it == "kama_isolate_join" ? std::string("an isolate's join")
+                                : isIsolateJoin(*it) ? std::string("an isolate's join")
                                 : isJobHandOut(*it) ? jobHandOutText(*it)
                                 : *it == "kama_log_dispatch" ? std::string("a log line") : displayBody(*it);
             path += (path.empty() ? "`" : " -> `") + d + "`";
@@ -44658,7 +44683,7 @@ static std::string parkSeam(const std::string& f)
     if (f == "kama__time_park") return "a fiber's sleep";
     if (f == "kama_pipe_park") return "a fiber's wait on an in-memory stream";
     if (f == "kama__channel_park") return "a fiber's wait on a channel";
-    if (f == "kama__isolate_park") return "an isolate's join";
+    if (f == "kama__isolate_wait" || f == "kama__isolate_park") return "an isolate's join";   // every join waits in the first
     if (jobSeam(f) == kJobHandOut || jobSeam(f) == kJobJoin) return jobHandOutText(f) + ", where a fiber parks";
     if (jobSeam(f) == kJobPost) return jobHandOutText(f);
     if (f == "kama_fiber_switch" || f.compare(0, 11, "kama_sched_") == 0 || f.compare(0, 12, "kama__sched_") == 0)
@@ -44814,26 +44839,25 @@ void CEmitter::checkOnPanicRegions()
         std::string hit;
         for (size_t qi = 0; qi < q.size() && hit.empty(); ++qi) {
             const std::string f = q[qi];
-            if (f == "kama_fiber_switch" || isJobHandOut(f) || f == "kama_isolate_join") { hit = f; break; }
-            for (auto* edges : { &_callEdges, &_parksSlotEdges }) {
-                auto it = edges->find(f);
-                if (it == edges->end()) continue;
-                for (auto& e : it->second) {
-                    const std::string& c = e.first;
-                    if (c.compare(0, 11, "__kama_fib_") == 0 || c.compare(0, 12, "__kama_fibv_") == 0
-                        || c.compare(0, 11, "__kama_iso_") == 0 || c.compare(0, 12, "__kama_isoh_") == 0
-                        || c.compare(0, 18, "kama_kama_pf_tramp") == 0 || c.compare(0, 18, "kama_kama_pf_chunk") == 0
-                        || c.compare(0, 11, "__kama_job_") == 0) continue;
-                    if (seen.insert(c).second) { parent[c] = f; q.push_back(c); }
-                }
-            }
+            if (f == "kama_fiber_switch" || isJobHandOut(f) || isIsolateJoin(f)) { hit = f; break; }
+            // Every callee the frames walk too: a call through a `fnptr` value reaches each function bound to its
+            // signature. Through 0.9.1187 this walk followed only direct calls, so a region that called a function
+            // value which closed a `scope` over an isolate child passed, and its recovery left the child writing a frame
+            // it had abandoned (a stack use after return under ASan).
+            forEachRegionCallee(f, [&](const std::string& c) {
+                if (c.compare(0, 11, "__kama_fib_") == 0 || c.compare(0, 12, "__kama_fibv_") == 0
+                    || c.compare(0, 11, "__kama_iso_") == 0 || c.compare(0, 12, "__kama_isoh_") == 0
+                    || c.compare(0, 18, "kama_kama_pf_tramp") == 0 || c.compare(0, 18, "kama_kama_pf_chunk") == 0
+                    || c.compare(0, 11, "__kama_job_") == 0) return;
+                if (seen.insert(c).second) { parent[c] = f; q.push_back(c); }
+            });
         }
         if (hit.empty()) continue;
         // KR-3 decision 15, in every program: a `scope`'s close (an isolate child, a `parallel_spawn` group) and a `join` wait
         // for a thread that may hold pointers into the frame that started it, and a recovered panic is a longjmp past the
         // wait. Through 0.9.1145 only a fiber switch was refused here, so in a program with no fibers the child kept
         // writing a frame the recovery had left (a use after return).
-        if (hit == "kama_isolate_join") {
+        if (isIsolateJoin(hit)) {
             std::string path;
             for (std::string n = parent.count(hit) ? parent[hit] : std::string(); !n.empty() && n != kv.first;
                  n = parent.count(n) ? parent[n] : std::string())
@@ -45280,7 +45304,7 @@ void CEmitter::checkForeignEntryStatics()
 static std::string jobWait(const std::string& f)
 {
     if (f == "kama__channel_wait" || f == "kama__channel_wait_until" || f == "kama__channel_park") return "a channel's wait";
-    if (f == "kama_isolate_join" || f == "kama__isolate_park") return "an isolate's join";
+    if (isIsolateJoin(f) || f == "kama__isolate_park") return "an isolate's join";
     if (f == "kama_sched_join") return "a fiber's join";
     if (f == "kama_sched_scopeWait") return "the scope's close, which waits for its fibers";
     if (f == "kama_atomic_wait" || f == "kama_atomic_wait_until") return "`Atomic.wait`";
@@ -56644,6 +56668,13 @@ void CEmitter::pruneInactiveDecls(SharedCompilationUnit unit)
                     if (what)
                         unsupported(("`@noparks` marks a `fnptr` type, so that a job may call through it, and " + std::string(what)
                                      + " is C the job walk cannot read").c_str(), decl);
+                    continue;
+                }
+                if (*at->name == "trackCaller" && what && !isFnPtr) {
+                    // On an `extern fn`, the C behind it is handed its caller's location as two trailing arguments
+                    // (`const char* file, int32_t line`), which every direct call fills, as it does for a kama
+                    // `@trackCaller` body: how std's `Isolate.join()` names the join that raises a child's panic.
+                    if (at->args && !at->args->empty()) unsupported("`@trackCaller` takes no arguments", decl);
                     continue;
                 }
                 if (*at->name == "parks") {

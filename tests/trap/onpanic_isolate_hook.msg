@@ -1,0 +1,1 @@
+hook: division by zero at onpanic_isolate_hook.kama:10

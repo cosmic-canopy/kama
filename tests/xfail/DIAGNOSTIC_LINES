@@ -1377,6 +1377,8 @@ of_private_field	of_private_field.kama:2:0
 onpanic_bindable_input	onpanic_bindable_input.kama:7:0
 onpanic_contract_input	onpanic_contract_input.kama:7:0
 onpanic_extensible_input	onpanic_extensible_input.kama:18:0
+onpanic_fnptr_scope_join	onpanic_fnptr_scope_join.kama:16:0
+onpanic_isolate_result_discarded	onpanic_isolate_result_discarded.kama:8:9
 onpanic_iter_mut_input	onpanic_iter_mut_input.kama:6:0
 onpanic_method_out_param	onpanic_method_out_param.kama:7:0
 onpanic_method_writes_receiver	onpanic_method_writes_receiver.kama:7:0

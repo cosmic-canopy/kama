@@ -1,0 +1,103 @@
+// KR-502 D5: an isolate whose entry is `@onPanic` ends at a panic, and its handle keeps it. `joinResult()` hands it back
+// as a `Panicked` (the message, file and line `PanicInfo` held in the isolate that panicked, owned), and a clean end is
+// `Ok`. What the entry owned is dropped as the isolate ends: its `Sender` closes the channel. A region the isolate
+// recovers on its own, under a boundary or not, is no end of the isolate: only the entry's own region is its boundary,
+// and not one opened inside a destructor, where recovery is off.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver };
+
+@onPanic
+fn void divide(Sender<int32> tx, int32 z) {
+    int32 x = 10 / z;
+    _ = tx.send(item: x);
+}
+@onPanic
+fn void fails(int32 n) {
+    if (n > 0) { panic(msg: "boom ${n}"); }
+}
+@onPanic(recover: -1)
+fn int32 cb(int32 z) { return 10 / z; }
+fn void plain(int32 z) { int32 r = cb(z: z); if (r != -1) { panic(msg: "the inner region did not recover"); } }
+@onPanic
+fn void bounded(int32 z) { int32 r = cb(z: z); if (r != -1) { panic(msg: "the inner region did not recover"); } }
+type resource Tok { int32 id; public ctor make(int32 id) { this.id = id; } ~Tok() { _ = cb(z: 0); } }
+@onPanic
+fn void dropsTok(int32 id) { Tok t = Tok.make(id: id); }
+// A message as long as the fault leaf's line keeps its file whole (a record that gave the file only the room the message
+// left cut it), and a cut never leaves half a character: the line is 1023 bytes, and `kama: panic: a` is 14 of them, so
+// 252 four-byte characters fit and the 253rd is cut after its first byte.
+@onPanic
+fn void longMessage(int32 n) {
+    string s = "a";
+    int32 i = 0;
+    while (i < n) { s = s.concat(other: "😀"); i = i + 1; }
+    panic(msg: s);
+}
+
+fn int32 errLine(Result<Unit, Panicked> r) {
+    return match (r) { case Ok(value: _): 0; case Err(error: p): p.line(); };
+}
+
+fn uint8 main() {
+    // A panic ends it: the message, the file and the line, and what it owned was dropped.
+    Channel<int32> ch = Channel.bounded(capacity: 1);
+    Receiver<int32> rx = ch.receiver();
+    Isolate a = spawn divide(tx: ch.sender(), z: 0);
+    Result<Unit, Panicked> ra = give a.joinResult();
+    match (give ra) {
+        case Ok(value: _): { return 1; }
+        case Err(error: p): {
+            string m = p.message();
+            string f = p.file();
+            if (m != "division by zero") { return 2; }
+            if (f != "onpanic_isolate_result.kama") { return 3; }
+            if (p.line() != 11) { return 4; }
+            string shown = "${p}";
+            if (shown != "division by zero (onpanic_isolate_result.kama:11)") { return 5; }
+            // It is the caller's now, and may be sent on.
+            Channel<Panicked> back = Channel.bounded(capacity: 1);
+            _ = back.sender().send(item: give p);
+        }
+    };
+    Optional<int32> got = rx.recv();
+    if (got.isSome()) { return 6; }   // the entry's Sender was dropped as the isolate ended
+
+    // `panic(msg:)` says `panic: …`, as stderr does.
+    Isolate b = spawn fails(n: 7);
+    Result<Unit, Panicked> rb = give b.joinResult();
+    match (rb) {
+        case Ok(value: _): { return 7; }
+        case Err(error: p): { string m = p.message(); if (m != "panic: boom 7") { return 8; } if (p.line() != 16) { return 9; } }
+    };
+
+    // A clean end is `Ok`.
+    Isolate c = spawn fails(n: 0);
+    if (errLine(r: give c.joinResult()) != 0) { return 10; }
+    Isolate d = spawn divide(tx: ch.sender(), z: 5);
+    Result<Unit, Panicked> rd = give d.joinResult();
+    if (rd.isErr()) { return 11; }
+    Optional<int32> two = rx.recv();
+    if (two.isNone()) { return 12; }
+
+    // A region the isolate recovered itself ends nothing: not with no boundary, not under one, not in a destructor.
+    Isolate e = spawn plain(z: 0);
+    give e.join();
+    Isolate f = spawn bounded(z: 0);
+    if (errLine(r: give f.joinResult()) != 0) { return 13; }
+    Isolate g = spawn dropsTok(id: 3);
+    if (errLine(r: give g.joinResult()) != 0) { return 14; }
+
+    Isolate l = spawn longMessage(n: 300);
+    Result<Unit, Panicked> rl = give l.joinResult();
+    match (give rl) {
+        case Ok(value: _): { return 15; }
+        case Err(error: p): {
+            string lf = p.file();
+            if (lf != "onpanic_isolate_result.kama") { return 16; }
+            if (p.line() != 34) { return 17; }
+            string m = p.message();
+            if (m.length() != 7 + 1 + 252 * 4) { return 18; }   // `panic: a` and 252 whole characters
+        }
+    };
+    return 42;
+}

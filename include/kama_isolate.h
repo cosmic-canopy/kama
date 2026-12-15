@@ -33,6 +33,8 @@ static inline int kama_parfor_workers(void) { return 1; }
 #if defined(_WIN32)
 // Declared rather than included, as below: <windows.h> belongs to kama_os.h. It matches its <windows.h> declaration.
 __declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void* handle, unsigned long ms);
+__declspec(dllimport) unsigned long __stdcall GetThreadId(void* thread);
+__declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
 // Start `run(arg)` on a new thread whose stack RESERVES `stack` bytes (STACK_SIZE_PARAM_IS_A_RESERVATION): without the
 // flag the size is what the thread commits up front. The thread's handle, or NULL when it could not start.
 static inline void* kama__thread_start(unsigned (__stdcall *run)(void*), void* arg, size_t stack) {
@@ -55,6 +57,11 @@ typedef struct kama__isolate {
     size_t    stack;
     int32_t   done;      /* the entry has returned and its scheduler is gone: set by the thread, read by a parked join */
     void*     joiner;    /* the fiber parked in the join, or NULL */
+    int32_t   waited;    /* the thread has been joined; the record below is final */
+    int32_t   taken;     /* `joinResult()` has handed the panic out, so the handle's drop raises nothing (KR-502 D5) */
+#if defined(KAMA_ONPANIC)
+    kama_panic_end end;  /* how it ended, when its entry is its boundary and a panic ended it (kama_runtime.h) */
+#endif
 } kama__isolate;
 typedef kama__isolate* kama_isolate_t;
 
@@ -88,19 +95,25 @@ static inline void kama__isolate_ended(kama__isolate* c);   // `c`'s thread is d
 // What a new isolate's thread is handed: its entry and bundle, and the stack it was given, which an overflow names.
 // The thread arms the overflow handler (kama_fiber.h) before it runs any kama, so a recursion that outgrows the
 // stack says "isolate stack overflow (8 MiB; `spawn(stack: …)` to raise it)" rather than dying of a bare SIGSEGV.
-// wasm's stacks are emscripten's, so there the entry is started as it is.
-#if !defined(__EMSCRIPTEN__)
+// wasm's stacks are emscripten's, so there the overflow handler is not armed. In a program with a boundary the thread
+// also names its record, which the entry's boundary fills if a panic ends the isolate (KR-502 step 2).
 static void* kama__isolate_run(void* p) {
     kama__isolate* c = (kama__isolate*)p;
+#if defined(KAMA_ONPANIC)
+    kama_isolate_end = &c->end;
+#endif
+#if !defined(__EMSCRIPTEN__)
     kama__stack_isolate(c->stack);
+#endif
     void* r = c->entry(c->arg);
+#if !defined(__EMSCRIPTEN__)
     if (kama__fibers.schedEnd) kama__fibers.schedEnd();   // an isolate that ran fibers frees its scheduler and poller
+#endif
 #if defined(KAMA__ISOLATE_FIBERS)
     kama__isolate_ended(c);
 #endif
     return r;
 }
-#endif
 #if defined(_WIN32)
 static unsigned __stdcall kama__isolate_run_win(void* p) { (void)kama__isolate_run(p); return 0; }
 #endif
@@ -130,7 +143,10 @@ static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* ar
     if (!given || given > UINT_MAX) kama_panic(kama_string_lit(big, sizeof big - 1));   /* the start takes 32 bits */
     kama__isolate* c = (kama__isolate*)kama_alloc(sizeof *c, _Alignof(kama__isolate));
     if (!c) kama_panic(kama_string_lit("isolate spawn failed", 20));
-    c->entry = entry; c->arg = arg; c->stack = given; c->done = 0; c->joiner = NULL;
+    c->entry = entry; c->arg = arg; c->stack = given; c->done = 0; c->joiner = NULL; c->waited = 0; c->taken = 0;
+#if defined(KAMA_ONPANIC)
+    c->end.seq = 0;
+#endif
     c->th = kama__thread_start(kama__isolate_run_win, c, given);
     if (!c->th) { kama_free(c, sizeof *c, _Alignof(kama__isolate)); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
     return c;
@@ -150,12 +166,11 @@ static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* ar
     }
     kama__isolate* c = (kama__isolate*)kama_alloc(sizeof *c, _Alignof(kama__isolate));
     if (!c) { pthread_attr_destroy(&attr); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
-    c->entry = entry; c->arg = arg; c->stack = given; c->done = 0; c->joiner = NULL;
-#if defined(__EMSCRIPTEN__)
-    const int rc = pthread_create(&c->th, &attr, entry, arg);
-#else
-    const int rc = pthread_create(&c->th, &attr, kama__isolate_run, c);
+    c->entry = entry; c->arg = arg; c->stack = given; c->done = 0; c->joiner = NULL; c->waited = 0; c->taken = 0;
+#if defined(KAMA_ONPANIC)
+    c->end.seq = 0;
 #endif
+    const int rc = pthread_create(&c->th, &attr, kama__isolate_run, c);
     pthread_attr_destroy(&attr);
     if (rc != 0) { kama_free(c, sizeof *c, _Alignof(kama__isolate)); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
     return c;
@@ -176,19 +191,41 @@ static inline kama_isolate_t kama_isolate_spawn_sized(void* (*entry)(void*), voi
     return kama__isolate_start(entry, arg, 1, stack);
 }
 
-// Wait until the isolate finishes, and free its handle. Its result is dropped inside the trampoline, so there is
-// nothing to hand back; the join is the RAII/structured-lifetime barrier. On an isolate that runs fibers the joining
-// fiber parks until the isolate has ended, and the thread's join after it is then the thread's last instructions.
-static inline void kama_isolate_join(kama_isolate_t h) {
+// Wait until the isolate finishes. Its result is dropped inside the trampoline, so there is nothing to hand back; the
+// join is the RAII/structured-lifetime barrier. On an isolate that runs fibers the joining fiber parks until the isolate
+// has ended, and the thread's join after it is then the thread's last instructions. Once only: the record stays readable
+// after it, until the handle is freed.
+//
+// An isolate handed its own handle (over a channel) that joins it would wait for its own end forever. Through 0.9.1187
+// `pthread_join` refused it (EDEADLK), the refusal went unread, and the join returned at once: the handle was freed under
+// a thread still running, which read it to its last instruction, and whose boundary would then record a panic into
+// freed memory. On Windows the wait never returns. It is a panic, at the join when its place is known.
+static inline void kama__isolate_wait(kama__isolate* c, const char* file, int32_t line) {
+    static const char self[] = "an isolate joined itself, and would wait for its own end forever";
+    if (c->waited) return;
+#if defined(_WIN32)
+    if (GetThreadId(c->th) == GetCurrentThreadId())
+#else
+    if (pthread_equal(c->th, pthread_self()))
+#endif
+    {
+        if (file) kama_panic_at(kama_string_lit(self, sizeof self - 1), file, line);
+        kama_panic(kama_string_lit(self, sizeof self - 1));
+    }
 #if defined(KAMA__ISOLATE_FIBERS)
-    kama__isolate_park(h);
+    kama__isolate_park(c);
 #endif
 #if defined(_WIN32)
-    (void)WaitForSingleObject(h->th, 0xFFFFFFFFul /* INFINITE */);
-    CloseHandle(h->th);
+    (void)WaitForSingleObject(c->th, 0xFFFFFFFFul /* INFINITE */);
+    CloseHandle(c->th);
 #else
-    pthread_join(h->th, NULL);
+    pthread_join(c->th, NULL);
 #endif
+    c->waited = 1;
+}
+// A `scope`'s join of a child whose entry is not its boundary, and a job thread's: wait, and free the handle.
+static inline void kama_isolate_join(kama_isolate_t h) {
+    kama__isolate_wait(h, 0, 0);
     kama_free(h, sizeof *h, _Alignof(kama__isolate));
 }
 
@@ -199,7 +236,95 @@ static inline void* kama_isolate_spawn_boxed(void* (*entry)(void*), void* arg) {
 static inline void* kama_isolate_spawn_boxed_sized(void* (*entry)(void*), void* arg, size_t stack) {
     return kama_isolate_spawn_sized(entry, arg, stack);
 }
-static inline void kama_isolate_join_boxed(void* h) { kama_isolate_join((kama_isolate_t)h); }
+
+// KR-502 D5. A panic that ended an isolate is raised again in whoever joins it: `join()` at its own place, the handle's
+// drop (inside a destructor, so it ends the process, D10), and a `scope`'s brace once every child has joined (S5). A
+// program with no boundary records nothing, so its joins only wait. The handle is freed by its drop alone, so a raise
+// that a boundary recovers leaves it to that drop.
+// `give h.join()` (@trackCaller: `file`/`line` are the join's).
+static inline void kama_isolate_join_raise(void* h, const char* file, int32_t line) {
+    kama__isolate* c = (kama__isolate*)h;
+    kama__isolate_wait(c, file, line);
+#if defined(KAMA_ONPANIC)
+    if (c->end.seq && !c->taken) {
+        c->taken = 1;
+        kama_panic_end e = c->end;
+        kama__raise_again(&e, ", raised again by the join at ", file, line);
+    }
+#else
+    (void)file; (void)line;
+#endif
+}
+// `joinResult()`: wait, and answer whether a panic ended the isolate, which is then the caller's to read (below) and
+// no longer the drop's to raise.
+static inline bool kama_isolate_join_take(void* h) {
+    kama__isolate* c = (kama__isolate*)h;
+    kama__isolate_wait(c, 0, 0);
+#if defined(KAMA_ONPANIC)
+    if (c->end.seq && !c->taken) { c->taken = 1; return true; }
+#endif
+    return false;
+}
+// What a taken panic said, each an owned copy (a `Panicked` keeps it past the handle).
+static inline kama_string kama__isolate_text(const char* s, size_t n) {
+    if (!n) return kama_string_lit("", 0);
+    char* d = kama__str_alloc(n + 1);
+    for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    d[n] = 0;
+    kama_string r; r.kama_data = d; r.kama_len = n; r.kama_cap = n + 1;
+    return r;
+}
+static inline kama_string kama_isolate_panic_message(void* h) {
+#if defined(KAMA_ONPANIC)
+    kama__isolate* c = (kama__isolate*)h;
+    return kama__isolate_text(c->end.text, c->end.msgLen);
+#else
+    (void)h; return kama_string_lit("", 0);
+#endif
+}
+static inline kama_string kama_isolate_panic_file(void* h) {
+#if defined(KAMA_ONPANIC)
+    kama__isolate* c = (kama__isolate*)h;
+    const char* f = c->end.text + c->end.msgLen;
+    size_t n = 0; while (f[n]) ++n;
+    return kama__isolate_text(f, n);
+#else
+    (void)h; return kama_string_lit("", 0);
+#endif
+}
+static inline int32_t kama_isolate_panic_line(void* h) {
+#if defined(KAMA_ONPANIC)
+    return ((kama__isolate*)h)->end.line;
+#else
+    (void)h; return 0;
+#endif
+}
+// `~Isolate`: the join the handle owns, then its free. A panic no join took is raised here, after the free.
+static inline void kama_isolate_drop(void* h) {
+    kama__isolate* c = (kama__isolate*)h;
+    kama__isolate_wait(c, 0, 0);
+#if defined(KAMA_ONPANIC)
+    if (c->end.seq && !c->taken) {
+        kama_panic_end e = c->end;
+        kama_free(c, sizeof *c, _Alignof(kama__isolate));
+        kama__raise_again(&e, ", raised again when its `Isolate` was dropped", 0, 0);
+    }
+#endif
+    kama_free(c, sizeof *c, _Alignof(kama__isolate));
+}
+#if defined(KAMA_ONPANIC)
+// A `scope`'s join of a child whose entry is its boundary: wait, keep in `first` the panic recorded first among the
+// children joined so far, and free the handle. Once every child has joined, the brace raises it (S5): the others were
+// each written to stderr where they happened.
+static inline void kama_isolate_join_first(kama_isolate_t h, kama_panic_end* first) {
+    kama__isolate_wait(h, 0, 0);
+    if (h->end.seq && (!first->seq || h->end.seq < first->seq)) *first = h->end;
+    kama_free(h, sizeof *h, _Alignof(kama__isolate));
+}
+static inline void kama_isolate_raise_first(const kama_panic_end* first, const char* file, int32_t line) {
+    if (first->seq) kama__raise_again(first, ", raised again by the `scope` at ", file, line);
+}
+#endif
 
 // The default worker count for `parallel_for` (M6.3) when no build-time override is set: the CPUs this
 // process may use, which is not always the machine's count (below). Because a parallel_for's slices are disjoint and joined at a barrier, this only

@@ -1,0 +1,10 @@
+// KR-502 D5: `joinResult()` answers how the isolate ended, and the discarded-`Result` rule holds a caller to handling
+// it, so the panic it hands back is never dropped unread. `join()` is the form that raises it instead.
+import { std::concurrent::Isolate };
+@onPanic
+fn void worker(int32 z) { int32 x = 10 / z; }
+fn uint8 main() {
+    Isolate h = spawn worker(z: 0);
+    give h.joinResult();
+    return 0;
+}

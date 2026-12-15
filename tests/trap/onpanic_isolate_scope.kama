@@ -1,0 +1,28 @@
+// KR-502 D5, S5: a `scope`'s brace waits for every child, then raises the panic recorded first. `second` waits on the
+// channel `first` holds the sender of, so it panics only once `first`'s recovery has dropped that sender, after
+// `first`'s panic is recorded. They are spawned in the other order, so the brace raising `first`'s is the record's
+// order, not the join's. Each panic was written to stderr where it happened.
+import { core::println, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver,
+         std::concurrent::Isolate };
+@onPanic
+fn void second(Receiver<int32> rx) {
+    Optional<int32> v = rx.recv();
+    match (v) { case Some(value: x): { println(s: "got ${x}"); } case None: { panic(msg: "the channel closed"); } };
+}
+@onPanic
+fn void first(Sender<int32> tx) {
+    int32 z = 0;
+    int32 x = 10 / z;
+    _ = tx.send(item: x);
+}
+fn uint8 main() {
+    Channel<int32> ch = Channel.bounded(capacity: 1);
+    Sender<int32> tx = ch.sender();
+    Receiver<int32> rx = ch.receiver();
+    scope {
+        spawn second(rx: give rx);
+        spawn first(tx: give tx);
+    }
+    println(s: "never: the brace raised");
+    return 0;
+}

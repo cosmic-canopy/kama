@@ -1,0 +1,16 @@
+// KR-502 D5, S4: the raise in the joiner carries the child's message and place as they were, so the process's panic
+// hook is handed the original fault, not the join's.
+import { core::eprintln, core::PanicInfo, core::setPanicHandler, std::concurrent::Isolate };
+@foreignEntry
+fn void hook(const ref PanicInfo info) {
+    string m = info.message(); string f = info.file(); int32 l = info.line();
+    eprintln(s: "hook: ${m} at ${f}:${l}");
+}
+@onPanic
+fn void worker(int32 z) { int32 x = 10 / z; eprintln(s: "never ${x}"); }
+fn uint8 main() {
+    setPanicHandler(handler: hook);
+    Isolate h = spawn worker(z: 0);
+    give h.join();
+    return 0;
+}
