@@ -1706,7 +1706,32 @@ How it works:
      build reads the C it produced, and a use of a `shared fn`'s C name the rule did not mark is refused. It is a
      backstop: every such call found goes through a contract (`Iterator`, `Formattable`), whose conformance refuses
      the marker first, and it stays quiet in a build already refused.
-2. The allocator on the marker.
+2. The allocator on the marker. **Where it lands** (read on `0.9.1174`):
+   - **The word and the marker.** `shared` before `(allocator:` is the marker too (`sharedMarker` in the lexer reads
+     `fn` and `const fn` today). `method_marker_opt` gains `SHARED LPAREN … COLON type RPAREN` and its `const` form; a
+     label other than `allocator` is refused. The node keeps the type, and `finishMethod` (kama.y) writes it as the
+     hidden local's second argument: `Shared<This, A>`.
+   - **The receiver rule.** `sharedReceiverOk` already refuses a `Shared` over any allocator but the global one, naming
+     both. It compares against the marker's `A` instead, rendered in the callee owner's instance (`cTypeInInstance`), so
+     a `Node<A>`'s `shared(allocator: A) fn` takes each instance's own. `this` calling a `shared fn` from another one
+     compares the two markers' allocators.
+   - **The value.** `GlobalAllocator` carries nothing, and the C stays an ordinary method's. Any other `A` is one more
+     parameter, last, as `@trackCaller`'s location is (`paramListC`'s hidden parameters), and `ThisHandleNode` fills
+     `.k_alloc` from it. The caller reads it from the handle: the deref fallback in `emitDispatch` knows the handle's
+     address (`(Shared<…>*)recvPtr`) and hands it to the dispatch beside `_derefFrom`; from `this`, the current method's
+     own parameter is passed on.
+   - **The receiver is evaluated once.** The handle's address and the object's are both read from `recvPtr`. A name,
+     a field or a hoisted temporary (a call's result is one, `kama_recvN`) may be read twice; an element is an
+     `__at(…)` call, so its address goes into a temporary first, in `_hoisted` where `emitReorderedCall` hoists its
+     lead, and in its `unhoisted` sequence elsewhere, so it runs where it ran before.
+   - **The slot.** A `virtual` `shared(allocator: A) fn`'s vtable slot type takes the parameter too, and an override
+     matches the allocator exactly (`checkOverrideSignatures`, beside the marker). `@trackCaller` refuses `virtual`
+     because a slot carries no location; this one is part of the signature, so the slot carries it.
+   - **A bindable** calls its function as `fn(obj, args…)` and has no place for the value, so binding a `shared fn`
+     over another allocator is refused, naming it, until a thunk is worth building.
+   - **Fixtures:** an arena-held graph (`Shared<Node, BumpAllocator>` and `add`), a generic `Node<A>` over both, a
+     virtual one; refusals for a mismatched allocator, a wrong label, `this` across two allocators, an override that
+     differs, and a bind.
 3. Contract members.
 
 **Where step 1 lands** (read on `0.9.1152`):
