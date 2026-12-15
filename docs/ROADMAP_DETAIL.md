@@ -2070,6 +2070,44 @@ on, so what is said of D and Zig here is from their references.
   - whether a `const` argument is allowed only where a type parameter is what a handle points at, or for any `T`: a
     by-value `const` element, which cannot be assigned or given.
 
+#### One way, and where `const` may be written in a type (2026-12-15)
+
+- **Ruled in conversation: one way.** A twin exists only where a `const` type argument cannot say it. So
+  `ConstView<T>` becomes `View<const T>`, and `ConstViewHalves` goes with it.
+- **What that rule folds:** all 12 read-only second types, and the contract `IteratorConst<T>` (it is
+  `IteratorMut<const T>`).
+  - `UnsafeConstPtr<T>` is among them, though the maintainer was content to keep it. Every other handle is built on a
+    raw pointer, so a handle is read-only for `T = const X` only if `UnsafePtr<const X>` is the read-only pointer.
+    `BTreeConstFrame` and the eight `…IterConst` are each the writable type's body written again over
+    `UnsafeConstPtr`.
+  - What stays is the method pair, which the maintainer likes: `name` / `nameMut`, and the contracts that are that pair
+    (`Deref` / `DerefMut`, `Viewable` / `ViewableMut`, `Iterable…`, `ValuesIterable…`).
+- **Why an iterator is a twin in C++ and need not be here** (g++ 13.3 and clang 18.1, `-std=c++20`). `iterator` and
+  `const_iterator` are members of the container's type, and the container takes no `const` element:
+  `std::vector<const int>` is refused by the library (*"std::vector must have a non-const, non-volatile value_type"*).
+  Where the element is an argument that can be `const`, C++ has one: `std::span<const int>::iterator`, and a write
+  through it is refused. kama's iterators are generic over their element, as `span`'s is.
+- **A by-value `const` in a type: recommended against.** `const` says what one path to an object may do. A value held
+  by value has one path, through its owner, and the owner's binding already says it; kama's `const` carries that
+  through everything owned. A handle is a second path, and its type argument is where that path's right is said.
+  - C++ allows the by-value form, and it is the part that breaks (compiled and run): `vector<const int>` is refused; a
+    struct with a `const` member cannot be assigned (*"use of deleted function Rec& Rec::operator=(const Rec&)"*); a
+    `const` by-value return copies where the plain one moves.
+  - kama's own by-value `const`, the field, is already a property of the place and not of the value: a type with a
+    `const int32 id;` is replaced whole as a variable and as an element (`xs[0] = Rec.make(id: 3);`, run), and only
+    `a.id = 4;` is refused.
+  - "A list that grows, of objects nobody writes" is `DynamicArray<Owned<const T>>` or `DynamicArray<Shared<const T>>`.
+  - Zig and Rust put it only on pointers, references and bindings (from their references; neither is on this box).
+- **Twins of the handles alone are not the same thing.** Few types would take the argument: `UnsafePtr`, `View`,
+  `Shared`, `Weak`, `Owned`, and what a package builds on them. But every type built on a twinned handle is written
+  again, which the count above shows: two base twins in std have produced ten more types and three contracts.
+- **Measured for the re-brief: how kama checks a generic body.** Every method of a generic instance is checked, called
+  or not (`Wrap<int32>` with an uncalled `poke()` that calls `this.v.bump()`: *"unknown method `bump` on `int32`"*),
+  and against its bounds (*"`T` has no bound providing `bump`"*). So with `T = const X` a handle's methods that write
+  through its pointer must say when they exist; the form is there (`when [T: Copyable<T>]` on a method, which std
+  uses). Not yet counted: how many methods of std's handles that is, and what each by-value use of `T` in their bodies
+  means when `T` is `const`.
+
 <a id="s2-const-handle-kept"></a>
 
 ### A read-only handle that can be kept (KR-532)
