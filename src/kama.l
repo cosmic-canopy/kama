@@ -31,7 +31,8 @@
                                   yyextra->codeGenContext->endLine = yyextra->next_line_number; \
                                   yyextra->codeGenContext->endCol  = yyextra->next_column_number; \
                                   STAMP_YYLLOC \
-                                  yylval->string = std::make_shared<std::string>(src, leng);
+                                  yylval->string = std::make_shared<std::string>(src, leng); \
+                                  yyextra->codeGenContext->noteToken(yylval->string);
 
 #define RETURN_TOKEN(t, l)   MARK_CODE; \
                              yyextra->codeGenContext->line = yyextra->next_line_number; \

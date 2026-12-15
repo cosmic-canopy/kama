@@ -1645,6 +1645,37 @@ expect --type 83:70 -- "local v: U v"                                         # 
 expect --type 85:30 -- "local part: View<int32> part"                         # a `parallel_for` chunk
 expect --type 85:74 -- "local e: ref int32 e"
 
+# KR-540 — `this` answers for the type around it: hover gives the receiver as the member receives it, go-to-definition the
+# type's declaration, find-references the type's references; a rename is refused there (check-lsp.sh). Up to 0.9.1174
+# `this` was in the index nowhere, and a `fn void` method's `void` spanned the whole method, so a cursor on `this` (or
+# anywhere else in the body) answered `value void`.
+echo "check-query: \`this\` and a \`void\` method's body"
+FIXTURE="$ROOT/tests/query/receivers.kama"
+if [ ! -f "$FIXTURE" ]; then echo "check-query: missing $FIXTURE" >&2; exit 1; fi
+expect --type 5:25  -- "this: P"                      # a ctor
+expect --type 6:28  -- "this: P"                      # an ordinary method returning `void`
+reject --type 6:28  -- "void"
+expect --type 7:42  -- "this: const P"                # a `const fn`
+expect --type 12:49 -- "this: Shared<N>"              # a `shared fn`: the handle
+expect --type 12:62 -- "this: Shared<N>"              # ...in `this.k` too
+expect --type 13:50 -- "this: const Shared<N>"        # a `shared const fn`
+expect --type 14:41 -- "this: N"                      # a `give fn`
+expect --type 15:11 -- "this: N"                      # a destructor
+expect --type 19:26 -- "this: Box<T>"                 # a generic type, as written
+expect --type 25:70 -- "this: Fx#(F)"                 # an operator, on a type with a comptime parameter
+expect --type 28:75 -- "this: const Side"             # an enum's method
+expect --type 30:74 -- "this: int32"                  # an adapter with one target
+expect --type 31:92 -- "this: This"                   # ...with several
+expect --def  6:28  -- "receivers.kama:3:11"          # -> the type's declaration
+expect --def  12:49 -- "receivers.kama:9:14"
+expect --def  19:26 -- "receivers.kama:17:11"
+expect --def  30:74 -- "builtin.kama:"                # a built-in target -> its documentation, as `int32` itself
+expect --refs 6:28  -- "receivers.kama:34:4"          # -> the type's references
+reject --refs 3:11  -- "receivers.kama:6:28"          # ...and a `this` is not one of them
+expect --type 6:14  -- "value void"                   # the `void` itself
+reject --type 6:27  -- "void"                         # the body around a `this`
+reject --type 6:4   -- "void"                         # `public`
+
 # An argument naming nothing is one diagnostic, and an indexed one names the name. Counted for KR-103's reason.
 echo "check-query: an unresolved argument is one diagnostic"
 ua=$("$KAMA" query "$ROOT/tests/xfail/unresolved_argument_one_diagnostic.kama" --diagnostics 2>&1 || true)

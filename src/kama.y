@@ -179,6 +179,7 @@ static void splitFnParams(const std::shared_ptr<FunctionDeclarationNode>& fn,
 static SharedExpression thisNode(yyscan_t scanner)
 {
     CodeGenContext& ctx = SCANNER_CODEGENCONTEXT;
+    ctx.thisSites.push_back(SrcRange{ ctx.line, ctx.col, ctx.endLine, ctx.endCol });   // its rule is the one token
     if (!ctx.sharedFn) return std::make_shared<ThisAccessNode>(ctx);
     auto id = std::make_shared<IdentifierNode>(ctx, std::make_shared<std::string>(KAMA_THIS_HANDLE));
     id->thisHandle = true;
@@ -230,8 +231,9 @@ static void finishMethod(yyscan_t scanner, const std::shared_ptr<ClassMethodDecl
  * one-token lookahead skew that plagued the old "read the lexer counter at reduce time" scheme. This
  * override does the standard span computation AND stashes @$ into the CodeGenContext, so the existing
  * ASTNode(context) ctor (its 90-odd construction sites) picks up the accurate rule position with no
- * per-site edits. A node built mid-action from a raw IDENTIFIER token (a decl name) still gets its
- * container's start line here; the few such name sites are stamped precisely via STAMP_LOC below. */
+ * per-site edits. An action runs when its whole rule reduces, so a name built inside it would get the
+ * rule's span here; an IdentifierNode built from a token's string takes that token's span instead
+ * (CodeGenContext::tokenSpans), whatever rule builds it. */
 #define YYLLOC_DEFAULT(Cur, Rhs, N)                                          \
   do {                                                                       \
     if (N) {                                                                 \
@@ -267,8 +269,8 @@ static void finishMethod(yyscan_t scanner, const std::shared_ptr<ClassMethodDecl
     }                                                                                                        \
   } while (0)
 
-/* Stamp an already-built identifier node with a token's precise @N span (for decl names constructed inside
- * a container action from a raw IDENTIFIER token, where @$ would span the whole container). */
+/* Stamp an already-built identifier node with a precise @N span. A name a token spells needs none (see
+ * YYLLOC_DEFAULT); this is for an identifier no token spells, such as a comptime default's expression. */
 #define STAMP_LOC(idExpr, Loc)  do { auto _sid = (idExpr); if (_sid) {        \
     _sid->line = (Loc).first_line;   _sid->column = (Loc).first_column;       \
     _sid->endLine = (Loc).last_line; _sid->endColumn = (Loc).last_column; } } while (0)
@@ -567,7 +569,7 @@ struct kamayystype {
 %token <token> DOT "."
 %token <token> ELLIPSIS "..."
 %token <string> GIVE COPY
-%token <token> WHEN "when"
+%token <string> WHEN "when"
 %token <token> SLASH "/"
 %token <token> COLONCOLON "::"
 %token <token> WALRUS ":="
@@ -691,6 +693,8 @@ compilation_unit
       yyget_extra(scanner)->compilationUnit->lineFlags = std::move(yyget_extra(scanner)->lineFlags);
       yyget_extra(scanner)->compilationUnit->spawnsFiber = yyget_extra(scanner)->spawnsFiber;
       yyget_extra(scanner)->compilationUnit->sharedFns = std::move((SCANNER_CODEGENCONTEXT).sharedFns);
+      yyget_extra(scanner)->compilationUnit->thisSites = std::move((SCANNER_CODEGENCONTEXT).thisSites);
+      (SCANNER_CODEGENCONTEXT).tokenSpans.clear();   /* every name is built: the table would only keep strings alive */
       yyget_extra(scanner)->compilationUnit->jobForm = yyget_extra(scanner)->jobForm; }
   ;
 
@@ -860,7 +864,7 @@ interp_body
 interp_hole
   : IDENTIFIER   { $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); }
   | THIS         { $$ = thisNode(scanner); }
-  | interp_hole DOT IDENTIFIER   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }
+  | interp_hole DOT IDENTIFIER   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); $$ = ma; }
   | interp_hole LEFT_BRACKET interp_index RIGHT_BRACKET   { CHAIN_LINK(@$); $$ = std::make_shared<ElementAccessNode>(SCANNER_CODEGENCONTEXT, $1, $3); }
   ;
 interp_index
@@ -880,7 +884,7 @@ name_word
   | TRUNCATE_NAME   { $$ = $1; }
   | SPAWN_NAME      { $$ = $1; }
   | OUT_NAME        { $$ = $1; }
-  | WHEN            { $$ = std::make_shared<std::string>("when"); }
+  | WHEN            { $$ = $1; }
   ;
 binding_word
   : IDENTIFIER   { $$ = $1; }
@@ -906,8 +910,8 @@ intrinsic_name
   : ADDR { $$ = $1; } | DROP { $$ = $1; } | COPY_ELEMENTS { $$ = $1; } | PANIC { $$ = $1; } | ASSERT { $$ = $1; } | DEBUG_ASSERT { $$ = $1; }
   ;
 intrinsic_callee
-  : intrinsic_name  { $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); STAMP_LOC($$, @1); }
-  | qualifier intrinsic_name  { $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $2, $1); STAMP_LOC($$, @2); TAKE_SEGS($$->qualifierPos, $1); (SCANNER_CODEGENCONTEXT).qualifiedIds.push_back($$); }
+  : intrinsic_name  { $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); }
+  | qualifier intrinsic_name  { $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $2, $1); TAKE_SEGS($$->qualifierPos, $1); (SCANNER_CODEGENCONTEXT).qualifiedIds.push_back($$); }
   ;
 qualifier
   : IDENTIFIER COLONCOLON { $$ = std::make_shared<StringList>(); $$->push_back($1); STAMP_SEG($$, @1); }
@@ -935,7 +939,6 @@ basic_identifier
         /* `InlineArray<int32>#(4)` — values are APPENDED, so the merged vector is positionally the
            same one the declaration's typeParams/constTypes describe. */
         if ($7) for (auto& a : *$7) id->genericArgs->push_back(a);
-        STAMP_LOC(id, @1);   /* the NAME only — rename must not swallow `<A, B, …>` */
         $$ = id;
     }
   ;
@@ -964,7 +967,7 @@ qualified_identifier_no_generic
   | name_word  { $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); }   /* ...and `copy`/`give`/`truncate` */
     /* The name only, NOT `Ns::Name` — this is the production an `Enum::Member` read or a `mod::fn` call
        reduces through, and rename REPLACES the range: a whole-production span would eat the qualifier. */
-  | qualifier IDENTIFIER  { $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $2, $1); STAMP_LOC($$, @2); TAKE_SEGS($$->qualifierPos, $1); (SCANNER_CODEGENCONTEXT).qualifiedIds.push_back($$); }
+  | qualifier IDENTIFIER  { $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $2, $1); TAKE_SEGS($$->qualifierPos, $1); (SCANNER_CODEGENCONTEXT).qualifiedIds.push_back($$); }
   ;
 
 type_name
@@ -1130,7 +1133,6 @@ kind_clause_opt
   : /* Nothing */   { $$ = SharedIdentifier(); }
   | IDENTIFIER when_clause
       { auto k = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1);
-        STAMP_LOC(k, @1);
         k->whenParams = $2->whenParams; k->whenBounds = $2->whenBounds; $$ = k; }
   ;
 kind_name_list
@@ -1156,7 +1158,6 @@ type_decl_head
   : IDENTIFIER comptime_params_opt   {
         auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1);
         if ($2 && !$2->empty()) id->genericArgs = $2;
-        STAMP_LOC(id, @1);
         $$ = id;
     }
     /* ⚠️ The `genericDepth--` is its OWN mid-rule action, not the end action, so it fires on the `>`
@@ -1166,7 +1167,6 @@ type_decl_head
         auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1);
         id->genericArgs = $4;   /* each element is a type_param node carrying its name + bounds */
         if ($7) for (auto& p : *$7) id->genericArgs->push_back(p);   /* values LAST, always */
-        STAMP_LOC(id, @1);      /* the NAME only — without this a rename REPLACES `Box<T>`, eating `<T>` */
         $$ = id;
     }
   ;
@@ -1223,7 +1223,7 @@ friend_declaration
   ;
 friend_member_list
   : friend_member_name   { $$ = std::make_shared<IdentifierList>(); $$->push_back(std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1)); }
-  | friend_member_list COMMA friend_member_name   { $1->push_back(std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3)); STAMP_LOC($1->back(), @3); $$ = $1; }
+  | friend_member_list COMMA friend_member_name   { $1->push_back(std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3)); $$ = $1; }
   ;
 /* A granted member is named the way it is DECLARED, so the list takes everything a member name can be —
    not the bare IDENTIFIER it used to, which made the `copy` ctor and every operator ungrantable and said
@@ -1278,25 +1278,21 @@ plain_function_declaration
   | EXTERN CONST type IDENTIFIER SEMICOLON   {
       /* `extern const T NAME;` — a C constant a header defines (KR-56): a name and a type, never a value. */
       auto xc = std::make_shared<ExternConstNode>(SCANNER_CODEGENCONTEXT, $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4));
-      STAMP_LOC(xc->name, @4);
       $$ = xc;
    }
   | EXTERN FN function_return_type IDENTIFIER LPAREN parameter_list_opt RPAREN SEMICOLON   {
       auto fn = std::make_shared<FunctionDeclarationNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $1), $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, SharedBlock() );
-      STAMP_LOC(fn->name, @4);
       $$ = fn;
    }
   | COMPTIME FN function_return_type IDENTIFIER LPAREN parameter_list_opt RPAREN block   {
       /* `comptime fn T name(…)` — a compile-time-only free function (const-eval 6b-3). Monomorphic in v1
          (no type/const params, no `expose` — it is never emitted as a C symbol). */
       auto fn = std::make_shared<FunctionDeclarationNode>(SCANNER_CODEGENCONTEXT,  SharedModifier(), $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, $8 );
-      STAMP_LOC(fn->name, @4);
       fn->isComptime = true;
       $$ = fn;
   }
   | function_modifier_opt unsafe_opt FN function_return_type IDENTIFIER type_params_opt LPAREN parameter_list_opt RPAREN comptime_params_opt block   {
       auto fn = std::make_shared<FunctionDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $8, $11 );
-      STAMP_LOC(fn->name, @5);   /* precise name span */
       /* ...and the DECLARATION's own start, which without this is the end of the previous declaration —
          see STAMP_START. `expose` (RHS 1) is the only non-nullable modifier, so @$ is already right when it
          is present; otherwise the first real token is `unsafe` if written, else `fn`. This is what
@@ -1314,7 +1310,6 @@ plain_function_declaration
          The returned place must borrow a `ref`/`out` param (a free fn has no `this`); the escape
          check at the ReturnNode place path enforces it. */
       auto fn = std::make_shared<FunctionDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $9, $12 );
-      STAMP_LOC(fn->name, @6);
       if (!$1) STAMP_START(fn, $2 ? @2 : @3);   /* same nullable-modifier skew as the arm above */
       fn->isRef = true;
       fn->isUnsafe = ($2 != nullptr);
@@ -1328,7 +1323,6 @@ plain_function_declaration
          through the place but not assign, `give`, pass it `ref`/`out` or call a non-const method on it.
          Same escape rule as `fn ref T`; the parameter order (`const ref T x`) is the return spelling. */
       auto fn = std::make_shared<FunctionDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), $10, $13 );
-      STAMP_LOC(fn->name, @7);
       if (!$1) STAMP_START(fn, $2 ? @2 : @3);
       fn->isRef = true;
       fn->isConstRef = true;
@@ -1342,14 +1336,12 @@ plain_function_declaration
       /* `fnptr ret Name(params);` — an explicit function-pointer TYPE.
          A null body marks it as a signature type (collectSignatures -> _sigs). */
       auto fn = std::make_shared<FunctionDeclarationNode>(SCANNER_CODEGENCONTEXT,  SharedModifier(), $2, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $5, SharedBlock() );
-      STAMP_LOC(fn->name, @3);
       $$ = fn;
   }
   | CONST FNPTR function_return_type IDENTIFIER LPAREN parameter_list_opt RPAREN SEMICOLON   {
       /* `const fnptr ret Name(params);` — a signature whose bound methods are all `const fn`, so a
          `BindableFunctionPtr` over it may be called through a `const` place (KR-534). */
       auto fn = std::make_shared<FunctionDeclarationNode>(SCANNER_CODEGENCONTEXT,  SharedModifier(), $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, SharedBlock() );
-      STAMP_LOC(fn->name, @4);
       STAMP_START(fn, @1);
       fn->isConstSig = true;
       $$ = fn;
@@ -1367,7 +1359,7 @@ type_param_list
   | type_param_list COMMA type_param   { $1->push_back($3); $$ = $1; }
   ;
 type_param
-  : IDENTIFIER type_param_default_opt   { auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); id->defaultArg = $2; STAMP_LOC(id, @1); $$ = id; }
+  : IDENTIFIER type_param_default_opt   { auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); id->defaultArg = $2; $$ = id; }
     /* `<T is This>` — an IDENTITY constraint, pinning the parameter to the implementing type. Deliberately
        NOT a `bound_list` entry: a bound holds a CONTRACT (a non-contract there is already a hard error),
        so admitting `This` would cost an exception plus a hand-rejection of `T: This + Contract`. Its own
@@ -1377,8 +1369,8 @@ type_param
   | IDENTIFIER IDENTIFIER type_name
       { if (*$2 != "is") yyerror(&@2, scanner, "expected `is` or `:` after a type parameter name");
         auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); id->pin = $3;
-        STAMP_LOC(id, @1); $$ = id; }
-  | IDENTIFIER COLON bound_list type_param_default_opt   { auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); id->bounds = $3; id->defaultArg = $4; STAMP_LOC(id, @1); $$ = id; }
+        $$ = id; }
+  | IDENTIFIER COLON bound_list type_param_default_opt   { auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); id->bounds = $3; id->defaultArg = $4; $$ = id; }
     /* There is no `comptime N: int32` arm here any more. A compile-time VALUE parameter is declared in
        its own trailing list — `comptime_params_opt`, below — so this list holds types only. */
   ;
@@ -1415,7 +1407,6 @@ comptime_param
         id->isComptimeParam = true;
         id->comptimeType = $1;      /* the param is READ as a value in the body, so it owns a width */
         id->defaultArg = $3;
-        STAMP_LOC(id, @2);          /* the NAME — a rename must not swallow the type */
         $$ = id;
     }
   ;
@@ -1460,7 +1451,6 @@ comptime_arg
         else {
             auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, SharedString());
             id->constArgValue = $1;
-            STAMP_LOC(id, @1);
             $$ = id;
         }
     }
@@ -1478,13 +1468,13 @@ parameter_list
   | parameter_list COMMA parameter   { $1->push_back($3); }
   ;
 parameter
-  : const_opt hardware_opt parameter_modifier_opt type TYPE   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); STAMP_LOC(p->identifier, @5); $$ = p; }   /* contextual `type` */
+  : const_opt hardware_opt parameter_modifier_opt type TYPE   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); $$ = p; }   /* contextual `type` */
   /* contextual `slot` — a parameter may be named `slot` */
-  | const_opt hardware_opt parameter_modifier_opt type SLOT   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); STAMP_LOC(p->identifier, @5); $$ = p; }   /* contextual `type` */
-  | const_opt hardware_opt parameter_modifier_opt type name_word   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); STAMP_LOC(p->identifier, @5); $$ = p; }   /* ...and `copy`/`give`/`truncate` */
+  | const_opt hardware_opt parameter_modifier_opt type SLOT   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); $$ = p; }   /* contextual `type` */
+  | const_opt hardware_opt parameter_modifier_opt type name_word   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); $$ = p; }   /* ...and `copy`/`give`/`truncate` */
   /* contextual `file` — a parameter may be named `file` */
-  | const_opt hardware_opt parameter_modifier_opt type FILE_KW   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); STAMP_LOC(p->identifier, @5); $$ = p; }
-  | const_opt hardware_opt parameter_modifier_opt type IDENTIFIER   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); STAMP_LOC(p->identifier, @5); $$ = p; }
+  | const_opt hardware_opt parameter_modifier_opt type FILE_KW   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); $$ = p; }
+  | const_opt hardware_opt parameter_modifier_opt type IDENTIFIER   { auto p = std::make_shared<FunctionParameterNode>(SCANNER_CODEGENCONTEXT, $3, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5)); p->isConst = ($1 != nullptr); p->isHardware = ($2 != nullptr); $$ = p; }
   ;
 parameter_modifier_opt
   : /* Nothing */ { $$ = SharedModifier(); }
@@ -1526,12 +1516,12 @@ variable_declarator
   | name_word   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedExpression() ); }
   /* contextual `file` — `File file = fs::open(…)` is the spelling this exists for */
   | FILE_KW   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedExpression() ); }
-  | TYPE EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); STAMP_LOC($$->name, @1); }
-  | SLOT EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); STAMP_LOC($$->name, @1); }
-  | name_word EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); STAMP_LOC($$->name, @1); }
-  | FILE_KW EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); STAMP_LOC($$->name, @1); }
+  | TYPE EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); }
+  | SLOT EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); }
+  | name_word EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); }
+  | FILE_KW EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); }
   | IDENTIFIER   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedExpression() ); }
-  | IDENTIFIER EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); STAMP_LOC($$->name, @1); }
+  | IDENTIFIER EQ variable_initializer   { $$ = std::make_shared<VariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); }
   ;
 variable_initializer
   : expression
@@ -1554,7 +1544,7 @@ constant_declarators
   | constant_declarators COMMA constant_declarator   { $1->push_back($3); }
   ;
 constant_declarator
-  : IDENTIFIER EQ constant_expression   { $$ = std::make_shared<ConstVariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); STAMP_LOC($$->name, @1); }
+  : IDENTIFIER EQ constant_expression   { $$ = std::make_shared<ConstVariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3); }
   | IDENTIFIER                          { $$ = std::make_shared<ConstVariableDeclarator>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedExpression()); }
   ;
 block
@@ -1685,8 +1675,8 @@ borrow_bindings
      emitter can refuse it with a sentence: a local already names its place, so `borrow a as v` would only
      rename it. */
 borrow_binding
-  : primary_expression AS IDENTIFIER   { auto a = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3); STAMP_LOC(a, @3); $$ = std::make_shared<BorrowBindingNode>(SCANNER_CODEGENCONTEXT, $1, a); }
-  | qualified_identifier_no_generic AS IDENTIFIER   { auto a = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3); STAMP_LOC(a, @3); $$ = std::make_shared<BorrowBindingNode>(SCANNER_CODEGENCONTEXT, std::static_pointer_cast<ExpressionNode>($1), a); }
+  : primary_expression AS IDENTIFIER   { auto a = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3); $$ = std::make_shared<BorrowBindingNode>(SCANNER_CODEGENCONTEXT, $1, a); }
+  | qualified_identifier_no_generic AS IDENTIFIER   { auto a = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3); $$ = std::make_shared<BorrowBindingNode>(SCANNER_CODEGENCONTEXT, std::static_pointer_cast<ExpressionNode>($1), a); }
   ;
   /* `parallel_for (ref T e in coll) { ... }` — disjoint-slice data-parallel loop (M6.3): splits `coll`
      into K non-overlapping sub-Views, one per worker, mutates each in place, and joins them ALL at its
@@ -1716,9 +1706,9 @@ parallel_clauses_opt
         $$ = $1; }
   ;
 parallel_for_statement
-  : PARALLEL_FOR LPAREN REF type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10, /*deferJoin=*/false, parallelClause($8, "chunks")); n->stack = parallelClause($8, "stack"); STAMP_LOC(n->name, @5); if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }
-  | PARALLEL_FOR LPAREN CONST REF type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $11, /*deferJoin=*/false, parallelClause($9, "chunks")); n->stack = parallelClause($9, "stack"); n->isConstRef = true; STAMP_LOC(n->name, @6); if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }   /* every worker READS its slice (KR-175) */
-  | PARALLEL_FOR LPAREN type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, $9, /*deferJoin=*/false, parallelClause($7, "chunks")); n->stack = parallelClause($7, "stack"); n->bindsChunk = true; STAMP_LOC(n->name, @4); if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }   /* each CHUNK, as a `View<T>` or a `ConstView<T>` (KR-3 decision 16) */
+  : PARALLEL_FOR LPAREN REF type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10, /*deferJoin=*/false, parallelClause($8, "chunks")); n->stack = parallelClause($8, "stack"); if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }
+  | PARALLEL_FOR LPAREN CONST REF type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $11, /*deferJoin=*/false, parallelClause($9, "chunks")); n->stack = parallelClause($9, "stack"); n->isConstRef = true; if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }   /* every worker READS its slice (KR-175) */
+  | PARALLEL_FOR LPAREN type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, $9, /*deferJoin=*/false, parallelClause($7, "chunks")); n->stack = parallelClause($7, "stack"); n->bindsChunk = true; if (!yyget_extra(scanner)->jobForm) yyget_extra(scanner)->jobForm = n->line; $$ = n; }   /* each CHUNK, as a `View<T>` or a `ConstView<T>` (KR-3 decision 16) */
   ;
   /* `parallel_spawn (ref T w in workers) { ... }` — one LONG-LIVED isolate per element, joined by the
      enclosing `scope { }` rather than at its own brace, so the children run ALONGSIDE the statements
@@ -1726,9 +1716,9 @@ parallel_for_statement
      expressible: `parallel_for` spawns and joins in one statement, so nothing can run concurrently with
      it. Deliberately the SAME shape as `parallel_for` — one grammar tail, so the two cannot drift. */
 parallel_spawn_statement
-  : PARALLEL_SPAWN LPAREN REF type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10, /*deferJoin=*/true, parallelClause($8, "chunks")); n->stack = parallelClause($8, "stack"); STAMP_LOC(n->name, @5); $$ = n; }
-  | PARALLEL_SPAWN LPAREN CONST REF type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $11, /*deferJoin=*/true, parallelClause($9, "chunks")); n->stack = parallelClause($9, "stack"); n->isConstRef = true; STAMP_LOC(n->name, @6); $$ = n; }
-  | PARALLEL_SPAWN LPAREN type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, $9, /*deferJoin=*/true, parallelClause($7, "chunks")); n->stack = parallelClause($7, "stack"); n->bindsChunk = true; STAMP_LOC(n->name, @4); $$ = n; }   /* refused by the emitter in a sentence: a worker holds one element */
+  : PARALLEL_SPAWN LPAREN REF type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10, /*deferJoin=*/true, parallelClause($8, "chunks")); n->stack = parallelClause($8, "stack"); $$ = n; }
+  | PARALLEL_SPAWN LPAREN CONST REF type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $11, /*deferJoin=*/true, parallelClause($9, "chunks")); n->stack = parallelClause($9, "stack"); n->isConstRef = true; $$ = n; }
+  | PARALLEL_SPAWN LPAREN type IDENTIFIER IN expression parallel_clauses_opt RPAREN block   { auto n = std::make_shared<ParallelForNode>(SCANNER_CODEGENCONTEXT, $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, $9, /*deferJoin=*/true, parallelClause($7, "chunks")); n->stack = parallelClause($7, "stack"); n->bindsChunk = true; $$ = n; }   /* refused by the emitter in a sentence: a worker holds one element */
   ;
 empty_statement
   : SEMICOLON   {  }
@@ -1856,7 +1846,7 @@ match_arm
 match_pattern
   : IDENTIFIER
     { auto a = std::make_shared<MatchArmNode>(SCANNER_CODEGENCONTEXT); a->variantName = $1;
-      a->variantId = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); STAMP_LOC(a->variantId, @1); $$ = a; }
+      a->variantId = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); $$ = a; }
   /* A value is not a pattern (KR-164): refused by name, and recovered as a wildcard so the refusal is the only error. */
   | literal
     { yyerror(&@1, scanner, kMatchOnValue);
@@ -1866,7 +1856,7 @@ match_pattern
       auto a = std::make_shared<MatchArmNode>(SCANNER_CODEGENCONTEXT); a->variantName = std::make_shared<std::string>("_"); $$ = a; }
   | IDENTIFIER LPAREN match_bindings RPAREN
     { auto a = std::make_shared<MatchArmNode>(SCANNER_CODEGENCONTEXT); a->variantName = $1;
-      a->variantId = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1); STAMP_LOC(a->variantId, @1);
+      a->variantId = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1);
       /* The bindings arrive as nodes (for the LSP index); mirror their names into the string list every
          existing reader uses, so nothing downstream changes. */
       a->bindings   = std::make_shared<StringList>();
@@ -1894,15 +1884,14 @@ match_bindings
   ;
 match_binding
   : binding_word COLON binding_word
-    { auto b = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3); STAMP_LOC(b, @3);
+    { auto b = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3);
       $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT,
-               std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), b);
-      STAMP_LOC($$->name, @1); }
+               std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), b); }
   ;
 foreach_statement
-  : FOREACH LPAREN type binding_word IN expression RPAREN embedded_statement   { requireBraced($8, &@8, scanner, "foreach", "foreach (T e in ...) { ... }"); auto n = std::make_shared<ForEachNode>(SCANNER_CODEGENCONTEXT,  $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, $8); STAMP_LOC(n->name, @4); $$ = n; }
-  | FOREACH LPAREN REF type binding_word IN expression RPAREN embedded_statement   { requireBraced($9, &@9, scanner, "foreach", "foreach (ref T e in ...) { ... }"); auto n = std::make_shared<ForEachNode>(SCANNER_CODEGENCONTEXT,  $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $9); n->isRef = true; STAMP_LOC(n->name, @5); $$ = n; }   /* `foreach (ref T e in …)` — mutate elements in place */
-  | FOREACH LPAREN CONST REF type binding_word IN expression RPAREN embedded_statement   { requireBraced($10, &@10, scanner, "foreach", "foreach (const ref T e in ...) { ... }"); auto n = std::make_shared<ForEachNode>(SCANNER_CODEGENCONTEXT,  $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $10); n->isRef = true; n->isConstRef = true; STAMP_LOC(n->name, @6); $$ = n; }   /* `foreach (const ref T e in …)` — read each element in place, never write it (KR-175) */
+  : FOREACH LPAREN type binding_word IN expression RPAREN embedded_statement   { requireBraced($8, &@8, scanner, "foreach", "foreach (T e in ...) { ... }"); auto n = std::make_shared<ForEachNode>(SCANNER_CODEGENCONTEXT,  $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, $8); $$ = n; }
+  | FOREACH LPAREN REF type binding_word IN expression RPAREN embedded_statement   { requireBraced($9, &@9, scanner, "foreach", "foreach (ref T e in ...) { ... }"); auto n = std::make_shared<ForEachNode>(SCANNER_CODEGENCONTEXT,  $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $9); n->isRef = true; $$ = n; }   /* `foreach (ref T e in …)` — mutate elements in place */
+  | FOREACH LPAREN CONST REF type binding_word IN expression RPAREN embedded_statement   { requireBraced($10, &@10, scanner, "foreach", "foreach (const ref T e in ...) { ... }"); auto n = std::make_shared<ForEachNode>(SCANNER_CODEGENCONTEXT,  $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $10); n->isRef = true; n->isConstRef = true; $$ = n; }   /* `foreach (const ref T e in …)` — read each element in place, never write it (KR-175) */
   ;
 jump_statement
   : break_statement
@@ -2007,16 +1996,16 @@ parenthesized_expression
   : LPAREN expression RPAREN   { $$ = $2; }
   ;
 member_access
-  : primary_expression DOT IDENTIFIER   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }
-  | qualified_identifier_no_generic DOT IDENTIFIER   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); STAMP_LOC(ma->identifier, @3); $$ = ma; }
-  | class_type DOT IDENTIFIER   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }
-  | primitive_type DOT IDENTIFIER   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }
+  : primary_expression DOT IDENTIFIER   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); $$ = ma; }
+  | qualified_identifier_no_generic DOT IDENTIFIER   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); $$ = ma; }
+  | class_type DOT IDENTIFIER   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); $$ = ma; }
+  | primitive_type DOT IDENTIFIER   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); $$ = ma; }
     /* `T.default()` — call the ctor the type ELECTED with `default ctor …()` (M8b), without having to
        know the name it chose (`empty`/`zero`/…). `default` is a keyword, so it cannot arrive as the
        IDENTIFIER the rules above expect; this is the only extra production it needs. It matters most in
        GENERIC code: `fn f<A: default>()` states the bound and, until now, had no way to use it — the
        election was reachable only by the compiler's own field-fill loop. */
-  | qualified_identifier_no_generic DOT DEFAULT   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); STAMP_LOC(ma->identifier, @3); $$ = ma; }
+  | qualified_identifier_no_generic DOT DEFAULT   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); $$ = ma; }
     /* `this.base = Base.<ctor>(…)` — a derived constructor installs its base part by building it with the
        base's OWN constructor. `base` is a keyword for the same reason `default` is, so it needs the same
        two extra productions. The SECOND one is not decoration: it makes `d.base` reduce, so the emitter
@@ -2030,22 +2019,22 @@ member_access
        the field is not a lesser evil: it leaves 0, which IS `WGPUBufferBindingType_BindingNotUsed`, so
        the entry is INERT rather than under-specified.
        Same two productions `default` and `base` needed, for the same reason. Measured: 0 conflicts. */
-  | primary_expression DOT TYPE   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }
+  | primary_expression DOT TYPE   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); $$ = ma; }
   /* reading a `slot`-named member */
-  | primary_expression DOT SLOT   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }
+  | primary_expression DOT SLOT   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); $$ = ma; }
   /* reading a `file`-named member */
-  | primary_expression DOT FILE_KW   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }
-  | qualified_identifier_no_generic DOT TYPE   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); STAMP_LOC(ma->identifier, @3); $$ = ma; }
-  | qualified_identifier_no_generic DOT SLOT   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); STAMP_LOC(ma->identifier, @3); $$ = ma; }
-  | qualified_identifier_no_generic DOT FILE_KW   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); STAMP_LOC(ma->identifier, @3); $$ = ma; }
-  | primary_expression DOT BASE   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }
-  | qualified_identifier_no_generic DOT BASE   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); STAMP_LOC(ma->identifier, @3); $$ = ma; }
+  | primary_expression DOT FILE_KW   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); $$ = ma; }
+  | qualified_identifier_no_generic DOT TYPE   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); $$ = ma; }
+  | qualified_identifier_no_generic DOT SLOT   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); $$ = ma; }
+  | qualified_identifier_no_generic DOT FILE_KW   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); $$ = ma; }
+  | primary_expression DOT BASE   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); $$ = ma; }
+  | qualified_identifier_no_generic DOT BASE   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); $$ = ma; }
     /* `s.truncate(maxBytes: 2)` — `truncate` became a keyword for the wrapping conversion, and it ALREADY
        named a `string` intrinsic (SPEC § Strings) documented as the total byte-budget cut. So it is
        contextual, exactly like `as`/`default`/`base` above and `copy`/`give` in `method_name`: a keyword
        only where a conversion can start, an ordinary member name after a DOT. */
-  | primary_expression DOT name_word   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); STAMP_LOC(ma->identifier, @3); $$ = ma; }   /* `s.truncate(…)`, `p.give()` */
-  | qualified_identifier_no_generic DOT name_word   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); STAMP_LOC(ma->identifier, @3); $$ = ma; }
+  | primary_expression DOT name_word   { CHAIN_LINK(@$); auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $1); $$ = ma; }   /* `s.truncate(…)`, `p.give()` */
+  | qualified_identifier_no_generic DOT name_word   { auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::static_pointer_cast<ExpressionNode>($1)); $$ = ma; }
   ;
 invocation_expression
   : primary_expression_no_parenthesis LPAREN argument_list_opt RPAREN   { CHAIN_LINK(@$); $$ = std::make_shared<InvocationNode>(SCANNER_CODEGENCONTEXT, $1, $3); }
@@ -2086,7 +2075,6 @@ invocation_expression
         id->genericArgs = $7;
         id->nTypeArgs   = (int)$7->size();
         if ($13) for (auto& a : *$13) id->genericArgs->push_back(a);   /* values LAST */
-        STAMP_LOC(id, @3);      /* the method NAME only — not the turbofish */
         auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, id, $1);
         $$ = std::make_shared<InvocationNode>(SCANNER_CODEGENCONTEXT, ma, $11);
     }
@@ -2104,7 +2092,6 @@ invocation_expression
        The ctor's own turbofish slot (`.make::<…>` above) stays free for a ctor with its OWN generics. */
   | turbofish_type_name DOT IDENTIFIER LPAREN argument_list_opt RPAREN {
         auto method = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3);
-        STAMP_LOC(method, @3);
         auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, method, std::static_pointer_cast<ExpressionNode>($1));
         $$ = std::make_shared<InvocationNode>(SCANNER_CODEGENCONTEXT, ma, $5);
     }
@@ -2113,7 +2100,6 @@ invocation_expression
        spelled `Box::<int32>.zero()`; with `@generate(default)` this is the spelling, and `Map::<K, V>.default()` too. */
   | turbofish_type_name DOT DEFAULT LPAREN argument_list_opt RPAREN {
         auto method = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3);
-        STAMP_LOC(method, @3);
         auto ma = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, method, std::static_pointer_cast<ExpressionNode>($1));
         $$ = std::make_shared<InvocationNode>(SCANNER_CODEGENCONTEXT, ma, $5);
     }
@@ -2129,7 +2115,6 @@ invocation_expression
         q->push_back($1->value);
         auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3, q);
         id->qualifierGenericArgs = $1->genericArgs;
-        STAMP_LOC(id, @3);      /* the method NAME only — not the turbofish */
         $$ = std::make_shared<InvocationNode>(SCANNER_CODEGENCONTEXT, id, $5);
     }
   ;
@@ -2140,7 +2125,6 @@ generic_turbofish_name
         auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1, std::make_shared<StringList>(), (*$5)[0]);
         id->genericArgs = $5;
         id->nTypeArgs   = (int)$5->size();
-        STAMP_LOC(id, @1);      /* the NAME only — shared by every turbofish call form */
         $$ = id;
     }
   ;
@@ -2161,7 +2145,6 @@ turbofish_type_name
         auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1, std::make_shared<StringList>(), (*$4)[0]);
         id->genericArgs = $4;
         id->nTypeArgs   = 0;
-        STAMP_LOC(id, @1);
         $$ = id;
     }
   ;
@@ -2175,23 +2158,23 @@ argument_list
   ;
 argument
     /* `f(type: x)` — a parameter named `type` must be nameable at the call site too. */
-  : TYPE COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); STAMP_LOC($$->name, @1); }
+  : TYPE COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); }
   /* a `slot:` argument label */
-  | SLOT COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); STAMP_LOC($$->name, @1); }
-  | name_word COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); STAMP_LOC($$->name, @1); }
+  | SLOT COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); }
+  | name_word COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); }
   /* a `file:` argument label */
-  | FILE_KW COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); STAMP_LOC($$->name, @1); }
-  | TYPE COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
-  | SLOT COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
-  | name_word COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
-  | FILE_KW COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
-  | TYPE COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
-  | SLOT COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
-  | name_word COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
-  | FILE_KW COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
-  | IDENTIFIER COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); STAMP_LOC($$->name, @1); }
-  | IDENTIFIER COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
-  | IDENTIFIER COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); STAMP_LOC($$->name, @1); }
+  | FILE_KW COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); }
+  | TYPE COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
+  | SLOT COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
+  | name_word COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
+  | FILE_KW COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
+  | TYPE COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
+  | SLOT COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
+  | name_word COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
+  | FILE_KW COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
+  | IDENTIFIER COLON expression   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); }
+  | IDENTIFIER COLON REF variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
+  | IDENTIFIER COLON OUT variable_reference   { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), std::make_shared<ModifierNode>(SCANNER_CODEGENCONTEXT, $3), $4); }
   ;
 /* `@name` / `@name(args)` — declaration attributes (serialization metadata + codegen trigger). A BARE arg
    (`@generate(Serializable)`) is an identifier with no value (name set, expression null); a NAMED arg
@@ -2218,9 +2201,9 @@ attr_arg
     /* `@field(default)` — a field that may be absent from serialized data keeps its declared initializer. `default`
        is a keyword (`default ctor`, `T.default()`), so it needs its own arm; it means the same thing here, "the
        value this has when nothing says otherwise", and every attribute that does not know the flag refuses it. */
-  | DEFAULT                        { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), SharedExpression()); STAMP_LOC($$->name, @1); }
-  | EXCLAMATION IDENTIFIER         { auto flag = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $2); STAMP_LOC(flag, @2); $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, SharedIdentifier(), SharedModifier(), std::make_shared<SimpleUnaryExpressionNode>(SCANNER_CODEGENCONTEXT, $1, flag)); }   /* negated flag, e.g. @compileFor(!RELEASE) */
-  | IDENTIFIER COLON expression    { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); STAMP_LOC($$->name, @1); }
+  | DEFAULT                        { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), SharedExpression()); }
+  | EXCLAMATION IDENTIFIER         { auto flag = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $2); $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, SharedIdentifier(), SharedModifier(), std::make_shared<SimpleUnaryExpressionNode>(SCANNER_CODEGENCONTEXT, $1, flag)); }   /* negated flag, e.g. @compileFor(!RELEASE) */
+  | IDENTIFIER COLON expression    { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedModifier(), $3); }
   | STRING_LITERAL                 { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, SharedIdentifier(), SharedModifier(), std::make_shared<StringNode>(SCANNER_CODEGENCONTEXT, $1)); }   /* bare string, e.g. @section(".isr_vector") */
   | DEC_LITERAL_NO_SUFFIX          { $$ = std::make_shared<ArgumentNode>(SCANNER_CODEGENCONTEXT, SharedIdentifier(), SharedModifier(), makeUnsuffixedInt(SCANNER_CODEGENCONTEXT, *$1, 10, &@1, scanner)); }   /* bare number, e.g. @align(16) */
   ;
@@ -2235,7 +2218,7 @@ this_access
   : THIS   { $$ = thisNode(scanner); }
   ;
 base_access
-  : BASE DOT IDENTIFIER   { auto ba = std::make_shared<BaseAccessNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3) ); STAMP_LOC(ba->identifier, @3); $$ = ba; }
+  : BASE DOT IDENTIFIER   { auto ba = std::make_shared<BaseAccessNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3) ); $$ = ba; }
   | BASE LEFT_BRACKET expression_list RIGHT_BRACKET   { $$ = std::make_shared<BaseAccessNode>(SCANNER_CODEGENCONTEXT, $3); }
   ;
 new_expression
@@ -2261,13 +2244,12 @@ object_creation_expression
       begins with `(`, so it costs no conflict. */
 new_tail
   : type LPAREN argument_list_opt RPAREN   { $$ = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT,  $1, $3 ); }
-  | type DOT IDENTIFIER LPAREN argument_list_opt RPAREN   { auto n = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT, $1, $5); n->ctorName = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3); STAMP_LOC(n->ctorName, @3); $$ = n; }
+  | type DOT IDENTIFIER LPAREN argument_list_opt RPAREN   { auto n = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT, $1, $5); n->ctorName = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3); $$ = n; }
   | LPAREN argument_list RPAREN type LPAREN argument_list_opt RPAREN   { $$ = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT,  $4, $6, $2 ); }
-  | LPAREN argument_list RPAREN type DOT IDENTIFIER LPAREN argument_list_opt RPAREN   { auto n = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT, $4, $8, $2); n->ctorName = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6); STAMP_LOC(n->ctorName, @6); $$ = n; }
+  | LPAREN argument_list RPAREN type DOT IDENTIFIER LPAREN argument_list_opt RPAREN   { auto n = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT, $4, $8, $2); n->ctorName = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6); $$ = n; }
   | generic_turbofish_name DOT IDENTIFIER LPAREN argument_list_opt RPAREN {
         auto n = std::make_shared<ObjectCreationNode>(SCANNER_CODEGENCONTEXT, $1, $5);
         n->ctorName = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3);
-        STAMP_LOC(n->ctorName, @3);
         $$ = n;
     }
   ;
@@ -2319,7 +2301,6 @@ postfix_expression
         q->push_back($1->value);
         auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3, q);
         id->qualifierGenericArgs = $1->genericArgs;
-        STAMP_LOC(id, @3);
         $$ = id;
     }
   | post_increment_expression   { $$ = $1; }
@@ -2484,7 +2465,6 @@ when_cond_list
         h->whenParams = std::make_shared<IdentifierList>();
         h->whenBounds = std::make_shared<IdentifierList>();
         h->whenParams->push_back(std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1));
-        STAMP_LOC(h->whenParams->back(), @1);   /* the bound is an already-built type_name; it needs none */
         h->whenBounds->push_back($3); $$ = h; }
     /* `when [A: default]` — a STRUCTURAL bound: the arg bound to A must have a `default` ctor
        (checked via isDefaultFillable). `default` is a keyword, so it can't reduce as a type_name. */
@@ -2493,18 +2473,15 @@ when_cond_list
         h->whenParams = std::make_shared<IdentifierList>();
         h->whenBounds = std::make_shared<IdentifierList>();
         h->whenParams->push_back(std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1));
-        STAMP_LOC(h->whenParams->back(), @1);
         h->whenBounds->push_back(std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3));
-        STAMP_LOC(h->whenBounds->back(), @3); $$ = h; }
+        $$ = h; }
   | when_cond_list COMMA IDENTIFIER COLON type_name
       { $1->whenParams->push_back(std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3));
-        STAMP_LOC($1->whenParams->back(), @3);
         $1->whenBounds->push_back($5); $$ = $1; }
   | when_cond_list COMMA IDENTIFIER COLON DEFAULT
       { $1->whenParams->push_back(std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3));
-        STAMP_LOC($1->whenParams->back(), @3);
         $1->whenBounds->push_back(std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5));
-        STAMP_LOC($1->whenBounds->back(), @5); $$ = $1; }
+        $$ = $1; }
   ;
 handoff_default
   : GIVE_NAME   { $$ = GIVE; }   /* `(bare: give)` — the word is followed by `)`, so it lexes as the name */
@@ -2575,11 +2552,11 @@ field_declaration
   : modifiers_opt type variable_declarators SEMICOLON   { $$ = std::make_shared<ClassFieldDeclarationNode>(SCANNER_CODEGENCONTEXT, $1, $2, $3); if (!$1 || $1->empty()) STAMP_START($$, @2); }
   ;
 method_declaration
-  : modifiers_opt COMPTIME FN type method_name LPAREN parameter_list_opt RPAREN block   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $9); STAMP_LOC(m->name, @5); m->isComptime = true; if (!$1 || $1->empty()) STAMP_START(m, @2); $$ = m; }   /* `comptime fn T name(…)` — a type-associated compile-time-only function (6b-3), read `Type::name()` */
-  | modifiers_opt method_marker_opt FN type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10); STAMP_LOC(m->name, @5); finishMethod(scanner, m, $2); if ($9) { m->whenParams = $9->whenParams; m->whenBounds = $9->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }
-  | modifiers_opt method_marker_opt FN VOID method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4, IDENTIFIER_VOID_VAL), std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10); STAMP_LOC(m->name, @5); finishMethod(scanner, m, $2); if ($9) { m->whenParams = $9->whenParams; m->whenBounds = $9->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }
-  | modifiers_opt method_marker_opt FN REF type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $11); STAMP_LOC(m->name, @6); finishMethod(scanner, m, $2); m->isRef = true; if ($10) { m->whenParams = $10->whenParams; m->whenBounds = $10->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }   /* `fn ref T at(…)` — a place-returning method */
-  | modifiers_opt method_marker_opt FN CONST REF type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), $9, $12); STAMP_LOC(m->name, @7); finishMethod(scanner, m, $2); m->isRef = true; m->isConstRef = true; if ($11) { m->whenParams = $11->whenParams; m->whenBounds = $11->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }   /* `const fn const ref T at(…)` — a READ-ONLY place-returning method (the form a `const fn` may return) */
+  : modifiers_opt COMPTIME FN type method_name LPAREN parameter_list_opt RPAREN block   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $9); m->isComptime = true; if (!$1 || $1->empty()) STAMP_START(m, @2); $$ = m; }   /* `comptime fn T name(…)` — a type-associated compile-time-only function (6b-3), read `Type::name()` */
+  | modifiers_opt method_marker_opt FN type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $4, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10); finishMethod(scanner, m, $2); if ($9) { m->whenParams = $9->whenParams; m->whenBounds = $9->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }
+  | modifiers_opt method_marker_opt FN VOID method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4, IDENTIFIER_VOID_VAL), std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $5), $7, $10); finishMethod(scanner, m, $2); if ($9) { m->whenParams = $9->whenParams; m->whenBounds = $9->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }
+  | modifiers_opt method_marker_opt FN REF type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $5, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $6), $8, $11); finishMethod(scanner, m, $2); m->isRef = true; if ($10) { m->whenParams = $10->whenParams; m->whenBounds = $10->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }   /* `fn ref T at(…)` — a place-returning method */
+  | modifiers_opt method_marker_opt FN CONST REF type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body   { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT,  $1, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), $9, $12); finishMethod(scanner, m, $2); m->isRef = true; m->isConstRef = true; if ($11) { m->whenParams = $11->whenParams; m->whenBounds = $11->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, $2 ? @2 : @3); $$ = m; }   /* `const fn const ref T at(…)` — a READ-ONLY place-returning method (the form a `const fn` may return) */
   ;
 /* `fn … when [T: Bound, …]` — a method present only when every gated type-param satisfies its bound (the
    value `iterator()` needs a Copyable element; `Map.copy()` needs both K AND V Copyable). The holder
@@ -2651,11 +2628,11 @@ operator_body
   | SEMICOLON   { $$ = SharedBlock(); }
   ;
 overloadable_operator_declarator
-  : REF type OPERATOR LEFT_BRACKET RIGHT_BRACKET LPAREN type IDENTIFIER RPAREN   { auto d = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $2, LEFT_BRACKET, $7, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $8), SharedIdentifier(), SharedIdentifier()); d->refReturn = true; STAMP_LOC(d->param1Name, @8); $$ = d; }   /* `ref T operator[](usize i)` — a place-returning index operator */
-  | CONST REF type OPERATOR LEFT_BRACKET RIGHT_BRACKET LPAREN type IDENTIFIER RPAREN   { auto d = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $3, LEFT_BRACKET, $8, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $9), SharedIdentifier(), SharedIdentifier()); d->refReturn = true; d->constRefReturn = true; STAMP_LOC(d->param1Name, @9); $$ = d; }   /* `const ref T operator[](isize i)` — a READ-ONLY place-returning index operator */
+  : REF type OPERATOR LEFT_BRACKET RIGHT_BRACKET LPAREN type IDENTIFIER RPAREN   { auto d = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $2, LEFT_BRACKET, $7, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $8), SharedIdentifier(), SharedIdentifier()); d->refReturn = true; $$ = d; }   /* `ref T operator[](usize i)` — a place-returning index operator */
+  | CONST REF type OPERATOR LEFT_BRACKET RIGHT_BRACKET LPAREN type IDENTIFIER RPAREN   { auto d = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $3, LEFT_BRACKET, $8, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $9), SharedIdentifier(), SharedIdentifier()); d->refReturn = true; d->constRefReturn = true; $$ = d; }   /* `const ref T operator[](isize i)` — a READ-ONLY place-returning index operator */
   | type OPERATOR overloadable_operator LPAREN RPAREN   { $$ = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $1, $3, SharedIdentifier(), SharedIdentifier(), SharedIdentifier(), SharedIdentifier()); }   /* 0-param unary: `Vec2 operator-()` = `-this` */
-  | type OPERATOR overloadable_operator LPAREN const_opt type IDENTIFIER RPAREN   { $$ = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $1, $3, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), SharedIdentifier(), SharedIdentifier()); $$->param1Const = ($5 != nullptr); STAMP_LOC($$->param1Name, @7); }   /* `const` on an operand: a contract operand that is only read (KR-534) */
-  | type OPERATOR overloadable_operator LPAREN const_opt type IDENTIFIER COMMA const_opt type IDENTIFIER RPAREN   { $$ = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $1, $3, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), $10, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $11) ); $$->param1Const = ($5 != nullptr); $$->param2Const = ($9 != nullptr); STAMP_LOC($$->param1Name, @7); STAMP_LOC($$->param2Name, @11); }
+  | type OPERATOR overloadable_operator LPAREN const_opt type IDENTIFIER RPAREN   { $$ = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $1, $3, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), SharedIdentifier(), SharedIdentifier()); $$->param1Const = ($5 != nullptr); }   /* `const` on an operand: a contract operand that is only read (KR-534) */
+  | type OPERATOR overloadable_operator LPAREN const_opt type IDENTIFIER COMMA const_opt type IDENTIFIER RPAREN   { $$ = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $1, $3, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), $10, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $11) ); $$->param1Const = ($5 != nullptr); $$->param2Const = ($9 != nullptr); }
   ;
 overloadable_operator
   : PLUS
@@ -2686,12 +2663,12 @@ constructor_declaration
        (infallible, no return type written) or `Result<This,E>` (fallible, leading type like `fn`). Lowered
        through the static-method pipeline; the emitter fills the infallible return type = the enclosing type. */
   | modifiers_opt CTOR method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body
-    { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT, $1, SharedIdentifier(), std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $5, $8); STAMP_LOC(m->name, @3); m->isCtor = true; if ($7) { m->whenParams = $7->whenParams; m->whenBounds = $7->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, @2); $$ = m; }
+    { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT, $1, SharedIdentifier(), std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $5, $8); m->isCtor = true; if ($7) { m->whenParams = $7->whenParams; m->whenBounds = $7->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, @2); $$ = m; }
   | modifiers_opt CTOR type method_name LPAREN parameter_list_opt RPAREN method_when_opt method_body
-    { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT, $1, $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, $9); STAMP_LOC(m->name, @4); m->isCtor = true; if ($8) { m->whenParams = $8->whenParams; m->whenBounds = $8->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, @2); $$ = m; }
+    { auto m = std::make_shared<ClassMethodDeclarationNode>(SCANNER_CODEGENCONTEXT, $1, $3, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $4), $6, $9); m->isCtor = true; if ($8) { m->whenParams = $8->whenParams; m->whenBounds = $8->whenBounds; } if (!$1 || $1->empty()) STAMP_START(m, @2); $$ = m; }
   ;
 constructor_declarator
-  : IDENTIFIER LPAREN parameter_list_opt RPAREN constructor_initializer_opt   { $$ = std::make_shared<ClassConstructorDeclaratorNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3, $5); STAMP_LOC($$->constructorName, @1); }
+  : IDENTIFIER LPAREN parameter_list_opt RPAREN constructor_initializer_opt   { $$ = std::make_shared<ClassConstructorDeclaratorNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3, $5); }
   ;
 constructor_initializer_opt
   : /* Nothing */   { $$ = SharedClassConstructorInitializer(); }
@@ -2707,7 +2684,7 @@ constructor_body
 destructor_declaration
     /* `$$` is the BASE handle here (%type <classmember>), so the name is unreachable through it — hence a
        named local. Worst span on the checklist: @$ runs from the modifiers through the entire body. */
-  : modifiers_opt TILDE IDENTIFIER LPAREN RPAREN block   { auto d = std::make_shared<ClassDestructorDeclarationNode>(SCANNER_CODEGENCONTEXT, $1, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $6); STAMP_LOC(d->destructorName, @3); $$ = d; }
+  : modifiers_opt TILDE IDENTIFIER LPAREN RPAREN block   { auto d = std::make_shared<ClassDestructorDeclarationNode>(SCANNER_CODEGENCONTEXT, $1, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), $6); $$ = d; }
   ;
 
 /*------------------------------------------------------------------------------ 
@@ -2769,8 +2746,8 @@ enum_member_declarations
   ;
 enum_member_declaration
   : IDENTIFIER   { $$ = std::make_shared<EnumMemberDeclarationNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedExpression() ); }
-  | IDENTIFIER EQ constant_expression   { $$ = std::make_shared<EnumMemberDeclarationNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3 ); STAMP_LOC($$->identifier, @1); }
-  | IDENTIFIER LPAREN parameter_list RPAREN   { auto m = std::make_shared<EnumMemberDeclarationNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedExpression() ); m->payload = $3; STAMP_LOC(m->identifier, @1); $$ = m; }   /* tagged-union variant with a named payload */
+  | IDENTIFIER EQ constant_expression   { $$ = std::make_shared<EnumMemberDeclarationNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), $3 ); }
+  | IDENTIFIER LPAREN parameter_list RPAREN   { auto m = std::make_shared<EnumMemberDeclarationNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1), SharedExpression() ); m->payload = $3; $$ = m; }   /* tagged-union variant with a named payload */
   ;
 
 /*------------------------------------------------------------------------------ 
@@ -3158,7 +3135,7 @@ SharedExpression createIntegerLiteralNode(CodeGenContext& context, int base, con
  *
  * The keyword table is read through kamaKeywordCount/At — the lexer owns it, so this cannot drift
  * (the same reason the LSP's rename validation asks there). The comparison folds case because a token
- * may carry a string alias (`%token <token> WHEN "when"`), so its bison name is not always its
+ * may carry a string alias (`%token <string> WHEN "when"`), so its bison name is not always its
  * spelling uppercased.
  *
  * `null` is the one keyword whose token name is not its spelling (NULL_LITERAL), so it is named by its

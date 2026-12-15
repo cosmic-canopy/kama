@@ -15,6 +15,14 @@ ASTNode::ASTNode(CodeGenContext& context)
 {
 }
 
+void IdentifierNode::takeTokenSpan(CodeGenContext& context)
+{
+    file = context.getModuleName().get();
+    if (const SrcRange* r = context.tokenSpan(value.get())) {
+        line = r->line;  column = r->column;  endLine = r->endLine;  endColumn = r->endColumn;
+    }
+}
+
 // KR-395: `this.name` in a `shared fn`. The grammar built the hidden local's name for `this`; a member reads the object
 // instead, as it does in every method, and the handle is kept beside it for the one case that wants it.
 void MemberAccessNode::splitSharedThis(CodeGenContext& context)

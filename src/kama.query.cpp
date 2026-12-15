@@ -1753,17 +1753,109 @@ void CEmitter::buildPositions()
         }
     }
 
+    // (2b) `this` (KR-540). The parser recorded where each one is written (CompilationUnit::thisSites), and the member
+    // around it says what it is: the type in an ordinary method, `const` in a `const fn`, the `Shared` holding the
+    // object in a `shared fn`. An adapter's member receives its target.
+    {
+        std::map<const ASTNode*, std::string> typeKeyOf;
+        for (const auto& kv : _defSites) {
+            const SymKind k = kv.second.kind;
+            if (kv.second.node && (k == SymKind::Class || k == SymKind::Value || k == SymKind::Resource
+                                   || k == SymKind::View || k == SymKind::Enum))
+                typeKeyOf[kv.second.node] = kv.first;
+        }
+        auto spelled = [](const std::string& name, const SharedStringList& params, const SharedStringList& comptimes) {
+            std::string angle, hash;
+            if (params) for (auto& p : *params) {
+                if (!p) continue;
+                bool ct = false;
+                if (comptimes) for (auto& c : *comptimes) if (c && *c == *p) ct = true;
+                (ct ? hash : angle) += ((ct ? hash : angle).empty() ? "" : ", ") + *p;
+            }
+            return name + (angle.empty() ? "" : "<" + angle + ">") + (hash.empty() ? "" : "#(" + hash + ")");
+        };
+        NsCtx saved = _nsCtx;
+        for (auto& u : _units) {
+            if (!u || u->thisSites.empty() || !u->codeDeclarationList) continue;
+            auto uit = _unitCtx.find(u.get());
+            if (uit != _unitCtx.end()) _nsCtx = uit->second;
+            auto& out = _positions[u.get()];
+            auto inside = [](const SrcRange& s, const ASTNode* m) {
+                if (s.line < m->line || (s.line == m->line && s.column < m->column)) return false;
+                return s.endLine < m->endLine || (s.endLine == m->endLine && s.endColumn <= m->endColumn);
+            };
+            auto members = [&](const SharedClassMemberDeclarationList& ms, const std::string& self, const std::string& key) {
+                if (!ms) return;
+                for (auto& m : *ms) {
+                    std::string form = self;
+                    if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m.get())) {
+                        if (md->isShared) form = "Shared<" + self + ">";
+                        if (md->isConst) form = "const " + form;
+                    } else if (!dynamic_cast<ClassConstructorDeclarationNode*>(m.get())
+                               && !dynamic_cast<ClassDestructorDeclarationNode*>(m.get())
+                               && !dynamic_cast<ClassOperatorDeclarationNode*>(m.get())) {
+                        continue;                            // a field, a constant: no receiver
+                    }
+                    for (const SrcRange& s : u->thisSites)
+                        if (inside(s, m.get())) out.push_back(PosEntry{ s, nullptr, false, key, "this: " + form });
+                }
+            };
+            // One target is what `this` is; several share the body, and `This` is whichever one runs.
+            auto target = [&](const SharedIdentifierList& ts, std::string& key) -> std::string {
+                if (!ts || ts->size() != 1 || !(*ts)[0] || !(*ts)[0]->value) { key.clear(); return "This"; }
+                const std::string& n = *(*ts)[0]->value;
+                key = resolveUserName(n, (*ts)[0]->qualifier);
+                if (!_defSites.count(key))   // a built-in target: its documentation, as step (4) gives the name itself
+                    key = _builtinDocIndex && _builtinDocIndex->count(n) ? "builtin:" + n : std::string();
+                return kamaTypeText((*ts)[0]);
+            };
+            for (auto& decl : *u->codeDeclarationList) {
+                auto k = typeKeyOf.find(decl.get());
+                const std::string key = k == typeKeyOf.end() ? std::string() : k->second;
+                if (auto* cd = dynamic_cast<ClassDeclarationNode*>(decl.get())) {
+                    if (!cd->name || !cd->name->value) continue;   // a contract's members have no bodies, so no `this`
+                    members(cd->members, spelled(*cd->name->value, cd->typeParams, cd->comptimeParams), key);
+                } else if (auto* en = dynamic_cast<EnumDeclarationNode*>(decl.get())) {
+                    if (!en->identifier || !en->identifier->value) continue;
+                    members(en->members, spelled(*en->identifier->value, en->typeParams, en->comptimeParams), key);
+                } else if (auto* ad = dynamic_cast<AdapterNode*>(decl.get())) {
+                    std::string tk;
+                    std::string self = target(ad->targets, tk);
+                    members(ad->members, self, tk);
+                    if (ad->sections) for (auto& sec : *ad->sections) if (sec) {
+                        std::string sk;
+                        std::string sself = target(sec->targets, sk);
+                        members(sec->members, sself, sk);
+                    }
+                }
+            }
+        }
+        _nsCtx = saved;
+    }
+
     // (3) Body use-sites (M3) — merge what the real resolver recorded during the analysis walk. Dedup by
     // identifier NODE: an expression re-walked by an analysis helper, or a generic template body re-emitted
     // per instantiation, hands us the same source node repeatedly, and one source spelling is one reference.
+    //
+    // Each is filed under the unit its NAME was parsed from (IdentifierNode::file), never the unit the walk was in. A
+    // walk resolves names written elsewhere — a callee's return type at a call, a std signature while collecting — and
+    // filed under the walking unit, such a name sat in the wrong file at its own line and column, answering for whatever
+    // that file has there (KR-540: 15,771 of them across the corpus on 0.9.1174). A name no user unit holds is dropped.
     {
+        std::map<const std::string*, const CompilationUnit*> unitOfFile;
+        for (auto& u : _units) if (u && u->name) unitOfFile[u->name.get()] = u.get();
+        auto own = [&](const IdentifierNode* id) -> const CompilationUnit* {
+            auto it = unitOfFile.find(id->file);
+            return it == unitOfFile.end() ? nullptr : it->second;
+        };
         std::map<const CompilationUnit*, std::set<const IdentifierNode*>> seen;
         for (auto& kv : _positions)
             for (const auto& e : kv.second) if (e.id) seen[kv.first].insert(e.id);
         // A generic's own `T`/`N` in its body, and calls through its bound, first (KR-134): see ::priority.
         for (const auto& r : _bodyRefs) {
-            if (!r.priority || !r.unit || !r.id || !seen[r.unit].insert(r.id).second) continue;
-            _positions[r.unit].push_back(
+            const CompilationUnit* u = r.unit && r.id ? own(r.id) : nullptr;
+            if (!r.priority || !u || !seen[u].insert(r.id).second) continue;
+            _positions[u].push_back(
                 PosEntry{ SrcRange{ r.id->line, r.id->column, r.id->endLine, r.id->endColumn },
                           const_cast<IdentifierNode*>(r.id), false, r.key });
         }
@@ -1771,17 +1863,19 @@ void CEmitter::buildPositions()
         for (const auto& kv : _defSites)
             if (kv.second.node && kv.second.kind == SymKind::Method) boundKeyOf[kv.second.node] = &kv.first;
         for (const auto& nr : _nodeRefs) {
-            if (!nr.priority || !nr.unit || !nr.site || !nr.declNode) continue;
+            const CompilationUnit* u = nr.unit && nr.site ? own(nr.site) : nullptr;
+            if (!nr.priority || !u || !nr.declNode) continue;
             auto k = boundKeyOf.find(nr.declNode);
-            if (k == boundKeyOf.end() || !seen[nr.unit].insert(nr.site).second) continue;
-            _positions[nr.unit].push_back(
+            if (k == boundKeyOf.end() || !seen[u].insert(nr.site).second) continue;
+            _positions[u].push_back(
                 PosEntry{ SrcRange{ nr.site->line, nr.site->column, nr.site->endLine, nr.site->endColumn },
                           const_cast<IdentifierNode*>(nr.site), false, *k->second });
         }
         for (const auto& r : _bodyRefs) {
-            if (!r.unit || !r.id) continue;
-            if (!seen[r.unit].insert(r.id).second) continue;   // already indexed (sig ref or earlier record)
-            _positions[r.unit].push_back(
+            const CompilationUnit* u = r.unit && r.id ? own(r.id) : nullptr;
+            if (!u) continue;
+            if (!seen[u].insert(r.id).second) continue;   // already indexed (sig ref or earlier record)
+            _positions[u].push_back(
                 PosEntry{ SrcRange{ r.id->line, r.id->column, r.id->endLine, r.id->endColumn },
                           const_cast<IdentifierNode*>(r.id), false, r.key });
         }
@@ -1806,11 +1900,12 @@ void CEmitter::buildPositions()
                 keyOfDeclNode[kv.second.node] = &kv.first;
         }
         for (const auto& nr : _nodeRefs) {
-            if (!nr.unit || !nr.site || !nr.declNode) continue;
+            const CompilationUnit* u = nr.unit && nr.site ? own(nr.site) : nullptr;
+            if (!u || !nr.declNode) continue;
             auto k = keyOfDeclNode.find(nr.declNode);
             if (k == keyOfDeclNode.end()) continue;   // prelude/builtin/intrinsic: no def-site, so no rename
-            if (!seen[nr.unit].insert(nr.site).second) continue;
-            _positions[nr.unit].push_back(
+            if (!seen[u].insert(nr.site).second) continue;
+            _positions[u].push_back(
                 PosEntry{ SrcRange{ nr.site->line, nr.site->column, nr.site->endLine, nr.site->endColumn },
                           const_cast<IdentifierNode*>(nr.site), false, *k->second });
         }
@@ -1956,7 +2051,7 @@ void CEmitter::buildPositions()
         const CompilationUnit* u = kv.first;
         if (!u || !u->name) continue;
         for (const auto& e : kv.second) {
-            if (e.isDeclName || e.declKey.empty()) continue;
+            if (e.isDeclName || e.declKey.empty() || !e.receiver.empty()) continue;   // a `this` is not a use of the name
             auto d = _defSites.find(e.declKey);
             if (d == _defSites.end() || !d->second.unit) continue;
             // A "use" sitting exactly on its own declaration's name IS the declaration, however it got
@@ -2109,6 +2204,7 @@ std::string CEmitter::typeAtPosition(const std::string& uri, int line, int col) 
     if (!unit) return "";
     const PosEntry* e = posAt(unit, line, col);
     if (!e) return "";
+    if (!e->receiver.empty()) return e->receiver;
 
     auto m = _modules.find(e->declKey);
     if (m != _modules.end()) return "module " + m->second.display;
@@ -2214,7 +2310,7 @@ SrcRange CEmitter::renameRangeAt(const std::string& uri, int line, int col) cons
     const CompilationUnit* unit = unitForUri(uri);
     if (!unit) return SrcRange{};
     const PosEntry* e = posAt(unit, line, col);
-    if (!e || e->declKey.empty()) return SrcRange{};
+    if (!e || e->declKey.empty() || !e->receiver.empty()) return SrcRange{};   // `this` is a keyword
     auto d = _defSites.find(e->declKey);
     if (d == _defSites.end() || !d->second.unit) return SrcRange{};
     return e->range;
@@ -2306,6 +2402,7 @@ std::vector<SemanticToken> CEmitter::semanticTokensFor(const std::string& uri) c
     int lastLine = -1, lastEnd = -1;
     for (const auto& e : it->second) {
         if (e.declKey.empty()) continue;                                   // (4)
+        if (!e.receiver.empty()) continue;                                 // `this`: a keyword, coloured as one
         // A BUILT-IN is a reserved WORD, and every grammar already colours it as one. Giving it a
         // semantic token would OVERRIDE that with `struct`/`method`, so `int32` would stop looking like
         // a keyword and start looking like a type someone declared — a downgrade the moment

@@ -88,6 +88,8 @@ public:
     // Every `shared fn` this file declares (KR-395), kept here so the emitter reaches each one's `this.name` list
     // whatever became of the declaration around it.
     std::vector<std::shared_ptr<ClassMethodDeclarationNode>> sharedFns;
+    // Where every `this` is written (KR-540): the query index gives each one the type of the member around it.
+    std::vector<SrcRange> thisSites;
     // Names `@compileFor` dropped from codeDeclarationList — recorded HERE, on the unit, and not only on
     // the emitter that did the pruning. pruneInactiveDecls rewrites the decl list IN PLACE, so a second
     // emitter over the same unit (a cached unit reused across analyses: `kama lsp` per keystroke, `kama
@@ -419,15 +421,21 @@ public:
     // `qualifier` is a StringList of bare segments and has nowhere to put them, so they live here.
     SharedIdentifierList qualifierGenericArgs;
     void setQualifier(SharedStringList qualifier){ this->qualifier = qualifier; }
+    // The file this name was parsed from: its CompilationUnit's `name`, the same string. The query index files a reference
+    // under the unit that holds its name, whichever unit the walk was in when it resolved it (KR-540).
+    const std::string* file = nullptr;
 
+    // A name the source spells takes its token's span, not the span of the rule that built it (CodeGenContext::tokenSpans).
     IdentifierNode(CodeGenContext& context, SharedString value, int builtInVal = IDENTIFIER_NONE_VAL)
-        : ASTNode(context),  ExpressionNode(context), builtInVal(builtInVal), value(value), qualifier( std::make_shared<StringList>() ), genericArg( SharedIdentifier() ) { }
+        : ASTNode(context),  ExpressionNode(context), builtInVal(builtInVal), value(value), qualifier( std::make_shared<StringList>() ), genericArg( SharedIdentifier() ) { takeTokenSpan(context); }
     IdentifierNode(CodeGenContext& context, SharedString value, SharedStringList qualifier)
-        : ASTNode(context),  ExpressionNode(context), builtInVal(IDENTIFIER_NONE_VAL), value(value), qualifier(qualifier), genericArg( SharedIdentifier() ) { }
+        : ASTNode(context),  ExpressionNode(context), builtInVal(IDENTIFIER_NONE_VAL), value(value), qualifier(qualifier), genericArg( SharedIdentifier() ) { takeTokenSpan(context); }
     // Coll<T>: the generic argument is a full type (IdentifierNode), so primitives
     // (List<int32>) and class element types (List<Point>) both work.
     IdentifierNode(CodeGenContext& context, SharedString value, SharedStringList qualifier, SharedIdentifier genericArg)
-        : ASTNode(context),  ExpressionNode(context), builtInVal(IDENTIFIER_NONE_VAL), value(value), qualifier(qualifier), genericArg(genericArg) { }
+        : ASTNode(context),  ExpressionNode(context), builtInVal(IDENTIFIER_NONE_VAL), value(value), qualifier(qualifier), genericArg(genericArg) { takeTokenSpan(context); }
+private:
+    void takeTokenSpan(CodeGenContext& context);
 };
 
 //------------------------------------------------------------------------------ 

@@ -54,9 +54,9 @@ GOOD='fn uint8 main() {\n    return 0;\n}\n'   # fixed
 NURI="file:///new.kama"
 NEWB='type value P { public int32 x; public fn int32 twice() { return this.x * 2; } }\nfn uint8 main() {\n    P p;\n    p.\n    return 0;\n}\n'
 
-# M4.9 fixture: the campaign-exit STAMP_LOC checklist. A generic type's decl name and a named ctor's
-# name are both built mid-action from a raw IDENTIFIER, so without an explicit stamp they inherit their
-# whole production's span. That is a DATA-LOSS bug, not cosmetics: rename REPLACES the range it is handed,
+# M4.9 fixture: names built mid-action. A generic type's decl name and a named ctor's name are both built
+# inside their whole production's action, so a name that took the production's span instead of its token's
+# would cover the whole declaration. That is a DATA-LOSS bug, not cosmetics: rename REPLACES the range it is handed,
 # so renaming `Box` would have overwritten `Box<T>` and deleted the type-parameter list.
 SPURI="file:///span.kama"
 SPAN='type value Box<T> { public T v; public ctor of(T v) { this.v = v; } }\ntype resource R { public ctor make() { } ~R() { } }\n'
@@ -504,6 +504,9 @@ fi
 # --- M6 B2: semanticTokens/full, on a ctor-bearing type and on a generic type.
 frame '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"'"$TOKURI"'","languageId":"kama","version":1,"text":"'"$TOKB"'"}}}'
 frame '{"jsonrpc":"2.0","id":55,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"'"$TOKURI"'"}}}'
+# KR-540: the ctor's `this` (L3c32) hovers as the receiver, and F2 is not offered on it.
+frame '{"jsonrpc":"2.0","id":193,"method":"textDocument/hover","params":{"textDocument":{"uri":"'"$TOKURI"'"},"position":{"line":2,"character":32}}}'
+frame '{"jsonrpc":"2.0","id":194,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"'"$TOKURI"'"},"position":{"line":2,"character":32}}}'
 frame '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"'"$TOKGURI"'","languageId":"kama","version":1,"text":"'"$TOKG"'"}}}'
 frame '{"jsonrpc":"2.0","id":56,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"'"$TOKGURI"'"}}}'
 # --- M6 B3a: RENAMING A METHOD. 57 = prepareRename on the declaration (F2 was already offered before B3 —
@@ -760,6 +763,9 @@ expect '"semanticTokensProvider":{"legend":{"tokenTypes":["class","struct","inte
 # (L5c18) indexed fine.
 expect '"id":55,"result":{"data":[0,11,1,1,1,1,10,1,7,1,1,16,4,6,1,0,11,1,9,1,0,10,1,7,0,0,4,1,9,0,2,9,4,5,1,0,9,1,1,0,0,2,1,8,1,0,4,1,1,0,0,2,4,6,0,0,5,1,9,0,0,14,1,8,0,0,2,1,7,0]}}' \
        "semanticTokens/full -> delta-encoded tokens, deduped, non-overlapping, ascending"
+# KR-540: `this` is indexed (it answers for the type around it), yet it is a keyword: no token above, no rename.
+expect '"id":193,"result":{"contents":{"kind":"plaintext","value":"this: P"}}' "hover on \`this\` -> its receiver (KR-540)"
+expect '"id":194,"result":null'                                               "prepareRename REFUSES \`this\` (KR-540)"
 # This assertion PINNED the pre-B3 gap as an exact array so that closing it could not be silent. B3 closed
 # it, so it changed — which is the whole point. In
 #   type value Box<T> {\n    T v;\n    public fn T get() { return this.v; }\n}\n

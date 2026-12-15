@@ -1,0 +1,40 @@
+// KR-540 — what the query index answers on `this`, and on a `void` method's body. Positions are tied to the block in
+// tools/check-query.sh that names this file; edit both together, and append.
+type value P {
+    int32 x;
+    public ctor make() { this.x = 0; }
+    public fn void bump() { this.x = this.x + 1; }
+    public const fn int32 peek() { return this.x; }
+}
+type resource N {
+    int32 k;
+    public ctor make() { this.k = 1; }
+    public shared fn int32 get() { Shared<N> h = this; return this.k + h.k; }
+    public shared const fn int32 count() { return this.k; }
+    public give fn int32 take() { return this.k; }
+    ~N() { this.k = 0; }
+}
+type value Box<T> {
+    T v;
+    public ctor of(T v) { this.v = v; }
+    public fn T get() { return this.v; }
+}
+type value Fx comptime(int32 F) {
+    int32 raw;
+    public ctor of(int32 raw) { this.raw = raw; }
+    public Fx#(F) operator+(const Fx#(F) rhs) { return Fx#(F).of(raw: this.raw + rhs.raw); }
+    public const fn int32 get() { return this.raw; }
+}
+type enum Side { Left, Right; public const fn int32 code() { return match (this) { case Left: 1; case Right: 2; }; } }
+type contract Weigh for value, intrinsic { fn int32 weight(); }
+type adapter <int32> implements Weigh { public fn int32 weight() { return this; } }
+type adapter <int8, int16> implements Weigh { public fn int32 weight() { return cast<int32>(this); } }
+fn int32 heavy<T: Weigh>(T x) { return x.weight(); }
+fn uint8 main() {
+    P p = P.make();
+    p.bump();
+    Shared<N> n = new N.make();
+    Box<int32> b = Box.of(v: 2);
+    Fx#(4) f = Fx#(4).of(raw: 16);
+    return cast<uint8>(p.peek() + n.get() + n.count() + b.get() + (f + f).get() + Side::Left.code() + heavy(x: 3) + heavy(x: 1i8) - 43);
+}

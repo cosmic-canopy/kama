@@ -193,6 +193,17 @@ $ kama query tests/query/fields.kama --type 79:4
 param into: ref Looker into
 ```
 
+`this` answers for the type around it. `--type` reads the receiver as the member receives it: `this: P` in a
+method, a constructor or a destructor, `this: const P` in a `const fn`, and `this: Shared<N>` in a `shared fn`, where
+`this` is the handle. A generic type's reads as written (`this: Box<T>`), and an adapter's member reads its target.
+`--def` lands on the type's declaration, and `--refs` lists the type's references. `this` is a keyword, so a rename
+is refused on it, and it is not one of the type's references:
+
+```console
+$ kama query tests/query/receivers.kama --type 13:50
+this: const Shared<N>
+```
+
 `--refs` lists the symbol's own uses. On a contract member that is the declaration and every call that reaches
 it through the contract — through a fat pointer or a generic's bound — and not the members implementing it, which
 `--impl` lists (it answers for a contract too: the types implementing it, an enum or a `type adapter` block

@@ -13536,7 +13536,7 @@ void CEmitter::collectSignatures(SharedCompilationUnit unit)
         // conflicting pair still fails, in the C compiler, on the two disagreeing prototypes.
         //
         // Both lines come off `fn->name`, not `fn`: a declaration node is built with the lexer counter at
-        // reduce time, which lags by one lookahead token, while the NAME is STAMP_LOC'd from `@4` — the
+        // reduce time, which lags by one lookahead token, while the NAME has its token's span — the
         // arm's own comment says so ("an unmodified fn's @$ starts at the previous token"). A duplicate
         // must point at the duplicate, so the accurate span is the one worth reading.
         if (!isExtern(fn)) {

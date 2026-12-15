@@ -10135,21 +10135,6 @@ after `Target.createTarget` before they make input. Visible Firefox on the Mac h
   3. **A launcher that can signal it.** On Linux the user's service manager is unconfined (above), so a browser started
      as a transient unit (`systemd-run --user`) is ended by stopping the unit. Linux with systemd only, unmeasured.
 
-<a id="s10-query-this-type"></a>
-
-### `kama query --type` on `this` answers the method's return type (KR-540)
-
-**Found 2026-12-14** on the Linux box, on `0.9.1174`, checking what an editor shows for `this` in a `shared fn`
-(KR-395).
-
-- **What happens.** In `type value P { int32 x; … public fn void bump() { this.x = this.x + 1; } }`, `kama query
-  <file> --type L:C` with the position on either `this` answers `value void`. Change `bump` to return `int32` and it
-  answers `no type`. The same position on `x` answers `field x: int32 x`, as it should.
-- **What it should answer.** The receiver: `P` in an ordinary method, `const P` in a `const fn`, and `Shared<P>` in a
-  `shared fn`, where `this` is the handle. The language server's hover asks the same index, so an editor shows the
-  wrong type.
-- **Not yet read:** where the index answers `this`, and whether `--def` and `--refs` on it are wrong the same way.
-
 <a id="s10-firefox-inflight-blur"></a>
 
 ### A Firefox request in flight at the macOS blur loses the focus (KR-513)

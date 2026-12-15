@@ -114,6 +114,10 @@ struct PosEntry {
     IdentifierNode* id = nullptr;
     bool            isDeclName = false;   // true => this identifier IS a def-site name (its own DefSite)
     std::string     declKey;              // the DefSite key this identifier declares or references
+    // A `this` (KR-540): what it is, as hover shows it (`this: const P`). Its declKey names the type around it, so
+    // go-to-definition and find-references answer for that type; rename, the type's own references and semantic
+    // colouring leave it alone, since `this` is a keyword and not a spelling of the type's name.
+    std::string     receiver;
 };
 
 // One classified source position for `textDocument/semanticTokens` — a TextMate grammar colours by regex,

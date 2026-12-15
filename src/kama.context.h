@@ -51,6 +51,23 @@ public:
     // it), so the pointer removes any dependence on reduction order.
     std::map<const StringList*, std::vector<SrcRange>> listSegPos;
 
+    // The span of every token whose text the lexer handed the parser as a string (SAVE_TOKEN in kama.l), keyed by that
+    // string. An IdentifierNode built from one takes the token's span (IdentifierNode's constructors), whatever rule
+    // builds it: a rule's action runs when the whole rule reduces, so the context's span is then the RULE's, and a
+    // name built there would cover its whole declaration unless the action stamped it by hand. The entry keeps
+    // the string alive, so no other string can take its address while the table lives. Cleared when the unit reduces.
+    struct TokenSpan { SharedString text; SrcRange range; };
+    std::map<const std::string*, TokenSpan> tokenSpans;
+    void noteToken(const SharedString& s)
+    {
+        if (s) tokenSpans[s.get()] = TokenSpan{ s, SrcRange{ line, col, endLine, endCol } };
+    }
+    const SrcRange* tokenSpan(const std::string* s) const
+    {
+        auto it = tokenSpans.find(s);
+        return it == tokenSpans.end() ? nullptr : &it->second.range;
+    }
+
     // Every `a::b::X` the source spells OUTSIDE an import (KR-87): a module path belongs in the import list
     // only, and judging each occurrence where it was written is what makes that rule total. Resolution asks
     // about qualified names from ~80 places, many with no node to report at, so it cannot be the judge.
@@ -59,6 +76,7 @@ public:
     // local's name where `this` is written. `sharedThisMembers` is every `this.name` read since the marker, which the
     // method takes when it reduces; `sharedFns` is every such method of the file, which the CompilationUnit takes.
     bool sharedFn = false;
+    std::vector<SrcRange> thisSites;   // every `this` written (thisNode, kama.y); the CompilationUnit takes it
     std::vector<MemberAccessNode*> sharedThisMembers;
     std::vector<std::shared_ptr<ClassMethodDeclarationNode>> sharedFns;
 
