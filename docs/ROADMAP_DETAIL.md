@@ -1808,8 +1808,15 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
 - **Why.** The copy rule judges a handle where it is stored. The gate on a call's receiver (`isConstReceiver`,
   `src/kama.cemit.cpp`) answers by the receiver's root binding, and a call's result has none. The copy rule's own
   reader, `constSources`, already answers "a call of a `const fn` answers by its receiver".
+- **The rule it belongs to is also too wide.** It judges every writable handle a `const fn` returns, by type, when the
+  object is `const` at the call. So a `const fn` that builds a new object and returns its `Shared` is caught as well:
+  on a `const Maker m`, `Shared<Leaf> q = m.fresh();` is refused, though nothing of `m` is reached through `q`. On a
+  mutable `m` the same calls hand back a writable handle. For a *place* the signature carries it instead: `const fn
+  ref T at()` is refused where it is declared and must say `const ref T`, which is why that one position refused the
+  calls above. A handle has no read-only type to declare, so the caller judges.
 - **The fix:** the receiver gate asks `constSources` when the receiver is a call's result, or an index or field of
-  one, and its type reaches a writable handle. An xfail per row accepted above. **Size:** S.
+  one, and its type reaches a writable handle. An xfail per row accepted above. It refuses `m.fresh().bump()` too, as
+  the stored form already is; the audit's decision 6 is what would tell the two apart. **Size:** S.
 
 <a id="s2-const-raw-copy"></a>
 
@@ -1947,6 +1954,37 @@ No for most generics, yes for every handle, and that second half is already larg
   type, or a parameter for the handle, to have a read-only form that can be kept. Std and the packages have none
   today, which says only that they were written in a language with no spelling for one.
 
+#### Against C++'s `const`
+
+Each C++ line compiled and run with g++ 13.3 and clang 18.1; each kama answer is from the matrix above.
+
+- **The same for what an object holds by value.** In a const method, both refuse a write to a field, a call that is
+  not const on a by-value member, and the same on an element of a member collection.
+- **kama is deeper.** C++ accepts all of these, and kama refuses each but the fourth (KR-542):
+  - in a const method, a mutating call through a raw pointer member and through a `shared_ptr` member;
+  - a copy of that `shared_ptr`, written through;
+  - a mutating call through a `const shared_ptr<T>` local, which is a fixed pointer to a writable `T`;
+  - from a caller holding the object `const`, a mutating call on the `shared_ptr` a const method returned.
+- **C++ writes `const` inside a type, and kama writes a second type or nothing:**
+
+  | C++ | kama |
+  |---|---|
+  | `int get() const` | `const fn int32 get()` |
+  | `const T& x` parameter | `const ref T x` |
+  | `const T& at() const` | `const fn const ref T at()`. `const fn ref T` is refused where it is declared |
+  | `T& at()` and `const T& at() const`, overloads | two names, `atMut()` and `at()` |
+  | `const T x = …;` local | the same |
+  | `const T f;` member: refuses a mutating call on it | accepts one today (KR-541) |
+  | `const T*` | `UnsafeConstPtr<T>`, a twin |
+  | `std::span<const T>`, which `span<T>` narrows to and not back | `ConstView<T>`, a twin with the same narrowing |
+  | `vector<T>::const_iterator`, a second type in C++ too | each collection's `…IterConst`, a twin |
+  | `shared_ptr<const T>`, `weak_ptr<const T>`, and a container of either | nothing (KR-532) |
+  | `const` on a by-value return type or a template argument | nothing |
+  | `mutable`, `const_cast` | neither. `Locked<T>` and `Atomic<T>` are the shared cells that write, and a raw pointer is cast in an `unsafe fn` |
+
+  So the twins are the rows where C++ puts `const` in a type and kama already needed it, each written by hand; the two
+  "nothing" rows are the same need with no twin yet.
+
 #### What this says about KR-532
 
 The brief there recommends a std pair for `Shared` and `Weak`. The audit widens the question past those two types,
@@ -1987,12 +2025,23 @@ on, so what is said of D and Zig here is from their references.
 2. **KR-541, the field form, is made deep.** Recommended: yes, now. SPEC says so, one fixture in all the code measured
    writes a `const` field and it is an `int32`, and all three shapes need it.
 3. **KR-542 is fixed in today's rule,** by judging the receiver of a call as one more place a handle goes.
-   Recommended: yes, now. It writes through a `const` place in safe code under every shape until one of them replaces
-   the rule.
+   Recommended: yes, now. It writes through a `const` place in safe code until something replaces the rule. The cost:
+   a call on a new object's handle is refused too (`m.fresh().bump()` on a `const m`), as storing it already is.
 4. **KR-543:** `kama check` refuses the copy clang already refuses (now); whether an `UnsafePtr` field counts as a
    handle to the copy rule waits on decision 1, since shapes 2 and 3 answer it differently.
 5. **The matrix becomes a guard** when the holes close: positions times operations, each with its control, so a new
    position or a new handle cannot ship shallow. Recommended: yes, with KR-541's fix.
+6. **Raised by the maintainer (2026-12-15): what a `const fn` returns is read-only because its return type says so, and
+   for no other reason.** `const fn` promises something about the object it is called on, not about its result. A place
+   already works this way (`const fn ref T` is refused where it is declared). With a read-only handle type, of any of
+   the three shapes:
+   - a `const fn` that returns a handle read through `this` declares the read-only type;
+   - a `const fn` that returns a new object's handle declares the writable one, and no caller is refused;
+   - the rule that the caller judges (SPEC, *What a `const fn` hands back is as `const` as its receiver*) goes, and
+     KR-542 with it.
+
+   To weigh in the re-brief: one method then serves a `const` and a mutable object under two names, as `at()` and
+   `atMut()` do, where today one name serves both. Recommended: yes, GOALS' explicit over implicit.
 
 <a id="s2-const-handle-kept"></a>
 
