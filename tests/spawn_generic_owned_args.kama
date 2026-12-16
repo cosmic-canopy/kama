@@ -1,0 +1,43 @@
+// A spawn inside a generic function's body, handed an argument that has a destructor: every form compiles and runs.
+// 0.9.1189 to 0.9.1191 wrote the drop of the spawn's argument record ahead of the shared header's prototypes, so the
+// generated C called a destructor it had not declared yet, and clang refused the program, with or without a region.
+import { std::concurrent::Fiber, std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver, std::collections::DynamicArray };
+
+fn void send<T: Sendable>(Sender<T> tx, T v) { _ = tx.send(item: give v); }
+fn int32 count(DynamicArray<int32> xs) { return cast<int32>(xs.length()); }
+fn void sendInt(Sender<int32> tx) { _ = tx.send(item: 4); }
+
+// A generic entry, a bare fiber in a `scope`.
+fn void fiberScope<T: Sendable>(Sender<T> tx, T v) { scope { spawn fiber send::<T>(tx: give tx, v: give v); } }
+// A held fiber.
+fn int32 heldFiber<T>(T unused) {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1); xs.add(item: 2);
+    Fiber<int32> f = spawn fiber count(xs: give xs);
+    return give f.join();
+}
+// An isolate in a `scope`.
+fn void isolateScope<T: Sendable>(Sender<T> tx, T v) { scope { spawn send::<T>(tx: give tx, v: give v); } }
+// A non-generic entry, spawned from a generic body.
+fn void plainEntry<T>(Sender<int32> tx, T unused) { scope { spawn fiber sendInt(tx: give tx); } }
+
+fn uint8 main() {
+    Channel<int32> ch = Channel.bounded(capacity: 4);
+    Receiver<int32> rx = ch.receiver();
+    fiberScope::<int32>(tx: ch.sender(), v: 1);
+    isolateScope::<int32>(tx: ch.sender(), v: 3);
+    plainEntry::<int32>(tx: ch.sender(), unused: 0);
+    int32 sum = 0;
+    int32 i = 0;
+    while (i < 3) {
+        match (rx.recv()) {
+            case Some(value: v): { sum = sum + v; }
+            case None: { return 1; }
+        };
+        i = i + 1;
+    }
+    if (sum != 8) { return 2; }
+    if (heldFiber::<int32>(unused: 0) != 2) { return 3; }
+    return 42;
+}

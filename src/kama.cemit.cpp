@@ -26192,13 +26192,14 @@ bool CEmitter::spawnArgs(IsolateNode* iso, InvocationNode* inv, const FuncSig& s
             drops = " " + kamaMember(sig.params[i].className, "dtor") + "(&r->" + f + ");" + drops;   // newest first
     }
     // What the record owns, dropped when no thread took it: a spawn that fails panics, and a boundary that recovers it
-    // would otherwise keep what was moved in (KR-502).
+    // would otherwise keep what was moved in (KR-502). Declared ahead and defined after, past the destructors it calls:
+    // in a generic's body the ahead part precedes the shared header's prototypes.
     out.owns = !drops.empty();
+    const std::string dropSig = out.owns ? "static inline void " + kamaMember(out.rec, "drop") + "(" + out.rec + "* r)" : "";
     addFileScopeHelper("spawnrec:" + sym, "typedef struct { " + fields + "} " + out.rec + ";\n"
                        "static inline " + out.rec + " " + out.rec + "__make(" + params + ") {" + " " + out.rec + " __r;"
-                       + sets + " return __r; }\n"
-                       + (out.owns ? "static inline void " + kamaMember(out.rec, "drop") + "(" + out.rec + "* r) {" + drops + " }\n"
-                                   : std::string()), "");
+                       + sets + " return __r; }\n" + (out.owns ? dropSig + ";\n" : std::string()),
+                       out.owns ? dropSig + " {" + drops + " }\n" : std::string());
     out.val = emitReorderedCall(fname, out.rec + "__make", "", sig.params, inv->args, iso->line);
     return true;
 }
