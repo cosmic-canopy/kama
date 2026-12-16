@@ -1,0 +1,308 @@
+# The `const` matrix: what tools/check-const-matrix.sh checks. Its header says why, and how a cell is judged.
+#
+# A CELL is one program on one line. `{{A|B}}` is A in the `const` program and B in its control, `{{A}}` is A and
+# nothing; a cell with no `{{` has no control. `{N}` is the cell's number: put it on every top-level name the cell
+# declares, since cells share a program. Keep `{{` and `}}` for that marker alone: write kama's own as `{ {`, `} }`.
+#
+#   import <module::Name> …                       what every program imports; after a `group`, what its programs import too
+#   head  <a line every program starts with>
+#   leaf  <name> <type> <initializer>             a type of value; no space inside either
+#   op    <leaf> <name> write|read <statements>   an operation on a `<leaf>` at `{R}`, the place under test; one
+#                                                 naming `{S}` runs only at a position that has a `source`
+#   pos   <name>                                  a position, then indented:
+#     place  <expression>                           what `{R}` is there
+#     source <expression>                           optional: a read-only source of `{T}`s there, what `{S}` is
+#     only   <leaf> …                               optional: the only types of value the position takes
+#     decl   <declarations>                         with `{T}` the leaf's type, `{I}` its initializer, `{OP}` the op
+#     drive  <statements>                           that use the declarations, in a function of their own
+#   group <name>                                  the cells below share programs named <name>
+#   cell  <name> write|read <program>             one cell written whole
+#   alone <name> write|read <program>             one cell in a program of its own, with its own `main`: for what
+#                                                 does not parse
+#
+# The matrix is every `pos` x every `leaf` x every `op` of that leaf, named `<pos>.<leaf>.<op>`.
+# A WRITE must be refused through `const`, a READ accepted; tests/const_matrix/expected.txt lists the rest.
+
+import std::collections::DynamicArray std::collections::View std::collections::ConstView
+import std::collections::DynamicArrayIter std::collections::FixedArray
+head type resource Leaf {
+head     int32 n;
+head     public ctor make() { this.n = 0; }
+head     public fn int32 bump() { this.n = this.n + 1; return this.n; }
+head     public const fn int32 get() { return this.n; }
+head }
+head type value Pt implements Sendable {
+head     public int32 x;
+head     public ctor make() { this.x = 0; }
+head     public fn int32 bump() { this.x = this.x + 1; return this.x; }
+head     public const fn int32 get() { return this.x; }
+head }
+head type resource Holder {
+head     Shared<Leaf> leaf;
+head     public ctor make() { Shared<Leaf> l = new Leaf.make(); this.leaf = give l; }
+head     public const fn Shared<Leaf> handle() { return this.leaf; }
+head     public fn int32 poke() { return this.leaf.bump(); }
+head     public const fn int32 get() { return this.leaf.get(); }
+head }
+head fn Shared<Leaf> mkSh() { Shared<Leaf> l = new Leaf.make(); return l; }
+head fn Owned<Leaf> mkOw() { Owned<Leaf> l = new Leaf.make(); return l; }
+head fn DynamicArray<int32> mkArr() { DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1); return a; }
+head fn DynamicArray<Pt> mkPts() { DynamicArray<Pt> a = DynamicArray.empty(); a.add(item: Pt.make()); return a; }
+head fn DynamicArray<Shared<Leaf>> mkShs() { DynamicArray<Shared<Leaf>> a = DynamicArray.empty(); a.add(item: mkSh()); return a; }
+head fn Optional<Shared<Leaf>> mkOpt() { return Optional::Some(value: mkSh()); }
+head fn int32 takeShared(Shared<Leaf> s) { return s.bump(); }
+head fn int32 takeRefInt(ref int32 v) { v = 1; return v; }
+head fn int32 fillView(View<int32> v) { v[0] = 7; return 0; }
+head fn Weak<Leaf> mkWk() { Shared<Leaf> l = new Leaf.make(); return l.downgrade(); }
+head type immutable value Frozen { public int32 n; public ctor make(int32 n) { this.n = n; } }
+head fn Shared<Frozen> mkShi() { Shared<Frozen> f = new Frozen.make(n: 3); return f; }
+head fn int32 swapFrozen(Shared<Frozen> s) { s.derefMut() = Frozen.make(n: 9); return 0; }
+
+# ---- the types of value
+leaf int int32 0
+leaf pt Pt Pt.make()
+leaf arr DynamicArray<int32> mkArr()
+leaf pts DynamicArray<Pt> mkPts()
+leaf sh Shared<Leaf> mkSh()
+leaf ow Owned<Leaf> mkOw()
+leaf wk Weak<Leaf> mkWk()
+leaf opt Optional<Shared<Leaf>> mkOpt()
+leaf shs DynamicArray<Shared<Leaf>> mkShs()
+leaf hold Holder Holder.make()
+leaf shi Shared<Frozen> mkShi()
+
+# ---- the operations on each
+op int assign write {R} = 1;
+op int compound write {R} += 1;
+op int refarg write takeRefInt(v: ref {R});
+op int read read int32 z = {R};
+op int filled read FixedArray<int32> a = FixedArray::<int32>.filled(size: 1, value: {R});
+op int srcaddall read DynamicArray<int32> mine = DynamicArray.empty(); mine.addAll(items: {S});
+op pt assign write {R} = Pt.make();
+op pt fieldwrite write {R}.x = 1;
+op pt mutcall write {R}.bump();
+op pt valcopy read Pt q = {R}; q.bump();
+op pt constcall read int32 z = {R}.get();
+op pt srcforeach read foreach (Pt q in {S}) { int32 z = q.get(); }
+op arr elemwrite write {R}[0] = 1;
+op arr mutcall write {R}.add(item: 1);
+op arr foreachref write foreach (ref int32 e in {R}) { e = 1; }
+op arr viewMut write borrow {R}.viewMut() as w { w[0] = 1; }
+op arr give write DynamicArray<int32> q = give {R}; q.add(item: 1);
+op arr read read int32 z = {R}[0];
+op pts elemmut write {R}[0].bump();
+op pts elemfield write {R}[0].x = 1;
+op sh assign write {R} = mkSh();
+op sh mutcall write {R}.bump();
+op sh copylocal write Shared<Leaf> q = {R}; q.bump();
+op sh copyexpl write Shared<Leaf> q = copy {R}; q.bump();
+op sh give write Shared<Leaf> q = give {R}; q.bump();
+op sh arg write takeShared(s: {R});
+op sh argcopy write takeShared(s: copy {R});
+op sh derefMut write {R}.derefMut().bump();
+op sh downgrade write Weak<Leaf> w = {R}.downgrade(); int32 z = match (w.tryUpgrade()) { case Some(value: u): u.bump(); case None: 0; };
+op sh storeelem write DynamicArray<Shared<Leaf>> keep = DynamicArray.empty(); keep.add(item: copy {R}); keep[0].bump();
+op sh constcopy read const Shared<Leaf> q = {R}; int32 z = q.get();
+op sh read read int32 z = {R}.get();
+op sh wrap write Optional<Shared<Leaf>> wrapped = Optional::Some(value: {R}); int32 z = match (wrapped) { case Some(value: u): u.bump(); case None: 0; };
+op sh filled write FixedArray<Shared<Leaf>> a = FixedArray::<Shared<Leaf>>.filled(size: 1, value: {R}); a[0].bump();
+op sh srcindex write Shared<Leaf> q = {S}[0]; q.bump();
+op sh srcforeach write foreach (Shared<Leaf> u in {S}) { u.bump(); }
+op sh srcaddall write DynamicArray<Shared<Leaf>> mine = DynamicArray.empty(); mine.addAll(items: {S}); mine[0].bump();
+op sh srccopyfrom write DynamicArray<Shared<Leaf>> mine = mkShs(); mine.viewMut().copyFrom(source: {S}); mine[0].bump();
+op ow assign write {R} = mkOw();
+op ow mutcall write {R}.bump();
+op ow give write Owned<Leaf> q = give {R}; q.bump();
+op ow derefMut write {R}.derefMut().bump();
+op ow read read int32 z = {R}.get();
+op wk upgrade write int32 z = match ({R}.tryUpgrade()) { case Some(value: u): u.bump(); case None: 0; };
+op wk copylocal write Weak<Leaf> q = {R}; int32 z = match (q.tryUpgrade()) { case Some(value: u): u.bump(); case None: 0; };
+op wk upgraderead read int32 z = match ({R}.tryUpgrade()) { case Some(value: u): u.get(); case None: 0; };
+op wk srcforeach write foreach (Weak<Leaf> w in {S}) { int32 z = match (w.tryUpgrade()) { case Some(value: u): u.bump(); case None: 0; }; }
+op wk srcaddall write DynamicArray<Weak<Leaf>> mine = DynamicArray.empty(); mine.addAll(items: {S}); int32 z = match (mine[0].tryUpgrade()) { case Some(value: u): u.bump(); case None: 0; };
+op opt matchmut write int32 z = match ({R}) { case Some(value: u): u.bump(); case None: 0; };
+op opt copylocal write Optional<Shared<Leaf>> q = {R}; int32 z = match (q) { case Some(value: u): u.bump(); case None: 0; };
+op opt matchread read int32 z = match ({R}) { case Some(value: u): u.get(); case None: 0; };
+op opt copyexpl write Optional<Shared<Leaf>> q = copy {R}; int32 z = match (q) { case Some(value: u): u.bump(); case None: 0; };
+op opt srcforeach write foreach (Optional<Shared<Leaf>> o in {S}) { int32 z = match (o) { case Some(value: u): u.bump(); case None: 0; }; }
+op opt srcaddall write DynamicArray<Optional<Shared<Leaf>>> mine = DynamicArray.empty(); mine.addAll(items: {S}); int32 z = match (mine[0]) { case Some(value: u): u.bump(); case None: 0; };
+op shs elemmut write {R}[0].bump();
+op shs elemcopy write Shared<Leaf> q = {R}[0]; q.bump();
+op shs foreachval write foreach (Shared<Leaf> u in {R}) { u.bump(); }
+op shs add write {R}.add(item: mkSh());
+op shs elemread read int32 z = {R}[0].get();
+op shs iternext write int32 z = 0; borrow {R}.iterator() as it { Optional<Shared<Leaf>> f = it.next(); z = match (f) { case Some(value: u): u.bump(); case None: 0; }; }
+op shs copylist write DynamicArray<Shared<Leaf>> q = copy {R}; q[0].bump();
+op shs viewforeach write borrow {R}.view() as w { foreach (Shared<Leaf> u in w) { u.bump(); } }
+op shs viewaddall write DynamicArray<Shared<Leaf>> mine = DynamicArray.empty(); mine.addAll(items: {R}.view()); mine[0].bump();
+op shs viewcopyfrom write DynamicArray<Shared<Leaf>> mine = mkShs(); mine.viewMut().copyFrom(source: {R}.view()); mine[0].bump();
+op hold mutcall write {R}.poke();
+op hold handlemut write {R}.handle().bump();
+op hold handlecopy write Shared<Leaf> q = {R}.handle(); q.bump();
+op hold handlearg write takeShared(s: {R}.handle());
+op hold handleconst read const Shared<Leaf> q = {R}.handle(); int32 z = q.get();
+op shi replace write {R}.derefMut() = Frozen.make(n: 9);
+op shi copyreplace write Shared<Frozen> q = {R}; q.derefMut() = Frozen.make(n: 9);
+op shi argreplace write swapFrozen(s: {R});
+op shi srcforeach write foreach (Shared<Frozen> f in {S}) { f.derefMut() = Frozen.make(n: 9); }
+op shi copyread read Shared<Frozen> q = {R}; int32 z = q.n;
+op shi read read int32 z = {R}.n;
+
+# ---- the positions
+pos local
+  place c
+  decl  fn int32 probe{N}() { {{const}} {T} c = {I}; {OP} return 0; }
+  drive probe{N}();
+pos param
+  place c
+  decl  fn int32 probe{N}({{const}} {T} c) { {OP} return 0; }
+  drive probe{N}(c: {I});
+pos constref
+  place c
+  decl  fn int32 probe{N}({{const ref|ref}} {T} c) { {OP} return 0; }
+  drive {T} v = {I}; probe{N}(c: ref v);
+pos field
+  place this.c
+  decl  type resource Outer{N} { {{const}} {T} c; public ctor make() { this.c = {I}; } public fn int32 probe() { {OP} return 0; } }
+  drive Outer{N} o = Outer{N}.make(); o.probe();
+pos constfn
+  place this.c
+  decl  type resource Outer{N} { {T} c; public ctor make() { this.c = {I}; } public {{const}} fn int32 probe() { {OP} return 0; } }
+  drive Outer{N} o = Outer{N}.make(); o.probe();
+pos constrefret
+  place o.at()
+  decl  type resource Outer{N} { {T} c; public ctor make() { this.c = {I}; } public {{const fn const ref|fn ref}} {T} at() { return this.c; } } fn int32 probe{N}(ref Outer{N} o) { {OP} return 0; }
+  drive Outer{N} o = Outer{N}.make(); probe{N}(o: ref o);
+pos foreach
+  place c
+  decl  fn int32 probe{N}(ref DynamicArray<{T}> xs) { foreach ({{const ref|ref}} {T} c in xs) { {OP} } return 0; }
+  drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); probe{N}(xs: ref xs);
+pos hop-field
+  place o.c
+  decl  type resource Outer{N} { {T} c; public ctor make() { this.c = {I}; } public static fn int32 probe() { {{const}} Outer{N} o = Outer{N}.make(); {OP} return 0; } }
+  drive Outer{N}::probe();
+pos hop-elem
+  place xs[0]
+  decl  fn int32 probe{N}({{const ref|ref}} DynamicArray<{T}> xs) { {OP} return 0; }
+  drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); probe{N}(xs: ref xs);
+pos match
+  place c
+  decl  fn int32 probe{N}() { {{const}} Optional<{T}> m = Optional::Some(value: {I}); int32 r = match (m) { case Some(value: c): { {OP} return 1; } case None: 0; }; return r; }
+  drive probe{N}();
+pos sharedconstfn
+  place this.c
+  decl  type resource Outer{N} { {T} c; public ctor make() { this.c = {I}; } public shared {{const}} fn int32 probe() { {OP} return 0; } }
+  drive Shared<Outer{N}> o = new Outer{N}.make(); o.probe();
+pos operand
+  place c
+  decl  type value Acc{N} { public int32 k; public ctor make() { this.k = 0; } public int32 operator+({{const}} {T} c) { {OP} return 0; } }
+  drive Acc{N} a = Acc{N}.make(); int32 r = a + {I};
+pos parfor
+  only  int pt arr pts shi
+  place c
+  decl  fn int32 probe{N}(ref DynamicArray<{T}> xs) { parallel_for ({{const ref|ref}} {T} c in xs, chunks: 2) { {OP} } return 0; }
+  drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); probe{N}(xs: ref xs);
+pos window-constref
+  place v[0]
+  source v
+  decl  fn int32 probe{N}({{const ref|ref}} DynamicArray<{T}> xs) { borrow xs.{{view|viewMut}}() as v { {OP} } return 0; }
+  drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); probe{N}(xs: ref xs);
+pos window-constfn
+  place v[0]
+  source v
+  decl  type resource Outer{N} { DynamicArray<{T}> cs; public ctor make() { this.cs = DynamicArray.empty(); this.cs.add(item: {I}); } public {{const}} fn int32 probe() { borrow this.cs.{{view|viewMut}}() as v { {OP} } return 0; } }
+  drive Outer{N} o = Outer{N}.make(); o.probe();
+pos view
+  place v[0]
+  source v
+  decl  fn int32 probe{N}({{ConstView|View}}<{T}> v) { {OP} return 0; }
+  drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); probe{N}(v: xs.{{view|viewMut}}());
+pos view-narrowed
+  place v[0]
+  source v
+  decl  fn int32 probe{N}({{ConstView|View}}<{T}> v) { {OP} return 0; }
+  drive DynamicArray<{T}> xs = DynamicArray.empty(); xs.add(item: {I}); probe{N}(v: xs.viewMut());
+
+# ---- written whole: what the matrix cannot say (views, raw pointers, `shared const fn`, a contract value, a generic body,
+#      a handle type a program writes itself, a call made directly on what a `const fn` handed back)
+group hand
+cell sharedconst.field write type resource N{N} { int32 k; public ctor make() { this.k = 1; } public shared {{const }}fn int32 f() { this.k = 2; return 0; } } fn uint8 drive{N}() { Shared<N{N}> n = new N{N}.make(); n.f(); return 0; }
+cell sharedconst.handle write type resource N{N} { Shared<Leaf> l; public ctor make() { this.l = mkSh(); } public shared {{const }}fn int32 f() { return this.l.bump(); } } fn uint8 drive{N}() { Shared<N{N}> n = new N{N}.make(); n.f(); return 0; }
+cell sharedconst.copythis write type resource N{N} { int32 k; public ctor make() { this.k = 1; } public fn int32 w() { this.k = 2; return 0; } public shared {{const }}fn int32 f() { Shared<N{N}> h = this; return h.w(); } } fn uint8 drive{N}() { Shared<N{N}> n = new N{N}.make(); n.f(); return 0; }
+cell contract.value write type contract Shape{N} for value { fn int32 area(); } type value Sq{N} implements Shape{N} { int32 s; public ctor make() { this.s = 1; } public fn int32 area() { this.s = 2; return 1; } } fn int32 f{N}({{const }}Shape{N} sh) { return sh.area(); } fn uint8 drive{N}() { Sq{N} q = Sq{N}.make(); f{N}(sh: q); return 0; }
+cell generic.constparam write type contract Bumper{N} for value { fn int32 bump(); } type value B2{N} implements Bumper{N} { int32 s; public ctor make() { this.s = 1; } public fn int32 bump() { this.s = 2; return 1; } } fn int32 f{N}<T: Bumper{N}>({{const }}ref T x) { return x.bump(); } fn uint8 drive{N}() { B2{N} q = B2{N}.make(); f{N}(x: ref q); return 0; }
+cell view.constbinding write fn int32 f{N}({{const }}View<int32> v) { v[0] = 1; return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
+cell view.constbinding.pass write fn int32 f{N}({{const }}View<int32> v) { return fillView(v: v); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
+cell view.twin write fn int32 f{N}({{ConstView|View}}<int32> v) { v[0] = 1; return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
+cell view.twin.pass write fn int32 f{N}({{ConstView|View}}<int32> v) { return fillView(v: v); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
+cell view.narrow read fn int32 rd{N}(ConstView<int32> v) { return v[0]; } fn int32 f{N}(View<int32> v) { return rd{N}(v: v); } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); borrow a.viewMut() as v { f{N}(v: v); } return 0; }
+cell view.ofconst write fn int32 f{N}({{const ref|ref}} DynamicArray<int32> a) { borrow a.{{view|viewMut}}() as v { fillView(v: v); } return 0; } fn uint8 drive{N}() { DynamicArray<int32> a = mkArr(); f{N}(a: ref a); return 0; }
+cell ptr.constbinding write unsafe fn int32 f{N}({{const }}UnsafePtr<int32> p) { p[0] = 1; return 0; } unsafe fn int32 go{N}() { DynamicArray<int32> a = mkArr(); return f{N}(p: a.dataPtrMut()); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell ptr.constbinding.copy write unsafe fn int32 f{N}({{const }}UnsafePtr<int32> p) { UnsafePtr<int32> q = p; q[0] = 1; return 0; } unsafe fn int32 go{N}() { DynamicArray<int32> a = mkArr(); return f{N}(p: a.dataPtrMut()); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell ptr.twin write unsafe fn int32 f{N}({{UnsafeConstPtr|UnsafePtr}}<int32> p) { p[0] = 1; return 0; } unsafe fn int32 go{N}() { DynamicArray<int32> a = mkArr(); return f{N}(p: a.dataPtrMut()); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell ptr.twin.copy write unsafe fn int32 f{N}({{UnsafeConstPtr|UnsafePtr}}<int32> p) { UnsafePtr<int32> q = p; q[0] = 1; return 0; } unsafe fn int32 go{N}() { DynamicArray<int32> a = mkArr(); return f{N}(p: a.dataPtrMut()); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell ptr.twin.cast write unsafe fn int32 f{N}({{UnsafeConstPtr|UnsafePtr}}<int32> p) { UnsafePtr<int32> q = cast<UnsafePtr<int32>>(p); q[0] = 1; return 0; } unsafe fn int32 go{N}() { DynamicArray<int32> a = mkArr(); return f{N}(p: a.dataPtrMut()); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell ptr.field.constfn write type resource R{N} { UnsafePtr<int32> p; public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; } public unsafe {{const }}fn int32 f() { this.p[0] = 1; return 0; } } unsafe fn int32 go{N}() { DynamicArray<int32> a = mkArr(); R{N} r = R{N}.over(p: a.dataPtrMut()); return r.f(); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell ptr.field.constfn.copy write type resource R{N} { UnsafePtr<int32> p; public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; } public unsafe {{const }}fn int32 f() { UnsafePtr<int32> q = this.p; q[0] = 1; return 0; } } unsafe fn int32 go{N}() { DynamicArray<int32> a = mkArr(); R{N} r = R{N}.over(p: a.dataPtrMut()); return r.f(); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell ptr.addr.const write unsafe fn int32 go{N}() { {{const }}int32 k = 0; UnsafePtr<int32> p = addr(of: k); p[0] = 1; return 0; } fn uint8 drive{N}() { go{N}(); return 0; }
+cell userhandle.call write type value Rc{N} { UnsafePtr<Pt> p; public unsafe ctor over(UnsafePtr<Pt> p) { this.p = p; } public unsafe fn int32 poke() { return this.p[0].bump(); } public unsafe const fn int32 get() { return this.p[0].get(); } } unsafe fn int32 f{N}({{const }}Rc{N} c) { return c.poke(); } unsafe fn int32 go{N}() { DynamicArray<Pt> a = mkPts(); return f{N}(c: Rc{N}.over(p: a.dataPtrMut())); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell userhandle.copy write type value Rc{N} { UnsafePtr<Pt> p; public unsafe ctor over(UnsafePtr<Pt> p) { this.p = p; } public unsafe fn int32 poke() { return this.p[0].bump(); } public unsafe const fn int32 get() { return this.p[0].get(); } } unsafe fn int32 f{N}({{const }}Rc{N} c) { Rc{N} q = c; return q.poke(); } unsafe fn int32 go{N}() { DynamicArray<Pt> a = mkPts(); return f{N}(c: Rc{N}.over(p: a.dataPtrMut())); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell userhandle.field write type value Rc{N} { UnsafePtr<Pt> p; public unsafe ctor over(UnsafePtr<Pt> p) { this.p = p; } public unsafe fn int32 poke() { return this.p[0].bump(); } } type resource W{N} { Rc{N} r; public unsafe ctor make(Rc{N} r) { this.r = r; } public unsafe {{const }}fn int32 f() { Rc{N} q = this.r; return q.poke(); } } unsafe fn int32 go{N}() { DynamicArray<Pt> a = mkPts(); W{N} w = W{N}.make(r: Rc{N}.over(p: a.dataPtrMut())); return w.f(); } fn uint8 drive{N}() { go{N}(); return 0; }
+cell userhandle.wrapshared write type resource Wrap{N} implements Copyable<This>(bare: copy) { Shared<Leaf> s; public ctor over(Shared<Leaf> s) { this.s = s; } public ctor copy(ref Wrap{N} source) { this.s = copy source.s; } public fn int32 poke() { return this.s.bump(); } } fn int32 f{N}({{const }}Wrap{N} c) { Wrap{N} q = c; return q.poke(); } fn uint8 drive{N}() { f{N}(c: Wrap{N}.over(s: mkSh())); return 0; }
+cell chain.generic write type resource Box{N}<T: Copyable<T>> { T v; public ctor of(T v) { this.v = v; } public const fn T get() { return copy this.v; } } fn int32 f{N}({{const ref|ref}} Box{N}<Shared<Leaf>> b) { return b.get().bump(); } fn uint8 drive{N}() { Box{N}<Shared<Leaf>> b = Box{N}.of(v: mkSh()); f{N}(b: ref b); return 0; }
+cell chain.weak write type resource HW{N} { Weak<Leaf> w; Shared<Leaf> s; public ctor make() { this.s = mkSh(); this.w = this.s.downgrade(); } public const fn Weak<Leaf> up() { return this.w; } } fn int32 f{N}({{const ref|ref}} HW{N} h) { return match (h.up().tryUpgrade()) { case Some(value: u): u.bump(); case None: 0; }; } fn uint8 drive{N}() { HW{N} h = HW{N}.make(); f{N}(h: ref h); return 0; }
+cell chain.throughshared write fn int32 f{N}({{const }}Shared<Holder> h) { return h.handle().bump(); } fn uint8 drive{N}() { Shared<Holder> h = new Holder.make(); f{N}(h: h); return 0; }
+cell chain.derefmut write fn int32 f{N}({{const ref|ref}} Holder h) { return h.handle().derefMut().bump(); } fn uint8 drive{N}() { Holder h = Holder.make(); f{N}(h: ref h); return 0; }
+cell chain.freefn write fn Shared<Leaf> via{N}({{const ref|ref}} Holder h) { return h.handle(); } fn uint8 drive{N}() { Holder h = Holder.make(); via{N}(h: ref h).bump(); return 0; }
+cell chain.matchresult write type resource HO{N} { Optional<Shared<Leaf>> o; public ctor make() { this.o = mkOpt(); } public const fn Optional<Shared<Leaf>> maybe() { return copy this.o; } } fn int32 f{N}({{const ref|ref}} HO{N} h) { return match (h.maybe()) { case Some(value: u): u.bump(); case None: 0; }; } fn uint8 drive{N}() { HO{N} h = HO{N}.make(); f{N}(h: ref h); return 0; }
+cell generic.copy write fn int32 keep{N}<T: Copyable<T>>(ref DynamicArray<T> into, {{const }}T x) { into.add(item: copy x); return 0; } fn uint8 drive{N}() { DynamicArray<Shared<Leaf>> d = DynamicArray.empty(); keep{N}(into: ref d, x: mkSh()); d[0].bump(); return 0; }
+cell generic.copylocal write fn T dup{N}<T: Copyable<T>>({{const }}T x) { T y = copy x; return y; } fn uint8 drive{N}() { Shared<Leaf> s = dup{N}(x: mkSh()); s.bump(); return 0; }
+cell generic.deref read fn int32 total{N}<H: Deref<Leaf>>(const ref DynamicArray<H> xs) { int32 t = 0; foreach (const ref H h in xs) { t = t + h.deref().get(); } return t; } fn uint8 drive{N}() { DynamicArray<Shared<Leaf>> d = mkShs(); return cast<uint8>(total{N}(xs: d)); }
+cell hop.value2 write type value Line{N} { public Pt a; public ctor make() { this.a = Pt.make(); } } fn uint8 drive{N}() { {{const }}Line{N} l = Line{N}.make(); l.a.x = 1; return 0; }
+cell enum.payload write type enum E{N} { A(Shared<Leaf> s), B; } fn int32 f{N}({{const ref|ref}} E{N} e) { return match (e) { case A(s: u): u.bump(); case B: 0; }; } fn uint8 drive{N}() { E{N} e = E{N}::A(s: mkSh()); f{N}(e: ref e); return 0; }
+cell class.const write type value Kc{N} { public {{const }}int32 limit = 5; public ctor make() { } public fn int32 f() { this.limit = 6; return 0; } } fn uint8 drive{N}() { Kc{N} k = Kc{N}.make(); k.f(); return 0; }
+
+# ---- a handle leaving through a `return` or into a field
+group sink
+cell sink.return.param write fn Shared<Leaf> f{N}({{const}} Shared<Leaf> c) { return c; } fn int32 drive{N}() { Shared<Leaf> s = f{N}(c: mkSh()); return s.bump(); }
+cell sink.return.elem write fn Shared<Leaf> f{N}({{const ref|ref}} DynamicArray<Shared<Leaf>> xs) { return xs[0]; } fn int32 drive{N}() { DynamicArray<Shared<Leaf>> xs = mkShs(); Shared<Leaf> s = f{N}(xs: ref xs); return s.bump(); }
+cell sink.return.constfn write type resource G{N} { Shared<Leaf> c; public ctor make() { this.c = mkSh(); } public {{const}} fn Shared<Leaf> get() { return this.c; } } fn int32 drive{N}() { G{N} g = G{N}.make(); Shared<Leaf> s = g.get(); return s.bump(); }
+cell sink.field.param write type resource K{N} { Shared<Leaf> s; public ctor make() { this.s = mkSh(); } public fn int32 put({{const}} Shared<Leaf> c) { this.s = c; return this.s.bump(); } } fn int32 drive{N}() { K{N} k = K{N}.make(); return k.put(c: mkSh()); }
+cell sink.field.elem write type resource K{N} { Shared<Leaf> s; public ctor make() { this.s = mkSh(); } public fn int32 put({{const ref|ref}} DynamicArray<Shared<Leaf>> xs) { this.s = xs[0]; return this.s.bump(); } } fn int32 drive{N}() { K{N} k = K{N}.make(); DynamicArray<Shared<Leaf>> xs = mkShs(); return k.put(xs: ref xs); }
+
+# ---- the container can be declared over this type: the control is the same container over a value
+group declare
+import std::collections::Deque std::collections::Map std::collections::SortedMap std::collections::OrderedMap
+import std::collections::SlotMap std::collections::InlineDynamicArray
+cell declare.FixedArray.sh read fn int32 g{N}(ref FixedArray<{{Shared<Leaf>|Pt}}> c) { return 0; }
+cell declare.FixedArray.wk read fn int32 g{N}(ref FixedArray<{{Weak<Leaf>|Pt}}> c) { return 0; }
+cell declare.FixedArray.opt read fn int32 g{N}(ref FixedArray<{{Optional<Shared<Leaf>>|Pt}}> c) { return 0; }
+cell declare.DynamicArray.sh read fn int32 g{N}(ref DynamicArray<{{Shared<Leaf>|Pt}}> c) { return 0; }
+cell declare.DynamicArray.wk read fn int32 g{N}(ref DynamicArray<{{Weak<Leaf>|Pt}}> c) { return 0; }
+cell declare.DynamicArray.opt read fn int32 g{N}(ref DynamicArray<{{Optional<Shared<Leaf>>|Pt}}> c) { return 0; }
+cell declare.Deque.sh read fn int32 g{N}(ref Deque<{{Shared<Leaf>|Pt}}> c) { return 0; }
+cell declare.Deque.wk read fn int32 g{N}(ref Deque<{{Weak<Leaf>|Pt}}> c) { return 0; }
+cell declare.Deque.opt read fn int32 g{N}(ref Deque<{{Optional<Shared<Leaf>>|Pt}}> c) { return 0; }
+cell declare.Map.sh read fn int32 g{N}(ref Map<int32,{{Shared<Leaf>|Pt}}> c) { return 0; }
+cell declare.Map.wk read fn int32 g{N}(ref Map<int32,{{Weak<Leaf>|Pt}}> c) { return 0; }
+cell declare.Map.opt read fn int32 g{N}(ref Map<int32,{{Optional<Shared<Leaf>>|Pt}}> c) { return 0; }
+cell declare.SortedMap.sh read fn int32 g{N}(ref SortedMap<int32,{{Shared<Leaf>|Pt}}> c) { return 0; }
+cell declare.SortedMap.wk read fn int32 g{N}(ref SortedMap<int32,{{Weak<Leaf>|Pt}}> c) { return 0; }
+cell declare.SortedMap.opt read fn int32 g{N}(ref SortedMap<int32,{{Optional<Shared<Leaf>>|Pt}}> c) { return 0; }
+cell declare.OrderedMap.sh read fn int32 g{N}(ref OrderedMap<int32,{{Shared<Leaf>|Pt}}> c) { return 0; }
+cell declare.OrderedMap.wk read fn int32 g{N}(ref OrderedMap<int32,{{Weak<Leaf>|Pt}}> c) { return 0; }
+cell declare.OrderedMap.opt read fn int32 g{N}(ref OrderedMap<int32,{{Optional<Shared<Leaf>>|Pt}}> c) { return 0; }
+cell declare.SlotMap.sh read fn int32 g{N}(ref SlotMap<{{Shared<Leaf>|Pt}}> c) { return 0; }
+cell declare.SlotMap.wk read fn int32 g{N}(ref SlotMap<{{Weak<Leaf>|Pt}}> c) { return 0; }
+cell declare.SlotMap.opt read fn int32 g{N}(ref SlotMap<{{Optional<Shared<Leaf>>|Pt}}> c) { return 0; }
+cell declare.InlineDynamicArray.sh read fn int32 g{N}(ref InlineDynamicArray<{{Shared<Leaf>|Pt}}>#(4) c) { return 0; }
+cell declare.InlineDynamicArray.wk read fn int32 g{N}(ref InlineDynamicArray<{{Weak<Leaf>|Pt}}>#(4) c) { return 0; }
+cell declare.InlineDynamicArray.opt read fn int32 g{N}(ref InlineDynamicArray<{{Optional<Shared<Leaf>>|Pt}}>#(4) c) { return 0; }
+
+# ---- where `const` is not written today: each is a parse error
+alone typearg.const read fn uint8 main() { Shared<const Leaf> s = mkSh(); return 0; }
+alone elemtype.const read fn uint8 main() { DynamicArray<const Shared<Leaf>> d = DynamicArray.empty(); return 0; }
+alone return.const read fn const Shared<Leaf> f() { return mkSh(); } fn uint8 main() { return 0; }
+alone module.const read const int32 LIMIT = 4; fn uint8 main() { return 0; }
+alone foreach.constvalue read fn uint8 main() { DynamicArray<int32> a = mkArr(); foreach (const int32 e in a) { } return 0; }
+alone match.constbinding read fn uint8 main() { Optional<int32> o = Optional::Some(value: 1); int32 r = match (o) { case Some(value: const v): v; case None: 0; }; return 0; }

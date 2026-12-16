@@ -1,0 +1,279 @@
+# What each cell of the `const` matrix answers, where that is not the default: a WRITE is refused through `const`
+# and a READ is accepted. tools/check-const-matrix.sh fails on a cell that is missing from here, and on a line here
+# that is no longer true. The cells are cells.txt, beside this file.
+#
+#   <cell> accepted <why>   a write the compiler ACCEPTS through `const`. <why> starts with the docs/ROADMAP.md row
+#                           the hole is filed in (`KR-<n>`), or with `right:` and says why it is no defect
+#   <cell> refused <why>    a read the compiler REFUSES through `const`: the same two forms
+#   <cell> none <why>       the control, the same program without the `const`, is refused too, so the cell tests
+#                           nothing: what refuses it
+#
+# A line whose row has left ROADMAP.md fails the guard, so no hole is listed here that is not filed there.
+
+# ==== writes accepted
+# KR-543: a raw pointer copied out of a `const` place, and a handle a program writes over one
+ptr.constbinding.copy accepted KR-543
+ptr.twin.cast accepted KR-543
+ptr.field.constfn.copy accepted KR-543
+userhandle.copy accepted KR-543
+userhandle.field accepted KR-543
+# KR-542: a call made directly on what a `const fn` handed back
+chain.generic accepted KR-542
+chain.weak accepted KR-542
+chain.throughshared accepted KR-542
+local.hold.handlemut accepted KR-542
+param.hold.handlemut accepted KR-542
+constref.hold.handlemut accepted KR-542
+constfn.hold.handlemut accepted KR-542
+foreach.hold.handlemut accepted KR-542
+hop-field.hold.handlemut accepted KR-542
+hop-elem.hold.handlemut accepted KR-542
+match.hold.handlemut accepted KR-542
+sharedconstfn.hold.handlemut accepted KR-542
+operand.hold.handlemut accepted KR-542
+# right as it is
+sink.return.constfn accepted right: what a `const fn` hands back is as `const` as its receiver, and this receiver is not
+match.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.int.refarg accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.pt.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.pt.fieldwrite accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+match.pt.mutcall accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
+# KR-545: a std member copies a handle out of a read-only source for its caller (a by-value `foreach` over a
+#   window, `addAll`, `copyFrom`, a by-value iterator's `next()`)
+local.shs.iternext accepted KR-545
+local.shs.viewforeach accepted KR-545
+param.shs.iternext accepted KR-545
+param.shs.viewforeach accepted KR-545
+constref.shs.iternext accepted KR-545
+constref.shs.viewforeach accepted KR-545
+field.shs.iternext accepted KR-545
+field.shs.viewforeach accepted KR-545
+constfn.shs.iternext accepted KR-545
+constfn.shs.viewforeach accepted KR-545
+constrefret.shs.iternext accepted KR-545
+constrefret.shs.viewforeach accepted KR-545
+foreach.shs.iternext accepted KR-545
+foreach.shs.viewforeach accepted KR-545
+hop-field.shs.iternext accepted KR-545
+hop-field.shs.viewforeach accepted KR-545
+hop-elem.shs.iternext accepted KR-545
+hop-elem.shs.viewforeach accepted KR-545
+match.shs.iternext accepted KR-545
+match.shs.viewforeach accepted KR-545
+sharedconstfn.shs.iternext accepted KR-545
+sharedconstfn.shs.viewforeach accepted KR-545
+operand.shs.iternext accepted KR-545
+operand.shs.viewforeach accepted KR-545
+window-constref.sh.srcforeach accepted KR-545
+window-constref.sh.srcaddall accepted KR-545
+window-constref.sh.srccopyfrom accepted KR-545
+window-constref.wk.srcforeach accepted KR-545
+window-constref.wk.srcaddall accepted KR-545
+window-constref.opt.srcforeach accepted KR-545
+window-constref.opt.srcaddall accepted KR-545
+window-constref.shs.iternext accepted KR-545
+window-constref.shs.viewforeach accepted KR-545
+window-constfn.sh.srcforeach accepted KR-545
+window-constfn.sh.srcaddall accepted KR-545
+window-constfn.sh.srccopyfrom accepted KR-545
+window-constfn.wk.srcforeach accepted KR-545
+window-constfn.wk.srcaddall accepted KR-545
+window-constfn.opt.srcforeach accepted KR-545
+window-constfn.opt.srcaddall accepted KR-545
+window-constfn.shs.iternext accepted KR-545
+window-constfn.shs.viewforeach accepted KR-545
+view.sh.srcforeach accepted KR-545
+view.sh.srcaddall accepted KR-545
+view.sh.srccopyfrom accepted KR-545
+view.wk.srcforeach accepted KR-545
+view.wk.srcaddall accepted KR-545
+view.opt.srcforeach accepted KR-545
+view.opt.srcaddall accepted KR-545
+view.shs.iternext accepted KR-545
+view.shs.viewforeach accepted KR-545
+view-narrowed.sh.srcforeach accepted KR-545
+view-narrowed.sh.srcaddall accepted KR-545
+view-narrowed.sh.srccopyfrom accepted KR-545
+view-narrowed.wk.srcforeach accepted KR-545
+view-narrowed.wk.srcaddall accepted KR-545
+view-narrowed.opt.srcforeach accepted KR-545
+view-narrowed.opt.srcaddall accepted KR-545
+view-narrowed.shs.iternext accepted KR-545
+view-narrowed.shs.viewforeach accepted KR-545
+# KR-544: the value behind a `Shared` of an immutable type is replaced whole
+local.shi.copyreplace accepted KR-544
+local.shi.argreplace accepted KR-544
+param.shi.copyreplace accepted KR-544
+param.shi.argreplace accepted KR-544
+field.shi.copyreplace accepted KR-544
+field.shi.argreplace accepted KR-544
+constfn.shi.copyreplace accepted KR-544
+constfn.shi.argreplace accepted KR-544
+constrefret.shi.copyreplace accepted KR-544
+constrefret.shi.argreplace accepted KR-544
+foreach.shi.copyreplace accepted KR-544
+foreach.shi.argreplace accepted KR-544
+hop-field.shi.copyreplace accepted KR-544
+hop-field.shi.argreplace accepted KR-544
+hop-elem.shi.copyreplace accepted KR-544
+hop-elem.shi.argreplace accepted KR-544
+match.shi.copyreplace accepted KR-544
+match.shi.argreplace accepted KR-544
+sharedconstfn.shi.copyreplace accepted KR-544
+sharedconstfn.shi.argreplace accepted KR-544
+operand.shi.copyreplace accepted KR-544
+operand.shi.argreplace accepted KR-544
+parfor.shi.copyreplace accepted KR-544
+parfor.shi.argreplace accepted KR-544
+window-constref.shi.copyreplace accepted KR-544
+window-constref.shi.argreplace accepted KR-544
+window-constref.shi.srcforeach accepted KR-544
+window-constfn.shi.copyreplace accepted KR-544
+window-constfn.shi.argreplace accepted KR-544
+window-constfn.shi.srcforeach accepted KR-544
+view.shi.copyreplace accepted KR-544
+view.shi.argreplace accepted KR-544
+view.shi.srcforeach accepted KR-544
+view-narrowed.shi.copyreplace accepted KR-544
+view-narrowed.shi.argreplace accepted KR-544
+view-narrowed.shi.srcforeach accepted KR-544
+
+# ==== reads refused
+# KR-546: a `FixedArray` over a handle cannot be declared
+declare.FixedArray.sh refused KR-546
+declare.FixedArray.wk refused KR-546
+declare.FixedArray.opt refused KR-546
+# right as it is
+typearg.const refused right: `const` is not written here today (a parse error)
+elemtype.const refused right: `const` is not written here today (a parse error)
+return.const refused right: `const` is not written here today (a parse error)
+module.const refused right: `const` is not written here today (a parse error)
+foreach.constvalue refused right: `const` is not written here today (a parse error)
+match.constbinding refused right: `const` is not written here today (a parse error)
+# KR-532: a `const Weak` cannot be upgraded even to read, since what it would hand back has no type yet
+local.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+param.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+constref.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+field.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+constfn.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+constrefret.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+foreach.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+hop-field.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+hop-elem.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+match.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+sharedconstfn.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+operand.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+window-constref.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+window-constfn.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+view.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+view-narrowed.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
+
+# ==== no control
+# a call through a `Shared` that a call handed back is refused until the object is named
+chain.derefmut none a call through a `Shared` that a call handed back is refused until the object is named
+constrefret.sh.derefMut none a call through a `Shared` that a call handed back is refused until the object is named
+# KR-546: a `FixedArray` over a handle cannot be declared
+local.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+param.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+field.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+constfn.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+constrefret.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+foreach.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+hop-field.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+hop-elem.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+match.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+sharedconstfn.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+window-constref.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+window-constfn.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+view.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+view-narrowed.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+# a `give` out of a field or an element is refused with or without `const`
+constref.arr.give none a `give` out of a field or an element is refused with or without `const`
+constref.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+field.arr.give none a `give` out of a field or an element is refused with or without `const`
+field.sh.give none a `give` out of a field or an element is refused with or without `const`
+field.ow.give none a `give` out of a field or an element is refused with or without `const`
+field.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+constfn.arr.give none a `give` out of a field or an element is refused with or without `const`
+constfn.sh.give none a `give` out of a field or an element is refused with or without `const`
+constfn.ow.give none a `give` out of a field or an element is refused with or without `const`
+constfn.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+constrefret.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+foreach.arr.give none a `give` out of a field or an element is refused with or without `const`
+foreach.sh.give none a `give` out of a field or an element is refused with or without `const`
+foreach.ow.give none a `give` out of a field or an element is refused with or without `const`
+foreach.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+hop-field.arr.give none a `give` out of a field or an element is refused with or without `const`
+hop-field.sh.give none a `give` out of a field or an element is refused with or without `const`
+hop-field.ow.give none a `give` out of a field or an element is refused with or without `const`
+hop-field.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+hop-elem.arr.give none a `give` out of a field or an element is refused with or without `const`
+hop-elem.sh.give none a `give` out of a field or an element is refused with or without `const`
+hop-elem.ow.give none a `give` out of a field or an element is refused with or without `const`
+hop-elem.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+sharedconstfn.arr.give none a `give` out of a field or an element is refused with or without `const`
+sharedconstfn.sh.give none a `give` out of a field or an element is refused with or without `const`
+sharedconstfn.ow.give none a `give` out of a field or an element is refused with or without `const`
+sharedconstfn.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+parfor.arr.give none a `give` out of a field or an element is refused with or without `const`
+window-constref.arr.give none a `give` out of a field or an element is refused with or without `const`
+window-constref.sh.give none a `give` out of a field or an element is refused with or without `const`
+window-constref.ow.give none a `give` out of a field or an element is refused with or without `const`
+window-constref.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+window-constfn.arr.give none a `give` out of a field or an element is refused with or without `const`
+window-constfn.sh.give none a `give` out of a field or an element is refused with or without `const`
+window-constfn.ow.give none a `give` out of a field or an element is refused with or without `const`
+window-constfn.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+view.arr.give none a `give` out of a field or an element is refused with or without `const`
+view.sh.give none a `give` out of a field or an element is refused with or without `const`
+view.ow.give none a `give` out of a field or an element is refused with or without `const`
+view.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+view-narrowed.arr.give none a `give` out of a field or an element is refused with or without `const`
+view-narrowed.sh.give none a `give` out of a field or an element is refused with or without `const`
+view-narrowed.ow.give none a `give` out of a field or an element is refused with or without `const`
+view-narrowed.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
+# a `ref` parameter may not name a smart pointer
+constref.sh.assign none a `ref` parameter may not name a smart pointer
+constref.sh.mutcall none a `ref` parameter may not name a smart pointer
+constref.sh.copylocal none a `ref` parameter may not name a smart pointer
+constref.sh.copyexpl none a `ref` parameter may not name a smart pointer
+constref.sh.give none a `ref` parameter may not name a smart pointer
+constref.sh.arg none a `ref` parameter may not name a smart pointer
+constref.sh.argcopy none a `ref` parameter may not name a smart pointer
+constref.sh.derefMut none a `ref` parameter may not name a smart pointer
+constref.sh.downgrade none a `ref` parameter may not name a smart pointer
+constref.sh.storeelem none a `ref` parameter may not name a smart pointer
+constref.sh.constcopy none a `ref` parameter may not name a smart pointer
+constref.sh.read none a `ref` parameter may not name a smart pointer
+constref.sh.wrap none a `ref` parameter may not name a smart pointer
+constref.sh.filled none a `ref` parameter may not name a smart pointer
+constref.ow.assign none a `ref` parameter may not name a smart pointer
+constref.ow.mutcall none a `ref` parameter may not name a smart pointer
+constref.ow.give none a `ref` parameter may not name a smart pointer
+constref.ow.derefMut none a `ref` parameter may not name a smart pointer
+constref.ow.read none a `ref` parameter may not name a smart pointer
+constref.shi.replace none a `ref` parameter may not name a smart pointer
+constref.shi.copyreplace none a `ref` parameter may not name a smart pointer
+constref.shi.argreplace none a `ref` parameter may not name a smart pointer
+constref.shi.copyread none a `ref` parameter may not name a smart pointer
+constref.shi.read none a `ref` parameter may not name a smart pointer
+# a `foreach (ref …)` over a place with no home of its own is refused with or without `const`
+constrefret.arr.foreachref none a `foreach (ref …)` over a place with no home of its own is refused with or without `const`
+hop-elem.arr.foreachref none a `foreach (ref …)` over a place with no home of its own is refused with or without `const`
+window-constref.arr.foreachref none a `foreach (ref …)` over a place with no home of its own is refused with or without `const`
+window-constfn.arr.foreachref none a `foreach (ref …)` over a place with no home of its own is refused with or without `const`
+view.arr.foreachref none a `foreach (ref …)` over a place with no home of its own is refused with or without `const`
+view-narrowed.arr.foreachref none a `foreach (ref …)` over a place with no home of its own is refused with or without `const`
+# a `give` of a place a call handed back is refused with or without `const`
+constrefret.arr.give none a `give` of a place a call handed back is refused with or without `const`
+constrefret.sh.give none a `give` of a place a call handed back is refused with or without `const`
+constrefret.ow.give none a `give` of a place a call handed back is refused with or without `const`
+# a `give` of a borrowed `match` payload is refused with or without `const`
+match.arr.give none a `give` of a borrowed `match` payload is refused with or without `const`
+match.sh.give none a `give` of a borrowed `match` payload is refused with or without `const`
+match.ow.give none a `give` of a borrowed `match` payload is refused with or without `const`
+match.opt.copylocal none a `give` of a borrowed `match` payload is refused with or without `const`
+# KR-547: a `FixedArray` is not constructed in an operator's body
+operand.int.filled none KR-547: a `FixedArray` is not constructed in an operator's body
+operand.sh.filled none KR-547: a `FixedArray` is not constructed in an operator's body

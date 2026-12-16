@@ -2312,6 +2312,7 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
   the stored form already is. What tells the two apart is the return type saying it (KR-532's R4), under which this
   defect has no place to occur; the audit's decision 2 chooses between the two. **Size:** S.
 
+
 <a id="s2-const-raw-copy"></a>
 
 ### A raw pointer copied out of a `const` place is writable (KR-543)
@@ -2489,6 +2490,26 @@ and passes `d.view()`. Each was built and run on both compilers.
 
 That is **KR-545**: a function whose parameter says it only reads a list writes the objects in it.
 
+**It needs no caller that holds the list mutably** (found 2026-12-16 by the matrix's guard, each row built and run).
+Here `f` borrows the list itself read-only, `fn void f(const ref DynamicArray<Shared<Pane>> xs)`:
+
+| the body of `f` | `0.9.1176` | KR-532's spike |
+|---|---|---|
+| `foreach (Shared<Pane> h in xs) { h.raise(); }` | refused: *"copies each element out of a `const` place"* | refused, by typing |
+| `mine.addAll(items: xs.view());` | refused: *"cannot copy `xs.view()` into the argument"* | refused, by typing |
+| `borrow xs.view() as w { Shared<Pane> h = w[0]; h.raise(); }` | refused | refused, by typing |
+| `borrow xs.view() as w { foreach (Shared<Pane> h in w) { h.raise(); } }` | **built: 2** | refused, by typing |
+| `borrow xs.view() as w { mine.addAll(items: w); mine[0].raise(); }` | **built: 2** | refused, by typing |
+| `borrow xs.view() as w { mine.viewMut().copyFrom(source: w); mine[0].raise(); }` | **built: 2** | refused, by typing |
+| `borrow xs.iterator() as it { Optional<Shared<Pane>> h = it.next(); match (h) { case Some(value: p): p.raise(); … } }` | **built: 2** | refused, by typing |
+| the window `foreach` in `main`, over a `const DynamicArray<Shared<Pane>>` local | **built: 2** | refused, by typing |
+
+So the three refusals in the first table's sixth row hold for the spelling written there, and each is accepted once
+the view is bound by `borrow … as w` first. The window `w` is a `ConstView` in a plain binding, the case the copy rule
+does not judge. The iterator is the same copy by another member: `iterator()` is a `const fn`, what it hands back is
+the list's by-value iterator, and that iterator's `next()` makes the copy. The spike refuses all five because a list
+read through `const` is a `DynamicArray<Shared<const Pane>>` there, and so are its view and its iterator.
+
 **KR-546** is the same copy where the rule does look. Each type below is named only as a parameter's type
 (`fn int32 g(ref FixedArray<Shared<Pane>> c) { return 0; }`), and no member of it is called.
 
@@ -2510,10 +2531,14 @@ member is judged three ways, by how the source is spelled:
 | a `const ref T` parameter, or `this` in a `const fn`, copied with `copy` | the copy rule refuses it inside the member's body, once per instance, **called or not**. That is KR-546, and it holds of a program's own generic too: a `Bag<T>` whose `const fn` copies its elements into a `ref` parameter cannot be built over a `Shared`, with the method never called (compiled) |
 | a `const ref T` parameter where `T` is itself a smart pointer | refused by an older rule (a `ref` may not name a smart pointer), also called or not |
 | a `ConstView<T>` held in a binding that is not `const`, copied by std's `unsafe` code | not judged: KR-545 |
+| the by-value iterator a `const fn` hands back (`iterator()`), its `next()` called by hand | not judged: KR-545. A by-value `foreach` over the same place is refused, by a check of its own |
 
 **Why the audit missed both.** Every operation in its matrix was written in the probe. None was a std member that
 makes the copy for the caller, and none of its ten types of value was a container that has such a member with a
-`const ref T` parameter. It is the audit's second blind spot, after the type of value KR-544 sat outside.
+`const ref T` parameter. It is the audit's second blind spot, after the type of value KR-544 sat outside. A third:
+none of its positions was a window, which is how the eight rows above were found. The guard that replaced the audit's
+generator (`tools/check-const-matrix.sh`) holds all of it as cells: std's copying members among the operations, a
+window and a read-only view among the positions, and "the container can be declared over a handle" as rows.
 
 #### What decides it
 
@@ -2526,7 +2551,9 @@ member's body. It is not yet spiked or ruled.
 
 - **KR-545.** A `ConstView<T>` is a read-only source to the copy rule whatever its binding. `addAll(items: v)` and
   `copyFrom(source: v)` are then refused as `v[0]` is, and a by-value `foreach` over it as one over a `const ref`
-  list is. A caller that means to hand over writable handles passes `viewMut()`. Size S, not probed.
+  list is. A caller that means to hand over writable handles passes `viewMut()`. Size S, not probed. The iterator
+  taken by hand needs a second line: `next()` on a by-value iterator that came from a `const` place is a copy out of
+  that place.
 - **KR-546.** `filled` and its two siblings take the value by value, so the caller makes the copy where its right to
   one is known. That changes a std signature: a caller passing a resource writes `copy`. Size S, not probed.
 
@@ -2749,6 +2776,9 @@ text without the `const`, so a probe counts only where the control compiles.
 - 510 pairs through `kama check`, 41 more written by hand (views, raw pointers, `shared const fn`, a contract value,
   generic bodies, a handle type a program writes itself), and five programs built and run to see each hole write.
 
+Since 2026-12-16 this is `tools/check-const-matrix.sh`, run on every gate, with more of each axis: its counts are in
+[*Where it stands*](#s2-const-where-it-stands). The tables below are the audit's own run.
+
 #### What the keyword is used for
 
 | where `const` is written | what it says | in `lib/` + `prelude/` | in 12 packages' `src/` |
@@ -2906,9 +2936,9 @@ conversation, and KR-532's brief below is written from it:
    S and refuses `m.fresh().bump()` as well; that is worth it only if step 2 is far off.
 3. **KR-543:** `kama check` refuses now the copy clang already refuses. Whether a raw pointer field makes its type a
    handle is KR-532's decision 9.
-4. **The matrix becomes a guard** (KR-532's step 6): positions times operations, each with its control, so a new
-   position or a new handle cannot ship shallow. **Ruled 2026-12-16: yes, and before step 1.** It gains a `Shared` of an
-   immutable type, std's copying members as operations, and "the container can be declared over this type" as a row.
+4. **The matrix is a guard,** `tools/check-const-matrix.sh`, since 2026-12-16: positions times types of value times
+   operations, each with its control, so a new position or a new handle cannot ship shallow. Its header says how a
+   cell is judged, and `tests/const_matrix/expected.txt` lists every accepted write under the row it is filed in.
 
 <a id="s2-const-handle-kept"></a>
 
@@ -3226,8 +3256,8 @@ shown or shown impossible:
 is what the shape was agreed for. Its other output is a size for each build step.
 
 **3. Guards while it is built.**
-- The matrix becomes a guard before step 1, not after step 5, so a step that opens a hole fails the gate.
-  It gains a `Shared` of an immutable type among its types of value: KR-544 sat outside its ten.
+- The matrix is a guard since 2026-12-16 (`tools/check-const-matrix.sh`, its cells in `tests/const_matrix/`), ahead
+  of step 1, so a step that opens a hole fails the gate. Each step deletes from its list the cells it closes.
 - Each step lands green by itself, and an old name leaves in the step that replaces it.
 - Steps 1 and 3 break every package that names `UnsafeConstPtr` (314 mentions) or `ConstView` (263). Each ships with
   the mechanical rewrite as a script, and the packages move in the same release.
@@ -3243,7 +3273,8 @@ tree-sitter grammar and its pin commit follow that step.
 4. The iterators, `IteratorConst` and `BTreeConstFrame`, under the names ruled in point e.
 5. A program's own handle: the marker in user code, KR-543's general half, and SPEC's *Immutability* rewritten around
    the two places, with a paragraph on how it differs from C++'s.
-6. The audit's matrix as a guard, with the type-argument positions added.
+6. The type-argument positions added to the matrix's guard (`Shared<const T>` as a local, a parameter, a field, an
+   element, a result).
 
 #### The spike (step 0): what it has shown so far (2026-12-15)
 
@@ -3574,29 +3605,53 @@ decisions; the matrix as a guard before step 1.
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
-**The next session, in this order.** Each item ends with something run, and the first two change no rule.
-1. **Present point h** and the two defects it came with (KR-545, KR-546).
-2. **The matrix as a guard on `dev`** (`tools/check-const-matrix.sh`), from the audit's generator. It runs
-   1,020 checks in 27 s at 12 jobs on the Linux box (rerun on `0.9.1176`). It lands green against a list of the
-   holes that are filed (KR-542, KR-543, KR-544, KR-545, KR-546), and fails both ways: on an accepted write that is
-   not listed, and on a listed one that is now refused. Three additions before it lands: a `Shared` of an immutable
-   type among the types of value; std's copying members as operations (`addAll`, `copyFrom`, a by-value `foreach`
-   over a view, `filled`); and "the container can be declared over this type" as a row.
-3. **Spike point h** on the throwaway branch, with a handle written in the probe that has a by-value iterator and a
-   bulk copy, since `View` is not folded there. Then brief it to the standard of the points above, and rule it.
-4. **Choose the representation** and prove it on `Shared<const T>` before step 1's rename lands: step 1 breaks every
+**Done since (2026-12-16, a third session).** Point h and its two defects were presented, and KR-545 and KR-546
+are taken as fixed by point h's rule, as recommended, with no patch to today's copy rule first.
+
+**The matrix is a guard on `dev`:** `tools/check-const-matrix.sh`, its cells in `tests/const_matrix/`.
+- 1,161 cells: 17 positions, 11 types of value, 75 operations, and 70 cells written whole (the audit's 41 by hand
+  among them). It runs in about 30 s, because cells that are expected to answer alike share a program; alone, one
+  cell costs 0.2 s for the analysis of what it imports. Every cell was also run alone once, and answered the same.
+- Every accepted write is listed under the row it is filed in, and the guard fails both ways. Listed: 13 cells
+  under KR-542, 5 under KR-543, 36 under KR-544, 60 under KR-545, and 7 that are right (a `match` binding's own
+  copy; a `const fn` handing its handle to a caller that holds the object mutably).
+- The three additions are in: a `Shared` of an immutable type (KR-544 answers at every one of 16 positions), std's
+  copying members with a window and a read-only view as positions, and the 24 "declarable" rows (the three over
+  `FixedArray` refused, the 21 others accepted).
+- Also added, asking which axis was missing: `this` in a `shared const fn`, an operator's `const` operand, a
+  `parallel_for (const ref …)` binding, a handle leaving through a `return` and into a field, a whole list copied.
+  None opened a hole of its own.
+
+**What the guard found that the audit had not:**
+- **KR-545 is wider than its row said.** Through a window, or through the list's by-value iterator taken by hand,
+  a `const ref` or `const` list of handles hands them out writable, with no caller holding the list mutably
+  ([its section](#s2-readonly-source-copy), eight programs built and run). The spike's compiler refuses each by
+  typing.
+- **KR-547,** not about `const`: a generic instance named only in an operator's body is not made.
+- **Two of the audit's operations tested nothing.** One called a method `DynamicArray` does not have, so its
+  control never compiled, at any position. The other copied an `Optional<Shared>` without `copy`, a move that is
+  refused out of a field or an element with or without `const`. Both are mended, and a cell whose control is
+  refused is now listed with what refuses it, so a control that stops compiling fails the guard.
+
+**The next session, in this order.**
+1. **Spike point h** on the throwaway branch, with a handle written in the probe that has a by-value iterator and a
+   bulk copy, since `View` is not folded there. The guard runs against any compiler (`KAMA=… sh
+   tools/check-const-matrix.sh`), so the spike's answer is the list of cells it changes. Then brief it to the
+   standard of the points above, and rule it.
+2. **Choose the representation** and prove it on `Shared<const T>` before step 1's rename lands: step 1 breaks every
    package that names `UnsafeConstPtr`, so it should not ship ahead of the one thing that could still change the
    shape.
-5. Step 1.
+3. Step 1.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix that no filed row
 explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second);
 the representation costing a question-by-question list as the spike's did; KR-544's rule not derivable from the
 handle's own clause.
 
-**Where the working material is.** The spike is the branch `spike/kr532-const-arg` (worktree `../kama-spike` on the
-Linux box), never merged. Its `probes/` holds every program this brief was measured with and the audit's generator,
-with a README saying what each set is and what it gave. The branch is on another machine only if it has been pushed.
+**Where the working material is.** The audit's matrix is `tests/const_matrix/` on `dev`, under its guard. The spike
+is the branch `spike/kr532-const-arg` (worktree `../kama-spike` on the Linux box), never merged. Its `probes/` holds
+every other program this brief was measured with, and the Python generator the guard was written from, with a README
+saying what each set is and what it gave. The branch is on another machine only if it has been pushed.
 
 <a id="s2-reach-properties"></a>
 
@@ -4533,7 +4588,7 @@ arguments do not name: a plain type, a generic with a handle field, a wrapper ov
 payload, a type holding one of those, and a `Weak`'s holder too.
 
 Patching the rule adds an arm for each road a copy can take, and the next one stays open. The answer, ruled 2026-12-26
-inside KR-532, is to give such a type a read-only form, as a handle has: read through `const`, a `Frame` is a `const Frame`, which
+inside KR-532 is to give such a type a read-only form, as a handle has: read through `const`, a `Frame` is a `const Frame`, which
 never becomes a `Frame` again, so every road closes by ordinary typing. It was built on a spike and closes all of these.
 **Size:** M, inside KR-532.
 
@@ -5328,7 +5383,7 @@ good programs do not pass that check:
 
 Each hands a handle the source holds to a body that takes it writable, and that body could write through it before it
 is stored. With `s.bump();` as the first line of `Mo.make`, the third writes the object a `const` caller reads (run on
-the arc's `0.9.1452`, before the check: it answers 2 where 1 is read). So the refusal is sound, and it has a cost. The
+the arc's `0.9.1485`, before the check: it answers 2 where 1 is read). So the refusal is sound, and it has a cost. The
 first two are written as stores in the copy constructor itself (`this.t = copy source.t;`). **The third has no other
 spelling where `Mo` is move-only:** a copy constructor cannot store into another type's private field. Making `Mo`
 `Copyable` and writing `this.m = copy source.m;` passes.
