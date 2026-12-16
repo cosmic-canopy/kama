@@ -4030,7 +4030,9 @@ reporting, and the guard silently stopped firing until that skip was relaxed for
       nothing and the field keeps its `{0}`. Identical source, different C, decided by the reader's
       imports. ⚠️ It has **no kama-level observable** — the only legal way to fill a `slot` is an `out`
       argument, which overwrites the whole value — so it is pinned by `tools/check-module-emit-parity.sh`,
-      which writes one program twice and diffs the emitted C, not by a fixture.
+      which writes one program twice and diffs the emitted C, not by a fixture. (That probe was retired
+      `0.9.1177`, when a `slot` stopped taking the fill: each fill left is emitted once per type, so no
+      reader emits one to differ by.)
     - **The prescribed fix point was wrong, and the note below still says so.** "Bake at collect time as
       `bakeConstSizes` did" cannot work: `resolveUserNameImpl`'s `known()` predicate requires the target to
       be in `_classes` *at that instant*, so every forward reference would bake to a bare, permanently
