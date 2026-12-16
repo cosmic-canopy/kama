@@ -11351,6 +11351,46 @@ so the version is the package's to name, not the newest. Asked: one command, as 
 
 Not yet briefed.
 
+<a id="s10-trap-lines-release"></a>
+
+### A release build carries every trap's source line (KR-548)
+
+**The need.** SPEC's clean trap names a location: "**Every trap names the same location** … in every build", as
+`file:line`, and a panic handler is handed it (`info.file()`, `info.line()`). So each trap site carries its line as a
+constant and the binary carries each file's package-relative name. An edit that changes no code a program runs, such
+as a comment or a function added above it, moves those lines and so changes the build's bytes. A program that holds
+its web build's size to the byte, after brotli, reads every such edit as a change of some hundreds of bytes, and tells
+a real change apart only by comparing the two builds function by function. Its download also carries the names and
+lines (dozens of `file:line` strings in a mid-sized wasm).
+
+**Measured 2026-12-16, `0.9.1175`, emcc 7.0.4, Windows.** `fn int32 pick(InlineArray<int32>#(3) xs, isize at) { return
+xs[at]; }`, called with an index only the run knows, built `--release`:
+- **wasm:** two builds of the same source are byte-identical (2,690 B). The same file with a comment and a blank line
+  above it is 2,690 B too, with 2 bytes different, and the JS identical. The run prints `(lines.kama:4)` in place of
+  `:2`.
+- **native:** the same, inside a PE that already differs by 2 bytes between two builds of one source.
+
+**What the design has to honour.**
+- **The trap's promise.** A location is what makes a trap worth reading, and `@trackCaller`, the panic handler's
+  `PanicInfo` and the trap fixtures' `.msg` files all lean on it. Whatever leaves it out has to say where the location
+  went, and how a reader gets it back.
+- **Scope.** A release build only, or the web target only? A program's choice, or each package's?
+- **What counts as stable.** A site numbered by its order in its file stops comments and blank lines from moving the
+  bytes, but not a trap added above it. A site named by its function and its order within that function moves less.
+- **The map.** A file written beside the build that turns a site id back into `file:line`, and a `kama` command or the
+  panic handler that reads it.
+
+**Prior art to read before ruling** (from memory, not checked):
+- Rust keeps `file:line:col` in every panic by default. Nightly `-Zlocation-detail=none` (or a subset of
+  `file,line,column`) leaves them out, and `panic_immediate_abort` leaves the message formatting out entirely.
+- Go keeps lines in every binary, in its in-binary table (`pclntab`). `-trimpath` removes the build machine's paths
+  only.
+- C's `assert` carries `__FILE__`/`__LINE__` and is compiled out by `NDEBUG`. `__builtin_trap` carries nothing.
+- .NET and Apple keep no lines in a release binary: a stack trace is resolved later through a symbol file beside it
+  (a PDB, a dSYM). emscripten can do the same for wasm (`-gseparate-dwarf`, source maps), and kama passes neither.
+
+Not yet briefed.
+
 <a id="s10-ci-3840"></a>
 
 ### CI's Windows test step dies with exit 3840 (KR-485)
