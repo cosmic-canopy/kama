@@ -1926,9 +1926,108 @@ toolchain is on this box, so nothing of Rust's is claimed here.
 4. **When.** With KR-532's step 2, where `when [T: nonconst]` lands. Before then it can only be the compiler refusing
    `derefMut()` by the handle's name, which step 2 would delete, so it is worth doing first only if step 2 is far off.
 
+**Ruled 2026-12-16, all four as recommended.** Decision 3's derived form is not yet built: it is the first thing
+KR-532's step 2 shows, and it comes back to the maintainer if a handle's own clause cannot say it.
+
 **The fix carries:** an xfail for each accepted row above that should be refused, the two-isolate program among them;
 and SPEC's *Immutable sharing* saying that a shared immutable value is not replaced, and why a `View`'s element is.
 **Size:** S inside step 2.
+
+<a id="s2-readonly-source-copy"></a>
+
+### A generic that copies a `T` out of a read-only source, when `T` is a handle (KR-545, KR-546)
+
+**Found 2026-12-16 on `0.9.1176`,** checking point b of KR-532 as its spike had amended it, before that was recorded
+as ruled. Two defects of today's compiler with one cause, and a gap in KR-532's rules: its point h.
+
+#### The problem
+
+SPEC, *Immutability*: `const` is deep, "neither the binding nor anything reached through it may be mutated". A
+`ConstView<T>` is the read-only half of a view, and a handle read through one is read-only: `Shared<Pane> h = v[0];`
+is refused (*"it is read through a `const` place"*). Std has three members that make the same copy for the caller,
+and nothing judges them.
+
+In each row `v` is a `ConstView<Shared<Pane>>` parameter of a function `f`, and `f`'s caller holds the list mutably
+and passes `d.view()`. Each was built and run on both compilers.
+
+| the body of `f` | `0.9.1176` | KR-532's spike |
+|---|---|---|
+| `Shared<Pane> h = v[0]; h.raise();` | refused | refused, by typing |
+| `foreach (Shared<Pane> h in v) { h.raise(); }` | **built: the pane reads 2 where it read 1** | the same |
+| `mine.addAll(items: v); mine[0].raise();` | **built: 2** | the same |
+| `mine.viewMut().copyFrom(source: v); mine[0].raise();` | **built: 2** | the same |
+| the `foreach`, with the caller's writable view narrowed at the call (`f(v: d.viewMut())`) | **built: 2** | the same |
+| `addAll` with `v` bound `const`; `addAll` and `copyFrom` given the view of a `const ref` list; a `const fn` passing its own list's view to `f` | refused | refused, by typing |
+| the `foreach` over a value type | built: the list keeps its own value | the same |
+
+That is **KR-545**: a function whose parameter says it only reads a list writes the objects in it.
+
+**KR-546** is the same copy where the rule does look. Each type below is named only as a parameter's type
+(`fn int32 g(ref FixedArray<Shared<Pane>> c) { return 0; }`), and no member of it is called.
+
+| the type | `kama check`, `0.9.1176` |
+|---|---|
+| `FixedArray<Shared<Pane>>` | refused with 5 errors: four *"a `ref` parameter may not name a smart pointer"* (std's `filled`, `filledWithAllocator`, `tryFilledWithAllocator` and `fillCopies`) and one *"cannot copy `value` into the local `v`"* |
+| `FixedArray<Weak<Pane>>`, `FixedArray<Optional<Shared<Pane>>>` | refused: *"cannot copy `value` into the local `v` — it is read through a `const` place"* |
+| `DynamicArray`, `Deque`, `Map`, `SortedMap`, `OrderedMap`, `SlotMap` and `InlineDynamicArray` over the same three (21 programs) | accepted |
+
+Each error is reported at column 0 of the line that names the type, about a parameter and a local the program never
+wrote. No fixture builds a `FixedArray` of handles, which is why the suite is green.
+
+**One cause.** A generic member copies a `T` out of a read-only source and keeps the copy as a `T`. For a value that
+is a copy. For a handle it is a second writable path to an object the source promised not to write. Today that
+member is judged three ways, by how the source is spelled:
+
+| the read-only source | over a handle |
+|---|---|
+| a `const ref T` parameter, or `this` in a `const fn`, copied with `copy` | the copy rule refuses it inside the member's body, once per instance, **called or not**. That is KR-546, and it holds of a program's own generic too: a `Bag<T>` whose `const fn` copies its elements into a `ref` parameter cannot be built over a `Shared`, with the method never called (compiled) |
+| a `const ref T` parameter where `T` is itself a smart pointer | refused by an older rule (a `ref` may not name a smart pointer), also called or not |
+| a `ConstView<T>` held in a binding that is not `const`, copied by std's `unsafe` code | not judged: KR-545 |
+
+**Why the audit missed both.** Every operation in its matrix was written in the probe. None was a std member that
+makes the copy for the caller, and none of its ten types of value was a container that has such a member with a
+`const ref T` parameter. It is the audit's second blind spot, after the type of value KR-544 sat outside.
+
+#### What decides it
+
+KR-532's **point h** ([its section](#s2-const-handle-kept), finding 12). After its fold a `ConstView<T>` is a
+`View<const T>`, and its rules as first written leave KR-545 open: R5 says a copy of a `const X` is an `X`, which for
+a handle is the hole. The candidate there closes both defects by the argument's type at the call, with no rule over a
+member's body. It is not yet spiked or ruled.
+
+#### The fix in today's rule, if point h is far off
+
+- **KR-545.** A `ConstView<T>` is a read-only source to the copy rule whatever its binding. `addAll(items: v)` and
+  `copyFrom(source: v)` are then refused as `v[0]` is, and a by-value `foreach` over it as one over a `const ref`
+  list is. A caller that means to hand over writable handles passes `viewMut()`. Size S, not probed.
+- **KR-546.** `filled` and its two siblings take the value by value, so the caller makes the copy where its right to
+  one is known. That changes a std signature: a caller passing a resource writes `copy`. Size S, not probed.
+
+Both are code that point h's rule replaces.
+
+#### What others do, compiled
+
+g++ 13.3 and clang 18.1, `-std=c++20 -Wall -Werror`:
+
+| program | answer |
+|---|---|
+| `void f(std::span<const std::shared_ptr<Pane>> v)` that writes through a by-value loop variable, through a `vector` built from the span, and through `v[0]` | built, and all three writes land: C++'s `const` stops at the handle |
+| `void f(std::span<const std::shared_ptr<const Pane>> v)`, the deep spelling, called with a `std::vector<std::shared_ptr<Pane>>` | refused: the vector does not convert, so a program copies the list |
+
+D's `const` is transitive, as kama's is, and it meets this the same way: an element of a `const(C)[]` does not
+convert to a `C`, and a template that stores one fails where it is instantiated. That is from D's reference: no D
+compiler is installed here.
+
+#### Decisions to rule
+
+1. **Both are fixed by point h's rule and land with the step of KR-532 that carries it.** Recommended yes, unless
+   point h is ruled out, in which case the two fixes above stand.
+2. **The audit's matrix gains std's copying members as operations, and "can the container be declared over a handle"
+   as a row, before it becomes a guard.** Recommended yes: it is how the next one of these is found by the gate.
+
+**The fix carries:** an xfail for each row of the first table that builds today, a fixture that declares and fills a
+`FixedArray` of handles, and SPEC's *Bulk copies take a view* saying what a bulk copy of handles out of a read-only
+view gives.
 
 <a id="s2-const-audit"></a>
 
@@ -2017,6 +2116,11 @@ Writes through each position, of those whose control compiles:
 out of a `const` place as writable, and the value behind it can be replaced whole. None of the ten types of value
 was a `Shared` of an immutable type.
 
+**A fifth and a sixth, found 2026-12-16 and also outside it** (KR-545, KR-546): a std member that copies for its
+caller gives writable handles out of a read-only view, and a `FixedArray` cannot be declared over a handle. Every
+operation in the matrix was written in the probe; none was a std member that makes the copy. Both are in
+[their section](#s2-readonly-source-copy).
+
 **One refusal that is too strict.** A `const Weak<T>` cannot be upgraded even to read (`tryUpgrade()` is not a
 `const fn`), and a `const Shared<T>` cannot `downgrade()`; since `0.9.1176` that holds of a `const` field too. Both are KR-532's: what they would hand back is a read-only
 handle, which has no type yet.
@@ -2103,14 +2207,16 @@ conversation, and KR-532's brief below is written from it:
 3. **KR-543:** `kama check` refuses now the copy clang already refuses. Whether a raw pointer field makes its type a
    handle is KR-532's decision 9.
 4. **The matrix becomes a guard** (KR-532's step 6): positions times operations, each with its control, so a new
-   position or a new handle cannot ship shallow.
+   position or a new handle cannot ship shallow. **Ruled 2026-12-16: yes, and before step 1.** It gains a `Shared` of an
+   immutable type, std's copying members as operations, and "the container can be declared over this type" as a row.
 
 <a id="s2-const-handle-kept"></a>
 
 ### `const` as a type argument for what a handle points at (KR-532)
 
 **Filed 2026-12-13 as "a read-only handle that can be kept", beside the copy rule it completes. Verdict: scheduled,
-design first. Briefed twice, and awaiting a ruling on the decisions at the end.**
+design first. Briefed twice; the spike ran 2026-12-15 and 16. For what is ruled, what is open and what comes next,
+read [*Where it stands*](#s2-const-where-it-stands) at the end of this section first.**
 - 2026-12-14: a std pair `ConstShared` / `ConstWeak`. It is the first alternative below.
 - 2026-12-15, this brief, after the `const` audit above and three rulings the maintainer made in conversation:
   - **One way.** A read-only second type exists only where a `const` type argument cannot say it.
@@ -2193,9 +2299,11 @@ The rules:
   says `Mut` (`iterMut()`, `derefMut()`, `IterableMut<T>`, `DerefMut<T>`; point g below, ruled 2026-12-15), so that a
   read-only handle has no writable half.
   By value, `T` is the unqualified type: a copy of a `const X` is an `X`, as a copy out of a `const` place is today.
+  **Wrong when `X` is a handle** (finding 12, 2026-12-16): point h below decides what it becomes.
 - **R6, what stays of the copy rule.** A type that holds a handle and is not generic over what it points at (a
   `Wrap` with a `Shared<Leaf>` field) has no `const` form. A copy of one out of a `const` place goes only into a
-  `const` binding, as today. Everything else the rule did is R3.
+  `const` binding, as today. Everything else the rule did is R3. **Not so in a generic body** (finding 12): there the
+  rule still refuses a `T` copied out of a `const` place and handed on, and point h decides what does that job.
 
 What follows from them:
 - **`Weak` and `Shared` in a `const` place.** `downgrade()` and `tryUpgrade()` become `const fn`: they write counts,
@@ -2387,7 +2495,7 @@ them is the spike's to show. Inside the other 122, read-only depth comes from th
 | | the point | recommended |
 |---|---|---|
 | a | **A generic function's `T`.** `fn int32 tris<T: HasTris>(Shared<T> m)` handed a `Shared<const Mesh>`: matching the two would make `T` = `const Mesh`, and `T` could then be `const` in the body of every generic function | **Ruled: no,** which is today's rule in the new spelling. Compiled on `0.9.1176`: `fn f<T>(ref T m)` refuses a `const` place and `fn f<T>(const ref T m)` takes both; `fn f<T>(View<T> v)` refuses a `ConstView<int32>` (*"it does not widen"*) and `fn f<T>(ConstView<T> v)` takes both, with `T` = `int32` each time. So a function that reads writes `Shared<const T>`, one that writes writes `Shared<T>`, and its signature says which. One that hands back the kind it was given is a pair of functions, as methods are; std has three |
-| b | **A read-only list of handles, passed.** By R3 a `const ref DynamicArray<Shared<Mesh>>` already reads each element as a `Shared<const Mesh>`, so it allows exactly what a `const ref DynamicArray<Shared<const Mesh>>` allows. Are the two one parameter type, so that either list goes to either? | **Ruled yes.** Under a `const` path `H<T>` and `H<const T>` are one type, at any depth. Under a writable path they stay two, since a `ref` to a list of writable handles could store a read-only one among them. Compiled: C++ refuses both directions (`const vector<shared_ptr<const Mesh>>&` from a `vector<shared_ptr<Mesh>>`, and the reverse; g++ 13.3, clang 18.1), so its programs copy the list. kama's twins refuse it today (*"two instances of one generic type are two types"*). Point f is what makes it free. **Amended by the spike (2026-12-16), awaiting a ruling:** one type under a `const` path for what comes out; what goes in takes the writable form, or a generic that is handed a `T` through a `const` place writes through a read-only handle (run) |
+| b | **A read-only list of handles, passed.** By R3 a `const ref DynamicArray<Shared<Mesh>>` already reads each element as a `Shared<const Mesh>`, so it allows exactly what a `const ref DynamicArray<Shared<const Mesh>>` allows. Are the two one parameter type, so that either list goes to either? | **Ruled yes.** Under a `const` path `H<T>` and `H<const T>` are one type, at any depth. Under a writable path they stay two, since a `ref` to a list of writable handles could store a read-only one among them. Compiled: C++ refuses both directions (`const vector<shared_ptr<const Mesh>>&` from a `vector<shared_ptr<Mesh>>`, and the reverse; g++ 13.3, clang 18.1), so its programs copy the list. kama's twins refuse it today (*"two instances of one generic type are two types"*). Point f is what makes it free. **Amended by the spike and ruled as amended (2026-12-16):** one type under a `const` path for what comes out; what goes in takes the writable form, or a generic that is handed a `T` through a `const` place writes through a read-only handle (run). Point h (finding 12) narrows it once more: through a type parameter the two are never one type |
 | c | **`const Shared<T> x` beside `Shared<const T> x`.** Two spellings that overlap. Neither writes the object. The first also cannot be pointed elsewhere, and it is a binding, so it cannot be an element's type or a return type | **Ruled: both stay.** `const` on a binding is one rule over every type, and on a handle it is what R3 says: a `const Shared<T>` reads as a `Shared<const T>`. Refusing it on handles alone would be the exception. Of C++'s three forms kama has two (`const T*`, `const T* const`) and not the third (`T* const`), since `const` is deep. SPEC teaches the argument form for a parameter, a field and a return |
 | d | **The last read-only handle destroys the object.** A handle's destructor drops through a pointer whose `T` is `const` | **Ruled yes.** Dropping is not writing, as a `const` field is closed in its destructor: `drop` and the deallocation take the read-only pointer |
 | e | **A contract with a `const` argument, and its name.** `IteratorConst<T>` folds into `IteratorMut<const T>`, and `foreach (const ref …)` is lowered by the compiler against that contract by name. **Ruled:** a name that says `Mut` is wrong for what can be either, and the contract is `RefIterator<T>`, its types `…RefIter<T>`, after the loop's own word | `Iterator`, the maintainer's first name, is taken: `Iterator<T>` is the by-value iterator (`fn Optional<T> next()`, behind `foreach (T x in c)`), and it cannot fold into the place form, since a generator's values live nowhere. So `foreach (T x …)` is `Iterator<T>`, `foreach (ref T x …)` is `RefIterator<T>` and `foreach (const ref T x …)` is `RefIterator<const T>`. Mentions to rename: `IteratorMut` 15 in `lib/` and the prelude, 7 in tests, 12 in docs, 8 in `src/`; `…IterMut` 40, 7, 6 and 1. A contract's parameter is marked as a type's is, and the lowering moves with step 4. **Why eight types under one contract** (asked): the contract is what a loop asks for (`hasNext()`, `next()`), and each type is how one container walks its storage, called directly with no dispatch: a ring's wrap (`Deque`), a hash table's empty slots (`Map`), a slot's generation (`SlotMap`), a B-tree's path of 32 frames (`SortedMap`), a length read live (`InlineDynamicArray`), a check that the container was not modified (`DynamicArray`), and the bare pointer and length (`View`). The eighth, `FixedArray`'s, is `View`'s line for line, as its read-only and by-value iterators are `View`'s. Compiled and run on `0.9.1176`: a resource whose `iterMut()` returns `this.cells.viewMut().iterMut()`, a `ViewIterMut<int32>`, is looped by `foreach (ref …)`. **Ruled:** all three or one of its own, never a mix; step 4 deletes `FixedArray`'s three, and it hands out `View`'s, being a fixed block of memory as a `View` is |
@@ -2633,6 +2741,111 @@ that print `const X`.
 - **Before step 1:** finding 10's choice of representation, since steps 1 to 4 all stand on it, and the matrix as a
   guard (the audit's decision 4), since findings 8 and 11 are both sinks nothing listed.
 - **Before step 2:** the ruling on point b as amended, and KR-544's four decisions.
+
+#### The spike, later the second day (2026-12-16): the legs, the rulings, and finding 12
+
+**The legs.** The spike's compiler fails the same 24 fixtures on every leg and nothing else: native 3,801 passed,
+sanitizer (ASan and UBSan) 3,802 with no report in the log, wasm under node 3,665. The eight positive probes also
+build with gcc 13.3, with no diagnostic, and run as they do under clang. So erasing the read-only form from the C
+adds nothing that one leg or one C compiler sees and another does not.
+
+**Ruled 2026-12-16** (the maintainer: "so far I think I will take your recs"): point b as amended; KR-544's four
+decisions; the audit's matrix as a guard before step 1. Not put to the maintainer again that day, and standing as
+recommended: decisions 4, 6, 8, 9 and 11 above, and finding 9's open question.
+
+**Finding 12: a generic that copies a `T` out of a read-only source.** Run before point b was recorded, since the
+amended rule covers a `T` going in by value and nothing had been tried the other way round. What it found is in
+[its own section](#s2-readonly-source-copy), with two defects of today's compiler (KR-545, KR-546). For this brief:
+- **R5's last sentence is wrong for a handle.** "A copy of a `const X` is an `X`" is the hole when `X` is a
+  `Shared<Pane>`: a by-value `foreach` over a read-only view of handles, `addAll` and `copyFrom` each give writable
+  handles, on `0.9.1176` and on the spike alike (run: the pane reads 2).
+- **Point b as amended is sound in the spike for a reason the build was about to remove.** A generic function or
+  method that copies a `T` out of a `const ref` list or out of `this` in a `const fn`, and hands it to a `ref`
+  parameter or to something it holds, is refused today inside its own body, by the copy rule, once per instance and
+  called or not. The spike still has that rule. Step 2 cuts it down to R6, and R6 as written keeps none of this.
+- **So one question has three faces:** KR-545, KR-546, and what does the copy rule's job in a generic body once the
+  rule is gone.
+
+**Point h, open: what a generic may do with a `T` it reads through a `const` path.** Not yet spiked, not yet a
+recommendation; it is to be spiked, briefed and ruled before step 1, since part 1 decides how a type with a `const`
+argument is formed. The candidate, in three parts:
+1. **`const` at a handle's argument is deep.** `View<const Shared<Pane>>`, written or reached, is
+   `View<const Shared<const Pane>>`: one type, as a `const` binding of a handle already reads. A copy of an element
+   is then a `Shared<const Pane>` by R5 as it stands, and KR-545's `foreach` is refused by typing.
+2. **Through a type parameter the two forms are never one type.** In an instance `T` is one type throughout, so a
+   parameter that names `T` (`View<const T>`, `const ref DynamicArray<T>`) takes an argument whose own type has
+   exactly that `T`. `mine.addAll(items: v)` on a list of `Shared<Pane>` is refused at the call, because `v`'s
+   elements are `Shared<const Pane>`; the same call on a list of `Shared<const Pane>` is accepted. Point b's "one
+   type under a `const` path" stays for a parameter whose type the callee spells, where R3 types what its body reads.
+3. **An argument borrowed `const` is seen through that borrow when `T` is bound from it.**
+   `fn f<T>(const ref DynamicArray<T> xs)` given a writable list of `Shared<Pane>` binds `T` to `Shared<const Pane>`,
+   so what `f` copies out and hands on is read-only by its type.
+
+With the three, no member's body is judged per instance. `FixedArray<Shared<Pane>>` is declared (KR-546), its
+`filled` is refused at a call by the argument's type, and `FixedArray<Shared<const Pane>>.filled` takes any handle.
+
+What the candidate has not answered, which is why it is not yet recommended:
+- **A `const fn` of a generic that hands its own elements to something it holds** (`this.t.take(x: copy x)`, with
+  no parameter at all). No argument carries the type, so the call cannot be where it is refused. Today the copy rule
+  refuses it in the body, called or not. The choices are that, or a clause by which a member says it needs a copy of
+  a `const T` to be a `T`, checked where the generic is declared.
+- **Whether a member with a `const ref T` parameter stays callable on a writable list of handles.** Today a
+  `const ref T` over a smart pointer is refused by the older rule wherever the member's clause holds.
+- **What a message calls the parameter's type,** since `View<const T>` over `Shared<Pane>` is then a type no
+  expression has.
+- **Whether part 1 is done once, where the type is formed,** or again at every substitution.
+
+Alternatives known: **shallow at the argument,** as C++'s `span<const shared_ptr<T>>` is (compiled, in the section
+linked above), which is against the ruling that `const` is deep; **a clause on every copying member,** which needs a
+word for "a copy of a `const T` is a `T`" and marks six std members; **judged where the member is used,** as a C++
+template is, which is against how kama checks a generic (every member, called or not, measured above).
+
+**Against the exit criteria, now:** also shown are the sanitizer and wasm legs and gcc. Still not shown: findings 4,
+5, 6 (beyond a local and a parameter) and 8, KR-544's derived rule, the audit's matrix over the new positions,
+messages that print `const X`, and point h.
+
+<a id="s2-const-where-it-stands"></a>
+
+#### Where it stands (2026-12-16), and what the next session does first
+
+**Ruled:** the shape and R1 to R6; decisions 1, 2, 3, 5, 7 and 10; points a to g, b as amended; KR-544's four
+decisions; the matrix as a guard before step 1.
+
+**Open, and what each holds up:**
+
+| open | holds up | state |
+|---|---|---|
+| point h (finding 12) | step 1, which fixes how a type with a `const` argument is formed | found 2026-12-16; a candidate in three parts; to spike, brief and rule |
+| the representation (finding 10): the read-only form as the plain record under a name | step 1 | recommended and **never built**: the spike built the other one, a second record, and paid for it in five fixtures |
+| finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
+| KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
+| decisions 4, 6, 8 and 11 | step 2 | recommended; not put again on 2026-12-16 |
+| decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
+| findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
+
+**The next session, in this order.** Each item ends with something run, and the first two change no rule.
+1. **Present point h** and the two defects it came with (KR-545, KR-546).
+2. **The matrix as a guard on `dev`** (`tools/check-const-matrix.sh`), from the audit's generator. It runs
+   1,020 checks in 27 s at 12 jobs on the Linux box (rerun on `0.9.1176`). It lands green against a list of the
+   holes that are filed (KR-542, KR-543, KR-544, KR-545, KR-546), and fails both ways: on an accepted write that is
+   not listed, and on a listed one that is now refused. Three additions before it lands: a `Shared` of an immutable
+   type among the types of value; std's copying members as operations (`addAll`, `copyFrom`, a by-value `foreach`
+   over a view, `filled`); and "the container can be declared over this type" as a row.
+3. **Spike point h** on the throwaway branch, with a handle written in the probe that has a by-value iterator and a
+   bulk copy, since `View` is not folded there. Then brief it to the standard of the points above, and rule it.
+4. **Choose the representation** and prove it on `Shared<const T>` before step 1's rename lands: step 1 breaks every
+   package that names `UnsafeConstPtr`, so it should not ship ahead of the one thing that could still change the
+   shape.
+5. Step 1.
+
+**When to stop and bring it back,** not work round it: a write accepted by the new matrix that no filed row
+explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second);
+the representation costing a question-by-question list as the spike's did; KR-544's rule not derivable from the
+handle's own clause.
+
+**Where the working material is.** The spike is the branch `spike/kr532-const-arg` (worktree `../kama-spike` on the
+Linux box), never merged. Its `probes/` holds every program this brief was measured with and the audit's generator,
+with a README saying what each set is and what it gave. The branch is on another machine only if it has been pushed.
 
 <a id="s2-reach-properties"></a>
 
