@@ -68,18 +68,21 @@ done
 # leg: msys2's base install carries neither diffutils nor git, CI installed neither, and nine guards
 # blamed the repository for it — a confident, specific, wrong diagnosis in place of "diff: not found".
 #
-# So ask once, here, and name the tool. These three are the ones no guard can work around: `diff`/`cmp`
-# are how a generated file is checked against its committed copy, and `git` is how check-editors.sh
-# resolves the commits editor/zed/extension.toml pins and how check-packages.sh serves a `file://` dep.
+# So ask once, here, and name the tool. These are the ones no guard can work around: `diff`/`cmp` are how
+# a generated file is checked against its committed copy, `git` is how check-editors.sh resolves the
+# commits editor/zed/extension.toml pins and how check-packages.sh serves a `file://` dep, and `perl` is how
+# check-analysis-scaling.sh times `kama check` to the millisecond under a cap, which neither POSIX sh nor
+# macOS's `date` can. msys2's `git` used to pull perl in; when a newer `git` stopped (CI #622, 2026-12-16),
+# that guard said only "FAILED (exit 127)".
 missing=
-for t in diff cmp git; do
+for t in diff cmp git perl; do
     command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
 done
 if [ -n "$missing" ]; then
     echo "run-checks.sh: missing required tool(s):$missing" >&2
     echo "  the guards compare files and resolve commits with these; without them they report" >&2
     echo "  false content failures instead of saying the tool is absent." >&2
-    echo "  msys2: pacman -S diffutils git   |   debian: apt-get install diffutils git" >&2
+    echo "  msys2: pacman -S diffutils git perl   |   debian: apt-get install diffutils git perl" >&2
     exit 2
 fi
 
