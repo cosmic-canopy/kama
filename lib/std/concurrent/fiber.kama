@@ -13,7 +13,7 @@ export { Fiber };
 // A fiber that returns nothing has no handle: `spawn fiber log(line: give l);` inside a `scope { }`, whose closing
 // brace waits for every fiber spawned in it, loops included.
 extern "kama_sched.h";
-extern fn void kama_sched_join(UnsafePtr f);
+extern fn int32 kama_sched_join(UnsafePtr f);
 
 type resource Fiber<R> {
     UnsafePtr fiber;        // the control block, until the join
@@ -27,23 +27,42 @@ type resource Fiber<R> {
 
     // Park until the fiber has ended, and hand back what its entry returned: `R r = give f.join();`. The join CONSUMES
     // the handle (KR-261), so a second join is a compile error; the destructor then finds the fiber gone and does nothing.
+    // A fiber that ended at its isolate's panic (KR-502) returned nothing, and a join that is still running then is in a
+    // destructor, since every other wait has ended the fiber that made it: there it panics, which ends the process.
     @parks
-    public give fn R join() { return this.finish(); }
+    public give fn R join() {
+        if (this.ended()) {
+            this.release();
+            panic(msg: "this fiber ended at its isolate's panic and returned nothing to join");
+        }
+        return this.take();
+    }
 
-    // Park until the fiber has ended, then move its result out of the cell and free the cell (the join's, and the
-    // destructor's for a handle dropped unjoined).
+    // Park until the fiber has ended, and let go of it. True when it ended at its isolate's panic, so the cell is empty.
     @parks
-    unsafe fn R finish() {
-        kama_sched_join(f: this.fiber);
+    unsafe fn bool ended() {
+        bool landed = kama_sched_join(f: this.fiber) != 0;
         this.fiber = cast<UnsafePtr>(null);
+        return landed;
+    }
+
+    // Move the result out of the cell, and free the cell.
+    unsafe fn R take() {
         slot R r;
         relocate(from: this.result, at: 0, into: out r);
-        GlobalAllocator.make().deallocate(pointer: cast<UnsafePtr>(this.result), bytes: sizeof(R), align: alignof(R));
+        this.release();
         return give r;
     }
 
+    unsafe fn void release() {
+        GlobalAllocator.make().deallocate(pointer: cast<UnsafePtr>(this.result), bytes: sizeof(R), align: alignof(R));
+    }
+
+    // A handle dropped unjoined joins, and drops the result. One whose fiber ended at its isolate's panic has none.
     @parks
     unsafe ~Fiber() {
-        if (this.fiber != null) { _ = this.finish(); }
+        if (this.fiber != null) {
+            if (this.ended()) { this.release(); } else { _ = this.take(); }
+        }
     }
 }

@@ -532,10 +532,15 @@ typedef struct kama_panic_end {
     uint64_t seq;
     int32_t  line;
     uint32_t msgLen;                  /* text[0..msgLen) is the message; the file follows it, NUL-terminated */
+    int32_t  boundary;                /* the entry is the isolate's boundary, so each fiber it runs lands with it */
     char     text[KAMA_PANIC_END_TEXT];
 } kama_panic_end;
 extern KAMA_ISOLATE_LOCAL kama_panic_end* kama_isolate_end;   /* this isolate's record; defined in the entry TU */
 extern uint64_t kama_panic_seq;                               /* the last `seq` handed out; defined in the entry TU */
+// KR-502 step 2 item 3: on an isolate that runs fibers, its scheduler's landing (kama_sched.h), set when the scheduler is
+// made. A panic its boundary recovers, on any fiber, calls it before a single drop runs: every other fiber of the isolate
+// is woken to end where it waits (F1), so none runs on while the panicking fiber's drops wait (F3).
+extern KAMA_ISOLATE_LOCAL void (*kama_isolate_land)(void);   /* defined in the entry TU */
 // `n` bytes of `s`, less a character a cut left incomplete: the fault leaf's buffer stops at a byte count, and the
 // record is read back as a `string`, which holds whole UTF-8 characters.
 static inline size_t kama__utf8_whole(const char* s, size_t n) {
@@ -560,6 +565,20 @@ static inline void kama__panic_record(kama_panic_end* e, const kama_panic_info* 
     e->line = info ? info->kama_line : 0;
     e->seq = __atomic_add_fetch(&kama_panic_seq, 1, __ATOMIC_RELAXED);
 }
+// Leave every frame `r` did not find, newest first, dropping what each owns while its stack is still there, and land on
+// `r` (the longjmp comes after). Recovery is off meanwhile: a panic in one of these drops ends the process (KR-502 D10),
+// as one in any destructor does. Every access window the panic left is closed first, since a longjmp runs no `cleanup`:
+// a drop may touch the storage such a window held, and may wait, which no fiber does with a window open.
+static inline KAMA_NORETURN void kama__land(kama_recover_t* r) {
+    kama_recover_top = 0;
+    kama_accesses = r->accesses;
+    for (kama_frame* f = kama_frame_top; f && f != r->frames; f = f->prev) {
+        kama_frame_top = f->prev;   // a frame whose drops have begun is never walked again
+        f->drop(f->entries);
+    }
+    kama_frame_top = r->frames;
+    kama_recover_top = r->prev; longjmp(r->jb, 1);
+}
 // A panic while this thread holds a lock that may write its value is never recovered (KR-502 D6). The panic may have
 // left that value half-written, and the value is shared: every isolate holding a handle reads it once the window
 // closes, so no boundary short of the process discards it. Through 0.9.1129 a region called inside a window recovered
@@ -578,18 +597,13 @@ static inline void kama__recover(const kama_panic_info* info) {
 #endif
         return;
     }
-    // The isolate's boundary keeps what the panic said first, while the buffer it is in is alive.
-    if (r->prev == KAMA_RECOVER_BOUNDARY && kama_isolate_end) kama__panic_record(kama_isolate_end, info);
-    // The frames the region entered drop what they own, innermost first, while their stack is still there (the longjmp
-    // comes after). Recovery is off meanwhile: a panic in one of these drops ends the process (KR-502 D10), as one in
-    // any destructor does.
-    kama_recover_top = 0;
-    for (kama_frame* f = kama_frame_top; f && f != r->frames; f = f->prev) {
-        kama_frame_top = f->prev;   // a frame whose drops have begun is never walked again
-        f->drop(f->entries);
+    // The isolate's boundary keeps what the panic said first, while the buffer it is in is alive. A fiber's own landing
+    // (kama_fiber.h) is the boundary's on that fiber's stack: it records the same way, and so does whichever panics first.
+    if (r->prev == KAMA_RECOVER_BOUNDARY && kama_isolate_end) {
+        if (!kama_isolate_end->seq) kama__panic_record(kama_isolate_end, info);
+        if (kama_isolate_land) kama_isolate_land();
     }
-    kama_frame_top = r->frames;
-    kama_recover_top = r->prev; longjmp(r->jb, 1);
+    kama__land(r);
 }
 static inline void kama_try_recover(void) { kama__recover(0); }
 // Would a panic raised now be recovered? Runtime code that holds a value nobody else does drops it before such a panic

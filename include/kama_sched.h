@@ -134,6 +134,7 @@ struct kama_sched {
     int32_t refs;                   // the thread, and each fiber control block not yet freed
     kama_fiber* remote;             // woken from another isolate: a stack, pushed with CAS, taken whole
     kama_sched_io* freed;           // registrations another isolate released: a stack, pushed with CAS, freed here
+    kama_fiber* all;                // its live fibers, in a program that declares a region: the landing wakes each
     void* poller;                   // kama_poller_create: the OS queue, and the waker registered with it
     void* waker;                    // token 0; a socket's token is its kama_sched_io
 #if defined(KAMA__SCHED_EPOLL)
@@ -228,6 +229,9 @@ static inline int kama__sched_ringOpen(kama_sched* s) {
 static inline void kama__sched_ringWaker(kama_sched* s);
 #endif
 
+#if defined(KAMA_ONPANIC)
+static inline void kama__sched_land(void);
+#endif
 // This isolate's scheduler, made the first time it is asked for.
 static inline kama_sched* kama_sched_current(void) {
     kama_fiber_thread* t = &kama__fibers;
@@ -250,6 +254,9 @@ static inline kama_sched* kama_sched_current(void) {
     t->sched = s;
     t->root.sched = s; t->root.heapIx = -1; t->root.refs = 1;   // the root parks here too, and is never freed
     t->schedEnd = kama_sched_destroy;
+#if defined(KAMA_ONPANIC)
+    kama_isolate_land = kama__sched_land;
+#endif
     return s;
 }
 
@@ -341,22 +348,34 @@ static inline kama_fiber* kama__sched_self(const char* where, size_t n) {
 }
 static inline void kama__sched_turn(kama_sched* s);
 // The park rule's run-time depth (KR-3 step 4, fibers.md decision 3). The compiler refuses a park inside a lasting
-// access to `Shared` storage and inside an `@onPanic` region, so the fiber giving up the thread holds neither — which is
-// why a switch saves no state. A debug build checks it at both ways a fiber gives the thread up.
+// access to `Shared` storage and inside an `@onPanic` region other than an isolate's boundary, so the fiber giving up the
+// thread holds no access, and its recovery slot is empty, its own landing, or its isolate's boundary: the boundary's
+// waits are its isolate's, and the switch keeps each fiber's frames and landing (KR-502 step 2 item 3). A debug build
+// checks it at both ways a fiber gives the thread up.
 static inline void kama__sched_parkClean(void) {
 #ifndef NDEBUG
     static const char acc[] = "fiber scheduler: a park inside an open access to a `Shared` value (the park rule missed it)";
     if (kama_accesses.head) kama_panic(kama_string_lit(acc, sizeof acc - 1));
 #if defined(KAMA_ONPANIC)
     static const char rec[] = "fiber scheduler: a park inside an `@onPanic` region (the park rule missed it)";
-    if (kama_recover_top) kama_panic(kama_string_lit(rec, sizeof rec - 1));
-    // A body a region reaches links its frame (KR-502), and it can park only if the region reaches the park, which the
-    // rule refuses: so no frame is linked here, and the chain needs no saving across a switch.
-    static const char frm[] = "fiber scheduler: a park while a frame a region reaches is linked (the park rule missed it)";
-    if (kama_frame_top) kama_panic(kama_string_lit(frm, sizeof frm - 1));
+    if (kama_recover_top && kama_recover_top->prev != KAMA_RECOVER_BOUNDARY) kama_panic(kama_string_lit(rec, sizeof rec - 1));
 #endif
 #endif
 }
+#if defined(KAMA_ONPANIC)
+// KR-502 step 2 item 3 (F1). A wait the isolate's landing woke this fiber from has been left as a deadline leaves it
+// (its record off whatever list held it); the fiber now ends where it waited. Its frames drop what they own on its own
+// stack, newest first, and it lands on its own landing (kama__fiber_main), the root on the boundary's. Only while
+// recovery is on: inside a destructor it is off, and a wait there keeps waiting while the other fibers end (F3). Such a
+// fiber finishes the destructor and ends at its next wait, which it does not enter. Not sooner: a destructor's return is
+// no point a landing may start from, since its owner's frame entry is cleared after it, and a field it overwrote, or an
+// element unsafe code drops and then writes, still holds the dropped value; a call such as a wait is one.
+static inline void kama__park_leave(void) {
+    if (kama__fibers.landing && kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY) kama__land(kama_recover_top);
+}
+#else
+static inline void kama__park_leave(void) { }
+#endif
 // The next ready fiber's saved registers sit on its own stack, gone cold while every other ready fiber ran: fetch them
 // now, so they arrive while this one runs rather than when that one starts. Measured (KR-251): 1.7% less CPU per request
 // at 10,000 echo connections, none at 1,000, where they stay cached.
@@ -406,14 +425,21 @@ static inline void kama_sched_yield(void) {
     static const char msg[] = "fiber scheduler: a yield outside a fiber";
     kama_fiber* f = kama__sched_self(msg, sizeof msg - 1);
     if (f == &kama__fibers.root) kama_panic(kama_string_lit(msg, sizeof msg - 1));
+    kama__park_leave();   // entered after the landing began: not entered at all
     kama__sched_parkClean();
     kama__sched_push((kama_sched*)f->sched, f);
     kama_fiber_switch(f, &kama__fibers.root);
+    kama__park_leave();
 }
 // At least `ns` nanoseconds.
 static inline void kama_sched_sleep(uint64_t ns) {
+    kama__park_leave();   // entered after the landing began: not entered at all
     const uint64_t until = kama_now_mono_ns() + ns;
-    while (kama_sched_parkUntil(until) && kama_now_mono_ns() < until) { }
+    for (;;) {
+        const int woke = kama_sched_parkUntil(until);
+        kama__park_leave();
+        if (!woke || kama_now_mono_ns() >= until) return;
+    }
 }
 
 // Wake `f` from ANY isolate. On its own isolate it is an unpark; from another, `f` goes onto its scheduler's remote
@@ -951,18 +977,34 @@ static inline kama_fiber* kama_sched_spawn(void (*entry)(void*), void* arg, size
     f->sched = s; f->refs = 1; f->heapIx = -1; f->parked = 0; f->timedOut = 0; f->detached = 0;
     f->remoteQueued = 0; f->joiner = NULL; f->remoteNext = NULL; f->deadline = 0;
     f->scope = NULL; f->scopePrev = NULL; f->scopeNext = NULL;
+#if defined(KAMA_ONPANIC)
+    f->allPrev = NULL; f->allNext = s->all;
+    if (s->all) s->all->allPrev = f;
+    s->all = f;
+    // Started where recovery is on, on a boundary's isolate: the fiber has a landing of its own, and the isolate's landing
+    // ends it, before it starts if the landing has begun (its spawner's own code ran on after a destructor's wait, F3).
+    // Started in a destructor, where recovery is off, it is that destructor's, and runs to its end (KR-502 step 2 item 3).
+    f->armed = kama_isolate_end && kama_isolate_end->boundary && kama_recover_top;
+    f->cancelled = f->armed && kama__fibers.landing;
+#endif
     __atomic_add_fetch(&s->refs, 1, __ATOMIC_RELAXED);
     s->live++;
     kama__sched_push(s, f);
     return f;
 }
-// Park until `f` has ended, then free it. From a fiber of the same isolate, or its root.
-static inline void kama_sched_join(kama_fiber* f) {
+// Park until `f` has ended, then free it. From a fiber of the same isolate, or its root. 1 when `f` ended at its isolate's
+// landing, so its entry returned nothing (KR-502 step 2 item 3). The landing does not end this wait (F2): `f` may hold
+// pointers into the frame that started it, so the join waits for `f` to end too, and only then does this fiber end, with
+// `f` not yet freed: the handle's drop joins again, finds it ended, and frees it.
+static inline int32_t kama_sched_join(kama_fiber* f) {
     static const char msg[] = "fiber scheduler: a join outside a fiber";
     kama_fiber* me = kama__sched_self(msg, sizeof msg - 1);
     while (!f->done) { f->joiner = me; kama_sched_park(); }
     f->joiner = NULL;
+    kama__park_leave();
+    const int32_t landed = f->landed;
     kama__sched_drop(f);
+    return landed;
 }
 // Nobody will join `f`: the scheduler frees it when it ends.
 static inline void kama_sched_detach(kama_fiber* f) {
@@ -975,6 +1017,11 @@ static inline void kama_sched_detach(kama_fiber* f) {
 static inline void kama__sched_cameBack(kama_sched* s, kama_fiber* f) {
     if (!f->done) return;
     s->live--;
+#if defined(KAMA_ONPANIC)
+    if (f->allPrev) f->allPrev->allNext = f->allNext; else s->all = f->allNext;
+    if (f->allNext) f->allNext->allPrev = f->allPrev;
+    f->allPrev = f->allNext = NULL;
+#endif
     kama_fiber_scope* sc = (kama_fiber_scope*)f->scope;
     if (sc) {
         if (f->scopePrev) f->scopePrev->scopeNext = f->scopeNext; else sc->head = f->scopeNext;
@@ -1139,12 +1186,29 @@ static inline void kama_sched_scopeSpawn(kama_fiber_scope* sc, void (*entry)(voi
     sc->head = f;
 }
 // A `scope`'s closing brace: park until every fiber spawned into it has ended — on a fiber, or on the root, whose park
-// runs them.
+// runs them. At the isolate's landing it keeps waiting (F2), as a join does, then this fiber ends; the scope's entry in
+// the frame (a region reaches it) waits again on the way out, and finds them ended.
 static inline void kama_sched_scopeWait(kama_fiber_scope* sc) {
     kama_fiber* me = kama_fiber_current();
     while (sc->head) { sc->waiter = me; kama_sched_park(); }
     sc->waiter = NULL;
+    kama__park_leave();
 }
+#if defined(KAMA_ONPANIC)
+// KR-502 step 2 item 3: the isolate's boundary is landing, so every fiber ends where it waits (F1). Each parked one is
+// woken, and its wait, seeing the landing, is left and the fiber ends there; one ready or not yet started ends when it
+// next runs. Called by kama__recover on the fiber that panicked, before its own drops, so no fiber's own code runs again
+// but a destructor's, and what one waiting in a destructor runs between its end and the next wait (kama__park_leave).
+static inline void kama__sched_land(void) {
+    kama_fiber_thread* t = &kama__fibers;
+    t->landing = 1;
+    kama_sched* s = (kama_sched*)t->sched;
+    if (!s) return;
+    for (kama_fiber* f = s->all; f; f = f->allNext)
+        if (f->armed) { f->cancelled = 1; kama_sched_unpark(f); }   // a destructor's own fiber runs on (F3)
+    kama_sched_unpark(&t->root);
+}
+#endif
 // Let go of this isolate's scheduler once its fibers are done; it is freed when the last of them is.
 static inline void kama_sched_destroy(void) {
     kama_sched* s = (kama_sched*)kama__fibers.sched;
@@ -1359,9 +1423,12 @@ static inline void kama__isolate_park(kama__isolate* c) {
     kama_fiber* me = kama_fiber_current();
     for (;;) {
         __atomic_store_n(&c->joiner, (void*)me, __ATOMIC_SEQ_CST);
-        if (__atomic_load_n(&c->done, __ATOMIC_SEQ_CST)) return;
+        if (__atomic_load_n(&c->done, __ATOMIC_SEQ_CST)) break;
         kama_sched_park();
     }
+    // At its own isolate's landing the join waits for the child to end (F2), then this fiber ends: the handle's drop
+    // joins the thread, which has ended, and raises nothing (a landing keeps its own panic).
+    kama__park_leave();
 }
 static inline void kama__isolate_ended(kama__isolate* c) {
     __atomic_store_n(&c->done, 1, __ATOMIC_SEQ_CST);

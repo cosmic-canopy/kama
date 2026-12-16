@@ -13,6 +13,7 @@
 #include <unordered_map>   // ClassifierMemo (KR-78)
 #include <set>
 #include <algorithm>   // std::find (contract-implementor lookups in the graph-node closure)
+#include <tuple>       // the frame drop's order (emitFrameDrop)
 #include <functional>  // the package resolver the driver installs (setPackageResolver)
 #include <cstdint>     // fixed-width ints — not transitive on all libcs (e.g. Windows UCRT)
 #include <climits>     // INT_MAX — kViewUnbounded, the window rule's "nothing bounds it"
@@ -2428,6 +2429,11 @@ private:
         std::vector<bool> ranges;          // ...entry i is a run of them (copyElements), not one value
         SharedParameterList outs;          // the body's parameters, whose `out`s take entries (adoptOutParams)
         std::vector<std::string> frees;    // ...entry i is a `new`'s raw block, freed by this code (`%P`, `%A`), not a value
+        std::vector<int> depth;            // ...the block entry i was made in (_scopes' size then)
+        std::vector<char> named;           // ...entry i is a named local, which its block drops at its brace
+        size_t own = 0;                    // entries [0, own) the body holds from its start (its parameters, receiver,
+                                           // `out`s, a constructor's fields): dropped after its root block's locals
+        std::map<int, std::pair<int, int>> waits;   // a `scope`'s wait (its fibers, 0; an isolate child, 1) -> its body's block
         std::vector<std::pair<std::string, std::string>> pending;  // sets owed at the end of the statement (line, local)
         std::map<std::string, std::pair<int, std::string>> fields;  // a constructor's `this.f` -> its entry and place
         int whole = -1;                    // ...and `this` whole, once complete, when its type has a destructor body
@@ -2839,6 +2845,9 @@ private:
                    // KR-3: the C name of a task scope's `kama_fiber_scope`, its live fiber children, when its
                    // body spawns any (`spawn fiber`, anywhere in it); its closing brace waits for the list to empty.
                    std::string fiberScope;
+                   // KR-502 step 2 item 3: its entry in the body's frame, whose drop waits for those fibers at a landing
+                   // (-1: no frame); the brace clears it once it has waited itself.
+                   int fiberScopeEntry = -1;
                    // KR-211: the borrows into `Shared` values this scope holds — each a `kama_ctrl_borrow_leave(…)`,
                    // run by emitScopeCleanup on every exit, after the locals.
                    std::vector<std::string> borrowLeaves;
@@ -4690,6 +4699,8 @@ private:
     std::string fiberTargetRefusal() const;          // why this target has no fibers yet, or ""
     std::string threadTargetRefusal(const std::string& form) const;   // why this target starts no isolate, or ""
     const FuncSig* fiberPrep(IsolateNode* iso, bool held, SpawnArgs& args);
+    std::string fiberUnstarted(const std::string& drop);   // a trampoline's check for a landing that came first (KR-502)
+    std::string holdReturnValue(const std::string& tmp, const std::string& cType, int depth);   // a `return`'s value, held while it unwinds
     const FuncSig* spawnEntry(IsolateNode* iso, InvocationNode* inv);
     std::map<std::string, FuncSig> _instSigs;   // a generic instance a `spawn` starts -> its signature (spawnEntry)
     const FuncSig* jobPrep(IsolateNode* iso, SpawnArgs& args);

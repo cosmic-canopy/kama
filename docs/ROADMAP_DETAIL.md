@@ -1603,6 +1603,68 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
 
    *Cost:* three words saved and restored at every switch (the frame head, the recovery slot, the access list), in a
    program that declares a region; item 4 measures it with the rest.
+
+   *Settled building 3a (`0.9.1195`)*, the scheduler's own waits:
+   - A switch saves two words, not three: the frame head and the recovery slot. The access list is empty at every switch,
+     because the access park rule still holds under a boundary (`xfail/park_window_*`), and so is every lock window (D6);
+     a landing closes the windows its panic left before any drop runs, since a longjmp runs no `cleanup` and a drop may
+     wait.
+   - A spawn holds its box in the frame from the moment it is drawn until the scheduler has the fiber (or the thread its
+     record). A `scope` of fibers is an entry of its frame. A frame's drop now runs its entries in the braces' order: the
+     innermost block's first, and in a block what the statement under way holds, then what its `scope` waits for
+     (fibers, then isolate children), then its named locals, and last what the body held from its start (its
+     parameters, a consumed receiver, its `out`s, a constructor's fields, as C++ unwinds a constructor's locals before
+     its members). Of the entries live at once that is newest first except for the waits, which are older than a local
+     the body declares later and younger than a block it opened earlier, so no fixed slot is right for them.
+   - An isolate `scope`'s brace lets go of a child's entry once that child has joined, and a `parallel_spawn` group
+     joins from its newest down, counting down: a landing inside one join (F2) joins the rest, each once. A `return`
+     from inside a `scope` holds its value in an entry while the unwind's waits run, a fallible constructor's `Err` too.
+   - A body C can call runs with recovery off (D10, O1), so no landing ends a wait in it: under a boundary one is refused
+     (`xfail/onpanic_boundary_c_callable_wait`), as under a region.
+   - The scheduler keeps a list of its live fibers, which the landing wakes. A fiber started where recovery is on is the
+     landing's to end, and one it reaches before its start never runs, its trampoline dropping what was moved in. A
+     fiber a destructor starts (recovery off) is that destructor's: the landing does not end it, it has no landing of its
+     own, and a panic in it ends the process (D10), so a destructor's work done in a fiber is done.
+   - A `Fiber<R>` whose fiber ended at the landing returned nothing. Its drop frees the empty cell; a `join` that sees
+     it runs with recovery off (in a destructor), where it panics and the process ends (D10). F6 below.
+   - A fiber waiting in a destructor when the landing came finishes it, then ends at its next wait, which it does not
+     enter (a sleep or a yield checks first). F5 below.
+   - Admitted under a boundary: a sleep, a yield, a fiber's join, a `scope`'s close, an isolate's join. Every other
+     wait stays refused, with the boundary's own message, until 3b–3f build it.
+   - Found by three rounds of adversarial review: six breaks, then four in their fixes (the drop order, a `C`-callable
+     wait, a return in flight, a brace's joins), then four more (a fallible constructor's `Err` in flight, the body's
+     own owners dropped before its locals, a spawn's box while its arguments run, and a jump out of an expression).
+     Each is a fixture (`onpanic_isolate_fibers_drops`, `onpanic_drop_order`, `trap/onpanic_plain_isolate_fibers`,
+     `xfail/onpanic_boundary_c_callable_wait`, and three defects committed ahead: `spawn_generic_owned_args`,
+     `trap/fiber_stack_huge` and `inflight_jump_drops`).
+
+   *Open, found building 3a (2026-12-16, for the user):*
+   - **F5. Where a fiber ends whose destructor's wait outlived the landing.** F3 keeps the wait; F1 does not say what
+     the fiber does once the destructor returns. Built: it runs its own code to its next wait and ends there. So a loop
+     with no wait after such a drop runs to its end, and an isolate it starts runs and may send out of the isolate,
+     which is the hole D11's discard was to close: that code may read a `static` the panicking fiber half-wrote.
+     Kotlin ends the coroutine where the window closes: returning from `withContext(NonCancellable)` in a cancelled
+     coroutine "will fail with a CancellationException even if the block passed to withContext finished successfully"
+     ([NonCancellable](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-non-cancellable/),
+     read 2026-12-16). kama cannot land where the destructor returns: its owner's entry is cleared after the call
+     (`dtor(&k_s); kama__fe[0] = 0;`), an overwritten field still holds the dropped value (`dtor(&self->k_xs);
+     self->k_xs = v;`), and unsafe code drops an element before it writes the slot. Recommended: **at the end of the
+     statement, in safe code, whose drop the wait returned in**, where every entry is set or cleared and every temporary
+     dropped: a check after each statement of a body a boundary reaches that calls or drops something that may wait,
+     guarded per callee as the disarm guards are, so a statement that cannot wait carries nothing. Sacrifice: a
+     thread-local test after a statement that may wait (beside a call that parks), and the guard machinery for it.
+     The fork: keep what is built. Uncertainty: moderate (its cost is measured with item 4).
+   - **F6. A destructor that joins a fiber the landing ended.** Built: `join()` has no `R` to return and panics, which
+     in a destructor ends the process, so a type that joins its `Fiber` in its destructor turns any panic of its
+     isolate into the end of the process. Recommended: **`Fiber<R>.joinResult()`, `Ok(r)` or `Err(Panicked)` holding the
+     isolate's first panic**, as `Isolate` has beside `join()`. Rust's `JoinHandle::join` is `fn join(self) ->
+     Result<T>`: "If the associated thread panics, Err is returned"
+     ([JoinHandle](https://doc.rust-lang.org/std/thread/struct.JoinHandle.html)); Tokio's await "most likely … will fail
+     with a cancelled `JoinError`", told apart by `is_cancelled()`
+     ([JoinHandle](https://docs.rs/tokio/latest/tokio/task/struct.JoinHandle.html)); Kotlin's `await` "throws the
+     exception if the deferred was cancelled" ([await](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-deferred/await.html));
+     all read 2026-12-16. Sacrifice: a second join on `Fiber`, which only a destructor can see fail. The fork: keep it;
+     such a destructor drops the handle instead, which waits the same way and returns nothing. Uncertainty: moderate.
 4. The measurement, D2's gate: `examples/httpd` and `bench/server`'s fiber arm with their handlers under the boundary,
    interleaved (15 rounds, min), against today's. Parity is the bar; if it misses, step 2 is re-ruled before 3 ships.
 

@@ -14,9 +14,11 @@
 // times as much — a system call per switch, to set the signal mask — and is deprecated on macOS and absent from musl
 // (the design's §6: 21 ns a round trip against 497–714 ns). Windows uses its own Fiber API, which keeps the TIB's
 // stack fields, `__chkstk` probes and fiber-local storage right by construction. The asm defines FILE-LOCAL symbols:
-// every unit that includes this header assembles its own copy, and global ones would collide at link. A switch saves
-// no kama runtime state: at every switch the fiber leaving has no open access and no `@onPanic` region (decision 3
-// forbids both across a park), so there is nothing per fiber beyond the registers.
+// every unit that includes this header assembles its own copy, and global ones would collide at link. In a program
+// that declares an `@onPanic` region a switch also saves two words of kama runtime state, the frame chain's head and
+// the recovery slot (KR-502 step 2 item 3): an isolate whose entry is its boundary lets each fiber wait inside it, so
+// each has frames and a landing of its own. Nothing else: at every switch the fiber leaving has no open access
+// (decision 3 forbids one across a park) and holds no lock (a lock window takes no park).
 //
 // THE STACKS. An `mmap` reservation with one PROT_NONE guard page below it, committed only as it is touched: 256 KiB
 // unless the caller states a size, ×3 under ASan, whose frames are larger. Finished fibers' stacks wait on a
@@ -129,6 +131,15 @@ typedef struct kama_fiber {
     void* scope;                   // the `scope` it was spawned into (a kama_fiber_scope), until it ends
     struct kama_fiber* scopePrev;   // that scope's list of live children
     struct kama_fiber* scopeNext;
+    // KR-502 step 2 item 3, in a program that declares a region (the fields are there in every program, so one layout).
+    struct kama_fiber* allPrev;     // the scheduler's list of its live fibers, which the isolate's landing wakes
+    struct kama_fiber* allNext;
+    void* frames;                   // kama_frame_top and kama_recover_top while it is switched out
+    void* recover;
+    int8_t landed;                  // it ended at its isolate's landing, so its entry returned nothing
+    int8_t armed;                   // started where recovery was on, on a boundary's isolate: it has a landing of its own,
+                                    // and the isolate's landing ends it. One a destructor started is that destructor's.
+    int8_t cancelled;               // the landing reached it: it ends at its wait, or never starts
 #if defined(KAMA__FIBER_ASAN)
     void* asanFake;
 #endif
@@ -161,6 +172,7 @@ typedef struct kama_fiber_thread {
     void (*schedEnd)(void);         // lets go of it when the isolate ends (kama_sched.h sets it with the scheduler)
     unsigned colour;                // how many cache lines into its page the next stack's top starts (kama_fiber_new)
     int8_t stackKind;               // KAMA__STACK_*: what the thread's own stack runs (a pool thread's is POOL)
+    int8_t landing;                 // the isolate's boundary is landing: every fiber ends where it waits (KR-502)
 } kama_fiber_thread;
 // One per process.
 typedef struct kama_fiber_process {
@@ -592,6 +604,16 @@ static inline kama_fiber* kama_fiber_root(void) {
 }
 // The fiber running on this thread now.
 static inline kama_fiber* kama_fiber_current(void) { return kama__fibers.cur ? kama__fibers.cur : kama_fiber_root(); }
+#if defined(KAMA_ONPANIC)
+// A fiber its isolate's landing reached before it started (KR-502 step 2 item 3): its trampoline never calls the entry
+// and drops what was moved in instead, and the fiber ends having returned nothing.
+static inline int kama_fiber_unstarted(void) {
+    kama_fiber* f = kama_fiber_current();
+    if (!f->cancelled) return 0;
+    f->landed = 1;
+    return 1;
+}
+#endif
 
 // A fiber that will run `entry(arg)` on a stack of `stack` bytes (0: the default), from the first switch to it. It runs
 // on the thread that makes it, and only there. Panics when the stack cannot be had: as `spawn`, not recoverable.
@@ -662,6 +684,8 @@ static inline kama_fiber* kama_fiber_new(void (*entry)(void*), void* arg, size_t
 #endif
     f->entry = entry; f->arg = arg; f->stated = stated; f->done = 0; f->resumer = NULL; f->next = NULL;
     f->sched = NULL; f->joiner = NULL; f->remoteNext = NULL; f->heapIx = -1; f->refs = 0;   // a reused one's are stale
+    f->allPrev = NULL; f->allNext = NULL; f->frames = NULL; f->recover = NULL; f->landed = 0;
+    f->armed = 0; f->cancelled = 0;
     f->stackKind = KAMA__STACK_SPAWN;
     return f;
 }
@@ -670,6 +694,10 @@ static inline kama_fiber* kama_fiber_new(void (*entry)(void*), void* arg, size_t
 // switches back to `from`.
 static inline void kama__fiber_switchFor(kama_fiber* from, kama_fiber* to, kama_fiber* resumer) {
     kama_fiber_thread* t = &kama__fibers;
+#if defined(KAMA_ONPANIC)
+    from->frames = kama_frame_top; from->recover = kama_recover_top;
+    kama_frame_top = (kama_frame*)to->frames; kama_recover_top = (kama_recover_t*)to->recover;
+#endif
     to->resumer = resumer;
     t->from = from;
     t->cur = to;
@@ -707,11 +735,29 @@ static inline void kama__fiber_main(kama_fiber* self) {
     }
 #endif
     kama__fibers.cur = self;
+#if defined(KAMA_ONPANIC)
+    // KR-502 step 2 item 3: on an isolate whose entry is its boundary, the fiber's own landing, on its own stack. A panic
+    // here ends the isolate (kama__recover records it, if first, and wakes every other fiber to end), and so does the
+    // landing a parked fiber is woken to (kama__park_leave, F1): either way the frames are dropped and the fiber ends,
+    // and its entry returned nothing. Each fiber lands on its own stack, never across one. A fiber a destructor started
+    // has none: it is part of that destructor, where recovery is off (F3), so the landing waits for it, and a panic in
+    // it ends the process, as one in the destructor would (D10).
+    if (self->armed) {
+        kama_recover_t pad;
+        pad.prev = KAMA_RECOVER_BOUNDARY; pad.accesses = kama_accesses; pad.frames = NULL;
+        if (setjmp(pad.jb)) { self->landed = 1; kama_accesses = pad.accesses; }
+        else { kama_recover_top = &pad; self->entry(self->arg); }
+        kama_recover_top = NULL;
+    } else
+#endif
     self->entry(self->arg);
     self->done = 1;
     kama_fiber* to = self->resumer;
     kama__fibers.from = self;
     kama__fibers.cur = to;
+#if defined(KAMA_ONPANIC)
+    kama_frame_top = (kama_frame*)to->frames; kama_recover_top = (kama_recover_t*)to->recover;
+#endif
 #if defined(KAMA_FIBER_WIN)
     SwitchToFiber(to->os);
 #else

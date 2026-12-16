@@ -145,7 +145,7 @@ static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* ar
     if (!c) kama_panic(kama_string_lit("isolate spawn failed", 20));
     c->entry = entry; c->arg = arg; c->stack = given; c->done = 0; c->joiner = NULL; c->waited = 0; c->taken = 0;
 #if defined(KAMA_ONPANIC)
-    c->end.seq = 0;
+    c->end.seq = 0; c->end.boundary = 0;   /* the trampoline marks a boundary; the record is fresh memory */
 #endif
     c->th = kama__thread_start(kama__isolate_run_win, c, given);
     if (!c->th) { kama_free(c, sizeof *c, _Alignof(kama__isolate)); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
@@ -168,7 +168,7 @@ static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* ar
     if (!c) { pthread_attr_destroy(&attr); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
     c->entry = entry; c->arg = arg; c->stack = given; c->done = 0; c->joiner = NULL; c->waited = 0; c->taken = 0;
 #if defined(KAMA_ONPANIC)
-    c->end.seq = 0;
+    c->end.seq = 0; c->end.boundary = 0;   /* the trampoline marks a boundary; the record is fresh memory */
 #endif
     const int rc = pthread_create(&c->th, &attr, kama__isolate_run, c);
     pthread_attr_destroy(&attr);

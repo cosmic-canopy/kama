@@ -8889,6 +8889,20 @@ after it; nothing of the isolate goes on after its boundary, so:
   joined before anything older in the frame is dropped, as at a `scope`'s brace on every exit, so a child waiting for
   what an older owner would send (a `Sender` the boundary was handed) waits forever, as it would after a `return`
   out of the `scope`, and as a thread of Rust's `thread::scope` would.
+- **It may run fibers, and wait in them.** Each fiber keeps its own frames and its own landing, which a switch saves and <!-- test: onpanic_isolate_fibers -->
+  restores, so a panic on any fiber of the isolate ends the isolate: every other fiber ends where it waits, on its own <!-- test: onpanic_isolate_fibers_drops -->
+  stack, its frames dropping what they own, a `scope`'s fibers ending before the locals of its body drop, as at its
+  brace. A wait for something that may hold pointers into the frame (a `join`, a `scope`'s close, an isolate's join)
+  keeps waiting until that has ended too. A wait inside a destructor keeps waiting while the other fibers end; its
+  fiber then finishes the destructor and ends at its next wait, which it does not enter. A fiber a destructor starts
+  is that destructor's: the landing does not end it, and a panic in it ends the process, as one in the destructor
+  would. A fiber the landing reached before it started never runs, and what was moved into it is dropped. A body C
+  can call (an `expose fn`, or one bound to a `@callerThread` or `@foreignEntry` signature) runs with recovery off,
+  as C's frames allow no landing, so no landing can end a wait in it, and one is refused under a boundary. The <!-- xfail: onpanic_boundary_c_callable_wait -->
+  isolate keeps the first panic. A `Fiber` that ended at the landing returned nothing, so its handle's drop frees an empty
+  cell, and a join still running then is in a destructor (every other wait has ended its fiber), where it panics.
+  Kotlin's coroutines, Tokio's tasks and Java's `StructuredTaskScope` end the same way: each task where it waits, its
+  cleanup there, and the failure reported once every one has ended.
 - **Its inputs are its spawn's**: moved in, or lent by the `scope` that started it, whose brace raises its panic <!-- test: onpanic_isolate_gate -->
   again, so the frame that lent them is abandoned too. A scope child that is its own boundary may take `ref`.
 - A region it calls is a region, held to every rule above.
@@ -8898,8 +8912,9 @@ boundary is not, so one function would have two rule sets and its verdict would 
 own to itself included), a `fnptr` bind (an element of a `static` table included), a fiber's or a job's start, and a <!-- xfail: onpanic_boundary_static_table, onpanic_boundary_fiber, onpanic_boundary_job -->
 body C can call are each refused, naming the spawn; what both want goes in a plain function each calls. <!-- xfail: onpanic_boundary_exposed -->
 
-Not yet: a job (a `parallel_for`, a `spawn job`) under a boundary is refused as it is in a region (KR-563), and in a <!-- xfail: onpanic_boundary_parallel_for -->
-program that runs fibers a boundary's wait parks, and is refused until each fiber keeps its own frames. <!-- xfail: onpanic_boundary_fiber_park -->
+Not yet: a job (a `parallel_for`, a `spawn job`) under a boundary is refused as it is in a region (KR-563), and so, in <!-- xfail: onpanic_boundary_parallel_for -->
+a program that runs fibers, is a wait its landing cannot yet leave: a channel's, an `Atomic`'s, a socket's, a pipe's, <!-- xfail: onpanic_boundary_fiber_park -->
+a file's, a child process's or an in-memory stream's (KR-502 step 2 item 3, being built).
 
 #### The stack ✅
 

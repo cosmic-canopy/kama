@@ -1,0 +1,242 @@
+// KR-502 step 2 item 3: what an isolate's landing leaves running, and the order it drops in. Each worker is its isolate's
+// boundary and panics; `main` joins it and reads what its fibers reported (`trySend`, which never waits).
+//
+// - A fiber a destructor starts is part of that destructor: the landing does not end it, whether it started before the
+//   landing or during it, and the destructor gets what it returned.
+// - A fiber that was waiting inside a destructor when the landing came finishes the destructor, and ends at its next
+//   wait, which it leaves at once: no 5 s sleep is slept.
+// - A `scope`'s fibers end before the locals of its body are dropped, as at its closing brace: a fiber of the scope
+//   lends one on to an isolate, which writes it until it ends.
+// - A panic inside a window over `Shared` storage, with a `scope` of fibers in the frame, ends the isolate.
+// - A block nested in a `scope`'s body drops its locals before the scope waits, as at the braces: a fiber of the scope
+//   waits for an isolate that drains a channel, whose only `Sender` is the nested block's.
+// - A `return` from inside a `scope` holds its value while the scope waits; the landing drops it.
+// - An isolate `scope` is joined child by child, and a landing in one join joins the rest: `joinResult` waits for all.
+// - A fallible constructor's `Err` returned from inside a `scope` is held while the scope waits; the landing drops it.
+// - A spawn whose argument panics leaves its box to the frame from the moment it is drawn (the sanitizer leg's leak
+//   check holds it, for each form: a `scope`'s fiber, a held `Fiber`, a held `Isolate`).
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::concurrent::Channel,
+         std::concurrent::Sender, std::concurrent::Receiver, std::collections::DynamicArray, std::memory::Shared,
+         std::time::sleep, std::time::Duration, std::time::Instant, std::time::monotonicNow };
+
+fn void nap(int64 ms) { sleep(d: Duration.fromMillis(ms: ms)); }
+fn void longSleep() { nap(ms: 5000i64); }
+fn void crasher(int32 z) { nap(ms: 20i64); int32 x = 10 / z; longSleep(); }
+
+// ---- 1. a destructor's own fibers
+fn int32 triple(int32 n) { return n * 3; }
+fn void later(ref Sender<int32> tx) { nap(ms: 60i64); _ = tx.trySend(item: 5); }
+type resource Flusher {
+    Sender<int32> tx;
+    public ctor make(Sender<int32> tx) { this.tx = give tx; }
+    ~Flusher() {
+        Fiber<int32> f = spawn fiber triple(n: 2);                     // started during the landing
+        int32 v = give f.join();
+        _ = this.tx.trySend(item: v);                                  // 6
+    }
+}
+type resource Starter {
+    Sender<int32> tx;
+    public ctor make(Sender<int32> tx) { this.tx = give tx; }
+    ~Starter() { scope { spawn fiber later(tx: ref this.tx); } }   // started before the landing, asleep when it came
+}
+fn void holdsFlusher(Sender<int32> tx) { Flusher fl = Flusher.make(tx: give tx); longSleep(); }
+fn void runsStarter(Sender<int32> tx) { { Starter s = Starter.make(tx: give tx); } longSleep(); }
+@onPanic
+fn void destructorFibers(Sender<int32> a, Sender<int32> b, int32 z) {
+    scope { spawn fiber holdsFlusher(tx: give a); spawn fiber runsStarter(tx: give b); spawn fiber crasher(z: z); }
+}
+
+// ---- 2. a fiber waiting in a destructor when the landing came
+type resource Slow { int32 ms; public ctor make(int32 ms) { this.ms = ms; } ~Slow() { nap(ms: 60i64); } }
+fn void waitsInDrop(Sender<int32> tx) {
+    { Slow s = Slow.make(ms: 60); }    // dropped at t = 0, waiting 60 ms; the panic comes at 20
+    longSleep();                       // left at once
+}
+@onPanic
+fn void dropWaiter(Sender<int32> a, int32 z) { scope { spawn fiber waitsInDrop(tx: give a); spawn fiber crasher(z: z); } }
+
+// ---- 3. a scope's fibers end before its body's locals drop
+fn void writer(ref DynamicArray<int32> xs, Sender<int32> tx) {
+    int32 i = 0;
+    while (i < 10) { nap(ms: 10i64); xs[0] = xs[0] + 1; i = i + 1; }
+    _ = tx.trySend(item: xs[0]);                                        // 15
+}
+fn void lender(ref DynamicArray<int32> xs, Sender<int32> tx) { scope { spawn writer(xs: ref xs, tx: give tx); } }
+@onPanic
+fn void scopeLocals(Sender<int32> a, int32 z) {
+    scope {
+        DynamicArray<int32> xs = DynamicArray.empty();
+        xs.add(item: 5);
+        spawn fiber lender(xs: ref xs, tx: give a);
+        nap(ms: 20i64);
+        int32 x = 10 / z;
+    }
+}
+
+// ---- 4. a panic inside a window over `Shared` storage
+type resource Box {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray::<int32>.empty(); this.xs.add(item: 1); }
+    public fn int32 poke(int32 z) { int32 t = 0; foreach (int32 x in this.xs) { t = t + x / z; } return t; }
+}
+fn void sleeper(Sender<int32> tx) { longSleep(); }
+@onPanic
+fn void inWindow(Sender<int32> a, int32 z) {
+    Shared<Box> b = new Box.make();
+    scope { spawn fiber sleeper(tx: give a); nap(ms: 20i64); int32 v = b.poke(z: z); }
+}
+fn int32 pokeIn(Shared<Box> b, int32 z) {
+    Fiber<int32> h = spawn fiber triple(n: 1);    // its handle's drop joins, at the landing
+    nap(ms: 20i64);
+    return b.poke(z: z);
+}
+fn void fiberPoke(Shared<Box> b, int32 z) { int32 v = pokeIn(b: copy b, z: z); }
+@onPanic
+fn void inWindowFiber(int32 z) {
+    Shared<Box> b = new Box.make();
+    scope { spawn fiber fiberPoke(b: copy b, z: z); }
+}
+
+// ---- 5. a nested block's locals drop before its scope waits
+fn void drain(Receiver<int32> rx, Sender<int32> done) { while (rx.recv().isSome()) { } _ = done.trySend(item: 1); }
+fn void drainJoiner(Receiver<int32> rx, Sender<int32> done) { Isolate d = spawn drain(rx: give rx, done: give done); give d.join(); }
+@onPanic
+fn void nestedBlock(Sender<int32> done, int32 z) {
+    Channel<int32> ch = Channel.bounded(capacity: 1);
+    scope {
+        spawn fiber drainJoiner(rx: ch.receiver(), done: give done);
+        {
+            Sender<int32> tx = ch.sender();
+            nap(ms: 20i64);
+            int32 x = 10 / z;
+        }
+    }
+}
+
+// ---- 6. a value returned out of a `scope` while its wait lands
+fn Sender<int32> handBack(Sender<int32> tx) {
+    scope {
+        spawn fiber longSleep();
+        return give tx;   // the wait ends this fiber; the value is dropped, closing the channel
+    }
+}
+fn void returner(Sender<int32> tx) { Sender<int32> back = handBack(tx: give tx); longSleep(); }
+@onPanic
+fn void returnInScope(Sender<int32> a, int32 z) { scope { spawn fiber returner(tx: give a); spawn fiber crasher(z: z); } }
+
+// ---- 7. an isolate `scope`'s children are all joined
+fn void spawner() {
+    DynamicArray<int64> xs = DynamicArray.empty();
+    xs.add(item: 60i64); xs.add(item: 200i64); xs.add(item: 300i64); xs.add(item: 400i64);
+    scope { parallel_spawn (ref int64 x in xs) { nap(ms: x); x = x + 1i64; } }
+}
+@onPanic
+fn void isolateGroup(int32 z) { scope { spawn fiber spawner(); spawn fiber crasher(z: z); } }
+
+// ---- 8. a fallible constructor's `Err`, returned out of a `scope` while its wait lands
+type enum Why implements Error {
+    Closed(Sender<int32> tx);
+    public const fn string message() { return "closed"; }
+}
+type resource Made {
+    Sender<int32> f;
+    public ctor Result<Made, Why> make(Sender<int32> keep, Sender<int32> err) {
+        this.f = give keep;
+        scope {
+            spawn fiber longSleep();
+            return Result::Err(error: Why::Closed(tx: give err));   // the wait ends this fiber; both are dropped
+        }
+    }
+}
+fn void maker(Sender<int32> keep, Sender<int32> err) { Result<Made, Why> m = Made.make(keep: give keep, err: give err); longSleep(); }
+@onPanic
+fn void errInScope(Sender<int32> a, Sender<int32> b, int32 z) { scope { spawn fiber maker(keep: give a, err: give b); spawn fiber crasher(z: z); } }
+
+// ---- 9. a spawn whose argument panics
+fn void pair(int32 a, int32 b) { }
+fn int32 sum(int32 a, int32 b) { return a + b; }
+@onPanic
+fn void boxScope(int32 z) { scope { spawn fiber pair(a: 1, b: 10 / z); } }
+@onPanic
+fn void boxHeld(int32 z) { Fiber<int32> f = spawn fiber sum(a: 1, b: 10 / z); }
+@onPanic
+fn void boxIsolate(int32 z) { Isolate h = spawn pair(a: 1, b: 10 / z); }
+
+fn uint8 ended(Result<Unit, Panicked> r) {
+    match (give r) {
+        case Ok(value: _): { return 0; }
+        case Err(error: p): { return p.message() == "division by zero" ? 1 : 0; }
+    };
+}
+fn int32 got(Receiver<int32> rx) {
+    match (rx.recv()) {
+        case Some(value: v): { return v; }
+        case None: { return -1; }
+    };
+}
+
+fn uint8 main() {
+    Instant start = monotonicNow();
+
+    Channel<int32> ca = Channel.bounded(capacity: 1); Channel<int32> cb = Channel.bounded(capacity: 1);
+    Receiver<int32> ra = ca.receiver(); Receiver<int32> rb = cb.receiver();
+    Isolate h1 = spawn destructorFibers(a: ca.sender(), b: cb.sender(), z: 0);
+    if (ended(r: give h1.joinResult()) != 1) { return 1; }
+    if (got(rx: ra) != 6) { return 2; }      // the fiber the destructor started during the landing ran
+    if (got(rx: rb) != 5) { return 3; }      // ...and the one it started before, asleep when the landing came
+
+    Channel<int32> cc = Channel.bounded(capacity: 1);
+    Receiver<int32> rc = cc.receiver();
+    Isolate h2 = spawn dropWaiter(a: cc.sender(), z: 0);
+    if (ended(r: give h2.joinResult()) != 1) { return 4; }
+    if (got(rx: rc) != -1) { return 5; }
+
+    Channel<int32> cd = Channel.bounded(capacity: 1);
+    Receiver<int32> rd = cd.receiver();
+    Isolate h3 = spawn scopeLocals(a: cd.sender(), z: 0);
+    if (ended(r: give h3.joinResult()) != 1) { return 6; }
+    if (got(rx: rd) != 15) { return 7; }     // the isolate wrote the local to its end, before it was dropped
+
+    Channel<int32> ce = Channel.bounded(capacity: 1);
+    Receiver<int32> re = ce.receiver();
+    Isolate h4 = spawn inWindow(a: ce.sender(), z: 0);
+    if (ended(r: give h4.joinResult()) != 1) { return 8; }
+    if (got(rx: re) != -1) { return 9; }
+    Isolate h5 = spawn inWindowFiber(z: 0);
+    if (ended(r: give h5.joinResult()) != 1) { return 10; }
+
+    Channel<int32> cf = Channel.bounded(capacity: 1);
+    Receiver<int32> rf = cf.receiver();
+    Isolate h6 = spawn nestedBlock(done: cf.sender(), z: 0);
+    if (ended(r: give h6.joinResult()) != 1) { return 12; }
+    if (got(rx: rf) != 1) { return 13; }     // the drain saw its channel close, so the joiner ended
+
+    Channel<int32> cg = Channel.bounded(capacity: 1);
+    Receiver<int32> rg = cg.receiver();
+    Isolate h7 = spawn returnInScope(a: cg.sender(), z: 0);
+    if (ended(r: give h7.joinResult()) != 1) { return 14; }
+    if (got(rx: rg) != -1) { return 15; }    // the value in flight was dropped
+
+    Instant g = monotonicNow();
+    Isolate h8 = spawn isolateGroup(z: 0);
+    if (ended(r: give h8.joinResult()) != 1) { return 16; }
+    if (g.elapsed().asMillis() < 350i64) { return 17; }   // every child joined, the 400 ms one too
+
+    Channel<int32> ch = Channel.bounded(capacity: 1); Channel<int32> ci = Channel.bounded(capacity: 1);
+    Receiver<int32> rh = ch.receiver(); Receiver<int32> ri = ci.receiver();
+    Isolate h9 = spawn errInScope(a: ch.sender(), b: ci.sender(), z: 0);
+    if (ended(r: give h9.joinResult()) != 1) { return 18; }
+    if (got(rx: rh) != -1) { return 19; }    // the field the constructor built
+    if (got(rx: ri) != -1) { return 20; }    // the error it was returning
+
+    Isolate h10 = spawn boxScope(z: 0);
+    if (ended(r: give h10.joinResult()) != 1) { return 21; }
+    Isolate h11 = spawn boxHeld(z: 0);
+    if (ended(r: give h11.joinResult()) != 1) { return 22; }
+    Isolate h12 = spawn boxIsolate(z: 0);
+    if (ended(r: give h12.joinResult()) != 1) { return 23; }
+
+    if (start.elapsed().asMillis() >= 3000i64) { return 11; }   // no fiber slept its 5 s
+    return 42;
+}

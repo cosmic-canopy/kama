@@ -1,1 +1,1 @@
-an isolate's join, which switches fibers
+a fiber's wait on a channel, which switches fibers

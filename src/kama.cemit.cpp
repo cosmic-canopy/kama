@@ -7540,6 +7540,14 @@ static bool isIsolateJoin(const std::string& f)
 {
     return f == "kama_isolate_join" || f == "kama_isolate_join_first" || f == "kama__isolate_wait";
 }
+// KR-502 step 2 item 3: a wait its isolate's landing ends, which a boundary on an isolate that runs fibers may make. A
+// sleep or a yield is left at once; a join, a `scope`'s close and an isolate's join keep waiting for what they wait on to
+// end (F2). Either way the fiber then ends where it waited (F1, kama__park_leave).
+static bool landingEnds(const std::string& f)
+{
+    return f == "kama_sched_sleep" || f == "kama__time_park" || f == "kama_sched_yield" || f == "kama_sched_join"
+        || f == "kama_sched_scopeWait" || f == "kama__isolate_park";
+}
 
 // A `spawn`, as it is written.
 static std::string spawnText(const IsolateNode* iso) { return iso->fiber ? "spawn fiber" : iso->job ? "spawn job" : "spawn"; }
@@ -7586,7 +7594,10 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
 {
     // KR-3: a scope's fibers end first (on the root its wait runs them), then its jobs, then its isolates are joined: a
     // caller that takes a job nobody started does it before it blocks on a thread.
-    if (!s.fiberScope.empty()) { indent(depth); *_out << "kama_sched_scopeWait(&" << s.fiberScope << ");\n"; }
+    if (!s.fiberScope.empty()) {
+        indent(depth); *_out << "kama_sched_scopeWait(&" << s.fiberScope << ");"
+                             << (s.fiberScopeEntry >= 0 ? " kama__fe[" + std::to_string(s.fiberScopeEntry) + "] = 0;" : "") << "\n";
+    }
     // Newest first, which is not a matter of taste (jobs.kama): workers take the oldest first, so the first job this finds
     // taken has every older one taken too, and the caller never waits on one while another of its own stands untaken.
     for (auto it = s.jobChildren.rbegin(); it != s.jobChildren.rend(); ++it) { indent(depth); *_out << *it << "\n"; }
@@ -7596,15 +7607,17 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
     // ALL paths (join-before-drop). Join order among siblings is irrelevant: the joins are independent.
     // A `parallel_spawn` group joins over the count it actually spawned, not over the array's extent:
     // the two differ if the container was empty, and joining an unwritten handle is undefined.
+    // Each child's entry is let go once it has joined: on an isolate that runs fibers a landing may end this fiber inside
+    // a join (F2: once that child has ended), and the entry is then the landing's, to join what is left. A group joins
+    // from its newest down, its count following, so the landing joins the rest and none twice (KR-502 step 2 item 3).
     for (auto& c : s.taskChildren) {
         indent(depth);
-        if (c.frameIx >= 0) *_out << frameClearText(c.frameIx, "join", "") << " ";   // joined here, not by a landing
-        if (c.bound) { *_out << "kama_isolate_join_first(" << c.handle << ", &" << s.firstPanic << ");\n"; }
-        else if (c.count.empty()) { *_out << "kama_isolate_join(" << c.handle << ");\n"; }
+        const std::string clear = c.frameIx >= 0 ? " " + frameClearText(c.frameIx, "join", "") : std::string();
+        if (c.bound) { *_out << "kama_isolate_join_first(" << c.handle << ", &" << s.firstPanic << ");" << clear << "\n"; }
+        else if (c.count.empty()) { *_out << "kama_isolate_join(" << c.handle << ");" << clear << "\n"; }
         else {
-            std::string j = "kama_kama_pj" + std::to_string(_tempCounter++);
-            *_out << "for (int " << j << " = 0; " << j << " < " << c.count << "; ++" << j << ") "
-                  << "kama_isolate_join(" << c.handle << "[" << j << "]);\n";
+            *_out << "while (" << c.count << " > 0) { kama_isolate_join(" << c.handle << "[" << c.count << " - 1]); --"
+                  << c.count << "; }" << clear << "\n";
         }
     }
     // ...and once every child has joined, the panic that ended one of them first is raised again here (KR-502 D5, S5).
@@ -7994,7 +8007,7 @@ void CEmitter::emitFrameDrop(const FrameState& fs)
 {
     if (fs.classes.empty()) return;
     *_out << "static void kama__fd_" << fs.body << "(void** kama_e)\n{\n";
-    for (size_t i = fs.classes.size(); i-- > 0; ) {
+    auto drop = [&](size_t i) {
         const std::string c = fs.classes[i], ix = std::to_string(i);
         if (!fs.frees[i].empty()) {
             std::string f = fs.frees[i];
@@ -8006,7 +8019,23 @@ void CEmitter::emitFrameDrop(const FrameState& fs)
                   << "for (ptrdiff_t k = r->n; k-- > 0; ) " << kamaMember(c, "dtor") << "(&((" << c << "*)r->p)[k]); }\n";
         else
             *_out << "    if (kama_e[" << ix << "]) " << kamaMember(c, "dtor") << "((" << c << "*)kama_e[" << ix << "]);\n";
-    }
+    };
+    // In the order the braces would drop them (KR-502 step 2 item 3): a block's own, innermost first, and in a block what
+    // the statement under way holds, then what its `scope` waits for (its fibers, then its isolate children), then its
+    // named locals, newest first, and last what the body held from its start (its parameters and receiver, its `out`s, a
+    // constructor's fields: C++ unwinds a constructor's locals before its members). Of the entries live at once that is
+    // newest first, but for a `scope`'s waits: made when the scope opens or a child starts, they are older than a local
+    // the body declares after, and a child may hold a place in one, yet younger than a block the body opened before,
+    // whose locals a child may be waiting for.
+    std::vector<size_t> order(fs.classes.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    auto key = [&](size_t i) {
+        auto w = fs.waits.find((int)i);
+        if (w != fs.waits.end()) return std::make_tuple(-w->second.first, 1, w->second.second, -(int)i);
+        return std::make_tuple(-fs.depth[i], i < fs.own ? 3 : fs.named[i] ? 2 : 0, 0, -(int)i);
+    };
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return key(a) < key(b); });
+    for (size_t i : order) drop(i);
     *_out << "}\n\n";
 }
 
@@ -8028,6 +8057,8 @@ int CEmitter::addFrameEntry(const std::string& className)
     _frame->classes.push_back(className);
     _frame->ranges.push_back(false);
     _frame->frees.push_back(std::string());
+    _frame->depth.push_back((int)_scopes.size());
+    _frame->named.push_back(0);
     return (int)_frame->classes.size() - 1;
 }
 
@@ -8039,6 +8070,8 @@ int CEmitter::addFrameBlock(const std::string& freeCode)
     _frame->classes.push_back(std::string());
     _frame->ranges.push_back(false);
     _frame->frees.push_back(freeCode);
+    _frame->depth.push_back((int)_scopes.size());
+    _frame->named.push_back(0);
     return (int)_frame->classes.size() - 1;
 }
 
@@ -8089,6 +8122,7 @@ void CEmitter::adoptFrameEntry(LiveLocal& lv)
     if (!_frame || lv.trackOnly) return;
     if (lv.userName) {
         lv.frameIx = addFrameEntry(lv.className);
+        if (lv.frameIx >= 0) _frame->named[lv.frameIx] = 1;
         setFrameEntryAfter(lv.frameIx, "&" + kName(lv.cVar), lv.cVar);
         return;
     }
@@ -8173,6 +8207,7 @@ void CEmitter::adoptFrameEntryNow(LiveLocal& lv, int depth)
     if (!_frame || lv.trackOnly || lv.frameIx >= 0) return;
     lv.frameIx = addFrameEntry(lv.className);
     if (lv.frameIx < 0) return;
+    _frame->named[lv.frameIx] = lv.userName;
     indent(depth);
     *_out << "kama__fe[" << lv.frameIx << "] = "
           << (!lv.dropExpr.empty() ? lv.dropExpr : "&" + (lv.userName ? kName(lv.cVar) : lv.cVar)) << ";\n";
@@ -8631,6 +8666,21 @@ void CEmitter::placeLoopExit(int depth)
 }
 
 // Destroy all scopes from innermost down to the function root (for return).
+// A return's value, built and owned by no one until the caller takes it, while the unwind runs: an entry of the frame
+// when the unwind leaves a `scope` whose wait a landing may end (KR-502 step 2 item 3), so that landing drops it. The
+// statement that lets it go, or "".
+std::string CEmitter::holdReturnValue(const std::string& tmp, const std::string& cType, int depth)
+{
+    if (!_frame || _probingTemplate) return "";
+    bool waits = false;
+    for (const Scope& sc : _scopes) waits = waits || !sc.fiberScope.empty() || !sc.taskChildren.empty();
+    if (!waits) return "";
+    const int ix = addFrameEntry(cType);
+    if (ix < 0) return "";
+    indent(depth); *_out << "kama__fe[" << ix << "] = &" << tmp << ";\n";
+    return "kama__fe[" + std::to_string(ix) + "] = 0;";
+}
+
 void CEmitter::emitUnwindAll(int depth)
 {
     std::vector<int> left;   // as emitUnwindToLoop: a `return`'s outer cleanups run after every window it leaves
@@ -8756,6 +8806,7 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
         beginFrame(*frame, frame->body);
         adoptRootOwners(depth + 1);
         adoptOutParams();
+        frame->own = frame->classes.size();
     }
     SharedStatement last;
     if (block && block->statements) {
@@ -8837,7 +8888,18 @@ void CEmitter::emitScope(ScopeNode* sc, int depth)
     _scopes.push_back(s);
 
     *_out << "{\n";
-    if (!s.fiberScope.empty()) { indent(depth + 1); *_out << "kama_fiber_scope " << s.fiberScope << " = { 0, 0 };\n"; }
+    if (!s.fiberScope.empty()) {
+        indent(depth + 1); *_out << "kama_fiber_scope " << s.fiberScope << " = { 0, 0 };\n";
+        // KR-502 step 2 item 3: an entry of the body's frame, so a landing waits for the scope's fibers (each ending where
+        // it waits) before it leaves the frame they may hold places in, as it joins a scope's isolate children (S2).
+        const int ix = addFrameBlock("kama_sched_scopeWait((kama_fiber_scope*)%P)");
+        if (ix >= 0) {
+            const std::string b = "kama_fb" + std::to_string(_tempCounter++);
+            indent(depth + 1); *_out << "kama_frame_block " << b << " = { &" << s.fiberScope << ", 0 }; kama__fe[" << ix
+                                     << "] = &" << b << ";\n";
+            _scopes.back().fiberScopeEntry = ix;
+        }
+    }
     SharedStatement last;
     auto* block = dynamic_cast<BlockNode*>(sc->body.get());
     if (block && block->statements) {
@@ -8873,6 +8935,13 @@ void CEmitter::emitScope(ScopeNode* sc, int depth)
     // full cleanup (child joins included) via emitScopeCleanup — the double-destruction guard.
     if (!(last && stmtIsJump(last)))
         emitScopeCleanup(_scopes.back(), depth + 1);
+    // ...and a landing waits for the children where this brace does (emitFrameDrop): after the body's blocks and the
+    // statement under way, before its named locals.
+    if (_frame) {
+        const int body = (int)_scopes.size();
+        if (_scopes.back().fiberScopeEntry >= 0) _frame->waits[_scopes.back().fiberScopeEntry] = { body, 0 };
+        for (auto& c : _scopes.back().taskChildren) if (c.frameIx >= 0) _frame->waits[c.frameIx] = { body, 1 };
+    }
     indent(depth); *_out << "}\n";
     popScope();
 }
@@ -11992,7 +12061,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 std::string et = "kama_err_" + std::to_string(_tempCounter++);
                 indent(depth); *_out << _ctorIntoErrCType << " " << et << ";\n";
                 emitOwnedValueInto(et, _ctorIntoErrCType, errValue, n->line, depth, "a return value");
+                const std::string let = holdReturnValue(et, _ctorIntoErrCType, depth);   // as any other value, below
                 emitUnwindAll(depth);
+                if (!let.empty()) { indent(depth); *_out << let << "\n"; }
                 emitDropBuiltFields(depth, n);
                 indent(depth); *_out << "kama_out->kama_tag = " << enumConst(_currentReturnCType, "Err") << ";\n";
                 indent(depth); *_out << "kama_out->kama_u.k_Err.k_error = " << et << ";\n";
@@ -12004,7 +12075,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             std::string tmp = "kama_ret_" + std::to_string(_tempCounter++);
             indent(depth); *_out << _currentReturnCType << " " << tmp << ";\n";
             emitOwnedValueInto(tmp, _currentReturnCType, ret->expression, n->line, depth, "a return value");
+            const std::string let = holdReturnValue(tmp, _currentReturnCType, depth);
             emitUnwindAll(depth);
+            if (!let.empty()) { indent(depth); *_out << let << "\n"; }
             if (abandons) emitDropBuiltFields(depth, n);
             if (into) {
                 indent(depth); *_out << (fallibleInto ? "*kama_out = " : "*self = ") << tmp << ";\n";
@@ -26323,7 +26396,9 @@ std::string CEmitter::isolateTrampoline(const FuncSig& sig, const SpawnArgs& arg
     const std::string sym = symbolOf(sig), name = (boxed ? "__kama_isoh_" : "__kama_iso_") + sym;
     const std::string head = "static inline void* " + name + "(void* __p)";
     const bool bound = sig.node && hasAttr(sig.node->attributes, "onPanic");   // the entry is its isolate's boundary
-    const std::string arm = bound ? "    kama_recover_top = KAMA_RECOVER_BOUNDARY;   /* the entry's region is this isolate's boundary */\n" : "";
+    // The record says so too: each fiber the isolate runs lands with the boundary, on its own stack (kama_fiber.h).
+    const std::string arm = bound ? "    kama_recover_top = KAMA_RECOVER_BOUNDARY;   /* the entry's region is this isolate's boundary */\n"
+                                    "    if (kama_isolate_end) kama_isolate_end->boundary = 1;\n" : "";
     std::string body;
     if (args.kind == SpawnArgs::None)
         body = "    (void)__p;\n" + arm + "    " + sym + "();\n";
@@ -26434,9 +26509,11 @@ std::string CEmitter::emitIsolateExpr(IsolateNode* iso)
     std::string box, arg = "(void*)0", unhold;
     if (args.kind == SpawnArgs::Record) {
         arg = "kama_kama_iso_arg" + std::to_string(_tempCounter++);
+        std::string rawClear;   // the box is the frame's while the arguments fill it (emitFiber)
+        const std::string raw = holdNewBlock(arg, "", "", layoutOf(args.rec), rawClear);
         box = args.rec + "* " + arg + " = (" + args.rec + "*)kama_alloc(" + layoutOf(args.rec) + "); "
             + "if (!" + arg + ") kama_panic(kama_string_lit(\"out of memory\", 13)); "
-            + "*" + arg + " = " + args.val + "; ";
+            + (raw.empty() ? "" : raw + " ") + "*" + arg + " = " + args.val + "; " + (rawClear.empty() ? "" : rawClear + " ");
         const std::string hold = holdSpawnRecord(args, arg, true, unhold);
         if (!hold.empty()) box += hold + " ";
     }
@@ -26674,13 +26751,14 @@ void CEmitter::emitFiber(IsolateNode* iso, int depth)
     const std::string tramp = "static inline void __kama_fib_" + sym + "(void* __p)";
     std::string body;
     if (args.kind == SpawnArgs::None)
-        body = "    (void)__p;\n    " + sym + "();\n";
+        body = "    (void)__p;\n" + fiberUnstarted("") + "    " + sym + "();\n";
     else if (args.kind == SpawnArgs::Place)
-        body = "    " + sym + "((" + sig->params[0].className + "*)__p);   /* borrow: __p IS the place */\n";
+        body = fiberUnstarted("") + "    " + sym + "((" + sig->params[0].className + "*)__p);   /* borrow: __p IS the place */\n";
     else
         body = "    " + args.rec + " __r = *(" + args.rec + "*)__p;   /* the arguments, out of their box */\n"
                "    kama_free(__p, " + layoutOf(args.rec) + ");\n"
-               "    " + spawnRecordCall(sym, sig->params.size(), "__r") + ";   /* the entry owns what was moved in */\n";
+               + fiberUnstarted(args.owns ? kamaMember(args.rec, "drop") + "(&__r);" : std::string())
+               + "    " + spawnRecordCall(sym, sig->params.size(), "__r") + ";   /* the entry owns what was moved in */\n";
     addFileScopeHelper("fib:" + sym, tramp + ";\n", tramp + " {\n" + body + "}\n");
     const std::string stk = isolateStackArg(iso->stack, iso->line, "the fiber's stack in bytes, rounded up to a page");
     const std::string start = stk.empty() ? "0" : stk;
@@ -26695,8 +26773,19 @@ void CEmitter::emitFiber(IsolateNode* iso, int depth)
     indent(depth);     *_out << "{\n";
     indent(depth + 1); *_out << args.rec << "* " << arg << " = (" << args.rec << "*)kama_alloc(" << layoutOf(args.rec) << ");\n";
     indent(depth + 1); *_out << "if (!" << arg << ") kama_panic(kama_string_lit(\"out of memory\", 13));\n";
-    indent(depth + 1); *_out << "*" << arg << " = " << args.val << ";\n";
-    indent(depth + 1); *_out << "kama_sched_scopeSpawn(&" << fs << ", &__kama_fib_" << sym << ", " << arg << ", " << start << ");\n";
+    // The box is the frame's from the moment it is drawn: an argument still to be evaluated may panic (`b: 10 / z`), and
+    // the recovery frees it, as a `new`'s block (KR-502; through 0.9.1194 it leaked).
+    std::string rawClear;
+    const std::string raw = holdNewBlock(arg, "", "", layoutOf(args.rec), rawClear);
+    if (!raw.empty()) { indent(depth + 1); *_out << raw << "\n"; }
+    indent(depth + 1); *_out << "*" << arg << " = " << args.val << ";" << (rawClear.empty() ? "" : " " + rawClear) << "\n";
+    // ...and filled, until the scheduler has the fiber: making one may panic (no stack to be had), and a boundary that
+    // recovers would otherwise keep what was moved into it (KR-502 step 2 item 3, as holdSpawnRecord for a thread).
+    std::string unhold;
+    const std::string hold = holdSpawnRecord(args, arg, true, unhold);
+    if (!hold.empty()) { indent(depth + 1); *_out << hold << "\n"; }
+    indent(depth + 1); *_out << "kama_sched_scopeSpawn(&" << fs << ", &__kama_fib_" << sym << ", " << arg << ", " << start << ");"
+                             << (unhold.empty() ? "" : " " + unhold) << "\n";
     indent(depth);     *_out << "}\n";
 }
 
@@ -26732,17 +26821,48 @@ std::string CEmitter::emitFiberExpr(IsolateNode* iso)
                        tramp + " {\n"
                        "    " + box + " __b = *(" + box + "*)__p;   /* the arguments, out of their box */\n"
                        "    kama_free(__p, " + layoutOf(box) + ");\n"
-                       "    *__b.res = " + (rec ? spawnRecordCall(sym, sig->params.size(), "__b.args") : sym + "()")
+                       + fiberUnstarted(rec && args.owns ? kamaMember(args.rec, "drop") + "(&__b.args);" : std::string())
+                       + "    *__b.res = " + (rec ? spawnRecordCall(sym, sig->params.size(), "__b.args") : sym + "()")
                        + ";   /* into the cell the handle owns */\n"
                        "}\n");
     const std::string stk = isolateStackArg(iso->stack, iso->line, "the fiber's stack in bytes, rounded up to a page");
     const std::string n = std::to_string(_tempCounter++), r = "kama_kama_fib_res" + n, a = "kama_kama_fib_arg" + n;
+    // The box and the result's cell are the frame's until the scheduler has the fiber (see emitFiber).
+    std::string hold, unhold;
+    const int ix = addFrameBlock("{ " + (rec && args.owns ? kamaMember(args.rec, "drop") + "(&((" + box + "*)%P)->args); "
+                                                           : std::string())
+                                 + "kama_free(((" + box + "*)%P)->res, " + layoutOf(rc) + "); kama_free(%P, " + layoutOf(box) + "); }");
+    if (ix >= 0) {
+        const std::string b = "kama_fb" + std::to_string(_tempCounter++), e = "kama__fe[" + std::to_string(ix) + "]";
+        hold = "kama_frame_block " + b + " = { " + a + ", 0 }; " + e + " = &" + b + "; ";
+        unhold = e + " = 0; ";
+    }
+    // ...and while the arguments fill the box, the two blocks bare (emitFiber).
+    std::string raw, rawClear;
+    if (rec) {
+        const int rx = addFrameBlock("{ kama_free(%A, " + layoutOf(rc) + "); kama_free(%P, " + layoutOf(box) + "); }");
+        if (rx >= 0) {
+            const std::string b = "kama_fb" + std::to_string(_tempCounter++), e = "kama__fe[" + std::to_string(rx) + "]";
+            raw = "kama_frame_block " + b + " = { " + a + ", " + r + " }; " + e + " = &" + b + "; ";
+            rawClear = e + " = 0; ";
+        }
+    }
+    const std::string f = "kama_kama_fib_f" + n;
     return "({ " + rc + "* " + r + " = (" + rc + "*)kama_alloc(" + layoutOf(rc) + "); "
          + box + "* " + a + " = (" + box + "*)kama_alloc(" + layoutOf(box) + "); "
-         + "if (!" + r + " || !" + a + ") kama_panic(kama_string_lit(\"out of memory\", 13)); "
-         + (rec ? a + "->args = " + args.val + "; " : std::string()) + a + "->res = " + r + "; "
-         + ty + "__fromRaw((void*)kama_sched_spawn(&__kama_fibv_" + sym + ", " + a + ", " + (stk.empty() ? "0" : stk)
-         + "), " + r + "); })";
+         + "if (!" + r + " || !" + a + ") { if (" + r + ") kama_free(" + r + ", " + layoutOf(rc) + "); if (" + a + ") kama_free("
+         + a + ", " + layoutOf(box) + "); kama_panic(kama_string_lit(\"out of memory\", 13)); } "
+         + raw + (rec ? a + "->args = " + args.val + "; " : std::string()) + rawClear + a + "->res = " + r + "; "
+         + hold + "void* " + f + " = (void*)kama_sched_spawn(&__kama_fibv_" + sym + ", " + a + ", " + (stk.empty() ? "0" : stk)
+         + "); " + unhold + ty + "__fromRaw(" + f + ", " + r + "); })";
+}
+
+// A fiber trampoline's first act in a program that declares a region: when its isolate's landing came before the fiber
+// started, the entry is never called, and what was moved into the fiber is dropped (KR-502 step 2 item 3).
+std::string CEmitter::fiberUnstarted(const std::string& drop)
+{
+    if (!_usesOnPanic) return std::string();
+    return "    if (kama_fiber_unstarted()) { " + (drop.empty() ? std::string() : drop + " ") + "return; }   /* its isolate is landing */\n";
 }
 
 std::string CEmitter::emitSmartPtrCall(const std::string& cls, const std::string& recvExpr,
@@ -32738,7 +32858,8 @@ void CEmitter::emitRuntimeSlotDefinitions()
     *_out << "#if defined(KAMA_ONPANIC)\n"
           << "KAMA_ISOLATE_LOCAL kama_recover_t* kama_recover_top = 0;\n"
           << (_usesOnPanic ? "KAMA_ISOLATE_LOCAL kama_frame* kama_frame_top = 0;\n" : "")   // KR-502; the C of a program with none is unchanged
-          << (_usesOnPanic ? "KAMA_ISOLATE_LOCAL kama_panic_end* kama_isolate_end = 0;\nuint64_t kama_panic_seq = 0;\n" : "")   // KR-502 step 2
+          << (_usesOnPanic ? "KAMA_ISOLATE_LOCAL kama_panic_end* kama_isolate_end = 0;\nuint64_t kama_panic_seq = 0;\n"
+                             "KAMA_ISOLATE_LOCAL void (*kama_isolate_land)(void) = 0;\n" : "")   // KR-502 step 2
           << "#endif\n";
     *_out << "KAMA_ISOLATE_LOCAL kama_access_state kama_accesses = { 0, 0, 0 };\n";   // KR-211: this thread's open accesses
     *_out << "KAMA_ISOLATE_LOCAL kama_lock_state kama_locks = { 0 };\n";              // KR-226: the locks this thread holds
@@ -45135,28 +45256,42 @@ void CEmitter::checkOnPanicRegions()
     // across a fiber switch would land on another fiber's stack. Today a park also trips `@noheap` and the RAII walk
     // below (a `Fiber` owns a destructor, a spawn allocates); this one names the switch, and alone holds the rule for a
     // park that neither owns nor allocates.
+    // Under a boundary a node is walked twice at most: as reached, and as reached through a body C can call, where
+    // recovery is off (disarmedBodies), so a landing ends no wait below it. That one is keyed with a leading \1.
+    auto offKey = [](const std::string& k) { return !k.empty() && k[0] == '\1'; };
+    auto fnOf = [&](const std::string& k) { return offKey(k) ? k.substr(1) : k; };
     for (auto& kv : _onPanicFns) {
         std::map<std::string, std::string> parent;
         std::vector<std::string> q{ kv.first };
         std::set<std::string> seen{ kv.first };
-        std::string hit;
+        std::string hit, hitKey;
         // A boundary waits for an isolate (S2): a `scope`'s children are its frame's entries, which a landing joins
         // before the longjmp (emitIsolate), and a held `Isolate` is an owner the frame drops, which joins. The walk goes on
         // through the join, which still switches fibers on an isolate that runs them.
         const bool boundary = _boundaryEntries.count(kv.first) > 0;
         for (size_t qi = 0; qi < q.size() && hit.empty(); ++qi) {
-            const std::string f = q[qi];
-            if (f == "kama_fiber_switch" || isJobHandOut(f) || (!boundary && isIsolateJoin(f))) { hit = f; break; }
+            const std::string key = q[qi], f = fnOf(key);
+            const bool off = offKey(key);
+            // KR-502 step 2 item 3: a boundary's fibers keep their own frames and landing, so it may wait where its
+            // landing can end the wait; the walk does not go on into one. Not below a body C can call: its waits are
+            // the landing's to end, and recovery is off there.
+            if (boundary && !off && landingEnds(f)) continue;
+            if (f == "kama_fiber_switch" || isJobHandOut(f) || (!boundary && isIsolateJoin(f))) { hit = f; hitKey = key; break; }
             // Every callee the frames walk too: a call through a `fnptr` value reaches each function bound to its
             // signature. Through 0.9.1187 this walk followed only direct calls, so a region that called a function
             // value which closed a `scope` over an isolate child passed, and its recovery left the child writing a frame
             // it had abandoned (a stack use after return under ASan).
             forEachRegionCallee(f, [&](const std::string& c) {
-                if (c.compare(0, 11, "__kama_fib_") == 0 || c.compare(0, 12, "__kama_fibv_") == 0
+                // A boundary's fibers run on its isolate, under it: their waits are its own. A region's are another
+                // isolate's code, as the rest are.
+                const bool fiberStart = c.compare(0, 11, "__kama_fib_") == 0 || c.compare(0, 12, "__kama_fibv_") == 0;
+                if ((fiberStart && !boundary)
                     || c.compare(0, 11, "__kama_iso_") == 0 || c.compare(0, 12, "__kama_isoh_") == 0
                     || c.compare(0, 18, "kama_kama_pf_tramp") == 0 || c.compare(0, 18, "kama_kama_pf_chunk") == 0
                     || c.compare(0, 11, "__kama_job_") == 0) return;
-                if (seen.insert(c).second) { parent[c] = f; q.push_back(c); }
+                const bool cOff = off || (boundary && (_cCallableFns.count(c) || _foreignEntryFns.count(c)));
+                const std::string ck = cOff ? "\1" + c : c;
+                if (seen.insert(ck).second) { parent[ck] = key; q.push_back(ck); }
             });
         }
         if (hit.empty()) continue;
@@ -45166,9 +45301,9 @@ void CEmitter::checkOnPanicRegions()
         // writing a frame the recovery had left (a use after return).
         if (isIsolateJoin(hit)) {
             std::string path;
-            for (std::string n = parent.count(hit) ? parent[hit] : std::string(); !n.empty() && n != kv.first;
+            for (std::string n = parent.count(hitKey) ? parent[hitKey] : std::string(); !n.empty() && n != kv.first;
                  n = parent.count(n) ? parent[n] : std::string())
-                path = "`" + displayBody(n) + "`" + (path.empty() ? "" : " -> ") + path;
+                path = "`" + displayBody(fnOf(n)) + "`" + (path.empty() ? "" : " -> ") + path;
             ScopedStr _f(_emitDeclFile, kv.second.file);
             unsupported(("`" + kv.second.display + "` is `@onPanic`, but " + (path.empty() ? std::string("it waits")
                          : "it reaches " + path + ", which waits") + " for an isolate (a `scope`'s close or a `join`) — a child may "
@@ -45181,9 +45316,9 @@ void CEmitter::checkOnPanicRegions()
         if (isJobHandOut(hit)) {
             const bool chunks = jobSeam(hit) == kJobHandOut;
             std::string path;
-            for (std::string n = parent.count(hit) ? parent[hit] : std::string(); !n.empty() && n != kv.first;
+            for (std::string n = parent.count(hitKey) ? parent[hitKey] : std::string(); !n.empty() && n != kv.first;
                  n = parent.count(n) ? parent[n] : std::string())
-                path = "`" + displayBody(n) + "`" + (path.empty() ? "" : " -> ") + path;
+                path = "`" + displayBody(fnOf(n)) + "`" + (path.empty() ? "" : " -> ") + path;
             ScopedStr _f(_emitDeclFile, kv.second.file);
             unsupported(("`" + kv.second.display + "` is `@onPanic`, but " + (path.empty() ? std::string("it holds")
                          : "it reaches " + path + ", which holds")
@@ -45196,17 +45331,32 @@ void CEmitter::checkOnPanicRegions()
             continue;
         }
         std::vector<std::string> chain;
-        for (std::string n = hit; !n.empty(); n = parent.count(n) ? parent[n] : std::string()) chain.push_back(n);
-        std::string path;
+        for (std::string n = hitKey; !n.empty(); n = parent.count(n) ? parent[n] : std::string()) chain.push_back(n);
+        std::string path, cBody;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-            const std::string w = parkSeam(*it);
+            const std::string fn = fnOf(*it);
+            if (cBody.empty() && offKey(*it)) cBody = fn;   // the first body C can call on the way
+            const std::string w = parkSeam(fn);
             if (!w.empty()) { path += " -> " + w; break; }
-            path += (path.empty() ? "`" : " -> `") + displayBody(*it) + "`";
+            if (fn.compare(0, 11, "__kama_fib_") == 0 || fn.compare(0, 12, "__kama_fibv_") == 0) continue;   // a fiber's start
+            path += (path.empty() ? "`" : " -> `") + displayBody(fn) + "`";
         }
         ScopedStr _f(_emitDeclFile, kv.second.file);
-        unsupported(("`" + kv.second.display + "` is `@onPanic`, but it reaches " + path + ", which switches fibers — a "
-                     "recovered panic is a longjmp, and one across a fiber switch would land on another fiber's stack. "
-                     "Wait outside the region").c_str(), kv.second.line);
+        if (boundary && !cBody.empty())
+            unsupported(("`" + kv.second.display + "` is its isolate's boundary, and it reaches " + path + ", which "
+                         "switches fibers inside `" + displayBody(cBody) + "`, a body C can call (an `expose fn`, or one "
+                         "bound to a `@callerThread` or `@foreignEntry` signature). Recovery is off in it, as C's frames "
+                         "allow no landing, so the boundary's landing could not end that wait. Wait outside `"
+                         + displayBody(cBody) + "`, or in another isolate").c_str(), kv.second.line);
+        else if (boundary)
+            unsupported(("`" + kv.second.display + "` is its isolate's boundary, and it reaches " + path + ", which "
+                         "switches fibers. At the boundary's landing each fiber leaves its wait and ends there, and this "
+                         "wait is not yet one a landing can leave (KR-502 step 2 item 3: a sleep, a yield and the joins "
+                         "are). Wait in another isolate").c_str(), kv.second.line);
+        else
+            unsupported(("`" + kv.second.display + "` is `@onPanic`, but it reaches " + path + ", which switches fibers — a "
+                         "recovered panic is a longjmp, and one across a fiber switch would land on another fiber's stack. "
+                         "Wait outside the region").c_str(), kv.second.line);
     }
     // KR-502 D11: a region writes only what it owns. Recovery drops everything the region's frames own (the frame record),
     // so ownership is no longer what the gate walks; what outlives the region is. A module `static` does: a region that
@@ -47394,6 +47544,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
                 if (ix >= 0) frame.fields["this.base"] = { ix, unlessWhole + "&self->kama_base" };
             }
         }
+        frame.own = frame.classes.size();
     }
 
     checkDefiniteAssignment(body, params);   // owning LOCAL read-before-assign + `out` params (any method/ctor)

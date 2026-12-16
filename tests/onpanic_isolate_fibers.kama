@@ -1,0 +1,112 @@
+// KR-502 step 2 item 3: an isolate whose entry is its boundary may run fibers and wait in them. A panic on any fiber ends
+// the isolate: every other fiber ends where it waits (F1), each on its own stack, dropping what its frames own, and none
+// runs its own code again. A wait for something that may hold pointers into the frame — a join, a `scope`'s close, an
+// isolate's join — keeps waiting until that has ended too (F2), and a wait inside a destructor keeps waiting while the
+// others end (F3). A fiber the landing reached before it started never runs, and what was moved into it is dropped. The
+// isolate keeps the first panic, which `joinResult()` hands back.
+//
+// Each fiber holds a `Sender` of its own: its channel closes only once that fiber's frames have been dropped. Every
+// sleep is 5 s, so a fiber the landing did not end would hold the isolate that long.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::concurrent::Channel,
+         std::concurrent::Sender, std::concurrent::Receiver, std::time::sleep, std::time::Duration, std::time::Instant,
+         std::time::monotonicNow };
+
+fn void longSleep() { sleep(d: Duration.fromMillis(ms: 5000i64)); }
+
+fn void sleeper(Sender<int32> tx) { longSleep(); }
+fn int32 valued(Sender<int32> tx) { longSleep(); return 1; }
+fn void yields(Sender<int32> tx) { longSleep(); }
+// F2: a join on a sibling keeps waiting until the sibling has ended.
+fn void joiner(Sender<int32> tx, Sender<int32> inner) {
+    Fiber<int32> f = spawn fiber valued(tx: give inner);
+    int32 v = give f.join();
+    longSleep();
+}
+// F3: a drop that waits, while its fiber is being ended.
+type resource Slow { int32 ms; public ctor make(int32 ms) { this.ms = ms; } ~Slow() { sleep(d: Duration.fromMillis(ms: 40i64)); } }
+fn void slowOne(Sender<int32> tx) { Slow s = Slow.make(ms: 40); longSleep(); }
+// F2: an isolate's join keeps waiting for the child, which is another isolate's code and runs to its end.
+fn void isoChild(Sender<int32> tx) { sleep(d: Duration.fromMillis(ms: 60i64)); _ = tx.send(item: 7); }
+fn void isoJoiner(Sender<int32> tx) { Isolate c = spawn isoChild(tx: give tx); give c.join(); longSleep(); }
+// Never run: had it started, it would spin 5 s without a wait.
+fn void unstarted(Sender<int32> tx) { Instant t = monotonicNow(); while (t.elapsed().asMillis() < 5000i64) { } }
+fn void crasher(int32 z) { sleep(d: Duration.fromMillis(ms: 20i64)); int32 x = 10 / z; longSleep(); }
+
+// A fiber panics, while the root waits at its `scope`'s close and a held fiber outside the scope sleeps.
+@onPanic
+fn void fiberPanics(Sender<int32> a, Sender<int32> b, Sender<int32> c, Sender<int32> d, Sender<int32> e,
+                    Sender<int32> f, int32 z) {
+    Fiber<int32> held = spawn fiber valued(tx: give a);
+    scope {
+        spawn fiber sleeper(tx: give b);
+        spawn fiber joiner(tx: give c, inner: give d);
+        spawn fiber slowOne(tx: give e);
+        spawn fiber isoJoiner(tx: give f);
+        spawn fiber crasher(z: z);
+    }
+    longSleep();
+}
+
+// The root panics, with its fibers asleep, and one spawned that has not run yet.
+@onPanic
+fn void rootPanics(Sender<int32> a, Sender<int32> b, int32 z) {
+    scope {
+        spawn fiber sleeper(tx: give a);
+        sleep(d: Duration.fromMillis(ms: 20i64));
+        spawn fiber unstarted(tx: give b);
+        int32 x = 10 / z;
+        longSleep();
+    }
+}
+
+// No panic: the fibers run to their ends, and so does the isolate.
+fn void quick(Sender<int32> tx) { sleep(d: Duration.fromMillis(ms: 5i64)); }
+@onPanic
+fn void calm(Sender<int32> a) { scope { spawn fiber quick(tx: give a); } }
+
+fn bool closed(Receiver<int32> rx) { return rx.recv().isNone(); }
+
+fn uint8 main() {
+    Instant start = monotonicNow();
+    Channel<int32> ca = Channel.bounded(capacity: 1); Channel<int32> cb = Channel.bounded(capacity: 1);
+    Channel<int32> cc = Channel.bounded(capacity: 1); Channel<int32> cd = Channel.bounded(capacity: 1);
+    Channel<int32> ce = Channel.bounded(capacity: 1); Channel<int32> cf = Channel.bounded(capacity: 1);
+    Receiver<int32> ra = ca.receiver(); Receiver<int32> rb = cb.receiver(); Receiver<int32> rc = cc.receiver();
+    Receiver<int32> rd = cd.receiver(); Receiver<int32> re = ce.receiver(); Receiver<int32> rf = cf.receiver();
+    Isolate h = spawn fiberPanics(a: ca.sender(), b: cb.sender(), c: cc.sender(), d: cd.sender(), e: ce.sender(),
+                                  f: cf.sender(), z: 0);
+    Result<Unit, Panicked> r = give h.joinResult();
+    match (give r) {
+        case Ok(value: _): { return 1; }
+        case Err(error: p): { string m = p.message(); if (m != "division by zero" || p.line() != 33) { return 2; } }
+    };
+    if (!closed(rx: ra)) { return 3; }    // the held fiber, ended where it slept; its handle's drop freed an empty cell
+    if (!closed(rx: rb)) { return 4; }    // a scope's fiber
+    if (!closed(rx: rc)) { return 5; }    // the joiner, once its sibling had ended
+    if (!closed(rx: rd)) { return 6; }    // ...and the sibling
+    if (!closed(rx: re)) { return 7; }    // the fiber whose drop waited
+    Optional<int32> sent = rf.recv();     // the child isolate ran to its end
+    if (!sent.isSome()) { return 8; }
+    if (!closed(rx: rf)) { return 9; }
+
+    Channel<int32> cg = Channel.bounded(capacity: 1); Channel<int32> ch = Channel.bounded(capacity: 1);
+    Receiver<int32> rg = cg.receiver(); Receiver<int32> rh = ch.receiver();
+    Isolate h2 = spawn rootPanics(a: cg.sender(), b: ch.sender(), z: 0);
+    Result<Unit, Panicked> r2 = give h2.joinResult();
+    match (give r2) {
+        case Ok(value: _): { return 10; }
+        case Err(error: p): { if (p.line() != 57) { return 11; } }
+    };
+    if (!closed(rx: rg)) { return 12; }
+    if (!closed(rx: rh)) { return 13; }   // the fiber that never ran: what was moved into it was dropped
+
+    Channel<int32> ci = Channel.bounded(capacity: 1);
+    Receiver<int32> ri = ci.receiver();
+    Isolate h3 = spawn calm(a: ci.sender());
+    Result<Unit, Panicked> r3 = give h3.joinResult();
+    if (r3.isErr()) { return 14; }
+    if (!closed(rx: ri)) { return 15; }
+
+    if (start.elapsed().asMillis() >= 3000i64) { return 16; }   // no fiber slept its 5 s
+    return 42;
+}

@@ -1,10 +1,15 @@
-// KR-502 step 2: a boundary waits for an isolate (S2), but in a program that runs fibers that wait parks, and a recovery
-// across a fiber switch would land on another fiber's stack until each fiber keeps its own frames (step 2, item 3).
-import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber };
+// KR-502 step 2 item 3: on an isolate that runs fibers, a boundary waits where its landing can end the wait — a sleep, a
+// yield, a join, a `scope`'s close — and each fiber then ends where it waited. A channel's wait is not yet one: a waiter
+// another isolate has handed an item to must pass the wake on before it leaves.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::concurrent::Channel,
+         std::concurrent::Receiver };
 fn int32 child(int32 n) { return n; }
-fn void inner() { }
+fn void listen(Receiver<int32> rx) { _ = rx.recv(); }
 @onPanic
-fn void worker(int32 z) { Isolate c = spawn inner(); give c.join(); }   // ERROR: the join parks
+fn void worker(int32 z) {
+    Channel<int32> ch = Channel.bounded(capacity: 1);
+    scope { spawn fiber listen(rx: ch.receiver()); }      // ERROR: the channel's wait
+}
 fn uint8 main() {
     Fiber<int32> f = spawn fiber child(n: 1);               // this program runs fibers
     Isolate h = spawn worker(z: 0);

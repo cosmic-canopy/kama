@@ -1,0 +1,21 @@
+// A panic on a fiber of an isolate that is not a boundary ends the process, in a program that has boundaries too. The
+// mark that makes an isolate a boundary is in its record, which is fresh memory, so every isolate clears it as it starts.
+// While KR-502 step 2 item 3 was being built it did not, and an isolate started after a boundary had ended read that
+// boundary's mark, recovered the panic and ran on: the sanitizer leg fills new memory with a pattern, which set the mark
+// on every run.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+
+@onPanic
+fn void boundary(int32 z) { int32 x = 10 / z; }
+fn void crasher(int32 z) { sleep(d: Duration.fromMillis(ms: 20i64)); int32 x = 10 / z; }
+fn void sleeper() { sleep(d: Duration.fromMillis(ms: 200i64)); }
+fn void plain(int32 z) { scope { spawn fiber crasher(z: z); spawn fiber sleeper(); } }
+
+fn uint8 main() {
+    Isolate a = spawn boundary(z: 0);
+    Result<Unit, Panicked> r = give a.joinResult();
+    if (!r.isErr()) { return 1; }
+    Isolate b = spawn plain(z: 0);
+    Result<Unit, Panicked> rb = give b.joinResult();
+    return 2;   // never: the plain isolate's panic ended the process, so nothing was left to join
+}

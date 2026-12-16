@@ -1,0 +1,79 @@
+// KR-502 step 2 item 3: a recovery drops a body's owners in the order its braces would. The body's own locals go first,
+// the innermost block's before the root's, newest first. What the body held from its start goes after them: its by-value
+// parameters, a consumed receiver, an `out` it filled, a constructor's fields. C++ unwinds a constructor's locals before
+// its members the same way. While item 3 was being built the parameters went first. Each drop appends its digit to
+// `seen`, which a region may write from a destructor.
+//
+// Exit code 42 iff every order holds, otherwise the number of the first that failed (1–12, never 42).
+static int64 seen = 0;
+
+type resource D {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    ~D() { seen = seen * 10i64 + cast<int64>(this.id); }
+}
+
+@onPanic(recover: 7)
+fn int32 params(D a, D b, int32 z) {
+    D c = D.make(id: 3);
+    { D d = D.make(id: 4); D e = D.make(id: 5); int32 x = 10 / z; }
+    D g = D.make(id: 6);
+    return 0;
+}
+
+type resource Fields {                // no destructor body: its fields are owners one by one
+    D f1; D f2;
+    public ctor make(int32 z) {
+        this.f1 = D.make(id: 1); this.f2 = D.make(id: 2);
+        D l1 = D.make(id: 3); D l2 = D.make(id: 4);
+        int32 x = 10 / z;
+    }
+}
+type resource Whole {                 // a destructor body: once complete it is one owner, dropped through it
+    D f1; D f2;
+    public ctor make(int32 z) {
+        this.f1 = D.make(id: 1); this.f2 = D.make(id: 2);
+        D l1 = D.make(id: 3); D l2 = D.make(id: 4);
+        int32 x = 10 / z;
+    }
+    ~Whole() { seen = seen * 10i64 + 9i64; }
+}
+@onPanic(recover: 7)
+fn int32 fields(int32 z) { Fields t = Fields.make(z: z); return 0; }
+@onPanic(recover: 7)
+fn int32 whole(int32 z) { Whole t = Whole.make(z: z); return 0; }
+
+fn void fill(out D o, int32 z) { o = D.make(id: 1); D l1 = D.make(id: 2); D l2 = D.make(id: 3); int32 x = 10 / z; }
+@onPanic(recover: 7)
+fn int32 outs(int32 z) { slot D o; fill(o: out o, z: z); return 0; }
+
+type resource Box {
+    D inner;
+    public ctor make() { this.inner = D.make(id: 1); }
+    ~Box() { seen = seen * 10i64 + 8i64; }
+    public give fn void eat(D p, int32 z) { D l1 = D.make(id: 3); int32 x = 10 / z; }
+}
+@onPanic(recover: 7)
+fn int32 receiver(int32 z) { Box b = Box.make(); give b.eat(p: D.make(id: 2), z: z); return 0; }
+
+fn uint8 main() {
+    seen = 0i64;
+    if (params(a: D.make(id: 1), b: D.make(id: 2), z: 1) != 0) { return 1; }
+    if (seen != 546321i64) { return 2; }               // the braces: `e d` at the block, then `g c`, then `b a`
+    seen = 0i64;
+    if (params(a: D.make(id: 1), b: D.make(id: 2), z: 0) != 7) { return 3; }
+    if (seen != 54321i64) { return 4; }                // the recovery, in the same order (`g` was never built)
+    seen = 0i64;
+    if (fields(z: 0) != 7) { return 5; }
+    if (seen != 4321i64) { return 6; }                 // the locals, then the fields
+    seen = 0i64;
+    if (whole(z: 0) != 7) { return 7; }
+    if (seen != 43921i64) { return 8; }                // the locals, then `this` through its destructor, then its fields
+    seen = 0i64;
+    if (outs(z: 0) != 7) { return 9; }
+    if (seen != 321i64) { return 10; }                 // the locals, then the `out` the callee filled
+    seen = 0i64;
+    if (receiver(z: 0) != 7) { return 11; }
+    if (seen != 3281i64) { return 12; }                // the local, then the parameter, then the receiver
+    return 42;
+}

@@ -1,0 +1,16 @@
+// KR-502 step 2 item 3: a boundary's landing ends each fiber where it waits, which it can only where recovery is on. In
+// a body C can call (an `expose fn`, or one bound to a `@callerThread` or `@foreignEntry` signature) it is off, as C's
+// frames allow no landing, so a wait there is refused under a boundary, however the body is reached. While item 3 was
+// being built one was let through, and a loop that slept in it kept its isolate from ending.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::time::sleep,
+         std::time::Duration };
+@callerThread fnptr void Tick();
+fn void serve() { while (true) { sleep(d: Duration.fromMillis(ms: 10i64)); } }
+fn void runs() { Tick t = serve; serve(); }
+@onPanic
+fn void worker() { scope { spawn fiber runs(); } }      // ERROR: `serve` may be called from C
+fn uint8 main() {
+    Isolate h = spawn worker();
+    Result<Unit, Panicked> r = give h.joinResult();
+    return 0;
+}
