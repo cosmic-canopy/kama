@@ -644,6 +644,31 @@ body is written), which the lend never consults. The fix judges the lend there t
 the spawn, whose reach writes a `static` a child holds (by `ref`, or `const ref` against a write) is refused at the call,
 naming the path, as D11's walk names a region's.
 
+<a id="s1-scope-panics"></a>
+
+#### A `scope` keeps only the first of its children's panics (KR-565)
+
+**Filed 2026-12-16, from KR-502 step 2's S5 (user: "take your rec on S5"). Verdict: scheduled, after KR-502 step 2; a
+brief before code.** A `scope`'s brace waits for every isolate child, then raises the panic recorded first (S5). A second
+child's panic was written to stderr where it happened and is in no `Panicked` a program can read, so a test that runs a
+group, a supervisor that logs why its workers died, or the spawner of a boundary reading its `joinResult()` sees one
+failure where there were several. A `parallel_spawn` group's brace is the same. One isolate's fibers are not: an isolate
+records one panic (KR-502 step 2 item 3, F4).
+
+*What others do* (read 2026-12-16):
+- Kotlin: "the first exception wins", and "All additional exceptions that happen after the first one are attached to the
+  first exception as suppressed ones" ([exception handling](https://kotlinlang.org/docs/exception-handling.html)).
+- Python: a `TaskGroup` cancels the rest at the first failure, and "Once all tasks have finished, if any tasks have failed
+  with an exception other than asyncio.CancelledError, those exceptions are combined in an ExceptionGroup or
+  BaseExceptionGroup … which is then raised" ([Task groups](https://docs.python.org/3/library/asyncio-task.html#task-groups)).
+- Rust: `thread::scope` says "If any of the automatically joined threads panicked, this function will panic", and "If you
+  want to handle panics from spawned threads, join them before the end of the scope"
+  ([thread::scope](https://doc.rust-lang.org/std/thread/fn.scope.html)); the page says nothing of a second panic.
+
+Owed at the brief: where the others go (held by the first `Panicked`, as Kotlin's, or a group of them, as Python's), what
+keeping one costs a child that panics (its message outlives its isolate), and what the stderr line becomes once a program
+can read them.
+
 <a id="s1-instant-awake"></a>
 
 #### What `Instant` counts across a sleep (KR-373)
@@ -1431,7 +1456,7 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
   does, which loses the fault from the hook's view. Uncertainty: moderate (the stderr suffix's wording).
 - **S5. A `scope` whose children panic more than once.** Recommended: **the brace waits for every child, then raises
   the panic recorded first**; the others were each written to stderr where they happened. Rust's `thread::scope`
-  raises one panic for all. Uncertainty: low.
+  raises one panic for all. Uncertainty: low. Keeping the others where a program can read them: KR-565.
 
 *Build order, each its own commit and gate; an independent review before each that changes a safety rule:*
 1. The record and D5: `kama__isolate` keeps how the isolate ended; a spawned `@onPanic` entry records the recovered
@@ -1638,7 +1663,7 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      `xfail/onpanic_boundary_c_callable_wait`, and three defects committed ahead: `spawn_generic_owned_args`,
      `trap/fiber_stack_huge` and `inflight_jump_drops`).
 
-   *Open, found building 3a (2026-12-16, for the user):*
+   *Found building 3a; both ruled 2026-12-16 as recommended (user: "take your recs on F5, F6"), built ahead of 3b:*
    - **F5. Where a fiber ends whose destructor's wait outlived the landing.** F3 keeps the wait; F1 does not say what
      the fiber does once the destructor returns. Built: it runs its own code to its next wait and ends there. So a loop
      with no wait after such a drop runs to its end, and an isolate it starts runs and may send out of the isolate,
@@ -1653,7 +1678,8 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      dropped: a check after each statement of a body a boundary reaches that calls or drops something that may wait,
      guarded per callee as the disarm guards are, so a statement that cannot wait carries nothing. Sacrifice: a
      thread-local test after a statement that may wait (beside a call that parks), and the guard machinery for it.
-     The fork: keep what is built. Uncertainty: moderate (its cost is measured with item 4).
+     The fork: keep what is built. Uncertainty: moderate (its cost is measured with item 4). **Ruled: the end of the
+     statement.**
    - **F6. A destructor that joins a fiber the landing ended.** Built: `join()` has no `R` to return and panics, which
      in a destructor ends the process, so a type that joins its `Fiber` in its destructor turns any panic of its
      isolate into the end of the process. Recommended: **`Fiber<R>.joinResult()`, `Ok(r)` or `Err(Panicked)` holding the
@@ -1665,6 +1691,7 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      exception if the deferred was cancelled" ([await](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-deferred/await.html));
      all read 2026-12-16. Sacrifice: a second join on `Fiber`, which only a destructor can see fail. The fork: keep it;
      such a destructor drops the handle instead, which waits the same way and returns nothing. Uncertainty: moderate.
+     **Ruled: `joinResult()`.**
 4. The measurement, D2's gate: `examples/httpd` and `bench/server`'s fiber arm with their handlers under the boundary,
    interleaved (15 rounds, min), against today's. Parity is the bar; if it misses, step 2 is re-ruled before 3 ships.
 

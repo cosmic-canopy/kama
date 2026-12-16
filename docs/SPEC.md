@@ -3038,6 +3038,9 @@ A root makes, removes and renames beneath itself by the same rule, each call the
 while it stays inside, and acts there on the entry's own name. A link at that name is the entry: `remove` and `rename`
 take the link and leave what it points at, where an open and `setPermissions` follow it. `symlink` stores its target as
 written, and the target is judged when a path meets the link; `hardLink` of a link gives the link the second name.
+An empty target goes to the system as written too, by path and through a root alike, and the system answers it: Linux,
+Windows and wasm refuse it, and Apple's systems make a link that holds nothing (Rust's and Go's calls leave it to the
+system the same way).
 `root.removeDirAll` opens each directory itself beneath the one that lists it and removes its entries through that open
 directory, so a link inside the tree is unlinked and never entered, a directory swapped for a link while it runs is not
 descended, and a path that names a link removes the link. It holds one directory open for each level of the tree.
