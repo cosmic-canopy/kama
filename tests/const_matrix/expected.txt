@@ -172,6 +172,10 @@ window-constfn.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded e
 view.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
 view-narrowed.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
 
+# KR-532: a `const fn` of a generic that builds a list of its elements cannot be written over a handle, even to be
+#   read, while the copy rule runs in a generic's body (its point h)
+genbody.newlist.read refused KR-532 a `const fn` of a generic that builds and hands back a list of its elements cannot be written over a handle: the copy rule refuses the body, whoever calls it
+
 # ==== no control
 # a call through a `Shared` that a call handed back is refused until the object is named
 chain.derefmut none a call through a `Shared` that a call handed back is refused until the object is named
@@ -237,6 +241,10 @@ view-narrowed.sh.give none a `give` out of a field or an element is refused with
 view-narrowed.ow.give none a `give` out of a field or an element is refused with or without `const`
 view-narrowed.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
 # a `ref` parameter may not name a smart pointer
+sink.return.lentvalue.generic.sh none a `ref` parameter may not name a smart pointer
+genbody.ctor.borrowed none a `ref` parameter may not name a smart pointer
+genbody.visitor.borrowed none a `ref` parameter may not name a smart pointer
+genbody.visitor.writes none a `ref` parameter may not name a smart pointer
 constref.sh.assign none a `ref` parameter may not name a smart pointer
 constref.sh.mutcall none a `ref` parameter may not name a smart pointer
 constref.sh.copylocal none a `ref` parameter may not name a smart pointer

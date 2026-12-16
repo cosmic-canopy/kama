@@ -3268,6 +3268,20 @@ is what the shape was agreed for. Its other output is a size for each build step
 - The matrix is a guard since 2026-12-16 (`tools/check-const-matrix.sh`, its cells in `tests/const_matrix/`), ahead
   of step 1, so a step that opens a hole fails the gate. Each step deletes from its list the cells it closes.
 - Each step lands green by itself, and an old name leaves in the step that replaces it.
+- **Regression tests are written as the work goes** (the maintainer, 2026-12-16). A probe that finds something about
+  the language becomes a cell of the matrix in the commit that records the finding, whatever it found: a hole, listed
+  under its row; a refusal that must stay, which is the default; a program that is refused and should not be, listed;
+  or a program neither side of which compiles yet, listed with what refuses it, so that the day that refusal is lifted
+  the guard asks for an answer. The spike's point h probes were carried over this way the same day: the `genbody`
+  group, and five cells of `sink`.
+- **The corpus is not this instrument.** It shows that nothing which worked has broken and that the generated C is
+  right. It does not show that `const` holds: the fixture suite answered the same with point h's rule and without it
+  on the day that rule opened a hole. Of its 1,905 negative fixtures 169 expect a `const` refusal, 30 of those over a
+  handle and 7 declaring a generic of their own.
+- **What a step shows before it is called good:** the corpus green on the native, sanitizer and wasm legs; every cell
+  the step claims to close gone from the matrix's list, and none opened; an `xfail` for each refusal it adds and a
+  fixture for each program it newly accepts; and, once it exists, the generator
+  ([where it stands](#s2-const-where-it-stands)) finding no program that writes through `const`.
 - Steps 1 and 3 break every package that names `UnsafeConstPtr` (314 mentions) or `ConstView` (263). Each ships with
   the mechanical rewrite as a script, and the packages move in the same release.
 
@@ -3912,8 +3926,8 @@ decisions; the matrix as a guard before step 1; point h's decisions 3, 4 and 6.
 are taken as fixed by point h's rule, as recommended, with no patch to today's copy rule first.
 
 **The matrix is a guard on `dev`:** `tools/check-const-matrix.sh`, its cells in `tests/const_matrix/`.
-- 1,165 cells: 17 positions, 11 types of value, 75 operations, and 74 cells written whole (the audit's 41 by hand
-  among them, and four added by the check of point h's rule). It runs in about 30 s, because cells that are expected
+- 1,179 cells: 17 positions, 11 types of value, 75 operations, and 88 cells written whole (the audit's 41 by hand
+  among them, and 18 added on 2026-12-16 by the check of point h's rule and from the spike's probes). It runs in about 30 s, because cells that are expected
   to answer alike share a program; alone, one cell costs 0.2 s for the analysis of what it imports. Every one of the
   first 1,161 was also run alone once, and answered the same.
 - Every accepted write is listed under the row it is filed in, and the guard fails both ways. Listed: 13 cells
@@ -3959,17 +3973,35 @@ maintainer takes a recommendation that is production grade, so the three that re
   KR-551's row and claim are local until the next such push. It was first numbered KR-548, and another machine
   issued that id on `origin/dev` within the hour: a row held back leaves the counter on origin pointing at its number.
 
-**The next session, in this order.**
+**How a good state is known** (the maintainer's question, 2026-12-16, after three rules had come back in two
+days). The corpus cannot say, and the matrix says only that no *known* class of hole is open: each of its three misses
+was a combination of known pieces that nobody had listed (an immutable type behind a `Shared`; a by-value `foreach`
+through a view; a generic's `const fn` with a second read-only source), and each was found by someone thinking of it.
+The maintainer agreed that regression tests for `const` are built as the work goes, which the brief's guards now say.
+Two instruments are still missing. Both are proposed here and neither is ruled:
+- **A generator with a run-time answer.** It chains steps (wrap in a list, pass through a generic, hand back from a
+  `const fn`, keep in a field, write), builds what the compiler accepts, and runs it. A program that was lent only
+  `const` access and whose object changed is a hole. It needs no list of expected answers and no step labelled a read
+  or a write by hand, which the matrix does, so it does not depend on the combination having been thought of.
+- **The rules held against a system with a proof.** This problem is reference immutability, which has published type
+  systems with soundness proofs and a name for the getter's case, viewpoint adaptation (Javari, OOPSLA 2005; ReIm,
+  OOPSLA 2012). kama's rules were reached by counterexample. Before a rule for point h is proposed again, R1 to R6 and
+  point h are mapped onto one of them and each difference is written down as chosen. Not read yet: this rests on the
+  papers' abstracts.
+
+**The next session, in this order.** Items 2 and the mapping in item 4 are the proposal above.
 1. **KR-546 on `dev`** (point h's decision 4, ruled): `filled` and its siblings take their value by value. It needs no
    `const` argument, so it lands ahead of everything else here, with a fixture that declares and fills a `FixedArray`
    of handles and the matrix's three cells deleted from its list.
-2. **Choose the representation** and prove it on `Shared<const T>` (decision 6, ruled) before step 1's rename lands.
+2. **The generator,** run on `dev` first: whatever it finds there is a defect of today's compiler, filed like the rest.
+3. **Choose the representation** and prove it on `Shared<const T>` (decision 6, ruled) before step 1's rename lands.
    Point h's spike met its cost twice, and the check of decision 5 a third time (`q01`).
-3. **Point h's rule again, on that representation:** a `const fn`'s body checked for both kinds of caller, the `ref`
-   refusal lifted, and no narrowing of a generic by value. Its test is `probes/h/`, `probes/r5/` and the matrix
-   against the spike's compiler. Then a brief, and a ruling on decisions 1, 2, 5 and 7. It comes before step 1
-   because one of the ways out, a twin for every `const fn` that hands back a `T`, would change what is written.
-4. Step 1.
+4. **Point h's rule again, on that representation,** mapped first against a system with a proof: a `const fn`'s body
+   checked for both kinds of caller, the `ref` refusal lifted, and no narrowing of a generic by value. Its test is
+   the matrix and the generator against the spike's compiler, with `probes/h/` and `probes/r5/`. Then a brief, and a
+   ruling on decisions 1, 2, 5 and 7. It comes before step 1 because one of the ways out, a twin for every `const fn`
+   that hands back a `T`, would change what is written.
+5. Step 1.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix that no filed row
 explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second);
