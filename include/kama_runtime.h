@@ -1652,6 +1652,37 @@ static inline char* kama__str_alloc(size_t n) {
     return p;
 }
 
+// KR-502: what a recorded panic said, each an owned copy, since a `Panicked` keeps it past the isolate. The record is a
+// joined isolate's (kama_isolate.h's `kama_isolate_end_of`), or this isolate's own (`kama_isolate_own_end`), which a
+// fiber its landing ended answers its `joinResult()` from (step 2 item 3, F6). A program with no boundary records nothing.
+#if defined(KAMA_ONPANIC)
+static inline kama_string kama__panic_end_text(const char* s, size_t n) {
+    if (!n) return kama_string_lit("", 0);
+    char* d = kama__str_alloc(n + 1);
+    for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    d[n] = 0;
+    kama_string r; r.kama_data = d; r.kama_len = n; r.kama_cap = n + 1;
+    return r;
+}
+static inline void* kama_isolate_own_end(void) { return kama_isolate_end; }
+static inline kama_string kama_panic_end_message(void* e) {
+    const kama_panic_end* p = (const kama_panic_end*)e;
+    return kama__panic_end_text(p->text, p->msgLen);
+}
+static inline kama_string kama_panic_end_file(void* e) {
+    const kama_panic_end* p = (const kama_panic_end*)e;
+    const char* f = p->text + p->msgLen;
+    size_t n = 0; while (f[n]) ++n;
+    return kama__panic_end_text(f, n);
+}
+static inline int32_t kama_panic_end_line(void* e) { return ((const kama_panic_end*)e)->line; }
+#else
+static inline void* kama_isolate_own_end(void) { return NULL; }
+static inline kama_string kama_panic_end_message(void* e) { (void)e; return kama_string_lit("", 0); }
+static inline kama_string kama_panic_end_file(void* e) { (void)e; return kama_string_lit("", 0); }
+static inline int32_t kama_panic_end_line(void* e) { (void)e; return 0; }
+#endif
+
 // RAII: free only heap-owned strings; borrowed views are a no-op.
 static inline void kama_string__kama_dtor(kama_string* self) {
     if (self->kama_cap) kama_free(self->kama_data, self->kama_cap, 1);

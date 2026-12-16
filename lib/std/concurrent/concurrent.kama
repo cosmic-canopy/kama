@@ -21,11 +21,13 @@ export { Isolate, Panicked, cpuCount };
 extern "kama_isolate.h";
 @compileFor(HOSTED) @trackCaller extern fn void kama_isolate_join_raise(UnsafePtr h);
 @compileFor(HOSTED) extern fn bool kama_isolate_join_take(UnsafePtr h);
-@compileFor(HOSTED) extern fn string kama_isolate_panic_message(UnsafePtr h);
-@compileFor(HOSTED) extern fn string kama_isolate_panic_file(UnsafePtr h);
-@compileFor(HOSTED) extern fn int32 kama_isolate_panic_line(UnsafePtr h);
+@compileFor(HOSTED) extern fn UnsafePtr kama_isolate_end_of(UnsafePtr h);
 @compileFor(HOSTED) extern fn void kama_isolate_drop(UnsafePtr h);
 extern fn int32 kama_parfor_workers();
+extern "kama_runtime.h";   // what a panic record said (KR-502), on every target: `Panicked` is built on all of them
+extern fn string kama_panic_end_message(UnsafePtr e);
+extern fn string kama_panic_end_file(UnsafePtr e);
+extern fn int32 kama_panic_end_line(UnsafePtr e);
 
 // How many isolates this process can actually run at once — the same number `parallel_for` sizes its
 // worker fan-out from, so a program that builds its own pool and one that hands work to `parallel_for`
@@ -72,9 +74,7 @@ type resource Isolate implements Sendable {   // a join handle may itself be han
     @parks
     public unsafe give fn Result<Unit, Panicked> joinResult() {
         if (!kama_isolate_join_take(h: this.handle)) { return Result::Ok(value: Unit::Unit); }
-        return Result::Err(error: Panicked.make(message: kama_isolate_panic_message(h: this.handle),
-                                                file: kama_isolate_panic_file(h: this.handle),
-                                                line: kama_isolate_panic_line(h: this.handle)));
+        return Result::Err(error: Panicked.fromEnd(end: kama_isolate_end_of(h: this.handle)));
     }
 
     @parks
@@ -83,16 +83,23 @@ type resource Isolate implements Sendable {   // a join handle may itself be han
     }
 }
 
-// The panic that ended an isolate, as `joinResult()` hands it back: what `PanicInfo` said in the isolate that panicked,
-// copied out of that isolate, so it outlives it and may be sent on. Formats as stderr showed it:
+// The panic that ended an isolate, as `joinResult()` hands it back (an `Isolate`'s, or a `Fiber`'s that ended at its
+// isolate's panic): what `PanicInfo` said in the isolate that panicked, copied out of that isolate, so it outlives it and
+// may be sent on. Formats as stderr showed it:
 // `division by zero (main.kama:6)`.
 type resource Panicked implements Error, Formattable, Sendable {
-    friend Isolate[make];
+    friend Isolate[fromEnd];
+    friend Fiber[fromEnd];
 
     string text;
     string place;
     int32 at;
-    ctor make(string message, string file, int32 line) { this.text = give message; this.place = give file; this.at = line; }
+    // The panic an isolate's record holds (kama_isolate.h): a joined isolate's, or this isolate's own at its landing.
+    unsafe ctor fromEnd(UnsafePtr end) {
+        this.text = kama_panic_end_message(e: end);
+        this.place = kama_panic_end_file(e: end);
+        this.at = kama_panic_end_line(e: end);
+    }
 
     // The message, as stderr showed it after `kama: `: "panic: boom", "index 8 out of bounds (length 2)".
     public const fn string message() { return copy this.text; }

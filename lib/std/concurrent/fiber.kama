@@ -1,6 +1,6 @@
 file @compileFor(HOSTED);
 // Fibers on bare metal are KR-233. Hosted targets only until then; a bare-metal build refuses the import (KR-341).
-import { std::ptr::relocate };
+import { std::ptr::relocate, Panicked };
 export { Fiber };
 
 // A fiber's handle (KR-3, docs/design/fibers.md decision 9). `Fiber<R> f = spawn fiber work(job: give j);` starts
@@ -14,6 +14,7 @@ export { Fiber };
 // brace waits for every fiber spawned in it, loops included.
 extern "kama_sched.h";
 extern fn int32 kama_sched_join(UnsafePtr f);
+extern fn UnsafePtr kama_isolate_own_end();   // kama_runtime.h: the record of this isolate's panic, if it ended in one
 
 type resource Fiber<R> {
     UnsafePtr fiber;        // the control block, until the join
@@ -28,7 +29,8 @@ type resource Fiber<R> {
     // Park until the fiber has ended, and hand back what its entry returned: `R r = give f.join();`. The join CONSUMES
     // the handle (KR-261), so a second join is a compile error; the destructor then finds the fiber gone and does nothing.
     // A fiber that ended at its isolate's panic (KR-502) returned nothing, and a join that is still running then is in a
-    // destructor, since every other wait has ended the fiber that made it: there it panics, which ends the process.
+    // destructor, since every other wait has ended the fiber that made it: there it panics, which ends the process, and
+    // `joinResult()` answers instead.
     @parks
     public give fn R join() {
         if (this.ended()) {
@@ -36,6 +38,20 @@ type resource Fiber<R> {
             panic(msg: "this fiber ended at its isolate's panic and returned nothing to join");
         }
         return this.take();
+    }
+
+    // Park until the fiber has ended, and answer what its entry returned, consuming the handle as `join()` does:
+    // `Result<int32, Panicked> r = f.joinResult();`. `Err` holds its isolate's panic, at whose landing the fiber ended
+    // and returned nothing (KR-502): a destructor's join alone can see one, since every other wait has ended the fiber
+    // that made it, and where `join()` panics and so ends the process, this answers. The discarded-`Result` rule holds
+    // a caller to handling it.
+    @parks
+    public unsafe give fn Result<R, Panicked> joinResult() {
+        if (this.ended()) {
+            this.release();
+            return Result::Err(error: Panicked.fromEnd(end: kama_isolate_own_end()));
+        }
+        return Result::Ok(value: this.take());
     }
 
     // Park until the fiber has ended, and let go of it. True when it ended at its isolate's panic, so the cell is empty.

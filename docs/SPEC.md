@@ -8903,7 +8903,8 @@ after it; nothing of the isolate goes on after its boundary, so:
   can call (an `expose fn`, or one bound to a `@callerThread` or `@foreignEntry` signature) runs with recovery off,
   as C's frames allow no landing, so no landing can end a wait in it, and one is refused under a boundary. The <!-- xfail: onpanic_boundary_c_callable_wait -->
   isolate keeps the first panic. A `Fiber` that ended at the landing returned nothing, so its handle's drop frees an empty
-  cell, and a join still running then is in a destructor (every other wait has ended its fiber), where it panics.
+  cell, and a join still running then is in a destructor (every other wait has ended its fiber), where `join()` panics
+  and `joinResult()` answers `Result<R, Panicked>`, its `Err` holding the isolate's panic, so the destructor goes on. <!-- test: onpanic_fiber_join_result -->
   Kotlin's coroutines, Tokio's tasks and Java's `StructuredTaskScope` end the same way: each task where it waits, its
   cleanup there, and the failure reported once every one has ended.
 - **Its inputs are its spawn's**: moved in, or lent by the `scope` that started it, whose brace raises its panic <!-- test: onpanic_isolate_gate -->

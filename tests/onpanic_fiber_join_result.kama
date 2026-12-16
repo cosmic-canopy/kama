@@ -1,0 +1,64 @@
+// KR-502 step 2 item 3, F6: `Fiber<R>.joinResult()`. A fiber that ended at its isolate's landing returned nothing, so a
+// destructor that joins it with `join()` panics, which ends the process; `joinResult()` answers `Err` instead, holding
+// the isolate's panic, and the destructor goes on. A fiber that returned answers `Ok` with what it returned.
+import { std::memory::replace, std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::concurrent::Channel,
+         std::concurrent::Sender, std::concurrent::Receiver, std::time::sleep, std::time::Duration };
+
+fn void nap(int64 ms) { sleep(d: Duration.fromMillis(ms: ms)); }
+fn void crasher(int32 z) { nap(ms: 20i64); int32 x = 10 / z; nap(ms: 5000i64); }
+fn int32 triple(int32 n) { return n * 3; }
+fn int32 sleepy() { nap(ms: 5000i64); return 9; }      // asleep when the landing comes: it ends there, returning nothing
+
+// What a join answered: 1 the isolate's panic, 2 another panic, 100 + what the fiber returned.
+fn int32 answer(Result<int32, Panicked> r) {
+    match (r) {
+        case Ok(value: v): { return 100 + v; }
+        case Err(error: p): { return p.message() == "division by zero" && p.line() == 8 ? 1 : 2; }
+    };
+}
+
+fn int32 ended(Result<Unit, Panicked> r) {
+    match (r) {
+        case Ok(value: _): { return 0; }
+        case Err(error: p): { return p.message() == "division by zero" ? 1 : 0; }
+    };
+}
+
+// Joins its fiber in its destructor: the handle sits in an `Optional`, which `replace` takes it out of.
+type resource Joiner {
+    Optional<Fiber<int32>> f;
+    Sender<int32> tx;
+    public ctor make(Fiber<int32> f, Sender<int32> tx) { this.f = Optional::Some(value: give f); this.tx = give tx; }
+    ~Joiner() {
+        match (replace(place: this.f, with: Optional::None)) {
+            case Some(value: h): { _ = this.tx.trySend(item: answer(r: give h.joinResult())); }
+            case None: { }
+        };
+    }
+}
+fn void holder(Sender<int32> tx) {
+    Fiber<int32> f = spawn fiber sleepy();
+    Joiner j = Joiner.make(f: give f, tx: give tx);
+    nap(ms: 5000i64);                                  // left at the landing, dropping `j`
+}
+@onPanic
+fn void joinsInDrop(Sender<int32> tx, int32 z) { scope { spawn fiber holder(tx: give tx); spawn fiber crasher(z: z); } }
+
+fn int32 got(Receiver<int32> rx) {
+    match (rx.recv()) {
+        case Some(value: v): { return v; }
+        case None: { return -1; }
+    };
+}
+
+fn uint8 main() {
+    Fiber<int32> f = spawn fiber triple(n: 3);
+    if (answer(r: give f.joinResult()) != 109) { return 1; }     // a fiber that returned
+
+    Channel<int32> c = Channel.bounded(capacity: 1);
+    Receiver<int32> rx = c.receiver();
+    Isolate h = spawn joinsInDrop(tx: c.sender(), z: 0);
+    if (ended(r: give h.joinResult()) != 1) { return 2; }
+    if (got(rx: rx) != 1) { return 3; }                           // the destructor's join answered the isolate's panic
+    return 42;
+}

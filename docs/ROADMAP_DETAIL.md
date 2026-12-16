@@ -1691,7 +1691,7 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      exception if the deferred was cancelled" ([await](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-deferred/await.html));
      all read 2026-12-16. Sacrifice: a second join on `Fiber`, which only a destructor can see fail. The fork: keep it;
      such a destructor drops the handle instead, which waits the same way and returns nothing. Uncertainty: moderate.
-     **Ruled: `joinResult()`.**
+     **Ruled: `joinResult()`; built `0.9.1196` (`onpanic_fiber_join_result`).**
 4. The measurement, D2's gate: `examples/httpd` and `bench/server`'s fiber arm with their handlers under the boundary,
    interleaved (15 rounds, min), against today's. Parity is the bar; if it misses, step 2 is re-ruled before 3 ships.
 

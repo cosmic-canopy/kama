@@ -265,40 +265,12 @@ static inline bool kama_isolate_join_take(void* h) {
 #endif
     return false;
 }
-// What a taken panic said, each an owned copy (a `Panicked` keeps it past the handle).
-static inline kama_string kama__isolate_text(const char* s, size_t n) {
-    if (!n) return kama_string_lit("", 0);
-    char* d = kama__str_alloc(n + 1);
-    for (size_t i = 0; i < n; ++i) d[i] = s[i];
-    d[n] = 0;
-    kama_string r; r.kama_data = d; r.kama_len = n; r.kama_cap = n + 1;
-    return r;
-}
-static inline kama_string kama_isolate_panic_message(void* h) {
+// A joined isolate's panic record, which kama_runtime.h's `kama_panic_end_*` read (KR-502 D5).
 #if defined(KAMA_ONPANIC)
-    kama__isolate* c = (kama__isolate*)h;
-    return kama__isolate_text(c->end.text, c->end.msgLen);
+static inline void* kama_isolate_end_of(void* h) { return &((kama__isolate*)h)->end; }
 #else
-    (void)h; return kama_string_lit("", 0);
+static inline void* kama_isolate_end_of(void* h) { (void)h; return NULL; }
 #endif
-}
-static inline kama_string kama_isolate_panic_file(void* h) {
-#if defined(KAMA_ONPANIC)
-    kama__isolate* c = (kama__isolate*)h;
-    const char* f = c->end.text + c->end.msgLen;
-    size_t n = 0; while (f[n]) ++n;
-    return kama__isolate_text(f, n);
-#else
-    (void)h; return kama_string_lit("", 0);
-#endif
-}
-static inline int32_t kama_isolate_panic_line(void* h) {
-#if defined(KAMA_ONPANIC)
-    return ((kama__isolate*)h)->end.line;
-#else
-    (void)h; return 0;
-#endif
-}
 // `~Isolate`: the join the handle owns, then its free. A panic no join took is raised here, after the free, unless this
 // isolate's own boundary is landing, whose record is filled before its frames drop: it keeps its own panic, and the
 // child's was written to stderr where it happened (a `scope`'s children are joined the same way, kama_runtime.h). Rust's
