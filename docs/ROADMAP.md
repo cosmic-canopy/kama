@@ -14,7 +14,7 @@
 > `tools/check-roadmap.sh` holds uniqueness and format down, and holds the counter above every id ever cited.
 > Why a counter and not "highest present + 1", and why not positions: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-544**
+**Next id: KR-545**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -54,6 +54,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-539 | *Claimed: Linux box, 2026-12-14: it reproduces here.* **`kama run` cannot end a browser the system will not let it signal, and leaves it running** — on Ubuntu a snap browser (Firefox 160, the default) takes a signal only from an unconfined process, and VS Code's terminal runs under an AppArmor profile of its own (`vscode`), so the runner's `kill` answers EACCES. The run ends with the program's status and says the browser is still running (`0.9.1168`), its profile removed under it, a visible run's window left open. **Briefed 2026-12-14, awaiting a ruling:** recommended, the user's service manager delivers a signal the kernel refused (measured: about 0.1 s, nothing left, the page not automated); enabling either browser's automation agent alone makes the page read `navigator.webdriver` true | S? | [§10](ROADMAP_DETAIL.md#s10-browser-unsignalled) |
 | KR-542 | **A call made directly on what a `const fn` handed back writes through a `const` place** — `h.handle().bump()` on a `const Holder h`, where `handle()` is a `const fn` returning its `Shared`, is accepted and run: `h` reads 1 where it read 0. The copy rule refuses the same handle stored in a local or passed as an argument; the gate on a call's receiver answers by a root binding, which a call's result has not. Also through a generic getter, an index, a `Weak` upgraded, and a `const Shared<Holder>` (measured `0.9.1175`). Has no place to occur under KR-532's brief; in today's rule first only if that is far off | S | [§2](ROADMAP_DETAIL.md#s2-const-call-result) |
 | KR-543 | **A raw pointer copied out of a `const` place is writable** — `UnsafePtr<int32> q = p;` from a `const UnsafePtr<int32> p` passes `kama check` and is refused by clang (the parameter lowers to `const T*`); and a handle type a program writes over an `UnsafePtr` is written through a plain copy of a `const` one, in safe code (run, `0.9.1175`). The copy rule reads `Shared`, `Weak` and views only | S? | [§2](ROADMAP_DETAIL.md#s2-const-raw-copy) |
+| KR-544 | **The value behind a `Shared` of an immutable type can be replaced whole** — `s.derefMut() = Leaf.make(…)` compiles for a `type immutable value Leaf`. Two isolates holding one `Shared<Leaf>` then race, one replacing and one reading (the thread sanitizer reports it), and a `const fn` that copies its `Shared<Leaf>` field to a local replaces the value on a `const` receiver (run: 9 where it read 3; `0.9.1176`). `immutable` closes a value's fields, not the place that holds it, and four rules in SPEC read it as both | S | [§2](ROADMAP_DETAIL.md#s2-shared-immutable-replaced) |
 
 ## NOW — the next features, in build order
 

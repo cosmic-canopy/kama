@@ -1811,6 +1811,125 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
 - **To decide** (the audit's decision 3): refuse the copy of a `const UnsafePtr<T>` binding now. Whether an `UnsafePtr`
   field makes its type a handle to the copy rule is KR-532's decision 9, counted first. **Size:** S for the first.
 
+<a id="s2-shared-immutable-replaced"></a>
+
+### The value behind a `Shared` of an immutable type can be replaced whole (KR-544)
+
+**Found 2026-12-16 on `0.9.1176`,** from the maintainer's question on finding 7 of KR-532's spike: if `const` on an
+immutable type says nothing, should the compiler refuse it, or require it? Run, it does not say nothing, and the
+programs that show it are a defect of their own.
+
+#### The problem
+
+- **What SPEC says.** *Immutable sharing*: "The other way to share safely is to share something that cannot change."
+  Four rules rest on that sentence for a `Shared<immutable T>`: it crosses isolates (*"every isolate … nothing can
+  change"*), it copies freely out of a `const` place, it passes as a recoverable region's input, and a frame's payload
+  check has *"nothing to check"* for it.
+- **What happens.** With `type immutable value Leaf { public int32 x; … }`:
+
+  | program | answer |
+  |---|---|
+  | `Leaf a = …; a = Leaf.make(x: 4);` | accepted, as it should be: a local of an immutable type is a place, as an `int32`'s is |
+  | `a.x = 4;`, and `this = Leaf.make(x: 0);` in a method of `Leaf` | refused |
+  | `Shared<Leaf> s = new Leaf.make(x: 3); Shared<Leaf> b = s; b.derefMut() = Leaf.make(x: 9);` | accepted. Run: `s.x` reads 9 where it read 3 |
+  | two isolates, each given a copy of one `Shared<Leaf>`: one loops on `s.derefMut() = Leaf.make(…)`, the other on `Leaf v = s.deref();` | accepted. Run under the thread sanitizer: *"data race … Read of size 8 … Previous write of size 8"* |
+  | in a `const fn`, `Shared<Leaf> p = this.pt; p.derefMut() = Leaf.make(x: 9);`, called on a `const Holder` | accepted. Run: the holder reads 9 where it read 3 |
+  | a handle written in the program, `type value Cell<T> implements Sendable when [T: Immutable]` over an `UnsafePtr<T>`, with `fn ref T get()`, given to two isolates the same way | accepted. Run under the thread sanitizer: a data race |
+  | `v[0] = Leaf.make(x: 9);` through a `View<Leaf>` | accepted, as it should be |
+  | the same through a `ConstView<Leaf>` | refused |
+
+- **Why.** `immutable` is a property of a type: a value's fields are never written after its constructor, and a method
+  cannot assign `this`. A *place* of that type is still a place. A local, an element and what a handle points at can
+  each be given another value, as an `int32` can, and `Shared.derefMut()` hands back that place as a `ref T`. The four
+  rules read `immutable` as "the place never changes", which holds for a local nobody else reaches and not for a place
+  that many handles share.
+- **Why the `const` audit did not find it.** Its ten types of value had no `Shared` of an immutable type. The matrix
+  gains one before it becomes a guard.
+- **What it costs today.** Nothing in the corpus does it: 24 fixtures and 4 files of `lib/` call `derefMut()`, none of
+  them in a file that has an immutable type, and no fixture, std module or example names a `Shared` of a primitive or
+  of a `string`.
+
+#### The solution (recommended)
+
+**What a `Shared` of an immutable type points at is never replaced.** `derefMut()` and the `DerefMut<T>` conformance
+do not exist over an immutable `T`. That makes SPEC's sentence true where four rules already use it, so none of the
+four changes. A `Weak` reaches its object only by becoming a `Shared`, so it follows.
+
+**Said in KR-532's words, it is one line of that brief.** Over an immutable `T`, the argument of a `Shared` and of a
+`Weak` is `const`. Then `when [T: nonconst]`, which point g already puts on `derefMut()` and on `DerefMut<T>`, removes
+both with nothing more written, and the two programs above are refused as a write through any read-only handle is.
+
+**The maintainer's question, answered per handle:**
+- **`View`, `Owned`, `UnsafePtr`:** `const` on an immutable type says something and stays as it is anywhere else,
+  allowed and never required. A `View<Leaf>` puts another `Leaf` in a slot and a `View<const Leaf>` does not; an
+  `Owned<Leaf>` is its value's only handle, so replacing it harms nobody.
+- **`Shared`, `Weak`:** once the fix is in, `Shared<const Leaf>` allows exactly what `Shared<Leaf>` allows, and one way
+  to say a thing means one spelling. **Recommended: refused, not required.** `Shared<Leaf>` is the type, and a `const`
+  written there is refused with a message that says `Leaf` is immutable. Where the `const` arrives without being
+  written (a generic's `Shared<const T>` with `T` bound to `Leaf`, or R3 through a `const` place) it is dropped. So
+  `Shared<Leaf> p = this.pt;` in a `const fn` stays accepted, as `tests/const_copy_ok.kama` has it. Requiring the
+  `const` would repeat at every use what `Leaf`'s declaration says once.
+
+**How a handle says it** is the open part, and the spike shows it before it is ruled:
+- **Derived (recommended).** The clause that makes the claim carries the duty. A handle whose `Sendable` conformance
+  is conditional on its marked parameter being `Immutable` has that parameter `const` whenever it is immutable. Std
+  writes nothing new, and the program's own `Cell<T>` above is closed by the same rule the day it marks its parameter
+  and puts the clause on `get()`.
+- **Declared.** A word on the marker (`@handleFor(T, …)`) saying an immutable argument is read-only. Explicit at the
+  declaration, and one more thing a handle's author can forget, with a data race as the result.
+
+#### Pros and cons
+
+- **For:** SPEC's sentence becomes true by construction; one spelling for a shared immutable value; no fixture changes;
+  a package's own handle is covered by the clause it already has to write.
+- **Against:** a shared cell of one immutable value that its holders replace (`Shared<int32>` as a counter) is no
+  longer written. The answer is a type with a field, `type value Counter { int32 n; }`: a `Shared<Counter>` is written
+  as today and does not cross isolates. And in the derived form nothing at `derefMut()` itself says an immutable type
+  is excluded, so SPEC's *Immutable sharing* has to.
+
+#### The alternatives
+
+- **An immutable value is never assigned whole, anywhere.** C++'s answer for a type whose fields are all `const`
+  (below). No: `int32`, `string` and an `enum` are immutable types, `i = i + 1` is that assignment, and a list of
+  immutable values could not be sorted.
+- **Only the read-only form crosses isolates** (`Shared<const T>` is `Sendable`, `Shared<T>` is not). Unsound: a
+  writable handle narrows to a read-only copy, the copy is sent, and the handle left behind still replaces the value.
+  `const` promises that this alias does not write, never that nothing does, which SPEC already says of a `const`
+  binding.
+- **`Shared<immutable T>` stops being `Sendable`.** It removes the shipped way to share an asset between isolates.
+- **A clause on `derefMut()` alone** that excludes an immutable type. It closes the race and leaves `Shared<Leaf>` and
+  `Shared<const Leaf>` as two types that allow the same things, with narrowing one way only: the two spellings the
+  maintainer asked about. It also needs a word for "not immutable" that the `when` clause does not have.
+
+#### What others do, compiled
+
+g++ 13.3 and clang 18.1, `-std=c++20`:
+
+| program | answer |
+|---|---|
+| `struct Leaf { const int x; };` then `*p = Leaf{9};` through a `std::shared_ptr<Leaf>` | refused: *"copy assignment operator is implicitly deleted"* |
+| the same type, `Leaf a{3}; a = Leaf{4};` | refused, for the same reason |
+| `struct Leaf { int x; };` then `*p = Leaf{9};` through a `std::shared_ptr<const Leaf>` | refused |
+
+C++ has no immutable type; a struct of `const` fields is the nearest thing, and it cannot be assigned at all, a local
+included. kama is right to be looser for a local and is looser than it means to be behind a `Shared`. No Rust
+toolchain is on this box, so nothing of Rust's is claimed here.
+
+#### Decisions to rule
+
+1. **What a `Shared` of an immutable type points at is never replaced.** Recommended yes.
+2. **`const` written on an immutable argument of a `Shared` or a `Weak` is refused,** and the same `const` arriving by
+   substitution or by R3 is dropped. Recommended yes. It replaces finding 7 of KR-532's spike, which said this of
+   every handle and was wrong for all but these two.
+3. **How a handle says it:** derived from its `Sendable when [T: Immutable]` clause (recommended), or a word on the
+   marker. Ruled after the spike shows the derived form.
+4. **When.** With KR-532's step 2, where `when [T: nonconst]` lands. Before then it can only be the compiler refusing
+   `derefMut()` by the handle's name, which step 2 would delete, so it is worth doing first only if step 2 is far off.
+
+**The fix carries:** an xfail for each accepted row above that should be refused, the two-isolate program among them;
+and SPEC's *Immutable sharing* saying that a shared immutable value is not replaced, and why a `View`'s element is.
+**Size:** S inside step 2.
+
 <a id="s2-const-audit"></a>
 
 ### The `const` audit (2026-12-15)
@@ -1893,6 +2012,10 @@ Writes through each position, of those whose control compiles:
    stored (a local, an argument, a return, a field, an element) and not where it is the receiver of the next call.
 3. **A raw pointer copied out of a `const` place** (KR-543), which is also how a handle type a program writes itself
    loses its depth: the copy rule reads `Shared`, `Weak` and views, and an `UnsafePtr` field is not one.
+
+**A fourth, found the next day and outside the matrix** (KR-544): the copy rule lets a `Shared` of an immutable type
+out of a `const` place as writable, and the value behind it can be replaced whole. None of the ten types of value
+was a `Shared` of an immutable type.
 
 **One refusal that is too strict.** A `const Weak<T>` cannot be upgraded even to read (`tryUpgrade()` is not a
 `const fn`), and a `const Shared<T>` cannot `downgrade()`; since `0.9.1176` that holds of a `const` field too. Both are KR-532's: what they would hand back is a read-only
@@ -2296,6 +2419,7 @@ is what the shape was agreed for. Its other output is a size for each build step
 
 **3. Guards while it is built.**
 - The matrix becomes a guard before step 1, not after step 5, so a step that opens a hole fails the gate.
+  It gains a `Shared` of an immutable type among its types of value: KR-544 sat outside its ten.
 - Each step lands green by itself, and an old name leaves in the step that replaces it.
 - Steps 1 and 3 break every package that names `UnsafeConstPtr` (314 mentions) or `ConstView` (263). Each ships with
   the mechanical rewrite as a script, and the packages move in the same release.
@@ -2392,10 +2516,13 @@ d). The copy rule stands down where the value already has a `const` form's type 
    do it yet). `const Shared<Leaf> mine = this.leaf;` and a `const Shared<Leaf>` parameter given `this.leaf` are
    refused as a `const` argument dropped, since the declared type is still read as `Shared<Leaf>`. The declaration is
    where to apply it: a local's and a parameter's type, once.
-7. **Over an immutable `T`, `H<const T>` is `H<T>`.** `Shared<Point> p = this.pt;` in a `const fn`, with `Point` a
-   `type immutable`, is accepted today because nothing can be written through it, and the spike refuses it. `const`
-   on an immutable type says nothing, so the argument's `const` is dropped where the instance is named. **A point for
-   the maintainer:** recommended as stated.
+7. **Over an immutable `T`, `const` still says something. Restated 2026-12-16: as first written this finding was
+   wrong.** `Shared<Point> p = this.pt;` in a `const fn`, with `Point` a `type immutable`, is accepted today on the
+   ground that nothing can be written through it, and the spike refuses it. The spike is right about today's compiler:
+   `p.derefMut() = Point.make(…)` replaces the value (KR-544). `immutable` closes a value's fields and the argument's
+   `const` closes the place a handle points at, so `View<Leaf>` and `View<const Leaf>` differ as `View<Leaf>` and
+   `ConstView<Leaf>` do today. Only for `Shared` and `Weak`, and only once KR-544 is fixed, do the two forms allow the
+   same things. KR-544's decisions 2 and 3 rule on that, and its section has what was run.
 8. **A sink with no declared type needs the rule said to it.** `BindableFunctionPtr.bind(obj: t, method: Tally::bump)`
    with a `const Shared<Tally> t` was refused by the copy rule and is accepted by the spike: the copy rule stood down
    because `t` now has the read-only type, and `bind`'s `obj:` has no parameter type for that type to be checked
@@ -2407,8 +2534,9 @@ the prelude. Check time: `kama check --each` over the 1,432 accepted fixtures ta
 on the spike, 2.6% more, and its peak memory goes from 507 MB to 526 MB. That is with every handle instance's `const`
 form registered and checked beside it.
 
-**Not shown yet:** findings 1, 2 and 4 to 8 built; a contract with a `const` argument used as a bound; the sanitizer
-and wasm legs; the audit's matrix over the new positions; diagnostics that print `const X` (they print `const<X>`).
+**Not shown yet:** findings 1, 2, 4 to 6 and 8 built; KR-544's derived rule (an immutable argument of a handle that is
+`Sendable when [T: Immutable]` is `const`); a contract with a `const` argument used as a bound; the sanitizer and wasm
+legs; the audit's matrix over the new positions; diagnostics that print `const X` (they print `const<X>`).
 
 <a id="s2-reach-properties"></a>
 
