@@ -1,0 +1,16 @@
+// A base install runs before `this` exists, so a `return` inside its argument has nothing to hand back. Once the
+// install's temporaries were hoisted, a `match` with a `return this;` arm compiled, and handed back a value whose base,
+// fields and vtable were never built: the first virtual call crashed.
+type virtual(maxDepth: 1) resource Base {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public fn int32 value() { return this.k(); }
+    protected virtual fn int32 k() { return this.v; }
+}
+type final resource Derived extends Base {
+    public ctor make(Optional<int32> o) {
+        this.base = Base.make(v: match (o) { case Some(value: x): x; case None: { return this; } });
+    }
+    protected override fn int32 k() { return 40; }
+}
+fn uint8 main() { Derived d = Derived.make(o: Optional::None); return cast<uint8>(d.value()); }

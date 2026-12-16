@@ -1,0 +1,1 @@
+a field's default runs while a `Bag` is being made, so it cannot `return`

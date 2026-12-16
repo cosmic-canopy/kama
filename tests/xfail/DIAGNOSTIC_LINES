@@ -113,6 +113,7 @@ base_install_missing	base_install_missing.kama:11:0
 base_install_not_a_ctor	base_install_not_a_ctor.kama:12:46
 base_install_not_first	base_install_not_first.kama:10:0
 base_install_reads_this	base_install_reads_this.kama:11:46
+base_install_return	base_install_return.kama:12:82
 base_install_twice	base_install_twice.kama:10:0
 base_install_wrong_type	base_install_wrong_type.kama:11:46
 base_not_installed	base_not_installed.kama:12:0 base_not_installed.kama:21:0
@@ -726,6 +727,7 @@ field_default_private_ungranted	field_default_private_ungranted.kama:9:29
 field_default_reads_ctor_param	field_default_reads_ctor_param.kama:5:21
 field_default_reads_field	field_default_reads_field.kama:6:21
 field_default_reads_this	field_default_reads_this.kama:5:0
+field_default_return	field_default_return.kama:7:76
 field_gated_default	field_gated_default.kama:10:0 field_gated_default.kama:11:29
 field_method_same_name	field_method_same_name.kama:4:10
 field_no_default	field_no_default.kama:14:0

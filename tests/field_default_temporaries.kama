@@ -1,0 +1,54 @@
+// A field initializer is a statement of the fill: what it builds for itself is dropped once it has run, before the next
+// field's initializer, in a written constructor and in `@generate(default)` alike. Through 0.9.1197 a constructor held
+// such a temporary to its end (events 132), and `T.default()` never dropped it (13). So is a derived constructor's base
+// install, whose temporaries were never dropped (13), and whose `const ref` argument built in place was C that did not
+// compile.
+static int32 events = 0;   // each event appends a digit: 1 made, 2 dropped, 3 the next field's initializer
+fn void note(int32 d) { events = events * 10 + d; }
+type resource Loud {
+    int32 t;
+    public ctor make(int32 t) { this.t = t; note(d: 1); }
+    public const fn int32 tagged() { return this.t; }
+    ~Loud() { note(d: 2); }
+}
+fn int32 second() { note(d: 3); return 2; }
+type value Written {
+    int32 a = Loud.make(t: 1).tagged();
+    int32 b = second();
+    public ctor make() { }
+    public const fn int32 sum() { return this.a + this.b; }
+}
+@generate(default)
+type value Bag {
+    public int32 a = Loud.make(t: 1).tagged();
+    public int32 b = second();
+}
+type virtual(maxDepth: 1) resource Base {
+    int32 v;
+    public ctor make(int32 a, int32 b) { this.v = a + b; }
+    public ctor held(const ref Loud h) { this.v = h.tagged(); }
+    protected virtual fn int32 k() { return this.v; }
+}
+type final resource Derived extends Base {
+    int32 c = second();
+    public ctor make() { this.base = Base.make(a: Loud.make(t: 1).tagged(), b: 0); }
+    public ctor reordered() { this.base = Base.make(b: Loud.make(t: 2).tagged(), a: Loud.make(t: 1).tagged()); }
+    public ctor lent() { this.base = Base.held(h: Loud.make(t: 1)); }
+}
+fn uint8 main() {
+    Written w = Written.make();
+    if (events != 123 || w.sum() != 3) { return 1; }
+    events = 0;
+    Bag g = Bag.default();
+    if (events != 123 || g.a + g.b != 3) { return 2; }
+    events = 0;
+    { Derived d = Derived.make(); }
+    if (events != 123) { return 3; }
+    events = 0;
+    { Derived d = Derived.reordered(); }
+    if (events != 11223) { return 4; }
+    events = 0;
+    { Derived d = Derived.lent(); }
+    if (events != 123) { return 5; }
+    return 42;
+}

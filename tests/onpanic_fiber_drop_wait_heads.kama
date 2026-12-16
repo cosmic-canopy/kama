@@ -1,0 +1,423 @@
+// KR-502 step 2 item 3, F5: a compound statement's head ends like a statement. What runs before a body (an `if`'s or a
+// loop's condition, a `for`'s update, a `foreach`'s operand and step, a `match`'s subject) and drops something whose
+// destructor waits past the isolate's landing ends the fiber there, before the body it guards; so do a `borrow`'s host
+// and each field a constructor's fill builds. Without it the body ran after the landing, and a loop's body pass after
+// pass. Form 11 pins where a fiber with no caller in safe code ends, and form 12 that a region is no landing. Forms 13
+// to 17 were found by a fifth review: a host reached through a lock, a `ref` loop's `hasNext()`, and the fields of a
+// generated constructor and of a derived reader; forms 18 and 19 by a seventh: the check that sees `this` whole. Forms
+// 20 and 21 by the frame-checked corpus: a loop with no condition, or the literal `true`, left only by `return`.
+//
+// Each form runs in its own isolate, beside a fiber that panics at 20 ms. A `Slow` dropped at about t = 0 naps 200 ms
+// and then reports 100 + its tag (its destructor finishes, F3); anything else a form reports is its own code running
+// after the landing, which must not happen. A `Token` reports 1000 when it is dropped: what the landing must still drop.
+import { std::memory::replace, std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel,
+         std::concurrent::Sender, std::concurrent::Receiver, std::concurrent::Locked, std::collections::DynamicArray,
+         std::collections::View, std::collections::ConstView,
+         std::time::sleep, std::time::Duration, std::serialization::text::json::deserializeJsonBuffer };
+
+fn void nap(int64 ms) { sleep(d: Duration.fromMillis(ms: ms)); }
+fn void crasher(int32 z) { nap(ms: 20i64); int32 x = 10 / z; nap(ms: 5000i64); }
+
+type resource Slow {
+    Optional<Sender<int32>> tx;
+    int32 tag;
+    public ctor make(Optional<Sender<int32>> tx, int32 tag) { this.tx = give tx; this.tag = tag; }
+    public const fn int32 tagged() { return this.tag; }
+    ~Slow() {
+        nap(ms: 200i64);
+        match (replace(place: this.tx, with: Optional::None)) {
+            case Some(value: t): { _ = t.trySend(item: 100 + this.tag); }
+            case None: { }
+        };
+    }
+}
+type resource Token {
+    Sender<int32> tx;
+    public ctor make(Sender<int32> tx) { this.tx = give tx; }
+    ~Token() { _ = this.tx.trySend(item: 1000); }
+}
+// Drops a Slow as it returns: the first call with the sender `k` holds, later calls with nothing.
+fn bool dropsThenTrue(ref Optional<Sender<int32>> k, int32 tag) {
+    Slow s = Slow.make(tx: replace(place: k, with: Optional::None), tag: tag);
+    return true;
+}
+
+// 1. A `while` condition's temporary.
+fn void whileCondition(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    int32 n = 0;
+    while (Slow.make(tx: replace(place: k, with: Optional::None), tag: 1).tagged() > 0 && n < 3) {
+        n = n + 1;
+        _ = tx.trySend(item: 1);
+    }
+}
+// 2. A `for` condition's callee.
+fn void forCondition(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    for (int32 i = 0; dropsThenTrue(k: k, tag: 2) && i < 3; i = i + 1) { _ = tx.trySend(item: 2); }
+}
+// 3. A `for` update's callee: the first pass is before the landing, the next must not start.
+fn void forUpdate(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    for (int32 i = 0; i < 3; i = i + (dropsThenTrue(k: k, tag: 3) ? 1 : 2)) {
+        if (i > 0) { _ = tx.trySend(item: 3); }
+    }
+}
+// 4. An `if` condition's callee.
+fn void ifCondition(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    if (dropsThenTrue(k: k, tag: 4)) { _ = tx.trySend(item: 4); } else { _ = tx.trySend(item: 40); }
+}
+// 5. A `match` subject made by a call that drops as it returns: the subject is the landing's to drop (1000).
+fn Optional<Token> freshToken(Sender<int32> keep, Sender<int32> back) {
+    Slow s = Slow.make(tx: Optional::Some(value: give keep), tag: 5);
+    return Optional::Some(value: Token.make(tx: give back));
+}
+fn void matchSubject(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    match (freshToken(keep: give keep, back: give back)) {
+        case Some(value: t): { _ = tx.trySend(item: 5); }
+        case None: { _ = tx.trySend(item: 50); }
+    };
+}
+// 6. A `foreach` step: the iterator's `next()` drops as it returns.
+type resource Steps implements Iterator<int32> {
+    int32 i;
+    Optional<Sender<int32>> k;
+    public ctor make(Sender<int32> k) { this.i = 0; this.k = Optional::Some(value: give k); }
+    public fn Optional<int32> next() {
+        Slow s = Slow.make(tx: replace(place: this.k, with: Optional::None), tag: 6);
+        this.i = this.i + 1;
+        if (this.i > 3) { return Optional::None; }
+        return Optional::Some(value: this.i);
+    }
+}
+fn void foreachStep(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Steps steps = Steps.make(k: give keep);
+    foreach (int32 v in steps) { _ = tx.trySend(item: 6); }
+}
+// 7. A `foreach` pass's end, where the element it owns is dropped: the next pass must not start.
+type resource Slows implements Iterator<Slow> {
+    int32 i;
+    Optional<Sender<int32>> k;
+    public ctor make(Sender<int32> k) { this.i = 0; this.k = Optional::Some(value: give k); }
+    public fn Optional<Slow> next() {
+        this.i = this.i + 1;
+        if (this.i > 3) { return Optional::None; }
+        return Optional::Some(value: Slow.make(tx: replace(place: this.k, with: Optional::None), tag: 7));
+    }
+}
+fn void foreachPass(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Slows slows = Slows.make(k: give keep);
+    int32 n = 0;
+    foreach (Slow s in slows) {
+        n = n + 1;
+        if (n > 1) { _ = tx.trySend(item: 7); }
+    }
+}
+// 8. A `foreach` operand made by a call that drops as it returns: no pass runs, and the collection is dropped (1000).
+fn DynamicArray<Token> freshTokens(Sender<int32> keep, Sender<int32> back) {
+    Slow s = Slow.make(tx: Optional::Some(value: give keep), tag: 8);
+    DynamicArray<Token> xs = DynamicArray.empty();
+    xs.add(item: Token.make(tx: give back));
+    return xs;
+}
+fn void foreachOperand(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    foreach (const ref Token t in freshTokens(keep: give keep, back: give back)) { _ = tx.trySend(item: 8); }
+}
+// 9. A field initializer in a constructor's fill: the constructor's body and its caller's next statement never run. A
+//    field's default reads no argument, so its Slow reports nothing; the form reports 109 itself before it starts.
+fn int32 slowly() { Slow s = Slow.make(tx: Optional::None, tag: 0); return 7; }
+type resource Prefilled {
+    int32 x = slowly();
+    Sender<int32> tx;
+    public ctor make(Sender<int32> tx) { this.tx = give tx; _ = this.tx.trySend(item: 9); }
+    public fn void send(int32 v) { _ = this.tx.trySend(item: v); }
+}
+fn void fieldInitializer(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    _ = tx.trySend(item: 109);
+    Prefilled p = Prefilled.make(tx: give tx);
+    p.send(v: 90);
+}
+// 10. A `borrow` host's index made by a call that drops as it returns: the body never runs.
+fn int64 dropsThenZero(ref Optional<Sender<int32>> k, int32 tag) {
+    Slow s = Slow.make(tx: replace(place: k, with: Optional::None), tag: tag);
+    return 0i64;
+}
+fn void borrowHost(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    borrow xs[dropsThenZero(k: k, tag: 10)] as e { e = 2; _ = tx.trySend(item: 10); }
+}
+// 11. An `unsafe` fiber entry has no caller in safe code to end a statement in: it runs on past the drop (11) to its
+//     next wait, where it ends (12 never).
+unsafe fn void unsafeEntry(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    { Slow s = Slow.make(tx: Optional::Some(value: give keep), tag: 11); }
+    _ = tx.trySend(item: 11);
+    nap(ms: 1i64);
+    _ = tx.trySend(item: 12);
+}
+// 13. A `borrow` host reached through a lock whose index drops as it returns: the lock is not taken, nor the body run.
+fn void borrowLock(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    DynamicArray<Locked<int32>> ls = DynamicArray.empty();
+    ls.add(item: Locked.make(value: 1));
+    borrow ls[dropsThenZero(k: k, tag: 13)].lock().value() as m {
+        m = m + 1;
+        _ = tx.trySend(item: 13);
+    }
+}
+// 14, 15. A `foreach (ref …)` and a `foreach (const ref …)` whose iterator's `hasNext()` drops as it returns: no pass
+//         runs. The `Slow` reports nothing, so each form reports itself before it starts.
+type view RefSteps implements IteratorMut<int32> {
+    View<int32> w;
+    int64 i;
+    public ctor over(View<int32> w) { this.w = w; this.i = 0i64; }
+    public fn bool hasNext() { Slow s = Slow.make(tx: Optional::None, tag: 0); return cast<isize>(this.i) < this.w.length(); }
+    public fn ref int32 next() { int64 p = this.i; this.i = this.i + 1; return this.w[p]; }
+}
+type view ConstSteps implements IteratorConst<int32> {
+    ConstView<int32> w;
+    int64 i;
+    public ctor over(ConstView<int32> w) { this.w = w; this.i = 0i64; }
+    public fn bool hasNext() { Slow s = Slow.make(tx: Optional::None, tag: 0); return cast<isize>(this.i) < this.w.length(); }
+    public fn const ref int32 next() { int64 p = this.i; this.i = this.i + 1; return this.w[p]; }
+}
+fn void foreachRefHasNext(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    _ = tx.trySend(item: 114);
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    borrow xs.viewMut() as w {
+        foreach (ref int32 v in RefSteps.over(w: w)) { _ = tx.trySend(item: 14); }
+    }
+}
+fn void foreachConstRefHasNext(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    _ = tx.trySend(item: 115);
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 1);
+    borrow xs.view() as w {
+        foreach (const ref int32 v in ConstSteps.over(w: w)) { _ = tx.trySend(item: 15); }
+    }
+}
+// 16, 17. A generated constructor's fields: `@generate(default)`'s, and a derived reader's declared values. The first
+//         field's default drops as it returns, so the second's never runs. What ran, a `Tally` the landing drops says:
+//         its start, plus one for each later default that ran (the isolate's own static, which only it reads).
+static int32 laterRan = 0;
+static int32 wholeRan = 0;   // forms 18 and 19: one per derived or plain destructor that ran, ten per base's
+fn int32 counted() { laterRan = laterRan + 1; return 9; }
+type resource Tally {
+    Sender<int32> tx;
+    int32 start;
+    public ctor make(Sender<int32> tx, int32 start) { this.tx = give tx; this.start = start; }
+    ~Tally() { _ = this.tx.trySend(item: this.start + laterRan + wholeRan); }
+}
+type value SlowDefault {
+    public int32 v;
+    public default ctor blank() { Slow s = Slow.make(tx: Optional::None, tag: 0); this.v = 1; }
+}
+type value CountedDefault {
+    public int32 v;
+    public default ctor blank() { this.v = counted(); }
+}
+@generate(default)
+type value Bag {
+    public SlowDefault a;
+    public CountedDefault b;
+}
+fn void generatedDefault(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Tally t = Tally.make(tx: give tx, start: 116);
+    Bag b = Bag.default();
+    _ = keep.trySend(item: 16);
+}
+@generate(Deserializable)
+type resource Record {
+    @field int32 a;
+    @field(default) int32 b = slowly();
+    @field(default) int32 c = counted();
+}
+fn void readerDefault(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Tally t = Tally.make(tx: give tx, start: 117);
+    match (deserializeJsonBuffer::<Record>(src: "{\"a\": 1}", strict: true)) {
+        case Ok(value: r): { _ = keep.trySend(item: 17); }
+        case Err(error: e): { _ = keep.trySend(item: 18); }
+    };
+}
+// 18, 19. The check after a constructor's last field, and after a derived one's base install when it has no field of
+//         its own, sees `this` whole: the landing drops it through its destructor, the derived one's before its base's.
+//         Before, it dropped the fields one by one and no destructor ran (a field's resource a destructor gives back
+//         stayed taken), and only the base's ran for a derived one.
+type resource Whole {
+    int32 a = 1;
+    int32 b = slowly();
+    public ctor make() { }
+    ~Whole() { wholeRan = wholeRan + 1; }
+}
+fn void constructorWhole(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Tally t = Tally.make(tx: give tx, start: 118);
+    Whole w = Whole.make();
+    _ = keep.trySend(item: 18);
+}
+type virtual(maxDepth: 1) resource WholeBase {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    ~WholeBase() { wholeRan = wholeRan + 10; }
+    protected virtual fn int32 k() { return this.v; }
+}
+type final resource WholeDerived extends WholeBase {
+    public ctor make() { this.base = WholeBase.make(v: slowly()); }
+    ~WholeDerived() { wholeRan = wholeRan + 1; }
+    protected override fn int32 k() { return 2; }
+}
+fn void derivedWhole(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Tally t = Tally.make(tx: give tx, start: 119);
+    WholeDerived w = WholeDerived.make();
+    _ = keep.trySend(item: 19);
+}
+// 20, 21. A loop whose condition is absent or the literal `true`, in a function only its `return`s leave. Its C condition
+//         stays a constant, or C sees a function that may end without a value and refuses it; a `for`'s header check
+//         opens the body instead. Form 20's update drops the Slow, and the pass after it must not start.
+fn int32 foreverUpdate(ref Sender<int32> tx, ref Optional<Sender<int32>> k) {
+    for (int32 i = 0; ; i = i + (dropsThenTrue(k: k, tag: 20) ? 1 : 2)) {
+        if (i > 0) { _ = tx.trySend(item: 20); }
+        if (i > 3) { return i; }
+    }
+}
+fn void forEverUpdate(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    int32 n = foreverUpdate(tx: tx, k: k);
+    _ = tx.trySend(item: n);
+}
+fn int32 trueUntilReturn(ref Sender<int32> tx, ref Optional<Sender<int32>> k) {
+    int32 n = 0;
+    while (true) {
+        n = n + 1;
+        if (n > 1) { _ = tx.trySend(item: 21); return n; }
+        _ = dropsThenTrue(k: k, tag: 21);
+    }
+}
+fn void whileTrueReturn(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    int32 n = trueUntilReturn(tx: tx, k: k);
+    _ = tx.trySend(item: n);
+}
+// 12. A plain region a destructor calls during the landing is no landing: it returns its own value (5), as the fiber
+//     that panicked reports from its own drop (105).
+fnptr int32 IntFn(int32 x);
+fn int32 ident(int32 x) { return x; }
+@onPanic(recover: 77)
+fn int32 region(IntFn f, int32 offs) { int32 r = f(x: 5); return r + offs; }
+type resource Reporter {
+    Optional<Sender<int32>> tx;
+    int32 offs;
+    public ctor make(Sender<int32> tx, int32 offs) { this.tx = Optional::Some(value: give tx); this.offs = offs; }
+    ~Reporter() {
+        int32 v = region(f: ident, offs: this.offs);
+        match (replace(place: this.tx, with: Optional::None)) {
+            case Some(value: t): { _ = t.trySend(item: v); }
+            case None: { }
+        };
+    }
+}
+fn void parkedReporter(Sender<int32> tx) {
+    Reporter r = Reporter.make(tx: give tx, offs: 0);
+    nap(ms: 5000i64);
+}
+fn void crashingReporter(Sender<int32> tx, int32 z) {
+    Reporter r = Reporter.make(tx: give tx, offs: 100);
+    nap(ms: 20i64);
+    int32 x = 10 / z;
+}
+@onPanic
+fn void reporters(Sender<int32> a, Sender<int32> b, int32 z) {
+    scope {
+        spawn fiber parkedReporter(tx: give a);
+        spawn fiber crashingReporter(tx: give b, z: z);
+    }
+}
+
+@onPanic
+fn void run(int32 form, Sender<int32> tx, Sender<int32> keep, Sender<int32> back, int32 z) {
+    scope {
+        if (form == 1) { spawn fiber whileCondition(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 2) { spawn fiber forCondition(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 3) { spawn fiber forUpdate(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 4) { spawn fiber ifCondition(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 5) { spawn fiber matchSubject(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 6) { spawn fiber foreachStep(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 7) { spawn fiber foreachPass(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 8) { spawn fiber foreachOperand(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 9) { spawn fiber fieldInitializer(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 10) { spawn fiber borrowHost(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 11) { spawn fiber unsafeEntry(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 13) { spawn fiber borrowLock(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 14) { spawn fiber foreachRefHasNext(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 15) { spawn fiber foreachConstRefHasNext(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 16) { spawn fiber generatedDefault(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 17) { spawn fiber readerDefault(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 18) { spawn fiber constructorWhole(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 19) { spawn fiber derivedWhole(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 20) { spawn fiber forEverUpdate(tx: give tx, keep: give keep, back: give back); }
+        else { spawn fiber whileTrueReturn(tx: give tx, keep: give keep, back: give back); }
+        spawn fiber crasher(z: z);
+    }
+}
+// Everything a form reported, in order, as one number: each value is below 2000, so base 2000 keeps them apart.
+fn int64 reported(Receiver<int32> rx) {
+    int64 all = 0i64;
+    bool more = true;
+    while (more) {
+        match (rx.recv()) {
+            case Some(value: v): { all = all * 2000i64 + cast<int64>(v); }
+            case None: { more = false; }
+        };
+    }
+    return all;
+}
+fn bool ended(Result<Unit, Panicked> r) {
+    match (r) {
+        case Ok(value: _): { return false; }
+        case Err(error: p): { return p.message() == "division by zero"; }
+    };
+}
+
+// One form, in its own isolate: 0 when it reported exactly `want`, else 10 + the form.
+fn uint8 check(int32 form, int64 want) {
+    Channel<int32> c = Channel.bounded(capacity: 8);
+    Receiver<int32> rx = c.receiver();
+    Isolate h = spawn run(form: form, tx: c.sender(), keep: c.sender(), back: c.sender(), z: 0);
+    if (!ended(r: give h.joinResult())) { return 1; }
+    if (reported(rx: rx) != want) { return cast<uint8>(10 + form); }
+    return 0;
+}
+
+fn uint8 main() {
+    // Each form's Slow reports 100 + the form; 5 and 8 then drop the Token they made (1000), and 11 sends 11 itself.
+    uint8 f = check(form: 1, want: 101i64);
+    if (f == 0) { f = check(form: 2, want: 102i64); }
+    if (f == 0) { f = check(form: 3, want: 103i64); }
+    if (f == 0) { f = check(form: 4, want: 104i64); }
+    if (f == 0) { f = check(form: 5, want: 105i64 * 2000i64 + 1000i64); }
+    if (f == 0) { f = check(form: 6, want: 106i64); }
+    if (f == 0) { f = check(form: 7, want: 107i64); }
+    if (f == 0) { f = check(form: 8, want: 108i64 * 2000i64 + 1000i64); }
+    if (f == 0) { f = check(form: 9, want: 109i64); }
+    if (f == 0) { f = check(form: 10, want: 110i64); }
+    if (f == 0) { f = check(form: 11, want: 111i64 * 2000i64 + 11i64); }
+    if (f == 0) { f = check(form: 13, want: 113i64); }
+    if (f == 0) { f = check(form: 14, want: 114i64); }
+    if (f == 0) { f = check(form: 15, want: 115i64); }
+    if (f == 0) { f = check(form: 16, want: 116i64); }
+    if (f == 0) { f = check(form: 17, want: 117i64); }
+    if (f == 0) { f = check(form: 18, want: 119i64); }
+    if (f == 0) { f = check(form: 19, want: 130i64); }
+    if (f == 0) { f = check(form: 20, want: 120i64); }
+    if (f == 0) { f = check(form: 21, want: 121i64); }
+    if (f != 0) { return f; }
+    Channel<int32> r = Channel.bounded(capacity: 8);
+    Receiver<int32> rr = r.receiver();
+    Isolate h = spawn reporters(a: r.sender(), b: r.sender(), z: 0);
+    if (!ended(r: give h.joinResult())) { return 2; }
+    int64 got = reported(rx: rr);
+    if (got != 105i64 * 2000i64 + 5i64 && got != 5i64 * 2000i64 + 105i64) { return 22; }
+    return 42;
+}

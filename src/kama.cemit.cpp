@@ -7967,13 +7967,8 @@ void CEmitter::beginFrame(FrameState& fs, const std::string& bodyC)
 // walks the root's own frame too.
 void CEmitter::closeFrame(FrameState& fs, int depth)
 {
-    // Nothing owed outlives its body: a set or a clear still queued here would land in the next one.
-    if (checkFramesMode() && (!fs.pending.empty() || !_moveClears.empty()))
-        fprintf(stderr, "kama: frame check: `%s` ends with %zu set(s) and %zu clear(s) never placed\n", fs.body.c_str(),
-                fs.pending.size(), _moveClears.size());
-    _moveClears.clear();
     _out = fs.outer;
-    _frame = fs.prev;
+    settleFrame(fs);
     const bool any = !fs.classes.empty();
     if (any) {
         indent(depth); *_out << "void* kama__fe[" << fs.classes.size() << "] = {0}; kama_frame kama__fr = { kama_frame_top, kama__fe, kama__fd_"
@@ -8001,25 +7996,66 @@ void CEmitter::closeFrame(FrameState& fs, int depth)
     *_out << out;
 }
 
-// After the body: the frame's drop, each live entry through its own type's destructor, newest first. A typed call, never
-// a cast function pointer: wasm's call_indirect checks the signature.
+// Nothing owed outlives its body: a set or a clear still queued here would land in the next one. Its land bytes are
+// declared now that their count is known.
+void CEmitter::settleFrame(FrameState& fs)
+{
+    if (checkFramesMode() && (!fs.pending.empty() || !_moveClears.empty()))
+        fprintf(stderr, "kama: frame check: `%s` ends with %zu set(s) and %zu clear(s) never placed\n", fs.body.c_str(),
+                fs.pending.size(), _moveClears.size());
+    _moveClears.clear();
+    _frame = fs.prev;
+    declareLandBytes(fs.body, fs.sp);
+}
+
+// A synthesized body (a reader) holds its owners in entries of a frame its wrapper links (emitSynthFrame), set by hand.
+// What its declared values' fill builds, and what their initializers hold in flight while what they call may panic, are
+// owners too: lent this frame, the emitter gives them the entries past those, as it would in a frame of the body's own.
+// The body ends it with settleFrame, and its wrapper drops them with lentFrameDrops.
+void CEmitter::lendFrame(FrameState& fs, const std::string& bodyC, int held)
+{
+    fs.body = bodyC;
+    for (int i = 0; i < held; ++i) {
+        fs.classes.push_back(std::string());
+        fs.ranges.push_back(false);
+        fs.frees.push_back(std::string());
+        fs.depth.push_back(0);
+        fs.named.push_back(0);
+    }
+    fs.prev = _frame;
+    _frame = &fs;
+}
+
+std::string CEmitter::lentFrameDrops(const FrameState& fs, size_t from)
+{
+    std::string d;
+    for (size_t i = fs.classes.size(); i-- > from; ) d += frameEntryDrop(fs, i);
+    return d;
+}
+
+// One entry of a frame's drop, through its own type's destructor. A typed call, never a cast function pointer: wasm's
+// call_indirect checks the signature.
+std::string CEmitter::frameEntryDrop(const FrameState& fs, size_t i)
+{
+    const std::string c = fs.classes[i], ix = std::to_string(i);
+    if (!fs.frees[i].empty()) {
+        std::string f = fs.frees[i];
+        for (size_t at; (at = f.find("%P")) != std::string::npos; ) f.replace(at, 2, "b->p");
+        for (size_t at; (at = f.find("%A")) != std::string::npos; ) f.replace(at, 2, "b->a");
+        return "    if (kama_e[" + ix + "]) { kama_frame_block* b = (kama_frame_block*)kama_e[" + ix + "]; if (b->p) " + f + "; }\n";
+    }
+    if (fs.ranges[i])   // newest first within the run too
+        return "    if (kama_e[" + ix + "]) { kama_frame_range* r = (kama_frame_range*)kama_e[" + ix + "]; for (ptrdiff_t k = r->n; k-- > 0; ) "
+               + kamaMember(c, "dtor") + "(&((" + c + "*)r->p)[k]); }\n";
+    return "    if (kama_e[" + ix + "]) " + kamaMember(c, "dtor") + "((" + c + "*)kama_e[" + ix + "]);\n";
+}
+
+// After the body: the frame's drop, each live entry through its own type's destructor, newest first.
 void CEmitter::emitFrameDrop(const FrameState& fs)
 {
     if (fs.classes.empty()) return;
     *_out << "static void kama__fd_" << fs.body << "(void** kama_e)\n{\n";
-    auto drop = [&](size_t i) {
-        const std::string c = fs.classes[i], ix = std::to_string(i);
-        if (!fs.frees[i].empty()) {
-            std::string f = fs.frees[i];
-            for (size_t at; (at = f.find("%P")) != std::string::npos; ) f.replace(at, 2, "b->p");
-            for (size_t at; (at = f.find("%A")) != std::string::npos; ) f.replace(at, 2, "b->a");
-            *_out << "    if (kama_e[" << ix << "]) { kama_frame_block* b = (kama_frame_block*)kama_e[" << ix << "]; if (b->p) " << f << "; }\n";
-        } else if (fs.ranges[i])   // newest first within the run too
-            *_out << "    if (kama_e[" << ix << "]) { kama_frame_range* r = (kama_frame_range*)kama_e[" << ix << "]; "
-                  << "for (ptrdiff_t k = r->n; k-- > 0; ) " << kamaMember(c, "dtor") << "(&((" << c << "*)r->p)[k]); }\n";
-        else
-            *_out << "    if (kama_e[" << ix << "]) " << kamaMember(c, "dtor") << "((" << c << "*)kama_e[" << ix << "]);\n";
-    };
+    auto drop = [&](size_t i) { *_out << frameEntryDrop(fs, i); };
     // In the order the braces would drop them (KR-502 step 2 item 3): a block's own, innermost first, and in a block what
     // the statement under way holds, then what its `scope` waits for (its fibers, then its isolate children), then its
     // named locals, newest first, and last what the body held from its start (its parameters and receiver, its `out`s, a
@@ -8046,6 +8082,144 @@ void CEmitter::emitFrameGuards(const std::set<std::string>& reach, const std::se
     for (const std::string& b : _frameBodies)
         if (reach.count(b) && !disarmed.count(b) && !_unreached.count(b))
             *_out << "static KAMA_UNUSED unsigned char kama__fg_" << b << " = 1;\n";
+}
+
+// KR-502 step 2 item 3, F5 (see LandSpan): a span opens where a statement, or a loop body, begins, in a safe body with a
+// frame of a program that runs fibers under a boundary. A body C can call runs with recovery off and checks nothing.
+int CEmitter::openLandSpan()
+{
+    if (!_usesOnPanic || !_runsFibers || !_frame || _inUnsafe || _probingTemplate) return -1;
+    const int id = (int)_landSpans.size();
+    _landSpans.push_back(LandSpan{ _frame->body, _frame->sp++ });
+    _landOpen.push_back(id);
+    *_out << "/*kama:sp+" << id << "*/\n";
+    return id;
+}
+
+// ...and closes once its temporaries have dropped and its frame entries are set, where the check follows unless its end
+// is unreachable.
+void CEmitter::closeLandSpan(int id, int depth, bool check)
+{
+    if (id < 0) return;
+    if (!_landOpen.empty() && _landOpen.back() == id) _landOpen.pop_back();
+    indent(depth); *_out << "/*kama:sp-" << id << "*/\n";
+    if (check) emitLandCheck(id, depth);
+}
+
+// A body's land checks' bytes (F5), declared ahead of it as a file-scope helper is, and defined at the unit's end.
+void CEmitter::declareLandBytes(const std::string& body, int sp)
+{
+    if (sp <= 0) return;
+    _landSize[body] = sp;
+    addFileScopeHelper("landsp:" + body, "static KAMA_UNUSED unsigned char kama__sp_" + body + "[" + std::to_string(sp) + "];\n", "");
+}
+
+void CEmitter::emitLandCheck(int id, int depth)
+{
+    indent(depth);
+    *_out << "if (kama__sp_" << _landSpans[id].body << "[" << _landSpans[id].k << "]) kama_land_check();\n";
+}
+
+// A head written inside a C `if (…)`, `while (…)`, `for (…)` or `switch (…)`: its value, kept, then the check, so the check
+// runs once the head has, and before the body. The value keeps its own type (a `bool`, an enum's integer).
+std::string CEmitter::landHeadCheck(int id, const std::string& cond)
+{
+    if (id < 0) return cond;
+    const std::string t = "kama_hd" + std::to_string(_tempCounter++);
+    return "({ __auto_type " + t + " = (" + cond + "); if (kama__sp_" + _landSpans[id].body + "["
+           + std::to_string(_landSpans[id].k) + "]) kama_land_check(); " + t + "; })";
+}
+
+std::string CEmitter::landHeadEnd(int id)
+{
+    if (id < 0) return std::string();
+    if (!_landOpen.empty() && _landOpen.back() == id) _landOpen.pop_back();
+    return " /*kama:sp-" + std::to_string(id) + "*/";
+}
+
+void CEmitter::closeMatchHead(int depth)
+{
+    if (_matchHead < 0) return;
+    closeLandSpan(_matchHead, depth, true);
+    _matchHead = -1;
+}
+
+// A thread's entry and a fiber's: a spawn runs its child elsewhere, so a walk over what a body runs stops at either.
+static bool threadEntryBody(const std::string& f)
+{
+    auto starts = [&](const char* p) { return f.rfind(p, 0) == 0; };
+    return starts("__kama_iso_") || starts("__kama_isoh_") || starts("kama_kama_pf_tramp") || starts("kama_kama_pf_chunk")
+        || starts("__kama_job_");
+}
+static bool fiberEntryBody(const std::string& f)
+{
+    return f.compare(0, 11, "__kama_fib_") == 0 || f.compare(0, 12, "__kama_fibv_") == 0;
+}
+
+// The land checks the graph sets: a span whose text may run a destructor that waits (one reaching the fiber switch, run
+// by what the span calls, through a `fnptr` signature or a slot included), or that calls what the compiler cannot see.
+// Only in a body some region reaches and recovery is on in, and that the build keeps.
+std::map<std::string, std::set<int>> CEmitter::landChecksOn(const std::set<std::string>& reach, const std::set<std::string>& disarmed)
+{
+    std::map<std::string, std::set<int>> on;
+    if (_landSpans.empty()) return on;
+    std::set<std::string> bodies;
+    for (auto& kv : _callEdges) bodies.insert(kv.first);
+    for (auto& kv : _parksSlotEdges) bodies.insert(kv.first);
+    for (auto& kv : _sigCalls) bodies.insert(kv.first);
+    std::map<std::string, std::vector<std::string>> callers;
+    // What a body's frame drop calls (folded into the body, buildCallGraph) runs only in a landing, with recovery off, so
+    // no check follows it: a constructor whose type's destructor waits does not wait.
+    for (const std::string& f : bodies) {
+        auto folded = _frameDropEdges.find(f);
+        forEachRegionCallee(f, [&](const std::string& c) {
+            if (threadEntryBody(c) || fiberEntryBody(c) || (folded != _frameDropEdges.end() && folded->second.count(c))) return;
+            callers[c].push_back(f);
+        });
+    }
+    auto back = [&](std::set<std::string> from) {
+        std::vector<std::string> q(from.begin(), from.end());
+        for (size_t i = 0; i < q.size(); ++i) {
+            auto it = callers.find(q[i]);
+            if (it != callers.end()) for (const std::string& c : it->second) if (from.insert(c).second) q.push_back(c);
+        }
+        return from;
+    };
+    const std::set<std::string> waits = back({ "kama_fiber_switch" });
+    std::set<std::string> dtors;
+    for (const std::string& d : _disarmDtors) if (waits.count(d)) dtors.insert(d);
+    const std::set<std::string> runs = back(dtors);
+    for (size_t id = 0; id < _landSpans.size(); ++id) {
+        const LandSpan& sp = _landSpans[id];
+        if (!reach.count(sp.body) || disarmed.count(sp.body) || _unreached.count(sp.body)) continue;
+        bool hit = _landBlind.count((int)id) > 0;
+        auto e = _landEdges.find((int)id);
+        if (!hit && e != _landEdges.end())   // a spawn's entry runs elsewhere
+            for (const std::string& c : e->second)
+                if (runs.count(c) && !threadEntryBody(c) && !fiberEntryBody(c)) { hit = true; break; }
+        auto sg = _landSigs.find((int)id);
+        if (!hit && sg != _landSigs.end())
+            for (const std::string& sig : sg->second) {
+                auto tg = _sigTargets.find(sig);
+                if (tg != _sigTargets.end()) for (const std::string& f : tg->second) if (runs.count(f)) { hit = true; break; }
+                if (hit) break;
+            }
+        if (hit) on[sp.body].insert(sp.k);
+    }
+    return on;
+}
+
+// Written at the end of every unit, as the disarm guards are: each body's set bytes, its others 0.
+void CEmitter::emitLandGuards(const std::map<std::string, std::set<int>>& on)
+{
+    for (auto& kv : on) {
+        auto n = _landSize.find(kv.first);
+        if (n == _landSize.end()) continue;
+        *_out << "static KAMA_UNUSED unsigned char kama__sp_" << kv.first << "[" << n->second << "] = {";
+        const char* sep = " ";
+        for (int k : kv.second) { *_out << sep << "[" << k << "] = 1"; sep = ", "; }
+        *_out << " };\n";
+    }
 }
 
 // A new owner of the body being written takes the next entry; one with no destructor needs none.
@@ -8640,6 +8814,7 @@ void CEmitter::emitLoopJump(int srcLine, bool isBreak, int depth)
         _scopes[li].breakStates.push_back(st);
     }
     emitUnwindToLoop(depth);   // dtors must run before the jump
+    if (!isBreak && _scopes[li].landSpan >= 0) emitLandCheck(_scopes[li].landSpan, depth);   // the pass ends here (F5)
     if (!isBreak && _scopes[li].forTail) {
         std::string& label = _scopes[li].continueLabel;
         if (label.empty()) label = "kama_cont" + std::to_string(_loopExitCounter++);
@@ -8727,6 +8902,7 @@ void CEmitter::noteSigCall(const std::string& sigC)
     if (_probingTemplate || sigC.empty()) return;
     const std::string& owner = factOwner();
     if (!owner.empty()) _sigCalls[owner].insert(sigC);
+    for (int s : _landOpen) _landSigs[s].insert(sigC);
 }
 
 // A body's callees as a region reaches them: its direct calls, its calls through a proven `@noheap` slot (a contract
@@ -8752,6 +8928,7 @@ void CEmitter::noteParksBlind(int line, bool noParks)
     if (!owner.empty()) _parksBlind.emplace(owner, line);
     if (!owner.empty() && !noParks) _jobBlind.emplace(owner, line);
     for (auto& sc : _scopes) if (sc.lockRegion) _lockRegionBlind.emplace(sc.lockRegion, line);
+    for (int s : _landOpen) _landBlind.insert(s);
 }
 
 void CEmitter::recordDestructibleLocal(const std::string& cVar, const std::string& className, bool userName)
@@ -8808,6 +8985,7 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
         adoptOutParams();
         frame->own = frame->classes.size();
     }
+    if (loopBoundary) _scopes.back().landSpan = openLandSpan();   // F5: the pass's end, and each `continue`, check
     SharedStatement last;
     if (block && block->statements) {
         for (auto& stmt : *block->statements) { if (refuseUnreachable(last, stmt)) break; emitStatement(stmt, depth + 1); last = stmt; }
@@ -8817,6 +8995,7 @@ void CEmitter::emitBlockScoped(BlockNode* block, int depth, bool loopBoundary, b
     if (!(last && stmtIsJump(last)))
         emitScopeCleanup(_scopes.back(), depth + 1);
     _scopes.back().bodyDiverges = last && bodyDiverges(last);
+    if (loopBoundary) closeLandSpan(_scopes.back().landSpan, depth + 1, !_scopes.back().bodyDiverges);
     if (frame) closeFrame(*frame, depth + 1);
 
     indent(depth);
@@ -9103,6 +9282,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
     _scopes.push_back(Scope());
 
     *_out << "{\n";
+    const int head = openLandSpan();   // F5: the hosts are a span, checked before the body
     // The bindings of ONE `borrow` are checked against each other by the same prefix test the rest of the
     // model uses. `borrow a as x, a as y` would hand out two mutable views of one buffer — `View<T>` is a
     // mutate-through window, so this is precisely the aliasing the window exists to prevent, just spelled
@@ -9169,6 +9349,8 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                     indent(depth + 1); *_out << p.cls << "* " << t << " = (" << p.cls << "*)&(" << rc << ");\n";
                     recvs.push_back(t);
                 }
+                // F5: a lock held is a window no landing enters (D6), so what the receivers dropped ends here, before any is taken.
+                if (head >= 0) emitLandCheck(head, depth + 1);
                 // The region the first mint below opens — or the scope's own, should an access have opened it first.
                 const int gid = _scopes.back().lockRegion ? _scopes.back().lockRegion : _lockRegionCounter + 1;
                 indent(depth + 1); *_out << "/*kama:lgb:" << gid << ":" << pres.size() << "*/\n";
@@ -9299,8 +9481,14 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             const std::string recvC = emitPlace(mrecv);
             _hoistOK = mh;
             flushHoisted(depth + 1);
+            std::string recvAt = "&(" + recvC + ")";
+            if (head >= 0) {   // F5: the receiver is reached, and what it dropped ends, before the window opens (D6)
+                recvAt = "kama_lr" + std::to_string(_tempCounter++);
+                indent(depth + 1); *_out << mcls << "* " << recvAt << " = (" << mcls << "*)&(" << recvC << ");\n";
+                emitLandCheck(head, depth + 1);
+            }
             indent(depth + 1);
-            *_out << gct << " " << tmp << " = " << mmi->cName << "(&(" << recvC << "));\n";
+            *_out << gct << " " << tmp << " = " << mmi->cName << "(" << recvAt << ");\n";
             _scopes.back().locals.push_back({ tmp, gct, /*userName=*/false });
             recordDestructibleOwner(tmp, gct);
             adoptFrameEntryNow(_scopes.back().locals.back(), depth + 1);   // KR-502
@@ -9556,6 +9744,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             }
         }
 
+    closeLandSpan(head, depth + 1, true);
     SharedStatement last;
     auto* block = dynamic_cast<BlockNode*>(bn->body.get());
     if (block && block->statements)
@@ -10708,11 +10897,24 @@ bool CEmitter::ctorThisAsValue(SharedExpression e, const std::string& dstCType) 
 
 void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, int lineNo, int depth,
                                  const std::string& moveKey, SharedExpression baseInit,
-                                 const std::set<std::string>* onlyFields, const FillHook* filledHook)
+                                 const std::set<std::string>* onlyFields, const FillHook* filledHook, int* heldCheck)
 {
     // Move-state keys are spelled the way the SOURCE names the value, which is not always the C name:
     // a ctor's storage is `__self` in C but `this` in kama, and `lvalueMoveKey` keys off the source.
     const std::string& mk = moveKey.empty() ? nm : moveKey;
+    // F5: each step of the fill is a span, checked before the next step runs. A constructor holds the last check
+    // (`heldCheck`) until it has made `this` one owner: at that check every field holds a value, and a landing there
+    // drops `this` through its destructor (SPEC). Written here, it dropped the fields one by one and skipped the
+    // destructor, and before the vptr store a derived one would have run as its base's.
+    int pending = -1;
+    auto openSpan = [&]() {
+        if (pending >= 0) { emitLandCheck(pending, depth); pending = -1; }
+        return openLandSpan();
+    };
+    auto closeSpan = [&](int land) {
+        if (heldCheck && land >= 0) { closeLandSpan(land, depth, false); pending = land; }
+        else closeLandSpan(land, depth, true);
+    };
 #if KAMA_INHERITANCE
     // `this.base = Base.<ctor>(…)` — the base part is built by the BASE'S OWN constructor and installed
     // whole. It goes FIRST, and that ordering is the entire answer to the vtable pointer: `__base` sits at
@@ -10724,16 +10926,26 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
     // rather than routed through the general assignment path, whose first act would be a `Base__kama_dtor` on
     // zeroed memory.
     if (baseInit && _classes[ty].base) {
+        const int land = openSpan();            // F5: the install is a span, as a statement of the body would be
+        // ...and its temporaries are a statement's: hoisted, so they are owners until it ends. Through 0.9.1197 they were
+        // C compound literals nothing dropped, and one lent to a `const ref` parameter was C that did not compile.
+        const size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
+        const InFlightMark flight = inFlightMark();
         _inBaseInstall = true;                  // lets an `abstract` base's ctor be called HERE and nowhere else
+        bool ph = _hoistOK; _hoistOK = true;
         std::string rhs = emitExpression(baseInit);
+        _hoistOK = ph;
         _inBaseInstall = false;
-        flushHoisted(depth);                    // emitReorderedCall may have hoisted argument temps
+        flushHoisted(depth);
         line(lineNo); indent(depth);
         *_out << nm << ".kama_base = " << rhs << ";\n";
+        inFlightTaken(flight);   // the store took what the value's own text held in flight
         if (_frame) {   // KR-502: the base is an owner from here, before the field defaults run
             auto fb = _frame->fields.find("this.base");
             if (fb != _frame->fields.end()) { indent(depth); *_out << "kama__fe[" << fb->second.first << "] = " << fb->second.second << ";\n"; }
         }
+        dropStmtTemps(preLoc, depth);   // the install is a statement: its temporaries end with it
+        closeSpan(land);
     }
 #endif
     for (auto& f : _classes[ty].fields) {
@@ -10741,6 +10953,10 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
         // An inline field initializer (`const int32 kind = 7;`) applies here too, exactly as the
         // instance-ctor path applies it — else a factory-built value loses it (zero instead of 7). #M8d.2
         if (f.initializer) {
+            // F5: a field a constructor's fill builds is a span, checked once the hook has made it an owner; a local's fill
+            // (no hook) owns its fields only at its declaration's end, which checks for it.
+            const int land = filledHook ? openSpan() : -1;
+            const size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
             // Through the hand-off funnel, with the FIELD's type as the destination — the same one a return
             // value and a `match` arm take — so a destination-typed construction (`DynamicArray<T> items =
             // DynamicArray.empty();`) resolves as it does in a local initializer, instead of refusing with
@@ -10798,6 +11014,11 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
             _currentClass = enclosing;
             _localTypes.swap(hiddenLocals); _paramNames.swap(hiddenParams); _refParams.swap(hiddenRefs);
             if (filledHook) (*filledHook)(ty, f, target);
+            // An initializer is a statement of the fill: what it built for itself ends with it, as a statement's
+            // temporaries do (through 0.9.1197 a constructor held them to its end, and `@generate(default)` never
+            // dropped them), so a land check after it finds every owner set or dropped.
+            dropStmtTemps(preLoc, depth);
+            closeSpan(land);
             continue;
         }
         // The BAKED type — this class may be declared in another module, and resolving its field types
@@ -10814,10 +11035,12 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
         if (isDefaultFillable(fcls)) {
             std::string dv = defaultValueExpr(fcls);
             if (!dv.empty()) {
+                const int land = filledHook ? openSpan() : -1;   // F5: as an initializer's (above)
                 line(lineNo); indent(depth);
                 *_out << nm << "." << kMember(_classes[ty], f.name) << " = " << dv << ";\n";
                 filled = true;
                 if (filledHook) (*filledHook)(ty, f, nm + "." + kMember(_classes[ty], f.name));
+                closeSpan(land);
             }
         }
         // Drop-only-if-live (A): a move-only-value field left `{0}` by the fill (no inline initializer, no
@@ -10836,6 +11059,7 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
         *_out << nm << "." << vptrPrefix(&_classes[ty]) << "kama_vptr = &"
               << kamaMember(_classes[ty].name, "vtable") << ";\n";
     }
+    if (heldCheck) *heldCheck = pending;
 }
 
 // KR-242: a plain statement's hoisted temporaries — a constructor argument bound to a `const ref` parameter, a call's
@@ -10857,6 +11081,7 @@ void CEmitter::emitStatement(SharedStatement stmt, int depth)
     const size_t owed = _frame ? _frame->pending.size() : 0;
     const size_t moves0 = _moveClears.size();
     const InFlightMark flying = inFlightMark();
+    const int land = openLandSpan();   // F5: a fiber its isolate's landing finds here ends at the statement's end
     emitStatementBody(stmt, depth);
     inFlightTaken(flying);
     if (_frame) {
@@ -10881,6 +11106,7 @@ void CEmitter::emitStatement(SharedStatement stmt, int depth)
         flushFrameSets(depth, owed);   // before the statement's temporaries drop: a set after a drop would bring it back
     }
     if (plain && scopes && _scopes.size() == scopes) dropStmtTemps(pre, depth);
+    closeLandSpan(land, depth, !dynamic_cast<ArmValueNode*>(n) && !bodyDiverges(stmt));
 }
 
 // The live local `cVar` names that holds a frame entry, innermost scope first, or null.
@@ -10948,11 +11174,12 @@ bool CEmitter::emitLadderFlat(IfNode* head, int depth)
         IfNode* a = arms[k];
         line(a->line);
         st[k].preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
+        const int head = openLandSpan();   // F5: each arm's condition is a span, as in the nested form
         std::string cond = emitCondition(a->booleanExpression, "an `if` condition");
         st[k].hoist = !_hoisted.empty();
         if (st[k].hoist) { flushHoisted(depth + 1); dropsFrom = (int)k; }
         st[k].before = _moveState;
-        indent(depth + 1); *_out << "if (" << cond << ") {\n";
+        indent(depth + 1); *_out << "if (" << landHeadCheck(head, cond) << landHeadEnd(head) << ") {\n";
         indent(depth + 2); emitBody(a->ifStatement, depth + 2, /*loopBoundary=*/false); *_out << "\n";
         st[k].then = _moveState;
         st[k].thenDiv = bodyDiverges(a->ifStatement);
@@ -11847,6 +12074,18 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // already refused a function that may not hand one back, so its `return` may build it here.
         ScopedBool _cvr(_closingViewReturnOK, closesWindowCType(_currentReturnCType));
         if (_ctInitFloor >= 0) { unsupported(ctFlowLeavesInit("return").c_str(), n); return; }   // KR-417
+        // A field's default and a base install run while the value is being made, before any statement of a body:
+        // there is no value yet to hand back, and nothing to leave. A `return` inside a `match` arm of one was taken
+        // as the enclosing body's: it left `T.default()` or a reader with C that did not compile, a reader with what it
+        // had built, and a constructor with a `this` whose base was never installed (`return this;`, which crashed).
+        if (!_fieldDefaultOf.empty() || _inBaseInstall) {
+            unsupported((_inBaseInstall
+                ? std::string("a base install runs before `this` exists, so nothing inside it can `return` — compute the "
+                              "argument in a function, and call that function here")
+                : "a field's default runs while a `" + demangleForDisplay(_fieldDefaultOf) + "` is being made, so it "
+                  "cannot `return` — compute the value in a function, and call that function here").c_str(), n);
+            return;
+        }
         if (inParallelForBody()) {   // the body runs on a worker: a C `return` would end its chunk, silently
             unsupported("`return` cannot leave a `parallel_for` body: it runs on a worker, not in the enclosing "
                         "function — let the loop finish, then return", n);
@@ -12098,6 +12337,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     if (auto* f = dynamic_cast<IfNode*>(n)) {
         if (emitLadderFlat(f, depth)) return;
         line(n->line);
+        const int head = openLandSpan();   // F5: the condition is a span, checked before either branch
         // A value-producing construct in the condition (an inline ctor / `match`) hoists a temp; a raw
         // condition has no statement slot, so wrap the whole `if` in a block and flush the temps first.
         // An owned-string temp hoisted here (`if (s.trim() == "x")`) is registered destructible in the
@@ -12109,7 +12349,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         int bd = depth;
         if (hoist) { indent(depth); *_out << "{\n"; flushHoisted(depth + 1); bd = depth + 1; }
         indent(bd);
-        *_out << "if (" << cond << ") ";
+        *_out << "if (" << landHeadCheck(head, cond) << landHeadEnd(head) << ") ";
         // walk each branch from the SAME pre-if move-state, then merge at the join.
         // A branch that diverges (ends in return/break/continue) doesn't reach the join.
         auto before = _moveState;
@@ -12138,6 +12378,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
 
     if (auto* w = dynamic_cast<WhileNode*>(n)) {
         line(n->line);
+        // F5: the condition is a span, checked before each pass. The literal `true` calls nothing, and C must still read it
+        // as a constant to see a loop with no way out: clang's -Wreturn-type takes a statement expression as one that may
+        // be false, and refuses a function whose only exits are the loop's `return`s.
+        const int head = alwaysTrue(w->booleanExpression) ? -1 : openLandSpan();
         size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
         const std::map<std::string, MoveState> preCond = _moveState;
         std::string cond = emitCondition(w->booleanExpression, "a `while` condition");
@@ -12147,7 +12391,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         _nextLoopNode = w;
         if (_hoisted.empty()) {                                   // fast path — unchanged
             indent(depth);
-            *_out << "while (" << cond << ") ";
+            *_out << "while (" << landHeadCheck(head, cond) << landHeadEnd(head) << ") ";
             emitBody(w->whileStatement, depth, /*loopBoundary=*/true);
             *_out << "\n";
             placeLoopExit(depth);
@@ -12159,9 +12403,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 std::string lc = "kama_loopcond" + std::to_string(_tempCounter++);
                 indent(depth + 1); *_out << "bool " << lc << " = (" << cond << ");\n";
                 dropCondTemps(preLoc, depth + 1);                // drop before the body — cond doesn't bind into it
+                closeLandSpan(head, depth + 1, true);
                 indent(depth + 1); *_out << "if (!" << lc << ") break;\n";
             } else {
-                indent(depth + 1); *_out << "if (!(" << cond << ")) break;\n";
+                indent(depth + 1); *_out << "if (!(" << landHeadCheck(head, cond) << landHeadEnd(head) << ")) break;\n";
             }
             emitBody(w->whileStatement, depth + 1, /*loopBoundary=*/true);
             *_out << "\n";
@@ -12181,7 +12426,11 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         emitBody(d->doWhileStatement, depth, /*loopBoundary=*/true);
         requireBoolCondition(d->booleanExpression, "a `do … while` condition", d->line);
         const std::map<std::string, MoveState> preCond = _moveState;
-        *_out << " while (" << emitExpression(d->booleanExpression) << ");\n";
+        // F5: the condition is a span, checked before the next pass; the literal `true` none, as a `while`'s.
+        const int head = alwaysTrue(d->booleanExpression) ? -1 : openLandSpan();
+        const std::string cond = emitExpression(d->booleanExpression);
+        if (head >= 0) indent(depth); else *_out << " ";
+        *_out << "while (" << landHeadCheck(head, cond) << landHeadEnd(head) << ");\n";
         refuseCondFills(preCond, d->line, "this `do … while` condition");
         // The condition is the last thing a pass does and the next pass starts right after it: nothing can give a value
         // it moved a new one first, so a move there is a move per pass.
@@ -12211,10 +12460,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // and the store leaked what its place held. Every other `for` keeps the C header it always had.
         const bool ownInit = forClauseOwns(f->initializerStatements);
         std::string init;
+        int head = -1;   // F5: the header (an initializer it holds, the condition, the update) is a span, checked each pass
         if (ownInit) {
             indent(depth); *_out << "{\n";
             for (auto& st : *f->initializerStatements) emitStatement(st, depth + 1);
+            head = openLandSpan();
         } else {
+            head = openLandSpan();
             init = emitForClause(f->initializerStatements);
         }
         const int d = ownInit ? depth + 1 : depth;
@@ -12233,8 +12485,14 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (tail && f->iteratorStatements && !f->iteratorStatements->empty()) _nextLoopForTail = f;
         if (_hoisted.empty() && !tail) {                          // fast path — unchanged
             indent(d);
-            *_out << "for (" << init << "; " << cond << "; " << iter << ") ";
-            emitBody(f->body, d, /*loopBoundary=*/true);
+            // A condition that is absent or the literal `true` stays a C constant, so C still sees a loop with no way out
+            // (see `while`); the header's check opens the body instead, after the initializer and each update.
+            const bool open = head >= 0 && (cond.empty() || alwaysTrue(f->booleanExpression));
+            const std::string test = open ? cond : landHeadCheck(head, cond);
+            *_out << "for (" << init << "; " << test << "; " << iter << landHeadEnd(head) << ") ";
+            if (open) { *_out << "{\n"; emitLandCheck(head, d + 1); indent(d + 1); }
+            emitBody(f->body, open ? d + 1 : d, /*loopBoundary=*/true);
+            if (open) { *_out << "\n"; indent(d); *_out << "}"; }
             *_out << "\n";
             placeLoopExit(d);
         } else {                                                  // loop-and-a-half; iter in the C header or after the body
@@ -12245,9 +12503,12 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 std::string lc = "kama_loopcond" + std::to_string(_tempCounter++);
                 indent(d + 1); *_out << "bool " << lc << " = (" << cond << ");\n";
                 dropCondTemps(preLoc, d + 1);                    // drop before the body — cond doesn't bind into it
+                closeLandSpan(head, d + 1, true);
                 indent(d + 1); *_out << "if (!" << lc << ") break;\n";
             } else if (f->booleanExpression) {
-                indent(d + 1); *_out << "if (!(" << cond << ")) break;\n";
+                indent(d + 1); *_out << "if (!(" << landHeadCheck(head, cond) << landHeadEnd(head) << ")) break;\n";
+            } else {
+                closeLandSpan(head, d + 1, true);
             }
             emitBody(f->body, d + 1, /*loopBoundary=*/true);
             *_out << "\n";
@@ -12333,6 +12594,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         int id = _tempCounter++;
         std::string fp = "kama_fe" + std::to_string(id);
         std::string ix = "kama_i"  + std::to_string(id);
+        int operandHead = openLandSpan();   // F5: the operand is a span, checked once before the first pass
         std::string recvExpr = emitExpression(fe->expression);
 
         // Is the subject a `comptime` constant? Those emit as C `static const`, so taking a plain `T*` to
@@ -12383,6 +12645,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // Outer wrapper holds the receiver pointer (evaluate the receiver once).
         *_out << "{\n";
         indent(depth + 1); *_out << cq << coll << "* " << fp << " = &(" << recvExpr << ");\n";
+        closeLandSpan(operandHead, depth + 1, true);   // F5: the operand ran; checked before the first pass
+        operandHead = -1;
         // ...and the window's access over it (KR-211), in a scope of the wrapper's own: ended after the loop, and by
         // every `return` out of it.
         _scopes.push_back(Scope());
@@ -12393,6 +12657,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
 
         // Loop-body scope (a loop boundary so break/continue unwind correctly).
         Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = fe;
+        sc.landSpan = openLandSpan();   // F5: the pass, whose end and each `continue` check
         _scopes.push_back(sc);
         registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
                         fe->isConstRef ? "const ref" : fe->isRef ? "ref" : "");
@@ -12411,6 +12676,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // exactly like a `ref` parameter. Plain `foreach` binds a borrowed COPY (`__get`). Neither
         // is recorded destructible (the collection owns the element).
         checkConstForeachCopy(fe, elemTy, fe->line);   // KR-531
+        const int step = openLandSpan();   // F5: the element's copy is a span, checked before the body
         indent(depth + 2);
         if (fe->isRef) {
             // A `const ref` binding is the same bounds-checked place, const as deep as a `const ref` parameter
@@ -12441,6 +12707,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             *_out << elemTy << " " << kName(nm) << " = " << coll << "__get(" << fp << ", " << ix << ", "
                   << trapLoc(fe->line) << ");\n";
         }
+        closeLandSpan(step, depth + 2, true);
 
         SharedStatement last;
         if (auto* b = dynamic_cast<BlockNode*>(fe->body.get())) {
@@ -12450,6 +12717,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         }
         if (!(last && stmtIsJump(last))) emitScopeCleanup(_scopes.back(), depth + 2);
         _scopes.back().bodyDiverges = last && bodyDiverges(last);
+        closeLandSpan(_scopes.back().landSpan, depth + 2, !_scopes.back().bodyDiverges);
         popScope();   // retires the binding — see noteScopedBinding above
 
         indent(depth + 1); *_out << "}\n";   // close for
@@ -13322,10 +13590,12 @@ void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
                            for (auto& cm : _nextLoopCondMoves) sc.condMoved.insert(cm.first); _nextLoopCondMoves.clear(); }
         _scopes.push_back(sc);
         *_out << "{\n";
+        if (loopBoundary) _scopes.back().landSpan = openLandSpan();
         emitStatement(stmt, depth + 1);
         if (!stmtIsJump(stmt))
             emitScopeCleanup(_scopes.back(), depth + 1);
         _scopes.back().bodyDiverges = bodyDiverges(stmt);
+        if (loopBoundary) closeLandSpan(_scopes.back().landSpan, depth + 1, !_scopes.back().bodyDiverges);
         indent(depth);
         *_out << "}";
         popLoopBody(depth);
@@ -23458,6 +23728,11 @@ SharedIdentifier CEmitter::deepSubstInInstance(const std::string& inCls, SharedI
 // (its own unsafe internals); the `foreach` surface stays safe.
 void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container, int depth)
 {
+    // F5: the operand is a span, checked once before the first pass; a refusal below leaves it open in no later text.
+    struct OperandHead {
+        CEmitter& e; int id;
+        ~OperandHead() { if (id >= 0) e._landOpen.erase(std::remove(e._landOpen.begin(), e._landOpen.end(), id), e._landOpen.end()); }
+    } operand{ *this, openLandSpan() };
     ClassInfo* cc = &_classes[container];
     std::string nm = (fe->name && fe->name->value) ? *fe->name->value : "__x";
     std::string elemTy = cType(fe->type);
@@ -23782,19 +24057,28 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     // What the loop made, it drops when it is left — at the end, after a `break`, on a `return` — by the wrapper's own
     // cleanup, after the body's locals: a view that closes its window (KR-263), or an owning iterator an operand
     // returned (`foreach (… in Lines::<File>.make(…))`, never dropped through 0.9.793). As `emitBorrow` holds its view.
-    if (!inPlace && ic && (ic->closesWindow || ic->destructible)) {
+    const bool ownsIter = !inPlace && ic && (ic->closesWindow || ic->destructible);
+    if (ownsIter) {
         _scopes.back().locals.push_back({ it, iterCType, /*userName=*/false });
         recordDestructibleOwner(it, iterCType);
         adoptFrameEntryNow(_scopes.back().locals.back(), depth + 1);   // KR-502
-        if (ic->closesWindow) openLockRegion(unparseExpr(fe->expression), mintMi->cName, fe->line, depth + 1);
     }
+    closeLandSpan(operand.id, depth + 1, true);   // once the iterator is an owner, before its window opens
+    operand.id = -1;
+    if (ownsIter && ic->closesWindow) openLockRegion(unparseExpr(fe->expression), mintMi->cName, fe->line, depth + 1);
     // A `foreach` is a window over its operand (KR-211): an access for the loop, ended with the wrapper scope — begun
     // once the operand is evaluated, since minting the iterator (`this.kids.valuesMut()`) is itself an access to it. A
     // loop that writes is a write access: a `ref` loop, one advancing a named iterator, one over a non-`const` mint.
     enterAccess(fe->expression, fe->isRef || inPlace || (mintMi && !mintMi->isConst), "", "", depth + 1, fe->line);
-    indent(depth + 1); *_out << "while (" << (fe->isRef ? hasNextCall : std::string("1")) << ") {\n";
+    if (fe->isRef) {   // F5: `hasNext()` is the loop's condition, a span checked before each pass
+        const int hn = openLandSpan();
+        indent(depth + 1); *_out << "while (" << landHeadCheck(hn, hasNextCall) << landHeadEnd(hn) << ") {\n";
+    } else {
+        indent(depth + 1); *_out << "while (1) {\n";
+    }
 
     Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = fe;
+    sc.landSpan = openLandSpan();   // F5: the pass, whose end and each `continue` check
     // A `foreach` IS a window: it holds a borrowing iterator over its operand for the extent of the body,
     // which is exactly what `borrow` does — it just names the ELEMENTS instead of the view. So the operand
     // is frozen for the body, and `foreach (x in d) { d.add(…) }` becomes a compile error rather than the
@@ -23820,6 +24104,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     const bool closingLoop = ic && ic->closesWindow;
     if (closingLoop) _closingLoopRefs.insert(nm);   // what it points into closes with the loop (the `fn ref` return check)
     checkConstForeachCopy(fe, elemTy, fe->line);   // KR-531
+    const int step = openLandSpan();   // F5: the step (`next()`) is a span, checked before the body
     if (fe->isRef) {
         _refParams.insert(nm);   // reads/writes deref the place, like a `ref` param / built-in `foreach ref`
         _refBindingOperand[nm] = fe->expression;   // ...but it is no parameter: it borrows the operand
@@ -23847,6 +24132,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             _localCTypes[nm] = elemTy;   // an owned binding: writing it drops the copy it held (see hideShadowedLocal)
         }
     }
+    closeLandSpan(step, depth + 2, true);
     SharedStatement last;
     if (auto* b = dynamic_cast<BlockNode*>(fe->body.get())) {
         if (b->statements) for (auto& st : *b->statements) { if (refuseUnreachable(last, st)) break; emitStatement(st, depth + 2); last = st; }
@@ -23855,6 +24141,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     }
     if (!(last && stmtIsJump(last))) emitScopeCleanup(_scopes.back(), depth + 2);
     _scopes.back().bodyDiverges = last && bodyDiverges(last);
+    closeLandSpan(_scopes.back().landSpan, depth + 2, !_scopes.back().bodyDiverges);
     popScope();   // retires the binding
     if (closingLoop) _closingLoopRefs.erase(nm);
 
@@ -26824,6 +27111,7 @@ std::string CEmitter::emitFiberExpr(IsolateNode* iso)
                        + fiberUnstarted(rec && args.owns ? kamaMember(args.rec, "drop") + "(&__b.args);" : std::string())
                        + "    *__b.res = " + (rec ? spawnRecordCall(sym, sig->params.size(), "__b.args") : sym + "()")
                        + ";   /* into the cell the handle owns */\n"
+                       + fiberReturned(rc) +
                        "}\n");
     const std::string stk = isolateStackArg(iso->stack, iso->line, "the fiber's stack in bytes, rounded up to a page");
     const std::string n = std::to_string(_tempCounter++), r = "kama_kama_fib_res" + n, a = "kama_kama_fib_arg" + n;
@@ -26863,6 +27151,14 @@ std::string CEmitter::fiberUnstarted(const std::string& drop)
 {
     if (!_usesOnPanic) return std::string();
     return "    if (kama_fiber_unstarted()) { " + (drop.empty() ? std::string() : drop + " ") + "return; }   /* its isolate is landing */\n";
+}
+// KR-502 step 2 item 3, F5: an entry that returned after its isolate's landing began returns nothing (kama_land_returned).
+std::string CEmitter::fiberReturned(const std::string& rc)
+{
+    if (!_usesOnPanic) return std::string();
+    auto c = _classes.find(rc);
+    const std::string drop = c != _classes.end() && c->second.destructible ? "(void (*)(void*))&" + kamaMember(rc, "dtor") : "0";
+    return "    kama_land_returned(__b.res, " + drop + ");   /* its isolate is landing: it ends, returning nothing */\n";
 }
 
 std::string CEmitter::emitSmartPtrCall(const std::string& cls, const std::string& recvExpr,
@@ -27463,14 +27759,18 @@ struct CEmitter::SynthFrameSet {
         if (c == e._classes.end() || !c->second.destructible) return;
         drops[ix] = "    if (kama_e[" + std::to_string(ix) + "]) " + e.kamaMember(cls, "dtor") + "((" + cls + "*)kama_e[" + std::to_string(ix) + "]);\n";
     }
+    // A body that lends its frame to a fill (lendFrame) holds the entries past these too: the newest, so dropped first.
+    FrameState lent;
+    void lend(const std::string& bodyC) { if (on) e.lendFrame(lent, bodyC, n); }
+    void settle() { if (on) e.settleFrame(lent); }
     void finish(const std::string& resC, const std::string& fn, const std::string& params, const std::string& args,
                 const char* link = nullptr)
     {
         if (!on) return;
-        std::string d = "    " + e.keyEntryDrop(n - 1) + "\n";
+        std::string d = e.lentFrameDrops(lent, n) + "    " + e.keyEntryDrop(n - 1) + "\n";
         for (int i = n - 2; i >= 1; --i) d += drops[i];
         d += "    if (kama_e[0]) kama_string__kama_dtor((kama_string*)kama_e[0]);\n";
-        e.emitSynthFrame(resC, fn, params, args, n, d, link);
+        e.emitSynthFrame(resC, fn, params, args, std::max<int>(n, (int)lent.classes.size()), d, link);
     }
 };
 
@@ -33436,6 +33736,10 @@ std::string CEmitter::bagCtorSig(const ClassInfo& ci, const std::string& which)
 // `V V__of(…) { return (V){ .f1 = f1, … }; }` / `V V__zero(void) { return (V){0}; }`.
 void CEmitter::emitBagCtorBody(ClassInfo& ci, const std::string& which)
 {
+    // `default` runs each field's initializer, which may hold a temporary while what it calls panics: a frame of its own, as
+    // a written constructor has (KR-502). Through 0.9.1197 it had none, and a recovery passing through dropped nothing.
+    FrameState frame;
+    if (which == "default" && openFrame(ci.name + "__default")) frame.body = ci.name + "__default";
     *_out << (_emitStaticClass ? "static inline " : "") << bagCtorSig(ci, which) << "\n{\n";
     indent(1);
     if (which == "of" && !ci.fields.empty()) {
@@ -33464,12 +33768,22 @@ void CEmitter::emitBagCtorBody(ClassInfo& ci, const std::string& which)
                          + ", or give the field a default").c_str(), ci.declLine());
         }
         *_out << ci.name << " kama_d = {0};\n";
-        emitAggregateFill("kama_d", ci.name, ci.declLine(), 1, std::string(), nullptr, nullptr);
+        // A root of its own, so what a field's initializer builds is dropped with that field (it leaked through 0.9.1197),
+        // and each field a span, as a written constructor's fill is (F5). A `value`'s fields own nothing: no entry.
+        _scopes.push_back(Scope());
+        _scopes.back().isFunctionRoot = true;
+        if (!frame.body.empty()) { _scopes.back().frameRoot = true; beginFrame(frame, frame.body); }
+        const FillHook spanned = [](const std::string&, const FieldInfo&, const std::string&) {};
+        emitAggregateFill("kama_d", ci.name, ci.declLine(), 1, std::string(), nullptr, nullptr, &spanned);
+        emitScopeCleanup(_scopes.back(), 1);
+        if (!frame.body.empty()) closeFrame(frame, 1);
+        _scopes.pop_back();
         indent(1); *_out << "return kama_d;\n";
     } else {
         *_out << "return (" << ci.name << "){0};\n";   // a field-less `of`, or a C struct's `zero`: C's zero (KR-53)
     }
     *_out << "}\n\n";
+    if (!frame.body.empty()) emitFrameDrop(frame);
 }
 
 // ARGUMENT ORDER (KR-151). Arguments are evaluated in the order they are WRITTEN — which, with named
@@ -40478,6 +40792,16 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
 
 void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int depth)
 {
+    // F5: the subject is a span, checked before an arm runs (closeMatchHead, at the `switch`). A path that never reaches
+    // one (a refusal) leaves it open in no later text.
+    struct HeadScope {
+        CEmitter& e; int prev;
+        ~HeadScope() {
+            if (e._matchHead >= 0) e._landOpen.erase(std::remove(e._landOpen.begin(), e._landOpen.end(), e._matchHead), e._landOpen.end());
+            e._matchHead = prev;
+        }
+    } headScope{ *this, _matchHead };
+    _matchHead = openLandSpan();
     // A1: an inline variant ctor as the SUBJECT pins `_variantTargetType` while the subject is
     // materialized (below) so the same instance is constructed. The recovery itself is shared with the
     // classifier, which needs the identical answer and may not diagnose — see `matchSubjectClassQuiet`.
@@ -40729,6 +41053,13 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
     // window over its subject for the whole match: an access in a scope of the match's own, which every exit from an
     // arm unwinds, handing its arms the payloads. A plain payload is a copy and holds nothing. Through a handle, the
     // subject is the handle's whole value.
+    // The subject's check (F5) may land before an arm takes the subject's payload, so a temporary the match owns is an
+    // owner for that check, and only for it: from the `switch` the arms own what they take and the match drops the rest.
+    int subjEntry = -1;
+    if (_matchHead >= 0 && !subjOwner.empty()) subjEntry = addFrameEntry(handleCls.empty() ? subjCls : handleCls);
+    if (subjEntry >= 0) { indent(depth); *_out << "kama__fe[" << subjEntry << "] = &" << subjOwner << ";\n"; }
+    closeMatchHead(depth);
+    if (subjEntry >= 0) { indent(depth); *_out << "kama__fe[" << subjEntry << "] = 0;\n"; }
     bool sharedExtent = false;
     if (!subjConsumed && matchAliasesPayload(m, ci, subjCls) && !_probingTemplate) {
         bool constPlace = false;
@@ -41434,7 +41765,8 @@ void CEmitter::emitMatchPlainEnum(MatchNode* m, const std::string& enumTy, const
     // the tagged path's owning `__msubj` temp is not needed here.
     std::string subjExpr = emitExpression(m->subject);
     flushHoisted(depth);
-    indent(depth); *_out << "switch (" << subjExpr << ") {\n";
+    indent(depth); *_out << "switch (" << landHeadCheck(_matchHead, subjExpr) << landHeadEnd(_matchHead) << ") {\n";
+    _matchHead = -1;
     ++_switchDepth;                                          // an arm's `break` must jump past it (emitLoopJump)
     auto beforeMove = _moveState;
     std::vector<std::map<std::string, MoveState>> armEnds;
@@ -44241,6 +44573,7 @@ void CEmitter::buildCallGraph()
     defined.erase("kama_alloc"); defined.erase("kama_alloc_zeroed"); defined.erase("kama_free");
 
     _callEdges.clear();
+    _frameDropEdges.clear();
     _unprovenSharedCalls.clear();
     readVtableInstances(_emittedC);   // KR-39: what each dispatch slot can run, before any body is scanned
     // Emitted C first, so a fact it already recorded wins: it names the CONSTRUCT ("a deep `copy` of `X`"),
@@ -44262,7 +44595,8 @@ void CEmitter::buildCallGraph()
         for (auto& kv : _callEdges) {
             if (!kv.second.erase(frameDropName(kv.first)) || !reach.count(kv.first)) continue;
             auto drops = _callEdges.find(frameDropName(kv.first));
-            if (drops != _callEdges.end()) kv.second.insert(drops->second.begin(), drops->second.end());
+            if (drops != _callEdges.end())
+                for (auto& d : drops->second) if (kv.second.insert(d).second) _frameDropEdges[kv.first].insert(d.first);
         }
     }
     reportUnprovenSharedCalls();   // KR-395: read by the same scan, so a build and a check both refuse
@@ -44409,6 +44743,8 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
         std::vector<std::set<int>> refIn;
         std::vector<Ref> slotOnly;               // a proven `@noheap` slot's targets: no heap edge, but they may park
         std::vector<std::set<int>> slotOnlyIn;
+        std::set<int> landOpen;                  // F5: the land spans open here (`/*kama:sp±N*/`), and what each ref is under
+        std::vector<std::set<int>> landIn, landSlotIn;
         auto inRegions = [&](int at) { for (int r : regions) _lockRegionBlind.emplace(r, at); };
         for (size_t i = b.open + 1; i < b.close; ) {
             const char c = s[i];
@@ -44425,6 +44761,10 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                 if (!header && s.compare(i, 9, "/*kama:lw") == 0 && i + 10 < n) {   // a lock-window region edge
                     const int r = atoi(s.c_str() + i + 10);
                     if (s[i + 9] == '+') { regions.insert(r); _lockRegionBody.emplace(r, b.name); } else regions.erase(r);
+                }
+                if (!header && s.compare(i, 9, "/*kama:sp") == 0 && i + 10 < n) {   // a land span's edge (F5)
+                    const int r = atoi(s.c_str() + i + 10);
+                    if (s[i + 9] == '+') landOpen.insert(r); else landOpen.erase(r);
                 }
                 i = skipComment(i); continue;
             }
@@ -44453,7 +44793,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             if (!member && afterType && (next == '=' || next == ';' || next == ',' || next == '['))
                 declared.insert(id);
             if (!member && id != b.name && defined.count(id)) {
-                refs.push_back(Ref{ id, line, next == '(' }); refIn.push_back(regions);
+                refs.push_back(Ref{ id, line, next == '(' }); refIn.push_back(regions); landIn.push_back(landOpen);
                 if (!header && _onPanicFns.count(id)) _onPanicCallFiles.emplace(std::make_pair(b.name, id), file);
             }
             else if (!member && !header && id == b.name && next == '(' && _onPanicFns.count(id))
@@ -44468,7 +44808,7 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                 if (pool) {
                     refs.push_back(Ref{ id == "kama_free" ? "kama__global_deallocate"
                                         : id == "kama_realloc" ? "kama__global_reallocate" : "kama__global_allocate", line, true });
-                    refIn.push_back(regions);
+                    refIn.push_back(regions); landIn.push_back(landOpen);
                 }
                 else if (!_allocSites.count(b.name) && !isCapacityGuardedDrop(b.name))
                     _allocSites[b.name] = AllocSite{ "calls `" + id + "`, the runtime's allocation funnel", line, file };
@@ -44545,11 +44885,12 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
                         if (fl != _slotsByField.end()) ts = &fl->second;
                     }
                     if (ts && provenAt) {
-                        for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) { slotOnly.push_back(Ref{ tg.fn, line, true, tg.via }); slotOnlyIn.push_back(regions); }
+                        for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) { slotOnly.push_back(Ref{ tg.fn, line, true, tg.via }); slotOnlyIn.push_back(regions); landSlotIn.push_back(landOpen); }
                     } else if (ts) {
-                        for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) { refs.push_back(Ref{ tg.fn, line, true, tg.via }); refIn.push_back(regions); }
+                        for (const SlotTarget& tg : *ts) if (defined.count(tg.fn)) { refs.push_back(Ref{ tg.fn, line, true, tg.via }); refIn.push_back(regions); landIn.push_back(landOpen); }
                     } else if (!knownType) {   // a `fnptr` field: no target to follow, so it may wait or lock (KR-226)
                         _parksBlind.emplace(b.name, line);
+                        for (int sp : landOpen) _landBlind.insert(sp);
                         if (!noParksAt) _jobBlind.emplace(b.name, line);
                         inRegions(line);
                         if (!provenAt && !_allocSites.count(b.name))
@@ -44573,10 +44914,12 @@ void CEmitter::scanCBodies(const std::string& s, const std::vector<CBody>& bodie
             if (drops != _dropSiteLines.end()) { auto d = drops->second.find(r.name); if (d != drops->second.end()) at = d->second; }
             out.emplace(r.name, CallEdge{ at, r.via });
             if (k < refIn.size()) for (int rg : refIn[k]) _lockRegionEdges[rg].emplace(r.name, CallEdge{ at, r.via });
+            if (k < landIn.size()) for (int sp : landIn[k]) _landEdges[sp].insert(r.name);
         }
         for (size_t k = 0; k < slotOnly.size(); ++k) {
             _parksSlotEdges[b.name].emplace(slotOnly[k].name, CallEdge{ slotOnly[k].line, slotOnly[k].via });
             for (int rg : slotOnlyIn[k]) _lockRegionEdges[rg].emplace(slotOnly[k].name, CallEdge{ slotOnly[k].line, slotOnly[k].via });
+            for (int sp : landSlotIn[k]) _landEdges[sp].insert(slotOnly[k].name);
         }
         line = 0; file.clear();   // a following body with no directive of its own must not inherit this one's
     }
@@ -45090,12 +45433,9 @@ void CEmitter::checkParkWindows()
     for (auto& kv : _lockRegions) if (!kv.second.accesses.empty()) { anyAccess = true; break; }
     if (!anyAccess) return;
     static const std::string kSwitch = "kama_fiber_switch", kSpawn = "kama_sched_spawn";
-    auto startsWith = [](const std::string& f, const std::string& p) { return f.compare(0, p.size(), p) == 0; };
     // A pooled chunk, and a job, counts as another thread's: on an isolate that runs fibers the hand-out's caller takes none.
-    auto threadEntry = [&](const std::string& f) {
-        return startsWith(f, "__kama_iso_") || startsWith(f, "__kama_isoh_") || startsWith(f, "kama_kama_pf_tramp")
-            || startsWith(f, "kama_kama_pf_chunk") || startsWith(f, "__kama_job_"); };
-    auto fiberEntry  = [&](const std::string& f) { return startsWith(f, "__kama_fib_") || startsWith(f, "__kama_fibv_"); };
+    auto threadEntry = [&](const std::string& f) { return threadEntryBody(f); };
+    auto fiberEntry  = [&](const std::string& f) { return fiberEntryBody(f); };
     auto eachCallee = [&](const std::string& f, const std::function<void(const std::string&, const CallEdge&)>& visit) {
         auto it = _callEdges.find(f);
         if (it != _callEdges.end()) for (auto& e : it->second) visit(e.first, e.second);
@@ -47136,6 +47476,7 @@ void CEmitter::emitDtorDefinition(ClassInfo& ci)
     // only a switch over its payloads' destructors, each of which turns it off itself.
     const std::string dtorC = kamaMember(ci.name, "dtor");
     ScopedStr _dgNone(_disarmGuard, std::string());   // the root scope's exits restore nothing: the end below does
+    ScopedPtr<FrameState> _noFrame(_frame, nullptr);   // ...and it is no body's frame: recovery is off in it (F5's checks)
     const bool dg = !ci.isVariant && openDisarm(dtorC, true);
     *_out << (_emitStaticClass ? "static inline " : "") << _memberAttrPrefix
           << "void " << dtorC << "(" << ci.name << "* self)\n{\n";
@@ -47577,6 +47918,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
         // A field the fill builds is an owner from the line that builds it: through 0.9.1145 every entry was set after the
         // whole fill, so a fault in a later field's default or initializer left the earlier ones to nobody.
         std::set<std::string> armed;
+        int heldCheck = -1;
         FillHook arm = [&](const std::string&, const FieldInfo& f, const std::string&) {
             if (frame.body.empty()) return;
             auto e = frame.fields.find("this." + f.name);
@@ -47589,11 +47931,11 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
             // has no frame (it calls `__into`), so `self` is needed before the fill only here.
             if (fallibleInto) { indent(1); *_out << owner.name << "* self = &kama_out->kama_u.k_Ok.k_value;\n"; }
             indent(1); *_out << "__builtin_memset(self, 0, sizeof(*self));\n";
-            emitAggregateFill("(*self)", owner.name, ln, 1, "this", baseInit, nullptr, &arm);
+            emitAggregateFill("(*self)", owner.name, ln, 1, "this", baseInit, nullptr, &arm, &heldCheck);
         } else {
             indent(1); *_out << owner.name << " kama_self = {0};\n";
             if (!frame.body.empty()) { indent(1); *_out << owner.name << "* self = &kama_self;\n"; }
-            emitAggregateFill("kama_self", owner.name, ln, 1, "this", baseInit, nullptr, &arm);
+            emitAggregateFill("kama_self", owner.name, ln, 1, "this", baseInit, nullptr, &arm, &heldCheck);
             if (frame.body.empty()) { indent(1); *_out << owner.name << "* self = &kama_self;\n"; }
         }
         // The rest the fill left live (a value field it did not build) are owners from the prologue's end.
@@ -47603,6 +47945,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
                 if (!armed.count(f.first) && assignTargetLive(f.first)) {
                     indent(1); *_out << "kama__fe[" << f.second.first << "] = " << f.second.second << ";\n";
                 }
+        if (heldCheck >= 0) emitLandCheck(heldCheck, 1);   // the fill's last check, once `this` is what a landing drops
         _out = sv;
         _ctorSelfUsed = false;   // a field initializer naming another field must not count as a use
         // The storage EXISTS the moment a base is installed into it, even if the body never says `this`
@@ -48996,18 +49339,19 @@ void CEmitter::emitDeserializeDefinition(ClassInfo& ci)
     const std::set<const FieldInfo*> filled = serDeclaredValueFields(ci);
     // Each declared value is an owner from the line that builds it, in an entry of its own (2, 3, …) until `kama__fe[0]`
     // takes them all: through 0.9.1145 the fill ran before any entry, and a fault in a later default left the earlier
-    // ones to nobody.
-    std::vector<std::string> fillDrops;
+    // ones to nobody. Its initializers' temporaries take entries among them (lendFrame): through 0.9.1197 one in flight
+    // when what it called panicked was dropped by nothing. Each declared value is a span of the body, too (F5).
+    FrameState fill;
     FillHook armFill = [&](const std::string& owner, const FieldInfo& f, const std::string& target) {
         const std::string fct = fieldCType(owner, f);
         auto fc = _classes.find(fct);
         if (fc == _classes.end() || !fc->second.destructible) return;
-        const int ix = 2 + (int)fillDrops.size();
-        const std::string e = "kama_e[" + std::to_string(ix) + "]";
-        fillDrops.push_back("if (" + e + ") " + kamaMember(fct, "dtor") + "((" + fct + "*)" + e + ");");
-        indent(1); *_out << "kama__fe[" << ix << "] = &(" << target << ");\n";
+        const int ix = addFrameEntry(fct);
+        if (ix >= 0) { indent(1); *_out << "kama__fe[" << ix << "] = &(" << target << ");\n"; }
     };
+    if (kf) lendFrame(fill, fnName + "__fr", 2);
     emitSerDeclaredValueFill(ci, "result", resC, kf ? &armFill : nullptr);
+    if (kf) settleFrame(fill);
     emitReaderVptr(ci, "result.", 1);   // after the fill, which stamps each ancestor's as it fills its part
     emitReaderOptionalNone(ci, "result.", filled);
     // On an early Err inside the loop: free the current key, then drop what the reader holds (serDropHeld) — the
@@ -49024,7 +49368,7 @@ void CEmitter::emitDeserializeDefinition(ClassInfo& ci)
         // `kama_rd`: the slot being read, -1 between reads, which the frame's drop skips (serDropHeld).
         indent(1); *_out << "int32_t kama_rd = -1;\n";
         indent(1); *_out << "void* kama__dsp[3] = { &result, " << (rf.empty() ? "0" : "kama_seen") << ", &kama_rd }; kama__fe[0] = kama__dsp;";
-        for (size_t i = 0; i < fillDrops.size(); ++i) *_out << " kama__fe[" << 2 + i << "] = 0;";
+        for (size_t i = 2; i < fill.classes.size(); ++i) *_out << " kama__fe[" << i << "] = 0;";
         *_out << "\n";
     }
     // WHERE a failure happened, at no cost until one does: the slot whose value is being read, -1 between fields. A
@@ -49093,12 +49437,10 @@ void CEmitter::emitDeserializeDefinition(ClassInfo& ci)
     if (kf) {   // the drop (what an error path drops, through the body's own `result`) and the wrapper that links the frame
         std::string held = serDropHeld(ci, rf, filled, -1, "*kama_rd");
         for (size_t at; (at = held.find("result.")) != std::string::npos; ) held.replace(at, 7, "kama_rp->");
-        std::string fillDrop;   // newest first
-        for (auto it = fillDrops.rbegin(); it != fillDrops.rend(); ++it) fillDrop += "    " + *it + "\n";
-        emitSynthFrame(resC, fnName, "kama__Deserializer r", "r", 2 + (int)fillDrops.size(),
+        emitSynthFrame(resC, fnName, "kama__Deserializer r", "r", std::max<int>(2, (int)fill.classes.size()),
                        "    " + keyEntryDrop(1) + "\n    if (kama_e[0]) { void** d = (void**)kama_e[0]; " + ci.name + "* kama_rp = (" + ci.name
                        + "*)d[0]; bool* kama_seen = (bool*)d[1]; int32_t* kama_rd = (int32_t*)d[2]; (void)kama_rp; (void)kama_seen; (void)kama_rd; "
-                       + held + " }\n" + fillDrop);
+                       + held + " }\n" + lentFrameDrops(fill, 2));
     }
     if (framed) emitFramedDeserialize(ci, resC);
     // A leaf's merge body: it inherits its root's `mergeFrom`, whose step reaches this body by the vptr.
@@ -51412,7 +51754,9 @@ void CEmitter::emitGraphReadInto(ClassInfo& ci)
         auto it = slots.find(&f);
         if (it != slots.end()) { indent(1); *_out << "kama_held[" << it->second << "] = 1;\n"; }
     };
+    sf.lend(fn + "__fr");   // the fill's temporaries take entries, and its fields are spans (F5), as in the by-value reader
     emitSerDeclaredValueFill(ci, "(*self)", "void", &markHeld);
+    sf.settle();
     if (!filled.empty()) emitReaderVptr(ci, "self->", 1);   // the fill stamps each class's own as it goes
     indent(1); *_out << "r.kama_vtbl->k_beginObject(r.kama_obj, " << serWireFields(ci, /*forWrite=*/true).size() << ");\n";
     indent(1); *_out << "while (r.kama_vtbl->k_moreFields(r.kama_obj)) {\n";
@@ -59250,9 +59594,10 @@ int CEmitter::emit(SharedCompilationUnit unit)
     walkComptimeCode({unit});         // LAST of all: no walk above reads what it records (KR-97, KR-102)
     dropUnlocatedTwins();             // ...and what two passes said of one mistake is said once (KR-427)
     if (_usesOnPanic) {
-        const std::set<std::string> on = disarmedBodies();
+        const std::set<std::string> on = disarmedBodies(), reach = regionReach();
         emitDisarmGuards(on);   // KR-494: the bodies that turn recovery off, now the graph says
-        emitFrameGuards(regionReach(), on);   // KR-502: ...and the bodies whose frames a recovery walks
+        emitFrameGuards(reach, on);   // KR-502: ...and the bodies whose frames a recovery walks
+        emitLandGuards(landChecksOn(reach, on));   // ...and the statements a fiber may end after (step 2 item 3, F5)
     }
     return _unsupported;
 }
@@ -59362,9 +59707,10 @@ int CEmitter::emitProgram(const std::vector<SharedCompilationUnit>& units,
     // end of the last, when the modules fold into one translation unit.
     if (_usesOnPanic && !capturedModules.empty()) {
         const std::set<std::string> on = disarmedBodies(), reach = regionReach();
-        if (_oneTranslationUnit) { _out = capturedModules.back().get(); emitDisarmGuards(on); emitFrameGuards(reach, on); }
+        const std::map<std::string, std::set<int>> land = landChecksOn(reach, on);
+        if (_oneTranslationUnit) { _out = capturedModules.back().get(); emitDisarmGuards(on); emitFrameGuards(reach, on); emitLandGuards(land); }
         else for (size_t i = 0; i < capturedModules.size(); ++i) {
-            _out = capturedModules[i].get(); emitDisarmGuards(on); emitFrameGuards(reach, on);
+            _out = capturedModules[i].get(); emitDisarmGuards(on); emitFrameGuards(reach, on); emitLandGuards(land);
         }
     }
     _out = moduleStreams.empty() ? &header : moduleStreams.back();   // the captures die with this call

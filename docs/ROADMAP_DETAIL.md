@@ -1652,8 +1652,8 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      own, and a panic in it ends the process (D10), so a destructor's work done in a fiber is done.
    - A `Fiber<R>` whose fiber ended at the landing returned nothing. Its drop frees the empty cell; a `join` that sees
      it runs with recovery off (in a destructor), where it panics and the process ends (D10). F6 below.
-   - A fiber waiting in a destructor when the landing came finishes it, then ends at its next wait, which it does not
-     enter (a sleep or a yield checks first). F5 below.
+   - A fiber waiting in a destructor when the landing came finishes it, then ends at the end of the statement the drop
+     was in. F5 below.
    - Admitted under a boundary: a sleep, a yield, a fiber's join, a `scope`'s close, an isolate's join. Every other
      wait stays refused, with the boundary's own message, until 3b–3f build it.
    - Found by three rounds of adversarial review: six breaks, then four in their fixes (the drop order, a `C`-callable
@@ -1679,7 +1679,38 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      guarded per callee as the disarm guards are, so a statement that cannot wait carries nothing. Sacrifice: a
      thread-local test after a statement that may wait (beside a call that parks), and the guard machinery for it.
      The fork: keep what is built. Uncertainty: moderate (its cost is measured with item 4). **Ruled: the end of the
-     statement.**
+     statement; built `0.9.1197` (`onpanic_fiber_drop_wait_ends`, ten forms: a block, a loop pass, a `continue`, a
+     call's exit, a temporary, a generic, a method, the boundary's root fiber, a function marked `unsafe`, and a held
+     fiber whose entry drops as it returns, which returns nothing: its value is dropped and a join answers the panic).**
+     A fourth review round found three breaks, each now a form of `onpanic_fiber_drop_wait_heads`: what a compound
+     statement runs before its body (a condition, a `for`'s update, a `foreach`'s operand, step and pass, a `match`'s
+     subject, a `borrow`'s host) ran the body before its check; a constructor's field fills ran its body; and a region a
+     destructor called during the landing was landed on, answering its `recover:` value. Only the fiber's own landing,
+     or the boundary's for the root, is landed on now. It also made the ruled sacrifice plain: an `unsafe` fiber entry
+     has no caller in safe code, so it runs on to its return or its next wait (form 11, and the SPEC says so). Two of
+     its cost findings are fixed: a fiber's or a thread's start is no wait of its caller's, and a frame's drop helper
+     (`kama__fd_`) is no call edge, so a spawn statement carries no check.
+     A fifth round found three more, forms 13 to 17: a `borrow` host that takes a lock ran its body after the landing
+     (the host's check now comes before the lock, which no landing enters), a `ref` loop's `hasNext()` was in no span,
+     and the fills of `@generate(default)` and of both derived readers had none. Its cost finding is fixed too: step 1
+     folds a frame's drop into its body's call edges, which made every statement that builds an owner read as one that
+     may drop it, so they are now kept apart. Building those fills showed that every program's field initializers held
+     their temporaries to the constructor's end, and that `@generate(default)` never dropped them: an initializer is now
+     a statement of the fill (`field_default_temporaries`). A sixth round found no landing wrong, and three leaks older
+     than this work. A base install's temporaries were never dropped, and a `const ref` one was C that did not compile:
+     the install now hoists them as a statement does (`field_default_temporaries`). A temporary in flight in
+     `T.default()` or a reader was dropped by nothing when a recovery passed through, since those bodies had no frame:
+     `T.default()` now has one, and each reader lends its wrapper's to its fill (`onpanic_generated_fill_inflight`, six
+     forms: each body, under a panic and under a landing). The third is a `slot`'s declaration fill, KR-525.
+     A seventh round found one break of this work and one older: the landing at the check after the last field, the
+     one that makes `this` whole, skipped the destructor, since `this` was not yet what a landing drops. That check now
+     follows the store that makes it so (`onpanic_fiber_drop_wait_heads`, forms 18 and 19: a written constructor and a
+     derived one). And a `return` inside a base install's argument, or a field's default, was accepted: a `return this`
+     there read a `this` not yet built and crashed, and the rest were C that did not compile. Both are refused now
+     (`xfail/base_install_return`, `xfail/field_default_return`). Three older defects it found are KR-566 to KR-568.
+     The corpus built with every frame checked found one more: a head check wrapped around `while (true)`'s condition, or
+     a `for`'s absent one, hid the constant from C, which then refused a function only that loop's `return`s leave. Such
+     a condition keeps no check, as it calls nothing, and a `for`'s header check opens its body (heads forms 20, 21).
    - **F6. A destructor that joins a fiber the landing ended.** Built: `join()` has no `R` to return and panics, which
      in a destructor ends the process, so a type that joins its `Fiber` in its destructor turns any panic of its
      isolate into the end of the process. Recommended: **`Fiber<R>.joinResult()`, `Ok(r)` or `Err(Panicked)` holding the
@@ -3499,6 +3530,73 @@ could free them all; doing it soundly means every complete node's destructor bod
 and only then are the fields dropped, which wants the destructor's body and its field drops apart.
 
 **Size:** M?: unprobed past the measurement.
+
+<a id="s2-generic-derived-base"></a>
+
+### A generic type that `extends` a base has no base (KR-566)
+
+Found 2026-12-16 by the seventh adversarial review of KR-502's F5. Measured on `0.9.1158` and `0.9.1197`:
+
+```kama
+type virtual(maxDepth: 1) resource Base { int32 v; public ctor make(int32 v) { this.v = v; made = made + 1; }
+    protected virtual fn int32 k() { return this.v; } ~Base() { dropped = dropped + 1; } }
+type final resource Derived<T> extends Base { T t;
+    public ctor make(T t) { this.base = Base.make(v: 7); this.t = t; } protected override fn int32 k() { return 8; } }
+{ Derived<int64> d = Derived::<int64>.make(t: 5i64); }   // made=0 dropped=0
+```
+
+The install is accepted and never runs, nor do its arguments; the instance has no base member, `~Base` never runs,
+`base.value()` in a method is refused as "`Derived<int64>` has no base class", and `new Derived::<int64>.make(…)` is
+refused as an `Owned<Base>`. The other way round, `type final resource D extends GB<int32>` with a generic base is
+refused as "unknown base class". Neither form appears in the corpus, and SPEC says nothing of either. A program that
+writes the first is accepted and silently loses its base and everything the base's constructor and destructor do.
+
+Decide: build both (a generic derived type instantiates its base per instance), or refuse
+`extends` on a generic type and a generic base with a message and an xfail each. Refusing first closes the silent
+part now; building is the GOALS question of whether one inheritance level over generics earns its cost.
+
+**Size:** S to refuse; M? to build, unprobed past the measurement.
+
+<a id="s2-constref-composite-temps"></a>
+
+### A `const ref` argument built as a variant or an array literal is never dropped (KR-567)
+
+Found 2026-12-16 by the seventh adversarial review of KR-502's F5. Measured on `0.9.1158` and `0.9.1197`:
+
+```kama
+type resource Holder { DynamicArray<int32> xs; … ~Holder() { drops = drops + 1; } }
+fn int32 a(const ref Optional<Holder> o) { return 1; }
+fn int32 e(const ref InlineArray<Holder>#(2) xs) { return 1; }
+int32 x = a(o: Optional::Some(value: Holder.make(v: 1)));          // drops=0, want 1
+int32 y = e(xs: [Holder.make(v: 1), Holder.make(v: 2)]);           // drops=0, want 2
+```
+
+A `Result`, a user enum's case, and an `Optional<string>` built the same way leak the same way: a `const ref`
+parameter given a composite built in place gets its address, and nothing drops it at the statement's end, where a
+plain temporary (`b(h: Holder.make(v: 1))`) is dropped. The same holds in a constructor's statement and a base
+install's argument. Every program leaks; a recovery leaks the same.
+
+**Size:** S?: the composite temporary takes the hoisted path a plain one does; one fixture per shape.
+
+<a id="s2-fallible-base-install"></a>
+
+### A base whose constructor is fallible can be installed, and the C does not compile (KR-568)
+
+Found 2026-12-16 by the seventh adversarial review of KR-502's F5. Measured on `0.9.1158` and `0.9.1197`:
+
+```kama
+type virtual(maxDepth: 1) resource Base { int32 v;
+    public ctor Result<Base, E> make(int32 v) { if (v < 0) { return Result::Err(error: E::Bad); } this.v = v; } … }
+type final resource Derived extends Base { public ctor make() { this.base = Base.make(v: 1); } }
+// clang: assigning to 'Base' from incompatible type 'Result<Base, E>'
+```
+
+The install is not checked for a fallible constructor, so the emitter stores the `Result` where the base goes. Decide:
+refuse it (the install is a constructor call that cannot fail, so a fallible base is built first and handed in), or
+accept it in a fallible derived constructor, where an `Err` returns that error before `this` exists. The brief
+that decides it reads what other languages do. The refusal is the smaller part of either.
+
+**Size:** S to refuse; S–M to accept in a fallible derived constructor.
 
 <a id="s2-probe-inner-calls"></a>
 

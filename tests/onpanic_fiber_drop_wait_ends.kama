@@ -1,0 +1,197 @@
+// KR-502 step 2 item 3, F5: a fiber whose wait in a destructor outlived its isolate's landing finishes the destructor
+// and ends at the end of the statement the drop was in. Its own code past that statement never runs, whether what comes
+// next waits or not: the next statement, the next pass of a loop, the code after a call whose locals it dropped. A held
+// fiber whose entry dropped as it returned ends at its start, returning nothing: the value is dropped.
+//
+// Each form below drops a `Slow` at about t = 0, whose destructor sleeps 60 ms and then reports 100 + its tag: the
+// destructor finishes (F3). The fiber's own code after that statement would report the tag alone, which never arrives.
+// The landing comes at 20 ms, from `crasher`. A loop's `Slow` holds the sender on its first pass only, and a second pass
+// would report as it starts.
+import { std::memory::replace, std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+
+fn void nap(int64 ms) { sleep(d: Duration.fromMillis(ms: ms)); }
+fn void crasher(int32 z) { nap(ms: 20i64); int32 x = 10 / z; nap(ms: 5000i64); }
+
+type resource Slow {
+    Optional<Sender<int32>> tx;
+    int32 tag;
+    public ctor make(Optional<Sender<int32>> tx, int32 tag) { this.tx = give tx; this.tag = tag; }
+    public const fn int32 tagged() { return this.tag; }
+    ~Slow() {
+        nap(ms: 60i64);
+        match (replace(place: this.tx, with: Optional::None)) {
+            case Some(value: t): { _ = t.trySend(item: 100 + this.tag); }
+            case None: { }
+        };
+    }
+}
+fn Slow slow(Sender<int32> keep, int32 tag) { return Slow.make(tx: Optional::Some(value: give keep), tag: tag); }
+
+// 1. A block's end.
+fn void afterBlock(Sender<int32> tx, Sender<int32> keep) {
+    { Slow s = slow(keep: give keep, tag: 1); }
+    _ = tx.trySend(item: 1);
+}
+// 2. A loop pass's end: the next pass, which would wait in its own drop, never starts.
+fn void afterPass(Sender<int32> tx, Sender<int32> keep) {
+    int32 n = 0;
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    while (n < 3) {
+        n = n + 1;
+        if (n > 1) { _ = tx.trySend(item: 2); }
+        Slow s = Slow.make(tx: replace(place: k, with: Optional::None), tag: 2);   // dropped at the pass's end
+    }
+}
+// 3. A `continue`, whose drops run before it jumps.
+fn void atContinue(Sender<int32> tx, Sender<int32> keep) {
+    int32 n = 0;
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    while (n < 3) {
+        n = n + 1;
+        if (n > 1) { _ = tx.trySend(item: 3); }
+        Slow s = Slow.make(tx: replace(place: k, with: Optional::None), tag: 3);
+        if (n > 0) { continue; }                       // dropped by the `continue`
+        _ = tx.trySend(item: 30);
+    }
+}
+// 4. A function's exit: the caller's statement ends there.
+fn void dropsAtExit(Sender<int32> keep) { Slow s = slow(keep: give keep, tag: 4); }
+fn void afterCall(Sender<int32> tx, Sender<int32> keep) {
+    dropsAtExit(keep: give keep);
+    _ = tx.trySend(item: 4);
+}
+// 5. A temporary, dropped at its statement's end.
+fn void afterTemporary(Sender<int32> tx, Sender<int32> keep) {
+    int32 t = slow(keep: give keep, tag: 5).tagged();
+    _ = tx.trySend(item: t);
+}
+// 6. A generic body.
+fn void inGeneric<T: Sendable>(Sender<T> tx, Sender<int32> keep, T v) {
+    { Slow s = slow(keep: give keep, tag: 6); }
+    _ = tx.trySend(item: v);
+}
+// 7. A method.
+type value Runner {
+    int32 tag;
+    public ctor make(int32 tag) { this.tag = tag; }
+    public fn void run(Sender<int32> tx, Sender<int32> keep) {
+        { Slow s = slow(keep: give keep, tag: this.tag); }
+        _ = tx.trySend(item: this.tag);
+    }
+}
+fn void inMethod(Sender<int32> tx, Sender<int32> keep) { Runner r = Runner.make(tag: 7); r.run(tx: give tx, keep: give keep); }
+// 9. A function marked `unsafe`: the statement that ends is its safe caller's.
+unsafe fn void dropsInUnsafe(Sender<int32> keep) { { Slow s = slow(keep: give keep, tag: 9); } }
+fn void afterUnsafe(Sender<int32> tx, Sender<int32> keep) {
+    dropsInUnsafe(keep: give keep);
+    _ = tx.trySend(item: 9);
+}
+
+// 10. A held fiber whose entry drops as it returns: it returns nothing, so what it returned is dropped (1000) and a
+//     destructor joining it is answered with the isolate's panic (20), never the value (10).
+type resource Token {
+    Sender<int32> tx;
+    public ctor make(Sender<int32> tx) { this.tx = give tx; }
+    ~Token() { _ = this.tx.trySend(item: 1000); }
+}
+fn Token returnsAfterDrop(Sender<int32> keep, Sender<int32> back) {
+    Slow s = slow(keep: give keep, tag: 10);
+    return Token.make(tx: give back);
+}
+type resource Joiner {
+    Optional<Fiber<Token>> f;
+    Sender<int32> tx;
+    public ctor make(Fiber<Token> f, Sender<int32> tx) { this.f = Optional::Some(value: give f); this.tx = give tx; }
+    ~Joiner() {
+        match (replace(place: this.f, with: Optional::None)) {
+            case Some(value: h): {
+                match (give h.joinResult()) {
+                    case Ok(value: v): { _ = this.tx.trySend(item: 10); }
+                    case Err(error: p): { _ = this.tx.trySend(item: p.message() == "division by zero" ? 20 : 30); }
+                };
+            }
+            case None: { }
+        };
+    }
+}
+
+@onPanic
+fn void fibers(Sender<int32> a1, Sender<int32> k1, Sender<int32> a2, Sender<int32> k2, Sender<int32> a3, Sender<int32> k3,
+               Sender<int32> a4, Sender<int32> k4, Sender<int32> a5, Sender<int32> k5, Sender<int32> a6, Sender<int32> k6,
+               Sender<int32> a7, Sender<int32> k7, Sender<int32> a9, Sender<int32> k9, Sender<int32> a10, Sender<int32> k10,
+               Sender<int32> b10, int32 z) {
+    scope {
+        spawn fiber afterBlock(tx: give a1, keep: give k1);
+        spawn fiber afterPass(tx: give a2, keep: give k2);
+        spawn fiber atContinue(tx: give a3, keep: give k3);
+        spawn fiber afterCall(tx: give a4, keep: give k4);
+        spawn fiber afterTemporary(tx: give a5, keep: give k5);
+        spawn fiber inGeneric::<int32>(tx: give a6, keep: give k6, v: 6);
+        spawn fiber inMethod(tx: give a7, keep: give k7);
+        spawn fiber afterUnsafe(tx: give a9, keep: give k9);
+        Fiber<Token> held = spawn fiber returnsAfterDrop(keep: give k10, back: give b10);
+        Joiner j = Joiner.make(f: give held, tx: give a10);
+        spawn fiber crasher(z: z);
+    }
+}
+
+// 8. The boundary's own fiber, its root: it waits in a drop inside its `scope`, beside the fiber that panics.
+@onPanic
+fn void root(Sender<int32> tx, Sender<int32> keep, int32 z) {
+    scope {
+        spawn fiber crasher(z: z);
+        { Slow s = slow(keep: give keep, tag: 8); }
+        _ = tx.trySend(item: 8);
+    }
+}
+
+fn int32 ended(Result<Unit, Panicked> r) {
+    match (r) {
+        case Ok(value: _): { return 0; }
+        case Err(error: p): { return p.message() == "division by zero" ? 1 : 0; }
+    };
+}
+// What a form reported: its destructor's 100 + tag, then nothing (the channel closed once both senders dropped).
+fn bool onlyTheDrop(Receiver<int32> rx, int32 tag) {
+    bool dropped = match (rx.recv()) { case Some(value: v): v == 100 + tag; case None: false; };
+    bool nothingElse = match (rx.recv()) { case Some(value: _): false; case None: true; };
+    return dropped && nothingElse;
+}
+fn bool inOrder(Receiver<int32> rx, int32 a, int32 b, int32 c) {
+    bool first = match (rx.recv()) { case Some(value: v): v == a; case None: false; };
+    bool second = match (rx.recv()) { case Some(value: v): v == b; case None: false; };
+    bool third = match (rx.recv()) { case Some(value: v): v == c; case None: false; };
+    bool nothingElse = match (rx.recv()) { case Some(value: _): false; case None: true; };
+    return first && second && third && nothingElse;
+}
+
+fn uint8 main() {
+    Channel<int32> c1 = Channel.bounded(capacity: 4); Channel<int32> c2 = Channel.bounded(capacity: 4);
+    Channel<int32> c3 = Channel.bounded(capacity: 4); Channel<int32> c4 = Channel.bounded(capacity: 4);
+    Channel<int32> c5 = Channel.bounded(capacity: 4); Channel<int32> c6 = Channel.bounded(capacity: 4);
+    Channel<int32> c7 = Channel.bounded(capacity: 4); Channel<int32> c8 = Channel.bounded(capacity: 4);
+    Channel<int32> c9 = Channel.bounded(capacity: 4); Channel<int32> c10 = Channel.bounded(capacity: 4);
+    Receiver<int32> r1 = c1.receiver(); Receiver<int32> r2 = c2.receiver(); Receiver<int32> r3 = c3.receiver();
+    Receiver<int32> r4 = c4.receiver(); Receiver<int32> r5 = c5.receiver(); Receiver<int32> r6 = c6.receiver();
+    Receiver<int32> r7 = c7.receiver(); Receiver<int32> r8 = c8.receiver(); Receiver<int32> r9 = c9.receiver();
+    Receiver<int32> r10 = c10.receiver();
+    Isolate h = spawn fibers(a1: c1.sender(), k1: c1.sender(), a2: c2.sender(), k2: c2.sender(), a3: c3.sender(),
+                             k3: c3.sender(), a4: c4.sender(), k4: c4.sender(), a5: c5.sender(), k5: c5.sender(),
+                             a6: c6.sender(), k6: c6.sender(), a7: c7.sender(), k7: c7.sender(), a9: c9.sender(),
+                             k9: c9.sender(), a10: c10.sender(), k10: c10.sender(), b10: c10.sender(), z: 0);
+    if (ended(r: give h.joinResult()) != 1) { return 1; }
+    if (!onlyTheDrop(rx: r1, tag: 1)) { return 11; }
+    if (!onlyTheDrop(rx: r2, tag: 2)) { return 12; }
+    if (!onlyTheDrop(rx: r3, tag: 3)) { return 13; }
+    if (!onlyTheDrop(rx: r4, tag: 4)) { return 14; }
+    if (!onlyTheDrop(rx: r5, tag: 5)) { return 15; }
+    if (!onlyTheDrop(rx: r6, tag: 6)) { return 16; }
+    if (!onlyTheDrop(rx: r7, tag: 7)) { return 17; }
+    if (!onlyTheDrop(rx: r9, tag: 9)) { return 19; }
+    if (!inOrder(rx: r10, a: 110, b: 1000, c: 20)) { return 20; }
+    Isolate g = spawn root(tx: c8.sender(), keep: c8.sender(), z: 0);
+    if (ended(r: give g.joinResult()) != 1) { return 2; }
+    if (!onlyTheDrop(rx: r8, tag: 8)) { return 18; }
+    return 42;
+}

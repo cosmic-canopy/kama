@@ -611,6 +611,32 @@ static inline void kama_try_recover(void) { kama__recover(0); }
 static inline int kama_recovering(void) {
     return kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY && kama_locks.exclusive <= 0;
 }
+// KR-502 step 2 item 3, F5: the end of a statement, in safe code, whose drop may have waited; the emitter writes it there
+// behind a byte the call graph sets (emitLandCheck), so a statement that cannot wait carries nothing. A fiber whose wait
+// in a destructor outlived its isolate's landing finishes the destructor and ends here, where every frame entry is set
+// or cleared and every temporary dropped: its frames drop what they own and it lands, as at a wait (kama_sched.h's
+// kama__park_leave). Not sooner: a destructor's return is no point a landing may start from. Recovery is off in a
+// destructor and in what it calls, and the isolate records its panic before its landing wakes a fiber.
+// Only on the fiber's own landing, or the boundary's for its root (the record whose `prev` is the boundary): a plain
+// region's record above it (one a destructor called during the landing, recovery off below it) is no landing, and its
+// region returns as it would. Nor while a lock that may write its value is held (D6): the fiber ends past the window.
+static inline int kama__land_pending(void) {
+    return kama_isolate_end && kama_isolate_end->seq && kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY
+        && kama_recover_top->prev == KAMA_RECOVER_BOUNDARY && kama_locks.exclusive <= 0;
+}
+static inline void kama_land_check(void) {
+    if (kama__land_pending()) kama__land(kama_recover_top);
+}
+// The same at a held fiber's start, the statement that called its entry: an entry that returned after its isolate's
+// landing began (a drop as it returned waited past it) ends there, as every fiber the landing reached before it returned
+// does, with nothing to join. The value it returned is dropped, with recovery off as in any drop, and the fiber lands.
+static inline void kama_land_returned(void* v, void (*drop)(void*)) {
+    if (!kama__land_pending()) return;
+    kama_recover_t* r = kama_recover_top;
+    kama_recover_top = 0;
+    if (drop) drop(v);
+    kama__land(r);
+}
 #else
 static inline void kama__recover(const kama_panic_info* info) { (void)info; }
 static inline void kama_try_recover(void) { }
@@ -847,8 +873,9 @@ static inline KAMA_NORETURN void kama__raise_again(const kama_panic_end* e, cons
     kama_run_panic_hook(&info);
     abort();
 }
-// KR-502's frame check (hosted only, where `abort` is declared) (`KAMA_CHECK_FRAMES=1` at build time): every body keeps a frame, none is linked, and each one's
-// entries are checked against the drops the program makes, so the corpus's normal paths prove the list a recovery walks.
+// KR-502's frame check (hosted only, where `abort` is declared) (`KAMA_CHECK_FRAMES=1` at build time): every body keeps a frame, linked only where it
+// would be without the check, and each one's entries are checked against the drops the program makes, so the corpus's normal paths prove the list
+// a recovery walks.
 // A drop or move of an owner whose entry was never set would leak on a recovery; an entry still set at an exit would
 // be dropped a second time.
 static inline void kama__frame_fault(const char* body, unsigned i, const char* what) {

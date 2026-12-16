@@ -367,9 +367,10 @@ static inline void kama__sched_parkClean(void) {
 // (its record off whatever list held it); the fiber now ends where it waited. Its frames drop what they own on its own
 // stack, newest first, and it lands on its own landing (kama__fiber_main), the root on the boundary's. Only while
 // recovery is on: inside a destructor it is off, and a wait there keeps waiting while the other fibers end (F3). Such a
-// fiber finishes the destructor and ends at its next wait, which it does not enter. Not sooner: a destructor's return is
-// no point a landing may start from, since its owner's frame entry is cleared after it, and a field it overwrote, or an
-// element unsafe code drops and then writes, still holds the dropped value; a call such as a wait is one.
+// fiber finishes the destructor and ends at the end of the statement the drop was in (kama_land_check, F5), or at a
+// wait before then, which it does not enter. Not sooner: a destructor's return is no point a landing may start from,
+// since its owner's frame entry is cleared after it, and a field it overwrote, or an element unsafe code drops and then
+// writes, still holds the dropped value; a call such as a wait is one.
 static inline void kama__park_leave(void) {
     if (kama__fibers.landing && kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY) kama__land(kama_recover_top);
 }
@@ -1198,7 +1199,7 @@ static inline void kama_sched_scopeWait(kama_fiber_scope* sc) {
 // KR-502 step 2 item 3: the isolate's boundary is landing, so every fiber ends where it waits (F1). Each parked one is
 // woken, and its wait, seeing the landing, is left and the fiber ends there; one ready or not yet started ends when it
 // next runs. Called by kama__recover on the fiber that panicked, before its own drops, so no fiber's own code runs again
-// but a destructor's, and what one waiting in a destructor runs between its end and the next wait (kama__park_leave).
+// but a destructor's, and what one waiting in a destructor runs to the end of its statement (kama_land_check).
 static inline void kama__sched_land(void) {
     kama_fiber_thread* t = &kama__fibers;
     t->landing = 1;

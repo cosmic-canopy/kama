@@ -1,0 +1,90 @@
+// KR-502: a temporary a field initializer holds in flight belongs to the body that runs the fill, so a recovery that
+// passes through `T.default()`, a derived reader or a graph reader drops it, as one through a written constructor does.
+// Through 0.9.1197 those generated bodies had no frame, and nothing dropped it. In forms 1 to 3 the initializer's callee
+// panics; in forms 4 to 6 it drops a value whose destructor waits past the isolate's landing (F5), so the fiber ends
+// there and the landing unwinds through the fill.
+//
+// Each form runs in its own isolate. A `Tally` built first, which the landing drops last, reports 1000 + the `Holder`s
+// dropped so far (a static of the isolate's own): 1001 when the one in flight is dropped once.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver, std::collections::DynamicArray, std::memory::Shared, std::time::sleep,
+         std::time::Duration, std::serialization::text::json::deserializeJsonBuffer,
+         std::serialization::text::json::serializeJsonBuffer };
+
+fn void nap(int64 ms) { sleep(d: Duration.fromMillis(ms: ms)); }
+fn void crasher(int32 z) { nap(ms: 20i64); int32 x = 10 / z; nap(ms: 5000i64); }
+
+static int32 holderDrops = 0;
+static int32 mode = 0;   // what `later` does: 0 returns, 1 divides by zero, 2 waits in a destructor first
+static int32 zero = 0;
+type resource Slow { public ctor make() { } ~Slow() { nap(ms: 200i64); } }
+type resource Tally {
+    Sender<int32> tx;
+    public ctor make(Sender<int32> tx) { this.tx = give tx; }
+    ~Tally() { _ = this.tx.trySend(item: 1000 + holderDrops); }
+}
+type resource Holder {
+    DynamicArray<int32> xs;
+    public ctor make(int32 v) { this.xs = DynamicArray.empty(); this.xs.add(item: v); }
+    public const fn int32 plus(int32 x) { return this.xs[0] + x; }
+    ~Holder() { holderDrops = holderDrops + 1; }
+}
+fn int32 later() {
+    if (mode == 2) { { Slow s = Slow.make(); } }
+    if (mode == 1) { return 7 / zero; }
+    return 7;
+}
+
+@generate(default)
+type value Bag { public int32 a = Holder.make(v: 8).plus(x: later()); }
+@generate(Deserializable)
+type resource Record { @field int32 q; @field(default) int32 a = Holder.make(v: 8).plus(x: later()); public const fn int32 got() { return this.q; } }
+@generate(Serializable, Deserializable)
+type resource Node {
+    @field int32 q;
+    @field Optional<Shared<Node>> next;
+    @field(default) int32 a = Holder.make(v: 8).plus(x: later());
+    public ctor make() { this.q = 1; this.next = Optional::None; }
+    public const fn int32 got() { return this.q; }
+}
+
+fn void fill(int32 form, Sender<int32> tt) {
+    Tally t = Tally.make(tx: give tt);
+    string text = "";
+    { Shared<Node> n = new Node.make(); text = match (serializeJsonBuffer(v: n)) { case Ok(value: s): give s; case Err(error: e): ""; }; }
+    holderDrops = 0;
+    mode = form > 3 ? 2 : 1;
+    int32 kind = form > 3 ? form - 3 : form;
+    if (kind == 1) { Bag b = Bag.default(); }
+    else if (kind == 2) {
+        int32 v = match (deserializeJsonBuffer::<Record>(src: "{\"q\": 1}", strict: true)) { case Ok(value: r): r.got(); case Err(error: e): -2; };
+    } else {
+        int32 v = match (deserializeJsonBuffer::<Shared<Node>>(src: copy text, strict: false)) { case Ok(value: r): r.got(); case Err(error: e): -2; };
+    }
+}
+@onPanic
+fn void run(int32 form, Sender<int32> tt, int32 z) {
+    if (form <= 3) { fill(form: form, tt: give tt); }
+    else { scope { spawn fiber fill(form: form, tt: give tt); spawn fiber crasher(z: z); } }
+}
+fn bool ended(Result<Unit, Panicked> r) {
+    match (r) {
+        case Ok(value: _): { return false; }
+        case Err(error: p): { return p.message() == "division by zero"; }
+    };
+}
+// One form, in its own isolate: 0 when it reported exactly 1001, else 10 + the form.
+fn uint8 check(int32 form) {
+    Channel<int32> c = Channel.bounded(capacity: 8);
+    Receiver<int32> rx = c.receiver();
+    Isolate h = spawn run(form: form, tt: c.sender(), z: 0);
+    if (!ended(r: give h.joinResult())) { return 1; }
+    int32 got = match (rx.recv()) { case Some(value: v): v; case None: 0; };
+    if (got != 1001) { return cast<uint8>(10 + form); }
+    return 0;
+}
+fn uint8 main() {
+    uint8 f = 0;
+    for (int32 k = 1; k <= 6 && f == 0; k = k + 1) { f = check(form: k); }
+    return f == 0 ? 42 : f;
+}

@@ -2404,6 +2404,7 @@ private:
     // noteNoParksBind), so the region walks follow these two maps as edges.
     std::map<std::string, std::set<std::string>> _sigTargets;   // `fnptr` signature (C name) -> the functions bound to it
     std::map<std::string, std::set<std::string>> _sigCalls;     // body -> the signatures it calls through
+    std::map<std::string, std::set<std::string>> _frameDropEdges;   // body -> the callees only its frame drop adds (F5)
     void        noteSigCall(const std::string& sigC);
     template <class F> void forEachRegionCallee(const std::string& f, F visit);   // _callEdges, slot edges, `fnptr` calls
     std::set<std::string>        _disarmDtors;      // ...of those, the destructors
@@ -2437,6 +2438,7 @@ private:
         std::vector<std::pair<std::string, std::string>> pending;  // sets owed at the end of the statement (line, local)
         std::map<std::string, std::pair<int, std::string>> fields;  // a constructor's `this.f` -> its entry and place
         int whole = -1;                    // ...and `this` whole, once complete, when its type has a destructor body
+        int sp = 0;                        // the land checks it has written: `kama__sp_<body>[sp]` (KR-502 step 2, F5)
         std::ostringstream text;           // the body after its prologues
         std::ostream* outer = nullptr;
         FrameState* prev = nullptr;
@@ -2448,8 +2450,41 @@ private:
     void        beginFrame(FrameState& fs, const std::string& bodyC);   // after its prologues: hold the rest
     void        closeFrame(FrameState& fs, int depth);   // write the frame declaration, then the held text
     void        emitFrameDrop(const FrameState& fs);      // after the body: `kama__fd_<body>`
+    std::string frameEntryDrop(const FrameState& fs, size_t i);   // ...one entry's line of it
+    void        settleFrame(FrameState& fs);              // what every frame's end does, lent or not
+    // A synthesized body's frame is its wrapper's array (emitSynthFrame), whose first `held` entries the body sets by hand:
+    // the owners its fill builds, and what its initializers hold in flight, take the entries past them.
+    void        lendFrame(FrameState& fs, const std::string& bodyC, int held);
+    std::string lentFrameDrops(const FrameState& fs, size_t from);   // the drop of entries [from, …), newest first
     void        emitFrameGuards(const std::set<std::string>& reach, const std::set<std::string>& disarmed);
     int         addFrameEntry(const std::string& className);   // a new owner's entry index, or -1 (no frame / no drop)
+    // KR-502 step 2 item 3, F5: a fiber whose wait in a destructor outlived its isolate's landing ends at the end of the
+    // statement, in safe code, whose drop the wait returned in. Each statement of a safe body with a frame, in a program
+    // that runs fibers under a boundary, is a SPAN of the C (`/*kama:sp±N*/`, read by scanCBodies), and is followed by
+    // `if (kama__sp_<body>[k]) kama_land_check();`, as is each loop body's end and `continue`. A compound statement's HEAD
+    // (an `if`'s or a loop's condition, a `for`'s update, a `foreach`'s operand and step, a `match`'s subject, a `borrow`'s
+    // hosts) is a span of its own, checked once it has run and before the body it guards: what it dropped ends there,
+    // never in a body that may run pass after pass. So is each field a constructor's fill builds. The byte is the disarm
+    // guard's shape: an array declared ahead of the body once its size is known (closeFrame, as a file-scope helper),
+    // whose bytes are defined at the unit's end for each span that may run a destructor that waits (landChecksOn). So a
+    // statement that cannot wait carries nothing once the C compiler folds the byte.
+    struct LandSpan { std::string body; int k = 0; };
+    std::vector<LandSpan>                  _landSpans;   // span id -> its body and its byte
+    void        declareLandBytes(const std::string& body, int sp);
+    std::vector<int>                       _landOpen;    // the spans open where the emitter is writing
+    std::map<int, std::set<std::string>>   _landEdges;   // span id -> what its text calls (scanCBodies)
+    std::map<int, std::set<std::string>>   _landSigs;    // span id -> the `fnptr` signatures it calls through
+    std::set<int>                          _landBlind;   // spans with a call whose target the compiler cannot see
+    std::map<std::string, int>             _landSize;    // body -> its bytes
+    int         openLandSpan();                             // -1 where no check is written
+    void        closeLandSpan(int id, int depth, bool check);
+    void        emitLandCheck(int id, int depth);
+    std::string landHeadCheck(int id, const std::string& cond);   // a head's condition, then its check: one C expression
+    std::string landHeadEnd(int id);                              // ...and the head's closing marker
+    int         _matchHead = -1;                                  // the `match` being written's head, closed at its `switch`
+    void        closeMatchHead(int depth);
+    std::map<std::string, std::set<int>> landChecksOn(const std::set<std::string>& reach, const std::set<std::string>& disarmed);
+    void        emitLandGuards(const std::map<std::string, std::set<int>>& on);
     int         holdTaskChild(const std::string& handle, const std::string& count, int depth);   // a scope child's entry
     int         addFrameRange(const std::string& elemClass);   // ...for a run of placed elements
     int         addFrameBlock(const std::string& freeCode);     // ...for a `new`'s block until it is adopted
@@ -2787,6 +2822,7 @@ private:
                    std::map<std::string, std::vector<SharedExpression>> contractPlaces;
                    bool isLoopBoundary = false; bool isFunctionRoot = false;
                    bool frameRoot = false;   // the root its body's frame unlinks at (KR-502), not an inner root a fill opens
+                   int landSpan = -1;        // a loop body's land span, which its end and each `continue` check (F5)
                    // A loop body's `break` lands just past the C loop — unless a `match` arm's C `switch`
                    // sits between them, which would catch it. `switchDepth` is `_switchDepth` when
                    // the loop opened, so a deeper one at the `break` means a switch is in the way; the
@@ -4548,7 +4584,8 @@ private:
                            const std::string& moveKey = std::string(),
                            SharedExpression baseInit = SharedExpression(),
                            const std::set<std::string>* onlyFields = nullptr,
-                           const FillHook* filledHook = nullptr);
+                           const FillHook* filledHook = nullptr,
+                           int* heldCheck = nullptr);   // F5: the fill's last land check, for the caller to write
     // `this` in a ctor is `self`, a `T*`. True where the destination wants the `T` BY VALUE (a return temp,
     // a variant payload) and the pointer must therefore be dereferenced.
     bool ctorThisAsValue(SharedExpression e, const std::string& dstCType) const;
@@ -4700,6 +4737,7 @@ private:
     std::string threadTargetRefusal(const std::string& form) const;   // why this target starts no isolate, or ""
     const FuncSig* fiberPrep(IsolateNode* iso, bool held, SpawnArgs& args);
     std::string fiberUnstarted(const std::string& drop);   // a trampoline's check for a landing that came first (KR-502)
+    std::string fiberReturned(const std::string& rc);      // ...and for one that came before its entry returned (F5)
     std::string holdReturnValue(const std::string& tmp, const std::string& cType, int depth);   // a `return`'s value, held while it unwinds
     const FuncSig* spawnEntry(IsolateNode* iso, InvocationNode* inv);
     std::map<std::string, FuncSig> _instSigs;   // a generic instance a `spawn` starts -> its signature (spawnEntry)

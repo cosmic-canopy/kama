@@ -1,0 +1,9 @@
+// A field's default runs while the value is being made, so a `return` inside it has no body to leave. One inside a
+// `match` arm was taken as the enclosing body's: `T.default()` and a reader's declared value were C that did not compile,
+// a reader's `return Result::Err(…)` left with what it had built, and a constructor's was refused as its own.
+fn Optional<int32> three() { return Optional::Some(value: 3); }
+@generate(default)
+type value Bag {
+    public int32 a = match (three()) { case Some(value: x): x; case None: { return; } };
+}
+fn uint8 main() { Bag b = Bag.default(); return cast<uint8>(b.a); }

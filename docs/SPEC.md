@@ -1425,8 +1425,10 @@ fn int32 tick(UnsafePtr state) { … }             // any panic inside, at any d
   the windows they hold (a closing view rolls back), the copies an element loop has placed in a container's spare <!-- test: onpanic_std_copies, onpanic_frame_gaps -->
   capacity or a fixed array, and a `new`'s block (a `try new`'s too) before the box adopts the object built in it. <!-- test: onpanic_new_box -->
   A field a constructor's prologue builds (its type's `default`, its own initializer) counts from the line that <!-- test: onpanic_ctor_fill -->
-  builds it, before the next is built, and a value is never dropped before it is built. A `slot` an `out`
-  argument fills counts once the call has returned, so a callee that faults before its fill leaves nothing to drop.
+  builds it, before the next is built, and a value is never dropped before it is built. What the initializer holds <!-- test: onpanic_generated_fill_inflight -->
+  while it runs counts too, in a generated `T.default()` and a reader's declared values as in a written constructor.
+  A `slot` an `out` argument fills counts once the call has returned, so a callee that faults before its fill leaves
+  nothing to drop.
   A constructor's `this` counts whole from the moment every field holds a value, and is then dropped through its
   destructor, as a constructor's abandoning `return` drops it (*Fallible construction*); a derived constructor's base
   counts from `this.base`'s install, as C++ destroys a base built before the derived constructor threw. What a derived
@@ -6487,7 +6489,9 @@ Two escape hatches, both **explicit and at the declaration** rather than hidden 
   written in, wherever the value is made — even inside another type's body, such as std's `DynamicArray<T>`, <!-- test: field_default_in_generic -->
   and it reads nothing of the place it runs: not a constructor's parameter, <!-- xfail: field_default_reads_ctor_param -->
   not another field, <!-- xfail: field_default_reads_field -->
-  and not `this`; set such a field in the constructor. <!-- xfail: field_default_reads_this -->
+  and not `this`; set such a field in the constructor. What it builds for itself is dropped once it has run, as a <!-- xfail: field_default_reads_this -->
+  statement's temporaries are, so before the next field's initializer runs. <!-- test: field_default_temporaries -->
+  It cannot `return`, since it runs inside the making of its type: compute such a value in a function. <!-- xfail: field_default_return -->
 - **`@generate(default)`** elects a data bag's default (a transparent all-public `value`), built as `T.default()`: each <!-- test: generate_default_fields -->
   field takes its own declared default, else its type's by the one rule for a default below, so an enum field is the
   case its enum elects and an `Optional` field `None`. A field with neither is refused at the bag, an enum that elects <!-- xfail: generate_default_unelected_enum, generate_default_fnptr -->
@@ -7104,7 +7108,8 @@ for every subclass, and why a base's field *initializers* reach a derived instan
   the alias is the fallback.
 - **First, and exactly once.** Until the install runs, every inherited member would read a half-built
   base. Its arguments may read this constructor's parameters but not `this.<field>` — the install is
-  lowered before `this` exists.
+  lowered before `this` exists, so nothing inside them can `return` either: compute such a value in a <!-- xfail: base_install_return -->
+  function, and call it here.
 - **A ctor call on the base type, not a general assignment.** A base part is built by its own constructor
   or not at all; base fields are private, so there is nothing to adjust afterwards.
 - **`this.base` may only be assigned.** To reach an inherited member the spelling is `base.<member>`.
@@ -8894,14 +8899,24 @@ after it; nothing of the isolate goes on after its boundary, so:
   out of the `scope`, and as a thread of Rust's `thread::scope` would.
 - **It may run fibers, and wait in them.** Each fiber keeps its own frames and its own landing, which a switch saves and <!-- test: onpanic_isolate_fibers -->
   restores, so a panic on any fiber of the isolate ends the isolate: every other fiber ends where it waits, on its own <!-- test: onpanic_isolate_fibers_drops -->
-  stack, its frames dropping what they own, a `scope`'s fibers ending before the locals of its body drop, as at its
-  brace. A wait for something that may hold pointers into the frame (a `join`, a `scope`'s close, an isolate's join)
-  keeps waiting until that has ended too. A wait inside a destructor keeps waiting while the other fibers end; its
-  fiber then finishes the destructor and ends at its next wait, which it does not enter. A fiber a destructor starts
-  is that destructor's: the landing does not end it, and a panic in it ends the process, as one in the destructor
-  would. A fiber the landing reached before it started never runs, and what was moved into it is dropped. A body C
-  can call (an `expose fn`, or one bound to a `@callerThread` or `@foreignEntry` signature) runs with recovery off,
-  as C's frames allow no landing, so no landing can end a wait in it, and one is refused under a boundary. The <!-- xfail: onpanic_boundary_c_callable_wait -->
+  stack, its frames dropping what they own (a region one of those drops calls returns as it would), a `scope`'s fibers <!-- test: onpanic_fiber_drop_wait_heads -->
+  ending before the locals of its body drop, as at its brace. A wait for something that may hold pointers into the
+  frame (a `join`, a `scope`'s close, an isolate's join) keeps waiting until that has ended too. A wait inside a
+  destructor keeps waiting while the other fibers end; its fiber then finishes the destructor and ends at the end of <!-- test: onpanic_fiber_drop_wait_ends -->
+  the statement the drop was in (or at a wait that statement still makes, which it does not enter), where every owner
+  is set or dropped. What a compound statement runs before its body ends as a statement does, so the body never <!-- test: onpanic_fiber_drop_wait_heads -->
+  starts: an `if`'s or a loop's condition, a `for`'s update, a `foreach`'s operand and each step (`hasNext()` and
+  `next()`), a `match`'s subject, a `borrow`'s host (before any lock it takes, which no landing enters). So do each
+  pass of a loop and each field a constructor fills, a generated one's and a derived reader's included; the last field
+  ends once the value is whole, so the landing runs the type's destructor. A drop as a function
+  returns counts as its caller's, and so does every drop in a function marked `unsafe`, up to the first caller in safe
+  code; an `unsafe` fiber entry, which has none, runs on to its return or its next wait. A held fiber whose entry
+  dropped as it returned ends at its start, returning nothing, and what it returned is dropped. Its own code after
+  that statement never runs. A fiber a destructor starts is that destructor's: the landing does not
+  end it, and a panic in it ends the process, as one in the destructor would. A fiber the landing reached before it
+  started never runs, and what was moved into it is dropped. A body C can call (an `expose fn`, or one bound to a
+  `@callerThread` or `@foreignEntry` signature) runs with recovery off, as C's frames allow no landing, so no landing
+  can end a wait in it, and one is refused under a boundary. The <!-- xfail: onpanic_boundary_c_callable_wait -->
   isolate keeps the first panic. A `Fiber` that ended at the landing returned nothing, so its handle's drop frees an empty
   cell, and a join still running then is in a destructor (every other wait has ended its fiber), where `join()` panics
   and `joinResult()` answers `Result<R, Panicked>`, its `Err` holding the isolate's panic, so the destructor goes on. <!-- test: onpanic_fiber_join_result -->
