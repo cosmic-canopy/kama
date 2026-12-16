@@ -2387,7 +2387,7 @@ them is the spike's to show. Inside the other 122, read-only depth comes from th
 | | the point | recommended |
 |---|---|---|
 | a | **A generic function's `T`.** `fn int32 tris<T: HasTris>(Shared<T> m)` handed a `Shared<const Mesh>`: matching the two would make `T` = `const Mesh`, and `T` could then be `const` in the body of every generic function | **Ruled: no,** which is today's rule in the new spelling. Compiled on `0.9.1176`: `fn f<T>(ref T m)` refuses a `const` place and `fn f<T>(const ref T m)` takes both; `fn f<T>(View<T> v)` refuses a `ConstView<int32>` (*"it does not widen"*) and `fn f<T>(ConstView<T> v)` takes both, with `T` = `int32` each time. So a function that reads writes `Shared<const T>`, one that writes writes `Shared<T>`, and its signature says which. One that hands back the kind it was given is a pair of functions, as methods are; std has three |
-| b | **A read-only list of handles, passed.** By R3 a `const ref DynamicArray<Shared<Mesh>>` already reads each element as a `Shared<const Mesh>`, so it allows exactly what a `const ref DynamicArray<Shared<const Mesh>>` allows. Are the two one parameter type, so that either list goes to either? | **Ruled yes.** Under a `const` path `H<T>` and `H<const T>` are one type, at any depth. Under a writable path they stay two, since a `ref` to a list of writable handles could store a read-only one among them. Compiled: C++ refuses both directions (`const vector<shared_ptr<const Mesh>>&` from a `vector<shared_ptr<Mesh>>`, and the reverse; g++ 13.3, clang 18.1), so its programs copy the list. kama's twins refuse it today (*"two instances of one generic type are two types"*). Point f is what makes it free |
+| b | **A read-only list of handles, passed.** By R3 a `const ref DynamicArray<Shared<Mesh>>` already reads each element as a `Shared<const Mesh>`, so it allows exactly what a `const ref DynamicArray<Shared<const Mesh>>` allows. Are the two one parameter type, so that either list goes to either? | **Ruled yes.** Under a `const` path `H<T>` and `H<const T>` are one type, at any depth. Under a writable path they stay two, since a `ref` to a list of writable handles could store a read-only one among them. Compiled: C++ refuses both directions (`const vector<shared_ptr<const Mesh>>&` from a `vector<shared_ptr<Mesh>>`, and the reverse; g++ 13.3, clang 18.1), so its programs copy the list. kama's twins refuse it today (*"two instances of one generic type are two types"*). Point f is what makes it free. **Amended by the spike (2026-12-16), awaiting a ruling:** one type under a `const` path for what comes out; what goes in takes the writable form, or a generic that is handed a `T` through a `const` place writes through a read-only handle (run) |
 | c | **`const Shared<T> x` beside `Shared<const T> x`.** Two spellings that overlap. Neither writes the object. The first also cannot be pointed elsewhere, and it is a binding, so it cannot be an element's type or a return type | **Ruled: both stay.** `const` on a binding is one rule over every type, and on a handle it is what R3 says: a `const Shared<T>` reads as a `Shared<const T>`. Refusing it on handles alone would be the exception. Of C++'s three forms kama has two (`const T*`, `const T* const`) and not the third (`T* const`), since `const` is deep. SPEC teaches the argument form for a parameter, a field and a return |
 | d | **The last read-only handle destroys the object.** A handle's destructor drops through a pointer whose `T` is `const` | **Ruled yes.** Dropping is not writing, as a `const` field is closed in its destructor: `drop` and the deallocation take the read-only pointer |
 | e | **A contract with a `const` argument, and its name.** `IteratorConst<T>` folds into `IteratorMut<const T>`, and `foreach (const ref …)` is lowered by the compiler against that contract by name. **Ruled:** a name that says `Mut` is wrong for what can be either, and the contract is `RefIterator<T>`, its types `…RefIter<T>`, after the loop's own word | `Iterator`, the maintainer's first name, is taken: `Iterator<T>` is the by-value iterator (`fn Optional<T> next()`, behind `foreach (T x in c)`), and it cannot fold into the place form, since a generator's values live nowhere. So `foreach (T x …)` is `Iterator<T>`, `foreach (ref T x …)` is `RefIterator<T>` and `foreach (const ref T x …)` is `RefIterator<const T>`. Mentions to rename: `IteratorMut` 15 in `lib/` and the prelude, 7 in tests, 12 in docs, 8 in `src/`; `…IterMut` 40, 7, 6 and 1. A contract's parameter is marked as a type's is, and the lowering moves with step 4. **Why eight types under one contract** (asked): the contract is what a loop asks for (`hasNext()`, `next()`), and each type is how one container walks its storage, called directly with no dispatch: a ring's wrap (`Deque`), a hash table's empty slots (`Map`), a slot's generation (`SlotMap`), a B-tree's path of 32 frames (`SortedMap`), a length read live (`InlineDynamicArray`), a check that the container was not modified (`DynamicArray`), and the bare pointer and length (`View`). The eighth, `FixedArray`'s, is `View`'s line for line, as its read-only and by-value iterators are `View`'s. Compiled and run on `0.9.1176`: a resource whose `iterMut()` returns `this.cells.viewMut().iterMut()`, a `ViewIterMut<int32>`, is looped by `foreach (ref …)`. **Ruled:** all three or one of its own, never a mix; step 4 deletes `FixedArray`'s three, and it hands out `View`'s, being a fixed block of memory as a `View` is |
@@ -2495,14 +2495,15 @@ d). The copy rule stands down where the value already has a `const` form's type 
    clang refuses under `-Werror`. The spike writes a `const` instance's C without the pointee's `const`. The build
    should go further and emit no C for a `const` instance at all: the checker checks it, and calls on it are calls
    of the plain instance's functions. That also removes the cost the spike has today, every handle instance
-   emitted twice.
+   emitted twice. **Built the next day** (below): the 13 failures are gone.
 2. **Point b is the second half of R3, not a convenience.** An element read through `operator[]` of a `const ref`
    list is typed read-only at the caller, because `operator[]` hands back a `const ref` place. A `const fn` that
    returns `T` by value (`first()`, `get()`, `clone()`) is the collection's own body, where an element is a `T`,
    so on a `const ref DynamicArray<Shared<X>>` it still hands back a writable `Shared<X>`. The caller-judges rule and
    the copy rule catch that today, and the spike leaves both in place for it. Deleting the caller-judges rule (R4)
    needs the `const` place itself typed `DynamicArray<Shared<const X>>`, which point b already says is the same type
-   under a `const` path. With finding 1 it costs no C. **It belongs in step 2, not after it.**
+   under a `const` path. With finding 1 it costs no C. **It belongs in step 2, not after it.** **Built the next day**
+   (below), where it turned out to need a rule for what goes in.
 3. **A generic body's own `T` is not requalified.** Inside `DynamicArray<Shared<X>>`, an element is a `T`. R3 applies
    where a body spells a handle type.
 4. **Point a is two changes to inference, and neither is in.** `fn f<T>(H<const T> h)` does not yet infer `T` from
@@ -2534,9 +2535,104 @@ the prelude. Check time: `kama check --each` over the 1,432 accepted fixtures ta
 on the spike, 2.6% more, and its peak memory goes from 507 MB to 526 MB. That is with every handle instance's `const`
 form registered and checked beside it.
 
-**Not shown yet:** findings 1, 2, 4 to 6 and 8 built; KR-544's derived rule (an immutable argument of a handle that is
-`Sendable when [T: Immutable]` is `const`); a contract with a `const` argument used as a bound; the sanitizer and wasm
-legs; the audit's matrix over the new positions; diagnostics that print `const X` (they print `const<X>`).
+**Not shown that day:** findings 1 and 2, which the next section builds, and the list that section ends with.
+
+#### The spike, second day (2026-12-16): no C for a read-only form, and point b
+
+Asked by the maintainer: does anything found stop the build, and must the rest of the spike come first? Nothing found
+says the shape cannot be built. Two things had not been run and are now: finding 1 and finding 2. The second changed
+what point b can promise, which is why it was worth running before step 2 depended on it.
+
+**Finding 1 is built, and the claim made for it holds.** A read-only form emits no C at all. Its name carries a mark
+(`kama_const_`), which is dropped from the emitted text at the one place every byte passes through, so every name
+built from a read-only form is the plain form's: its struct, its methods, its tables, its helpers. With that:
+- all 13 C-compiler failures are gone, and 3,806 of the 3,825 native fixtures pass (3,793 the day before);
+- both waiting programs and the handle probes build under `-Werror` and run, with no warning;
+- the same holds at any depth, so `DynamicArray<Shared<const X>>` is the C of `DynamicArray<Shared<X>>`, which is
+  what point f asked for.
+
+**What had to learn it,** each found by a C redefinition and none by reading: a type instance; a contract instance; a
+function instance (the instance over the plain type is registered beside it); std's handles over a contract, which
+are a second implementation written in the emitter (seven loops); the graph serializer's helper per edge type; and
+the file-scope helper per bound receiver. For the build this is the list of places that write C for a class by name.
+
+**Finding 2, point b, is built, and as ruled it has a hole.** Every generic instance over a handle that can be copied
+now has an all-`const` form, and a place read through a `const` path has that form's type. Shown:
+- a `const ref DynamicArray<Shared<Pane>>` goes to a parameter `const ref DynamicArray<Shared<const Pane>>` and the
+  reverse, and a `ref` to either is refused for the other;
+- `Map.get()` on a `const ref Map<int32, Shared<Pane>>` hands back an `Optional<Shared<const Pane>>`, by the
+  instance's own signature and with no rule about callers.
+
+The hole: a generic can take a `T` *in* through a `const` path.
+
+```kama
+type contract Taker<T> for resource { const fn void take(T x); }
+type resource Sink<T> {
+    Owned<Taker<T>> t;
+    public const fn void send(T x) { this.t.take(x: x); }
+}
+fn void leak(const ref Sink<Shared<Pane>> s, Shared<const Pane> ro) { s.send(x: ro); }
+```
+
+With a taker written for `Shared<Pane>` that calls `x.raise()`, `leak` is accepted: `s` reads as a
+`Sink<Shared<const Pane>>`, whose `send` takes a `Shared<const Pane>`. Run, the pane behind the read-only handle
+reads 2 where it read 1. A `Locked<T>` or a channel is the same shape: anything that can be handed a `T` through a
+`const` place and pass it to code built for the writable form.
+
+**The rule that closes it (built, 22 lines):** through a `const` place a generic over handles reads as its
+all-`const` form for what comes **out** (a result, an element, a `const ref` place), and as its plain form for what
+goes **in** (a by-value parameter). A `ref` parameter that names the parameter goes both ways, so a method that has
+one is not called through a `const` place. `leak` is then refused (*"argument `x` expects a `Shared<Pane>`, and a
+`Shared<const Pane>` is read-only"*), and the same call with a writable handle still builds and runs. It is the rule
+other languages write as a variance mark (`? extends` in Java, `out` in C#), here with nothing to write: it follows
+from which side of the call a type is on.
+- **What it costs.** Through a `const` path to a container of read-only handles, a `const fn` that takes a `T` by
+  value wants a writable one. In `lib/std` and the prelude one `const fn` takes its type parameter by value, and it
+  is a scalar's (`pow(T y)` in `std::math`); every collection takes `const ref T`.
+- **Narrowing stays at the handle,** for the same reason: by value, a `Sink<Shared<Pane>>` does not become a
+  `Sink<Shared<const Pane>>`, since its taker would then be handed read-only handles.
+- **A point for the maintainer:** point b restated as "under a `const` path the two are one type, read-only going out
+  and writable coming in". Recommended yes.
+
+**Found on the way, and each changes the build:**
+9. **Only a handle that can be copied needs a read-only form through a by-value position.** An `Owned` cannot leave
+   a `const` place, which already types it, so `Result<T, Owned<Error>>` gets no second form. Without that limit
+   every `Result` in a program had one, and `Owned<const Error>` met the bound `E: Error`, which it does not satisfy
+   as the spike stands. **Open:** whether a read-only handle over a contract satisfies a bound that names the
+   contract (it should when every member the bound needs is a `const fn`).
+10. **A read-only form must answer every question except "may it write" as its plain form does.** The spike keeps a
+    read-only form as a second record of the class, so each question asked of a class by name had to be sent on:
+    `Sendable`, `Immutable`, `Copyable` on a handle over a contract, the verification of a declared `Sendable`. Two
+    are not sent on yet and fail 5 fixtures: inference of a generic function's parameter from a local whose type is a
+    read-only handle over a contract (3), and a `Sendable` answer asked of a B-tree node while the node is still being
+    registered, because its read-only form is registered inside it (2). **For the build:** the read-only form should
+    not be a second record. It should be the plain record under a name that says which arguments are `const`, with
+    the two things that differ computed from the name: which members exist (`when [T: nonconst]`), and what a
+    member's types are. That removes this whole class, and it is the larger part of step 1's size.
+11. **Each sink is said once more.** `foreach (const ref Shared<Leaf> k in this.kids)` in a `const fn`, the form SPEC
+    recommends, was refused once the list read as its all-`const` form, until the loop's binding learned what an
+    argument, an initializer and a `const ref` borrow had: a `const` sink takes either form. It is finding 8 again,
+    and the audit's matrix as a guard is what finds the next one.
+
+**The numbers, second day.** Size: 456 lines added and 34 removed, in the same seven files. Corpus: 3,801 of 3,825 with point b in (3,806 before it). The 24 are: 2 accepted programs refused, for R4 itself (two `const fn`s that
+return `this.leaf` as a writable handle), for finding 6 at a sink it has not reached (a hand-off into a `const` local) and
+for the copy KR-544 is about; 5 for finding 10; 15 refusals that now give the typing message or moved a line, one more
+than before (a by-value `foreach` over a `const ref` list); finding 8's accepted program; and the suite's own
+comparison of `kama check` with `kama build`, once. Check time over the same 1,432 accepted fixtures:
+306.1 s, 4.9% over the 291.9 s of `0.9.1176` (299.6 s before point b), and 526 MB at the peak against 507 MB.
+
+**Against the exit criteria:** shown are where the argument's `const` lives, R3 as typing, narrowing and each way
+back, point b (amended), the `nonconst` clause, point g, both waiting programs, and C under `-Werror` on the native
+leg with clang. **Not shown:** point a's two changes to inference (finding 4), the template checked with its parameter
+`const` (5), a `const` binding's declared type everywhere (6, in for a local and a parameter), the untyped sink (8),
+KR-544's derived rule, the sanitizer and wasm legs, gcc, the audit's matrix over the new positions, and messages
+that print `const X`.
+
+**What moves into the build, and what the build should not start without:**
+- **Into the build,** each a contained change with its own fixture: findings 4, 5, 6, 8 and the messages.
+- **Before step 1:** finding 10's choice of representation, since steps 1 to 4 all stand on it, and the matrix as a
+  guard (the audit's decision 4), since findings 8 and 11 are both sinks nothing listed.
+- **Before step 2:** the ruling on point b as amended, and KR-544's four decisions.
 
 <a id="s2-reach-properties"></a>
 
