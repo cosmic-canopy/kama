@@ -17,6 +17,9 @@ ptr.twin.cast accepted KR-543
 ptr.field.constfn.copy accepted KR-543
 userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
+# KR-551: a `const fn` hands back a copy of a handle its object holds in a `const` field
+sink.return.constfield accepted KR-551
+sink.return.constfield.generic accepted KR-551
 # KR-542: a call made directly on what a `const fn` handed back
 chain.generic accepted KR-542
 chain.weak accepted KR-542

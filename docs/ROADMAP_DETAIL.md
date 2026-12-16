@@ -2542,16 +2542,17 @@ window and a read-only view among the positions, and "the container can be decla
 
 #### What decides it
 
-KR-532's **point h**, [briefed 2026-12-16](#s2-const-point-h) and awaiting a ruling. R5 says a copy of a `const X`
-is an `X`, which for a handle is the hole. What the brief found, for these two rows:
+KR-532's **point h**, [briefed 2026-12-16](#s2-const-point-h). Its decision 4 is ruled; its rule for a generic's
+`const fn` went back to the spike the same day, which changes neither row here. R5 says a copy of a `const X` is an
+`X`, which for a handle is the hole. What the brief found, for these two rows:
 - **KR-545** closes by typing. On the spike's compiler every window over a `const` list and the iterator taken by
   hand are refused already (42 of the 60 cells the matrix lists under this row). The 10 that remain are a
   `ConstView` parameter handed over by a caller that holds the list mutably, which close when `ConstView<T>` becomes
   `View<const T>` (step 3).
 - **KR-546** is std's own signature. `filled` and its three siblings borrow a value `const` and keep copies of it,
   which is this section's defect written inside std: over a handle, both of its errors are right. Taking the value
-  by value is the fix under every rule (point h's decision 4), built and run on `0.9.1176` in a program's own type,
-  and it needs no `const` argument.
+  by value is the fix under every rule (point h's decision 4, ruled 2026-12-16), built and run on `0.9.1176` in a
+  program's own type, and it needs no `const` argument.
 
 #### The fix in today's rule, if point h is far off
 
@@ -2594,8 +2595,8 @@ view gives.
 
 ### A `const fn` hands out a writable copy of a handle held in a `const` field (KR-551)
 
-**Found 2026-12-16 on `0.9.1176`,** while a rule for KR-532's point h (what a generic may do with a `T` it reads
-through `const`) was checked before its ruling. Claimed by the Linux box with KR-532.
+**Found 2026-12-16 on `0.9.1176`,** while point h's rule was checked before its ruling
+([there](#s2-const-point-h), *Checked before the ruling*). Claimed by the Linux box with KR-532.
 
 ```kama
 type resource Pane {
@@ -2635,9 +2636,10 @@ fn uint8 main() {
 - **What closes it.** R4, in KR-532's step 2: a `const fn` declares what it hands back, so this getter has to say
   `Shared<const Pane>`, and the spike refuses the program above by typing (run). Not patched in today's rule first,
   as ruled for KR-545 and KR-546: the caller-judges rule is what step 2 removes.
-- **The generic form is not closed by R4.** It waits on point h's rule, and is one of the programs that sent that rule
-  back to the spike: in a generic's `const fn`, a `T` read out of a `const` field and a `T` read out of an ordinary
-  field are one type under that rule, and only the second may reach a caller that holds the object mutably.
+- **The generic form is not closed by R4.** It is one of the three programs that sent point h's rule back to the
+  spike: in a generic's `const fn`, a `T` read out of a `const` field and a `T` read out of an ordinary field are
+  one type under that rule, and only the second may reach a caller that holds the object mutably.
+- **In the matrix:** `sink.return.constfield` and `sink.return.constfield.generic`, listed under this row.
 
 <a id="s2-const-ref-result-c"></a>
 
@@ -3581,7 +3583,9 @@ tables, std's and packages' ordinary bodies, or std's generics no longer being c
 
 #### Point h, briefed (2026-12-16): what a generic may do with a `T` it reads through `const`
 
-**Awaits a ruling:** seven decisions, at the end. **The question:** step 2 cuts the copy rule down to R6, and the copy
+**Ruled 2026-12-16, as recommended: decisions 3, 4 and 6. Not ruled: decisions 1, 2, 5 and 7,** which go back to
+the spike. The rule recommended below was checked before its ruling and, as built, opens a hole: read *Checked before
+the ruling*, near the end, before anything else here. **The question:** step 2 cuts the copy rule down to R6, and the copy
 rule is what stops a generic's body from handing out a handle it read through a `const` path. What does that job
 afterwards, and what lets `FixedArray<Shared<Pane>>` be declared.
 
@@ -3763,7 +3767,100 @@ its declared result with them.
 | the sanitizer and wasm legs, and gcc, for this day's change | with the representation |
 | messages: which form of `T` a mismatch names inside a `const fn` | step 2 |
 
-##### Decisions to rule
+##### Checked before the ruling (2026-12-16, later the same day)
+
+The maintainer's answer to the seven decisions was that each is taken if it is production grade. Three rested on
+something not run: decision 1 on the matrix's "opens none", decisions 2 and 5 on nothing. So each was run first.
+**Decisions 3, 4 and 6 are ruled as recommended. Decisions 1, 2, 5 and 7 are not: the rule as built opens a hole, and
+they go back to the spike together.** The programs are `probes/h/s*` and `probes/r5/` on the spike branch.
+
+**Decision 1: the rule as built lets a `const fn` hand back, writable, what it was lent `const`.**
+
+| probe | the program | `dev` `0.9.1176` | the spike, without the rule | the spike with the rule |
+|---|---|---|---|---|
+| `s1` | `const fn T firstOf(const ref DynamicArray<T> other)` copies an element out of a list it was lent `const` and hands it back; a caller that holds the bag mutably keeps it and writes | refused, in the body | refused, by typing | **built: 2** |
+| `s3` | the same from a `T` it borrows, `const fn T echo(const ref T x)`, over a `Weak` | refused, in the body | refused, in the body | **built: 2** |
+| `s2` | the same from the bag's own `const T` field | **built: 2** (KR-551) | **built: 2** | **built: 2** |
+| `s4` | the control: the list lent `ref` | built: 2 | built: 2 | built: 2 |
+
+- **Why.** The rule gives the body one read-only `T`. A `T` the body reads through `this` is the *caller's*: a caller
+  that holds the bag mutably may have it back writable, which is what makes `n2` and every getter work. A `T` it reads
+  through any other `const` place is nobody's to write. As one type, the second kind flows into the result and reaches
+  the mutable caller as the first.
+- **Why the matrix said "opens none".** It had no cell where a generic's `const fn` has a second read-only source. It
+  has two now (`sink.return.lentlist.generic`, `sink.return.lentvalue.generic`), both refused on `dev`, so a rule that
+  opens them fails the guard.
+- **The correction that follows, not built.** A `const fn` of a generic type has two kinds of caller, and its body
+  must hold for both. As a `const` caller sees it, everything it reads is read-only: that is the experiment. As a
+  caller that holds the object mutably sees it, what it reads through `this` is a plain `T`, what it reads through
+  any other `const` place is read-only as anywhere, and its result is a plain `T`. `s1`, `s2` and `s3` fail the
+  second; `n2` and the getters pass both; `d3`, `c2` and `d4` fail the first. It needs no third form of a type, and it
+  costs a second check of a `const fn`'s body, in an instance over a handle and nowhere else.
+- **The other ways to the same end.** A third form, "a `T` as the caller holds it", distinct from the other two: D's
+  `inout` and Pony's `this->T` are that. Or no adapting at all: R4 read literally for a generic too, so a `const fn`
+  hands every caller the read-only form and a writable one comes from a twin, which the alternatives above weigh.
+- **What others do.** C++23's explicit object parameter instantiates one member body once per kind of caller, which
+  is the second check: a member that returns an element of a list it was lent `const` builds for a `const` caller and
+  is refused for a mutable one, *"binding reference of type 'int' to value of type 'const int' drops 'const'
+  qualifier"* (compiled this day, clang 18.1.3; g++ 13.3 does not have the feature). D's `inout` refuses the
+  conversion from `const` in the body, once (its reference; no D compiler here).
+
+**Decision 5: the refusal should go entirely, not stay "where the type is spelled".** A type that implements a
+borrowing contract for a handle has to spell it, `fn void visit(const ref Shared<Pane> x)`, so the wording recommended
+above refused the program it was written to allow. With the one refusal lifted in the spike's compiler and nothing
+else changed:
+
+| probes | the program | `dev` `0.9.1176` | the refusal lifted |
+|---|---|---|---|
+| `q03`, `q04`, `q11` | a handle lent `ref` and written through; reseated; an `Owned` replaced | refused | built: 2, 7, 9 |
+| `q05` | std's own `swap<T>(ref T a, ref T b)` over two `Shared` | refused | built: 7 |
+| `q06` | a list of `Owned<Pane>` sorted with an `Order<Owned<Pane>>`, which SPEC records as impossible | refused | built: 1 |
+| `q07` | one call borrows the object and the next borrows the handle, from the same local | refused | built: 3 |
+| `q08` | `put<T>(ref T slot, T v)`, with `T` inferred as the handle | refused | built: 7 |
+| `q10`, `q16`, `q17` | a consumer that borrows each element, `ref` and `const ref`, the bag held mutably | refused | built: 2, 1, 1 |
+| `q14` | a method keeps a copy of a handle it was lent `ref` | refused | built: 2 |
+| `q15` | a `Weak` lent `ref` | **built: 2**: the refusal never covered a `Weak` | built: 2 |
+| `q02`, `q09`, `q13` | writing through a handle lent `const`: directly, through a copy, through a copy kept in a field | refused, for the `ref` | refused, each as a `const` place |
+| `q12`, `q20`, `q22` | one handle lent twice; lent once as its object and once as itself, where the callee reseats it and then writes the object; a field's handle lent beside its holder | refused, for the `ref` | refused, as two overlapping borrows |
+| `q19` | a generic whose bound the object meets and the handle does not, handed the handle | refused: `T` is the handle | the same: inference does not change |
+| `q01`, `q18` | the borrowing consumer through a `const` path | refused | `q01` refused, by the spike's own tail: it reads the bag as its all-`const` form, whose member then asks for a consumer over read-only handles. `q18`, the consumer spelled so, built: 1 |
+
+- **Sanitizers:** each of the 13 programs that build runs clean under the address, undefined-behaviour and leak
+  sanitizers. A handle that is reseated or replaced drops its old object once.
+- **The corpus:** the spike's fixture suite with the refusal lifted passes 3,800 and fails 25: the same 24, and
+  `xfail/ref_handle`, the fixture that proves the refusal. Nothing else leans on it.
+- **What the refusal costs today,** beside `v1`: std's `swap` and `replace` cannot be used on a handle;
+  `Order<Owned<T>>` cannot be made; and four of the five errors on `FixedArray<Shared<Pane>>` (KR-546) are this
+  refusal, not the copy rule.
+- **It bears on decision 1.** `s3` is written over a `Weak` because a `ref` may name one today. With the refusal gone
+  the same program can be written over a `Shared`, so the two are ruled together.
+- **One way.** Borrowing the handle and borrowing the object are different things: only the first can copy or reseat
+  the handle. SPEC then says which to reach for, as it does for `ref` against by value.
+
+**Decision 2: std gives it nothing hard, and it may not be needed at all.**
+- **Read from std's source:** each of its 93 generic types only holds its parameters. None holds a contract or a
+  function type over one, no parameter is bound by a contract that names another, and no `const fn` of a generic type
+  takes a type parameter by value. So a type that takes a `T` is a program's own (`x1`, `c1`, `b2`).
+- **A class the brief missed, reasoned and not run:** a type that holds `T` behind a *writable shared* handle,
+  `Shared<Slot<T>>`. A copy of it shares the slot. Narrowed by value to its all-`const` form, its plain
+  `fn void set(T v)` stores a read-only handle, which the other copy reads back writable. By decision 2 as written it
+  "only holds `T`". So a derivation would also have to tell a writable shared handle from an owning one, and for a
+  raw pointer that is not in the field's type.
+- **The simpler rule to spike:** a generic is never narrowed by value to its all-`const` form. It reads as that form
+  only through a `const` place, where nothing can be stored at all. Then nothing is derived and nothing is marked. The
+  narrowing was added by the experiment for one return, which a body typed consistently should not need, and it is
+  what `x1` broke.
+
+**Decision 7** is not contradicted by anything run, and not shown by anything run. Its third part is the generic
+function's side of decision 1, so it is ruled with it.
+
+**This is the stop the record below names:** a rule that needs a second special case to stay sound. Point b needed
+one, point h was its second, and point h's own rule needed this one within the day.
+
+##### The decisions, and where each stands
+
+**Ruled 2026-12-16, as recommended: 3, 4 and 6. Back to the spike, to be briefed again: 1, 2, 5 and 7** (the check
+above). Each is left below as it was first put.
 
 1. **A `const fn` of a generic type is checked as its `const` callers see it, and the copy rule leaves generic
    bodies.** Recommended yes. It lands in step 2, with R4.
@@ -3797,13 +3894,13 @@ its declared result with them.
 #### Where it stands (2026-12-16), and what the next session does first
 
 **Ruled:** the shape and R1 to R6; decisions 1, 2, 3, 5, 7 and 10; points a to g, b as amended; KR-544's four
-decisions; the matrix as a guard before step 1.
+decisions; the matrix as a guard before step 1; point h's decisions 3, 4 and 6.
 
 **Open, and what each holds up:**
 
 | open | holds up | state |
 |---|---|---|
-| point h (finding 12) | step 2, where the copy rule leaves generic bodies; its decision 4 closes KR-546 | spiked and [briefed](#s2-const-point-h) 2026-12-16: a `const fn` of a generic type is checked as its `const` callers see it. **Seven decisions await a ruling** |
+| point h (finding 12) | step 2, where the copy rule leaves generic bodies; its decision 4 closes KR-546 | spiked and [briefed](#s2-const-point-h) 2026-12-16. Its decisions 3, 4 and 6 are ruled. **Its rule is not:** as built it lets a `const fn` hand back writable what it was lent `const` (run), so decisions 1, 2, 5 and 7 go back to the spike, on the representation |
 | the representation (finding 10): the read-only form as the plain record under a name | step 1 | recommended and **never built**: the spike built the other one, a second record, and paid for it in five fixtures |
 | finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
@@ -3815,12 +3912,13 @@ decisions; the matrix as a guard before step 1.
 are taken as fixed by point h's rule, as recommended, with no patch to today's copy rule first.
 
 **The matrix is a guard on `dev`:** `tools/check-const-matrix.sh`, its cells in `tests/const_matrix/`.
-- 1,161 cells: 17 positions, 11 types of value, 75 operations, and 70 cells written whole (the audit's 41 by hand
-  among them). It runs in about 30 s, because cells that are expected to answer alike share a program; alone, one
-  cell costs 0.2 s for the analysis of what it imports. Every cell was also run alone once, and answered the same.
+- 1,165 cells: 17 positions, 11 types of value, 75 operations, and 74 cells written whole (the audit's 41 by hand
+  among them, and four added by the check of point h's rule). It runs in about 30 s, because cells that are expected
+  to answer alike share a program; alone, one cell costs 0.2 s for the analysis of what it imports. Every one of the
+  first 1,161 was also run alone once, and answered the same.
 - Every accepted write is listed under the row it is filed in, and the guard fails both ways. Listed: 13 cells
-  under KR-542, 5 under KR-543, 36 under KR-544, 60 under KR-545, and 7 that are right (a `match` binding's own
-  copy; a `const fn` handing its handle to a caller that holds the object mutably).
+  under KR-542, 5 under KR-543, 36 under KR-544, 60 under KR-545, 2 under KR-551, and 7 that are right (a `match`
+  binding's own copy; a `const fn` handing its handle to a caller that holds the object mutably).
 - The three additions are in: a `Shared` of an immutable type (KR-544 answers at every one of 16 positions), std's
   copying members with a window and a read-only view as positions, and the 24 "declarable" rows (the three over
   `FixedArray` refused, the 21 others accepted).
@@ -3844,15 +3942,33 @@ are taken as fixed by point h's rule, as recommended, with no patch to today's c
 compiler. Of its seven decisions only the last touches step 1 (whether `const` at a handle's argument is deep, which
 a raw pointer to a handle meets first); the rule itself is step 2's.
 
+**Checked before the ruling, the same day** ([point h](#s2-const-point-h), *Checked before the ruling*). The
+maintainer takes a recommendation that is production grade, so the three that rested on something not run were run.
+- **The rule (decision 1) opens a hole as built.** A `const fn` of a generic copies a handle out of a list or a value
+  it was lent `const`, hands it back, and a caller that holds the object mutably writes through it: `dev` refuses the
+  program and the spike with the rule builds it. The matrix had no such cell, and has two now.
+- **KR-551,** found the same way and on `dev` today: a `const fn` hands out a writable copy of a handle its object
+  holds in a `const` field.
+- **Decision 5's wording was wrong and its tested form is wider:** the refusal of a `ref` that names a handle goes
+  entirely. 13 programs built and ran clean under the sanitizers, and the fixture suite loses one fixture, the one
+  that proves the refusal.
+- **Decision 2 may not be needed:** std has no type that takes a `T`, and never narrowing a generic by value removes
+  the question.
+- **The claims are on `origin/dev`** (`6c3f3a8a`): KR-542 to KR-546, with KR-547's filing and the id counter. The
+  guard, the briefs and the spike are not pushed, and are not to be until the arc is whole and known to work.
+  KR-551's row and claim are local until the next such push. It was first numbered KR-548, and another machine
+  issued that id on `origin/dev` within the hour: a row held back leaves the counter on origin pointing at its number.
+
 **The next session, in this order.**
-1. **Rule point h's seven decisions.**
-2. **Choose the representation** and prove it on `Shared<const T>` before step 1's rename lands: step 1 breaks every
-   package that names `UnsafeConstPtr`, so it should not ship ahead of the one thing that could still change the
-   shape. Point h's spike met its cost twice more (decision 6 there).
-3. **KR-546 on `dev`,** once point h's decision 4 is ruled: `filled` and its siblings take their value by value. It
-   needs no `const` argument, so it lands ahead of everything else here, with a fixture that declares and fills a
-   `FixedArray` of handles and the matrix's three cells deleted from its list. Then a probe of decision 5 (a `ref T`
-   whose `T` is a handle): what the emitter assumes.
+1. **KR-546 on `dev`** (point h's decision 4, ruled): `filled` and its siblings take their value by value. It needs no
+   `const` argument, so it lands ahead of everything else here, with a fixture that declares and fills a `FixedArray`
+   of handles and the matrix's three cells deleted from its list.
+2. **Choose the representation** and prove it on `Shared<const T>` (decision 6, ruled) before step 1's rename lands.
+   Point h's spike met its cost twice, and the check of decision 5 a third time (`q01`).
+3. **Point h's rule again, on that representation:** a `const fn`'s body checked for both kinds of caller, the `ref`
+   refusal lifted, and no narrowing of a generic by value. Its test is `probes/h/`, `probes/r5/` and the matrix
+   against the spike's compiler. Then a brief, and a ruling on decisions 1, 2, 5 and 7. It comes before step 1
+   because one of the ways out, a twin for every `const fn` that hands back a `T`, would change what is written.
 4. Step 1.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix that no filed row
