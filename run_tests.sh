@@ -1424,6 +1424,10 @@ for src in "$TESTS_DIR"/trap/*.kama; do
     if [ "$TRAP_STYLE" = wasm ] && grep -qF 'stack overflow (' "$TESTS_DIR/trap/$name.msg" 2>/dev/null; then
         echo "SKIP trap/$name (stack overflow: native only)"; continue
     fi
+    # The fiber seam has no wasm switch yet (as the positive and multi-file legs say): `spawn fiber` is refused there.
+    if [ "$TRAP_STYLE" = wasm ] && grep -qE 'kama_(fiber|sched)\.h|spawn fiber' "$src"; then
+        echo "SKIP trap/$name (fibers: no wasm switch yet)"; continue
+    fi
     err="$TMP/trap_$name.err"
     tdir="$TMP/t_$name"; mkdir -p "$tdir"   # its own directory, to build into and to run in (see run_one)
     if [ "$TRAP_STYLE" = wasm ]; then

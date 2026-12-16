@@ -601,11 +601,16 @@ static inline kama_fiber* kama_fiber_new(void (*entry)(void*), void* arg, size_t
     size_t stated = stack ? stack : KAMA_FIBER_STACK;
     size_t want = stated;
 #if defined(KAMA__FIBER_ASAN)
-    want *= 3;
+    if (__builtin_mul_overflow(want, (size_t)3, &want)) want = SIZE_MAX;   // refused below
 #endif
     kama_fiber* f = NULL;
 #if !defined(KAMA_FIBER_WIN)
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    // A size within three pages of the top of `size_t` would wrap as it is rounded and the colour and guard pages are
+    // added: no address space holds it, so it is refused as a reservation that fails is. Through 0.9.1192 it wrapped,
+    // and the fiber ran on a stack one page long.
+    static const char huge[] = "fiber: the stack could not be reserved";
+    if (want > SIZE_MAX - 3 * page) kama_panic(kama_string_lit(huge, sizeof huge - 1));
     size_t size = ((want + page - 1) & ~(page - 1)) + page;              // the last page holds the colour, below
     for (kama_fiber** p = &kama__fibers.idle; *p; p = &(*p)->next)          // a stack this size, if one is idle
         if ((*p)->size == size) { f = *p; *p = f->next; kama__fibers.idleN--; break; }

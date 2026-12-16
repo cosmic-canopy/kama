@@ -1,0 +1,11 @@
+// A fiber stack no address space holds is refused, as an isolate's is. Through 0.9.1192 a stated size within a page of
+// the top of `usize` wrapped when it was rounded up to a page, and the fiber ran on a stack one page long.
+import { std::concurrent::Fiber };
+
+fn int32 one() { return 1; }
+
+fn uint8 main() {
+    usize huge = ~cast<usize>(0);
+    Fiber<int32> f = spawn fiber(stack: huge) one();
+    return cast<uint8>(give f.join());
+}
