@@ -1,0 +1,6 @@
+// An `out` parameter is filled on every path before its function returns, and the right operand of `||` runs on some
+// paths only. Through 0.9.1175 a fill there counted as definite, so `part` returned with `x` unwritten and the caller
+// read stack bytes nobody wrote (`v 137`), in safe code (KR-525).
+fn bool put(out int32 x) { x = 7; return true; }
+fn bool part(bool c, out int32 x) { return c || put(x: out x); }   // ERROR: with `c` true, nothing fills `x`
+fn uint8 main() { slot int32 v; bool b = part(c: true, x: out v); return cast<uint8>(v); }

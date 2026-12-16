@@ -1,0 +1,52 @@
+// A `slot` is a hole until an `out` argument fills it, and nothing is built in it before then (KR-525). Through
+// 0.9.1175 the declaration built every field's default first (here `D`'s elected `default` ctor), and the `out`
+// fill wrote the whole value over those defaults, dropping nothing: `slot S s; fill(s: out s);` made 6 `D`s and
+// dropped 4. std's own receivers declare `slot T dst` for the C copy to fill, so every `tryRecv` of such a `T`
+// leaked the same way (made 10, dropped 4 below). Each case checks made == dropped.
+import { std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver };
+
+static int32 made = 0;
+static int32 dropped = 0;
+
+type resource D implements Sendable {
+    int32 id;
+    public default ctor blank() { this.id = 0; made = made + 1; }
+    public ctor make(int32 id) { this.id = id; made = made + 1; }
+    public fn int32 get() { return this.id; }
+    ~D() { dropped = dropped + 1; }
+}
+type resource S implements Sendable {
+    D a; D b;
+    public ctor make() { this.a = D.make(id: 1); this.b = D.make(id: 2); }
+    public fn int32 sum() { return this.a.get() + this.b.get(); }
+}
+
+fn void fill(out S s) { s = S.make(); }
+fn void place<T>(out T dst, T src) { dst = give src; }
+
+// (1) the row's own case: a concrete slot, filled by an `out` argument
+fn int32 concrete() { slot S s; fill(s: out s); return s.sum(); }
+
+// (2) a generic slot, as std declares one
+fn int32 generic<T>(T v) { slot T x; place::<T>(dst: out x, src: give v); return 3; }
+
+// (3) std's receivers: one value received, then an empty queue (its unfilled `dst` is forgotten)
+fn int32 received() {
+    Channel<S> ch = Channel.bounded(capacity: 4);
+    Sender<S> tx = ch.sender();
+    Receiver<S> rx = ch.receiver();
+    _ = tx.send(item: S.make());
+    int32 got = 0;
+    match (rx.tryRecv()) { case Ok(value: v): { got = v.sum(); } case Err(error: e): { } };
+    match (rx.tryRecv()) { case Ok(value: v): { got = 99; } case Err(error: e): { } };
+    return got;
+}
+
+// `S.make()` builds its fields' defaults too, and drops each as `this.a = …` replaces it, so the counts are the
+// balance alone.
+fn uint8 main() {
+    if (concrete() != 3 || made != dropped) { return 1; }
+    if (generic(v: S.make()) != 3 || made != dropped) { return 2; }
+    if (received() != 3 || made != dropped) { return 3; }
+    return made > 0 ? 42 : 4;
+}

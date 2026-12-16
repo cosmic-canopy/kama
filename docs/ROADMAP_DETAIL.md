@@ -1305,7 +1305,8 @@ the access list), and the `@noheap` requirement. The park walk, the job refusals
      What held, by its list: containers under every failed allocation, language owners, exit paths, partial moves,
      owners in conditions, copies, binary and graph serde, owning iterators, destructors that panic, locks, and the
      static-write gate over every other route it tried. Filed, not region defects (each is wrong with no region):
-     KR-525, KR-526, and a raw element bound to a contract (fixed `0.9.1153`).
+     a `slot` an `out` argument fills leaking its field defaults (fixed `0.9.1177`), KR-526, and a raw element bound to
+     a contract (fixed `0.9.1153`).
    - The gate on that build found one more, and two defects of 0.9.1138's own: the call graph, which is read off the
      emitted C, took a body's reference to its frame's drop for a call, in every body of a region program, so once a
      constructor's frame held its complete `this`, a window calling `Fiber`'s constructor outside any region was refused
@@ -2970,28 +2971,6 @@ bare `DynamicArray.empty()` has no type arguments to build with. A literal is ty
 the destination is a type parameter another argument has already bound. Rust infers `mem::replace(&mut v,
 Vec::new())`. A missing capability with a spelled workaround (`DynamicArray::<int64>.empty()`), so a feature row, not a
 defect; unscoped — the order in which `inferGenericInst` binds and then types its arguments is the place to look.
-
-<a id="s2-slot-default-leak"></a>
-
-### A `slot` filled by an `out` argument leaks the defaults its declaration built (KR-525)
-
-Found 2026-12-13 by KR-502's third review, outside any region. Measured on `0.9.1149` and on `0.9.440`:
-
-```kama
-type resource D { int32 id; public unsafe default ctor blank() { … made++ … } public unsafe ctor make(int32 id) { … made++ … } unsafe ~D() { dropped++; } }
-type resource S { D a; D b; public unsafe ctor make() { this.a = D.make(id: 1); this.b = D.make(id: 2); } }
-unsafe fn void fill(out S s) { s = S.make(); }
-unsafe fn int32 plain() { slot S s; fill(s: out s); return 0; }   // made 6, dropped 4
-```
-
-A `slot` declaration with no value zeroes the local and then runs the type's field fill (`emitAggregateFill`), so that a
-fill field by field reads and releases a valid value: here it builds `a` and `b` from `D`'s elected `default`. An `out`
-argument then writes the whole value, and a `slot` is not live, so the write drops nothing: the two defaults are never
-dropped. Either a `slot` is not filled at all (zero is its whole state until something writes it, which is what `out`
-promises), or an `out` write over a filled `slot` drops what is there; the first is what a `slot` means, and it removes
-the region case too (a fault part-way through the fill). Two tools disagree with the destructor count, so a defect.
-
-**Size:** S.
 
 <a id="s2-graph-half-node"></a>
 

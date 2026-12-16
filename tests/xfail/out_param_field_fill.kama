@@ -1,0 +1,12 @@
+// An `out` parameter is filled whole, by `s = …` or by handing it on as an `out` argument; a field write before that is
+// no fill, as it is none for a `slot` (rule 1). Through 0.9.1175 `s.a = …` counted as filling all of `s`, so `s.b`
+// kept what the caller's storage held: the declaration's defaults then, nothing at all once a slot stopped being
+// pre-filled (KR-525). Building a value field by field is a constructor's job.
+type resource D { int32 id; public ctor make(int32 id) { this.id = id; } public fn int32 get() { return this.id; } ~D() { } }
+type resource S {
+    D a; D b;
+    public ctor make() { this.a = D.make(id: 1); this.b = D.make(id: 2); }
+    public fn void part(out S s) { s.a = D.make(id: 5); }   // ERROR: a field write does not fill `s`
+    public fn int32 sum() { return this.a.get() + this.b.get(); }
+}
+fn uint8 main() { S t = S.make(); slot S s; t.part(s: out s); return cast<uint8>(s.sum()); }

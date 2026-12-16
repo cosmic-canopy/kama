@@ -1641,6 +1641,7 @@ private:
     // The holes definite assignment already refused a use of, per body (`<body>\x01<name>`): the emitter's own bookkeeping
     // then treats the hole as filled, and an `out` fill of it says nothing more — one mistake, one message.
     std::set<std::string> _holesMisused;
+    void seedSlot(const std::string& nm);   // a `slot` declared: a hole, unless definite assignment refused its use
     // A `foreach (ref …)` or borrowing-`match` binding is in `_refParams` too, so its reads go through the
     // alias — but it is no PARAMETER: it borrows its OPERAND. This maps each such binding to that operand, so
     // the `fn ref` return check judges what the alias points into (KR-180: `foreach (ref e in local) { return
@@ -1688,16 +1689,10 @@ private:
     // as its own set so `addr(of: x)` can distinguish vouching for a hole from resurrecting a moved value.
     std::set<std::string> _slotLocals;
     // Every local declared `slot` in this function, INCLUDING the ones since filled (unlike _slotLocals,
-    // which is emptied as each hole is filled). A slot filled only on some paths merges to MaybeMoved,
-    // which for an ordinary value is an undecidable-drop ERROR — but a slot's storage is always valid
-    // (the declaration's field-default fill saw to that), so the honest answer there is just to drop it.
+    // which is emptied as each hole is filled), so an `out` argument naming one already filled is refused
+    // (outArgNamesHole). A slot is never filled on some paths only (rule 3), so it is no exception to the
+    // "moved on some paths" error: through 0.9.1175 it was, on the strength of a field-default fill (KR-525).
     std::set<std::string> _slotDeclared;
-    // ...and the slots a `give` moved on SOME path. The exemption above holds only for a slot whose live-here paths
-    // never FILLED it: its storage is then the field-default fill, and dropping that is a no-op. A slot that was filled
-    // and then GIVEN on one path still holds the moved bytes there, so dropping it at the join frees the value twice —
-    // `slot Res x; fill(r: out x); if (c) { take(r: give x); }` did, in safe code. That is the ordinary
-    // "moved on some paths" error, and a slot in this set gets it (markMoved records; emitScopeCleanup refuses).
-    std::set<std::string> _slotGiven;
     // Owning payload bindings of a BORROWING `match (x)` arm — each aliases the box the subject still
     // owns, so `give`ing one out double-frees. Non-giveable: a give of a name in here is a hard error
     // (the consuming `match (give x)` is the way to move a payload out). Scoped per-arm.
@@ -1716,7 +1711,7 @@ private:
     struct SavedLocalType {
         std::string name;
         bool had = false, hadC = false, hadNode = false, hadConst = false, hadConstVal = false,
-             hadSlot = false, hadSlotDecl = false, hadSlotGiven = false, hadRef = false, hadMove = false,
+             hadSlot = false, hadSlotDecl = false, hadRef = false, hadMove = false,
              hadRefOperand = false, hadConstSource = false;
         std::string prev, prevC; SharedIdentifier prevNode; int64_t prevConstVal = 0;
         SharedExpression prevRefOperand, prevConstSource;

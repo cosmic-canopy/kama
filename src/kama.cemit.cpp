@@ -1695,7 +1695,6 @@ CEmitter::SavedLocalType CEmitter::saveLocalBinding(const std::string& name)
     sv.hadConst    = _constLocals.count(name);
     sv.hadSlot     = _slotLocals.count(name);
     sv.hadSlotDecl = _slotDeclared.count(name);
-    sv.hadSlotGiven = _slotGiven.count(name);
     sv.hadRef      = _refParams.count(name);
     auto ro = _refBindingOperand.find(name); if (ro != _refBindingOperand.end()) { sv.hadRefOperand = true; sv.prevRefOperand = ro->second; }
     auto cs = _constBindingSource.find(name); if (cs != _constBindingSource.end()) { sv.hadConstSource = true; sv.prevConstSource = cs->second; }
@@ -1716,7 +1715,6 @@ void CEmitter::restoreLocalBindings(const std::vector<SavedLocalType>& saved)
         if (sv.hadConst)    _constLocals.insert(sv.name);    else _constLocals.erase(sv.name);
         if (sv.hadSlot)     _slotLocals.insert(sv.name);     else _slotLocals.erase(sv.name);
         if (sv.hadSlotDecl) _slotDeclared.insert(sv.name);   else _slotDeclared.erase(sv.name);
-        if (sv.hadSlotGiven) _slotGiven.insert(sv.name);     else _slotGiven.erase(sv.name);
         if (sv.hadRef)      _refParams.insert(sv.name);      else _refParams.erase(sv.name);
         if (sv.hadRefOperand) _refBindingOperand[sv.name] = sv.prevRefOperand; else _refBindingOperand.erase(sv.name);
         if (sv.hadConstSource) _constBindingSource[sv.name] = sv.prevConstSource; else _constBindingSource.erase(sv.name);
@@ -1745,7 +1743,7 @@ void CEmitter::hideShadowedLocal(const std::string& name, bool refBinder)
 {
     _localCTypes.erase(name);
     _constLocals.erase(name); _constLocalVals.erase(name);
-    _slotLocals.erase(name);  _slotDeclared.erase(name); _slotGiven.erase(name);
+    _slotLocals.erase(name);  _slotDeclared.erase(name);
     _moveState.erase(name);
     if (!refBinder) _refParams.erase(name);
 }
@@ -7573,16 +7571,12 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
         auto ms = _moveState.find(it->cVar);
         if (ms != _moveState.end()) {
             if (ms->second == MoveState::Moved) continue;   // moved out — skip its drop
-            if (ms->second == MoveState::MaybeMoved) {      // moved on some paths, live here — undecidable drop
-                // For an ordinary value this is unanswerable, so it is an error. For a SLOT it is not: the
-                // declaration's field-default fill already left the storage in a valid, drop-safe state,
-                // so "filled on some paths" just means DROP IT — the drop is correct when it was filled and
-                // a no-op on the zero value when it was not. Only a slot untouched on EVERY path keeps its
-                // drop elided, which is the case that retires the runtime liveness guards.
-                if (!_slotDeclared.count(it->cVar) || _slotGiven.count(it->cVar))
-                    unsupported(("`" + it->cVar + "` is moved on some paths but not others and is still live at "
-                                 "scope exit — move it on all paths or none, or use Optional<T>").c_str(), _curLine);
-            }
+            // Moved on some paths, live here: whether to drop it would be a run-time question, and kama keeps no drop
+            // flag. A `slot` is no exception: its fill is on its declaration's unconditional path (rule 3), so it is
+            // never filled on some paths only, and its storage holds nothing a drop could run on until it is filled.
+            if (ms->second == MoveState::MaybeMoved)
+                unsupported(("`" + it->cVar + "` is moved on some paths but not others and is still live at "
+                             "scope exit — move it on all paths or none, or use Optional<T>").c_str(), _curLine);
         }
         if (it->trackOnly) continue;   // a consuming method's `this` dropped field by field: its fields are entries
         // A move-only value that owns nothing (an empty `resource`/token) is tracked for move
@@ -9960,7 +9954,6 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         auto savedParCaptures         = _parCaptures;
         auto savedSlotLocals          = _slotLocals;
         auto savedSlotDeclared        = _slotDeclared;
-        auto savedSlotGiven           = _slotGiven;
         auto savedMoveState           = _moveState;
         auto savedScopes              = _scopes;
         auto savedHoisted             = _hoisted;
@@ -9979,7 +9972,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         _out = &body;
         _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _viewParams.clear(); _viewBindingOperand.clear(); _paramNames.clear();
         _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
-        _constLocals.clear(); _parCaptures.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _slotGiven.clear(); _scopes.clear(); _hoisted.clear();
+        _constLocals.clear(); _parCaptures.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _scopes.clear(); _hoisted.clear();
         _currentClass = nullptr;
         _consumingThis = false;
         _currentReturnCType = "void";
@@ -10038,7 +10031,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         _localTypes      = savedLocalTypes;  _localCTypes     = savedLocalCTypes;
         _localTypeNodes  = savedLocalTypeNodes; _constLocals  = savedConstLocals;
         _parCaptures     = savedParCaptures;
-        _slotLocals      = savedSlotLocals;  _slotDeclared    = savedSlotDeclared;  _slotGiven = savedSlotGiven;
+        _slotLocals      = savedSlotLocals;  _slotDeclared    = savedSlotDeclared;
         _moveState       = savedMoveState;   _scopes          = savedScopes;
         _hoisted         = savedHoisted;     _currentClass    = savedClass;
         _consumingThis   = savedConsuming;
@@ -11035,7 +11028,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // primitive one is tracked as a class one is. The class and `fnptr` paths below seed it again after
                 // their own bookkeeping, which resets the state.
                 // A slot written with an initializer is refused above, and stays a hole here so that is the one message.
-                if (lvd && lvd->isSlot) { _slotLocals.insert(nm); _slotDeclared.insert(nm); _moveState[nm] = MoveState::Moved; }
+                if (lvd && lvd->isSlot) { seedSlot(nm); }
                 // Its type names a refused import, which said why (KR-530): the initializer is indexed, not lowered,
                 // so building a value of that type says nothing more. A raw pointer refused as the value it points at
                 // (KR-523) is the same: lowered, `DynamicArray<int32> c = xs;` also said that `xs` takes no `give`.
@@ -11140,7 +11133,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     line(n->line); indent(depth);
                     *_out << ty << " " << kName(nm);
                     if (!d->initializer && lvd && lvd->isSlot) {
-                        _slotLocals.insert(nm); _slotDeclared.insert(nm); _moveState[nm] = MoveState::Moved;
+                        seedSlot(nm);
                         *_out << " = 0";
                     }
                     else if (!d->initializer)
@@ -11171,20 +11164,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // Collections zero-init so an unconstructed one frees safely; extern
                 // structs zero-init so unset descriptor fields are well-defined.
                 line(n->line);
-                // A bare (uninitialized) local must be brought to a valid state so its scope-exit dtor — and
-                // any `f = …` that first RELEASES the old field — don't free stack garbage. Collections /
-                // extern structs zero-init (no kama ctor); a destructible `resource` WITHOUT a zero-arg ctor
-                // (e.g. a factory-built one) MUST zero-init too — else its `Owned`/`Shared` field is garbage
-                // and the first assignment's "drop old" frees a wild pointer (glibc tolerates it, macOS
-                // aborts). A type WITH a default ctor is brought up by that ctor (below) instead.
-                // Construction-model M8b: a bare aggregate local with no default ctor + no initializer (a
-                // factory building a value field-by-field) also zero-inits — so any DEFAULT-FILLABLE field
-                // left unassigned reaches its zero default (`ZERO COUNTS`) rather than stack garbage. The
-                // non-zero default fill (calling the field type's `default` ctor) lands with M8c.
-                // An initializer-less local is now always a `slot` — a HOLE — so it zero-inits and takes
-                // the field-default fill below. It no longer silently runs the type's `default` ctor: that
-                // was a second piece of implicit construction, and a hole that quietly constructs itself is
-                // a contradiction. Spell `T x = T.empty();` to get the default.
+                // Collections and extern structs zero-init (no kama ctor brings them up). An initializer-less local
+                // is always a `slot`, a hole, and zero is all it holds until an `out` argument fills it: no read,
+                // no drop and no fill before then looks at it (see below). Spell `T x = T.empty();` for a value.
                 // A local about to be filled in place (`[v; N]`) is written element by element before anything
                 // reads it, so zeroing it first is only a second pass over the same storage.
                 const bool fillInit = d->initializer && isFillLiteral(d->initializer.get()) && isPlainFixed(ty);
@@ -11212,16 +11194,12 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // Every assignment handler already clears it back to NotMoved, and the if/else + match
                 // move merges already handle the flow — so drop-elision needs no machinery of its own.
                 // (Seeded AFTER recordDestructibleLocal, which sets NotMoved for an ownsByValue type.)
-                if (lvd && lvd->isSlot) { _slotLocals.insert(nm); _slotDeclared.insert(nm); _moveState[nm] = MoveState::Moved; }
-                if (!d->initializer) {
-                    // No initializer: this is a `slot`. Its drop is elided while it stays unassigned, but
-                    // the storage must still be well-defined, because filling it field-by-field reads and
-                    // releases what is already there. The `= {0}` above plus the field-default fill below
-                    // is that valid state.
-                    if (zeroInit && !_classes[ty].isIntrinsicColl && !_classes[ty].isExternStruct)
-                        emitAggregateFill(kName(nm), ty, n->line, depth, /*moveKey=*/nm);
-                    return;   // otherwise declared-only (zero-inited empty, or a non-destructible value)
-                }
+                if (lvd && lvd->isSlot) { seedSlot(nm); }
+                // No initializer: this is a `slot`, a hole until an `out` argument fills it whole. Nothing reads it
+                // before then, no exit before then drops it, and the fill drops nothing, so nothing is built in it:
+                // the `= {0}` above is its whole state. Through 0.9.1175 it took the type's field fill too, and the
+                // `out` fill then wrote over those defaults and leaked them (KR-525).
+                if (!d->initializer) return;
 
                 // unwrap a give/copy hand-off marker — the inner NAMED value drives
                 // move (give) vs duplicate (copy). A fresh rvalue never takes a marker.
@@ -12329,7 +12307,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (lid->value && (!lid->qualifier || lid->qualifier->empty())) {
                     const std::string& nm = *lid->value;
                     auto ms = _moveState.find(nm);
-                    if (ms != _moveState.end() && ms->second == MoveState::MaybeMoved && !_slotDeclared.count(nm)) {
+                    if (ms != _moveState.end() && ms->second == MoveState::MaybeMoved) {
                         unsupported(("`" + nm + "` was given away on some paths but not others, so this assignment "
                                      "cannot know whether to drop its old value — give it away on every path or "
                                      "none before assigning it, or assign it inside each branch").c_str(), n);
@@ -24948,7 +24926,6 @@ void CEmitter::markMoved(const std::string& cVar)
             for (int j = li + 1; j < (int)_scopes.size(); ++j)
                 if (_scopes[j].isLoopBoundary) _scopes[j].rearm.emplace(cVar, _curLine);
     }
-    if (_slotDeclared.count(cVar)) _slotGiven.insert(cVar);   // see _slotGiven: a GIVE, not a missing fill
     _moveState[cVar] = MoveState::Moved;
     // ...and at run time, its frame entry clears (KR-502): the one drop flag kama writes. The site that recorded the
     // move places the clear with the C that hands the value on (emitMoveClear, hoistMoveClear, wrapMoveClear), so it
@@ -25120,6 +25097,16 @@ void CEmitter::checkRefilled(const Scope& loop, int line, const char* where)
     }
 }
 
+// `slot T x;` is a HOLE, so it is not live and must NOT be dropped: seeded Moved, the state the move analysis already uses
+// for "this local owns nothing right now", so scope cleanup and an assignment's drop of the old value both skip it. A hole
+// definite assignment refused a use of (rule 3's fill in a branch, a read before the fill) is seeded as filled instead, so
+// its one message is not followed by "moved on some paths" and "use after move" for the same mistake (KR-525).
+void CEmitter::seedSlot(const std::string& nm)
+{
+    _slotLocals.insert(nm); _slotDeclared.insert(nm);
+    if (!_holesMisused.count(_currentFunc + '\x01' + nm)) _moveState[nm] = MoveState::Moved;
+}
+
 // KR-495: an `out` argument fills a HOLE, and nothing else — the other half of SPEC's pairing, whose first half is that only
 // an `out` argument fills a slot. The callee's first assignment to its `out` parameter drops nothing, since it arrives
 // empty, so a live value handed in was written over and never dropped: through 0.9.1107 `fill(x: out r)` over a live `R`
@@ -25178,10 +25165,6 @@ void CEmitter::checkNotMoved(const std::string& cVar, int line)
     // wrong. Once the slot is assigned it leaves _slotLocals and ordinary move tracking resumes.
     if (_slotLocals.count(cVar)) return;
     auto it = _moveState.find(cVar);
-    // MaybeMoved on a slot means "filled on some paths" (a branch merge against its seeded state), not
-    // "moved" — the storage is valid either way, so using it is fine. A real `give` still sets Moved, so
-    // use-after-move on a filled slot is still caught.
-    if (it != _moveState.end() && it->second == MoveState::MaybeMoved && _slotDeclared.count(cVar) && !_slotGiven.count(cVar)) return;
     if (it != _moveState.end() && it->second != MoveState::NotMoved) {
         auto st = _staleAlias.find(cVar);
         if (st != _staleAlias.end() && _borrowedMatchBindings.count(cVar)) {
@@ -37873,11 +37856,10 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
     std::set<std::string> slotOutFilled;                      // slots an `out` argument has filled
     int condDepth = 0;                                        // +1 inside a branch/loop body a path may skip
     auto slotFillRule = [&](const char* what, int line) { unsupported(what, line); };
-    // Class-typed slots. Their storage holds the declaration's fill (field defaults, each field's `default`
-    // ctor, the vptr) so that the drop at an exit the fill never reached is a no-op — and for nothing else.
-    // No read sees it: a field of an unfilled slot, at any depth, is refused like the whole value, because
-    // those bytes are a value no ctor made (KR-106). The set is kept only to word the two shapes that TRY to
-    // fill one — a method call on it, and handing it to a callee — as the rule-1 error they are.
+    // Class-typed slots. Their storage is zero until the `out` fill (KR-525), and no read sees it: a field of an
+    // unfilled slot, at any depth, is refused like the whole value, because those bytes are a value no ctor made
+    // (KR-106). The set is kept only to word the two shapes that TRY to fill one — a method call on it, and
+    // handing it to a callee — as the rule-1 error they are.
     std::set<std::string> slotClassDecls;
     const bool inUnsafe = _inUnsafe;   // the ENCLOSING FUNCTION is `unsafe` (set by the caller)
 
@@ -38010,10 +37992,12 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
         if (!slotDecls.count(nm)) return;
         slotOutFilled.insert(nm);
         auto d = slotDeclDepth.find(nm);
-        if (d != slotDeclDepth.end() && condDepth != d->second)
+        if (d != slotDeclDepth.end() && condDepth != d->second) {
+            _holesMisused.insert(_currentFunc + '\x01' + nm);
             slotFillRule(("`" + nm + "` is a `slot` filled inside a branch or loop the declaration is "
                           "outside of — an `out` fill must be on the same unconditional path, so the "
                           "value's liveness is decided at compile time").c_str(), line);
+        }
     };
 
     // Rule 1 for an assignment — as a statement or nested in an expression (`z = (p.y = 3)`): not a fill.
@@ -38029,6 +38013,21 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             slotBadFill(an, "assigns it",
                         "give the declaration a value instead — a `match` or a ternary builds one "
                         "for a branch", as->line);
+    };
+    // An `out` parameter is filled whole: `s = …`, or handed on as an `out` argument. A field write before that fills
+    // one field and leaves the rest as the caller's storage held them, which is nothing, since a `slot` is not pre-filled
+    // (KR-525); through 0.9.1175 `s.a = …` counted as filling all of `s`. Building a value field by field is a
+    // constructor's job, as in Rust, which refuses a partly assigned binding (E0381). Deeper writes (`s.a.b = …`,
+    // `s[i] = …`) already read `s`, and are refused as reads.
+    auto outFieldFill = [&](AssignmentNode* as) {
+        auto* ma = dynamic_cast<MemberAccessNode*>(as->unaryExpression.get());
+        auto* id = ma ? dynamic_cast<IdentifierNode*>(ma->expression.get()) : nullptr;
+        if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return;
+        const std::string& nm = *id->value;
+        if (!outParams.count(nm) || !unassigned.count(nm)) return;
+        unsupported(("`" + nm + "` is an `out` parameter, filled whole: only `" + nm + " = …` or an `out` argument fills "
+                     "it, and a field write before that leaves its other fields with no value — build the value and "
+                     "assign it").c_str(), as->line);
     };
     // The unfilled slot a member access or element access reads through, at any depth (`p.inner.z`,
     // `p.arr[1]`), or "". A read of any part of a slot is a read of the slot.
@@ -38093,12 +38092,31 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
         } else if (auto* c = dynamic_cast<CastNode*>(n)) { rec(c->unaryExpression);
         } else if (auto* h = dynamic_cast<HandoffNode*>(n)) { rec(h->value);   // give/copy x
         } else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) { rec(b->LHS); rec(b->RHS);
-        } else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) { rec(l->LHS); rec(l->RHS);
-        } else if (auto* tn = dynamic_cast<TernaryExpressionNode*>(n)) { rec(tn->condition); rec(tn->LHS); rec(tn->RHS);
+        } else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) {
+            // The right operand runs only when the left one did not decide, so it is a body a path may skip: a fill in
+            // it is not definite after, and a `slot` filled there is off its declaration's path (KR-525: through
+            // 0.9.1175 `c || put(x: out x)` counted as filling `x`, and its caller read bytes nobody wrote).
+            rec(l->LHS);
+            std::set<std::string> before = unassigned;
+            ++condDepth; rec(l->RHS); --condDepth;
+            unassigned = before;
+        } else if (auto* tn = dynamic_cast<TernaryExpressionNode*>(n)) {
+            // Exactly one arm runs: a join, as for `if`/`else` and `match` below (a hole after it if either arm leaves
+            // one), and each arm off the path a `slot` was declared on.
+            rec(tn->condition);
+            std::set<std::string> before = unassigned;
+            ++condDepth;
+            rec(tn->LHS);
+            std::set<std::string> joined = unassigned;
+            unassigned = before;
+            rec(tn->RHS);
+            --condDepth;
+            for (auto& k : joined) unassigned.insert(k);
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
             if (writeTargetKey(as->unaryExpression).empty()) rec(as->unaryExpression);
             rec(as->expression);
             slotAssignFill(as);
+            outFieldFill(as);
         } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
             std::string ax = addrOfLocal(inv);
             if (!ax.empty()) {                               // addr(of: x) — manual control; x is now managed
@@ -38147,7 +38165,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             if (ea->expressionlist) for (auto& x : *ea->expressionlist) rec(x);
         } else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
             // A field of an unfilled slot, at any depth (`p.y`, `p.inner.z`, `ref p.y`, `p.y++`): its bytes
-            // are the declaration's fill, a value no ctor made. Until KR-106 a class slot's non-owning
+            // are zero, a value no ctor made. Until KR-106 a class slot's non-owning
             // field read freely here, and `slot Pt p; int32 y = p.y;` returned the field's default.
             std::string sb = unfilledSlotBase(e.get());
             if (!sb.empty()) { flag(sb, e->line); return; }
@@ -38178,6 +38196,9 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             if (mt->arms && !mt->arms->empty()) {
                 std::set<std::string> before = unassigned, joined;
                 bool anyReaches = false;
+                // Each arm is off the path a `slot` declared outside the `match` was declared on (rule 3 names a
+                // `match` arm), as a statement or as a value: one runs, so its fill is decided by a join (KR-525).
+                ++condDepth;
                 for (auto& arm : *mt->arms) {
                     if (!arm) continue;
                     unassigned = before;                       // each arm starts from the pre-match state
@@ -38191,6 +38212,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
                     if (!anyReaches) { joined = unassigned; anyReaches = true; }
                     else for (auto& k : unassigned) joined.insert(k);   // union: a hole if ANY arm leaves one
                 }
+                --condDepth;
                 unassigned = anyReaches ? joined : before;      // no arm reaches the join — state is moot
             }
         }
@@ -38247,6 +38269,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             // in hand, and a branch-initialized one has a stronger spelling still (`match`/ternary build
             // a resource), so nothing is lost by removing the hole.
             slotAssignFill(as);
+            outFieldFill(as);
             if (topLevel) {
                 if (!wk.empty()) unassigned.erase(wk);
                 else if (auto* id = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))  // `h = …` reassigns whole
@@ -45495,7 +45518,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     _returnsVoid = fn->returnType && !fn->returnType->genericArg && fn->returnType->builtInVal == IDENTIFIER_VOID_VAL;
     _tempCounter = 0;
     _scopes.clear();
-    _slotLocals.clear(); _slotDeclared.clear(); _slotGiven.clear();
+    _slotLocals.clear(); _slotDeclared.clear();
 
     line(fn->line);
     // a place-returning `fn ref T f(…)` emits `T* f(…)`; its `return e` addresses the place (the
@@ -46563,7 +46586,7 @@ void CEmitter::emitDtorDefinition(ClassInfo& ci)
     // analysis makes a local's state depend on emission order. It went unnoticed while no destructor
     // happened to reuse a name another body had left moved-from.
     _moveState.clear();
-    _slotLocals.clear(); _slotDeclared.clear(); _slotGiven.clear();
+    _slotLocals.clear(); _slotDeclared.clear();
     _currentReturnCType = "void";
     _returnsVoid = true;
     _tempCounter = 0;
@@ -46845,7 +46868,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     }
     _tempCounter = 0;
     _scopes.clear();
-    _slotLocals.clear(); _slotDeclared.clear(); _slotGiven.clear();
+    _slotLocals.clear(); _slotDeclared.clear();
     Scope root; root.isFunctionRoot = true;
     _scopes.push_back(root);
     // KR-494 O1: a method C can enter (bound to a crossing signature) turns recovery off; a constructor is never bound,
@@ -48308,11 +48331,11 @@ void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place,
     auto savedRefParams = _refParams;       auto savedParamNames = _paramNames;   auto savedOutParams = _outParams;
     auto savedLocalTypes = _localTypes;     auto savedLocalCTypes = _localCTypes;   auto savedLocalTypeNodes = _localTypeNodes;
     auto savedConstLocals = _constLocals;   auto savedMoveState = _moveState;       auto savedSlotLocals = _slotLocals;
-    auto savedSlotDeclared = _slotDeclared; auto savedSlotGiven = _slotGiven;       auto savedScopes = _scopes;
+    auto savedSlotDeclared = _slotDeclared; auto savedScopes = _scopes;
     auto savedHoisted = _hoisted;           ClassInfo* savedClass = _currentClass;  std::string savedRetC = _currentReturnCType;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _paramNames.clear();
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
-    _constLocals.clear(); _constBindingSource.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _slotGiven.clear();
+    _constLocals.clear(); _constBindingSource.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear();
     _scopes.clear(); _hoisted.clear();
     _currentClass = &ci;
     _currentReturnCType = retC;
@@ -48337,7 +48360,7 @@ void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place,
     _refParams = savedRefParams; _paramNames = savedParamNames; _outParams = savedOutParams;
     _localTypes = savedLocalTypes; _localCTypes = savedLocalCTypes; _localTypeNodes = savedLocalTypeNodes;
     _constLocals = savedConstLocals; _moveState = savedMoveState; _slotLocals = savedSlotLocals;
-    _slotDeclared = savedSlotDeclared; _slotGiven = savedSlotGiven; _scopes = savedScopes;
+    _slotDeclared = savedSlotDeclared; _scopes = savedScopes;
     _hoisted = savedHoisted; _currentClass = savedClass; _currentReturnCType = savedRetC;
 }
 

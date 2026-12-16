@@ -2024,7 +2024,10 @@ before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with 
   call. On any other by-value parameter it would mean nothing, and is refused, and it never makes <!-- xfail: ref_marker_by_value -->
   a pointer: a raw pointer parameter takes `addr(of: v)`, not `ref v`. <!-- xfail: ref_marker_to_pointer -->
 - **`out T x`** — the callee **must assign it** on every path before returning, and may not read the <!-- xfail: out_read_before_assign -->
-  incoming value. **The call site must say `out`** (`divmod(a: 17, b: 5, q: out quotient, r: out rem)`).
+  incoming value. A fill in the right operand of `&&` or `||`, or in one arm of a ternary, is on some paths only. <!-- xfail: out_fill_short_circuit, out_fill_ternary_arm -->
+  It is assigned **whole**, by `x = …` or by handing it on as an `out` argument: a field write before that is no
+  fill, since the other fields would hold nothing, and building a value field by field is a constructor's job. <!-- xfail: out_param_field_fill -->
+  **The call site must say `out`** (`divmod(a: 17, b: 5, q: out quotient, r: out rem)`).
   The marker is mandatory because both forms lower to the same `T*`: without it neither a reader nor the
   caller's definite-assignment analysis could tell a borrow from a fill. `out` is what lets a
   [`slot`](#uninitialized-storage--slot-) be filled by a callee and counted as assigned afterwards.
@@ -6928,15 +6931,15 @@ openInto(path: p, dst: out f);        // now it is live, and drops normally from
    opportunity to elide a drop.
 3. **The fill sits on the same unconditional path as the declaration** — a statement of the declaring
    block, or of a nested block that always runs (a plain block, `borrow`, `scope`). Not inside an `if`, a `match` arm or a loop the
-   declaration is outside of. Measured *relative* to the declaration, so a slot declared **and** filled
+   declaration is outside of, nor in an expression's branch: the right operand of `&&` or `||`, an arm of a <!-- xfail: slot_fill_short_circuit, slot_fill_ternary_arm, slot_fill_match_arm -->
+   ternary, an arm of a `match` used as a value. Measured *relative* to the declaration, so a slot declared **and** filled
    inside one branch is fine. The reason is that a conditionally-filled slot cannot be tested before use:
    slot validity is a compile-time fact, never a runtime check.
 
 A `slot` is **illegal to read until it is filled**, and — the point — **no destructor is emitted where it is
 provably still empty**. "Drop only if live" is therefore *proven*, not defended against at runtime. Move
 state is tracked in emission order, so this is decided **per exit point**: a `return` that precedes the fill
-drops nothing, while one after it drops normally. A slot **filled on only some paths** is dropped where the
-paths join — on the others its storage is the type's field defaults, whose drop does nothing — but a slot
+drops nothing, while one after it drops normally. Rule 3 means a slot is never filled on only some paths, and a slot
 **given away on only some paths** is the ordinary "moved on some paths but not others" error, exactly as for any <!-- xfail: slot_given_on_some_paths -->
 local: there its storage still holds the moved bytes, and the join would free them twice (until `0.9.474` it
 did, in safe code). A local with no initializer and no `slot` is a compile
@@ -6947,13 +6950,14 @@ Rule 3 is about the slot's own declaration, not about the callee: an **`out` par
 filled on *every* path, so the callee may fill it through an `if`/`else`, a `match`, or an early return —
 that join analysis is where conditional filling legitimately lives.
 
-**Every read waits for the fill, whatever the slot's type.** A class-typed slot's storage holds the
-declaration's fill — field defaults, each field's `default` ctor — so that the drop at an exit the fill never
-reached does nothing, and for no other reason: no read sees it. The whole value, a field at any depth, an
+**Every read waits for the fill, whatever the slot's type.** A slot's storage is zero until the `out` fill writes
+the whole value, and nothing is built in it: no read sees it, no exit before the fill drops it, and the fill drops
+nothing. Through `0.9.1175` a class slot was first built from its field defaults, each field's `default` ctor <!-- test: slot_out_fill_defaults -->
+included, and the fill wrote over them and leaked them. The whole value, a field at any depth, an
 element, a borrow of a field (`ref p.y`), an interpolation hole, a `const` initializer, a `bitcast` operand and
 a method call on it are each refused until the `out` fill has run, and so is handing it to a callee as <!-- xfail: slot_field_read, slot_read_const_init, slot_read_interpolated, slot_read_in_scope, slot_method_before_fill -->
-anything but `out`. A primitive slot, which has no fill at all, and an `Owned`/`Shared` one, whose zero is a
-null pointer, are refused the same way. Until `0.9.479` a class slot's non-owning field read freely, and <!-- xfail: slot_read_before_assign, def_assign_bare_owning_read -->
+anything but `out`. A primitive slot and an `Owned`/`Shared` one, whose zero is a null pointer, are refused the
+same way. Until `0.9.479` a class slot's non-owning field read freely, and <!-- xfail: slot_read_before_assign, def_assign_bare_owning_read -->
 `slot Pt p; int32 y = p.y;` returned the field's default — a value no constructor made. <!-- test: slot_reads_after_fill -->
 
 This is **not** `Optional<T>`: a slot has no runtime tag and no drop, and it disappears entirely at

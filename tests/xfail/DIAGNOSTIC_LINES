@@ -1433,9 +1433,12 @@ out_call_undeclared	out_call_undeclared.kama:4:14
 out_fill_for_update_live	out_fill_for_update_live.kama:10:8
 out_fill_in_loop	out_fill_in_loop.kama:7:4
 out_fill_loop_condition	out_fill_loop_condition.kama:7:4
+out_fill_short_circuit	out_fill_short_circuit.kama:5:0
+out_fill_ternary_arm	out_fill_ternary_arm.kama:5:0
 out_local	out_local.kama:4:4
 out_marker_on_ref_param	out_marker_on_ref_param.kama:6:4
 out_missing_marker	out_missing_marker.kama:7:4
+out_param_field_fill	out_param_field_fill.kama:9:0
 out_param_forwarded_filled	out_param_forwarded_filled.kama:5:42
 out_param_given_in_loop	out_param_given_in_loop.kama:9:4
 out_paren_call	out_paren_call.kama:7:17
@@ -1844,6 +1847,9 @@ slot_assign_nested	slot_assign_nested.kama:6:0
 slot_assignment_fill	slot_assignment_fill.kama:8:0
 slot_conditional_fill	slot_conditional_fill.kama:10:0
 slot_field_read	slot_field_read.kama:13:0 slot_field_read.kama:14:0 slot_field_read.kama:15:0 slot_field_read.kama:16:0 slot_field_read.kama:17:0 slot_field_read.kama:18:0 slot_field_read.kama:19:0
+slot_fill_match_arm	slot_fill_match_arm.kama:9:0
+slot_fill_short_circuit	slot_fill_short_circuit.kama:8:0
+slot_fill_ternary_arm	slot_fill_ternary_arm.kama:7:0
 slot_given_on_some_paths	slot_given_on_some_paths.kama:18:0
 slot_match_diverging_only	slot_match_diverging_only.kama:6:0
 slot_match_partial	slot_match_partial.kama:6:0

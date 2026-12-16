@@ -1,0 +1,12 @@
+// Rule 3 names a `match` arm: a `slot` declared outside it is not filled inside it, even when every arm fills it, since
+// that is a join to decide and a slot's liveness is decided without one. Through 0.9.1175 the arms of a `match` were
+// not held to it, as a statement or as a value, so this was accepted (KR-525).
+type enum K { A, B }
+type resource S { int32 v; public ctor make() { this.v = 3; } public fn int32 sum() { return this.v; } ~S() { } }
+fn int32 fill(out S s) { s = S.make(); return 1; }
+fn int32 viaMatch(K k) {
+    slot S s;
+    int32 r = match (k) { case A: fill(s: out s); case B: 0; };   // ERROR: the fill is one arm's
+    return s.sum() + r;
+}
+fn uint8 main() { return cast<uint8>(viaMatch(k: K::B)); }

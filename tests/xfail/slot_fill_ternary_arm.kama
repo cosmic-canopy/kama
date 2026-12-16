@@ -1,0 +1,10 @@
+// Rule 3: a ternary runs one arm, so a `slot` filled in an arm is filled on some paths only. Through 0.9.1175 this was
+// accepted, and with `c` false `s.sum()` read a value no constructor made (KR-525).
+type resource S { int32 v; public ctor make() { this.v = 3; } public fn int32 sum() { return this.v; } ~S() { } }
+fn int32 fill(out S s) { s = S.make(); return 1; }
+fn int32 viaTernary(bool c) {
+    slot S s;
+    int32 k = c ? fill(s: out s) : 0;   // ERROR: the fill is one arm's
+    return s.sum() + k;
+}
+fn uint8 main() { return cast<uint8>(viaTernary(c: false)); }

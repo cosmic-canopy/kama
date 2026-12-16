@@ -1,0 +1,11 @@
+// Rule 3: a `slot`'s `out` fill sits on the declaration's own unconditional path, and the right operand of `&&` or `||`
+// is not on it: it runs only when the left one did not decide. Through 0.9.1175 the rule was held for statement bodies
+// alone, so this was accepted, and with `c` false `s.sum()` read a value no constructor made (KR-525).
+type resource S { int32 v; public ctor make() { this.v = 3; } public fn int32 sum() { return this.v; } ~S() { } }
+fn bool fill(out S s) { s = S.make(); return true; }
+fn int32 viaAnd(bool c) {
+    slot S s;
+    bool ok = c && fill(s: out s);   // ERROR: the fill runs only when `c` is true
+    return s.sum();
+}
+fn uint8 main() { return cast<uint8>(viaAnd(c: false)); }

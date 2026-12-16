@@ -1,0 +1,6 @@
+// An `out` parameter filled in one arm of a ternary is filled on some paths only. Through 0.9.1175 the fill counted as
+// definite, so `part` returned with `x` unwritten and the caller read stack bytes nobody wrote (`v 105`), in safe code
+// (KR-525).
+fn int32 put(out int32 x) { x = 7; return 1; }
+fn int32 part(bool c, out int32 x) { return c ? put(x: out x) : 0; }   // ERROR: with `c` false, nothing fills `x`
+fn uint8 main() { slot int32 v; int32 b = part(c: false, x: out v); return cast<uint8>(v); }
