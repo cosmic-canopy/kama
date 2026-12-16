@@ -2313,6 +2313,103 @@ tree-sitter grammar and its pin commit follow that step.
    the two places, with a paragraph on how it differs from C++'s.
 6. The audit's matrix as a guard, with the type-argument positions added.
 
+#### The spike (step 0): what it has shown so far (2026-12-15)
+
+A throwaway branch, `spike/kr532-const-arg`, in a second worktree (`../kama-spike`), local to the Linux box and
+never merged. All three slices run: the raw
+pointer, a handle written in the probe, and `Shared<const T>`. The exit criteria above are not all met; what is
+missing is listed at the end.
+
+**Shown, each compiled and the accepted ones run:**
+- **Both waiting programs, in miniature, build under `-Werror` and run with their `const` back.** A `const fn` returns
+  an object that keeps `copy this.text` in a `Shared<const Text>` field, and its owner still writes the text. A
+  method copies each handle out of a `const ref DynamicArray<Shared<Pane>>` into a `DynamicArray<Shared<const Pane>>`
+  it keeps. Refused, by typing: a write through the kept handle; keeping the handles in a list of writable ones; a
+  write to an element of the kept list.
+- **R3 is done as typing.** One hook, where an expression's class is answered: a handle read through a `const`
+  place has its `const` form's type. With that and no rule over places, a non-`const` call is refused on a handle
+  held as a `const` local, as a `const` parameter, as a field of `this` in a `const fn` and as a field reached
+  through a `const ref`, and a copy of any of them into a writable local is refused as a `const` argument dropped.
+- **KR-542's program is refused with no code of its own, and R4 falls out.** A `const fn` whose body returns its
+  handle and declares the writable type is refused where it is declared (*"a return value expects a
+  `Shared<Text>`, and a `Shared<const Text>` is read-only"*). One that returns a new object's handle declares the
+  writable type and is accepted on a `const` receiver.
+- **`UnsafePtr<const T>` is the read-only pointer by substitution alone.** The emitter already spelled that pointer
+  `X const*` and tested for it by that suffix, so `UnsafePtr<T>` with `T` bound to `const X` is the same C type and
+  the same instance name, and every existing rule on a read-only pointer applies. Both spellings are one type.
+- **Narrowing is one test at the existing sink check** and emits no code. An initializer, an argument and a `return`
+  are shown; the way back is refused at each.
+- **`when [T: nonconst]` is a third structural gate** beside `default` and `value`: four lines. A handle that has a
+  writing method without the clause is refused the first time it is instantiated, in either form, because its
+  `const` form is checked with it.
+- **The existing corpus is unchanged by the mechanism:** all 3,825 native fixtures pass on the spike compiler before
+  std's handles are marked.
+- **With `Shared`, `Weak` and `Owned` marked, 3,793 of the 3,825 pass.** The other 32, by cause:
+  - 13 do not build: the C of a `const` instance hands its read-only pointer to a helper declared with a writable
+    one (an upcast, a virtual drop, the serde graph). Finding 1 below removes the cause.
+  - 3 accepted programs are refused (`const_copy_ok`, `const_field_deep`, `generic_infer_through_box`), for the four
+    reasons in findings 4, 6 and 7 and for R4 itself (two `const fn`s there return `this.leaf` as a writable handle).
+  - 12 programs that must be refused still are, with the typing message where the copy rule's was expected, and 3 more
+    report on another line.
+  - 1 program that must be refused is accepted: finding 8.
+  - The suite's own comparison of `kama check` with `kama build` counts the build failures once more.
+
+**Where the argument's `const` lives.** In the type's structure: `const X` as a type argument is parsed into the node
+`const<X>`, so every clone and substitution of a type carries it without being told to, where a flag would have had
+to be copied at each of those sites. The emitter's types are C names, and a `const` instance takes its own name,
+`typedef`'d to the plain instance's struct. By value the wrapper is dropped in two functions (a type's C spelling and
+its mangle) and kept in two positions (a marked parameter's, and under a raw pointer).
+
+**What std needed:** the mark on `Shared`, `Weak`, `Owned` and on the contract `HeapOwner<T>`, whose `adopt` takes an
+`UnsafePtr<T>`; `Deref<T>` needs none. `DerefMut<T>` and `derefMut()` exist `when [T: nonconst]` (point g).
+`sizeof(ptr:)` and `alignof(ptr:)` take the read-only pointer, and so does `drop(ptr:)` in a handle's own body (point
+d). The copy rule stands down where the value already has a `const` form's type (R6).
+
+**Found, and each changes the build:**
+1. **In C, the pointee's `const` cannot survive inside a `const` instance.** One struct (point f) means the pointer
+   field is declared by the plain form, as `X*`. A `const` form's constructor stores an `X const*` into it, which
+   clang refuses under `-Werror`. The spike writes a `const` instance's C without the pointee's `const`. The build
+   should go further and emit no C for a `const` instance at all: the checker checks it, and calls on it are calls
+   of the plain instance's functions. That also removes the cost the spike has today, every handle instance
+   emitted twice.
+2. **Point b is the second half of R3, not a convenience.** An element read through `operator[]` of a `const ref`
+   list is typed read-only at the caller, because `operator[]` hands back a `const ref` place. A `const fn` that
+   returns `T` by value (`first()`, `get()`, `clone()`) is the collection's own body, where an element is a `T`,
+   so on a `const ref DynamicArray<Shared<X>>` it still hands back a writable `Shared<X>`. The caller-judges rule and
+   the copy rule catch that today, and the spike leaves both in place for it. Deleting the caller-judges rule (R4)
+   needs the `const` place itself typed `DynamicArray<Shared<const X>>`, which point b already says is the same type
+   under a `const` path. With finding 1 it costs no C. **It belongs in step 2, not after it.**
+3. **A generic body's own `T` is not requalified.** Inside `DynamicArray<Shared<X>>`, an element is a `T`. R3 applies
+   where a body spells a handle type.
+4. **Point a is two changes to inference, and neither is in.** `fn f<T>(H<const T> h)` does not yet infer `T` from
+   either form (*"cannot infer type parameter"*), and `fn f<T>(H<T> h)` given an `H<const X>` binds `T` to `const X`
+   and is accepted, which the ruling refuses. Both are in the one function that unifies a parameter's type with an
+   argument's.
+5. **The uninstantiated case.** A handle template nothing instantiates is checked with its parameter writable only,
+   so a writing method without its clause passes until the first use. The template's own check must also run with the
+   parameter `const`.
+6. **A `const` binding of a handle must have the `const` form as its type** (point c said so, and the spike does not
+   do it yet). `const Shared<Leaf> mine = this.leaf;` and a `const Shared<Leaf>` parameter given `this.leaf` are
+   refused as a `const` argument dropped, since the declared type is still read as `Shared<Leaf>`. The declaration is
+   where to apply it: a local's and a parameter's type, once.
+7. **Over an immutable `T`, `H<const T>` is `H<T>`.** `Shared<Point> p = this.pt;` in a `const fn`, with `Point` a
+   `type immutable`, is accepted today because nothing can be written through it, and the spike refuses it. `const`
+   on an immutable type says nothing, so the argument's `const` is dropped where the instance is named. **A point for
+   the maintainer:** recommended as stated.
+8. **A sink with no declared type needs the rule said to it.** `BindableFunctionPtr.bind(obj: t, method: Tally::bump)`
+   with a `const Shared<Tally> t` was refused by the copy rule and is accepted by the spike: the copy rule stood down
+   because `t` now has the read-only type, and `bind`'s `obj:` has no parameter type for that type to be checked
+   against. `tests/xfail/bindable_bind_const_handle` caught it. Each such sink is to be found before the copy rule
+   stands down anywhere, which is what the audit's matrix as a guard (before step 1) is for.
+
+**The two numbers.** Size: 300 lines added and 26 removed, across the grammar, the emitter, three files of `lib/` and
+the prelude. Check time: `kama check --each` over the 1,432 accepted fixtures takes 291.9 s on `0.9.1176` and 299.6 s
+on the spike, 2.6% more, and its peak memory goes from 507 MB to 526 MB. That is with every handle instance's `const`
+form registered and checked beside it.
+
+**Not shown yet:** findings 1, 2 and 4 to 8 built; a contract with a `const` argument used as a bound; the sanitizer
+and wasm legs; the audit's matrix over the new positions; diagnostics that print `const X` (they print `const<X>`).
+
 <a id="s2-reach-properties"></a>
 
 ### Declared reachability properties (KR-79)
