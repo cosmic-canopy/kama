@@ -6385,6 +6385,11 @@ A `~Type()` destructor runs deterministically at scope exit, in reverse construc
 order, after the destructor's own body — and a `return` in that body ends the body, not the destruction: the <!-- test: dtor_return_drops_fields -->
 fields, and a base's destructor after them, still run. No GC; allocation/deallocation is predictable.
 
+A jump out of the middle of an expression is one of those paths. When a `match` arm used as an operand ends in <!-- test: inflight_jump_drops -->
+`return`, `break` or `continue`, the jump drops what the expression had already built for the operands before it,
+newest first, and nothing it had not built: a local whose own initializer the jump leaves holds nothing yet, as a
+`slot` holds nothing.
+
 ## Construction ✅
 
 **A constructor is a named factory that returns a fully-initialized object, or an error.** There is exactly

@@ -1,0 +1,150 @@
+// An owner an expression holds in flight (built for a call's argument, a variant's payload, an array's element, or a
+// consumed receiver) when a later operand leaves the expression with a `match` arm's `break`, `continue` or `return`,
+// is dropped as the jump leaves, once. Through 0.9.1193 it leaked. In a region's body its frame entry also stayed set,
+// and a later recovery dropped it from a slot already out of scope. A `break` to a loop inside the arm leaves nothing in
+// flight, and a local whose own initializer the jump leaves was never built, so it is not dropped (through 0.9.1193 its
+// destructor ran over the bare storage, and a payload's local failed to compile). Rust: "dropping them has no effect unless one of the operands to an expression breaks out of the expression,
+// returns, or panics" (Reference, *Destructors*, Operands), and its example drops them "in reverse order".
+//
+// Every form counts a `Res`'s constructions, drops and consumptions. Exit code 42 iff every check holds, otherwise the
+// number of the first that failed (1–24, never 42).
+import { std::memory::Owned };
+
+static int32 made = 0;
+static int32 drops = 0;
+static int32 took = 0;
+
+type resource Res {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; made = made + 1; }
+    public give fn void consume(int32 n) { took = took + 1; }
+    ~Res() { drops = drops + 1; }
+}
+type enum Pair { Two(Res a, int32 n), Empty }
+fn void eat(Res a, int32 n) { took = took + 1; }
+fn void eatTwo(Res a, Res b, int32 n) { took = took + 1; }
+fn void eatOwned(Owned<Res> h, int32 n) { took = took + 1; }
+fn Res wrap(Res r) { return give r; }
+
+// ---- each form, with no region
+fn void viaBreak(Optional<int32> o) {
+    while (true) { eat(a: Res.make(id: 1), n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+}
+fn void viaReturn(Optional<int32> o) {
+    eat(a: Res.make(id: 2), n: match (o) { case Some(value: v): { if (v > 0) { return; } := 1; } case None: 0; });
+}
+fn int32 viaReturnValue(Optional<int32> o) {
+    eat(a: Res.make(id: 3), n: match (o) { case Some(value: v): { if (v > 0) { return 3; } := 1; } case None: 0; });
+    return 0;
+}
+fn void viaContinue() {
+    int32 pass = 0;
+    while (pass < 2) {
+        pass = pass + 1;
+        Optional<int32> o = pass == 1 ? Optional::Some(value: 1) : Optional::None;
+        eat(a: Res.make(id: 4), n: match (o) { case Some(value: v): { if (v > 0) { continue; } := 1; } case None: 0; });   // dropped, then taken
+    }
+}
+fn void twoInFlight(Optional<int32> o) {
+    while (true) { eatTwo(a: Res.make(id: 5), b: Res.make(id: 6), n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+}
+fn void given(Optional<int32> o) {
+    while (true) { Res r = Res.make(id: 7); eat(a: give r, n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+}
+fn void receiver(Optional<int32> o) {
+    while (true) { Res.make(id: 8).consume(n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+}
+fn void payload(Optional<int32> o) {
+    while (true) { Pair p = Pair::Two(a: Res.make(id: 9), n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+}
+fn void handle(Optional<int32> o) {
+    while (true) { eatOwned(h: new Res.make(id: 10), n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+}
+fn void nested(Optional<int32> o) {
+    while (true) { eat(a: wrap(r: Res.make(id: 11)), n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+}
+fn void unbuilt(Optional<int32> o) {   // the local its initializer builds holds nothing until it has: not dropped
+    while (true) { Res r = Res.make(id: match (o) { case Some(value: v): { if (v > 0) { break; } := 13; } case None: 0; }); }
+}
+fn void innerLoop(Optional<int32> o) {   // the `break` is the arm's own loop's: the argument is still the call's
+    eat(a: Res.make(id: 12), n: match (o) { case Some(value: v): { int32 k = 0; while (true) { k = k + 1; if (k > v) { break; } } := k; } case None: 0; });
+}
+
+// ---- in a region's body: the entry is cleared with the drop, so the recovery after does not drop it again. A region
+// writes no static but in a destructor, so `Dr` counts its drops alone; what each body builds is read off it.
+type resource Dr {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public give fn void consume(int32 n) { }
+    ~Dr() { drops = drops + 1; }
+}
+type enum DrPair { Two(Dr a, int32 n), Empty }
+fn void eatDr(Dr a, int32 n) { }
+fn void eatOwnedDr(Owned<Dr> h, int32 n) { }
+
+@onPanic(recover: 7)
+fn int32 regionBreak(Optional<int32> o, int32 z) {   // builds 2
+    while (true) { eatDr(a: Dr.make(id: 20), n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+    Dr later = Dr.make(id: 21);
+    return 10 / z;
+}
+@onPanic(recover: 7)
+fn int32 regionForms(Optional<int32> o, int32 z) {   // builds 6: 22–26 and 29 (27 and 28 never)
+    while (true) { Dr r = Dr.make(id: 22); eatDr(a: give r, n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+    while (true) { Dr.make(id: 23).consume(n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+    while (true) { DrPair p = DrPair::Two(a: Dr.make(id: 24), n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+    while (true) { eatOwnedDr(h: new Dr.make(id: 25), n: match (o) { case Some(value: v): { if (v > 0) { break; } := 1; } case None: 0; }); }
+    while (true) {
+        InlineArray<Dr>#(2) xs = [Dr.make(id: 26), match (o) { case Some(value: v): { if (v > 0) { break; } := Dr.make(id: 27); } case None: Dr.make(id: 28); }];
+    }
+    Dr later = Dr.make(id: 29);
+    return 10 / z;
+}
+@onPanic(recover: 7)
+fn int32 regionReturn(Optional<int32> o, int32 z) {   // builds 2; the value is computed with the argument still in flight
+    Dr held = Dr.make(id: 30);
+    eatDr(a: Dr.make(id: 31), n: match (o) { case Some(value: v): { if (v > 0) { return 10 / z; } := 1; } case None: 0; });
+    return 0;
+}
+@onPanic(recover: 7)
+fn int32 regionNoJump(Optional<int32> o, int32 z) {   // builds 1; no jump: the call takes it, and the recovery leaves it be
+    eatDr(a: Dr.make(id: 32), n: match (o) { case Some(value: v): { if (v > 0) { return 1; } := 1; } case None: 0; });
+    return 10 / z;
+}
+
+fn uint8 check(int32 n, int32 m, int32 d, int32 t) {
+    if (made != m) { return cast<uint8>(n); }
+    if (drops != d) { return cast<uint8>(n + 1); }
+    if (took != t) { return cast<uint8>(n + 2); }
+    return 0;
+}
+
+fn uint8 main() {
+    Optional<int32> one = Optional::Some(value: 1);
+    viaBreak(o: one);
+    viaReturn(o: one);
+    if (viaReturnValue(o: one) != 3) { return 1; }
+    uint8 c = check(n: 2, m: 3, d: 3, t: 0);                          // 2, 3, 4
+    if (c != 0) { return c; }
+    viaContinue();                                                     // one dropped by the `continue`, one taken
+    c = check(n: 5, m: 5, d: 5, t: 1);                                 // 5, 6, 7
+    if (c != 0) { return c; }
+    twoInFlight(o: one); given(o: one); receiver(o: one); payload(o: one); handle(o: one); nested(o: one); unbuilt(o: one);
+    c = check(n: 8, m: 12, d: 12, t: 1);                               // 8, 9, 10
+    if (c != 0) { return c; }
+    innerLoop(o: Optional::Some(value: 3));                            // taken, and dropped by `eat`
+    c = check(n: 11, m: 13, d: 13, t: 2);                              // 11, 12, 13
+    if (c != 0) { return c; }
+    if (regionBreak(o: one, z: 0) != 7) { return 14; }
+    if (drops != 15) { return 15; }                                    // 13 + 2
+    if (regionForms(o: one, z: 0) != 7) { return 16; }
+    if (drops != 21) { return 17; }                                    // + 6
+    if (regionReturn(o: one, z: 0) != 7) { return 18; }
+    if (drops != 23) { return 19; }                                    // + 2
+    if (regionReturn(o: one, z: 1) != 10) { return 20; }
+    if (drops != 25) { return 21; }                                    // + 2
+    if (regionNoJump(o: Optional::Some(value: 0), z: 0) != 7) { return 22; }
+    if (drops != 26) { return 23; }                                    // + 1, dropped by `eatDr`
+    if (made != 13 || took != 2) { return 24; }
+    return 42;
+}

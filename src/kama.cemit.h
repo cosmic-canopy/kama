@@ -2456,6 +2456,11 @@ private:
     void        setFrameEntryNow(const std::string& cVar, int depth);
     bool        frameOwnsParam(const ParamSig& p);
     std::string holdInFlight(const std::string& t, const std::string& cls, bool addr = false);
+    struct InFlightMark { size_t scope = 0, size = 0; };
+    void         noteInFlight(const std::string& t, const std::string& cls, int ix);   // an owner a construct will take
+    std::string  moveReadInPlace(const std::string& cVar, const std::string& val, const std::string& cls);
+    InFlightMark inFlightMark() const;
+    void         inFlightTaken(InFlightMark m);   // ...taken: the construct's text consumes what was noted since `m`
     bool        _inFlightLead = false;   // the call being emitted consumes its receiver (KR-502: sequence its arguments)
     // A move markMoved recorded whose clear is still to be placed by the site that recorded it (KR-502).
     struct MoveClear { std::string cVar; int line = 0; std::vector<int> ixs; };
@@ -2769,6 +2774,9 @@ private:
                        std::string dropExpr; bool trackOnly = false;
                        int frameIx = -1; };   // its entry in the body's frame (KR-502), or -1
     struct Scope { std::vector<LiveLocal> locals; std::vector<std::string> declaredNames;
+                   // The drop of each owner a construct under way in this block holds in flight (a call's argument, a
+                   // variant's payload, a consumed receiver), newest last: a jump out of a later operand drops them.
+                   std::vector<std::string> inFlight;
                    // KR-534: what each contract local declared here borrows (bindContractLocal).
                    std::map<std::string, std::vector<SharedExpression>> contractPlaces;
                    bool isLoopBoundary = false; bool isFunctionRoot = false;
@@ -2919,6 +2927,7 @@ private:
     // NotMoved (not inherit a stale Moved) and must not see the dead binding's type either.
     void popScope();
     std::vector<Scope> _scopes;
+    void emitInFlightDrops(const Scope& s, int depth);   // a jump leaves `s` with its owners still in flight
     // By-value smart-ptr params the callee owns — dropped at fn-end. emitFunction
     // records them here (its function-root scope is created later, in emitBlockScoped,
     // which drains this); emitMethodOrCtorBody records them in its root scope directly.

@@ -6461,7 +6461,9 @@ std::string CEmitter::emitExpression(SharedExpression expr)
         if (t != _chainTemps.end()) return t->second;
     }
     ++_cNest;
+    const InFlightMark flying = inFlightMark();
     std::string c = emitExpressionNode(expr);
+    inFlightTaken(flying);
     if (--_cNest == 0 && !_ctCheck && !_probingTemplate && cBracketDepth(c) > KAMA_MAX_C_NEST)
         unsupported("this expression nests more than 400 levels in the C it lowers to, past what C compilers reliably "
                     "take; split it across statements", expr);
@@ -8127,11 +8129,42 @@ std::string CEmitter::holdInFlight(const std::string& t, const std::string& cls,
 {
     const std::string read = addr ? "&" + t : t;
     auto c = _classes.find(cls);
-    if (!_frame || !_hoistOK || c == _classes.end() || !(c->second.destructible || c->second.closesWindow)) return read;
-    const int ix = addFrameEntry(cls);
+    if (!_hoistOK || c == _classes.end() || !(c->second.destructible || c->second.closesWindow)) return read;
+    const int ix = _frame ? addFrameEntry(cls) : -1;
+    noteInFlight(t, cls, ix);
     if (ix < 0) return read;
     _hoisted.push_back("kama__fe[" + std::to_string(ix) + "] = &" + t + ";");
     return "(kama__fe[" + std::to_string(ix) + "] = 0, " + read + ")";
+}
+
+// An owner in flight is the construct's to take, and until the construct's text runs it is no one's: a `break`,
+// `continue` or `return` in a later operand (a `match` arm) leaves the expression with it, and through 0.9.1193 it leaked,
+// its entry left set for a later recovery to drop from a dead slot. The jump drops it, newest first. Rust: "dropping them
+// has no effect unless one of the operands to an expression breaks out of the expression, returns, or panics"
+// (Reference, *Destructors*, Operands), and its example drops them "in reverse order".
+void CEmitter::noteInFlight(const std::string& t, const std::string& cls, int ix)
+{
+    if (_scopes.empty() || _probingTemplate) return;
+    _scopes.back().inFlight.push_back((ix >= 0 ? "kama__fe[" + std::to_string(ix) + "] = 0; " : std::string())
+                                      + kamaMember(cls, "dtor") + "(&" + t + ");");
+}
+
+// Each construct's text takes what was noted while it was written: an expression's when it is written whole, a
+// statement's at its end, and an operand's where its value is sequenced into a temporary (which is then in flight).
+CEmitter::InFlightMark CEmitter::inFlightMark() const
+{
+    return { _scopes.size(), _scopes.empty() ? 0 : _scopes.back().inFlight.size() };
+}
+
+void CEmitter::inFlightTaken(InFlightMark m)
+{
+    if (m.scope && m.scope <= _scopes.size() && _scopes[m.scope - 1].inFlight.size() > m.size)
+        _scopes[m.scope - 1].inFlight.resize(m.size);
+}
+
+void CEmitter::emitInFlightDrops(const Scope& s, int depth)
+{
+    for (auto it = s.inFlight.rbegin(); it != s.inFlight.rend(); ++it) { indent(depth); *_out << *it << "\n"; }
 }
 
 // An owner whose declaration is the line just written takes its entry, set by the next line.
@@ -8491,6 +8524,7 @@ void CEmitter::emitUnwindToLoop(int depth)
 {
     std::vector<int> left;   // the lock windows this jump leaves (KR-226): paused around the outer cleanups below
     for (size_t i = _scopes.size(); i-- > 0; ) {
+        emitInFlightDrops(_scopes[i], depth);
         emitScopeCleanup(_scopes[i], depth);
         if (_scopes[i].lockRegion) { indent(depth); *_out << "/*kama:lw-" << _scopes[i].lockRegion << "*/\n"; left.push_back(_scopes[i].lockRegion); }
         if (_scopes[i].isLoopBoundary) break;
@@ -8601,6 +8635,7 @@ void CEmitter::emitUnwindAll(int depth)
 {
     std::vector<int> left;   // as emitUnwindToLoop: a `return`'s outer cleanups run after every window it leaves
     for (size_t i = _scopes.size(); i-- > 0; ) {
+        emitInFlightDrops(_scopes[i], depth);
         emitScopeCleanup(_scopes[i], depth);
         if (_scopes[i].lockRegion) { indent(depth); *_out << "/*kama:lw-" << _scopes[i].lockRegion << "*/\n"; left.push_back(_scopes[i].lockRegion); }
     }
@@ -10752,7 +10787,9 @@ void CEmitter::emitStatement(SharedStatement stmt, int depth)
     // the local this one declares exists.
     const size_t owed = _frame ? _frame->pending.size() : 0;
     const size_t moves0 = _moveClears.size();
+    const InFlightMark flying = inFlightMark();
     emitStatementBody(stmt, depth);
+    inFlightTaken(flying);
     if (_frame) {
         // A move no site placed a clear for (see markMoved) is cleared here, after the statement: late, but never left
         // set. The frame check names it, so the corpus finds the site.
@@ -11304,6 +11341,21 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // move merges already handle the flow — so drop-elision needs no machinery of its own.
                 // (Seeded AFTER recordDestructibleLocal, which sets NotMoved for an ownsByValue type.)
                 if (lvd && lvd->isSlot) { seedSlot(nm); }
+                // ...and until its initializer has run it holds nothing either: a jump out of the initializer (a `match`
+                // arm's `break` or `return`) leaves it undropped. Through 0.9.1193 that jump ran its destructor over
+                // storage never built. The state the declaration settles on is put back once the initializer is written.
+                struct Unbuilt {
+                    std::map<std::string, MoveState>& ms; std::string nm; bool had; MoveState was;
+                    ~Unbuilt() {
+                        auto it = ms.find(nm);
+                        if (it == ms.end() || it->second != MoveState::Moved) return;   // the initializer settled it
+                        if (had) it->second = was; else ms.erase(it);
+                    }
+                };
+                const auto ms0 = _moveState.find(nm);
+                Unbuilt unbuilt{ _moveState, nm, ms0 != _moveState.end(), ms0 != _moveState.end() ? ms0->second : MoveState::NotMoved };
+                if (!(lvd && lvd->isSlot) && d->initializer) _moveState[nm] = MoveState::Moved;
+                else unbuilt.nm.clear();
                 // No initializer: this is a `slot`, a hole until an `out` argument fills it whole. Nothing reads it
                 // before then, no exit before then drops it, and the fill drops nothing, so nothing is built in it:
                 // the `= {0}` above is its whole state. Through 0.9.1175 it took the type's field fill too, and the
@@ -24329,7 +24381,7 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
                 if (handoff == 2 && !cpy) unsupported(notCopyableMessage(bc, "use `give` to move it").c_str(), line);
                 const bool doCopy = handoff == 2 ? cpy : handoff == 1 ? false : cpy && _classes[bc].bareDefault == COPY;
                 if (doCopy) v = copyCall(bc, v);
-                else if (handoff != 2) { std::string mv = moveOnlySource(src, line); if (!mv.empty()) { markMoved(mv); v = wrapMoveClear(mv, v); } }
+                else if (handoff != 2) { std::string mv = moveOnlySource(src, line); if (!mv.empty()) { markMoved(mv); v = moveReadInPlace(mv, v, bc); } }
             }
             return boxValueExpr(dstC, bc, kamaMember(bc, "as_" + contract), v, line);
         }
@@ -25177,6 +25229,16 @@ std::string CEmitter::wrapMoveClear(const std::string& cVar, const std::string& 
 {
     const std::string c = takeMoveClear(cVar);
     return c.empty() ? val : "(" + c + ", " + val + ")";
+}
+
+// A moved owner read where the construct takes it, after every operand that may act (KR-502 reads it last): until then
+// the value is still its source's, which the move analysis already counts as given away. So it is in flight
+// (noteInFlight): a jump out of a later operand drops it from its source and clears the source's entry. Through 0.9.1193
+// that jump left it to nobody, and in a region's body the entry stayed set over a slot already out of scope.
+std::string CEmitter::moveReadInPlace(const std::string& cVar, const std::string& val, const std::string& cls)
+{
+    noteInFlight(val, cls, frameEntryOf(cVar, nullptr));
+    return wrapMoveClear(cVar, val);
 }
 
 // Does an assignment's target still hold a value to release? Judged AFTER its right side is emitted: a `give`
@@ -33540,6 +33602,7 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
             // ...and the temporary that holds it until the call is the owner in flight: set here, cleared in the call.
             const int ix = (_hoistOK && _frame) ? addFrameEntry(p.className) : -1;
             if (ix >= 0) blit += " kama__fe[" + std::to_string(ix) + "] = &" + t + ";";
+            if (_hoistOK) noteInFlight(t, p.className, ix);
             if (_hoistOK) { _hoisted.push_back(blit); s += ix >= 0 ? "(kama__fe[" + std::to_string(ix) + "] = 0, " + t + ")" : t; }
             else          { s += "({ " + blit + " " + t + "; })"; }
         }
@@ -33558,7 +33621,7 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
         else {
             std::string mv;
             if (handoff != 2) { mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) markMoved(mv); }
-            s += mv.empty() ? val : wrapMoveClear(mv, val);
+            s += mv.empty() ? val : moveReadInPlace(mv, val, argCls);
         }
     } else if (dynamic_cast<ThisAccessNode*>(argExpr.get()) && !p.className.empty()
                && _classes.count(p.className) && _classes[p.className].kind == TypeKind::Value) {
@@ -33813,6 +33876,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     for (size_t pi : order) {
         const ParamSig& p = params[pi];
         std::string& s = argC[pi];
+        const InFlightMark argFlying = inFlightMark();   // what this argument's text holds in flight (a `give`, a handle)
         auto f = byName.find(p.name);
         if (f == byName.end()) {   // beside a mistyped label, this is that label's parameter — already named
             if (unknownLabels.empty()) unsupported(argMissing(shown, p.name).c_str(), srcLine);
@@ -34391,7 +34455,11 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             std::string decl = seqArgCType(p, isConstRawCType(p.className.empty() ? p.kindCType : p.className)) + " " + t + " = " + s + ";";
             s = t;
             // KR-502: an owner the callee will hold is in flight here: its entry is set once built, cleared in the call.
-            const int ix = (_frame && !p.byRef && !p.isOut && frameOwnsParam(p)) ? addFrameEntry(p.className) : -1;
+            // What the argument's own text held in flight, this line takes.
+            inFlightTaken(argFlying);
+            const bool owner = !p.byRef && !p.isOut && frameOwnsParam(p);
+            const int ix = (_frame && owner) ? addFrameEntry(p.className) : -1;
+            if (owner) noteInFlight(t, p.className, ix);
             if (ix >= 0) {
                 decl += " kama__fe[" + std::to_string(ix) + "] = &" + t + ";";
                 s = "(kama__fe[" + std::to_string(ix) + "] = 0, " + t + ")";
@@ -40154,6 +40222,8 @@ static const char* const kMatchArm = "a `match` arm";
 void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dstCType,
                                   SharedExpression value, int line, int depth, const char* what, bool kindChecked)
 {
+    // What the value's own text holds in flight (noteInFlight), the store written here takes: a `return` unwinds after.
+    struct Taken { CEmitter& e; InFlightMark m; ~Taken() { e.inFlightTaken(m); } } taken{ *this, inFlightMark() };
     int handoff = 0;   // 0 none, 1 give, 2 copy
     SharedExpression v = value;
     if (v) if (auto* h = dynamic_cast<HandoffNode*>(v.get())) { handoff = h->isGive ? 1 : 2; v = h->value; }
@@ -41670,6 +41740,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
         std::vector<bool> filled(vc->payload.size(), false);
         for (size_t fi : order) {
             const auto& f = vc->payload[fi];
+            const InFlightMark fieldFlying = inFlightMark();   // what this field's text holds in flight
             auto ai = byName.find(f.name);
             if (ai == byName.end()) {
                 unsupported(("missing payload field '" + f.name + "' for '" + ci.name + "::" + variant + "'").c_str(), srcLine);
@@ -41753,7 +41824,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 else {
                     std::string mv;
                     if (handoff != 2) { mv = moveOnlySource(argExpr, srcLine); if (!mv.empty()) markMoved(mv); }
-                    field = mv.empty() ? val : wrapMoveClear(mv, val);
+                    field = mv.empty() ? val : moveReadInPlace(mv, val, argCls);
                 }
             } else if (!argCls.empty() && _classes.count(argCls) && _classes[argCls].isIntrinsicColl
                        && !isPlainFixed(argCls) && handoff) {
@@ -41814,8 +41885,10 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 std::string decl = fcls + " " + t + " = " + fc + ";";
                 fc = t;
                 auto oc = _classes.find(fcls);   // KR-502: an owner in flight, set once built and cleared in the case
-                const int ix = (_frame && oc != _classes.end() && (oc->second.destructible || oc->second.closesWindow))
-                             ? addFrameEntry(fcls) : -1;
+                inFlightTaken(fieldFlying);      // ...which takes what the field's own text held
+                const bool owner = oc != _classes.end() && (oc->second.destructible || oc->second.closesWindow);
+                const int ix = (_frame && owner) ? addFrameEntry(fcls) : -1;
+                if (owner) noteInFlight(t, fcls, ix);
                 if (ix >= 0) {
                     decl += " kama__fe[" + std::to_string(ix) + "] = &" + t + ";";
                     fc = "(kama__fe[" + std::to_string(ix) + "] = 0, " + t + ")";
