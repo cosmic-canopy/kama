@@ -1747,6 +1747,42 @@ How it works:
 SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap files.
 
 
+<a id="s2-operator-body-instance"></a>
+
+### A generic instance named only in an operator's body is not made (KR-547)
+
+**Found 2026-12-16 on `0.9.1176`,** writing an operator's operand as a position of the `const` audit's matrix.
+
+```kama
+import { std::collections::DynamicArray };
+type value Acc {
+    public int32 k;
+    public ctor make() { this.k = 0; }
+    public int32 operator+(int32 c) {
+        DynamicArray<int32> a = DynamicArray::<int32>.empty();   // the only place the program names this instance
+        a.add(item: c);
+        return cast<int32>(a.length());
+    }
+}
+fn uint8 main() { Acc x = Acc.make(); return cast<uint8>(x + 5); }
+```
+
+| the program | answer |
+|---|---|
+| as written | refused: *"cannot tell which `DynamicArray` to construct — give the type arguments (`DynamicArray::<...>.empty(...)`) or annotate the target so they can be inferred"*. It has both |
+| with one more function, anywhere, that names `DynamicArray<int32>` | built, exit 1 |
+| the same body as a method, `fn int32 plus(int32 c)` | built, exit 1 |
+
+- **How wide.** The same for `FixedArray`, `Deque` and a generic type the program declares; in `operator+` and
+  `operator-`; on a `value` and on a `resource`; whether the operator answers an `int32` or its own type (ten
+  programs through `kama check`).
+- **Why, as far as it was read.** Not read in the emitter. What the three rows show is that the instance exists only
+  when something outside the operator's body asks for it, so an operator's body is not among the places a program's
+  generic instances are collected from.
+- **The message** is the one KR-21 records for another cause: it advises what the author already wrote.
+- **The fix carries** a fixture of the program above and one over a generic type the program declares. **Size:** S?,
+  unprobed.
+
 <a id="s2-const-call-result"></a>
 
 ### A call made directly on what a `const fn` handed back writes through a `const` place (KR-542)

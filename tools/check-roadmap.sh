@@ -24,7 +24,9 @@ RD="$ROOT/docs/ROADMAP_DETAIL.md"
 # The ceiling. Deliberately not tight — it is a drift alarm, not a style rule. Raise it only together
 # with a reason; if the list genuinely has 60 items, the rows are fine and the prose is what to look for.
 # 160 -> 200 (2026-11-02): two machines file rows now, and the list reached 161 on rows alone, each one line.
-MAX_LINES=200
+# 200 -> 220 (2026-12-16): three machines file rows, and the list is 115 rows, each one line, beside 86 lines of
+#   headings and of the notes that say how each table is read. It sat at 200 of 200 when a defect had to be filed.
+MAX_LINES=220
 
 fail() { echo "check-roadmap: FAIL — $1" >&2; exit 1; }
 
