@@ -1,0 +1,82 @@
+// A generic instance named only in a `type adapter`'s body is made (KR-547). An adapter's members are no type's own, so
+// the walks over a type's declaration never reached them, and an instance's walks reached them only for an instance
+// first registered after the adapter was applied. Each case below was refused, "cannot tell which `DynamicArray` to
+// construct" (`0.9.1177`): over built-ins, a method, an operator, and one body shared by two targets naming `This`;
+// over a std type, a concrete one, one instance, and every instance of a generic one. Every case names an instance
+// that nothing else here does.
+import { std::collections::DynamicArray, std::collections::Deque, std::random::Rng };
+
+type contract Sizer<T is This> for intrinsic { fn int32 size(); }
+type adapter <int32> implements Sizer<This> {
+    public fn int32 size() {
+        DynamicArray<int64> a = DynamicArray::<int64>.empty();
+        a.add(item: 3i64);
+        return cast<int32>(a.length()) + 41;
+    }
+}
+fn int32 measure<T: Sizer<T>>(T x) { return x.size(); }
+
+type contract Sat<T is This> for intrinsic { T operator+(T rhs); }
+type adapter <int16> implements Sat<This> {
+    public This operator+(This rhs) {
+        Deque<uint16> d = Deque::<uint16>.empty();
+        d.pushBack(item: 3ui16);
+        return cast<int16>(d.length()) + 41i16;
+    }
+}
+fn T add<T: Sat<T>>(T a, T b) { return a + b; }
+
+type contract Count<T is This> for intrinsic { fn int32 count(); }
+type adapter <uint16, uint32> implements Count<This> {      // `DynamicArray<This>`: one instance per target
+    public fn int32 count() {
+        DynamicArray<This> a = DynamicArray::<This>.empty();
+        a.add(item: this);
+        a.add(item: this);
+        return cast<int32>(a.length());
+    }
+}
+fn int32 counted<T: Count<T>>(T x) { return x.count(); }
+
+type contract Weight for resource { fn int32 weight(); }
+type adapter <Rng> implements Weight {
+    public fn int32 weight() {
+        DynamicArray<bool> a = DynamicArray::<bool>.empty();
+        a.add(item: true);
+        return cast<int32>(a.length()) + 41;
+    }
+}
+fn int32 weigh(Weight w) { return w.weight(); }
+
+type contract Arity for enum { fn int32 arity(); }
+type adapter <Optional<int32>> implements Arity {           // one instance, which exists before the adapter applies
+    public fn int32 arity() {
+        DynamicArray<uint64> a = DynamicArray::<uint64>.empty();
+        a.add(item: 3ui64);
+        return cast<int32>(a.length()) + 41;
+    }
+}
+fn int32 arityOf(Arity a) { return a.arity(); }
+
+type contract Depth for enum { fn int32 depth(); }
+type adapter <Optional> implements Depth {                  // every instance of a generic type
+    public fn int32 depth() {
+        DynamicArray<int8> a = DynamicArray::<int8>.empty();
+        a.add(item: 3i8);
+        return cast<int32>(a.length()) + 41;
+    }
+}
+fn int32 depthOf(Depth d) { return d.depth(); }
+
+fn uint8 main() {
+    int32 bad = 0;
+    if (measure(x: 7) != 42) { bad = bad + 1; }
+    if (add(a: 1i16, b: 2i16) != 42i16) { bad = bad + 2; }
+    if (counted(x: 5ui16) * 20 + counted(x: 9ui32) != 42) { bad = bad + 4; }
+    Rng g = Rng.fromSeed(seed: 7ui64);
+    if (weigh(w: g) != 42) { bad = bad + 8; }
+    Optional<int32> o = Optional::Some(value: 1);
+    if (arityOf(a: o) != 42) { bad = bad + 16; }
+    Optional<string> s = Optional::None;
+    if (depthOf(d: s) != 42) { bad = bad + 32; }
+    return bad == 0 ? 42 : cast<uint8>(bad);
+}

@@ -1,0 +1,64 @@
+// A generic instance named only in an operator's body is made, as one named only in a method's is (KR-547). The passes
+// that find a program's instances each kept a list of the members that hold code, and an operator was on none: each
+// case below was refused, "cannot tell which `DynamicArray` to construct", or for a generic function "turbofish type
+// arguments are only valid on a generic function", until any other part of the program named the same instance
+// (`0.9.1177`). So every case names an instance that nothing else here does.
+import { std::collections::DynamicArray, std::collections::Deque };
+
+fn T pick<T>(T x) { return x; }
+
+type value Cell<T> {
+    T v;
+    public ctor make(T v) { this.v = v; }
+    public fn T get() { return this.v; }
+}
+
+type value Acc {
+    int32 k;
+    public ctor make() { this.k = 0; }
+    public int32 operator+(int32 c) {              // a collection, on a value
+        DynamicArray<int32> a = DynamicArray::<int32>.empty();
+        a.add(item: c);
+        return cast<int32>(a.length()) + c;
+    }
+    public int32 operator-(int32 c) {              // a generic type the program declares
+        Cell<uint32> e = Cell::<uint32>.make(v: cast<uint32>(c));
+        return cast<int32>(e.get()) - 1;
+    }
+    public int32 operator*(int32 c) { return cast<int32>(pick::<int8>(x: cast<int8>(c))) * 2; }   // a generic function
+}
+
+type resource Tally {
+    int32 k;
+    public ctor make() { this.k = 0; }
+    public int32 operator+(int32 c) {              // a collection, on a resource
+        Deque<int64> d = Deque::<int64>.empty();
+        d.pushBack(item: cast<int64>(c));
+        return cast<int32>(d.length()) + c;
+    }
+}
+
+type value Box<T> {                                // an operator of a generic type, walked once per instance
+    T v;
+    public ctor make(T v) { this.v = v; }
+    public int32 operator+(int32 c) {
+        DynamicArray<int16> a = DynamicArray::<int16>.empty();
+        a.add(item: cast<int16>(c));
+        return cast<int32>(a.length()) + c;
+    }
+    public int32 operator-(int32 c) { return cast<int32>(pick::<uint64>(x: cast<uint64>(c))) - 1; }
+}
+
+fn uint8 main() {
+    int32 bad = 0;
+    Acc x = Acc.make();
+    if (x + 41 != 42) { bad = bad + 1; }
+    if (x - 43 != 42) { bad = bad + 2; }
+    if (x * 21 != 42) { bad = bad + 4; }
+    Tally t = Tally.make();
+    if (t + 41 != 42) { bad = bad + 8; }
+    Box<int64> b = Box.make(v: cast<int64>(1));
+    if (b + 41 != 42) { bad = bad + 16; }
+    if (b - 43 != 42) { bad = bad + 32; }
+    return bad == 0 ? 42 : cast<uint8>(bad);
+}

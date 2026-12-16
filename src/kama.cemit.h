@@ -3108,7 +3108,7 @@ private:
     };
     std::map<std::string, std::vector<TemplateAdapter>> _templateAdapters;   // template key -> adapters over it
     std::map<std::string, std::vector<ImplEmit>>        _adapterInstEmits;   // adapter unit -> instance shares
-    void applyTemplateAdapter(const TemplateAdapter& ta, const std::string& inst);
+    void applyTemplateAdapter(const TemplateAdapter& ta, const std::string& inst, bool instanceWalked = false);
     void applyTemplateAdapters(const std::string& inst);
     std::string homeOfFile(const std::string& file);
     std::string homeDisplay(const std::string& home) const;
@@ -4276,6 +4276,14 @@ private:
     std::string probeSignature(const std::string& tmpl, const std::vector<std::string>& params,
                                const std::set<std::string>& values);
     void scanInstanceBodies(const ClassInfo& ci, const std::string& mangled);
+    // A member that holds code (a method, a constructor, a destructor, an operator), handed over with the parameters
+    // its body binds and what it returns; nothing for any other member. Every discovery walk takes its bodies from
+    // here, a declaration's members or a type's registered ones, so a kind of member is listed once. Each walk kept a
+    // list of its own and an operator was on none, so an instance named only in one was never made (KR-547).
+    using BodyFn = std::function<void(SharedParameterList params, SharedIdentifier ret, SharedStatement body)>;
+    void visitBody(ASTNode* member, const BodyFn& f);
+    void forEachBody(const ClassInfo& ci, const BodyFn& f);
+    void walkAdapterShare(const ImplEmit& e);   // one target's share of a `type adapter`, as its bodies are emitted
     // THE FILE RUNG, one predicate for every position: a reference to a symbol declared in ANOTHER file
     // requires that file to have `export`ed it. See the definition for the three deliberate blind spots.
     // True when `refFile` may name `key`; `quiet` answers without reporting (checkBindingName asks it).

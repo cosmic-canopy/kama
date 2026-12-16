@@ -18858,12 +18858,16 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     ScopedStr _tf(_collectingUnitPath, _genericTypeCtx[tmpl].unitPath.empty() ? _collectingUnitPath : _genericTypeCtx[tmpl].unitPath);
     ScopedStr _ri(_registeringInst, mangled);
     {
+    // The members as registered, with what applyTemplateAdapters just gave the instance: `ci` is the copy made before
+    // it, and an adapter's members were walked by neither scan below (KR-547). A scan may register more types, which
+    // leaves a reference into `_classes` where it was.
+    const ClassInfo& reg = _classes[mangled];
     // Transitive close: register any collection / generic type the substituted members use.
     for (auto& f : ci.fields) scanTypeForCollections(f.type);
-    for (auto& kv : ci.methods) {
-        scanTypeForCollections(kv.second.returnType);
-        if (kv.second.node) for (auto& p : *kv.second.node->params) if (p) scanTypeForCollections(p->type);
-    }
+    for (auto& kv : reg.methods) scanTypeForCollections(kv.second.returnType);   // a synthesized one's too, which has no body
+    forEachBody(reg, [&](SharedParameterList params, SharedIdentifier, SharedStatement) {
+        if (params) for (auto& p : *params) if (p) scanTypeForCollections(p->type);
+    });
     // a generic tagged union (Optional<Shared<T>>) — scan each variant's substituted payload so
     // the inner `Shared<int32>` etc. registers (inner-first) before this instance's dtor references it.
     for (auto& v : ci.variants) for (auto& f : v.payload) scanTypeForCollections(f.type);
@@ -18881,7 +18885,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     // definitions ([temp.inst]), and Go when it expands an instance's methods only as they are used. Scanned anyway, the
     // bodies of `SortedMap`'s family were 0.75G of a 4.8G analysis and registered nothing the probe read. One that is
     // left unscanned is remembered: another template with the same signature may probe it as its own (the dedup above).
-    if (!_probingTemplate || probeRoot) scanInstanceBodies(ci, mangled);
+    if (!_probingTemplate || probeRoot) scanInstanceBodies(reg, mangled);
     else _probeUnscanned.insert(mangled);
     }
     // A view in a tagged-union PAYLOAD (`Optional<View>`) would let the borrow be stored or returned via
@@ -18972,14 +18976,65 @@ void CEmitter::scanInstanceBodies(const ClassInfo& ci, const std::string& mangle
             if (p && p->type && p->identifier && p->identifier->value) _scanLocalTys[*p->identifier->value] = p->type;
         scanStmtForCollections(body);
     };
-    for (auto& kv : ci.methods) if (kv.second.node) scanBody(kv.second.node->params, kv.second.node->body);
-    for (auto& kv : ci.ctors) if (kv.second.node)
-        scanBody(kv.second.node->declarator ? kv.second.node->declarator->params : SharedParameterList(),
-                 kv.second.node->body);
-    if (ci.dtorNode) scanBody(SharedParameterList(), ci.dtorNode->body);
+    forEachBody(ci, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) { scanBody(params, body); });
     if (ci.node && ci.node->members) for (auto& m : *ci.node->members)   // `comptime` members, per instance
         if (dynamic_cast<ClassConstDeclarationNode*>(m.get()) || dynamic_cast<ComptimeAssertNode*>(m.get()))
             scanBody(SharedParameterList(), m);
+    _scanLocalTys = savedLocals;
+    _constLocalVals = savedConsts;
+    _comptimeLocalVals = savedCtLocals;
+}
+
+void CEmitter::visitBody(ASTNode* m, const BodyFn& f)
+{
+    if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m)) f(md->params, md->returnType, md->body);
+    else if (auto* cc = dynamic_cast<ClassConstructorDeclarationNode*>(m))
+        f(cc->declarator ? cc->declarator->params : SharedParameterList(), SharedIdentifier(), cc->body);
+    else if (auto* dd = dynamic_cast<ClassDestructorDeclarationNode*>(m)) f(SharedParameterList(), SharedIdentifier(), dd->body);
+    else if (auto* od = dynamic_cast<ClassOperatorDeclarationNode*>(m))
+        f(operatorParamList(od->operatorDeclarator.get()), od->operatorDeclarator->returnType, od->body);
+}
+
+// A type's registered members, its own and what a `type adapter` gave it. An operator is registered as a method with
+// no method node, so each walk that read only `node` passed over it.
+void CEmitter::forEachBody(const ClassInfo& ci, const BodyFn& f)
+{
+    for (auto& kv : ci.methods) {
+        ASTNode* n = kv.second.node;
+        if (!n) n = kv.second.opDecl;
+        visitBody(n, f);
+    }
+    for (auto& kv : ci.ctors) visitBody(kv.second.node, f);
+    visitBody(ci.dtorNode, f);
+}
+
+// An adapter's members belong to no type's declaration, so neither walk over a declaration reaches them, and an
+// instance's walks reach them only if the adapter was applied before the instance was walked. Each share is walked
+// here under the binding its bodies are emitted with (emitImplProtos), for the collections and the generic calls
+// they name: an instance named only in an adapter's body was never made (KR-547).
+void CEmitter::walkAdapterShare(const ImplEmit& e)
+{
+    std::map<std::string, SharedIdentifier> savedLocals = _scanLocalTys;
+    std::map<std::string, int64_t> savedConsts = _constLocalVals;
+    std::map<std::string, CTValue> savedCtLocals = _comptimeLocalVals;
+    ScopedStr _ts(_thisType, e.target->name);
+    ScopedStr _stc(_scanThisCls, e.targetNode ? std::string() : e.target->name);   // a built-in's `this` is no class
+    ScopedSubst _es(_typeSubst, e.subst);
+    ScopedThis _et(_typeSubst, e.targetNode ? e.targetNode
+                                            : (_typeSubst.count("This") ? _typeSubst["This"] : SharedIdentifier()));
+    if (e.members)
+        for (auto& m : *e.members)
+            visitBody(m.get(), [&](SharedParameterList params, SharedIdentifier ret, SharedStatement body) {
+                std::map<std::string, SharedIdentifier> lt;
+                if (params) for (auto& p : *params)
+                    if (p && p->type && p->identifier && p->identifier->value) lt[*p->identifier->value] = p->type;
+                scanTypeForCollections(ret);
+                if (params) for (auto& p : *params) if (p) scanTypeForCollections(p->type);
+                _scanLocalTys = lt;
+                _constLocalVals.clear(); _comptimeLocalVals.clear();
+                scanStmtForCollections(body);
+                scanStmtForGenerics(body, lt);
+            });
     _scanLocalTys = savedLocals;
     _constLocalVals = savedConsts;
     _comptimeLocalVals = savedCtLocals;
@@ -19676,6 +19731,13 @@ void CEmitter::collectCollections(SharedCompilationUnit unit)
         if (params) for (auto& p : *params)
             if (p && p->type && p->identifier && p->identifier->value) _scanLocalTys[*p->identifier->value] = p->type;
     };
+    // A member's signature and body, each a type's or an enum's (visitBody lists which members hold code).
+    auto scanBody = [&](SharedParameterList params, SharedIdentifier ret, SharedStatement body) {
+        scanTypeForCollections(ret);
+        if (params) for (auto& p : *params) if (p) scanTypeForCollections(p->type);
+        seedParams(params);
+        scanStmtForCollections(body);
+    };
     for (auto& decl : *unit->codeDeclarationList) {
         if (auto* mv = dynamic_cast<ModuleVariableDeclaration*>(decl.get())) {
             scanTypeForCollections(mv->type);   // register e.g. `InlineArray<uint8,256>` used only by a static
@@ -19737,27 +19799,16 @@ void CEmitter::collectCollections(SharedCompilationUnit unit)
                     scanTypeForCollections(fd->type);
                 } else if (dynamic_cast<ClassConstDeclarationNode*>(mn) || dynamic_cast<ComptimeAssertNode*>(mn)) {
                     scanStmtForCollections(m);          // the type and the initializer / the predicate
-                } else if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(mn)) {
+                } else visitBody(mn, [&](SharedParameterList params, SharedIdentifier ret, SharedStatement body) {
                     // A contract member naming `This` is refused by the contract pass; registering what it names
                     // would resolve the `This` here, outside any type, and report a second, wrong error.
                     if (cd->typeKind && *cd->typeKind == "contract") {
-                        bool self = typeNamesThis(md->returnType);
-                        if (md->params) for (auto& p : *md->params) if (p && typeNamesThis(p->type)) self = true;
-                        if (self) continue;
+                        bool self = typeNamesThis(ret);
+                        if (params) for (auto& p : *params) if (p && typeNamesThis(p->type)) self = true;
+                        if (self) return;
                     }
-                    scanTypeForCollections(md->returnType);
-                    if (md->params) for (auto& p : *md->params) if (p) scanTypeForCollections(p->type);
-                    seedParams(md->params);
-                    scanStmtForCollections(md->body);
-                } else if (auto* cc = dynamic_cast<ClassConstructorDeclarationNode*>(mn)) {
-                    if (cc->declarator && cc->declarator->params)
-                        for (auto& p : *cc->declarator->params) if (p) scanTypeForCollections(p->type);
-                    seedParams(cc->declarator ? cc->declarator->params : SharedParameterList());
-                    scanStmtForCollections(cc->body);
-                } else if (auto* dd = dynamic_cast<ClassDestructorDeclarationNode*>(mn)) {
-                    _scanLocalTys.clear();
-                    scanStmtForCollections(dd->body);
-                }
+                    scanBody(params, ret, body);
+                });
             }
         } else if (auto* ed = dynamic_cast<EnumDeclarationNode*>(decl.get())) {
             // A tagged enum's variant PAYLOAD is a declared type just like a class field, and until this
@@ -19790,17 +19841,7 @@ void CEmitter::collectCollections(SharedCompilationUnit unit)
                 ASTNode* mn = m.get();
                 if (dynamic_cast<ClassConstDeclarationNode*>(mn) || dynamic_cast<ComptimeAssertNode*>(mn)) {
                     scanStmtForCollections(m);
-                } else if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(mn)) {
-                    scanTypeForCollections(md->returnType);
-                    if (md->params) for (auto& p : *md->params) if (p) scanTypeForCollections(p->type);
-                    seedParams(md->params);
-                    scanStmtForCollections(md->body);
-                } else if (auto* cc = dynamic_cast<ClassConstructorDeclarationNode*>(mn)) {
-                    if (cc->declarator && cc->declarator->params)
-                        for (auto& p : *cc->declarator->params) if (p) scanTypeForCollections(p->type);
-                    seedParams(cc->declarator ? cc->declarator->params : SharedParameterList());
-                    scanStmtForCollections(cc->body);
-                }
+                } else visitBody(mn, scanBody);
             }
         }
     }
@@ -21179,6 +21220,10 @@ void CEmitter::collectGenericInsts(SharedCompilationUnit unit)
         if (params) for (auto& p : *params)
             if (p && p->identifier && p->identifier->value && p->type) lt[*p->identifier->value] = p->type;
     };
+    auto scanBody = [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {   // see visitBody
+        std::map<std::string, SharedIdentifier> lt; seed(params, lt);
+        scanStmtForGenerics(body, lt);
+    };
     for (auto& decl : *unit->codeDeclarationList) {
         if (auto* fn = dynamic_cast<FunctionDeclarationNode*>(decl.get())) {
             if (!fn->block) continue;
@@ -21207,17 +21252,7 @@ void CEmitter::collectGenericInsts(SharedCompilationUnit unit)
                     if (fd->declarators)
                         for (auto& d : *fd->declarators)
                             if (d && d->initializer) { std::map<std::string, SharedIdentifier> lt; scanExprForGenerics(d->initializer, lt); }
-                } else if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(mn)) {
-                    std::map<std::string, SharedIdentifier> lt; seed(md->params, lt);
-                    scanStmtForGenerics(md->body, lt);
-                } else if (auto* cc = dynamic_cast<ClassConstructorDeclarationNode*>(mn)) {
-                    std::map<std::string, SharedIdentifier> lt;
-                    if (cc->declarator) seed(cc->declarator->params, lt);
-                    scanStmtForGenerics(cc->body, lt);
-                } else if (auto* dd = dynamic_cast<ClassDestructorDeclarationNode*>(mn)) {
-                    std::map<std::string, SharedIdentifier> lt;
-                    scanStmtForGenerics(dd->body, lt);
-                }
+                } else visitBody(mn, scanBody);
             }
         } else if (auto* ed = dynamic_cast<EnumDeclarationNode*>(decl.get())) {
             // An enum's methods and ctors are code too. Nothing walked them, so a generic call in one — `same(x: n)`,
@@ -21227,17 +21262,7 @@ void CEmitter::collectGenericInsts(SharedCompilationUnit unit)
             if (ed->typeParams && !ed->typeParams->empty()) continue;
             ScopedStr _stc(_scanThisCls, enumKey(ed));
             ScopedStr _self(_thisType, _scanThisCls);
-            if (ed->members) for (auto& m : *ed->members) {
-                ASTNode* mn = m.get();
-                if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(mn)) {
-                    std::map<std::string, SharedIdentifier> lt; seed(md->params, lt);
-                    scanStmtForGenerics(md->body, lt);
-                } else if (auto* cc = dynamic_cast<ClassConstructorDeclarationNode*>(mn)) {
-                    std::map<std::string, SharedIdentifier> lt;
-                    if (cc->declarator) seed(cc->declarator->params, lt);
-                    scanStmtForGenerics(cc->body, lt);
-                }
-            }
+            if (ed->members) for (auto& m : *ed->members) visitBody(m.get(), scanBody);
         }
     }
 }
@@ -22402,18 +22427,11 @@ void CEmitter::registerInstGenerics()
                 if (gi.typeArgs[i]) _typeSubst[pit->second[i]] = gi.typeArgs[i];
             for (auto& f : sit->second.fields)   // field default initializers — see collectGenericInsts
                 if (f.initializer) { std::map<std::string, SharedIdentifier> lt; scanExprForGenerics(f.initializer, lt); }
-            for (auto& kv : sit->second.methods) {
-                ClassMethodDeclarationNode* md = kv.second.node;
-                if (!md || !md->body) continue;                       // intrinsic / synthesized — no body
-                std::map<std::string, SharedIdentifier> lt; seed(md->params, lt);
-                scanStmtForGenerics(md->body, lt);
-            }
-            if (tit->second.node->members)                            // the dtor is never gated
-              for (auto& m : *tit->second.node->members)
-                if (auto* dd = dynamic_cast<ClassDestructorDeclarationNode*>(m.get())) {
-                    std::map<std::string, SharedIdentifier> lt;
-                    scanStmtForGenerics(dd->body, lt);
-                }
+            forEachBody(sit->second, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {
+                if (!body) return;                                    // intrinsic / synthesized — no body
+                std::map<std::string, SharedIdentifier> lt; seed(params, lt);
+                scanStmtForGenerics(body, lt);
+            });
         }
     }
     _typeSubst.clear();
@@ -30934,7 +30952,7 @@ void CEmitter::injectAdapterMethods(ClassInfo& tci, AdapterNode* n, SharedIdenti
 // A generic adapter over ONE instance as it is registered: the exact instance it names, or — for a template
 // target — every instance whose arguments meet its `when`. Its signatures and bodies are the adapter's, so
 // they resolve under the adapter's module with the instance's arguments bound to the template's parameters.
-void CEmitter::applyTemplateAdapter(const TemplateAdapter& ta, const std::string& inst)
+void CEmitter::applyTemplateAdapter(const TemplateAdapter& ta, const std::string& inst, bool instanceWalked)
 {
     if (!ta.exactInstance.empty() && ta.exactInstance != inst) return;
     auto gi = _genericTypeInsts.find(inst);
@@ -30974,6 +30992,7 @@ void CEmitter::applyTemplateAdapter(const TemplateAdapter& ta, const std::string
         e.subst.erase("This");
         e.contractNode = cnode;
         _adapterInstEmits[ta.unitPath].push_back(e);
+        if (instanceWalked) walkAdapterShare(e);   // else the instance's own walks, still to come, read these members
     }
     _typeSubst = savedSubst;
     _nsCtx = savedCtx;
@@ -31206,7 +31225,7 @@ void CEmitter::applyAdapter(AdapterNode* n)
             _templateAdapters[t.key].push_back(ta);
             std::vector<std::string> existing;
             for (auto& kv : _genericTypeInsts) if (kv.second.templateKey == t.key) existing.push_back(kv.first);
-            for (auto& inst : existing) applyTemplateAdapter(ta, inst);
+            for (auto& inst : existing) applyTemplateAdapter(ta, inst, /*instanceWalked=*/true);   // walked when registered
             continue;
         }
 
@@ -56471,6 +56490,9 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
             _nsCtx = _unitCtx[u.get()];
             ScopedStr _cu(_collectingUnitPath, _nsCtx.unitPath);
             collectGenericInsts(u);
+            // ...and each `type adapter`'s share of a built-in or a declared type, every adapter applied by now. An
+            // instance's share is read by the instance's walks, or walked as it is applied (applyTemplateAdapter).
+            for (auto& e : implEmitsOf(u)) if (!e.target->isGenericInst) walkAdapterShare(e);
         }
     // Until nothing new appears: an InlineArray first named under an instantiation (`#(N + 1)`, or `InlineArray<T>#(4)` in
     // a generic function) gets its `View` from the pass at the end, and that `View` needs the same walk, or `View.swap`'s
