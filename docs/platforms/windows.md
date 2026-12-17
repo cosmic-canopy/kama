@@ -407,9 +407,16 @@ Worth knowing before debugging, because each of these produced a confident wrong
   `AllowDevelopmentWithoutDevLicense` DWORD set to 1 under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock`;
   it takes effect at once, with no sign-out. It covers both ways kama makes a link, by path and beneath a handle: an
   unelevated process whose token does not hold `SeCreateSymbolicLinkPrivilege` made both (measured, 26H2). An
-  elevated process holds the privilege disabled, and kama enables it on a thread's copy of the token for the call.
-  `Root.symlink`'s side of that (a retry after `ERROR_PRIVILEGE_NOT_HELD`) has not been run yet: it wants an elevated
-  process on a box with Developer Mode off.
+  elevated process holds the privilege disabled, and kama enables it on a thread's copy of the token for the call;
+  `Root.symlink` does so as a retry after `ERROR_PRIVILEGE_NOT_HELD`. **Run 2026-12-16 (`0.9.1178`, 26H2, Developer
+  Mode off), elevated at high integrity with the privilege listed Disabled:** a probe made a relative directory link, a
+  relative file link and an absolute one beneath a `Root`, and each one's reparse bytes were identical to what
+  `std::fs::symlink` (`CreateSymbolicLinkW`) wrote for the same target. The same probe built with the retry switched
+  off answered `PermissionDenied` for the first link, so the first attempt is refused and the retry is what makes it.
+  Unelevated, both builds answered `PermissionDenied` and left no file behind. `fs_links`, `fs_root`,
+  `fs_root_write`, `fs_remove_tree`, `fs_root_race` and `archive_tar_extract_race` passed both ways. No CI leg can tell
+  this apart, because every fixture's link half skips on `PermissionDenied`; rerun the probe by hand after changing
+  the retry.
 - **`system()` is cmd.exe, and cmd's `echo` does not strip quotes** the way `/bin/sh` does. That matters
   to any guard using `--cc "echo <compiler>"` to read a command line back: kama quotes every input path,
   so the identical, correct command reads `…app.c ` on POSIX and `…app.c" ` here. Match on a
@@ -666,7 +673,9 @@ entries here. One has shipped:
   in that header. That is the [utf8everywhere.org](https://utf8everywhere.org/) prescription, which is
   kama's stance (`lib/std/path/path.kama:6-7`), and what Rust, Go, Zig, .NET and libuv all ship. Past 248
   characters a path is normalized by `GetFullPathNameW` and given the `\\?\` prefix, so the `MAX_PATH`
-  ceiling is gone without asking the user for a registry setting. `tools/check-long-path.sh` and
+  ceiling is gone without asking the user for a registry setting. ⚠️ Except for a relative path, open as
+  **KR-549**: the 248 is measured on the path as written, so one under it whose absolute form passes 260 still fails,
+  in a program and in the compiler alike. `tools/check-long-path.sh` and
   `tools/check-path-unicode.sh` hold both halves down; they were landed RED first (exit 2 and exit 12),
   which is the observation that they guard anything.
 
