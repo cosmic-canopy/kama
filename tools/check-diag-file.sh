@@ -41,6 +41,8 @@
 #      `query --diagnostics` alike — an editor underlines the construct, not the line from its start.
 #  13. One build names a file ONE way (KR-274): a field default's diagnostic as a body's, and a multi-file
 #      build's duplicate type names its file at all.
+#  14. A type's own refusal raised in the HEADER pass (a method returning a contract) names the type's file in a
+#      build, a single-file one and a module's alike.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -549,6 +551,37 @@ if printf '%s\n' "$out13m" | LC_ALL=C grep -qE '^:[0-9]+:[0-9]+: '; then
     printf '%s\n' "$out13m" | sed 's/^/    /' | head -4; exit 1
 fi
 
+# ---- 14. a type's refusal from the header pass names its file in a build ---------------------------------
+# Struct bodies and prototypes are written in the header pass, where no module is current, and a check raised there
+# (a method may not return a contract: it would dangle) printed `:5:0: error: …`, no file, in any build of more than
+# one unit (an import is enough); `check` named one. Single-file with an import, and a type in a project's module.
+mkdir -p "$tmp/p14/src/coll"
+cat > "$tmp/p14/one.kama" <<'EOF'
+import { std::collections::DynamicArray };
+type resource Box {
+    DynamicArray<int32> v;
+    public ctor make() { this.v = DynamicArray.empty(); }
+    public fn Hashable boxed() { return this.v.length(); }
+}
+fn uint8 main() { Box b = Box.make(); return 0ui8; }
+EOF
+out14=$(cd "$tmp/p14" && "$KAMA" build one.kama -o "$tmp/p14.bin" 2>&1 || true)
+if ! printf '%s\n' "$out14" | LC_ALL=C grep -qE 'one\.kama:5:[0-9]+: error: a contract'; then
+    echo "check-diag-file: FAIL — a header-pass refusal in a single-file build names no file (or not one.kama:5):"
+    printf '%s\n' "$out14" | sed 's/^/    /' | head -4; exit 1
+fi
+cat > "$tmp/p14/kama.json" <<'EOF'
+{ "name": "fourteen", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama",
+  "modules": { ".": { "visibility": "internal" }, "coll": { "visibility": "internal" } } }
+EOF
+printf 'import { fourteen::coll::Box };\nfn uint8 main() { Box b = Box.make(); return 0ui8; }\n' > "$tmp/p14/src/main.kama"
+{ echo 'import { std::collections::DynamicArray };'; echo 'export { Box };'; sed -n '2,6p' "$tmp/p14/one.kama"; } > "$tmp/p14/src/coll/coll.kama"
+out14m=$(cd "$tmp/p14" && "$KAMA" build kama.json -o "$tmp/p14m.bin" 2>&1 || true)
+if ! printf '%s\n' "$out14m" | LC_ALL=C grep -qE 'coll\.kama:6:[0-9]+: error: a contract'; then
+    echo "check-diag-file: FAIL — a header-pass refusal in a module of a project names no file (or not coll.kama:6):"
+    printf '%s\n' "$out14m" | sed 's/^/    /' | head -4; exit 1
+fi
+
 echo "check-diag-file: PASS (a diagnostic names the file that owns the declaration, imported or local,"
 echo "                       from the collect pass, a body, or a generic template's body; and one mistake"
 echo "                       in a generic body is reported once, not once per instantiation; an"
@@ -559,4 +592,5 @@ echo "                       failed generic bound is the USE SITE's mistake, rep
                        a generic-inference failure names its file in build, check and query alike; and
                        check's summary names the manifest, or the files that failed; and a semantic
                        diagnostic carries its column, in check, --json and query; and one build
-                       names a file one way, a field default's and a duplicate type's included)"
+                       names a file one way, a field default's and a duplicate type's included; and a
+                       type's refusal from the header pass names its file in a build)"

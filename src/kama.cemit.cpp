@@ -58436,13 +58436,21 @@ void CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>& units
 
     // Set the name-resolution scope from the type/file being emitted. `aliases` carries the
     // declaring file's per-symbol imports (a field/base typed with an imported generic needs them).
+    // Each loop below that calls it also scopes `_collectingUnitPath` to the same file, for the declaration's
+    // diagnostics: no module is current in this pass, so a type's own refusal (a method returning a contract) named
+    // no file in a build (`:12:0: error: …`). Per iteration, never for the rest of the pass: the path outranks
+    // `_emitDeclFile`, which a generic instance emitted in the same loop names its template's file by.
     auto scopeOf = [&](const std::string& declFile, const std::string& scope, const std::vector<std::string>& usings,
                        const std::map<std::string, std::string>& aliases = std::map<std::string, std::string>()) {
         _nsCtx = NsCtx{}; _nsCtx.scope = scope; _nsCtx.usings = usings; _nsCtx.symbolAliases = aliases;
         restoreFileRung(_nsCtx, declFile);   // the file rung too — or a private type's prototype resolves `This` to a sibling's
     };
 
-    for (auto& kv : _enums) { scopeOf(kv.second.declFile, kv.second.scope, kv.second.usings); emitEnum(kv.second); }
+    for (auto& kv : _enums) {
+        scopeOf(kv.second.declFile, kv.second.scope, kv.second.usings);
+        ScopedStr _cu(_collectingUnitPath, kv.second.declFile);
+        emitEnum(kv.second);
+    }
 
     // Collection/smart-pointer STRUCT typedefs (the `_TYPE` half) — before class struct
     // bodies, so a class may hold a collection/smart-pointer BY VALUE as a field. They
@@ -58507,6 +58515,7 @@ void CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>& units
             emitGenericTypeInst(_genericTypeInsts[ci->name], /*phase=*/0);   // body-only (forward split out)
         } else {
             scopeOf(ci->declFile, ci->scope, ci->usings, ci->symbolAliases);
+            ScopedStr _cu(_collectingUnitPath, ci->declFile);
 #if KAMA_INHERITANCE
             if (ci->hasVtable && ci->vtableRoot == ci->name) emitVtableType(*ci);
 #endif
@@ -58514,7 +58523,11 @@ void CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>& units
             emitStruct(*ci);   // dispatches to emitVariantStruct for a union
         }
     }
-    for (auto& kv : _interfaces) { scopeOf(kv.second.declFile, kv.second.scope, kv.second.usings, kv.second.symbolAliases); emitInterfaceTypes(kv.second); }
+    for (auto& kv : _interfaces) {
+        scopeOf(kv.second.declFile, kv.second.scope, kv.second.usings, kv.second.symbolAliases);
+        ScopedStr _cu(_collectingUnitPath, kv.second.declFile);
+        emitInterfaceTypes(kv.second);
+    }
     emitExternLayoutChecks();   // after every body: a field may hold an `InlineArray` or a kama value by value
 
     // Forward-declare each class-interface vtable (`C__kama_as_I`) — the definitions have external linkage (see
@@ -58590,10 +58603,13 @@ void CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>& units
             // call them (e.g. `DynamicArray<T, GlobalAllocator>` calling `GlobalAllocator__allocate`). Emit
             // them `static` so the later static-inline definitions don't follow a non-static implicit decl.
             scopeOf(ci->declFile, ci->scope, ci->usings, ci->symbolAliases);
+            ScopedStr _cu(_collectingUnitPath, ci->declFile);
             _emitStaticClass = !isHomedClass(ci->name); emitClassPrototypes(*ci); _emitStaticClass = false;   // homed: external (KR-420)
             continue;
         }
-        scopeOf(ci->declFile, ci->scope, ci->usings, ci->symbolAliases); emitClassPrototypes(*ci);
+        scopeOf(ci->declFile, ci->scope, ci->usings, ci->symbolAliases);
+        ScopedStr _cu(_collectingUnitPath, ci->declFile);
+        emitClassPrototypes(*ci);
     }
     // Allocator-aware INTERFACE smart-ptr FUNCS (M11d): deferred to HERE so the `A__deallocate` the dtor calls
     // is already prototyped (above). Registration order (inner-first) so a Weak partner's Shared is complete.
