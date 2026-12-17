@@ -2030,6 +2030,55 @@ compiler is installed here.
 `FixedArray` of handles, and SPEC's *Bulk copies take a view* saying what a bulk copy of handles out of a read-only
 view gives.
 
+<a id="s2-const-field-getter"></a>
+
+### A `const fn` hands out a writable copy of a handle held in a `const` field (KR-551)
+
+**Found 2026-12-16 on `0.9.1176`,** while a rule for KR-532's point h (what a generic may do with a `T` it reads
+through `const`) was checked before its ruling. Claimed by the Linux box with KR-532.
+
+```kama
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Holder {
+    const Shared<Pane> pinned;                                         // read-only once the holder is built
+    public ctor make(Shared<Pane> first) { this.pinned = give first; }
+    public const fn Shared<Pane> get() { return copy this.pinned; }
+}
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Holder h = Holder.make(first: copy p);
+    Shared<Pane> w = h.get();          // `h` is not `const`, so the result is judged writable
+    w.raise();
+    return cast<uint8>(p.rank());      // 2: the pane was written through a copy of a `const` field
+}
+```
+
+| the member that reads the `const` field | `dev` `0.9.1176` | the spike (`Shared<const T>`, R4) |
+|---|---|---|
+| `const fn Shared<Pane> get() { return copy this.pinned; }`, the result kept by a caller holding `h` mutably | **built: 2** | refused, by typing: the field reads as a `Shared<const Pane>` |
+| the same getter as a plain `fn` | refused, by the copy rule | refused, by typing |
+| `fn void poke() { Shared<Pane> k = copy this.pinned; k.raise(); }` | refused, by the copy rule | refused, by typing |
+| `fn void poke() { this.pinned.raise(); }` | refused | refused |
+| a generic's `const T pinned`, with `const fn T get() { return copy this.pinned; }`, over `Shared<Pane>` | **built: 2** | **built: 2**, with point h's rule and without it |
+| that generic's getter as a plain `fn` | refused, by the copy rule | refused, by the copy rule |
+
+- **Why.** What a `const fn` hands back is judged where its caller keeps it, by the receiver alone: *"as `const` as its
+  receiver"*. The receiver here is not `const`. The field is, and nothing asks about the field. The copy rule would
+  ask, and it does not run on a `const fn`'s `return`, since the caller is judged in its place.
+- **How it differs from KR-542.** There the receiver is `const` and the result is called on without being kept. Here
+  the receiver is writable and the result is kept: the rule's own good case, with a `const` field under it.
+- **What closes it.** R4, in KR-532's step 2: a `const fn` declares what it hands back, so this getter has to say
+  `Shared<const Pane>`, and the spike refuses the program above by typing (run). Not patched in today's rule first,
+  as ruled for KR-545 and KR-546: the caller-judges rule is what step 2 removes.
+- **The generic form is not closed by R4.** It waits on point h's rule, and is one of the programs that sent that rule
+  back to the spike: in a generic's `const fn`, a `T` read out of a `const` field and a `T` read out of an ordinary
+  field are one type under that rule, and only the second may reach a caller that holds the object mutably.
+
 <a id="s2-const-audit"></a>
 
 ### The `const` audit (2026-12-15)
