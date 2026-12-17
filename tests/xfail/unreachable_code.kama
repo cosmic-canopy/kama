@@ -9,6 +9,8 @@ fn DynamicArray<int32> spin() {
     return give xs;
 }
 fn int32 forever() { for (;;) { } return 0; }
+fn int32 foreverTrue() { for (;true;) { } return 0; }
+fn int32 doForever() { do { } while (true); return 0; }
 fn int32 both(bool c) { if (c) { return 1; } else { return 2; } return 3; }
 fn int32 arms(Optional<int32> o) { match (o) { case Some(value: v): { return v; } case None: { return 0; } }; return 9; }
 fn int32 boom() { panic(msg: "x"); return 0; }

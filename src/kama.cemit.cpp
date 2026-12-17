@@ -3740,11 +3740,15 @@ bool CEmitter::alwaysExits(const SharedStatement& s) const
     }
     // A loop with no exit condition never falls out of the bottom — `while (true)` / `for (;;)` is how a
     // scheduler or an embedded main is written. A `break` targeting it would escape, so only a
-    // break-free body counts.
+    // break-free body counts. The condition is the literal `true` in every loop, or absent in a `for`: the test
+    // emission reads (settleLoopExit), which through 0.9.1205 this did not for `for (;true;)` or `do … while (true)`,
+    // so a function ending in one was refused as reaching its end.
     if (auto* w = dynamic_cast<WhileNode*>(n))
         return isLiteralTrue(w->booleanExpression) && !loopBroken(w, w->whileStatement);
     if (auto* fo = dynamic_cast<ForNode*>(n))
-        return !fo->booleanExpression && !loopBroken(fo, fo->body);
+        return (!fo->booleanExpression || isLiteralTrue(fo->booleanExpression)) && !loopBroken(fo, fo->body);
+    if (auto* d = dynamic_cast<DoWhileNode*>(n))
+        return isLiteralTrue(d->booleanExpression) && !loopBroken(d, d->doWhileStatement);
     // A bare `panic(…)` never returns. An invocation IS an ExpressionStatementNode, so a call in statement
     // position arrives here directly.
     return exprDiverges(n);
@@ -7491,7 +7495,9 @@ bool CEmitter::bodyDiverges(SharedStatement s) const
         return true;
     }
     if (auto* w = dynamic_cast<WhileNode*>(n)) return isLiteralTrue(w->booleanExpression) && !loopBroken(w, w->whileStatement);
-    if (auto* fo = dynamic_cast<ForNode*>(n)) return !fo->booleanExpression && !loopBroken(fo, fo->body);
+    if (auto* fo = dynamic_cast<ForNode*>(n))   // as alwaysExits reads a loop
+        return (!fo->booleanExpression || isLiteralTrue(fo->booleanExpression)) && !loopBroken(fo, fo->body);
+    if (auto* d = dynamic_cast<DoWhileNode*>(n)) return isLiteralTrue(d->booleanExpression) && !loopBroken(d, d->doWhileStatement);
     return exprDiverges(n);   // a bare `panic(…)`
 }
 
@@ -7512,7 +7518,9 @@ bool CEmitter::refuseUnreachable(const SharedStatement& prev, const SharedStatem
     else if (dynamic_cast<BreakNode*>(p))    why = "the `break`" + on + " leaves the loop";
     else if (dynamic_cast<ContinueNode*>(p)) why = "the `continue`" + on + " starts the next pass";
     else if (dynamic_cast<WhileNode*>(p))    why = "the `while (true)`" + on + " has no `break`";
-    else if (dynamic_cast<ForNode*>(p))      why = "the `for (;;)`" + on + " has no `break`";
+    else if (auto* fo = dynamic_cast<ForNode*>(p))
+        why = std::string(fo->booleanExpression ? "the `for (;true;)`" : "the `for (;;)`") + on + " has no `break`";
+    else if (dynamic_cast<DoWhileNode*>(p))  why = "the `do … while (true)`" + on + " has no `break`";
     else if (dynamic_cast<IfNode*>(p))       why = "both branches of the `if`" + on + " leave";
     else if (dynamic_cast<MatchNode*>(p))    why = "every arm of the `match`" + on + " leaves";
     else if (exprDiverges(p))                why = "the `panic`" + on + " never returns";

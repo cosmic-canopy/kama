@@ -25,6 +25,12 @@ fn int32 viaInfiniteLoop(int32 x) {                // `while (true)` with no bre
 fn int32 viaForever(int32 x) {                     // `for (;;)` likewise
     for (;;) { if (x > 3) { return x; } x = x + 1; }
 }
+fn int32 viaForTrue(int32 x) {                     // a literal `true` condition, in a `for`
+    for (; true; x = x + 1) { if (x > 3) { return x; } }
+}
+fn int32 viaDoForever(int32 x) {                   // ...and in a `do … while` (refused through 0.9.1205)
+    do { if (x > 3) { return x; } x = x + 1; } while (true);
+}
 fn int32 viaPanic(int32 x) {                       // a diverging tail
     if (x > 0) { return x; }
     panic(msg: "negative");
@@ -37,6 +43,7 @@ fn void voidMayFallThrough(int32 x) {              // `void` is exempt
 }
 fn uint8 main() {
     voidMayFallThrough(x: 1);
+    if (viaForTrue(x: 0) != 4 || viaDoForever(x: 0) != 4) { return 1; }
     return cast<uint8>(viaIfElse(x: 1) + viaMatch(o: Optional::Some(value: 20))
          + viaInfiniteLoop(x: 0) + viaForever(x: 0) + viaPanic(x: 10)
          + viaNestedBlock(x: 3));   // 1 + 20 + 4 + 4 + 10 + 3 = 42

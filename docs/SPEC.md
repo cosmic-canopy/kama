@@ -2127,9 +2127,10 @@ and so owes nothing to it.
 compile error in kama itself — not a C-compiler diagnostic against generated code, which the language
 server could not see. A path satisfies it by RETURNING or by DIVERGING, so all of these are accepted:
 an `if`/`else` where both arms return; a `match` where every arm does (a `match` is exhaustive by
-construction); a tail call to `panic`; and a loop that cannot exit (`while (true)` / `for (;;)` with no
-`break`). `void` functions may fall off the end. The analysis is deliberately one-sided — it reports only
-what it can prove, so a construct it does not model costs a diagnostic, never a false rejection.
+construction); a tail call to `panic`; and a loop that cannot exit: its condition is the literal `true`, or a <!-- test: return_paths -->
+`for` has none (`while (true)`, `for (;;)`, `do … while (true)`), and no `break` leaves it. `void` functions may
+fall off the end. The analysis is deliberately one-sided — it reports only what it can prove, so a construct it
+does not model costs a diagnostic, never a false rejection.
 (Fixtures: `tests/return_paths.kama` for what must be accepted, `tests/xfail/missing_return` for what
 must not.)
 
@@ -6085,8 +6086,8 @@ That `if` **is** the branch — it cannot grow a sibling statement the way a bar
 a statement body).
 
 **Unreachable code is an error.** A statement after one that never completes is refused, naming what leaves: <!-- xfail: unreachable_code -->
-a `return`, `break` or `continue`; a `panic`; a `while (true)` or `for (;;)` with no `break` out of it; or an
-`if`/`else` or `match` whose every branch does one of those. Reachability is read off the structure, never off a
+a `return`, `break` or `continue`; a `panic`; a loop that cannot exit (`while (true)`, `for (;;)`,
+`do … while (true)`) with no `break` out of it; or an `if`/`else` or `match` whose every branch does one of those. Reachability is read off the structure, never off a
 folded constant, so `if (true) { return 0; }` followed by code stays a debug early-out, as in Java; a `break` from a <!-- test: unreachable_structural -->
 `match` arm inside an expression leaves its loop as any `break` does; and a value-producing `match` arm may end in
 any of them, since it yields nothing.
