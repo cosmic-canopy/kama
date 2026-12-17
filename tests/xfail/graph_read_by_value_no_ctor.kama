@@ -1,0 +1,23 @@
+// A graph node cannot be read by value, and one no `Shared<…>` names anywhere is told so too. Its derived read is removed
+// (there is no root to read), so the call resolves nothing, and through 0.9.1204 the refusal was about the reader's type
+// parameter: "`T` cannot be constructed" for `Rec`, "type `T` has no constructor `deserialize`" for `Made`. Each now
+// names the type and the `Shared<…>` spelling. `graph_read_by_value` is the same for a node that is a root.
+import { std::memory::Shared, std::collections::DynamicArray, std::serialization::text::json::deserializeJsonBuffer };
+@generate(Deserializable)
+type resource FL { @field DynamicArray<int32> xs; }
+@generate(Deserializable)
+type resource Rec {
+    @field int32 q;
+    @field Optional<Shared<FL>> s;
+}
+@generate(Deserializable)
+type resource Made {
+    @field int32 q;
+    @field Optional<Shared<FL>> s;
+    public ctor make() { this.q = 0; this.s = Optional::None; }
+}
+fn uint8 main() {
+    int32 v = match (deserializeJsonBuffer::<Rec>(src: "{\"q\": 1}", strict: true)) { case Ok(value: r): 1; case Err(error: e): 2; };
+    int32 w = match (deserializeJsonBuffer::<Made>(src: "{\"q\": 1}", strict: true)) { case Ok(value: r): 1; case Err(error: e): 2; };
+    return v + w == 2 ? 42 : 1;
+}

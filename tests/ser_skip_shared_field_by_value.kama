@@ -1,0 +1,32 @@
+// A field left out of the wire form (`@skip`) is no graph edge: a record holding a `@skip Shared<…>` field is a tree,
+// read by value, and the field gets its declared value. Through 0.9.1204 such a field made the record a graph type, so
+// `deserializeJsonBuffer::<Rec>` was refused "`T` cannot be constructed", naming the type parameter.
+import { std::memory::Shared, std::collections::DynamicArray, std::serialization::text::json::deserializeJsonBuffer,
+         std::serialization::text::json::serializeJsonBuffer };
+type resource FL {
+    DynamicArray<int32> xs;
+    public ctor make(int32 t) { this.xs = DynamicArray.empty(); this.xs.add(item: t); }
+    public const fn int32 first() { return this.xs[0]; }
+}
+@generate(Serializable, Deserializable)
+type resource Rec {
+    @field int32 q;
+    @skip Shared<FL> s = new FL.make(t: 4);
+    @skip Optional<Shared<FL>> o = Optional::None;
+    public ctor make(int32 q) { this.q = q; }
+    public const fn int32 total() {
+        int32 extra = match (this.o) { case Some(value: f): f.first(); case None: 0; };
+        return this.q * 10 + this.s.first() + extra;
+    }
+}
+fn uint8 main() {
+    Rec w = Rec.make(q: 3);
+    string text = match (serializeJsonBuffer(v: w)) { case Ok(value: t): give t; case Err(error: e): ""; };
+    if (text != "{\"q\":3}") { return 1; }
+    int32 v = match (deserializeJsonBuffer::<Rec>(src: "{\"q\": 1}", strict: true)) {
+        case Ok(value: r): r.total();
+        case Err(error: e): -2;
+    };
+    if (v != 14) { return 2; }
+    return 42;
+}

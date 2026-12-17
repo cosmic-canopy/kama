@@ -28805,6 +28805,11 @@ void CEmitter::computeReachesPointer()
                 for (const ClassInfo* k : kids->second) if (k->reachesPointer) { r = true; break; }
             if (!r)
                 for (auto& f : ci.fields) {
+                    // A field left out of the wire form (`@skip`) is no edge, as the graph walk already reads it
+                    // (seedGraphNodes). Counted through 0.9.1204, so a record holding a `@skip Shared<…>` field
+                    // became a graph type that is never read by value, and `deserializeJsonBuffer::<Rec>` was
+                    // refused "`T` cannot be constructed".
+                    if (f.serSkip) continue;
                     auto it = _classes.find(cType(f.type));
                     if (it != _classes.end() && it->second.reachesPointer) { r = true; break; }
                 }
@@ -56010,6 +56015,29 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
             return "0";
         }
     }
+    // A GRAPH NODE cannot be read BY VALUE: its `deserialize` returns `Result<Shared<This>, …>`, because a
+    // cycle has nowhere to point if the root is a stack value. `deserializeJsonBuffer::<Node>` therefore
+    // assigns that into a `Result<Node, …>`, and until this arm existed the mismatch reached CLANG — the
+    // bound holds (`Node` really does implement `Deserializable`) and `kama check` passed clean.
+    //
+    // ⚠️ It cannot be answered at the BOUND, which is where it belongs: bounds are judged while a generic
+    // instance is registered, during collection, and `graphDeserialize` is a whole-program fact settled
+    // afterwards. So it lands here, at the lowering, which is the first point that knows. The same is true
+    // of its mirror image (a handle over a pointer-free type — see the `deserialize` arm below). Asked both
+    // where the call resolves and where it does not. A node no `Shared<…>` names anywhere has no root to read, so its
+    // derived `deserialize` is removed rather than retargeted (`graphDeserialize` stays false) and the call resolves
+    // nothing: through 0.9.1204 that was reported "`T` cannot be constructed", about the parameter that named it, or
+    // "type `T` has no constructor `deserialize`" when the node had a ctor of its own.
+    auto refuseGraphByValue = [&]() {
+        const bool graph = mi ? stci->graphDeserialize
+                              : stci->reachesPointer && sharedPointeeClass(stci->name).empty();   // a node, not a handle
+        if (method != "deserialize" || !graph || _typeSubst.empty()) return false;
+        const std::string n = demangleForDisplay(stci->name);
+        unsupported(("`" + n + "` reaches a `Shared`/`Weak` field, so it is a graph and cannot be read by "
+                     "value — a cycle has nowhere to point if the root is a stack value. Read it as "
+                     "`Shared<" + n + ">`").c_str(), call);
+        return true;
+    };
     if (!mi) {
         // A generic type's ctor may be DEFINED on the template but GATED AWAY for this instantiation
         // (`empty() when [A: default]` — dropped when the concrete `A` has no `default` ctor). Say exactly
@@ -56104,6 +56132,7 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
                          "the contracts it conforms to, and none of them declares this one").c_str(), call);
             return "0";
         }
+        if (refuseGraphByValue()) return "0";
         // No ctor AT ALL is the "not constructible" case, not a misspelled name — route it through the
         // context-aware advice (which offers `of`/`zero` only for a transparent value).
         if (stci->ctors.empty() && rejectNamelessConstruction(*stci, disp, /*viaNew=*/false, call->line))
@@ -56137,22 +56166,7 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
                     call);
         return "0";
     }
-    // A GRAPH NODE cannot be read BY VALUE: its `deserialize` returns `Result<Shared<This>, …>`, because a
-    // cycle has nowhere to point if the root is a stack value. `deserializeJsonBuffer::<Node>` therefore
-    // assigns that into a `Result<Node, …>`, and until this arm existed the mismatch reached CLANG — the
-    // bound holds (`Node` really does implement `Deserializable`) and `kama check` passed clean.
-    //
-    // ⚠️ It cannot be answered at the BOUND, which is where it belongs: bounds are judged while a generic
-    // instance is registered, during collection, and `graphDeserialize` is a whole-program fact settled
-    // afterwards. So it lands here, at the lowering, which is the first point that knows. The same is true
-    // of its mirror image (a handle over a pointer-free type — see the `deserialize` arm above).
-    if (method == "deserialize" && stci->graphDeserialize && !_typeSubst.empty()) {
-        const std::string n = demangleForDisplay(stci->name);
-        unsupported(("`" + n + "` reaches a `Shared`/`Weak` field, so it is a graph and cannot be read by "
-                     "value — a cycle has nowhere to point if the root is a stack value. Read it as "
-                     "`Shared<" + n + ">`").c_str(), call);
-        return "0";
-    }
+    if (refuseGraphByValue()) return "0";   // see the lambda, above the `!mi` branch
     // One-way construction (M8 Phase E): the enclosing type's args ride the TYPE (`Type::<A>.make(...)`),
     // NOT the ctor name. A turbofish on the ctor (`Type.make::<A>`) is reserved for a ctor's OWN generic
     // params — none exist yet — so redirect to the canonical on-type spelling. (`mi` resolved above via the

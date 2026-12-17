@@ -917,6 +917,7 @@ graph_handle_edge_pointee	graph_handle_edge_pointee.kama:16:0
 graph_handle_not_a_node	graph_handle_not_a_node.kama:11:0
 graph_owned_of_shared	graph_owned_of_shared.kama:16:0
 graph_read_by_value	graph_read_by_value.kama:16:0
+graph_read_by_value_no_ctor	graph_read_by_value_no_ctor.kama:20:0 graph_read_by_value_no_ctor.kama:21:0
 handoff_cross_allocator	handoff_cross_allocator.kama:9:4
 handoff_fresh	handoff_fresh.kama:4:18
 handoff_owned_to_shared	handoff_owned_to_shared.kama:9:4
