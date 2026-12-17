@@ -7544,6 +7544,31 @@ design pass settles the surface (a property a program declares, a build report, 
 build; how a contract slot and a `fnptr` cross it), and this bound is the first property built on it. After step 4 because
 the bound counts each pool job, whose entry points the held `Job<R>` and `stack:` define.
 
+<a id="s5-wasm-heap"></a>
+
+### A wasm program gets 16 MiB of memory and no more (KR-554)
+
+**Found 2026-12-17** by CI #626's wasm leg, on `0.9.1184`. `tests/shared_into_inner_chain.kama`, written with a million
+`Shared` links, exited 1 under node. Rebuilt on Windows (emcc 7.0.4), it aborts in both a debug and a `--release` build
+with *"Cannot enlarge memory arrays to size 17108992 bytes (OOM)"*. Natively it exits 0. At 400,000 links it passes in
+both builds. The build is single-threaded: its JS names no `SharedArrayBuffer` and no `PThread`. The fixture now holds
+300,000 links.
+
+- **Why.** The driver sets a wasm build's `STACK_SIZE` (256 KiB) and nothing about its heap. So a program gets
+  emscripten's defaults: `INITIAL_MEMORY` of 16 MiB and `ALLOW_MEMORY_GROWTH` off. A correct program that needs more
+  aborts on wasm and runs natively.
+- **The way out today.** A manifest's `emSettings` can turn growth on ([targets.md](targets.md), `jsLibraries` and
+  `emSettings`). But nothing tells a program it needs to until the abort. No fixture in the corpus needed more until
+  this one.
+- **For the brief.**
+  - **Growth by default.** emscripten describes growth as cheap in a single-threaded build. With `-pthread`, emcc
+    warns that JS code reading the heap runs slower. kama's threaded builds are exactly the ones holding a thread form
+    (KR-327).
+  - **Alternatives.** A larger fixed memory, or a `MAXIMUM_MEMORY`.
+  - **Prior art** is not yet checked: what Rust's, Go's and Zig's wasm targets do by default, and what browsers cap.
+
+Verdict: scheduled, design first.
+
 <a id="s6"></a>
 
 ## 6. Concurrency — what is left above the primitives
