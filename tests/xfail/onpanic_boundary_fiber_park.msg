@@ -1,1 +1,1 @@
-a fiber's wait on a socket, which switches fibers
+a fiber's wait on an in-memory stream, which switches fibers

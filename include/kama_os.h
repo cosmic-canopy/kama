@@ -2124,13 +2124,14 @@ static inline ptrdiff_t kama_desc_dup(ptrdiff_t h, int32_t kind) {
 #define KAMA__FD_MAGIC 0x3144464Bu   // "KFD1" little-endian
 // A frame begun is finished, whatever the socket's mode: half of one cannot be taken back, so a would-block inside it
 // waits (on a fiber, parked; on a thread, in select) until `by`. `io` is the socket's registration (KR-3 step 5).
-static inline int32_t kama__net_wait(ptrdiff_t fd, void* io, int32_t interest, uint64_t by);
+static inline int32_t kama__net_await(ptrdiff_t fd, void* io, int32_t interest, uint64_t by);
+static inline void    kama__net_leave(void);
 static inline int32_t kama__sock_send_all(SOCKET s, const uint8_t* p, size_t n, void* io, uint64_t by) {
     while (n > 0) {
         int r = send(s, (const char*)p, (int)n, 0);
         if (r == SOCKET_ERROR) {
             kama__capture_wsa();
-            if (errno == EAGAIN && kama__net_wait((ptrdiff_t)s, io, 2, by)) continue;
+            if (errno == EAGAIN && kama__net_await((ptrdiff_t)s, io, 2, by)) continue;
             return -1;
         }
         p += r; n -= (size_t)r;
@@ -2142,7 +2143,7 @@ static inline int32_t kama__sock_recv_all(SOCKET s, uint8_t* p, size_t n, void* 
         int r = recv(s, (char*)p, (int)n, 0);
         if (r == SOCKET_ERROR) {
             kama__capture_wsa();
-            if (errno == EAGAIN && kama__net_wait((ptrdiff_t)s, io, 1, by)) continue;
+            if (errno == EAGAIN && kama__net_await((ptrdiff_t)s, io, 1, by)) continue;
             return -1;
         }
         if (r == 0) { kama__os_fail(0, ECONNRESET); return -1; }   // the frame was cut short
@@ -2150,8 +2151,8 @@ static inline int32_t kama__sock_recv_all(SOCKET s, uint8_t* p, size_t n, void* 
     }
     return 0;
 }
-static inline ptrdiff_t kama_send_fds(ptrdiff_t sock, const uint8_t* buf, size_t n, const ptrdiff_t* hs, const int32_t* kinds, size_t count,
-                                      void* io, int32_t mode, uint64_t by) {
+static inline ptrdiff_t kama__send_fds(ptrdiff_t sock, const uint8_t* buf, size_t n, const ptrdiff_t* hs, const int32_t* kinds, size_t count,
+                                       void* io, int32_t mode, uint64_t by) {
     if (count == 0 || count > KAMA__FD_MAX || n == 0) { kama__os_fail(0, EINVAL); return -1; }
     // Writable first: once a handle is in the peer the frame must go, so a socket the program made non-blocking may
     // answer WouldBlock only here, and a retry never puts a handle into the peer twice.
@@ -2162,7 +2163,7 @@ static inline ptrdiff_t kama_send_fds(ptrdiff_t sock, const uint8_t* buf, size_t
         if (ready == SOCKET_ERROR) { kama__capture_wsa(); return -1; }
         if (ready == 0) {
             if (mode & KAMA_NET_PROGRAM_NB) { kama__os_fail(WSAEWOULDBLOCK, EAGAIN); return -1; }
-            if (!kama__net_wait(sock, io, 2, by)) return -1;
+            if (!kama__net_await(sock, io, 2, by)) return -1;
         }
     }
     int32_t pid = 0;
@@ -2203,8 +2204,16 @@ fail:
     kama_free(f, cap, sizeof(void*));
     return -1;
 }
-static inline ptrdiff_t kama_recv_fds(ptrdiff_t sock, uint8_t* buf, size_t n, ptrdiff_t* hs, int32_t* kinds, size_t cap, size_t* count,
+// A frame's wait holds the frame's buffer and the handles it has made, so at the isolate's landing (KR-502) the wait
+// answers as a deadline would, they are released, and only then does the fiber end, here.
+static inline ptrdiff_t kama_send_fds(ptrdiff_t sock, const uint8_t* buf, size_t n, const ptrdiff_t* hs, const int32_t* kinds, size_t count,
                                       void* io, int32_t mode, uint64_t by) {
+    const ptrdiff_t r = kama__send_fds(sock, buf, n, hs, kinds, count, io, mode, by);
+    kama__net_leave();
+    return r;
+}
+static inline ptrdiff_t kama__recv_fds(ptrdiff_t sock, uint8_t* buf, size_t n, ptrdiff_t* hs, int32_t* kinds, size_t cap, size_t* count,
+                                       void* io, int32_t mode, uint64_t by) {
     (void)mode;                                                   // the peek below answers WouldBlock before a frame begins
     *count = 0;
     uint32_t hdr[2];
@@ -2239,12 +2248,18 @@ static inline ptrdiff_t kama_recv_fds(ptrdiff_t sock, uint8_t* buf, size_t n, pt
         r = recv((SOCKET)sock, (char*)buf, (int)n, 0);
         if (r != SOCKET_ERROR) break;
         kama__capture_wsa();
-        if (errno == EAGAIN && kama__net_wait(sock, io, 1, by)) continue;
+        if (errno == EAGAIN && kama__net_await(sock, io, 1, by)) continue;
         for (size_t i = 0; i < got; ++i) kama_desc_close(hs[i], kinds[i]);
         return -1;
     }
     *count = got;
     return (ptrdiff_t)r;
+}
+static inline ptrdiff_t kama_recv_fds(ptrdiff_t sock, uint8_t* buf, size_t n, ptrdiff_t* hs, int32_t* kinds, size_t cap, size_t* count,
+                                      void* io, int32_t mode, uint64_t by) {
+    const ptrdiff_t r = kama__recv_fds(sock, buf, n, hs, kinds, cap, count, io, mode, by);
+    kama__net_leave();                                            // after the handles it made are closed (above)
+    return r;
 }
 #if KAMA__WIN_DESKTOP
 // A SID of a token — `which` 0 its user, 1 its primary group, 2+i its i-th group — copied into out[cap].
@@ -5701,6 +5716,8 @@ static inline ptrdiff_t kama__net_recv(void* io, uint8_t* buf, size_t n, uint64_
 static inline ptrdiff_t kama__net_send(void* io, const uint8_t* buf, size_t n, uint64_t by);   // a write through it
 static inline int     kama__file_wait(ptrdiff_t fd, int32_t interest);             // one wait, no lasting record: 0 refused
 static inline int     kama__proc_park(int pid);                                    // until a child may have exited: -1 cannot
+static inline int     kama__net_ending(void);                                      // the isolate's landing ends this fiber's waits (KR-502)
+static inline void    kama__net_leave(void);                                       // ...and the fiber ends here, holding nothing
 static inline int     kama__handle_park(void* h, uint64_t by);                     // Windows: until a handle is signaled (0) or `by` (1); -1 cannot
 static inline void*   kama_pipe_self(void);                                        // an in-memory stream's wait: below
 static inline void    kama_pipe_park(uint64_t by);
@@ -5714,6 +5731,8 @@ static inline void    kama_pipe_wake(void* fiber);
 static inline void* kama_pipe_self(void) { return NULL; }
 static inline void  kama_pipe_park(uint64_t by) { (void)by; }
 static inline void  kama_pipe_wake(void* fiber) { (void)fiber; }
+static inline int   kama__net_ending(void) { return 0; }
+static inline void  kama__net_leave(void) { }
 #endif
 
 // A split socket's cell (KR-244): a count, and then the socket, which its two halves share. Neither half leaves its
@@ -5767,13 +5786,21 @@ static inline int32_t kama__net_poll(ptrdiff_t fd, int32_t interest, uint64_t by
 #endif
     }
 }
-// Wait until `fd` may be ready: parked, on a fiber that registered it, or in the poll on a thread.
-static inline int32_t kama__net_wait(ptrdiff_t fd, void* io, int32_t interest, uint64_t by) {
+// Wait until `fd` may be ready: parked, on a fiber that registered it, or in the poll on a thread. At the isolate's
+// landing (KR-502 step 2 item 3) a park answers as its deadline would, its registration already taken back, and
+// kama__net_wait's fiber then ends where it waited; kama__net_await returns that answer instead, to a caller that holds
+// what it must release before its fiber ends.
+static inline int32_t kama__net_await(ptrdiff_t fd, void* io, int32_t interest, uint64_t by) {
 #if defined(KAMA__OS_FIBERS)
     if (io) { if (kama__net_park(io, interest, by)) return 1; kama__net_fail(ETIMEDOUT); return 0; }
 #endif
     (void)io;
     return kama__net_poll(fd, interest, by);
+}
+static inline int32_t kama__net_wait(ptrdiff_t fd, void* io, int32_t interest, uint64_t by) {
+    const int32_t r = kama__net_await(fd, io, interest, by);
+    kama__net_leave();
+    return r;
 }
 
 // Before a blocking call on `fd`: 0 to make it, -1 with errno set (TimedOut: its deadline `by` already passed).
@@ -5827,9 +5854,10 @@ static inline void kama_net_short(void* io, int32_t interest, ptrdiff_t got, ptr
 // made non-blocking never parks here: its call answers WouldBlock, as before.
 static inline int32_t kama_net_drained(void* io, int32_t mode, int32_t interest, uint64_t by) {
 #if defined(KAMA__OS_FIBERS)
-    if (io && !(mode & KAMA_NET_PROGRAM_NB) && kama__net_drained(io, interest) && !kama__net_park(io, interest, by)) {
-        kama__net_fail(ETIMEDOUT);
-        return -1;
+    if (io && !(mode & KAMA_NET_PROGRAM_NB) && kama__net_drained(io, interest)) {
+        const int32_t woke = kama__net_park(io, interest, by);
+        kama__net_leave();
+        if (!woke) { kama__net_fail(ETIMEDOUT); return -1; }
     }
 #endif
     (void)io; (void)mode; (void)interest; (void)by;
@@ -5994,8 +6022,10 @@ static inline ptrdiff_t kama_poller_fd(void* ph) {
 // `Poller.wait` (fibers.md decision 7): on a fiber, a wait that would block parks the fiber on the Poller's own
 // descriptor — an epoll set or a kqueue, which nest in the scheduler's — and looks again once it may be ready (a wake
 // is a hint). `io` is that registration, released as a socket's is. AFD and poll(2) have no descriptor to park on, so
-// there the wait blocks the thread until step 7's offload pool takes it.
-static inline int32_t kama_poller_wait_parked(void* ph, void* eh, int32_t timeoutMs, void** io) {
+// there the wait blocks the thread until step 7's offload pool takes it. At the isolate's landing (KR-502) the park
+// answers as the deadline would, and the fiber ends there; kama__poller_wait_parked returns instead, to a caller that
+// holds what it must release first.
+static inline int32_t kama__poller_wait_parked(void* ph, void* eh, int32_t timeoutMs, void** io) {
 #if defined(KAMA__OS_FIBERS)
     if (*io && !kama__net_mine(*io)) { kama__net_drop(*io); *io = NULL; }   // it moved here from another isolate
     const ptrdiff_t pfd = kama_poller_fd(ph);
@@ -6010,6 +6040,12 @@ static inline int32_t kama_poller_wait_parked(void* ph, void* eh, int32_t timeou
 #endif
     (void)io;
     return kama_poller_wait(ph, eh, timeoutMs);
+}
+static inline int32_t kama_poller_wait_parked(void* ph, void* eh, int32_t timeoutMs, void** io) {
+    kama__net_leave();   // entered after the landing began: not entered at all (Windows' wait would block the thread)
+    const int32_t n = kama__poller_wait_parked(ph, eh, timeoutMs, io);
+    kama__net_leave();
+    return n;
 }
 
 // ---- name resolution (DNS) -------------------------------------------------
@@ -6154,12 +6190,14 @@ static inline void kama__file_await(int32_t fd, int32_t interest) {
     struct pollfd p; p.fd = (int)fd; p.events = (short)(interest == 1 ? POLLIN : POLLOUT); p.revents = 0;
     if (poll(&p, 1, 0) > 0 && !(p.revents & POLLNVAL)) return;
     (void)kama__file_wait(fd, interest);
+    kama__net_leave();                                 // the isolate's landing: the fiber ends here (KR-502)
 }
 #endif
 // A descriptor kama never owns the mode of: the inherited half alone, which never registers for good and so never
 // allocates. std's standard streams call it directly, so a `@noheap` body may still read stdin in a program that runs
 // fibers; a `File` reaches it for every descriptor but a pipe end kama made.
 static inline ptrdiff_t kama_stream_read(int32_t fd, int32_t* mode, uint8_t* buf, size_t n) {
+    kama__net_leave();   // after the isolate's landing began (KR-502) not entered at all: on Windows it blocks the thread
 #if defined(KAMA__OS_FIBERS) && !defined(_WIN32)
     if (kama__net_here() && kama__file_stream(fd, mode)) kama__file_await(fd, 1);
 #endif
@@ -6167,6 +6205,7 @@ static inline ptrdiff_t kama_stream_read(int32_t fd, int32_t* mode, uint8_t* buf
     for (;;) { const ptrdiff_t got = kama_read(fd, buf, n); if (got >= 0 || errno != EINTR) return got; }
 }
 static inline ptrdiff_t kama_stream_write(int32_t fd, int32_t* mode, const uint8_t* buf, size_t n) {
+    kama__net_leave();
 #if defined(KAMA__OS_FIBERS) && !defined(_WIN32)
     if (kama__net_here() && kama__file_stream(fd, mode)) {
         kama__file_await(fd, 2);
@@ -6874,7 +6913,8 @@ static inline int32_t kama_capture2_parked(int32_t outFd, int32_t errFd,
                     if (r == 0) done[i] = 1;                                    // EOF: the child closed this end
                     else if (r < 0 && errno != EINTR) { if (errno != EAGAIN) err = errno; break; }
                 }
-            if (!err && (!done[0] || !done[1]) && kama_poller_wait_parked(ph, eh, -1, &io) < 0 && errno != EINTR) err = errno;
+            if (!err && (!done[0] || !done[1]) && kama__poller_wait_parked(ph, eh, -1, &io) < 0 && errno != EINTR) err = errno;
+            if (!err && kama__net_ending()) err = ECANCELED;   // the isolate's landing (KR-502): released below first
         }
         kama_net_release(io);
         if (ph) kama_poller_free(ph);
@@ -6882,6 +6922,7 @@ static inline int32_t kama_capture2_parked(int32_t outFd, int32_t errFd,
         for (int i = 0; i < 2; i++) if (fds[i] >= 0) (void)kama_set_nonblocking(fds[i], 0);
         if (err) {
             for (int i = 0; i < 2; i++) if (buf[i]) kama_free(buf[i], cap[i], 1);
+            kama__net_leave();
             errno = err;
             return -1;
         }

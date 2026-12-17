@@ -1,0 +1,19 @@
+// KR-502 step 2 item 3: a boundary's fiber may wait on standard input, and not yet on a `File`. A `File` may be a pipe
+// end kama made, whose wait on Windows parks on the pipe's handle with an operation in flight, which the landing does
+// not yet cancel; the graph reads every target's arm of the runtime, so a `File`'s read is refused on every target.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::fs::File, std::fs::OpenMode,
+         std::io::IoError, std::collections::FixedArray };
+fn int32 child(int32 n) { return n; }
+fn void drain(File f) { FixedArray<uint8> b = FixedArray.make(size: 8); _ = f.read(into: b.viewMut()); }
+@onPanic
+fn void worker(File f) {
+    scope { spawn fiber drain(f: give f); }                 // ERROR: the `File`'s wait
+}
+fn uint8 main() {
+    Fiber<int32> c = spawn fiber child(n: 1);               // this program runs fibers
+    match (File.open(path: "fifo", mode: OpenMode::Read)) {
+        case Ok(value: f): { Isolate h = spawn worker(f: give f); Result<Unit, Panicked> r = give h.joinResult(); }
+        case Err(error: e): { }
+    };
+    return 0;
+}

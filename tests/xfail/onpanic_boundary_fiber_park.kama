@@ -1,20 +1,20 @@
 // KR-502 step 2 item 3: on an isolate that runs fibers, a boundary waits where its landing can end the wait — a sleep, a
-// yield, a join, a `scope`'s close, a channel's or an `Atomic`'s — and each fiber then ends where it waited. A socket's
-// wait is not yet one: the poller holds the fiber's registration, which the landing must take back before it leaves.
-import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::net::TcpListener,
-         std::net::TcpStream, std::io::IoError };
+// yield, a join, a `scope`'s close, a channel's, an `Atomic`'s, a socket's or a `Poller`'s — and each fiber then ends
+// where it waited. An in-memory stream's wait is not yet one: its waiter is a field of the shared pair, which the
+// landing must clear before its fiber's frames drop the end that holds it.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::net::MemoryStreamPair,
+         std::net::MemoryStream, std::collections::FixedArray };
 fn int32 child(int32 n) { return n; }
-fn void listen(TcpListener l) { _ = l.accept(); }
+fn void drain(MemoryStream s) { FixedArray<uint8> b = FixedArray.make(size: 8); _ = s.read(into: b.viewMut()); }
 @onPanic
-fn void worker(TcpListener l) {
-    scope { spawn fiber listen(l: give l); }              // ERROR: the socket's wait
+fn void worker(int32 n) {
+    match (MemoryStreamPair.open(capacity: 8).split()) {
+        case Ends(first: a, second: b): { scope { spawn fiber drain(s: give b); } }   // ERROR: the in-memory stream's wait
+    };
 }
 fn uint8 main() {
     Fiber<int32> f = spawn fiber child(n: 1);               // this program runs fibers
-    Result<TcpListener, IoError> rl = TcpListener.bind(host: "127.0.0.1", port: 0ui16);
-    match (give rl) {
-        case Ok(value: l): { Isolate h = spawn worker(l: give l); Result<Unit, Panicked> r = give h.joinResult(); }
-        case Err(error: e): { }
-    };
+    Isolate h = spawn worker(n: 1);
+    Result<Unit, Panicked> r = give h.joinResult();
     return 0;
 }

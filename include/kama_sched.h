@@ -594,13 +594,17 @@ static inline void kama__sched_ringArm(kama_sched* s) {
 }
 // Park until `op` has completed (decision 10). A deadline that passes first submits a cancel and keeps waiting, since
 // the kernel may hold the fiber's buffer until the completion arrives. That completion carries -ECANCELED, or the
-// result the kernel finished first, and either is the caller's.
+// result the kernel finished first, and either is the caller's. The isolate's landing (KR-502 step 2 item 3) is that
+// deadline, seen before the first park or at any wake: the operation is cancelled and waited out the same way, so its
+// fiber ends with nothing the kernel still holds on its stack.
 static inline void kama__sched_ringPark(kama_sched* s, kama__ring_op* op, uint64_t deadline) {
+    int cancelled = 0;
     while (!op->done) {
-        if (kama_sched_parkUntil(deadline) || op->done) continue;   // woken: by the completion, or a hint
+        if (!cancelled && !kama__park_ending() && (kama_sched_parkUntil(deadline) || op->done)) continue;   // a hint
+        if (cancelled) { (void)kama_sched_parkUntil(0); continue; }   // the cancel's way out is the completion
         struct io_uring_sqe* e = kama__sched_sqe(s);
         e->opcode = IORING_OP_ASYNC_CANCEL; e->addr = (uint64_t)(uintptr_t)op;   // user_data 0: see the reap
-        deadline = 0;
+        cancelled = 1;
     }
 }
 // The ring arm's wait for readiness (decision 9): a one-shot poll on the socket, parked on until it completes. 1 when
@@ -758,11 +762,15 @@ static inline int kama_sched_io_drained(kama_sched_io* io, int32_t interest) {
     io->drained &= ~interest;
     return 1;
 }
+// At the isolate's landing (KR-502 step 2 item 3) the wait answers as its deadline would: at once, registering nothing,
+// or once woken, its record cleared as below; the ring's poll is cancelled and waited out (kama__sched_ringPark). The
+// caller's fiber then ends where it waited (kama__net_leave), after the caller has released what it holds.
 static inline int kama_sched_io_wait(kama_sched_io* io, int32_t interest, uint64_t deadline) {
     static const char msg[] = "fiber scheduler: an I/O wait outside a fiber";
     kama_fiber* f = kama__sched_self(msg, sizeof msg - 1);
+    if (kama__park_ending()) return 0;
 #if defined(KAMA__SCHED_URING)
-    if (kama__sched_ring(io->s)) return kama__sched_ringPoll(io, interest, deadline);
+    if (kama__sched_ring(io->s)) return kama__sched_ringPoll(io, interest, deadline) && !kama__park_ending();
 #endif
 #if !defined(KAMA__SCHED_POLLER)
     if (io->ready & interest) { io->ready &= ~interest; return 1; }   // it came while nobody waited
@@ -784,7 +792,7 @@ static inline int kama_sched_io_wait(kama_sched_io* io, int32_t interest, uint64
 #elif defined(KAMA__SCHED_POLLER)
     kama__sched_arm(io);
 #endif
-    return woke;
+    return woke && !kama__park_ending();
 }
 
 #if defined(KAMA__SCHED_URING)
@@ -1243,6 +1251,8 @@ static inline void* kama__net_open(ptrdiff_t fd) { return kama_sched_io_open(fd)
 static inline int32_t kama__net_park(void* io, int32_t interest, uint64_t by) {
     return kama_sched_io_wait((kama_sched_io*)io, interest, by);
 }
+static inline int kama__net_ending(void) { return kama__park_ending(); }
+static inline void kama__net_leave(void) { kama__park_leave(); }
 static inline void kama__net_drop(void* io) { kama_sched_io_release((kama_sched_io*)io); }
 static inline void kama__net_short(void* io, int32_t interest) { kama_sched_io_short((kama_sched_io*)io, interest); }
 static inline int kama__net_drained(void* io, int32_t interest) { return kama_sched_io_drained((kama_sched_io*)io, interest); }
@@ -1268,6 +1278,7 @@ static inline int kama__proc_park(int pid) {
     if (pfd < 0) return -1;
     const int watched = kama__file_wait(pfd, 1);
     (void)close(pfd);
+    kama__park_leave();                               // the isolate's landing (KR-502): the fiber ends here
     return watched ? 0 : -1;
 #elif defined(KAMA__SCHED_KQUEUE)
     kama_sched* s = kama_sched_current();
@@ -1285,6 +1296,7 @@ static inline int kama__proc_park(int pid) {
     (void)kevent(((kama__poller*)s->poller)->kq, &del, 1, &res, 1, NULL);   // ENOENT once it fired: fine
     s->ios--;
     kama__sched_unref(s);
+    kama__park_leave();                               // the isolate's landing (KR-502): the fiber ends here
     return 0;
 #else
     (void)pid;
@@ -1328,16 +1340,22 @@ static inline int kama__handle_park(void* h, uint64_t by) {
 static inline void* kama_pipe_self(void) { return kama__fibers.sched ? (void*)kama_fiber_current() : NULL; }
 static inline void kama_pipe_park(uint64_t by) { (void)kama_sched_parkUntil(by); }
 static inline void kama_pipe_wake(void* fiber) { kama_sched_unpark((kama_fiber*)fiber); }
+// At the isolate's landing (KR-502) the operation is cancelled and waited out, and the fiber ends here: bytes a read
+// completed with as it came are dropped with the buffer its frames own.
 static inline ptrdiff_t kama__net_recv(void* io, uint8_t* buf, size_t n, uint64_t by) {
 #if defined(KAMA__SCHED_URING)
-    return kama__sched_ringRecv((kama_sched_io*)io, buf, n, by);
+    const ptrdiff_t got = kama__sched_ringRecv((kama_sched_io*)io, buf, n, by);
+    kama__park_leave();
+    return got;
 #else
     (void)io; (void)buf; (void)n; (void)by; errno = ENOSYS; return -1;   // never called: kama__net_ring said no
 #endif
 }
 static inline ptrdiff_t kama__net_send(void* io, const uint8_t* buf, size_t n, uint64_t by) {
 #if defined(KAMA__SCHED_URING)
-    return kama__sched_ringSend((kama_sched_io*)io, buf, n, by);
+    const ptrdiff_t put = kama__sched_ringSend((kama_sched_io*)io, buf, n, by);
+    kama__park_leave();
+    return put;
 #else
     (void)io; (void)buf; (void)n; (void)by; errno = ENOSYS; return -1;   // never called: kama__net_ring said no
 #endif
@@ -1354,6 +1372,8 @@ static inline int kama__net_ring(void* io) { (void)io; return 0; }
 static inline int kama__file_wait(ptrdiff_t fd, int32_t interest) { (void)fd; (void)interest; return 0; }
 static inline int kama__proc_park(int pid) { (void)pid; return -1; }
 static inline int kama__handle_park(void* h, uint64_t by) { (void)h; (void)by; return -1; }
+static inline int kama__net_ending(void) { return 0; }
+static inline void kama__net_leave(void) { }
 static inline void* kama_pipe_self(void) { return NULL; }
 static inline void kama_pipe_park(uint64_t by) { (void)by; }
 static inline void kama_pipe_wake(void* fiber) { (void)fiber; }

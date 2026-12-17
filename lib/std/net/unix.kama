@@ -324,23 +324,21 @@ type resource UnixStream implements ReliableStream, Sendable {   // a `Reader` a
         if (ir != 0) { return Result::Err(error: lastError()); }
         isize fd = kama_socket_unix(datagram: 0);
         if (fd < 0) { return Result::Err(error: lastError()); }
-        UnsafePtr io = null;
-        int32 mode = nonBlocking ? 1 : (by != 0 ? 4 : 0);
-        int32 rc = nonBlocking ? kama_set_nonblocking(fd: fd, on: 1) : kama_net_ready(fd: fd, io: addr(of: io), mode: addr(of: mode), by: by);
+        // The stream owns the socket before anything waits, as `TcpStream.dial`'s does: an isolate's landing that ends
+        // the connect's wait or its pause (KR-502) drops it with the fiber's frames.
+        UnixStream s = UnixStream.make(fd: fd, io: null, mode: nonBlocking ? 1 : (by != 0 ? 4 : 0));
+        int32 rc = nonBlocking ? kama_set_nonblocking(fd: s.fd, on: 1) : kama_net_ready(fd: s.fd, io: addr(of: s.io), mode: addr(of: s.mode), by: by);
         int32 attempt = 0;
         while (rc == 0) {
-            if (addrConnect(fd: fd, a: address) == 0) { break; }
+            if (addrConnect(fd: s.fd, a: address) == 0) { break; }
             if (nonBlocking) { rc = kama_last_error() == kama_EINPROGRESS() ? 0 : -1; break; }
-            if (kama_net_backoff(io: io, mode: mode, attempt: attempt, by: by) != 0) { attempt = attempt + 1; continue; }
-            rc = kama_net_connected(fd: fd, io: io, mode: mode, by: by);
+            if (kama_net_backoff(io: s.io, mode: s.mode, attempt: attempt, by: by) != 0) { attempt = attempt + 1; continue; }
+            rc = kama_net_connected(fd: s.fd, io: s.io, mode: s.mode, by: by);
             break;
         }
-        if (rc != 0) {
-            IoError e = lastError();                          // capture before close (close may clear errno)
-            int32 cr = kama_net_close(fd: fd, io: io);
-            return Result::Err(error: e);
-        }
-        return Result::Ok(value: UnixStream.make(fd: fd, io: io, mode: mode & 3));   // a connect deadline is not the stream's
+        if (rc != 0) { return Result::Err(error: lastError()); }   // captured before the stream's drop closes it
+        s.mode = s.mode & 3;                                  // a connect deadline is not the stream's
+        return Result::Ok(value: give s);
     }
 
     // `Reader`: up to into.length() bytes; 0 = the peer closed. EINTR-retried.

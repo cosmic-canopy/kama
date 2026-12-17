@@ -1,0 +1,19 @@
+// KR-502 step 2 item 3: a boundary's fiber may write to a socket with the socket's own `write`, and not yet through
+// `writeAll`. `writeAll` takes any `Writer`, and the refusal follows a call through a contract to every type that
+// implements it: a `File` is one, whose write on Windows parks on a pipe's handle the landing cannot yet leave.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::net::TcpStream,
+         std::io::IoError, std::io::writeAll, std::collections::FixedArray };
+fn int32 child(int32 n) { return n; }
+unsafe fn void send(TcpStream s) { FixedArray<uint8> b = FixedArray.make(size: 8); _ = writeAll(w: s, bytes: b.view()); }
+@onPanic
+unsafe fn void worker(TcpStream s) {
+    scope { spawn fiber send(s: give s); }                  // ERROR: a `Writer`'s write reaches a `File`'s
+}
+fn uint8 main() {
+    Fiber<int32> c = spawn fiber child(n: 1);               // this program runs fibers
+    match (TcpStream.connect(host: "127.0.0.1", port: 9)) {
+        case Ok(value: s): { Isolate h = spawn worker(s: give s); Result<Unit, Panicked> r = give h.joinResult(); }
+        case Err(error: e): { }
+    };
+    return 0;
+}

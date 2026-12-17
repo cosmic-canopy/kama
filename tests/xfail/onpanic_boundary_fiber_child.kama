@@ -1,0 +1,20 @@
+// KR-502 step 2 item 3: a boundary's fiber may wait on a socket, and not yet on a child process. The graph reads every
+// target's arm of the runtime, and Windows' wait on the child's handle does not yet take its wait packet back at the
+// landing, so the wait is refused on every target until it does.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::process::Command,
+         std::process::Process, std::process::ExitStatus, std::io::IoError };
+fn int32 child(int32 n) { return n; }
+fn void reap(Process p) { Result<ExitStatus, IoError> w = p.wait(); }
+@onPanic
+fn void worker(Process p) {
+    scope { spawn fiber reap(p: give p); }                  // ERROR: the child's wait
+}
+fn uint8 main() {
+    Fiber<int32> f = spawn fiber child(n: 1);               // this program runs fibers
+    Command c = Command.make(program: "true");
+    match (c.start()) {
+        case Ok(value: p): { Isolate h = spawn worker(p: give p); Result<Unit, Panicked> r = give h.joinResult(); }
+        case Err(error: e): { }
+    };
+    return 0;
+}

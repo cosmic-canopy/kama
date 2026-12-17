@@ -1,0 +1,17 @@
+// KR-502 step 2 item 3: a boundary's fiber may wait on a socket, and not yet on a name's lookup. The graph reads every
+// target's arm of the runtime, and Windows' lookup waits on its operation's event holding the operation, which the
+// landing does not yet cancel, so `resolve` is refused on every target until it does.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Fiber, std::net::resolve,
+         std::net::SocketAddr, std::collections::DynamicArray, std::io::IoError };
+fn int32 child(int32 n) { return n; }
+fn void lookUp(int32 n) { Result<DynamicArray<SocketAddr>, IoError> r = resolve(host: "localhost", port: 9ui16); }
+@onPanic
+fn void worker(int32 n) {
+    scope { spawn fiber lookUp(n: n); }                      // ERROR: the lookup's wait
+}
+fn uint8 main() {
+    Fiber<int32> f = spawn fiber child(n: 1);               // this program runs fibers
+    Isolate h = spawn worker(n: 1);
+    Result<Unit, Panicked> r = give h.joinResult();
+    return 0;
+}

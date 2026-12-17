@@ -1,0 +1,251 @@
+// KR-502 step 2 item 3: under an isolate's boundary a fiber may wait on a socket or a `Poller`. At the landing the wait
+// answers as its deadline would, its registration taken back (on Linux's io_uring the kernel's operation is cancelled
+// and waited out first, so it writes into nothing the landing drops), and the fiber ends where it waited (F1).
+//
+// Each fiber holds a `Sender` of its own, `rep`: its channel closes only once the fiber's frames have dropped, and a
+// fiber that ran its own code after the wait would send 9 on it first. Every wait here has no deadline or a far one, so
+// a landing that did not end it would hang the isolate's end: the time checks say so rather than the harness's watchdog.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver, std::net::TcpListener, std::net::TcpStream, std::net::UdpSocket, std::net::Poller,
+         std::net::Events, std::net::ListenOptions, std::net::ConnectOptions, std::net::SocketAddr, std::net::IpAddr,
+         std::collections::DynamicArray, std::io::IoError, std::time::sleep, std::time::Duration,
+         std::time::Instant, std::time::monotonicNow, std::collections::FixedArray };
+
+fn Duration ms(int64 n) { return Duration.fromMillis(ms: n); }
+fn uint16 portOf(const ref TcpListener l) { return match (l.localAddr()) { case Ok(value: a): a.port; case Err(error: e): 0ui16; }; }
+
+fn void accepts(TcpListener l, Sender<int32> rep) { _ = l.accept(); _ = rep.send(item: 9); }
+fn void acceptsBy(TcpListener l, Sender<int32> rep) {
+    l.setAcceptDeadline(at: Optional::Some(value: monotonicNow() + ms(n: 5000i64)));
+    _ = l.accept();
+    _ = rep.send(item: 9);
+}
+fn void reads(TcpStream s, Sender<int32> rep) {
+    FixedArray<uint8> b = FixedArray.make(size: 64);
+    _ = s.read(into: b.viewMut());
+    _ = rep.send(item: 9);
+}
+fn void readsBy(TcpStream s, Sender<int32> rep) {
+    s.setReadDeadline(at: Optional::Some(value: monotonicNow() + ms(n: 5000i64)));
+    FixedArray<uint8> b = FixedArray.make(size: 64);
+    _ = s.read(into: b.viewMut());
+    _ = rep.send(item: 9);
+}
+// Far more than a loopback socket's buffers hold, to a peer that never reads: a write waits for room. The socket's own
+// `write`: `writeAll` takes any `Writer`, a `File` among them, whose wait on a Windows pipe a landing cannot yet leave.
+fn void writes(TcpStream s, Sender<int32> rep) {
+    FixedArray<uint8> b = FixedArray.make(size: 1024 * 1024);
+    for (int32 i = 0; i < 64; i = i + 1) { _ = s.write(bytes: b.view()); }
+    _ = rep.send(item: 9);
+}
+// A connect inside the boundary, to a listener that accepts nothing yet (the backlog takes it), and then a read.
+fn void connects(uint16 port, Sender<int32> rep) {
+    Result<TcpStream, IoError> rc = TcpStream.connect(host: "127.0.0.1", port: port);
+    match (give rc) {
+        case Ok(value: s): {
+            FixedArray<uint8> b = FixedArray.make(size: 64);
+            _ = s.read(into: b.viewMut());
+        }
+        case Err(error: e): { }
+    };
+    _ = rep.send(item: 9);
+}
+fn void receives(UdpSocket u, Sender<int32> rep) {
+    FixedArray<uint8> b = FixedArray.make(size: 64);
+    _ = u.recv(into: b.viewMut());
+    _ = rep.send(item: 9);
+}
+fn void polls(int32 timeoutMs, Sender<int32> rep) {
+    match (Poller.open()) {
+        case Ok(value: p): {
+            Events ev = Events.withCapacity(capacity: 4);
+            _ = p.wait(events: ref ev, timeoutMs: timeoutMs);
+        }
+        case Err(error: e): { }
+    };
+    _ = rep.send(item: 9);
+}
+fn void crasher(int32 z) { sleep(d: ms(n: 20i64)); int32 x = 10 / z; }
+
+// 1. Every kind of socket wait, each in a fiber, and the root panics.
+@onPanic
+fn void fibersWait(TcpListener l1, TcpListener l2, TcpStream r1, TcpStream r2, TcpStream w1, uint16 port, UdpSocket u,
+                   Sender<int32> a, Sender<int32> b, Sender<int32> c, Sender<int32> d, Sender<int32> e,
+                   Sender<int32> f, Sender<int32> g, Sender<int32> h, Sender<int32> i, int32 z) {
+    scope {
+        spawn fiber accepts(l: give l1, rep: give a);
+        spawn fiber acceptsBy(l: give l2, rep: give b);
+        spawn fiber reads(s: give r1, rep: give c);
+        spawn fiber readsBy(s: give r2, rep: give d);
+        spawn fiber writes(s: give w1, rep: give e);
+        spawn fiber connects(port: port, rep: give f);
+        spawn fiber receives(u: give u, rep: give g);
+        spawn fiber polls(timeoutMs: -1, rep: give h);
+        spawn fiber polls(timeoutMs: 5000, rep: give i);
+        sleep(d: ms(n: 50i64));                                       // every fiber is parked
+        int32 x = 10 / z;
+    }
+}
+
+// 2. The root waits in a read, and a fiber panics.
+@onPanic
+fn void rootReads(TcpStream s, Sender<int32> a, int32 z) {
+    scope {
+        spawn fiber crasher(z: z);
+        FixedArray<uint8> b = FixedArray.make(size: 64);
+        _ = s.read(into: b.viewMut());
+        _ = a.send(item: 9);
+    }
+}
+
+// 3. A destructor's wait outlives the landing (recovery is off in it, F3), and the statement it was in then reaches a
+//    socket's wait: the fiber does not enter it, and ends there.
+type resource Slow {
+    int32 tag;
+    public ctor make(int32 tag) { this.tag = tag; }
+    ~Slow() { sleep(d: ms(n: 60i64)); }
+}
+fn int32 dropsSlow() { Slow s = Slow.make(tag: 1); return 1; }
+fn int32 readOne(ref TcpStream s) {
+    FixedArray<uint8> b = FixedArray.make(size: 64);
+    return match (s.read(into: b.viewMut())) { case Ok(value: n): cast<int32>(n); case Err(error: e): -1; };
+}
+fn int32 both(int32 a, int32 b) { return a + b; }
+fn void dropThenRead(TcpStream s, Sender<int32> rep) {
+    s.setReadDeadline(at: Optional::Some(value: monotonicNow() + ms(n: 5000i64)));   // a wait entered would end here
+    int32 k = both(a: dropsSlow(), b: readOne(s: ref s));      // the drop as `dropsSlow` returns is this statement's
+    _ = rep.send(item: 9);
+}
+@onPanic
+fn void afterDrop(TcpStream s, Sender<int32> a, int32 z) {
+    scope {
+        spawn fiber dropThenRead(s: give s, rep: give a);
+        spawn fiber crasher(z: z);
+    }
+}
+
+// 4. A connect in flight: the listener's queue is full, so the handshake waits. The stream owns the socket before the
+//    connect waits, so the landing closes it: no connection reaches the listener once its queue drains, as one would
+//    from a socket nobody owned (its handshake retried about a second later), and its registration is freed.
+fn void dials(SocketAddr a, Sender<int32> rep) {
+    Result<TcpStream, IoError> r = TcpStream.connectTo(address: a);
+    _ = rep.send(item: 9);
+}
+@onPanic
+fn void connecting(SocketAddr a, Sender<int32> rep, int32 z) {
+    scope {
+        spawn fiber dials(a: a, rep: give rep);
+        sleep(d: ms(n: 50i64));
+        int32 x = 10 / z;
+    }
+}
+fn int32 connectInFlight() {
+    ListenOptions o = ListenOptions.make();
+    o.backlog = 1;
+    SocketAddr a0 = SocketAddr.make(ip: IpAddr::V4(a: 127ui8, b: 0ui8, c: 0ui8, d: 1ui8), port: 0ui16);
+    TcpListener l = match (TcpListener.bindWith(address: a0, options: o)) { case Ok(value: x): give x; case Err(error: e): { return 35; } };
+    SocketAddr a = match (l.localAddr()) { case Ok(value: x): x; case Err(error: e): { return 35; } };
+    DynamicArray<TcpStream> held = DynamicArray.empty();
+    int32 filled = 0;
+    for (int32 i = 0; i < 20; i = i + 1) {                     // until a connect waits out its deadline: the queue is full
+        ConnectOptions c = ConnectOptions.make();
+        c.deadline = Optional::Some(value: monotonicNow() + ms(n: 200i64));
+        bool ok = false;
+        match (TcpStream.connectWith(address: a, options: c)) { case Ok(value: s): { held.add(item: give s); ok = true; } case Err(error: e): { } };
+        if (!ok) { break; }
+        filled = filled + 1;
+    }
+    Channel<int32> ch = Channel.bounded(capacity: 1); Receiver<int32> rx = ch.receiver();
+    Isolate h = spawn connecting(a: a, rep: ch.sender(), z: 0);
+    if (!panicked(h: give h)) { return 17; }
+    if (!closed(rx: rx)) { return 18; }
+    for (int32 i = 0; i < filled; i = i + 1) {
+        match (l.accept()) { case Ok(value: s): { held.add(item: give s); } case Err(error: e): { return 36; } };
+    }
+    l.setAcceptDeadline(at: Optional::Some(value: monotonicNow() + ms(n: 3000i64)));
+    return match (l.accept()) { case Ok(value: s): 19; case Err(error: e): 0; };
+}
+
+fn bool closed(Receiver<int32> rx) { return rx.recv().isNone(); }
+fn bool panicked(Isolate h) {
+    Result<Unit, Panicked> r = give h.joinResult();
+    return match (give r) { case Ok(value: _): false; case Err(error: p): p.message() == "division by zero"; };
+}
+fn uint8 main() {
+    Instant start = monotonicNow();
+    Result<TcpListener, IoError> rl1 = TcpListener.bind(host: "127.0.0.1", port: 0ui16);
+    TcpListener l1 = match (give rl1) { case Ok(value: x): give x; case Err(error: e): { return 30; } };
+    Result<TcpListener, IoError> rl2 = TcpListener.bind(host: "127.0.0.1", port: 0ui16);
+    TcpListener l2 = match (give rl2) { case Ok(value: x): give x; case Err(error: e): { return 30; } };
+    Result<TcpListener, IoError> rl3 = TcpListener.bind(host: "127.0.0.1", port: 0ui16);
+    TcpListener l3 = match (give rl3) { case Ok(value: x): give x; case Err(error: e): { return 30; } };
+    Result<TcpListener, IoError> rl4 = TcpListener.bind(host: "127.0.0.1", port: 0ui16);
+    TcpListener l4 = match (give rl4) { case Ok(value: x): give x; case Err(error: e): { return 30; } };
+    uint16 p3 = portOf(l: l3);
+    uint16 p4 = portOf(l: l4);
+    // Three connections to l3: the boundary's fibers hold the client ends; main holds the server ends, and never writes
+    // or reads on them until the end.
+    Result<TcpStream, IoError> rc1 = TcpStream.connect(host: "127.0.0.1", port: p3);
+    TcpStream c1 = match (give rc1) { case Ok(value: x): give x; case Err(error: e): { return 31; } };
+    Result<TcpStream, IoError> rc2 = TcpStream.connect(host: "127.0.0.1", port: p3);
+    TcpStream c2 = match (give rc2) { case Ok(value: x): give x; case Err(error: e): { return 31; } };
+    Result<TcpStream, IoError> rc3 = TcpStream.connect(host: "127.0.0.1", port: p3);
+    TcpStream c3 = match (give rc3) { case Ok(value: x): give x; case Err(error: e): { return 31; } };
+    Result<TcpStream, IoError> rs1 = l3.accept();
+    TcpStream s1 = match (give rs1) { case Ok(value: x): give x; case Err(error: e): { return 32; } };
+    Result<TcpStream, IoError> rs2 = l3.accept();
+    TcpStream s2 = match (give rs2) { case Ok(value: x): give x; case Err(error: e): { return 32; } };
+    Result<TcpStream, IoError> rs3 = l3.accept();
+    TcpStream s3 = match (give rs3) { case Ok(value: x): give x; case Err(error: e): { return 32; } };
+    UdpSocket u = match (UdpSocket.bind(host: "127.0.0.1", port: 0ui16)) { case Ok(value: x): give x; case Err(error: e): { return 33; } };
+
+    Channel<int32> ca = Channel.bounded(capacity: 1); Channel<int32> cb = Channel.bounded(capacity: 1);
+    Channel<int32> cc = Channel.bounded(capacity: 1); Channel<int32> cd = Channel.bounded(capacity: 1);
+    Channel<int32> ce = Channel.bounded(capacity: 1); Channel<int32> cf = Channel.bounded(capacity: 1);
+    Channel<int32> cg = Channel.bounded(capacity: 1); Channel<int32> ch = Channel.bounded(capacity: 1);
+    Channel<int32> ci = Channel.bounded(capacity: 1);
+    Receiver<int32> ra = ca.receiver(); Receiver<int32> rb = cb.receiver(); Receiver<int32> rc = cc.receiver();
+    Receiver<int32> rd = cd.receiver(); Receiver<int32> re = ce.receiver(); Receiver<int32> rf = cf.receiver();
+    Receiver<int32> rg = cg.receiver(); Receiver<int32> rh = ch.receiver(); Receiver<int32> ri = ci.receiver();
+    Isolate h1 = spawn fibersWait(l1: give l1, l2: give l2, r1: give c1, r2: give c2, w1: give c3, port: p4, u: give u,
+                                  a: ca.sender(), b: cb.sender(), c: cc.sender(), d: cd.sender(), e: ce.sender(),
+                                  f: cf.sender(), g: cg.sender(), h: ch.sender(), i: ci.sender(), z: 0);
+    if (!panicked(h: give h1)) { return 1; }
+    if (start.elapsed().asMillis() > 2000i64) { return 20; }   // no wait outlived the landing
+    if (!closed(rx: ra)) { return 2; }    // accept
+    if (!closed(rx: rb)) { return 3; }    // accept with a deadline
+    if (!closed(rx: rc)) { return 4; }    // read
+    if (!closed(rx: rd)) { return 5; }    // read with a deadline
+    if (!closed(rx: re)) { return 6; }    // a write into a full buffer
+    if (!closed(rx: rf)) { return 7; }    // connect, then read
+    if (!closed(rx: rg)) { return 8; }    // a datagram's receive
+    if (!closed(rx: rh)) { return 9; }    // Poller.wait with no timeout
+    if (!closed(rx: ri)) { return 10; }   // ...and with one
+
+    // The peers see the boundary's ends closed: each was dropped once, with its fiber's frames.
+    FixedArray<uint8> buf = FixedArray.make(size: 64);
+    if (match (s1.read(into: buf.viewMut())) { case Ok(value: n): n != 0; case Err(error: e): false; }) { return 11; }
+    if (match (s2.read(into: buf.viewMut())) { case Ok(value: n): n != 0; case Err(error: e): false; }) { return 12; }
+
+    Result<TcpStream, IoError> rc4 = TcpStream.connect(host: "127.0.0.1", port: p3);
+    TcpStream c4 = match (give rc4) { case Ok(value: x): give x; case Err(error: e): { return 34; } };
+    Instant t2 = monotonicNow();
+    Channel<int32> cr = Channel.bounded(capacity: 1); Receiver<int32> rr = cr.receiver();
+    Isolate h2 = spawn rootReads(s: give c4, a: cr.sender(), z: 0);
+    if (!panicked(h: give h2)) { return 13; }
+    if (!closed(rx: rr)) { return 14; }
+    if (t2.elapsed().asMillis() > 2000i64) { return 21; }
+
+    Result<TcpStream, IoError> rc5 = TcpStream.connect(host: "127.0.0.1", port: p3);
+    TcpStream c5 = match (give rc5) { case Ok(value: x): give x; case Err(error: e): { return 34; } };
+    Instant t3 = monotonicNow();
+    Channel<int32> cs = Channel.bounded(capacity: 1); Receiver<int32> rs = cs.receiver();
+    Isolate h3 = spawn afterDrop(s: give c5, a: cs.sender(), z: 0);
+    if (!panicked(h: give h3)) { return 15; }
+    if (!closed(rx: rs)) { return 16; }
+    if (t3.elapsed().asMillis() > 2000i64) { return 22; }
+
+    int32 c = connectInFlight();
+    if (c != 0) { return cast<uint8>(c); }
+    return 42;
+}

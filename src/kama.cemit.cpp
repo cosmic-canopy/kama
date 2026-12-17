@@ -7565,10 +7565,19 @@ static bool isIsolateJoin(const std::string& f)
 // sleep, a yield, a channel's wait and an `Atomic`'s are left at once, a wake the fiber was handed going on to the next
 // waiter; a join, a `scope`'s close and an isolate's join keep waiting for what they wait on to end (F2). Either way the
 // fiber then ends where it waited (F1, kama__park_leave).
+// A socket's wait, a `Poller`'s and a stream's kama does not own the mode of answer as their deadline would, the ring's
+// operation cancelled and waited out, and the fiber ends in the first C function on the way out that holds nothing
+// across the wait: these names. The graph reads every arm of the runtime's headers, so each is right on every target.
+// One that holds a buffer or a handle across a wait releases it first (Windows' descriptor passing); a wait that one
+// target makes while holding what it cannot yet release (on Windows, a child's exit and output, a pipe end kama made)
+// is not listed, so the walk goes on to the switch and refuses it.
 static bool landingEnds(const std::string& f)
 {
     return f == "kama_sched_sleep" || f == "kama__time_park" || f == "kama_sched_yield" || f == "kama_sched_join"
-        || f == "kama_sched_scopeWait" || f == "kama__isolate_park" || f == "kama__channel_park" || f == "kama__wait_queued";
+        || f == "kama_sched_scopeWait" || f == "kama__isolate_park" || f == "kama__channel_park" || f == "kama__wait_queued"
+        || f == "kama__net_wait" || f == "kama_net_drained" || f == "kama__net_recv" || f == "kama__net_send"
+        || f == "kama_poller_wait_parked" || f == "kama__file_await" || f == "kama__proc_park" || f == "kama_send_fds"
+        || f == "kama_recv_fds";
 }
 
 // A `spawn`, as it is written.
@@ -45556,14 +45565,15 @@ static std::string parkSeam(const std::string& f)
     if (f == "kama_sched_scopeWait") return "the scope's close, which waits for its fibers";
     if (f == "kama_sched_yield") return "a yield";
     if (f == "kama_sched_sleep") return "a fiber's sleep";
-    if (f == "kama_file_read" || f == "kama_file_write" || f == "kama_stream_read" || f == "kama_stream_write")
-        return "a fiber's wait on a pipe or terminal";   // KR-7
+    if (f == "kama_file_read" || f == "kama_file_write") return "a fiber's wait on a `File` (a pipe, a FIFO, a terminal)";   // KR-7
+    if (f == "kama_stream_read" || f == "kama_stream_write") return "a fiber's wait on standard input or output";
     if (f == "kama_proc_wait_parked") return "a fiber's wait on a child's exit";
     if (f == "kama_capture2_parked") return "a fiber's wait on a child's output";
     if (f == "kama_sched_io_wait" || f == "kama__net_park" || f == "kama__net_recv" || f == "kama__net_send")
         return "a fiber's wait on a socket";
     if (f == "kama__time_park") return "a fiber's sleep";
     if (f == "kama_pipe_park") return "a fiber's wait on an in-memory stream";
+    if (f == "kama__win_await" || f == "kama__handle_park") return "a fiber's wait on a Windows handle";
     if (f == "kama__channel_park") return "a fiber's wait on a channel";
     if (f == "kama__isolate_wait" || f == "kama__isolate_park") return "an isolate's join";   // every join waits in the first
     if (jobSeam(f) == kJobHandOut || jobSeam(f) == kJobJoin) return jobHandOutText(f) + ", where a fiber parks";
@@ -45855,7 +45865,8 @@ void CEmitter::checkOnPanicRegions()
             unsupported(("`" + kv.second.display + "` is its isolate's boundary, and it reaches " + path + ", which "
                          "switches fibers. At the boundary's landing each fiber leaves its wait and ends there, and this "
                          "wait is not yet one a landing can leave (KR-502 step 2 item 3: a sleep, a yield, the joins, a "
-                         "channel's and an `Atomic`'s are). Wait in another isolate").c_str(), kv.second.line);
+                         "channel's, an `Atomic`'s, a socket's, a `Poller`'s and standard input's are). Wait in another "
+                         "isolate").c_str(), kv.second.line);
         else
             unsupported(("`" + kv.second.display + "` is `@onPanic`, but it reaches " + path + ", which switches fibers — a "
                          "recovered panic is a longjmp, and one across a fiber switch would land on another fiber's stack. "

@@ -1739,6 +1739,44 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      item stayed there, a later receive's or dropped unreceived with the channel. Such a receive now takes it, as the
      `trySend` was told (fixture form 6); a blocking send's element stays, since its sender waits on for another
      receive. The same check ends the fiber at the statement's end, the receive seams counted beside the sends'.
+
+   *Built 3c–3d (`0.9.1212`)*, a socket's wait, a `Poller`'s and an inherited stream's (`onpanic_fiber_socket_wait`):
+   - One commit, since on Linux a socket's wait takes the ring or epoll at run time. Below the leave the runtime answers
+     the landing as a deadline: `kama_sched_io_wait` registers nothing once it began and clears its record when woken
+     by it, and the ring's operation is cancelled, once, and waited out, as at a deadline, so the kernel writes into no
+     stack the landing drops (with that cancel removed the fixture hangs on the ring). The fiber leaves in the first C
+     function on the way out that holds nothing across the wait, and only those are admitted: `kama__net_wait`,
+     `kama_net_drained`, `kama__net_recv`/`send`, `Poller.wait`, the inherited stream's turn, the child's park. A caller
+     that holds a buffer or a handle takes the non-leaving form and leaves after releasing it: `Command.run()`'s POSIX
+     capture, and Windows' descriptor passing (its frame's buffer and the handles already made).
+   - The compiler reads every target's arm of the runtime at once, so a wait is admitted only when every arm leaves.
+     Windows' wait on a child's handle and on a pipe end kama made (`kama__handle_park`) does not yet take its wait
+     packet back, so a child's exit and output and those pipes stay refused everywhere (`xfail/onpanic_boundary_fiber_child`),
+     and so does a name's lookup, whose Windows arm waits on `GetAddrInfoExW`'s event holding the wide name and the
+     operation (`xfail/onpanic_boundary_fiber_resolve`): 3e builds those arms on the Windows box, the lookup's with
+     `GetAddrInfoExCancel` before its wait is left. The refusal follows a contract call to every implementer, so `writeAll`
+     (any `Writer`, a `File` among them) waits for 3e too.
+   - Checked on kqueue, the generic Poller arm (`KAMA__SCHED_GENERIC`), epoll and the ring (a privileged container: the
+     default one's seccomp refuses io_uring, so `./dev test san` never runs the ring), under ASan and with frames
+     checked. Removing the leave from `kama__net_wait`, `Poller.wait` or the entry check fails the fixture (form 3: a
+     destructor's wait outlives the landing, and the statement then reaches a read, which it must not enter); a read of
+     standard input from a FIFO hangs with its leave removed (probed, not a fixture: the harness owns standard input).
+   - Its adversarial round (59 probes, every arm) found two leaks, fixed before the commit: `TcpStream.connectTo` and
+     `UnixStream.connect` kept the new socket's descriptor and registration in plain locals across the connect's wait
+     (and the Unix one across its pause on a full backlog, a sleep since 3a), so a landing there dropped nothing: the
+     socket's handshake completed after the isolate ended, and the registration kept the isolate's scheduler alive.
+     The stream now owns the socket before anything waits (fixture form 4). It also found the SPEC naming a FIFO
+     opened as a `File` among the admitted waits, which the refusal (rightly: `File::read` reaches Windows' pipe wait)
+     names as "a pipe or terminal": the SPEC now says standard input or output, the refusal says a `File`, and the
+     waits whose Windows arm parks on a handle are listed, `sendFile`'s and a name's lookup among them, each with an
+     xfail. On Windows `Poller.wait` and a standard stream's read block the thread rather than park, so both now
+     leave at entry once the landing began. Two fibers on one inherited stream block the thread on epoll, with or
+     without a boundary: KR-570. Held: every socket wait at the landing on all four arms, races with data, a connection
+     or a drain arriving at the landing (300 rounds each), ready fibers, the root waiting, 600 parked fibers, split
+     streams, sockets handed between isolates, the destructor route, the refusal through function values, generics,
+     virtuals and contract members, and the cost (none without `@onPanic`; with it, a ping-pong of 200,000 round trips
+     measured the same, interleaved). A child's wait reached only from a destructor is refused, conservatively, since
+     the walk does not tell such a wait apart; 3e lifts it with the rest.
 4. The measurement, D2's gate: `examples/httpd` and `bench/server`'s fiber arm with their handlers under the boundary,
    interleaved (15 rounds, min), against today's. Parity is the bar; if it misses, step 2 is re-ruled before 3 ships.
 
@@ -3643,6 +3681,26 @@ Decide:
 
 **Size:** S–M. The group's place loop moves its operand evaluation ahead of the `lgb` marker, and the F5 landing check
 that sits between the receivers and the locks moves with it.
+
+<a id="s2-inherited-stream-two-waiters"></a>
+
+### A second fiber waiting on an inherited stream blocks its isolate's thread on epoll (KR-570)
+
+Found 2026-12-17 by the adversarial review of KR-502's 3c. A descriptor kama does not own the mode of (standard input, a
+terminal, a pipe or FIFO the program was started with) is waited on through a record that lives for the one wait
+(`kama__file_wait`), so a descriptor several values share is never registered for good. Two fibers waiting on it
+at once each make one, and epoll refuses the second (`EPOLL_CTL_ADD` answers `EEXIST`): `kama__file_wait` reads that
+as "not watchable", as it reads `/dev/null`'s `EPERM`, and the second fiber's read is the plain blocking one. Every
+other fiber of the isolate stops until input comes. Measured on `0.9.1212` (Linux, epoll): two fibers reading a FIFO
+whose writer stays silent for 8 s, and a third that panics at 60 ms under a boundary: the isolate ends at 8,004 ms, its
+landing waiting with the rest; on the ring and on kqueue it ends at 63 ms, and with one reader on every arm.
+
+The fix: one record per inherited descriptor per scheduler, made by its first waiter and kept while any fiber waits,
+each direction's waiters on a list it wakes (the record a socket has, shared rather than owned). An `EEXIST` read as
+"busy" with a polling pause would work too and costs up to the pause in latency. Neither changes what a program
+writes.
+
+**Size:** S–M.
 
 <a id="s2-probe-inner-calls"></a>
 

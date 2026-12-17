@@ -8913,7 +8913,12 @@ after it; nothing of the isolate goes on after its boundary, so:
   next waiter, on this isolate or another, and a rendezvous `send` whose value was taken as the landing came has
   delivered it, so its fiber ends at the end of that statement. So does a rendezvous receive, the last one waiting,
   left holding what a `trySend` placed for it: `trySend` answered that a receive took the item, so this one does, and
-  its fiber drops it as it ends, rather than leave it to a later receive. A wait inside a destructor keeps waiting
+  its fiber drops it as it ends, rather than leave it to a later receive. A wait on a socket (an `accept`, a <!-- test: onpanic_fiber_socket_wait -->
+  `connect`, a read or a write, a datagram's), on a `Poller`, or on standard input or output (a terminal, a pipe, a
+  FIFO the program was started with) answers as its deadline would, its registration taken back, and its fiber ends
+  there; a socket a `connect` was making is closed with it, since the stream owns it before the connect waits. On
+  Linux's io_uring the kernel's operation is cancelled and waited out first, so it writes into nothing the landing
+  drops, and bytes a read had already received are dropped with its buffer. A wait inside a destructor keeps waiting
   while the other fibers end; its fiber then finishes the destructor and ends at the end of <!-- test: onpanic_fiber_drop_wait_ends -->
   the statement the drop was in (or at a wait that statement still makes, which it does not enter), where every owner
   is set or dropped. What a compound statement runs before its body ends as a statement does, so the body never <!-- test: onpanic_fiber_drop_wait_heads -->
@@ -8944,8 +8949,12 @@ own to itself included), a `fnptr` bind (an element of a `static` table included
 body C can call are each refused, naming the spawn; what both want goes in a plain function each calls. <!-- xfail: onpanic_boundary_exposed -->
 
 Not yet: a job (a `parallel_for`, a `spawn job`) under a boundary is refused as it is in a region (KR-563), and so, in <!-- xfail: onpanic_boundary_parallel_for -->
-a program that runs fibers, is a wait its landing cannot yet leave: a socket's, a pipe's, a file's, a child <!-- xfail: onpanic_boundary_fiber_park -->
-process's or an in-memory stream's (KR-502 step 2 item 3, being built).
+a program that runs fibers, is a wait its landing cannot yet leave (KR-502 step 2 item 3, being built). An in-memory <!-- xfail: onpanic_boundary_fiber_park -->
+stream's is one, and so is each wait whose Windows arm parks on a handle it holds: a child process's (its exit, its <!-- xfail: onpanic_boundary_fiber_child -->
+captured output), a `File`'s (a pipe, a FIFO, a terminal opened by path), a name's lookup (`resolve`, <!-- xfail: onpanic_boundary_fiber_file, onpanic_boundary_fiber_resolve -->
+`connectHost`) and `sendFile`'s. The refusal reads every target's arm of the C runtime at once, so it holds on each <!-- xfail: onpanic_boundary_fiber_sendfile -->
+target until the last arm can leave the wait, and it follows a call through a contract to every type that implements
+it: `writeAll` takes any `Writer`, a `File` among them, so it is refused too, where a socket's own `write` is not. <!-- xfail: onpanic_boundary_fiber_writeall -->
 
 #### The stack ✅
 

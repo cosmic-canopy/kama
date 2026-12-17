@@ -140,21 +140,16 @@ type resource TcpStream implements ReliableStream, Sendable {   // a `Reader` an
         InlineArray<uint8>#(16) bytes = address.ip.bytes();
         isize fd = kama_socket_tcp(family: family);
         if (fd < 0) { return Result::Err(error: lastError()); }
-        UnsafePtr io = null;
-        int32 mode = by != 0 ? 4 : 0;                       // a deadline: waited out non-blocking, on a thread too
-        int32 rc = kama_net_ready(fd: fd, io: addr(of: io), mode: addr(of: mode), by: by);   // on a fiber: parks below
-        if (rc == 0) { rc = kama_connect_addr(fd: fd, family: family, ip: addr(of: bytes[0]), port: address.port, scopeId: address.scopeId); }
-        if (rc != 0) { rc = kama_net_connected(fd: fd, io: io, mode: mode, by: by); }      // waits out a connect in flight
-        if (rc != 0) {
-            IoError e = lastError();                        // capture before close (close may clear errno)
-            int32 cr = kama_net_close(fd: fd, io: io);
-            return Result::Err(error: e);
-        }
-        if (TcpStream::connectedToItself(fd: fd)) {
-            int32 cr = kama_net_close(fd: fd, io: io);
-            return Result::Err(error: IoError.make(kind: IoErrorKind::ConnectionRefused));
-        }
-        return Result::Ok(value: TcpStream.make(fd: fd, io: io, mode: mode & 3));   // a connect's deadline is not the stream's
+        // The stream owns the socket before anything waits, so whatever ends the connect early closes it: an error
+        // below, and an isolate's landing, which ends a fiber where it waits (KR-502) and drops what its frames own.
+        TcpStream s = TcpStream.make(fd: fd, io: null, mode: by != 0 ? 4 : 0);   // a deadline: waited out non-blocking, on a thread too
+        int32 rc = kama_net_ready(fd: s.fd, io: addr(of: s.io), mode: addr(of: s.mode), by: by);   // on a fiber: parks below
+        if (rc == 0) { rc = kama_connect_addr(fd: s.fd, family: family, ip: addr(of: bytes[0]), port: address.port, scopeId: address.scopeId); }
+        if (rc != 0) { rc = kama_net_connected(fd: s.fd, io: s.io, mode: s.mode, by: by); }      // waits out a connect in flight
+        if (rc != 0) { return Result::Err(error: lastError()); }   // captured before the stream's drop closes it
+        if (TcpStream::connectedToItself(fd: s.fd)) { return Result::Err(error: IoError.make(kind: IoErrorKind::ConnectionRefused)); }
+        s.mode = s.mode & 3;                                // a connect's deadline is not the stream's
+        return Result::Ok(value: give s);
     }
 
     // A connect the kernel answered by connecting the socket to itself (KR-439). With nothing listening at the
