@@ -1834,6 +1834,8 @@ shared_fn_this_ctor	shared_fn_this_ctor.kama:5:38
 shared_fn_this_dtor	shared_fn_this_dtor.kama:6:14
 shared_fn_this_plain	shared_fn_this_plain.kama:7:29
 shared_fn_unbound_ref	shared_fn_unbound_ref.kama:10:4
+shared_into_inner_contract	shared_into_inner_contract.kama:8:29
+shared_into_inner_extensible	shared_into_inner_extensible.kama:8:28
 shortcircuit_move_rhs	shortcircuit_move_rhs.kama:8:4
 signflip_local	signflip_local.kama:1:32
 simd_bad_elem	simd_bad_elem.kama:6:23 simd_bad_elem.kama:6:4 simd_bad_elem.kama:7:11

@@ -22,6 +22,13 @@ extern fn UnsafePtr kama_head_place(UnsafePtr block, usize hsize, usize align);
 // retain a Shared it binds and an iface handle can free a block made here; kama_ctrl_init sets every field.
 type value Ctrl { public usize strong; public usize weak; }
 
+// `std::ptr::relocate`, which this file cannot import: the triad is compiled into the prelude, ahead of std. `from[0]`
+// moved bitwise into `into`, the source left stale for the caller to free without dropping it.
+unsafe fn void moveOut<T>(UnsafePtr<T> from, out T into) {
+    UnsafePtr<T> d = addr(of: into);
+    d[0] = from[0];
+}
+
 // A reference-counted shared-ownership pointer (Rust's `Rc<T>`). `Copyable(bare: copy)`: a bare hand-off
 // (`Shared b = a;`) RETAINS (strong++) via `copy()`; `give b = a` MOVES the handle (transfers the ref, no
 // count change — every kind is movable). The pointee is released exactly once, when the last strong handle
@@ -103,6 +110,29 @@ type resource Shared<T, A: Allocator = GlobalAllocator> implements Deref<T>, Der
     public unsafe fn Weak<T, A> downgrade() {
         kama_ctrl_retain_weak(c: cast<UnsafePtr>(this.c), atomic: __kama_ctrl_atomic());
         return Weak.make(p: this.p, c: this.c, alloc: this.alloc);        // cross-type -> Weak's public ctor
+    }
+    // The value back out, consuming this handle: the handle whose release is the LAST strong one gets `Some`, any other
+    // `None`, and the value lives on in the handles that remain. So when every holder calls it, exactly one gets the
+    // value, race or not — `Locked.intoInner`'s rule and Rust's `Rc::into_inner`. A `Weak` cannot upgrade afterwards,
+    // as after any last release. What it is for: a destructor that frees a long chain of handles in a loop, where
+    // letting each go would run the next one's destructor inside it, a stack level a link. The compiler refuses it by
+    // name on a contract box and on a box of an extensible type, where the object behind it may not be a `T`.
+    public unsafe give fn Optional<T> intoInner() {
+        UnsafePtr<Ctrl> held = this.c;
+        this.c = cast<UnsafePtr<Ctrl>>(0ui64);   // the destructor finds nothing to release
+        if (cast<usize>(held) == 0 || kama_ctrl_release_strong(c: cast<UnsafePtr>(held), atomic: __kama_ctrl_atomic()) == 0i32) {
+            return Optional::None;
+        }
+        usize bytes = sizeof(ptr: this.p);
+        usize align = alignof(ptr: this.p);
+        slot T value;
+        moveOut(from: this.p, into: out value);                   // moved out whole: its destructor does not run here
+        if (kama_ctrl_finish_strong(c: cast<UnsafePtr>(held), atomic: __kama_ctrl_atomic()) != 0i32) {
+            this.alloc.deallocate(pointer: kama_head_block(obj: cast<UnsafePtr>(this.p), hsize: sizeof(Ctrl), align: align),
+                                  bytes: kama_head_bytes(hsize: sizeof(Ctrl), n: bytes, align: align),
+                                  align: kama_head_align(halign: alignof(Ctrl), align: align));
+        }
+        return Optional::Some(value: give value);
     }
     unsafe ~Shared() {
         if (cast<usize>(this.c) != 0) {                           // guard a zero-initialized handle

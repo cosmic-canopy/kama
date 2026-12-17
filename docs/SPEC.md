@@ -1874,6 +1874,35 @@ int32 id = match (w.tryUpgrade()) {           // -> Optional<Shared<Tex>>
 answers `None` — so a destructor that upgrades a weak back-edge to its own value (an observer, a parent pointer) can <!-- test: shared_teardown_upgrade -->
 never hand out a `Shared` to memory about to be freed. Rust's `Weak::upgrade` answers the same way.
 
+**The last `Shared` can take its value back out with `give s.intoInner()`**, a `give fn Optional<T>`. It consumes the <!-- test: shared_into_inner, shared_into_inner_race -->
+handle; the one whose release is the last gets `Some(value)`, and any other gets `None`, the value living on in the handles
+that remain. When every holder calls it, exactly one gets the value, even on several isolates at once. A `Weak` cannot
+upgrade afterwards, since the value has left its block, which stays only for the `Weak`s. This is Rust's
+`Rc::into_inner`, and `Locked.intoInner`'s shape. It is also how a long chain is let go without one level of recursion
+per link: a destructor that loops, taking each next link it holds the last handle to and unlinking that link's tail
+before letting it go, so dropping the link does not recurse. <!-- test: shared_into_inner_chain -->
+
+```kama fragment
+Optional<Shared<Link>> at = this.unlink();                       // in ~Link(): take the tail
+bool more = true;
+while (more) {
+    more = false;
+    match (replace(place: ref at, with: Optional::None)) {
+        case Some(value: s): {
+            match (give s.intoInner()) {
+                case Some(value: link): { at = link.unlink(); more = true; }   // the last handle: keep going
+                case None: { }                                                   // someone else's: theirs now
+            };
+        }
+        case None: { }
+    };
+}
+```
+
+A contract box and a box of an extensible type have no `intoInner()`: the object behind them may be a different type <!-- xfail: shared_into_inner_contract, shared_into_inner_extensible -->
+than the box names, which a move out by value would cut short (Rust's `T: Sized`). Such an object goes when its last
+`Shared` is dropped.
+
 **Two handles to one value cannot pull its storage out from under each other.** Two `Shared` handles to one value are
 two names the place rules cannot tell apart, so kama checks at run time what they check statically, with Swift's model.
 A conflict traps, in every build, naming both sites:

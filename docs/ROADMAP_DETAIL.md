@@ -4921,56 +4921,6 @@ which is sound only while nothing but `main` can reach it: an answer here that l
 make it an interrupt-masking critical section there (Rust's `critical-section`, `cortex_m::interrupt::Mutex`), not leave it a
 no-op, since a handler spinning on a lock `main` holds never returns on one core.
 
-<a id="s5-shared-into-inner"></a>
-
-### `Shared.intoInner()`: freeing a chain of handles in a loop (KR-552)
-
-**Measured on `0.9.1179`, Windows 11, 2026-12-17.** The program is `type resource Link { Optional<Shared<Link>> next; }`,
-a chain of n links made in a block and released at its end. Releasing the head runs `~Link`, which releases `next`,
-whose release runs the next `~Link`. That is one stack level per link, and each level is several frames: the handle's
-destructor, the `Optional`'s, and the link's.
-
-| n | debug | `--release` |
-|---|---|---|
-| 30,000 | freed | freed |
-| 100,000 | exit 127 (the stack) | freed |
-| 300,000 | exit 127 | exit 127 |
-
-On Linux's 8 MiB main stack the same program dies at 100,000 links in debug and at 1,000,000 in release. A browser's
-stack is far smaller, so a scene graph of a few thousand nodes released this way overflows there. The program does
-nothing wrong; the recursion comes from the destructors. A program cannot write the loop that avoids it, because
-nothing tells it whether a handle it is releasing is the last one.
-
-**Prior art.**
-- **Rust**, `Rc::into_inner` / `Arc::into_inner` (stable since 1.70): "Returns the inner value, if the `Rc` has
-  exactly one strong reference. Otherwise, `None` is returned and the `Rc` is dropped." For `Arc`, when every clone
-  calls it, exactly one call gets the value. `Arc::into_inner`'s documented example is this case: a hand-written `Drop`
-  for a long linked list that walks it with `into_inner` in a loop. `try_unwrap` sits beside it, and its documentation
-  warns that racing it on every clone can leave the value to no one, which is why `into_inner` was added.
-- **Swift**, `isKnownUniquelyReferenced(&x)`: a check, after which the code moves the value out of the box itself.
-- **C++**, `shared_ptr::use_count()`: approximate in a multithreaded program, and there is no move-out.
-- **Go, C#**: a collector frees a chain without recursion, so they are no model for a deterministic destructor.
-- **kama's own precedent**, `Locked.intoInner` and `ReadWriteLocked.intoInner` (SPEC, shipped with `Locked`;
-  `lib/std/concurrent/locked.kama`): the handle whose release is the last gets `Some`, any other gets `None`.
-
-**Recommendation.** One way to do it: `Shared.intoInner()`, `public give fn Optional<T>`, with the shape of
-`Locked`'s and Rust's `into_inner`. No count accessor: a count read and then acted on races on an atomic box.
-- It consumes the handle.
-- On the last strong release it moves the pointee out instead of running its destructor. It then frees the block
-  through the box's allocator, or leaves it to the last `Weak`. A `Weak` then fails to upgrade, as after any last
-  release.
-- It goes through the same release seam in `kama_ctrl.h` as the destructor, in both flavours. On a
-  `Shared<immutable T>` held by several isolates, exactly one caller gets `Some`.
-
-A link's destructor then takes its `next` out and loops while `intoInner` answers `Some`, taking each link's `next` in
-turn. That frees a chain of any length in constant stack.
-
-**To settle while building.** A box whose pointee may be a derived type, or a contract box, cannot hand out a `T` by
-value. There `intoInner` is refused by name, as `Owned.release()` is on a contract box; Rust requires `T: Sized`.
-
-**For KR-336** (the computed stack bound): a recursive type's destructor recurses through the handle's release. The
-bound will read it as unbounded unless the program frees the structure in a loop like this one.
-
 <a id="s5-file-watch-macos"></a>
 
 ### `std::fs::Watcher` on macOS (KR-393)
@@ -7578,7 +7528,9 @@ with the chain that exceeds it, as `@noheap` reports a chain. A recursion leaves
 compiler knows: clang's `-fstack-usage` writes it per function (`.su` files), and the call graph kama builds already
 holds the edges. Indirect calls (a `fnptr`, a contract slot) bound only by their targets' maximum, as `--no-heap` treats
 a contract slot. Open for the design pass: whether it is a property a program declares, a build report, or a target's default, which wants
-KR-79's design pass first.
+KR-79's design pass first. A recursive type's destructor is a recursion too: dropping a `Shared`, `Owned` or `Optional` of
+the type runs its destructor inside the one before, a level per link, so the bound reads it as unbounded unless the program
+frees the structure in a loop with `Shared.intoInner()` (SPEC, *Weak*; `tests/shared_into_inner_chain.kama`).
 
 **What others do.** GCC's `-fstack-usage` writes each function's frame, and `-fcallgraph-info=su` (GCC 10) writes the call
 graph beside it. Clang and emcc have `-fstack-usage`. A tool after the build sums the deepest path: GNATstack for Ada and C,

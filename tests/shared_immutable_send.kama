@@ -5,6 +5,11 @@
 // reading the (immutable) payload; the scope joins them before `a` drops. TSan-clean is the whole point:
 // were the refcount the plain non-atomic `Rc`, the concurrent strong++/strong-- would be a data race.
 // Run under KAMA_TSAN=1.
+//
+// Then the last release on a child: main gives every handle away, so whichever isolate lets go last drops the object
+// and frees the block, ordered after the others' releases by the acquire that follows a last release. ThreadSanitizer
+// does not model the fence that acquire is everywhere else, and through 0.9.1181 reported each such free as a race with
+// an earlier release; above, the last release was always main's, after the join, and never showed it.
 import { std::concurrent::Isolate };
 
 type immutable value Leaf {
@@ -21,6 +26,8 @@ fn void reader(Shared<Leaf> s) {
     }
 }
 
+fn void letGo(Shared<Leaf> s) { int32 v = s.x; }
+
 fn uint8 main() {
     Shared<Leaf> a = new Leaf.make(x: 3i32, y: 4i32);
     scope {
@@ -33,5 +40,17 @@ fn uint8 main() {
         Shared<Leaf> c4 = a;
         spawn reader(s: give c4);
     }                                // BARRIER: all four joined; every child copy released
+    int32 round = 0;
+    while (round < 100) {
+        scope {
+            Shared<Leaf> b = new Leaf.make(x: round, y: 0i32);
+            Shared<Leaf> b2 = b;
+            Shared<Leaf> b3 = b;
+            spawn letGo(s: give b);
+            spawn letGo(s: give b2);
+            spawn letGo(s: give b3);
+        }
+        round = round + 1;
+    }
     return cast<uint8>(a.x + a.y);                // 7 — the asset is intact and the refcount survived the race
 }

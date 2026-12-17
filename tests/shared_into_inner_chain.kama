@@ -1,0 +1,47 @@
+// A `Shared` chain is freed by its destructors, each dropping the next, so letting go of a long one recurses once per
+// link: 100,000 links overflowed the main stack in a debug build on Windows, and 300,000 in a release one. A destructor
+// that frees the rest in a loop with `Shared.intoInner()` costs one stack level however long the chain is: a link it
+// takes is the last handle to it, and it unlinks that link's tail before letting the link go, so the drop does not
+// recurse. A link someone else still holds answers `None` and stays theirs, with its tail. Rust's `Arc::into_inner`
+// documents the same loop.
+// One million links, every destructor run once: exit 0.
+import { std::memory::Shared, std::memory::replace };
+
+static int32 dropped = 0;
+
+type resource Link {
+    Optional<Shared<Link>> next;
+    public ctor make(Optional<Shared<Link>> next) { this.next = give next; }
+    public fn Optional<Shared<Link>> unlink() { return replace(place: ref this.next, with: Optional::None); }
+    ~Link() {
+        dropped = dropped + 1;
+        Optional<Shared<Link>> at = this.unlink();
+        bool more = true;
+        while (more) {
+            more = false;
+            match (replace(place: ref at, with: Optional::None)) {
+                case Some(value: s): {
+                    match (give s.intoInner()) {
+                        case Some(value: link): { at = link.unlink(); more = true; }
+                        case None: { }
+                    };
+                }
+                case None: { }
+            };
+        }
+    }
+}
+
+fn uint8 main() {
+    int32 n = 1000000;
+    {
+        Optional<Shared<Link>> head = Optional::None;
+        int32 i = 0;
+        while (i < n) {
+            Shared<Link> l = new Link.make(next: give head);
+            head = Optional::Some(value: give l);
+            i = i + 1;
+        }
+    }
+    return dropped == n ? 0 : 1;
+}

@@ -1,0 +1,10 @@
+// `intoInner()` on a box of an extensible type: the object behind the handle may be a type derived from it, and moving
+// it out as the base would cut it short. Refused by name. This MUST fail to compile.
+import { std::memory::Shared };
+type virtual(maxDepth: 1) resource Base { int32 a; public ctor make(int32 a) { this.a = a; } protected virtual fn int32 extra() { return this.a; } }
+type final resource Derived extends Base { int64 x; public ctor make() { this.base = Base.make(a: 1); this.x = 2; } }
+fn uint8 main() {
+    Shared<Base> s = new Derived.make();
+    Optional<Base> v = give s.intoInner();
+    return 0;
+}

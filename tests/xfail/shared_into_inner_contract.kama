@@ -1,0 +1,10 @@
+// `intoInner()` on a contract box: it would move the contract out by value, and a contract has no layout of its own to
+// move. Refused by name, as Rust's `Rc::into_inner` needs `T: Sized`. This MUST fail to compile.
+import { std::memory::Shared };
+type contract Shape for resource { fn int32 sides(); }
+type resource Square implements Shape { public ctor make() { } public fn int32 sides() { return 4; } }
+fn uint8 main() {
+    Shared<Shape> s = new Square.make();
+    Optional<Shape> v = give s.intoInner();
+    return 0;
+}

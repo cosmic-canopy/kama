@@ -1,0 +1,123 @@
+// std's `Shared.intoInner()`: the last strong handle moves its object out (`Some`), and every other one is consumed for
+// `None` — Rust's `Rc::into_inner`, and the shape of `Locked.intoInner`. Checked here:
+//   1. of four clones, each calling it, exactly one gets `Some`: the last;
+//   2. the object moved out is dropped once, by its new owner — never in the block;
+//   3. a `Weak` held across the call can no longer upgrade, since the object has left the block;
+//   4. the block goes back through the box's own allocator, once and with the layout it was allocated with: at the
+//      call, or later by the last `Weak`; and a `final` type derived from an extensible one frees by its own size.
+// Exit 42 when every check holds; a check that fails returns its own code.
+import { std::memory::Shared, std::memory::Weak };
+
+static int32 drops = 0;
+static int32 frees = 0;
+static int32 mismatches = 0;
+
+// Counts every free, and every one whose size or alignment disagrees with the allocation's (kept in a header).
+type value Check implements Allocator {
+    int32 unused = 0;
+    public default ctor make() { return this; }
+    public unsafe fn Optional<UnsafePtr> allocate(usize bytes, usize align) {
+        GlobalAllocator g = GlobalAllocator.make();
+        match (g.allocate(bytes: bytes + 2 * sizeof(usize), align: 16)) {
+            case Some(value: p): {
+                UnsafePtr<usize> h = cast<UnsafePtr<usize>>(p);
+                h[0] = bytes; h[1] = align;
+                return Optional::Some(value: cast<UnsafePtr>(addr(of: h[2])));
+            }
+            case None: { return Optional::None; }
+        };
+    }
+    public unsafe fn void deallocate(UnsafePtr pointer, usize bytes, usize align) {
+        UnsafePtr<usize> h = cast<UnsafePtr<usize>>(pointer);
+        UnsafePtr<usize> hdr = cast<UnsafePtr<usize>>(addr(of: h[-2]));
+        frees = frees + 1;
+        if (hdr[0] != bytes || hdr[1] != align) { mismatches = mismatches + 1; }
+        GlobalAllocator g = GlobalAllocator.make();
+        g.deallocate(pointer: cast<UnsafePtr>(hdr), bytes: bytes + 2 * sizeof(usize), align: 16);
+    }
+    public unsafe fn Optional<UnsafePtr> reallocate(UnsafePtr pointer, usize bytes, usize newBytes, usize align) {
+        Optional<UnsafePtr> fresh = this.allocate(bytes: newBytes, align: align);
+        match (fresh) {
+            case Some(value: q): {
+                UnsafePtr<uint8> d = cast<UnsafePtr<uint8>>(q);
+                UnsafePtr<uint8> s = cast<UnsafePtr<uint8>>(pointer);
+                copyElements(ptr: d, from: s, count: cast<isize>(bytes < newBytes ? bytes : newBytes));
+                this.deallocate(pointer: pointer, bytes: bytes, align: align);
+            }
+            case None: { }
+        };
+        return fresh;
+    }
+}
+
+type resource Cell {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn int32 ident() { return this.id; }
+    ~Cell() { drops = drops + 1; }
+}
+
+type virtual(maxDepth: 1) resource Base {
+    int32 a;
+    public ctor make(int32 a) { this.a = a; }
+    public fn int32 total() { return this.extra(); }
+    protected virtual fn int32 extra() { return this.a; }
+}
+type final resource Grown extends Base {
+    int64 x1; int64 x2; int64 x3;               // measurably bigger than Base
+    public ctor make() { this.base = Base.make(a: 1); this.x1 = 1; this.x2 = 2; this.x3 = 3; }
+    protected override fn int32 extra() { return cast<int32>(this.x1 + this.x2 + this.x3); }
+}
+
+// The id the call moved out, or 0 for `None`. The `Optional` is dropped here, and with it the object.
+fn int32 took(Optional<Cell> o) {
+    return match (o) { case Some(value: c): c.ident(); case None: 0; };
+}
+
+fn uint8 main() {
+    {   // 1, 2
+        Shared<Cell> a = new Cell.make(id: 7);
+        Shared<Cell> b = a;
+        Shared<Cell> c = a;
+        Shared<Cell> d = a;
+        if (took(o: give b.intoInner()) != 0) { return 1; }
+        if (took(o: give d.intoInner()) != 0) { return 2; }
+        if (took(o: give a.intoInner()) != 0) { return 3; }
+        if (drops != 0) { return 4; }
+        Optional<Cell> last = give c.intoInner();
+        if (drops != 0) { return 5; }                     // moved out whole: not dropped in the block
+        if (took(o: give last) != 7) { return 6; }
+        if (drops != 1) { return 7; }                     // dropped once, by its new owner
+    }
+    if (drops != 1) { return 8; }
+    {   // 3
+        Shared<Cell> a = new Cell.make(id: 9);
+        Weak<Cell> w = a.downgrade();
+        if (took(o: give a.intoInner()) != 9) { return 10; }
+        int32 up = match (w.tryUpgrade()) { case Some(value: s): 1; case None: 0; };
+        if (up != 0) { return 11; }
+    }
+    if (drops != 2) { return 12; }
+    {   // 4, freed at the call
+        Shared<Cell, Check> a = new(allocator: Check.make()) Cell.make(id: 3);
+        Shared<Cell, Check> b = a;
+        match (give b.intoInner()) { case Some(value: c): { return 20; } case None: { } };
+        if (frees != 0) { return 21; }
+        match (give a.intoInner()) { case Some(value: c): { if (c.ident() != 3) { return 22; } } case None: { return 23; } };
+        if (frees != 1) { return 24; }
+    }
+    {   // 4, freed by the last `Weak`
+        Shared<Cell, Check> a = new(allocator: Check.make()) Cell.make(id: 4);
+        Weak<Cell, Check> w = a.downgrade();
+        match (give a.intoInner()) { case Some(value: c): { } case None: { return 30; } };
+        if (frees != 1) { return 31; }                    // the `Weak` still holds the block
+    }
+    if (frees != 2) { return 32; }
+    {   // 4, a `final` type derived from an extensible one: its own size, not its base's
+        Shared<Grown, Check> g = new(allocator: Check.make()) Grown.make();
+        match (give g.intoInner()) { case Some(value: v): { if (v.total() != 6) { return 40; } } case None: { return 41; } };
+        if (frees != 3) { return 42; }
+    }
+    if (mismatches != 0) { return cast<uint8>(100 + mismatches); }
+    return drops == 4 ? 42 : 50;
+}

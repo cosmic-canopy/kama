@@ -49,6 +49,25 @@
   #define KAMA__CTRL_CAS(p, e, d, smo, fmo) __atomic_compare_exchange_n(p, e, d, 1, smo, fmo)
 #endif
 
+// The acquire after a last release, ordering every earlier holder's release before the pointee's drop and the block's
+// free. A fence, except under ThreadSanitizer, which does not model a standalone fence: there the drop and free on
+// another isolate than the earlier release are reported as a data race with it. Under TSan it is an acquire load of
+// the counter just released instead, which reads that release's own write and so synchronizes with every release
+// before it. Rust's `Arc` does the same, by its `acquire!` macro, for the same reason.
+#if defined(__has_feature)
+  #if __has_feature(thread_sanitizer)
+    #define KAMA__CTRL_TSAN 1
+  #endif
+#endif
+#if defined(__SANITIZE_THREAD__) && !defined(KAMA__CTRL_TSAN)
+  #define KAMA__CTRL_TSAN 1
+#endif
+#if defined(KAMA__CTRL_TSAN)
+  #define KAMA__CTRL_ACQUIRE(p) ((void)KAMA__CTRL_LOAD(p, __ATOMIC_ACQUIRE))
+#else
+  #define KAMA__CTRL_ACQUIRE(p) __atomic_thread_fence(__ATOMIC_ACQUIRE)
+#endif
+
 // The plain path's last release marks the block DROPPING for as long as the pointee's destructor runs. The block
 // must outlive a `Weak` that destructor releases (a back-edge into this same block — a cycle), so `strong` cannot
 // fall to 0 yet; and nothing may upgrade to a value halfway through being dropped. Through 0.9.693 `strong` was held
@@ -84,11 +103,11 @@ static inline void kama_ctrl_retain_weak(kama_ctrl* c, int atomic) {
 // Release one strong reference. Returns 1 iff this was the LAST strong ref — the caller then destroys the
 // pointee and calls kama_ctrl_finish_strong. The PLAIN path does not decrement on the last ref: it marks the
 // block DROPPING while the pointee dtor runs (see KAMA_CTRL_DROPPING). The ATOMIC path fetch_sub(release)s
-// and, if it was last, issues an acquire fence (an immutable graph is acyclic, so no dance is needed).
+// and, if it was last, acquires (KAMA__CTRL_ACQUIRE; an immutable graph is acyclic, so no dance is needed).
 static inline int kama_ctrl_release_strong(kama_ctrl* c, int atomic) {
     if (atomic) {
         if (KAMA__CTRL_SUB(&c->kama_strong, (size_t)1, __ATOMIC_RELEASE) == 1) {
-            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            KAMA__CTRL_ACQUIRE(&c->kama_strong);
             return 1;
         }
         return 0;
@@ -110,7 +129,7 @@ static inline int kama_ctrl_finish_strong(kama_ctrl* c, int atomic) {
 static inline int kama_ctrl_release_weak(kama_ctrl* c, int atomic) {
     if (atomic) {
         if (KAMA__CTRL_SUB(&c->kama_weak, (size_t)1, __ATOMIC_RELEASE) == 1) {
-            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            KAMA__CTRL_ACQUIRE(&c->kama_weak);
             return KAMA__CTRL_LOAD(&c->kama_strong, __ATOMIC_ACQUIRE) == 0;
         }
         return 0;

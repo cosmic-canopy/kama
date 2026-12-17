@@ -55277,6 +55277,24 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             }
         }
     }
+    // std's `Shared.intoInner()` moves a `T` out by value, which only an exact type can be: behind a contract box is an
+    // object of the contract's implementer, and behind a box of an extensible type may be a derived one, which a move
+    // out as the base would cut short. Refused by name, as Rust's `Rc::into_inner` needs `T: Sized`. Asked here, ahead
+    // of the smart-pointer branch, because a box over a class is std's generic instance and never reaches that branch.
+    if (method == "intoInner") {
+        const std::string el = sharedPointeeClass(cls);
+        auto ec = el.empty() ? _classes.end() : _classes.find(el);
+        const bool extensible = ec != _classes.end() && (ec->second.isVirtualClass || ec->second.isAbstractClass);
+        if (!el.empty() && (isInterface(el) || extensible)) {
+            const std::string shown = demangleForDisplay(el);
+            unsupported(("`Shared<" + shown + ">` has no `intoInner()` — it moves a `" + shown + "` out by value, and "
+                         + (extensible ? "`" + shown + "` is extensible, so the object behind the handle may be a type "
+                                         "derived from it, which that move would cut short"
+                                       : "a contract has no layout of its own to move")
+                         + ". The object goes when the last `Shared` is dropped").c_str(), call);
+            return "0";
+        }
+    }
     // Smart-pointer receiver: an intrinsic (lock/expired/valid) or auto-deref to T.
     if (isSmartPtrClass(cls))
         return emitSmartPtrCall(cls, emitExpression(receiver), method, call->args, call->line,

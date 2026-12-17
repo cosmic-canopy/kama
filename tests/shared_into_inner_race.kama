@@ -1,0 +1,39 @@
+// `Shared.intoInner()` on the atomic flavour. A `Shared` over a deeply immutable type crosses isolates, and its counts
+// are atomic, so the handles' last releases may land at once. Each round gives one handle to each of four isolates,
+// which all call `intoInner` together: exactly one of them gets `Some`, whichever release is last. 200 rounds, so the
+// releases interleave. ASan-clean (the block freed once) and TSan-clean (the counts race-free). Run under KAMA_TSAN=1.
+// Exit 200: one `Some` in every round.
+import { std::concurrent::Atomic };
+
+type immutable value Leaf {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+}
+
+fn void race(Shared<Leaf> s, int32 want, ref Atomic<int32> somes) {
+    match (give s.intoInner()) {
+        case Some(value: l): { if (l.x == want) { somes.fetchAdd(delta: 1i32); } }
+        case None: { }
+    };
+}
+
+fn uint8 main() {
+    int32 good = 0;
+    int32 round = 0;
+    while (round < 200) {
+        Atomic<int32> somes = Atomic.make(value: 0i32);
+        scope {
+            Shared<Leaf> a = new Leaf.make(x: round);
+            Shared<Leaf> b = a;
+            Shared<Leaf> c = a;
+            Shared<Leaf> d = a;
+            spawn race(s: give a, want: round, somes: ref somes);
+            spawn race(s: give b, want: round, somes: ref somes);
+            spawn race(s: give c, want: round, somes: ref somes);
+            spawn race(s: give d, want: round, somes: ref somes);
+        }                                   // BARRIER: all four joined
+        if (somes.load() == 1i32) { good = good + 1; }
+        round = round + 1;
+    }
+    return cast<uint8>(good);
+}
