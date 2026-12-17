@@ -4045,6 +4045,48 @@ explains; a rule that needs a second special case to stay sound (point b needed 
 the representation costing a question-by-question list as the spike's did; KR-544's rule not derivable from the
 handle's own clause; a type whose read-only form cannot be derived from its fields (point h's decision 2).
 
+**The generator, designed 2026-12-17** (item 1 of the order, before it is built).
+- **What it chains.** Its vocabulary is data, `tests/const_chains/steps.txt`, in the line format of the matrix's
+  `cells.txt`. `head` is the prologue: `Pane` (`rank()` reads, `raise()` writes), an immutable `Frozen`, and the
+  generic shapes of the spike's probes (a `Bag<T>` whose `const fn` hands back a `T`, a holder with a `const` field,
+  generic functions that copy a `T` out). A `target` is a handle to the object a run watches: `Shared<Pane>`,
+  `Weak<Pane>`, `Shared<Frozen>` (KR-544) and `UnsafePtr<Pane>` (KR-543); `Owned` is left out, since it cannot be
+  copied out of a `const` place (finding 9) and the matrix covers its one-step writes. A `wrap` is how `main` puts a
+  value in a carrier (`DynamicArray`, `Optional`, `FixedArray`, `Bag<T>`, a holder, a value type's field). A `bound`
+  is where the chain's one `const` sits on its way in: a `const ref` parameter, a `const` parameter, a `const` field
+  of a holder passed mutably, a `const fn`'s `this`, a read-only view. A `move` is chosen by type pattern
+  (`DynamicArray<{X}>` to `{X}`), either continuing the expression (an index, a getter, a generic call, `.view()`) or
+  binding a local the rest of the chain is written inside (a copy, a `const` copy, `foreach` by value or by `ref`,
+  `match`, `borrow`, an iterator's `next()`, a list rebuilt by `addAll`). A `sink` is anything that may change the
+  target: `raise()`, `derefMut().raise()`, `derefMut() = …`, an upgrade and then `raise()`. It writes every target
+  wrapped up to 2 deep, through every bound, every move sequence that types up to 3 moves, and every sink that
+  applies, in one fixed order: no randomness, so a run repeats and can be a guard.
+- **How a run decides.** Each chain is a function whose inputs reach the target only through its bound's `const`.
+  Its one mutable input is a bench of decoy panes, so a move that needs a mutable context (`h/s1`'s bag) has one.
+  `main` makes the target and keeps its own handle, wraps it, reads it, calls the chain, and reads it again. **The
+  target changed: a hole.** Nothing is labelled a read or a write: a sink that lands on a copy or a decoy leaves the
+  target as it was and counts as nothing.
+- **How it runs.** Chains share programs, one to a line; the lines `kama check` refuses are dropped and the program
+  checked again until it is clean, then it is built and run once, and each chain prints `hole` or `same`. A program
+  that does not answer every chain has its chains run alone, and every hole is confirmed alone;
+  `KAMA_CONST_CHAINS_SOLO=1` runs all of them alone, the proof of the grouping as in the matrix. A program the
+  compiler accepts and the C compiler refuses, or one that crashes, is reported as a defect of its own.
+- **What it reports.** Minimal holes only (no shorter hole's moves are a subsequence of its own), each with its program
+  and a `cell` line written for `cells.txt`, so a finding becomes a matrix cell in the commit that records it.
+- **Where it lives.** `tools/check-const-chains.sh`, sh and awk as the matrix is (msys2 has no python3), a guard by
+  glob, with `tests/const_chains/holes.txt`: every minimal hole `dev` has today, under its row. It fails as
+  `expected.txt` does: a hole not listed, a listed one that closed, a row that left ROADMAP.md. Its budget is 5
+  minutes, so the guards leg (42) does not lengthen; past that the default bound comes down and this says so.
+  `KAMA_CONST_CHAINS_MOVES=4` is the deeper run.
+- **Measured before writing this** (`0.9.1180`, a probe of four chains by hand). The oracle answers: `hole` for
+  KR-551's getter through a mutable holder and for KR-545's window, `same` for a control that writes a decoy, and
+  each chain alone answers as it did grouped. The chain `kama check` refused was refused on its own line, and a
+  program of 60 refused chains got 60 errors, each on its line, so one pass usually settles a group. One group of
+  three chains: checked in 0.19 s, built in 0.33 s, run in 1 ms.
+- **Its acceptance test:** against the spike's compiler with point h's rule on, it finds the class of `h/s1` and
+  `h/s3` (a `const fn` of a generic with a second read-only source) without being told of it, which no instrument
+  did on 2026-12-16; with `KAMA_SPIKE_NO_VIEW=1` that class goes.
+
 **Where the working material is.** The audit's matrix is `tests/const_matrix/` on `dev`, under its guard. The spike
 is the branch `spike/kr532-const-arg` (worktree `../kama-spike` on the Linux box), never merged. Its `probes/` holds
 every other program this brief was measured with, and the Python generator the guard was written from, with a README
