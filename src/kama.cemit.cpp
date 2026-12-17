@@ -30417,7 +30417,9 @@ void CEmitter::injectImplMethods(ClassInfo& tci, SharedClassMemberDeclarationLis
         if (!contract.empty())
             for (auto& kv : tci.methods)
                 if (kv.second.cName == mi.cName) { mi.cName = kamaMember(tkey, contract + "__" + n); break; }
-        if (adapted) _adapterMethodCtx[mi.cName] = { _nsCtx, _collectingUnitPath };   // where its signature was written (implSigOf)
+        // Where its signature was written: implSigOf reads it for a declared type's adapter, adapterMemberCType for every
+        // member, a primitive's included (`Parseable::<int32>.parse`'s `Result<int32, ParseError>` is read in std::fmt).
+        _adapterMethodCtx[mi.cName] = { _nsCtx, _collectingUnitPath };
         tci.methods[keyOf(n)] = mi;
         for (size_t i = 1; i < claimed.size(); ++i)
             if (const std::vector<InterfaceMethod>* ms = contractMethods(claimed[i]))
@@ -40135,6 +40137,11 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                 checkBodyType(ad->type, "an `.as<T>()` target", ad->type ? ad->type->line : m->line);
             // A number, a string or a bool is not "unresolved": it is not an enum, and the rule says what branches
             // on one (KR-164) — the same words the parser uses for `case 1:`.
+            // A contract-first call the emitter refuses has no type, so the refusal is said here and not the shape of
+            // the `match`: `match (MakerV::<Thing>.make(n: 3))`, where `Thing` implements `MakerV` itself, said its
+            // subject's type could not be resolved instead of "call it `Thing.make(…)`" (through 0.9.1180).
+            if (_unsupported == before && inv)
+                if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) { std::string t, c; contractFirstHead(ma, t, c, m); }
             const TKind sk = _unsupported == before ? exprKind(m->subject) : TKind::Unknown;
             if (sk == TKind::Num || sk == TKind::Bool || sk == TKind::Str)
                 unsupported("`match` branches on an enum's variants — an integer, a string or a bool branches with "
@@ -51751,8 +51758,19 @@ std::string CEmitter::conformanceReturnType(const std::string& implTy, const std
     if (it == h->methods.end()) return "";
     if (!it->second.returnType) return _classes.count(implTy) ? implTy : std::string();
     if (_classes.count(implTy)) return cTypeInInstance(implTy, it->second.returnType);
-    ScopedStr _ts(_thisType, h->name);
-    return cType(it->second.returnType);
+    return adapterMemberCType(h->name, it->second, it->second.returnType);
+}
+
+// A type an adapter's member declares, read in the file where the adapter was written, with `This` its target. Read in
+// the caller's file instead, `Parseable::<int32>.parse(text: s)`'s `Result<int32, ParseError>` had no type for a
+// caller that never imported `ParseError`, and a `match` over it said its subject's type could not be resolved
+// (through 0.9.1180). A type's own members already read where they were written (`cTypeInInstance`).
+std::string CEmitter::adapterMemberCType(const std::string& thisName, const MethodInfo& mi, SharedIdentifier t)
+{
+    auto ac = _adapterMethodCtx.find(mi.cName);
+    ScopedFileHome home(*this, ac == _adapterMethodCtx.end() ? std::string() : ac->second.second);
+    ScopedStr _ts(_thisType, thisName);
+    return cType(t);
 }
 
 // The class a method call's receiver names: the one rule emitMethodCall dispatches on and callReturnTypeRaw types the
@@ -51923,7 +51941,7 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
                     if (cs.size() == 1) mi = conformanceMember(pc, cs.front(), method);
                 }
                 if (mi && mi->isCtor && mi->returnType) {
-                    const std::string rt = cType(mi->returnType);
+                    const std::string rt = adapterMemberCType(pc->name, *mi, mi->returnType);
                     if (isClass(rt)) return rt;
                 }
             }

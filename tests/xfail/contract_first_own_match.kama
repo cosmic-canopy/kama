@@ -1,0 +1,7 @@
+// Contract first on a type's OWN conformance, as a `match` subject. The call has no type, and the `match` used to say
+// its subject's type could not be resolved; it says what the call itself is refused for, naming `Box.make(…)`.
+// This MUST fail to compile.
+type enum BoxError implements Error { Bad; public const fn string message() { return "bad"; } }
+type contract W<T is This> for value { ctor Result<T, BoxError> make(); }
+type value Box implements W<This> { public int32 n; public ctor Result<Box, BoxError> make() { return Result::Ok(value: Box.of()); } ctor of() { this.n = 3; } }
+fn uint8 main() { return match (W::<Box>.make()) { case Ok(value: b): cast<uint8>(b.n); case Err(error: e): 0; }; }

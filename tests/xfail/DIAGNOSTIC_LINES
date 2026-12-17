@@ -488,6 +488,7 @@ contract_ctor_fallible_impl	contract_ctor_fallible_impl.kama:9:0
 contract_ctor_missing	contract_ctor_missing.kama:10:15 contract_ctor_missing.kama:5:0
 contract_enum_nonconforming	contract_enum_nonconforming.kama:15:23
 contract_first_own	contract_first_own.kama:4:26
+contract_first_own_match	contract_first_own_match.kama:7:25
 contract_first_receiver	contract_first_receiver.kama:4:37
 contract_first_single_bound	contract_first_single_bound.kama:4:29
 contract_first_unpinned	contract_first_unpinned.kama:4:37

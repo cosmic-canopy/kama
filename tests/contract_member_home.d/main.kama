@@ -1,0 +1,28 @@
+// A member reached through a contract reads the types it declares where it was written, so a caller need not import
+// the error type its `Result` names: `MkError` here, std's `ParseError` for `Parseable::<int32>.parse`. Six routes,
+// each a `match` subject. An adapter's constructor, named contract first or reached through a generic's bound, read
+// its return type in the CALLER's file, and the `match` said its subject's type could not be resolved (through
+// 0.9.1180). The type's own constructor, a bound over a value type and a contract value's method are the control.
+// Exit 42.
+import { lib::Maker, lib::MakerV, lib::Getter, lib::Thing, lib::Box, std::fmt::Parseable };
+
+fn T viaBound<T: Maker<T>>(T otherwise) {
+    return match (T.make(n: 4)) { case Ok(value: v): v; case Err(error: e): otherwise; };
+}
+fn T viaBoundV<T: MakerV<T>>(T otherwise) {
+    return match (T.make(n: 4)) { case Ok(value: v): v; case Err(error: e): otherwise; };
+}
+fn int32 viaValue(Getter g) {
+    return match (g.get()) { case Ok(value: v): v; case Err(error: e): 0; };
+}
+
+fn uint8 main() {
+    int32 a = match (Maker::<int32>.make(n: 5)) { case Ok(value: v): v; case Err(error: e): 0; };           // 5
+    int32 b = viaBound::<int32>(otherwise: 0);                                                               // 4
+    int32 c = match (Parseable::<int32>.parse(text: "20")) { case Ok(value: v): v; case Err(error: e): 0; };  // 20
+    Thing t = match (Thing.make(n: 6)) { case Ok(value: v): v; case Err(error: e): Thing.zero(); };          // 6
+    Thing u = viaBoundV::<Thing>(otherwise: Thing.zero());                                                   // 4
+    Box bx = Box.make();
+    int32 d = viaValue(g: bx);                                                                               // 3
+    return cast<uint8>(a + b + c + t.n + u.n + d);
+}

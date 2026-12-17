@@ -1,0 +1,25 @@
+export { Maker, MakerV, Getter, Thing, Box, MkError };
+
+// Every member here returns a `Result` naming `MkError`, which the program never imports: each signature was written
+// in THIS file, so its types read against this file's names, whoever calls it and by whichever route.
+type enum MkError implements Error { Bad; public const fn string message() { return "bad"; } }
+
+type contract Maker<T is This> for intrinsic { ctor Result<T, MkError> make(int32 n); }
+type contract MakerV<T is This> for value { ctor Result<T, MkError> make(int32 n); }
+type contract Getter for resource { fn Result<int32, MkError> get(); }
+
+type adapter <int32> implements Maker<This> {
+    public ctor Result<int32, MkError> make(int32 n) { return Result::Ok(value: n); }
+}
+
+type value Thing implements MakerV<This> {
+    public int32 n;
+    public ctor Result<Thing, MkError> make(int32 n) { return Result::Ok(value: Thing.of(n: n)); }
+    public ctor zero() { this.n = 0; }
+    ctor of(int32 n) { this.n = n; }
+}
+
+type resource Box implements Getter {
+    public ctor make() { }
+    public fn Result<int32, MkError> get() { return Result::Ok(value: 3); }
+}

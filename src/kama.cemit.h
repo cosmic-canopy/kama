@@ -3392,6 +3392,7 @@ private:
     // cType(typeNode) resolved in the type-substitution context of generic instance `inCls` (binds its
     // type args, like computeDestructible); plain cType for a non-generic class.
     std::string cTypeInInstance(const std::string& inCls, SharedIdentifier typeNode);
+    std::string adapterMemberCType(const std::string& thisName, const MethodInfo& mi, SharedIdentifier t);
     // The scope a class's members were written in, entered for the lifetime of the object (cTypeInInstance).
     struct ScopedClassHome {
         CEmitter& e; NsCtx savedCtx; std::map<std::string, SharedIdentifier> savedSubst; std::string savedUnit;

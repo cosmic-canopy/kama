@@ -2967,47 +2967,6 @@ large read-only table across threads needs it). The least is an `InlineArray` wh
 every isolate may share in a global allocator (SPEC, *Global allocator*). The rest is an array frozen once it is built, for sizes known only at load. To
 settle: how a frozen array is spelled and built, and whether freezing is a type or a state.
 
-<a id="s2-contract-ctor-home"></a>
-
-### A constructor reached through a contract reads its return type in the caller's imports (KR-553)
-
-**Measured on `0.9.1179`, 2026-12-17.**
-
-The setup: a module `lib` exports three things.
-- A contract `Maker<T is This> for intrinsic` whose constructor returns `Result<T, MkError>`, with an adapter on
-  `int32`.
-- A contract `MakerV<T is This> for value` with the same constructor, implemented by `type value Thing`.
-- A contract `Getter` whose method returns `Result<int32, MkError>`.
-
-The program imports the contracts and `Thing`, but not `MkError`, and `match`es on each result. `kama check main.kama
-lib/lib.kama` answers:
-
-| route | answer |
-|---|---|
-| `Thing.make(n: 3)`, the type's own constructor | OK |
-| `MakerV::<Thing>.make(n: 3)`, through the contract's name | refused |
-| `Maker::<int32>.make(n: 3)`, an adapter's, through the contract's name | refused |
-| `T.make(n: 3)` in a generic, `T` = `Thing` | OK |
-| `T.make(n: 3)` in a generic, `T` = `int32` (the adapter's) | refused |
-| `g.get()` on a contract value | OK |
-
-Every refusal reads "`match` subject's type could not be resolved — bind it to a typed local first". Importing
-`MkError` makes it pass, but nothing in the message points there. A program usually meets this first through std's own
-`Parseable::<int32>.parse(text:)`, whose `ParseError` has to be imported before the parse can be matched.
-
-**The class.** This bug has been fixed twice before for other routes:
-- `0.9.318`: a foreign type's own constructor and methods render their signatures in the declaring file's scope
-  (`cTypeInInstance` / `ScopedClassHome` in `src/kama.cemit.cpp`, `tests/ctor_result_foreign_err.d`).
-- `0.9.964`: an operator expression is typed as its operator's result, read in the declaring file.
-
-The routes that still fail are the ones that find the member through the contract or through an adapter rather than
-through the type's own class. Which emitter path types their result is still to be read.
-
-**Fix.** Every route to a member renders the member's signature in the scope where it was written. Find where a
-contract-named constructor call and an adapter's constructor type their result, and make them enter the declaring
-file's scope, as `cTypeInInstance` does. Land a fixture holding all six routes RED first, with the error type never
-imported.
-
 <a id="s2-infer-from-bound-arg"></a>
 
 ### An argument typed by a parameter another argument fixed (KR-285)
