@@ -1,0 +1,63 @@
+// A type's private `comptime` is usable anywhere in the type's own code: a field's default, the sizes in its fields'
+// types and its members' signatures (an operator's, a generic type's and an enum's variant payloads included), and an
+// enum's values. Through 0.9.1201 each of these was refused "'N' is private in …", while the same read in a method body
+// was accepted: the passes that resolve a declaration's types and fold its values named no reader.
+type resource Plain {
+    comptime int32 N = 9;
+    int32 a = Plain::N;
+    int32 b = Plain::N + 1;
+    public ctor make() { }
+    public fn int32 sum() { return this.a + this.b; }
+}
+
+type value Pair {
+    comptime int32 N = 2;
+    public int32 first = Pair::N;
+    public ctor make(InlineArray<int32>#(Pair::N) xs) { this.first = this.first + xs[0] + xs[1]; }
+    public fn InlineArray<int32>#(Pair::N) both() { InlineArray<int32>#(Pair::N) r = [this.first, 0]; return r; }
+    public fn int32 add(InlineArray<int32>#(Pair::N) xs) { return xs[0] + xs[1]; }
+}
+
+type enum Shape { Dot, Two(InlineArray<int32>#(Shape::N) xs);
+    comptime int32 N = 2;
+    public fn int32 size(InlineArray<int32>#(Shape::N) xs) { return xs[0] + xs[1]; }
+}
+
+type resource Box<T> {
+    comptime int32 N = 5;
+    int32 a = Box::N;
+    T t;
+    public ctor make(T t) { this.t = t; }
+    public fn int32 get() { return this.a; }
+    public fn InlineArray<int32>#(Box::N) all() { InlineArray<int32>#(Box::N) r = [this.a, 0, 0, 0, 1]; return r; }
+}
+
+// A constant declared after the field that sizes it: type constants are order-free.
+type value Late {
+    public InlineArray<int32>#(Late::N) xs = [1, 2, 3];
+    comptime int32 N = 3;
+    public ctor make() { }
+    public InlineArray<int32>#(Late::N) operator+(This rhs) { InlineArray<int32>#(Late::N) r = [this.xs[0] + rhs.xs[0], 0, 0]; return r; }
+}
+
+// An enum's value read from its own private constant.
+type enum Level : int32 { Low = Level::BASE, High = Level::BASE + 1;
+    comptime int32 BASE = 3;
+}
+
+fn uint8 main() {
+    Plain p = Plain.make();
+    if (p.sum() != 19) { return 1; }
+    InlineArray<int32>#(2) v = [3, 4];
+    Pair q = Pair.make(xs: v);
+    if (q.first != 9 || q.both()[0] != 9 || q.add(xs: v) != 7) { return 2; }
+    Shape s = Shape::Two(xs: v);
+    int32 got = match (s) { case Two(xs: xs): xs[0] * 10 + xs[1]; case Dot: 0; };
+    if (got != 34 || Shape::Dot.size(xs: v) != 7) { return 3; }
+    Box<int32> b = Box.make(t: 1);
+    if (b.get() != 5 || b.all()[0] != 5 || b.all()[4] != 1) { return 4; }
+    Late l = Late.make();
+    if ((l + l)[0] != 2 || l.xs[2] != 3) { return 5; }
+    if (cast<int32>(Level::High) != 4) { return 6; }
+    return 42;
+}

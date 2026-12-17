@@ -1,0 +1,14 @@
+// A type's private `comptime` is read only by its own code: another type's field default, member signature or variant
+// payload may not read it, though each of those in the owner's own declaration may.
+type resource Other { comptime int32 N = 9; public ctor make() { } }
+type resource Plain {
+    int32 a = Other::N;
+    public ctor make() { }
+    public fn int32 get() { return this.a; }
+}
+type value Sig {
+    public ctor make() { }
+    public fn int32 sum(InlineArray<int32>#(Other::N) xs) { return xs[0]; }
+}
+type enum Load { Empty, Full(InlineArray<int32>#(Other::N) xs); }
+fn uint8 main() { Plain p = Plain.make(); return p.get() == 9 ? 42 : 1; }

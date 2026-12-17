@@ -5345,7 +5345,9 @@ private:
     bool        accessAllowed(ClassInfo* owner, Visibility vis, const std::string& memberIn);   // canAccess, silent
     // KR-93: may a compile-time position read this type constant here, and the one refusal every such
     // position gives (worded as canAccess's, so the run-time read of the same line dedups onto it).
-    bool        typeConstReadable(const TypeConstInfo& tc, const std::string& name);
+    bool        typeConstReadable(const TypeConstInfo& tc, const std::string& name, const IdentifierNode* at = nullptr);
+    void        stampConstReaders(const SharedClassMemberDeclarationList& members, const SharedString& reader);
+    void        stampConstReader(const SharedIdentifier& t, const SharedString& reader);
     void        reportTypeConstAccess(const TypeConstInfo& tc, const std::string& name, int line);
     // Is the current function an instance of generic free function `tmplKey`, corresponding to `ownerArgs`?
     bool        fnTemplateCorresponds(const std::string& tmplKey, const std::string& ownerArgs);

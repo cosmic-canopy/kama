@@ -414,6 +414,7 @@ public:
     SharedIdentifierList whenParams;
     SharedIdentifierList whenBounds;
     SharedExpression constArgValue;    // comptime ARGUMENT that is a literal (`4` in `Fixed<T,4>`)
+    SharedString constReader;          // the type whose declaration this `Type::NAME` is written in (KR-93); null elsewhere
     SharedIdentifier defaultArg;       // type-PARAMETER default (`H: BuildHasher = DefaultHasher`) — the default type; null if none
     SharedString argName;              // use-site type-ARGUMENT named override (`A:` in `Map<int32, A: Arena>`); null = positional
     // `Box::<int32>::tag()` — type args riding the QUALIFIER (the owning type), not this name. Distinct

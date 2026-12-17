@@ -2023,6 +2023,7 @@ trycast_no_destination	trycast_no_destination.kama:7:23
 turbofish_nongeneric	turbofish_nongeneric.kama:3:37
 two_defaults	two_defaults.kama:5:4
 type_as_value	type_as_value.kama:6:25
+type_comptime_private_field_default	type_comptime_private_field_default.kama:11:0 type_comptime_private_field_default.kama:11:67 type_comptime_private_field_default.kama:13:0 type_comptime_private_field_default.kama:5:21
 type_comptime_private_fold	type_comptime_private_fold.kama:6:25
 type_comptime_private_size	type_comptime_private_size.kama:5:0
 type_const_unknown_type	type_const_unknown_type.kama:10:36 type_const_unknown_type.kama:6:20 type_const_unknown_type.kama:7:17

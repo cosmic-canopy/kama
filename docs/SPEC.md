@@ -7668,7 +7668,8 @@ fn void demo() {
   (the associated-item operator, like an enum variant `Result::Ok` or a static factory `Deque::withAllocator`);
   `.` stays reserved for constructors and instance access. A type `comptime` obeys **member visibility**
   (`public`/`private`/`protected`, default private for a `value`) — a private one is usable only inside the
-  type's own code, the same rule and diagnostic as a private field, and that holds in a compile-time position
+  type's own code, its fields' types and defaults, its members' signatures and an enum's payloads and values
+  included, the same rule and diagnostic as a private field, <!-- test: type_comptime_private_own_code --> <!-- xfail: type_comptime_private_field_default --> and that holds in a compile-time position
   too: another constant's initializer or an array size may not read it from outside either. (Before `0.9.444` <!-- xfail: type_comptime_private_fold, type_comptime_private_size -->
   those two read the fold directly and a private constant leaked into both.) A **local** `comptime` is scoped
   to its function or block.

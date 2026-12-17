@@ -430,7 +430,7 @@ bool CEmitter::ctResolveConst(SharedIdentifier id, CTValue& out)
             // Member visibility, as at run time (KR-93: this read used to skip it), and then ON DEMAND
             // evaluation — a type constant the interpreter folds may be read before its turn, as a module
             // constant may, and one mid-evaluation is a cycle.
-            if (!typeConstReadable(tc->second, *id->value)) {
+            if (!typeConstReadable(tc->second, *id->value, id.get())) {
                 reportTypeConstAccess(tc->second, *id->value, id->line);
                 _ctFailed = true;
                 return false;
@@ -2688,7 +2688,12 @@ bool CEmitter::enumMemberValue(EnumInfo& ei, size_t idx, int64_t& out)
         };
         if (!bareSibling(m.value)) {
             CTEnv env; CTValue v;
-            if (ctEvalExpr(m.value, env, v)) {
+            // ...and read BY the enum, which may read its own private constants (KR-93). Through 0.9.1201 no owner was
+            // set here, so `Low = Level::BASE` was refused "'BASE' is private in 'Level'".
+            std::string savedOwner = _ctCurrentOwner; _ctCurrentOwner = ei.name;
+            const bool evaluated = ctEvalExpr(m.value, env, v);
+            _ctCurrentOwner = savedOwner;
+            if (evaluated) {
                 const std::string member = "`" + ei.name + "::" + m.name + "`";
                 if (v.kind != CTValue::Int) {
                     unsupported(("enum member " + member + " must be an integer — its initializer is a "

@@ -4459,6 +4459,10 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
                 const bool typeExported =
                     cd->name && cd->name->value && _exported.count(qualify(*cd->name->value));
                 ownerExported = false;
+                // KR-93: a field's default this walk folds is read BY the type, as collectClasses reads it. No reader
+                // was named here, so through 0.9.1201 a type's private constant was refused in its own field default.
+                // (A size in a signature carries its reader on the name: see stampConstReader.)
+                ScopedStr _reader(_constReaderType, cd->name && cd->name->value ? qualify(*cd->name->value) : _constReaderType);
                 bindTypeParams(cd->typeParams, cd->comptimeParams,
                                cd->name ? cd->name->line : cd->line, "a type");
                 checkContracts(cd->baseTypes, cd->typeBounds);
@@ -14686,6 +14690,13 @@ void CEmitter::collectEnums(SharedCompilationUnit unit)
         }
         std::string name = enumKey(ed);
         _enumDeclNodes[name] = ed;   // the LSP def-site table's only source for enums
+        {   // its payloads and members read as it (KR-93, see stampConstReader)
+            auto reader = std::make_shared<std::string>(name);
+            if (ed->body)
+                for (auto& m : *ed->body)
+                    if (m && m->payload) for (auto& p : *m->payload) if (p) stampConstReader(p->type, reader);
+            stampConstReaders(ed->members, reader);
+        }
         if (unit == _preludeUnit) _preludeEnums.insert(name);
 
         // Layout control is not offered on an enum, and saying so is the point: the `@generate` loops
@@ -15659,6 +15670,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
         // KR-93: whatever these members read at compile time — a `Type::NAME` in a size or another constant's
         // initializer — is read BY this type, so its own private constants are in reach and another's are not.
         ScopedStr _reader(_constReaderType, ci.name);
+        stampConstReaders(cd->members, std::make_shared<std::string>(ci.name));
         if (cd->members) {
             for (auto& m : *cd->members) {
                 ASTNode* mn = m.get();
@@ -16978,7 +16990,7 @@ bool CEmitter::constArgN(SharedIdentifier arg, int64_t& out)
         for (size_t i = 0; i + 1 < arg->qualifier->size(); ++i) tq->push_back((*arg->qualifier)[i]);
         std::string en = resolveUserName(*arg->qualifier->back(), tq);
         auto tc = _typeConsts.find(en + "::" + *arg->value);
-        if (tc != _typeConsts.end() && !typeConstReadable(tc->second, *arg->value)) {
+        if (tc != _typeConsts.end() && !typeConstReadable(tc->second, *arg->value, arg.get())) {
             reportTypeConstAccess(tc->second, *arg->value, arg->line);
             return false;
         }
@@ -39494,10 +39506,11 @@ bool CEmitter::accessAllowed(ClassInfo* owner, Visibility vis, const std::string
 // evaluation or a type's own declaration is what reads it (the interpreter's current owner, or the type whose
 // members collectClasses is walking); otherwise a function body is being compiled and the run-time rule
 // answers, a `friend` grant to a free function included.
-bool CEmitter::typeConstReadable(const TypeConstInfo& tc, const std::string& name)
+bool CEmitter::typeConstReadable(const TypeConstInfo& tc, const std::string& name, const IdentifierNode* at)
 {
     if (tc.visibility == Visibility::Public) return true;
-    const std::string& reader = !_ctCurrentOwner.empty() ? _ctCurrentOwner : _constReaderType;
+    const std::string& reader = at && at->constReader ? *at->constReader
+                              : !_ctCurrentOwner.empty() ? _ctCurrentOwner : _constReaderType;
     if (!reader.empty()) {
         // A generic instance reads as its TEMPLATE, the key a generic type's constants are filed under.
         auto gi = _genericTypeInstOf.find(reader);
@@ -39511,6 +39524,39 @@ bool CEmitter::typeConstReadable(const TypeConstInfo& tc, const std::string& nam
     }
     auto oc = _classes.find(tc.owner);
     return accessAllowed(oc != _classes.end() ? &oc->second : nullptr, tc.visibility, name);
+}
+
+// A `Type::NAME` written in a type's own declaration (a field's type, a member's parameter or result, a variant's
+// payload) is read BY that type, whichever pass resolves it later. A caller typing `p.both()` resolves the method's
+// result inside its own body, and a dozen collection and emission passes resolve a payload's type with no type in
+// hand, so naming a reader at each of them cannot keep up. Through 0.9.1201 a type's private constant was refused in
+// its own members' signatures and payloads for exactly that reason. The reader travels with the name instead: it is
+// stamped here while the declaration is collected, and typeConstReadable asks the name first.
+void CEmitter::stampConstReader(const SharedIdentifier& t, const SharedString& reader)
+{
+    if (!t) return;
+    if (t->qualifier && !t->qualifier->empty()) t->constReader = reader;
+    if (t->genericArgs) for (auto& a : *t->genericArgs) stampConstReader(a, reader);
+    else if (t->genericArg) stampConstReader(t->genericArg, reader);
+}
+
+void CEmitter::stampConstReaders(const SharedClassMemberDeclarationList& members, const SharedString& reader)
+{
+    if (!members) return;
+    auto params = [&](const SharedParameterList& ps) { if (ps) for (auto& p : *ps) if (p) stampConstReader(p->type, reader); };
+    for (auto& m : *members) {
+        if (auto* fd = dynamic_cast<ClassFieldDeclarationNode*>(m.get())) stampConstReader(fd->type, reader);
+        else if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m.get())) {
+            stampConstReader(md->returnType, reader); params(md->params);
+        } else if (auto* cd = dynamic_cast<ClassConstructorDeclarationNode*>(m.get())) {
+            if (cd->declarator) params(cd->declarator->params);
+        } else if (auto* od = dynamic_cast<ClassOperatorDeclarationNode*>(m.get())) {
+            if (auto& d = od->operatorDeclarator) {
+                stampConstReader(d->returnType, reader); stampConstReader(d->param1Type, reader);
+                stampConstReader(d->param2Type, reader);
+            }
+        }
+    }
 }
 
 void CEmitter::reportTypeConstAccess(const TypeConstInfo& tc, const std::string& name, int line)
