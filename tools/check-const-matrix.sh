@@ -32,7 +32,8 @@
 #     (which would otherwise shrink the matrix in silence);
 #   * a cell that is listed and no longer gives the listed answer: a hole that closed. Delete its line, so the
 #     list never holds a hole that is not there.
-# An accepted write filed under a row that ROADMAP.md no longer has fails as well, so no hole is listed unfiled.
+# An accepted write filed under a row that ROADMAP.md no longer has fails as well, so no hole is listed unfiled,
+# and so does a control said to be refused by a row that is gone, so no reason outlives its defect.
 #
 # HOW IT RUNS IN SECONDS. One program per cell is what the audit ran: 1,020 programs, 0.2 s each, because every
 # program pays for the analysis of what it imports (an empty program checks in 0.05 s; `kama check --each` shares
@@ -202,8 +203,15 @@ END {
         if (!(name in kindof)) { bad(at " is no cell of cells.txt. Delete the line."); continue }
         dflt = (kindof[name] == "write" ? "refused" : "accepted")
         if (want[name] == dflt) { bad(at " is listed with the answer every " kindof[name] " has. Delete the line."); continue }
-        if (want[name] == "none") { if (!ctlof[name]) bad(at " has no control to be refused."); continue }
         split(why[name], w1, " ")
+        if (want[name] == "none") {
+            # A control that a filed defect refuses names the row, `KR-<n>:`. When the row ships, either the control
+            # compiles (reported below, by its answer) or something else refuses it, and then this reason is stale.
+            r = w1[1]; sub(/:$/, "", r)
+            if (!ctlof[name]) bad(at " has no control to be refused.")
+            else if (r ~ /^KR-[0-9]+$/ && !(r in row)) bad(at " says " r " refuses its control, which is not a row of docs/ROADMAP.md. If the control is still refused, say what refuses it now.")
+            continue
+        }
         if (w1[1] == "right:") continue
         if (w1[1] !~ /^KR-[0-9]+$/) bad(at " must give the docs/ROADMAP.md row it is filed under (`KR-<n>`), or `right:` and why it is no defect.")
         else if (!(w1[1] in row)) bad(at " is filed under " w1[1] ", which is not a row of docs/ROADMAP.md. A closed row's cells answer the default: delete the line. A hole with no row is filed first.")

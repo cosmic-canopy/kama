@@ -3945,7 +3945,10 @@ are taken as fixed by point h's rule, as recommended, with no patch to today's c
   a `const ref` or `const` list of handles hands them out writable, with no caller holding the list mutably
   ([its section](#s2-readonly-source-copy), eight programs built and run). The spike's compiler refuses each by
   typing.
-- **KR-547,** not about `const`: a generic instance named only in an operator's body is not made.
+- **A generic instance named only in an operator's body was not made.** Not about `const`; filed that day and
+  fixed on another machine within hours (`0.9.1178`). The guard said so on the next build: of the two cells that
+  defect held up, one now answers (a read, accepted) and the other is refused by what refuses every `FixedArray`
+  over a handle (KR-546), and is listed there.
 - **Two of the audit's operations tested nothing.** One called a method `DynamicArray` does not have, so its
   control never compiled, at any position. The other copied an `Optional<Shared>` without `copy`, a move that is
   refused out of a field or an element with or without `const`. Both are mended, and a cell whose control is
@@ -3968,10 +3971,13 @@ maintainer takes a recommendation that is production grade, so the three that re
   that proves the refusal.
 - **Decision 2 may not be needed:** std has no type that takes a `T`, and never narrowing a generic by value removes
   the question.
-- **The claims are on `origin/dev`** (`6c3f3a8a`): KR-542 to KR-546, with KR-547's filing and the id counter. The
-  guard, the briefs and the spike are not pushed, and are not to be until the arc is whole and known to work.
+- **The claims are on `origin/dev`** (`6c3f3a8a`): KR-542 to KR-546, with the id counter. The guard, the briefs
+  and the spike are not pushed, and are not to be until the arc is whole and known to work.
   KR-551's row and claim are local until the next such push. It was first numbered KR-548, and another machine
   issued that id on `origin/dev` within the hour: a row held back leaves the counter on origin pointing at its number.
+- **How such a push is made,** on the maintainer's word each time: one commit on `origin/dev`'s own head that holds
+  the rows, their claims and the counter, with the section a new row links to (the roadmap guard resolves every
+  link) and nothing of the guard, the briefs or the spike. The local commits are then replayed on top.
 
 **How a good state is known** (the maintainer's question, 2026-12-16, after three rules had come back in two
 days). The corpus cannot say, and the matrix says only that no *known* class of hole is open: each of its three misses
@@ -3989,10 +3995,35 @@ Two instruments are still missing. Both are proposed here and neither is ruled:
   point h are mapped onto one of them and each difference is written down as chosen. Not read yet: this rests on the
   papers' abstracts.
 
+**How the session opens.** `dev` holds this arc as local commits on `origin/dev`, with no change to the compiler:
+the guard, the briefs and KR-551's filing.
+1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing is pushed.
+2. `./dev build`, and `kama --version` names the new head.
+3. `sh tools/check-const-matrix.sh`, 30 s. A fix made on another machine shows here as a line to delete or to list
+   again under what refuses it now. That happened on 2026-12-16, and the guard now also fails on a control said to
+   be refused by a row that has left ROADMAP.md.
+4. Put to the maintainer what waits on them, below. Item 1 of the order waits on none of it.
+
+**Waiting on the maintainer:**
+- **KR-551's row, claim and counter are not on `origin/dev`,** whose counter still offers that number to the next
+  machine that files a row. One roadmap-only push closes it, as the first claims went.
+- **Whether filings and claims of this arc go out as they are made,** as a standing answer, so the counter is never
+  left behind again. Recommended yes: a filing is not the work.
+- **The two instruments above and their places in the order** (item 2, and the mapping inside item 4).
+- **Whether KR-329 is held with this arc.** It is about `immutable`, not `const`: an immutable type that may hold
+  an array. It shares KR-544's question, what `immutable` closes, and it is unclaimed.
+- **Carried from earlier sessions:** KR-539's four decisions; the [audit's](#s2-const-audit) decisions 2 and 3; and
+  the rows of the table at the top of this section.
+
 **The next session, in this order.** Items 2 and the mapping in item 4 are the proposal above.
 1. **KR-546 on `dev`** (point h's decision 4, ruled): `filled` and its siblings take their value by value. It needs no
    `const` argument, so it lands ahead of everything else here, with a fixture that declares and fills a `FixedArray`
-   of handles and the matrix's three cells deleted from its list.
+   of handles and the matrix's cells deleted from its list (3 reads refused, 15 with no control).
+   - The four members are in `lib/std/collections/fixed_array.kama`: the constructors `filled`,
+     `filledWithAllocator` and `tryFilledWithAllocator`, and `fillCopies`, which they share.
+   - About 40 uses of the three constructors in 24 files, 35 of them in `tests/`, and SPEC names `filled` in
+     three places. A caller that passes a resource now writes `copy`; one that passes a scalar changes nothing.
+   - It changes `lib/`, so it carries a `VERSION` bump and the whole gate.
 2. **The generator,** run on `dev` first: whatever it finds there is a defect of today's compiler, filed like the rest.
 3. **Choose the representation** and prove it on `Shared<const T>` (decision 6, ruled) before step 1's rename lands.
    Point h's spike met its cost twice, and the check of decision 5 a third time (`q01`).

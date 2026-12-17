@@ -195,6 +195,7 @@ window-constref.sh.filled none KR-546: a `FixedArray` over a handle cannot be de
 window-constfn.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
 view.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
 view-narrowed.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
+operand.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
 # a `give` out of a field or an element is refused with or without `const`
 constref.arr.give none a `give` out of a field or an element is refused with or without `const`
 constref.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
@@ -285,6 +286,3 @@ match.arr.give none a `give` of a borrowed `match` payload is refused with or wi
 match.sh.give none a `give` of a borrowed `match` payload is refused with or without `const`
 match.ow.give none a `give` of a borrowed `match` payload is refused with or without `const`
 match.opt.copylocal none a `give` of a borrowed `match` payload is refused with or without `const`
-# KR-547: a `FixedArray` is not constructed in an operator's body
-operand.int.filled none KR-547: a `FixedArray` is not constructed in an operator's body
-operand.sh.filled none KR-547: a `FixedArray` is not constructed in an operator's body
