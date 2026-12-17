@@ -11,9 +11,71 @@ export { Crc32, crc32 };
 //   uint32 w = crc32(bytes: whole);
 //
 // A checksum, not a digest: it catches the damage a channel does by accident, and anyone can forge a match, so it
-// says nothing against an adversary (sha256 does). Pure kama, a table baked at compile time, one byte a step.
+// says nothing against an adversary (sha256 does). Pure kama.
+//
+// `step` carries the register across a run of bytes, two ways:
+//   - Hosted, wasm included: slicing-by-8. Each step takes eight bytes through eight tables, where table k gives a
+//     byte's effect k bytes further on, so the eight lookups are independent of one another and of the next step's
+//     loads. That is about 4.5 times one table a byte (2.8 GB/s against 620 MB/s on an x86-64 machine), and it took 12%
+//     off decoding 8 MB of gzip. Go and zlib do the same where they have no CRC instruction. The tables are made on
+//     an isolate's first `update`, not baked at compile time. Baked, they would be 8 KB that compress not at all,
+//     carried by every program that checksums anything: a release wasm that decodes a PNG went from 26,548 to 33,880
+//     bytes after brotli. Made, they cost an isolate about 4,000 steps once, in 8 KB of zero-filled per-isolate
+//     storage: the same wasm came to 25,787 bytes, less than the one baked table's, and a Windows executable carries
+//     the 8 KB as zeros in its TLS template. zlib's DYNAMIC_CRC_TABLE makes the same trade. A CRC instruction (ARMv8's
+//     `crc32`, or x86's carry-less multiply folding, as zlib-ng and Go use) is several times faster again, but std has
+//     no intrinsic to reach one, and wasm has neither.
+//   - Bare metal: one table baked at compile time, a byte a step. There a module `static` is RAM, which a
+//     microcontroller has least of, and the 1 KB table stays in flash.
 
-comptime fn InlineArray<uint32>#(256) crcTable() {
+@compileFor(HOSTED) static InlineArray<uint32>#(2048) tables = [0; 2048];
+@compileFor(HOSTED) static bool made = false;
+
+@compileFor(HOSTED) fn void makeTables() {
+    for (int32 i = 0; i < 256; i = i + 1) {
+        uint32 c = cast<uint32>(i);
+        for (int32 k = 0; k < 8; k = k + 1) {
+            c = ((c & 1ui32) != 0ui32) ? (0xEDB88320ui32 ^ (c >> 1ui32)) : (c >> 1ui32);
+        }
+        tables[i] = c;
+    }
+    for (int32 k = 1; k < 8; k = k + 1) {
+        for (int32 i = 0; i < 256; i = i + 1) {
+            uint32 p = tables[(k - 1) * 256 + i];
+            tables[k * 256 + i] = (p >> 8ui32) ^ tables[cast<int32>(p & 255ui32)];
+        }
+    }
+    made = true;
+}
+
+// The four bytes at `i`, the first lowest: CRC-32 is reflected, so it reads a word least significant byte first.
+@compileFor(HOSTED) fn uint32 word(ConstView<uint8> b, isize i) {
+    return cast<uint32>(b[i]) | (cast<uint32>(b[i + 1]) << 8ui32) | (cast<uint32>(b[i + 2]) << 16ui32)
+           | (cast<uint32>(b[i + 3]) << 24ui32);
+}
+
+@compileFor(HOSTED) fn uint32 step(uint32 from, ConstView<uint8> bytes) {
+    if (!made) { makeTables(); }
+    uint32 c = from;
+    isize n = bytes.length();
+    isize i = 0;
+    while (n - i >= 8) {
+        uint32 lo = c ^ word(b: bytes, i: i);
+        uint32 hi = word(b: bytes, i: i + 4);
+        c = tables[cast<usize>(1792ui32 + (lo & 255ui32))] ^ tables[cast<usize>(1536ui32 + ((lo >> 8ui32) & 255ui32))]
+          ^ tables[cast<usize>(1280ui32 + ((lo >> 16ui32) & 255ui32))] ^ tables[cast<usize>(1024ui32 + (lo >> 24ui32))]
+          ^ tables[cast<usize>(768ui32 + (hi & 255ui32))] ^ tables[cast<usize>(512ui32 + ((hi >> 8ui32) & 255ui32))]
+          ^ tables[cast<usize>(256ui32 + ((hi >> 16ui32) & 255ui32))] ^ tables[cast<usize>(hi >> 24ui32)];
+        i = i + 8;
+    }
+    while (i < n) {
+        c = tables[cast<usize>((c ^ cast<uint32>(bytes[i])) & 255ui32)] ^ (c >> 8ui32);
+        i = i + 1;
+    }
+    return c;
+}
+
+@compileFor(!HOSTED) comptime fn InlineArray<uint32>#(256) crcTable() {
     InlineArray<uint32>#(256) t = [0; 256];
     for (int32 i = 0; i < 256; i = i + 1) {
         uint32 c = cast<uint32>(i);
@@ -25,23 +87,25 @@ comptime fn InlineArray<uint32>#(256) crcTable() {
     return t;
 }
 
-comptime InlineArray<uint32>#(256) TABLE = crcTable();
+@compileFor(!HOSTED) comptime InlineArray<uint32>#(256) TABLE = crcTable();
+
+@compileFor(!HOSTED) fn uint32 step(uint32 from, ConstView<uint8> bytes) {
+    uint32 c = from;
+    isize n = bytes.length();
+    isize i = 0;
+    while (i < n) {
+        c = TABLE[cast<usize>((c ^ cast<uint32>(bytes[i])) & 255ui32)] ^ (c >> 8ui32);
+        i = i + 1;
+    }
+    return c;
+}
 
 type value Crc32 {
     uint32 state;
 
     public ctor make() { this.state = 0xFFFFFFFFui32; }
 
-    public fn void update(ConstView<uint8> bytes) {
-        uint32 c = this.state;
-        isize n = bytes.length();
-        isize i = 0;
-        while (i < n) {
-            c = TABLE[cast<usize>((c ^ cast<uint32>(bytes[i])) & 255ui32)] ^ (c >> 8ui32);
-            i = i + 1;
-        }
-        this.state = c;
-    }
+    public fn void update(ConstView<uint8> bytes) { this.state = step(from: this.state, bytes: bytes); }
 
     public const fn uint32 finish() { return this.state ^ 0xFFFFFFFFui32; }
 }

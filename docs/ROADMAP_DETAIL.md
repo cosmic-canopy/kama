@@ -330,15 +330,6 @@ a decoder over a `BufReader<R>` with a required `limit`, a `finish` that reads n
   sees it, and `DecompressionStream` is asynchronous where a kama `Reader` is not. The browser's own decoders come later,
   under the platform rule.
 
-#### A faster CRC-32 (KR-302)
-
-`Crc32` takes one table lookup per byte: about 570 MB/s on the M4 (14 ms for 8 MB, measured in step 4 above), which is over a third
-of decoding a gzip file, though under 4% of encoding one. zlib folds with carry-less multiplication where the CPU has it and uses a
-braided table where it does not; Go slices eight bytes at a time and uses hardware instructions where it can. Slicing-by-8 is the
-step that fits std: pure kama, and its eight tables baked at compile time, as the one table is. Measure it interleaved, per byte
-and through `GzipReader`, against the one-table loop, since every access in it is bounds-checked. `std::digest::crc32` is
-public, so a faster one reaches PNG, zip and anyone else's checksum as well.
-
 <a id="s1-http-package"></a>
 
 ### `@kama/http` — a first-party HTTP package for both targets (KR-173)
