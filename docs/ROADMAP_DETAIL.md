@@ -11430,16 +11430,89 @@ xs[at]; }`, called with an index only the run knows, built `--release`:
 - **The map.** A file written beside the build that turns a site id back into `file:line`, and a `kama` command or the
   panic handler that reads it.
 
-**Prior art to read before ruling** (from memory, not checked):
-- Rust keeps `file:line:col` in every panic by default. Nightly `-Zlocation-detail=none` (or a subset of
-  `file,line,column`) leaves them out, and `panic_immediate_abort` leaves the message formatting out entirely.
-- Go keeps lines in every binary, in its in-binary table (`pclntab`). `-trimpath` removes the build machine's paths
-  only.
-- C's `assert` carries `__FILE__`/`__LINE__` and is compiled out by `NDEBUG`. `__builtin_trap` carries nothing.
-- .NET and Apple keep no lines in a release binary: a stack trace is resolved later through a symbol file beside it
-  (a PDB, a dSYM). emscripten can do the same for wasm (`-gseparate-dwarf`, source maps), and kama passes neither.
+**Measured 2026-12-17, `0.9.1183`, emcc 7.0.4, Windows: what the locations cost in a real program.** `bench/wasm-opt`'s
+two programs, built `--release` for wasm and natively, three ways: as today; with each site's line kept but no file name;
+and with no location at all. The last two came from a local switch in the emitter's `trapLoc` and the four sites
+beside it, and the switch was not committed. Brotli is at quality 11. A *shift* is a comment and a blank line added
+above the program's first line.
 
-Not yet briefed.
+| program | trap sites in its C (its own + std's) | today: wasm / brotli | lines, no file names | no locations | native `.exe`: today → none |
+|---|---|---|---|---|---|
+| `sim.kama` (95 lines) | 440 (192 + 248), 9 files | 65,033 / 30,821 | 64,935 / 30,721 | 64,430 / 30,578 (−0.9%, −0.8%) | 38,400 → 37,376 |
+| `png.kama` (320 lines) | 1,504 (225 + 1,279), 17 files | 80,549 / 26,548 | 79,599 / 26,348 | 77,706 / 25,742 (−3.5%, −3.0%) | 120,832 → 116,736 |
+
+- **Stability.** The shift changes 5 bytes of `sim`'s wasm and 49 of `png`'s, and moves the brotli size by 61 and 63
+  bytes. With no locations it changes nothing: the two builds are byte-identical. So in a release build, a site's line
+  is the only thing an edit that changes no code can move. The JS is identical in every case.
+- **Where the bytes go.** The file names are a sixth to a third of the cost (wasm: 98 of 603 bytes, 950 of 2,843). The
+  rest is a varying constant per surviving site, plus trap paths the C compiler cannot merge once their arguments
+  differ. Rust's Unstable Book gives the same reason for its flag. So any scheme that keeps one number per site (a
+  line, or a site id that a map turns back into a line) keeps most of the cost and buys only the stability.
+- **Whose sites.** Most are std's (`png`: 571 in `std/compress/deflate` alone), which move only when kama does. An edit
+  to the program moves its own sites, in the edited file, below the edit.
+
+**Prior art, checked.**
+- **Rust** keeps `file:line:col` in every panic by default. Nightly
+  [`-Z location-detail`](https://doc.rust-lang.org/unstable-book/compiler-flags/location-detail.html) picks which of
+  file, line and column to keep, and `none` keeps none; the book gives code size as the reason. Wasmtime's
+  minimal-embedding guide uses `none`, and warns that it makes panics very hard to debug. `panic_immediate_abort`
+  (with `-Zbuild-std`) drops the messages as well. Neither one maps a location back.
+- **Go** keeps every line in the binary's `pclntab`, which `-ldflags="-s -w"` leaves in place, since `runtime.Caller`
+  and stack traces read it. `-trimpath` shortens the recorded paths; it removes no lines.
+- **Swift's** [`precondition`](https://developer.apple.com/documentation/swift/precondition(_:_:file:line:)) prints
+  its message with the file and line at `-Onone`. At `-O`, Xcode's Release default, it stops the program and prints
+  neither.
+- **Zig's** panic handler is handed a return address, not a `file:line`. The default handler resolves source lines
+  from debug info, and ReleaseSmall strips the debug info by default.
+- **C's** `assert` carries `__FILE__`/`__LINE__`, and `NDEBUG` compiles it out.
+- **The Linux kernel's** `BUG()` records `file:line` in its bug table under `CONFIG_DEBUG_BUGVERBOSE`, which is on by
+  default and whose prompt reads "adds 70K". Turning it off leaves them out, to save size on small systems.
+- **Native release toolchains** (MSVC's PDB, Apple's dSYM, split DWARF), **.NET** (a PDB) and **Android** (R8) ship
+  no source layout in the binary. A file kept beside the build maps a crash back to source. R8 rewrites line numbers
+  on purpose and writes `mapping.txt`, and its [`retrace`](https://r8.googlesource.com/r8/+/main/doc/retrace.md)
+  turns a stack trace back into source lines. emscripten offers the same for wasm (`-gseparate-dwarf`,
+  `-gsource-map`), and kama passes neither.
+
+So the checks that stay on in release split two ways. Rust, Go and the kernel keep the location by
+default. Rust and the kernel let a size-bound build leave it out, and Swift's `-O` always does. Where a location
+comes back in the field, it comes from a general symbol file keyed by code address, never from per-check ids.
+
+**The options.**
+1. **The lines stay** (Go). One build shape everywhere, and the cost measured above.
+2. **A program may leave the locations out of its release builds** (Rust's `-Zlocation-detail=none`, the kernel's
+   `CONFIG_DEBUG_BUGVERBOSE=n`). A trap then prints its message alone, and `info.file()`/`info.line()` answer `""`/`0`,
+   which `PanicInfo` already allows ("when none is known"). This is the smallest option, and byte-stable under any
+   edit that changes no code. A crash in the field names no place.
+3. **A release build names each site by a number and writes the map beside the build.** It keeps the trap's promise
+   at one remove, but measured above it keeps four fifths of the cost. It needs a map format, a command to read it,
+   and a `PanicInfo.site()` accessor. No tool outside kama reads such a map, unlike a PDB or DWARF.
+4. **A code address and the platform's symbol file** (Zig, the native toolchains). There is no per-site constant at
+   all. But wasm has no portable return address; only the JS stack's `wasm-function[n]:0x…` gives one. The two
+   targets would report differently, and kama would come to depend on two debug-info formats.
+
+**Recommendation: 1 by default, with 2 as a program's choice.** The lines stay in every build unless the root manifest
+says otherwise, with `"release": { "locations": false }` beside `optimize` and `closure`. That one setting leaves them
+out of every site in the program's release builds, std's included, since std's are most of them. Debug builds always
+keep them. This is the production answer for a check that stays on in release, as Rust and the kernel spell it. It
+costs the language nothing new: `PanicInfo` already says what a handler sees without a location, so neither it nor
+KR-502's recovery changes. Option 3 is not recommended, because it keeps most of the bytes it was meant to save. Option
+4 is the production answer for locating a crash in the field, but it is a separate question (kama emits no symbol
+file today), and a program that sets `locations: false` loses nothing it could have had through 4.
+
+**Decisions for the maintainer.**
+1. Lines by default, with a program's opt-out (recommended); or leave them out of every release build; or keep them
+   always (the ruling that the lines stay).
+2. The opt-out's name and place: `release.locations`, a boolean defaulting to `true`, in the root manifest only, as
+   `optimize` is. A target entry may set it too, so a web build can leave the locations out while the native build
+   keeps them.
+3. What a trap prints without a location: its message alone, `kama: index 8 is out of bounds for length 2`, with no
+   parenthesis. A `panic`'s message and `assert`'s condition text stay, since they are not locations.
+4. `@trackCaller` without locations passes nothing: the hidden parameters go, since there is nothing to carry.
+5. Guards: `tools/check-panic-locations.sh` keeps its release case for the default. A new check builds a program
+   with `locations: false` twice, once with a comment above its first line. The two binaries must be byte-identical,
+   and no `.kama` name may appear in either.
+6. Option 4, a symbol file beside a release build (split DWARF, a PDB, emscripten's `-gseparate-dwarf`), is not part
+   of this row. File it UNSCOPED if wanted.
 
 <a id="s10-ci-3840"></a>
 
