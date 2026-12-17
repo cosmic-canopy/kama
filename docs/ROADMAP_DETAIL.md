@@ -3598,6 +3598,36 @@ that decides it reads what other languages do. The refusal is the smaller part o
 
 **Size:** S to refuse; S–M to accept in a fallible derived constructor.
 
+<a id="s2-lock-group-host-order"></a>
+
+### A plain window in a lock group is evaluated inside the locks, wherever it is written (KR-569)
+
+Found 2026-12-16 by the sixth adversarial review of KR-502's F5. Measured on `0.9.1200`, where `dropsThenZero` drops a
+value whose destructor sleeps:
+
+```kama
+borrow xs[dropsThenZero(k: k, tag: 1)] as c, l1.lock().value() as a, l2.lock().value() as b { a = a + b + c; }
+```
+
+It is refused "a lock window may not wait or take another lock, and this one (`borrow l1.lock().value()`) reaches
+`dropsThenZero` -> `Slow::kama_dtor` -> `nap` -> `std::time::sleep`", and so is the same `borrow` with the plain window
+written last. The emitter's group (C8) evaluates the mints' receivers first, then the mints in source order, which take
+the locks, and then every place, so a place's index runs inside the window in both orders. SPEC states no
+order for a group's hosts: *Deadlock-free by construction* says only that its locks are taken together, in the address
+order of their cells. The index is written before the locks, and the refusal says the lock window reaches it.
+
+Decide:
+
+1. **Every host evaluated as written, then the locks** (recommended). The rule a call's arguments already follow (SPEC
+   *Functions*: arguments are evaluated in the order they are written). A place's receiver and index run before any lock
+   is taken, and what runs inside a window shrinks to the body, which is what the deadlock rule is about. Sacrifice: a
+   place's operand runs before a mint's receiver written after it, where today every receiver runs first.
+2. **SPEC the current order**, receivers, then mints, then places, with an xfail for a parking index written first.
+   Sacrifice: the evaluation order is not the source order, which kama states nowhere else.
+
+**Size:** S–M. The group's place loop moves its operand evaluation ahead of the `lgb` marker, and the F5 landing check
+that sits between the receivers and the locks moves with it.
+
 <a id="s2-probe-inner-calls"></a>
 
 ### The as-written probe solves a generic call inside a generic body (KR-286)

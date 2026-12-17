@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-569**
+**Next id: KR-570**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed
 before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
@@ -18,8 +18,7 @@ before the work starts; the other leaves it alone, and the claim goes when the r
 ## The shape
 
 - **1.0 — language complete.** The surface is feature-complete; the tag is the API-stability point, so anything source-breaking lands before it or waits for 2.0.
-- **1.x — systems & runtime.** Capabilities built ON the finished language: stdlib reach, serde back ends,
-  MCU toolchain packaging, engine/GPU library work. Mostly library + codegen, little new syntax.
+- **1.x — systems & runtime.** Capabilities built ON the finished language: stdlib reach, serde back ends, MCU toolchain packaging, engine/GPU library work. Mostly library + codegen, little new syntax.
 - **2.0 — dual-mode scripting** (flagship): the same language compiled OR scripted, via a shared IR feeding
   C, direct-wasm and a bytecode VM — [§7](ROADMAP_DETAIL.md#s7).
 - **Concurrency** — the primitives are done ([SPEC.md](SPEC.md#concurrency-)); what is left is libraries on
@@ -60,6 +59,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-566 | **A generic type that `extends` a base has no base** — `type final resource Derived<T> extends Base` accepts `this.base = Base.make(v: 7)` and never runs it: `made=0 dropped=0`, no base member, `base.m()` refused as "has no base class"; and `extends GB<int32>` is refused as "unknown base class" (`0.9.1158`, `0.9.1197`). Decide: build both, or refuse both with a message | S–M? | [§2](ROADMAP_DETAIL.md#s2-generic-derived-base) |
 | KR-567 | **A `const ref` argument built as a variant or an array literal is never dropped** — `a(o: Optional::Some(value: Holder.make(v: 1)))` and `e(xs: [Holder.make(v: 1), Holder.make(v: 2)])` drop none of their `Holder`s (`Result` and enum cases the same; `0.9.1158`, `0.9.1197`), where a plain temporary is dropped at the statement's end | S? | [§2](ROADMAP_DETAIL.md#s2-constref-composite-temps) |
 | KR-568 | **A base whose constructor is fallible can be installed, and the C does not compile** — `this.base = Base.make(v: 1)` with `make` returning `Result<Base, E>` stores the `Result` where the base goes (clang: incompatible type; `0.9.1158`, `0.9.1197`). Decide: refuse it, or accept it in a fallible derived constructor | S | [§2](ROADMAP_DETAIL.md#s2-fallible-base-install) |
+| KR-569 | **A plain window in a lock group is evaluated inside the locks, wherever it is written** — in `borrow xs[f()] as c, l1.lock().value() as a, l2.lock().value() as b { … }` the index `f()` runs after both locks are taken, so an `f` that parks is refused as waiting in the lock window though it is written before them; SPEC states no order for a group's hosts (`0.9.1200`). Decide: every host evaluated as written, then the locks, as a call's arguments are evaluated as written; or SPEC the current order | S–M | [§2](ROADMAP_DETAIL.md#s2-lock-group-host-order) |
 
 ## NOW — the next features, in build order
 
