@@ -40977,6 +40977,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
             subjOwner = "kama_msubj" + std::to_string(_tempCounter++);
             indent(depth); *_out << handleCls << " " << subjOwner << " = " << hExpr << ";\n";
             recordDestructibleLocal(subjOwner, handleCls);   // see the drop below
+            adoptFrameEntryNow(_scopes.back().locals.back(), depth);   // an owner through the arms (KR-502, see below)
             place = subjOwner;
         }
         std::string handlePtr = subjPlaceCall ? "(" + handleCls + "*)&(" + place + ")" : "&(" + place + ")";
@@ -41009,6 +41010,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         } else {
             std::string mv = moveOnlySource(h->value, m->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); }
         }
+        adoptFrameEntryNow(_scopes.back().locals.back(), depth);   // once the source's entry is cleared (see below)
     } else {
     // A1: pin the concrete instance so the inline variant ctor constructs `Optional<int32>`, not bare `Optional`.
     // A value-producing nested `match`/variant-ternary subject needs the SAME pin: emitMatch requires a
@@ -41066,6 +41068,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
         }
         indent(depth); *_out << subjCls << "* " << sp << " = &" << subjOwner << ";\n";
         recordDestructibleLocal(subjOwner, subjCls);   // see the drop below
+        adoptFrameEntryNow(_scopes.back().locals.back(), depth);   // an owner through the arms (KR-502, see below)
         // Nothing else owns a fresh value, so the match owns it as `match (give x)` owns its subject (KR-249): an arm
         // may give a payload out, and the ones it leaves drop at its end. Borrowing it made `give` refuse a payload
         // that aliased nothing, and every such match bound the call to a local first.
@@ -41090,13 +41093,12 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
     // window over its subject for the whole match: an access in a scope of the match's own, which every exit from an
     // arm unwinds, handing its arms the payloads. A plain payload is a copy and holds nothing. Through a handle, the
     // subject is the handle's whole value.
-    // The subject's check (F5) may land before an arm takes the subject's payload, so a temporary the match owns is an
-    // owner for that check, and only for it: from the `switch` the arms own what they take and the match drops the rest.
-    int subjEntry = -1;
-    if (_matchHead >= 0 && !subjOwner.empty()) subjEntry = addFrameEntry(handleCls.empty() ? subjCls : handleCls);
-    if (subjEntry >= 0) { indent(depth); *_out << "kama__fe[" << subjEntry << "] = &" << subjOwner << ";\n"; }
+    // A temporary the match owns is an owner of the frame from the line that makes it to its drop after the `switch`, so a
+    // landing drops it at the subject's check (F5) and in an arm that leaves the payload where it lies (`case _:`). An arm
+    // that takes the payload empties the slot and points the tag past the last variant before any of its code runs, so
+    // the landing then drops what the arm's bindings hold, and the subject drops nothing. Through 0.9.1200 the entry was
+    // set for the check alone, and a panic recovered in a `case _:` arm left the payload to nobody.
     closeMatchHead(depth);
-    if (subjEntry >= 0) { indent(depth); *_out << "kama__fe[" << subjEntry << "] = 0;\n"; }
     bool sharedExtent = false;
     if (!subjConsumed && matchAliasesPayload(m, ci, subjCls) && !_probingTemplate) {
         bool constPlace = false;

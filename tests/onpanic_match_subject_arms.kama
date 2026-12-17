@@ -1,0 +1,103 @@
+// KR-502: a value a `match` owns (a call's result, a `give`n local, a fresh handle) is an owner of the frame through
+// its arms, so a panic recovered in an arm that leaves the payload where it lies (`case _:`) drops it. Through 0.9.1200
+// the frame held it only while the subject was checked, and such a panic left the payload to nobody (1 below). An arm
+// that binds the payload takes it, and the landing drops it once, through the binding.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver };
+
+static int32 dropped = 0;
+type resource D {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; }
+    public const fn int32 tag() { return this.id; }
+    ~D() { dropped = dropped + 1; }
+}
+fn Optional<D> mk(int32 t) { return Optional::Some(value: D.make(id: t)); }
+fn Shared<Optional<D>> mkShared(int32 t) { return new Optional::Some(value: D.make(id: t)); }
+
+@onPanic(recover: 7)
+fn int32 wild(int32 z) {
+    match (mk(t: 1)) {
+        case None: { return 0; }
+        case _: { int32 x = 10 / z; return 1; }
+    };
+}
+@onPanic(recover: 7)
+fn int32 wildGiven(int32 z) {
+    Optional<D> o = mk(t: 2);
+    match (give o) {
+        case None: { return 0; }
+        case _: { int32 x = 10 / z; return 1; }
+    };
+}
+@onPanic(recover: 7)
+fn int32 wildHandle(int32 z) {
+    match (mkShared(t: 3)) {
+        case None: { return 0; }
+        case _: { int32 x = 10 / z; return 1; }
+    };
+}
+@onPanic(recover: 7)
+fn int32 bound(int32 z) {
+    match (mk(t: 4)) {
+        case Some(value: d): { int32 x = 10 / z; return d.tag(); }
+        case None: { return 0; }
+    };
+}
+@onPanic(recover: 7)
+fn int32 boundGiven(int32 z) {
+    Optional<D> o = mk(t: 5);
+    match (give o) {
+        case Some(value: d): { int32 x = 10 / z; return d.tag(); }
+        case None: { return 0; }
+    };
+}
+
+// The same at an isolate's boundary: the payload reports its tag when it is dropped.
+type resource T {
+    Sender<int32> tx;
+    int32 tag;
+    public ctor make(Sender<int32> tx, int32 tag) { this.tx = give tx; this.tag = tag; }
+    ~T() { _ = this.tx.trySend(item: this.tag); }
+}
+fn Optional<T> mkT(Sender<int32> tx, int32 tag) { return Optional::Some(value: T.make(tx: give tx, tag: tag)); }
+@onPanic
+fn void worker(Sender<int32> tx, int32 z) {
+    match (mkT(tx: give tx, tag: 9)) {
+        case None: { }
+        case _: { int32 x = 10 / z; }
+    };
+}
+fn bool panicked(Isolate h) { return match (give h.joinResult()) { case Ok(value: _): false; case Err(error: _): true; }; }
+
+fn uint8 main() {
+    if (wild(z: 0) != 7) { return 10; }
+    if (dropped != 1) { return 1; }
+    if (wildGiven(z: 0) != 7) { return 11; }
+    if (dropped != 2) { return 2; }
+    if (wildHandle(z: 0) != 7) { return 12; }
+    if (dropped != 3) { return 3; }
+    if (bound(z: 0) != 7) { return 13; }
+    if (dropped != 4) { return 4; }
+    if (boundGiven(z: 0) != 7) { return 14; }
+    if (dropped != 5) { return 5; }
+    if (wild(z: 1) != 1 || wildGiven(z: 1) != 1 || wildHandle(z: 1) != 1 || bound(z: 1) != 4 || boundGiven(z: 1) != 5) {
+        return 15;
+    }
+    if (dropped != 10) { return 6; }
+
+    Channel<int32> c = Channel.bounded(capacity: 4);
+    Receiver<int32> rx = c.receiver();
+    Isolate h = spawn worker(tx: c.sender(), z: 0);
+    if (!panicked(h: give h)) { return 16; }
+    int32 seen = 0;
+    bool more = true;
+    while (more) {
+        match (rx.recv()) {
+            case Some(value: v): { seen = seen * 10 + v; }
+            case None: { more = false; }
+        };
+    }
+    if (seen != 9) { return 7; }
+    return 42;
+}
