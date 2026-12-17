@@ -5775,6 +5775,8 @@ compiler cannot decide which of the two a duplicate would need (`Owned` refuses 
 reason). Promoting a **free function** is not a hand-off — it transfers nothing — so it takes **no**
 marker, and a `give`/`copy` there is refused rather than ignored. Reading a bindable after it was <!-- xfail: bindable_promote_takes_no_marker -->
 `give`n is a use-after-move like any other, **including calling it**. <!-- xfail: use_after_move_bindable_call -->
+A call through one is one call whether it holds an object or a free function: each argument is evaluated once, so <!-- test: bindable_call_args_once -->
+one may be `give`n, and a value an argument builds is built and dropped once.
 
 **FFI**: an `extern fn` may take an `fnptr` type as a param; passing it hands C the raw pointer. C requires an
 *exact* function-pointer-type match (incompatible fn-pointer types are a hard error), so when the C callback

@@ -34106,7 +34106,7 @@ static bool isSimpleIdent(const std::string& s);   // defined with emitInterface
 std::string CEmitter::emitReorderedCall(const std::string& shown, const std::string& cName, const std::string& leadArg,
                                         const std::vector<ParamSig>& params,
                                         SharedArgumentList args, int srcLine,
-                                        const std::string& trailingArg)
+                                        const std::string& trailingArg, const std::string& freeAlt)
 {
     const bool leadInFlight = _inFlightLead;   // this call's own receiver; a call among its arguments is another's
     _inFlightLead = false;
@@ -35063,6 +35063,13 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     std::string call = localAlt.empty() ? sharedMark + cName + "(" + callArgs + ")"
                                         : "(__builtin_expect(kama_tclean, 1) ? " + localAlt + "(" + callArgs + ") : " + cName
                                           + "(" + callArgs + "))";
+    // A bindable's call: the object leads the bound function's arguments, and a free function takes none. The same
+    // arguments serve both, so each is evaluated once, in the branch taken.
+    if (!freeAlt.empty()) {
+        std::string freeArgs;
+        for (size_t i = 0; i < argC.size(); ++i) freeArgs += (i ? ", " : "") + argC[i];
+        call = "(" + lead + " ? " + call + " : " + freeAlt + "(" + freeArgs + "))";
+    }
     if (!heldShown.empty()) {
         // The call is a region of the park rule (KR-3 step 4) — the call alone: its arguments were evaluated above,
         // before the access began. Judged before `elideCallAccesses` reduces the access, since a park lets another
@@ -40665,9 +40672,10 @@ std::string CEmitter::emitBindableInvoke(const std::string& shown, const std::st
     // A `@noheap` or `@noparks` signature is proven (every bind was checked), so the type-erased `fn` read carries
     // the marker the call graph reads.
     auto slot = [&](const std::string& t) { return provenSlot(sig, "((" + t + ")" + recv + ".kama_fn)"); };
-    std::string boundCall = emitReorderedCall(shown, slot(boundT), recv + ".kama_obj", sig.params, args, line);
-    std::string freeCall  = emitReorderedCall(shown, slot(freeT), "", sig.params, args, line);
-    return "(" + recv + ".kama_obj ? " + boundCall + " : " + freeCall + ")";
+    // One lowering of the arguments, for the bound call and the free one (emitReorderedCall's `freeAlt`). Through
+    // 0.9.1199 each was lowered on its own: a `give` argument was refused as used after it moved, and what an
+    // argument built in a temporary (a constructed value, an interpolation) was built twice, and dropped twice.
+    return emitReorderedCall(shown, slot(boundT), recv + ".kama_obj", sig.params, args, line, "", slot(freeT));
 }
 
 // Lower a call, reordering named arguments to the callee's declared order.

@@ -1,0 +1,48 @@
+// A call through a `BindableFunctionPtr` evaluates each argument once, bound or free, as any call does. Through 0.9.1199
+// the call was lowered once for each: a `give` argument was refused as used after it moved, and a value an argument
+// built (here a `Loud`) was made and dropped twice for one call.
+static int32 made = 0;
+static int32 dropped = 0;
+static int32 bumps = 0;
+type resource Loud {
+    int32 t;
+    public ctor make(int32 t) { this.t = t; made = made + 1; }
+    public const fn int32 tagged() { return this.t; }
+    ~Loud() { dropped = dropped + 1; }
+}
+fn int32 bump() { bumps = bumps + 1; return bumps; }
+fnptr int32 Take(const ref Loud l, string s, int32 n);
+type resource Impl {
+    int32 offset;
+    public ctor make() { this.offset = 100; }
+    public fn int32 run(const ref Loud l, string s, int32 n) { return this.offset + l.tagged() + cast<int32>(s.length()) + n; }
+}
+fn int32 plain(const ref Loud l, string s, int32 n) { return l.tagged() + cast<int32>(s.length()) + n; }
+
+type resource Holder {
+    BindableFunctionPtr<Take> cb;
+    public ctor make(BindableFunctionPtr<Take> cb) { this.cb = give cb; }
+    public fn int32 fire(string s) { return this.cb(l: Loud.make(t: 3), s: give s, n: 0); }
+}
+
+fn uint8 main() {
+    Shared<Impl> p = new Impl.make();
+    BindableFunctionPtr<Take> g = BindableFunctionPtr.bind(obj: p, method: Impl::run);
+    string s = "abc";
+    int32 n = 7;
+    if (g(l: Loud.make(t: 1), s: give s, n: bump()) != 105) { return 1; }   // bound: 100 + 1 + 3 + 1
+    if (made != 1 || dropped != 1 || bumps != 1) { return 2; }
+    if (g(l: Loud.make(t: 1), s: "${n}${n}", n: 0) != 103) { return 3; }
+    if (made != 2 || dropped != 2) { return 4; }
+
+    BindableFunctionPtr<Take> f = plain;                                     // free: no object
+    string t = "xy";
+    if (f(l: Loud.make(t: 2), s: give t, n: bump()) != 6) { return 5; }     // 2 + 2 + 2
+    if (made != 3 || dropped != 3 || bumps != 2) { return 6; }
+
+    BindableFunctionPtr<Take> hb = BindableFunctionPtr.bind(obj: p, method: Impl::run);
+    Holder h = Holder.make(cb: give hb);                                     // a field's bindable
+    if (h.fire(s: "q") != 104) { return 7; }                                 // 100 + 3 + 1
+    if (made != 4 || dropped != 4) { return 8; }
+    return 42;
+}

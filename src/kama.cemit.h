@@ -5435,9 +5435,10 @@ private:
     // looked up BY NAME in the argument list and a missing one is "missing argument in call".
     // `shown` is the callee as the SOURCE spells it (`add`, `Point.at`, `Box::tag`) — what a label diagnostic
     // names; `cName` is what the C calls, an expression for an indirect callee (KR-103).
+    // `freeAlt`: a bindable's free function, called with the same arguments and no lead when the lead is null.
     std::string emitReorderedCall(const std::string& shown, const std::string& cName, const std::string& leadArg,
                                   const std::vector<ParamSig>& params, SharedArgumentList args, int srcLine,
-                                  const std::string& trailingArg = "");
+                                  const std::string& trailingArg = "", const std::string& freeAlt = "");
     // The by-value hand-off of one argument into its parameter, shared by a call and an operator's operand.
     std::string byValueArg(const ParamSig& p, SharedExpression argExpr, int handoff, std::string val, int srcLine,
                            long argSaid);
