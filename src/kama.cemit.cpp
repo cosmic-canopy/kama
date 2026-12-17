@@ -5625,15 +5625,19 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
     };
     if (lc.empty()) lc = enumOperandClass(lhs, rc);
     if (rc.empty()) rc = enumOperandClass(rhs, lc);
+    bool lUser = userOperandType(lc, _classes);
+    bool rUser = userOperandType(rc, _classes);
     // An in-place aggregate — an `InlineArray`, an `InlineStorage` — lowers to a C struct, which has no operators:
     // `a == b` on two of them passed `kama check` and was then refused by clang ("invalid operands to binary
-    // expression"), naming a mangled struct. Refused here, in kama's words.
+    // expression"), naming a mangled struct. Refused here, in kama's words — unless the other operand is a user type,
+    // whose own operator may take the aggregate (`This operator+(InlineArray<int32>#(3) m)`, or the free form with
+    // it on the left). Through 0.9.1207 this ran first, so `v + m` was refused before the user's operator was asked.
     auto aggregate = [&](const std::string& c) {
         auto it = _classes.find(c);
         return it != _classes.end() && it->second.isIntrinsicColl
             && (it->second.collKind == CollKind::Fixed || it->second.collKind == CollKind::Storage);
     };
-    if (aggregate(lc) || aggregate(rc)) {
+    if ((aggregate(lc) || aggregate(rc)) && !lUser && !rUser) {
         const std::string which = aggregate(lc) ? lc : rc;
         // `==`/`!=` on two of one `InlineArray` compare element by element, when the element is `Equatable` (KR-215).
         const bool eqOp = token == EQEQ || token == NOTEQ;
@@ -5651,8 +5655,6 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
         unsupported(("`" + binaryOperator(token) + "` does not apply to `" + demangleForDisplay(which) + "` — " + why).c_str(), line);
         return "0";
     }
-    bool lUser = userOperandType(lc, _classes);
-    bool rUser = userOperandType(rc, _classes);
     // `string` is a primitive (kama_string), not a user-operator type, so `+`/`==`/`!=` are compiler
     // special-cases lowered to the runtime intrinsics — not overloads. Both operands must be `string`
     // (no implicit conversion; `string + number` would need a Display/to-string substrate — a later

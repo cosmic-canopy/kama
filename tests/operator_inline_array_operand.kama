@@ -1,0 +1,23 @@
+// A user type's operator may take an `InlineArray` operand: the method form with it on the right, the free form with it
+// on the left. Through 0.9.1207 both were refused "`+` does not apply to `InlineArray<int32>#(3)`", because the check
+// that an aggregate has no operators of its own ran before the user's operator was asked.
+type value Acc {
+    public int32 total = 0;
+    public ctor make(int32 t) { this.total = t; }
+    public This operator+(InlineArray<int32>#(3) m) { return Acc.make(t: this.total + m[0] + m[1] + m[2]); }
+    public This operator*(InlineArray<int32>#(3) m, This a) { return Acc.make(t: a.total * (m[0] + m[1] + m[2])); }
+}
+
+fn InlineArray<int32>#(3) three() { InlineArray<int32>#(3) r = [1, 1, 1]; return r; }
+
+fn uint8 main() {
+    Acc a = Acc.make(t: 4);
+    InlineArray<int32>#(3) m = [1, 2, 3];
+    Acc b = a + m;                     // method form: 4 + 6
+    if (b.total != 10) { return 1; }
+    Acc c = m * b;                     // free form, the aggregate on the left: 10 * 6
+    if (c.total != 60) { return 2; }
+    Acc d = a + three();               // a call's aggregate on the right
+    if (d.total != 7) { return 3; }
+    return 42;
+}
