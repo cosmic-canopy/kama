@@ -2967,6 +2967,47 @@ large read-only table across threads needs it). The least is an `InlineArray` wh
 every isolate may share in a global allocator (SPEC, *Global allocator*). The rest is an array frozen once it is built, for sizes known only at load. To
 settle: how a frozen array is spelled and built, and whether freezing is a type or a state.
 
+<a id="s2-contract-ctor-home"></a>
+
+### A constructor reached through a contract reads its return type in the caller's imports (KR-553)
+
+**Measured on `0.9.1179`, 2026-12-17.**
+
+The setup: a module `lib` exports three things.
+- A contract `Maker<T is This> for intrinsic` whose constructor returns `Result<T, MkError>`, with an adapter on
+  `int32`.
+- A contract `MakerV<T is This> for value` with the same constructor, implemented by `type value Thing`.
+- A contract `Getter` whose method returns `Result<int32, MkError>`.
+
+The program imports the contracts and `Thing`, but not `MkError`, and `match`es on each result. `kama check main.kama
+lib/lib.kama` answers:
+
+| route | answer |
+|---|---|
+| `Thing.make(n: 3)`, the type's own constructor | OK |
+| `MakerV::<Thing>.make(n: 3)`, through the contract's name | refused |
+| `Maker::<int32>.make(n: 3)`, an adapter's, through the contract's name | refused |
+| `T.make(n: 3)` in a generic, `T` = `Thing` | OK |
+| `T.make(n: 3)` in a generic, `T` = `int32` (the adapter's) | refused |
+| `g.get()` on a contract value | OK |
+
+Every refusal reads "`match` subject's type could not be resolved — bind it to a typed local first". Importing
+`MkError` makes it pass, but nothing in the message points there. A program usually meets this first through std's own
+`Parseable::<int32>.parse(text:)`, whose `ParseError` has to be imported before the parse can be matched.
+
+**The class.** This bug has been fixed twice before for other routes:
+- `0.9.318`: a foreign type's own constructor and methods render their signatures in the declaring file's scope
+  (`cTypeInInstance` / `ScopedClassHome` in `src/kama.cemit.cpp`, `tests/ctor_result_foreign_err.d`).
+- `0.9.964`: an operator expression is typed as its operator's result, read in the declaring file.
+
+The routes that still fail are the ones that find the member through the contract or through an adapter rather than
+through the type's own class. Which emitter path types their result is still to be read.
+
+**Fix.** Every route to a member renders the member's signature in the scope where it was written. Find where a
+contract-named constructor call and an adapter's constructor type their result, and make them enter the declaring
+file's scope, as `cTypeInInstance` does. Land a fixture holding all six routes RED first, with the error type never
+imported.
+
 <a id="s2-infer-from-bound-arg"></a>
 
 ### An argument typed by a parameter another argument fixed (KR-285)
@@ -4920,6 +4961,56 @@ row rules should agree with that shape rather than add a second one. And `Locked
 which is sound only while nothing but `main` can reach it: an answer here that lets an interrupt handler reach a `Locked` must
 make it an interrupt-masking critical section there (Rust's `critical-section`, `cortex_m::interrupt::Mutex`), not leave it a
 no-op, since a handler spinning on a lock `main` holds never returns on one core.
+
+<a id="s5-shared-into-inner"></a>
+
+### `Shared.intoInner()`: freeing a chain of handles in a loop (KR-552)
+
+**Measured on `0.9.1179`, Windows 11, 2026-12-17.** The program is `type resource Link { Optional<Shared<Link>> next; }`,
+a chain of n links made in a block and released at its end. Releasing the head runs `~Link`, which releases `next`,
+whose release runs the next `~Link`. That is one stack level per link, and each level is several frames: the handle's
+destructor, the `Optional`'s, and the link's.
+
+| n | debug | `--release` |
+|---|---|---|
+| 30,000 | freed | freed |
+| 100,000 | exit 127 (the stack) | freed |
+| 300,000 | exit 127 | exit 127 |
+
+On Linux's 8 MiB main stack the same program dies at 100,000 links in debug and at 1,000,000 in release. A browser's
+stack is far smaller, so a scene graph of a few thousand nodes released this way overflows there. The program does
+nothing wrong; the recursion comes from the destructors. A program cannot write the loop that avoids it, because
+nothing tells it whether a handle it is releasing is the last one.
+
+**Prior art.**
+- **Rust**, `Rc::into_inner` / `Arc::into_inner` (stable since 1.70): "Returns the inner value, if the `Rc` has
+  exactly one strong reference. Otherwise, `None` is returned and the `Rc` is dropped." For `Arc`, when every clone
+  calls it, exactly one call gets the value. `Arc::into_inner`'s documented example is this case: a hand-written `Drop`
+  for a long linked list that walks it with `into_inner` in a loop. `try_unwrap` sits beside it, and its documentation
+  warns that racing it on every clone can leave the value to no one, which is why `into_inner` was added.
+- **Swift**, `isKnownUniquelyReferenced(&x)`: a check, after which the code moves the value out of the box itself.
+- **C++**, `shared_ptr::use_count()`: approximate in a multithreaded program, and there is no move-out.
+- **Go, C#**: a collector frees a chain without recursion, so they are no model for a deterministic destructor.
+- **kama's own precedent**, `Locked.intoInner` and `ReadWriteLocked.intoInner` (SPEC, shipped with `Locked`;
+  `lib/std/concurrent/locked.kama`): the handle whose release is the last gets `Some`, any other gets `None`.
+
+**Recommendation.** One way to do it: `Shared.intoInner()`, `public give fn Optional<T>`, with the shape of
+`Locked`'s and Rust's `into_inner`. No count accessor: a count read and then acted on races on an atomic box.
+- It consumes the handle.
+- On the last strong release it moves the pointee out instead of running its destructor. It then frees the block
+  through the box's allocator, or leaves it to the last `Weak`. A `Weak` then fails to upgrade, as after any last
+  release.
+- It goes through the same release seam in `kama_ctrl.h` as the destructor, in both flavours. On a
+  `Shared<immutable T>` held by several isolates, exactly one caller gets `Some`.
+
+A link's destructor then takes its `next` out and loops while `intoInner` answers `Some`, taking each link's `next` in
+turn. That frees a chain of any length in constant stack.
+
+**To settle while building.** A box whose pointee may be a derived type, or a contract box, cannot hand out a `T` by
+value. There `intoInner` is refused by name, as `Owned.release()` is on a contract box; Rust requires `T: Sized`.
+
+**For KR-336** (the computed stack bound): a recursive type's destructor recurses through the handle's release. The
+bound will read it as unbounded unless the program frees the structure in a loop like this one.
 
 <a id="s5-win-relative-long-path"></a>
 
