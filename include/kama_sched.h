@@ -371,10 +371,14 @@ static inline void kama__sched_parkClean(void) {
 // wait before then, which it does not enter. Not sooner: a destructor's return is no point a landing may start from,
 // since its owner's frame entry is cleared after it, and a field it overwrote, or an element unsafe code drops and then
 // writes, still holds the dropped value; a call such as a wait is one.
+static inline int kama__park_ending(void) {
+    return kama__fibers.landing && kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY;
+}
 static inline void kama__park_leave(void) {
-    if (kama__fibers.landing && kama_recover_top && kama_recover_top != KAMA_RECOVER_BOUNDARY) kama__land(kama_recover_top);
+    if (kama__park_ending()) kama__land(kama_recover_top);
 }
 #else
+static inline int kama__park_ending(void) { return 0; }
 static inline void kama__park_leave(void) { }
 #endif
 // The next ready fiber's saved registers sit on its own stack, gone cold while every other ready fiber ran: fetch them
@@ -1403,6 +1407,8 @@ static inline void* kama__park_self(void) { return NULL; }
 static inline uint64_t kama__park_by(int64_t nanos) { (void)nanos; return 0; }
 static inline int kama__park_switch(uint64_t by) { (void)by; return 0; }
 static inline void kama__park_wake(void* fiber) { (void)fiber; }
+static inline int kama__park_ending(void) { return 0; }
+static inline void kama__park_leave(void) { }
 #endif
 #elif defined(KAMA_FIBERS) && (defined(KAMA_CHANNEL_H) || defined(KAMA_WAIT_H)) && !defined(KAMA__PARK_FIBERS) && !defined(__EMSCRIPTEN__)
 #error "kama_channel.h or kama_wait.h was read before KAMA_FIBERS was defined: its waits would never park (define it before any kama header)"

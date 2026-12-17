@@ -54,6 +54,8 @@ static inline int      kama__park_here(void);
 static inline void*    kama__park_self(void);
 static inline int      kama__park_switch(uint64_t by);
 static inline void     kama__park_wake(void* fiber);
+static inline int      kama__park_ending(void);
+static inline void     kama__park_leave(void);
 #endif
 
 #include "kama_runtime.h"    /* kama_panic, kama_string_lit */
@@ -299,11 +301,15 @@ static inline void kama__wait_forks(void) {
 #endif
 }
 
+static inline void kama_atomic_notify(void* cell, int32_t all);
 static inline int32_t kama__wait_queued(void* cell, const void* old, void* seen, size_t width, uint64_t by) {
     kama__wait_forks();
     void* fiber = NULL;
 #if defined(KAMA__PARK_FIBERS)
-    if (kama__park_here()) fiber = kama__park_self();
+    if (kama__park_here()) {
+        fiber = kama__park_self();
+        kama__park_leave();   /* entered after the isolate's landing began: not entered at all (KR-502 step 2 item 3) */
+    }
 #endif
     if (!fiber && kama__wait_polled(cell, old, seen, width)) return 0;
     kama__wait_bucket* b = kama__wait_bucket_of(cell);
@@ -326,8 +332,16 @@ static inline int32_t kama__wait_queued(void* cell, const void* old, void* seen,
 #if defined(KAMA__PARK_FIBERS)
             (void)kama__park_switch(by == KAMA__WAIT_NONE ? 0 : by);
             kama__wait_lock(b, 1);
+            const int handed = !w.linked;             /* a notify took it off */
             if (w.linked) kama__wait_unlink(b, &w);   /* nobody took it off: the deadline, or a stale wake */
             kama__wait_lock(b, 0);
+            /* The isolate's landing ends the wait (KR-502 step 2 item 3), and the fiber ends here, looking at nothing: a
+               notify that chose it wakes the next waiter in its place, or a `notifyOne` meant for a waiter on another
+               isolate would be lost with this one. */
+            if (kama__park_ending()) {
+                if (handed) kama_atomic_notify(cell, 0);
+                kama__park_leave();
+            }
 #endif
         } else if (kama__wait_sleep(&w, cv, by)) {
             kama__wait_lock(b, 1);

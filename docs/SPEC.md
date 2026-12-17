@@ -8908,8 +8908,13 @@ after it; nothing of the isolate goes on after its boundary, so:
   restores, so a panic on any fiber of the isolate ends the isolate: every other fiber ends where it waits, on its own <!-- test: onpanic_isolate_fibers_drops -->
   stack, its frames dropping what they own (a region one of those drops calls returns as it would), a `scope`'s fibers <!-- test: onpanic_fiber_drop_wait_heads -->
   ending before the locals of its body drop, as at its brace. A wait for something that may hold pointers into the
-  frame (a `join`, a `scope`'s close, an isolate's join) keeps waiting until that has ended too. A wait inside a
-  destructor keeps waiting while the other fibers end; its fiber then finishes the destructor and ends at the end of <!-- test: onpanic_fiber_drop_wait_ends -->
+  frame (a `join`, a `scope`'s close, an isolate's join) keeps waiting until that has ended too. A wait on a channel <!-- test: onpanic_fiber_channel_wait -->
+  or an `Atomic` takes nothing as it ends: a wake it was handed (an item sent, room made, a `notifyOne`) goes on to the
+  next waiter, on this isolate or another, and a rendezvous `send` whose value was taken as the landing came has
+  delivered it, so its fiber ends at the end of that statement. So does a rendezvous receive, the last one waiting,
+  left holding what a `trySend` placed for it: `trySend` answered that a receive took the item, so this one does, and
+  its fiber drops it as it ends, rather than leave it to a later receive. A wait inside a destructor keeps waiting
+  while the other fibers end; its fiber then finishes the destructor and ends at the end of <!-- test: onpanic_fiber_drop_wait_ends -->
   the statement the drop was in (or at a wait that statement still makes, which it does not enter), where every owner
   is set or dropped. What a compound statement runs before its body ends as a statement does, so the body never <!-- test: onpanic_fiber_drop_wait_heads -->
   starts: an `if`'s or a loop's condition, a `for`'s update, a `foreach`'s operand and each step (`hasNext()` and
@@ -8939,8 +8944,8 @@ own to itself included), a `fnptr` bind (an element of a `static` table included
 body C can call are each refused, naming the spawn; what both want goes in a plain function each calls. <!-- xfail: onpanic_boundary_exposed -->
 
 Not yet: a job (a `parallel_for`, a `spawn job`) under a boundary is refused as it is in a region (KR-563), and so, in <!-- xfail: onpanic_boundary_parallel_for -->
-a program that runs fibers, is a wait its landing cannot yet leave: a channel's, an `Atomic`'s, a socket's, a pipe's, <!-- xfail: onpanic_boundary_fiber_park -->
-a file's, a child process's or an in-memory stream's (KR-502 step 2 item 3, being built).
+a program that runs fibers, is a wait its landing cannot yet leave: a socket's, a pipe's, a file's, a child <!-- xfail: onpanic_boundary_fiber_park -->
+process's or an in-memory stream's (KR-502 step 2 item 3, being built).
 
 #### The stack ✅
 

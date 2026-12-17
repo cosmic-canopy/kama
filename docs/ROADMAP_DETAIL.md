@@ -1655,7 +1655,8 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
    - A fiber waiting in a destructor when the landing came finishes it, then ends at the end of the statement the drop
      was in. F5 below.
    - Admitted under a boundary: a sleep, a yield, a fiber's join, a `scope`'s close, an isolate's join. Every other
-     wait stays refused, with the boundary's own message, until 3b–3f build it.
+     wait stays refused, with the boundary's own message, until 3b–3f build it (3b: a channel's and an `Atomic`'s,
+     below).
    - Found by three rounds of adversarial review: six breaks, then four in their fixes (the drop order, a `C`-callable
      wait, a return in flight, a brace's joins), then four more (a fallible constructor's `Err` in flight, the body's
      own owners dropped before its locals, a spawn's box while its arguments run, and a jump out of an expression).
@@ -1723,6 +1724,21 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      all read 2026-12-16. Sacrifice: a second join on `Fiber`, which only a destructor can see fail. The fork: keep it;
      such a destructor drops the handle instead, which waits the same way and returns nothing. Uncertainty: moderate.
      **Ruled: `joinResult()`; built `0.9.1196` (`onpanic_fiber_join_result`).**
+
+   *Built 3b (`0.9.1211`)*, a channel's wait and an `Atomic`'s under a boundary (`onpanic_fiber_channel_wait`):
+   - Each wait answers the landing: woken by it, or entered after it began, the fiber leaves the wait list and looks at
+     nothing. A wake it was handed, a sender's item or room or a `notifyOne`, goes on to the next waiter, a fiber or else
+     a thread of another isolate, which otherwise slept to its deadline or forever (the fixture's forms 3 and 4 fail
+     with the hand-on removed). Each operation undoes its own part first: a receive its count of waiting receivers, a
+     rendezvous send its value in the slot, disowned as at the timed send's deadline, so the send's frame drops it.
+   - A rendezvous send whose value was taken as the landing came has delivered: it returns, the send forgets its copy,
+     and the fiber ends at the end of the statement (F5's check), not inside the send, whose frame still owns the value
+     until the forget. The check's graph counts the two send seams as waits that may return past the landing.
+   - Its adversarial round found one break, fixed before the commit: a rendezvous `trySend` answers `Ok` when a receive
+     waits, and the only one waiting was a fiber the landing then ended. It left without looking at the slot, so the
+     item stayed there, a later receive's or dropped unreceived with the channel. Such a receive now takes it, as the
+     `trySend` was told (fixture form 6); a blocking send's element stays, since its sender waits on for another
+     receive. The same check ends the fiber at the statement's end, the receive seams counted beside the sends'.
 4. The measurement, D2's gate: `examples/httpd` and `bench/server`'s fiber arm with their handlers under the boundary,
    interleaved (15 rounds, min), against today's. Parity is the bar; if it misses, step 2 is re-ruled before 3 ships.
 

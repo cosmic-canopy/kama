@@ -7562,12 +7562,13 @@ static bool isIsolateJoin(const std::string& f)
     return f == "kama_isolate_join" || f == "kama_isolate_join_first" || f == "kama__isolate_wait";
 }
 // KR-502 step 2 item 3: a wait its isolate's landing ends, which a boundary on an isolate that runs fibers may make. A
-// sleep or a yield is left at once; a join, a `scope`'s close and an isolate's join keep waiting for what they wait on to
-// end (F2). Either way the fiber then ends where it waited (F1, kama__park_leave).
+// sleep, a yield, a channel's wait and an `Atomic`'s are left at once, a wake the fiber was handed going on to the next
+// waiter; a join, a `scope`'s close and an isolate's join keep waiting for what they wait on to end (F2). Either way the
+// fiber then ends where it waited (F1, kama__park_leave).
 static bool landingEnds(const std::string& f)
 {
     return f == "kama_sched_sleep" || f == "kama__time_park" || f == "kama_sched_yield" || f == "kama_sched_join"
-        || f == "kama_sched_scopeWait" || f == "kama__isolate_park";
+        || f == "kama_sched_scopeWait" || f == "kama__isolate_park" || f == "kama__channel_park" || f == "kama__wait_queued";
 }
 
 // A `spawn`, as it is written.
@@ -8178,8 +8179,9 @@ static bool fiberEntryBody(const std::string& f)
 }
 
 // The land checks the graph sets: a span whose text may run a destructor that waits (one reaching the fiber switch, run
-// by what the span calls, through a `fnptr` signature or a slot included), or that calls what the compiler cannot see.
-// Only in a body some region reaches and recovery is on in, and that the build keeps.
+// by what the span calls, through a `fnptr` signature or a slot included) or a channel wait that may finish as it comes,
+// or that calls what the compiler cannot see. Only in a body some region reaches and recovery is on in, and that the
+// build keeps.
 std::map<std::string, std::set<int>> CEmitter::landChecksOn(const std::set<std::string>& reach, const std::set<std::string>& disarmed)
 {
     std::map<std::string, std::set<int>> on;
@@ -8209,6 +8211,12 @@ std::map<std::string, std::set<int>> CEmitter::landChecksOn(const std::set<std::
     const std::set<std::string> waits = back({ "kama_fiber_switch" });
     std::set<std::string> dtors;
     for (const std::string& d : _disarmDtors) if (waits.count(d)) dtors.insert(d);
+    // A wait that returns after the landing began with its work done is one too: a rendezvous send whose value was taken
+    // as the landing came has delivered it, so the caller forgets its copy, and the fiber ends at the end of the statement
+    // (KR-502 step 2 item 3), not inside the send, whose frame still owns the value until then; and a receive that takes
+    // what a rendezvous `trySend` left for it (kama__channel_strands) has a value no frame owns until it returns.
+    for (const char* f : { "kama_channel_send", "kama_channel_send_timeout", "kama_channel_recv", "kama_channel_recv_timeout" })
+        if (waits.count(f)) dtors.insert(f);
     const std::set<std::string> runs = back(dtors);
     for (size_t id = 0; id < _landSpans.size(); ++id) {
         const LandSpan& sp = _landSpans[id];
@@ -45846,8 +45854,8 @@ void CEmitter::checkOnPanicRegions()
         else if (boundary)
             unsupported(("`" + kv.second.display + "` is its isolate's boundary, and it reaches " + path + ", which "
                          "switches fibers. At the boundary's landing each fiber leaves its wait and ends there, and this "
-                         "wait is not yet one a landing can leave (KR-502 step 2 item 3: a sleep, a yield and the joins "
-                         "are). Wait in another isolate").c_str(), kv.second.line);
+                         "wait is not yet one a landing can leave (KR-502 step 2 item 3: a sleep, a yield, the joins, a "
+                         "channel's and an `Atomic`'s are). Wait in another isolate").c_str(), kv.second.line);
         else
             unsupported(("`" + kv.second.display + "` is `@onPanic`, but it reaches " + path + ", which switches fibers — a "
                          "recovered panic is a longjmp, and one across a fiber switch would land on another fiber's stack. "

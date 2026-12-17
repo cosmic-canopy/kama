@@ -1,0 +1,243 @@
+// KR-502 step 2 item 3: under an isolate's boundary a fiber may wait on a channel or an `Atomic`. At the landing it
+// leaves the wait where it parked, takes nothing, and ends there (F1). A wake it was handed goes on to the next waiter
+// first, so a waiter on another isolate still gets what this one left behind; and a rendezvous send whose value was
+// taken has delivered it, so its fiber ends at the end of that statement, owning the value no longer.
+//
+// Each fiber holds a `Sender` of its own, `rep`: its channel closes only once the fiber's frames have dropped, and a
+// fiber that ran its own code after the wait would send 9 on it first. An item a send was handed is a `Sender` of
+// another channel, which closes when the item is dropped: once, by whoever owns it at the end.
+import { std::concurrent::Isolate, std::concurrent::Panicked, std::concurrent::Channel, std::concurrent::Sender,
+         std::concurrent::Receiver, std::concurrent::RecvError, std::concurrent::Atomic, std::time::sleep,
+         std::time::Duration, std::time::Instant, std::time::monotonicNow };
+
+fn Duration ms(int64 n) { return Duration.fromMillis(ms: n); }
+fn void recvs(Receiver<int32> rx, Sender<int32> rep) { _ = rx.recv(); _ = rep.send(item: 9); }
+fn void recvsBy(Receiver<int32> rx, Sender<int32> rep) { _ = rx.recvTimeout(timeout: ms(n: 5000i64)); _ = rep.send(item: 9); }
+fn void recvsItem(Receiver<Sender<int32>> rx, Sender<int32> rep) { _ = rx.recv(); _ = rep.send(item: 9); }
+fn void sends(Sender<Sender<int32>> tx, Sender<int32> item, Sender<int32> rep) { _ = tx.send(item: give item); _ = rep.send(item: 9); }
+fn void sendsBy(Sender<Sender<int32>> tx, Sender<int32> item, Sender<int32> rep) {
+    _ = tx.sendTimeout(item: give item, timeout: ms(n: 5000i64));
+    _ = rep.send(item: 9);
+}
+fn void waits(ref Atomic<uint32> c, Sender<int32> rep) { _ = c.wait(whileEquals: 0); _ = rep.send(item: 9); }
+fn void waitsBy(ref Atomic<uint32> c, Sender<int32> rep) {
+    _ = c.waitUntil(whileEquals: 0, deadline: monotonicNow() + ms(n: 5000i64));
+    _ = rep.send(item: 9);
+}
+fn void crasher(int32 z) { sleep(d: ms(n: 20i64)); int32 x = 10 / z; }
+
+// 1. Every kind of channel and `Atomic` wait, each in a fiber, and the root panics.
+@onPanic
+fn void fibersWait(Sender<int32> a, Sender<int32> b, Sender<int32> c, Sender<int32> d, Sender<int32> e,
+                   Sender<int32> f, Sender<int32> g, Sender<int32> h, Sender<int32> i1, Sender<int32> i2,
+                   Sender<int32> i3, Sender<int32> fill, int32 z) {
+    Channel<int32> quiet = Channel.bounded(capacity: 1);              // nothing is ever sent on it
+    Channel<Sender<int32>> full = Channel.bounded(capacity: 1);
+    Channel<Sender<int32>> rv = Channel.bounded(capacity: 0);         // a rendezvous no receiver takes from
+    Channel<Sender<int32>> none = Channel.bounded(capacity: 0);
+    Sender<Sender<int32>> filler = full.sender();
+    _ = filler.send(item: give fill);                                 // the ring is full
+    Atomic<uint32> cell = Atomic.make(value: 0);
+    scope {
+        spawn fiber recvs(rx: quiet.receiver(), rep: give a);
+        spawn fiber recvsBy(rx: quiet.receiver(), rep: give b);
+        spawn fiber sends(tx: full.sender(), item: give i1, rep: give c);
+        spawn fiber sendsBy(tx: full.sender(), item: give i2, rep: give d);
+        spawn fiber sends(tx: rv.sender(), item: give i3, rep: give e);  // placed in the slot, then waits for a taker
+        spawn fiber recvsItem(rx: none.receiver(), rep: give f);
+        spawn fiber waits(c: ref cell, rep: give g);
+        spawn fiber waitsBy(c: ref cell, rep: give h);
+        sleep(d: ms(n: 20i64));                                       // every fiber is parked
+        int32 x = 10 / z;
+    }
+}
+
+// 2. The root waits on a channel, then on an `Atomic`, and a fiber panics.
+@onPanic
+fn void rootRecv(Sender<int32> a, int32 z) {
+    Channel<int32> quiet = Channel.bounded(capacity: 1);
+    Receiver<int32> rx = quiet.receiver();
+    scope {
+        spawn fiber crasher(z: z);
+        _ = rx.recv();
+        _ = a.send(item: 9);
+    }
+}
+@onPanic
+fn void rootWait(Sender<int32> a, int32 z) {
+    Atomic<uint32> cell = Atomic.make(value: 0);
+    scope {
+        spawn fiber crasher(z: z);
+        _ = cell.wait(whileEquals: 0);
+        _ = a.send(item: 9);
+    }
+}
+
+// 3. A send hands the wake to the fiber, which has not run since, while a thread of another isolate waits on the same
+//    channel: the fiber passes the wake on, and the thread takes the item.
+fn void takeOne(Receiver<int32> rx, Sender<int32> got) {
+    match (rx.recvTimeout(timeout: ms(n: 5000i64))) {
+        case Ok(value: v): { _ = got.send(item: v); }
+        case Err(error: e): { _ = got.send(item: -1); }
+    };
+}
+@onPanic
+fn void handsOnItem(Sender<int32> got, Sender<int32> a, int32 z) {
+    Channel<int32> ch = Channel.bounded(capacity: 1);
+    Sender<int32> tx = ch.sender();
+    scope {
+        spawn fiber recvs(rx: ch.receiver(), rep: give a);
+        sleep(d: ms(n: 20i64));                        // the fiber parks first
+        spawn takeOne(rx: ch.receiver(), got: give got);
+        sleep(d: ms(n: 50i64));                        // the thread waits too
+        _ = tx.send(item: 7);                          // a signal wakes a fiber before a thread: this one
+        int32 x = 10 / z;
+    }
+}
+
+// 4. The same for an `Atomic`: `notifyOne` wakes the fiber, queued first, and it wakes the thread.
+fn void seeChange(ref Atomic<uint32> c, Sender<int32> got) {
+    match (c.waitUntil(whileEquals: 0, deadline: monotonicNow() + ms(n: 5000i64))) {
+        case Ok(value: v): { _ = got.send(item: cast<int32>(v)); }
+        case Err(error: e): { _ = got.send(item: -1); }
+    };
+}
+@onPanic
+fn void handsOnChange(Sender<int32> got, Sender<int32> a, int32 z) {
+    Atomic<uint32> cell = Atomic.make(value: 0);
+    scope {
+        spawn fiber waits(c: ref cell, rep: give a);
+        sleep(d: ms(n: 20i64));
+        spawn seeChange(c: ref cell, got: give got);
+        sleep(d: ms(n: 50i64));
+        cell.store(value: 5);
+        cell.notifyOne();
+        int32 x = 10 / z;
+    }
+}
+
+// 5. A rendezvous send whose item a thread of another isolate took just before the landing: the send delivered, the
+//    item is the thread's, and the fiber ends at the end of the statement.
+fn void takeAndHold(Receiver<Sender<int32>> rx, Sender<int32> took) {
+    Optional<Sender<int32>> s = rx.recv();
+    _ = took.send(item: 1);
+    sleep(d: ms(n: 30i64));
+}
+@onPanic
+fn void handedOff(Sender<int32> item, Sender<int32> a, int32 z) {
+    Channel<Sender<int32>> rv = Channel.bounded(capacity: 0);
+    Channel<int32> tookCh = Channel.bounded(capacity: 1);
+    Receiver<int32> took = tookCh.receiver();
+    scope {
+        spawn fiber sends(tx: rv.sender(), item: give item, rep: give a);
+        sleep(d: ms(n: 20i64));                        // the fiber has placed its item, and waits for it to be taken
+        spawn takeAndHold(rx: rv.receiver(), took: tookCh.sender());
+        while (took.tryRecv().isErr()) { }             // no park here: the fiber must not run before the landing
+        int32 x = 10 / z;
+    }
+}
+
+// 6. A rendezvous `trySend` from another isolate hands its item to the only receive waiting, a fiber the landing ends
+//    before it runs. `Ok` said a receive took the item, so that one does, rather than leave it in the slot for a later
+//    receive or the channel's release, and its fiber's frames drop it as the fiber ends at the end of the statement.
+@onPanic
+fn void takesTry(Receiver<Sender<int32>> rx, Sender<int32> ready, Receiver<int32> go, Sender<int32> a, int32 z) {
+    scope {
+        spawn fiber recvsItem(rx: give rx, rep: give a);
+        sleep(d: ms(n: 20i64));                        // the fiber waits in its receive
+        _ = ready.send(item: 1);
+        while (go.tryRecv().isErr()) { }               // no park: the fiber must not run before the landing
+        int32 x = 10 / z;
+    }
+}
+
+fn bool closed(Receiver<int32> rx) { return rx.recv().isNone(); }
+// Closed now, without waiting for it.
+fn bool shut(Receiver<int32> rx) {
+    return match (rx.tryRecv()) { case Ok(value: _): false; case Err(error: e): match (e) { case Closed: true; case Empty: false; }; };
+}
+fn int32 first(Receiver<int32> rx) { return match (rx.recv()) { case Some(value: v): v; case None: 0; }; }
+fn bool panicked(Isolate h) {
+    Result<Unit, Panicked> r = give h.joinResult();
+    return match (give r) { case Ok(value: _): false; case Err(error: p): p.message() == "division by zero"; };
+}
+
+fn uint8 main() {
+    Instant start = monotonicNow();
+    Channel<int32> ca = Channel.bounded(capacity: 1); Channel<int32> cb = Channel.bounded(capacity: 1);
+    Channel<int32> cc = Channel.bounded(capacity: 1); Channel<int32> cd = Channel.bounded(capacity: 1);
+    Channel<int32> ce = Channel.bounded(capacity: 1); Channel<int32> cf = Channel.bounded(capacity: 1);
+    Channel<int32> cg = Channel.bounded(capacity: 1); Channel<int32> ch = Channel.bounded(capacity: 1);
+    Channel<int32> c1 = Channel.bounded(capacity: 1); Channel<int32> c2 = Channel.bounded(capacity: 1);
+    Channel<int32> c3 = Channel.bounded(capacity: 1); Channel<int32> c4 = Channel.bounded(capacity: 1);
+    Receiver<int32> ra = ca.receiver(); Receiver<int32> rb = cb.receiver(); Receiver<int32> rc = cc.receiver();
+    Receiver<int32> rd = cd.receiver(); Receiver<int32> re = ce.receiver(); Receiver<int32> rf = cf.receiver();
+    Receiver<int32> rg = cg.receiver(); Receiver<int32> rh = ch.receiver();
+    Receiver<int32> r1 = c1.receiver(); Receiver<int32> r2 = c2.receiver(); Receiver<int32> r3 = c3.receiver();
+    Receiver<int32> r4 = c4.receiver();
+    Isolate h1 = spawn fibersWait(a: ca.sender(), b: cb.sender(), c: cc.sender(), d: cd.sender(), e: ce.sender(),
+                                  f: cf.sender(), g: cg.sender(), h: ch.sender(), i1: c1.sender(), i2: c2.sender(),
+                                  i3: c3.sender(), fill: c4.sender(), z: 0);
+    if (!panicked(h: give h1)) { return 1; }
+    if (!closed(rx: ra)) { return 2; }   // recv
+    if (!closed(rx: rb)) { return 3; }   // recvTimeout
+    if (!closed(rx: rc)) { return 4; }   // send on a full ring
+    if (!closed(rx: rd)) { return 5; }   // sendTimeout on a full ring
+    if (!closed(rx: re)) { return 6; }   // a rendezvous send nobody took
+    if (!closed(rx: rf)) { return 7; }   // a rendezvous recv
+    if (!closed(rx: rg)) { return 8; }   // Atomic.wait
+    if (!closed(rx: rh)) { return 9; }   // Atomic.waitUntil
+    if (!closed(rx: r1)) { return 10; }  // each item a send was handed was dropped once, by its fiber's frames,
+    if (!closed(rx: r2)) { return 11; }
+    if (!closed(rx: r3)) { return 12; }  // the rendezvous one disowned from the slot first
+    if (!closed(rx: r4)) { return 13; }  // and the item in the ring, with the channel
+
+    Channel<int32> cr = Channel.bounded(capacity: 1); Receiver<int32> rr = cr.receiver();
+    Isolate h2 = spawn rootRecv(a: cr.sender(), z: 0);
+    if (!panicked(h: give h2)) { return 14; }
+    if (!closed(rx: rr)) { return 15; }
+    Channel<int32> cw = Channel.bounded(capacity: 1); Receiver<int32> rw = cw.receiver();
+    Isolate h3 = spawn rootWait(a: cw.sender(), z: 0);
+    if (!panicked(h: give h3)) { return 16; }
+    if (!closed(rx: rw)) { return 17; }
+
+    Channel<int32> gi = Channel.bounded(capacity: 1); Receiver<int32> rgi = gi.receiver();
+    Channel<int32> ci = Channel.bounded(capacity: 1); Receiver<int32> rci = ci.receiver();
+    Instant t4 = monotonicNow();
+    Isolate h4 = spawn handsOnItem(got: gi.sender(), a: ci.sender(), z: 0);
+    if (!panicked(h: give h4)) { return 18; }
+    // The thread took the item the fiber was woken for, at once: left asleep it would find it only at its deadline.
+    if (first(rx: rgi) != 7 || t4.elapsed().asMillis() >= 2000i64) { return 19; }
+    if (!closed(rx: rci)) { return 20; }
+
+    Channel<int32> gc = Channel.bounded(capacity: 1); Receiver<int32> rgc = gc.receiver();
+    Channel<int32> cn = Channel.bounded(capacity: 1); Receiver<int32> rcn = cn.receiver();
+    Instant t5 = monotonicNow();
+    Isolate h5 = spawn handsOnChange(got: gc.sender(), a: cn.sender(), z: 0);
+    if (!panicked(h: give h5)) { return 21; }
+    if (first(rx: rgc) != 5 || t5.elapsed().asMillis() >= 2000i64) { return 22; }   // the same for the change
+    if (!closed(rx: rcn)) { return 23; }
+
+    Channel<int32> io = Channel.bounded(capacity: 1); Receiver<int32> rio = io.receiver();
+    Channel<int32> co = Channel.bounded(capacity: 1); Receiver<int32> rco = co.receiver();
+    Isolate h6 = spawn handedOff(item: io.sender(), a: co.sender(), z: 0);
+    if (!panicked(h: give h6)) { return 24; }
+    if (!closed(rx: rco)) { return 25; }   // the fiber ended at its send's statement
+    if (!closed(rx: rio)) { return 26; }   // the item was the thread's, and dropped once, there
+
+    Channel<Sender<int32>> rt = Channel.bounded(capacity: 0); Sender<Sender<int32>> rtx = rt.sender();
+    Channel<int32> rd6 = Channel.bounded(capacity: 1); Receiver<int32> ready6 = rd6.receiver();
+    Channel<int32> go6 = Channel.bounded(capacity: 1); Sender<int32> goTx = go6.sender();
+    Channel<int32> c6 = Channel.bounded(capacity: 1); Receiver<int32> r6 = c6.receiver();
+    Channel<int32> i6 = Channel.bounded(capacity: 1); Receiver<int32> ri6 = i6.receiver();
+    Isolate h7 = spawn takesTry(rx: rt.receiver(), ready: rd6.sender(), go: go6.receiver(), a: c6.sender(), z: 0);
+    _ = ready6.recv();
+    if (rtx.trySend(item: i6.sender()).isErr()) { return 28; }
+    _ = goTx.send(item: 1);
+    if (!panicked(h: give h7)) { return 29; }
+    if (!closed(rx: r6)) { return 30; }    // the fiber ended at its receive's statement
+    if (!shut(rx: ri6)) { return 31; }     // the item was received and dropped there, not left in the slot
+
+    if (start.elapsed().asMillis() >= 3000i64) { return 27; }   // no wait ran to its 5 s
+    return 42;
+}
