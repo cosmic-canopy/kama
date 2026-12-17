@@ -4013,9 +4013,10 @@ below):
   is dropped with the panic recovered (native, and under the sanitizers with leak checks).
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the guard, the briefs and the
-`FixedArray` fix. The whole gate ran on it at the end of 2026-12-16, over `0.9.1178`: 3,834 fixtures native, 3,835
-under the sanitizers and 3,698 on wasm, none failed, and 134 of 134 guards. That is the state to compare the first run
-of the next session with.
+`FixedArray` fix. The whole gate ran on it at the end of 2026-12-16, over `0.9.1180` (`457ffc67`): 3,835 fixtures
+native, 3,836 under the sanitizers and 3,699 on wasm, none failed, and 134 of 134 guards; each leg one more than over
+`0.9.1178`, the new `fixed_array_handles`. The guards leg took 42 min, `check-compiler-asan` 40 of them. That is the
+state to compare the first run of the next session with. Not run: the macOS and Windows legs.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed.
 2. `./dev build`, and `kama --version` names the new head.
 3. `sh tools/check-const-matrix.sh`, 30 s. A fix made on another machine shows here as a line to delete or to list
