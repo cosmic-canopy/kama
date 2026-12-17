@@ -980,7 +980,6 @@ in_as_name	in_as_name.kama:5:19 in_as_name.kama:6:41
 index_const_write	index_const_write.kama:6:4
 index_give_element	index_give_element.kama:3:0 index_give_element.kama:5:29 index_give_element.kama:5:4 index_give_element.kama:6:4 index_give_element.kama:7:19 index_give_element.kama:7:4 index_give_element.kama:8:23
 index_no_operator	index_no_operator.kama:10:39
-index_rvalue_no_slot	index_rvalue_no_slot.kama:9:29
 infer_generic_variant_arg	infer_generic_variant_arg.kama:4:32
 inherit_depth_exceeded	inherit_depth_exceeded.kama:20:0
 inherit_leaf_output_contract	inherit_leaf_output_contract.kama:23:11

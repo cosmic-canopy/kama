@@ -5,7 +5,8 @@
 // pass. Form 11 pins where a fiber with no caller in safe code ends, and form 12 that a region is no landing. Forms 13
 // to 17 were found by a fifth review: a host reached through a lock, a `ref` loop's `hasNext()`, and the fields of a
 // generated constructor and of a derived reader; forms 18 and 19 by a seventh: the check that sees `this` whole. Forms
-// 20 and 21 by the frame-checked corpus: a loop with no condition, or the literal `true`, left only by `return`.
+// 20 and 21 by the frame-checked corpus: a loop with no condition, or the literal `true`, left only by `return`. Form
+// 22 is a `do … while` condition's temporary, which that condition could not build before 0.9.1199.
 //
 // Each form runs in its own isolate, beside a fiber that panics at 20 ms. A `Slow` dropped at about t = 0 naps 200 ms
 // and then reports 100 + its tag (its destructor finishes, F3); anything else a form reports is its own code running
@@ -300,6 +301,15 @@ fn void whileTrueReturn(Sender<int32> tx, Sender<int32> keep, Sender<int32> back
     int32 n = trueUntilReturn(tx: tx, k: k);
     _ = tx.trySend(item: n);
 }
+// 22. A `do … while` condition's temporary: the first pass is before the landing, the next must not start.
+fn void doWhileCondition(Sender<int32> tx, Sender<int32> keep, Sender<int32> back) {
+    Optional<Sender<int32>> k = Optional::Some(value: give keep);
+    int32 n = 0;
+    do {
+        if (n > 0) { _ = tx.trySend(item: 22); }
+        n = n + 1;
+    } while (Slow.make(tx: replace(place: k, with: Optional::None), tag: 22).tagged() > 0 && n < 3);
+}
 // 12. A plain region a destructor calls during the landing is no landing: it returns its own value (5), as the fiber
 //     that panicked reports from its own drop (105).
 fnptr int32 IntFn(int32 x);
@@ -357,7 +367,8 @@ fn void run(int32 form, Sender<int32> tx, Sender<int32> keep, Sender<int32> back
         else if (form == 18) { spawn fiber constructorWhole(tx: give tx, keep: give keep, back: give back); }
         else if (form == 19) { spawn fiber derivedWhole(tx: give tx, keep: give keep, back: give back); }
         else if (form == 20) { spawn fiber forEverUpdate(tx: give tx, keep: give keep, back: give back); }
-        else { spawn fiber whileTrueReturn(tx: give tx, keep: give keep, back: give back); }
+        else if (form == 21) { spawn fiber whileTrueReturn(tx: give tx, keep: give keep, back: give back); }
+        else { spawn fiber doWhileCondition(tx: give tx, keep: give keep, back: give back); }
         spawn fiber crasher(z: z);
     }
 }
@@ -412,6 +423,7 @@ fn uint8 main() {
     if (f == 0) { f = check(form: 19, want: 130i64); }
     if (f == 0) { f = check(form: 20, want: 120i64); }
     if (f == 0) { f = check(form: 21, want: 121i64); }
+    if (f == 0) { f = check(form: 22, want: 122i64); }
     if (f != 0) { return f; }
     Channel<int32> r = Channel.bounded(capacity: 8);
     Receiver<int32> rr = r.receiver();

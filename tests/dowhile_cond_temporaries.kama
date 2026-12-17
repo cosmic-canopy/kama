@@ -1,0 +1,75 @@
+// A `do … while` condition drops what it builds, once per pass, as every other condition does, and a `continue` reaches
+// it. Through 0.9.1198 none of its temporaries was dropped: a resource built there, or an owned string, leaked once per
+// pass; and a string interpolation, a value-producing `match` and an index into a list a call returned were refused.
+import { std::collections::DynamicArray };
+static int32 made = 0;
+static int32 dropped = 0;
+type resource Loud {
+    int32 tag;
+    public ctor make(int32 tag) { this.tag = tag; made = made + 1; }
+    public const fn int32 tagged() { return this.tag; }
+    ~Loud() { dropped = dropped + 1; }
+}
+fn string pad(int32 n) { return "  x${n}  "; }
+fn DynamicArray<int32> four() { DynamicArray<int32> l = DynamicArray.empty(); l.add(item: 4); return l; }
+// True when `m` were made and `d` dropped since the last call.
+fn bool counted(int32 m, int32 d) {
+    const bool r = made == m && dropped == d;
+    made = 0;
+    dropped = 0;
+    return r;
+}
+
+fn uint8 main() {
+    // 1. A resource the condition builds and reads, once a pass.
+    int32 n = 0;
+    do { n = n + 1; } while (Loud.make(tag: n).tagged() < 3);
+    if (n != 3 || !counted(m: 3, d: 3)) { return 1; }
+    // 2. A `continue` goes to the condition, which still builds and drops.
+    n = 0;
+    int32 bodies = 0;
+    do {
+        n = n + 1;
+        if (n == 1) { continue; }
+        bodies = bodies + 1;
+    } while (Loud.make(tag: n).tagged() < 3);
+    if (n != 3 || bodies != 2 || !counted(m: 3, d: 3)) { return 2; }
+    // 3. The right side of `&&` builds only when it runs.
+    n = 0;
+    do { n = n + 1; } while (n < 3 && Loud.make(tag: n).tagged() > 0);
+    if (n != 3 || !counted(m: 2, d: 2)) { return 3; }
+    // 4. A `break` leaves before the condition, which builds nothing.
+    n = 0;
+    do {
+        n = n + 1;
+        if (n == 1) { break; }
+    } while (Loud.make(tag: n).tagged() > 0);
+    if (n != 1 || !counted(m: 0, d: 0)) { return 4; }
+    // 5. Owned strings: a call's, and a method's on it (the sanitizer leg's leak check holds these).
+    n = 0;
+    do { n = n + 1; } while (pad(n: n).trim() != "x3");
+    if (n != 3) { return 5; }
+    // 6. An interpolation, as in any other condition.
+    n = 0;
+    do { n = n + 1; } while ("${n}" != "3");
+    if (n != 3) { return 6; }
+    // 7. A loop in the body that builds in its own condition, and a `do` nested in a `do`.
+    int32 outer = 0;
+    int32 total = 0;
+    do {
+        outer = outer + 1;
+        int32 inner = 0;
+        do { inner = inner + 1; total = total + 1; } while (Loud.make(tag: inner).tagged() < 2);
+    } while (Loud.make(tag: outer).tagged() < 2);
+    if (total != 4 || !counted(m: 6, d: 6)) { return 7; }
+    // 8. A value-producing `match`.
+    Optional<int32> o = Optional::Some(value: 3);
+    n = 0;
+    do { n = n + 1; } while (match (o) { case Some(value: v): n < v; case None: false; });
+    if (n != 3) { return 8; }
+    // 9. An element of a list a call returned, the list dropped once the element is read.
+    n = 0;
+    do { n = n + 1; } while (four()[0] > n);
+    if (n != 4) { return 9; }
+    return 42;
+}

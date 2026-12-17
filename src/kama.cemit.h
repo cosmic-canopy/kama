@@ -3001,9 +3001,10 @@ private:
     void flushHoisted(int depth);
     void guardHoisted(const std::vector<std::string>& stmts, size_t l0, size_t l1, const std::string& runIf);
     size_t scopeLocalCount() const;
-    // Emit an if/while/for condition with value-producing constructs allowed (they hoist a temp);
-    // any hoisted temps are left in `_hoisted` for the caller to flush (empty => the fast path).
-    std::string emitCondition(SharedExpression cond, const char* what);
+    // Emit an if/while/do/for condition with value-producing constructs allowed (they hoist a temp);
+    // any hoisted temps are left in `_hoisted` for the caller to flush (empty => the fast path). A refusal points at
+    // `line` when given, else at the condition's own.
+    std::string emitCondition(SharedExpression cond, const char* what, int line = 0);
     int                _curLine = 0;                   // last source line seen (conditional-drop diagnostics)
     bool               _inUnsafe = false;             // the ENCLOSING FUNCTION is an `unsafe fn`
     // The body being emitted is a generic INSTANCE whose type arguments include a raw pointer

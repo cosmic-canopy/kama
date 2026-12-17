@@ -6084,8 +6084,8 @@ std::string CEmitter::emitInterpolation(InterpolatedStringNode* is)
 {
     if (!is) return "\"\"";
     if (!_hoistOK) {
-        unsupported("string interpolation must appear where a statement can be hoisted (an initializer, "
-                    "argument, or return) — not a raw `if`/`while` condition; bind a `let` first", is);
+        unsupported("string interpolation builds its string in statements ahead of this one, and this position has "
+                    "none — bind the string to a local first", is);
         return "\"\"";
     }
     if (!_synthCtx) _synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<interp>"));
@@ -10674,10 +10674,10 @@ void CEmitter::requireBoolCondition(SharedExpression e, const char* what, int li
                  "truthiness; say what is meant" + ask).c_str(), line);
 }
 
-std::string CEmitter::emitCondition(SharedExpression cond, const char* what)
+std::string CEmitter::emitCondition(SharedExpression cond, const char* what, int line)
 {
     if (!cond) return "";
-    requireBoolCondition(cond, what, cond->line);
+    requireBoolCondition(cond, what, line > 0 ? line : cond->line);
     bool ph = _hoistOK; _hoistOK = true;
     std::string pmt = _matchTargetCType;
     if (dynamic_cast<MatchNode*>(cond.get())) _matchTargetCType = "bool";
@@ -12417,20 +12417,49 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
     }
 
     if (auto* d = dynamic_cast<DoWhileNode*>(n)) {
-        line(n->line); indent(depth);
-        // `do`/`while` condition sits at the bottom and its `continue` must skip TO it, which a naive
-        // while(1) rewrite breaks — so a hoisting construct here stays a clean error (bind to a local).
-        *_out << "do ";
+        line(n->line);
+        // The body is a pass's first step and the condition its last, so the body is lowered first, into a buffer, and
+        // the condition reads what it left. A condition that builds what it must hold (a value to drop, an interpolation,
+        // a `match`) is then a statement of the pass, as a `while`'s is: it runs where the next pass starts, which a
+        // `continue` reaches through the update, and the first pass skips it. Through 0.9.1198 a `do … while` condition
+        // could not hoist: a value built there was never dropped, and the others were refused.
         _nextLoopExitsNormally = !alwaysTrue(d->booleanExpression);   // for settleLoopExit
         _nextLoopNode = d;
+        std::ostream* const out = _out;
+        std::ostringstream body, mark;
+        _out = &body;
         emitBody(d->doWhileStatement, depth, /*loopBoundary=*/true);
-        requireBoolCondition(d->booleanExpression, "a `do … while` condition", d->line);
+        _out = &mark;
         const std::map<std::string, MoveState> preCond = _moveState;
+        const size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
         // F5: the condition is a span, checked before the next pass; the literal `true` none, as a `while`'s.
         const int head = alwaysTrue(d->booleanExpression) ? -1 : openLandSpan();
-        const std::string cond = emitExpression(d->booleanExpression);
-        if (head >= 0) indent(depth); else *_out << " ";
-        *_out << "while (" << landHeadCheck(head, cond) << landHeadEnd(head) << ");\n";
+        const std::string cond = emitCondition(d->booleanExpression, "a `do … while` condition", d->line);
+        _out = out;
+        if (_hoisted.empty()) {                                   // fast path — unchanged
+            indent(depth); *_out << "do " << body.str() << mark.str();
+            if (head >= 0) indent(depth); else *_out << " ";
+            *_out << "while (" << landHeadCheck(head, cond) << landHeadEnd(head) << ");\n";
+        } else {                                                  // the condition at the top of every pass but the first
+            const bool drop = !_scopes.empty() && _scopes.back().locals.size() > preLoc;
+            const std::string first = "kama_dofirst" + std::to_string(_tempCounter++);
+            indent(depth); *_out << "for (bool " << first << " = 1; ; " << first << " = 0) {\n";
+            indent(depth + 1); *_out << "if (!" << first << ") {\n" << mark.str();
+            line(d->booleanExpression->line);
+            flushHoisted(depth + 2);                              // condition temps — re-run each pass
+            if (drop) {                                           // owned condition temp: eval, drop, then break
+                const std::string lc = "kama_loopcond" + std::to_string(_tempCounter++);
+                indent(depth + 2); *_out << "bool " << lc << " = (" << cond << ");\n";
+                dropCondTemps(preLoc, depth + 2);
+                closeLandSpan(head, depth + 2, true);
+                indent(depth + 2); *_out << "if (!" << lc << ") break;\n";
+            } else {
+                indent(depth + 2); *_out << "if (!(" << landHeadCheck(head, cond) << landHeadEnd(head) << ")) break;\n";
+            }
+            indent(depth + 1); *_out << "}\n";
+            indent(depth + 1); *_out << body.str() << "\n";
+            indent(depth); *_out << "}\n";
+        }
         refuseCondFills(preCond, d->line, "this `do … while` condition");
         // The condition is the last thing a pass does and the next pass starts right after it: nothing can give a value
         // it moved a new one first, so a move there is a move per pass.
@@ -55230,7 +55259,7 @@ bool CEmitter::optionalSome(const std::string& optC, std::string& payloadC, std:
 }
 
 // `cast`'s trap on a member's `None`: one `static inline` per `Optional` C type, so the member's result is read once
-// wherever the cast stands. A hoisted temp has no slot in a `do … while` condition or a static's initializer.
+// wherever the cast stands. A hoisted temp has no slot in a static's initializer.
 std::string CEmitter::castUnwrap(const std::string& optC, const std::string& call, const std::string& conv, int line)
 {
     std::string payload, field;

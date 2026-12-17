@@ -7942,9 +7942,9 @@ literal type to fall back on. A type with a single number form keeps `v * 0.5` a
 position including a raw `if`/`while` condition: a nested rvalue is wrapped in a C99 compound-literal array so
 the method form's by-pointer `this` is legal without a statement slot (and it re-evaluates correctly each loop
 pass). Compound assignment lowers to the operator — `pos += vel` ≡ `pos = pos + vel`. An **inline
-constructor** is a valid operand — `v + Vec3.of(x: 1, y: 0, z: 0)` needs no separate local. It works in an
-`if`/`while`/`for` condition too (the condition is wrapped / uses a loop-and-a-half so the temp materializes
-and re-evaluates each pass); a `do`/`while` condition is the one place it must still be bound to a local.
+constructor** is a valid operand — `v + Vec3.of(x: 1, y: 0, z: 0)` needs no separate local. It works in every
+condition too, a `do … while`'s included: the condition is wrapped, or is a statement of each pass, so the temp <!-- test: dowhile_cond_temporaries -->
+materializes, re-evaluates and is dropped each pass, and a `continue` reaches it.
 
 **Comparison is a contract, not an operator.** The six comparison operators are the one place where the
 operator is not declared on the type: `==`/`!=` lower to **`Equatable.equals`**, and `<`/`>`/`<=`/`>=`
@@ -10418,9 +10418,6 @@ Everything below **hard-errors** (never miscompiles) and has a clean workaround.
   contract handle, bind it to a local first — an rvalue has no stable lvalue to write back to. (An inline
   *stack* ctor into a **by-value** contract param does work — `f(a: Square.make(n: 3))` — since the callee only
   borrows the caller-owned temp.)
-- **An inline construct in a `do/while` condition** — the temp is needed at the bottom condition, which
-  `continue` must reach; a portable (statement-expression-free) ISO-C lowering can't express it. Bind to a
-  local.
 
 **Open (deferred inference)** — a rare residual; bind the subject to a typed local:
 - **A value-producing `match`/ternary as a `match` SUBJECT** — a bare variant constructor subject
