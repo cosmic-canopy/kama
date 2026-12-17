@@ -18860,11 +18860,14 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     {
     // The members as registered, with what applyTemplateAdapters just gave the instance: `ci` is the copy made before
     // it, and an adapter's members were walked by neither scan below (KR-547). A scan may register more types, which
-    // leaves a reference into `_classes` where it was.
+    // leaves a reference into `_classes` where it was, but may assign over this entry, so nothing below iterates it
+    // while scanning: the return types are listed first, as forEachBody lists the bodies.
     const ClassInfo& reg = _classes[mangled];
     // Transitive close: register any collection / generic type the substituted members use.
     for (auto& f : ci.fields) scanTypeForCollections(f.type);
-    for (auto& kv : reg.methods) scanTypeForCollections(kv.second.returnType);   // a synthesized one's too, which has no body
+    std::vector<SharedIdentifier> returns;
+    for (auto& kv : reg.methods) returns.push_back(kv.second.returnType);
+    for (auto& rt : returns) scanTypeForCollections(rt);   // a synthesized one's too, which has no body
     forEachBody(reg, [&](SharedParameterList params, SharedIdentifier, SharedStatement) {
         if (params) for (auto& p : *params) if (p) scanTypeForCollections(p->type);
     });
@@ -18976,8 +18979,9 @@ void CEmitter::scanInstanceBodies(const ClassInfo& ci, const std::string& mangle
             if (p && p->type && p->identifier && p->identifier->value) _scanLocalTys[*p->identifier->value] = p->type;
         scanStmtForCollections(body);
     };
+    ClassDeclarationNode* node = ci.node;   // read before the walk, which may assign over `ci` (see forEachBody)
     forEachBody(ci, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) { scanBody(params, body); });
-    if (ci.node && ci.node->members) for (auto& m : *ci.node->members)   // `comptime` members, per instance
+    if (node && node->members) for (auto& m : *node->members)   // `comptime` members, per instance
         if (dynamic_cast<ClassConstDeclarationNode*>(m.get()) || dynamic_cast<ComptimeAssertNode*>(m.get()))
             scanBody(SharedParameterList(), m);
     _scanLocalTys = savedLocals;
@@ -18997,15 +19001,21 @@ void CEmitter::visitBody(ASTNode* m, const BodyFn& f)
 
 // A type's registered members, its own and what a `type adapter` gave it. An operator is registered as a method with
 // no method node, so each walk that read only `node` passed over it.
+//
+// The bodies are listed before any is visited. A visit registers the types it names, and registering one can assign
+// over the very ClassInfo being walked: `Weak<Shape>`, made a library instance first, is overwritten by
+// `Shared<Shape>`'s weak partner (registerSmartPtr, KR-15). An iterator into its maps then points at nodes the
+// assignment recycled. On libc++ the compiler crashed on seven fixtures; on libstdc++ the assignment reuses the nodes,
+// so the walk went on over the wrong members, and ASan saw nothing. `_GLIBCXX_DEBUG` names it as "increment a
+// singular iterator". The AST nodes outlive every ClassInfo, so the list stays good.
 void CEmitter::forEachBody(const ClassInfo& ci, const BodyFn& f)
 {
-    for (auto& kv : ci.methods) {
-        ASTNode* n = kv.second.node;
-        if (!n) n = kv.second.opDecl;
-        visitBody(n, f);
-    }
-    for (auto& kv : ci.ctors) visitBody(kv.second.node, f);
-    visitBody(ci.dtorNode, f);
+    std::vector<ASTNode*> bodies;
+    for (auto& kv : ci.methods)
+        bodies.push_back(kv.second.node ? static_cast<ASTNode*>(kv.second.node) : kv.second.opDecl);
+    for (auto& kv : ci.ctors) bodies.push_back(kv.second.node);
+    bodies.push_back(ci.dtorNode);
+    for (ASTNode* n : bodies) visitBody(n, f);
 }
 
 // An adapter's members belong to no type's declaration, so neither walk over a declaration reaches them, and an
@@ -22425,8 +22435,10 @@ void CEmitter::registerInstGenerics()
             _typeSubst.clear();
             for (size_t i = 0; i < pit->second.size() && i < gi.typeArgs.size(); ++i)
                 if (gi.typeArgs[i]) _typeSubst[pit->second[i]] = gi.typeArgs[i];
-            for (auto& f : sit->second.fields)   // field default initializers — see collectGenericInsts
-                if (f.initializer) { std::map<std::string, SharedIdentifier> lt; scanExprForGenerics(f.initializer, lt); }
+            std::vector<SharedExpression> inits;   // field default initializers — see collectGenericInsts. Listed
+            for (auto& f : sit->second.fields)     // first: a scan may assign over this entry (see forEachBody)
+                if (f.initializer) inits.push_back(f.initializer);
+            for (auto& e : inits) { std::map<std::string, SharedIdentifier> lt; scanExprForGenerics(e, lt); }
             forEachBody(sit->second, [&](SharedParameterList params, SharedIdentifier, SharedStatement body) {
                 if (!body) return;                                    // intrinsic / synthesized — no body
                 std::map<std::string, SharedIdentifier> lt; seed(params, lt);
