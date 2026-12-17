@@ -23603,7 +23603,11 @@ bool CEmitter::isCRvalue(SharedExpression e)
 //
 // This also retires the string read path's own hoist, which copied any receiver that was not a name and
 // dropped the copy, so `a[0][1]` on a `DynamicArray<string>` freed the element the array still owned.
-std::string CEmitter::indexReceiverPlace(SharedExpression recv, const std::string& cls, int line)
+//
+// A field's receiver is the same question (`field` names the field read): `Holder.make().n` read the field out of
+// `(Holder__make()).k_n` and never dropped the `Holder`, through 0.9.1207. Nothing can be moved out of the temporary
+// (a `give` of a field is refused), so dropping it after the read is sound.
+std::string CEmitter::indexReceiverPlace(SharedExpression recv, const std::string& cls, int line, const std::string& field)
 {
     if (!isCRvalue(recv)) return emitPlace(recv);
     ASTNode* n = recv.get();
@@ -23623,9 +23627,10 @@ std::string CEmitter::indexReceiverPlace(SharedExpression recv, const std::strin
     rejectUnhoistableCtor(recv);
     if (owned) {
         if (!_hoistOK) {
-            unsupported(("indexing `" + unparseExpr(recv) + "` needs its value held until the element is read, and "
-                         + aOrAn(demangleForDisplay(cls)) + " must then be dropped — there is no statement slot "
-                         "for that here; bind it to a local first").c_str(), line);
+            unsupported(((field.empty() ? "indexing `" + unparseExpr(recv) + "` needs its value held until the element"
+                                        : "reading `" + unparseExpr(recv) + "." + field + "` needs its value held until the field")
+                         + " is read, and " + aOrAn(demangleForDisplay(cls)) + " must then be dropped — there is no "
+                         "statement slot for that here; bind it to a local first").c_str(), line);
             return "(*(" + cls + "[]){ " + emitExpression(recv) + " })";
         }
         std::string t = "kama_recv" + std::to_string(_tempCounter++);
@@ -54248,8 +54253,10 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
             return "0";
         }
     }
-    return asKamaArray(fieldOwner, "(" + emitPlace(ma->expression) + ")." + basePath
-                                   + (fieldOwner ? kMember(*fieldOwner, field) : kName(field)));
+    // A field of a fresh value is read out of a temporary that holds it (see indexReceiverPlace).
+    const std::string recv = isCRvalue(ma->expression) && !cls.empty() && !isSmartPtrClass(cls)
+                           ? indexReceiverPlace(ma->expression, cls, ma->line, field) : emitPlace(ma->expression);
+    return asKamaArray(fieldOwner, "(" + recv + ")." + basePath + (fieldOwner ? kMember(*fieldOwner, field) : kName(field)));
 }
 
 // `v.zz` where `v`'s type is KNOWN and has no such field. Says what the name is when it is something

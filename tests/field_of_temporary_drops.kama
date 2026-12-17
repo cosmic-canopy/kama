@@ -1,0 +1,21 @@
+// A field read from a fresh value holds the value in a temporary the statement's scope drops. Through 0.9.1207
+// `Holder.make().n` read `(Holder__make()).k_n` and the `Holder` (and the `Loud` it owns) was never dropped.
+static int32 dropped = 0;
+type resource Loud { int32 t; public ctor make(int32 t) { this.t = t; } ~Loud() { dropped = dropped + 1; } public fn int32 get() { return this.t; } }
+type resource Holder {
+    Loud other;
+    int32 n;
+    public ctor make(int32 n) { this.other = Loud.make(t: n); this.n = n; }
+    public fn int32 viaField() { int32 k = Holder.make(n: 7).n; return k; }                    // one Holder
+    public fn int32 viaNested() { return Holder.make(n: 3).other.get() + Holder.make(n: 4).n; } // two more
+}
+type value Pt { public int32 x; public int32 y; public ctor make(int32 x, int32 y) { this.x = x; this.y = y; } }
+fn Pt origin() { return Pt.make(x: 2, y: 5); }
+
+fn uint8 main() {
+    Holder h = Holder.make(n: 1);
+    if (h.viaField() != 7 || dropped != 1) { return 1; }
+    if (h.viaNested() != 7 || dropped != 3) { return 2; }
+    if (origin().x + origin().y != 7) { return 3; }   // a value owns nothing: read in place
+    return 42;
+}
