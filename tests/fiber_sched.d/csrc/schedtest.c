@@ -644,7 +644,7 @@ int fiber_sched_selftest(void) {
         const ptrdiff_t kid = winChild(ends[0]);
         if (ends[0] >= 0) _close(ends[0]);
         CHECK(370, kid != 0);
-        kama_isolate_t ender = kama_isolate_spawn(winEnder, NULL);
+        kama_isolate_t ender = kama_isolate_spawn(winEnder, NULL, 0);
         kama_sched_detach(kama_sched_spawn(winWaiter, (void*)kid, 0));
         kama_sched_detach(kama_sched_spawn(winTicker, 0, 0));
         kama_sched_run();
@@ -894,7 +894,7 @@ int fiber_sched_selftest(void) {
         if (kid == 0) { char c; close(ends[1]); while (read(ends[0], &c, 1) > 0) { } _exit(7); }   // to its pipe's end
         if (ends[0] >= 0) close(ends[0]);
         CHECK(370, kid > 0);
-        kama_isolate_t ender = kama_isolate_spawn(procEnder, NULL);
+        kama_isolate_t ender = kama_isolate_spawn(procEnder, NULL, 0);
         kama_sched_detach(kama_sched_spawn(procWaiter, (void*)(intptr_t)kid, 0));
         kama_sched_detach(kama_sched_spawn(pipeTicker, 0, 0));
         kama_sched_run();
@@ -922,7 +922,7 @@ int fiber_sched_selftest(void) {
     chanEnd(chA, 0, 1); chanEnd(chB, 1, 1);
 
     chR = chanOf(1);
-    kama_isolate_t rs = kama_isolate_spawn(chanRemoteSender, NULL);   // another thread, through kama's own seam
+    kama_isolate_t rs = kama_isolate_spawn(chanRemoteSender, NULL, 0);   // another thread, through kama's own seam
     kama_sched_detach(kama_sched_spawn(chanRemoteWaiter, 0, 0));
     kama_sched_detach(kama_sched_spawn(chanTicker, 0, 0));
     kama_sched_run();
@@ -953,14 +953,14 @@ int fiber_sched_selftest(void) {
     chanEnd(chC, 0, 1);
 
     chS = chanOf(1);
-    kama_isolate_t se = kama_isolate_spawn(chanSlowEater, NULL);
+    kama_isolate_t se = kama_isolate_spawn(chanSlowEater, NULL, 0);
     kama_sched_detach(kama_sched_spawn(chanStuffer, 0, 0));
     kama_sched_run();
     kama_isolate_join(se);
     CHECK(28, stuffed >= 3 && undelivered);
     chanEnd(chS, 1, 0);
 
-    kama_isolate_t ih = kama_isolate_spawn(isoChild, NULL);
+    kama_isolate_t ih = kama_isolate_spawn(isoChild, NULL, 0);
     kama_sched_detach(kama_sched_spawn(isoJoiner, ih, 0));
     kama_sched_detach(kama_sched_spawn(isoTicker, 0, 0));
     kama_sched_run();

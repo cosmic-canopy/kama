@@ -532,10 +532,9 @@ typedef struct kama_panic_end {
     uint64_t seq;
     int32_t  line;
     uint32_t msgLen;                  /* text[0..msgLen) is the message; the file follows it, NUL-terminated */
-    int32_t  boundary;                /* the entry is the isolate's boundary, so each fiber it runs lands with it */
     char     text[KAMA_PANIC_END_TEXT];
 } kama_panic_end;
-extern KAMA_ISOLATE_LOCAL kama_panic_end* kama_isolate_end;   /* this isolate's record; defined in the entry TU */
+extern KAMA_ISOLATE_LOCAL kama_panic_end* kama_isolate_end;   /* this isolate's record, a boundary's alone; in the entry TU */
 extern uint64_t kama_panic_seq;                               /* the last `seq` handed out; defined in the entry TU */
 // KR-502 step 2 item 3: on an isolate that runs fibers, its scheduler's landing (kama_sched.h), set when the scheduler is
 // made. A panic its boundary recovers, on any fiber, calls it before a single drop runs: every other fiber of the isolate

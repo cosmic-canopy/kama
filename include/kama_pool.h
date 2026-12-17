@@ -170,7 +170,7 @@ static inline void* kama__job_thread_main(void* p) {
 // A `spawn job(stack: …)`: started at its line, joined at its scope's brace.
 static inline void kama_job_thread_start(kama_job_thread* t, const kama_job_stack* s, int32_t i) {
     t->s = s; t->i = i;
-    t->h = kama_isolate_spawn_sized(kama__job_thread_main, t, s->stated);
+    t->h = kama_isolate_spawn_sized(kama__job_thread_main, t, s->stated, 0);
 }
 static inline void kama_job_thread_join(kama_job_thread* t) { kama_isolate_join(t->h); }
 // A `parallel_for (…, stack: …)`: chunk `i` of `n` on thread `i`, every one joined before it returns.

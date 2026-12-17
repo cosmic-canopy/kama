@@ -985,7 +985,7 @@ static inline kama_fiber* kama_sched_spawn(void (*entry)(void*), void* arg, size
     // Started where recovery is on, on a boundary's isolate: the fiber has a landing of its own, and the isolate's landing
     // ends it, before it starts if the landing has begun (its spawner's own code ran on after a destructor's wait, F3).
     // Started in a destructor, where recovery is off, it is that destructor's, and runs to its end (KR-502 step 2 item 3).
-    f->armed = kama_isolate_end && kama_isolate_end->boundary && kama_recover_top;
+    f->armed = kama_isolate_end && kama_recover_top;   /* only a boundary's isolate keeps a record */
     f->cancelled = f->armed && kama__fibers.landing;
 #endif
     __atomic_add_fetch(&s->refs, 1, __ATOMIC_RELAXED);

@@ -60,10 +60,39 @@ typedef struct kama__isolate {
     int32_t   waited;    /* the thread has been joined; the record below is final */
     int32_t   taken;     /* `joinResult()` has handed the panic out, so the handle's drop raises nothing (KR-502 D5) */
 #if defined(KAMA_ONPANIC)
-    kama_panic_end end;  /* how it ended, when its entry is its boundary and a panic ended it (kama_runtime.h) */
+    kama_panic_end* end; /* how it ended, when its entry is its boundary (the record below), else NULL (kama_runtime.h) */
 #endif
 } kama__isolate;
 typedef kama__isolate* kama_isolate_t;
+#if defined(KAMA_ONPANIC)
+// A boundary's handle and the record of the panic that ended it, in one block. Only a boundary keeps the record: at about
+// 1.6 KiB it would be every isolate's, and through 0.9.1197 it was, so a pool whose blocks are 1 KiB started no isolate.
+typedef struct { kama__isolate c; kama_panic_end end; } kama__isolate_bound;
+#endif
+// A handle's block, taken and given back with the same size and alignment, which a pool's `deallocate` is told.
+static inline kama__isolate* kama__isolate_new(int bound) {
+#if defined(KAMA_ONPANIC)
+    if (bound) {
+        kama__isolate_bound* b = (kama__isolate_bound*)kama_alloc(sizeof *b, _Alignof(kama__isolate_bound));
+        if (!b) return NULL;
+        b->end.seq = 0;   /* the record is fresh memory */
+        b->c.end = &b->end;
+        return &b->c;
+    }
+#endif
+    (void)bound;
+    kama__isolate* c = (kama__isolate*)kama_alloc(sizeof *c, _Alignof(kama__isolate));
+#if defined(KAMA_ONPANIC)
+    if (c) c->end = NULL;
+#endif
+    return c;
+}
+static inline void kama__isolate_free(kama__isolate* c) {
+#if defined(KAMA_ONPANIC)
+    if (c->end) { kama_free(c, sizeof(kama__isolate_bound), _Alignof(kama__isolate_bound)); return; }
+#endif
+    kama_free(c, sizeof *c, _Alignof(kama__isolate));
+}
 
 // The fiber half (KR-3 step 6, fibers.md decision 8): in a program that runs fibers, a join on an isolate with a
 // scheduler parks the joining fiber — the root included, whose park runs the others — until the isolate has ended,
@@ -100,7 +129,7 @@ static inline void kama__isolate_ended(kama__isolate* c);   // `c`'s thread is d
 static void* kama__isolate_run(void* p) {
     kama__isolate* c = (kama__isolate*)p;
 #if defined(KAMA_ONPANIC)
-    kama_isolate_end = &c->end;
+    kama_isolate_end = c->end;
 #endif
 #if !defined(__EMSCRIPTEN__)
     kama__stack_isolate(c->stack);
@@ -136,23 +165,20 @@ static inline size_t kama__isolate_size(size_t stack) {
 // as above. Panics on failure — spawn is not a recoverable condition in the M2 surface (no channel to report back over
 // yet).
 #if defined(_WIN32)
-static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* arg, int sized, size_t stack) {
+static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* arg, int sized, size_t stack, int bound) {
     static const char big[] = "isolate spawn failed: the stack size was refused";
     (void)sized;   /* always sized off wasm */
     const size_t given = kama__isolate_size(stack);
     if (!given || given > UINT_MAX) kama_panic(kama_string_lit(big, sizeof big - 1));   /* the start takes 32 bits */
-    kama__isolate* c = (kama__isolate*)kama_alloc(sizeof *c, _Alignof(kama__isolate));
+    kama__isolate* c = kama__isolate_new(bound);
     if (!c) kama_panic(kama_string_lit("isolate spawn failed", 20));
     c->entry = entry; c->arg = arg; c->stack = given; c->done = 0; c->joiner = NULL; c->waited = 0; c->taken = 0;
-#if defined(KAMA_ONPANIC)
-    c->end.seq = 0; c->end.boundary = 0;   /* the trampoline marks a boundary; the record is fresh memory */
-#endif
     c->th = kama__thread_start(kama__isolate_run_win, c, given);
-    if (!c->th) { kama_free(c, sizeof *c, _Alignof(kama__isolate)); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
+    if (!c->th) { kama__isolate_free(c); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
     return c;
 }
 #else
-static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* arg, int sized, size_t stack) {
+static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* arg, int sized, size_t stack, int bound) {
     static const char big[] = "isolate spawn failed: the stack size was refused";
     size_t given = stack;
     pthread_attr_t attr;
@@ -164,31 +190,29 @@ static inline kama_isolate_t kama__isolate_start(void* (*entry)(void*), void* ar
             kama_panic(kama_string_lit(big, sizeof big - 1));
         }
     }
-    kama__isolate* c = (kama__isolate*)kama_alloc(sizeof *c, _Alignof(kama__isolate));
+    kama__isolate* c = kama__isolate_new(bound);
     if (!c) { pthread_attr_destroy(&attr); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
     c->entry = entry; c->arg = arg; c->stack = given; c->done = 0; c->joiner = NULL; c->waited = 0; c->taken = 0;
-#if defined(KAMA_ONPANIC)
-    c->end.seq = 0; c->end.boundary = 0;   /* the trampoline marks a boundary; the record is fresh memory */
-#endif
     const int rc = pthread_create(&c->th, &attr, kama__isolate_run, c);
     pthread_attr_destroy(&attr);
-    if (rc != 0) { kama_free(c, sizeof *c, _Alignof(kama__isolate)); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
+    if (rc != 0) { kama__isolate_free(c); kama_panic(kama_string_lit("isolate spawn failed", 20)); }
     return c;
 }
 #endif
 
 // The stated size (above). Its own entry rather than a reserved value of `stack`, so no size a program can write —
-// a `stack:` expression that comes to 0 at run time included — means "the default".
-static inline kama_isolate_t kama_isolate_spawn(void* (*entry)(void*), void* arg) {
+// a `stack:` expression that comes to 0 at run time included — means "the default". `bound`: the entry is the isolate's
+// boundary, whose handle keeps the record of the panic that ended it.
+static inline kama_isolate_t kama_isolate_spawn(void* (*entry)(void*), void* arg, int bound) {
 #if defined(__EMSCRIPTEN__)
-    return kama__isolate_start(entry, arg, 0, 0);
+    return kama__isolate_start(entry, arg, 0, 0, bound);
 #else
-    return kama__isolate_start(entry, arg, 1, KAMA_ISOLATE_STACK);
+    return kama__isolate_start(entry, arg, 1, KAMA_ISOLATE_STACK, bound);
 #endif
 }
 // `spawn(stack: n)` — what the spawn site asked for.
-static inline kama_isolate_t kama_isolate_spawn_sized(void* (*entry)(void*), void* arg, size_t stack) {
-    return kama__isolate_start(entry, arg, 1, stack);
+static inline kama_isolate_t kama_isolate_spawn_sized(void* (*entry)(void*), void* arg, size_t stack, int bound) {
+    return kama__isolate_start(entry, arg, 1, stack, bound);
 }
 
 // Wait until the isolate finishes. Its result is dropped inside the trampoline, so there is nothing to hand back; the
@@ -226,15 +250,17 @@ static inline void kama__isolate_wait(kama__isolate* c, const char* file, int32_
 // A `scope`'s join of a child whose entry is not its boundary, and a job thread's: wait, and free the handle.
 static inline void kama_isolate_join(kama_isolate_t h) {
     kama__isolate_wait(h, 0, 0);
-    kama_free(h, sizeof *h, _Alignof(kama__isolate));
+    kama__isolate_free(h);
 }
 
 // The handle of the RAII `Isolate` type (`Isolate h = spawn worker(...);`), which kama holds as an opaque `UnsafePtr`.
 // A handle is already a pointer to what the join frees, so it is its own box. The `Isolate` owns the join, so dropping
 // it (scope exit) joins — a forgotten join can't orphan the thread.
-static inline void* kama_isolate_spawn_boxed(void* (*entry)(void*), void* arg) { return kama_isolate_spawn(entry, arg); }
-static inline void* kama_isolate_spawn_boxed_sized(void* (*entry)(void*), void* arg, size_t stack) {
-    return kama_isolate_spawn_sized(entry, arg, stack);
+static inline void* kama_isolate_spawn_boxed(void* (*entry)(void*), void* arg, int bound) {
+    return kama_isolate_spawn(entry, arg, bound);
+}
+static inline void* kama_isolate_spawn_boxed_sized(void* (*entry)(void*), void* arg, size_t stack, int bound) {
+    return kama_isolate_spawn_sized(entry, arg, stack, bound);
 }
 
 // KR-502 D5. A panic that ended an isolate is raised again in whoever joins it: `join()` at its own place, the handle's
@@ -246,9 +272,9 @@ static inline void kama_isolate_join_raise(void* h, const char* file, int32_t li
     kama__isolate* c = (kama__isolate*)h;
     kama__isolate_wait(c, file, line);
 #if defined(KAMA_ONPANIC)
-    if (c->end.seq && !c->taken) {
+    if (c->end && c->end->seq && !c->taken) {
         c->taken = 1;
-        kama_panic_end e = c->end;
+        kama_panic_end e = *c->end;
         kama__raise_again(&e, ", raised again by the join at ", file, line);
     }
 #else
@@ -261,13 +287,13 @@ static inline bool kama_isolate_join_take(void* h) {
     kama__isolate* c = (kama__isolate*)h;
     kama__isolate_wait(c, 0, 0);
 #if defined(KAMA_ONPANIC)
-    if (c->end.seq && !c->taken) { c->taken = 1; return true; }
+    if (c->end && c->end->seq && !c->taken) { c->taken = 1; return true; }
 #endif
     return false;
 }
 // A joined isolate's panic record, which kama_runtime.h's `kama_panic_end_*` read (KR-502 D5).
 #if defined(KAMA_ONPANIC)
-static inline void* kama_isolate_end_of(void* h) { return &((kama__isolate*)h)->end; }
+static inline void* kama_isolate_end_of(void* h) { return ((kama__isolate*)h)->end; }
 #else
 static inline void* kama_isolate_end_of(void* h) { (void)h; return NULL; }
 #endif
@@ -279,13 +305,13 @@ static inline void kama_isolate_drop(void* h) {
     kama__isolate* c = (kama__isolate*)h;
     kama__isolate_wait(c, 0, 0);
 #if defined(KAMA_ONPANIC)
-    if (c->end.seq && !c->taken && !(kama_isolate_end && kama_isolate_end->seq)) {
-        kama_panic_end e = c->end;
-        kama_free(c, sizeof *c, _Alignof(kama__isolate));
+    if (c->end && c->end->seq && !c->taken && !(kama_isolate_end && kama_isolate_end->seq)) {
+        kama_panic_end e = *c->end;
+        kama__isolate_free(c);
         kama__raise_again(&e, ", raised again when its `Isolate` was dropped", 0, 0);
     }
 #endif
-    kama_free(c, sizeof *c, _Alignof(kama__isolate));
+    kama__isolate_free(c);
 }
 #if defined(KAMA_ONPANIC)
 // A `scope`'s join of a child whose entry is its boundary: wait, keep in `first` the panic recorded first among the
@@ -293,8 +319,8 @@ static inline void kama_isolate_drop(void* h) {
 // each written to stderr where they happened.
 static inline void kama_isolate_join_first(kama_isolate_t h, kama_panic_end* first) {
     kama__isolate_wait(h, 0, 0);
-    if (h->end.seq && (!first->seq || h->end.seq < first->seq)) *first = h->end;
-    kama_free(h, sizeof *h, _Alignof(kama__isolate));
+    if (h->end && h->end->seq && (!first->seq || h->end->seq < first->seq)) *first = *h->end;
+    kama__isolate_free(h);
 }
 static inline void kama_isolate_raise_first(const kama_panic_end* first, const char* file, int32_t line) {
     if (first->seq) kama__raise_again(first, ", raised again by the `scope` at ", file, line);

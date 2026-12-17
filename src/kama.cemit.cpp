@@ -10516,7 +10516,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     const std::string STK = "__pfstk" + sfx;
     if (!stkExpr.empty()) { indent(d); *_out << "size_t " << STK << " = " << stkExpr << ";\n"; }
     const std::string spawnFn = stkExpr.empty() ? "kama_isolate_spawn(&" : "kama_isolate_spawn_sized(&";
-    const std::string spawnTail = stkExpr.empty() ? ");\n" : ", " + STK + ");\n";
+    const std::string spawnTail = stkExpr.empty() ? ", 0);\n" : ", " + STK + ", 0);\n";   // a worker is no boundary
     // ⚠️ K IS `length()` EXACTLY — one long-lived isolate per element, and capping it at the core
     // count would be a BUG, not a safeguard. A cap does not skip the extras; it gives one isolate
     // several elements to run SEQUENTIALLY (the chunk arithmetic below). A pool worker blocks — it
@@ -26683,9 +26683,8 @@ std::string CEmitter::isolateTrampoline(const FuncSig& sig, const SpawnArgs& arg
     const std::string sym = symbolOf(sig), name = (boxed ? "__kama_isoh_" : "__kama_iso_") + sym;
     const std::string head = "static inline void* " + name + "(void* __p)";
     const bool bound = sig.node && hasAttr(sig.node->attributes, "onPanic");   // the entry is its isolate's boundary
-    // The record says so too: each fiber the isolate runs lands with the boundary, on its own stack (kama_fiber.h).
-    const std::string arm = bound ? "    kama_recover_top = KAMA_RECOVER_BOUNDARY;   /* the entry's region is this isolate's boundary */\n"
-                                    "    if (kama_isolate_end) kama_isolate_end->boundary = 1;\n" : "";
+    // Its spawn gave it the panic record, which marks it a boundary too: each fiber it runs lands with it (kama_sched.h).
+    const std::string arm = bound ? "    kama_recover_top = KAMA_RECOVER_BOUNDARY;   /* the entry's region is this isolate's boundary */\n" : "";
     std::string body;
     if (args.kind == SpawnArgs::None)
         body = "    (void)__p;\n" + arm + "    " + sym + "();\n";
@@ -26768,7 +26767,7 @@ void CEmitter::emitIsolate(IsolateNode* iso, int depth)
         innermostTaskScope()->firstPanic = fp;
     }
     indent(depth); *_out << hnd << " = kama_isolate_spawn" << (stk.empty() ? "" : "_sized") << "(&" << tramp << ", "
-                         << arg << (stk.empty() ? "" : ", " + stk) << ");" << (unhold.empty() ? "" : " " + unhold) << "\n";
+                         << arg << (stk.empty() ? "" : ", " + stk) << ", " << (bound ? 1 : 0) << ");" << (unhold.empty() ? "" : " " + unhold) << "\n";
     const int fx = holdTaskChild(hnd, "", depth);
     // Register into the innermost scope AFTER emission (re-fetch: isolatePrep may have grown _scopes and
     // invalidated an earlier pointer). The scope joins this handle at its closing brace.
@@ -26806,8 +26805,9 @@ std::string CEmitter::emitIsolateExpr(IsolateNode* iso)
     }
     const std::string stk = isolateStackArg(iso->stack, iso->line, "the isolate's stack in bytes, rounded up to a multiple of 64 KiB");
     noteThreadSpawn();
+    const bool bound = sig->node && hasAttr(sig->node->attributes, "onPanic");   // its handle keeps the panic record
     const std::string spawned = "kama_isolate_spawn_boxed" + std::string(stk.empty() ? "" : "_sized") + "(&" + tramp + ", "
-                              + arg + (stk.empty() ? "" : ", " + stk) + ")";
+                              + arg + (stk.empty() ? "" : ", " + stk) + ", " + (bound ? "1" : "0") + ")";
     if (unhold.empty()) return "({ " + box + iso_t + "__fromRaw(" + spawned + "); })";
     const std::string h = "kama_kama_isoh" + std::to_string(_tempCounter++);
     return "({ " + box + "void* " + h + " = " + spawned + "; " + unhold + " " + iso_t + "__fromRaw(" + h + "); })";

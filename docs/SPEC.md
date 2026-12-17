@@ -8878,6 +8878,9 @@ give h.join();                                 // raises the worker's panic agai
   stderr where they happened. Rust's `thread::scope` likewise panics once every thread has joined.
 - **Only the entry's own region is the boundary.** A region the isolate enters and recovers itself (a callback's) <!-- test: onpanic_isolate_result -->
   returns its value and the isolate goes on, under a boundary or not.
+- **Only a boundary keeps a record of its panic.** The record, about 1.6 KiB (the message's 1 KiB line and the file), <!-- test: global_allocator_isolate_cell -->
+  is taken with the handle, in one block, from the program's allocator at the spawn (a `@globalAllocator`'s, when it
+  declares one). An isolate whose entry is not `@onPanic` takes only its handle, as in a program with no boundary.
 
 The boundary is the isolate's because the isolate is what discards everything a panic may have damaged: Rust's
 `JoinHandle::join` answers `Err` when "the associated thread panics", and Erlang's supervisor restarts a process
