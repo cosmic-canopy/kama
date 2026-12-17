@@ -1,0 +1,7 @@
+// A `ref` loop writes through each element, and a call's `InlineArray` is a temporary the loop drops when it ends:
+// the writes would land nowhere anyone reads. Bind it to a local first.
+fn InlineArray<int32>#(4) four() { InlineArray<int32>#(4) r = [1, 2, 3, 4]; return r; }
+fn uint8 main() {
+    foreach (ref int32 v in four()) { v = v + 1; }
+    return 42;
+}

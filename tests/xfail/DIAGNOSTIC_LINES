@@ -808,6 +808,7 @@ foreach_ref_const_ref_param	foreach_ref_const_ref_param.kama:8:4
 foreach_ref_const_view	foreach_ref_const_view.kama:9:8
 foreach_ref_give	foreach_ref_give.kama:8:30
 foreach_ref_nested_same	foreach_ref_nested_same.kama:8:33
+foreach_ref_rvalue_collection	foreach_ref_rvalue_collection.kama:5:4
 foreach_ref_string	foreach_ref_string.kama:7:4
 foreach_ref_temporary	foreach_ref_temporary.kama:8:4
 foreach_view_rvalue	foreach_view_rvalue.kama:11:4

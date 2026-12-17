@@ -1,0 +1,40 @@
+// A `foreach` over a built-in collection that is a VALUE — a call's `InlineArray` or `string` — holds it for the loop
+// and drops it once after, at the end, a `break` or a `return`; and one over an element of an `InlineArray` iterates the
+// element where it lives. Through 0.9.1206 each lowered to `&(<rvalue>)`: `kama check` passed, clang refused.
+static int32 made = 0;
+static int32 dropped = 0;
+type resource Loud {
+    int32 t;
+    public ctor make(int32 t) { this.t = t; made = made + 1; }
+    public const fn int32 tag() { return this.t; }
+    ~Loud() { dropped = dropped + 1; }
+}
+fn InlineArray<int32>#(4) four() { InlineArray<int32>#(4) r = [1, 2, 3, 4]; return r; }
+fn InlineArray<int32>#(3) three(int32 k) { InlineArray<int32>#(3) r = [k, k + 1, k + 2]; return r; }
+fn string word(int32 k) { return "ab${k}"; }
+fn InlineArray<Loud>#(2) louds() { InlineArray<Loud>#(2) r = [Loud.make(t: 5), Loud.make(t: 6)]; return give r; }
+fn int32 firstLoud() {
+    foreach (const ref Loud l in louds()) { return l.tag(); }   // a `return` drops the temporary on its way out
+    return 0;
+}
+fn uint8 main() {
+    int32 s = 0;
+    foreach (int32 v in four()) { s = s + v; }                         // 10
+    foreach (const ref int32 v in four()) { s = s + v; }               // 20
+    if (s != 20) { return 1; }
+    int32 b = 0;
+    foreach (uint8 c in word(k: 7)) { b = b + cast<int32>(c); }        // 'a' + 'b' + '7'
+    if (b != 97 + 98 + 55) { return 2; }
+    InlineArray<InlineArray<int32>#(3)>#(2) a = [three(k: 1), three(k: 10)];
+    int32 e = 0;
+    for (int32 i = 0; i < 2; i = i + 1) { foreach (int32 v in a[i]) { e = e + v; } }   // 6 + 33
+    foreach (ref int32 v in a[1]) { v = v * 2; }                        // in place: a[1] is [20, 22, 24]
+    if (e != 39 || a[1][2] != 24) { return 3; }
+    int32 t = 0;
+    foreach (const ref Loud l in louds()) { t = t + l.tag(); }         // every pass, then one drop of each
+    if (t != 11 || made != 2 || dropped != 2) { return 4; }
+    foreach (const ref Loud l in louds()) { if (l.tag() == 5) { break; } }
+    if (made != 4 || dropped != 4) { return 5; }
+    if (firstLoud() != 5 || made != 6 || dropped != 6) { return 6; }
+    return 42;
+}

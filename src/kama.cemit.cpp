@@ -12643,7 +12643,18 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         std::string fp = "kama_fe" + std::to_string(id);
         std::string ix = "kama_i"  + std::to_string(id);
         int operandHead = openLandSpan();   // F5: the operand is a span, checked once before the first pass
-        std::string recvExpr = emitExpression(fe->expression);
+        // An operand with no address (a call's result, a literal) is held in a temporary the loop owns and drops after
+        // it, as the iterator path holds one (KR-165); an element is iterated where it lives (emitPlace). Through
+        // 0.9.1206 both were `&(<rvalue>)`: `kama check` passed `foreach (uint8 b in word())`, and clang refused it.
+        const bool operandTemp = isCRvalue(fe->expression);
+        std::string recvExpr = operandTemp ? emitExpression(fe->expression) : emitPlace(fe->expression);
+        if (operandTemp && fe->isRef && !fe->isConstRef) {   // its writes would land in what the loop then drops
+            unsupported(("a `ref` loop binding writes through each element, and `" + unparseExpr(fe->expression)
+                         + "` is a temporary the loop drops when it ends — bind it to a local first, and iterate "
+                           "that").c_str(), n);
+            *_out << "\n";
+            return;
+        }
 
         // Is the subject a `comptime` constant? Those emit as C `static const`, so taking a plain `T*` to
         // one discards the qualifier — a real warning on every `foreach` over a baked lookup table, and
@@ -12690,14 +12701,21 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         }
         std::string cq = constRecv ? "const " : "";
 
-        // Outer wrapper holds the receiver pointer (evaluate the receiver once).
+        // Outer wrapper holds the receiver pointer (evaluate the receiver once), and its scope what the loop owns:
+        // the operand's temporary, and the window's access over the operand (KR-211), both ended after the loop and by
+        // every `return` out of it.
         *_out << "{\n";
+        _scopes.push_back(Scope());
+        if (operandTemp) {
+            const std::string ot = "kama_fo" + std::to_string(id);
+            indent(depth + 1); *_out << coll << " " << ot << " = " << recvExpr << ";\n";
+            _scopes.back().locals.push_back({ ot, coll, /*userName=*/false });
+            adoptFrameEntryNow(_scopes.back().locals.back(), depth + 1);   // KR-502
+            recvExpr = ot;
+        }
         indent(depth + 1); *_out << cq << coll << "* " << fp << " = &(" << recvExpr << ");\n";
         closeLandSpan(operandHead, depth + 1, true);   // F5: the operand ran; checked before the first pass
         operandHead = -1;
-        // ...and the window's access over it (KR-211), in a scope of the wrapper's own: ended after the loop, and by
-        // every `return` out of it.
-        _scopes.push_back(Scope());
         enterAccess(fe->expression, fe->isRef, "", "", depth + 1, fe->line);
         indent(depth + 1);
         *_out << "for (size_t " << ix << " = 0; " << ix << " < " << coll << "__length(" << fp
