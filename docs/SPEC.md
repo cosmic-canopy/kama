@@ -602,7 +602,7 @@ iterator over its operand for the extent of the body, so the operand is frozen t
 `foreach (int32 x in d) { d.add(item: 9); }` is a **compile error**, not the runtime panic the growable <!-- xfail: iter_reserve_dynarray, iter_reserve_map -->
 containers' mods counter used to raise. The operand roots through its receiver, so `foreach (v in
 m.values())` freezes `m`, and an element operand is iterated where it lives and freezes its container:
-`foreach (x in arr[0]) { arr.add(…) }` is refused. <!-- xfail: foreach_element_grow_container --> The loop calls its container's mint
+`foreach (x in arr[0]) { arr.add(…) }` is refused. <!-- xfail: foreach_element_grow_container, foreach_inline_element_grow_container --> The loop calls its container's mint
 itself, and a non-`const` one (`iterMut()`, an `iterator()` that writes) is a write to the container: refused over a <!-- xfail: foreach_const_container_mint -->
 read-only place, and inside another loop over the same container, as `d.iterMut()` written out would be. Reads stay free: a `const fn` call on the operand, an element write through a
 `ref` binding (that is what `foreach (ref …)` is *for*), and any disjoint container or sibling field. The

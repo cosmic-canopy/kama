@@ -798,6 +798,7 @@ foreach_const_container_mint	foreach_const_container_mint.kama:13:47
 foreach_const_ref_write	foreach_const_ref_write.kama:12:37
 foreach_elem_type_mismatch	foreach_elem_type_mismatch.kama:12:4
 foreach_element_grow_container	foreach_element_grow_container.kama:12:34
+foreach_inline_element_grow_container	foreach_inline_element_grow_container.kama:9:35
 foreach_owning_iter_const	foreach_owning_iter_const.kama:10:51
 foreach_owning_iter_give	foreach_owning_iter_give.kama:10:46 foreach_owning_iter_give.kama:10:71
 foreach_ref_closing_alias	foreach_ref_closing_alias.kama:16:65
@@ -810,6 +811,7 @@ foreach_ref_give	foreach_ref_give.kama:8:30
 foreach_ref_nested_same	foreach_ref_nested_same.kama:8:33
 foreach_ref_rvalue_collection	foreach_ref_rvalue_collection.kama:5:4
 foreach_ref_string	foreach_ref_string.kama:7:4
+foreach_ref_temp_element	foreach_ref_temp_element.kama:5:4
 foreach_ref_temporary	foreach_ref_temporary.kama:8:4
 foreach_view_rvalue	foreach_view_rvalue.kama:11:4
 foreign_callback_expose_return	foreign_callback_expose_return.kama:9:0

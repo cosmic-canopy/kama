@@ -1,0 +1,56 @@
+// What a `foreach` operand makes is held for the loop and dropped once after it: a receiver (`Box.make().pair()`), an
+// argument's temporary (`echo(s: "abc")`, `peek(l: Loud.make(…))`), and the temporary an element or a field of a fresh
+// value is read out of (`grid()[1]`, `Holder.make().arr`, `mk()[0]`), which is iterated where it lives. Through
+// 0.9.1207 the receiver leaked, the argument forms failed in clang, a field of a fresh value was dropped apart from its
+// root (which leaked), and an element of a fresh `DynamicArray` was dropped twice (ASan: use-after-free).
+import { std::collections::DynamicArray };
+static int32 dropped = 0;
+type resource Loud {
+    int32 t;
+    public ctor make(int32 t) { this.t = t; }
+    public const fn int32 tag() { return this.t; }
+    ~Loud() { dropped = dropped + 1; }
+}
+type resource Box {
+    Loud l;
+    public ctor make(int32 k) { this.l = Loud.make(t: k); }
+    public const fn InlineArray<int32>#(2) pair() { InlineArray<int32>#(2) r = [1, 2]; return r; }
+    public const fn string name() { return "box"; }
+}
+type resource Holder {
+    InlineArray<Loud>#(2) arr;
+    Loud other;
+    public ctor make() { this.arr = [Loud.make(t: 1), Loud.make(t: 2)]; this.other = Loud.make(t: 3); }
+    public fn int32 sumFresh() { int32 s = 0; foreach (const ref Loud l in Holder.make().arr) { s = s + l.tag(); } return s; }
+}
+fn string echo(const ref string s) { return copy s; }
+fn InlineArray<int32>#(2) peek(const ref Loud l) { InlineArray<int32>#(2) r = [l.tag(), 0]; return r; }
+fn InlineArray<InlineArray<int32>#(2)>#(2) grid() { InlineArray<InlineArray<int32>#(2)>#(2) g = [[1, 2], [3, 4]]; return g; }
+fn DynamicArray<DynamicArray<Loud>> mk() {
+    DynamicArray<DynamicArray<Loud>> o = DynamicArray.empty();
+    DynamicArray<Loud> a = DynamicArray.empty();
+    a.add(item: Loud.make(t: 4)); a.add(item: Loud.make(t: 5));
+    o.add(item: give a);
+    return give o;
+}
+@onPanic(recover: 7)
+fn int32 boom(int32 z) { int32 s = 0; foreach (int32 v in Box.make(k: 9).pair()) { s = s + 10 / z; } return s; }
+
+fn uint8 main() {
+    int32 b = 0;
+    foreach (int32 v in Box.make(k: 2).pair()) { b = b + v; }        // one Box, after the loop
+    foreach (uint8 c in Box.make(k: 3).name()) { b = b + 1; }        // and another
+    if (b != 6 || dropped != 2) { return 1; }
+    foreach (uint8 c in echo(s: "abc")) { b = b + 1; }
+    foreach (int32 v in peek(l: Loud.make(t: 5))) { b = b + v; }     // the argument's Loud, after the loop
+    if (b != 14 || dropped != 3) { return 2; }
+    foreach (int32 v in grid()[1]) { b = b + v; }
+    if (b != 21) { return 3; }
+    Holder h = Holder.make();
+    if (h.sumFresh() != 3 || dropped != 6) { return 4; }             // the fresh Holder: two in `arr`, and `other`
+    int32 t = 0;
+    foreach (const ref Loud l in mk()[0]) { t = t + l.tag(); }       // the iterator path: each Loud dropped once
+    if (t != 9 || dropped != 8) { return 5; }
+    if (boom(z: 0) != 7 || dropped != 9) { return 6; }               // a panic in the body drops the receiver too
+    return 42;
+}

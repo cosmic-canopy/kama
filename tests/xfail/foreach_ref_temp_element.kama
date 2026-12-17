@@ -1,0 +1,7 @@
+// A `ref` loop writes through each element, and an element of a call's result is part of a temporary the loop drops
+// when it ends: the writes would land nowhere anyone reads. Through 0.9.1207 only the call itself was refused.
+fn InlineArray<InlineArray<int32>#(2)>#(2) grid() { InlineArray<InlineArray<int32>#(2)>#(2) g = [[1, 2], [3, 4]]; return g; }
+fn uint8 main() {
+    foreach (ref int32 v in grid()[1]) { v = v * 10; }
+    return 42;
+}

@@ -12643,15 +12643,24 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         std::string fp = "kama_fe" + std::to_string(id);
         std::string ix = "kama_i"  + std::to_string(id);
         int operandHead = openLandSpan();   // F5: the operand is a span, checked once before the first pass
-        // An operand with no address (a call's result, a literal) is held in a temporary the loop owns and drops after
-        // it, as the iterator path holds one (KR-165); an element is iterated where it lives (emitPlace). Through
-        // 0.9.1206 both were `&(<rvalue>)`: `kama check` passed `foreach (uint8 b in word())`, and clang refused it.
-        const bool operandTemp = isCRvalue(fe->expression);
+        // The operand is emitted with a hoist slot, and what it hoists (a receiver, an argument, the temporary an element
+        // or a field of a fresh value is read out of) moves into the loop's wrapper below: made before the loop, dropped
+        // after it, as the iterator path's are. A fresh result (a call's, a literal) is the loop's own, held in `kama_fo`
+        // (KR-165's rule); an element or a field is iterated where it lives, a temporary's included, so a part is never
+        // dropped apart from what owns it. Through 0.9.1206 every operand was `&(<operand>)`, which clang refused for a
+        // value; through 0.9.1207 a receiver (`Box.make().pair()`) became a compound literal nothing dropped, an
+        // argument's temporary (`echo(s: "abc")`) was `&(rvalue)` again, and a field of a fresh value
+        // (`Holder.make().arr`) was copied out and dropped while the rest of its root leaked.
+        size_t outerPre = _scopes.empty() ? 0 : _scopes.back().locals.size();
+        const bool operandTemp = isCRvalue(fe->expression) && !dynamic_cast<MemberAccessNode*>(fe->expression.get())
+                              && !dynamic_cast<ElementAccessNode*>(fe->expression.get());
+        const bool hoistWas = _hoistOK; _hoistOK = true;
         std::string recvExpr = operandTemp ? emitExpression(fe->expression) : emitPlace(fe->expression);
-        if (operandTemp && fe->isRef && !fe->isConstRef) {   // its writes would land in what the loop then drops
+        _hoistOK = hoistWas;
+        if ((operandTemp || rootIsTemporary(fe->expression)) && fe->isRef && !fe->isConstRef) {   // writes land nowhere
             unsupported(("a `ref` loop binding writes through each element, and `" + unparseExpr(fe->expression)
-                         + "` is a temporary the loop drops when it ends — bind it to a local first, and iterate "
-                           "that").c_str(), n);
+                         + (operandTemp ? "` is a temporary" : "` is part of a temporary")
+                         + " the loop drops when it ends — bind it to a local first, and iterate that").c_str(), n);
             *_out << "\n";
             return;
         }
@@ -12705,7 +12714,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // the operand's temporary, and the window's access over the operand (KR-211), both ended after the loop and by
         // every `return` out of it.
         *_out << "{\n";
-        _scopes.push_back(Scope());
+        Scope wrap;   // the operand's hoisted temporaries, recorded in the enclosing scope, are the wrapper's
+        if (!_scopes.empty() && _scopes.back().locals.size() > outerPre) {
+            wrap.locals.assign(_scopes.back().locals.begin() + outerPre, _scopes.back().locals.end());
+            _scopes.back().locals.resize(outerPre);
+        }
+        _scopes.push_back(wrap);
+        flushHoisted(depth + 1);
         if (operandTemp) {
             const std::string ot = "kama_fo" + std::to_string(id);
             indent(depth + 1); *_out << coll << " " << ot << " = " << recvExpr << ";\n";
@@ -12724,6 +12739,15 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // Loop-body scope (a loop boundary so break/continue unwind correctly).
         Scope sc; sc.isLoopBoundary = true; sc.switchDepth = _switchDepth; sc.loopNode = fe;
         sc.landSpan = openLandSpan();   // F5: the pass, whose end and each `continue` check
+        // The operand is frozen for the body, as every `foreach`'s is (SPEC: an element operand freezes its container;
+        // see the iterator path). This path froze nothing through 0.9.1207, so `foreach (uint8 c in list[0]) {
+        // list.add(…) }` over a `DynamicArray<string>` moved the buffer `kama_fe` pointed into: a use-after-free.
+        {
+            std::vector<std::vector<std::string>> ops;
+            viewRootPlaces(fe->expression, ops);
+            const bool reads = !(fe->isRef && !fe->isConstRef);
+            for (auto& op : ops) { sc.frozen.push_back({ op, nm, fe->line, /*fromBorrow=*/false }); sc.frozen.back().reads = reads; }
+        }
         _scopes.push_back(sc);
         registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
                         fe->isConstRef ? "const ref" : fe->isRef ? "ref" : "");
@@ -23872,8 +23896,8 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     auto operandIsPlace = [&]() -> bool {   // operandAddr's first three answers, asked without emitting anything
         if (!placePath(fe->expression).empty()) return true;
         if (auto* inv = dynamic_cast<InvocationNode*>(fe->expression.get())) return invocationReturnsPlace(inv);
-        if ((dynamic_cast<ElementAccessNode*>(fe->expression.get()) || dynamic_cast<MemberAccessNode*>(fe->expression.get()))
-            && !rootIsTemporary(fe->expression)) {
+        if (dynamic_cast<ElementAccessNode*>(fe->expression.get()) || dynamic_cast<MemberAccessNode*>(fe->expression.get())) {
+            if (rootIsTemporary(fe->expression)) return true;   // where it lives, its root held (see operandAddr)
             std::vector<std::vector<std::string>> ep;
             elemPlaces(fe->expression, ep);
             return !ep.empty();
@@ -23897,12 +23921,13 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         // An ELEMENT (`arr[0]`, `this.rows[i].cells`) is a place too, kept by its container: iterate it where it lives.
         // As an owning temporary it was bit-copied and the copy dropped after the loop, freeing a buffer the element
         // still owned — `foreach (int32 x in arr[0])` over a `DynamicArray<DynamicArray<int32>>` was a double free
-        // through 0.9.727 (ASan). An element of a temporary (`mk()[0]`) has no home and keeps the temporary's path.
-        if ((dynamic_cast<ElementAccessNode*>(fe->expression.get()) || dynamic_cast<MemberAccessNode*>(fe->expression.get()))
-            && !rootIsTemporary(fe->expression)) {
+        // through 0.9.727 (ASan). So is an element or a field of a temporary (`mk()[0]`, `Holder.make().items`): the hoist
+        // holds its root in the wrapper (indexReceiverPlace) and drops it after the loop. Through 0.9.1207 it was copied
+        // into `kama_fo…` as well, and dropped twice: `foreach (int32 x in mk()[0])` was a use-after-free (ASan).
+        if (dynamic_cast<ElementAccessNode*>(fe->expression.get()) || dynamic_cast<MemberAccessNode*>(fe->expression.get())) {
             std::vector<std::vector<std::string>> ep;
-            elemPlaces(fe->expression, ep);
-            if (!ep.empty())
+            if (!rootIsTemporary(fe->expression)) elemPlaces(fe->expression, ep);
+            if (rootIsTemporary(fe->expression) || !ep.empty())
                 return (isConstReceiver(fe->expression) ? "(" + container + "*)" : std::string()) + "&(" + emitIterable() + ")";
         }
         if (allowTemp && !isViewCType(container) && isClass(container)) {

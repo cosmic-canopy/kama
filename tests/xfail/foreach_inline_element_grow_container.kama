@@ -1,0 +1,11 @@
+// A `foreach` over a `string` or `InlineArray` element freezes the container that holds it, as every `foreach` does:
+// `list.add` may move `list[0]` out from under the loop. Through 0.9.1207 this path froze nothing, and the loop read
+// freed memory (ASan: heap-use-after-free).
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    DynamicArray<string> list = DynamicArray.empty();
+    list.add(item: "abc");
+    int32 n = 0;
+    foreach (uint8 c in list[0]) { list.add(item: "def"); n = n + 1; }
+    return cast<uint8>(n);
+}
