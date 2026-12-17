@@ -15,6 +15,15 @@
 # that here would mean maintaining a second copy of its `analysis_skip` table for no added coverage. So the
 # only failures are an ASan report and a crash.
 #
+# Where the C++ library is libstdc++ (Linux), the same build has its debug containers (the Makefile's
+# KAMA_ASAN=1 arm): a stale or singular iterator aborts with the misuse named, which counts as a crash. ASan
+# alone missed one: a walk kept an iterator into a map that one of its own visits assigned over, and
+# libstdc++ reuses an assigned map's nodes, so the iterator walked live memory. Apple's libc++ crashed on it.
+# They cost a fifth. Measured 2026-12-17 in a 4 GB WSL VM at KAMA_JOBS=3, the guard took 2,972 s without
+# them and 3,584 s with them; a cold build of this compiler, 338 s and 539 s. Each job is a whole sanitized
+# compiler: at ten jobs the same VM filled its memory and swap, and one transpile took 25 minutes instead of
+# seconds. Where memory is short, set KAMA_JOBS.
+#
 # THREE PASSES, because three different halves of the compiler are reachable only by three entry points:
 #   1. `check --each`  parse + resolve + type-check + ownership/serde over ALL fixtures, positive and
 #                      negative — every rejection path. Batched 32 per process (`--each` reuses the parsed
@@ -116,9 +125,9 @@ bad_run() {   # bad_run <rc> <errfile>
     [ "$1" -eq 86 ] || [ "$1" -ge 128 ] || grep -q 'AddressSanitizer' "$2"
 }
 report() {    # report <label> <errfile>
-    echo "check-compiler-asan: FAIL — a memory error in the compiler itself:" >&2
+    echo "check-compiler-asan: FAIL — a memory or container error in the compiler itself:" >&2
     echo "  reached by: $1" >&2
-    grep -m1 -E 'ERROR: AddressSanitizer|SUMMARY: AddressSanitizer' "$2" | sed 's/^/  /' >&2
+    grep -m1 -E 'ERROR: AddressSanitizer|SUMMARY: AddressSanitizer|^Error: ' "$2" | sed 's/^/  /' >&2
     sed -n '1,25p' "$2" | sed 's/^/    /' >&2
 }
 

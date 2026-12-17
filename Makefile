@@ -26,7 +26,7 @@ CXX      = clang++
 # Overridable for compiler debugging (`make OPT=-O0`). `-g` stays on unconditionally: a compiler you
 # cannot get a backtrace out of is a bad trade for a few MB of binary.
 OPT     ?= -O2
-CXXFLAGS = -std=c++14 $(OPT) -g -Wall -Wno-deprecated-register -DKAMA_VERSION='"$(VERSION)"' -DKAMA_PLATFORM='"$(PLATFORM)"'
+CXXFLAGS = -std=c++14 $(OPT) -g -Wall -Wno-deprecated-register -DKAMA_PLATFORM='"$(PLATFORM)"'
 # Appended to both compile and link (the link rule reuses CXXFLAGS). CI sets this to
 # build a macOS universal binary: EXTRA_CXXFLAGS="-arch arm64 -arch x86_64".
 CXXFLAGS += $(EXTRA_CXXFLAGS)
@@ -97,6 +97,12 @@ KAMA_ASAN ?= 0
 ifeq ($(KAMA_ASAN),1)
 BUILD := $(BUILD)-asan
 CXXFLAGS += -fsanitize=address -fno-omit-frame-pointer
+# And libstdc++'s debug containers, which see what ASan cannot. A walk once held an iterator into a map that one of
+# its own visits assigned over: Apple's libc++ crashed on it, but libstdc++ reuses an assigned map's nodes, so the
+# stale iterator walked live memory and ASan had nothing to report on Linux. Debug mode checks every iterator,
+# aborts and names the misuse. It changes the containers' layout, which is one more reason this build has its own
+# directory and every object depends on the flags stamp below. libc++ ignores both defines.
+CXXFLAGS += -D_GLIBCXX_DEBUG -D_GLIBCXX_DEBUG_PEDANTIC
 endif
 # ⚠️ Same refusal as KAMA_INHERIT above, for the same reason: EXTRA_CXXFLAGS is appended earlier and does
 # NOT switch BUILD, so `-fsanitize=address` passed that way mixes sanitized and unsanitized objects into
@@ -195,6 +201,19 @@ HEADERS = $(addprefix src/, kama.forward.h kama.context.h kama.ast.h kama.cemit.
                             kama.archive.h)
 $(OBJECTS): $(HEADERS)
 
+# ...and on the flags they were compiled with. make compares times, not commands, so a change of flags (`make
+# OPT=-O0`, `EXTRA_CXXFLAGS=-Werror`, a define added in this file) left every object up to date, and the next link
+# mixed objects built two ways: under KAMA_ASAN=1's debug containers, two layouts of `std::map` in one binary.
+# git's GIT-CFLAGS is the same answer: a file holding the compiler and its flags, rewritten only when they differ,
+# so its time moves only on a real change. The version is not among them (kama.driver.o's own define, below), or
+# every commit would rebuild everything. `:=`, not `=`: a target's `CXXFLAGS +=` reaches its prerequisites too, and
+# must not reach this stamp's content. Before the windres object is added below, which takes no CXXFLAGS.
+KAMA_FLAGS := $(CXX) $(CXXFLAGS)
+$(BUILD)/kama.flags.stamp: FORCE | $(BUILD)
+	@printf '%s' '$(subst ','\'',$(KAMA_FLAGS))' | cmp -s - $@ 2>/dev/null || { \
+	 echo '* new build flags' >&2; printf '%s' '$(subst ','\'',$(KAMA_FLAGS))' > $@; }
+$(OBJECTS): $(BUILD)/kama.flags.stamp
+
 # Generated-header dependencies.
 $(BUILD)/kama.lexer.o $(BUILD)/kama.parser.o $(BUILD)/kama.driver.o $(BUILD)/kama.cemit.o $(BUILD)/kama.comptime.o: $(BUILD)/kama.parser.hpp
 $(BUILD)/kama.lexer.o $(BUILD)/kama.driver.o: $(BUILD)/kama.lexer.hpp
@@ -204,18 +223,20 @@ $(BUILD)/kama.lexer.o $(BUILD)/kama.driver.o: $(BUILD)/kama.lexer.hpp
 $(BUILD)/kama.parser.o: CXXFLAGS += -Wno-unused-but-set-variable
 
 # The version string is baked into kama.driver.o by -DKAMA_VERSION, and NOTHING in the dependency graph
-# mentions it — so bumping VERSION, or simply committing (which moves the +g<sha> suffix), left the .o
+# mentioned it — so bumping VERSION, or simply committing (which moves the +g<sha> suffix), left the .o
 # up to date and `kama --version` kept reporting the string from whenever that TU last happened to
 # rebuild. A version that lies is worse than no version at all, which is the whole point of the file.
 #
 # The fix is a stamp whose CONTENT is the version string, rewritten only when it differs. The rule runs
 # every build (FORCE), but the file's mtime moves only on a real change, so exactly one TU rebuilds when
-# the version changes and nothing rebuilds when it has not.
+# the version changes and nothing rebuilds when it has not. The define is that one object's alone, as git
+# gives its version to version.o alone: in CXXFLAGS it would be in the flags stamp, and rebuild everything.
 .PHONY: FORCE
 FORCE:
 $(BUILD)/kama.version.stamp: FORCE | $(BUILD)
 	@printf '%s' '$(VERSION)' | cmp -s - $@ 2>/dev/null || printf '%s' '$(VERSION)' > $@
 $(BUILD)/kama.driver.o: $(BUILD)/kama.version.stamp
+$(BUILD)/kama.driver.o: CXXFLAGS += -DKAMA_VERSION='"$(VERSION)"'
 
 # Compile: hand-written compiler sources live in src/, generated ones in out/<platform>/.
 # -iquote $(BUILD) so #include "kama.parser.hpp" finds the generated header; -iquote src so both

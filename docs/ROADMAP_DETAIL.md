@@ -11211,39 +11211,6 @@ first step. Candidates are the window's activation, the page's `document.hasFocu
 each over the first second, with a click made every 100 ms. Then check whether Puppeteer or Playwright wait on anything
 after `Target.createTarget` before they make input. Visible Firefox on the Mac has not been checked for the same loss.
 
-<a id="s10-debug-containers"></a>
-
-### No guard sees a container iterator left stale by an assignment (KR-550)
-
-**Why.** On CI #623's iOS leg, the `0.9.1178` compiler crashed (signal 11) on seven fixtures. A walk iterated a
-`ClassInfo`'s method map while one of its visits assigned over that `ClassInfo`; `0.9.1179` fixed it.
-- **Green elsewhere.** Linux, Windows and `tools/check-compiler-asan.sh` all passed it. libstdc++'s `std::map`
-  assignment recycles the old nodes, so the stale iterator walked valid memory and ASan had nothing to report.
-- **Apple only.** Only Apple's libc++ crashed, and only the iOS leg ran it, because the macOS runner was never
-  assigned.
-- **Easy to find in debug mode.** A compiler built with `-D_GLIBCXX_DEBUG` aborted on all seven on Linux ("attempt to
-  increment a singular iterator"), and gdb named the line.
-
-**Measured 2026-12-16** in WSL (Ubuntu 26.04, clang with libstdc++), with `-D_GLIBCXX_DEBUG -D_GLIBCXX_DEBUG_PEDANTIC`
-and the fix in:
-- The whole corpus (3,340 fixtures: `check` over all of them, `transpile` over the positives) runs with no abort, in
-  361 s at 10 jobs.
-- The build is warning-clean and takes about 11 minutes cold.
-
-So the mode can join the guard green.
-
-**Prior art.** LLVM's `LLVM_ENABLE_EXPENSIVE_CHECKS` turns on `_GLIBCXX_DEBUG` for exactly this. libc++'s hardening
-modes check bounds, not iterator invalidation, so a libstdc++ host is the one that sees this class.
-
-**Recommendation.**
-1. **A flags stamp first,** beside the version stamp: every object depends on `$(BUILD)/kama.flags.stamp`, whose
-   content is CXXFLAGS. Then a box's existing `out/<platform>-asan/` objects rebuild instead of linking two ABIs of
-   `std::map` together. The Makefile today tracks only the version, so this closes the same hole for any CXXFLAGS
-   change.
-2. **Then `KAMA_ASAN=1` adds `-D_GLIBCXX_DEBUG`.** It is a no-op under libc++. That keeps one sanitized build and one
-   guard, not a second compiler build.
-3. **Measure** the guard's wall time before and after, and record it in the guard's header.
-
 <a id="s10-browser-unsignalled"></a>
 
 ### `kama run` cannot end a browser it may not signal (KR-539)

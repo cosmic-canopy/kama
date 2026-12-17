@@ -193,6 +193,9 @@ wsl -d Ubuntu-26.04 -u root -- sh -c 'apt-get update && apt-get install -y flex 
   `git config --global --add safe.directory /mnt/c/<path-to>/kama` first, since the files there belong to another uid.
 - **Cap the VM** in `%USERPROFILE%\.wslconfig` (`[wsl2] memory=4GB`, `processors=`, `swap=`): its default is half the
   machine's memory. It stops by itself about a minute after its last process ends.
+- **A capped VM wants `KAMA_JOBS` for the compiler's ASan guard.** `tools/check-compiler-asan.sh` runs one sanitized
+  compiler per processor by default. At 4 GB and ten processors, memory and swap filled and one transpile took 25
+  minutes; at `KAMA_JOBS=3` the whole guard took 60 (2026-12-17).
 - One build took 254 s there at `KAMA_JOBS=4`, and a fixture runs as it does on CI's Linux runner.
 
 ## The language server, while you are changing the compiler
