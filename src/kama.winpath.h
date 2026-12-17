@@ -19,9 +19,10 @@
 #include <cstdint>
 
 // The spelling to hand the OS for `p`, which is a UTF-8 path in either separator. Same policy as
-// kama__wpath in include/kama_os.h: under 248 characters and not already verbatim, `p` comes back
-// untouched, so the common case is exactly what it was. Otherwise it is made absolute and normalized by
-// GetFullPathNameW (`/` → `\`, `.`/`..` collapsed — which Win32 already does lexically) and given the
+// kama__wpath in include/kama_os.h: absolute and under 248 characters, or relative and under 248 once made
+// absolute, `p` comes back untouched, so the common case is exactly what it was. Otherwise it is made
+// absolute and normalized by GetFullPathNameW (`/` → `\`, `.`/`..` collapsed — which Win32 already does
+// lexically) and given the
 // `\\?\` prefix (`\\?\UNC\` for a share). A verbatim prefix arriving in EITHER spelling — `\\?\` or the
 // `//?/` msys2 produces when it converts a long POSIX argument for a native child (measured) — is
 // stripped and re-derived, because the kernel does not recognize the forward-slash one and does no
@@ -42,7 +43,7 @@ bool kama_win_listdir(const std::string& dir, std::vector<std::string>& names);
 // non-ASCII path they are given, input OR output, is `???` and "Invalid argument"; and cmd.exe, which
 // carries the `-j` pool's `>out 2>err` redirections, stops at MAX_PATH (both measured: clang's own
 // compile step, being LLVM, is fine in every direction and at any length — the linker, the archiver and
-// the shell are the narrow programs). A path that is ASCII and under 248 characters comes back
+// the shell are the narrow programs). A path that is ASCII and under 248 characters once absolute comes back
 // byte-for-byte. Otherwise the longest EXISTING prefix is shortened (an alias exists only for a name
 // that does; a `-o` target's directory exists, its file does not yet) and the rest is appended
 // unchanged, with `/` separators like the rest of the driver.

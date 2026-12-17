@@ -54,12 +54,22 @@ std::string kama_win_fullpath(const std::string& p)
     return narrow(fullW(w));
 }
 
+// `X:\`, `X:/`, `\\` or `//`: the only spellings whose written length is their length once absolute.
+static bool isAbsolute(const std::string& p)
+{
+    const unsigned char d = (unsigned char)(p.empty() ? 0 : p[0]) | 0x20;
+    return (p.size() >= 3 && d >= 'a' && d <= 'z' && p[1] == ':' && (p[2] == '\\' || p[2] == '/'))
+        || (p.size() >= 2 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/'));
+}
+
 std::string kama_win_ospath(const std::string& p)
 {
     const bool verbatim = isVerbatimBack(p) || isVerbatimFwd(p);
     // The 248 is MAX_PATH minus the 12 CreateDirectoryW reserves for an 8.3 name — the threshold Rust and
-    // Go use, and the one kama_os.h uses, so a program and the compiler that built it agree on it.
-    if (p.size() < 248 && !verbatim) return p;
+    // Go use, and the one kama_os.h uses, so a program and the compiler that built it agree on it. It is the
+    // ABSOLUTE form's length (kama_os.h's kama__wpath says why), so only an absolute path is judged as written.
+    const bool shortAsWritten = p.size() < 248 && !verbatim;
+    if (shortAsWritten && isAbsolute(p)) return p;
     std::string q = p;
     if (verbatim) {
         q = q.substr(4);
@@ -72,6 +82,7 @@ std::string kama_win_ospath(const std::string& p)
     if (w.empty()) return p;
     std::wstring v = fullW(w);
     if (v.empty()) return p;
+    if (shortAsWritten && v.size() < 248) return p;   // relative, and short once absolute: as written
     if (v.size() >= 4 && v[0] == L'\\' && v[1] == L'\\' && v[2] == L'?' && v[3] == L'\\') return narrow(v);
     if (v.size() >= 2 && v[0] == L'\\' && v[1] == L'\\') v = L"\\\\?\\UNC\\" + v.substr(2);   // \\srv\share\x
     else                                                 v = L"\\\\?\\" + v;
@@ -98,14 +109,15 @@ bool kama_win_listdir(const std::string& dir, std::vector<std::string>& names)
 }
 
 // Can a narrow tool actually open `p`? Both ceilings at once: ASCII, because ld and ar ANSI-decode their
-// argv, and under 248 characters, because cmd carries the `-j` pool's redirections. This is the question
-// the shortening below has to answer — NOT "did GetShortPathNameW succeed", which is a different question,
-// and asking that one is what put `???` on a linker command line (see kama_win_shortpath).
+// argv, and short enough to need no `\\?\` prefix, because cmd carries the `-j` pool's redirections. That
+// is kama_win_ospath's own question, asked of the absolute form, so a relative path past 260 once made
+// absolute is shortened as a long one is. This is the question the shortening below has to answer — NOT
+// "did GetShortPathNameW succeed", which is a different question, and asking that one is what put `???` on
+// a linker command line (see kama_win_shortpath).
 static bool toolSafe(const std::string& p)
 {
-    if (p.size() >= 248) return false;
     for (unsigned char c : p) if (c >= 0x80) return false;
-    return true;
+    return kama_win_ospath(p) == p;
 }
 
 // The junctions toolShim has made, removed at exit. RemoveDirectoryW on a reparse point unlinks the

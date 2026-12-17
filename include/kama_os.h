@@ -271,15 +271,23 @@ typedef struct kama__wpathbuf { wchar_t w[KAMA__WPATH_CAP]; } kama__wpathbuf;   
 // (`\\?\UNC\` for a share). Every W call here honours that prefix with LongPathsEnabled=0 (probed:
 // docs/platforms/windows.md), so no registry setting is asked of the user.
 //
+// ⚠️ THE 248 IS THE ABSOLUTE FORM'S LENGTH. Win32 makes a relative path absolute against the working directory,
+// and MAX_PATH applies to the result. A seam that judged the written length sent `s/<70 chars>` from a 195-character
+// directory unprefixed, and `writeText` answered NotFound (measured `0.9.1178`). So only a path that is already
+// absolute (`X:\`, `X:/`, `\\`, `//`) is judged as written. Every other path comes here, and goes to Win32 as written
+// only when its full form is short too: Rust's `get_long_path`. 247 characters, absolute and unprefixed, still
+// makes a directory (measured, LongPathsEnabled=0), so the line is Rust's and Go's 248 and not one lower.
+//
 // ⚠️ THE SCRATCH IS A SEPARATE FRAME ON PURPOSE. GetFullPathNameW does not document whether `lpBuffer`
 // may overlap `lpFileName`, so converting in place would be a guess about undocumented behaviour. It
 // writes into this helper's own buffer and the result is copied back, which also keeps the second 64 KB
-// off the frame of every SHORT path — the case that is ~always taken.
-KAMA_NOINLINE static wchar_t* kama__wpath_long(kama__wpathbuf* b) {
+// off the frame of every short ABSOLUTE path — the case that is ~always taken.
+KAMA_NOINLINE static wchar_t* kama__wpath_long(kama__wpathbuf* b, size_t written) {
     kama__wpathbuf t;
     DWORD got = GetFullPathNameW(b->w, KAMA__WPATH_CAP - 8, t.w + 8, NULL);  // excludes the NUL on success
     if (got == 0) { kama__os_fail(GetLastError(), ENOENT); return NULL; }
     if (got >= KAMA__WPATH_CAP - 8) { kama__os_fail(0, ENAMETOOLONG); return NULL; }   // as kama__wpath says, below
+    if (written < 248 && got < 248) return b->w;      // a relative path that is short once absolute goes as written
     wchar_t* start; size_t len;
     if (t.w[8] == L'\\' && t.w[9] == L'\\') {          // \\srv\share\x -> \\?\UNC\srv\share\x
         memcpy(t.w + 2, L"\\\\?\\UNC\\", 8 * sizeof(wchar_t));   // lands just before the path past its `\\`
@@ -299,9 +307,12 @@ KAMA_NOINLINE static wchar_t* kama__wpath_long(kama__wpathbuf* b) {
 static inline wchar_t* kama__wpath(const char* utf8, kama__wpathbuf* b) {
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, b->w, KAMA__WPATH_CAP);
     if (n <= 0) { { const DWORD kama_w_ = GetLastError(); kama__os_fail(kama_w_, kama_w_ == ERROR_INSUFFICIENT_BUFFER ? ENAMETOOLONG : EINVAL); } return NULL; }
-    if ((size_t)(n - 1) < 248 || (b->w[0] == L'\\' && b->w[1] == L'\\' && b->w[2] == L'?' && b->w[3] == L'\\'))
+    const wchar_t* w = b->w;
+    const int drive = ((w[0] | 0x20) >= L'a' && (w[0] | 0x20) <= L'z' && w[1] == L':' && (w[2] == L'\\' || w[2] == L'/'));
+    const int twoSep = ((w[0] == L'\\' || w[0] == L'/') && (w[1] == L'\\' || w[1] == L'/'));   // a share, a device
+    if (((size_t)(n - 1) < 248 && (drive || twoSep)) || (w[0] == L'\\' && w[1] == L'\\' && w[2] == L'?' && w[3] == L'\\'))
         return b->w;                                   // the common case: no second pass, no branch taken
-    return kama__wpath_long(b);
+    return kama__wpath_long(b, (size_t)(n - 1));
 }
 
 // A Win32 failure on a path, as the uniform errno set. The rows are the file-related part of the CRT's own table

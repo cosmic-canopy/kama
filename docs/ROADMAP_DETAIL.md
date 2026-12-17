@@ -5012,41 +5012,6 @@ value. There `intoInner` is refused by name, as `Owned.release()` is on a contra
 **For KR-336** (the computed stack bound): a recursive type's destructor recurses through the handle's release. The
 bound will read it as unbounded unless the program frees the structure in a loop like this one.
 
-<a id="s5-win-relative-long-path"></a>
-
-### On Windows a relative path whose absolute form passes `MAX_PATH` fails (KR-549)
-
-**Measured on `0.9.1178`, Windows 11 26H2, 2026-12-16.**
-- From a 195-character working directory, `writeText(path: "s/<70 characters>")` answers `NotFound`. The absolute
-  path is 268 characters. From a 36-character directory the same program writes the file and reads it back.
-- From the same deep directory, `kama build c/<69 characters>.kama` answers "cannot open input file".
-- Found when `tests/archive_tar_extract` failed with case 3 when run from a 95-character directory: its long-name
-  entry, read back by path, comes to 268 characters. The suite runs each fixture in a short directory, so CI never
-  sees it.
-
-**Why.** Both seams decide on the `\\?\` prefix by the length of the path as written: `kama__wpath`
-(`include/kama_os.h`, `(n - 1) < 248`) and the compiler's `kama_win_ospath` (`src/kama.winpath.cpp`,
-`p.size() < 248`). A relative path under 248 goes to Win32 as it stands, Win32 makes it absolute against the working
-directory, and past 260 the call fails. `docs/platforms/windows.md` says the ceiling is gone, and
-`tools/check-long-path.sh` holds that only for a path that is long as written.
-
-**Prior art.** Rust's `get_long_path` (`library/std/src/sys/path/windows.rs`) takes the short early return only for a
-path that is already absolute (`C:\…` or `\\…`). Every other path is made full with `GetFullPathNameW` before its
-length is judged.
-
-**Fix (recommended; it covers the whole class).**
-- **The early return.** It keeps only a path that is already absolute and under 248 (`X:\`, `\\`, or a verbatim
-  form). Every other path is made full by `GetFullPathNameW`: relative, drive-relative (`C:x`) or rooted on no drive
-  (`\x`).
-- **The prefix.** Past 248, the full form gets the prefix. Under 248, the path goes to Win32 as written, so a short
-  path keeps every meaning Win32 gives it today, such as a device name or a trailing dot.
-- **Scope.** Both seams follow the one rule, so a program and the compiler that built it still agree. `toolSafe`
-  (`src/kama.winpath.cpp`) asks the same length question of a relative path: check it with the fix.
-- **Cost.** One `GetFullPathNameW` per call on a relative path. It runs in user mode and reads the working directory.
-  Measure it.
-- **Guard.** `tools/check-long-path.sh` gains the relative case for both seams, landed RED first: the probe above
-  exits 21, and the build says "cannot open input file".
-
 <a id="s5-file-watch-macos"></a>
 
 ### `std::fs::Watcher` on macOS (KR-393)

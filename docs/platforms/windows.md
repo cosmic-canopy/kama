@@ -671,13 +671,25 @@ entries here. One has shipped:
   immediately before a `W` call (`kama__wide` / `kama__wpath`), and a name coming back (`readDir`, the
   inherited environment) is converted the other way. No `A` function and no narrow CRT path call remains
   in that header. That is the [utf8everywhere.org](https://utf8everywhere.org/) prescription, which is
-  kama's stance (`lib/std/path/path.kama:6-7`), and what Rust, Go, Zig, .NET and libuv all ship. Past 248
-  characters a path is normalized by `GetFullPathNameW` and given the `\\?\` prefix, so the `MAX_PATH`
-  ceiling is gone without asking the user for a registry setting. ⚠️ Except for a relative path, open as
-  **KR-549**: the 248 is measured on the path as written, so one under it whose absolute form passes 260 still fails,
-  in a program and in the compiler alike. `tools/check-long-path.sh` and
-  `tools/check-path-unicode.sh` hold both halves down; they were landed RED first (exit 2 and exit 12),
-  which is the observation that they guard anything.
+  kama's stance (`lib/std/path/path.kama:6-7`), and what Rust, Go, Zig, .NET and libuv all ship. A path
+  whose ABSOLUTE form passes 248 characters is normalized by `GetFullPathNameW` and given the `\\?\` prefix,
+  so the `MAX_PATH` ceiling is gone without asking the user for a registry setting.
+  `tools/check-long-path.sh` and `tools/check-path-unicode.sh` hold both halves down. They were landed RED
+  first (exit 2 and exit 12), which is the observation that they guard anything.
+  - ⚠️ **The length that counts is the absolute form's.** Win32 makes a relative path absolute against the
+    working directory, and MAX_PATH applies to the result. Until `0.9.1180` both seams judged the path as
+    written. So a relative path under 248 whose absolute form passed 260 still failed: from a 195-character
+    directory, `writeText(path: "s/<70 characters>")` answered `NotFound`, and `kama build c/<69
+    characters>.kama` could not open its input.
+  - **The rule now is Rust's `get_long_path`.** Only a path that is already absolute (`X:\`, `X:/`, `\\`,
+    `//`) is judged as written. Every other path is made full first, and goes to Win32 as written only when
+    that full form is short too.
+  - The guard's cases B and C hold this down, from a 205-character directory, for the runtime and for the
+    compiler. They were landed RED first (exit 2, "cannot open input file").
+  - It costs a short relative path one `GetFullPathNameW`, which sits inside the noise of the call it
+    precedes (an `exists()` measured 20.8 µs relative against 20.4 µs absolute, ±1.5 µs between rounds).
+  - The line stays at 248, not Rust's 247. An absolute, unprefixed 247-character directory is created with
+    `LongPathsEnabled=0` (measured 240–252, `0.9.1179`).
 
   ⚠️ One thing this did NOT close, and it is a **non-goal** rather than pending work:
   **`CreateProcessW`'s cwd and executable stay ≤ 260** — a Win32 limit, not a seam limit (below), so
@@ -701,7 +713,7 @@ entries here. One has shipped:
     see kama's bytes with zero call-site changes. Windows 10 1903+; older keeps the old behaviour.
   * **Length is the `\\?\` prefix, applied at the OS edge only** — `osp()` in `kama.driver.cpp` wraps
     the argument of every `fopen`/`ifstream`/`stat`/`_mkdir`/`remove`/`rename`, and nothing stored or
-    compared ever carries it. Same 248 threshold and `GetFullPathNameW` normalization as the runtime's
+    compared ever carries it. Same rule (248, judged on the absolute form) and normalization as the runtime's
     `kama__wpath`, in `src/kama.winpath.cpp`, the one TU under `src/` that includes `<windows.h>`.
   * **Directory listing is `FindFirstFileW`**, because `opendir` on such a path lists the WRONG directory
     (below). `listDir` replaced all seven `opendir` loops.
@@ -711,7 +723,7 @@ entries here. One has shipped:
     open a non-ASCII path in either direction, and cmd.exe's `>out 2>err` redirections stop at MAX_PATH
     (both below); clang's own compile step has neither limit. `toolPath()` spells every object, the `-o`
     and the two redirections by the 8.3 alias of the longest existing prefix when the path is non-ASCII
-    or 248+ characters, and byte-for-byte otherwise. A non-ASCII OUTPUT NAME has no alias yet (the file
+    or 248+ characters once absolute, and byte-for-byte otherwise. A non-ASCII OUTPUT NAME has no alias yet (the file
     does not exist), so it is linked under an ASCII stand-in in the same directory and renamed into place.
   * **Two spellings of the verbatim prefix are stripped** — `\\?\`, which `GetFinalPathNameByHandle`
     always answers in (`absolutePath`), and `//?/`, which is what **msys2 hands a native child for a long

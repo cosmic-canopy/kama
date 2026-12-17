@@ -34,12 +34,18 @@ fn uint8 main() {
     // `base` is a reserved word in kama, so the short working directory is `work`.
     string work = match (args().get(at: 0)) { case Some(value: v): copy v; case None: ""; };
     if (work.isEmpty()) { return 1; }
+    // A second argument `short` builds two levels instead of eight, so every path stays under 248 characters AS
+    // WRITTEN. The guard runs that from a deep working directory with a relative `work`, so each path is short as
+    // written and past 260 once Win32 makes it absolute. A seam that judged the written length sent such a path to
+    // Win32 unprefixed, and the call failed.
+    bool brief = match (args().get(at: 1)) { case Some(value: v): v == "short"; case None: false; };
 
     // ---- build the deep tree ------------------------------------------------------------------
     string root = join(path: work, with: "lp");
     string deep = copy root;
+    int32 levels = brief ? 2 : 8;
     int32 i = 0;
-    while (i < 8) { deep = join(path: deep, with: comp(i: i)); i = i + 1; }
+    while (i < levels) { deep = join(path: deep, with: comp(i: i)); i = i + 1; }
 
     // An interpolation hole takes an identifier with member/index accessors only — NOT a call — so the
     // length lands in a binding first.
