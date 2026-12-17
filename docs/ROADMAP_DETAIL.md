@@ -1702,7 +1702,7 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      the install now hoists them as a statement does (`field_default_temporaries`). A temporary in flight in
      `T.default()` or a reader was dropped by nothing when a recovery passed through, since those bodies had no frame:
      `T.default()` now has one, and each reader lends its wrapper's to its fill (`onpanic_generated_fill_inflight`, six
-     forms: each body, under a panic and under a landing). The third is a `slot`'s declaration fill, KR-525.
+     forms: each body, under a panic and under a landing). The third is a `slot`'s declaration fill, gone in `0.9.1177`.
      A seventh round found one break of this work and one older: the landing at the check after the last field, the
      one that makes `this` whole, skipped the destructor, since `this` was not yet what a landing drops. That check now
      follows the store that makes it so (`onpanic_fiber_drop_wait_heads`, forms 18 and 19: a written constructor and a
