@@ -1,0 +1,62 @@
+// A `Shared<immutable T>` and a `Weak` to it, let go on two isolates at once. Through 0.9.1182 the last strong release
+// dropped `strong` to 0 before dropping the value, and the last weak release freed the block whenever it then saw
+// `strong` at 0. So the two releases could both free the block, and the weak one could free it while the value was
+// still being dropped: glibc aborted with "double free or corruption" within these rounds on every run, and ASan
+// reported a double free or a use after free. The fix is Rust's `Arc`: the strong handles together hold one weak
+// count, released after the value is dropped, so only the release that takes the last weak count frees the block.
+// Each isolate spins at a gate until both are there, so the two releases land together. The second half races
+// `intoInner()`, which takes the same last-strong path, against the `Weak`.
+// Exit 42: every round's value dropped or taken out once, the block freed once. Run under KAMA_SAN=1 and KAMA_TSAN=1.
+import { std::memory::Weak, std::concurrent::Atomic };
+
+type immutable resource Node {
+    int32 v;
+    string s;
+    public ctor make(int32 v, string s) { this.v = v; this.s = give s; }
+    public const fn int32 value() { return this.v; }
+}
+
+fn void letStrong(Shared<Node> s, ref Atomic<int32> gate) {
+    gate.fetchAdd(delta: 1i32);
+    while (gate.load() < 2i32) { }
+}
+fn void takeStrong(Shared<Node> s, int32 want, ref Atomic<int32> gate, ref Atomic<int32> got) {
+    gate.fetchAdd(delta: 1i32);
+    while (gate.load() < 2i32) { }
+    match (give s.intoInner()) {
+        case Some(value: n): { if (n.value() == want) { got.fetchAdd(delta: 1i32); } }
+        case None: { }
+    };
+}
+fn void letWeak(Weak<Node> w, ref Atomic<int32> gate) {
+    gate.fetchAdd(delta: 1i32);
+    while (gate.load() < 2i32) { }
+}
+
+fn uint8 main() {
+    int32 rounds = 5000;
+    int32 round = 0;
+    while (round < rounds) {
+        Atomic<int32> gate = Atomic.make(value: 0i32);
+        scope {
+            Shared<Node> a = new Node.make(v: round, s: "a payload long enough to live on the heap, round ${round}");
+            Weak<Node> w = a.downgrade();
+            spawn letWeak(w: give w, gate: ref gate);
+            spawn letStrong(s: give a, gate: ref gate);
+        }
+        round = round + 1;
+    }
+    Atomic<int32> got = Atomic.make(value: 0i32);
+    round = 0;
+    while (round < rounds) {
+        Atomic<int32> gate = Atomic.make(value: 0i32);
+        scope {
+            Shared<Node> a = new Node.make(v: round, s: "a payload long enough to live on the heap, round ${round}");
+            Weak<Node> w = a.downgrade();
+            spawn letWeak(w: give w, gate: ref gate);
+            spawn takeStrong(s: give a, want: round, gate: ref gate, got: ref got);
+        }
+        round = round + 1;
+    }
+    return got.load() == rounds ? 42 : 1;
+}

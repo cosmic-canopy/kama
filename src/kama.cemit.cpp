@@ -50175,13 +50175,15 @@ void CEmitter::emitPolyContractResolvers()
     indent(1); *_out << "if (!__b) return;\n";
     // Each node type is dropped in its own case, and its block goes back with the layout readShell drew it with —
     // the counts and the node together (KR-399), so only when no `Weak` still holds them; a later `Weak` frees it then.
-    indent(1); *_out << "if (__b->kama_ctrl && --__b->kama_ctrl->kama_strong == 0 && __b->ptr) {\n";
+    // Through kama_ctrl.h's seam, as every other release is: it marks the node DROPPING while its destructor runs, and
+    // decides the free by the strong handles' own weak reference.
+    indent(1); *_out << "if (__b->kama_ctrl && __b->ptr && kama_ctrl_release_strong(__b->kama_ctrl, 0)) {\n";
     indent(2); *_out << "switch (__b->type_id) {\n";
     for (auto& K : _graphNodeOrder) {
         if (!graphNodeReads(_classes[K])) continue;
         indent(2); *_out << "case " << _classes[K].graphTypeId << "u: ";
         if (_classes[K].destructible) *_out << kamaMember(K, "dtor") << "((" << K << "*)__b->ptr); ";
-        *_out << "if (__b->kama_ctrl->kama_weak == 0) kama_free(kama_head_block(__b->ptr, sizeof(kama_ctrl), _Alignof(" << K
+        *_out << "if (kama_ctrl_finish_strong(__b->kama_ctrl, 0)) kama_free(kama_head_block(__b->ptr, sizeof(kama_ctrl), _Alignof(" << K
               << ")), kama_head_bytes(sizeof(kama_ctrl), " << layoutOf(K) << "), kama_head_align(_Alignof(kama_ctrl), _Alignof(" << K
               << "))); break;\n";
     }

@@ -75,9 +75,15 @@
 // (KR-211). The atomic path needs no mark: its `strong` reaches 0 before the destructor, and an upgrade refuses 0.
 #define KAMA_CTRL_DROPPING ((size_t)-1)
 
-// A new block: one strong reference, no weak one. Every site that makes a block calls this (an allocator does not
-// zero), so a field added to `kama_ctrl` is set in one place.
-static inline void kama_ctrl_init(kama_ctrl* c) { c->kama_strong = 1; c->kama_weak = 0; }
+// A new block: one strong reference, and one weak one, which the strong handles hold together until the value is
+// dropped. So `weak` counts every `Weak` plus one while any strong handle remains, and the block is freed by whichever
+// release takes `weak` to 0, and by no other: the last strong one, after dropping the value, or the last `Weak`, after
+// that. That is Rust's `Rc`/`Arc` layout. Through 0.9.1182 `weak` counted only the `Weak`s, and the last weak release
+// freed the block when it saw `strong` at 0. On the atomic path `strong` reaches 0 before the value is dropped, so a
+// last `Weak` let go on another isolate in that window freed the block under the drop, and the strong release then
+// freed it again. Every site that makes a block calls this (an allocator does not zero), so a field added to
+// `kama_ctrl` is set in one place.
+static inline void kama_ctrl_init(kama_ctrl* c) { c->kama_strong = 1; c->kama_weak = 1; }
 
 // The control block of a `Shared`'s object: the header of the object's own block, immediately before it (KR-399, the
 // one-block layout beside `kama_head_offset`). `new` places the object; the box's `adopt` finds and sets its counts here.
@@ -117,24 +123,25 @@ static inline int kama_ctrl_release_strong(kama_ctrl* c, int atomic) {
     return 0;
 }
 
-// Called after the last-strong pointee dtor has run. Plain: zero `strong` (it was marked DROPPING). Atomic: the
-// fetch_sub already reached 0. Returns 1 iff the ctrl block should now be freed (no weak refs remain).
-static inline int kama_ctrl_finish_strong(kama_ctrl* c, int atomic) {
-    if (atomic) return KAMA__CTRL_LOAD(&c->kama_weak, __ATOMIC_ACQUIRE) == 0;
-    c->kama_strong = 0;
-    return c->kama_weak == 0;
-}
-
-// Release one weak reference. Returns 1 iff the ctrl block should be freed (weak hit 0 AND no strong).
+// Release one weak reference: a `Weak`'s, or the one the strong handles hold together (kama_ctrl_init). Returns 1 iff
+// it was the last, and the block is to be freed.
 static inline int kama_ctrl_release_weak(kama_ctrl* c, int atomic) {
     if (atomic) {
         if (KAMA__CTRL_SUB(&c->kama_weak, (size_t)1, __ATOMIC_RELEASE) == 1) {
             KAMA__CTRL_ACQUIRE(&c->kama_weak);
-            return KAMA__CTRL_LOAD(&c->kama_strong, __ATOMIC_ACQUIRE) == 0;
+            return 1;
         }
         return 0;
     }
-    return (--c->kama_weak == 0 && c->kama_strong == 0);
+    return --c->kama_weak == 0;
+}
+
+// Called after the last strong release has dropped the value (or moved it out): the strong handles' weak reference
+// goes. Plain: `strong` was marked DROPPING and is zeroed first. Returns 1 iff the block is to be freed, which it is
+// not while a `Weak` remains; the last of those frees it.
+static inline int kama_ctrl_finish_strong(kama_ctrl* c, int atomic) {
+    if (!atomic) c->kama_strong = 0;
+    return kama_ctrl_release_weak(c, atomic);
 }
 
 // Try to acquire a strong reference from a `Weak` (`tryUpgrade`). Returns 1 on success (strong bumped).
