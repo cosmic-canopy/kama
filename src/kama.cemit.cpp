@@ -5128,11 +5128,18 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
             std::string an = a->name && a->name->value ? *a->name->value : "";
             std::string av = unparseExpr(a->expression);
             if (av.empty()) return "";
+            if (a->modifier && a->modifier->value) av = *a->modifier->value + " " + av;   // `out x`, `ref x`
             if (!args.empty()) args += ", ";
             args += an.empty() ? av : (an + ": " + av);
         }
         if (callee.empty()) return "";
         return callee + "(" + args + ")";
+    }
+    // A hand-off reads back as written. Unhandled through 0.9.1203, so a call taking a `give` argument unparsed to
+    // nothing, and a message naming it printed "`` is a value".
+    if (auto* v = dynamic_cast<HandoffNode*>(n)) {
+        const std::string e = unparseExpr(v->value);
+        return e.empty() ? std::string() : (v->isGive ? "give " : "copy ") + e;
     }
     return "";   // unhandled form → caller degrades to a bare "assertion failed"
 }

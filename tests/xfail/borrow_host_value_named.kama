@@ -1,0 +1,18 @@
+// A `borrow` host that is a value is refused, and the message names it as written, a `give` argument included.
+type resource Tok {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 val() { return this.v; }
+}
+type resource Holder {
+    Tok t;
+    public ctor make(Tok t) { this.t = give t; }
+    public fn ref Tok get() { return this.t; }
+}
+fn Holder hold(Tok t) { return Holder.make(t: give t); }
+fn uint8 main() {
+    Tok t = Tok.make(v: 1);
+    int32 got = 0;
+    borrow hold(t: give t).get() as m { got = m.val(); }
+    return got == 1 ? 42 : 1;
+}

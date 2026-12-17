@@ -168,6 +168,7 @@ borrow_frozen_give	borrow_frozen_give.kama:13:8
 borrow_frozen_mutate	borrow_frozen_mutate.kama:13:8
 borrow_frozen_ref_arg	borrow_frozen_ref_arg.kama:14:8
 borrow_frozen_spawn	borrow_frozen_spawn.kama:17:16
+borrow_host_value_named	borrow_host_value_named.kama:16:4
 borrow_mint_call_receiver_frozen	borrow_mint_call_receiver_frozen.kama:18:27
 borrow_mint_not_a_view	borrow_mint_not_a_view.kama:30:4
 borrow_mint_private	borrow_mint_private.kama:17:4
