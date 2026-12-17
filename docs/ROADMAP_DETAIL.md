@@ -3996,7 +3996,9 @@ Two instruments are still missing. Both are proposed here and neither is ruled:
   papers' abstracts.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`, with no change to the compiler:
-the guard, the briefs and KR-551's filing.
+the guard, the briefs and KR-551's filing. The whole gate ran on it at the end of 2026-12-16, over `0.9.1178`:
+3,834 fixtures native, 3,835 under the sanitizers and 3,698 on wasm, none failed, and 134 of 134 guards. That is the
+state to compare the first run of the next session with.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing is pushed.
 2. `./dev build`, and `kama --version` names the new head.
 3. `sh tools/check-const-matrix.sh`, 30 s. A fix made on another machine shows here as a line to delete or to list
