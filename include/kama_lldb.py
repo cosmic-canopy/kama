@@ -21,6 +21,8 @@
 # (`editor/vscode/names.js`), which also upgrades these frames from the lexical rendering below to the
 # full one that `kama demangle` can produce.
 
+import re
+
 import lldb
 
 CATEGORY = 'kama'
@@ -488,7 +490,18 @@ class StructSynth:
 #
 # ⚠️ It must leave EVERY non-kama frame exactly as it found it. This hook replaces
 # `${function.name-with-args}` in the format string, so it is asked about libc, dyld and any other
-# language in the process too.
+# language in the process too. Two things make that hold, and both failed until check-lldb-formatters
+# first ran on Linux, where glibc's frames carry `__`:
+#   * WHICH frames are kama's is SPEC's grammar, not "contains `__`". A name kama joins never starts or
+#     ends with `_` nor holds `__` (SPEC § *C names*), so a module path is identifier segments joined by
+#     `__`, each non-empty with no edge `_`. `__libc_start_call_main` read as `::libc_start_call_main`, and
+#     C++'s `std::__1::basic_string` would have read as `std::::1::…`.
+#   * A frame that is not kama's is rendered BY LLDB, through the very token the hook replaced, so its
+#     arguments survive: handing back the bare name had turned C's `main(argc=1, argv=…)` into `main`.
+
+# A module path as SPEC § *C names* lets kama join one: `std__collections__DynamicArray`, `geo__area`.
+_SEGMENT = r'[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*'
+_MODULE_PATH = re.compile(r'^%s(?:__%s)+$' % (_SEGMENT, _SEGMENT))
 
 def _path(s):
     """`__` joins read as `::`, and a generic instance's markers (KR-319) as its brackets:
@@ -503,8 +516,8 @@ def _demangle_frame(name):
         return name
     if name == 'kama_main':
         return 'main'
-    if name.startswith('kF_'):                      # a file-private scope: `kF_<stem>__<rest>`
-        cut = name.find('__')
+    if name.startswith(('kF_', 'kU_')):             # a file-private scope: `kF_<stem>__<rest>`, or
+        cut = name.find('__')                       # `kU_<escaped stem>__<rest>` (`café.kama`'s `h`)
         if cut > 0:
             return _path(name[cut + 2:])
         return name
@@ -516,16 +529,36 @@ def _demangle_frame(name):
             head = '@' + parts[0] + '/' + parts[1]
             return head + ('::' + _path(parts[2]) if len(parts) == 3 else '')
         return name
-    if '__' in name:                                # a module path
+    if _MODULE_PATH.match(name):                    # a module path
         return _path(name)
     return name                                     # not kama's: hand it back untouched
+
+
+_lldb_name_with_args = None                         # an SBFormat of NAME_WITH_ARGS; False on an lldb before 18
+
+
+def _as_lldb_renders(frame, name):
+    """A frame that is not kama's, as lldb's own `${function.name-with-args}` renders it."""
+    global _lldb_name_with_args
+    if _lldb_name_with_args is None:
+        _lldb_name_with_args = False
+        if hasattr(lldb, 'SBFormat') and hasattr(frame, 'GetDescriptionWithFormat'):
+            err = lldb.SBError()
+            fmt = lldb.SBFormat(NAME_WITH_ARGS, err)
+            if err.Success():
+                _lldb_name_with_args = fmt
+    if _lldb_name_with_args:
+        out = lldb.SBStream()
+        if frame.GetDescriptionWithFormat(_lldb_name_with_args, out).Success():
+            return out.GetData()
+    return name
 
 
 def frame_name(frame, internal_dict):
     name = frame.GetFunctionName() or ''
     shown = _demangle_frame(name)
     if shown == name:
-        return name                                 # not ours (or nothing to do): default rendering
+        return _as_lldb_renders(frame, name)        # not ours (or nothing to do): lldb's own rendering
     args = []
     for v in frame.get_arguments():
         val = v.GetSummary() or v.GetValue()

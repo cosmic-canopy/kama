@@ -32,14 +32,18 @@ jobs:
       # generator dates sitemap <lastmod> from each page's last commit.
         with: { fetch-depth: 0 }
 
-      - name: Install flex + bison (Linux)
+      - name: Install flex + bison + lldb (Linux)
         if: runner.os == 'Linux'
         # apt runs only when the image lacks a tool. On 2026-11-11 Ubuntu's archive names failed to
         # resolve from the runners for hours, and every Linux leg failed fetching the 4 kB `clang` package
         # that only names a compiler the image already has. (`command -v a b` passes if ANY is found: loop.)
+        # The image has no debugger, so apt does run on every push now, for lldb: check-lldb-formatters needs
+        # one that runs Python, and before this leg had it the guard ran on macOS alone, whose runner is the
+        # scarce one. On a day the archive cannot be reached this step fails and says why, where a guard
+        # that skipped would have said nothing. (About 10 s and 6 MB, measured on Ubuntu 26.04.)
         run: |
-          for t in flex bison make clang clang++; do command -v "$t" >/dev/null || miss=1; done
-          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y flex bison make clang; }
+          for t in flex bison make clang clang++ lldb; do command -v "$t" >/dev/null || miss=1; done
+          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y flex bison make clang lldb python3-lldb; }
 
       - name: Install flex + bison (macOS)
         if: runner.os == 'macOS'

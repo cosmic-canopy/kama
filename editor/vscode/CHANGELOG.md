@@ -13,6 +13,15 @@ a change that never touched the editor. Compiler changes are in the
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions are
 [Semantic Versioning](https://semver.org/) — the Marketplace requires a strict `major.minor.patch`.
 
+## [0.9.15] — 2026-12-18
+
+### Fixed
+
+- **The call stack leaves frames that are not kama's alone.** A frame whose C name held `__` was read as a kama path,
+  so glibc's `__libc_start_call_main` showed as `::libc_start_call_main` beneath every kama program on Linux, and
+  C++'s `std::__1::basic_string` as `std::::1::basic_string`. Only a name kama could have joined is rewritten now.
+  The same fix in kama's own debugger formatters also keeps those frames' arguments, `main(argc=1, argv=…)`.
+
 ## [0.9.14] — 2026-12-06
 
 ### Fixed

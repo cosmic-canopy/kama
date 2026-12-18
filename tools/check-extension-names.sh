@@ -85,6 +85,13 @@ eq(lexical('k_Foo'),            'Foo',        'a local that starts with F is no 
 eq(lexical('kama_main'),        'main',       'the entry point');
 eq(lexical('kama__print'),      'print',      'the prelude scope is implicit in source');
 eq(lexical('std__collections__Map'), 'std::collections::Map', 'a module scope reads as a path');
+// Not every `__` is a kama join: a name kama joins never starts or ends with `_` nor holds `__`
+// (SPEC § *C names*), so the process's own C and C++ come through as they are.
+eq(lexical('__libc_start_call_main'), '__libc_start_call_main', "glibc's frame is not a module path");
+eq(lexical('__GI_raise'),       '__GI_raise',       '...nor any name that starts with `__`');
+eq(lexical('geo___x'),          'geo___x',          '...nor a join beside an edge `_`');
+eq(lexical('std::__1::basic_string<char>'), 'std::__1::basic_string<char>', "...nor libc++'s inline namespace");
+eq(lexical('__int128'),         '__int128',         "...nor a C type's own name, which `type` rewrites token by token");
 eq(lexical('kS_acme__sc__val'), '@acme/sc::val', "a scoped package's prefix reads as its full name");
 eq(lexical('kS_acme__sc'),      '@acme/sc',      '...and alone, as the package');
 // A generic instance's markers read as its brackets (kama 0.9.850, KR-319); a compiler before that joined with `_`,
@@ -132,9 +139,11 @@ const tr = makeTracker(table);
 tr.onDidSendMessage({ type: 'response', command: 'scopes', body: { scopes: [{ variablesReference: 1000 }] } });
 
 const stack = { type: 'response', command: 'stackTrace',
-                body: { stackFrames: [{ name: 'kF_app__Pair__kama_of__int32__kama_end__make' }, { name: 'kama_main' }] } };
+                body: { stackFrames: [{ name: 'kF_app__Pair__kama_of__int32__kama_end__make' }, { name: 'kama_main' },
+                                      { name: '__libc_start_call_main' }] } };
 tr.onDidSendMessage(stack);
-eq(stack.body.stackFrames.map((f) => f.name), ['Pair<int32>::make', 'main'], 'the call stack');
+eq(stack.body.stackFrames.map((f) => f.name), ['Pair<int32>::make', 'main', '__libc_start_call_main'],
+   "the call stack, libc's frame left alone");
 
 // A locals request against a scope ref -> renamed.
 tr.onWillReceiveMessage({ type: 'request', command: 'variables', seq: 7, arguments: { variablesReference: 1000 } });

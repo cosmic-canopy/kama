@@ -17,7 +17,9 @@
 #
 # ⚠️ Skips where there is no debugger that runs Python, and says so, as a guard that cannot run must rather than
 # pass silently. msys2's lldb (23.1.3) is built without it: it sets breakpoints, and `command script import` answers
-# "This script interpreter does not support importing modules", so the formatters cannot load there at all.
+# "This script interpreter does not support importing modules", so the formatters cannot load there at all. CI's
+# Linux and macOS legs never skip: Linux installs Ubuntu's `lldb` and `python3-lldb` for this guard, and both run it
+# on every push, so a regression no longer waits for the scarce macOS runner.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -25,6 +27,12 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ ! -x "$KAMA" ]; then echo "check-lldb-formatters: $KAMA not built" >&2; exit 1; fi
 
 if ! command -v lldb >/dev/null 2>&1; then
+    # CI's Linux leg installs lldb for this guard (ci.yml), so there a missing one is a broken install,
+    # and skipping would turn the guard off on every push without a word.
+    if [ -n "${GITHUB_ACTIONS:-}" ] && [ "$(uname -s)" = Linux ]; then
+        echo "check-lldb-formatters: FAIL — CI's Linux leg has no lldb, which its install step puts there" >&2
+        exit 1
+    fi
     echo "check-lldb-formatters: SKIP (no lldb on this host)"
     exit 0
 fi
@@ -90,7 +98,7 @@ BPLINE=22   # the `return` — every local above it is live by then
 
 "$KAMA" build "$tmp/probe.kama" -o "$tmp/probe" > "$tmp/b" 2>&1 || fail "the probe did not build" "$tmp/b"
 
-lldb -b -o "$init" \
+DEBUGINFOD_URLS= lldb -b -o "$init" \
      -o "br set -f probe.kama -l $BPLINE" \
      -o run -o 'frame variable' -o 'bt' "$tmp/probe" > "$tmp/out" 2>&1 || true
 
@@ -137,9 +145,33 @@ echo "  ok: none of the C lowering is visible"
 want 'a frame reads as the kama function'   'probe(near=1)'
 want '...and the entry point is `main`'     '`main()'
 # ⚠️ The hook replaces ${function.name-with-args} for EVERY frame in the process, not just kama's, so
-# a frame belonging to anything else must come through untouched — including its `+ offset`.
-grep -qE 'dyld`start \+ [0-9]+' "$tmp/out" \
-    || fail "a non-kama frame lost its default rendering — the frame-format hook is not passing foreign frames through" "$tmp/out"
-echo "  ok: a non-kama frame is untouched"
+# a frame belonging to anything else must come through untouched: its name, its arguments, its
+# `+ offset`. "Untouched" is measured against the same stop with no formatters loaded, frame by frame,
+# because which foreign frames a stack holds is the host's business (dyld's `start` on macOS; glibc's
+# `__libc_start_call_main`, with its arguments when libc6-dbg is installed, on Linux). A frame the hook
+# rewrote must be one of kama's registers; every other frame must read exactly as plain lldb reads it.
+# Pointers are masked: the two runs need not lay out their stacks alike. `DEBUGINFOD_URLS` is cleared for
+# both runs, so neither fetches a library's debug info over the network.
+DEBUGINFOD_URLS= lldb -b -o "br set -f probe.kama -l $BPLINE" -o run -o 'bt' "$tmp/probe" > "$tmp/plain" 2>&1 || true
+grep -q 'stop reason = breakpoint 1\.' "$tmp/plain" \
+    || fail "the run with no formatters never stopped at probe.kama:$BPLINE, so the frames have nothing to be compared with" "$tmp/plain"
+frames() { sed -n 's/^[ *]*frame #[0-9][0-9]*: //p' "$1" | sed 's/0x[0-9a-f]*/0x_/g'; }
+frames "$tmp/plain" > "$tmp/frames.plain"
+frames "$tmp/out" > "$tmp/frames.out"
+[ "$(wc -l < "$tmp/frames.plain")" -eq "$(wc -l < "$tmp/frames.out")" ] && [ -s "$tmp/frames.plain" ] \
+    || fail "the two runs printed different stacks" "$tmp/plain" "$tmp/out"
+foreign=0
+while IFS='	' read -r plain shown; do
+    [ "$plain" = "$shown" ] && { foreign=$((foreign + 1)); continue; }
+    sym=$(printf '%s\n' "$plain" | sed 's/^[^`]*`//; s/[( ].*//')
+    # kama's registers, and a module path as SPEC § *C names* lets kama join one (`std__collections__Map`).
+    printf '%s\n' "$sym" \
+        | grep -qE '^(kF_|kU_|kS_|kama__|kama_main$)|^[A-Za-z0-9]+(_[A-Za-z0-9]+)*(__[A-Za-z0-9]+(_[A-Za-z0-9]+)*)+$' \
+        || fail "a frame that is not kama's was rewritten: \`$plain\` became \`$shown\`" "$tmp/plain" "$tmp/out"
+done <<EOF
+$(paste "$tmp/frames.plain" "$tmp/frames.out")
+EOF
+[ "$foreign" -gt 0 ] || fail "no frame came through unrewritten, so nothing showed a foreign frame left alone" "$tmp/plain" "$tmp/out"
+echo "  ok: every frame that is not kama's reads as plain lldb reads it ($foreign of $(wc -l < "$tmp/frames.plain"))"
 
 echo "check-lldb-formatters: OK (a real lldb over a real binary renders kama values AND frames as kama)"

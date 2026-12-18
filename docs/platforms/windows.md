@@ -178,7 +178,7 @@ LeakSanitizer, inotify. WSL2 gives it a real Linux kernel and userland on the sa
 ```sh
 wsl --install --no-distribution             # elevated, once: turns on the Virtual Machine Platform
 wsl --install -d Ubuntu-26.04 --no-launch   # then, as root in it: CI's packages and a user to build as
-wsl -d Ubuntu-26.04 -u root -- sh -c 'apt-get update && apt-get install -y flex bison make clang git && useradd -m -s /bin/bash <you>'
+wsl -d Ubuntu-26.04 -u root -- sh -c 'apt-get update && apt-get install -y flex bison make clang lldb python3-lldb git && useradd -m -s /bin/bash <you>'
 ```
 
 - **Build as a user, not root.** A fixture that expects `PermissionDenied` passes for the wrong reason as root. Set
@@ -236,7 +236,8 @@ Worth knowing before debugging, because each of these produced a confident wrong
 - **msys2's `lldb` has no Python.** `pacman -S mingw-w64-ucrt-x86_64-lldb` (23.1.3) is built without scripting: it
   stops on a `.kama` line of a debug build on either ABI, but `kama demangle --lldb-init`'s module cannot load in it
   ("This script interpreter does not support importing modules"), so values show as their C lowering.
-  `check-lldb-formatters` skips such an lldb by that message, and `check-debug-info` uses it for breakpoints.
+  `check-lldb-formatters` skips such an lldb by that message, and `check-debug-info` uses it for breakpoints. WSL's
+  lldb (Ubuntu's `lldb` and `python3-lldb`, as CI's Linux leg installs them) runs the formatters guard.
 - **`long` is 32-bit** (LLP64). `strtol` silently saturates above `INT32_MAX`; use `strtoll`.
 - **Every path handed to the OS is converted, and the conversion lives on the STACK** (`kama__wpathbuf`
   in `include/kama_os.h` — a `wchar_t[32776]`, 64 KB, one per fs wrapper and two in `kama_rename`). POSIX

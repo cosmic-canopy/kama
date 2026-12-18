@@ -44,6 +44,8 @@ function brackets(s) {
   return s.replace(/__kama_of__/g, '<').replace(/__kama_and__/g, ', ').replace(/__kama_end/g, '>').replace(/__/g, '::');
 }
 
+const MODULE_PATH = /^[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*(?:__[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*)+$/;
+
 function lexical(name) {
   if (typeof name !== 'string' || !name) return name;
   let s = name;
@@ -62,7 +64,11 @@ function lexical(name) {
   if (scoped) return '@' + scoped[1] + '/' + scoped[2] + (scoped[3] ? '::' + brackets(scoped[3]) : '');
   if (s.startsWith('kama__')) return brackets(s.slice(6));
   if (s.startsWith('k_')) return s.slice(2);
-  return brackets(s);
+  // What is left is kama's only as a module path: identifier segments joined by `__`, each non-empty with
+  // no edge `_`, which is every name kama joins (SPEC § *C names*). Anything else is the process's own C or
+  // C++ and comes through untouched: `__libc_start_call_main` read as `::libc_start_call_main`, and
+  // libc++'s `std::__1::basic_string` as `std::::1::basic_string`.
+  return MODULE_PATH.test(s) ? brackets(s) : s;
 }
 
 // Build the lookup used for the whole session. `answers` maps a mangled spelling to what `kama
