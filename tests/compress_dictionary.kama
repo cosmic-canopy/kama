@@ -1,0 +1,231 @@
+// Preset dictionaries (KR-257): bytes both ends agree on before a stream, which its matches may reach back into.
+//   - python3's `zlib.compressobj(level=6, zdict=d)` stream, 20 bytes (node's `deflateSync` with `dictionary` writes the
+//     same), decodes with `d`; with another dictionary, or with none, it is `InvalidData`, as python and node refuse it.
+//   - Its raw body decodes with `d` through `DeflateReader`, and is `InvalidData` without it: a distance reaches before
+//     the stream's first byte.
+//   - A stream naming no dictionary decodes with one given, which is then not used.
+//   - Every level round-trips through both writers and readers, and with a dictionary a stream is smaller.
+//   - A dictionary past 32 KiB: its last 32 KiB are reachable, and the id covers all of it.
+//   - An empty dictionary is none: the same bytes as `make`, with no FDICT.
+//   - `Store` writes the dictionary-free body behind a header that names the dictionary.
+// Returns 42.
+import { std::compress::zlib::ZlibWriter, std::compress::zlib::ZlibReader, std::compress::deflate::DeflateWriter,
+         std::compress::deflate::DeflateReader, std::compress::deflate::DeflateLevel, std::collections::DynamicArray,
+         std::collections::ConstView, std::collections::FixedArray, std::io::Writer, std::io::Reader, std::io::BufReader,
+         std::io::SliceReader, std::io::IoError, std::io::IoErrorKind, std::digest::adler32::adler32, std::num::loadU32,
+         std::num::ByteOrder, core::eprintln };
+
+type resource Sink implements Writer {
+    DynamicArray<uint8> got;
+    public ctor make() { this.got = DynamicArray.empty(); }
+    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+        for (isize k = 0; k < bytes.length(); k = k + 1) { this.got.add(item: bytes[k]); }
+        return Result::Ok(value: bytes.length());
+    }
+    public fn Result<Unit, IoError> flush() { return Result::Ok(value: Unit::Unit); }
+    public give fn DynamicArray<uint8> bytes() { return give this.got; }
+}
+
+fn DeflateLevel levelOf(int32 k) {
+    InlineArray<DeflateLevel>#(11) all = [DeflateLevel::Store, DeflateLevel::Level1, DeflateLevel::Level2, DeflateLevel::Level3,
+                                          DeflateLevel::Level4, DeflateLevel::Level5, DeflateLevel::Level6, DeflateLevel::Level7,
+                                          DeflateLevel::Level8, DeflateLevel::Level9, DeflateLevel::Frozen];
+    return all[k];
+}
+
+fn DynamicArray<uint8> text(const ref string s) {
+    DynamicArray<uint8> a = DynamicArray.empty();
+    borrow s.bytes() as v { foreach (uint8 b in v) { a.add(item: b); } }
+    return a;
+}
+
+fn DynamicArray<uint8> copied(ConstView<uint8> v) {
+    DynamicArray<uint8> a = DynamicArray.empty();
+    for (isize k = 0; k < v.length(); k = k + 1) { a.add(item: v[k]); }
+    return a;
+}
+
+fn bool same(const ref DynamicArray<uint8> a, const ref DynamicArray<uint8> b) {
+    if (a.length() != b.length()) { return false; }
+    for (isize k = 0; k < a.length(); k = k + 1) { if (a[k] != b[k]) { return false; } }
+    return true;
+}
+
+// 0 with the bytes in `out`, 1 for `InvalidData`, 2 for any other error.
+fn int32 drained<D: Reader>(ref D d, ref DynamicArray<uint8> out) {
+    FixedArray<uint8> buf = FixedArray.make(size: 4096);
+    while (true) {
+        Result<isize, IoError> r = d.read(into: buf.viewMut());
+        match (r) {
+            case Err(error: e): { return match (e.kind()) { case InvalidData: 1; case _: 2; }; }
+            case Ok(value: n): {
+                if (n == 0) { return 0; }
+                for (isize i = 0; i < n; i = i + 1) { out.add(item: buf[i]); }
+            }
+        };
+    }
+}
+
+fn int32 unzlib(const ref DynamicArray<uint8> stream, ConstView<uint8> dict, ref DynamicArray<uint8> out) {
+    ZlibReader<SliceReader> z = ZlibReader.withDictionary(source: BufReader.make(inner: SliceReader.fromBytes(bytes: copy stream)),
+                                                          limit: 10000000ui64, dictionary: dict);
+    return drained(d: ref z, out: ref out);
+}
+
+fn int32 unzlibPlain(const ref DynamicArray<uint8> stream, ref DynamicArray<uint8> out) {
+    ZlibReader<SliceReader> z = ZlibReader.make(source: BufReader.make(inner: SliceReader.fromBytes(bytes: copy stream)),
+                                                limit: 10000000ui64);
+    return drained(d: ref z, out: ref out);
+}
+
+fn int32 inflate(const ref DynamicArray<uint8> stream, ConstView<uint8> dict, ref DynamicArray<uint8> out) {
+    DeflateReader<SliceReader> d = DeflateReader.withDictionary(source: BufReader.make(inner: SliceReader.fromBytes(bytes: copy stream)),
+                                                                limit: 10000000ui64, dictionary: dict);
+    return drained(d: ref d, out: ref out);
+}
+
+fn int32 inflatePlain(const ref DynamicArray<uint8> stream, ref DynamicArray<uint8> out) {
+    DeflateReader<SliceReader> d = DeflateReader.make(source: BufReader.make(inner: SliceReader.fromBytes(bytes: copy stream)),
+                                                      limit: 10000000ui64);
+    return drained(d: ref d, out: ref out);
+}
+
+fn DynamicArray<uint8> zlibbed(ConstView<uint8> bytes, int32 level, ConstView<uint8> dict) {
+    ZlibWriter<Sink> w = ZlibWriter.withDictionary(sink: Sink.make(), level: levelOf(k: level), dictionary: dict);
+    match (w.write(bytes: bytes)) { case Ok(value: m): { } case Err(error: e): { } };
+    return match (give w.finish()) {
+        case Ok(value: s): { Sink done = give s; := give done.bytes(); }
+        case Err(error: u): DynamicArray.empty();
+    };
+}
+
+fn DynamicArray<uint8> zlibbedPlain(ConstView<uint8> bytes, int32 level) {
+    ZlibWriter<Sink> w = ZlibWriter.make(sink: Sink.make(), level: levelOf(k: level));
+    match (w.write(bytes: bytes)) { case Ok(value: m): { } case Err(error: e): { } };
+    return match (give w.finish()) {
+        case Ok(value: s): { Sink done = give s; := give done.bytes(); }
+        case Err(error: u): DynamicArray.empty();
+    };
+}
+
+fn DynamicArray<uint8> deflated(ConstView<uint8> bytes, int32 level, ConstView<uint8> dict) {
+    DeflateWriter<Sink> w = DeflateWriter.withDictionary(sink: Sink.make(), level: levelOf(k: level), dictionary: dict);
+    match (w.write(bytes: bytes)) { case Ok(value: m): { } case Err(error: e): { } };
+    return match (give w.finish()) {
+        case Ok(value: s): { Sink done = give s; := give done.bytes(); }
+        case Err(error: u): DynamicArray.empty();
+    };
+}
+
+fn DynamicArray<uint8> deflatedPlain(ConstView<uint8> bytes, int32 level) {
+    DeflateWriter<Sink> w = DeflateWriter.make(sink: Sink.make(), level: levelOf(k: level));
+    match (w.write(bytes: bytes)) { case Ok(value: m): { } case Err(error: e): { } };
+    return match (give w.finish()) {
+        case Ok(value: s): { Sink done = give s; := give done.bytes(); }
+        case Err(error: u): DynamicArray.empty();
+    };
+}
+
+// What python and node wrote, and what they read it with.
+fn int32 foreign() {
+    DynamicArray<uint8> d = text(s: "the quick brown fox jumps over the lazy dog; ");
+    DynamicArray<uint8> msg = text(s: "the lazy dog jumps over the quick brown fox; the lazy dog jumps over the quick brown fox; ");
+    InlineArray<uint8>#(20) py = [0x78, 0xBB, 0x81, 0xC6, 0x10, 0x55, 0x43, 0xE6, 0xA1, 0xAB, 0x42, 0x33, 0x84, 0x44, 0xC5, 0x00,
+                                  0xDA, 0xD1, 0x20, 0xA9];
+    DynamicArray<uint8> stream = copied(v: py.view());
+    if (adler32(bytes: d.view()) != 0x81C61055ui32) { return 1; }
+    DynamicArray<uint8> got = DynamicArray.empty();
+    if (unzlib(stream: stream, dict: d.view(), out: ref got) != 0 || !same(a: got, b: msg)) { return 2; }
+    DynamicArray<uint8> other = text(s: "other bytes entirely");
+    DynamicArray<uint8> g2 = DynamicArray.empty();
+    if (unzlib(stream: stream, dict: other.view(), out: ref g2) != 1) { return 3; }        // python: "Error -3 while setting zdict"
+    DynamicArray<uint8> g3 = DynamicArray.empty();
+    if (unzlibPlain(stream: stream, out: ref g3) != 1) { return 4; }                          // node: "Missing dictionary"
+    // The raw body, bytes 6 to 16: python's `wbits=-15` stream with the same dictionary is these ten bytes.
+    DynamicArray<uint8> raw = copied(v: py.view().slice(from: 6, count: 10));
+    DynamicArray<uint8> g4 = DynamicArray.empty();
+    if (inflate(stream: raw, dict: d.view(), out: ref g4) != 0 || !same(a: g4, b: msg)) { return 5; }
+    DynamicArray<uint8> g5 = DynamicArray.empty();
+    if (inflatePlain(stream: raw, out: ref g5) != 1) { return 6; }
+    // A stream that names none, read with a dictionary given: not used.
+    DynamicArray<uint8> plain = zlibbedPlain(bytes: msg.view(), level: 6);
+    DynamicArray<uint8> g6 = DynamicArray.empty();
+    if (unzlib(stream: plain, dict: d.view(), out: ref g6) != 0 || !same(a: g6, b: msg)) { return 7; }
+    // kama's own, at python's level: the header python writes, the id, and python's reading back.
+    DynamicArray<uint8> ours = zlibbed(bytes: msg.view(), level: 6, dict: d.view());
+    if (ours[0] != 0x78ui8 || ours[1] != 0xBBui8 || loadU32(from: ours.view(), at: 2, order: ByteOrder::Big) != 0x81C61055ui32) { return 8; }
+    DynamicArray<uint8> g7 = DynamicArray.empty();
+    if (unzlib(stream: ours, dict: d.view(), out: ref g7) != 0 || !same(a: g7, b: msg)) { return 9; }
+    if (ours.length() >= plain.length()) { return 10; }
+    return 0;
+}
+
+// Text, then bytes with no pattern: the dictionary is the first 40,000, so its first 7,232 are past what a match reaches.
+fn DynamicArray<uint8> sample(isize n, uint32 seed) {
+    DynamicArray<uint8> a = DynamicArray.empty();
+    uint32 s = seed;
+    for (isize k = 0; k < n; k = k + 1) {
+        s = s ^ (s << 13ui32);
+        s = s ^ (s >> 17ui32);
+        s = s ^ (s << 5ui32);
+        a.add(item: k % 3 == 0 ? cast<uint8>(s & 255ui32) : cast<uint8>(97ui32 + (s & 7ui32)));
+    }
+    return a;
+}
+
+fn int32 levels() {
+    DynamicArray<uint8> dict = sample(n: 40000, seed: 2463534242ui32);
+    // The message repeats the dictionary's last 20,000 bytes, then its own: with the dictionary, much of it is matches.
+    DynamicArray<uint8> msg = copied(v: dict.view().slice(from: 20000, count: 20000));
+    DynamicArray<uint8> tail = sample(n: 30000, seed: 88172645ui32);
+    for (isize k = 0; k < tail.length(); k = k + 1) { msg.add(item: tail[k]); }
+    for (int32 level = 0; level <= 10; level = level + 1) {
+        DynamicArray<uint8> z = zlibbed(bytes: msg.view(), level: level, dict: dict.view());
+        if (loadU32(from: z.view(), at: 2, order: ByteOrder::Big) != adler32(bytes: dict.view())) { return 1; }
+        DynamicArray<uint8> back = DynamicArray.empty();
+        if (unzlib(stream: z, dict: dict.view(), out: ref back) != 0 || !same(a: back, b: msg)) { return 2; }
+        DynamicArray<uint8> raw = deflated(bytes: msg.view(), level: level, dict: dict.view());
+        DynamicArray<uint8> back2 = DynamicArray.empty();
+        if (inflate(stream: raw, dict: dict.view(), out: ref back2) != 0 || !same(a: back2, b: msg)) { return 3; }
+        // A zlib stream is its raw body between the six-byte header and the trailer.
+        if (z.length() != raw.length() + 10) { return 4; }
+        for (isize k = 0; k < raw.length(); k = k + 1) { if (z[k + 6] != raw[k]) { return 5; } }
+        DynamicArray<uint8> without = deflatedPlain(bytes: msg.view(), level: level);
+        if (level == 0) {
+            if (!same(a: raw, b: without)) { return 6; }                // `Store` makes no matches
+        } else if (raw.length() + 5000 > without.length()) { return 7; }    // the dictionary's 20,000 bytes are matches
+        // Only the dictionary's last 32 KiB are reachable, so they alone decode the raw stream.
+        DynamicArray<uint8> last = copied(v: dict.view().slice(from: 40000 - 32768, count: 32768));
+        DynamicArray<uint8> back3 = DynamicArray.empty();
+        if (inflate(stream: raw, dict: last.view(), out: ref back3) != 0 || !same(a: back3, b: msg)) { return 8; }
+        // ...but the zlib id is of all of it, so the last 32 KiB alone are another dictionary.
+        DynamicArray<uint8> back4 = DynamicArray.empty();
+        if (unzlib(stream: z, dict: last.view(), out: ref back4) != 1) { return 9; }
+    }
+    return 0;
+}
+
+// An empty dictionary is none: `make`'s bytes, FDICT clear.
+fn int32 empty() {
+    DynamicArray<uint8> msg = sample(n: 5000, seed: 7ui32);
+    DynamicArray<uint8> none = DynamicArray.empty();
+    for (int32 level = 0; level <= 10; level = level + 1) {
+        DynamicArray<uint8> a = zlibbed(bytes: msg.view(), level: level, dict: none.view());
+        DynamicArray<uint8> b = zlibbedPlain(bytes: msg.view(), level: level);
+        if (!same(a: a, b: b) || (a[1] & 0x20ui8) != 0ui8) { return 1; }
+        DynamicArray<uint8> c = deflated(bytes: msg.view(), level: level, dict: none.view());
+        DynamicArray<uint8> e = deflatedPlain(bytes: msg.view(), level: level);
+        if (!same(a: c, b: e)) { return 2; }
+    }
+    return 0;
+}
+
+fn uint8 main() {
+    int32 f = foreign();
+    if (f != 0) { eprintln(s: "compress_dictionary: foreign ${f}"); return 1; }
+    int32 l = levels();
+    if (l != 0) { eprintln(s: "compress_dictionary: levels ${l}"); return 2; }
+    int32 e = empty();
+    if (e != 0) { eprintln(s: "compress_dictionary: empty ${e}"); return 3; }
+    return 42;
+}

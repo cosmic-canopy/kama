@@ -282,8 +282,9 @@ a decoder over a `BufReader<R>` with a required `limit`, a `finish` that reads n
 
 #### Left out of deflate, zlib, gzip and tar, each with its verdict
 
-- **Preset dictionaries** (RFC 1950 FDICT, raw-deflate dictionaries): **scheduled, KR-257.** zlib, Go, Python, Java and Node take one, and permessage-deflate's context
-  takeover is one by another name.
+- **A zlib reader that asks for its dictionary by id** (zlib's `Z_NEED_DICT`, Java's `needsDictionary`): **genuinely optional.** The protocols that use a dictionary fix one
+  per connection, and Go, Python and Node take it up front, as `withDictionary` does (`0.9.1221`).
+- **A gzip dictionary**: **a non-goal.** RFC 1952 has no field for one, and no gzip reader would read the stream; a program that wants one writes zlib or raw deflate.
 - **zip**: **scheduled, KR-258.** jar, docx, epub and Python wheels are zip; Go, Python, Java, C# and Zig ship it. It sits on std's deflate and crc32.
 - **xz and bzip2, decode**: **scheduled, KR-259,** after KR-213. kernel.org and the distributions ship `.tar.xz`, and a program must read what others send. Python ships both,
   Go bzip2 decode, Zig xz and lzma decode.

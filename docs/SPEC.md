@@ -3659,7 +3659,15 @@ the first and leaves the rest in the `BufReader`. What follows a member under `A
 where gzip(1) warns and exits 2, and Python skips zeros. `header()` reads as far as the header's end and gives the member most recently begun as a `GzipHeader`:
 `mtime()`, `os()`, and `name()`, `comment()` and `extra()` as raw bytes, empty when absent. RFC 1952 says a name is Latin-1 and gzip(1) copies a file name's
 bytes as they are, so nothing in a file says which it holds, and the caller decides. A name or a comment past 65,535 bytes is `InvalidData`, since neither
-has a length field. `GzipWriter` writes one header for every file, with no flags, no name and no time. A zlib stream that names a preset dictionary is `InvalidData`.
+has a length field. `GzipWriter` writes one header for every file, with no flags, no name and no time.
+
+**A preset dictionary** is bytes both ends agree on before a stream, which its matches may reach back into. `DeflateReader`, <!-- test: compress_dictionary -->
+`ZlibReader`, `DeflateWriter` and `ZlibWriter` each take one with `withDictionary(…, dictionary:)` beside `make`, up front
+as Go, Python and Node take it. Its last 32 KiB are what a match can reach, and it is copied, so the view is not kept. A
+zlib stream names its dictionary by its Adler-32 (RFC 1950's FDICT): one that names another, or names one the reader was
+not given, is `InvalidData`, and one that names none reads as if no dictionary were given. A raw stream cannot name one,
+so its reader trusts the one it is given. An empty dictionary is none, and `ZlibWriter` then writes no FDICT. gzip has no
+field for one.
 
 **Archives (`std::archive::tar`).** `TarReader<R>` reads ustar, pax `x` and `g` records, GNU long names and v7, and hands back every entry as written, since <!-- test: archive_tar_read -->
 listing a hostile archive is how one audits it: `next()` gives each `TarHeader` or `None` at the end, skipping what was left of the last body, and `read`

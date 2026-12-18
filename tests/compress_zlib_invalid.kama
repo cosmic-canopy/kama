@@ -46,7 +46,7 @@ fn uint8 main() {
     if (refused(stream: "881ccb48cdc9c957c8402701680308b1", want: 2) != 0) { return 2; }
     // a header that is no multiple of 31
     if (refused(stream: "789dcb48cdc9c957c8402701680308b1", want: 2) != 0) { return 3; }
-    // a preset dictionary, until KR-257
+    // a preset dictionary the reader was not given (python: "Error 2 while decompressing data"; `withDictionary` reads it)
     if (refused(stream: "78bb062c0215cb00110a182400680308b1", want: 2) != 0) { return 4; }
     // FDICT set over a stream that would otherwise read
     if (refused(stream: "7820cb48cdc9c957c8402701680308b1", want: 2) != 0) { return 5; }

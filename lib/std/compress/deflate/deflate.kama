@@ -46,6 +46,10 @@ export { DeflateReader, DeflateWriter, DeflateLevel };
 // Its memory is the input it holds (68 KiB), 256 KiB of hash chains, and one block being gathered: 64 KiB of tokens and
 // up to 64 KiB of that block's input. Building a block's codes takes more for a moment, so its peak is 700 to 900 KiB
 // (measured). `Store` holds no chains and no tokens, and peaks at about 320 KiB.
+//
+// Each takes a preset dictionary with `withDictionary` beside `make`: bytes both ends agree on before the stream, whose
+// last 32 KiB a match may reach back into. A raw stream has nowhere to name one, so its two ends agree on it themselves;
+// a zlib stream names it by its Adler-32.
 
 // The bits a table lookup decodes at once. Every code of at most this many bits is one lookup; a longer one (dynamic
 // codes run to 15) is walked a bit at a time. 9 covers every fixed code and nearly every literal of a dynamic one.
@@ -155,13 +159,14 @@ type enum Stage { Header, StoredLength, Stored, Table, CodeLengths, Lengths, Cod
 type resource DeflateReader<R: Reader> implements Reader {
     // zlib and gzip are a deflate body between a header and a trailer on the same source, and a stream that fails in
     // either fails as a body does (KR-5).
-    friend std::compress::zlib::ZlibReader[src, failure];
+    friend std::compress::zlib::ZlibReader[src, failure, preset];
     friend std::compress::gzip::GzipReader[src, failure, produced, restart];
 
     BufReader<R> src;
     uint64 limit;
-    uint64 produced;            // decoded bytes so far, which is also how far back a distance may reach
-    uint64 bits;                // taken from the source and not yet decoded, the next one lowest
+    uint64 produced;            // decoded bytes so far: a distance may reach back over these and `preset`
+    uint64 preset;              // the dictionary's bytes a distance may reach, before the stream's first (KR-257)
+    uint64 bits;               // taken from the source and not yet decoded, the next one lowest
     int32 nbits;
     Stage stage;
     bool last;                  // the block being decoded is the stream's final one
@@ -181,9 +186,18 @@ type resource DeflateReader<R: Reader> implements Reader {
     Optional<IoError> failure;  // the stream's own error, which ends it
 
     public ctor make(BufReader<R> source, uint64 limit) {
+        InlineArray<uint8>#(1) none = [0];
+        return DeflateReader.withDictionary(source: give source, limit: limit, dictionary: none.view().slice(from: 0, count: 0));
+    }
+
+    // A stream whose matches may reach into `dictionary`, bytes both ends agreed on before it: RFC 1950's preset
+    // dictionary. Its last 32 KiB are what a match can reach, and they are copied, so the view is not kept. A raw stream
+    // has nowhere to name its dictionary, so this trusts the one it is given; `ZlibReader` checks it by its Adler-32.
+    public ctor withDictionary(BufReader<R> source, uint64 limit, ConstView<uint8> dictionary) {
         this.src = give source;
         this.limit = limit;
         this.produced = 0;
+        this.preset = 0;
         this.bits = 0;
         this.nbits = 0;
         this.stage = Stage::Header;
@@ -203,6 +217,11 @@ type resource DeflateReader<R: Reader> implements Reader {
         this.back = 0;
         this.stall = Optional::None;
         this.failure = Optional::None;
+        isize m = dictionary.length() < cast<isize>(WINDOW) ? dictionary.length() : cast<isize>(WINDOW);
+        isize from = dictionary.length() - m;
+        for (isize k = 0; k < m; k = k + 1) { this.window[k] = dictionary[from + k]; }
+        this.wpos = cast<int32>(m) & (WINDOW - 1);
+        this.preset = cast<uint64>(m);
     }
 
     public fn Result<isize, IoError> read(View<uint8> into) {
@@ -247,6 +266,7 @@ type resource DeflateReader<R: Reader> implements Reader {
     fn void restart(uint64 limit) {
         this.limit = limit;
         this.produced = 0;
+        this.preset = 0;
         this.stage = Stage::Header;
         this.last = false;
     }
@@ -420,7 +440,7 @@ type resource DeflateReader<R: Reader> implements Reader {
                     int32 x = cast<int32>(DIST_EXTRA[this.back]);
                     if (!this.need(n: x)) { return false; }
                     this.back = cast<int32>(DIST_BASE[this.back]) + this.take(n: x);
-                    if (cast<uint64>(this.back) > this.produced) { return this.fail(kind: IoErrorKind::InvalidData); }
+                    if (cast<uint64>(this.back) > this.produced + this.preset) { return this.fail(kind: IoErrorKind::InvalidData); }
                     this.stage = Stage::Copy;
                 }
                 case Copy: {
@@ -480,7 +500,7 @@ type resource DeflateReader<R: Reader> implements Reader {
                 }
                 if (ds > 29) { return this.fail(kind: IoErrorKind::InvalidData); }
                 int32 distance = cast<int32>(DIST_BASE[ds]) + this.take(n: cast<int32>(DIST_EXTRA[ds]));
-                if (cast<uint64>(distance) > this.produced) { return this.fail(kind: IoErrorKind::InvalidData); }
+                if (cast<uint64>(distance) > this.produced + this.preset) { return this.fail(kind: IoErrorKind::InvalidData); }
                 int32 from = this.wpos - distance;
                 for (int32 k = 0; k < len; k = k + 1) {
                     uint8 b = this.window[(from + k) & (WINDOW - 1)];
@@ -739,6 +759,16 @@ type resource DeflateWriter<W: Writer> implements Writer {
     bool finalWritten;           // `finish` has written the final block, and only the sink is left
 
     public ctor make(W sink, DeflateLevel level) {
+        InlineArray<uint8>#(1) none = [0];
+        return DeflateWriter.withDictionary(sink: give sink, level: level, dictionary: none.view().slice(from: 0, count: 0));
+    }
+
+    // A stream whose matches may reach into `dictionary`, which its reader must be given too: its last 32 KiB are the
+    // history before the first byte written, copied in, so the view is not kept. The bytes still depend only on the input,
+    // the level and the dictionary. `Store` makes no matches, so it writes what it writes without one. The dictionary's
+    // last two positions have no third byte to hash until input arrives, and this encoder hashes a position only when it
+    // decides it, so a match starting at one of them is not found.
+    public ctor withDictionary(W sink, DeflateLevel level, ConstView<uint8> dictionary) {
         int32 chain = 0;
         bool lazy = true;
         match (level) {
@@ -775,6 +805,13 @@ type resource DeflateWriter<W: Writer> implements Writer {
         this.bitCount = 0;
         this.syncWritten = false;
         this.finalWritten = false;
+        if (chain == 0) { return give this; }
+        isize m = dictionary.length() < cast<isize>(WINDOW) ? dictionary.length() : cast<isize>(WINDOW);
+        isize from = dictionary.length() - m;
+        for (isize k = 0; k < m; k = k + 1) { this.d[k] = dictionary[from + k]; }
+        this.have = m;
+        this.i = m;
+        for (isize p = 0; p < m; p = p + 1) { this.insert(p: p, n: m); }
     }
 
     // Takes up to `bytes.length()` bytes. How the writes are split changes nothing in the output. An error from the sink
