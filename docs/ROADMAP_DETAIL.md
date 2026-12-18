@@ -2074,7 +2074,7 @@ fn uint8 main() {
 
 ### std's `view()` and `iterator()` on a `const fn`'s `const ref` result: checked, and refused by the C compiler (KR-557)
 
-**Found 2026-12-17 on `0.9.1180`** by KR-532's chain generator, three steps deep; reproduced on `0.9.1185`. Claimed
+**Found 2026-12-17** by KR-532's chain generator, three steps deep, on this box's own build; reproduced on `0.9.1185`. Claimed
 by the Linux box with KR-532.
 
 ```kama
@@ -4285,8 +4285,8 @@ place itself (`BTreeEdges.getRefIn`), so every link is one the checker already t
 
 ### A `foreach` over an element of a temporary list frees that element twice (KR-556)
 
-**Found 2026-12-17 on `0.9.1180`** by KR-532's chain generator, as a program that built and crashed; reproduced on
-`0.9.1185`. Not about `const`: the control, the same program with no `const` in it, crashes the same way.
+**Found 2026-12-17** by KR-532's chain generator, as a program that built and crashed, on this box's own build;
+reproduced on `0.9.1185`. Not about `const`: the control, the same program with no `const` in it, crashes the same way.
 
 ```kama
 import { std::collections::DynamicArray, core::println };
