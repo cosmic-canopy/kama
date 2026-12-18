@@ -1,0 +1,28 @@
+// A `foreach` over an element of a temporary list iterates the element where it lives and drops the list once after the
+// loop. Through 0.9.1185 `mk()[0]` here was released by the loop and again with the temporary: a double free, and ASan's
+// heap-use-after-free in the outer list's destructor. Every statement of that report's table, the controls included.
+import { std::collections::DynamicArray };
+fn DynamicArray<DynamicArray<int32>> mk() {
+    DynamicArray<int32> inner = DynamicArray.empty(); inner.add(item: 7); inner.add(item: 8);
+    DynamicArray<DynamicArray<int32>> outer = DynamicArray.empty(); outer.add(item: give inner);
+    return outer;
+}
+fn uint8 main() {
+    int32 a = 0;
+    foreach (int32 v in mk()[0]) { a = a + v; }
+    if (a != 15) { return 1; }
+    int32 b = 0;
+    foreach (const ref int32 v in mk()[0]) { b = b + v; }
+    if (b != 15) { return 2; }
+    int32 z = mk()[0][1];
+    if (z != 8) { return 3; }
+    if (mk()[0].length() != 2) { return 4; }
+    DynamicArray<DynamicArray<int32>> m = mk();
+    int32 c = 0;
+    foreach (int32 v in m[0]) { c = c + v; }
+    if (c != 15) { return 5; }
+    int32 d = 0;
+    foreach (DynamicArray<int32> row in mk()) { foreach (int32 v in row) { d = d + v; } }
+    if (d != 15) { return 6; }
+    return 42;
+}

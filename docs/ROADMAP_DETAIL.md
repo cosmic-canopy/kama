@@ -4953,40 +4953,6 @@ place itself (`BTreeEdges.getRefIn`), so every link is one the checker already t
 
 <a id="s4"></a>
 
-<a id="s2-foreach-temp-element"></a>
-
-### A `foreach` over an element of a temporary list frees that element twice (KR-556)
-
-**Found 2026-12-17** by KR-532's chain generator, as a program that built and crashed, on this box's own build;
-reproduced on `0.9.1185`. Not about `const`: the control, the same program with no `const` in it, crashes the same way.
-
-```kama
-import { std::collections::DynamicArray, core::println };
-fn DynamicArray<DynamicArray<int32>> mk() {
-    DynamicArray<int32> inner = DynamicArray.empty(); inner.add(item: 7); inner.add(item: 8);
-    DynamicArray<DynamicArray<int32>> outer = DynamicArray.empty(); outer.add(item: give inner);
-    return outer;
-}
-fn uint8 main() {
-    int32 sum = 0;
-    foreach (int32 v in mk()[0]) { sum = sum + v; }     // free(): double free detected
-    println(s: "sum ${sum}");
-    return 0;
-}
-```
-
-| the statement | plain build | ASan |
-|---|---|---|
-| `foreach (int32 v in mk()[0]) { … }` | **aborts: double free** | **heap-use-after-free**, in the outer list's destructor |
-| `foreach (const ref int32 v in mk()[0]) { … }` | **aborts: double free** | **heap-use-after-free** |
-| `int32 z = mk()[0][1];` | 8 | clean |
-| `mk()[0].length()` | 2 | clean |
-| `DynamicArray<DynamicArray<int32>> m = mk(); foreach (int32 v in m[0]) { … }` | 15 | clean |
-| `foreach (DynamicArray<int32> row in mk()) { foreach (int32 v in row) { … } }` | 15 | clean |
-
-The element of the temporary is released once by the loop and once with the temporary. A fix wants a fixture for
-each row of the table, under the sanitizers as well.
-
 ## 4. Reflection + serialization — remaining follow-ups (1.x)
 
 <a id="s4-json-comments"></a>
