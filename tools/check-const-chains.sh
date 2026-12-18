@@ -58,7 +58,7 @@ WRAPS="${KAMA_CONST_CHAINS_WRAPS:-2}"
 SOLO="${KAMA_CONST_CHAINS_SOLO:-0}"
 DUMP="${KAMA_CONST_CHAINS_DUMP:-}"
 JOBS="${KAMA_CONST_CHAINS_JOBS:-${KAMA_BUILD_JOBS:-4}}"   # tools/run-checks.sh sets KAMA_BUILD_JOBS=1: its pool is already wide
-GROUP=250     # check time grows faster than the program: 500 chains check in 2 s, 2,000 in 15 (0.9.1180)
+GROUP=250     # check time grows faster than the program: 500 chains check in 2 s, 2,000 in 15 (measured 2026-12-17)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/g"

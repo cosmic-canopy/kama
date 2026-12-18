@@ -3976,7 +3976,7 @@ maintainer takes a recommendation that is production grade, so the three that re
 - **The claims are on `origin/dev`:** KR-542 to KR-545 and the `FixedArray` defect (`6c3f3a8a`), then KR-551 and
   KR-329's claim (`911adeaa`), each with the id counter. The guard, the briefs, the spike and this arc's fixes are
   not pushed, and are not to be until the arc is whole and known to work. KR-551 was numbered twice before it went
-  out: KR-548 and then KR-549 were each issued by another machine on `origin/dev` while the row was held here.
+  out: each of its first two numbers was issued by another machine on `origin/dev` while the row was held here.
 - **How such a push is made** (a standing answer since 2026-12-16): a filing or claim of this arc goes out as it is
   made, as one commit on `origin/dev`'s own head that holds the rows, their claims and the counter, with the section
   a new row links to, reworded where it would link something held here (the roadmap guard resolves every link), and
@@ -4000,8 +4000,8 @@ below):
   papers' abstracts.
 
 **Done in a fourth session (2026-12-16, evening).**
-- `origin/dev` had moved by three commits, one of which issued KR-549 and KR-550 to the Windows box. The arc was
-  replayed onto it, and its getter row renumbered KR-551 before it went out.
+- `origin/dev` had moved by three commits, one of which issued two rows to the Windows box. The arc was replayed onto
+  it, and its getter row renumbered KR-551 before it went out.
 - The maintainer ruled what waited on them: filings and claims of this arc go out as they are made; both instruments,
   in the places proposed; KR-329 is held with this arc, and decided once KR-544's rule lands in step 2.
 - **The `FixedArray` defect is fixed** (`0.9.1421`, point h's decision 4): `filled`, `filledWithAllocator`,
@@ -4012,36 +4012,54 @@ below):
   `onpanic_std_copies`, writes `copy` now, and its count still balances when the fourth copy faults: the parameter
   is dropped with the panic recovered (native, and under the sanitizers with leak checks).
 
-**How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the guard, the briefs and the
-`FixedArray` fix. The whole gate ran on it at the end of 2026-12-16, over `0.9.1180` (`457ffc67`): 3,835 fixtures
-native, 3,836 under the sanitizers and 3,699 on wasm, none failed, and 134 of 134 guards; each leg one more than over
-`0.9.1178`, the new `fixed_array_handles`. The guards leg took 42 min, `check-compiler-asan` 40 of them. That is the
-state to compare the first run of the next session with. Not run: the macOS and Windows legs.
-1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed.
+**Done in a fifth session (2026-12-17 and 18).**
+- **The generator is built and a guard** (item 1 of the order): `tools/check-const-chains.sh`, below. On `dev` at its
+  default bound, every one of its 463 minimal findings is a filed row (KR-542 to KR-545, KR-551): nothing new.
+- **Three moves deep it found two defects, both filed on `origin/dev` the same day:** KR-556, a `foreach` over an
+  element of a temporary list frees that element twice (not about `const`: its control crashes the same; left
+  unclaimed, as ruled), and KR-557, std's `view()` and `iterator()` on the `const ref` a `const fn` handed back are
+  checked and their C refused (claimed; it closes with step 1, as ruled). The matrix lists KR-557's position as
+  KR-545's accepted writes, since it only checks; the generator, which builds, sees that clang refuses them.
+- **Its acceptance test passed** against the spike's compiler: with point h's rule on, 26 minimal holes no row
+  explains, every one through the `bag` step (a generic type's `const fn` copying a `T` out of a second read-only
+  source), which is `h/s1` and `h/s3`'s class, found without being told; with the rule off
+  (`KAMA_SPIKE_NO_VIEW=1`), none. On the spike, KR-542's two lines and KR-545's iterator explain nothing, as the
+  spike closes them by typing.
+- **Against the spike it also found one the spike leaves open:** a list of lists through a window,
+  `sh.list.list.view.veach.each.bump`. A by-value `foreach` over the window copies out an inner list whose handles
+  are writable, though one level is refused. Item 3 meets it: the read-only form must reach through a type argument
+  of what is copied out, not only the handle at the top.
+- `origin/dev` had moved by 12 commits (`0.9.1180` to `0.9.1185`, the counter to KR-556). The arc was replayed onto
+  it, and the `FixedArray` fix became `0.9.1421`: what yesterday's notes call `0.9.1180` was this box's own build,
+  `0.9.1179` with that fix, and they say `0.9.1421` now. On `0.9.1421` the matrix and the generator answer exactly as
+  on that build.
+
+**How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
+briefs, and the `FixedArray` fix. GATE-ANSWER-HERE Not run: the macOS and Windows legs.
+1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
 2. `./dev build`, and `kama --version` names the new head.
-3. `sh tools/check-const-matrix.sh`, 30 s. A fix made on another machine shows here as a line to delete or to list
-   again under what refuses it now. That happened on 2026-12-16, and the guard now also fails on a control said to
-   be refused by a row that has left ROADMAP.md.
+3. `sh tools/check-const-matrix.sh` (30 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (25 s;
+   2 min 41 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
+   or to list again under what refuses it now.
 4. Put to the maintainer what waits on them, below. Item 1 of the order waits on none of it.
 
 **Waiting on the maintainer:** carried from earlier sessions, KR-539's four decisions; the
 [audit's](#s2-const-audit) decisions 2 and 3; and the rows of the table at the top of this section.
 
 **The next session, in this order.**
-1. **The generator** (ruled 2026-12-16), run on `dev` first: whatever it finds there is a defect of today's compiler,
-   filed like the rest. It gets a design note in this section before it is built: what it chains, how a run decides
-   that an object lent only `const` changed, and where it lives.
-2. **Choose the representation** and prove it on `Shared<const T>` (decision 6, ruled) before step 1's rename lands.
-   Point h's spike met its cost twice, and the check of decision 5 a third time (`q01`).
-3. **Point h's rule again, on that representation,** mapped first against a system with a proof (ruled 2026-12-16): a
+1. **Choose the representation** and prove it on `Shared<const T>` (decision 6, ruled) before step 1's rename lands.
+   Point h's spike met its cost twice, and the check of decision 5 a third time (`q01`). The generator's KR-557 lines
+   close with it (step 1 decides the C of a read-only form).
+2. **Point h's rule again, on that representation,** mapped first against a system with a proof (ruled 2026-12-16): a
    `const fn`'s body checked for both kinds of caller, the `ref` refusal lifted, and no narrowing of a generic by
-   value. Its test is the matrix and the generator against the spike's compiler, with `probes/h/` and `probes/r5/`.
-   Then a brief, and a ruling on decisions 1, 2, 5 and 7. It comes before step 1 because one of the ways out, a twin
-   for every `const fn` that hands back a `T`, would change what is written.
-4. Step 1.
+   value. Its test is the matrix and the generator against the spike's compiler (the generator at 3 moves, which
+   finds the list of lists above), with `probes/h/` and `probes/r5/`. Then a brief, and a ruling on decisions 1, 2,
+   5 and 7. It comes before step 1 because one of the ways out, a twin for every `const fn` that hands back a `T`,
+   would change what is written.
+3. Step 1.
 
-**When to stop and bring it back,** not work round it: a write accepted by the new matrix that no filed row
-explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second);
+**When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
+the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second);
 the representation costing a question-by-question list as the spike's did; KR-544's rule not derivable from the
 handle's own clause; a type whose read-only form cannot be derived from its fields (point h's decision 2).
 
@@ -4086,7 +4104,7 @@ its steps `tests/const_chains/steps.txt`, the holes it finds today `tests/const_
   6. **`holes.txt` lists patterns, not chains.** One defect is many minimal chains: KR-544 alone is 144 at the
      default bound, one per bound and copying step. A line is `<steps, * for any run> hole|built-not KR-<n>`, as wide
      as its defect's mechanism: every minimal finding must be explained by a line, and every line must explain one.
-- **What it found on `dev` (`0.9.1180`), 2 moves:** 9,540 chains refused, 1,974 holes, 110 accepted and refused by
+- **What it found on `dev` (`0.9.1421`), 2 moves:** 9,540 chains refused, 1,974 holes, 110 accepted and refused by
   the C compiler; 463 minimal, every one explained by a filed row. KR-543: any step that copies a raw pointer out of a
   `const` place, and the copy clang refuses. KR-544: any step that copies a `Shared<Frozen>` out, then a replacement.
   KR-551: a `pin` lent mutably, its `get()` handing back a writable copy of the handle (or of a list of handles) its

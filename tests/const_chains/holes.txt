@@ -30,17 +30,21 @@ shi.* hole KR-544
 # ==== built, and refused by the C compiler
 # KR-543: `kama check` accepts the copy of a raw pointer out of a `const` place that clang refuses
 ptr.* built-not KR-543
-# KR-557: std's `view()` and `iterator()` called on the `const ref` a `const fn` (`at()`, a view's element) handed back
-*.at.view.* built-not KR-557
-*.at.iter.* built-not KR-557
-*.pat.view.* built-not KR-557
-*.pat.iter.* built-not KR-557
-*.vidx.view.* built-not KR-557
-*.vidx.iter.* built-not KR-557
+# KR-557: std's `view()` and `iterator()` called on the `const ref` a `const fn` (`at()`, a view's element) handed back;
+#   each needs its third step (`some`, `veach`) to reach a sink, so it is reached at 3 moves
+*.at.iter.some.* built-not KR-557
+*.at.view.veach.* built-not KR-557
+*.pat.iter.some.* built-not KR-557
+*.pat.view.veach.* built-not KR-557
+*.vidx.iter.some.* built-not KR-557
+*.vidx.view.veach.* built-not KR-557
 
 # ==== crashed
-# KR-556: a `foreach` over an element of a temporary list (here a generic's copy, indexed) frees that element twice
-*.pass.idx.* crashed KR-556
-*.passval.idx.* crashed KR-556
-*.pass.fidx.* crashed KR-556
-*.passval.fidx.* crashed KR-556
+# KR-556: a `foreach` over an element of a temporary list (a generic's copy, indexed) frees that element twice;
+#   reached at 3 moves
+*.pass.idx.each.* crashed KR-556
+*.passval.idx.each.* crashed KR-556
+*.pass.fidx.each.* crashed KR-556
+*.pass.fidx.feach.* crashed KR-556
+*.passval.fidx.each.* crashed KR-556
+*.passval.fidx.feach.* crashed KR-556
