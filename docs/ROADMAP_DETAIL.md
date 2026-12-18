@@ -2070,6 +2070,38 @@ fn uint8 main() {
   back to the spike: in a generic's `const fn`, a `T` read out of a `const` field and a `T` read out of an ordinary
   field are one type under that rule, and only the second may reach a caller that holds the object mutably.
 
+<a id="s2-const-ref-result-c"></a>
+
+### std's `view()` and `iterator()` on a `const fn`'s `const ref` result: checked, and refused by the C compiler (KR-557)
+
+**Found 2026-12-17 on `0.9.1180`** by KR-532's chain generator, three steps deep; reproduced on `0.9.1185`. Claimed
+by the Linux box with KR-532.
+
+```kama
+import { std::collections::DynamicArray, core::println };
+type resource H {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 5); }
+    public const fn const ref DynamicArray<int32> at() { return this.xs; }
+}
+fn int32 f(const ref H h) { borrow h.at().view() as v { return v[0]; } }   // clang: passing 'const …DynamicArray…' discards qualifiers
+fn uint8 main() { H h = H.make(); int32 g = f(h: h); println(s: "got ${g}"); return 0; }
+```
+
+| on `h.at()` | `kama check` | the C |
+|---|---|---|
+| `borrow … .view() as v { … }` | accepted | **refused** |
+| `borrow … .iterator() as it { … }` | accepted | **refused** |
+| `.length()` | accepted | built, runs |
+| `foreach (int32 x in …)` | accepted | built, runs |
+| a program's own `const fn`, `unsafe const fn`, or `borrow` of its `const fn const ref` | accepted | built, runs |
+
+- **Not a write through `const`:** both members are `const fn`, and the program is legal. It is two tools that
+  disagree: the checker accepts what the emitted C cannot compile. The same happens on a list read through a
+  read-only view's element (`lent[0].iterator()` for a `ConstView<DynamicArray<…>>`).
+- **What closes it.** KR-532's step 1 decides how a read-only form is written in the C, which is where a `const`
+  pointer meets a member whose `this` is not one; it is not patched in today's emitter first.
+
 <a id="s2-const-audit"></a>
 
 ### The `const` audit (2026-12-15)
@@ -4248,6 +4280,40 @@ took:* descend through a borrowing `match` on the field, and let the type that o
 place itself (`BTreeEdges.getRefIn`), so every link is one the checker already traces.
 
 <a id="s4"></a>
+
+<a id="s2-foreach-temp-element"></a>
+
+### A `foreach` over an element of a temporary list frees that element twice (KR-556)
+
+**Found 2026-12-17 on `0.9.1180`** by KR-532's chain generator, as a program that built and crashed; reproduced on
+`0.9.1185`. Not about `const`: the control, the same program with no `const` in it, crashes the same way.
+
+```kama
+import { std::collections::DynamicArray, core::println };
+fn DynamicArray<DynamicArray<int32>> mk() {
+    DynamicArray<int32> inner = DynamicArray.empty(); inner.add(item: 7); inner.add(item: 8);
+    DynamicArray<DynamicArray<int32>> outer = DynamicArray.empty(); outer.add(item: give inner);
+    return outer;
+}
+fn uint8 main() {
+    int32 sum = 0;
+    foreach (int32 v in mk()[0]) { sum = sum + v; }     // free(): double free detected
+    println(s: "sum ${sum}");
+    return 0;
+}
+```
+
+| the statement | plain build | ASan |
+|---|---|---|
+| `foreach (int32 v in mk()[0]) { … }` | **aborts: double free** | **heap-use-after-free**, in the outer list's destructor |
+| `foreach (const ref int32 v in mk()[0]) { … }` | **aborts: double free** | **heap-use-after-free** |
+| `int32 z = mk()[0][1];` | 8 | clean |
+| `mk()[0].length()` | 2 | clean |
+| `DynamicArray<DynamicArray<int32>> m = mk(); foreach (int32 v in m[0]) { … }` | 15 | clean |
+| `foreach (DynamicArray<int32> row in mk()) { foreach (int32 v in row) { … } }` | 15 | clean |
+
+The element of the temporary is released once by the loop and once with the temporary. A fix wants a fixture for
+each row of the table, under the sanitizers as well.
 
 ## 4. Reflection + serialization — remaining follow-ups (1.x)
 
