@@ -2333,8 +2333,9 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
 - **The last is the general case.** `Rc` is a handle type a program writes itself: a value whose copies reach one
   object. Its author marks `poke()` as not `const`, the gate refuses `c.poke()`, and one plain copy later the same
   call is accepted in safe code. The author has no way to say a copy out of a `const` place stays read-only.
-- **To decide** (the audit's decision 3): refuse the copy of a `const UnsafePtr<T>` binding now. Whether an `UnsafePtr`
-  field makes its type a handle to the copy rule is KR-532's decision 9, counted first. **Size:** S for the first.
+- **Ruled 2026-12-18** (the audit's decision 3): the copy of a `const UnsafePtr<T>` binding is refused by KR-532's
+  step 1, which gives the read-only pointer its C type, as KR-557 is; today's check is not patched. Whether an
+  `UnsafePtr` field makes its type a handle to the copy rule is KR-532's decision 9, counted first.
 
 <a id="s2-shared-immutable-replaced"></a>
 
@@ -2943,9 +2944,11 @@ conversation, and KR-532's brief below is written from it:
 1. **The field form is made deep.** Ruled 2026-12-15 and shipped in `0.9.1176`: nothing measured wrote a `const`
    field but one fixture, an `int32`, and KR-532's brief needs the field to be a `const` place.
 2. **KR-542** has no place to occur under KR-532's brief, and lands with its step 2. Fixing it in today's rule first is
-   S and refuses `m.fresh().bump()` as well; that is worth it only if step 2 is far off.
+   S and refuses `m.fresh().bump()` as well; that is worth it only if step 2 is far off. **Ruled 2026-12-18: with
+   step 2.**
 3. **KR-543:** `kama check` refuses now the copy clang already refuses. Whether a raw pointer field makes its type a
-   handle is KR-532's decision 9.
+   handle is KR-532's decision 9. **Ruled 2026-12-18 otherwise: the copy closes with step 1,** which gives the
+   read-only pointer its C type, as KR-557 does; today's check is not patched.
 4. **The matrix is a guard,** `tools/check-const-matrix.sh`, since 2026-12-16: positions times types of value times
    operations, each with its control, so a new position or a new handle cannot ship shallow. Its header says how a
    cell is judged, and `tests/const_matrix/expected.txt` lists every accepted write under the row it is filed in.
@@ -3212,7 +3215,8 @@ why the pointer's twin folds with the rest.
 10. **A spike first:** `UnsafePtr<const T>` and `Shared<const T>` only, to choose where the argument's `const` lives
     in the emitter and to size the rest. **Ruled 2026-12-15: yes.**
 11. **KR-542.** It has no place to occur under R3, so it lands with step 2 here, or in today's rule first if step 2
-    is far. (The field form, which R3 needs as a `const` place, is one since `0.9.1176`.)
+    is far. (The field form, which R3 needs as a `const` place, is one since `0.9.1176`.) **Ruled 2026-12-18: with
+    step 2,** and today's rule is not patched.
 
 #### Before the build (2026-12-15): what the rules do not settle, and what the spike must prove
 
@@ -3910,7 +3914,8 @@ above). Each is left below as it was first put.
 
 **Ruled:** the shape and R1 to R6; decisions 1, 2, 3, 5, 7 and 10; points a to g, b as amended; KR-544's four
 decisions; the matrix as a guard before step 1; point h's decisions 3, 4 and 6; and, on 2026-12-16, the two instruments in
-the order, this arc's filings out as they are made, and KR-329 held with it.
+the order, this arc's filings out as they are made, and KR-329 held with it; on 2026-12-18, decision 11 and the
+audit's 2 and 3.
 
 **Open, and what each holds up:**
 
@@ -3920,7 +3925,7 @@ the order, this arc's filings out as they are made, and KR-329 held with it.
 | the representation (finding 10): the read-only form as the plain record under a name | step 1 | recommended and **never built**: the spike built the other one, a second record, and paid for it in five fixtures |
 | finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
-| decisions 4, 6, 8 and 11 | step 2 | recommended; not put again on 2026-12-16 |
+| decisions 4, 6 and 8 | step 2 | recommended; put when step 2 is next (decision 11 ruled 2026-12-18) |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -4015,9 +4020,9 @@ below):
 **Done in a fifth session (2026-12-17 and 18).**
 - **The generator is built and a guard** (item 1 of the order): `tools/check-const-chains.sh`, below. On `dev` at its
   default bound, every one of its 463 minimal findings is a filed row (KR-542 to KR-545, KR-551): nothing new.
-- **Three moves deep it found two defects, both filed on `origin/dev` the same day:** KR-556, a `foreach` over an
-  element of a temporary list frees that element twice (not about `const`: its control crashes the same; left
-  unclaimed, as ruled), and KR-557, std's `view()` and `iterator()` on the `const ref` a `const fn` handed back are
+- **Three moves deep it found two defects, both filed on `origin/dev` the same day:** a `foreach` over an element
+  of a temporary list freed that element twice (not about `const`: its control crashed the same; filed unclaimed, as
+  ruled, and fixed on another machine on 2026-12-18), and KR-557, std's `view()` and `iterator()` on the `const ref` a `const fn` handed back are
   checked and their C refused (claimed; it closes with step 1, as ruled). The matrix lists KR-557's position as
   KR-545's accepted writes, since it only checks; the generator, which builds, sees that clang refuses them.
 - **Its acceptance test passed** against the spike's compiler: with point h's rule on, 26 minimal holes no row
@@ -4027,9 +4032,9 @@ below):
   spike closes them by typing.
 - **Against the spike it also found one the spike leaves open:** a list of lists through a window,
   `sh.list.list.view.veach.each.bump`. A by-value `foreach` over the window copies out an inner list whose handles
-  are writable, though one level is refused. Item 3 meets it: the read-only form must reach through a type argument
+  are writable, though one level is refused. Point h's rule again, item 2 of the order below, meets it: the read-only form must reach through a type argument
   of what is copied out, not only the handle at the top.
-- `origin/dev` had moved by 12 commits (`0.9.1180` to `0.9.1185`, the counter to KR-556). The arc was replayed onto
+- `origin/dev` had moved by 12 commits (`0.9.1180` to `0.9.1185`). The arc was replayed onto
   it, and the `FixedArray` fix became `0.9.1421`: what yesterday's notes call `0.9.1180` was this box's own build,
   `0.9.1179` with that fix, and they say `0.9.1421` now. On `0.9.1421` the matrix and the generator answer exactly as
   on that build.
@@ -4045,10 +4050,12 @@ session with. Not run: the macOS and Windows legs.
 3. `sh tools/check-const-matrix.sh` (30 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (25 s;
    2 min 41 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
-4. Put to the maintainer what waits on them, below. Item 1 of the order waits on none of it.
+4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
 
-**Waiting on the maintainer:** carried from earlier sessions, KR-539's four decisions; the
-[audit's](#s2-const-audit) decisions 2 and 3; and the rows of the table at the top of this section.
+**Nothing in the order waits on the maintainer.** What is still open is put to them when the step it holds up is
+next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), decision 9 (step 5,
+after a count in std), and point h's 1, 2, 5 and 7 (item 2 below). Ruled 2026-12-18: the
+[audit's](#s2-const-audit) 2 and 3 (KR-542 closes with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
 1. **Choose the representation** and prove it on `Shared<const T>` (decision 6, ruled) before step 1's rename lands.
