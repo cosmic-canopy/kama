@@ -4034,17 +4034,27 @@ below):
   `sh.list.list.view.veach.each.bump`. A by-value `foreach` over the window copies out an inner list whose handles
   are writable, though one level is refused. Point h's rule again, item 2 of the order below, meets it: the read-only form must reach through a type argument
   of what is copied out, not only the handle at the top.
-- `origin/dev` had moved by 12 commits (`0.9.1180` to `0.9.1185`). The arc was replayed onto
-  it, and the `FixedArray` fix became `0.9.1421`: what yesterday's notes call `0.9.1180` was this box's own build,
-  `0.9.1179` with that fix, and they say `0.9.1421` now. On `0.9.1421` the matrix and the generator answer exactly as
-  on that build.
+- `origin/dev` had moved by 12 commits (`0.9.1180` to `0.9.1185`). The arc was replayed onto it, and the matrix and
+  the generator answered exactly as on the build before. (Every held mention of the `FixedArray` fix's version has
+  been renumbered at each replay since; it is `0.9.1421` now.)
+
+**Done in a sixth session (2026-12-18, afternoon).**
+- **`kama run` ends a browser the system will not let it signal,** shipped in `0.9.1214` (`f2624215`): every signal the runner sends goes through one function, and on Linux
+  a signal the kernel refuses goes to the user's service manager. Its brief was wrong in one place: decision 4 took
+  `check-wasm-run.sh`'s "nothing left" to hold the fix when run confined, and it could not see a snap browser, whose
+  run directory is the snap's own. Run from VS Code's terminal against the runner before the fix, it passed while 37
+  Firefox processes were left running. The same commit mends it, and it then fails against the old runner and passes
+  against the new.
+- **KR-571 filed,** unclaimed as asked: under the gate's load, headless Firefox once drew a bar over the page a second
+  after load. Not reproduced in about 20 runs since.
+- `origin/dev` had moved by 40 commits (`0.9.1185` to `0.9.1214`). The arc was replayed onto it, and the `FixedArray`
+  fix is `0.9.1421`. The matrix answers as before (1,179 cells). Origin fixed the double free the generator found three
+  moves deep, so its lines left `holes.txt`: at 3 moves the generator builds 155,421 chains, 0 crash, and 846 minimal
+  findings are each explained (918 before the fix); at its default bound, 463 as before.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, and the `FixedArray` fix. The whole gate ran on it at the end of 2026-12-18, over `0.9.1421` (`e05a5b53`):
-3,843 fixtures native, 3,844 under the sanitizers and 3,707 on wasm, none failed, and 135 of 135 guards; each leg 8
-more than over the earlier build, from origin's 12 commits, and one more guard, the generator, 207 s in the pool. The
-guards leg took 48 min, `check-compiler-asan` 46 of them. That is the state to compare the first run of the next
-session with. Not run: the macOS and Windows legs.
+briefs, and the `FixedArray` fix. The whole gate over `0.9.1421` is run once the replay is checked, and its answer
+replaces this sentence: it is the state to compare the first run of the next session with.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
 2. `./dev build`, and `kama --version` names the new head.
 3. `sh tools/check-const-matrix.sh` (30 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (25 s;
@@ -4060,7 +4070,12 @@ after a count in std), and point h's 1, 2, 5 and 7 (item 2 below). Ruled 2026-12
 **The next session, in this order.**
 1. **Choose the representation** and prove it on `Shared<const T>` (decision 6, ruled) before step 1's rename lands.
    Point h's spike met its cost twice, and the check of decision 5 a third time (`q01`). The generator's KR-557 lines
-   close with it (step 1 decides the C of a read-only form).
+   close with it (step 1 decides the C of a read-only form). *Mapped 2026-12-18, not built:* the emitter reads its
+   class records by name (`_classes`) on 809 lines of `kama.cemit.cpp`, with no accessor between, and the spike's
+   second record is registered before its plain one is stored, which is finding 10's B-tree failure. For the plain
+   record under a name to answer every by-name question, every such read has to go through one place. The candidate
+   to probe first is the map itself folding a read-only name to its plain record, which leaves the two things finding
+   10 computes from the name: which members exist and what their types are.
 2. **Point h's rule again, on that representation,** mapped first against a system with a proof (ruled 2026-12-16): a
    `const fn`'s body checked for both kinds of caller, the `ref` refusal lifted, and no narrowing of a generic by
    value. Its test is the matrix and the generator against the spike's compiler (the generator at 3 moves, which
