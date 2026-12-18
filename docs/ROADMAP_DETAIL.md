@@ -3714,9 +3714,26 @@ The three ways out, each sound:
    mint excepted. Keeps CPU-only work in `lock()`; refuses a `lock()` that logs. The walk must tell the forwarded acquire
    from any other, which the call graph alone cannot.
 
-What other languages do, and the recommendation, are owed before a ruling (read, not recalled: C++'s *BasicLockable*
-with `std::lock`, which calls user `lock()`/`try_lock()` while it backs off; Rust's `lock_api::RawMutex`, an `unsafe`
-trait).
+What other languages do (read 2026-12-18; none promises freedom from deadlock, and none reads a wrapper's body):
+
+- **C++** (cppreference, *BasicLockable*, *Lockable*, `std::lock`): any type with `lock()`, `unlock()` and `try_lock()`
+  qualifies, and `std::lock` locks its arguments "by an unspecified series of calls to lock, try_lock, and unlock", so
+  user code runs while it backs off; "If a call to lock or unlock results in an exception, unlock is called for any
+  locked objects before rethrowing".
+- **Rust** (`lock_api`): a new lock is `pub unsafe trait RawMutex`, whose implementations "must provide mutual
+  exclusion"; the safe `Mutex<R, T>` only uses one. Writing a lock primitive is `unsafe`, and safe code passes one along.
+- **Java** (`java.util.concurrent.locks.Lock`): an interface whose `lock()` "Acquires the lock"; an implementation "may
+  be able to detect erroneous use of the lock, such as an invocation that would cause deadlock".
+- **Clang's thread-safety analysis**: a wrapper is annotated `ACQUIRE`, and with no argument "the analysis will not
+  check the body of the function"; the analysis is "strictly intra-procedural". Lock order is declared
+  (`ACQUIRED_BEFORE`/`ACQUIRED_AFTER`), not proved.
+
+**Recommendation: 2**, with `unsafe` code trusted as Rust trusts an `unsafe impl RawMutex` (std's own `lock()` is
+`unsafe`). It costs nothing at run time, keeps generic code over `Lockable` working, and is the only one of the three
+with no code of the wrapper's inside the acquisition, which is what a promise none of the others makes needs. Its
+sacrifice is real: a wrapper that counts its acquisitions for a metric must count in a call before the `borrow`. Fork 1
+keeps that wrapper, at a cost on every one-lock `borrow` that is not measured. Uncertainty: medium, on how often
+production code wants an instrumented `lock()`.
 
 **Size:** M for 1 (runtime, emitter, a measurement); S for 2 or 3.
 
