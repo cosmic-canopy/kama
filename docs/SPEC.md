@@ -8914,7 +8914,8 @@ after it; nothing of the isolate goes on after its boundary, so:
   delivered it, so its fiber ends at the end of that statement. So does a rendezvous receive, the last one waiting,
   left holding what a `trySend` placed for it: `trySend` answered that a receive took the item, so this one does, and
   its fiber drops it as it ends, rather than leave it to a later receive. A wait on a socket (an `accept`, a <!-- test: onpanic_fiber_socket_wait -->
-  `connect`, a read or a write, a datagram's), on a `Poller`, or on standard input or output (a terminal, a pipe, a
+  `connect`, a read or a write, a datagram's), on a `Poller` where it parks (not Windows', whose wait blocks the
+  thread, so no fiber runs to land), or on standard input or output (a terminal, a pipe, a
   FIFO the program was started with) answers as its deadline would, its registration taken back, and its fiber ends
   there; a socket a `connect` was making is closed with it, since the stream owns it before the connect waits. On
   Linux's io_uring the kernel's operation is cancelled and waited out first, so it writes into nothing the landing

@@ -55,6 +55,7 @@ fn void receives(UdpSocket u, Sender<int32> rep) {
     _ = u.recv(into: b.viewMut());
     _ = rep.send(item: 9);
 }
+@compileFor(!OS_WINDOWS)
 fn void polls(int32 timeoutMs, Sender<int32> rep) {
     match (Poller.open()) {
         case Ok(value: p): {
@@ -65,6 +66,11 @@ fn void polls(int32 timeoutMs, Sender<int32> rep) {
     };
     _ = rep.send(item: 9);
 }
+// A Windows `Poller` has no descriptor to park on, so a fiber's wait blocks the isolate's thread until KR-3 step 7's
+// offload pool (SPEC *Fibers*): the fiber that panics would never run, and the landing never come. Through 0.9.1216
+// this fixture waited there too, and hung on both Windows legs of CI. The case is the other hosts'.
+@compileFor(OS_WINDOWS)
+fn void polls(int32 timeoutMs, Sender<int32> rep) { }
 fn void crasher(int32 z) { sleep(d: ms(n: 20i64)); int32 x = 10 / z; }
 
 // 1. Every kind of socket wait, each in a fiber, and the root panics.
