@@ -39,7 +39,8 @@ extern fn void kama_set_panic_handler(PanicHandler h);
 type extern value PanicInfo {
     // The message, as stderr shows it after `kama: `: "panic: boom", "index 8 out of bounds (length 2)".
     public unsafe const fn string message() { return kama_panic_info_message(i: this); }
-    // The file the fault is in, as it prints (`main.kama`), or "" when the runtime knows none.
+    // The file the fault is in, as it prints (`main.kama`), or "" when the runtime knows none: a release build whose
+    // manifest says `"release": { "locations": false }` carries none.
     public unsafe const fn string file() { return kama_panic_info_file(i: this); }
     // Its line, or 0 when the runtime knows none.
     public unsafe const fn int32 line() { return kama_panic_info_line(i: this); }

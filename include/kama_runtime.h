@@ -811,15 +811,17 @@ static inline void kama_run_panic_hook(kama_panic_info* info) {
     kama_panic_hook(info);
 }
 // THE failure path. `buf[0..p)` holds the line stderr shows, whose message starts at `msg` (after a `kama: `
-// prefix, when there is one). The location, when `file` is non-null, goes after it — ` (main.kama:7)` — then the
-// line is written to fd 2, the hook is handed the message and the location, and the process aborts.
+// prefix, when there is one). The location, when `file` names one, goes after it — ` (main.kama:7)` — then the
+// line is written to fd 2, the hook is handed the message and the location, and the process aborts. An empty `file`
+// is a site built with `release.locations: false` (KR-548): the message stands alone, and the hook gets `""` and 0.
 static inline KAMA_NORETURN void kama__fail(char* buf, size_t cap, size_t msg, size_t p, const char* file,
                                             int32_t line) {
     extern void abort(void);
     kama_panic_info info;
+    const int located = file && *file;
     info.kama_msg = buf + msg; info.kama_len = p - msg;
-    info.kama_file = file ? file : ""; info.kama_line = file ? line : 0;
-    if (file) {
+    info.kama_file = located ? file : ""; info.kama_line = located ? line : 0;
+    if (located) {
         kama_fail_puts(buf, &p, cap - 1, " (");
         kama_fail_puts(buf, &p, cap - 1, file);
         kama_fail_puts(buf, &p, cap - 1, ":");
@@ -841,8 +843,9 @@ static inline KAMA_NORETURN void kama__fail(char* buf, size_t cap, size_t msg, s
 #if defined(KAMA_ONPANIC)
 // KR-502 D5: a panic that ended an isolate, raised again in the thread that joins it. It carries the child's message and
 // place as they were (S4), so the joiner's own boundary keeps the original fault and the process's hook is handed it;
-// stderr's line adds `how` the join raised it and, when there is one, where (`file`). The child's own line was written
-// where it happened. `e` is the caller's copy, alive while the hook runs.
+// stderr's line adds `how` the join raised it and, when there is one, where (` at file:line`): an empty `file` is a join
+// built with `release.locations: false` (KR-548), as it is to `kama__fail`. The child's own line was written where it
+// happened. `e` is the caller's copy, alive while the hook runs.
 static inline KAMA_NORETURN void kama__raise_again(const kama_panic_end* e, const char* how, const char* file, int32_t line) {
     extern void abort(void);
     char buf[KAMA_PANIC_END_TEXT + 256]; size_t p = 0; const size_t cap = sizeof buf - 1;
@@ -857,7 +860,8 @@ static inline KAMA_NORETURN void kama__raise_again(const kama_panic_end* e, cons
         kama_fail_puts(buf, &p, cap, ")");
     }
     kama_fail_puts(buf, &p, cap, how);
-    if (file) {
+    if (file && *file) {
+        kama_fail_puts(buf, &p, cap, " at ");
         kama_fail_puts(buf, &p, cap, file);
         kama_fail_puts(buf, &p, cap, ":");
         kama_fail_putu(buf, &p, cap, (unsigned long long)(line < 0 ? 0 : line));
@@ -2889,12 +2893,16 @@ static inline KAMA_NORETURN void kama_panic_at(kama_string msg, const char* file
 // mutation. Traps in every build, as a bounds miss does, naming both sites.
 static inline KAMA_NORETURN void kama_access_conflict(const kama_access* live, const char* file, int line) {
     char m[384]; size_t n = 0;
-    const char* parts[3] = { live->modify ? "a `Shared` value is accessed while a mutation of it is in progress (begun at "
-                                          : "a `Shared` value is mutated while a borrow into it is live (made at ",
-                             live->at ? live->at : "?",
-                             live->modify ? ") — the mutation may free what the access points into"
-                                          : ") — the mutation may free what the borrow points into" };
-    for (int i = 0; i < 3; ++i) for (const char* s = parts[i]; *s && n + 1 < sizeof m; ++s) m[n++] = *s;
+    // A site built with `release.locations: false` has an empty `at` (KR-548), and the message leaves the site out.
+    const int located = !live->at || *live->at;
+    const char* parts[5] = { live->modify ? "a `Shared` value is accessed while a mutation of it is in progress"
+                                          : "a `Shared` value is mutated while a borrow into it is live",
+                             !located ? "" : live->modify ? " (begun at " : " (made at ",
+                             !located ? "" : live->at ? live->at : "?",
+                             !located ? "" : ")",
+                             live->modify ? " — the mutation may free what the access points into"
+                                          : " — the mutation may free what the borrow points into" };
+    for (int i = 0; i < 5; ++i) for (const char* s = parts[i]; *s && n + 1 < sizeof m; ++s) m[n++] = *s;
     m[n] = 0;
     kama_panic_at(kama_string_lit(m, n), file, line);
 }

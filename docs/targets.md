@@ -973,8 +973,20 @@ and name packages or modules built at the other level:
 - **`--closure` in a flag key is refused**, as a level is: Closure runs over the whole program, so a package's flag
   would decide it for every consumer. `--closure-args`, which hands Closure a library's externs, is not refused.
   <!-- xfail: flag_closure -->
+- **`locations`** is `true` unless said: every trap, `panic` and `assert` names its `file:line` (SPEC's *clean trap*).
+  `false` leaves them out of every site in the program's release builds, std's included, since std's are most of them:
+  a trap prints its message alone, a panic handler is handed `""` and `0`, and no source file's name is in the binary.
+  An edit that changes no code, such as a comment above it, then changes no byte, which is what a program that holds
+  its web build's size to the byte needs; a target entry takes it too, so a page can leave them out while the native
+  build keeps them: `"select": { "TARGET": { "WASM": { "release": { "locations": false } } } }`. A debug build always
+  keeps them, and `@trackCaller` passes nothing when there are none.
+  - **Measured** on `bench/wasm-opt` (2026-12-17, emcc 7.0.4): a release wasm 0.9% smaller for a 95-line program and
+    3.5% for a 320-line one (0.8% and 3.0% after brotli); native about the same. A comment and a blank line added above
+    the code changed 5 and 49 bytes of those builds with locations, and none without.
+  - **A crash in the field then names no place.** No map of sites ships beside the build: a number per site would keep
+    most of the bytes it saves.
 
-The guard is `tools/check-release-optimize.sh`.
+The guards are `tools/check-release-optimize.sh` and, for `locations`, `tools/check-release-locations.sh`.
 
 ### `debug.optimize` — a package at the release level in a debug build
 

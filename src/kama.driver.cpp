@@ -2923,7 +2923,7 @@ static std::string jsString(const std::string& t)
 // A manifest's `release` (KR-332): `optimize` is "speed" (-O3, the default) or "size" (-Oz), empty when unsaid; `speed`
 // and `size` name packages or modules a release build compiles at that level whatever the build's own is. `closure`
 // (KR-289): whether a wasm release runs Closure over its JS, -1 when unsaid (it does), else 0 or 1.
-struct ReleaseOpt { std::string optimize; std::vector<std::string> speed, size; int closure = -1; };
+struct ReleaseOpt { std::string optimize; std::vector<std::string> speed, size; int closure = -1; int locations = -1; };
 struct TargetSpec {
     std::string name;                            // catalog/user name ("WINDOWS", "RPI"); the triple if anonymous
     std::string arch, os, abi;
@@ -2969,9 +2969,10 @@ struct TargetSpec {
     // `@linkName`: kama's only backend is C now, and a 2.0 bytecode VM has no `-ffp-contract`).
     bool reproFloat = false, reproFloatSet = false;
     // A target's `release.optimize` (KR-332), empty to take the project's: a size-first web build beside a fast native one.
-    // Its `release.closure` (KR-289), -1 to take the project's.
+    // Its `release.closure` (KR-289) and `release.locations` (KR-548), -1 to take the project's.
     std::string optimize;
     int closure = -1;
+    int locations = -1;
     // The emscripten keys a project takes, which a target takes too (KR-162): APPENDED to the project's lists
     // like `ldflags`, with the last word on an `emSettings` scalar and on `shellFile`. A wasm configuration is
     // a target, so this is where a page, a packed asset or a JS library for one configuration belongs.
@@ -3409,6 +3410,7 @@ static bool resolveTarget(const std::string& selRaw,
         if (u.reproFloatSet) { out.reproFloat = u.reproFloat; out.reproFloatSet = true; }
         if (!u.optimize.empty()) out.optimize = u.optimize;
         if (u.closure >= 0)      out.closure = u.closure;
+        if (u.locations >= 0)    out.locations = u.locations;
         out.jsLibraries.insert(out.jsLibraries.end(),   u.jsLibraries.begin(),  u.jsLibraries.end());
         out.embedFiles.insert(out.embedFiles.end(),     u.embedFiles.begin(),   u.embedFiles.end());
         out.preloadFiles.insert(out.preloadFiles.end(), u.preloadFiles.begin(), u.preloadFiles.end());
@@ -3539,6 +3541,9 @@ static void configureEmitter(CEmitter& e)
     e.setStrictNumeric(g_strictNumeric);   // `--strict-numeric` (M5a): measure numeric hand-offs
     e.setProbeReport(g_probeTemplates);    // `--probe-templates`: measure the uninstantiated-template walk
     e.setRelease(g_release);           // `--release`: strip `debugAssert`
+    // `"release": { "locations": false }` (KR-548): a release build's traps name no `file:line`, so an edit that changes no
+    // code changes no byte. A debug build always keeps them.
+    e.setLocations(!(g_release && g_target.locations == 0));
     e.setPruneUnreached(g_pruneUnreached);   // a build leaves what its program never reaches uncompiled (KR-130)
     e.setSlotsInFirstUnit(g_slotsInFirstUnit); // SHARED/OBJECT: define the runtime slots in a module with no `main`
     // `@compileFor` conditional compilation — what is active, what the project declared, and what any
@@ -5372,7 +5377,7 @@ struct ManifestReader {
                 else if (k == "no-heap") { if (!boolean(t.noHeap)) return false; t.noHeapSet = true; }
                 else if (k == "release") {
                     ReleaseOpt r; if (!releaseObject(r, true)) return false;
-                    t.optimize = r.optimize; t.closure = r.closure;
+                    t.optimize = r.optimize; t.closure = r.closure; t.locations = r.locations;
                 }
                 else if (k == "reproducible-float") {
                     if (!boolean(t.reproFloat)) return false; t.reproFloatSet = true;
@@ -5720,10 +5725,11 @@ struct ManifestReader {
         }
     }
 
-    // `"release": { "optimize": "size", "speed": ["image"], "closure": false }` — the level a release build compiles and
-    // links at, the packages or modules built at the other one (KR-332), and whether a wasm one runs Closure (KR-289).
-    // Closed, as `debug` is. A target's `release` takes `optimize` and `closure`: the lists hold for every target, and in
-    // a build already at their level they change nothing.
+    // `"release": { "optimize": "size", "speed": ["image"], "closure": false, "locations": false }` — the level a release
+    // build compiles and links at, the packages or modules built at the other one (KR-332), whether a wasm one runs
+    // Closure (KR-289), and whether its traps name their `file:line` (KR-548). Closed, as `debug` is. A target's
+    // `release` takes `optimize`, `closure` and `locations`: the lists hold for every target, and in a build already at
+    // their level they change nothing.
     bool releaseObject(ReleaseOpt& out, bool targetEntry) {
         ws(); if (i >= s.size() || s[i] != '{') return fail("`release` must be a JSON object");
         ++i; ws();
@@ -5740,17 +5746,21 @@ struct ManifestReader {
             } else if (k == "closure") {
                 bool on = true; if (!boolean(on)) return false;
                 out.closure = on ? 1 : 0;
+            } else if (k == "locations") {
+                bool on = true; if (!boolean(on)) return false;
+                out.locations = on ? 1 : 0;
             } else if (!targetEntry && (k == "speed" || k == "size")) {
                 if (!stringArray(k == "speed" ? out.speed : out.size, k == "speed" ? "release.speed" : "release.size"))
                     return false;
             } else if (targetEntry) {
-                return fail("unknown key `" + k + "` in a target's `release` — it takes `optimize` and `closure`; the "
-                            "packages a release build compiles at the other level are the project's `release.speed` and "
-                            "`release.size`");
+                return fail("unknown key `" + k + "` in a target's `release` — it takes `optimize`, `closure` and "
+                            "`locations`; the packages a release build compiles at the other level are the project's "
+                            "`release.speed` and `release.size`");
             } else {
                 return fail("unknown key `" + k + "` in `release` — it takes `optimize` (\"speed\" or \"size\"), "
-                            "`speed` and `size`, the packages or modules a release build compiles at that level, and "
-                            "`closure`, whether a wasm one runs Closure over its JS");
+                            "`speed` and `size`, the packages or modules a release build compiles at that level, "
+                            "`closure`, whether a wasm one runs Closure over its JS, and `locations`, whether its traps "
+                            "name their `file:line`");
             }
             ws();
             if (i < s.size() && s[i] == ',') { ++i; continue; }
@@ -8458,6 +8468,7 @@ static bool resolveBuildConfig(const BuildConfigRequest& req, BuildConfigResult&
     if (!g_target.reproFloatSet) g_target.reproFloat = g_manifestReproFloat;
     if (g_target.optimize.empty()) g_target.optimize = g_releaseOpt.optimize;
     if (g_target.closure < 0)      g_target.closure = g_releaseOpt.closure;
+    if (g_target.locations < 0)    g_target.locations = g_releaseOpt.locations;
 
     // The flag set is FINAL before the dependencies are walked (KR-144): nothing a dependency contributes changes
     // it, and a dependency edge's own `compileFor` gate is judged against it.

@@ -1001,6 +1001,9 @@ public:
     // `--release`: strips `debugAssert(...)` (dev-only checks) at emit time, mirroring C's `NDEBUG` /
     // Rust's `debug_assert!`. `assert(...)` stays always-on. Set from the driver before emission.
     void setRelease(bool on) { _release = on; _logCompileMin = on ? 3 /*Debug*/ : 99 /*no strip*/; }
+    // `"release": { "locations": false }` (KR-548): no trap, `panic` or `assert` names its `file:line`, and a
+    // `@trackCaller` function takes no hidden location. Set from the driver, for a release build only.
+    void setLocations(bool on) { _locations = on; }
     // `OUTPUT=SHARED` or `OBJECT` with no `main`: a self-contained dynamic module, or one object a host links whole,
     // so the runtime slots the entry TU would define are defined in its first unit instead
     // (emitRuntimeSlotDefinitions). Not for STATIC, whose slots are a member of their own (runtimeSlotsUnit): an
@@ -1847,6 +1850,9 @@ private:
     // hidden trailing arguments, and whether the body being emitted is one — where `trapLoc` then answers
     // `kama_cf, kama_cl`, the location it was handed, so a trap or `panic` in it names the caller's line.
     std::set<std::string> _trackCallerCNames;
+    // ...of them, the `extern fn`s: their C takes the two arguments whatever the build, so `release.locations: false`
+    // hands them `""` and 0 where a kama body takes none (KR-548).
+    std::set<std::string> _trackCallerForeign;
     bool _trackCallerBody = false;
     std::function<ModuleReach(const std::string&, const std::string&, const std::string&)> _moduleReach;   // (importer, imported, as spelled) -> §2c
     std::function<bool(const std::string&, const std::string&)> _leftOutOfBuild;  // (module, name) -> declared, not compiled
@@ -2087,6 +2093,7 @@ private:
     bool                                      _noHeapProgram = false;    // `--no-heap`: reject every heap allocation program-wide
     std::vector<std::string>                  _runtimeHeaders;           // the shipped `include/*.h`, read by the no-heap call graph (KR-74)
     bool                                      _release = false;          // `--release`: strip `debugAssert`
+    bool                                      _locations = true;         // traps name their `file:line` (KR-548)
     bool                                      _noHeapActive  = false;    // inside a `@noheap` fn: reject heap allocation in this body
 
     // --- `@noheap` transitivity -------------------------------------------------------------------

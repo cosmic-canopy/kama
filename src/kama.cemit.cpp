@@ -520,6 +520,9 @@ std::string CEmitter::programLocation()
 // is, and the line. The two C arguments a checked helper takes last.
 std::string CEmitter::trapLoc(int line)
 {
+    // `release.locations: false` (KR-548): one constant at every site, so an edit that moves code moves no byte, and the
+    // C compiler may merge trap paths that differed only by their line. The runtime prints no location for an empty file.
+    if (!_locations) return "\"\", 0";
     if (_trackCallerBody) return "kama_cf, kama_cl";   // a `@trackCaller` body reports where it was called from
     return "\"" + cEscapeStringBody(programLocation()) + "\", " + std::to_string(line < 0 ? 0 : line);
 }
@@ -10492,7 +10495,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         helper << "    const int32_t kama_from = kama_i * kama_x->each;\n";
         helper << "    int32_t kama_n = kama_x->len - kama_from; if (kama_n > kama_x->each) kama_n = kama_x->each;\n";
         helper << "    " << bodyFn << "(" << sliceMi->cName << "(&kama_x->view, kama_from, kama_n"
-               << (sliceMi->trackCaller ? ", " + trapLoc(pf->line) : std::string()) << ")";
+               << (sliceMi->trackCaller && _locations ? ", " + trapLoc(pf->line) : std::string()) << ")";
         for (size_t i = 0; i < caps.size(); ++i) helper << ", kama_x->c" << i;
         helper << ");\n}\n";
         addFileScopeHelper("pf:" + std::to_string(seq), ahead.str(), helper.str());
@@ -10601,7 +10604,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     // A one-element slice, so the synthesized worker body — a `foreach` over its slice — runs the
     // body exactly once, for this element. Identical machinery to parallel_for, chunk size 1.
     indent(d+1); *_out << A << "->slice = " << sliceMi->cName << "(&" << V << ", " << W << ", 1"
-                      << (sliceMi->trackCaller ? ", " + trapLoc(pf->line) : std::string()) << ");\n";
+                      << (sliceMi->trackCaller && _locations ? ", " + trapLoc(pf->line) : std::string()) << ");\n";
     for (size_t i = 0; i < caps.size(); ++i) {
         indent(d+1); *_out << A << "->c" << i << " = " << caps[i].addr << ";\n";
     }
@@ -14141,6 +14144,7 @@ void CEmitter::collectSignatures(SharedCompilationUnit unit)
         sig.isPlaceReturn = fn->isRef;   // `fn ref T …` — the call site derefs the returned place
         sig.trackCaller = hasAttr(fn->attributes, "trackCaller");
         if (sig.trackCaller) _trackCallerCNames.insert(sig.cName);
+        if (sig.trackCaller && isExtern(fn)) _trackCallerForeign.insert(sig.cName);
         // `@panicHandler` (KR-341 R2): what a bare-metal program does when it panics, where there is no stderr and no
         // process to end. One, a plain `fn void` with no parameters, on a bare-metal target only.
         if (hasAttr(fn->attributes, "panicHandler") && !_probingTemplate) {
@@ -23623,7 +23627,7 @@ std::string CEmitter::emitPlace(SharedExpression e)
             std::string idxE = (ea->expressionlist && !ea->expressionlist->empty())
                                    ? emitExpression((*ea->expressionlist)[0]) : "0";
             return "(*" + op->cName + "(" + recvAddr + ", " + idxE
-                 + (_trackCallerCNames.count(op->cName) ? ", " + trapLoc(ea->line) : std::string()) + "))";
+                 + (_locations && _trackCallerCNames.count(op->cName) ? ", " + trapLoc(ea->line) : std::string()) + "))";
         }
     }
     return emitExpression(e);
@@ -35088,7 +35092,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                              "out").c_str(), srcLine);
         }
         if (recvAccess.armed || !argAccesses.empty()) {
-            const std::string at = "\"" + cEscapeStringBody(programLocation()) + ":" + std::to_string(srcLine) + "\"";
+            const std::string at = !_locations ? std::string("\"\"")   // KR-548: the conflict names no site either
+                                 : "\"" + cEscapeStringBody(programLocation()) + ":" + std::to_string(srcLine) + "\"";
             for (auto& d : unhoisted) accessSeq += d + " ";
             unhoisted.clear();
             if (recvAccess.armed && !lead.empty()) {
@@ -35186,7 +35191,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     bool first = lead.empty();
     for (auto& a : argC) { if (!first) callArgs += ", "; first = false; callArgs += a; }
     // A `@trackCaller` callee is handed this call's location — or, from inside another, the one it was handed.
-    if (_trackCallerCNames.count(cName)) { if (!first) callArgs += ", "; first = false; callArgs += trapLoc(srcLine); }
+    if (_trackCallerCNames.count(cName) && (_locations || _trackCallerForeign.count(cName))) {
+        if (!first) callArgs += ", ";
+        first = false; callArgs += trapLoc(srcLine);
+    }
     // The graph parameter rides here, after every declared argument — see the header note.
     if (!trailingArg.empty()) { if (!first) callArgs += ", "; callArgs += trailingArg; }
     // Two direct calls, one taken: the C compiler can inline either (a select of function pointers it could not).
@@ -37432,7 +37440,8 @@ void CEmitter::beginAccess(const AccessTarget& t, bool modify, const std::string
                            int depth, int line, const std::string& handedCls)
 {
     const std::string ka = "kama_ka" + std::to_string(_tempCounter++);
-    const std::string at = cEscapeStringBody(programLocation()) + ":" + std::to_string(line);
+    const std::string at = !_locations ? std::string()   // KR-548: the conflict names no site either
+                         : cEscapeStringBody(programLocation()) + ":" + std::to_string(line);
     indent(depth); *_out << "kama_access " << ka << ";\n";
     indent(depth); *_out << "kama_access_begin(&" << ka << ", " << t.obj << ", " << t.objLen << ", " << classLit(t.objCls)
                          << ", " << t.lo << ", " << t.len << ", "
@@ -43148,8 +43157,9 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
                 if (a && a->name && a->name->value && *a->name->value == want) return a->expression;
             return nullptr;
         };
-        std::string fileLit = _trackCallerBody ? "kama_cf" : "\"" + cEscapeStringBody(programLocation()) + "\"";
-        std::string lineLit = _trackCallerBody ? "kama_cl" : std::to_string(call->line);
+        std::string fileLit = !_locations ? "\"\"" : _trackCallerBody ? "kama_cf"   // `""`: KR-548, see trapLoc
+                            : "\"" + cEscapeStringBody(programLocation()) + "\"";
+        std::string lineLit = !_locations ? "0" : _trackCallerBody ? "kama_cl" : std::to_string(call->line);
 
         auto owns = [&](const SharedExpression& m) { return messageIsBuilt(m); };
         if (name == "panic") {
@@ -43700,8 +43710,9 @@ std::string CEmitter::paramListC(SharedParameterList params, const char* selfTyp
                + (paramByRef(p.get()) ? "* " : " ") + kName(nm);   // KR-67 (the host header keeps the kama spelling — D3)
         }
     }
-    // `@trackCaller`: the caller's location, after every declared parameter (`trapLoc` reads them in the body).
-    if (trackCaller) s += std::string(s.empty() ? "" : ", ") + "const char* kama_cf, int32_t kama_cl";
+    // `@trackCaller`: the caller's location, after every declared parameter (`trapLoc` reads them in the body). With
+    // `release.locations: false` there is none to carry (KR-548): the attribute keeps its rules, and passes nothing.
+    if (trackCaller && _locations) s += std::string(s.empty() ? "" : ", ") + "const char* kama_cf, int32_t kama_cl";
     if (s.empty()) s = "void";
     return s;
 }
@@ -48029,7 +48040,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
             std::string fwd = "self";
             if (params)
                 for (auto& p : *params) if (p && p->identifier && p->identifier->value) fwd += ", " + kName(*p->identifier->value);
-            if (trackCaller) fwd += ", kama_cf, kama_cl";
+            if (trackCaller && _locations) fwd += ", kama_cf, kama_cl";
             const bool isVoid = std::string(retType) == "void";
             *_out << link << _memberAttrPrefix << retType << " " << cName << sig << "\n{\n"
                   << "    if (__builtin_expect(!kama_access_clean(self, " << len << ", " << classLit(owner.name) << "), 0)) "
@@ -57701,7 +57712,8 @@ void CEmitter::pruneInactiveDecls(SharedCompilationUnit unit)
                 if (*at->name == "trackCaller" && what && !isFnPtr) {
                     // On an `extern fn`, the C behind it is handed its caller's location as two trailing arguments
                     // (`const char* file, int32_t line`), which every direct call fills, as it does for a kama
-                    // `@trackCaller` body: how std's `Isolate.join()` names the join that raises a child's panic.
+                    // `@trackCaller` body: how std's `Isolate.join()` names the join that raises a child's panic. A
+                    // build with `release.locations: false` hands it `""` and 0 (KR-548).
                     if (at->args && !at->args->empty()) unsupported("`@trackCaller` takes no arguments", decl);
                     continue;
                 }

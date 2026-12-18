@@ -275,7 +275,7 @@ static inline void kama_isolate_join_raise(void* h, const char* file, int32_t li
     if (c->end && c->end->seq && !c->taken) {
         c->taken = 1;
         kama_panic_end e = *c->end;
-        kama__raise_again(&e, ", raised again by the join at ", file, line);
+        kama__raise_again(&e, ", raised again by the join", file, line);
     }
 #else
     (void)file; (void)line;
@@ -323,7 +323,7 @@ static inline void kama_isolate_join_first(kama_isolate_t h, kama_panic_end* fir
     kama__isolate_free(h);
 }
 static inline void kama_isolate_raise_first(const kama_panic_end* first, const char* file, int32_t line) {
-    if (first->seq) kama__raise_again(first, ", raised again by the `scope` at ", file, line);
+    if (first->seq) kama__raise_again(first, ", raised again by the `scope`", file, line);
 }
 #endif
 
