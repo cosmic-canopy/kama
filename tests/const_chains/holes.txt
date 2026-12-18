@@ -38,13 +38,3 @@ ptr.* built-not KR-543
 *.pat.view.veach.* built-not KR-557
 *.vidx.iter.some.* built-not KR-557
 *.vidx.view.veach.* built-not KR-557
-
-# ==== crashed
-# KR-556: a `foreach` over an element of a temporary list (a generic's copy, indexed) frees that element twice;
-#   reached at 3 moves
-*.pass.idx.each.* crashed KR-556
-*.passval.idx.each.* crashed KR-556
-*.pass.fidx.each.* crashed KR-556
-*.pass.fidx.feach.* crashed KR-556
-*.passval.fidx.each.* crashed KR-556
-*.passval.fidx.feach.* crashed KR-556
