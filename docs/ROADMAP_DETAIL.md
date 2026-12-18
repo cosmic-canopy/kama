@@ -4053,8 +4053,10 @@ below):
   findings are each explained (918 before the fix); at its default bound, 463 as before.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, and the `FixedArray` fix. The whole gate over `0.9.1421` is run once the replay is checked, and its answer
-replaces this sentence: it is the state to compare the first run of the next session with.
+briefs, and the `FixedArray` fix. The whole gate over `0.9.1421` (2026-12-18, from VS Code's terminal) is the state to
+compare the next session's first run with: native 3,914, sanitizers 3,915 and wasm 3,768 fixtures, and 135 guards,
+none failed and no browser left. It took 1 h 18 min, 51 min of it the guards (`check-compiler-asan` 49). macOS and
+Windows were not run.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
 2. `./dev build`, and `kama --version` names the new head.
 3. `sh tools/check-const-matrix.sh` (30 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (25 s;
