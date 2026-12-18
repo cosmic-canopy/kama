@@ -51234,10 +51234,13 @@ void CEmitter::emitGraphUnreadHelpers()
     auto each = [&](const std::function<void(const std::string& K)>& f) {
         for (auto& K : _graphNodeOrder) if (graphNodeReads(_classes[K]) && !_classes[K].isAbstractClass) f(K);
     };
-    // The block alone, back to where readShell drew it, once nothing holds it; then the box.
+    // The block alone, back to where readShell drew it, once nothing holds it; then the box. Through kama_ctrl.h's seam,
+    // as __kama_graph_dropBox releases: the shell's strong reference, then the weak one the strong handles hold together,
+    // so a `Weak` that still holds the block frees it later. Through 0.9.1211 this judged the free by `weak == 0`, the
+    // layout before 0.9.1183, and every shell's block leaked.
     *_out << "static inline void __kama_graph_freeShell(kama_de_box* __b)\n{\n";
     indent(1); *_out << "if (!__b) return;\n";
-    indent(1); *_out << "if (__b->ptr && __b->kama_ctrl && --__b->kama_ctrl->kama_strong == 0 && __b->kama_ctrl->kama_weak == 0) {\n";
+    indent(1); *_out << "if (__b->ptr && __b->kama_ctrl && kama_ctrl_release_strong(__b->kama_ctrl, 0) && kama_ctrl_finish_strong(__b->kama_ctrl, 0)) {\n";
     indent(2); *_out << "switch (__b->type_id) {\n";
     each([&](const std::string& K) {
         indent(2); *_out << "case " << _classes[K].graphTypeId << "u: kama_free(kama_head_block(__b->ptr, sizeof(kama_ctrl), _Alignof(" << K
