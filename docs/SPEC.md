@@ -423,7 +423,7 @@ collection that grows and in a channel's ring, as Rust's `Layout::array` bounds 
 count wrapped instead: `reserve` of 2^61 `int64`s asked for 0 bytes and recorded 2^61 as the capacity. A negative
 `FixedArray` size and a negative index to `BitSet.set` or `toggle` trap the same way, since neither names a place. <!-- test: fixed_array_negative_size, bit_set_set_negative_index, bit_set_toggle_negative_index -->
 
-**Growth that answers instead of trapping.** `tryReserve(n:)` is `reserve(n:)` answering `Result<Unit, AllocError>` <!-- test: collections_no_room_arrays, collections_no_room_hashes, collections_no_room_slots_bits, collections_no_room_fixed, collections_no_room_sorted -->
+**Growth that answers instead of trapping.** `tryReserve(n:)` is `reserve(n:)` answering `Result<Unit, AllocError>` <!-- test: collections_no_room_arrays, collections_no_room_hashes, collections_no_room_slots_bits, collections_no_room_fixed, collections_no_room_sorted, collections_no_room_heap -->
 (`std::memory`): `NoRoom` when the allocator has none, and `TooLarge`, before any allocator is asked, when `n` elements'
 bytes do not fit an `isize`. On an `Err` the collection is as it was. Beside it, an add that never allocates hands a
 full collection's item back, as `InlineDynamicArray.add` does, in `Result<Unit, CapacityFull<T>>`:

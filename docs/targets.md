@@ -1344,8 +1344,8 @@ glue. Its lists follow the project's, as its `ldflags` do; it has the last word 
 | a string, number or boolean | **scalar** | last-wins, and **you win** over kama and over every dependency |
 
 That is the point of the key. emcc is last-wins on a repeated `-s`, and the settings kama emits for you
-(`EXIT_RUNTIME`, and `EXPORTED_RUNTIME_METHODS` when your program uses `std::net::web`, and the pthread
-settings when it uses isolates) reached the command line *after* anything you smuggled in through
+(`EXIT_RUNTIME`, `STACK_SIZE`, `ABORTING_MALLOC`, and `EXPORTED_RUNTIME_METHODS` when your program uses
+`std::net::web`, and the pthread settings when it uses isolates) reached the command line *after* anything you smuggled in through
 `cflags` — so the only way to say this was also the way to lose. Now
 `"EXPORTED_RUNTIME_METHODS": ["ccall"]` gives you `ccall` **and** the two names the stdlib's own glue
 needs.
@@ -1374,6 +1374,11 @@ whoever wrote it rather than by whoever ships to the web.
 from `main` and leaves node to wind the runtime down, which has been observed to deadlock against V8's
 own background threads. Turn it off only if you know why you need to. Without it, a browser run (below)
 never hears the program end, either.
+
+`ABORTING_MALLOC` is off, so a wasm program's `malloc` answers NULL when memory cannot give what is asked, as it does <!-- test: collections_no_room_heap -->
+natively: `tryReserve` answers `NoRoom`, `try new` answers `None`, and an infallible allocation panics naming its line.
+emscripten's own default ends the program inside `malloc` instead, which is what a wasm build did up to `0.9.1218`.
+Setting it back to `true` brings that back.
 
 ### `kama run` in a browser
 

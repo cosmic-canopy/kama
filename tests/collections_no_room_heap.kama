@@ -1,0 +1,23 @@
+// The global heap answers a growth it cannot give, on every target. `tryReserve` asks it for just under 2 GiB: a native
+// target grants that (nothing is touched but the page the one element lands on), and wasm cannot, since its linear
+// memory stops at 2 GiB. Either answer is right. What was wrong, up to 0.9.1218, is that wasm gave neither: emscripten's
+// default `ABORTING_MALLOC` ended the program inside `malloc` ("Cannot enlarge memory arrays … (OOM)"), so `tryReserve`
+// never answered `NoRoom` and `try new` never answered `None` there. The wasm leg's debug build is what holds this: an
+// optimizer may remove an allocation whose memory nothing outside observes, and then assume it was granted, as C and
+// Rust allow, so a `--release` build of this file answers `Ok` everywhere.
+import { std::collections::DynamicArray, std::memory::AllocError, core::eprintln };
+fn uint8 main() {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    isize n = 2147479552;                                     // 2 GiB less a page: fits a 32-bit `isize`, so not `TooLarge`
+    match (d.tryReserve(n: n)) {
+        case Ok(value: _): {
+            d.add(item: 7ui8);                                // a granted reservation holds what is put in it
+            if (d.capacity() < n || d[0] != 7ui8) { eprintln(s: "collections_no_room_heap: Ok, but not reserved"); return 1; }
+        }
+        case Err(error: e): {
+            if (e != AllocError::NoRoom) { eprintln(s: "collections_no_room_heap: Err, but not NoRoom"); return 2; }
+            if (d.capacity() != 0) { eprintln(s: "collections_no_room_heap: Err, and the array changed"); return 3; }
+        }
+    };
+    return 42;
+}

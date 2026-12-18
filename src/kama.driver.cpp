@@ -20565,6 +20565,12 @@ static int kamaMain(int argc, char** argv)
             // fixed memory. Under PROXY_TO_PTHREAD `main` itself runs on a pthread sized from this setting
             // (crt1_proxy_main.c). A manifest's `emSettings` may set its own, and then both follow it.
             setScalar("STACK_SIZE", "262144");
+            // `malloc` answers NULL when the heap cannot give what is asked, as it does natively, so kama's own code
+            // decides what that means: `tryReserve` answers `NoRoom`, `try new` answers `None`, and an infallible
+            // allocation panics naming its line. emscripten's default ends the program inside `malloc` while memory
+            // cannot grow ("Cannot enlarge memory arrays … (OOM)"), which made every fallible allocation on wasm a
+            // fatal one, up to 0.9.1218. Rust's wasm32-unknown-emscripten target turns it off for the same reason.
+            setScalar("ABORTING_MALLOC", "0");
             // A wasm build holding C++ LINKS with `emcc`, never `em++` (the same invocation compiles
             // kama's C, and emcc applies one `-x` to every input) — and `emcc` then links the C-only
             // runtime libraries, so a C++ object's `std::string`, `__cxa_throw` and typeinfo are
