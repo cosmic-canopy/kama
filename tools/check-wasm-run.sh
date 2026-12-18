@@ -68,10 +68,11 @@ proj() {
 }
 # A snap browser's run directory, its profile in it, is the snap's own `~/snap/<snap>/common/kama-run-<kama's pid>`,
 # since the snap cannot reach this TMPDIR, so what it leaves running names kama's pid and not $tag. On Linux the runs
-# that may start one go through $krun, which records kama's pid (`exec` keeps it) for survivors().
-krun=$KAMA
+# that may start one go through $krun, which records kama's pid (`exec` keeps it) for survivors(). The list exists on
+# every host, empty off Linux: survivors() reads it, and under `set -e` a missing one ended the guard there, silently.
+krun=$KAMA; : >"$tmp/pids"
 if [ "$(uname -s)" = Linux ]; then
-    krun=$tmp/krun; : >"$tmp/pids"
+    krun=$tmp/krun
     printf '#!/bin/sh\necho $$ >>"%s"\nexec "%s" "$@"\n' "$tmp/pids" "$KAMA" >"$krun"; chmod +x "$krun"
 fi
 # run NAME [ARGS…]: `kama run` the project headless; sets $st, leaves its streams in $tmp/NAME.out / .err.
