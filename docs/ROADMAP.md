@@ -10,7 +10,7 @@ The language's **history** lives in the git log; what the language **is**, in [S
 > ⚠️ **`KR-<n>` is a PERMANENT id, not a position**: never reused or renumbered, and a shipped row leaves a gap. **A new row
 > takes the counter below and bumps it in the same edit**; `tools/check-roadmap.sh` holds both. Why: [ROADMAP_DETAIL.md](ROADMAP_DETAIL.md)'s header.
 
-**Next id: KR-571**
+**Next id: KR-572**
 
 **Two machines work this list.** A row one of them is building starts with *Claimed: <machine>, <date>*, pushed before the work starts; the other leaves it alone, and the claim goes when the row ships or is released.
 
@@ -58,6 +58,7 @@ table's length is the regression signal, and a session starts by fixing what it 
 | KR-568 | **A base whose constructor is fallible can be installed, and the C does not compile** — `this.base = Base.make(v: 1)` with `make` returning `Result<Base, E>` stores the `Result` where the base goes (clang: incompatible type; `0.9.1158`, `0.9.1197`). Decide: refuse it, or accept it in a fallible derived constructor | S | [§2](ROADMAP_DETAIL.md#s2-fallible-base-install) |
 | KR-569 | *Claimed: Mac, 2026-12-18, once its order is ruled.* **A plain window in a lock group is evaluated inside the locks, wherever it is written** — in `borrow xs[f()] as c, l1.lock().value() as a, l2.lock().value() as b { … }` the index `f()` runs after both locks are taken, so an `f` that parks is refused as waiting in the lock window though it is written before them; SPEC states no order for a group's hosts (`0.9.1200`). Decide (re-briefed 2026-12-18): a `borrow` that takes a lock holds only locks, any other window nested outside or in the body, as SPEC's sentence and two refusals already say; or a plain window there must name one of its locks; or SPEC the current order | S | [§2](ROADMAP_DETAIL.md#s2-lock-group-host-order) |
 | KR-570 | *Claimed: Mac, 2026-12-18, with KR-502's step 2.* **A second fiber waiting on an inherited stream blocks its isolate's thread on epoll** — two fibers reading standard input (or one terminal, pipe or FIFO the program was started with) at once: the second one's registration of the descriptor fails (epoll's `EEXIST`, since the first fiber's one-wait record holds it), so its read is the plain blocking one and every other fiber of the isolate stops until input comes (measured `0.9.1212`: 8 s against a writer silent for 8 s; under a boundary the landing waits for it too). kqueue takes both. The fix is one record per inherited descriptor per scheduler, which its waiting fibers share | S–M | [§2](ROADMAP_DETAIL.md#s2-inherited-stream-two-waiters) |
+| KR-571 | **Under load, headless Firefox once drew something 62 px tall over the page a second after load** — `check-wasm-run.sh`'s steady case with kama's pick, snap Firefox 162 on the Linux box, in the gate's wasm leg: the page read 1366x682 at load and 1366x620 a second later, the shape `0.9.1126` fixed for Chromium's infobar, so a page laid out at load is resized under the program. Not reproduced in about 20 runs since, alone or under CPU load, with or without the prefs that turn off Firefox's slow-startup and hang bars | S? | [§10](ROADMAP_DETAIL.md#s10-firefox-headless-bar) |
 
 ## NOW — the next features, in build order
 

@@ -11929,6 +11929,29 @@ The macOS runner is the scarce one, so a formatter regression can sit through se
    push. Time the step's cost.
 3. Prior art to read before step 2: how Rust's `tests/debuginfo` splits gdb and lldb across its CI images.
 
+<a id="s10-firefox-headless-bar"></a>
+
+### Headless Firefox drew something over the page under load (KR-571)
+
+**Seen once, 2026-12-18,** on the Linux box (x86-64, Ubuntu, snap Firefox 162 rev 9322, which is kama's pick there), in
+`./dev matrix`'s wasm leg, over `0.9.1185` with `0.9.1214`'s change to the runner: `check-wasm-run.sh` failed with *"the browser kama picks: the page was 1366x682
+at load and 1366x620 a second later: the browser drew something over it"*. Its seven sibling guards were running beside
+it on 16 cores, after the fixture suite.
+
+- **The shape is known.** `0.9.1126` fixed it for Chromium: Chrome for Testing drew a 56 px infobar about 200 ms after
+  load, and a loaded Mac failed the guard where an idle one passed. The runner passes `--disable-infobars` since. Firefox
+  has no one switch for its bars; each has a cause of its own.
+- **Not reproduced since.** The guard alone, 4 runs: the page held its size. The steady page alone, 16 runs under 20 busy
+  loops (load average 31): 1366x682 both times, 8 with Firefox's defaults and 8 with `browser.slowStartup.notificationDisabled`
+  on and `dom.ipc.reportProcessHangs` off. So a load of busy loops is not enough to show it, and those two bars are not
+  shown to be the cause.
+- **Not the change it was found under,** which touches only how a run ends, after the page has measured itself.
+
+**Next:** reproduce it under the gate's own load (the wasm leg's guards in parallel), and find which bar it is, from a
+visible run's screenshot or the browser's console over BiDi. The fix is then that bar's pref in the runner's `user.js`, as
+`--disable-infobars` is for Chromium. Prior art to read: the preferences Firefox's own automation sets
+(`remote/shared/RecommendedPreferences.sys.mjs`).
+
 <a id="s10-firefox-inflight-blur"></a>
 
 ### A Firefox request in flight at the macOS blur loses the focus (KR-513)
