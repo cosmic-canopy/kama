@@ -1,0 +1,46 @@
+# The holes tools/check-const-chains.sh finds today, each under the docs/ROADMAP.md row it is filed in: a minimal
+# chain (no shorter hole's steps are a subsequence of its own) whose run found an object lent only `const` changed.
+# The guard fails on a minimal hole not listed here, on a line here that is no longer a minimal hole, and on a line
+# whose row has left ROADMAP.md. The steps a name is made of are tests/const_chains/steps.txt.
+#
+#   <steps> hole|built-not|crashed KR-<n>    the steps of a chain name, `*` for any run of steps (none too)
+#
+# A line explains the minimal findings its pattern matches, and the first line that matches is the one counted. The
+# patterns are as wide as the defect's own mechanism and no wider: each says which step lets the `const` go.
+
+# ==== holes
+# KR-543: a raw pointer copied out of a `const` place, by any step that copies it (a local, a `match` binding, a
+#   by-value `foreach`, a generic's return); the direct write through the `const` place is refused at every bound
+ptr.* hole KR-543
+# KR-544: the value behind a `Shared` of an immutable type is replaced whole, after any step that copies the handle
+#   out of a `const` place; the direct replacement is refused at every bound
+shi.* hole KR-544
+# KR-551: a `const fn` hands back a writable copy of a handle its object holds in a `const` field (a `pin` lent
+#   mutably, whose field is the only `const` on the way)
+*.pin.mutref.* hole KR-551
+# KR-542: a call made directly on what a `const fn` handed back, through a `const` place
+*.hold.*.get.* hole KR-542
+*.pin.*.pget.* hole KR-542
+# KR-545: a std member copies a handle out of a read-only source for its caller: a by-value iterator's `next()`, a
+#   by-value `foreach` over a window, `addAll` from a window
+*.iter.some.* hole KR-545
+*.view.veach.* hole KR-545
+*.view.vaddall.* hole KR-545
+
+# ==== built, and refused by the C compiler
+# KR-543: `kama check` accepts the copy of a raw pointer out of a `const` place that clang refuses
+ptr.* built-not KR-543
+# KR-557: std's `view()` and `iterator()` called on the `const ref` a `const fn` (`at()`, a view's element) handed back
+*.at.view.* built-not KR-557
+*.at.iter.* built-not KR-557
+*.pat.view.* built-not KR-557
+*.pat.iter.* built-not KR-557
+*.vidx.view.* built-not KR-557
+*.vidx.iter.* built-not KR-557
+
+# ==== crashed
+# KR-556: a `foreach` over an element of a temporary list (here a generic's copy, indexed) frees that element twice
+*.pass.idx.* crashed KR-556
+*.passval.idx.* crashed KR-556
+*.pass.fidx.* crashed KR-556
+*.passval.fidx.* crashed KR-556

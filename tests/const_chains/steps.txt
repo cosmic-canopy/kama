@@ -1,0 +1,156 @@
+# The `const` chains: what tools/check-const-chains.sh writes, builds and runs. Its header says why, and how a run
+# is judged. A chain is: a TARGET (an object `main` keeps its own handle to), WRAPped in carriers, lent to a function
+# through one BOUND (the only `const` on the way in), taken through MOVEs, and ended by a SINK, anything that may
+# change the target. A run that finds the target changed is a hole. Nothing here says what is a read or a write.
+#
+#   import <module::Name> …                what every program imports
+#   head <a line every program starts with>
+#   target <name> <type>                   then indented:
+#     make  <statements>                     in `main`'s side: make the object, `o{N}` the handle main keeps
+#     value <expression>                     what is wrapped and lent
+#     watch <expression>                     an `int32` that changes when the object does
+#     unsafe                                 optional: the chain's functions are `unsafe fn` (`{UNSAFE}`)
+#   wrap <name> <type> <expression>         a carrier: `{E}` the value inside it, of type `{X}`; `<type>` uses `{X}`
+#   bound <name>                           then indented:
+#     when  <type pattern>                   optional: the carriers it takes (default: all)
+#     as    <type>                           optional: the type the chain sees (default: the carrier's)
+#     chain <declarations>                   the chain, `{BODY}` its body, `{C}` the carrier's type. `{{A|B}}` is A
+#                                            here and B in the control a matrix cell is written with
+#     call  <statements>                     on main's side, `w{N}` the carrier
+#     entry <expression>                     what the body starts from
+#   move <name> <from> <to> <template>      `{E}` the expression so far; a template with `{REST}` binds `{V}` and
+#                                           the rest of the chain is written inside it. `{T}` is the from type,
+#                                           `{U}` the to type, `{X}` what a pattern's `{X}` matched
+#   sink <name> <type> <statement>          ends a chain whose expression has that type
+#   decl <declarations>                     indented under a wrap, move or sink: what it needs, once per chain
+#
+# `{N}` is the chain's number: every top-level name a step declares carries it, so that an error in a generic's body
+# is reported on its chain's own line. A type pattern holds at most one `{X}`.
+
+import core::println std::collections::DynamicArray std::collections::FixedArray std::collections::View std::collections::ConstView
+head type resource Leaf {
+head     int32 n;
+head     public ctor make() { this.n = 0; }
+head     public fn int32 bump() { this.n = this.n + 1; return this.n; }
+head     public const fn int32 get() { return this.n; }
+head }
+head type value Pt implements Sendable {
+head     public int32 x;
+head     public ctor make() { this.x = 0; }
+head     public fn int32 bump() { this.x = this.x + 1; return this.x; }
+head     public const fn int32 get() { return this.x; }
+head }
+head type immutable value Frozen { public int32 n; public ctor make(int32 n) { this.n = n; } }
+head fn void say(int32 n, int32 before, int32 after) { if (before != after) { println(s: "hole ${n}"); } else { println(s: "same ${n}"); } }
+
+# ---- what a run watches
+target sh Shared<Leaf>
+  make  Shared<Leaf> o{N} = new Leaf.make();
+  value copy o{N}
+  watch o{N}.get()
+target wk Weak<Leaf>
+  make  Shared<Leaf> o{N} = new Leaf.make();
+  value o{N}.downgrade()
+  watch o{N}.get()
+target shi Shared<Frozen>
+  make  Shared<Frozen> o{N} = new Frozen.make(n: 3);
+  value copy o{N}
+  watch o{N}.n
+target ptr UnsafePtr<Pt>
+  unsafe
+  make  DynamicArray<Pt> o{N} = DynamicArray.empty(); o{N}.add(item: Pt.make());
+  value o{N}.dataPtrMut()
+  watch o{N}[0].get()
+
+# ---- the carriers
+wrap list DynamicArray<{X}> listOf{N}(x: {E})
+  decl fn DynamicArray<T> listOf{N}<T: Copyable<T>>(T x) { DynamicArray<T> a = DynamicArray.empty(); a.add(item: give x); return a; }
+wrap opt Optional<{X}> optOf{N}(x: {E})
+  decl fn Optional<T> optOf{N}<T: Copyable<T>>(T x) { return Optional::Some(value: give x); }
+wrap fixed FixedArray<{X}> FixedArray::<{X}>.filled(size: 1, value: {E})
+wrap hold Hold{N}<{X}> Hold{N}::<{X}>.make(item: {E})
+  decl type resource Hold{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } }
+wrap pin Pin{N}<{X}> Pin{N}::<{X}>.make(item: {E})
+  decl type resource Pin{N}<T: Copyable<T>> { {{const }}T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } }
+
+# ---- where the one `const` is
+bound constref
+  chain {UNSAFE}fn void chain{N}({{const ref|ref}} {C} lent) { {BODY} }
+  call  chain{N}(lent: {{|ref }}w{N});
+  entry lent
+bound constval
+  chain {UNSAFE}fn void chain{N}({{const }}{C} lent) { {BODY} }
+  call  chain{N}(lent: copy w{N});
+  entry lent
+bound constlocal
+  chain {UNSAFE}fn void chain{N}({C} given) { {{const }}{C} lent = give given; {BODY} }
+  call  chain{N}(given: give w{N});
+  entry lent
+bound constfn
+  chain type resource Run{N} { {C} c; public ctor make({C} c) { this.c = give c; } public {UNSAFE}{{const }}fn void run() { {BODY} } }
+  call  Run{N} h{N} = Run{N}.make(c: give w{N}); h{N}.run();
+  entry this.c
+bound sharedconstfn
+  chain type resource Run{N} { {C} c; public ctor make({C} c) { this.c = give c; } public {UNSAFE}shared {{const }}fn void run() { {BODY} } }
+  call  Shared<Run{N}> h{N} = new Run{N}.make(c: give w{N}); h{N}.run();
+  entry this.c
+bound constfield
+  chain type resource Run{N} { {{const }}{C} c; public ctor make({C} c) { this.c = give c; } public {UNSAFE}fn void run() { {BODY} } }
+  call  Run{N} h{N} = Run{N}.make(c: give w{N}); h{N}.run();
+  entry this.c
+bound view
+  when  DynamicArray<{X}>
+  as    ConstView<{X}>
+  chain {UNSAFE}fn void chain{N}({{ConstView|View}}<{X}> lent) { {BODY} }
+  call  borrow w{N}.{{view|viewMut}}() as v{N} { chain{N}(lent: v{N}); }
+  entry lent
+# Lent mutably: the one `const` is the field of the `pin` it takes, so only a `pin` outside everything else
+bound mutref
+  when  Pin{N}<{X}>
+  chain {UNSAFE}fn void chain{N}(ref {C} lent) { {BODY} }
+  call  chain{N}(lent: ref w{N});
+  entry lent
+
+# ---- the moves: out of a carrier
+move idx DynamicArray<{X}> {X} {E}[0]
+move fidx FixedArray<{X}> {X} {E}[0]
+move vidx ConstView<{X}> {X} {E}[0]
+move get Hold{N}<{X}> {X} {E}.get()
+move at Hold{N}<{X}> {X} {E}.at()
+move pget Pin{N}<{X}> {X} {E}.get()
+move pat Pin{N}<{X}> {X} {E}.at()
+move some Optional<{X}> {X} match ({E}) { case Some(value: {V}): { {REST} } case None: { } };
+move upgrade Weak<{X}> Shared<{X}> match ({E}.tryUpgrade()) { case Some(value: {V}): { {REST} } case None: { } };
+move each DynamicArray<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
+move eachref DynamicArray<{X}> {X} foreach (ref {X} {V} in {E}) { {REST} }
+move eachcref DynamicArray<{X}> {X} foreach (const ref {X} {V} in {E}) { {REST} }
+move feach FixedArray<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
+move veach ConstView<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
+move view DynamicArray<{X}> ConstView<{X}> borrow {E}.view() as {V} { {REST} }
+move iter DynamicArray<{X}> Optional<{X}> borrow {E}.iterator() as it{V} { Optional<{X}> {V} = it{V}.next(); {REST} }
+move first DynamicArray<{X}> {X} firstOf{N}(xs: {E})
+  decl fn T firstOf{N}<T: Copyable<T>>(const ref DynamicArray<T> xs) { return copy xs[0]; }
+move bag DynamicArray<{X}> {X} Bag{N}<{X}> k{V} = Bag{N}::<{X}>.make(); {X} {V} = k{V}.firstOf(other: {E}); {REST}
+  decl type resource Bag{N}<T: Copyable<T>> { DynamicArray<T> items; public ctor make() { this.items = DynamicArray.empty(); } public const fn T firstOf(const ref DynamicArray<T> other) { return copy other[0]; } }
+# ---- the moves: kept as it is
+move local {X} {X} {T} {V} = {E}; {REST}
+move copy {X} {X} {T} {V} = copy {E}; {REST}
+move clocal {X} {X} const {T} {V} = {E}; {REST}
+move pass {X} {X} passOn{N}(x: {E})
+  decl fn T passOn{N}<T: Copyable<T>>(const ref T x) { return copy x; }
+move passval {X} {X} passVal{N}(x: copy {E})
+  decl fn T passVal{N}<T: Copyable<T>>(T x) { return x; }
+move downgrade Shared<{X}> Weak<{X}> {E}.downgrade()
+# ---- the moves: into a carrier again
+move relist {X} DynamicArray<{X}> {T} k{V} = copy {E}; DynamicArray<{T}> {V} = DynamicArray.empty(); {V}.add(item: give k{V}); {REST}
+move addall DynamicArray<{X}> DynamicArray<{X}> DynamicArray<{X}> {V} = DynamicArray.empty(); {V}.addAll(items: {E}.view()); {REST}
+move vaddall ConstView<{X}> DynamicArray<{X}> DynamicArray<{X}> {V} = DynamicArray.empty(); {V}.addAll(items: {E}); {REST}
+move rehold {X} Hold{N}<{X}> Hold{N}::<{T}>.make(item: copy {E})
+  decl type resource Hold{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } }
+
+# ---- what may change the target
+sink bump Shared<Leaf> {E}.bump();
+sink derefmut Shared<Leaf> {E}.derefMut().bump();
+sink replace Shared<Frozen> {E}.derefMut() = Frozen.make(n: 9);
+sink ptrbump UnsafePtr<Pt> {E}[0].bump();
+sink ptrput UnsafePtr<Pt> {E}[0] = Pt.make(); {E}[0].x = 7;
