@@ -4035,7 +4035,11 @@ below):
   on that build.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, and the `FixedArray` fix. GATE-ANSWER-HERE Not run: the macOS and Windows legs.
+briefs, and the `FixedArray` fix. The whole gate ran on it at the end of 2026-12-18, over `0.9.1421` (`e05a5b53`):
+3,843 fixtures native, 3,844 under the sanitizers and 3,707 on wasm, none failed, and 135 of 135 guards; each leg 8
+more than over the earlier build, from origin's 12 commits, and one more guard, the generator, 207 s in the pool. The
+guards leg took 48 min, `check-compiler-asan` 46 of them. That is the state to compare the first run of the next
+session with. Not run: the macOS and Windows legs.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
 2. `./dev build`, and `kama --version` names the new head.
 3. `sh tools/check-const-matrix.sh` (30 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (25 s;
