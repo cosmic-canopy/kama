@@ -1,0 +1,43 @@
+// Two locks reached through one array, or through one holder, are taken together like any other two: a transfer between
+// `accounts[i]` and `accounts[j]` is one `borrow`. Taking a lock reads its handle only, to find the cell, so the two
+// windows do not hold the array twice; the group takes them in address order, so `i, j` and `j, i` cannot deadlock, and
+// when `i == j` it traps ("taken twice", tests/locked_twice_in_one_borrow).
+//
+// Through 0.9.1215 each form below was refused as "held twice by one `borrow`" (or as "two mutable views of the same
+// storage", for bare guards), and nesting them is a lock inside a lock, so it was written only by copying both handles
+// out of the array first.
+//
+// Exit 42.
+import { std::concurrent::Locked, std::collections::DynamicArray };
+type value Account implements Sendable { public int32 balance; public ctor of(int32 b) { this.balance = b; } }
+type resource Bank {
+    Locked<Account> a;
+    Locked<Account> b;
+    public ctor make() { this.a = Locked.make(value: Account.of(b: 5)); this.b = Locked.make(value: Account.of(b: 0)); }
+    public fn ref Locked<Account> first() { return this.a; }
+    public fn ref Locked<Account> second() { return this.b; }
+}
+fn void transfer(ref DynamicArray<Locked<Account>> accounts, int64 from, int64 to, int32 n) {
+    borrow accounts[from].lock().value() as a, accounts[to].lock().value() as b {
+        a.balance = a.balance - n;
+        b.balance = b.balance + n;
+    }
+}
+fn uint8 main() {
+    DynamicArray<Locked<Account>> accounts = DynamicArray.empty();
+    accounts.add(item: Locked.make(value: Account.of(b: 30)));
+    accounts.add(item: Locked.make(value: Account.of(b: 10)));
+    transfer(accounts: accounts, from: 0, to: 1, n: 12);   // 18, 22
+    transfer(accounts: accounts, from: 1, to: 0, n: 2);    // 20, 20: the other order
+    int32 total = 0;
+    borrow accounts[0].lock().value() as a, accounts[1].lock().value() as b { total = a.balance + b.balance; }
+    if (total != 40) { return 1; }
+    InlineArray<Locked<Account>>#(2) fixed = [Locked.make(value: Account.of(b: 1)), Locked.make(value: Account.of(b: 0))];
+    borrow fixed[0].lock() as g0, fixed[1].lock() as g1 { g1.value().balance = g0.value().balance; }   // bare guards
+    borrow fixed[1].lock().value() as x { total = total + x.balance; }
+    if (total != 41) { return 2; }
+    Bank bank = Bank.make();
+    borrow bank.first().lock().value() as p, bank.second().lock().value() as q { q.balance = p.balance - 4; }   // one holder
+    borrow bank.second().lock().value() as q { total = total + q.balance; }
+    return cast<uint8>(total);   // 41 + 1
+}

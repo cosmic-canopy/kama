@@ -9695,7 +9695,9 @@ waits on anything, and taking a lock blocks only for as long as some other secti
 
   Its locks are taken in the address order of their cells whatever order it names them in, so two `borrow`s naming
   `from, to` and `to, from` cannot each hold one and wait for the other. The order is decided as the program runs:
-  copies of a handle held by different isolates have unrelated addresses. A `borrow` that takes a lock holds only <!-- xfail: lock_window_with_closing_view, lock_group_sibling_receiver -->
+  copies of a handle held by different isolates have unrelated addresses. Two locks reached through one array or one <!-- test: locked_two_elements_one_borrow -->
+  holder are named the same way, `accounts[i].lock().value() as a, accounts[j].lock().value() as b`: taking a lock
+  only reads its handle, so the two windows do not hold the array twice. A `borrow` that takes a lock holds only <!-- xfail: lock_window_with_closing_view, lock_group_sibling_receiver -->
   locks: any other window beside one — a view, a place, a transaction — is refused, since the locks are taken before <!-- xfail: lock_window_with_view, lock_group_place_before_locks -->
   any place is made, and what it evaluates would run under them, out of the order written. A window that does not need
   the lock opens in a `borrow` around it, so it is made first; one that reads through the lock goes in the body. A <!-- xfail: lock_window_place_through_lock -->

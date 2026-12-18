@@ -9326,6 +9326,16 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
     // in one statement instead of two. `borrow w.bodies as b, w.springs as s` stays legal: distinct fields
     // cannot overlap. A non-place host has an empty path and is skipped here — it is rejected on its own.
     std::vector<std::pair<std::vector<std::string>, std::string>> bound;   // place -> the alias holding it
+    // The aliases of this `borrow`'s lock windows. Taking a lock reads its handle only, to find the cell, so two locks
+    // reached through one array or one holder (`accounts[i]`, `accounts[j]`) do not hold it twice: the group takes them
+    // in address order, and two handles to one lock trap there ("taken twice"). Through 0.9.1215 they were refused as two
+    // names for one storage, and nesting them is a lock inside a lock, so a transfer between two elements of one array
+    // could be written only by copying both handles out first.
+    std::set<std::string> lockAliases;
+    auto isLockWindow = [&](SharedExpression host) {
+        InvocationNode* m = closingMintIn(host, nullptr);
+        return m && isLockGuard(callReturnTypeRaw(m));
+    };
     std::vector<Scope::FrozenPlace> frozenNow;   // staged; registered after the loop (see below)
     std::vector<std::string> placeAliases;       // KR-123: aliases of a place, retired from the ref tables at the close
     // C8 (KR-226): a `borrow` with several views that close their windows. Its receivers are evaluated FIRST, so nothing a
@@ -9422,6 +9432,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
         }
         std::vector<std::vector<std::string>> roots;
         elemPlaces(host, roots);   // `xs[i]` is `xs[…]`: while it has a name, no other index of `xs` may be written
+        const bool lockWin = isLockWindow(host);
         for (auto& r : roots) {
             const Scope::FrozenPlace* outer = frozenConflict(r);
             if (outer && outer->fromChild && outer->reads) {
@@ -9443,7 +9454,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 return false;
             }
             for (auto& pr : bound)
-                if (placesConflict(pr.first, r)) {
+                if (placesConflict(pr.first, r) && !(lockWin && lockAliases.count(pr.second))) {
                     unsupported(("`" + placeText(r) + "` is held twice by one `borrow` (for `" + pr.second + "` and for `"
                                  + alias + "`) — two names for one storage, either of which could move it under the "
                                  "other; borrow it once").c_str(), bn);
@@ -9451,6 +9462,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 }
         }
         for (auto& r : roots) bound.push_back({ r, alias });
+        if (lockWin) lockAliases.insert(alias);
         bool constPlace = false;
         if (auto* inv = dynamic_cast<InvocationNode*>(host.get())) placeCallParams(inv, &constPlace);
         const bool readOnly = constPlace || isConstReceiver(host);
@@ -9642,8 +9654,9 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                     rootRefused = true; break;
                 }
                 bool clash = false;
+                const bool lockWin = isLockWindow(b->host);
                 for (auto& pr : bound)
-                    if (placesConflict(pr.first, hp)) {
+                    if (placesConflict(pr.first, hp) && !(lockWin && lockAliases.count(pr.second))) {
                         unsupported(("`" + placeText(hp) + "` is borrowed twice by one `borrow` (as `"
                                      + pr.second + "` and as `" + alias + "`) — that is two mutable views "
                                      "of the same storage, which is what the window exists to prevent; "
@@ -9654,6 +9667,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                     }
                 if (clash) { rootRefused = true; break; }
                 bound.push_back({ hp, alias });
+                if (lockWin) lockAliases.insert(alias);
             }
             if (rootRefused) continue;
             const std::string hostCls = exprClass(recvExpr);
