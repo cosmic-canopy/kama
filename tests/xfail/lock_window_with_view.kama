@@ -1,0 +1,11 @@
+// A `borrow` that takes a lock holds only locks (KR-569): a plain view written after the lock is refused as a place
+// is. Open `xs.viewMut()` in a `borrow` around this one, so it is made before the lock is taken.
+import { std::concurrent::Locked, std::collections::DynamicArray };
+type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
+fn uint8 main() {
+    Locked<Counter> l = Locked.make(value: Counter.zero());
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 3);
+    borrow l.lock().value() as a, xs.viewMut() as v { v[0] = a.n; }
+    return 0;
+}

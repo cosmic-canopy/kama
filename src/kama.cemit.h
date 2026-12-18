@@ -2247,7 +2247,9 @@ private:
     // acquire) and the lasting accesses to `Shared` storage opened in it (the park rule, KR-3 step 4). A call that
     // holds an access is a region of its own, around the call alone.
     struct RegionAccess { std::string shown; std::string callee; int line = 0; std::string file; };   // callee: a call's
-    struct LockRegion { int line = 0; std::string file; std::string host; std::vector<std::string> mints;
+    // `lock` and `other`, as written (KR-569): the first window of its `borrow` that holds a lock, and the first that does
+    // not — a plain view, a place, a view that closes its window but holds no lock (a transaction).
+    struct LockRegion { int line = 0; std::string file; std::vector<std::string> mints; std::string lock, other;
                         std::vector<RegionAccess> accesses; };
     std::map<int, LockRegion> _lockRegions;
     int _lockRegionCounter = 0;
@@ -2260,7 +2262,7 @@ private:
     std::string _windowShown;   // the host a window names as written (`this.xs`), for the park rule's sentence
     std::map<std::string, int> _parksBlind;                              // body -> a call with no seen target
     std::map<std::string, std::map<std::string, CallEdge>> _parksSlotEdges;   // proven `@noheap` slots, which park
-    void openLockRegion(const std::string& host, const std::string& mintC, int line, int depth);
+    void openLockRegion(const std::string& mintC, int line, int depth);
     // Several closing mints in one `borrow` (C8): the receivers are evaluated first, the mints run between group
     // markers, and only then are the places computed. When every mint locks, the markers become a lock GROUP
     // (`kama_lockgroup_begin/end`): the mints only record their cells, and the group's end takes them in address order
@@ -3954,6 +3956,7 @@ private:
     bool isSharedOrWeakClass(const std::string& cls) const;   // an intrinsic/triad Shared or Weak (not Owned)
     bool isAtomicClass(const std::string& cls) const;         // an `Atomic<T>` instance (std::concurrent, M6)
     bool isSyncHandle(const std::string& cls) const;          // a `Locked<T>`, its kin, or a `Waker`: its methods synchronize
+    bool isLockGuard(const std::string& cls) const;           // a `LockGuard<T>` or `SharedLockGuard<T>`: a window holding a lock
     // The fields a backend actually sees, in WIRE order — ascending `serId`, `@skip` dropped, and
     // `@deprecated` dropped too when writing (it is read when present, never written).
     //

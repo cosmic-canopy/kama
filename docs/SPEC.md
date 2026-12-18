@@ -9696,8 +9696,12 @@ waits on anything, and taking a lock blocks only for as long as some other secti
   Its locks are taken in the address order of their cells whatever order it names them in, so two `borrow`s naming
   `from, to` and `to, from` cannot each hold one and wait for the other. The order is decided as the program runs:
   copies of a handle held by different isolates have unrelated addresses. A `borrow` that takes a lock holds only <!-- xfail: lock_window_with_closing_view, lock_group_sibling_receiver -->
-  locks, so another view that closes its window (a transaction) is refused beside it; nest it outside. Two handles to <!-- test: locked_twice_in_one_borrow -->
-  one lock named in one `borrow` trap, "a lock is taken twice by one `borrow`", rather than take it twice.
+  locks: any other window beside one — a view, a place, a transaction — is refused, since the locks are taken before <!-- xfail: lock_window_with_view, lock_group_place_before_locks -->
+  any place is made, and what it evaluates would run under them, out of the order written. A window that does not need
+  the lock opens in a `borrow` around it, so it is made first; one that reads through the lock goes in the body. A <!-- xfail: lock_window_place_through_lock -->
+  window holds a lock when its mint returns a lock guard: a transaction whose mint takes and releases a lock of its own <!-- xfail: lock_window_with_locking_transaction -->
+  returns no guard, so it is another window beside a lock, and on its own its body may wait. Two handles to one lock <!-- test: lock_transaction_locks_inside -->
+  named in one `borrow` trap, "a lock is taken twice by one `borrow`", rather than take it twice. <!-- test: locked_twice_in_one_borrow -->
 - **No call it cannot see:** a call through a `fnptr` or a bound function inside a lock window is refused, since its <!-- xfail: lock_window_fnptr -->
   target could wait or lock.
 

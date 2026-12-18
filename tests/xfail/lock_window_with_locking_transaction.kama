@@ -1,0 +1,24 @@
+// A `borrow` that takes a lock holds only locks (KR-569), and a transaction whose mint takes and releases a lock of its
+// own is not one: the `Tx` it returns holds none. Through 0.9.1214 it counted as a lock, since its calls reach the
+// runtime's acquire, and joined the lock's group: its own `borrow` inside `begin()` then only recorded its lock, ran its
+// body unlocked and released a lock it never held. Open the transaction in a `borrow` around this one.
+import { std::concurrent::Locked };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
+type view Tx { int32 tag; ctor over(int32 tag) { this.tag = tag; } public const fn int32 t() { return this.tag; } ~Tx() { } }
+type resource Conn implements Transacts {
+    Locked<Counter> inner;
+    public ctor make() { this.inner = Locked.make(value: Counter.zero()); }
+    public fn Tx begin() {
+        int32 seen = 0;
+        borrow this.inner.lock().value() as v { v.n = v.n + 1; seen = v.n; }
+        return Tx.over(tag: seen);
+    }
+}
+fn uint8 main() {
+    Locked<Counter> l = Locked.make(value: Counter.zero());
+    Conn conn = Conn.make();
+    int32 r = 0;
+    borrow conn.begin() as tx, l.lock().value() as a { a.n = tx.t(); r = tx.t(); }
+    return cast<uint8>(r);
+}

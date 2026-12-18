@@ -1,1 +1,1 @@
-a lock window holds only its locks
+a `borrow` that takes a lock holds only locks: `conn.begin()` is not one

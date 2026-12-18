@@ -8907,13 +8907,12 @@ void CEmitter::emitUnwindAll(int depth)
 
 // A `borrow` that makes a view closing its window marks its body as a REGION of the C (KR-226): `/*kama:lw+N*/` here,
 // right after the first such mint (what the header computes from the guard runs under it too), `/*kama:lw-N*/` where
-// the window ends and around an early exit's outer cleanups. Whether it is a LOCK window is decided after the call
-// graph is built (`checkLockWindows`): only the graph knows which mints reach the runtime's acquire.
-void CEmitter::openLockRegion(const std::string& host, const std::string& mintC, int line, int depth)
+// the window ends and around an early exit's outer cleanups. It is a LOCK window when one of its windows is a lock guard
+// (`emitBorrow` records which); what the window may reach is judged once the call graph is built (`checkLockWindows`).
+void CEmitter::openLockRegion(const std::string& mintC, int line, int depth)
 {
     if (_scopes.empty()) return;
     const int lr = scopeRegion(line, depth);
-    if (_lockRegions[lr].mints.empty()) _lockRegions[lr].host = host;
     _lockRegions[lr].mints.push_back(mintC);   // a second closing mint in one `borrow` joins the first's region
 }
 
@@ -9401,7 +9400,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                     if (p.bare) { _preMintedAliases.insert(p.alias); _scopes.back().locals.push_back({ p.alias, gct, /*userName=*/true }); recordDestructibleOwner(p.alias, gct); }
                     else        { _closingMintTemps[p.inv] = name; _scopes.back().locals.push_back({ name, gct, /*userName=*/false }); recordDestructibleOwner(name, gct); }
                     adoptFrameEntryNow(_scopes.back().locals.back(), depth + 1);   // its guard is the line above (KR-502)
-                    openLockRegion(p.host, p.mi->cName, bn->line, depth + 1);
+                    openLockRegion(p.mi->cName, bn->line, depth + 1);
                 }
                 _lockGroupPending = false;
                 indent(depth + 1); *_out << "/*kama:lge:" << gid << ":" << bn->line << "*/\n";
@@ -9530,7 +9529,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             _scopes.back().locals.push_back({ tmp, gct, /*userName=*/false });
             recordDestructibleOwner(tmp, gct);
             adoptFrameEntryNow(_scopes.back().locals.back(), depth + 1);   // KR-502
-            openLockRegion(unparseExpr(host), mmi->cName, bn->line, depth + 1);
+            openLockRegion(mmi->cName, bn->line, depth + 1);
             _closingMintTemps[cm] = tmp;
             mintNode = cm;
             }
@@ -9747,7 +9746,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 _scopes.back().locals.push_back({ alias, viewCType, /*userName=*/true });
                 recordDestructibleOwner(alias, viewCType);
                 adoptFrameEntryNow(_scopes.back().locals.back(), depth + 1);   // KR-502
-                openLockRegion(unparseExpr(b->host), vmi->cName, bn->line, depth + 1);
+                openLockRegion(vmi->cName, bn->line, depth + 1);
             }
         }
         // Registered only AFTER every binding is resolved. Eagerly, the second binding of
@@ -9755,6 +9754,17 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
         // above, which says the same thing far better — and `xfail/borrow_two_bindings_overlap` would go
         // red against a message that is not wrong, merely worse.
         for (auto& f : frozenNow) if (!f.place.empty()) _scopes.back().frozen.push_back(f);
+        // KR-569: a `borrow` that takes a lock holds only locks. A window holds one when its mint returns a lock guard —
+        // the only way to: a guard can be neither a field nor a local, so a mint that locks returns std's own. A mint
+        // that takes and releases a lock inside it returns something else, and is not one. `checkLockWindows` refuses
+        // the first other window, as written, once the graph is built.
+        if (const int lr = _scopes.back().lockRegion)
+            for (auto& b : *bn->bindings) {
+                if (!b || !b->host || !b->alias || !b->alias->value || _refusedBindings.count(*b->alias->value)) continue;
+                InvocationNode* m = closingMintIn(b->host, nullptr);
+                std::string& at = m && isLockGuard(callReturnTypeRaw(m)) ? _lockRegions[lr].lock : _lockRegions[lr].other;
+                if (at.empty()) at = unparseExpr(b->host);
+            }
     }
 
     // A window reached through a `Shared` handle counts as a live borrow in that value's block for its whole extent,
@@ -24188,7 +24198,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     }
     closeLandSpan(operand.id, depth + 1, true);   // once the iterator is an owner, before its window opens
     operand.id = -1;
-    if (ownsIter && ic->closesWindow) openLockRegion(unparseExpr(fe->expression), mintMi->cName, fe->line, depth + 1);
+    if (ownsIter && ic->closesWindow) openLockRegion(mintMi->cName, fe->line, depth + 1);
     // A `foreach` is a window over its operand (KR-211): an access for the loop, ended with the wrapper scope — begun
     // once the operand is evaluated, since minting the iterator (`this.kids.valuesMut()`) is itself an access to it. A
     // loop that writes is a write access: a `ref` loop, one advancing a named iterator, one over a non-`const` mint.
@@ -28948,6 +28958,13 @@ bool CEmitter::isSharedOrWeakClass(const std::string& cls) const
         return true;
     auto g = _genericTypeInstOf.find(cls);
     return g != _genericTypeInstOf.end() && (g->second == _sharedTmpl || g->second == _weakTmpl);
+}
+
+// A window that holds a lock until it closes: what `Locked.lock()` and its kin return (KR-226).
+bool CEmitter::isLockGuard(const std::string& cls) const
+{
+    auto g = _genericTypeInstOf.find(cls);
+    return g != _genericTypeInstOf.end() && (g->second == "std__concurrent__LockGuard" || g->second == "std__concurrent__SharedLockGuard");
 }
 
 // A handle whose methods lock or count atomically, so using it while another thread copies it races with nothing: only
@@ -45465,7 +45482,7 @@ void CEmitter::recordStaticWrite(SharedExpression target, int atLine)
 // this is the RAII half of the same guarantee, over the same call graph, anchored at the local.
 // KR-226 — a lock window waits on nothing and takes no other lock, so a critical section never waits and taking a lock
 // blocks only for some section's CPU work: deadlock-free by construction. A region is a LOCK window when one of its
-// mints reaches the runtime's acquire; then nothing its body calls may reach a `@parks` body (std marks every wait at
+// windows is a lock guard (KR-569: then all of them are); then nothing its body calls may reach a `@parks` body (std marks every wait at
 // its seam: channels, joins, sleep, the poller, files, sockets, DNS, stdio, processes, the print family), the runtime's
 // own waits (a `scope`'s join, a log line), another acquire, or a call whose target no graph can see. Over the graph
 // `--no-heap` reads, so a contract call is judged against every implementer, and a destructor the window runs is an
@@ -45484,32 +45501,24 @@ void CEmitter::checkLockWindows()
         if (ps != _parksSlotEdges.end()) for (auto& e : ps->second) out.push_back(e);
         return out;
     };
-    auto reachesAcquire = [&](const std::string& root) {
-        std::set<std::string> seen{ root };
-        std::vector<std::string> q{ root };
-        for (size_t qi = 0; qi < q.size(); ++qi) {
-            const std::string f = q[qi];
-            if (kAcquire.count(f)) return true;
-            for (auto& e : callees(f)) if (seen.insert(e.first).second) q.push_back(e.first);
-        }
-        return false;
-    };
     for (auto& kv : _lockRegions) {
         const LockRegion& reg = kv.second;
-        int locks = 0;
-        for (const std::string& m : reg.mints) if (reachesAcquire(m)) ++locks;
-        if (!locks) continue;   // a closing view that locks nothing (a transaction): no lock window
+        if (reg.lock.empty()) continue;   // no window holds a lock (a transaction, an iterator): no lock window
         ScopedStr _f(_emitDeclFile, reg.file);
-        if (reg.mints.size() > 1 && locks < (int)reg.mints.size()) {
-            unsupported(("`borrow " + reg.host + "` takes a lock, and this `borrow` makes another view that closes its "
-                         "window too — a lock window holds only its locks. Nest the other window outside this one").c_str(), reg.line);
+        // KR-569: the group takes its locks before it makes any place, so anything else this `borrow` evaluated would run
+        // under them, out of the order written; and one reading through a lock's binding cannot be made before it. A
+        // transaction's mint that locks inside would run inside the group, where its own `borrow` takes nothing.
+        if (!reg.other.empty()) {
+            unsupported(("`" + reg.lock + "` takes a lock, and a `borrow` that takes a lock holds only locks: `" + reg.other
+                         + "` is not one. Open it in a `borrow` around this one, so it is made before the lock is taken, or, "
+                         "if it reads through the lock, in the body").c_str(), reg.line);
             _lockRefused.insert(kv.first);
             continue;
         }
         if (reg.mints.size() > 1) _lockGroups.insert(kv.first);   // several locks: taken together, in address order
         auto bl = _lockRegionBlind.find(kv.first);
         if (bl != _lockRegionBlind.end()) {
-            unsupported(("this lock window (`borrow " + reg.host + "`) calls through a `fnptr` or a bound function at line "
+            unsupported(("this lock window (`borrow " + reg.lock + "`) calls through a `fnptr` or a bound function at line "
                          + std::to_string(bl->second) + ", whose target the compiler cannot see — it could wait or take a lock "
                          "while this one is held. Call a named function, or make the call after the window").c_str(), bl->second);
             _lockRefused.insert(kv.first);
@@ -45550,7 +45559,7 @@ void CEmitter::checkLockWindows()
         }
         const int at = firstLine.count(chain.back()) ? firstLine[chain.back()] : reg.line;
         _lockRefused.insert(kv.first);
-        unsupported(("a lock window may not wait or take another lock, and this one (`borrow " + reg.host + "`) reaches "
+        unsupported(("a lock window may not wait or take another lock, and this one (`borrow " + reg.lock + "`) reaches "
                      + path + ", which " + why + ". Take what you need out of the window and do that after it — a "
                      "critical section that waits is how a lock becomes a stall, and one that locks is how it becomes "
                      "a deadlock").c_str(), at);

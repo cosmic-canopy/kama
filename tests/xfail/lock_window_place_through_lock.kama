@@ -1,0 +1,10 @@
+// A `borrow` that takes a lock holds only locks (KR-569), so a place read through the lock's own binding is refused
+// beside it as well: it cannot be made before the lock it reads through. Reach `a.n` in the body.
+import { std::concurrent::Locked };
+type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
+fn uint8 main() {
+    Locked<Counter> l = Locked.make(value: Counter.zero());
+    int32 r = 0;
+    borrow l.lock().value() as a, a.n as c { r = c; }
+    return cast<uint8>(r);
+}

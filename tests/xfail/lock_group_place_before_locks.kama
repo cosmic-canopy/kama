@@ -1,0 +1,14 @@
+// A `borrow` that takes a lock holds only locks (KR-569). Here a place is written first and its index calls `f()`: the
+// group takes its locks before it makes any place, so `f()` would run under both locks, out of the order written. Open
+// `xs[f()]` in a `borrow` around this one, so it is made before the locks are taken.
+import { std::concurrent::Locked, std::collections::DynamicArray };
+type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
+fn int64 f() { return 0; }
+fn uint8 main() {
+    Locked<Counter> l1 = Locked.make(value: Counter.zero());
+    Locked<Counter> l2 = Locked.make(value: Counter.zero());
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 3);
+    borrow xs[f()] as c, l1.lock().value() as a, l2.lock().value() as b { a.n = c; b.n = c; }
+    return 0;
+}

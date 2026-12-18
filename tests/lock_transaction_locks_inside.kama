@@ -1,0 +1,37 @@
+// A window holds a lock only when its mint returns a lock guard (KR-569). A transaction whose mint takes and releases a
+// lock in a `borrow` of its own returns a `Tx`, so its window holds none: it opens beside a plain view, its body may
+// wait, and two of them in one `borrow` are not a lock group — each takes its own lock in turn.
+//
+// Through 0.9.1214 a mint counted as a lock when its calls reached the runtime's acquire at all. So the second `borrow`
+// below was refused as a lock window that waits, and the third built as a group of two locks whose mints ran inside it:
+// each inner `borrow` only recorded its lock, its body ran unlocked, and its close released a lock it never held (an
+// abort on macOS). The first built then too; it stays built now that a lock group holds only locks.
+//
+// Exit 42.
+import { std::concurrent::Locked, std::collections::DynamicArray, core::println };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type value Counter implements Sendable { public int32 n; public ctor zero() { this.n = 0; } }
+type view Tx { int32 tag; ctor over(int32 tag) { this.tag = tag; } public const fn int32 t() { return this.tag; } ~Tx() { } }
+type resource Conn implements Transacts {
+    Locked<Counter> inner;
+    public ctor make() { this.inner = Locked.make(value: Counter.zero()); }
+    public fn Tx begin() {   // takes its lock, counts, releases: the `Tx` it returns holds nothing
+        int32 seen = 0;
+        borrow this.inner.lock().value() as v { v.n = v.n + 1; seen = v.n; }
+        return Tx.over(tag: seen);
+    }
+}
+fn uint8 main() {
+    Conn conn = Conn.make();
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 0);
+    borrow conn.begin() as tx, xs.viewMut() as v { v[0] = tx.t(); }               // 1: beside a plain view
+    if (xs[0] != 1) { return 1; }
+    int32 r = 0;
+    borrow conn.begin() as tx { println(s: "inside a transaction"); r = tx.t(); }  // 2: a body that waits
+    if (r != 2) { return 2; }
+    Conn other = Conn.make();
+    borrow conn.begin() as t1, other.begin() as t2 { r = t1.t() * 10 + t2.t(); }  // 3 and 1: not a group
+    if (r != 31) { return 3; }
+    return 42;
+}
