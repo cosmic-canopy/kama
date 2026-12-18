@@ -3670,17 +3670,63 @@ the locks, and then every place, so a place's index runs inside the window in bo
 order for a group's hosts: *Deadlock-free by construction* says only that its locks are taken together, in the address
 order of their cells. The index is written before the locks, and the refusal says the lock window reaches it.
 
+**Re-briefed 2026-12-18, when the maintainer asked whether this is the production answer.** Two facts change it. A
+plain window may name a sibling lock's binding, and that one can only be made inside the lock: `borrow l.lock().value()
+as a, a.n as c { r = c; }` builds and runs (`0.9.1212`, `c` is 7). So "every host as written, then the locks", the
+recommendation below until today, cannot be applied to every place. And no program in the corpus writes a plain window
+beside a lock, of either kind: the only groups that mix them are this section's repro and
+`xfail/lock_window_with_closing_view`.
+
+**What others do** (read 2026-12-18):
+
+- **C++ takes several locks together and lets nothing else into that statement.** `std::scoped_lock`'s constructor
+  "effectively calls `std::lock(m...)`" (cppreference, *std::scoped_lock::scoped_lock*), the deadlock-avoiding
+  acquire. Its operands are the mutexes alone, evaluated before the constructor's body in an order C++ leaves open
+  ("Order of evaluation of any part of any expression, including order of evaluation of function arguments is
+  unspecified"; a parenthesized initializer's expressions are "indeterminately-sequenced": cppreference, *Order of
+  evaluation*, rules 3 and 20). Whether other work runs inside or outside the locks is decided by the statement it is
+  written in, before the lock's or after it.
+- **Python mixes anything in one `with`, as written, and gives up taking the locks together.** "With more than one
+  item, the context managers are processed as if multiple `with` statements were nested" (Python reference, *The with
+  statement*): the second item's expression runs after the first's `__enter__`, so locks are taken in written order
+  and avoiding a deadlock is the program's job.
+- **Rust, Java, Go and C# have no several-lock form.** Rust's `Mutex` offers `lock()` and `try_lock()`, one each
+  (std docs, *Mutex*); C#'s `lock (x)` "acquires the mutual-exclusion lock for a given object, executes a statement
+  block, and then releases the lock" (C# reference, *lock statement*), and Java's `synchronized` likewise takes one.
+  Each evaluates operands as written: "Expressions taking multiple operands are evaluated left to right as written in
+  the source code" (Rust Reference, *Evaluation order of operands*); JLS §15.7 "from left to right"; the Go spec's
+  *Order of evaluation*, "in lexical left-to-right order".
+
+No language read both takes its locks together in a deadlock-free order and lets other work into that construct: the
+one that takes them together (C++) keeps everything else out, and the one that mixes (Python) takes them one at a time.
+kama has met the mix twice and answered it the same way: a view that closes its window is refused beside a lock, "nest
+it outside" (SPEC *Deadlock-free by construction*, which says "A `borrow` that takes a lock holds only locks"), and a
+lock reached through a sibling's binding is refused, "Open a `borrow` inside this one for it"
+(`xfail/lock_group_sibling_receiver`).
+
 Decide:
 
-1. **Every host evaluated as written, then the locks** (recommended). The rule a call's arguments already follow (SPEC
-   *Functions*: arguments are evaluated in the order they are written). A place's receiver and index run before any lock
-   is taken, and what runs inside a window shrinks to the body, which is what the deadlock rule is about. Sacrifice: a
-   place's operand runs before a mint's receiver written after it, where today every receiver runs first.
-2. **SPEC the current order**, receivers, then mints, then places, with an xfail for a parking index written first.
-   Sacrifice: the evaluation order is not the source order, which kama states nowhere else.
+1. **A `borrow` that takes a lock holds only locks** (recommended): SPEC's own sentence, made whole. Any other window
+   beside a lock is refused, naming where it goes: in an outer `borrow` when it does not use a lock's binding
+   (`borrow xs[f()] as c { borrow l1.lock().value() as a, l2.lock().value() as b { … } }`, so `f()` runs before the
+   locks and may wait), inside the body when it does (`a.n` read there, or a `borrow a.n as c` inside). A group is
+   then its locks' receivers, evaluated as written, and the locks, taken together: no order is left to state, and what
+   runs inside the locks is what the braces show. C++'s model, with kama's nesting as the second statement, and the
+   third use of kama's own answer. Sacrifice: `a.n as c` beside its lock, which works today and no program writes,
+   moves into the body, one nesting level deeper.
+2. **A group's plain window names one of its locks.** As 1, but `a.n as c` stays in the group, made inside the locks;
+   a place that names none is refused as in 1. Sacrifice: two ways to write a view into locked data (in the group, or
+   in the body), where GOALS favours one.
+3. **SPEC the current order**: the receivers, then the locks, then every place, inside them. Sacrifice: a place written
+   before a lock runs inside it, silently lengthening the critical section, in an evaluation order kama states nowhere
+   else; and this row's refusal stays, naming a chain through code written before the locks.
 
-**Size:** S–M. The group's place loop moves its operand evaluation ahead of the `lgb` marker, and the F5 landing check
-that sits between the receivers and the locks moves with it.
+"Every host as written, then the locks" (the previous recommendation) is not an option as it stood: a place that names
+a lock's binding needs a second rule (made after the locks), and then `borrow l.lock().value() as a, xs[f()] as c` runs
+`f()` before a lock written ahead of it, which is not written order either.
+
+**Size:** S for 1 or 2: a refusal in the group's check, an xfail per form, SPEC's sentence widened, and the
+diagnostic naming the outer `borrow` or the body. 3 is docs and an xfail.
 
 <a id="s2-inherited-stream-two-waiters"></a>
 
