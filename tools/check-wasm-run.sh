@@ -21,7 +21,9 @@
 #     and any other build is not, as its deployment would be;
 #   - a run leaves nothing: no browser process, no profile, no run directory, none of the browser's own temporary
 #     files (Chrome on Linux leaves a `com.google.Chrome.XXXXXX` in $TMPDIR), and no page in the project's `out/`,
-#     where the run keeps only what its build made (KR-433);
+#     where the run keeps only what its build made (KR-433). Run from a shell a snap browser takes no signal from
+#     (VS Code's terminal on Ubuntu), this is what holds the service manager delivering the signal the kernel refused;
+#     CI's runners are unconfined, and never need it;
 #   - a run ended by a signal ends its browser, and on POSIX exits 143 and removes its directory;
 #   - a browser that never asks for the page ends the run within 60 s, by name, with status 2;
 #   - the refusals: a `$KAMA_BROWSER` that names nothing, and `--headless` on a run that is not a browser's.
@@ -64,18 +66,27 @@ proj() {
     printf '{ "name": "%s", "version": "0.1.0", "kind": "executable", "entry": "src/main.kama", "source": "src",
   "modules": { ".": { "visibility": "internal" } }%s }\n' "$1" "${2:-}" > "$tmp/$1/kama.json"
 }
+# A snap browser's run directory, its profile in it, is the snap's own `~/snap/<snap>/common/kama-run-<kama's pid>`,
+# since the snap cannot reach this TMPDIR, so what it leaves running names kama's pid and not $tag. On Linux the runs
+# that may start one go through $krun, which records kama's pid (`exec` keeps it) for survivors().
+krun=$KAMA
+if [ "$(uname -s)" = Linux ]; then
+    krun=$tmp/krun; : >"$tmp/pids"
+    printf '#!/bin/sh\necho $$ >>"%s"\nexec "%s" "$@"\n' "$tmp/pids" "$KAMA" >"$krun"; chmod +x "$krun"
+fi
 # run NAME [ARGS…]: `kama run` the project headless; sets $st, leaves its streams in $tmp/NAME.out / .err.
 run() {
     n=$1; shift
     st=0
-    $TO "$KAMA" run "$tmp/$n/kama.json" --target WASM --headless -- "$@" >"$tmp/$n.out" 2>"$tmp/$n.err" || st=$?
+    $TO "$krun" run "$tmp/$n/kama.json" --target WASM --headless -- "$@" >"$tmp/$n.out" 2>"$tmp/$n.err" || st=$?
 }
-# Processes still running that a run started: their command lines name its TMPDIR.
+# Processes still running that a run started: their command lines name its TMPDIR, or a snap's run directory.
 survivors() {
     if [ "$windows" = 1 ]; then
         powershell.exe -NoProfile -Command "@(Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like '*$tag*' -and \$_.Name -ne 'powershell.exe' }).Count" | tr -d '\r'
     else
-        ps -eo args | grep -F "$tag" | grep -cv grep || true
+        { echo "$tag"; sed 's,.*,kama-run-&/,' "$tmp/pids" 2>/dev/null; } >"$tmp/names"
+        ps -eo args | grep -Ff "$tmp/names" | grep -cv grep || true
     fi
 }
 left() {
@@ -132,7 +143,7 @@ mp=measure    # the project measure() runs: `measure`, or `told`, whose manifest
 measure() {   # measure LABEL KAMA-RUN-OPTIONS…: sets $dpr, $mw, $mh
     l=$1; shift
     st=0
-    $TO "$KAMA" run "$tmp/$mp/kama.json" --target WASM --headless "$@" >"$tmp/$mp.out" 2>"$tmp/$mp.err" || st=$?
+    $TO "$krun" run "$tmp/$mp/kama.json" --target WASM --headless "$@" >"$tmp/$mp.out" 2>"$tmp/$mp.err" || st=$?
     m=$(grep '^dpr=' "$tmp/$mp.err") \
         || { sed 's/^/  /' "$tmp/$mp.err" >&2; fail "$l: the page measured nothing with $* (status $st)"; }
     dpr=${m#dpr=}; dpr=${dpr%% *}; set -- ${m#* size=}; mw=$1; mh=$2
@@ -475,7 +486,7 @@ expect_input() {
 }
 # run_input [OPTIONS…]: the input project's run with kama's OPTIONS, as `run` would leave it.
 run_input() {
-    st=0; $TO "$KAMA" run "$tmp/input/kama.json" --target WASM --headless "$@" >"$tmp/input.out" 2>"$tmp/input.err" || st=$?
+    st=0; $TO "$krun" run "$tmp/input/kama.json" --target WASM --headless "$@" >"$tmp/input.out" 2>"$tmp/input.err" || st=$?
 }
 run input
 expect_input "the browser kama picks"

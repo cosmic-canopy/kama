@@ -1410,8 +1410,9 @@ program here and an Android app on a device:
 
 `-- <args>` reach the program's `args()`, through the page's URL. Ctrl-C ends the browser and exits 130, and a signal
 that ends `kama run` ends the browser with it, saying so if the browser had not yet asked for the page. Where the system
-refuses the signal that ends the browser, as Ubuntu refuses one from VS Code's terminal to a snap, the run ends with the
-program's status and says the browser is still running (KR-539). There is no time
+refuses the signal that ends the browser, as Ubuntu refuses one from VS Code's terminal to a snap, the user's service
+manager delivers it (`systemd-run --user`), and only where none answers does the run end with the program's status and
+say the browser is still running. There is no time
 limit on the program, as there is none for a native run: a harness bounds a run. The page reports over plain HTTP, so
 any of those browsers runs the program, and no automation protocol is attached unless the program can ask for input
 (below).

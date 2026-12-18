@@ -453,6 +453,23 @@ function stragglers() {
   return [];
 }
 
+// Every signal the runner sends goes through here: the end, the SIGKILL 5 s later, and the stragglers'. A snap browser
+// takes a signal only from a snap or an unconfined process, and on Ubuntu VS Code's terminal, its tasks and whatever they
+// start run under an AppArmor profile of their own (`vscode`), so the kernel refuses the runner's (EACCES). On Linux a
+// refused signal goes to the user's service manager, which is unconfined, and it delivers it: the browser ends about
+// 0.1 s later, as from a plain terminal. Answers null when each process took the signal or had already gone, else why not.
+function signal(pids, sig) {
+  let why = null;
+  const refused = pids.filter(p => {
+    try { process.kill(p, sig); return false; }
+    catch (e) { if (e.code === 'ESRCH') return false; why = e.code; return true; }
+  });
+  if (!refused.length || process.platform !== 'linux') return why;
+  const r = spawnSync('systemd-run', ['--user', '--quiet', '--wait', '--collect', 'kill', '-' + sig.slice(3), ...refused.map(String)],
+                      { stdio: 'ignore', timeout: 5000 });
+  return r.status === 0 ? null : why + ', and the user\'s service manager could not deliver it';
+}
+
 // The browser is ended with the run, and the run's directory, its profile included, goes with it, once every process
 // the browser started has gone (waited for up to 5 s, then killed). On Windows the profile's files stay locked a
 // moment after the browser's processes exit, so the removal retries.
@@ -463,7 +480,7 @@ function teardown() {
   const done = (waits = 100) => {
     const left = stragglers();
     if (left.length && waits > 0) return setTimeout(() => done(waits - 1), 50);
-    for (const p of left) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+    signal(left, 'SIGKILL');
     server.close();
     remove();
   };
@@ -481,20 +498,20 @@ function teardown() {
     process.stdout.write('', () => process.stderr.write('', () => process.exit(status)));
   };
   if (!browserProc || browserProc.exitCode !== null || browserProc.signalCode !== null) return done();
-  // A signal the system refuses (EPERM) leaves the browser running, and the run ends without waiting for it, saying so:
-  // a snap browser takes signals only from an unconfined process, and VS Code's terminal on Ubuntu has an AppArmor
-  // profile of its own (KR-539).
   let ended = false;
   const end = waits => { if (!ended) { ended = true; done(waits); } };
   browserProc.once('exit', () => end());
-  browserProc.once('error', e => {
-    if (e.syscall !== 'kill') return;
+  // A signal nothing could deliver leaves the browser running, and the run ends without waiting for it, saying so.
+  const why = signal([browserProc.pid], 'SIGTERM');
+  if (why) {
     process.stderr.write('kama run: the browser (' + browser + ', pid ' + browserProc.pid + ') is still running: the system '
-                         + 'refused the signal that ends it (' + e.code + ')\n');
-    end(0);
-  });
-  browserProc.kill();
-  setTimeout(() => browserProc.kill('SIGKILL'), 5000).unref();
+                         + 'refused the signal that ends it (' + why + ')\n');
+    return end(0);
+  }
+  // Only while it runs: once it has exited and been waited for, its pid may be another process's.
+  setTimeout(() => {
+    if (browserProc.exitCode === null && browserProc.signalCode === null) signal([browserProc.pid], 'SIGKILL');
+  }, 5000).unref();
 }
 
 // Ctrl-C, or a harness ending the run: the program is ended as a native one would be, with the shell's status for it.
@@ -562,10 +579,7 @@ browserProc = spawn(browser, args, {
 });
 browserProc.stderr.setEncoding('utf8');
 browserProc.stderr.on('data', d => { browserSaid = (browserSaid + d).slice(-8192); });
-browserProc.on('error', e => {
-  if (e.syscall === 'kill') return;   // a refused signal: teardown says so
-  browserProc = null; finish(2, 'cannot start ' + browser + ': ' + e.message);
-});
+browserProc.on('error', e => { browserProc = null; finish(2, 'cannot start ' + browser + ': ' + e.message); });
 // A browser that cannot be attached ends the run as one that cannot start does: the program's requests would wait for
 // ever. Firefox's limit is the page's own (below), since a cold start can be as slow; Chromium's pipe needs none, since
 // the runner makes the page there.
