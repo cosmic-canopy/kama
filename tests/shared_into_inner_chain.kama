@@ -4,9 +4,9 @@
 // takes is the last handle to it, and it unlinks that link's tail before letting the link go, so the drop does not
 // recurse. A link someone else still holds answers `None` and stays theirs, with its tail. Rust's `Arc::into_inner`
 // documents the same loop.
-// 300,000 links, every destructor run once: exit 0. That is three times what overflowed a debug build's stack, and as
-// many as overflowed a release one on Windows; a wasm build's 256 KiB stack fails within a few thousand. Not a million:
-// a wasm build's memory is a fixed 16 MiB (KR-554), and a million links do not fit in it.
+// One million links, every destructor run once: exit 0. That is ten times what overflowed a debug build's stack on
+// Windows, and more than three times what overflowed a release one; a wasm build's 256 KiB stack fails within a few
+// thousand. A million links need more than 16 MiB, so on wasm the fixture also holds memory growth (KR-554, 0.9.1220).
 import { std::memory::Shared, std::memory::replace };
 
 static int32 dropped = 0;
@@ -35,7 +35,7 @@ type resource Link {
 }
 
 fn uint8 main() {
-    int32 n = 300000;
+    int32 n = 1000000;
     {
         Optional<Shared<Link>> head = Optional::None;
         int32 i = 0;

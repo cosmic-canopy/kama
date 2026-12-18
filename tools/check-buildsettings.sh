@@ -792,7 +792,7 @@ emline() {
 app emmerge <<'JSON'
 { "name": "emmerge", "version": "0.1.0", "kind": "executable", "entry": "src/app.kama", "source": "src",
   "emSettings": { "EXPORTED_RUNTIME_METHODS": ["ccall"], "STACK_SIZE": "4MB",
-                  "ALLOW_MEMORY_GROWTH": true },
+                  "ALLOW_MEMORY_GROWTH": false },
   "modules": { ".": { "visibility": "internal" } } }
 JSON
 # The program has to reach std::net::web, because that is what makes kama emit the two runtime methods
@@ -811,9 +811,10 @@ printf '%s' "$line" | grep -qF -- "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU
 printf '%s' "$line" | grep -qF -- "-sSTACK_SIZE=4MB" \
     && ok "a string scalar reaches the command line verbatim" \
     || bad "a string scalar did not reach the command line"
-printf '%s' "$line" | grep -qF -- "-sALLOW_MEMORY_GROWTH=1" \
-    && ok "a boolean renders as =1" \
-    || bad "a boolean setting did not render"
+# `false`, against kama's own `=1` (KR-554): a boolean that matched kama's default would pass with the project's value lost.
+printf '%s' "$line" | grep -qF -- "-sALLOW_MEMORY_GROWTH=0" && ! printf '%s' "$line" | grep -qF -- "-sALLOW_MEMORY_GROWTH=1" \
+    && ok "a boolean renders as =0, and wins over kama's own =1" \
+    || bad "a boolean setting did not render, or kama's own growth beat the project's"
 # ...and every -s is in the LINK tail, after the inputs, because that is what it is. (Before this they
 # sat among the compile flags, which is exactly how the collision above went unnoticed.)
 #

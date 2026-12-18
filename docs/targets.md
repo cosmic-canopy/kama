@@ -1270,7 +1270,7 @@ What answers the need instead:
   "emSettings": {
     "EXPORTED_RUNTIME_METHODS": ["ccall", "cwrap"],
     "STACK_SIZE": "4MB",
-    "ALLOW_MEMORY_GROWTH": true
+    "MAXIMUM_MEMORY": "4GB"
   }
 }
 ```
@@ -1344,7 +1344,7 @@ glue. Its lists follow the project's, as its `ldflags` do; it has the last word 
 | a string, number or boolean | **scalar** | last-wins, and **you win** over kama and over every dependency |
 
 That is the point of the key. emcc is last-wins on a repeated `-s`, and the settings kama emits for you
-(`EXIT_RUNTIME`, `STACK_SIZE`, `ABORTING_MALLOC`, and `EXPORTED_RUNTIME_METHODS` when your program uses
+(`EXIT_RUNTIME`, `STACK_SIZE`, `ABORTING_MALLOC`, `ALLOW_MEMORY_GROWTH`, and `EXPORTED_RUNTIME_METHODS` when your program uses
 `std::net::web`, and the pthread settings when it uses isolates) reached the command line *after* anything you smuggled in through
 `cflags` — so the only way to say this was also the way to lose. Now
 `"EXPORTED_RUNTIME_METHODS": ["ccall"]` gives you `ccall` **and** the two names the stdlib's own glue
@@ -1379,6 +1379,16 @@ never hears the program end, either.
 natively: `tryReserve` answers `NoRoom`, `try new` answers `None`, and an infallible allocation panics naming its line.
 emscripten's own default ends the program inside `malloc` instead, which is what a wasm build did up to `0.9.1218`.
 Setting it back to `true` brings that back.
+
+**A wasm program's memory grows**, from emscripten's 16 MiB up to its 2 GiB maximum, so a program that runs natively <!-- test: shared_into_inner_chain -->
+is not stopped at 16 MiB on wasm, as it was up to `0.9.1219`. Measured on emcc 7.0.4, growth costs a single-threaded
+build 354 bytes of JS and no measurable time. A threaded build pays 521 bytes and about 6% wherever JS reads the heap,
+since JS must check for a grown memory first. emcc warns about that, and its advice (`GROWABLE_ARRAYBUFFERS=2`) does not
+run on node 24, so kama links a threaded build with the warning off.
+
+- `"MAXIMUM_MEMORY": "4GB"` raises the maximum to wasm32's limit, for a larger JS: past 2 GiB, JS must read a pointer
+  unsigned.
+- `"ALLOW_MEMORY_GROWTH": false` gives back a fixed memory. Past it, an allocation answers as above.
 
 ### `kama run` in a browser
 

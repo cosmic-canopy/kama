@@ -8972,7 +8972,7 @@ it: `writeAll` takes any `Writer`, a `File` among them, so it is refused too, wh
 what Linux and macOS give a main thread, and what kama links Windows' main thread up to from its 1 MiB
 default. A 32-bit native target gives **2 MiB**, since its address space would not hold many 8 MiB
 reservations. Natively the size is reserved, not committed, so an isolate that never recurses deeply touches a
-few pages of it. On wasm nothing is merely reserved: every stack is carved out of the module's one fixed linear
+few pages of it. On wasm nothing is merely reserved: every stack is carved out of the module's one linear
 memory. So kama states **256 KiB** there for the main thread and, by inheritance, every isolate (emscripten's own
 default is 64 KiB). A project that sets `STACK_SIZE` in `emSettings` moves both together, so the rule holds there
 as well. In a debug build a wasm frame lives in that stack, so it bounds call depth just as it does natively. Before `0.9.529` an isolate

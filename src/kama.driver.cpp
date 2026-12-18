@@ -20562,7 +20562,7 @@ static int kamaMain(int argc, char** argv)
             // The main thread's stack, which an isolate's is too (kama_isolate.h: an unsized pthread inherits
             // this). 256 KiB — emscripten's own is 64 KiB, which a debug build, keeping every frame in linear memory,
             // exhausts at a few thousand calls — and no more, because every stack is carved out of the module's one
-            // fixed memory. Under PROXY_TO_PTHREAD `main` itself runs on a pthread sized from this setting
+            // linear memory. Under PROXY_TO_PTHREAD `main` itself runs on a pthread sized from this setting
             // (crt1_proxy_main.c). A manifest's `emSettings` may set its own, and then both follow it.
             setScalar("STACK_SIZE", "262144");
             // `malloc` answers NULL when the heap cannot give what is asked, as it does natively, so kama's own code
@@ -20571,6 +20571,11 @@ static int kamaMain(int argc, char** argv)
             // cannot grow ("Cannot enlarge memory arrays … (OOM)"), which made every fallible allocation on wasm a
             // fatal one, up to 0.9.1218. Rust's wasm32-unknown-emscripten target turns it off for the same reason.
             setScalar("ABORTING_MALLOC", "0");
+            // ...and the heap grows (KR-554), so a program that runs natively is not stopped at emscripten's fixed 16 MiB
+            // ("Cannot enlarge memory arrays … (OOM)", up to 0.9.1219), up to emscripten's 2 GiB maximum. Measured on
+            // emcc 7.0.4: 354 bytes of JS and no time single-threaded; threaded, 521 bytes and about 6% where JS reads the
+            // heap. Go's linker, wasm-ld and Godot's web export grow as well. `"ALLOW_MEMORY_GROWTH": false` opts out.
+            setScalar("ALLOW_MEMORY_GROWTH", "1");
             // A wasm build holding C++ LINKS with `emcc`, never `em++` (the same invocation compiles
             // kama's C, and emcc applies one `-x` to every input) — and `emcc` then links the C-only
             // runtime libraries, so a C++ object's `std::string`, `__cxa_throw` and typeinfo are
@@ -20730,6 +20735,11 @@ static int kamaMain(int argc, char** argv)
                 }
             }
             for (const auto& e : em) link << emSettingArg(e.key, e.value) << " ";
+            // emcc warns that a threaded build with growth reads the heap from JS more slowly, and advises
+            // `GROWABLE_ARRAYBUFFERS=2`, which node 24 cannot run ("toResizableBuffer is not a function"). The growth is
+            // kama's own default (above), so the warning would greet every threaded build with advice it cannot take.
+            // The link alone: clang refuses a warning name it does not know.
+            if (needsPthread) link << "-Wno-pthreads-mem-growth ";
             // A plain append list — emcc accumulates these, so there is no collision to resolve. Deduped
             // by resolved path: the root and a dependency naming the same file would otherwise define
             // the same JS symbols twice, which emcc refuses.
