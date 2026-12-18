@@ -3672,6 +3672,69 @@ writes.
 
 **Size:** S–M.
 
+<a id="s2-lock-mint-own-code"></a>
+
+### A lock mint written in kama runs its own code inside its lock's window (KR-572)
+
+Found by an adversarial review of `0.9.1215`, where a `borrow` that takes a lock came to hold only locks. A window holds a lock when its mint returns a lock guard, and a
+guard can be neither a field nor a local, so a mint written in kama that locks forwards std's: `return this.inner.lock();`.
+What else its body runs is outside every rule a lock window keeps:
+
+```kama
+type resource Wrap implements Lockable<LockGuard<Counter>> {
+    Locked<Counter> inner; Locked<Counter> side;
+    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 40)); this.side = Locked.make(value: Counter.of(n: 0)); }
+    public fn LockGuard<Counter> lock() {
+        borrow this.side.lock().value() as s { s.n = s.n + 1; }   // a lock window of its own, before the one it returns
+        return this.inner.lock();
+    }
+}
+// main: borrow w.lock().value() as a, l.lock().value() as b { r = a.n + b.n; }   -> exit 137 (abort)
+```
+
+- **In a group** (two or more locks in one `borrow`) the mints run between `kama_lockgroup_begin` and `_end`, where
+  `kama_locked_acquire` only records a cell. The inner `borrow` records `side` into the outer group, runs its body with
+  nothing locked, and its close releases a lock it never took (`os_unfair_lock` aborts). Its own group's end would also
+  clear the outer group, since the runtime keeps one group pointer per isolate.
+- **Alone** the inner acquire takes the lock at once, and the region the walk reads opens after the mint returns. So what
+  runs after the acquire runs under the lock unread: a local's destructor that prints, sleeps 300 ms, or takes another
+  lock. The last is caught only by the runtime's backstop, whose message blames "a foreign callback".
+- A mint that parks while a group is collecting would also hand the isolate's one group pointer to another fiber.
+
+The three ways out, each sound:
+
+1. **Every lock `borrow` is a group, and groups nest per fiber.** `lgb` saves the group it replaces, `lge` restores it,
+   a fiber switch saves and restores the pointer, and a panic restores it to the region's entry. A mint, std's or not,
+   then runs wholly before its `borrow`'s locks are taken, so nothing it does is under them. Costs every one-lock
+   `borrow` the group's bookkeeping (a few stores and a branch beside the lock's atomic): unmeasured.
+2. **A lock mint written in kama only forwards**: its body is `return <place>.lock();` (or `lockShared()`), the place
+   reached without a call. No code of its own runs, so neither half can happen. Sacrifice: a `lock()` cannot count, log
+   or check anything; a wrapper that needs to does it in a function the caller calls first.
+3. **The window's walk reads a lock mint's body**: no wait, no other lock, no blind call anywhere in it, the forwarded
+   mint excepted. Keeps CPU-only work in `lock()`; refuses a `lock()` that logs. The walk must tell the forwarded acquire
+   from any other, which the call graph alone cannot.
+
+What other languages do, and the recommendation, are owed before a ruling (read, not recalled: C++'s *BasicLockable*
+with `std::lock`, which calls user `lock()`/`try_lock()` while it backs off; Rust's `lock_api::RawMutex`, an `unsafe`
+trait).
+
+**Size:** M for 1 (runtime, emitter, a measurement); S for 2 or 3.
+
+<a id="s2-view-through-lock-alone"></a>
+
+### A view through a lock is refused on its own and built beside another lock (KR-573)
+
+Found by an adversarial review of `0.9.1215`, where a `borrow` that takes a lock came to hold only locks. `borrow l.lock().value().items().viewMut() as v { v[0] = 5; }`
+is refused: "a `std::concurrent::LockGuard<Bag>` closes its window when it is dropped, so it is made only where a window
+holds it — `borrow l.lock() as v { … }`". Beside another lock, `borrow l.lock().value().items().viewMut() as v,
+m.lock().value() as b { … }` builds, and the program exits 12, as it should: the group pass mints every guard into a
+temporary the window owns before any place or view is made. On its own, the binding takes the view path, which emits its
+receiver as a place and never mints the guard that receiver reaches through; the place path (`borrow l.lock().value() as
+a`) does. A window over the view holds the guard as well, as the group already makes it; the lone path should mint it the
+same way, by sharing the place path's step.
+
+**Size:** S.
+
 <a id="s2-probe-inner-calls"></a>
 
 ### The as-written probe solves a generic call inside a generic body (KR-286)
