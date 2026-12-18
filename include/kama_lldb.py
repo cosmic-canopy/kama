@@ -402,7 +402,13 @@ def ptr_summary(valobj, internal_dict):
     if c.IsValid() and c.GetValueAsUnsigned(0) != 0:
         ctrl = c.Dereference()
         strong = _u(ctrl, 'k_strong')
-        counts = 'strong=%d weak=%d' % (strong, _u(ctrl, 'k_weak'))
+        weak = _u(ctrl, 'k_weak')
+        # The strong handles hold one weak reference together for as long as any of them remains, DROPPING
+        # included (kama_ctrl_init: Rust's Rc/Arc layout, since 0.9.1183), so the field reads one more than the
+        # `Weak`s a reader is counting.
+        if strong != 0:
+            weak -= 1
+        counts = 'strong=%d weak=%d' % (strong, weak)
         # Say so, rather than leave a reader to infer it from a missing child.
         if _is_weak(v) and strong == 0:
             return counts + ' (expired)'

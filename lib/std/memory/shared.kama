@@ -17,9 +17,11 @@ extern fn usize     kama_head_align(usize halign, usize align);
 extern fn UnsafePtr kama_head_place(UnsafePtr block, usize hsize, usize align);
 
 // The strong/weak reference counts shared by a `Shared`/`Weak` family: the header of the object's own block
-// (`HeapHeader<Ctrl>`), so `new` draws both in one allocation and `adopt` only sets them. The block is freed when BOTH
-// reach zero. Module-internal (not exported). Laid out as the runtime `kama_ctrl`, so a `BindableFunctionPtr` can
-// retain a Shared it binds and an iface handle can free a block made here; kama_ctrl_init sets every field.
+// (`HeapHeader<Ctrl>`), so `new` draws both in one allocation and `adopt` only sets them. `weak` counts every `Weak`
+// plus one that the strong handles hold together until the value is dropped (kama_ctrl_init), and the block is freed
+// when `weak` reaches zero. Module-internal (not exported). Laid out as the runtime `kama_ctrl`, so a
+// `BindableFunctionPtr` can retain a Shared it binds and an iface handle can free a block made here; kama_ctrl_init
+// sets every field.
 type value Ctrl { public usize strong; public usize weak; }
 
 // `std::ptr::relocate`, which this file cannot import: the triad is compiled into the prelude, ahead of std. `from[0]`
