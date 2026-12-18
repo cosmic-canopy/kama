@@ -11211,6 +11211,31 @@ first step. Candidates are the window's activation, the page's `document.hasFocu
 each over the first second, with a click made every 100 ms. Then check whether Puppeteer or Playwright wait on anything
 after `Target.createTarget` before they make input. Visible Firefox on the Mac has not been checked for the same loss.
 
+<a id="s10-lldb-linux"></a>
+
+### The lldb formatter guard runs on macOS alone (KR-555)
+
+**Why.** `include/kama_lldb.py` shows a `Shared`'s counts on its summary line, and `tools/check-lldb-formatters.sh`
+holds that down with a real lldb over a real binary. `0.9.1183` moved the control block to Rust's layout, where the
+strong handles hold one weak reference together, and the formatter kept printing the field raw.
+- **CI #626** carried that change. Its macOS leg was cancelled, never assigned a runner, and every other leg passed.
+- **CI #627**'s macOS leg ran, and the guard failed: two `Shared`s and a `Weak` showed `strong=2 weak=2`.
+  `0.9.1185` fixed the formatter.
+
+**Where the guard runs today (2026-12-17).** Only where lldb runs Python, which on CI means the macOS leg alone:
+- Linux CI installs no lldb, so the guard skips there.
+- msys2's lldb (23.1.3) is built without Python, so it skips on Windows.
+- The Windows box's WSL (Ubuntu 26.04) has no lldb.
+
+The macOS runner is the scarce one, so a formatter regression can sit through several pushes, as this one did.
+
+**Recommendation.**
+1. Install `lldb` and `python3-lldb` in WSL, which matches CI's `ubuntu-26.04` runner, and run the guard there. Linux
+   is ELF and DWARF from the same clang, but nobody has run the formatters on it: whatever fails is the work.
+2. Then add both packages to the Linux leg's install step in `.github/workflows/ci.yml`, so the guard runs on every
+   push. Time the step's cost.
+3. Prior art to read before step 2: how Rust's `tests/debuginfo` splits gdb and lldb across its CI images.
+
 <a id="s10-browser-unsignalled"></a>
 
 ### `kama run` cannot end a browser it may not signal (KR-539)
