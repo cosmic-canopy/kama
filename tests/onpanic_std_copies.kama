@@ -41,7 +41,7 @@ unsafe fn int32 addAll(UnsafePtr<DynamicArray<E, A: BumpAllocator>> xs, UnsafePt
 @onPanic(recover: 1)
 unsafe fn int32 dupFixed(UnsafePtr<FixedArray<E, A: BumpAllocator>> xs) { FixedArray<E, A: BumpAllocator> c = copy xs[0]; return 0; }
 @onPanic(recover: 1)
-fn int32 filled(BumpAllocator b, const ref E e) { FixedArray<E, A: BumpAllocator> c = FixedArray.filledWithAllocator(allocator: b, size: 5, value: e); return 0; }
+fn int32 filled(BumpAllocator b, const ref E e) { FixedArray<E, A: BumpAllocator> c = FixedArray.filledWithAllocator(allocator: b, size: 5, value: copy e); return 0; }
 @onPanic(recover: 1)
 fn int32 defaults(BumpAllocator b) { FixedArray<E, A: BumpAllocator> c = FixedArray.withAllocator(allocator: b, size: 5); return 0; }
 @onPanic(recover: 1)

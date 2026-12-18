@@ -143,10 +143,6 @@ view-narrowed.shi.argreplace accepted KR-544
 view-narrowed.shi.srcforeach accepted KR-544
 
 # ==== reads refused
-# KR-546: a `FixedArray` over a handle cannot be declared
-declare.FixedArray.sh refused KR-546
-declare.FixedArray.wk refused KR-546
-declare.FixedArray.opt refused KR-546
 # right as it is
 typearg.const refused right: `const` is not written here today (a parse error)
 elemtype.const refused right: `const` is not written here today (a parse error)
@@ -180,22 +176,6 @@ genbody.newlist.read refused KR-532 a `const fn` of a generic that builds and ha
 # a call through a `Shared` that a call handed back is refused until the object is named
 chain.derefmut none a call through a `Shared` that a call handed back is refused until the object is named
 constrefret.sh.derefMut none a call through a `Shared` that a call handed back is refused until the object is named
-# KR-546: a `FixedArray` over a handle cannot be declared
-local.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-param.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-field.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-constfn.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-constrefret.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-foreach.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-hop-field.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-hop-elem.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-match.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-sharedconstfn.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-window-constref.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-window-constfn.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-view.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-view-narrowed.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
-operand.sh.filled none KR-546: a `FixedArray` over a handle cannot be declared
 # a `give` out of a field or an element is refused with or without `const`
 constref.arr.give none a `give` out of a field or an element is refused with or without `const`
 constref.opt.copylocal none a `give` out of a field or an element is refused with or without `const`

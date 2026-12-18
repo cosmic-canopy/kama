@@ -34,6 +34,9 @@ type view FixedArrayIterConst<T> implements IteratorConst<T> {
 // So each element is BUILT when the array is: `make(size:)` gives each one `T`'s default, which exists only
 // where `when [T: default]` holds (a number, `string`, a type that elected one — KR-106), and
 // `filled(size:, value:)` gives each a copy of one value. A type with neither is built in a `DynamicArray`.
+// `filled` takes its value by value: the array keeps copies of it, so the caller hands over what is kept. Borrowed
+// `const`, the copies of a handle would be writable copies of what was lent read-only, and no `FixedArray` of
+// handles could be declared (KR-546).
 // Move-only by default (it owns a buffer); Copyable EXACTLY when its element is.
 type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<This>(bare: give) when [T: Copyable<T>], IterableMut<T>, IterableConst<T>, Iterable<T> when [T: Copyable<T>], Viewable<ConstView<T>>, ViewableMut<View<T>>,
                                   Serializable when [T: Serializable], Sendable when [T: Sendable, A: Sendable],
@@ -45,9 +48,9 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
     // `this.alloc` — the default zero-size `GlobalAllocator` for the bare `make`/`filled` (gated
     // `when [A: default]`) — and the arena twins set the handle FIRST.
     public ctor make(isize size) when [A: default, T: default] { this.allocBuffer(size: size); this.fillDefault(); }
-    public ctor filled(isize size, const ref T value) when [A: default, T: Copyable<T>] {
+    public ctor filled(isize size, T value) when [A: default, T: Copyable<T>] {
         this.allocBuffer(size: size);
-        this.fillCopies(value: value);
+        this.fillCopies(value: give value);
     }
 
     // The same two, drawn from a caller-owned allocator (e.g. an `Arena`) — the eager-ctor analogue of
@@ -57,10 +60,10 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
         this.allocBuffer(size: size);
         this.fillDefault();
     }
-    public ctor filledWithAllocator(A allocator, isize size, const ref T value) when [T: Copyable<T>] {
+    public ctor filledWithAllocator(A allocator, isize size, T value) when [T: Copyable<T>] {
         this.alloc = allocator;
         this.allocBuffer(size: size);
-        this.fillCopies(value: value);
+        this.fillCopies(value: give value);
     }
 
     // The two allocator ctors, answering instead of trapping (KR-403, ruled 2026-11-19): `Err(TooLarge)` when the
@@ -76,11 +79,11 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
         this.fillDefault();
         return Result::Ok(value: give this);
     }
-    public ctor Result<FixedArray<T, A>, AllocError> tryFilledWithAllocator(A allocator, isize size, const ref T value) when [T: Copyable<T>] {
+    public ctor Result<FixedArray<T, A>, AllocError> tryFilledWithAllocator(A allocator, isize size, T value) when [T: Copyable<T>] {
         this.alloc = allocator;
         Result<Unit, AllocError> room = this.tryAllocBuffer(size: size);
         match (room) { case Ok(value: _): { } case Err(error: e): { return Result::Err(error: e); } };
-        this.fillCopies(value: value);
+        this.fillCopies(value: give value);
         return Result::Ok(value: give this);
     }
 
@@ -128,17 +131,14 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
         g.taken();
         this.data = d; this.size = n;
     }
-    unsafe fn void fillCopies(const ref T value) when [T: Copyable<T>] {
+    unsafe fn void fillCopies(T value) when [T: Copyable<T>] {
         isize n = this.size;
         UnsafePtr<T> d = this.unpublish();
         FixedFill<T, A> g = FixedFill.make(data: d, size: n, alloc: this.alloc);
         isize i = 0;
         // One plain store per element, which C lowers to `memset`, or to `calloc` for zeros. `copyElements(count: 1)` stood
         // here from 0.9.1311 through 0.9.1390, and its overlap check, run per element, held every fill to a byte at a time.
-        // The value is read through a raw pointer because `copy value` out of a `const` place is refused once `T` is a
-        // handle; each copy is one more reference to the caller's object, as `addAll`'s is.
-        UnsafePtr<T> from = cast<UnsafePtr<T>>(addr(of: value));
-        while (i < n) { T v = copy from[0]; d[i] = give v; i = i + 1; g.placed(n: i); }
+        while (i < n) { T v = copy value; d[i] = give v; i = i + 1; g.placed(n: i); }
         g.taken();
         this.data = d; this.size = n;
     }

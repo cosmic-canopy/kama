@@ -1,0 +1,45 @@
+// KR-546: a `FixedArray` over a handle can be declared and filled. `filled` and its siblings borrowed their value
+// `const` and kept copies of it, and every member of an instance is checked, so `FixedArray<Shared<Pane>>`,
+// `FixedArray<Weak<Pane>>` and `FixedArray<Optional<Shared<Pane>>>` were refused wherever the type was named (through
+// 0.9.1179), in terms of std's own parameter. They take the value by value now: the caller hands over what is kept.
+import { std::memory::Shared, std::memory::Weak, std::collections::FixedArray, std::collections::Arena,
+         std::collections::BumpAllocator, std::memory::AllocError };
+
+static int32 drops = 0;
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+    unsafe ~Pane() { drops = drops + 1; }
+}
+
+fn int32 run() {
+    int32 r = 0;
+    Shared<Pane> p = new Pane.make(order: 1);
+    FixedArray<Shared<Pane>> hs = FixedArray.filled(size: 3, value: copy p);
+    hs[2].raise();                                             // every element is a copy of one handle: one pane
+    if (p.rank() == 2 && hs[0].rank() == 2) { r = r + 1; }
+    FixedArray<Weak<Pane>> ws = FixedArray.filled(size: 2, value: p.downgrade());
+    int32 w = match (ws[1].tryUpgrade()) { case Some(value: u): u.rank(); case None: 0; };
+    if (w == 2) { r = r + 2; }
+    FixedArray<Optional<Shared<Pane>>> os = FixedArray.filled(size: 2, value: Optional::Some(value: copy p));
+    int32 o = match (os[1]) { case Some(value: u): u.rank(); case None: 0; };
+    if (o == 2) { r = r + 4; }
+    Arena arena = Arena.make(capacity: 4096);
+    FixedArray<Shared<Pane>, BumpAllocator> az = FixedArray.filledWithAllocator(allocator: arena.handle(), size: 2, value: copy p);
+    az[0].raise();
+    if (p.rank() == 3) { r = r + 8; }
+    Result<FixedArray<Shared<Pane>, BumpAllocator>, AllocError> tried = FixedArray.tryFilledWithAllocator(allocator: arena.handle(), size: 2, value: copy p);
+    int32 t = match (tried) { case Ok(value: a): a[1].rank(); case Err(error: _): 0; };
+    if (t == 3) { r = r + 16; }
+    if (drops == 0) { r = r + 32; }                            // the arrays' copies keep the pane alive
+    return r;
+}
+
+fn uint8 main() {
+    int32 r = run();
+    if (drops == 1) { r = r + 64; }                            // dropped once, with its last handle
+    if (r != 127) { return cast<uint8>(r); }                   // the checks that passed, as bits
+    return 46;
+}

@@ -359,6 +359,8 @@ A `FixedArray`'s every element is live from construction, so construction **buil
 `FixedArray.make(size:)` gives each element `T`'s default, and exists only where `when [T: default]` holds <!-- test: fixed_array_fill -->
 (see *Collections — the four-ctor matrix*); `FixedArray.filled(size:, value:)` gives each a copy of one value, <!-- xfail: fixed_array_make_no_default, fixed_array_make_field_defaults, fixed_array_make_enum -->
 and exists only for a copyable element. A move-only element with no default is built in a `DynamicArray`. <!-- xfail: fixed_array_filled_not_copyable -->
+`filled` takes `value` by value, since the array keeps copies of it: a caller that keeps its own writes `copy`, and a <!-- test: fixed_array_handles -->
+handle is filled like any other value. Until `0.9.1421` it borrowed `value` `const`, so no `FixedArray` of handles could be declared.
 Until `0.9.481` `make` zeroed the buffer for every `T`: a `FixedArray<File>` of 3 closed descriptor 0 three times
 when it dropped, a declared field default read `0`, and a type with no constructor at all was built.
 
