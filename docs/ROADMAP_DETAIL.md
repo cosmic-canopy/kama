@@ -12092,7 +12092,9 @@ KR-502's recovery changes. Option 3 is not recommended, because it keeps most of
 4 is the production answer for locating a crash in the field, but it is a separate question (kama emits no symbol
 file today), and a program that sets `locations: false` loses nothing it could have had through 4.
 
-**Decisions for the maintainer.**
+**Decisions for the maintainer. Ruled 2026-12-18 by the maintainer: all six as recommended** (lines by default, a
+program's `release.locations: false` in the root manifest or a target entry; a trap without a location prints its message
+alone; `@trackCaller` passes nothing then; the twice-built guard; no symbol-file row filed). Building on the Windows box.
 1. Lines by default, with a program's opt-out (recommended); or leave them out of every release build; or keep them
    always (the ruling that the lines stay).
 2. The opt-out's name and place: `release.locations`, a boolean defaulting to `true`, in the root manifest only, as
