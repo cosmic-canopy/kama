@@ -1,0 +1,36 @@
+// KR-557: std's `view()` and `iterator()` open a window on the `const ref` a `const fn` hands back, and on an element
+// read through a read-only view. Both members are `const fn`, so the program is legal, but their C took the receiver's
+// bare address, a `T const*` where the member takes `T*`, and clang refused it. Every receiver's address is now formed
+// in one place, which casts a read-only place as method dispatch always did (`const fn` is ABI-neutral).
+import { std::collections::DynamicArray, std::collections::ConstView };
+
+type resource H {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 5); this.xs.add(item: 7); }
+    public const fn const ref DynamicArray<int32> at() { return this.xs; }
+}
+
+fn int32 viaView(const ref H h) { borrow h.at().view() as v { return v[0] + v[1]; } }
+
+fn int32 viaIter(const ref H h) {
+    borrow h.at().iterator() as it {
+        match (it.next()) { case Some(value: x): { return x; } case None: { return 0; } };
+    }
+}
+
+fn int32 elemView(ConstView<DynamicArray<int32>> lent) { borrow lent[0].view() as v { return v[1]; } }
+
+fn int32 elemIter(ConstView<DynamicArray<int32>> lent) {
+    borrow lent[0].iterator() as it {
+        match (it.next()) { case Some(value: x): { return x; } case None: { return 0; } };
+    }
+}
+
+fn uint8 main() {
+    H h = H.make();
+    DynamicArray<DynamicArray<int32>> ls = DynamicArray.empty();
+    ls.add(item: copy h.at());
+    int32 e = 0;
+    borrow ls.view() as lv { e = elemView(lent: lv) + elemIter(lent: lv); }
+    return cast<uint8>(viaView(h: h) + viaIter(h: h) + e);   // 12 + 5 + 7 + 5 = 29
+}

@@ -6204,6 +6204,17 @@ static bool unaryOperatorValue(const ASTNode* n)
         || dynamic_cast<const PostIncrDecrNode*>(n);
 }
 
+// A READ-ONLY place (a `const ref T` call, `cv[i]` through a const `operator[]`) is a `T const*` in C, and every member
+// takes `T* self`: `const fn` is ABI-neutral, so the front end has already refused every write and the cast only
+// restates that. Method dispatch, an operator's operand, a user `operator[]`'s receiver and a `borrow`'s mint all take
+// their receiver's address here; the mint once formed its own and handed clang a `T const*` (KR-557). A `comptime`
+// constant is a `static const` object, read the same way (`FORMAT == "glTF"`, KR-599).
+std::string CEmitter::receiverAddr(SharedExpression e, const std::string& cls, const std::string& placeC)
+{
+    const bool ro = !cls.empty() && (chainThroughConstPlace(e) || rootsInComptimeConst(e));
+    return (ro ? "(" + cls + "*)" : std::string()) + "&(" + placeC + ")";
+}
+
 std::string CEmitter::addrOfOperand(SharedExpression e, const std::string& cls, int line)
 {
     ASTNode* n = e.get();
@@ -6229,15 +6240,7 @@ std::string CEmitter::addrOfOperand(SharedExpression e, const std::string& cls, 
     const std::string constTy = constantTempCType(e);
     std::string em = element ? emitPlace(e) : emitExpression(e);
     if (!constTy.empty()) return "(" + constTy + "[]){ " + em + " }";
-    if (lvalue || cls.empty()) {
-        // A READ-ONLY place (a `const ref T` call, `cv[i]` through a const `operator[]`) is a `T const*` in
-        // C, and every runtime helper takes `T*`: `const fn` is ABI-neutral, so the front end has already
-        // refused every write and the cast only restates that. Same cast method dispatch applies to its
-        // receiver; this is the operator/intrinsic-operand half of it. A `comptime` constant is a `static const` object,
-        // read the same way (`FORMAT == "glTF"`, KR-599).
-        if (!cls.empty() && (chainThroughConstPlace(e) || rootsInComptimeConst(e))) return "(" + cls + "*)&(" + em + ")";
-        return "&(" + em + ")";
-    }
+    if (lvalue || cls.empty()) return receiverAddr(e, cls, em);
     // A FRESH value that owns something — a by-value call's result, or a user operator's (`(x + y) + z`'s `x + y`), a
     // method form's left operand the operator only borrows — is a named local the scope drops, as a `const ref`
     // argument's temporary is (emitReorderedCall). As a compound literal it was never dropped: one leaked object for
@@ -12194,10 +12197,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             const std::string recvC = receiverObject(emitPlace(mrecv));   // `this` is `self`, its address already (KR-715)
             _hoistOK = mh;
             flushHoisted(depth + 1);
-            // A receiver read through a `const ref T operator[]` is a `T const*` in C, and a mint that is a `const fn` (a
-            // synchronized handle's, KR-726) takes `T*`: the cast restates what the front end judged, as the one-mint
-            // window's emission and the F5 branch below do.
-            std::string recvAt = "(" + mcls + "*)&(" + recvC + ")";
+            std::string recvAt = receiverAddr(mrecv, mcls, recvC);   // a read-only receiver is cast (KR-557)
             if (head >= 0) {   // F5: the receiver is reached, and what it dropped ends, before the window opens (D6)
                 recvAt = "kama_lr" + std::to_string(_tempCounter++);
                 indent(depth + 1); *_out << mcls << "* " << recvAt << " = (" << mcls << "*)&(" << recvC << ");\n";
@@ -12444,20 +12444,17 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 continue;
             }
             if (!preMinted) {
-                // A place, as a mint's receiver is (KR-524). One read through a `const ref T operator[]` is a `T const*` in
-                // C and the mint takes `T*` (a `const fn` is ABI-neutral), so it is cast, as addrOfOperand casts it.
-                // `this` is `self`, its address already: `borrow this.view() as w` emitted `H__view(&(self))` through 0.9.1348,
-                // an `H**` that clang refused (KR-715).
+                // A place, as a mint's receiver is (KR-524), and cast when it is read-only (KR-557). `this` is `self`, its
+                // address already: `borrow this.view() as w` emitted `H__view(&(self))` through 0.9.1348, an `H**` that
+                // clang refused (KR-715).
                 // What it reads through is reached once, before the window opens, as a lock group's receiver is. Through
                 // 0.9.1370 a contract handle a call hands out was read twice in the C, and the call ran twice.
                 const bool ph = _hoistOK; _hoistOK = true;
-                const std::string place = receiverObject(emitPlace(recvExpr));
+                const std::string recvAt = receiverAddr(recvExpr, hostCls, receiverObject(emitPlace(recvExpr)));
                 _hoistOK = ph;
                 flushHoisted(depth + 1);
                 indent(depth + 1);
-                *_out << viewCType << " " << kName(alias) << " = "
-                      << mintCall(inv, recvExpr, vmi, (chainThroughConstPlace(recvExpr) ? "(" + hostCls + "*)" : std::string())
-                                                      + "&(" + place + ")", bn->line) << ";\n";
+                *_out << viewCType << " " << kName(alias) << " = " << mintCall(inv, recvExpr, vmi, recvAt, bn->line) << ";\n";
             }
             }
             noteScopedBinding(alias);   // the window's scope owns the alias — popScope retires all three entries
@@ -12793,9 +12790,9 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     };
     auto operandAddr = [&]() {
         if (fromTemp) return hoisting([&] { return addrOfOperand(pf->expression, itCls, pf->line); });
-        // An element read through a `const ref T operator[]` is a `T const*` in C, and the mint takes `T*` (KR-579).
-        const std::string place = receiverObject(emitExpression(pf->expression));
-        return (chainThroughConstPlace(pf->expression) ? "(" + itCls + "*)" : std::string()) + "&(" + place + ")";
+        // An element read through a `const ref T operator[]` is a `T const*` in C, and the mint takes `T*` (KR-579), so
+        // its address is taken as every receiver's is (receiverAddr).
+        return receiverAddr(pf->expression, itCls, receiverObject(emitExpression(pf->expression)));
     };
     // A `ref` worker writes its slice, so the operand must be writable: a read-only place is refused here, where
     // `viewMut()` is called straight from the lowering and no dispatch-site check would see it (KR-175). An element it
@@ -27199,11 +27196,10 @@ std::string CEmitter::emitPlace(SharedExpression e)
                     noteSubjectWrite(recv, ea->line, /*method=*/true, frozen);
                 }
             }
-            // `this` is already `self` (a pointer) — pass it directly; any other lvalue's address is `&place`.
-            // A receiver that is itself a READ-ONLY place (`o.stdout()[i]`) is a `T const*` in C; the
-            // operator takes `T*` (the ABI-neutral rule — every write was already refused), so cast, as
-            // method dispatch does for its receiver. The receiver goes first: holding a value receiver in
-            // a temporary hoists it, and source order is receiver, then index.
+            // `this` is already `self` (a pointer) — pass it directly; any other lvalue's address is `&place`,
+            // cast when it is a READ-ONLY place (`o.stdout()[i]`), as every receiver is (receiverAddr). The
+            // receiver goes first: holding a value receiver in a temporary hoists it, and source order is
+            // receiver, then index.
             const std::string ownerCls = receiverClass(recv);
             // An `operator[]` is a member like any other, so its visibility answers at the index, as a binary or unary
             // operator's does at its use: through 0.9.1285 a `private operator[]` was reachable from outside its type.
@@ -27223,8 +27219,7 @@ std::string CEmitter::emitPlace(SharedExpression e)
             const HeldScope held(*this, recv, "the indexed `" + heldText(recv) + "`");
             std::string recvAddr = dynamic_cast<ThisAccessNode*>(recv.get())
                                        ? emitExpression(recv)
-                                       : ((chainThroughConstPlace(recv) ? "(" + ownerCls + "*)" : std::string())
-                                          + "&(" + indexReceiverPlace(recv, ownerCls, ea->line) + ")");
+                                       : receiverAddr(recv, ownerCls, indexReceiverPlace(recv, ownerCls, ea->line));
             // The index is the operator's argument, lowered as a call's is: a contract borrows its object (and a writable
             // one is judged against a `const` or `?:` place), a value is handed off. Through 0.9.1283 it was emitted bare,
             // so `t[leaf]` over `operator[](Counter d)` reached clang (KR-655).

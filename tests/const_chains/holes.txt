@@ -38,11 +38,3 @@ shi.* hole KR-544
 # ==== built, and refused by the C compiler
 # KR-543: `kama check` accepts the copy of a raw pointer out of a `const` place that clang refuses
 ptr.* built-not KR-543
-# KR-557: std's `view()` and `iterator()` called on the `const ref` a `const fn` (`at()`, a view's element) handed back;
-#   each needs its third step (`some`, `veach`) to reach a sink, so it is reached at 3 moves
-*.at.iter.some.* built-not KR-557
-*.at.view.veach.* built-not KR-557
-*.pat.iter.some.* built-not KR-557
-*.pat.view.veach.* built-not KR-557
-*.vidx.iter.some.* built-not KR-557
-*.vidx.view.veach.* built-not KR-557

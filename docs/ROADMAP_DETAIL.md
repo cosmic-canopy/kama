@@ -2334,7 +2334,8 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
   object. Its author marks `poke()` as not `const`, the gate refuses `c.poke()`, and one plain copy later the same
   call is accepted in safe code. The author has no way to say a copy out of a `const` place stays read-only.
 - **Ruled 2026-12-18** (the audit's decision 3): the copy of a `const UnsafePtr<T>` binding is refused by KR-532's
-  step 1, which gives the read-only pointer its C type, as KR-557 is; today's check is not patched. Whether an
+  step 1, which gives the read-only pointer its C type, as the `borrow` receiver defect was (fixed in `0.9.1422`);
+  today's check is not patched. Whether an
   `UnsafePtr` field makes its type a handle to the copy rule is KR-532's decision 9, counted first.
 
 <a id="s2-shared-immutable-replaced"></a>
@@ -2642,38 +2643,6 @@ fn uint8 main() {
   one type under that rule, and only the second may reach a caller that holds the object mutably.
 - **In the matrix:** `sink.return.constfield` and `sink.return.constfield.generic`, listed under this row.
 
-<a id="s2-const-ref-result-c"></a>
-
-### std's `view()` and `iterator()` on a `const fn`'s `const ref` result: checked, and refused by the C compiler (KR-557)
-
-**Found 2026-12-17** by KR-532's chain generator, three steps deep, on this box's own build; reproduced on `0.9.1185`. Claimed
-by the Linux box with KR-532.
-
-```kama
-import { std::collections::DynamicArray, core::println };
-type resource H {
-    DynamicArray<int32> xs;
-    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 5); }
-    public const fn const ref DynamicArray<int32> at() { return this.xs; }
-}
-fn int32 f(const ref H h) { borrow h.at().view() as v { return v[0]; } }   // clang: passing 'const …DynamicArray…' discards qualifiers
-fn uint8 main() { H h = H.make(); int32 g = f(h: h); println(s: "got ${g}"); return 0; }
-```
-
-| on `h.at()` | `kama check` | the C |
-|---|---|---|
-| `borrow … .view() as v { … }` | accepted | **refused** |
-| `borrow … .iterator() as it { … }` | accepted | **refused** |
-| `.length()` | accepted | built, runs |
-| `foreach (int32 x in …)` | accepted | built, runs |
-| a program's own `const fn`, `unsafe const fn`, or `borrow` of its `const fn const ref` | accepted | built, runs |
-
-- **Not a write through `const`:** both members are `const fn`, and the program is legal. It is two tools that
-  disagree: the checker accepts what the emitted C cannot compile. The same happens on a list read through a
-  read-only view's element (`lent[0].iterator()` for a `ConstView<DynamicArray<…>>`).
-- **What closes it.** KR-532's step 1 decides how a read-only form is written in the C, which is where a `const`
-  pointer meets a member whose `this` is not one; it is not patched in today's emitter first.
-
 <a id="s2-const-contract-result"></a>
 
 ### A contract's `const fn` hands out a writable handle through a `const` place (KR-576)
@@ -2948,7 +2917,7 @@ conversation, and KR-532's brief below is written from it:
    step 2.**
 3. **KR-543:** `kama check` refuses now the copy clang already refuses. Whether a raw pointer field makes its type a
    handle is KR-532's decision 9. **Ruled 2026-12-18 otherwise: the copy closes with step 1,** which gives the
-   read-only pointer its C type, as KR-557 does; today's check is not patched.
+   read-only pointer its C type, as the `borrow` receiver defect was (fixed in `0.9.1422`); today's check is not patched.
 4. **The matrix is a guard,** `tools/check-const-matrix.sh`, since 2026-12-16: positions times types of value times
    operations, each with its control, so a new position or a new handle cannot ship shallow. Its header says how a
    cell is judged, and `tests/const_matrix/expected.txt` lists every accepted write under the row it is filed in.
@@ -3998,7 +3967,7 @@ spike's emitter):
 - **The generator at 3 moves** (155,421 chains): no minimal hole and no chain refused by clang that no row explains,
   and option (a) changes no answer. The 14 chains the right order exposed: the 12 through `bag` are refused, the 2
   through a window parameter are KR-545's (step 3). The lines that explain nothing on the spike are KR-551's, KR-542's
-  and KR-557's six: closed there by typing. 36 `ptr` chains crash, through a `foreach` over an element of a temporary
+  and the six of the `borrow` receiver defect (fixed since, in `0.9.1422`): closed there by typing. 36 `ptr` chains crash, through a `foreach` over an element of a temporary
   list: the double free fixed on `origin/dev` on 2026-12-18, which the spike's `0.9.1176` base predates; the control
   without `const` crashes the same, and `dev` builds the same program and runs it.
 - **The matrix against the spike** (all 1,186 cells, from a scratch copy whose getter is spelled `Shared<const Leaf>`):
@@ -4384,8 +4353,8 @@ below):
   default bound, every one of its 463 minimal findings is a filed row (KR-542 to KR-545, KR-551): nothing new.
 - **Three moves deep it found two defects, both filed on `origin/dev` the same day:** a `foreach` over an element
   of a temporary list freed that element twice (not about `const`: its control crashed the same; filed unclaimed, as
-  ruled, and fixed on another machine on 2026-12-18), and KR-557, std's `view()` and `iterator()` on the `const ref` a `const fn` handed back are
-  checked and their C refused (claimed; it closes with step 1, as ruled). The matrix lists KR-557's position as
+  ruled, and fixed on another machine on 2026-12-18), and std's `view()` and `iterator()` on the `const ref` a `const fn` handed back were checked
+  and their C refused (claimed; fixed in step 1, `0.9.1422`, as ruled). The matrix lists that position as
   KR-545's accepted writes, since it only checks; the generator, which builds, sees that clang refuses them.
 - **Its acceptance test passed** against the spike's compiler: with point h's rule on, 26 minimal holes no row
   explains, every one through the `bag` step (a generic type's `const fn` copying a `T` out of a second read-only
@@ -4458,13 +4427,20 @@ below):
   answering for the raw pointer in step 1 and for a marked handle from step 2, so no raw-pointer case is left to remove.
 - **Probed before the build, on `dev` and on the spike** (`d1a325de`): R3 for a raw pointer is built on neither (a copy
   of a `const UnsafePtr<int32>`, and of a field pointer in an `unsafe const fn`, is accepted by both: KR-543's first
-  and third programs); KR-557 is open on both, and its cause is a receiver the `borrow` mint takes as a bare address
+  and third programs); std's `view()` and `iterator()` on a `const fn`'s `const ref` result fail in C on both, since a `borrow`'s mint took its receiver as a bare address
   where method dispatch casts a read-only place; `fn f<T>(UnsafeConstPtr<T>)` does not infer `T` from an
   `UnsafePtr<int32>` on either; and the bare read-only pointer has no spelling after the fold (the table above).
 - **KR-578 filed and pushed alone** (`0a38a24d`, under the standing yes): a handle copied out through a read-only raw
   pointer is writable, on `0.9.1222` and on the spike, where a direct call on it is refused. The matrix holds it in four
   cells (`ptr.handle.*`, 1,203 cells) and the generator as the `rawfirst` move (16,737 chains; 691 minimal findings, each
   explained).
+
+- **The `borrow` receiver defect fixed** (`0.9.1422`): std's `view()` and `iterator()` opened by `borrow` on a `const
+  fn`'s `const ref` result, or on an element read through a read-only view, were checked and their C refused, since the
+  two paths that lower a `borrow`'s mint took the receiver's bare address where method dispatch casts a read-only one
+  (`const fn` is ABI-neutral). Every receiver's address is now formed in one function, `receiverAddr`, which dispatch,
+  an operator's operand, a user `operator[]` and both mint paths call. `tests/const_fn_result_mint` builds and runs all
+  four; native fixtures 3,923 pass, 0 fail; the generator's six lines for it are gone (none needs a deeper run now).
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
@@ -4486,7 +4462,7 @@ decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-c
 with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
-1. Step 1, the raw pointer alone, in this order: KR-557 (a defect first); R3 for the raw pointer, measured over the
+1. Step 1, the raw pointer alone, in this order: the `borrow` receiver defect (a defect first; fixed, `0.9.1422`); R3 for the raw pointer, measured over the
    corpus before it is kept; the spelling (the grammar, R1, R2 and point a's inference); then the bare read-only
    pointer briefed and the rename.
 2. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
@@ -4500,7 +4476,8 @@ with step 2, KR-543's first half with step 1).
   R1 to R3 and R5 hold for that base case. A raw pointer is a builtin whose read-only form is its own C type
   (`T const*`), so step 1 needs no record of its own; the representation as ruled is built with step 2, its first
   user (*Done in an eighth session*). The old name leaves in the same step.
-- **What closes with it.** KR-557 (a `borrow`'s receiver lowered as method dispatch lowers it) and KR-543's first half
+- **What closes with it.** The `borrow` receiver defect (fixed in `0.9.1422`: a `borrow`'s receiver lowered as method
+  dispatch lowers it) and KR-543's first half
   (a raw pointer copied out of a `const` place).
 - **What it touches,** counted on `0.9.1421`: `UnsafeConstPtr` is named 255 times in 41 files of `lib/`, 125 in 71
   tests, 50 in 3 compiler sources, 6 in `prelude/`, 4 in `include/`, 5 in `examples/`, 5 in `agents/` (embedded, so

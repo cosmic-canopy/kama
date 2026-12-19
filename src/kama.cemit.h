@@ -6566,6 +6566,9 @@ private:
     // directly; an rvalue (a nested operator result / call) is first materialized into a hoisted temp
     // (ISO C — no statement-expressions) so chained `a + b + c` works.
     std::string addrOfOperand(SharedExpression e, const std::string& cls, int line);
+    // The address of `e`'s place `placeC`, given as the `self` of a member of `cls` (which takes `cls*`): cast when the
+    // place is read-only, since `const fn` is ABI-neutral. Every receiver address is formed here (KR-557).
+    std::string receiverAddr(SharedExpression e, const std::string& cls, const std::string& placeC);
 
     // Both render their message through demangleForDisplay first, so an internal mangled name
     // (`_F<file>__Plain`, `std__collections__Map_int32_..._GlobalAllocator`) can never reach the user or the LSP.
