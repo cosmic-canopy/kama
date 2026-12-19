@@ -2624,6 +2624,51 @@ fn uint8 main() {
   a read-only handle. Today's rule would need one step through the handle before the contract is looked up; it is not
   patched first. **Size:** S, inside step 2.
 
+<a id="s2-const-raw-handle-copy"></a>
+
+### A handle copied out through a read-only raw pointer is writable (KR-578)
+
+**Found 2026-12-19 on `0.9.1222`,** while KR-532's step 1 was prepared: a handle behind a read-only raw pointer, an
+axis neither of the arc's instruments had. Claimed by the Linux box with KR-532.
+
+```kama
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+unsafe fn void leak(const ref DynamicArray<Shared<Pane>> xs) {   // lent `const`: its panes are not written
+    UnsafeConstPtr<Shared<Pane>> p = xs.dataPtr();
+    Shared<Pane> q = copy p[0];
+    q.raise();
+}
+unsafe fn uint8 go() {
+    DynamicArray<Shared<Pane>> xs = DynamicArray.empty();
+    Shared<Pane> s = new Pane.make(order: 1);
+    xs.add(item: copy s);
+    leak(xs: xs);
+    return cast<uint8>(s.rank());      // 2: the pane was written through a `const` place
+}
+fn uint8 main() { return go(); }
+```
+
+- **What SPEC says.** *The read-only raw pointer*: a store through `p[i]` and a non-`const fn` call on it are refused,
+  and `cast<UnsafePtr<T>>(p)` inside an `unsafe fn` is the explicit launder. *A copy out of a `const` place stays
+  read-only*: a writable `Shared` copied out of one goes only into a `const` binding.
+- **What happens.** `copy xs[0]` into the same local is refused: "cannot copy `xs[0]` into the local `q0` — it is read
+  through a `const` place". Through the read-only pointer `dataPtr()` hands out, the same element is copied into a
+  writable local with no cast, and the pane reads 2. The same with the pointer held as a `const UnsafePtr<Shared<Pane>>`
+  parameter. `p[0].raise()` is refused as a call on a `const` receiver, and through a writable pointer the program
+  writes the pane, as it may.
+- **Why.** The copy rule's reader, `constSources`, stops at a raw pointer step (its comment: "`unsafe`'s to vouch
+  for"), while the gate on a call's receiver follows it (`chainThroughConstRawPtr`). Two checks disagree about one
+  place, and the copy launders with no cast.
+- **The fix.** It closes with KR-532's step 2, by typing, as KR-545 does: `const` at a handle's argument is deep, so
+  what a read-only pointer reaches is a read-only handle, and its copy into a writable local is a type mismatch. Today's
+  rule is not patched first. **Size:** S, inside step 2.
+
 <a id="s2-const-audit"></a>
 
 ### The `const` audit (2026-12-15)
