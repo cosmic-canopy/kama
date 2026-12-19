@@ -3993,7 +3993,8 @@ by name, which is where the qualifier was lost.
 294.2 s and 525 MB at the peak on the spike, 290.9 s and 535 MB with the second record made after. Size: 27 lines
 added and 3 removed, on top of the spike's 482 for read-only forms.
 
-**Recommended, for the maintainer to rule:**
+**Ruled 2026-12-18 as recommended** (the maintainer: "Yes, keep it"). The change is on the spike's branch since:
+`spike/kr532-const-arg` is fast-forwarded to `357409af`.
 1. **Keep the second record** (finding 10's recommendation reversed). A read-only form is its own instance, as C++'s
    is, registered from the template under its own arguments, so every fact about it is its own, and a missing one is a
    refusal, not a write.
@@ -4009,15 +4010,14 @@ added and 3 removed, on top of the spike's 482 for read-only forms.
 
 **Ruled:** the shape and R1 to R6; decisions 1, 2, 3, 5, 7 and 10; points a to g, b as amended; KR-544's four
 decisions; the matrix as a guard before step 1; point h's decisions 3, 4 and 6; and, on 2026-12-16, the two instruments in
-the order, this arc's filings out as they are made, and KR-329 held with it; on 2026-12-18, decision 11 and the
-audit's 2 and 3.
+the order, this arc's filings out as they are made, and KR-329 held with it; on 2026-12-18, decision 11, the
+audit's 2 and 3, and [the representation](#s2-const-representation)'s three decisions.
 
 **Open, and what each holds up:**
 
 | open | holds up | state |
 |---|---|---|
 | point h (finding 12) | step 2, where the copy rule leaves generic bodies (its decision 4 shipped in `0.9.1421`) | spiked and [briefed](#s2-const-point-h) 2026-12-16. Its decisions 3, 4 and 6 are ruled. **Its rule is not:** as built it lets a `const fn` hand back writable what it was lent `const` (run), so decisions 1, 2, 5 and 7 go back to the spike, on the representation |
-| the representation (finding 10) | step 1 | [probed both ways](#s2-const-representation) 2026-12-18. The plain record under a name fails open (79 matrix writes accepted); the spike's second record, made after its plain one, passes all five and adds no hole. **Recommended: keep the second record**, for the maintainer to rule |
 | finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
 | decisions 4, 6 and 8 | step 2 | recommended; put when step 2 is next (decision 11 ruled 2026-12-18) |
@@ -4148,8 +4148,9 @@ below):
   findings are each explained (918 before the fix); at its default bound, 463 as before.
 - **The representation, probed both ways** (that evening): the plain record under a name fails open, and the spike's
   second record, made after its plain one, passes all five of finding 10's fixtures with no hole of its own. Put to the
-  maintainer with three decisions ([the probes](#s2-const-representation)). The branches are local to this box, in
-  worktrees `../kama-fold` and `../kama-rec`.
+  maintainer with three decisions ([the probes](#s2-const-representation)), ruled as recommended the same evening.
+  The spike's branch is fast-forwarded onto the change; both probes stay as local branches (`spike/kr532-fold`,
+  `spike/kr532-record-after`).
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over `0.9.1421` (2026-12-18, from VS Code's terminal) is the state to
@@ -4163,24 +4164,20 @@ Windows were not run.
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
 
-**Waiting on the maintainer: the representation** (item 1 below, [its three decisions](#s2-const-representation)),
-probed both ways and put 2026-12-18. The rest is put to them when the step it holds up is
+**Nothing in the order waits on the maintainer.** What is still open is put to them when the step it holds up is
 next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), decision 9 (step 5,
 after a count in std), and point h's 1, 2, 5 and 7 (item 2 below). Ruled 2026-12-18: the
 [audit's](#s2-const-audit) 2 and 3 (KR-542 closes with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
-1. **The maintainer's ruling on the representation** ([probed both ways](#s2-const-representation) 2026-12-18;
-   recommended: keep the spike's second record, made after its plain one, its arguments first). Then that change moves
-   onto the spike's branch (`spike/kr532-record-after` is the spike plus it), so item 2 runs on it. The generator's
-   KR-557 lines close with step 1, which decides the C of a read-only form.
-2. **Point h's rule again, on that representation,** mapped first against a system with a proof (ruled 2026-12-16): a
+1. **Point h's rule again, on the representation ruled 2026-12-18** ([the spike's second record, made after its plain
+   one](#s2-const-representation), now on `spike/kr532-const-arg`), mapped first against a system with a proof (ruled 2026-12-16): a
    `const fn`'s body checked for both kinds of caller, the `ref` refusal lifted, and no narrowing of a generic by
    value. Its test is the matrix and the generator against the spike's compiler (the generator at 3 moves, which
    finds the list of lists above, and the 14 chains the right order exposed), with `probes/h/` and `probes/r5/`. Then a brief, and a ruling on decisions 1, 2,
    5 and 7. It comes before step 1 because one of the ways out, a twin for every `const fn` that hands back a `T`,
    would change what is written.
-3. Step 1.
+2. Step 1. The generator's KR-557 lines close with it, since it decides the C of a read-only form.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second);
