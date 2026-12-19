@@ -17,6 +17,11 @@ ptr.twin.cast accepted KR-543
 ptr.field.constfn.copy accepted KR-543
 userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
+# KR-578: a handle copied out through a read-only raw pointer (the copy rule's reader stops at a raw pointer step;
+#   the direct call, `ptr.handle.twin.call`, is refused)
+ptr.handle.twin.copy accepted KR-578
+ptr.handle.constbinding.copy accepted KR-578
+ptr.handle.dataptr.copy accepted KR-578
 # KR-551: a `const fn` hands back a copy of a handle its object holds in a `const` field
 sink.return.constfield accepted KR-551
 sink.return.constfield.generic accepted KR-551

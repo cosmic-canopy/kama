@@ -142,6 +142,8 @@ move view DynamicArray<{X}> ConstView<{X}> borrow {E}.view() as {V} { {REST} }
 move iter DynamicArray<{X}> Optional<{X}> borrow {E}.iterator() as it{V} { Optional<{X}> {V} = it{V}.next(); {REST} }
 move first DynamicArray<{X}> {X} firstOf{N}(xs: {E})
   decl fn T firstOf{N}<T: Copyable<T>>(const ref DynamicArray<T> xs) { return copy xs[0]; }
+move rawfirst DynamicArray<{X}> {X} rawFirst{N}(xs: {E})
+  decl unsafe fn T rawFirst{N}<T: Copyable<T>>(const ref DynamicArray<T> xs) { UnsafeConstPtr<T> p = xs.dataPtr(); return copy p[0]; }
 move bag DynamicArray<{X}> {X} Bag{N}<{X}> k{V} = Bag{N}::<{X}>.make(); {X} {V} = k{V}.firstOf(other: {E}); {REST}
   decl type resource Bag{N}<T: Copyable<T>> { DynamicArray<T> items; public ctor make() { this.items = DynamicArray.empty(); } public const fn T firstOf(const ref DynamicArray<T> other) { return copy other[0]; } }
 # ---- the moves: kept as it is
