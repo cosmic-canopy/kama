@@ -4132,8 +4132,8 @@ or a contract that takes a `T` (`x3`, `x4`).
    (on the spike all six programs are refused by R4).
 4. **A compiler crash, not about `const`:** `type contract Src<T> for resource { const fn T get(); }` and
    `fn void f<T>(Shared<Src<T>> s) { }`, never called, crash `kama build` (exit 139) on `0.9.1222` and on the spike's
-   `0.9.1176` base; also through `Owned<Src<T>>` and `DynamicArray<Src<T>>`. Not filed: outside the standing yes, so
-   put to the maintainer.
+   `0.9.1176` base; also through `Owned<Src<T>>` and `DynamicArray<Src<T>>`. Outside the standing yes, so put to the
+   maintainer, who said file it: KR-577, unclaimed, pushed alone (`6093bc38`).
 5. **SPEC's lent functor over a `const` list of handles** (`u4`: `each::<Shared<const Pane>, Summer>(xs: l, v: ref s)`,
    a visitor over read-only panes) is refused on the spike, though sound: the spike checks a generic function's
    read-only instance through its plain twin, where the elements are read-only and the binding is not. The ruled
@@ -4442,7 +4442,7 @@ below):
   *Ruled 2026-12-19*). `origin/dev` had moved by 3 commits and issued `0.9.1222` to its own wasm change, so the arc was
   replayed and the `FixedArray` fix is `0.9.1421` (fixtures 3,922 pass, 0 fail). The probes found point h's rule open
   through a `const` handle on the spike, completed there as decision 7 says; KR-576 on `dev`, filed and pushed alone;
-  a compiler crash that is not about `const`, put to the maintainer; and step 2's `u4`. The matrix gained 13 cells
+  a compiler crash that is not about `const`, filed unclaimed as KR-577 at the maintainer's word; and step 2's `u4`. The matrix gained 13 cells
   (1,199) and the generator two carriers (15,320 chains), the axis both lacked.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
@@ -4471,6 +4471,30 @@ with step 2, KR-543's first half with step 1).
 2. With step 2, when `dev` can spell a read-only form: decision 7's deep form as the spike built it (`99894a88`,
    `d1a325de`), `x2` as a matrix cell, a generator carrier that *takes* a `T` (every carrier today only holds one,
    which is why the generator never met `x1` or `x2`), and `u4`.
+
+**Step 1, prepared for the next session (2026-12-19).** Nothing in it waits on a ruling.
+- **What it is.** `UnsafePtr<const T>` replaces `UnsafeConstPtr<T>`: the grammar takes `const` as a type argument, and
+  R1 to R3 and R5 hold for that base case, on the representation as ruled (a read-only form is its own record, made
+  after its plain one, its arguments first) with decision 7's deep form and privacy following the plain form, both as
+  the spike built them (point h, *Ruled 2026-12-19*). The old name leaves in the same step.
+- **What closes with it.** KR-557 (it decides the C of a read-only form), KR-543's first half (a raw pointer copied out
+  of a `const` place), and the read-only handle over a contract (`g2`, `g7`: refused in dispatch where not `const`, a
+  `T` result adapted, parameters as declared).
+- **What it touches,** counted on `0.9.1421`: `UnsafeConstPtr` is named 255 times in 41 files of `lib/`, 125 in 71
+  tests, 50 in 3 compiler sources, 6 in `prelude/`, 4 in `include/`, 5 in `examples/`, 5 in `agents/` (embedded, so
+  the step bumps VERSION for that too) and 51 in 7 docs. The mechanical rewrite ships as a script in the step, for the
+  packages to run. The tree-sitter grammar (`editor/`) and its pinned revision follow the step.
+- **What the spike gives it.** `1ac79f84`, the raw pointer and a marked user handle (236 lines), and the representation
+  after it; 597 lines added and 40 removed over the whole spike, which is steps 1 and 2's mechanism. It is ported, not
+  merged: it is on `0.9.1176` and carries switches and probe-only paths.
+- **Called good when** (the guards above): native, sanitizer and wasm legs green; the matrix cells and generator lines
+  it closes deleted and none opened; an `xfail` for each refusal it adds and a fixture for each program it newly
+  accepts; emitter lines changed and the corpus's `kama check` time, before and after.
+- **Sizes, estimated 2026-12-19:** step 1 two to three sessions; step 2 three to four (the largest: R4's twins, the
+  copy rule cut to R6, point h's two checks and `u4`, KR-544's derived rule, decisions 4, 6 and 8 and finding 9 to
+  brief); step 3 two; step 4 one; steps 5 and 6 one to two; the push one (the whole gate, macOS and Windows on their
+  own boxes, the packages moved). Ten to thirteen sessions, and every session of this arc so far has found something
+  that went back for a ruling.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
