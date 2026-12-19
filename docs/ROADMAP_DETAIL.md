@@ -3826,16 +3826,27 @@ type resource Wrap implements Lockable<LockGuard<Counter>> {
   runs after the acquire runs under the lock unread: a local's destructor that prints, sleeps 300 ms, or takes another
   lock. The last is caught only by the runtime's backstop, whose message blames "a foreign callback".
 - A mint that parks while a group is collecting would also hand the isolate's one group pointer to another fiber.
+- **A mint that only forwards can still trap.** `return this.shards[this.i].lock();` with `i` out of bounds, named
+  beside a second lock inside `@onPanic(recover: -1)`: the panic lands, but `kama__recover` leaves `kama_locks.group`
+  pointing at the landed frame's group. The next one-lock `borrow` on that thread, in any function, records its cell
+  there instead of locking: exit 137 on the Mac (the close unlocks a lock nobody took), 139 on Linux (`0.9.1216`,
+  `.scratch/kr572/idx.kama`). Nothing in a collecting group is held yet, so the landing can clear the pointer; fork 1
+  restores it to the region's entry instead. std's own mints cannot reach this: their receivers are evaluated before
+  the group opens, and the group's own "taken twice" panic clears it first.
 
 The three ways out, each sound:
 
 1. **Every lock `borrow` is a group, and groups nest per fiber.** `lgb` saves the group it replaces, `lge` restores it,
    a fiber switch saves and restores the pointer, and a panic restores it to the region's entry. A mint, std's or not,
    then runs wholly before its `borrow`'s locks are taken, so nothing it does is under them. Costs every one-lock
-   `borrow` the group's bookkeeping (a few stores and a branch beside the lock's atomic): unmeasured.
+   `borrow` the group's bookkeeping (a few stores and a branch beside the lock's atomic): unmeasured. Narrowed to the
+   borrows whose mint is not std's own, std's one-lock path stays as it is and only a wrapper's pays; the cost left is
+   the machinery (a group stack per fiber, restored at a switch and at a landing), kept for code in `lock()` alone.
 2. **A lock mint written in kama only forwards**: its body is `return <place>.lock();` (or `lockShared()`), the place
-   reached without a call. No code of its own runs, so neither half can happen. Sacrifice: a `lock()` cannot count, log
-   or check anything; a wrapper that needs to does it in a function the caller calls first.
+   reached without a call. No code of its own runs, so neither of the first two halves can happen; an index in the
+   place can still trap, so the landing clears a collecting group (one store in `kama__recover`). Sacrifice: a `lock()`
+   cannot count, log or check anything; a wrapper that needs to does it in a function the caller calls first, which a
+   caller can skip.
 3. **The window's walk reads a lock mint's body**: no wait, no other lock, no blind call anywhere in it, the forwarded
    mint excepted. Keeps CPU-only work in `lock()`; refuses a `lock()` that logs. The walk must tell the forwarded acquire
    from any other, which the call graph alone cannot.
@@ -3853,15 +3864,28 @@ What other languages do (read 2026-12-18; none promises freedom from deadlock, a
 - **Clang's thread-safety analysis**: a wrapper is annotated `ACQUIRE`, and with no argument "the analysis will not
   check the body of the function"; the analysis is "strictly intra-procedural". Lock order is declared
   (`ACQUIRED_BEFORE`/`ACQUIRED_AFTER`), not proved.
+- **Rust std** (`Mutex::lock`): locking a mutex the thread holds "is left unspecified. However, this function will not
+  return on the second call (it might panic or deadlock, for example)". No promise is made, so a safe wrapper's own
+  `lock()` may run anything.
+- **Rust `happylock`** (docs.rs, 0.5.2), the one library read that makes kama's promise: "This library seeks to solve
+  partial allocation by requiring total allocation", and its collections sort "by memory address", as kama's group
+  does. The trait a collection's member implements is `pub unsafe trait Lockable`, whose Safety section says "The list
+  returned by `get_ptrs` must contain any lock which could possibly be referenced in another collection". Safe code
+  composes the members the crate gives (`&T`, `&mut T`, tuples, `[T; N]`, `Vec<T>`, `Box<[T]>`); a new member is
+  `unsafe impl`.
 
-**Recommendation: 2**, with `unsafe` code trusted as Rust trusts an `unsafe impl RawMutex` (std's own `lock()` is
-`unsafe`). It costs nothing at run time, keeps generic code over `Lockable` working, and is the only one of the three
-with no code of the wrapper's inside the acquisition, which is what a promise none of the others makes needs. Its
-sacrifice is real: a wrapper that counts its acquisitions for a metric must count in a call before the `borrow`. Fork 1
-keeps that wrapper, at a cost on every one-lock `borrow` that is not measured. Uncertainty: medium, on how often
+kama is alone with C++, Rust std and Java on this only in what it promises: none of them promises no deadlock and no
+wait under a lock, so none has a wrapper's body to rule on. The library that does promise it draws fork 2's line.
+
+**Recommendation: 2**, with `unsafe` code trusted as Rust trusts an `unsafe impl RawMutex` or happylock an `unsafe impl
+Lockable` (std's own `lock()` is `unsafe`), and with the landing clearing a collecting group. It costs nothing at run
+time, keeps generic code over `Lockable` working, and is the only one of the three with no code of the wrapper's inside
+the acquisition. Its sacrifice is real: a wrapper that counts its acquisitions for a metric must count in a call before
+the `borrow`, which a caller can skip. Fork 1, narrowed to wrappers' mints, keeps that wrapper at no cost to std's path;
+what it adds is a group stack per fiber that exists only for code in `lock()`. Uncertainty: medium, on how often
 production code wants an instrumented `lock()`.
 
-**Size:** M for 1 (runtime, emitter, a measurement); S for 2 or 3.
+**Size:** M for 1 (runtime, emitter); S for 2 (the rule, its xfails, the landing's store) or 3.
 
 <a id="s2-view-through-lock-alone"></a>
 
