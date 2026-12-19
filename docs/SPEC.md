@@ -572,7 +572,8 @@ Such a view is **pinned to its window**, because a second one is a transaction n
 commits nothing the window sees. A helper takes it `ref`/`const ref`; refused are a local of it, a copy of the alias, <!-- xfail: view_closes_local, view_closes_copy, view_closes_by_value, view_closes_out -->
 a by-value or `out` parameter, a return from anything but its own constructor or a granted mint, a type argument, <!-- xfail: view_closes_return, view_closes_generic, view_closes_outside_borrow, view_closes_foreach -->
 a mint anywhere but a window (`conn.begin().commit()`), and a `foreach` over one a window already holds, which would
-copy it out of that window. A trap aborts without running it, as for every destructor; a panic an `@onPanic` region <!-- test: view_closes_onpanic, foreach_closing_onpanic -->
+copy it out of that window. An operator is never a mint, so `operator~` returning one is refused like any other <!-- xfail: lock_guard_from_operator -->
+function: `~w` would make it outside every window. A trap aborts without running it, as for every destructor; a panic an `@onPanic` region <!-- test: view_closes_onpanic, foreach_closing_onpanic -->
 recovers runs it, as it runs every destructor of the frames it leaves, so the transaction rolls back. (A database
 server rolls back an uncommitted transaction when its connection drops, so an abort loses nothing the server kept.)
 
@@ -9724,6 +9725,15 @@ waits on anything, and taking a lock blocks only for as long as some other secti
   named in one `borrow` trap, "a lock is taken twice by one `borrow`", rather than take it twice. <!-- test: locked_twice_in_one_borrow -->
 - **No call it cannot see:** a call through a `fnptr` or a bound function inside a lock window is refused, since its <!-- xfail: lock_window_fnptr -->
   target could wait or lock.
+- **A mint written in kama only forwards one.** A method that returns a lock guard opens a lock's window when it is
+  called, and outside `unsafe` code its body is `return <place>.lock();` (or `lockShared()`), so a type stands for a <!-- test: lock_mint_forwards -->
+  lock it holds, `borrow account.lock().value() as a`, and runs none of its own code inside the window. The place is <!-- xfail: lock_mint_own_code, lock_mint_same_line -->
+  reached through fields and indexes alone, from plain values: a call, a `Deref` or an `operator[]` that is not <!-- xfail: lock_mint_call_in_place, lock_mint_through_deref -->
+  `unsafe` (std's are, `Owned` and `Shared` among them, and only find what they hold) and an operator of a type all run <!-- xfail: lock_mint_index_operator, lock_mint_type_operator -->
+  code, and are refused; a generic mint is read in each instance. A wrapper that counts or logs does it in a function <!-- xfail: lock_mint_generic_instance -->
+  called before the `borrow`. An `unsafe` mint is trusted to keep the rule, as std's own `lock()` is: it takes no lock
+  but the one it returns, and waits on nothing. A forward's index can still miss, and in a `borrow` of several locks the <!-- test: lock_mint_index_panic_lands -->
+  panic lands before any of them is taken.
 
 **What the walk cannot see, stated.** It reads what kama compiles. A foreign call that blocks with no `@parks` wrapper
 is invisible to it — it sits in `unsafe`, the trusted set — and so is a spin on an `Atomic` waiting for a thread that

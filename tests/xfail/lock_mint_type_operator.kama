@@ -1,0 +1,15 @@
+// A lock's mint outside `unsafe` code computes its index from plain values alone (KR-572): `==` on `K` calls its
+// `equals`, a body of its own, inside the window the call opens.
+import { std::concurrent::Locked, std::concurrent::Lockable, std::concurrent::LockGuard, core::println };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type value K implements Equatable<This> {
+    public int32 v;
+    public ctor of(int32 v) { this.v = v; }
+    public const fn bool equals(const ref K other) { println(s: "equals"); return this.v == other.v; }
+}
+type resource Wrap implements Lockable<LockGuard<Counter>> {
+    InlineArray<Locked<Counter>>#(2) shards; K a; K b;
+    public ctor make() { this.shards = [Locked.make(value: Counter.of(n: 42)); 2]; this.a = K.of(v: 1); this.b = K.of(v: 1); }
+    public fn LockGuard<Counter> lock() { return this.shards[this.a == this.b ? 0 : 1].lock(); }
+}
+fn uint8 main() { Wrap w = Wrap.make(); int32 r = 0; borrow w.lock().value() as a { r = a.n; } return cast<uint8>(r); }

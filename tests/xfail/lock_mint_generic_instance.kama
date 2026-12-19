@@ -1,0 +1,24 @@
+// A generic lock's mint is checked in every instance (KR-572). `Wrap<int32>` forwards, since `==` on an `int32` runs no
+// code; `Wrap<K>` calls `K.equals`, which takes a reader's lock of its own. Through the first build of the rule only the first
+// instance was read, and beside a second lock `Wrap<K>` recorded `side` into the group and ran unlocked (exit 137).
+import { std::concurrent::Locked, std::concurrent::ReadWriteLocked, std::concurrent::Lockable, std::concurrent::LockGuard };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource K implements Equatable<This> {
+    ReadWriteLocked<Counter> side; int32 v;
+    public ctor of(int32 v) { this.side = ReadWriteLocked.make(value: Counter.of(n: 0)); this.v = v; }
+    public const fn bool equals(const ref K other) { int32 got = 0; borrow this.side.lockShared().value() as s { got = s.n; } return this.v == other.v + got; }
+}
+type resource Wrap<T: Equatable<T>> implements Lockable<LockGuard<Counter>> {
+    InlineArray<Locked<Counter>>#(2) shards; T a; T b;
+    public ctor make(T a, T b) { this.shards = [Locked.make(value: Counter.of(n: 40)); 2]; this.a = give a; this.b = give b; }
+    public fn LockGuard<Counter> lock() { return this.shards[this.a == this.b ? 0 : 1].lock(); }
+}
+fn uint8 main() {
+    Wrap<int32> wi = Wrap.make(a: 1, b: 1);
+    Wrap<K> wk = Wrap.make(a: K.of(v: 1), b: K.of(v: 1));
+    Locked<Counter> l = Locked.make(value: Counter.of(n: 2));
+    int32 r = 0;
+    borrow wi.lock().value() as a, l.lock().value() as b { r = a.n + b.n; }
+    borrow wk.lock().value() as a, l.lock().value() as b { r = r + a.n - b.n; }
+    return cast<uint8>(r);
+}

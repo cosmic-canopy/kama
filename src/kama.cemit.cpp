@@ -28985,6 +28985,109 @@ bool CEmitter::isLockGuard(const std::string& cls) const
     return g != _genericTypeInstOf.end() && (g->second == "std__concurrent__LockGuard" || g->second == "std__concurrent__SharedLockGuard");
 }
 
+// KR-572: a method that returns a lock guard is that lock's mint (no other function may return one), and its call opens
+// the window. Outside `unsafe` code it only forwards one, `return <place>.lock();`, so none of its own code runs inside
+// the window it opens, where no rule reads it: in a `borrow` that takes several locks the mints run while the group
+// collects, so a `borrow` of its own would record into that group and run unlocked, and alone, what ran after the acquire
+// would run under the lock. The place and any argument are reached through fields and indexes alone: a call, a `Deref`
+// or an `operator[]` that is not `unsafe` (std's are, and only find the element) or an operator of a type would run code. An
+// `unsafe` mint is trusted to keep the rule, as std's own `lock()` is; a panic in an index lands with none of the group's
+// locks taken (kama__recover).
+void CEmitter::checkLockMint(BlockNode* body, const std::string& cName, int line)
+{
+    if (_probingTemplate || !body || !isLockGuard(_currentReturnCType)) return;
+    if (!_lockMintsChecked.insert(cName).second) return;   // each instance, and each method on a line, is its own body
+    const std::string fnName = demangleForDisplay(cName);
+    auto classOf = [&](SharedExpression e) {
+        std::string t = typeOfExpr(e);
+        while (!t.empty() && t.back() == '*') t.pop_back();
+        return _classes.count(t) ? t : std::string();
+    };
+    auto ownField = [&](const std::string& cls, const std::string& name) {
+        for (ClassInfo* c = _classes.count(cls) ? &_classes[cls] : nullptr; c; c = c->base)
+            for (auto& f : c->fields) if (f.name == name) return true;
+        return false;
+    };
+    // Whether `has(cls)` holds of `cls` or of what it auto-derefs to through boxes whose `deref`/`derefMut` are `unsafe`
+    // (std's `Owned` and `Shared`, which only find the pointee): a user `Deref` on the way runs its own code.
+    auto reachedPlainly = [&](std::string cls, const std::function<bool(const std::string&)>& has) {
+        for (int hops = 0; !cls.empty() && hops < 16; ++hops) {
+            if (has(cls)) return true;
+            ClassInfo* owner = nullptr;
+            bool any = false;
+            for (const char* m : { "deref", "derefMut" })
+                if (MethodInfo* mi = findMethod(&_classes[cls], m, &owner)) { if (!mi->isUnsafe) return false; any = true; }
+            if (!any) return false;
+            cls = derefTarget(cls);
+            if (!_classes.count(cls)) return false;
+        }
+        return false;
+    };
+    std::string bad, why;
+    ASTNode* at = nullptr;   // what the message points at: the piece that runs code, or the body's first other statement
+    auto refuse = [&](SharedExpression e, const char* w) { bad = unparseExpr(e); why = w; at = e.get(); return false; };
+    std::function<bool(SharedExpression)> plain = [&](SharedExpression e) -> bool {
+        ASTNode* n = e.get();
+        if (!n || isNumericLiteral(n) || dynamic_cast<BooleanNode*>(n) || dynamic_cast<ThisAccessNode*>(n)
+            || dynamic_cast<IdentifierNode*>(n) || dynamic_cast<SizeofNode*>(n)) return true;
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
+            if (!ma->expression) return true;   // a type's member: a constant or a case
+            if (!plain(ma->expression)) return false;
+            const std::string cls = classOf(ma->expression);
+            if (cls.empty() || !ma->identifier || !ma->identifier->value) return true;
+            const std::string name = *ma->identifier->value;
+            if (reachedPlainly(cls, [&](const std::string& c) { return ownField(c, name); })) return true;
+            return refuse(e, "runs a `Deref`'s code");
+        }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+            SharedExpression recv = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            if (!plain(recv)) return false;
+            if (ea->expressionlist) for (auto& i : *ea->expressionlist) if (!plain(i)) return false;
+            MethodInfo* op = userIndexOp(receiverClass(recv));
+            return !op || op->isUnsafe ? true : refuse(e, "runs an `operator[]` that is not `unsafe`");
+        }
+        std::vector<SharedExpression> ops;
+        if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n)) ops = { u->expression };
+        else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) ops = { b->LHS, b->RHS };
+        else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) ops = { l->LHS, l->RHS };
+        else if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) ops = { t->condition, t->LHS, t->RHS };
+        else if (auto* c = dynamic_cast<CastNode*>(n)) ops = { c->unaryExpression };
+        else return refuse(e, "runs code");
+        for (auto& o : ops) {
+            if (!plain(o)) return false;
+            if (!classOf(o).empty()) return refuse(e, "runs an operator of a type");
+        }
+        return true;
+    };
+    InvocationNode* inv = nullptr;
+    if (body->statements && body->statements->size() == 1)
+        if (auto* ret = dynamic_cast<ReturnNode*>(body->statements->front().get()))
+            inv = dynamic_cast<InvocationNode*>(ret->expression.get());
+    const std::string fwd = inv ? callReturnTypeRaw(inv) : std::string();
+    if (inv && fwd.empty()) return;   // the call does not resolve, and says so itself
+    if (!inv || !isLockGuard(fwd)) {
+        why = "code of its own";
+        if (body->statements) for (auto& st : *body->statements) if (!dynamic_cast<ReturnNode*>(st.get())) { at = st.get(); break; }
+        if (!at && body->statements && !body->statements->empty()) at = body->statements->front().get();
+    }
+    else {
+        auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+        if (ma && ma->expression && plain(ma->expression) && ma->identifier && ma->identifier->value) {
+            const std::string cls = classOf(ma->expression), name = *ma->identifier->value;
+            auto hasMethod = [&](const std::string& c) { ClassInfo* owner = nullptr; return findMethod(&_classes[c], name, &owner) != nullptr; };
+            if (!cls.empty() && !reachedPlainly(cls, hasMethod)) refuse(ma->expression, "runs a `Deref`'s code");
+        }
+        if (why.empty() && inv->args)
+            for (auto& a : *inv->args) if (a && !plain(a->expression)) break;
+    }
+    if (why.empty()) return;
+    const std::string msg = "`" + fnName + "` returns a lock guard, so its call opens a lock's window, and outside `unsafe` "
+        "code such a function only forwards one: its body is `return <place>.lock();`, the place reached through fields and "
+        "indexes alone. " + (bad.empty() ? std::string("Code of its own runs") : "`" + bad + "` " + why)
+        + " inside that window, where no rule reads it. Count, log or check in a function called before the `borrow`";
+    if (at) unsupported(msg.c_str(), at); else unsupported(msg.c_str(), line);
+}
+
 // A handle whose methods lock or count atomically, so using it while another thread copies it races with nothing: only
 // replacing the handle itself is a write of it.
 bool CEmitter::isSyncHandle(const std::string& cls) const
@@ -47808,9 +47911,15 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     ScopedNoHeap _nh(_noHeapActive, hasNoHeapAttr(attrs));
     _currentClass = &owner;
     _currentFunc  = cName;   // a method may be a `Class::method` friend accessor
-    if (memberName && !_probingTemplate)   // KR-124: a view that closes its window passes `ref` and comes from its mint
-        checkClosingViewSignature(params, retType ? std::string(retType) : std::string(), &owner, memberName,
-                                  owner.ctors.count(memberName) != 0, body ? body->line : 0);
+    // An operator is emitted with no member name; it is held to the rule under the name its author wrote (`operator~`),
+    // and is never a mint. Through 0.9.1222 it was skipped, and `operator~() { return this.inner.lock(); }` made a
+    // `LockGuard` outside any `borrow` that nothing dropped: the lock stayed taken.
+    const size_t opAt = memberName ? std::string::npos : cName.find("kama_op_");
+    const std::string opMember = opAt == std::string::npos ? std::string() : operatorSpelling(cName.substr(opAt));
+    if ((memberName || !opMember.empty()) && !_probingTemplate)   // KR-124: a view that closes its window passes `ref` and comes from its mint
+        checkClosingViewSignature(params, retType ? std::string(retType) : std::string(), &owner,
+                                  memberName ? std::string(memberName) : opMember,
+                                  memberName && owner.ctors.count(memberName) != 0, body ? body->line : 0);
     if (hasAttr(attrs, "parks") && !_probingTemplate)   // a member that waits (KR-226)
         _parksFns[cName] = NoHeapFn{ displayBody(cName), body ? body->line : 0, diagFile() };
     // Register an annotated member for the transitivity pass, exactly as emitFunction does for a free fn.
@@ -48165,6 +48274,13 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     std::ostream* savedOut = _out;
     if (ctorBody) _out = &ctorStmts;
 
+    if (!ctorBody && !isUnsafe && body && memberName) {   // an operator is never a mint (above)
+        std::string method = cName;
+        static const std::string kTwin = "__kama_checked";   // a checked twin is the same method
+        if (method.size() > kTwin.size() && method.compare(method.size() - kTwin.size(), kTwin.size(), kTwin) == 0)
+            method.resize(method.size() - kTwin.size());
+        checkLockMint(body.get(), method, body->line);
+    }
     if (body && body->statements) {
         bool skipFirst = (baseInit != nullptr);   // already emitted, as part of the fill
         SharedStatement prev;

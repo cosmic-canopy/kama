@@ -602,6 +602,10 @@ static inline void kama__recover(const kama_panic_info* info) {
         if (!kama_isolate_end->seq) kama__panic_record(kama_isolate_end, info);
         if (kama_isolate_land) kama_isolate_land();
     }
+    // A panic in a mint of a `borrow` that takes several locks (an index out of bounds in `return this.shards[i].lock();`)
+    // lands while the group is still collecting, when none of its locks is taken yet. Left set, the next lone `borrow` on
+    // this thread would only record its cell, into the landed frame's group, and run its window unlocked (KR-226).
+    kama_locks.group = 0;
     kama__land(r);
 }
 static inline void kama_try_recover(void) { kama__recover(0); }

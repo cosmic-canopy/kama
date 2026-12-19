@@ -1,0 +1,1 @@
+`Wrap::lock` returns a lock guard, so its call opens a lock's window, and outside `unsafe` code such a function only forwards one: its body is `return <place>.lock();`, the place reached through fields and indexes alone. Code of its own runs inside that window

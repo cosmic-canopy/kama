@@ -1,0 +1,12 @@
+// Every lock's mint is checked, two on one line too (KR-572). Through the first build of the rule only the first
+// method on a line was read, so a `lockShared()` written after a `lock()` that forwards ran its `println` inside the
+// window it opened.
+import { std::concurrent::ReadWriteLocked, std::concurrent::Lockable, std::concurrent::LockableShared,
+         std::concurrent::LockGuard, std::concurrent::SharedLockGuard, core::println };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Wrap implements Lockable<LockGuard<Counter>>, LockableShared<SharedLockGuard<Counter>> {
+    ReadWriteLocked<Counter> inner;
+    public ctor make() { this.inner = ReadWriteLocked.make(value: Counter.of(n: 42)); }
+    public fn LockGuard<Counter> lock() { return this.inner.lock(); } public const fn SharedLockGuard<Counter> lockShared() { println(s: "reading"); return this.inner.lockShared(); }
+}
+fn uint8 main() { Wrap w = Wrap.make(); int32 r = 0; borrow w.lockShared().value() as a { r = a.n; } return cast<uint8>(r); }

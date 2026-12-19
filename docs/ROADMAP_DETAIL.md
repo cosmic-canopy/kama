@@ -3798,95 +3798,6 @@ writes.
 
 **Size:** S–M.
 
-<a id="s2-lock-mint-own-code"></a>
-
-### A lock mint written in kama runs its own code inside its lock's window (KR-572)
-
-Found by an adversarial review of `0.9.1215`, where a `borrow` that takes a lock came to hold only locks. A window holds a lock when its mint returns a lock guard, and a
-guard can be neither a field nor a local, so a mint written in kama that locks forwards std's: `return this.inner.lock();`.
-What else its body runs is outside every rule a lock window keeps:
-
-```kama
-type resource Wrap implements Lockable<LockGuard<Counter>> {
-    Locked<Counter> inner; Locked<Counter> side;
-    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 40)); this.side = Locked.make(value: Counter.of(n: 0)); }
-    public fn LockGuard<Counter> lock() {
-        borrow this.side.lock().value() as s { s.n = s.n + 1; }   // a lock window of its own, before the one it returns
-        return this.inner.lock();
-    }
-}
-// main: borrow w.lock().value() as a, l.lock().value() as b { r = a.n + b.n; }   -> exit 137 (abort)
-```
-
-- **In a group** (two or more locks in one `borrow`) the mints run between `kama_lockgroup_begin` and `_end`, where
-  `kama_locked_acquire` only records a cell. The inner `borrow` records `side` into the outer group, runs its body with
-  nothing locked, and its close releases a lock it never took (`os_unfair_lock` aborts). Its own group's end would also
-  clear the outer group, since the runtime keeps one group pointer per isolate.
-- **Alone** the inner acquire takes the lock at once, and the region the walk reads opens after the mint returns. So what
-  runs after the acquire runs under the lock unread: a local's destructor that prints, sleeps 300 ms, or takes another
-  lock. The last is caught only by the runtime's backstop, whose message blames "a foreign callback".
-- A mint that parks while a group is collecting would also hand the isolate's one group pointer to another fiber.
-- **A mint that only forwards can still trap.** `return this.shards[this.i].lock();` with `i` out of bounds, named
-  beside a second lock inside `@onPanic(recover: -1)`: the panic lands, but `kama__recover` leaves `kama_locks.group`
-  pointing at the landed frame's group. The next one-lock `borrow` on that thread, in any function, records its cell
-  there instead of locking: exit 137 on the Mac (the close unlocks a lock nobody took), 139 on Linux (`0.9.1216`,
-  `.scratch/kr572/idx.kama`). Nothing in a collecting group is held yet, so the landing can clear the pointer; fork 1
-  restores it to the region's entry instead. std's own mints cannot reach this: their receivers are evaluated before
-  the group opens, and the group's own "taken twice" panic clears it first.
-
-The three ways out, each sound:
-
-1. **Every lock `borrow` is a group, and groups nest per fiber.** `lgb` saves the group it replaces, `lge` restores it,
-   a fiber switch saves and restores the pointer, and a panic restores it to the region's entry. A mint, std's or not,
-   then runs wholly before its `borrow`'s locks are taken, so nothing it does is under them. Costs every one-lock
-   `borrow` the group's bookkeeping (a few stores and a branch beside the lock's atomic): unmeasured. Narrowed to the
-   borrows whose mint is not std's own, std's one-lock path stays as it is and only a wrapper's pays; the cost left is
-   the machinery (a group stack per fiber, restored at a switch and at a landing), kept for code in `lock()` alone.
-2. **A lock mint written in kama only forwards**: its body is `return <place>.lock();` (or `lockShared()`), the place
-   reached without a call. No code of its own runs, so neither of the first two halves can happen; an index in the
-   place can still trap, so the landing clears a collecting group (one store in `kama__recover`). Sacrifice: a `lock()`
-   cannot count, log or check anything; a wrapper that needs to does it in a function the caller calls first, which a
-   caller can skip.
-3. **The window's walk reads a lock mint's body**: no wait, no other lock, no blind call anywhere in it, the forwarded
-   mint excepted. Keeps CPU-only work in `lock()`; refuses a `lock()` that logs. The walk must tell the forwarded acquire
-   from any other, which the call graph alone cannot.
-
-What other languages do (read 2026-12-18; none promises freedom from deadlock, and none reads a wrapper's body):
-
-- **C++** (cppreference, *BasicLockable*, *Lockable*, `std::lock`): any type with `lock()`, `unlock()` and `try_lock()`
-  qualifies, and `std::lock` locks its arguments "by an unspecified series of calls to lock, try_lock, and unlock", so
-  user code runs while it backs off; "If a call to lock or unlock results in an exception, unlock is called for any
-  locked objects before rethrowing".
-- **Rust** (`lock_api`): a new lock is `pub unsafe trait RawMutex`, whose implementations "must provide mutual
-  exclusion"; the safe `Mutex<R, T>` only uses one. Writing a lock primitive is `unsafe`, and safe code passes one along.
-- **Java** (`java.util.concurrent.locks.Lock`): an interface whose `lock()` "Acquires the lock"; an implementation "may
-  be able to detect erroneous use of the lock, such as an invocation that would cause deadlock".
-- **Clang's thread-safety analysis**: a wrapper is annotated `ACQUIRE`, and with no argument "the analysis will not
-  check the body of the function"; the analysis is "strictly intra-procedural". Lock order is declared
-  (`ACQUIRED_BEFORE`/`ACQUIRED_AFTER`), not proved.
-- **Rust std** (`Mutex::lock`): locking a mutex the thread holds "is left unspecified. However, this function will not
-  return on the second call (it might panic or deadlock, for example)". No promise is made, so a safe wrapper's own
-  `lock()` may run anything.
-- **Rust `happylock`** (docs.rs, 0.5.2), the one library read that makes kama's promise: "This library seeks to solve
-  partial allocation by requiring total allocation", and its collections sort "by memory address", as kama's group
-  does. The trait a collection's member implements is `pub unsafe trait Lockable`, whose Safety section says "The list
-  returned by `get_ptrs` must contain any lock which could possibly be referenced in another collection". Safe code
-  composes the members the crate gives (`&T`, `&mut T`, tuples, `[T; N]`, `Vec<T>`, `Box<[T]>`); a new member is
-  `unsafe impl`.
-
-kama is alone with C++, Rust std and Java on this only in what it promises: none of them promises no deadlock and no
-wait under a lock, so none has a wrapper's body to rule on. The library that does promise it draws fork 2's line.
-
-**Recommendation: 2**, with `unsafe` code trusted as Rust trusts an `unsafe impl RawMutex` or happylock an `unsafe impl
-Lockable` (std's own `lock()` is `unsafe`), and with the landing clearing a collecting group. It costs nothing at run
-time, keeps generic code over `Lockable` working, and is the only one of the three with no code of the wrapper's inside
-the acquisition. Its sacrifice is real: a wrapper that counts its acquisitions for a metric must count in a call before
-the `borrow`, which a caller can skip. Fork 1, narrowed to wrappers' mints, keeps that wrapper at no cost to std's path;
-what it adds is a group stack per fiber that exists only for code in `lock()`. Uncertainty: medium, on how often
-production code wants an instrumented `lock()`.
-
-**Size:** M for 1 (runtime, emitter); S for 2 (the rule, its xfails, the landing's store) or 3.
-
 <a id="s2-view-through-lock-alone"></a>
 
 ### A view through a lock is refused on its own and built beside another lock (KR-573)
@@ -3899,6 +3810,104 @@ temporary the window owns before any place or view is made. On its own, the bind
 receiver as a place and never mints the guard that receiver reaches through; the place path (`borrow l.lock().value() as
 a`) does. A window over the view holds the guard as well, as the group already makes it; the lone path should mint it the
 same way, by sharing the place path's step.
+
+**Size:** S.
+
+<a id="s2-const-operator-receiver"></a>
+
+### A non-`const` operator runs on a `const ref` receiver (KR-579)
+
+Found by an adversarial review of `0.9.1223`'s lock-mint rule. A method call through a `const ref` is refused unless the
+method is `const`; an operator's is not checked:
+
+```kama
+type resource W {
+    int32 x;
+    public ctor make() { this.x = 1; }
+    public W operator~() { this.x = this.x + 41; return W.make(); }
+    public fn int32 get() { return this.x; }
+}
+fn int32 viaConst(const ref W w) { W r = ~w; return 0; }   // builds; the caller's `w.get()` is 42 after it
+```
+
+A user operator is a method with a symbol for a name, so its receiver's constness is checked the way a call's is:
+`emitUnaryUserOp` and the binary dispatch want the same test the method path makes. Before closing, grep the corpus
+for operators that write `this` and are reached through a `const ref`; each is a program this makes wrong, and std's
+`operator[]` (non-`const`, `unsafe`, reached through `const ref` collections) must keep resolving to its `const` read.
+
+**Size:** S.
+
+<a id="s2-trackcaller-mint"></a>
+
+### A `@trackCaller` mint named in a `borrow` does not compile in C (KR-580)
+
+Found by the same review. `@trackCaller` adds the caller's file and line to a method's C parameters, and every call
+site passes them, except the call of a mint the `borrow` header emits (the place path, the group pre-pass and the lone
+path all spell it themselves), which passes the receiver alone. kama accepts the program and clang refuses it. The
+mint's call wants the same argument tail every other call of a `@trackCaller` method gets.
+
+**Size:** S.
+
+<a id="s2-view-ref-operator"></a>
+
+### A user `operator[]` hands out a view by `ref` (KR-581)
+
+Found by the third adversarial review of the lock-mint rule; present in `0.9.1215` too. A view handed out by `ref` is a
+place the caller can store into, so the holder's view is reseated at storage its window never froze. A method that
+does it is refused by `checkViewSurfaces`' last pass ("`get` hands out a `ref View<int32>` — a view by reference …"),
+but that pass skips a `MethodInfo` with no `node`, and an operator's is null (its declaration is `opDecl`):
+
+```kama
+type view Holder {
+    View<int32> v;
+    public ctor over(View<int32> v) { this.v = v; }
+    public ref View<int32> operator[](isize i) { return this.v; }   // builds; `fn ref View<int32> get()` is refused
+}
+// borrow a.viewMut() as va { Holder h = Holder.over(v: va);
+//     if (true) { DynamicArray<int32> tmp = …; borrow tmp.viewMut() as vt { h[0] = vt; } }
+//     … h[0][0] … }   // reads `tmp` after it is freed
+```
+
+A window-closing view returning `ref This` (`public ref Tx operator[](isize i) { return this; }`) does the same to a
+transaction: `tx[0] = ty` copies `ty` over `tx`, so `x`'s transaction never closes and `y`'s closes twice. The fix:
+the pass takes `mi.node ? mi.node : mi.opDecl` for the location and names an operator by `operatorSpelling` of its key,
+so the one refusal covers both spellings.
+
+**Size:** S.
+
+<a id="s2-closing-view-ref-assign"></a>
+
+### A `ref` parameter of a window-closing view can be assigned (KR-582)
+
+Found by the same review; present in `0.9.1215`. A closing view (a lock guard, a `@viewable` transaction) is passed to a
+helper by `ref`/`const ref`, the one way it leaves its `borrow`, so that the helper can call it. Through `ref` the
+helper can also assign it:
+
+```kama
+fn void f(ref SharedLockGuard<Counter> a, ref SharedLockGuard<Counter> b) { a = b; }
+// borrow x.lockShared() as a, y.lockShared() as b { f(a: a, b: b); }   // x's reader lock is never released
+```
+
+Each alias's close then releases the lock it now names: `y`'s twice, `x`'s never, and the next `borrow x.lock()` waits
+forever. Inside the `borrow`, `a = b` is refused, since `a` is a `borrow` alias (`frozenAliasRoot`); a plain view is never
+passed by `ref` at all ("a view is already a borrow"). The fix: an `=` whose target's type closes a window
+(`closesWindowCType` of the target's C type) is refused wherever it is written, since such a value is only ever the
+alias of the `borrow` that minted it, or a helper's `ref` to one. The message names the helper's remedy: call it, do not
+replace it.
+
+**Size:** S.
+
+<a id="s2-closing-view-ternary"></a>
+
+### A `?:` copies a window-closing view (KR-583)
+
+Found by the same review; present in `0.9.1215`. SPEC refuses every copy of a closing view, and the compiler refuses a
+local, a by-value parameter, an `enum` payload and a return of one. A value `match` can only initialize a local or be
+returned, and both are refused. A `?:` is the copy left: C's conditional operator yields a value, so
+`(true ? tx : tx).commit()` commits a temporary, and the window's own `tx` rolls back when it closes. The fix refuses a
+`?:` whose type closes a window, with the remedy `if (…) { tx.commit(); } else { ty.commit(); }`. Lowering it to a
+place (`*(c ? &tx : &ty)`, the C++ reading of a conditional over two lvalues) is the other answer; it adds a second
+way to name an alias that `if`/`else` already gives, and kama's other copies are refused rather than made places.
 
 **Size:** S.
 

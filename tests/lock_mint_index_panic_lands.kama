@@ -1,0 +1,31 @@
+// A lock's mint that only forwards can still miss its index (KR-572). Named beside a second lock, it runs while the
+// `borrow` collects its locks, so the panic lands with none taken. Through 0.9.1216 the landing left the thread's group
+// set, and the next lone `borrow` anywhere on it recorded its lock into the landed frame instead of taking it: exit 137
+// on macOS, a segfault on Linux. Recovery now clears it.
+import { std::concurrent::Locked, std::concurrent::Lockable, std::concurrent::LockGuard };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Wrap implements Lockable<LockGuard<Counter>> {
+    InlineArray<Locked<Counter>>#(2) shards; isize i;
+    public ctor make(isize i) { this.shards = [Locked.make(value: Counter.of(n: 40)); 2]; this.i = i; }
+    public fn LockGuard<Counter> lock() { return this.shards[this.i].lock(); }
+}
+@onPanic(recover: -1)
+fn int32 both(isize i) {
+    Wrap w = Wrap.make(i: i);
+    Locked<Counter> l = Locked.make(value: Counter.of(n: 2));
+    int32 r = 0;
+    borrow w.lock().value() as a, l.lock().value() as b { r = a.n + b.n; }
+    return r;
+}
+fn int32 alone() {
+    Locked<Counter> l = Locked.make(value: Counter.of(n: 2));
+    int32 r = 0;
+    borrow l.lock().value() as b { b.n = b.n + 1; r = b.n; }
+    return r;
+}
+fn uint8 main() {
+    int32 bad = both(i: 9);    // the index misses: -1
+    int32 a = alone();         // 3: its lock is taken and released
+    int32 ok = both(i: 1);     // 42
+    return cast<uint8>(ok + a + bad - 2);
+}

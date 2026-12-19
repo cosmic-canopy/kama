@@ -1,0 +1,21 @@
+// A method that returns a lock guard is that lock's mint, and outside `unsafe` code it only forwards one (KR-572). This
+// `lock()` takes another lock of its own first. Through 0.9.1216 it built, and named beside a second lock it ran while
+// the `borrow` collected its locks: its own `borrow` recorded `side` into that group instead of locking it, ran unlocked,
+// and released a lock it never took (exit 137). Alone, what ran after the acquire ran under the lock, unread.
+import { std::concurrent::Locked, std::concurrent::Lockable, std::concurrent::LockGuard };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Wrap implements Lockable<LockGuard<Counter>> {
+    Locked<Counter> inner; Locked<Counter> side;
+    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 40)); this.side = Locked.make(value: Counter.of(n: 0)); }
+    public fn LockGuard<Counter> lock() {
+        borrow this.side.lock().value() as s { s.n = s.n + 1; }
+        return this.inner.lock();
+    }
+}
+fn uint8 main() {
+    Wrap w = Wrap.make();
+    Locked<Counter> l = Locked.make(value: Counter.of(n: 2));
+    int32 r = 0;
+    borrow w.lock().value() as a, l.lock().value() as b { r = a.n + b.n; }
+    return cast<uint8>(r);
+}

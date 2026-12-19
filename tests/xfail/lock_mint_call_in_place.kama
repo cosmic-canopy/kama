@@ -1,0 +1,11 @@
+// A lock's mint outside `unsafe` code reaches its place through fields and indexes alone (KR-572): `this.pick()` would
+// run inside the window the call opens, and in a `borrow` of several locks, while the group collects them.
+import { std::concurrent::Locked, std::concurrent::Lockable, std::concurrent::LockGuard, core::println };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Wrap implements Lockable<LockGuard<Counter>> {
+    InlineArray<Locked<Counter>>#(2) shards;
+    public ctor make() { this.shards = [Locked.make(value: Counter.of(n: 42)); 2]; }
+    fn isize pick() { println(s: "picked"); return 1; }
+    public fn LockGuard<Counter> lock() { return this.shards[this.pick()].lock(); }
+}
+fn uint8 main() { Wrap w = Wrap.make(); int32 r = 0; borrow w.lock().value() as a { r = a.n; } return cast<uint8>(r); }

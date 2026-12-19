@@ -1,0 +1,68 @@
+// A lock's mint outside `unsafe` code only forwards one (KR-572), and every place a forward reaches through fields and
+// indexes builds: a field, an `InlineArray` index computed from plain values, a `DynamicArray` index (std's `operator[]`
+// is `unsafe`), a reader's `lockShared()`, a wrapper forwarding a wrapper, one held in an `Owned` or a `Shared` (whose
+// `deref` is `unsafe` too), a generic wrapper, and in a `borrow` of several locks. An `unsafe` mint is trusted, as std's
+// own `lock()` is: its count runs while the group collects.
+import { std::concurrent::Locked, std::concurrent::ReadWriteLocked, std::concurrent::Lockable,
+         std::concurrent::LockableShared, std::concurrent::LockGuard, std::concurrent::SharedLockGuard,
+         std::collections::DynamicArray };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Field implements Lockable<LockGuard<Counter>> {
+    Locked<Counter> inner;
+    public ctor make(int32 n) { this.inner = Locked.make(value: Counter.of(n: n)); }
+    public fn LockGuard<Counter> lock() { return this.inner.lock(); }
+}
+type resource Shards implements Lockable<LockGuard<Counter>> {
+    InlineArray<Locked<Counter>>#(4) shards; isize i; bool odd;
+    public ctor make() { this.shards = [Locked.make(value: Counter.of(n: 6)); 4]; this.i = 1; this.odd = true; }
+    public fn LockGuard<Counter> lock() { return this.shards[this.odd ? (this.i * 2 + 1) % 4 : 0].lock(); }
+}
+type resource List implements Lockable<LockGuard<Counter>> {
+    DynamicArray<Locked<Counter>> list; isize i;
+    public ctor make() { this.list = DynamicArray.empty(); this.list.add(item: Locked.make(value: Counter.of(n: 7))); this.i = 0; }
+    public fn LockGuard<Counter> lock() { return this.list[this.i].lock(); }
+}
+type resource Reader implements LockableShared<SharedLockGuard<Counter>> {
+    ReadWriteLocked<Counter> inner;
+    public ctor make() { this.inner = ReadWriteLocked.make(value: Counter.of(n: 8)); }
+    public const fn SharedLockGuard<Counter> lockShared() { return this.inner.lockShared(); }
+}
+type resource Outer implements Lockable<LockGuard<Counter>> {
+    Field f;
+    public ctor make() { this.f = Field.make(n: 5); }
+    public fn LockGuard<Counter> lock() { return this.f.lock(); }
+}
+type resource Boxed implements Lockable<LockGuard<Counter>> {
+    Owned<Field> f;
+    public ctor make() { Owned<Field> o = new Field.make(n: 9); this.f = give o; }
+    public fn LockGuard<Counter> lock() { return this.f.lock(); }
+}
+type resource Held implements Lockable<LockGuard<Counter>> {
+    Shared<Field> f;
+    public ctor make() { Shared<Field> s = new Field.make(n: 9); this.f = give s; }
+    public fn LockGuard<Counter> lock() { return this.f.lock(); }
+}
+type resource Generic<T: Sendable> implements Lockable<LockGuard<T>> {
+    Locked<T> inner;
+    public ctor make(T v) { this.inner = Locked.make(value: give v); }
+    public fn LockGuard<T> lock() { return this.inner.lock(); }
+}
+type resource Counted implements Lockable<LockGuard<Counter>> {
+    Locked<Counter> inner; int32 calls;
+    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 3)); this.calls = 0; }
+    public unsafe fn LockGuard<Counter> lock() { this.calls = this.calls + 1; return this.inner.lock(); }
+    public fn int32 count() { return this.calls; }
+}
+fn uint8 main() {
+    Field a = Field.make(n: 5); Shards b = Shards.make(); List c = List.make(); Reader d = Reader.make();
+    Outer e = Outer.make(); Generic<int32> g = Generic.make(v: 4); Counted u = Counted.make();
+    Boxed o = Boxed.make(); Held s = Held.make();
+    int32 r = 0;
+    borrow a.lock().value() as x, b.lock().value() as y, c.lock().value() as z { r = x.n + y.n + z.n; }   // 18
+    borrow d.lockShared().value() as w { r = r + w.n; }                                                   // 26
+    borrow e.lock().value() as v, g.lock().value() as h { r = r + v.n + h; }                               // 35
+    borrow u.lock().value() as k, a.lock().value() as m { r = r + k.n - m.n + 5; }                         // 38
+    borrow u.lock().value() as k { r = r + k.n - 1; }                                                      // 40
+    borrow o.lock().value() as p, s.lock().value() as q { r = r + p.n - q.n; }                             // 40
+    return cast<uint8>(r + u.count());                                                                     // 42
+}

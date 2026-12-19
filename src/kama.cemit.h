@@ -3964,6 +3964,9 @@ private:
     bool isAtomicClass(const std::string& cls) const;         // an `Atomic<T>` instance (std::concurrent, M6)
     bool isSyncHandle(const std::string& cls) const;          // a `Locked<T>`, its kin, or a `Waker`: its methods synchronize
     bool isLockGuard(const std::string& cls) const;           // a `LockGuard<T>` or `SharedLockGuard<T>`: a window holding a lock
+    // KR-572: a method outside `unsafe` code that returns a lock guard only forwards one; called as it is emitted.
+    void checkLockMint(BlockNode* body, const std::string& cName, int line);
+    std::set<std::string> _lockMintsChecked;   // by C name, once: a checked twin is the same body
     // The fields a backend actually sees, in WIRE order — ascending `serId`, `@skip` dropped, and
     // `@deprecated` dropped too when writing (it is read when present, never written).
     //

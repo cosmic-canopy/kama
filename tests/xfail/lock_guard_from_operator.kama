@@ -1,0 +1,11 @@
+// An operator is never a mint, so it returns no view that closes its window (KR-124). Through 0.9.1216 operators were
+// not held to the rule: `(~w).value().n` took the lock outside any `borrow`, nothing dropped the guard, and the lock
+// stayed taken, so a worker that needed it hung and a later `borrow` on this thread trapped.
+import { std::concurrent::Locked, std::concurrent::LockGuard };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Wrap {
+    Locked<Counter> inner;
+    public ctor make() { this.inner = Locked.make(value: Counter.of(n: 42)); }
+    public LockGuard<Counter> operator~() { return this.inner.lock(); }
+}
+fn uint8 main() { Wrap w = Wrap.make(); int32 x = (~w).value().n; return cast<uint8>(x); }
