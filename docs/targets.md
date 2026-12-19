@@ -1389,6 +1389,11 @@ run on node 24, so kama links a threaded build with the warning off.
 - `"MAXIMUM_MEMORY": "4GB"` raises the maximum to wasm32's limit, for a larger JS: past 2 GiB, JS must read a pointer
   unsigned.
 - `"ALLOW_MEMORY_GROWTH": false` gives back a fixed memory. Past it, an allocation answers as above.
+- A build whose `ENVIRONMENT` names `worklet` keeps emscripten's fixed memory, unless its manifest sets
+  `"ALLOW_MEMORY_GROWTH": true`. An `ENVIRONMENT` with no page, worker or node tells emcc that every browser is new
+  enough for `WebAssembly.Memory.toResizableBuffer`, so a growing build requires it. Chrome before 144, Firefox before
+  145, Safari before 26.2 and node 24 lack it, and the build fails to start there. Growth in a worklet is KR-575's
+  to measure.
 
 ### `kama run` in a browser
 

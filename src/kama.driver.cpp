@@ -20575,7 +20575,17 @@ static int kamaMain(int argc, char** argv)
             // ("Cannot enlarge memory arrays … (OOM)", up to 0.9.1219), up to emscripten's 2 GiB maximum. Measured on
             // emcc 7.0.4: 354 bytes of JS and no time single-threaded; threaded, 521 bytes and about 6% where JS reads the
             // heap. Go's linker, wasm-ld and Godot's web export grow as well. `"ALLOW_MEMORY_GROWTH": false` opts out.
-            setScalar("ALLOW_MEMORY_GROWTH", "1");
+            // Not a build that may run in an AudioWorklet, whose growth KR-554's ruling left to its own row (KR-575):
+            // emcc reads an `ENVIRONMENT` with no page, worker or node as every browser new enough for `toResizableBuffer`,
+            // and then requires it (`GROWABLE_ARRAYBUFFERS=2`), which Chrome before 144, Firefox before 145, Safari
+            // before 26.2 and node 24 do not have. Its manifest may still say `"ALLOW_MEMORY_GROWTH": true`.
+            {
+                std::string env;
+                bool set = false;
+                for (const auto& e : g_emSettings) if (e.key == "ENVIRONMENT") { env = emValueText(e.value); set = true; }
+                if (ldflagSetting(g_target.ldflags, "ENVIRONMENT", env)) set = true;
+                if (workletReach(set, env) == WorkletReach::Never) setScalar("ALLOW_MEMORY_GROWTH", "1");
+            }
             // A wasm build holding C++ LINKS with `emcc`, never `em++` (the same invocation compiles
             // kama's C, and emcc applies one `-x` to every input) — and `emcc` then links the C-only
             // runtime libraries, so a C++ object's `std::string`, `__cxa_throw` and typeinfo are

@@ -8299,6 +8299,29 @@ design pass settles the surface (a property a program declares, a build report, 
 build; how a contract slot and a `fnptr` cross it), and this bound is the first property built on it. After step 4 because
 the bound counts each pool job, whose entry points the held `Job<R>` and `stack:` define.
 
+<a id="s5-worklet-heap"></a>
+
+### A worklet build's memory does not grow (KR-575)
+
+**Found 2026-12-19**, when CI #634's wasm leg ran `0.9.1220`, which turned growth on for every wasm build. That leg's
+`check-web-worklet.sh` failed on its worklet-only build: `rejected: wasmMemory.toResizableBuffer is not a function`.
+The guard runs that build under node 24, which stands in for the worklet.
+
+- **Why only there.** emcc (7.0.4, tools/link.py) sets every browser's minimum version to `UNSUPPORTED` (0x7FFFFFFF)
+  when `ENVIRONMENT` names no page, worker or webview, and node's minimum too when it names no node. Its feature check
+  then finds every browser new enough for growable buffers (Chrome 144, Firefox 145, Safari 26.2, node 26), and turns
+  on `GROWABLE_ARRAYBUFFERS=2`, which calls `toResizableBuffer` with no fallback. A browser older than those minimums
+  could not start the build either. A build whose environment also names a page or node keeps emcc's default minimums,
+  and with them its fallback.
+- **What `0.9.1222` does.** The ruling on growth (`0.9.1220`) left a worklet's to a row of its own, so kama's default skips
+  any build whose `ENVIRONMENT` names `worklet`. Such a build keeps the fixed memory it had before `0.9.1220`, unless
+  its manifest sets `"ALLOW_MEMORY_GROWTH": true`.
+
+**Next:** measure growth in a real AudioWorklet, in a browser. A worklet shares the page's memory through `WASM_WORKERS`,
+so growth costs what it costs a threaded build, on the audio thread. Then choose how a growing worklet build avoids
+requiring the newest browsers. The candidates are `GROWABLE_ARRAYBUFFERS=1`, which detects the call at run time, and
+browser minimums stated for the worklet.
+
 <a id="s6"></a>
 
 ## 6. Concurrency — what is left above the primitives
