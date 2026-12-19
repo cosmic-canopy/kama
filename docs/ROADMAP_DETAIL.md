@@ -1831,7 +1831,8 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      follows the store that makes it so (`onpanic_fiber_drop_wait_heads`, forms 18 and 19: a written constructor and a
      derived one). And a `return` inside a base install's argument, or a field's default, was accepted: a `return this`
      there read a `this` not yet built and crashed, and the rest were C that did not compile. Both are refused now
-     (`xfail/base_install_return`, `xfail/field_default_return`). Three older defects it found are KR-566 to KR-568.
+     (`xfail/base_install_return`, `xfail/field_default_return`). Three older defects it found are KR-566, KR-568 and
+     one fixed in `0.9.1226`: a `const ref` argument built in place (a variant, an array literal) was never dropped.
      The corpus built with every frame checked found one more: a head check wrapped around `while (true)`'s condition, or
      a `for`'s absent one, hid the constant from C, which then refused a function only that loop's `return`s leave. Such
      a condition keeps no check, as it calls nothing, and a `for`'s header check opens its body (heads forms 20, 21).
@@ -3825,27 +3826,6 @@ Decide: build both (a generic derived type instantiates its base per instance), 
 part now; building is the GOALS question of whether one inheritance level over generics earns its cost.
 
 **Size:** S to refuse; M? to build, unprobed past the measurement.
-
-<a id="s2-constref-composite-temps"></a>
-
-### A `const ref` argument built as a variant or an array literal is never dropped (KR-567)
-
-Found 2026-12-16 by the seventh adversarial review of KR-502's F5. Measured on `0.9.1158` and `0.9.1197`:
-
-```kama
-type resource Holder { DynamicArray<int32> xs; … ~Holder() { drops = drops + 1; } }
-fn int32 a(const ref Optional<Holder> o) { return 1; }
-fn int32 e(const ref InlineArray<Holder>#(2) xs) { return 1; }
-int32 x = a(o: Optional::Some(value: Holder.make(v: 1)));          // drops=0, want 1
-int32 y = e(xs: [Holder.make(v: 1), Holder.make(v: 2)]);           // drops=0, want 2
-```
-
-A `Result`, a user enum's case, and an `Optional<string>` built the same way leak the same way: a `const ref`
-parameter given a composite built in place gets its address, and nothing drops it at the statement's end, where a
-plain temporary (`b(h: Holder.make(v: 1))`) is dropped. The same holds in a constructor's statement and a base
-install's argument. Every program leaks; a recovery leaks the same.
-
-**Size:** S?: the composite temporary takes the hoisted path a plain one does; one fixture per shape.
 
 <a id="s2-fallible-base-install"></a>
 

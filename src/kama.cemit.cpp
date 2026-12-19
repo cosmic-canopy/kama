@@ -35094,16 +35094,30 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 val = emitExpression(argExpr);
                 _matchTargetCType = pmt; _variantTargetType = pvt;
                 valHoisted = true;   // union/match compound literal — keep its existing addressable form
-                // …but a ternary of them is an rvalue, so a borrow holds it in a temporary, dropped at scope end
-                // like any `kama_refarg` (KR-157). A non-const `ref` is refused below as for any temporary.
-                if (p.byRef && dynamic_cast<TernaryExpressionNode*>(argExpr.get())) {
+                // Every shape here is built for this call, so a borrow of it is a borrow of a temporary (KR-567): a
+                // non-const `ref` is refused below, and one that owns something is held where the statement's end
+                // drops it, as a plain temporary is. Through 0.9.1225 only a ternary of them was (KR-157):
+                // `a(o: Optional::Some(value: Holder.make(v: 1)))` and `e(xs: [Holder.make(v: 1), …])` dropped no
+                // `Holder`, nor did a `Result`, an enum case or a value `match`, and `w(o: Optional::Some(value: 1))`
+                // at a `ref` parameter lost its write. A value `match` is already its own hoisted temporary, which
+                // is recorded rather than copied; a compound literal of plain data keeps its addressable form.
+                if (p.byRef) {
                     argIsTemp = true;
-                    if (_hoistOK) {
+                    const bool owns = _classes.count(p.className) && _classes[p.className].destructible;
+                    const bool ternary = dynamic_cast<TernaryExpressionNode*>(argExpr.get()) != nullptr;
+                    const bool match = dynamic_cast<MatchNode*>(argExpr.get()) != nullptr;   // !_hoistOK: emitMatch refused it
+                    if (owns && !_hoistOK) {
+                        if (!match)
+                            unsupported(("`" + p.name + "` borrows a temporary that owns something, and nothing here can "
+                                         "drop it — bind it to a local first, then pass that").c_str(), srcLine);
+                    } else if (owns && match)
+                        recordDestructibleLocal(val, p.className);
+                    else if (owns || (ternary && _hoistOK)) {
                         std::string t = "kama_refarg" + std::to_string(_tempCounter++);
                         _hoisted.push_back(p.className + " " + t + " = " + val + ";");
-                        if (_classes.count(p.className) && _classes[p.className].destructible) recordDestructibleLocal(t, p.className);
+                        if (owns) recordDestructibleLocal(t, p.className);
                         val = t;
-                    } else rvalueBorrowCType = p.className;
+                    } else if (ternary) rvalueBorrowCType = p.className;
                 }
             } else {
                 // FAIL CLOSED: an argument that does NOT get a destination threaded must not inherit the
@@ -35142,7 +35156,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // The diagnostic names BOTH repairs, because which is right is not the caller's to guess: the
         // callee either genuinely writes (bind a local) or never did and said `ref` out of habit (say
         // `const ref`). The stdlib was the second case in 94 places.
-        if (argIsTemp && p.byRef && !p.isConst)
+        //
+        // Not when the argument was already refused, as the ownership rule above is not: a `match` of views that
+        // copies an arm is refused for the copy, and passing it to a `ref` is the same mistake, not a second.
+        if (argIsTemp && p.byRef && !p.isConst && _diagAttempts == argSaid)
             unsupported(("`" + p.name + "` is a non-const `" + std::string(p.isOut ? "out" : "ref")
                          + "` parameter, so it cannot take a literal or a temporary — the callee writes "
                            "into storage that dies at the end of this statement. Bind it to a local first "

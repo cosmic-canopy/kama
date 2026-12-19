@@ -1,0 +1,91 @@
+// A composite built in place for a `const ref` parameter is a temporary, dropped at the statement's end as a plain one
+// is: a variant (`Optional`, `Result`, an enum's case), an array literal, a value `match` and a ternary of them. Through
+// 0.9.1225 only the ternary was, so every other shape leaked what it held, in a plain statement, a constructor's
+// statement, a base install's argument and a loop condition alike, and under a recovered panic too.
+import { std::collections::DynamicArray };
+static int32 made = 0;
+static int32 drops = 0;
+type resource Holder {
+    DynamicArray<int32> xs;
+    public ctor make(int32 v) { this.xs = DynamicArray.empty(); this.xs.add(item: v); made = made + 1; }
+    ~Holder() { drops = drops + 1; }
+}
+type enum Bad implements Error { Gone; public const fn string message() { return "gone"; } }
+type enum Shape { Box(Holder h), Empty }
+type enum Side { Left, Right }
+
+fn int32 a(const ref Optional<Holder> o) { return 1; }
+fn int32 r(const ref Result<Holder, Bad> o) { return 1; }
+fn int32 s(const ref Shape o) { return 1; }
+fn int32 os(const ref Optional<string> o) { return match (o) { case Some(value: v): cast<int32>(v.length()); case None: 0; }; }
+fn int32 e(const ref InlineArray<Holder>#(2) xs) { return 1; }
+
+// Each step's count is made*10 + dropped, read right after the statement that built it.
+fn int32 step() { int32 c = made * 10 + drops; made = 0; drops = 0; return c; }
+
+type virtual(maxDepth: 1) resource Base {
+    int32 v;
+    public ctor held(const ref Optional<Holder> o) { this.v = 1; }
+    public ctor heldArr(const ref InlineArray<Holder>#(2) xs) { this.v = 2; }
+    protected virtual fn int32 k() { return this.v; }
+}
+type final resource Derived extends Base {
+    public ctor opt() { this.base = Base.held(o: Optional::Some(value: Holder.make(v: 1))); }
+    public ctor arr() { this.base = Base.heldArr(xs: [Holder.make(v: 1), Holder.make(v: 2)]); }
+}
+type resource Built {
+    int32 n;
+    public ctor make() {
+        this.n = a(o: Optional::Some(value: Holder.make(v: 1)));
+        this.n = this.n + e(xs: [Holder.make(v: 1), Holder.make(v: 2)]);
+    }
+}
+
+// Under a recovered panic: the callee faults while the composite is in flight, and the recovery drops it.
+type resource Token {
+    UnsafePtr<int32> n;                 // n[0] made, n[1] dropped
+    public unsafe ctor make(UnsafePtr<int32> n) { this.n = n; n[0] = n[0] + 1; }
+    unsafe ~Token() { this.n[1] = this.n[1] + 1; }
+}
+fn int32 faults(const ref Optional<Token> o, int32 d) { return 10 / d; }
+@onPanic(recover: 0)
+unsafe fn int32 region(UnsafePtr<int32> n, int32 d) { return faults(o: Optional::Some(value: Token.make(n: n)), d: d); }
+unsafe fn int32 recovered() {
+    InlineArray<int32>#(2) n = [0; 2];
+    if (region(n: addr(of: n[0]), d: 1) != 10) { return 1; }
+    if (region(n: addr(of: n[0]), d: 0) != 0) { return 2; }
+    return n[0] * 10 + n[1];
+}
+
+fn uint8 main() {
+    int32 k = 0;
+    k = a(o: Optional::Some(value: Holder.make(v: 1)));
+    if (step() != 11) { return 1; }
+    k = r(o: Result::Ok(value: Holder.make(v: 1)));
+    if (step() != 11) { return 2; }
+    k = s(o: Shape::Box(h: Holder.make(v: 1)));
+    if (step() != 11) { return 3; }
+    k = e(xs: [Holder.make(v: 1), Holder.make(v: 2)]);
+    if (step() != 22) { return 4; }
+    Side side = Side::Left;
+    k = a(o: match (side) { case Left: Optional::Some(value: Holder.make(v: 1)); case Right: Optional::None; });
+    if (step() != 11) { return 5; }
+    bool yes = k > 0;
+    k = a(o: yes ? Optional::Some(value: Holder.make(v: 1)) : Optional::None);
+    if (step() != 11) { return 6; }
+    bool no = k < 0;
+    if (no && a(o: Optional::Some(value: Holder.make(v: 1))) == 1) { return 7; }   // the right side never ran
+    if (step() != 0) { return 8; }
+    if (os(o: Optional::Some(value: "ab" + "c")) != 3) { return 9; }
+    { Built b = Built.make(); }
+    if (step() != 33) { return 10; }
+    { Derived d = Derived.opt(); }
+    if (step() != 11) { return 11; }
+    { Derived d = Derived.arr(); }
+    if (step() != 22) { return 12; }
+    int32 n = 0;
+    while (a(o: Optional::Some(value: Holder.make(v: n))) == 1 && n < 3) { n = n + 1; }
+    if (step() != 44) { return 13; }
+    if (recovered() != 22) { return 14; }   // two built, two dropped: one by the statement, one by the recovery
+    return 42;
+}

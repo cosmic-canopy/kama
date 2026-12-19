@@ -1752,6 +1752,7 @@ ref_arg_receiver_element	ref_arg_receiver_element.kama:13:28
 ref_arg_rvalue_mut	ref_arg_rvalue_mut.kama:10:23 ref_arg_rvalue_mut.kama:8:28 ref_arg_rvalue_mut.kama:8:34 ref_arg_rvalue_mut.kama:8:50
 ref_arg_same_element	ref_arg_same_element.kama:6:4
 ref_arg_unlabeled	ref_arg_unlabeled.kama:7:16
+ref_composite_temporary	ref_composite_temporary.kama:7:4 ref_composite_temporary.kama:8:4
 ref_contract_element_advice	ref_contract_element_advice.kama:11:4
 ref_field	ref_field.kama:4:14
 ref_handle	ref_handle.kama:5:14

@@ -1,0 +1,10 @@
+// A composite built in place is a temporary too: a variant, an array literal and a value `match`, where the ternary of
+// them already was. A non-const `ref` writing one loses the write. Through 0.9.1225 only the ternary was refused, and
+// each of the first two calls below was accepted and its write thrown away.
+fn void w(ref Optional<int32> o) { o = Optional::None; }
+fn void wa(ref InlineArray<int32>#(2) xs) { xs[0] = 9; }
+fn uint8 main() {
+    w(o: Optional::Some(value: 1));
+    wa(xs: [1, 2]);
+    return 0;
+}
