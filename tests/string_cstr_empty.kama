@@ -1,0 +1,29 @@
+// A string the program computed empty hands C a pointer to a NUL, as a literal `""` does, never a null pointer.
+// `cstr()` returned the string's buffer, which an empty substring, copy or argument does not have, so through
+// `0.9.1224` C got a null `const char*`: `Root.stat` of such a path segfaulted on macOS (the root's walk reads the
+// path itself) and was `EFAULT` on Linux, where a literal `""` answers "not found". Returns 42.
+import { std::fs::Root, std::fs::Metadata, std::fs::stat, std::io::IoError };
+
+unsafe fn bool isNull(const ref string s) { return s.cstr() == null; }
+
+fn string said(Result<Metadata, IoError> r) {
+    return match (r) { case Ok(value: m): "there"; case Err(error: e): e.message(); };
+}
+
+fn uint8 main() {
+    string abc = "abc";
+    string sub = abc.substring(start: 1, end: 1);
+    string copied = copy sub;
+    if (isNull(s: "")) { return 1; }
+    if (isNull(s: sub)) { return 2; }
+    if (isNull(s: copied)) { return 3; }
+    // C reads both as the empty name, so both answer what the literal answers.
+    string literal = said(r: stat(path: ""));
+    if (said(r: stat(path: sub)) != literal) { return 4; }
+    Result<Root, IoError> opened = Root.open(path: ".");
+    Root root = match (give opened) { case Ok(value: x): give x; case Err(error: e): { return 5; } };
+    string rootLiteral = said(r: root.stat(path: ""));
+    if (said(r: root.stat(path: sub)) != rootLiteral) { return 6; }
+    if (said(r: root.stat(path: copied)) != rootLiteral) { return 7; }
+    return 42;
+}

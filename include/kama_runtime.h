@@ -1729,8 +1729,9 @@ static inline void kama_string__kama_dtor(kama_string* self) {
 // Both readers take a CONST string, as every other collection's `__length`/`__get` already does: a `foreach` over
 // a read-only place hands them a `kama_string const*`, which is what a `const ref string` result lowers to.
 static inline ptrdiff_t kama_string__length(const kama_string* self) { return (ptrdiff_t)self->kama_len; }
-// FFI: the underlying NUL-terminated bytes, for passing to a C `const char*`.
-static inline const char* kama_string__cstr(kama_string* self) { return self->kama_data; }
+// FFI: the underlying NUL-terminated bytes, for passing to a C `const char*`. Never NULL: a string computed empty (a
+// substring, a copy, an argument) holds no buffer, and C reads a `const char*` as a string, so it gets a static "".
+static inline const char* kama_string__cstr(kama_string* self) { return self->kama_data ? self->kama_data : ""; }
 static inline bool kama_string__equals(kama_string* self, kama_string other) {
     return self->kama_len == other.kama_len &&
            (self->kama_len == 0 || kama_cmp(self->kama_data, other.kama_data, self->kama_len) == 0);

@@ -322,7 +322,10 @@ static std::vector<std::string> listDir(const std::string& dir)
 std::string dirName(const std::string& path)
 {
     size_t slash = path.find_last_of("/\\");
-    return (slash == std::string::npos) ? std::string(".") : path.substr(0, slash);
+    if (slash == std::string::npos) return ".";
+    // A root keeps its separator: `/t` is in `/` and `C:\t` in `C:\` (`C:` alone is the drive's current directory).
+    if (slash == 0 || (slash == 2 && path[1] == ':')) return path.substr(0, slash + 1);
+    return path.substr(0, slash);
 }
 
 std::string baseName(const std::string& path)

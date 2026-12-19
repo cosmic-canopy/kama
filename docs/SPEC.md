@@ -5533,9 +5533,10 @@ element's `equals` for anything else — never a `memcmp`, which would compare p
 An element with no equality is refused, naming it, and an `InlineArray` has no other operator. <!-- xfail: inline_array_eq, inline_array_order -->
 `FixedArray` has `equals` too, as `DynamicArray` always had.
 
-**Every contiguous container hands out the same two bridges, `InlineArray` included.** `dataPtr()` <!-- test: inline_array_view, const_dataptr -->
+**Every contiguous container hands out the same two bridges, `InlineArray` included.** `dataPtr()` <!-- test: inline_array_view, const_dataptr, string_cstr_empty -->
 (a `const fn`) returns an `UnsafeConstPtr<T>` for C and `dataPtrMut()` the writable `UnsafePtr<T>` —
-both safe to obtain, `unsafe` to dereference; `string.cstr()` is the same read-only bridge — and `view()` returns
+both safe to obtain, `unsafe` to dereference; `string.cstr()` is the same read-only bridge, and never null (an empty
+string's is a NUL, whether written `""` or computed) — and `view()` returns
 the read-only `ConstView<T>` and `viewMut()` the writable `View<T>` for kama — which is what reaches `borrow`,
 `parallel_for` (`viewMut()`) and every view-taking algorithm in the stdlib (`sort`, `sortWith`,
 `binarySearch`). This matters most for `InlineArray<T>#(N)`, the one
