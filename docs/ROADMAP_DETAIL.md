@@ -3477,7 +3477,9 @@ from which side of the call a type is on.
     registered, because its read-only form is registered inside it (2). **For the build:** the read-only form should
     not be a second record. It should be the plain record under a name that says which arguments are `const`, with
     the two things that differ computed from the name: which members exist (`when [T: nonconst]`), and what a
-    member's types are. That removes this whole class, and it is the larger part of step 1's size.
+    member's types are. That removes this whole class, and it is the larger part of step 1's size. *Reversed
+    2026-12-18, once both were built: the two failures were order, not forwarding, and the plain record under a name
+    fails open ([the representation](#s2-const-representation)).*
 11. **Each sink is said once more.** `foreach (const ref Shared<Leaf> k in this.kids)` in a `const fn`, the form SPEC
     recommends, was refused once the list read as its all-`const` form, until the loop's binding learned what an
     argument, an initializer and a `const ref` borrow had: a `const` sink takes either form. It is finding 8 again,
@@ -3908,6 +3910,99 @@ above). Each is left below as it was first put.
    (`UnsafePtr<const Shared<Pane>>` is one type with `UnsafePtr<const Shared<const Pane>>`), the third in step 2, the
    second in step 3.
 
+<a id="s2-const-representation"></a>
+
+#### The representation, probed both ways (2026-12-18)
+
+**The question.** Inside the compiler, every type has a record (`ClassInfo`) saying which members it has and what each
+takes and returns. A read-only handle, `Shared<const Leaf>`, needs one too. The spike gives it a record of its own, a
+second one beside `Shared<Leaf>`'s. Finding 10 blamed that second record for five failing fixtures and recommended the
+other way: one record, the plain one, looked up under a name that says which arguments are `const`, with which members
+exist and what their types are worked out from the name. Both were built on 2026-12-18 and measured against the spike
+with the arc's instruments.
+
+**What was built,** each a local throwaway branch beside the spike, never pushed:
+- **One record** (`spike/kr532-fold`, `b2d391e4`): the class table folds a read-only name to its plain record. Members
+  are looked up by name (a `when [T: nonconst]` member is absent for a read-only name), their types are read under the
+  name, and a read-only name writes no record.
+- **Two records, the second made after the first** (`spike/kr532-record-after`, `357409af`, 27 lines added and 3
+  removed): the spike, with a read-only form registered only once its plain record is stored and its own read-only
+  arguments registered before it, and no `derefMut` on a read-only handle over a contract.
+
+**What each gave,** against the spike (`95d4ffef`, on `0.9.1176`), each instrument run once:
+
+| | the spike | one record | two records, the second after |
+|---|---|---|---|
+| finding 10's five fixtures | 0 pass | 4 (the fifth fails on point h's rule alone) | 5 |
+| native fixtures | 3,801 pass, 24 fail | 3,799 pass, 26 fail (6 new) | 3,806 pass, 19 fail: the spike's 24 less the five, nothing new |
+| the spike's probes that must be refused, built and writing | none | 13 | none; every verdict is the spike's |
+| matrix writes the spike refuses, accepted | | 79 | none |
+| generator chains, refused before and a hole now | | 352 | 14, point h's (below) |
+| C of the 1,425 fixtures both build | | not compared | 1,194 identical; 230 the same lines in another order; 1 with temporaries renumbered |
+
+**Why one record fails, and fails open.** The compiler works out many facts about an instance once, when it registers
+it, under that instance's arguments, and stores them on the record: whether a method hands back a writable place
+(`ref T` with `T = const Leaf` is read-only), each parameter's type, which gated members and conformances exist, each
+field's type. With one record those facts are the plain form's, and a read-only name inherits them wherever a site reads
+the record instead of working the answer out from the name. Three kinds of site, each spread over the emitter:
+1. **Facts stored at registration.** `const Ref<Leaf> c; c.get().grow();` wrote, since the plain record's `get()` hands
+   back a writable place; `Shared<const Leaf>` met a `DerefMut<Leaf>` bound, since the plain record lists `DerefMut`.
+2. **Identity read off a record.** `isBaseOf(Shared<Pane>, Shared<const Pane>)` found the plain record by the second
+   name and took widening a read-only handle back to a writable one for an upcast.
+3. **Other tables keyed by a class name.** The graph serializer's edge table missed a read-only name and wrote a
+   `SortedMap`'s shared values inline: a wrong answer, and no error. About 68 of the emitter's 236 string-keyed tables
+   are keyed by a class or type name.
+
+A missed site gives the plain, writable answer, with no error, and nothing points to the next one. Making it hold means
+every read going through the name: the 809 lines that read the class table and the 404 that read a record's own name,
+a refactor whose every miss is a hole.
+
+**Why the spike's two failures were not about forwarding.** Finding 10 read them as questions not yet sent on from the
+second record to the plain one. Each was a matter of order:
+- **The B-tree node's `Sendable` (2 fixtures)** was asked while its read-only form was being registered from inside the
+  plain one's registration, before the plain record was stored. Registered after it, both pass.
+- **The three inference fixtures** named a read-only handle over a contract (`Shared<const Shape>`) that nothing had
+  registered: a read-only list's arguments are made by the compiler, and the path for a handle over a contract makes no
+  read-only form of its own. Registering a form's arguments before the form fixes it.
+
+Neither needed a forward. Both are fixed by construction, in registration.
+
+**What the right order shows that the wrong one hid.** The same misordering refused programs by accident. Built, 14
+generator chains run and write (`sh.opt.list.*.bag.some.*` and `sh.opt.list.view.veach.some.*`): a generic `const fn`
+that copies a `T` out of a `const ref` parameter. That is point h's rule letting a `T` out, the family the generator
+already reports on the spike (`sh.list.*.bag.*`), and dev refuses each in the generic's body. Four matrix cells whose
+controls the spike could not build (`view.opt.srcaddall`, `view.opt.srcforeach` and their narrowed twins) answer as
+dev's matrix lists them, under KR-545.
+
+**Open on both, and not the representation's:** a read-only handle over a contract still reaches its object's
+non-`const` methods. `fn int32 f(Shared<const Shape> ro) { return ro.area(); }` and `ro.deref().area()` build and
+write on the spike and on both probes. That handle is written in the emitter, and its dispatch never asks whether the
+handle is read-only. It is step 1's. Dev cannot spell the type, so nothing is filed against dev.
+
+**Not reproduced:** once, run beside the fixture suite, 38 generator chains (`ptr.constlocal.*`) answered `crashed` on
+the two-record compiler. Rerun alone and beside the matrix they did not, and each checks clean in a program of its own.
+
+**Prior art.** C++ has this exact case. `std::shared_ptr<const T>` is its own instantiation, typed from its own
+argument (`operator*` yields `const T&`); it narrows from `shared_ptr<T>` implicitly and never back, and a write through
+it is refused (compiled here with g++ 13.3 and clang 18.1, `-std=c++20`, each claim a `static_assert`). That is the
+two-record model. The one-record model is clang's `QualType`, a record plus qualifier bits, which works because the
+qualifier travels with every type value the compiler passes around. kama's emitter passes type names and reads records
+by name, which is where the qualifier was lost.
+
+**Cost of the two-record model.** `kama check --each` over the 1,432 accepted fixtures, back to back on a quiet box:
+294.2 s and 525 MB at the peak on the spike, 290.9 s and 535 MB with the second record made after. Size: 27 lines
+added and 3 removed, on top of the spike's 482 for read-only forms.
+
+**Recommended, for the maintainer to rule:**
+1. **Keep the second record** (finding 10's recommendation reversed). A read-only form is its own instance, as C++'s
+   is, registered from the template under its own arguments, so every fact about it is its own, and a missing one is a
+   refusal, not a write.
+2. **Made after its plain one, its arguments first.** A read-only form is registered only once its plain record is
+   stored, and its read-only arguments before it. Both live in registration, so neither failure needs a forward to stay
+   closed.
+3. **The spike's forwards are not decided here.** `Sendable` and `Immutable` sent on to the plain form say what a
+   read-only form's answer *is*, which is KR-544's decision 3, decided with step 2.
+
 <a id="s2-const-where-it-stands"></a>
 
 #### Where it stands (2026-12-16), and what the next session does first
@@ -3922,7 +4017,7 @@ audit's 2 and 3.
 | open | holds up | state |
 |---|---|---|
 | point h (finding 12) | step 2, where the copy rule leaves generic bodies (its decision 4 shipped in `0.9.1421`) | spiked and [briefed](#s2-const-point-h) 2026-12-16. Its decisions 3, 4 and 6 are ruled. **Its rule is not:** as built it lets a `const fn` hand back writable what it was lent `const` (run), so decisions 1, 2, 5 and 7 go back to the spike, on the representation |
-| the representation (finding 10): the read-only form as the plain record under a name | step 1 | recommended and **never built**: the spike built the other one, a second record, and paid for it in five fixtures |
+| the representation (finding 10) | step 1 | [probed both ways](#s2-const-representation) 2026-12-18. The plain record under a name fails open (79 matrix writes accepted); the spike's second record, made after its plain one, passes all five and adds no hole. **Recommended: keep the second record**, for the maintainer to rule |
 | finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
 | decisions 4, 6 and 8 | step 2 | recommended; put when step 2 is next (decision 11 ruled 2026-12-18) |
@@ -4051,6 +4146,10 @@ below):
   fix is `0.9.1421`. The matrix answers as before (1,179 cells). Origin fixed the double free the generator found three
   moves deep, so its lines left `holes.txt`: at 3 moves the generator builds 155,421 chains, 0 crash, and 846 minimal
   findings are each explained (918 before the fix); at its default bound, 463 as before.
+- **The representation, probed both ways** (that evening): the plain record under a name fails open, and the spike's
+  second record, made after its plain one, passes all five of finding 10's fixtures with no hole of its own. Put to the
+  maintainer with three decisions ([the probes](#s2-const-representation)). The branches are local to this box, in
+  worktrees `../kama-fold` and `../kama-rec`.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over `0.9.1421` (2026-12-18, from VS Code's terminal) is the state to
@@ -4064,24 +4163,21 @@ Windows were not run.
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
 
-**Nothing in the order waits on the maintainer.** What is still open is put to them when the step it holds up is
+**Waiting on the maintainer: the representation** (item 1 below, [its three decisions](#s2-const-representation)),
+probed both ways and put 2026-12-18. The rest is put to them when the step it holds up is
 next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), decision 9 (step 5,
 after a count in std), and point h's 1, 2, 5 and 7 (item 2 below). Ruled 2026-12-18: the
 [audit's](#s2-const-audit) 2 and 3 (KR-542 closes with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
-1. **Choose the representation** and prove it on `Shared<const T>` (decision 6, ruled) before step 1's rename lands.
-   Point h's spike met its cost twice, and the check of decision 5 a third time (`q01`). The generator's KR-557 lines
-   close with it (step 1 decides the C of a read-only form). *Mapped 2026-12-18, not built:* the emitter reads its
-   class records by name (`_classes`) on 809 lines of `kama.cemit.cpp`, with no accessor between, and the spike's
-   second record is registered before its plain one is stored, which is finding 10's B-tree failure. For the plain
-   record under a name to answer every by-name question, every such read has to go through one place. The candidate
-   to probe first is the map itself folding a read-only name to its plain record, which leaves the two things finding
-   10 computes from the name: which members exist and what their types are.
+1. **The maintainer's ruling on the representation** ([probed both ways](#s2-const-representation) 2026-12-18;
+   recommended: keep the spike's second record, made after its plain one, its arguments first). Then that change moves
+   onto the spike's branch (`spike/kr532-record-after` is the spike plus it), so item 2 runs on it. The generator's
+   KR-557 lines close with step 1, which decides the C of a read-only form.
 2. **Point h's rule again, on that representation,** mapped first against a system with a proof (ruled 2026-12-16): a
    `const fn`'s body checked for both kinds of caller, the `ref` refusal lifted, and no narrowing of a generic by
    value. Its test is the matrix and the generator against the spike's compiler (the generator at 3 moves, which
-   finds the list of lists above), with `probes/h/` and `probes/r5/`. Then a brief, and a ruling on decisions 1, 2,
+   finds the list of lists above, and the 14 chains the right order exposed), with `probes/h/` and `probes/r5/`. Then a brief, and a ruling on decisions 1, 2,
    5 and 7. It comes before step 1 because one of the ways out, a twin for every `const fn` that hands back a `T`,
    would change what is written.
 3. Step 1.
