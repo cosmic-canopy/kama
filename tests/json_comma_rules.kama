@@ -1,0 +1,46 @@
+// RFC 8259 §§4–5 put a `,` between each two members or elements and nowhere else. Through 0.9.1226 std's JSON reader
+// took a `,` where one stood and skipped it where one was missing, so `{"a": 1 "b": 2}`, `{,"a": 1}`, `[1 2]` and
+// `[,1]` were read as if JSON allowed them: by a typed read, lenient and strict alike, and as a `JsonValue`. Each is
+// refused now; a trailing `,` stays refused, and nested empty containers still read.
+import { std::collections::DynamicArray, std::serialization::text::json::deserializeJsonBuffer,
+         std::serialization::text::json::JsonValue };
+@generate(Deserializable)
+type value Pair { @field(default) public int64 a = 0; @field(default) public int64 b = 0; }
+@generate(Deserializable)
+type resource List {
+    @field(default) DynamicArray<int64> xs = DynamicArray.empty();
+    public const fn isize count() { return this.xs.length(); }
+}
+
+fn bool pairReads(string src, bool strict) {
+    return match (deserializeJsonBuffer::<Pair>(src: give src, strict: strict)) { case Ok(value: _): true; case Err(error: _): false; };
+}
+fn isize listReads(string src) {   // the element count, or -1 for a refusal
+    return match (deserializeJsonBuffer::<List>(src: give src, strict: true)) { case Ok(value: l): l.count(); case Err(error: _): -1; };
+}
+fn bool valueReads(string src) {
+    return match (deserializeJsonBuffer::<JsonValue>(src: give src, strict: true)) { case Ok(value: _): true; case Err(error: _): false; };
+}
+
+fn uint8 main() {
+    if (pairReads(src: "{\"a\": 1 \"b\": 2}", strict: false)) { return 1; }   // no `,` between two members
+    if (pairReads(src: "{\"a\": 1 \"b\": 2}", strict: true)) { return 2; }
+    if (pairReads(src: "{,\"a\": 1}", strict: false)) { return 3; }           // a `,` before the first
+    if (pairReads(src: "{,}", strict: false)) { return 4; }
+    if (pairReads(src: "{\"a\": 1,}", strict: true)) { return 5; }            // a trailing `,`
+    if (pairReads(src: "{\"a\": 1", strict: true)) { return 6; }              // the end of the input
+    if (!pairReads(src: "{\"a\": 1, \"b\": 2}", strict: true)) { return 7; }
+    if (!pairReads(src: "{ }", strict: true)) { return 8; }
+    if (listReads(src: "{\"xs\": [1 2]}") != -1) { return 9; }
+    if (listReads(src: "{\"xs\": [,1]}") != -1) { return 10; }
+    if (listReads(src: "{\"xs\": [1,]}") != -1) { return 11; }
+    if (listReads(src: "{\"xs\": [1, 2]}") != 2) { return 12; }
+    if (listReads(src: "{\"xs\": []}") != 0) { return 13; }
+    if (valueReads(src: "{\"a\": 1 \"b\": 2}")) { return 14; }
+    if (valueReads(src: "[1 2]")) { return 15; }
+    if (valueReads(src: "[,1]")) { return 16; }
+    if (valueReads(src: "[[] []]")) { return 17; }                              // two nested values, no `,`
+    if (!valueReads(src: "[{}, [], {\"k\": [1, {}]}]")) { return 18; }
+    if (!valueReads(src: "{\"a\": {}, \"b\": [], \"c\": [[], {}]}")) { return 19; }
+    return 42;
+}

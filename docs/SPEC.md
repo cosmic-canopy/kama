@@ -10231,7 +10231,8 @@ TooDeep, TooMany, UnknownCase, DuplicateKey}`, the kind a `DeError` carries besi
 `TooDeep`: untrusted input must not decide how deep a read recurses, through a typed schema that holds itself or
 the skip of an unknown field, and 128 fits the smallest stack kama runs on. A JSON number is read by RFC 8259's <!-- test: json_number_grammar -->
 grammar, and an integer field takes only an integer that fits it — `1.5`, `1e3` and a value past the range are
-`TypeMismatch`, never a truncation, a wrap or a trap.
+`TypeMismatch`, never a truncation, a wrap or a trap. Its commas are RFC 8259's too: one between each two members or <!-- test: json_comma_rules -->
+elements and nowhere else, so `{"a": 1 "b": 2}`, `[,1]` and `[1,]` are `Malformed`, strict or lenient.
 The write is two passes (discover every pointee, so the table's length is exact before the first entry — a
 positional array carries its length up front; then write), the read two passes with no rewind (allocate each
 shell and stash its edge ids; then wire). An entry's `type` is the node type's NAME on every back end, positional <!-- test: ser_graph_type_name -->

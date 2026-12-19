@@ -282,6 +282,7 @@ type resource JsonDeserializer implements Deserializer {
     DeErrorKind code;       // the specific error `failWith` recorded; `Malformed` by default
     bool refuseUnknown;     // a STRICT reader: a key no field claims fails `UnknownField` (KR-126)
     isize depth;            // objects and arrays open around the cursor
+    bool opened;            // the object or array just opened has read nothing yet: no `,` may come next
 
     // `strict: false` reads leniently: a key no field claims is skipped, so an older reader loads a newer writer's data.
     // `strict: true` is for a hand-written file: `T.deserialize(r:)` or `x.mergeFrom(r:)` through it fails on the first
@@ -295,6 +296,7 @@ type resource JsonDeserializer implements Deserializer {
         this.code = DeErrorKind::Malformed;
         this.refuseUnknown = strict;
         this.depth = 0;
+        this.opened = false;
     }
 
     // --- low-level cursor ---
@@ -353,8 +355,8 @@ type resource JsonDeserializer implements Deserializer {
     }
 
     // --- structural (Deserializer) ---
-    public fn void beginObject(usize count) { this.expectValue(b: 123ui8); this.enter(); }   // { — count unused
-    public fn void beginArray()  { this.expectValue(b: 91ui8); this.enter(); }    // [
+    public fn void beginObject(usize count) { this.expectValue(b: 123ui8); this.enter(); this.opened = true; }   // { — count unused
+    public fn void beginArray()  { this.expectValue(b: 91ui8); this.enter(); this.opened = true; }    // [
     // Untrusted input decides how deep a read recurses — a typed schema that holds itself, and the skip of an unknown
     // value — so a reader that follows it to any depth overflows the stack: `{"junk":` and a million `[` was a SIGSEGV.
     // 128 levels, serde_json's limit, fits the smallest stack kama runs on (a wasm isolate's 256 KiB).
@@ -363,21 +365,27 @@ type resource JsonDeserializer implements Deserializer {
         if (this.depth > 128) { this.failWith(kind: DeErrorKind::TooDeep); }
     }
     public fn void endObject() { }   // `moreFields` already consumed the `}` — self-describing, nothing to pop
-    public fn bool moreFields() {
+    public fn bool moreFields() { return this.more(close: 125ui8); }   // }
+    public fn bool moreElems()  { return this.more(close: 93ui8); }    // ]
+    // RFC 8259 §§4–5: a `,` stands between two members or elements and nowhere else. So the first may not follow one,
+    // and every later one must: through 0.9.1226 a `,` was taken where it stood and skipped where it was missing, and
+    // `{"a": 1 "b": 2}`, `{,"a": 1}`, `[1 2]` and `[,1]` were read as if JSON allowed them. A `,` with nothing after
+    // it is refused by the member's own read. Closing a nested value leaves `opened` clear, as its container has read
+    // the member that value belongs to.
+    fn bool more(uint8 close) {
         if (this.err) { return false; }   // sticky failure: stop iterating (else a malformed byte loops forever)
         this.skipWs();
         uint8 c = this.peek();
-        if (c == 125ui8) { this.pos = this.pos + 1; this.depth = this.depth - 1; return false; }   // }
-        if (c == 44ui8)  { this.pos = this.pos + 1; this.skipWs(); return true; } // ,
-        return true;
-    }
-    public fn bool moreElems() {
-        if (this.err) { return false; }   // sticky failure: stop iterating
-        this.skipWs();
-        uint8 c = this.peek();
-        if (c == 93ui8) { this.pos = this.pos + 1; this.depth = this.depth - 1; return false; }    // ]
-        if (c == 44ui8) { this.pos = this.pos + 1; this.skipWs(); return true; } // ,
-        return true;
+        bool first = this.opened;
+        this.opened = false;
+        if (c == close) { this.pos = this.pos + 1; this.depth = this.depth - 1; return false; }
+        if (first) {
+            if (c == 44ui8) { this.brokenAt(); return false; }   // a `,` before the first
+            return true;
+        }
+        if (c == 44ui8) { this.pos = this.pos + 1; this.skipWs(); return true; }
+        this.brokenAt();   // two members or elements with no `,` between them, or the end of the input
+        return false;
     }
     // JSON keys are strings, so a JSON reader can only ever report a NAME — never an id.
     public fn FieldKey field() {
