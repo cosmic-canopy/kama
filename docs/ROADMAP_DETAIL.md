@@ -534,6 +534,128 @@ random bytes find. **Design first.** The questions:
   LLVM have one, and Apple's clang does not;
 - how a corpus and crashes are kept in a project.
 
+### Reported by an HTTP package, 2026-12-19 (KR-592..593)
+
+Each was run on `0.9.1223` and `0.9.1224` on macOS, and where the OS matters in the Linux container; the comparisons were
+measured on the Mac the same day, except nginx's and Rust's Windows table, which were read in their source.
+
+<a id="s1-fifo-open"></a>
+
+#### An open of a named pipe waits for a writer, and on a fiber its whole isolate waits (KR-592)
+
+**The problem.** A file server over a directory holding a named pipe stops at the first request for it:
+
+```kama fragment
+Result<File, IoError> f = root.openFile(path: "pipe", mode: OpenMode::Read);   // never answers while nobody writes
+```
+
+POSIX makes a read-only open of a FIFO wait for a writer. On `0.9.1223` neither `root.openFile` nor `File.open` answers
+after 3 s (macOS; reported on Linux too). On a fiber no other fiber of the isolate runs meanwhile, so every connection
+of that core stops, and a stranger can do it by naming the file.
+
+**What others do** (measured on the Mac, 2026-12-19, except nginx, read):
+- C's `open(2)`, Rust 1.97.1's `File::open` and Python 3.9's `open()` all wait: each was still waiting when a 2 s alarm
+  ended it. The same `open` with `O_NONBLOCK` answered at once (descriptor 3).
+- Go 1.27.4's `http.FileServer` over a directory with a FIFO: the request for the FIFO had no answer at 3 s, and a
+  request for a regular file beside it answered 200 in 1.8 ms. Go's open blocks one thread and its goroutine, forever,
+  not the server (`os/file_unix.go`: `openFileNolog` calls `open` and blocks; `newFile` then keeps a FIFO out of
+  kqueue on Darwin, issue 24164).
+- nginx, `src/core/ngx_open_file_cache.c`, `ngx_open_and_stat_file`: "Use non-blocking open() not to hang on FIFO files,
+  etc. This flag has no effect on a regular files.", then `ngx_open_file_wrapper(name, of,
+  NGX_FILE_RDONLY|NGX_FILE_NONBLOCK, …)` and `fstat`; `ngx_http_static_module.c` answers 404 when `!of.is_file`,
+  logging "is not a regular file". It maps `ENOTDIR` and `ENAMETOOLONG` to 404 and `ELOOP` to 403.
+
+**Two parts.** The isolate stopping is KR-3 step 7's: decision 15 sends every file call of a fiber to the offload pool,
+so the fiber parks and the rest of the isolate runs. That does not close this row: the pool's worker then waits for a
+writer forever, as Go's thread does, and the pool's cap (512) is a number of requests. The second part is what a server
+asks for: an open that does not wait and does not hand back a FIFO, a socket or a device.
+
+**The forks.**
+1. **(Recommended.) A `Root`'s opens accept a regular file only.** `root.openFile`, `readFile`, `readText` and the
+   writes open with `O_NONBLOCK`, `fstat` the descriptor, clear the flag on a regular file, and refuse anything else at
+   once. nginx's mechanism, put on the type kama made for names from outside the program (SPEC, *A directory as a
+   root*: "an archive entry, a request path"). `File.open` keeps waiting, as C, Rust, Go and Python do, since a program
+   given a FIFO or `/dev/fd/63` (bash's `<(cmd)`, a pipe) on its command line means to read it. Sacrifice: a FIFO,
+   socket or device beneath a `Root` cannot be opened through it; `File.open` of the joined path can, without the
+   beneath guarantee. Go's `os.Root` and cap-std's `Dir` open a FIFO and wait (not measured), so kama would be alone
+   among the root APIs; the reason is that a root's names come from strangers, which is nginx's case.
+2. **A required typed argument on `root.openFile`** naming the kinds it accepts (a `FileKinds` set beside
+   `Permissions`, `FileKinds::Regular` or `FileKinds::Any`). Explicit at every call; sacrifice: every `Root` open
+   states a choice that is almost always the same, and `Any` is one keystroke from the hazard.
+3. **Every open refuses what is not a regular file.** Sacrifice: `prog <(cmd)` on Linux (a pipe through `/dev/fd`) and
+   every FIFO a user names stop working; refused here.
+
+**Sub-decision: the kind it answers.** nginx answers 404. Recommended: `IsADirectory` for a directory and a new
+`NotAFile` for the rest, beside KR-593's kinds, so a server maps both to 404 without matching `Other`.
+
+**My uncertainty.** Medium. Fork 1 changes what an existing call answers, and the pre-1.0 notes must say so; and I have
+not measured cap-std. Low that `File.open` must keep waiting.
+
+**Size:** S on POSIX (one open path in `kama_os.h`'s root walk, the `fstat` it already has nearby, two fixtures and a
+FIFO guard); Windows has no FIFO in a directory, and its named pipes live under `\\.\pipe\`, outside any root.
+
+<a id="s1-path-error-kinds"></a>
+
+#### `IoErrorKind` names no error that says a path names no file, but `NotFound` (KR-593)
+
+**The problem.** A path can fail to name a file four ways a program meets: nothing is there, a part of it is a file,
+its links loop, or it is too long. On `0.9.1223` and `0.9.1224` (macOS):
+
+```
+missing       not found (os error 2: No such file or directory)
+below a file  Other: i/o error (os error 20: Not a directory)
+a loop        Other: i/o error (os error 62: Too many levels of symbolic links)
+too long      Other: i/o error (os error 63: File name too long)
+```
+
+`Other` is also what a failing disk answers, so a file server answers 500 where it means 404 unless it matches each
+system's numbers. Windows already answers differently: kama's own table (`kama__win_path_errno`, read, not run) maps
+`ERROR_FILENAME_EXCED_RANGE` to `ENOENT`, so a name too long is `NotFound` there and `Other` on POSIX.
+
+**What others do.** Rust 1.97.1, measured (`io::Error::from_raw_os_error(n).kind()` for each macOS errno, and a
+program naming each kind compiled without a feature gate): `ENOTDIR` `NotADirectory`, `EISDIR` `IsADirectory`, `ELOOP`
+`FilesystemLoop` (unstable), `ENAMETOOLONG` `InvalidFilename`, `ENOTEMPTY` `DirectoryNotEmpty`, `EROFS`
+`ReadOnlyFilesystem`, `ENOSPC` `StorageFull`, `EXDEV` `CrossesDevices`, `EMLINK` `TooManyLinks`, `EBUSY`
+`ResourceBusy`, `ETXTBSY` `ExecutableFileBusy`, `EFBIG` `FileTooLarge`, `EDQUOT` `QuotaExceeded`, `ESPIPE`
+`NotSeekable`, `E2BIG` `ArgumentListTooLong`, `ENETUNREACH` `NetworkUnreachable`, `ENETDOWN` `NetworkDown`, `EDEADLK`
+`Deadlock`, `ESTALE` `StaleNetworkFileHandle`, all stable but the loop. Its Windows table
+(`library/std/src/sys/io/error/windows.rs`, read): `ERROR_DIRECTORY` `NotADirectory`; `ERROR_INVALID_NAME`,
+`ERROR_BAD_PATHNAME` and `ERROR_FILENAME_EXCED_RANGE` `InvalidFilename`; `ERROR_CANT_RESOLVE_FILENAME` `FilesystemLoop`;
+`ERROR_PATH_NOT_FOUND` `NotFound`. Python 3.9, measured: `NotADirectoryError` and `IsADirectoryError`; a loop, a long
+name and the rest are a plain `OSError`. nginx (read): `ENOTDIR`, `ENAMETOOLONG` 404; `ELOOP` 403.
+
+**The forks.**
+1. **(Recommended.) Rust's set, all at once, on every OS.** The 19 kinds above that std's calls can produce, with
+   `ELOOP` as `FilesystemLoop` (Rust's name; kama's kinds already follow Rust's, `TooManyOpenFiles`, `AddrInUse`), and
+   Windows' codes mapped as Rust maps them. Three answers move: `ESPIPE` from `InvalidInput` to `NotSeekable` (the
+   choice made with `File.seek`), `ENETUNREACH` from `HostUnreachable` to `NetworkUnreachable`, and a name Windows cannot hold from
+   `NotFound` to `InvalidFilename` (kama's own Windows ruling). Sacrifice: a program matching the old answer for those
+   three changes behaviour, which pre-1.0 the version notes say. `IoErrorKind` is `@nonExhaustive`, so the additions
+   break no match.
+2. **The three asked for only** (`NotADirectory`, a loop, `InvalidFilename`). Sacrifice: the next server meets
+   `EISDIR`, `ENOSPC` or `EROFS` as `Other`, and the set grows one report at a time.
+3. **Fold them into `NotFound`**, nginx's 404. Sacrifice: a program creating `a/b` cannot tell a missing `a` from a
+   file named `a`, which Rust and Python both can.
+
+**My uncertainty.** Low on the set: it is measured, and the kinds are what the OS already says. Medium on
+`FilesystemLoop` against the report's `LinkLoop`: Rust has not stabilized its own name for it (unstable on 1.97.1, measured).
+
+**Size:** M (the kinds and their messages, the POSIX and Windows tables, a fixture per kind that each OS can produce,
+SPEC's list).
+
+<a id="s1-unix-sendfile"></a>
+
+#### `UnixStream` has no `sendFile` (KR-594)
+
+`TcpStream.sendFile` sends a file from the page cache; on `0.9.1223` a `UnixStream` is told
+"`std::net::UnixStream` has no method `sendFile`", so a server behind a proxy on the same machine, which often listens
+on a Unix socket, sends its files through a buffer. Both systems can: `sendfile` on one end of a
+`socketpair(AF_UNIX, SOCK_STREAM, 0)` sent 32 bytes of `/etc/hosts` and the other end read 32 back (C, macOS 26,
+2026-12-19; Linux in the container, same day). The reporter measured 2.6 times a read-and-write loop's throughput at
+1 MiB over TCP and 4 times at 16 MiB. **No ruling needed:** the same signature as `TcpStream.sendFile`, on a
+`UnixStream` and on the write half of a split one; Windows' `TransmitFile` on an `AF_UNIX` socket is unmeasured, and
+`sendFileCopy` answers there until it is. **Size:** S.
+
 <a id="s1-float-parse"></a>
 
 ### kama's own float parser (KR-348)
@@ -3977,7 +4099,9 @@ chosen one. 5, explicit: the `?:` is the one place a `ref` argument needs no `re
 3. **Writable only when marked, C#'s `c ? ref a : ref b`.** Explicit, but its checks are fork 2's, plus a syntax.
 
 **My uncertainty.** Low on the direction: it is Swift's answer and the one GOALS 3e implies. The judgement is to keep
-reads: no review round has broken a read through the place, and SPEC already teaches `(useName ? name : fallback).length()`.
+reads, which SPEC already teaches (`(useName ? name : fallback).length()`). Round 3 did break three reads through the place
+(KR-587), but each is a check that looks at one root where a sibling looks at both, so reads are fixed by walking both
+arms, as `borrowHostRoots` does, not refused.
 Under fork 1, `ternary_this_arm` and `closing_view_ternary_place` read instead of write, each write shape gets an xfail,
 and SPEC § *A ternary hands off one arm* says "a place it reads".
 
