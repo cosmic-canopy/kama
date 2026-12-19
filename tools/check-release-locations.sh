@@ -66,16 +66,26 @@ unsafe fn void install() { setPanicHandler(handler: onPanic); }
 @trackCaller fn int32 at(InlineArray<int32>#(2) xs, isize i) { return xs[i]; }
 fn uint8 main() { install(); InlineArray<int32>#(2) xs = [1, 2]; return cast<uint8>(at(xs: xs, i: 8)); }'
 
-project bounds '{ "locations": false }';  printf '%s\n' "$BOUNDS" > "$tmp/bounds/src/main.kama"
-project shifted '{ "locations": false }'; { printf '// two lines above the code move every line, and no byte\n\n'; printf '%s\n' "$BOUNDS"; } > "$tmp/shifted/src/main.kama"
-build bounds "$tmp/bounds.exe" --release
-build shifted "$tmp/shifted.exe" --release
-run "$tmp/bounds.exe"
+# One project built twice into two folders under one name, its source moved down two lines in between, so the two
+# builds differ in the source's lines alone. Two projects linked to two names differed on CI's macOS leg (#634), where
+# the linker signs every arm64 binary ad hoc and the signature carries the output's file name.
+project bounds '{ "locations": false }'
+mkdir -p "$tmp/b1" "$tmp/b2"
+printf '%s\n' "$BOUNDS" > "$tmp/bounds/src/main.kama"
+build bounds "$tmp/b1/probe.exe" --release
+{ printf '// two lines above the code move every line, and no byte\n\n'; printf '%s\n' "$BOUNDS"; } > "$tmp/bounds/src/main.kama"
+build bounds "$tmp/b2/probe.exe" --release
+printf '%s\n' "$BOUNDS" > "$tmp/bounds/src/main.kama"   # back, for the debug build's line 5 below
+run "$tmp/b1/probe.exe"
 stderr_is 'a bounds miss prints its message alone, and the handler is handed "" and 0' \
     'kama: index 8 is out of bounds for length 2|hook [] 0'
-names_no_file "$tmp/bounds.exe" "the release build"
+names_no_file "$tmp/b1/probe.exe" "the release build"
 echo "  ok: no source file is named in the binary"
-same_bytes "$tmp/bounds.exe" "$tmp/shifted.exe" || fail "two lines added above the code changed the release build's bytes"
+if ! same_bytes "$tmp/b1/probe.exe" "$tmp/b2/probe.exe"; then
+    n=$(cmp -l "$tmp/x1" "$tmp/x2" 2>/dev/null | wc -l | tr -d ' ')
+    cmp -l "$tmp/x1" "$tmp/x2" 2>&1 | head -20 > "$tmp/diff" || true
+    fail "two lines added above the code changed $n of the release build's bytes; the first (offset from 1, octal):" "$tmp/diff"
+fi
 echo "  ok: two lines added above the code change no byte"
 build bounds "$tmp/bounds-debug.exe"
 run "$tmp/bounds-debug.exe"
