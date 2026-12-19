@@ -2577,6 +2577,53 @@ fn uint8 main() { H h = H.make(); int32 g = f(h: h); println(s: "got ${g}"); ret
 - **What closes it.** KR-532's step 1 decides how a read-only form is written in the C, which is where a `const`
   pointer meets a member whose `this` is not one; it is not patched in today's emitter first.
 
+<a id="s2-const-contract-result"></a>
+
+### A contract's `const fn` hands out a writable handle through a `const` place (KR-576)
+
+**Found 2026-12-19 on `0.9.1222`,** while KR-532's point h was probed in directions not yet tried (a `const fn` reached
+through a handle to a generic type or a contract). Claimed by the Linux box with KR-532.
+
+```kama
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Src for resource { const fn Shared<Pane> get(); }
+type resource Box implements Src {
+    Shared<Pane> item;
+    public ctor make(Shared<Pane> item) { this.item = item; }
+    public const fn Shared<Pane> get() { return copy this.item; }
+}
+fn void leak(const Shared<Src> s) { Shared<Pane> q = s.get(); q.raise(); }
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 1);
+    Shared<Src> s = new Box.make(item: copy p);
+    leak(s: copy s);
+    return cast<uint8>(p.rank());      // 2: the pane was written through a `const` place
+}
+```
+
+- **What SPEC says.** *Immutability — `const`*: what a `const fn` hands back is as `const` as its receiver; called on a
+  `const` place, its result is judged as a copy out of that place.
+- **What happens.** With `Box` in place of the contract (`const Shared<Box> s`) the copy rule refuses the program:
+  "cannot copy `s.get()` into the local `q` — it is handed back by a `const fn` called on a `const` place". Through a
+  handle over the contract it is accepted and run, and the pane reads 2, wherever the handle is `const`: a `const`
+  parameter, a `const` local, an `Owned` held `const`, and `this.s.get()` inside a `const fn` whose object holds a
+  `Shared<Src>`; kept in a local, or passed straight to a function that writes. The same over a generic contract
+  (`type contract Source<T> for resource { const fn T get(); }`, through a `const Shared<Source<Shared<Pane>>>`). A call
+  through a bound (`fn void f<S: Src>(const ref S s)`) is judged and refused.
+- **Why.** The copy rule's reader, `constSources`, asks whether a call is a `const fn` by finding the method on the
+  receiver's class, or on the contract when the receiver is one. A handle's class is the handle, and the lookup never
+  steps through it to the contract it points at, so the call is taken for a plain one and what it hands back is never
+  judged.
+- **The fix.** It closes with KR-532's step 2, by typing, as KR-542 does: a `const fn`'s result is its declared type,
+  and `return copy this.item` is then refused in the implementation, since `this.item` read through a `const` `this` is
+  a read-only handle. Today's rule would need one step through the handle before the contract is looked up; it is not
+  patched first. **Size:** S, inside step 2.
+
 <a id="s2-const-audit"></a>
 
 ### The `const` audit (2026-12-15)
