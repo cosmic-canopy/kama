@@ -1,0 +1,19 @@
+// A fallible install returns the base's `Err` as the derived constructor's, so the derived one answers the base's
+// error type or a handle the base's error boxes into. Another error type is refused: nothing converts one into it.
+type enum BadV implements Error { Neg; public const fn string message() { return "negative"; } }
+type enum Other implements Error { Off; public const fn string message() { return "off"; } }
+type virtual(maxDepth: 1) resource Base {
+    int32 v;
+    public ctor Result<Base, BadV> make(int32 v) {
+        if (v < 0) { return Result::Err(error: BadV::Neg); }
+        this.v = v;
+    }
+    protected virtual fn int32 k() { return this.v; }
+}
+type final resource A extends Base {
+    public ctor Result<A, Other> make(int32 v) { this.base = Base.make(v: v); }
+}
+fn uint8 main() {
+    Result<A, Other> a = A.make(v: 1);
+    return 0;
+}

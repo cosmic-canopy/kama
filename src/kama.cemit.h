@@ -1783,6 +1783,12 @@ private:
     std::string                        _thisType;                // C name `This` resolves to (the class being emitted, or the contract type inside its vtbl slot)
     bool                               _basesLinked = false;     // linkBases() has run, so an empty ClassInfo::baseName means "no base" rather than "not resolved yet"
     bool                               _inBaseInstall = false;   // emitting the RHS of `this.base = …`: the one place an `abstract` type's ctor may be CALLED
+    // An install whose base constructor can fail, in a constructor that can. checkBaseInstall records, by the
+    // install's call, what its `Err` path needs: the base's `Result` and error, this constructor's error, and the vtable
+    // when that error is a handle the base's boxes into. emitAggregateFill lowers it.
+    struct FallibleInstall { std::string resultC, baseErrC, errC, vtbl; };
+    std::map<const ASTNode*, FallibleInstall> _fallibleInstalls;
+    std::set<std::string>              _baseRefused;   // a class whose base was refused (KR-596, or unknown): its `override`s say no more
     // OBJECT-GRAPH THREADING. Non-empty while emitting the graph-carrying TWIN of a serde body
     // (`X__kama_serializeInto` / `X__kama_deserializeFrom`) — it holds the C name of that body's graph parameter,
     // which every nested serde call inside it appends as a trailing argument. Empty everywhere else, so an
@@ -4617,7 +4623,7 @@ private:
     void             rejectThisAssign(SharedExpression rhs, int line);   // `this = …` anywhere (KR-140)
     bool             exprMentionsThis(SharedExpression e);
     SharedExpression baseInstallOf(SharedStatement st);
-    void             checkBaseInstall(ClassInfo& owner, SharedBlock body, int ctorLine);
+    void             checkBaseInstall(ClassInfo& owner, SharedBlock body, int ctorLine, const CtorInfo* self);
     std::string emitMethodCall(InvocationNode* call, MemberAccessNode* recv);
     bool        isTypeReceiver(MemberAccessNode* ma, std::string& outType);            // X.name -> X is a type?
     std::string unpinnedCtor(const std::string& disp, const std::string& method);   // "cannot tell which `Box` …"

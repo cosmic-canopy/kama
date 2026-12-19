@@ -1831,8 +1831,10 @@ process, D10), and a `scope`'s brace raises it once every child has joined. D6 a
      follows the store that makes it so (`onpanic_fiber_drop_wait_heads`, forms 18 and 19: a written constructor and a
      derived one). And a `return` inside a base install's argument, or a field's default, was accepted: a `return this`
      there read a `this` not yet built and crashed, and the rest were C that did not compile. Both are refused now
-     (`xfail/base_install_return`, `xfail/field_default_return`). Three older defects it found are KR-566, KR-568 and
-     one fixed in `0.9.1226`: a `const ref` argument built in place (a variant, an array literal) was never dropped.
+     (`xfail/base_install_return`, `xfail/field_default_return`). It found three older defects too. A `const ref`
+     argument built in place (a variant, an array literal) was never dropped, fixed in `0.9.1226`. A generic type's
+     `extends` lost its base; it is refused since `0.9.1228`, and its build is KR-596. And a fallible base constructor's
+     install was C that did not compile; it is accepted in a fallible derived constructor since `0.9.1228`.
      The corpus built with every frame checked found one more: a head check wrapped around `while (true)`'s condition, or
      a `for`'s absent one, hid the constant from C, which then refused a function only that loop's `return`s leave. Such
      a condition keeps no check, as it calls nothing, and a `for`'s header check opens its body (heads forms 20, 21).
@@ -3801,9 +3803,13 @@ and only then are the fields dropped, which wants the destructor's body and its 
 
 **Size:** M?: unprobed past the measurement.
 
-<a id="s2-generic-derived-base"></a>
+<a id="s2-generic-extends"></a>
 
-### A generic type that `extends` a base has no base (KR-566)
+### A generic type that `extends`, and a type over an instance of a generic base (KR-596)
+
+**Ruled 2026-12-19: refuse both now, and build all three forms as this row.** The refusal shipped in `0.9.1228`
+(`xfail/generic_extends`, `xfail/extends_generic_base`, SPEC's *Inheritance & virtual dispatch*), which closed the
+defect below. The build is decision 3.
 
 Found 2026-12-16 by the seventh adversarial review of KR-502's F5. Measured on `0.9.1158` and `0.9.1197`:
 
@@ -3851,84 +3857,17 @@ them late, one instance at a time, including a generic base's own instance.
 production answer. Refusing first is the smaller and safer step, because it closes the silent loss with an S change
 while the build is M.
 
-Decisions:
+Decisions (ruled as recommended, 2026-12-19):
 1. `extends` on a generic type is refused at its declaration, with an xfail. The message says inheritance and
    generics do not combine yet, names the feature row, and offers composition until then: a field of the base type,
-   and a contract for what the hierarchy offered.
-2. `extends GB<…>` is refused the same way, instead of "unknown base class", with an xfail.
-3. The build becomes a QUEUED row. Its verdict is *scheduled*: all three forms, as C++, C#, Java, Kotlin and Swift
+   and a contract for what the hierarchy offered. *Shipped `0.9.1228`, at the template's registration.*
+2. `extends GB<…>` is refused the same way, instead of "unknown base class", with an xfail. *Shipped `0.9.1228`, in
+   `linkBases`. A refused base no longer adds an "overrides no virtual method" for each `override` below it.*
+3. The build is this QUEUED row. Its verdict is *scheduled*: all three forms, as C++, C#, Java, Kotlin and Swift
    have them. An instance links, checks and lays out its base and vtable when it is registered, and the depth budget
    is read from the template. A type parameter as the base itself stays refused, as in C#, Java, Kotlin and Go.
 
-**Size:** S to refuse; M to build.
-
-<a id="s2-fallible-base-install"></a>
-
-### A base whose constructor is fallible can be installed, and the C does not compile (KR-568)
-
-Found 2026-12-16 by the seventh adversarial review of KR-502's F5. Measured on `0.9.1158` and `0.9.1197`:
-
-```kama
-type virtual(maxDepth: 1) resource Base { int32 v;
-    public ctor Result<Base, E> make(int32 v) { if (v < 0) { return Result::Err(error: E::Bad); } this.v = v; } … }
-type final resource Derived extends Base { public ctor make() { this.base = Base.make(v: 1); } }
-// clang: assigning to 'Base' from incompatible type 'Result<Base, E>'
-```
-
-The install is not checked for a fallible constructor, so the emitter stores the `Result` where the base goes.
-
-**Brief (2026-12-19, measured on `0.9.1227`).**
-
-| form | today |
-|---|---|
-| an infallible derived constructor installs `Base.make(v: 1)`, which returns `Result<Base, BadV>` | `kama check` passes; clang refuses the store |
-| a fallible derived constructor, `ctor Result<B, BadV> make(int32 v)`, installs the same | the same |
-| the base offers a `protected ctor trusted(int32 v)` beside its fallible one; a fallible derived constructor installs `trusted` and returns `Err` after it | builds and runs; the base is built and then dropped once (made=2 dropped=2 over an `Ok` and an `Err`) |
-
-So a fallible base cannot be extended through its fallible constructor today. The way out is a second, unchecked
-constructor that every derived author must validate for. That weakens what SPEC says the install is for: the base is
-built by its own constructor, so its invariants hold for every subclass. Nothing is stored before the install, since a
-derived type's field initializers run after it (`field_default_temporaries`). An `Err` there therefore has nothing to
-drop.
-
-*What others do.*
-- **Swift** (the Swift book, *Initialization*): a failable `init?` delegates up to a failable superclass `init?`, and
-  when that fails, "the entire initialization process fails immediately". The call site is not marked; it "implicitly
-  returns nil". A nonfailable init reaches a failable superclass init only by force-unwrapping, `super.init()!`. A
-  throwing `init() throws` writes `try super.init()`, and may catch only to throw again: its catch block may not touch
-  `self` (`definite_init_failable_initializers_diagnostics.swift`).
-- **Java** (JLS §8.8.7, §11.2.3): a superclass constructor's checked exception must be declared by the derived
-  constructor, so the signature is the mark. The call cannot be wrapped in a `try`.
-- **C++** ([except.ctor], [except.handle]): an exception from a base constructor propagates through the derived one, and
-  every subobject already built is destroyed. A function-try-block may catch it only to rethrow; falling off its end
-  rethrows.
-- **C#** and **Kotlin**: the base call is a clause outside the body (`: base(…)`, the class header), so nothing can
-  catch it, and the error propagates.
-- **Rust**, which has no inheritance, writes the same thing as composition: `let base = Base::new()?;` inside
-  `-> Result<Self, E>`, with `?` converting the error through `From`.
-
-So every language here lets a derived constructor that can fail be built on a base constructor that can fail, and
-refuses, or makes the author spell out a trap for, one that cannot fail. None of them lets the derived constructor
-recover and go on.
-
-*Recommendation.* Accept a fallible install in a fallible derived constructor, and refuse it in an infallible one.
-This is Swift's `init?`-to-`init?` rule and Java's checked rule, the production answer. GOALS 3d is honoured:
-the `Err` returns before the object exists. GOALS 5, explicit over implicit, is met the way Swift and Java meet it.
-Both signatures say the constructor can fail, and the install is already the one fixed first statement. No new
-marker is needed. A marker would be a construct with exactly one use, and kama has no `?` to borrow.
-
-Decisions:
-1. In a constructor returning `Result<D, E>`, `this.base = Base.make(…)` may name a fallible base constructor. Its
-   `Err(e)` returns `Err(e)` from the derived constructor before `this` holds anything. Its `Ok` is the base.
-2. The base's error type must be the derived constructor's `E`, or convert into it as `return Result::Err(error: e)`
-   would there (into an `Owned<Error>` or `Shared<Error>`). Any other pair is refused, naming both types. kama has no
-   implicit error conversion, so there is no `From`.
-3. An infallible derived constructor that installs a fallible base is refused, with an xfail. The message names both
-   ways out: declare the constructor `Result<D, E>`, or install an infallible base constructor.
-4. Nothing is dropped at an `Err` from the install, since nothing is stored before it. The `@onPanic` frame needs
-   nothing new: the base counts from its install, as it does now.
-
-**Size:** S for decision 3 alone; S–M for all four.
+**Size:** M to build. Remove both xfails and the SPEC sentence when it ships, and add a fixture for each form.
 
 <a id="s2-generic-contract-handle-param"></a>
 

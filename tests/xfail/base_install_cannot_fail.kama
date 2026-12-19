@@ -1,0 +1,19 @@
+// A base constructor that can fail is installed only by a constructor that can: its `Err` is the derived
+// constructor's to return. Through 0.9.1227 `kama check` passed this, and the C compiler refused the `Result` stored
+// where the base goes.
+type enum BadV implements Error { Neg; public const fn string message() { return "negative"; } }
+type virtual(maxDepth: 1) resource Base {
+    int32 v;
+    public ctor Result<Base, BadV> make(int32 v) {
+        if (v < 0) { return Result::Err(error: BadV::Neg); }
+        this.v = v;
+    }
+    protected virtual fn int32 k() { return this.v; }
+}
+type final resource A extends Base {
+    public ctor make() { this.base = Base.make(v: 1); }
+}
+fn uint8 main() {
+    A a = A.make();
+    return 0;
+}

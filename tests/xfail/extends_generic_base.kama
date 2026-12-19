@@ -1,0 +1,15 @@
+// A type cannot `extends` an instance of a generic base yet (KR-596). Through 0.9.1227 `GB<int32>` was looked up as
+// the bare name `GB`, which no class holds, so it read "unknown base class" and then refused every `override`.
+type virtual(maxDepth: 1) resource GB<T> {
+    T x;
+    public ctor make(T x) { this.x = x; }
+    protected virtual fn int32 k() { return 1; }
+}
+type final resource D extends GB<int32> {
+    public ctor make() { this.base = GB.make(x: 3); }
+    protected override fn int32 k() { return 2; }
+}
+fn uint8 main() {
+    D d = D.make();
+    return 0;
+}

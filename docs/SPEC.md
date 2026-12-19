@@ -7124,7 +7124,8 @@ a plain `resource`, and a `type final resource` are sealed); an overridable meth
 (never public/private — public polymorphism is a `contract`'s job); `type final resource`/`final` method seal
 a leaf/slot. `virtual`/`abstract`/`final` and `protected` are meaningless outside an extensible `resource` —
 they are errors on a `value`, a plain `resource`, or a `contract`. See `docs/KEYWORDS.md` for the full kind
-table.
+table. A generic type does not `extends` yet, and no type extends an instance of a generic base (KR-596): hold the <!-- xfail: generic_extends, extends_generic_base -->
+base as a field, and implement a contract for what the hierarchy offered.
 
 ### A derived constructor installs its base ✅
 
@@ -7152,6 +7153,10 @@ for every subclass, and why a base's field *initializers* reach a derived instan
 - **A ctor call on the base type, not a general assignment.** A base part is built by its own constructor
   or not at all; base fields are private, so there is nothing to adjust afterwards.
 - **`this.base` may only be assigned.** To reach an inherited member the spelling is `base.<member>`.
+- **A base constructor that can fail is installed by one that can.** In a `ctor Result<D, E>`, installing a <!-- test: base_install_fallible -->
+  `ctor Result<Base, E>` returns its `Err` as this constructor's, before anything is stored; an `E` that is an
+  `Owned<Error>` or a `Shared<Error>` holds the base's error boxed, as `return Result::Err(error: e)` would box it.
+  A constructor that cannot fail is refused the install, and so is one whose error neither is nor holds the base's. <!-- xfail: base_install_cannot_fail, base_install_error_type -->
 - A ctor that delegates wholesale (`return Other.make(…);`) owes no base — the ctor it hands off to does.
 - An **`abstract`** base's constructor may be called *here and nowhere else*: the value is embedded at
   offset 0 and the derived vtable is stamped over it before anything can dispatch.

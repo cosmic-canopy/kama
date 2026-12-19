@@ -1,0 +1,16 @@
+// A generic type cannot `extends` a base yet (KR-596). Through 0.9.1227 it was accepted and every instance lost the
+// base: no base fields, no vtable, the install never run, and a base resource never dropped.
+type virtual(maxDepth: 1) resource Base {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    protected virtual fn int32 k() { return this.v; }
+}
+type final resource Derived<T> extends Base {
+    T t;
+    public ctor make(T t) { this.base = Base.make(v: 7); this.t = t; }
+    protected override fn int32 k() { return 8; }
+}
+fn uint8 main() {
+    Derived<int64> d = Derived::<int64>.make(t: 5i64);
+    return 0;
+}

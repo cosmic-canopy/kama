@@ -109,6 +109,8 @@ base_bypasses_private	base_bypasses_private.kama:26:52
 base_class_no_ctor	base_class_no_ctor.kama:5:0
 base_ctor_delegation	base_ctor_delegation.kama:18:4 base_ctor_delegation.kama:21:30
 base_field_not_in_friend_grant	base_field_not_in_friend_grant.kama:22:8 base_field_not_in_friend_grant.kama:23:15
+base_install_cannot_fail	base_install_cannot_fail.kama:14:37
+base_install_error_type	base_install_error_type.kama:14:61
 base_install_missing	base_install_missing.kama:11:0
 base_install_not_a_ctor	base_install_not_a_ctor.kama:12:46
 base_install_not_first	base_install_not_first.kama:10:0
@@ -704,6 +706,7 @@ expr_chain_too_long	expr_chain_too_long.kama:7:8
 expr_nest_too_deep	expr_nest_too_deep.kama:11:4
 extend_final	extend_final.kama:11:0
 extend_sealed	extend_sealed.kama:3:0
+extends_generic_base	extends_generic_base.kama:8:0
 extern_c_spelling_other_file	main.kama:8:34
 extern_const_array_size	extern_const_array_size.kama:5:18 extern_const_array_size.kama:5:52
 extern_const_assign	extern_const_assign.kama:5:18
@@ -876,6 +879,7 @@ generic_enum_implements_unmet	generic_enum_implements_unmet.kama:6:48
 generic_enum_missing_contract_method	generic_enum_missing_contract_method.kama:4:0
 generic_enum_sendable_undeclared	generic_enum_sendable_undeclared.kama:5:26
 generic_enum_sendable_unmet	generic_enum_sendable_unmet.kama:6:0
+generic_extends	generic_extends.kama:8:0
 generic_infer_bound_ambiguous	generic_infer_bound_ambiguous.kama:17:23
 generic_infer_conflict	generic_infer_conflict.kama:6:14
 generic_infer_in_generic_bound	generic_infer_in_generic_bound.kama:6:32

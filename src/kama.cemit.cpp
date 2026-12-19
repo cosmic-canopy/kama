@@ -11041,6 +11041,31 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
         _hoistOK = ph;
         _inBaseInstall = false;
         flushHoisted(depth);
+        // A base constructor that can fail answers a `Result`. Its `Err` is this constructor's, returned before
+        // anything is stored (a derived field's initializer runs after the install): what the unwind owns is dropped, the
+        // statement's temporaries and the by-value parameters, and nothing built is, since nothing is.
+        auto fi = _fallibleInstalls.find(baseInit.get());
+        if (fi != _fallibleInstalls.end()) {
+            const FallibleInstall& f = fi->second;
+            const std::string t = "kama_binst" + std::to_string(_tempCounter++), e = "kama_err_" + std::to_string(_tempCounter++);
+            line(lineNo); indent(depth); *_out << f.resultC << " " << t << " = " << rhs << ";\n";
+            inFlightTaken(flight);   // the call ran: its operands are the base constructor's, which drops them on its `Err`
+            indent(depth); *_out << "if (" << t << ".kama_tag == " << enumConst(f.resultC, "Err") << ") {\n";
+            const std::string err = t + ".kama_u.k_Err.k_error";
+            indent(depth + 1); *_out << f.errC << " " << e << " = "
+                                     << (f.vtbl.empty() ? err : boxValueExpr(f.errC, f.baseErrC, f.vtbl, err, lineNo)) << ";\n";
+            emitUnwindAll(depth + 1);
+            if (_ctorInto) {   // the fallible into form: the `Err` is written into the caller's `Result`
+                indent(depth + 1); *_out << "kama_out->kama_tag = " << enumConst(_currentReturnCType, "Err") << ";\n";
+                indent(depth + 1); *_out << "kama_out->kama_u.k_Err.k_error = " << e << ";\n";
+                indent(depth + 1); *_out << "return;\n";
+            } else {
+                indent(depth + 1); *_out << "return (" << _currentReturnCType << "){ .kama_tag = "
+                                         << enumConst(_currentReturnCType, "Err") << ", .kama_u.k_Err = { .k_error = " << e << " } };\n";
+            }
+            indent(depth); *_out << "}\n";
+            rhs = t + ".kama_u.k_Ok.k_value";
+        }
         line(lineNo); indent(depth);
         *_out << nm << ".kama_base = " << rhs << ";\n";
         inFlightTaken(flight);   // the store took what the value's own text held in flight
@@ -16452,6 +16477,15 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
         // specialized per concrete `Box<Arg>` at discovery. Its ClassInfo shape (T-typed fields/
         // methods) is parked in _genericTypes; the specialized instances are the real classes.
         if (cd->typeParams && !cd->typeParams->empty()) {
+            // An instance never resolves a base, so through 0.9.1227 `Derived<T> extends Base` was accepted and its
+            // install never ran — no base member, no base constructor or destructor (made=0 dropped=0), `base.m()`
+            // refused. Until a generic type can carry a base (KR-596), it is refused where it is written.
+            if (cd->baseTypes && cd->baseTypes->base && cd->baseTypes->base->value) {
+                unsupported(("`" + demangleForDisplay(ci.name) + "` is generic, and a generic type cannot `extends` a base "
+                             "yet (KR-596) — hold the base as a field, and implement a contract for what the hierarchy "
+                             "offered").c_str(), cd);
+                ci.baseName.clear();
+            }
             std::vector<std::string> ps;
             for (auto& p : *cd->typeParams) if (p) ps.push_back(*p);   // [A, B, …]
             _genericTypeParams[ci.name] = ps;
@@ -27700,7 +27734,14 @@ void CEmitter::linkBases()
         if (ci.baseName.empty()) continue;
         auto it = _classes.find(ci.baseName);
         if (it == _classes.end()) {
-            unsupported("unknown base class", ci.declLine());
+            // `extends GB<int32>` names a generic template, which `_classes` never holds: through 0.9.1227, "unknown".
+            if (_genericTypes.count(ci.baseName))
+                unsupported(("`" + demangleForDisplay(ci.baseName) + "` is generic, and a type cannot `extends` an instance "
+                             "of a generic base yet (KR-596) — hold it as a field, and implement a contract for what the "
+                             "hierarchy offered").c_str(), ci.declLine());
+            else
+                unsupported("unknown base class", ci.declLine());
+            _baseRefused.insert(ci.name);   // its `override`s have no base to answer to: one error, not one per method
             ci.baseName.clear();
         } else {
             ci.base = &it->second;
@@ -28586,7 +28627,7 @@ void CEmitter::buildVtables()
             if (!mi.isVirtual) continue;
             // Step 3: `override` must override an actual virtual method in a base class —
             // otherwise there is no vtable slot to re-seat and the emitted C is malformed.
-            if (mi.isOverride && !baseHasVirtual(ci, mname))
+            if (mi.isOverride && !baseHasVirtual(ci, mname) && !_baseRefused.count(ci->name))
                 unsupported(("'override fn " + mname + "' overrides no virtual method in any base class "
                              "(the base method must be `virtual`/`abstract`)").c_str(),
                             mi.node ? mi.node->line : 0);
@@ -38402,7 +38443,7 @@ std::string CEmitter::emitNaturalDefault(InvocationNode* call, MemberAccessNode*
 // A sibling of that function rather than an extension of it: its machinery is per-FIELD, and it returns
 // early when the type has no field that must be assigned — which is most derived types in the corpus, so
 // a base obligation seeded into it would simply never be checked.
-void CEmitter::checkBaseInstall(ClassInfo& owner, SharedBlock body, int ctorLine)
+void CEmitter::checkBaseInstall(ClassInfo& owner, SharedBlock body, int ctorLine, const CtorInfo* self)
 {
 #if KAMA_INHERITANCE
     if (!owner.base || !body) return;
@@ -38471,8 +38512,49 @@ void CEmitter::checkBaseInstall(ClassInfo& owner, SharedBlock body, int ctorLine
                 return;
             }
     }
+    // A base constructor that can fail is installed by a constructor that can, and its `Err` is this
+    // constructor's, returned before `this` holds anything (Swift's failable init delegating up, Java's checked
+    // exception the derived constructor declares). Through 0.9.1227 it was not checked at all: the `Result` was stored
+    // where the base goes, and only clang refused it.
+    const std::string bname = recv->identifier && recv->identifier->value ? *recv->identifier->value : std::string();
+    const CtorInfo* bc = owner.base->ctorByName(bname);
+    if (!bc || !bc->isFallible || !bc->returnType || !bc->returnType->genericArgs || bc->returnType->genericArgs->size() != 2)
+        return;
+    FallibleInstall fi;
+    {
+        ScopedClassHome home(*this, owner.baseName);   // the base spells its `Result` in its own scope
+        fi.resultC  = cType(bc->returnType);
+        fi.baseErrC = cType((*bc->returnType->genericArgs)[1]);
+    }
+    const std::string baseShown = demangleForDisplay(owner.baseName), said = baseShown + "." + bname;
+    if (!self || !self->isFallible || !self->returnType || !self->returnType->genericArgs
+        || self->returnType->genericArgs->size() != 2) {
+        unsupported(("`" + said + "` can fail (it returns `" + demangleForDisplay(fi.resultC) + "`), and this constructor "
+                     "cannot — declare it `ctor Result<" + demangleForDisplay(owner.name) + ", "
+                     + demangleForDisplay(fi.baseErrC) + "> …`, whose `Err` the install then returns, or install a "
+                     "constructor of '" + baseShown + "' that cannot fail").c_str(), rhs);
+        return;
+    }
+    {
+        ScopedClassHome home(*this, owner.name);
+        fi.errC = cType((*self->returnType->genericArgs)[1]);
+    }
+    if (fi.errC != fi.baseErrC) {
+        // Into a handle of a contract the base's error implements, as `return Result::Err(error: e)` boxes it.
+        const bool handle = isSmartPtrClass(fi.errC) && smartKind(fi.errC) != CollKind::Weak
+                         && isInterface(_classes[fi.errC].collElemClass) && !isSmartPtrClass(fi.baseErrC)
+                         && classDeclaresContract(fi.baseErrC, _classes[fi.errC].collElemClass);
+        if (!handle) {
+            unsupported(("`" + said + "` fails with `" + demangleForDisplay(fi.baseErrC) + "`, which this constructor's `"
+                         + demangleForDisplay(fi.errC) + "` is not and cannot hold — the install returns the base's `Err` "
+                         "as this constructor's, so give them one error type, or one the base's boxes into").c_str(), rhs);
+            return;
+        }
+        fi.vtbl = contractVtblOf(fi.baseErrC, _classes[fi.errC].collElemClass);
+    }
+    _fallibleInstalls[call] = fi;
 #else
-    (void)owner; (void)body; (void)ctorLine;
+    (void)owner; (void)body; (void)ctorLine; (void)self;
 #endif
 }
 
@@ -48602,7 +48684,7 @@ void CEmitter::emitClassDefinitions(ClassInfo& ci)
         // null owning pointer. It is the only ctor shape there is, so this is the only such seal.
         if (mi.isCtor) checkNamedCtorComplete(ci, mi.node->body);
         // ...and, for a derived type, that it installed its base — the inherited half of the same seal.
-        if (mi.isCtor) checkBaseInstall(ci, mi.node->body, mi.node->line);
+        if (mi.isCtor) checkBaseInstall(ci, mi.node->body, mi.node->line, ci.ctorByName(kv.first));
         // ...and a view ctor may only hand back a borrow of its params (not a ctor-local) — see the fn-shaped
         // sibling at the ReturnNode, skipped for a ctor body (which is validated here instead).
         if (mi.isCtor && isViewCType(ret)) checkViewCtorEscape(ci, mi.node);

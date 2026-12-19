@@ -1,0 +1,139 @@
+// A derived constructor that can fail may install a base constructor that can fail: the install's `Err` is the derived
+// constructor's own, returned before anything is stored, and boxed when the derived one answers an `Owned<Error>` or a
+// `Shared<Error>`. What the install owned is dropped on either answer, the parameters too, and nothing built is, since
+// nothing was. Through 0.9.1227 `kama check` passed the install and the C compiler refused the `Result` stored into the
+// base.
+import { std::serialization::text::json::JsonDeserializer };
+static int32 made = 0;      // Base values built
+static int32 dropped = 0;   // ...and dropped
+static int32 live = 0;      // Tokens alive
+
+type resource Token {
+    int32 id;
+    public ctor make(int32 id) { this.id = id; live = live + 1; }
+    public const fn int32 get() { return this.id; }
+    ~Token() { live = live - 1; }
+}
+type enum BadV implements Error { Neg; public const fn string message() { return "negative"; } }
+
+type virtual(maxDepth: 1) resource Base {
+    int32 v;
+    public ctor Result<Base, BadV> make(int32 v) {
+        if (v < 0) { return Result::Err(error: BadV::Neg); }
+        this.v = v; made = made + 1;
+    }
+    // An owner taken by value and one borrowed, both built for the install.
+    public ctor Result<Base, BadV> withToken(Token t, const ref Optional<Token> extra) {
+        if (t.get() < 0) { return Result::Err(error: BadV::Neg); }
+        this.v = t.get(); made = made + 1;
+    }
+    public ctor Result<Base, Owned<Error>> deserialize(Deserializer r) {
+        Result<int32, Owned<Error>> x = Deserializable::<int32>.deserialize(r: r);
+        int32 got = match (give x) { case Ok(value: q): q; case Err(error: e): { return Result::Err(error: give e); } };
+        this.v = got; made = made + 1;
+    }
+    public fn int32 get() { return this.k(); }
+    protected const fn int32 raw() { return this.v; }
+    protected virtual fn int32 k() { return this.v; }
+    ~Base() { dropped = dropped + 1; }
+}
+
+// The same error type: the install's `Err` is returned as it is.
+type final resource Same extends Base {
+    int32 w;
+    public ctor Result<Same, BadV> make(int32 v) { this.base = Base.make(v: v); this.w = 2; }
+    public ctor Result<Same, BadV> owning(Token mine, int32 v) {
+        this.base = Base.withToken(t: Token.make(id: v), extra: Optional::Some(value: Token.make(id: 0)));
+        this.w = mine.get();
+    }
+    protected override fn int32 k() { return this.raw() + this.w; }
+}
+// `BadV` is an `Error`, so it boxes into the `Owned<Error>` this one answers.
+type final resource Boxed extends Base {
+    public ctor Result<Boxed, Owned<Error>> make(int32 v) { this.base = Base.make(v: v); }
+    // A hand-written `deserialize` returns its `Result` where another constructor writes the caller's: both forms.
+    public ctor Result<Boxed, Owned<Error>> deserialize(Deserializer r) { this.base = Base.deserialize(r: r); }
+}
+// ...and into a `Shared<Error>`.
+type final resource Held extends Base {
+    public ctor Result<Held, Shared<Error>> make(int32 v) { this.base = Base.make(v: v); }
+}
+
+// Under a recovered panic: a failed install returns, and a later fault in the region still finds the frames intact.
+type resource PToken {
+    UnsafePtr<int32> n;                 // n[0] made, n[1] dropped
+    public unsafe ctor make(UnsafePtr<int32> n) { this.n = n; n[0] = n[0] + 1; }
+    unsafe ~PToken() { this.n[1] = this.n[1] + 1; }
+}
+type virtual(maxDepth: 1) resource PBase {
+    int32 v;
+    public ctor Result<PBase, BadV> make(PToken t, int32 v) {
+        if (v < 0) { return Result::Err(error: BadV::Neg); }
+        this.v = v;
+    }
+    protected virtual fn int32 k() { return this.v; }
+}
+type final resource PDerived extends PBase {
+    public unsafe ctor Result<PDerived, BadV> make(PToken mine, UnsafePtr<int32> n, int32 v) {
+        this.base = PBase.make(t: PToken.make(n: n), v: v);
+    }
+}
+@onPanic(recover: 0)
+unsafe fn int32 region(UnsafePtr<int32> n, int32 d) {
+    Result<PDerived, BadV> p = PDerived.make(mine: PToken.make(n: n), n: n, v: -1);
+    int32 failed = match (p) { case Ok(value: _): 0; case Err(error: _): 1; };
+    return failed * 10 / d;
+}
+unsafe fn int32 recovered() {
+    InlineArray<int32>#(2) n = [0; 2];
+    if (region(n: addr(of: n[0]), d: 1) != 10) { return 1; }
+    if (region(n: addr(of: n[0]), d: 0) != 0) { return 2; }
+    return n[0] * 10 + n[1];
+}
+
+// made*10 + dropped since the last read
+fn int32 count() { int32 c = made * 10 + dropped; made = 0; dropped = 0; return c; }
+
+fn uint8 main() {
+    int32 got = 0;
+    { Result<Same, BadV> s = Same.make(v: 40); got = match (s) { case Ok(value: d): d.get(); case Err(error: _): 0 - 1; }; }
+    if (got != 42 || count() != 11) { return 1; }
+    { Result<Same, BadV> s = Same.make(v: -1); got = match (s) { case Ok(value: _): 0 - 1; case Err(error: _): 7; }; }
+    if (got != 7 || count() != 0) { return 2; }
+
+    { Result<Same, BadV> s = Same.owning(mine: Token.make(id: 2), v: 40); got = match (s) { case Ok(value: d): d.get(); case Err(error: _): 0 - 1; }; }
+    if (got != 42 || count() != 11 || live != 0) { return 3; }
+    { Result<Same, BadV> s = Same.owning(mine: Token.make(id: 2), v: -1); got = match (s) { case Ok(value: _): 0 - 1; case Err(error: _): 7; }; }
+    if (got != 7 || count() != 0 || live != 0) { return 4; }
+
+    {
+        Result<Boxed, Owned<Error>> b = Boxed.make(v: -1);
+        string m = match (b) { case Ok(value: _): "built"; case Err(error: e): e.message(); };
+        if (!m.equals(other: "negative")) { return 5; }
+    }
+    if (count() != 0) { return 6; }
+    { Result<Boxed, Owned<Error>> b = Boxed.make(v: 3); got = match (b) { case Ok(value: d): d.get(); case Err(error: _): 0 - 1; }; }
+    if (got != 3 || count() != 11) { return 7; }
+    {
+        Result<Held, Shared<Error>> h = Held.make(v: -1);
+        string m = match (h) { case Ok(value: _): "built"; case Err(error: e): e.message(); };
+        if (!m.equals(other: "negative")) { return 11; }
+    }
+    if (count() != 0) { return 12; }
+
+    {
+        JsonDeserializer jr = JsonDeserializer.make(src: "42", strict: false);
+        Result<Boxed, Owned<Error>> b = Boxed.deserialize(r: jr);
+        got = match (b) { case Ok(value: d): d.get(); case Err(error: _): 0 - 1; };
+    }
+    if (got != 42 || count() != 11) { return 8; }
+    {
+        JsonDeserializer jr = JsonDeserializer.make(src: "\"x\"", strict: false);
+        Result<Boxed, Owned<Error>> b = Boxed.deserialize(r: jr);
+        got = match (b) { case Ok(value: d): d.get(); case Err(error: _): 0 - 1; };
+    }
+    if (got != 0 - 1 || count() != 0) { return 9; }
+
+    if (recovered() != 44) { return 10; }   // two calls, each made and dropped `mine` and the install's token
+    return 42;
+}
