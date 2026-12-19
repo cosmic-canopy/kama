@@ -21,6 +21,11 @@ shi.* hole KR-544
 # KR-542: a call made directly on what a `const fn` handed back, through a `const` place
 *.hold.*.get.* hole KR-542
 *.pin.*.pget.* hole KR-542
+*.shhold.*.hget.* hole KR-542
+*.shhold.*.hhead.* hole KR-542
+# KR-576: a contract's `const fn` hands out a writable handle through a `const` place: the copy rule never steps through
+#   the handle to the contract, so what `get()` hands back is never judged, kept or called on
+*.src.*.sget.* hole KR-576
 # KR-545: a std member copies a handle out of a read-only source for its caller: a by-value iterator's `next()`, a
 #   by-value `foreach` over a window, `addAll` from a window
 *.iter.some.* hole KR-545

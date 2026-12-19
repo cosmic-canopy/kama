@@ -73,6 +73,15 @@ wrap hold Hold{N}<{X}> Hold{N}::<{X}>.make(item: {E})
 wrap pin Pin{N}<{X}> Pin{N}::<{X}>.make(item: {E})
   decl type resource Pin{N}<T: Copyable<T>> { {{const }}T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public const fn const ref T at() { return this.item; } }
 
+# A handle over a carrier: what a `const fn` hands back through a `const` handle must be as read-only as through the
+# object itself. Added 2026-12-19, the axis no carrier had (a `shared const fn` and a contract reached through a handle).
+# The contract's handle is made by a static member, not a generic function: a generic function whose signature names a
+# handle over a generic contract over its own parameter crashes the compiler (`fn void f<T>(Shared<Src<T>> s) { }`,
+# never called, on 0.9.1222), which is not about `const`.
+wrap shhold Shared<Box{N}<{X}>> boxOf{N}(x: {E})
+  decl type resource Box{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public shared const fn T head() { return copy this.item; } } fn Shared<Box{N}<T>> boxOf{N}<T: Copyable<T>>(T x) { Shared<Box{N}<T>> s = new Box{N}::<T>.make(item: give x); return s; }
+wrap src Shared<Src{N}<{X}>> Bs{N}::<{X}>::wrap(x: {E})
+  decl type contract Src{N}<T> for resource { const fn T get(); } type resource Bs{N}<T: Copyable<T>> implements Src{N}<T> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public static fn Shared<Src{N}<T>> wrap(T x) { Shared<Src{N}<T>> s = new Bs{N}::<T>.make(item: give x); return s; } }
 # ---- where the one `const` is
 bound constref
   chain {UNSAFE}fn void chain{N}({{const ref|ref}} {C} lent) { {BODY} }
@@ -120,6 +129,9 @@ move at Hold{N}<{X}> {X} {E}.at()
 move pget Pin{N}<{X}> {X} {E}.get()
 move pat Pin{N}<{X}> {X} {E}.at()
 move some Optional<{X}> {X} match ({E}) { case Some(value: {V}): { {REST} } case None: { } };
+move hget Shared<Box{N}<{X}>> {X} {E}.get()
+move hhead Shared<Box{N}<{X}>> {X} {E}.head()
+move sget Shared<Src{N}<{X}>> {X} {E}.get()
 move upgrade Weak<{X}> Shared<{X}> match ({E}.tryUpgrade()) { case Some(value: {V}): { {REST} } case None: { } };
 move each DynamicArray<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
 move eachref DynamicArray<{X}> {X} foreach (ref {X} {V} in {E}) { {REST} }
