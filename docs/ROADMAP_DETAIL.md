@@ -5440,6 +5440,41 @@ dialect, and with it whether the setting is a `bool` or an enum: comments only (
 trailing commas too, which hand-editing invites, or full JSON5. Writing keeps emitting strict JSON either way. Wanted by the owner beside the
 `kama.json` ruling.
 
+<a id="s4-json-skipped-keys"></a>
+
+### A lenient read cannot say which keys it skipped (KR-595)
+
+**Measured `0.9.1222`:** `@generate(Deserializable) type value Material { @field public float64 metalness = 0.0;
+@field(default) public float64 roughness = 1.0; }` read from `{"metalness": 0.5, "roughnes": 0.25}` with
+`strict: false` gives a `Material` whose roughness is its default and says nothing; with `strict: true` it is
+``unknown field `roughnes` `` and no `Material`. A strict read already names the whole path of a nested key
+(`materials[1].pbrMetallicRoughness.roughnesFactor`), but it builds that path as the error unwinds (`DeError::inField`,
+`inElement`); a lenient read calls `unknownField()`, which skips the value with no path in hand. Every keyed reader shares
+the call: JSON's text and parsed-value readers, and KBIN's named and numbered ones.
+
+**Who needs it:** a reader that must load a file it does not fully know, and still tell its author what it ignored. A
+glTF loader reads leniently by the format's rule (an extension's members, a newer minor version's) and is expected to
+warn about each member it does not define, as the format's validator does. A config reader warns about a misspelt key
+that strictness would refuse outright.
+
+**What others do.**
+- Rust: `serde_ignored` wraps any serde `Deserializer` and calls back with each ignored key's path. Cargo depends on it
+  for its "unused manifest key" warnings.
+- Java: Jackson's `DeserializationProblemHandler.handleUnknownProperty` is called with each unknown property and may
+  record it and carry on.
+- .NET: `System.Text.Json` refuses or skips (`JsonUnmappedMemberHandling`), and a type that wants the skipped members
+  keeps them in a `[JsonExtensionData]` dictionary.
+- Go: `encoding/json` refuses (`DisallowUnknownFields`) or skips, and says nothing in between.
+
+**Verdict: scheduled, design first.** It widens the same setting KR-339 widens, so the two are designed together. The
+recommended shape is a third behaviour for an unknown key beside refuse and skip: skip it and report it. Each skipped
+key's path comes back after the read, in the document's order, as the strict error spells it. Every existing read is
+unchanged. Open for the design:
+1. Where the paths come back: on the reader after the read, or beside the value in the entry point's result.
+2. Whether the path is the strict error's dotted form or a JSON pointer (RFC 6901), which the validator reports.
+3. What the reader keeps while it reads, now that it needs the path before anything has failed.
+4. Which readers take it: every keyed one through the `Deserializer` contract, or JSON alone first.
+
 <a id="s4-fixed-array-serde"></a>
 
 ### A fixed-size array in a record (KR-342)
