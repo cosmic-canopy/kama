@@ -3910,6 +3910,50 @@ above). Each is left below as it was first put.
    (`UnsafePtr<const Shared<Pane>>` is one type with `UnsafePtr<const Shared<const Pane>>`), the third in step 2, the
    second in step 3.
 
+##### Mapped onto published systems (2026-12-19)
+
+Ruled 2026-12-16: before point h's rule is put again, R1 to R6 and point h are mapped onto a system with a proof, and
+each difference is written down as chosen. Read this day where it bears: Javari (Tschantz and Ernst, OOPSLA 2005: §3 to
+§5 and its core calculus), ReIm (Huang, Milanova, Dietl and Ernst, OOPSLA 2012), and, since ReIm takes its viewpoint
+adaptation from it, Generic Universe Types (GUT: Dietl, Drossopoulou and Müller, ECOOP 2007). Not read: Tschantz's
+thesis (its link is gone), GUT's proofs (its theorems are read, the proofs are in a report), and Pony's formal model.
+There is no Java on this box, so nothing below was compiled: every cell is *read*.
+
+**What each proves.**
+- **Javari** proves (Theorem 6) that "a read-only reference, x, to object v cannot be used to reassign any field, f,
+  within the protected state of v", in a core built on Featherweight Generic Java. The protected state is what is reached
+  through fields that resolve read-only, and a field whose type is a type parameter never does: "its mutability is
+  determined solely by the type that T is instantiated with" (§3.4). So `readonly List<Date>` hands out writable
+  `Date`s, by design.
+- **ReIm** makes readonly cover "the entire structure", type arguments included: it "can express only 'readonly list of
+  readonly elements' and 'mutable list of mutable elements'" (§5.1). That is kama's depth. Its propositions are about
+  its inference; it proves no theorem about the guarantee.
+- **GUT** proves (Theorem 2, owner-as-modifier) that a well-typed program modifies an object only through its owner's
+  context, and never through an `any` reference, its read-only kind. Generics are in the proof: viewpoint adaptation
+  reaches the type arguments recursively, `u ▷ u' C<T> = (u ▷ u') C<u ▷ T>`, but not a type variable, `u ▷ X = X`,
+  which is substituted from the receiver's arguments, already adapted.
+
+| kama | Javari | ReIm | GUT | so |
+|---|---|---|---|---|
+| R3: a handle read through `const` is `H<const T>`, and so is a copy of it | a field reads read-only through a read-only reference (§3.3) | `readonly ▷ q` is `readonly` | `any ▷ u` is `any` | the same in all three |
+| `const` reaches every type argument; R1 refuses `DynamicArray<const T>` | each type argument has its own mutability; a field's default to the holder's (§3.4) | one mutability for the whole structure | adapted recursively | ReIm's and GUT's. Javari's mixed forms are spelled in kama only where a handle is a second path: `DynamicArray<Shared<const Pane>>` |
+| R2: `H<T>` narrows to `H<const T>` at the handle's own argument, and never back | no covariance over mutability, of a type argument or an array (§3.4, §3.5) | none to have | covariance only where the result is read-only: "when a viewpoint adaptation changes an ownership modifier of a type argument to any, it also changes the main modifier to any" | a handle narrows its own target, through which nothing can be stored. **Decision 2's simpler rule, never narrow a generic by value, is GUT's rule, proved**, and `x1` is the hole it closes |
+| point b: a `const fn`'s `T` reaches the caller in the caller's form | `romaybe`: "the type checker conceptually duplicates the method": once with it read-only, once mutable (§5) | `polyread`: "a method must type-check with each instance of polyread replaced by… mutable, and… readonly" (§2.1) | a result typed `X` is substituted from the receiver's adapted arguments | **point h's correction, a body checked for both kinds of caller, is `romaybe`, and `polyread`**, which ReIm calls "semantically equivalent" to it |
+| a `T` read through any *other* `const` place stays read-only (`s1`, `s3`) | a `readonly` parameter is `readonly` in both copies, so it cannot reach a `romaybe` result | `readonly` is not a subtype of `polyread` | (a type variable is not adapted) | the same. The rule as first built gave the body one read-only `T` for both kinds, which is why `s1` got out |
+| a `T` read through `this` is adapted: `ro(T)` for a `const` caller, `T` for a mutable one | **no.** A field typed by a type parameter is not this-mutable, and cannot be declared so; Javari calls it safe when `T`'s bound is mutable, and declines it for its syntax (§3.4) | its core has no generics | **no**, `u ▷ X = X` | **The one difference, chosen.** `const` is deep (ruled), so `Bag<Shared<Pane>>` lent `const` must not hand out a writable pane, which Javari and GUT allow by design. Javari's objection is that a this-mutable `T` would *replace* a read-only instance with a mutable one; kama's adaptation only ever adds `const`, and `ro(ro(X))` is `ro(X)`, so that case cannot arise. Pony's `this->T` (what its `Array.apply` returns) is the same move: cited from its reference, its model not read. **So this step is reasoned, not proved**, and it is what the generator's `bag` step and the list of lists test |
+| R4: a `const fn`'s result is its declared type, and the writable accessor is a `Mut` twin | the twin is overloading on the receiver (§3.2.1.1), and `romaybe` exists to avoid it: "code duplication, is unacceptable" | `polyread` | adapted by the receiver | **a difference, chosen** (ruled 2026-12-15): the signature says what the caller gets. All three adapt a spelled result as point h adapts a `T`, so kama answers one question two ways: a twin where the type is spelled, adaptation where it is a type parameter. Put with decision 1 |
+| decision 5: a `ref` may name a handle | none | none | none | Java has no reference to a variable, so none of the three speaks to it. It rests on kama's borrow rules and `q01` to `q22` |
+| decision 7, first part: `const` at a handle's argument is deep | the levels are separate: `(readonly Date)[]` | one mutability | adapted recursively | ReIm's and GUT's |
+| decision 7, second part: through a type parameter, the two forms are never one type | `readonly T` is its own type, an upcast of `T` (§3.4) | none to have | invariant, but into `any` | Javari's |
+
+Not mapped: Javari's `mutable` and `assignable` fields, which leave state out of the guarantee, against what kama lets
+change behind `const`.
+
+**What follows for point h.** The correction is built as `romaybe` is defined: one body checked twice, a `const`
+parameter read-only both times. Decision 2 takes GUT's rule. The step no proof here covers is adapting a type variable
+read through `this`, so the spike is tested hardest there. And R4 against adaptation goes to the maintainer with decision
+1, since the systems with proofs use one mechanism for both.
+
 <a id="s2-const-representation"></a>
 
 #### The representation, probed both ways (2026-12-18)
@@ -4156,9 +4200,19 @@ below):
   is `0.9.1421`. The matrix and the generator answer exactly as before (1,179 cells; 463 minimal findings, each
   explained).
 
+**Done in a seventh session (2026-12-19).**
+- `origin/dev` had moved by 8 commits (`0.9.1217` to `0.9.1221`; KR-574 filed), and had issued `0.9.1217`, the
+  `FixedArray` fix's number, to its own lldb change. The arc was replayed and the fix is `0.9.1421`. The held changes are
+  the same line for line. Native fixtures 3,922 pass, 0 fail (origin added two); the matrix and the generator answer
+  exactly as before.
+- **R1 to R6 and point h mapped onto Javari, ReIm and Generic Universe Types** (point h, *Mapped onto published
+  systems*). The correction to point h's rule is Javari's `romaybe`, and decision 2's simpler rule is GUT's, proved. The
+  one step no proof here covers is adapting a `T` read through `this`, which Javari and GUT leave out by design. R4's
+  twins differ from all three, which adapt.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, and the `FixedArray` fix. The whole gate over `0.9.1421` (the night of 2026-12-18, from VS Code's terminal) is
-the state to compare the next session's first run with: native 3,920, sanitizers 3,921 and wasm 3,774 fixtures, and 135
+briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
+of 2026-12-18, from VS Code's terminal), is the last full gate: native 3,920, sanitizers 3,921 and wasm 3,774 fixtures, and 135
 guards. One failed under the gate's load and passed alone: `check-wasm-run`'s steady case, KR-571's bar again (1366x682
 at load, 1366x620 a second later), its second sighting. No browser was left either time. `./dev matrix` stops after
 `test all` when a leg fails, so the guards then ran on their own (`./dev check`): 135 passed. The legs took 23 min and
