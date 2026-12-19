@@ -3821,11 +3821,46 @@ refused as an `Owned<Base>`. The other way round, `type final resource D extends
 refused as "unknown base class". Neither form appears in the corpus, and SPEC says nothing of either. A program that
 writes the first is accepted and silently loses its base and everything the base's constructor and destructor do.
 
-Decide: build both (a generic derived type instantiates its base per instance), or refuse
-`extends` on a generic type and a generic base with a message and an xfail each. Refusing first closes the silent
-part now; building is the GOALS question of whether one inheritance level over generics earns its cost.
+**Brief (2026-12-19, measured on `0.9.1227`).**
 
-**Size:** S to refuse; M? to build, unprobed past the measurement.
+| form | today |
+|---|---|
+| `type final resource Derived<T> extends Base` | accepted; the install never runs (made=0 dropped=0); `base.describe()` refused as "has no base class"; `show(b: ref d)` at a `ref Base` refused as unrelated types |
+| `type final resource D extends GB<int32>` | "unknown base class", and its `override` "overrides no virtual method" |
+| `type final resource E<T> extends GB<T>` | accepted, builds and runs with no base at all |
+
+*Why.* A generic instance never gets a base. `registerGenericTypeInst` resolves an instance's contracts under its own
+substitution and never its base, and `linkBases` skips every instance and resolves `GB<int32>` by its bare name `GB`. The
+order of passes makes a build more than a lookup: `linkBases`, `checkDerivedPublicSurface`, `checkDerivedLeafFields` and
+`buildVtables` run before `collectCollections`, which mints most instances. An instance with a base would need all of
+them late, one instance at a time, including a generic base's own instance.
+
+*What others do.* Every language here with class inheritance takes all three forms:
+- C++, C#, Java, Kotlin and Swift take a generic derived class, a class over an instance of a generic base, and a
+  generic class over a base given its own parameter.
+- Swift's reference manual still says "a nongeneric class can inherit only from other nongeneric classes", but its own
+  test suite builds `class MoreConcreteQuadruple : SemiConcreteTriple<State>` (`test/Interpreter/generic_class.swift`).
+- C#, Java, Kotlin and Go refuse a bare type parameter as the base (`class D<V> : V`). Only C++ takes it, and kama
+  should not.
+- Go, with no inheritance, embeds a generic struct's instance in a generic struct (`EmbeddedField = ["*"] TypeName
+  [TypeArgs]`).
+- GOALS gives inheritance to sharing implementation up an owned hierarchy and generics to reuse. Neither says the two
+  may not meet, and a base's shared implementation is no less shared because the leaf holds a `T`.
+
+*Recommendation.* Refuse both forms now, and schedule the build as its own feature row. Supporting all three is the
+production answer. Refusing first is the smaller and safer step, because it closes the silent loss with an S change
+while the build is M.
+
+Decisions:
+1. `extends` on a generic type is refused at its declaration, with an xfail. The message says inheritance and
+   generics do not combine yet, names the feature row, and offers composition until then: a field of the base type,
+   and a contract for what the hierarchy offered.
+2. `extends GB<…>` is refused the same way, instead of "unknown base class", with an xfail.
+3. The build becomes a QUEUED row. Its verdict is *scheduled*: all three forms, as C++, C#, Java, Kotlin and Swift
+   have them. An instance links, checks and lays out its base and vtable when it is registered, and the depth budget
+   is read from the template. A type parameter as the base itself stays refused, as in C#, Java, Kotlin and Go.
+
+**Size:** S to refuse; M to build.
 
 <a id="s2-fallible-base-install"></a>
 
@@ -3840,12 +3875,60 @@ type final resource Derived extends Base { public ctor make() { this.base = Base
 // clang: assigning to 'Base' from incompatible type 'Result<Base, E>'
 ```
 
-The install is not checked for a fallible constructor, so the emitter stores the `Result` where the base goes. Decide:
-refuse it (the install is a constructor call that cannot fail, so a fallible base is built first and handed in), or
-accept it in a fallible derived constructor, where an `Err` returns that error before `this` exists. The brief
-that decides it reads what other languages do. The refusal is the smaller part of either.
+The install is not checked for a fallible constructor, so the emitter stores the `Result` where the base goes.
 
-**Size:** S to refuse; S–M to accept in a fallible derived constructor.
+**Brief (2026-12-19, measured on `0.9.1227`).**
+
+| form | today |
+|---|---|
+| an infallible derived constructor installs `Base.make(v: 1)`, which returns `Result<Base, BadV>` | `kama check` passes; clang refuses the store |
+| a fallible derived constructor, `ctor Result<B, BadV> make(int32 v)`, installs the same | the same |
+| the base offers a `protected ctor trusted(int32 v)` beside its fallible one; a fallible derived constructor installs `trusted` and returns `Err` after it | builds and runs; the base is built and then dropped once (made=2 dropped=2 over an `Ok` and an `Err`) |
+
+So a fallible base cannot be extended through its fallible constructor today. The way out is a second, unchecked
+constructor that every derived author must validate for. That weakens what SPEC says the install is for: the base is
+built by its own constructor, so its invariants hold for every subclass. Nothing is stored before the install, since a
+derived type's field initializers run after it (`field_default_temporaries`). An `Err` there therefore has nothing to
+drop.
+
+*What others do.*
+- **Swift** (the Swift book, *Initialization*): a failable `init?` delegates up to a failable superclass `init?`, and
+  when that fails, "the entire initialization process fails immediately". The call site is not marked; it "implicitly
+  returns nil". A nonfailable init reaches a failable superclass init only by force-unwrapping, `super.init()!`. A
+  throwing `init() throws` writes `try super.init()`, and may catch only to throw again: its catch block may not touch
+  `self` (`definite_init_failable_initializers_diagnostics.swift`).
+- **Java** (JLS §8.8.7, §11.2.3): a superclass constructor's checked exception must be declared by the derived
+  constructor, so the signature is the mark. The call cannot be wrapped in a `try`.
+- **C++** ([except.ctor], [except.handle]): an exception from a base constructor propagates through the derived one, and
+  every subobject already built is destroyed. A function-try-block may catch it only to rethrow; falling off its end
+  rethrows.
+- **C#** and **Kotlin**: the base call is a clause outside the body (`: base(…)`, the class header), so nothing can
+  catch it, and the error propagates.
+- **Rust**, which has no inheritance, writes the same thing as composition: `let base = Base::new()?;` inside
+  `-> Result<Self, E>`, with `?` converting the error through `From`.
+
+So every language here lets a derived constructor that can fail be built on a base constructor that can fail, and
+refuses, or makes the author spell out a trap for, one that cannot fail. None of them lets the derived constructor
+recover and go on.
+
+*Recommendation.* Accept a fallible install in a fallible derived constructor, and refuse it in an infallible one.
+This is Swift's `init?`-to-`init?` rule and Java's checked rule, the production answer. GOALS 3d is honoured:
+the `Err` returns before the object exists. GOALS 5, explicit over implicit, is met the way Swift and Java meet it.
+Both signatures say the constructor can fail, and the install is already the one fixed first statement. No new
+marker is needed. A marker would be a construct with exactly one use, and kama has no `?` to borrow.
+
+Decisions:
+1. In a constructor returning `Result<D, E>`, `this.base = Base.make(…)` may name a fallible base constructor. Its
+   `Err(e)` returns `Err(e)` from the derived constructor before `this` holds anything. Its `Ok` is the base.
+2. The base's error type must be the derived constructor's `E`, or convert into it as `return Result::Err(error: e)`
+   would there (into an `Owned<Error>` or `Shared<Error>`). Any other pair is refused, naming both types. kama has no
+   implicit error conversion, so there is no `From`.
+3. An infallible derived constructor that installs a fallible base is refused, with an xfail. The message names both
+   ways out: declare the constructor `Result<D, E>`, or install an infallible base constructor.
+4. Nothing is dropped at an `Err` from the install, since nothing is stored before it. The `@onPanic` frame needs
+   nothing new: the base counts from its install, as it does now.
+
+**Size:** S for decision 3 alone; S–M for all four.
 
 <a id="s2-generic-contract-handle-param"></a>
 
