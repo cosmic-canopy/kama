@@ -10,6 +10,9 @@
 # last kills at any target. CI #590 caught the first TERM with `ps -e` and the aimed kills alone: none was aimed at the
 # shell, and nothing said what was running. The command then runs to its end, so the suite still gives its verdict, and
 # the step fails all the same: the defect stays red.
+#
+# KR-485 closed on 2026-12-19: no TERM on CI #596 to #635, a week of pushes, once run_tests.sh's watchdog left no nap to
+# orphan. The sender was never named, so the trap stays: a recurrence names what ran at that second in its first run.
 set +e
 KAMA_KILL_LOG="$(cygpath -u "${RUNNER_TEMP:-/tmp}")/kills.log"; export KAMA_KILL_LOG
 : >"$KAMA_KILL_LOG"
