@@ -96,6 +96,10 @@ view.opt.srcaddall accepted KR-545
 view.shs.iternext accepted KR-545
 view.shs.viewforeach accepted KR-545
 view-narrowed.sh.srcforeach accepted KR-545
+window-constref.shs.srcforeach accepted KR-545 a list of lists: the by-value `foreach` over the window copies out an inner list whose handles are writable
+window-constfn.shs.srcforeach accepted KR-545 a list of lists, as above
+view.shs.srcforeach accepted KR-545 a list of lists, as above
+view-narrowed.shs.srcforeach accepted KR-545 a list of lists, as above
 view-narrowed.sh.srcaddall accepted KR-545
 view-narrowed.sh.srccopyfrom accepted KR-545
 view-narrowed.wk.srcforeach accepted KR-545
@@ -168,9 +172,13 @@ window-constfn.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded e
 view.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
 view-narrowed.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
 
+# KR-532: after point h, `genbody.newlist.read` stays refused by design and moves to `right:`: it borrows each
+#   element `const ref` and copies it on, which a caller holding the bag mutably may not have back writable (Javari's
+#   `romaybe`); `genbody.newlist.byvalue.read` is accepted then.
 # KR-532: a `const fn` of a generic that builds a list of its elements cannot be written over a handle, even to be
 #   read, while the copy rule runs in a generic's body (its point h)
 genbody.newlist.read refused KR-532 a `const fn` of a generic that builds and hands back a list of its elements cannot be written over a handle: the copy rule refuses the body, whoever calls it
+genbody.newlist.byvalue.read refused KR-532 the same with each element taken by value, the spelling point h's rule accepts (its `n3`): the copy rule refuses the body, whoever calls it
 
 # ==== no control
 # a call through a `Shared` that a call handed back is refused until the object is named
@@ -223,6 +231,7 @@ view-narrowed.ow.give none a `give` out of a field or an element is refused with
 view-narrowed.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
 # a `ref` parameter may not name a smart pointer
 sink.return.lentvalue.generic.sh none a `ref` parameter may not name a smart pointer
+genbody.fn.lentvalue.shi none a `ref` parameter may not name a smart pointer; once one may, `T` read through `const ref T` must be read-only in the body, or a `Shared` of an immutable type comes back writable
 genbody.ctor.borrowed none a `ref` parameter may not name a smart pointer
 genbody.visitor.borrowed none a `ref` parameter may not name a smart pointer
 genbody.visitor.writes none a `ref` parameter may not name a smart pointer
