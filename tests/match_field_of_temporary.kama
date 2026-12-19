@@ -1,0 +1,33 @@
+// A `match` whose subject is a field of a value a call returns: the borrowing match takes the subject's address, and a
+// field of a temporary had none, so `kama check` passed `match (made().target)` and the C compiler refused it ("cannot
+// take the address of an rvalue", 0.9.1165 to 0.9.1179). 0.9.1208 reads such a field through storage that holds the
+// value (`field_of_temporary_drops`), which this pins for a `match`: a plain field, and an owning one read in the
+// type's own code, whose value is dropped once.
+import { std::collections::DynamicArray };
+static int32 made = 0;
+static int32 drops = 0;
+type value Holder {
+    public Optional<int64> target;
+    public ctor make(int64 t) { this.target = Optional::Some(value: t); }
+}
+fn Holder fresh() { return Holder.make(t: 7i64); }
+type resource Res {
+    DynamicArray<int32> xs;
+    public ctor make(int32 v) { this.xs = DynamicArray.empty(); this.xs.add(item: v); made = made + 1; }
+    public const fn int32 first() { return this.xs[0]; }
+    ~Res() { drops = drops + 1; }
+}
+type resource Pair {
+    Optional<Res> left;
+    Res right;
+    public ctor make() { this.left = Optional::Some(value: Res.make(v: 3)); this.right = Res.make(v: 4); }
+    public static fn int32 viaTemp() { return match (pair().left) { case Some(value: r): r.first(); case None: -1; }; }
+}
+fn Pair pair() { return Pair.make(); }
+fn uint8 main() {
+    int64 t = match (fresh().target) { case Some(value: v): v; case None: -1i64; };
+    if (t != 7i64) { return 1; }
+    if (Pair::viaTemp() != 3) { return 2; }
+    if (made != 2 || drops != 2) { return 3; }
+    return 42;
+}
