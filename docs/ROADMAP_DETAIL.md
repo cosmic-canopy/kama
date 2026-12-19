@@ -4121,8 +4121,9 @@ or a contract that takes a `T` (`x3`, `x4`).
    its node's private member through `BTreeNode<int32, Shared<const Leaf>>`, whose `friend` grant named the read-only
    map, and the fixture stopped building. A read-only form is the same type, so access is allowed as written or as the
    plain forms (6 lines, `d1a325de`); privacy is not what `const` decides.
-2. **The same through a handle over a generic contract** (`g2`, `g7`) is open on the spike. It is step 1's item already
-   recorded under the representation (a read-only handle over a contract is not read-only in dispatch at all). A
+2. **The same through a handle over a generic contract** (`g2`, `g7`) is open on the spike. It is the item already
+   recorded under the representation (a read-only handle over a contract is not read-only in dispatch at all), then
+   step 1's and moved to step 2 on 2026-12-19, night, since it needs `Shared<const T>`. A
    contract's implementation is checked once, not as a read-only caller sees it, so through a read-only contract handle
    only what comes **out** is adapted (a `const fn`'s result that is the contract's type parameter); its parameters stay
    what goes in. `x3` and `x4` show why and that the spike already holds it: a read-only pane handed into a `const fn` or a
@@ -4239,7 +4240,7 @@ dev's matrix lists them, under KR-545.
 **Open on both, and not the representation's:** a read-only handle over a contract still reaches its object's
 non-`const` methods. `fn int32 f(Shared<const Shape> ro) { return ro.area(); }` and `ro.deref().area()` build and
 write on the spike and on both probes. That handle is written in the emitter, and its dispatch never asks whether the
-handle is read-only. It is step 1's. Dev cannot spell the type, so nothing is filed against dev.
+handle is read-only. It is step 1's (moved to step 2 on 2026-12-19, night: it needs `Shared<const T>`). Dev cannot spell the type, so nothing is filed against dev.
 
 **Not reproduced:** once, run beside the fixture suite, 38 generator chains (`ptr.constlocal.*`) answered `crashed` on
 the two-record compiler. Rerun alone and beside the matrix they did not, and each checks clean in a program of its own.
@@ -4281,7 +4282,8 @@ audit's 2 and 3, and [the representation](#s2-const-representation)'s three deci
 | open | holds up | state |
 |---|---|---|
 | point h (finding 12) | step 2, where the copy rule leaves generic bodies (its decision 4 shipped in `0.9.1421`) | ruled whole on 2026-12-19, as recommended (2 as (a)); probed after the ruling, which completed decision 7 on the spike ([point h](#s2-const-point-h), *Ruled 2026-12-19*) |
-| a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 1 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`) |
+| a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 2 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`); moved from step 1 on 2026-12-19, since it needs `Shared<const T>` |
+| how the bare read-only pointer (C's `const void*`, today a bare `UnsafeConstPtr`) is spelled once the name folds | step 1's rename | found 2026-12-19: 18 uses in kama sources (`memcpy`'s and `memmove`'s source, `kama_locked_new`) and SPEC, no decision covers it, and `UnsafePtr<void>` does not parse; briefed and probed before the rename |
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
@@ -4445,6 +4447,25 @@ below):
   a compiler crash that is not about `const`, filed unclaimed as KR-577 at the maintainer's word; and step 2's `u4`. The matrix gained 13 cells
   (1,199) and the generator two carriers (15,320 chains), the axis both lacked.
 
+**Done in an eighth session (2026-12-19, night).**
+- **Step 1's boundary, ruled** (the maintainer, asked whether it is the production answer, and approving the plan on
+  that answer): step 1 is the raw pointer alone and lands green by itself. Four things the preparation had put in it
+  need `Shared<const T>`, which only step 2 makes a type, and move there: the read-only handle over a contract (`g2`,
+  `g7`); decision 7's deep form through a raw pointer to a handle; the spike's read-only-form record (the second
+  record made after its plain one, privacy following the plain form); and `when [T: nonconst]`, whose first member is
+  `Shared.derefMut`. It is an order, not a design: the arc is pushed whole, so the language that ships is the same, and
+  R3's hook is written as the general one from the start (the read-only form of a type read through a `const` place),
+  answering for the raw pointer in step 1 and for a marked handle from step 2, so no raw-pointer case is left to remove.
+- **Probed before the build, on `dev` and on the spike** (`d1a325de`): R3 for a raw pointer is built on neither (a copy
+  of a `const UnsafePtr<int32>`, and of a field pointer in an `unsafe const fn`, is accepted by both: KR-543's first
+  and third programs); KR-557 is open on both, and its cause is a receiver the `borrow` mint takes as a bare address
+  where method dispatch casts a read-only place; `fn f<T>(UnsafeConstPtr<T>)` does not infer `T` from an
+  `UnsafePtr<int32>` on either; and the bare read-only pointer has no spelling after the fold (the table above).
+- **KR-578 filed and pushed alone** (`0a38a24d`, under the standing yes): a handle copied out through a read-only raw
+  pointer is writable, on `0.9.1222` and on the spike, where a direct call on it is refused. The matrix holds it in four
+  cells (`ptr.handle.*`, 1,203 cells) and the generator as the `rawfirst` move (16,737 chains; 691 minimal findings, each
+  explained).
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
 of 2026-12-18, from VS Code's terminal), is the last full gate: native 3,920, sanitizers 3,921 and wasm 3,774 fixtures, and 135
@@ -4465,21 +4486,22 @@ decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-c
 with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
-1. Step 1, with the read-only handle over a contract (above: not read-only in dispatch, and a `T` result not
-   adapted through it, `g2` and `g7`). The generator's KR-557 lines close with it, since it decides the C of a
-   read-only form.
-2. With step 2, when `dev` can spell a read-only form: decision 7's deep form as the spike built it (`99894a88`,
-   `d1a325de`), `x2` as a matrix cell, a generator carrier that *takes* a `T` (every carrier today only holds one,
-   which is why the generator never met `x1` or `x2`), and `u4`.
+1. Step 1, the raw pointer alone, in this order: KR-557 (a defect first); R3 for the raw pointer, measured over the
+   corpus before it is kept; the spelling (the grammar, R1, R2 and point a's inference); then the bare read-only
+   pointer briefed and the rename.
+2. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
+   after its plain one) with decision 7's deep form and privacy, as the spike built them (`99894a88`, `d1a325de`); the
+   read-only handle over a contract (`g2`, `g7`); KR-578; `when [T: nonconst]`; `x2` as a matrix cell, a generator
+   carrier that *takes* a `T` (every carrier today only holds one, which is why the generator never met `x1` or `x2`),
+   and `u4`.
 
 **Step 1, prepared for the next session (2026-12-19).** Nothing in it waits on a ruling.
 - **What it is.** `UnsafePtr<const T>` replaces `UnsafeConstPtr<T>`: the grammar takes `const` as a type argument, and
-  R1 to R3 and R5 hold for that base case, on the representation as ruled (a read-only form is its own record, made
-  after its plain one, its arguments first) with decision 7's deep form and privacy following the plain form, both as
-  the spike built them (point h, *Ruled 2026-12-19*). The old name leaves in the same step.
-- **What closes with it.** KR-557 (it decides the C of a read-only form), KR-543's first half (a raw pointer copied out
-  of a `const` place), and the read-only handle over a contract (`g2`, `g7`: refused in dispatch where not `const`, a
-  `T` result adapted, parameters as declared).
+  R1 to R3 and R5 hold for that base case. A raw pointer is a builtin whose read-only form is its own C type
+  (`T const*`), so step 1 needs no record of its own; the representation as ruled is built with step 2, its first
+  user (*Done in an eighth session*). The old name leaves in the same step.
+- **What closes with it.** KR-557 (a `borrow`'s receiver lowered as method dispatch lowers it) and KR-543's first half
+  (a raw pointer copied out of a `const` place).
 - **What it touches,** counted on `0.9.1421`: `UnsafeConstPtr` is named 255 times in 41 files of `lib/`, 125 in 71
   tests, 50 in 3 compiler sources, 6 in `prelude/`, 4 in `include/`, 5 in `examples/`, 5 in `agents/` (embedded, so
   the step bumps VERSION for that too) and 51 in 7 docs. The mechanical rewrite ships as a script in the step, for the
