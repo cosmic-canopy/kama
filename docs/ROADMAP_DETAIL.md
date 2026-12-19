@@ -4091,6 +4091,87 @@ costs a build (step 2); the second check's message, and `c1`'s second error at t
 type's all-`const` form fails its own bound (step 2); `l0`, `l1` and every `view.*` cell (step 3); a `shared const fn`
 of a generic type (step 2).
 
+##### Ruled 2026-12-19, and probed after the ruling in the directions not yet tried
+
+**Ruled as recommended** (the maintainer, 2026-12-19: "I will take your recommendations, be sure to make them production
+grade for our general purpose kama goals"): decisions 1, 5 and 7 as put above, decision 2 as (a), GUT's rule whole, and
+R4 as ruled before. The condition was taken as the order: before anything is built on the ruling, what it rests on is
+run in the directions no probe had tried, on the spike and on `dev`.
+
+**What was probed** (`probes/h`, 34 programs more, on the spike and on `dev` `0.9.1421`): a `shared const fn` of a
+generic type; a `const fn` reached through a `const` handle to a generic type (`Shared<Bag<…>>`) and to a generic
+contract (`Shared<Source<…>>`), through a bound, a `const` parameter, a `const ref` handle and a field; a generic over a
+generic (`Holder<Holder<Shared<Pane>>>`); a type with no read-only form inside a generic (R6); a `const fn` that hands on
+another's `T`; a static member lent the type `const`; a generic base with a virtual `const fn`; SPEC's lent functor (a
+generic function handing each element to a visitor bound by a contract); and a read-only `T` passed *into* a `const fn`
+or a contract that takes a `T` (`x3`, `x4`).
+
+**What it found:**
+1. **Point h's rule as built did not reach through a handle.** On the spike, a `const fn` of a generic type, called
+   through a `const Shared<Bag<Shared<Pane>>>` or a `const ref Shared<Bag<…>>`, handed back a writable pane, and so did a
+   `shared const fn` (`m1`, `m4`, `g6`; built and run, the pane read 2). The read-only form of `Shared<Bag<Shared<Pane>>>`
+   was `Shared<const Bag<Shared<Pane>>>`, and what that handle points at was the plain bag, so the `T` a call handed back
+   was the plain one. Decision 7 says `const` at a handle's argument is deep; the spike had not built it for an argument
+   that is itself a generic. **Built on the spike** (`99894a88` and `d1a325de`, 33 lines added and 2 removed): a handle's `const` argument is named,
+   registered and narrowed as its read-only form, in the one function every instance name passes through, so
+   `Shared<const Bag<Shared<Pane>>>` *is* `Shared<const Bag<Shared<const Pane>>>` and every path that reaches through it
+   meets the read-only form. Two traps on the way, both for step 2 to know. A `shared fn`'s hidden handle names its type
+   by its C name alone, so the form is found through the table registration keeps, not from the type's spelling. And
+   once a `const fn` reaches its fields through the read-only form, privacy meets it: `SortedMap`'s serializer calls
+   its node's private member through `BTreeNode<int32, Shared<const Leaf>>`, whose `friend` grant named the read-only
+   map, and the fixture stopped building. A read-only form is the same type, so access is allowed as written or as the
+   plain forms (6 lines, `d1a325de`); privacy is not what `const` decides.
+2. **The same through a handle over a generic contract** (`g2`, `g7`) is open on the spike. It is step 1's item already
+   recorded under the representation (a read-only handle over a contract is not read-only in dispatch at all). A
+   contract's implementation is checked once, not as a read-only caller sees it, so through a read-only contract handle
+   only what comes **out** is adapted (a `const fn`'s result that is the contract's type parameter); its parameters stay
+   what goes in. `x3` and `x4` show why and that the spike already holds it: a read-only pane handed into a `const fn` or a
+   contract that takes a `T` is refused at the call.
+3. **KR-576, a defect of `dev`, filed and pushed alone** (`438f8ed1`, under the standing yes): a contract's `const fn`
+   hands out a writable handle through a `const` place, which the copy rule never judges. It closes with step 2's typing
+   (on the spike all six programs are refused by R4).
+4. **A compiler crash, not about `const`:** `type contract Src<T> for resource { const fn T get(); }` and
+   `fn void f<T>(Shared<Src<T>> s) { }`, never called, crash `kama build` (exit 139) on `0.9.1222` and on the spike's
+   `0.9.1176` base; also through `Owned<Src<T>>` and `DynamicArray<Src<T>>`. Not filed: outside the standing yes, so
+   put to the maintainer.
+5. **SPEC's lent functor over a `const` list of handles** (`u4`: `each::<Shared<const Pane>, Summer>(xs: l, v: ref s)`,
+   a visitor over read-only panes) is refused on the spike, though sound: the spike checks a generic function's
+   read-only instance through its plain twin, where the elements are read-only and the binding is not. The ruled
+   representation already says a read-only form is checked under its own arguments; step 2 builds it so for a generic
+   function too, and `u4` is its probe. With the writer visitor (`u1`) it must stay refused, and is.
+6. **The instruments lacked the axis.** No matrix cell and no generator carrier reached a `const fn` through a handle.
+   The matrix has 13 cells for it (1,199), and the generator two carriers, a `Shared` over a generic holder and over a
+   generic contract (15,320 chains at its default bound, 50 s at 16 jobs): on `dev` their holes are KR-542's direct
+   calls and KR-576's getter, each listed.
+
+**What answered as it must:** a `const fn` handing on another's `T` (`t1`), a static member lent the type `const`
+(`t2`), a nested generic kept writable or `const` (`w1`, `w2`), R6's type with no form (`w4`, refused by the copy rule
+in the generic's body, as ruled), a generic base's virtual `const fn` (`i1`), the writer visitor (`u1`), and the
+contract reached through a bound (`g1`) or a field inside a generic (`g3`).
+
+**Run on the spike with the change** (`d1a325de`, on `0.9.1176`):
+- **The probes:** of the 34 new and the 67 before them, every one answers as its name says but those named above:
+  the contract through a handle (`g2`, `g7`, `kb`; step 1), KR-545's window parameter (`l0`, `l1`; step 3), `n2` and `q01`
+  (refused by design, as recorded), `u3` and `u4` (step 2), and the cost probes `y1` and `y2`. The 21 that build give
+  the same answers under gcc 13.3 as under clang 18.1, and under ASan, UBSan and the leak checker, with no report.
+- **The fixtures** (native): 3,805 pass and 20 fail, the same 20 as on the spike before the change (`xfail/ref_handle`,
+  the refusal decision 5 lifts, and the 19 the spike's base had). Before the privacy change one more failed,
+  `ser_graph_sortedmap`, the fixture the deep form reached.
+- **The generator** with the two new carriers (15,320 chains): no hole, and no chain the C compiler refuses, that
+  `dev`'s list does not explain; 0 crashed. Against the spike before the change (`c1a17d88`), 314 chains that wrote are
+  refused, every one through the handle over a holder, and none opened or newly refused by the C compiler. The holes
+  the new carriers still find on the spike are the contract through a handle (87, step 1) and chains that reach a
+  handle carrier through a read-only window or a contract (24, KR-545 and step 1).
+- **The matrix** (1,199 cells, from a scratch copy whose getter is `Shared<const Leaf>`): no write the spike accepts
+  that `dev` refuses. Against the morning's run on the spike only new cells answer differently (10 of the 13): the
+  generic's three writes through a `const` handle are refused; the contract's six are refused at their control by R4,
+  since an implementation cannot hand back a writable copy of its field; and the `const ref` handle cell has a control
+  once a `ref` may name a handle.
+
+**Still not shown, and which step first meets it:** macOS, Windows and wasm, and gcc beyond the 21 probes (step 2's
+gate); what the second check costs a build (step 2); the second check's message (step 2); the contract half of item 2 (step 1, with the read-only
+contract handle); `u4` (step 2); `l0`, `l1` and every `view.*` cell (step 3).
+
 <a id="s2-const-representation"></a>
 
 #### The representation, probed both ways (2026-12-18)
@@ -4192,13 +4273,16 @@ added and 3 removed, on top of the spike's 482 for read-only forms.
 **Ruled:** the shape and R1 to R6; decisions 1, 2, 3, 5, 7 and 10; points a to g, b as amended; KR-544's four
 decisions; the matrix as a guard before step 1; point h's decisions 3, 4 and 6; and, on 2026-12-16, the two instruments in
 the order, this arc's filings out as they are made, and KR-329 held with it; on 2026-12-18, decision 11, the
-audit's 2 and 3, and [the representation](#s2-const-representation)'s three decisions.
+audit's 2 and 3, and [the representation](#s2-const-representation)'s three decisions; on 2026-12-19, point h's 1, 2 (as
+(a), GUT's rule whole), 5 and 7.
 
 **Open, and what each holds up:**
 
 | open | holds up | state |
 |---|---|---|
-| point h (finding 12) | step 2, where the copy rule leaves generic bodies (its decision 4 shipped in `0.9.1421`) | its decisions 3, 4 and 6 ruled 2026-12-16. **1, 2, 5 and 7 put again for a ruling on 2026-12-19,** built on the spike and run ([point h](#s2-const-point-h), *Point h's rule again*); 2 is a choice, (a) recommended |
+| point h (finding 12) | step 2, where the copy rule leaves generic bodies (its decision 4 shipped in `0.9.1421`) | ruled whole on 2026-12-19, as recommended (2 as (a)); probed after the ruling, which completed decision 7 on the spike ([point h](#s2-const-point-h), *Ruled 2026-12-19*) |
+| a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 1 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`) |
+| a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
 | decisions 4, 6 and 8 | step 2 | recommended; put when step 2 is next (decision 11 ruled 2026-12-18) |
@@ -4338,7 +4422,7 @@ below):
   explained).
 
 **Done in a seventh session (2026-12-19).**
-- `origin/dev` had moved by 8 commits (`0.9.1217` to `0.9.1221`; KR-574 filed), and had issued `0.9.1217`, the
+- `origin/dev` had moved by 8 commits (`0.9.1217` to `0.9.1221`; a CI row filed, since shipped), and had issued `0.9.1217`, the
   `FixedArray` fix's number, to its own lldb change. The arc was replayed and the fix is `0.9.1421`. The held changes are
   the same line for line. Native fixtures 3,922 pass, 0 fail (origin added two); the matrix and the generator answer
   exactly as before.
@@ -4354,6 +4438,12 @@ below):
   the order names, so decision 2 is put as a choice.
 - **The matrix gained 7 cells** (1,186): the list of lists (`shs.srcforeach`, a write accepted on `dev` at four
   sources, KR-545's), point h's honest spelling, and the generic function over an immutable type's `Shared`.
+- **Point h ruled whole, as recommended,** and probed after the ruling in the directions no probe had tried (point h,
+  *Ruled 2026-12-19*). `origin/dev` had moved by 3 commits and issued `0.9.1222` to its own wasm change, so the arc was
+  replayed and the `FixedArray` fix is `0.9.1421` (fixtures 3,922 pass, 0 fail). The probes found point h's rule open
+  through a `const` handle on the spike, completed there as decision 7 says; KR-576 on `dev`, filed and pushed alone;
+  a compiler crash that is not about `const`, put to the maintainer; and step 2's `u4`. The matrix gained 13 cells
+  (1,199) and the generator two carriers (15,320 chains), the axis both lacked.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
@@ -4364,23 +4454,23 @@ at load, 1366x620 a second later), its second sighting. No browser was left eith
 the guards 50 (`check-compiler-asan` 49). macOS and Windows were not run.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
 2. `./dev build`, and `kama --version` names the new head.
-3. `sh tools/check-const-matrix.sh` (30 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (25 s;
-   2 min 41 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
+3. `sh tools/check-const-matrix.sh` (30 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (50 s;
+   5 min 19 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
 
-**One thing in the order waits on the maintainer:** point h's decisions 1, 2, 5 and 7, put on 2026-12-19 (item 1
-below). The rest is put when the step it holds up is next, with what it rests on run first: KR-532's decisions 4, 6
-and 8 and finding 9 (step 2), and decision 9 (step 5, after a count in std). Ruled 2026-12-18: the
-[audit's](#s2-const-audit) 2 and 3 (KR-542 closes with step 2, KR-543's first half with step 1).
+**Nothing in the order waits on the maintainer.** Point h was ruled on 2026-12-19. The rest is put when the step it
+holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8 and finding 9 (step 2), and
+decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (KR-542 closes
+with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
-1. **The maintainer's ruling on point h's decisions 1, 2, 5 and 7** ([point h](#s2-const-point-h), *Point h's rule
-   again*), put on 2026-12-19. Decision 2 is a choice between (a), built and recommended, and (b). If (b) is chosen, it
-   is built on the spike and run with the same instruments before step 1.
-2. Step 1. The generator's KR-557 lines close with it, since it decides the C of a read-only form.
-3. With step 2, when `dev` can spell a read-only form: `x2` as a matrix cell, and a generator carrier that *takes* a
-   `T` (every carrier today only holds one, which is why the generator never met `x1` or `x2`).
+1. Step 1, with the read-only handle over a contract (above: not read-only in dispatch, and a `T` result not
+   adapted through it, `g2` and `g7`). The generator's KR-557 lines close with it, since it decides the C of a
+   read-only form.
+2. With step 2, when `dev` can spell a read-only form: decision 7's deep form as the spike built it (`99894a88`,
+   `d1a325de`), `x2` as a matrix cell, a generator carrier that *takes* a `T` (every carrier today only holds one,
+   which is why the generator never met `x1` or `x2`), and `u4`.
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
@@ -4394,7 +4484,9 @@ its steps `tests/const_chains/steps.txt`, the holes it finds today `tests/const_
   `unsafe fn`, which safe code may call). `Owned` is left out: it cannot be copied out of a `const` place (finding 9),
   and the matrix holds its one-step writes. A `wrap` puts it in a carrier, up to 2 deep: `DynamicArray`, `Optional`,
   `FixedArray`, a generic holder whose `const fn` hands back a `T` (`get()`) or a `const ref T` (`at()`), and a `pin`
-  whose field is `const`. (A value type's field, in the design, cannot be one: a `value` may not own a handle.) A
+  whose field is `const`; since 2026-12-19 also a `Shared` over a generic holder (a `const fn` and a `shared const fn`
+  getter) and a `Shared` over a generic contract. (A value type's field, in the design, cannot be one: a `value` may
+  not own a handle.) A
   `bound` is where the one `const` sits on the way in: a `const ref` parameter, a `const` parameter, a `const` local
   the carrier is given into, a `const fn`'s and a `shared const fn`'s `this`, a `const` field read by a plain method,
   a read-only view, and a `pin` lent mutably, whose own field is the only `const`. 28 `move`s, chosen by type
@@ -4403,7 +4495,8 @@ its steps `tests/const_chains/steps.txt`, the holes it finds today `tests/const_
   a second read-only source), kept as it is (a copy, a `const` copy, a generic by `const ref` and by value), and
   into a carrier again (a new list, `addAll`, a new holder). 5 `sink`s: `bump()`, `derefMut().bump()`, the
   immutable value replaced whole, and two writes through the raw pointer. Every combination is written, in one
-  order: 11,624 chains at 2 wraps and 2 moves, the default; 155,421 at 3 moves, `KAMA_CONST_CHAINS_MOVES=3`.
+  order: 15,320 chains at 2 wraps and 2 moves, the default (11,624 before the two handle carriers); 155,421 at 3 moves,
+  `KAMA_CONST_CHAINS_MOVES=3`, before them.
 - **How a run decides,** as designed: the chain's inputs reach the target only through its bound's `const`, `main`
   reads the target through its own handle before and after the call, and a change is a hole. The bench of decoys
   went: a move that needs a mutable context makes its own (the `bag` move's empty `Bag`, as `h/s1`'s).
