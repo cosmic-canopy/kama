@@ -34,6 +34,18 @@ hop-elem.hold.handlemut accepted KR-542
 match.hold.handlemut accepted KR-542
 sharedconstfn.hold.handlemut accepted KR-542
 operand.hold.handlemut accepted KR-542
+genbody.handle.direct accepted KR-542
+genbody.handle.shared accepted KR-542
+genbody.nested.direct accepted KR-542
+# KR-576: a contract's `const fn` hands out a writable handle through a `const` place (the copy rule looks for the
+#   method on the handle and never steps through to the contract)
+contract.handle.kept accepted KR-576
+contract.handle.passed accepted KR-576
+contract.handle.direct accepted KR-576
+contract.handle.constlocal accepted KR-576
+contract.handle.thisfield accepted KR-576
+contract.handle.owned accepted KR-576
+contract.handle.generic accepted KR-576
 # right as it is
 sink.return.constfn accepted right: what a `const fn` hands back is as `const` as its receiver, and this receiver is not
 match.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
@@ -232,6 +244,8 @@ view-narrowed.opt.copylocal none a `give` out of a field or an element is refuse
 # a `ref` parameter may not name a smart pointer
 sink.return.lentvalue.generic.sh none a `ref` parameter may not name a smart pointer
 genbody.fn.lentvalue.shi none a `ref` parameter may not name a smart pointer; once one may, `T` read through `const ref T` must be read-only in the body, or a `Shared` of an immutable type comes back writable
+genbody.handle.constref none a `ref` parameter may not name a smart pointer; once one may, what a generic's `const fn` hands back through a `const ref` handle must be read-only (on the spike it was not, 2026-12-19)
+contract.handle.constref none a `ref` parameter may not name a smart pointer; once one may, what a contract's `const fn` hands back through a `const ref` handle must be read-only (on the spike it was not, 2026-12-19)
 genbody.ctor.borrowed none a `ref` parameter may not name a smart pointer
 genbody.visitor.borrowed none a `ref` parameter may not name a smart pointer
 genbody.visitor.writes none a `ref` parameter may not name a smart pointer
