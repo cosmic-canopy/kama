@@ -3817,25 +3817,72 @@ same way, by sharing the place path's step.
 
 ### A non-`const` operator runs on a `const ref` receiver (KR-579)
 
-Found by an adversarial review of `0.9.1223`'s lock-mint rule. A method call through a `const ref` is refused unless the
-method is `const`; an operator's is not checked:
+**The problem.** Found by an adversarial review of `0.9.1223`'s lock-mint rule. A method call through a `const ref` is
+refused unless the method is `const`; an operator's call is not checked, so a function handed a `const ref` writes it:
 
 ```kama
 type resource W {
     int32 x;
     public ctor make() { this.x = 1; }
     public W operator~() { this.x = this.x + 41; return W.make(); }
-    public fn int32 get() { return this.x; }
+    public const fn int32 get() { return this.x; }
 }
-fn int32 viaConst(const ref W w) { W r = ~w; return 0; }   // builds; the caller's `w.get()` is 42 after it
+fn int32 viaConst(const ref W w) { W r = ~w; return 0; }
+fn uint8 main() { W w = W.make(); viaConst(w: w); return cast<uint8>(w.get()); }   // exits 42 (`0.9.1223`): written through `const`
 ```
 
-A user operator is a method with a symbol for a name, so its receiver's constness is checked the way a call's is:
-`emitUnaryUserOp` and the binary dispatch want the same test the method path makes. Before closing, grep the corpus
-for operators that write `this` and are reached through a `const ref`; each is a program this makes wrong, and std's
-`operator[]` (non-`const`, `unsafe`, reached through `const ref` collections) must keep resolving to its `const` read.
+**Why it cannot simply be checked the way a call is.** SPEC § *Constness* rules that "operators cannot be `const fn`,
+and need not be", since a write through `operator[]`'s place is refused at the assignment. So no operator carries
+`isConst`: std declares 115 operators and none is `const fn`. Holding an operator's receiver to a method's rule as it
+stands would refuse every `a + b` on a `const ref` operand, `Fixed`, vectors and matrices included. The ruling's reason
+covers a write through an operator's result, not a body that writes `this`, which is this defect. `++n` on a `const`
+operand is already refused (a deep-const write), so only the body is open.
 
-**Size:** S.
+**Who writes `this` from an operator today.** Of 518 operator bodies in every kama tree on the Mac (the compiler's
+corpus and every package and program built on it), two write a field of `this`: `tests/operator_all.kama`'s `++` and
+`--`. The calls operators make on their own fields are `wide()` (a `const fn`) and, in `InlineDynamicArray`'s
+`unsafe ref T operator[]`, `this.items.dataPtrMut()` (not `const`).
+
+**What others do** (read 2026-12-19):
+- Rust takes the operand by value where it does not change it, and by `&mut` where it does: `fn add(self, rhs: Rhs)`,
+  `fn neg(self)`, `fn index(&self, index: Idx)`; `fn add_assign(&mut self, rhs: Rhs)`, `fn index_mut(&mut self, …)`
+  (doc.rust-lang.org/std/ops, traits `Add`, `Neg`, `Index`, `AddAssign`, `IndexMut`).
+- Swift: an operator method's parameters are immutable, and "you mark a compound assignment operator's left input
+  parameter type as `inout`, because the parameter's value will be modified directly from within the operator method";
+  the book's prefix `+++` takes `vector: inout Vector2D` (swift-book, *Advanced Operators*).
+- C++ enforces nothing: "the language puts no other constraints on what the overloaded operators do"; by convention
+  `operator+` is a free function taking its left operand by value, and `operator+=`/`operator++` are non-`const` members
+  returning `*this` (cppreference, *operator overloading*, canonical implementations).
+
+So in both languages that check it, an operator that does not change its operand cannot, and the one that does says so
+in its signature and needs a writable operand.
+
+**What GOALS says.** 4, one way: the operators that change their operand are `++` and `--`, and a second, silent way to
+write a receiver is what this row is. 5, explicit over implicit: a method says it writes by not saying `const fn`; an
+operator's symbol already says it (`~w` reads, `++w` writes), so the answer can be fixed by the symbol, with no word to
+forget on the common case.
+
+**The forks.**
+1. **(Recommended.) An operator reads `this` as `const`, except `++`/`--` and a `ref` index operator's place.** Its body
+   reads `this` as a `const fn`'s does: a write to it, or a call of a non-`const` method on it, is refused there, so
+   every operator runs on any receiver. `++`/`--` write their operand, which is already refused when it is `const`. A
+   `ref T operator[]` reads `this` as `const` too, but may return a writable place in it, since the caller's write
+   through that place is checked against the receiver (`fn void wr(const ref H h) { h[0] = 5; }` is refused, "cannot
+   write to `const h`", and a read through it runs; probed on `0.9.1223`). SPEC's "operators cannot be `const fn`"
+   becomes "need not be: they are". Costs: `InlineDynamicArray`'s index operator reaches its storage another way than
+   the non-`const` `dataPtrMut()` (as `DynamicArray`'s reads its own `data` field); an operator that caches in `this`
+   becomes a method. Nothing else in the corpus or the packages changes.
+2. **An operator may say `const`, and a non-`const` one needs a writable receiver.** Reverses SPEC's ruling. All 115
+   std operators gain `const`, and one left out refuses `a + b` on a `const ref` operand: the qualifier is a second
+   thing to remember on the common case, which Rust and Swift make the default.
+
+**My uncertainty.** Low on the direction. The one judgement is the index operator's exception: it is what makes a
+`ref` index operator usable on both a writable and a `const` receiver (as std's are today), and it is sound only because
+a place handed out of a `const` receiver is `const` at the use, which I probed for an assignment and a read; I have not
+yet probed it passed on as a `ref` argument or bound by `foreach ref`, and the fix's fixtures must.
+
+**Size:** S (fork 1: an operator body's `this` is `const` unless the operator is `++`/`--`; the index operator's returned
+place; an xfail per shape).
 
 <a id="s2-trackcaller-mint"></a>
 
@@ -3910,6 +3957,89 @@ place (`*(c ? &tx : &ty)`, the C++ reading of a conditional over two lvalues) is
 way to name an alias that `if`/`else` already gives, and kama's other copies are refused rather than made places.
 
 **Size:** S.
+
+<a id="s2-ternary-view-return"></a>
+
+### A view returned through a `?:` whose arms both borrow `this` is refused (KR-584)
+
+Found by an adversarial review of the change that makes a closing view's `?:` a place; present on `0.9.1223`. The view-return rule reads a returned view's root,
+and a `?:` has none of its own, so `return this.useB ? this.b.viewMut() : this.a.viewMut();` is "a view over a local",
+though each arm returned alone is accepted. SPEC (rule 4's neighbour on calls) says a `?:` roots wherever any arm does,
+and `viewRootPlaces` already walks both arms for the store rule; the return rule wants the same walk, accepting when
+every arm roots at `this` or a `ref` parameter. A granted mint choosing between two constructors and an `unsafe` lock
+mint choosing between two locks are refused by the same path.
+
+**Size:** S.
+
+<a id="s2-ternary-write"></a>
+
+### A write through a `?:` place escapes the checks a write through either arm gets (KR-585)
+
+**The problem.** Since `0.9.509` a `?:` that is borrowed instead of handed off is a place, `(*(c ? &a : &b))`, so
+`(c ? a : b).add(item: 5)` grows whichever array `c` chose. kama checks every write against the place it writes: a host
+frozen under a view, the two arguments of one call, `const`, a `match` subject an arm still reads, a value type's copy.
+Each of those checks names one root, and a `?:` has two, so each had to be taught `?:` one at a time. Two review rounds
+of the change that makes a closing view's `?:` a place found these, all present on `0.9.1223`:
+
+```kama
+borrow a.view() as v { (c ? a : b).add(item: 1); r = v[0]; }   // grows `a` under its own view: exits 4 where 7 (freed memory)
+f(a: c ? x : y, b: x);        // `a` a `ref`, `b` a `const ref`: `x` both at once, and no `ref` marker: exits 2 where 7
+fn void set(const ref DynamicArray<int32> a, ref DynamicArray<int32> b, bool c) { (c ? a : b)[0] = 42; }  // writes `a`: 42 where 0
+(c ? a : b).n = 42;           // `V` a `type value`: the write lands in a copy, exits 0 where 42
+(c ? x : y) = 40;             // plain `int32`s: kama accepts it, clang refuses "expression is not assignable"
+```
+
+Also: a `match` subject cleared through `(c ? this : o).clear()` while its arm reads the payload (139); `foreach (ref …
+in (c ? a : b))`; `(c ? s : t) += "x"` on strings (a C error); and a `give fn` called on a `?:` is told to write
+`give (c ? w : v).unwrap()`, which does not parse (on `0.9.1223` the message named nothing: "`.unwrap()` consumes ``").
+Every one has a direct spelling that kama refuses or gets right: `a.add` under `a`'s view is refused, `a[0] = 42` on a
+`const ref` is refused, `a.n = 42` writes `a`.
+
+**Who writes through a `?:` today.** Nobody outside the compiler's own fixtures. In std, the examples, the benchmarks and
+every package and program built on kama that the Mac holds, a call, an assignment or an index on a parenthesized `?:` of
+names, and a `?:` passed by `ref`, appear only in `tests/`: `ternary_this_arm` and `closing_view_ternary_place` (both
+written with that change) and the xfails. Reads through one stay, `(f ? x : y).length()` in `ternary_owning_arms`.
+
+**What others do** (each compiled on the Mac, 2026-12-19):
+
+| | `(c ? a : b) = 5` | a mutating call on `(c ? a : b)` | the spelling that writes the chosen one |
+|---|---|---|---|
+| C (clang 21) | refused: "expression is not assignable" | — (a value) | `*(c ? &a : &b) = 5` |
+| C++17 (clang 21) | assigns `a` | acts on the chosen object | the `?:` itself |
+| C# (.NET 10.0.301) | refused, CS0131: "The left-hand side of an assignment must be a variable, property or indexer" | a class: the object; a `struct`: **a copy**, the write lost (`1 0` printed where `2 0`) | `(c ? ref a : ref b) = 5`, each arm marked |
+| Swift 6.4.2 | refused: "result of conditional operator '? :' is never mutable" | refused: "cannot use mutating member on immutable value: result of conditional operator '? :' is never mutable" | `if`/`else` |
+| Rust 1.97.1 | refused, E0070: "invalid left-hand side of assignment" | — (an `if` value) | `*(if c { &mut a } else { &mut b }) = 5`, each arm a `&mut`, judged by the borrow checker (E0502 with a shared borrow of `a` live) |
+| Zig 0.16.0 | assigns `a` | — | `(if (c) &a else &b).* = 5` |
+
+The two that allow it unmarked, C++ and Zig, check no aliasing at all. Of the memory-safe ones, Rust and C# allow it only
+with each arm marked as a reference, and Rust then needs its borrow checker to judge the result. Swift, which like kama
+has no borrow checker, makes the result of `?:` never writable.
+
+**What GOALS says.** 3e, no borrow checker: kama's checks name one root they can see, and a place with two roots is the
+reasoning kama chose not to do. 4, one way: `if (c) { a.add(item: 5); } else { b.add(item: 5); }` already writes the
+chosen one. 5, explicit: the `?:` is the one place a `ref` argument needs no `ref` (the second line above).
+
+**The forks.**
+1. **(Recommended.) A `?:` place is read-only.** It stays a place where it is read: the receiver of a `const fn`, a
+   `const ref` argument, an operand, a `match` subject (its bindings `const`), the collection of a by-value `foreach`.
+   A write through it is refused with the remedy: a non-`const` method, a `ref` argument, an assignment to it or into a
+   field or element of it, a compound assignment, `++`/`--`, `foreach ref`, a `give fn`: "`(c ? a : b)` is one of two
+   places, so it is read here and never written: choose with `if`/`else`". One rule in one spot closes every shape above,
+   and no later check has to learn `?:`. Sacrifice: `(c ? a : b).add(item: 5)` becomes an `if`/`else` of two calls; a
+   source break (the last was `0.9.1121`) for a form nothing outside the compiler's fixtures writes.
+2. **The place stays writable, and every write check learns two roots.** The shapes above are fixed one by one: freeze,
+   exclusivity, `const` under a field or element, `match` subject, a value type's write-back, the C of plain values, the
+   `ref` marker. Sacrifice: every write check, today's and each later one, must remember `?:`, and one that does not is
+   silently unsound; round 2 found ten after round 1 found five. No program gains anything `if`/`else` does not give.
+3. **Writable only when marked, C#'s `c ? ref a : ref b`.** Explicit, but its checks are fork 2's, plus a syntax.
+
+**My uncertainty.** Low on the direction: it is Swift's answer and the one GOALS 3e implies. The judgement is to keep
+reads: no review round has broken a read through the place, and SPEC already teaches `(useName ? name : fallback).length()`.
+Under fork 1, `ternary_this_arm` and `closing_view_ternary_place` read instead of write, each write shape gets an xfail,
+and SPEC § *A ternary hands off one arm* says "a place it reads".
+
+**Size:** S–M (one test where a place is written, from the receiver, `ref`-argument, assignment-target, `foreach ref`
+and `give fn` paths; the fixtures).
 
 <a id="s2-probe-inner-calls"></a>
 
@@ -8475,10 +8605,21 @@ The guard runs that build under node 24, which stands in for the worklet.
   any build whose `ENVIRONMENT` names `worklet`. Such a build keeps the fixed memory it had before `0.9.1220`, unless
   its manifest sets `"ALLOW_MEMORY_GROWTH": true`.
 
+**Measured on the Mac, 2026-12-19** (emcc 7.0.4, whose `link.py` CI's 7.0.5 shares; emsdk's node 24.19), for the next step:
+- With growth on and `-sGROWABLE_ARRAYBUFFERS=0`, the worklet-only build passed `check-web-worklet.sh` under node 24: emcc
+  then emits the `wasmMemory.buffer` path, as for a page. The same build with `ENVIRONMENT` `web,worklet` or
+  `node,worklet` emits no `toResizableBuffer` without the setting, since those keep emcc's default minimums (Chrome 93,
+  Firefox 92, Safari 15.4, `settings.js`).
+- A worklet-only build is also given `--extra-features=extended-const` for the same reason, but a kama `--release`
+  worklet build holds no extended-const instruction (`wasm-dis`), so it starts on the older engines anyway.
+- emcc's engine check (`minimum_runtime_check.js`, under `ASSERTIONS` only) returns early where there is no `navigator`,
+  and Chrome 157 and Firefox 160 both report `typeof navigator === "undefined"` inside an `AudioWorkletGlobalScope`: in
+  a real worklet a build that requires a newer engine fails at the call, not at that check.
+
 **Next:** measure growth in a real AudioWorklet, in a browser. A worklet shares the page's memory through `WASM_WORKERS`,
 so growth costs what it costs a threaded build, on the audio thread. Then choose how a growing worklet build avoids
-requiring the newest browsers. The candidates are `GROWABLE_ARRAYBUFFERS=1`, which detects the call at run time, and
-browser minimums stated for the worklet.
+requiring the newest browsers. The candidates are `GROWABLE_ARRAYBUFFERS=1`, which detects the call at run time,
+`GROWABLE_ARRAYBUFFERS=0` (measured above), and browser minimums stated for the worklet.
 
 <a id="s6"></a>
 
@@ -11966,6 +12107,55 @@ cited, 24-bit (which has no primitive) and the wasm numbers, measured on the bri
 <a id="s10"></a>
 
 ## 10. Tooling / distribution (deferred)
+
+<a id="s10-shared-out-dir"></a>
+
+### Two builds into one directory build each other's programs (KR-586)
+
+**The problem.** Two programs, the same but for the letter they print, built at once into one directory:
+
+```sh
+kama build x/main.kama -o out/x & kama build y/main.kama -o out/y; wait; out/x; out/y   # prints one letter twice
+```
+
+10 of 10 runs wrong on `0.9.1223` (reported on `0.9.1126` and `0.9.1216`, macOS and Linux, 40 of 40); each build exits 0
+and says `built`. With `-o out/x/p` and `-o out/y/p` none is wrong. The generated C goes into `dirname(-o)` named for its
+module (`main.c`, `std__ptr__ptr.c`, §2e.26), and so do the shared header, the host header `<stem>.kama.h`,
+`.kama-headers/`, `kama__slots.c` and a package's `csrc__*` objects; the second build overwrites the first's before
+clang reads them. the build lock (`0.9.1018`) is `.kama-cache/<binary>.lock`, so two builds of one binary take turns and two binaries
+do not; a loose file takes no lock at all. Programs met it as C errors at lines of neither tree when the files differed
+in length; the quiet case is the one to fear: a debug and a release build side by side, or two programs of one project,
+can test or ship the wrong one.
+
+**What others do** (measured on the Mac, 2026-12-19, except Nim, read):
+- Cargo 1.97.1 locks the whole build directory: two packages built at once with one `CARGO_TARGET_DIR` print `Blocking
+  waiting for file lock on build directory` and take turns; both binaries are right. Its intermediates are named by
+  crate and hash under `deps/`.
+- Go 1.27.4 builds in a private temporary directory per invocation (`go help build`: "-work print the name of the
+  temporary work directory and do not delete it when exiting"): the repro above in Go is 0 of 5 wrong, in parallel.
+- Nim, which like kama compiles through C: "The generated files that Nim produces all go into a subdirectory called
+  nimcache", `$XDG_CACHE_HOME/nim/$projectname(_r|_d)` on POSIX, one per program and per debug or release build
+  (nim-lang.org/docs/nimc.html, *Generated C code directory*; `--nimcache:PATH` overrides it).
+
+**The forks.**
+1. **(Recommended.) A build's generated files live in a directory of its own, `.kama-cache/<binary>/`, beside the objects
+   compiled from them.** Every name in it stays fixed, so the C is the same bytes on every build (reproducibility,
+   `check-c-reproducible`), two outputs never share a file, and builds into one directory still run in parallel. A
+   loose file or `--no-cache` build makes it and removes it, so nothing stays beside the output; `--keep-c` keeps it,
+   and the build says where. Sacrifice: kept C moves from beside the binary into `.kama-cache/<binary>/`; about 15
+   guards that read kept C, `targets.md` § `.kama-cache/`, and `--no-cache`'s wording ("keeps nothing") follow.
+2. **One lock per output directory**, Cargo's model. Sacrifice: every build into one directory waits for the one
+   before it; a loose file would need a lock that leaves nothing behind (on Windows `LockFileEx` wants a file, not a
+   directory), and the shared names stay, one forgotten lock away from this bug.
+3. **Prefix every generated name with the output's stem** (`x.main.c`, `x.kama.h`, `x.kama-headers/`). Sacrifice: six
+   naming sites, and kept C stays beside the binary under longer names; the same guards change.
+
+**My uncertainty.** Low that fork 1 is right; it is Go's and Nim's shape, kept deterministic. Medium on the name: the
+`.kama-cache/` it already uses for a project's objects reads as "a cache" to someone looking for `--keep-c` output, so
+the build's message naming the directory matters.
+
+**Size:** M (the driver's one `genDir`, the loose-file cleanup of a directory, the guards that read kept C, a guard that
+builds two programs at once into one directory and fails on `0.9.1223`).
 
 <a id="s10-generate-step"></a>
 
