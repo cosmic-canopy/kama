@@ -1,0 +1,14 @@
+// `foreach` over a `?:` of two named collections iterates the one chosen, in place. Through 0.9.1223 it iterated a
+// shallow copy and dropped it, which freed the chosen array's storage: the `t.add` after the loops wrote to freed memory.
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 10);
+    DynamicArray<int32> b = DynamicArray.empty(); b.add(item: 20); b.add(item: 22);
+    DynamicArray<string> s = DynamicArray.empty(); s.add(item: "x".concat(other: "y"));
+    DynamicArray<string> t = DynamicArray.empty(); t.add(item: "abc".concat(other: "d"));
+    bool c = false; int32 n = 0;
+    foreach (int32 x in (c ? a : b)) { n = n + x; }                                     // 42
+    foreach (const ref string x in (c ? s : t)) { n = n + cast<int32>(x.length()); }   // 4
+    t.add(item: "zz".concat(other: "z"));
+    return cast<uint8>(n + cast<int32>(t[0].length()) * 10);                          // 46 + 40
+}

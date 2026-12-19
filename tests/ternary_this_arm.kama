@@ -1,0 +1,33 @@
+// A `?:` with `this` as an arm is the receiver itself, which a method holds by address. Through 0.9.1223 the arm took
+// the address of that address: `(c ? this : o).inc()` wrote into the frame (the two `pick`s left 40 where 41 is right),
+// and the same over a transaction did not compile in C.
+import { std::collections::DynamicArray, std::collections::View };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    View<int32> log; bool done;
+    public ctor over(View<int32> log) { this.log = log; this.done = false; }
+    public fn void commit() { this.done = true; }
+    public fn void commitOne(ref Tx other, bool c) { (c ? this : other).commit(); }
+    ~Tx() { if (!this.done) { this.log[0] = this.log[0] + 1; } }   // counts rollbacks
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log;
+    public ctor make() { this.log = DynamicArray.empty(); this.log.add(item: 0); }
+    public fn Tx begin() { return Tx.over(log: this.log.viewMut()); }
+    public const fn int32 rollbacks() { return this.log[0]; }
+}
+type resource R {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void inc() { this.n = this.n + 1; }
+    public fn void pick(ref R o, bool c) { (c ? this : o).inc(); }
+    public const fn int32 get() { return this.n; }
+}
+fn uint8 main() {
+    R a = R.make(n: 39); R b = R.make(n: 0);
+    a.pick(o: ref b, c: true);
+    a.pick(o: ref b, c: false);
+    Conn x = Conn.make(); Conn y = Conn.make();
+    borrow x.begin() as tx, y.begin() as ty { tx.commitOne(other: ty, c: true); }   // tx commits, ty rolls back
+    return cast<uint8>(a.get() + b.get() + x.rollbacks() * 10 + y.rollbacks());   // 40 + 1 + 0 + 1
+}

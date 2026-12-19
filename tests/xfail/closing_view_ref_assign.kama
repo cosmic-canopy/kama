@@ -1,0 +1,15 @@
+// KR-582: a helper that takes a lock guard by `ref` calls it, and cannot assign it another. Through 0.9.1223 `a = b`
+// built, so the window over `x` released `y`'s reader lock and `x`'s stayed taken: the writer below waited forever.
+import { std::concurrent::ReadWriteLocked, std::concurrent::SharedLockGuard, std::concurrent::LockableShared };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+fn void f(ref SharedLockGuard<Counter> a, ref SharedLockGuard<Counter> b) {
+    a = b;
+}
+fn uint8 main() {
+    ReadWriteLocked<Counter> x = ReadWriteLocked.make(value: Counter.of(n: 40));
+    ReadWriteLocked<Counter> y = ReadWriteLocked.make(value: Counter.of(n: 2));
+    borrow x.lockShared() as a, y.lockShared() as b { f(a: a, b: b); }
+    int32 r = 0;
+    borrow x.lock().value() as p { p.n = p.n + 2; r = p.n; }
+    return cast<uint8>(r);
+}

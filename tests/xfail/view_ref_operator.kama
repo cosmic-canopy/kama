@@ -1,0 +1,19 @@
+// KR-581: an operator that hands out a view by `ref` is refused as a method that does is. Through 0.9.1223 the check
+// skipped operators, and `h[0] = vt` inside an inner `borrow` reseated `h` at a container freed when that block ended,
+// so `h[0][0]` read freed memory.
+import { std::collections::DynamicArray, std::collections::View };
+type view Holder {
+    View<int32> v;
+    public ctor over(View<int32> v) { this.v = v; }
+    public ref View<int32> operator[](isize i) { return this.v; }
+}
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 1);
+    int32 r = 0;
+    borrow a.viewMut() as va {
+        Holder h = Holder.over(v: va);
+        r = h[0][0];
+    }
+    return cast<uint8>(r);
+}

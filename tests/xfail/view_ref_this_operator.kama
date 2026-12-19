@@ -1,0 +1,17 @@
+// KR-581: `This` is the type it names, so `ref This operator[]` on a view hands out a `ref Holder`, refused as that is.
+// Through 0.9.1223 `This` resolved to no view there, and `h[0] = Holder.over(v: vb)` inside an inner `borrow` reseated
+// `h` at a container freed when that block ended (99 read back).
+import { std::collections::DynamicArray, std::collections::View };
+type view Holder {
+    View<int32> v;
+    public ctor over(View<int32> v) { this.v = v; }
+    public ref This operator[](isize i) { return this; }
+    public const fn int32 first() { return this.v[0]; }
+}
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 1);
+    int32 r = 0;
+    borrow a.viewMut() as va { Holder h = Holder.over(v: va); r = h[0].first(); }
+    return cast<uint8>(r);
+}

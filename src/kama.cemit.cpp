@@ -5094,6 +5094,11 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
         if (l.empty() || r.empty()) return "";
         return l + (v->token == ANDAND ? " && " : " || ") + r;
     }
+    if (auto* v = dynamic_cast<TernaryExpressionNode*>(n)) {   // through 0.9.1223 a diagnostic named it "``"
+        std::string c = unparseExpr(v->condition), l = unparseExpr(v->LHS), r = unparseExpr(v->RHS);
+        if (c.empty() || l.empty() || r.empty()) return "";
+        return "(" + c + " ? " + l + " : " + r + ")";
+    }
     if (auto* v = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
         const char* op = v->token == EXCLAMATION ? "!" : v->token == TILDE ? "~"
                        : v->token == MINUS ? "-" : v->token == PLUS ? "+" : "";
@@ -6911,7 +6916,23 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         const std::string tcls = intoDst.empty() ? ternaryClass(v) : intoDst;
         const bool owns = ternaryOwns(tcls);
         const bool handoff = owns && _handoffTernaries.count(v);
-        const bool place = owns && !handoff && isNamedValue(v);
+        // A view that closes its window is never copied, so its `?:` is a place even with no named arm, where each arm
+        // that names no alias is refused (ternaryArmPlace): `(c ? copy tx : copy ty).commit()` committed a copy.
+        auto tci = _classes.find(tcls);
+        const bool closing = tci != _classes.end() && tci->second.closesWindow;
+        const bool place = owns && !handoff && (isNamedValue(v) || closing);
+        // A `?:` is addressed or copied as the first arm's type, so arms of two types are one type's bytes read as the
+        // other's: `(c ? exclusive : shared).value().n = 5` wrote under a reader's lock, `(c ? s : d).length()` read a
+        // `DynamicArray` as a `string`, and `DynamicArray<string> d = c ? copy a : copy b` over a `DynamicArray<int64>`
+        // freed integers as strings (through 0.9.1223). Its arms are one type; a base and a derived class are the base.
+        if (intoDst.empty()) {
+            auto bare = [](const SharedExpression& e) { auto* h = dynamic_cast<HandoffNode*>(e.get()); return h ? h->value : e; };
+            const std::string lc = exprClass(bare(v->LHS)), rc = exprClass(bare(v->RHS));
+            if (!lc.empty() && !rc.empty() && lc != rc && _classes.count(lc) && _classes.count(rc)
+                && ternaryJoin(lc, rc).empty())
+                unsupported(("the arms of this `?:` are a `" + demangleForDisplay(lc) + "` and a `" + demangleForDisplay(rc)
+                             + "`, and it yields one of them, so they are one type; choose with `if`/`else`").c_str(), v);
+        }
         auto arm = [&](const SharedExpression& e) {
             if (!intoDst.empty() && intoHandleKind(intoDst, e) != IntoHandle::None) return intoHandleArm(intoDst, e, v->line);
             return handoff ? ternaryArmHandoff(e, tcls, v->line)
@@ -7010,13 +7031,30 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // THROUGH it (`v[0] = x`, `v.f = x`) is what a mutate-through window is for. This used to test the
         // root binding, which collapses `v[0]` to `v`, and so refused every element write inside a
         // `borrow d.viewMut() as v { … }` as a reseat.
+        bool aliasReseat = false;
         if (auto* lid = dynamic_cast<IdentifierNode*>(v->unaryExpression.get()))
             if (lid->value && (!lid->qualifier || lid->qualifier->empty()))
-                if (const std::vector<std::string>* r = frozenAliasRoot(*lid->value))
+                if (const std::vector<std::string>* r = frozenAliasRoot(*lid->value)) {
                     unsupported(("`" + *lid->value + "` is a `borrow` alias — it names the "
                                  "window over `" + placeText(*r) + "` and cannot be reseated, or the rest of "
                                  "the block would hold a view of storage this window never froze. Open another "
                                  "`borrow`, or derive with `.slice(…)`").c_str(), v);
+                    aliasReseat = true;
+                }
+        // A value that closes its window lives only as its `borrow`'s alias, and leaves it only by `ref` to a helper
+        // (KR-124). Assigned there, the alias names another window's value, so each close ends the window it now
+        // names: through 0.9.1223 `fn void f(ref SharedLockGuard<C> a, ref SharedLockGuard<C> b) { a = b; }` left
+        // `a`'s lock taken for good and released `b`'s twice (KR-582).
+        if (!aliasReseat && v->token == EQ) {
+            std::string target = lvalueCType(v->unaryExpression);
+            if (auto* t = dynamic_cast<TernaryExpressionNode*>(v->unaryExpression.get()))   // `(c ? a : b) = b`
+                if (target.empty()) target = ternaryClass(t);
+            if (closesWindowCType(target))
+                unsupported(("`" + unparseExpr(v->unaryExpression) + "` is a `" + demangleForDisplay(target)
+                             + "`, which closes its window when it is dropped, so it is the alias of one `borrow` and "
+                               "cannot be assigned another: each window would close the one it was handed. A helper "
+                               "takes it `ref` to call it").c_str(), v);
+        }
         if (checkStoredBorrow(v, v->unaryExpression, v->expression, v->token == EQ, v->line)) {
             indexOnly([&] { emitExpression(v->expression); });   // refused (KR-241): indexed, not lowered
             return "0";
@@ -10388,6 +10426,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         // `foreach (ref …)` binding read as a real `ref` parameter and a view of it over a local could be returned.
         auto savedRefOperand          = _refBindingOperand;
         auto savedViewParams          = _viewParams;
+        auto savedViewRefParams       = _viewRefParams;
         auto savedViewOperand         = _viewBindingOperand;
         auto savedParamNames          = _paramNames;
         auto savedLocalTypes          = _localTypes;
@@ -10413,7 +10452,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         }
 
         _out = &body;
-        _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _viewParams.clear(); _viewBindingOperand.clear(); _paramNames.clear();
+        _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _viewParams.clear(); _viewRefParams.clear(); _viewBindingOperand.clear(); _paramNames.clear();
         _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
         _constLocals.clear(); _parCaptures.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _scopes.clear(); _hoisted.clear();
         _currentClass = nullptr;
@@ -10470,7 +10509,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
 
         _out = savedOut;
         _refParams       = savedRefParams;   _paramNames      = savedParamNames;   _outParams = savedOutParams;
-        _refBindingOperand = savedRefOperand; _viewParams     = savedViewParams;  _viewBindingOperand = savedViewOperand;
+        _refBindingOperand = savedRefOperand; _viewParams     = savedViewParams;  _viewRefParams = savedViewRefParams; _viewBindingOperand = savedViewOperand;
         _localTypes      = savedLocalTypes;  _localCTypes     = savedLocalCTypes;
         _localTypeNodes  = savedLocalTypeNodes; _constLocals  = savedConstLocals;
         _parCaptures     = savedParCaptures;
@@ -16059,8 +16098,10 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                         // the declaration a reader greps for rather than inside a body they must open.
                         // Only where a body exists: an `abstract` member is a guarantee, and a `contract`
                         // member (collected in collectInterfaces) is a conduit — see the rejection above.
-                        if (md->body) checkSignatureRawPtr(mi.isUnsafe, md->returnType, md->params,
-                                                           *md->name->value, md->name.get());
+                        if (md->body) {
+                            ScopedStr _st(_sigThisCls, ci.name);   // `ref This` is a `ref Holder` (KR-581)
+                            checkSignatureRawPtr(mi.isUnsafe, md->returnType, md->params, *md->name->value, md->name.get());
+                        }
                         if (md->modifiers)
                             for (auto& mod : *md->modifiers) {
                                 if (!mod->value) continue;
@@ -23977,6 +24018,12 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
             if (rootIsTemporary(fe->expression) || !ep.empty())
                 return (isConstReceiver(fe->expression) ? "(" + container + "*)" : std::string()) + "&(" + emitIterable() + ")";
         }
+        // A `?:` with a named arm is a place (*A ternary hands off one arm*): iterate the chosen collection where it
+        // lives; the freeze already holds both arms (viewRootPlaces). As an owning temporary it was copied into
+        // `kama_fo…` and dropped after the loop, then by its owner: `foreach (int32 x in (c ? a : b))` was a double free
+        // through 0.9.1223.
+        if (dynamic_cast<TernaryExpressionNode*>(fe->expression.get()) && isNamedValue(fe->expression.get()))
+            return (isConstReceiver(fe->expression) ? "(" + container + "*)" : std::string()) + "&(" + emitIterable() + ")";
         if (allowTemp && !isViewCType(container) && isClass(container)) {
             ownTemp = "kama_fo" + std::to_string(id);
             ownSrc = emitIterable();
@@ -24023,6 +24070,13 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
                 *_out << "\n"; return false;
             }
             if (!foreachClosingMintOK(closingMint, fe, mintMi)) { *_out << "\n"; return false; }
+        } else if (cc->kind == TypeKind::Resource && !cc->isBorrow && dynamic_cast<TernaryExpressionNode*>(fe->expression.get())
+                   && isNamedValue(fe->expression.get())) {
+            // A `foreach` advances the iterator it walks, a write, and a `?:` place is either of two (KR-585). Through
+            // 0.9.1223 the chosen iterator was copied into the loop and dropped after it, then by its owner: a double free.
+            unsupported(("`" + unparseExpr(fe->expression) + "` is one of two iterators, and a `foreach` advances the one it "
+                         "walks; choose it with `if`/`else`").c_str(), fe);
+            *_out << "\n"; return false;
         } else if (cc->kind == TypeKind::Resource && !cc->isBorrow && operandIsPlace()) {
             auto* pinv = dynamic_cast<InvocationNode*>(fe->expression.get());
             if (isConstReceiver(fe->expression) || (pinv && invocationIsConstPlace(pinv))) {
@@ -24474,14 +24528,16 @@ bool CEmitter::isSmartPtrExpr(SharedExpression e)
 }
 
 // Does a ternary over `cls` choose between values someone else owns, when an arm names one? Everything that
-// is not a plain bitwise value: a handle, a `string` or owning collection, a move-only `resource` or enum, or
-// any type with a drop.
+// is not a plain bitwise value: a handle, a `string` or owning collection, a move-only `resource` or enum, any
+// type with a drop, and a view that closes its window, whose copy would close it a second time. Through 0.9.1223
+// that view was copied (its close is `closesWindow`, not `destructible`), so `(c ? tx : ty).commit()` committed a
+// temporary and the window rolled back (KR-583).
 bool CEmitter::ternaryOwns(const std::string& cls)
 {
     if (cls.empty()) return false;
     if (isSmartPtrClass(cls) || ownsByValue(cls)) return true;
     auto it = _classes.find(cls);
-    return it != _classes.end() && it->second.destructible;
+    return it != _classes.end() && (it->second.destructible || it->second.closesWindow);
 }
 
 std::string CEmitter::ternaryClass(TernaryExpressionNode* t)
@@ -24490,8 +24546,32 @@ std::string CEmitter::ternaryClass(TernaryExpressionNode* t)
         auto* h = dynamic_cast<HandoffNode*>(a.get());
         return exprClass(h ? h->value : a);
     };
-    std::string c = armClass(t->LHS);
-    return c.empty() ? armClass(t->RHS) : c;
+    std::string c = armClass(t->LHS), d = armClass(t->RHS);
+    if (c.empty()) return d;
+    const std::string j = d.empty() ? std::string() : ternaryJoin(c, d);
+    return j.empty() ? c : j;   // a derived arm first: the place is the base's
+}
+
+// The one type two `?:` arms yield: the type they share, the base where one is a class derived from the other, and the
+// base's handle where they are one handle (`Shared`, `Weak`, `Owned`) over a class and one derived from it, as a binding
+// widens it ("" when they are two types). A `Shared<Dog>` beside a `Shared<Animal>` is read as a `Shared<Animal>`.
+std::string CEmitter::ternaryJoin(const std::string& c, const std::string& d)
+{
+    if (c == d) return c;
+    if (isBaseOf(c, d)) return c;
+    if (isBaseOf(d, c)) return d;
+    auto gc = _genericTypeInsts.find(c), gd = _genericTypeInsts.find(d);
+    if (gc == _genericTypeInsts.end() || gd == _genericTypeInsts.end()) return "";
+    const auto& a = gc->second; const auto& b = gd->second;
+    if (a.templateKey != b.templateKey || a.typeArgs.size() != b.typeArgs.size() || a.typeArgs.empty()) return "";
+    if (a.templateKey != _sharedTmpl && a.templateKey != _weakTmpl && a.templateKey != _ownedTmpl) return "";
+    for (size_t i = 1; i < a.typeArgs.size(); ++i)   // the allocator and any other argument: the same
+        if (!a.typeArgs[i] || !b.typeArgs[i] || cType(a.typeArgs[i]) != cType(b.typeArgs[i])) return "";
+    if (!a.typeArgs[0] || !b.typeArgs[0]) return "";
+    const std::string ea = cType(a.typeArgs[0]), eb = cType(b.typeArgs[0]);
+    if (isBaseOf(ea, eb)) return c;
+    if (isBaseOf(eb, ea)) return d;
+    return "";
 }
 
 // A by-value hand-off site registers the value it consumes: if that value is a ternary, each arm is the
@@ -24648,11 +24728,38 @@ std::string CEmitter::arrayElemHandoff(const SharedExpression& el, const std::st
     return emitExpression(v);   // a plain value copies
 }
 
+// The depth a store into `e` must outlive. A `?:` target is either arm, so what it stores must outlive the shallower;
+// viewDepthOf answers the deeper, which is right for a value being stored and wrong for a target: through 0.9.1223
+// `(c ? tx : ty).redirect(to: vt)` with `tx` in the outer window stored `vt` past its window's close.
+int CEmitter::storeTargetDepth(const SharedExpression& e)
+{
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) {
+        const int l = storeTargetDepth(t->LHS), r = storeTargetDepth(t->RHS);
+        if (l == kViewUnbounded) return r;
+        if (r == kViewUnbounded) return l;
+        return std::min(l, r);
+    }
+    return viewDepthOf(e);
+}
+
 // One arm of an owning ternary that is a PLACE, as a `cls*`. A named arm is addressed where it lives (cast,
 // since a read-only place is `T const*` in C). A fresh arm is held in a temporary the scope drops — only when
 // that arm ran, which the ternary's guardHoisted arranges for every temp an arm registers.
 std::string CEmitter::ternaryArmPlace(const SharedExpression& arm, const std::string& cls, int line)
 {
+    // A view that closes its window is the alias a window holds, and nothing else: a `copy`/`give` of it, or any fresh
+    // one, would be a second, closed by no window (KR-583).
+    auto ci = _classes.find(cls);
+    if (ci != _classes.end() && ci->second.closesWindow && !isNamedValue(arm.get())) {
+        const std::string shown = unparseExpr(arm);
+        unsupported(((shown.empty() ? std::string("this arm") : "`" + shown + "`") + " would be a second `"
+                     + demangleForDisplay(cls) + "`, which closes its window when it is dropped, so an arm of this `?:` "
+                     "names an alias itself").c_str(), line);
+        return "(" + cls + "*)0";
+    }
+    // `this` in a method is `self`, already the receiver's address (the operator-index path reads it the same way);
+    // `&(self)` was the address of that pointer, so `(c ? this : o).inc()` wrote into the frame (KR-583).
+    if (dynamic_cast<ThisAccessNode*>(arm.get())) return "(" + cls + "*)" + emitExpression(arm);
     if (isNamedValue(arm.get())) return "(" + cls + "*)&(" + emitPlace(arm) + ")";
     if (!_hoistOK) {
         unsupported(("this `?:` borrows `" + unparseExpr(arm) + "` from a fresh value, which needs a statement to "
@@ -29050,7 +29157,8 @@ void CEmitter::checkLockMint(BlockNode* body, const std::string& cName, int line
         if (auto* u = dynamic_cast<SimpleUnaryExpressionNode*>(n)) ops = { u->expression };
         else if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) ops = { b->LHS, b->RHS };
         else if (auto* l = dynamic_cast<LogicalAndOrNode*>(n)) ops = { l->LHS, l->RHS };
-        else if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) ops = { t->condition, t->LHS, t->RHS };
+        else if (auto* t = dynamic_cast<TernaryExpressionNode*>(n))   // chooses a place: no operator of its arms runs
+            return plain(t->condition) && plain(t->LHS) && plain(t->RHS);
         else if (auto* c = dynamic_cast<CastNode*>(n)) ops = { c->unaryExpression };
         else return refuse(e, "runs code");
         for (auto& o : ops) {
@@ -30163,7 +30271,8 @@ void CEmitter::rejectViewByRef(FunctionParameterNode* p, const std::string& owne
     // ...except a view that closes its window (KR-124), which passes ONLY that way — checkClosingViewSignature. The type
     // the name resolves to says so, as it says it is a view (KR-449).
     {
-        const std::string k = resolveUserName(*p->type->value, p->type->qualifier);
+        const std::string k = *p->type->value == "This" && !_viewThisCls.empty()   // `ref This` in its own member
+                                  ? _viewThisCls : resolveUserName(*p->type->value, p->type->qualifier);
         auto c = _classes.find(k);
         auto g = _genericTypes.find(k);
         if ((c != _classes.end() && c->second.closesWindow) || (g != _genericTypes.end() && g->second.closesWindow)) return;
@@ -30191,7 +30300,7 @@ void CEmitter::checkSignatureRawPtr(bool isUnsafe, SharedIdentifier ret, SharedP
     // its type in another file's scope made a program's own `View` std's (KR-449).
     if (params) for (auto& p : *params)
         if (p && paramByRef(p.get()) && p->type && p->type->value)
-            _pendingViewByRef.push_back({ p.get(), name, line, _collectingUnitPath, _nsCtx });
+            _pendingViewByRef.push_back({ p.get(), name, line, _collectingUnitPath, _nsCtx, _sigThisCls });
     if (isUnsafe) return;
     const char* where = nullptr;
     if (namesUnsafePtr(ret)) where = "returns";
@@ -30801,6 +30910,7 @@ void CEmitter::checkViewRefParams()
         ScopedStr _cu(_collectingUnitPath, pv.file);
         NsCtx saved = _nsCtx;
         _nsCtx = pv.ctx;
+        ScopedStr _vt(_viewThisCls, pv.thisCls);
         rejectViewByRef(pv.param, pv.owner, pv.line);
         _nsCtx = saved;
     }
@@ -34395,6 +34505,39 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         for (auto& u : unknownLabels) unsupported(argNoParam(shown, u, meant).c_str(), srcLine);
     }
 
+    // The store rule through a helper. A non-`const` `ref` to a composite view that closes its window (the one way such a
+    // view reaches a helper, KR-124) lets the callee store a view it is handed into it, as the view's own non-`const fn`
+    // may (the receiver's rule, emitMethodCall). Through 0.9.1223 `fn void redirectIt(ref Tx t, View<int32> to) {
+    // t.redirect(to: to); }` stored a view of an inner window's container into the outer transaction, which read it
+    // after it was freed. So a by-value view argument outlives each such `ref` argument, as it would the receiver.
+    for (auto& rp : params) {
+        if (!rp.byRef || rp.isConst || rp.isOut || rp.className.empty() || !closesWindowCType(rp.className)) continue;
+        bool composite = false;
+        auto rc = _classes.find(rp.className);
+        if (rc != _classes.end())
+            for (auto& f : rc->second.fields) if (f.type && isViewCType(cTypeInInstance(rp.className, f.type))) { composite = true; break; }
+        auto ra = byName.find(rp.name);
+        if (!composite || ra == byName.end() || !ra->second->expression) continue;
+        const int rd = storeTargetDepth(ra->second->expression);
+        if (rd == kViewUnbounded) continue;
+        for (auto& vp : params) {
+            if (vp.byRef || vp.className.empty() || !isViewCType(vp.className)) continue;
+            auto va = byName.find(vp.name);
+            if (va == byName.end() || !va->second->expression) continue;
+            const int ad = viewDepthOf(va->second->expression);
+            if (ad <= rd) continue;
+            unsupported(("`" + shown + "` may store `" + vp.name + "` into `" + rp.name + "`, a `"
+                         + demangleForDisplay(rp.className) + "` that outlives what `" + vp.name + "` views — "
+                         + (ad == kViewUnbounded ? std::string("nothing bounds that storage")
+                            : rd == kViewCaller ? std::string("`" + unparseExpr(ra->second->expression) + "` is the caller's, and it "
+                                                              "roots in a `borrow` window of this call")
+                                                 : std::string("it roots in a `borrow` window nested inside the one `"
+                                                               + unparseExpr(ra->second->expression) + "` was made in, which closes first"))
+                         + ". Pass a view of something that outlives it").c_str(), srcLine);
+            break;
+        }
+    }
+
     // Mutable-borrow uniqueness. Two `ref`/`out` arguments naming overlapping places hand the callee two
     // mutable aliases to one object, so anything it does through one can invalidate what it holds through
     // the other — the classic `merge(dst: xs, src: xs)`. Rust never has to check this because `&mut` is
@@ -35426,6 +35569,11 @@ void CEmitter::borrowHostRoots(SharedExpression e, std::vector<std::vector<std::
         else if (ea->identifier) borrowHostRoots(std::static_pointer_cast<ExpressionNode>(ea->identifier), out);
         return;
     }
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) {   // either arm: a `?:` place has both roots
+        borrowHostRoots(t->LHS, out);
+        borrowHostRoots(t->RHS, out);
+        return;
+    }
     std::vector<std::string> p = placePath(e);
     if (!p.empty()) { out.push_back(p); return; }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) borrowHostRoots(ma->expression, out);
@@ -36041,6 +36189,10 @@ int CEmitter::viewBindingDepth(const std::string& nm) const
     const int w = aliasWindowDepth(nm);
     if (w != -2) return w;
     if (_viewParams.count(nm)) return kViewCaller;
+    // A view a helper takes by `ref` is the caller's, so a view stored into it must outlive the call. Through 0.9.1223
+    // nothing bounded it: `fn void f(ref Tx t) { … borrow tmp.viewMut() as v { t.redirect(to: v); } }` left the caller's
+    // transaction viewing `tmp` after it was freed, and its close wrote there.
+    if (_viewRefParams.count(nm)) return kViewCaller;
     for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
         auto it = _scopes[i].viewDepths.find(nm);
         if (it != _scopes[i].viewDepths.end()) return it->second;
@@ -37573,6 +37725,12 @@ bool CEmitter::rejectCaptureWrite(SharedExpression place, int line)
 void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
 {
     if (!target) return;
+    // A write through a `?:` writes whichever arm it chose, so each must be writable (KR-583).
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(target.get())) {
+        checkConstWrite(t->LHS, srcLine);
+        checkConstWrite(t->RHS, srcLine);
+        return;
+    }
     // The window's freeze rides this helper for the same reason the const rules do: it is on every write
     // path there is. Independent of the const arms below, so a write that is both gets both sentences.
     rejectFrozenWrite(target, srcLine);
@@ -37651,6 +37809,10 @@ bool CEmitter::rootsInComptimeConst(SharedExpression e)
 // `self` out of memory the pointer only reads. So is a `comptime` constant (KR-93).
 bool CEmitter::isConstReceiver(SharedExpression receiver)
 {
+    // A `?:` that is a place is either arm, so it is const where either is: `(c ? a : b).add(item: 5)` with `a` a
+    // `const ref` grew `a` through 0.9.1223 (KR-583).
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(receiver.get()))
+        return isConstReceiver(t->LHS) || isConstReceiver(t->RHS);
     return receiver && (rootIsConst(rootBinding(receiver)) || chainThroughConstRawPtr(receiver)
                         || chainThroughConstPlace(receiver) || rootsInComptimeConst(receiver));
 }
@@ -38567,7 +38729,10 @@ bool CEmitter::typeNodeIsView(SharedIdentifier t, std::set<std::string>& seen) c
     // Answered from the type the name RESOLVES to, never its spelling: a set of every loaded view's bare name made a
     // program's own `type value View` a view wherever std's `View<T>` was loaded (KR-449).
     auto* self = const_cast<CEmitter*>(this);
-    const std::string key = self->resolveUserName(*t->value, t->qualifier);
+    // `This` is the class whose member is read: through 0.9.1223 it resolved to nothing here, so `ref This operator[]`,
+    // `fn ref This at()` and a `ref This` parameter reseated a view as `ref Holder` would have (KR-581).
+    const bool thisType = *t->value == "This" && !t->genericArgs && !_viewThisCls.empty();
+    const std::string key = thisType ? _viewThisCls : self->resolveUserName(*t->value, t->qualifier);
     auto ci = _classes.find(key);
     if (ci != _classes.end() && ci->second.isBorrow) return true;
     auto gt = _genericTypes.find(key);
@@ -38685,13 +38850,19 @@ void CEmitter::checkViewSurfaces()
     auto placeReturns = [&](ClassInfo& ci) {
         for (auto& kv : ci.methods) {
             const MethodInfo& mi = kv.second;
-            if (!mi.isPlaceReturn || mi.isConstPlace || !mi.node) continue;
+            // An operator has no method node; its declaration is `opDecl`. Through 0.9.1223 this skipped it, so
+            // `ref View<int32> operator[]` let `h[0] = vt` reseat a holder at a container freed after it (KR-581).
+            ASTNode* at = mi.node ? static_cast<ASTNode*>(mi.node) : static_cast<ASTNode*>(mi.opDecl);
+            if (!mi.isPlaceReturn || mi.isConstPlace || !at) continue;
             ScopedClassHome home(*this, ci.name);   // the return type reads where the type was written (KR-449)
+            ScopedStr _vt(_viewThisCls, ci.name);
             if (!namesViewType(mi.returnType)) continue;
             ScopedStr _cu(_collectingUnitPath, ci.declFile);
-            unsupported(("`" + kv.first + "` hands out a `ref " + *mi.returnType->value + "` — a view by reference, through which "
+            const std::string shown = mi.isOperator ? operatorSpelling(kv.first) : kv.first;
+            const std::string handed = *mi.returnType->value == "This" ? demangleForDisplay(ci.name) : *mi.returnType->value;
+            unsupported(("`" + shown + "` hands out a `ref " + handed + "` — a view by reference, through which "
                          "it could be reseated at storage the holder's window never froze. Return it by value, or a "
-                         "`const ref`").c_str(), mi.node);
+                         "`const ref`").c_str(), at);
         }
     };
     for (auto& kv : _classes) placeReturns(kv.second);
@@ -41899,6 +42070,19 @@ std::string CEmitter::emitMatch(MatchNode* m)
     if (_matchTargetCType.empty()) {
         unsupported("a value-producing `match` must appear in a typed position "
                     "(a local-variable initializer or a `return`)", m);
+        return "0";
+    }
+    // A `match` yields its arm's value into a temporary, and a view that closes its window is never copied: the copy
+    // would be a second, closed by no window, so `commitIt(t: match (o) { … tx; … ty; })` committed nothing (KR-583).
+    // An arm that makes a fresh one is moved, not copied, and where it may be made is the mint rule's (a granted mint
+    // returns `match (this.mode) { … Tx.over(…); … }`); an arm that names one, marks one or runs a block is refused.
+    auto namesOne = [&](const SharedMatchArm& a) {
+        return a && (!a->body || a->block || dynamic_cast<HandoffNode*>(a->body.get()) || isNamedValue(a->body.get())
+                     || dynamic_cast<IdentifierNode*>(a->body.get()));
+    };
+    if (closesWindowCType(_matchTargetCType) && m->arms && std::any_of(m->arms->begin(), m->arms->end(), namesOne)) {
+        unsupported(("a `match` yields a copy of its arm, and a `" + demangleForDisplay(_matchTargetCType) + "` closes its "
+                     "window when it is dropped, so it is never copied; choose the alias with `if`/`else`").c_str(), m);
         return "0";
     }
     std::string t  = "kama_match" + std::to_string(_tempCounter++);
@@ -46694,6 +46878,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
                 if (ownsByValue(pty)) _moveState[pn] = MoveState::NotMoved;   // track move-only / collection / string param
             }
             if (!paramByRef(p.get()) && isViewCType(pty)) _viewParams.insert(pn);   // valid root for a view return
+            if (paramByRef(p.get()) && closesWindowCType(pty)) _viewRefParams.insert(pn);   // the one view a `ref` may take
         }
     }
 
@@ -46784,6 +46969,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
 
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear();
     _viewParams.clear();
+    _viewRefParams.clear();
 
     if (isEntry) {
         emitRuntimeSlotDefinitions();   // at file scope, before `main`
@@ -48043,6 +48229,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     _paramNames.clear();
     _paramDeclKeys.clear();   // LSP index: params are per-function (they outlive every scope)
     _viewParams.clear();
+    _viewRefParams.clear();
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
     _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
     _moveState.clear();   // per-method move analysis
@@ -48105,6 +48292,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
             // directly (dropped last). recordDestructibleLocal also move-tracks an ownsByValue param.
             if (!paramByRef(p.get()) && (isSmartPtrClass(pty) || ownsByValue(pty))) recordDestructibleLocal(pn, pty, /*userName=*/true);
             if (!paramByRef(p.get()) && isViewCType(pty)) _viewParams.insert(pn);   // valid root for a view return
+            if (paramByRef(p.get()) && closesWindowCType(pty)) _viewRefParams.insert(pn);   // the one view a `ref` may take
         }
     }
 
@@ -56835,7 +57023,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         if (rmi && !rmi->isConst && isViewCType(mcls) && call->args) {
             bool composite = false;
             for (auto& f : _classes[mcls].fields) if (f.type && isViewCType(cTypeInInstance(mcls, f.type))) { composite = true; break; }
-            const int rd = composite ? viewDepthOf(receiver) : kViewUnbounded;
+            const int rd = composite ? storeTargetDepth(receiver) : kViewUnbounded;
             if (rd != kViewUnbounded)
                 for (auto& a : *call->args) {
                     if (!a || !a->name || !a->name->value || !a->expression) continue;
@@ -56846,6 +57034,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                     if (ad <= rd) continue;
                     unsupported(("`" + method + "` may store `" + ps->name + "` into `" + unparseExpr(receiver) + "`, which "
                                  "outlives what it views — " + (ad == kViewUnbounded ? std::string("nothing bounds that storage")
+                                   : rd == kViewCaller ? std::string("`" + unparseExpr(receiver) + "` is the caller's, and it roots in a "
+                                     "`borrow` window of this call")
                                    : std::string("it roots in a `borrow` window nested inside the one `" + unparseExpr(receiver)
                                      + "` was declared in, which closes first")) + ". Pass a view of something that outlives `"
                                  + unparseExpr(receiver) + "`").c_str(), call);

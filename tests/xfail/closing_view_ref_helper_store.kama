@@ -1,0 +1,28 @@
+// A helper that takes a transaction by `ref` and may store a view into it is held to the store rule a method on that
+// transaction is held to: the view must outlive the window the transaction was made in. Through 0.9.1223 this built,
+// and `tx` closed by writing through a view of `tmp`, freed a window earlier.
+import { std::collections::DynamicArray, std::collections::View };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    View<int32> log;
+    public ctor over(View<int32> log) { this.log = log; }
+    public fn void redirect(View<int32> to) { this.log = to; }
+    ~Tx() { this.log[0] = this.log[0] + 1; }
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log;
+    public ctor make() { this.log = DynamicArray.empty(); this.log.add(item: 0); }
+    public fn Tx begin() { return Tx.over(log: this.log.viewMut()); }
+    public const fn int32 closes() { return this.log[0]; }
+}
+fn void redirectIt(ref Tx t, View<int32> to) { t.redirect(to: to); }
+fn uint8 main() {
+    Conn x = Conn.make();
+    borrow x.begin() as tx {
+        if (true) {
+            DynamicArray<int32> tmp = DynamicArray.empty(); tmp.add(item: 0);
+            borrow tmp.viewMut() as vt { redirectIt(t: tx, to: vt); }
+        }
+    }
+    return cast<uint8>(x.closes());
+}

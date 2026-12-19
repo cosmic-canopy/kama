@@ -1,0 +1,28 @@
+// A granted mint may choose between two fresh transactions with a value `match`: each arm makes one and the `match`
+// hands it out, so no transaction is copied. An arm naming an open one is refused (xfail/closing_view_match_copy).
+import { std::collections::DynamicArray, std::collections::View };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    View<int32> log; bool done;
+    public ctor over(View<int32> log) { this.log = log; this.done = false; }
+    public fn void commit() { this.done = true; }
+    ~Tx() { this.log[1] = this.log[1] + 1; if (!this.done) { this.log[0] = this.log[0] + 1; } }
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log; DynamicArray<int32> alt; Optional<int32> mode;
+    public ctor make() {
+        this.log = DynamicArray.empty(); this.log.add(item: 0); this.log.add(item: 0);
+        this.alt = DynamicArray.empty(); this.alt.add(item: 0); this.alt.add(item: 0);
+        this.mode = Optional::None;
+    }
+    public fn Tx begin() {
+        return match (this.mode) { case Some(value: _): Tx.over(log: this.alt.viewMut()); case None: Tx.over(log: this.log.viewMut()); };
+    }
+    public const fn int32 closes() { return this.log[1] * 10 + this.log[0]; }
+}
+fn uint8 main() {
+    Conn x = Conn.make();
+    borrow x.begin() as tx { tx.commit(); }
+    borrow x.begin() as tx { }
+    return cast<uint8>(x.closes());   // two closes, one rolled back: 21
+}

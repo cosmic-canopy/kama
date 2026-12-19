@@ -1,0 +1,10 @@
+// A `?:` that hands off one of two values yields that value, so its arms are one type. Through 0.9.1223 an arm of
+// another element type was handed off as the destination's: `d[0]` read the `int64` 4096 as a `string`.
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    DynamicArray<string> a = DynamicArray.empty(); a.add(item: "x".concat(other: "y"));
+    DynamicArray<int64> b = DynamicArray.empty(); b.add(item: 4096i64); b.add(item: 77i64);
+    bool c = false;
+    DynamicArray<string> d = c ? copy a : copy b;
+    return cast<uint8>(d[0].length());
+}

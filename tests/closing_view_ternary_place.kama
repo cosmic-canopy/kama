@@ -1,0 +1,38 @@
+// KR-583: a `?:` over views that close their windows is a place, never a copy — the copy's close would run twice.
+import { std::collections::DynamicArray, std::collections::View,
+         std::concurrent::Locked, std::concurrent::LockGuard, std::concurrent::Lockable };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    View<int32> log; bool done;
+    public ctor over(View<int32> log) { this.log = log; this.done = false; }
+    public fn void commit() { this.done = true; }
+    ~Tx() { if (!this.done) { this.log[0] = this.log[0] + 1; } }   // counts rollbacks
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log;
+    public ctor make() { this.log = DynamicArray.empty(); this.log.add(item: 0); }
+    public fn Tx begin() { return Tx.over(log: this.log.viewMut()); }
+    public const fn int32 rollbacks() { return this.log[0]; }
+}
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+fn void commitOne(ref Tx a, ref Tx b, bool first) { (first ? a : b).commit(); }
+fn void commitIt(ref Tx t) { t.commit(); }
+fn uint8 main() {
+    int32 bad = 0;
+    Conn c = Conn.make();
+    borrow c.begin() as tx { (true ? tx : tx).commit(); }                // the receiver is the alias itself
+    if (c.rollbacks() != 0) { bad = bad + 1; }
+    Conn x = Conn.make(); Conn y = Conn.make();
+    borrow x.begin() as tx, y.begin() as ty { commitOne(a: tx, b: ty, first: false); }   // through a helper's `ref`s
+    if (x.rollbacks() != 1 || y.rollbacks() != 0) { bad = bad + 2; }
+    borrow x.begin() as tx, y.begin() as ty { commitIt(t: false ? ty : tx); }          // as a `ref` argument
+    if (x.rollbacks() != 1 || y.rollbacks() != 1) { bad = bad + 4; }
+    Locked<Counter> l = Locked.make(value: Counter.of(n: 40));
+    Locked<Counter> m = Locked.make(value: Counter.of(n: 1));
+    bool pickL = true;
+    borrow l.lock() as a, m.lock() as b { (pickL ? a : b).value().n += 2; (pickL ? b : a).value().n -= 1; }
+    int32 r = 0;
+    borrow l.lock().value() as p, m.lock().value() as q { r = p.n + q.n; }   // both locks were released once
+    if (r != 42) { bad = bad + 8; }
+    return cast<uint8>(bad == 0 ? 42 : bad);
+}

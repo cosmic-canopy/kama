@@ -1,0 +1,23 @@
+// A `?:` over a derived and a base value is the base, whichever arm comes first, and a call through it dispatches on
+// the object chosen: as a receiver and as a `const ref` argument. Two handles over them are the base's handle, as a
+// binding widens one: `(c ? sd : sa)` is a `Shared<Animal>`.
+type virtual(maxDepth: 1) resource Animal {
+    string name;
+    public ctor make() { this.name = "a".concat(other: "b"); }
+    protected virtual const fn int32 own() { return 1; }
+    public const fn int32 total() { return this.own(); }
+}
+type final resource Dog extends Animal {
+    public ctor make() { this.base = Base.make(); }
+    protected override const fn int32 own() { return 41; }
+}
+fn int32 count(const ref Animal x) { return x.total(); }
+fn uint8 main() {
+    Dog d = Dog.make(); Animal a = Animal.make();
+    bool c = true;
+    int32 r = (c ? d : a).total() + (c ? a : d).total();       // 41 + 1
+    r = r + count(x: c ? d : a) + count(x: !c ? d : a);        // 41 + 1
+    Shared<Dog> sd = new Dog.make(); Shared<Animal> sa = new Animal.make();
+    r = r + (c ? sd : sa).total() + (c ? sa : sd).total();     // 41 + 1
+    return cast<uint8>(r);                                     // 126
+}

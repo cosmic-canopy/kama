@@ -1,0 +1,26 @@
+// A helper that takes a transaction by `ref` holds the caller's, so a view it stores there must outlive the call: one of
+// the helper's own windows is refused. Through 0.9.1223 this built, and the transaction's close wrote through a view of
+// `tmp`, freed when the helper returned (exit 0 where 1 is right; ASan: heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    View<int32> log;
+    public ctor over(View<int32> log) { this.log = log; }
+    public fn void redirect(View<int32> to) { this.log = to; }
+    ~Tx() { this.log[0] = this.log[0] + 1; }
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log;
+    public ctor make() { this.log = DynamicArray.empty(); this.log.add(item: 0); }
+    public fn Tx begin() { return Tx.over(log: this.log.viewMut()); }
+    public const fn int32 closes() { return this.log[0]; }
+}
+fn void redirectLocal(ref Tx t) {
+    DynamicArray<int32> tmp = DynamicArray.empty(); tmp.add(item: 0);
+    borrow tmp.viewMut() as v { t.redirect(to: v); }
+}
+fn uint8 main() {
+    Conn x = Conn.make();
+    borrow x.begin() as tx { redirectLocal(t: tx); }
+    return cast<uint8>(x.closes());
+}

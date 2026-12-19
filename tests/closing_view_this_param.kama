@@ -1,0 +1,24 @@
+// A closing view's own member may take another of its type `ref This` or `const ref This`, as it may spelled by name:
+// `This` is the view, so the by-reference rule for closing views is the one that applies.
+import { std::collections::DynamicArray, std::collections::View };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    View<int32> log; bool done;
+    public ctor over(View<int32> log) { this.log = log; this.done = false; }
+    public fn void commit() { this.done = true; }
+    public fn void commitOther(ref This other) { other.commit(); }
+    public const fn bool sameState(const ref This other) { return this.done == other.done; }
+    ~Tx() { if (!this.done) { this.log[0] = this.log[0] + 1; } }
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log;
+    public ctor make() { this.log = DynamicArray.empty(); this.log.add(item: 0); }
+    public fn Tx begin() { return Tx.over(log: this.log.viewMut()); }
+    public const fn int32 rollbacks() { return this.log[0]; }
+}
+fn uint8 main() {
+    Conn x = Conn.make(); Conn y = Conn.make();
+    bool s = false;
+    borrow x.begin() as tx, y.begin() as ty { tx.commitOther(other: ty); s = tx.sameState(other: ty); }
+    return cast<uint8>(x.rollbacks() * 10 + y.rollbacks() + (s ? 0 : 40));   // 10 + 0 + 40 = 50
+}

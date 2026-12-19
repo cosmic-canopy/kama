@@ -1,0 +1,15 @@
+// A `?:` that is a place is one place, so its arms are one type: a writer's and a reader's guard are two. Through
+// 0.9.1223 this was a C error ("incompatible operand types"); a place addressed as its first arm's type would have
+// written `y`'s payload through the reader's lock.
+import { std::concurrent::ReadWriteLocked, std::concurrent::LockGuard, std::concurrent::SharedLockGuard,
+         std::concurrent::Lockable, std::concurrent::LockableShared };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+fn uint8 main() {
+    ReadWriteLocked<Counter> x = ReadWriteLocked.make(value: Counter.of(n: 40));
+    ReadWriteLocked<Counter> y = ReadWriteLocked.make(value: Counter.of(n: 2));
+    bool c = false;
+    borrow x.lock() as a, y.lockShared() as b { (c ? a : b).value().n = 5; }
+    int32 r = 0;
+    borrow y.lockShared().value() as q { r = q.n; }
+    return cast<uint8>(r);
+}

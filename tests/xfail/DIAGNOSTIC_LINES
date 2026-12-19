@@ -262,6 +262,12 @@ class_identity_give_init	class_identity_give_init.kama:8:4
 class_identity_operator	class_identity_operator.kama:18:13
 class_identity_value	class_identity_value.kama:14:48 class_identity_value.kama:17:4 class_identity_value.kama:19:4 class_identity_value.kama:20:23
 clong_serialize	clong_serialize.kama:3:0 clong_serialize.kama:3:17
+closing_view_match_copy	closing_view_match_copy.kama:22:20
+closing_view_ref_assign	closing_view_ref_assign.kama:6:4
+closing_view_ref_helper_store	closing_view_ref_helper_store.kama:24:41
+closing_view_ref_param_store	closing_view_ref_param_store.kama:20:32
+closing_view_ternary_copy_arm	closing_view_ternary_copy_arm.kama:20:47
+closing_view_ternary_target	closing_view_ternary_target.kama:6:4
 collect_inline_array_size_file	main.kama:4:24
 compilefor_component_typo	compilefor_component_typo.kama:12:0
 compilefor_component_typo_manifest	app.kama:6:0
@@ -297,8 +303,8 @@ comptime_assert_layout_false	comptime_assert_layout_false.kama:8:0
 comptime_assert_msg_not_literal	comptime_assert_msg_not_literal.kama:5:0
 comptime_assert_not_assert	comptime_assert_not_assert.kama:5:0
 comptime_assert_runtime_cond	comptime_assert_runtime_cond.kama:6:26
+comptime_assert_ternary_rendered	comptime_assert_ternary_rendered.kama:7:4
 comptime_assert_type_bind	comptime_assert_type_bind.kama:11:4
-comptime_assert_unrenderable	comptime_assert_unrenderable.kama:10:4
 comptime_call_unknown_arg	comptime_call_unknown_arg.kama:4:19
 comptime_const_calls_runtime_fn	comptime_const_calls_runtime_fn.kama:4:19
 comptime_const_cycle	comptime_const_cycle.kama:5:19
@@ -2020,8 +2026,12 @@ template_escape	template_escape.kama:7:4 template_escape.kama:8:4
 ternary_arm_copy_borrow	ternary_arm_copy_borrow.kama:7:28 ternary_arm_copy_borrow.kama:7:37
 ternary_arm_give	ternary_arm_give.kama:7:15
 ternary_arm_move_resource	ternary_arm_move_resource.kama:10:12
+ternary_foreach_iterators	ternary_foreach_iterators.kama:16:4
 ternary_handoff_bare_named	ternary_handoff_bare_named.kama:7:15
+ternary_handoff_mixed_types	ternary_handoff_mixed_types.kama:8:29
 ternary_move_in_arm	ternary_move_in_arm.kama:8:4
+ternary_place_const_arm	ternary_place_const_arm.kama:4:80
+ternary_place_mixed_types	ternary_place_mixed_types.kama:11:49
 this_assign	this_assign.kama:10:31 this_assign.kama:14:31
 this_bare_handoff	this_bare_handoff.kama:6:36
 this_give_in_method	this_give_in_method.kama:6:36
@@ -2123,7 +2133,7 @@ view_closes_copy	view_closes_copy.kama:17:29
 view_closes_foreach	view_closes_foreach.kama:20:28
 view_closes_generic	view_closes_generic.kama:18:39
 view_closes_local	view_closes_local.kama:17:4
-view_closes_out	view_closes_out.kama:14:0 view_closes_out.kama:14:41
+view_closes_out	view_closes_out.kama:14:0 view_closes_out.kama:14:37 view_closes_out.kama:14:41
 view_closes_outside_borrow	view_closes_outside_borrow.kama:17:4
 view_closes_return	view_closes_return.kama:15:0
 view_collection_elem	view_collection_elem.kama:3:0
@@ -2166,7 +2176,10 @@ view_param_repoint	view_param_repoint.kama:5:45
 view_param_store	view_param_store.kama:9:4
 view_ref_arg_launders	view_ref_arg_launders.kama:15:8
 view_ref_contract_member	view_ref_contract_member.kama:6:0
+view_ref_operator	view_ref_operator.kama:8:4
 view_ref_param	view_ref_param.kama:12:4 view_ref_param.kama:7:0
+view_ref_this_operator	view_ref_this_operator.kama:8:4
+view_ref_this_param	view_ref_this_param.kama:8:0
 view_return_over_local	view_return_over_local.kama:3:85
 view_return_own_storage	view_return_own_storage.kama:11:46
 view_return_ref_binding	view_return_ref_binding.kama:11:51

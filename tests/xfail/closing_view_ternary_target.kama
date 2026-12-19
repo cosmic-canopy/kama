@@ -1,0 +1,15 @@
+// KR-582: a `?:` over lock guards is a place, and an assignment to it would reseat one alias as `a = b` would. Through
+// 0.9.1223 this was a C error; once the `?:` became a place it left `x`'s reader lock taken for good.
+import { std::concurrent::ReadWriteLocked, std::concurrent::SharedLockGuard, std::concurrent::LockableShared };
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+fn void f(ref SharedLockGuard<Counter> a, ref SharedLockGuard<Counter> b, bool c) {
+    (c ? a : b) = b;
+}
+fn uint8 main() {
+    ReadWriteLocked<Counter> x = ReadWriteLocked.make(value: Counter.of(n: 40));
+    ReadWriteLocked<Counter> y = ReadWriteLocked.make(value: Counter.of(n: 2));
+    borrow x.lockShared() as a, y.lockShared() as b { f(a: a, b: b, c: true); }
+    int32 r = 0;
+    borrow x.lock().value() as p { r = p.n + 2; }
+    return cast<uint8>(r);
+}

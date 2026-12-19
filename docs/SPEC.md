@@ -549,7 +549,9 @@ Four rules, and together they are what lets the paragraph above say "cannot dang
    before a later store cannot get past it, and it keeps the shapes a parser is written in: the cursor loop
    `rest = rest.slice(from: n, count: …)`, and an accumulator found in a loop and returned after it. What it
    refuses is `outer = vb` from a window nested inside `outer`'s, which closes first, and `ref T` with `T` a
-   view, which is a view by reference however it is spelled (`std::memory::swap` over two views). Rust proves <!-- xfail: view_swap_generic_ref -->
+   view, which is a view by reference however it is spelled (`std::memory::swap` over two views, or a <!-- xfail: view_swap_generic_ref -->
+   `ref View<int32> operator[]`, through which `h[0] = v` would reseat the holder's view; `This` is the type it <!-- xfail: view_ref_operator -->
+   names, so `ref This` in a view's own member is the same). Rust proves <!-- xfail: view_ref_this_operator, view_ref_this_param -->
    the same thing with lifetimes and C# fixes a `ref struct` local's scope from its initializer; kama reads it
    off the block.
 
@@ -569,7 +571,16 @@ borrow conn.begin() as tx { tx.execute(sql: "…"); tx.commit(); }   // ~Tx() ro
 ```
 
 Such a view is **pinned to its window**, because a second one is a transaction no window ends — committing a copy
-commits nothing the window sees. A helper takes it `ref`/`const ref`; refused are a local of it, a copy of the alias, <!-- xfail: view_closes_local, view_closes_copy, view_closes_by_value, view_closes_out -->
+commits nothing the window sees. A helper takes it `ref`/`const ref` to call it, and cannot assign it another: <!-- xfail: closing_view_ref_assign -->
+`a = b` would have each window close the other's. A view handed to the same call must outlive the window it came from,
+since the helper may store it there, as the view's own method may: `redirectIt(t: tx, to: vt)` is refused when `vt` is <!-- xfail: closing_view_ref_helper_store -->
+from a window inside `tx`'s, and inside the helper the view is the caller's, so one of the helper's own windows is <!-- xfail: closing_view_ref_param_store -->
+never stored into it. A `?:` over aliases is the alias it chose, a place, as a borrowed <!-- test: closing_view_ternary_place -->
+`?:` over a type that owns something is (*A ternary hands off one arm*), so `(first ? tx : ty).commit()` commits
+`tx` or `ty`. Its arms name aliases, since `copy tx` there would be a second, and it is not assigned, as `a = b` is <!-- xfail: closing_view_ternary_copy_arm, closing_view_ternary_target -->
+not. A value `match` yields a copy of an arm that names one, so it never names one: choose with `if`/`else`; an arm <!-- xfail: closing_view_match_copy -->
+that makes a fresh one, in a mint's `return`, is moved. Refused are a local <!-- test: closing_view_match_mint -->
+of it, a copy of the alias, <!-- xfail: view_closes_local, view_closes_copy, view_closes_by_value, view_closes_out -->
 a by-value or `out` parameter, a return from anything but its own constructor or a granted mint, a type argument, <!-- xfail: view_closes_return, view_closes_generic, view_closes_outside_borrow, view_closes_foreach -->
 a mint anywhere but a window (`conn.begin().commit()`), and a `foreach` over one a window already holds, which would
 copy it out of that window. An operator is never a mint, so `operator~` returning one is refused like any other <!-- xfail: lock_guard_from_operator -->
@@ -1701,9 +1712,14 @@ A ternary runs one arm, so a move there would leave the value moved on one path 
 the "moved on some paths" error an `if` gets. A move nested deeper in an arm, such as `f ? wrap(s: give a) : …`
 or the right side of `&&`/`||`, is judged the same way. <!-- xfail: ternary_move_in_arm, shortcircuit_move_rhs -->
 Where the ternary is borrowed instead of handed off, it is a place: a receiver, a `ref`/`const ref` argument,
-a `match` subject, an operand. `(useName ? name : fallback).length()` reads the chosen string where it lives
-and copies nothing. A fresh arm there is held in a temporary, which is dropped only if that arm ran, and a
+a `match` subject, an operand, the collection a `foreach` walks (not an iterator, which the loop advances: choose <!-- xfail: ternary_foreach_iterators -->
+it with `if`/`else`). `(useName ? name : fallback).length()` reads <!-- test: ternary_foreach_place -->
+the chosen string where it lives and copies nothing. A fresh arm there is held in a temporary, which is dropped only if that arm ran, and a
 marker there is refused as on any other sub-expression. <!-- xfail: ternary_arm_copy_borrow -->
+A ternary yields one of its arms, handed off or as a place, so its arms are one type; a class and a class derived <!-- xfail: ternary_place_mixed_types, ternary_handoff_mixed_types -->
+from it are the base, and two handles over them the base's handle. <!-- test: ternary_base_derived_arms -->
+The place is `const` where either arm is: `(c ? a : b).add(item: 5)` with `a` a `const ref` is refused, as <!-- xfail: ternary_place_const_arm -->
+`a.add(item: 5)` is. `this` in a member is an arm like any other. <!-- test: ternary_this_arm -->
 
 **A value-producing `match` hands off one arm the same way.** A named owning value in an arm carries its <!-- test: match_arm_handoff -->
 marker, whether it is a local from outside the `match` or the arm's own binding: `case A: copy t;`,

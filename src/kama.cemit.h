@@ -1666,6 +1666,8 @@ private:
                                              // they sit here rather than in Scope::indexDecls; cleared with
                                              // _paramNames at each function/method entry.
     std::set<std::string> _viewParams;       // by-VALUE `type view` params of the fn being emitted — a valid
+    std::set<std::string> _viewRefParams;    // `ref`/`const ref` params of a view that closes its window (reaching a helper only so): the
+                                             // caller's view, so what is stored into one outlives the call (viewBindingDepth)
                                              // root for a view return (borrows caller memory that outlives the
                                              // call). (A `ref`-view param is already in _refParams.)
     // A `type view` cType (a non-escaping borrow that codegens as a value). Distinct from
@@ -3709,6 +3711,7 @@ private:
     void noteHandoffValue(const SharedExpression& e);
     bool ternaryOwns(const std::string& cls);
     std::string ternaryClass(TernaryExpressionNode* t);
+    std::string ternaryJoin(const std::string& c, const std::string& d);   // the one type two arms yield, or ""
     std::string ternaryArmHandoff(const SharedExpression& arm, const std::string& cls, int line);
     std::string ternaryArmPlace(const SharedExpression& arm, const std::string& cls, int line);
     // A contract value BORROWS its object (a fat pointer), so it's second-class —
@@ -3950,7 +3953,10 @@ private:
     // By-`ref` parameters awaiting the view test, staged during `collectSignatures` (which runs before
     // `collectClasses`, so no view name is known yet) with the file that declared them.
     // `ctx` is the declaring file's scope: the type is resolved there, as the file wrote it (KR-449).
-    struct PendingViewByRef { FunctionParameterNode* param; std::string owner; int line; std::string file; NsCtx ctx; };
+    struct PendingViewByRef { FunctionParameterNode* param; std::string owner; int line; std::string file; NsCtx ctx;
+                              std::string thisCls; };   // thisCls: what `This` names in the member's signature
+    std::string _sigThisCls;    // the class whose member signature checkSignatureRawPtr reads ("" for a free function)
+    std::string _viewThisCls;   // what `This` names for typeNodeIsView, while a member's signature is read (KR-581)
     std::vector<PendingViewByRef> _pendingViewByRef;
     void checkSignatureRawPtr(bool isUnsafe, SharedIdentifier ret, SharedParameterList params,
                               const std::string& name, const ASTNode* at);
@@ -3966,6 +3972,7 @@ private:
     bool isLockGuard(const std::string& cls) const;           // a `LockGuard<T>` or `SharedLockGuard<T>`: a window holding a lock
     // KR-572: a method outside `unsafe` code that returns a lock guard only forwards one; called as it is emitted.
     void checkLockMint(BlockNode* body, const std::string& cName, int line);
+    int storeTargetDepth(const SharedExpression& e);   // the depth a store INTO `e` must outlive: a `?:`'s shallower arm
     std::set<std::string> _lockMintsChecked;   // by C name, once: a checked twin is the same body
     // The fields a backend actually sees, in WIRE order — ascending `serId`, `@skip` dropped, and
     // `@deprecated` dropped too when writing (it is read when present, never written).

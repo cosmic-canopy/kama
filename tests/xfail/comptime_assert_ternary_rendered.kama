@@ -1,0 +1,9 @@
+// `unparseExpr` renders a failing condition back to kama source, and returns "" for a form it does not cover, a
+// degrade to "assertion failed: <condition>" rather than a hole in the middle of the text (` == 6`). Through 0.9.1223 a
+// `?:` was the form it did not cover, and this fixture proved the degrade with one. The renderer now prints a `?:`, and
+// every other form a comptime condition may hold, since a value `match` cannot stand inline in one; so the degrade has
+// no comptime reach left, and the fixture holds the rendering instead.
+fn uint8 main() {
+    comptime assert(cond: (2 > 1 ? 5 : 6) == 6, msg: "the condition is printed");
+    return 0;
+}

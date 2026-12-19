@@ -1,0 +1,18 @@
+// A `foreach` advances the iterator it walks, so it never walks a `?:` of two named ones: choose it with `if`/`else`.
+// Through 0.9.1223 the loop copied the chosen iterator and dropped the copy after it, then its owner dropped it again:
+// a double free (exit 133).
+import { std::collections::DynamicArray };
+type resource Walk implements Iterator<int32> {
+    DynamicArray<int32> items; int32 at;
+    public ctor make(int32 n) { this.items = DynamicArray.empty(); for (int32 i = 0; i < n; i++) { this.items.add(item: i + 1); } this.at = 0; }
+    public fn Optional<int32> next() {
+        if (this.at >= cast<int32>(this.items.length())) { return Optional::None; }
+        int32 v = this.items[cast<isize>(this.at)]; this.at += 1; return Optional::Some(value: v);
+    }
+}
+fn uint8 main() {
+    Walk i1 = Walk.make(n: 3); Walk i2 = Walk.make(n: 4);
+    bool c = false; int32 s = 0;
+    foreach (int32 x in (c ? i1 : i2)) { s += x; }
+    return cast<uint8>(s);
+}

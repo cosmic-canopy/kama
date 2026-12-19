@@ -3895,69 +3895,6 @@ mint's call wants the same argument tail every other call of a `@trackCaller` me
 
 **Size:** S.
 
-<a id="s2-view-ref-operator"></a>
-
-### A user `operator[]` hands out a view by `ref` (KR-581)
-
-Found by the third adversarial review of the lock-mint rule; present in `0.9.1215` too. A view handed out by `ref` is a
-place the caller can store into, so the holder's view is reseated at storage its window never froze. A method that
-does it is refused by `checkViewSurfaces`' last pass ("`get` hands out a `ref View<int32>` — a view by reference …"),
-but that pass skips a `MethodInfo` with no `node`, and an operator's is null (its declaration is `opDecl`):
-
-```kama
-type view Holder {
-    View<int32> v;
-    public ctor over(View<int32> v) { this.v = v; }
-    public ref View<int32> operator[](isize i) { return this.v; }   // builds; `fn ref View<int32> get()` is refused
-}
-// borrow a.viewMut() as va { Holder h = Holder.over(v: va);
-//     if (true) { DynamicArray<int32> tmp = …; borrow tmp.viewMut() as vt { h[0] = vt; } }
-//     … h[0][0] … }   // reads `tmp` after it is freed
-```
-
-A window-closing view returning `ref This` (`public ref Tx operator[](isize i) { return this; }`) does the same to a
-transaction: `tx[0] = ty` copies `ty` over `tx`, so `x`'s transaction never closes and `y`'s closes twice. The fix:
-the pass takes `mi.node ? mi.node : mi.opDecl` for the location and names an operator by `operatorSpelling` of its key,
-so the one refusal covers both spellings.
-
-**Size:** S.
-
-<a id="s2-closing-view-ref-assign"></a>
-
-### A `ref` parameter of a window-closing view can be assigned (KR-582)
-
-Found by the same review; present in `0.9.1215`. A closing view (a lock guard, a `@viewable` transaction) is passed to a
-helper by `ref`/`const ref`, the one way it leaves its `borrow`, so that the helper can call it. Through `ref` the
-helper can also assign it:
-
-```kama
-fn void f(ref SharedLockGuard<Counter> a, ref SharedLockGuard<Counter> b) { a = b; }
-// borrow x.lockShared() as a, y.lockShared() as b { f(a: a, b: b); }   // x's reader lock is never released
-```
-
-Each alias's close then releases the lock it now names: `y`'s twice, `x`'s never, and the next `borrow x.lock()` waits
-forever. Inside the `borrow`, `a = b` is refused, since `a` is a `borrow` alias (`frozenAliasRoot`); a plain view is never
-passed by `ref` at all ("a view is already a borrow"). The fix: an `=` whose target's type closes a window
-(`closesWindowCType` of the target's C type) is refused wherever it is written, since such a value is only ever the
-alias of the `borrow` that minted it, or a helper's `ref` to one. The message names the helper's remedy: call it, do not
-replace it.
-
-**Size:** S.
-
-<a id="s2-closing-view-ternary"></a>
-
-### A `?:` copies a window-closing view (KR-583)
-
-Found by the same review; present in `0.9.1215`. SPEC refuses every copy of a closing view, and the compiler refuses a
-local, a by-value parameter, an `enum` payload and a return of one. A value `match` can only initialize a local or be
-returned, and both are refused. A `?:` is the copy left: C's conditional operator yields a value, so
-`(true ? tx : tx).commit()` commits a temporary, and the window's own `tx` rolls back when it closes. The fix refuses a
-`?:` whose type closes a window, with the remedy `if (…) { tx.commit(); } else { ty.commit(); }`. Lowering it to a
-place (`*(c ? &tx : &ty)`, the C++ reading of a conditional over two lvalues) is the other answer; it adds a second
-way to name an alias that `if`/`else` already gives, and kama's other copies are refused rather than made places.
-
-**Size:** S.
-
 <a id="s2-ternary-view-return"></a>
 
 ### A view returned through a `?:` whose arms both borrow `this` is refused (KR-584)
@@ -3967,7 +3904,8 @@ and a `?:` has none of its own, so `return this.useB ? this.b.viewMut() : this.a
 though each arm returned alone is accepted. SPEC (rule 4's neighbour on calls) says a `?:` roots wherever any arm does,
 and `viewRootPlaces` already walks both arms for the store rule; the return rule wants the same walk, accepting when
 every arm roots at `this` or a `ref` parameter. A granted mint choosing between two constructors and an `unsafe` lock
-mint choosing between two locks are refused by the same path.
+mint choosing between two locks are refused by the same path. So is `fn const ref string pick(const ref string a, const ref string b, bool c) { return c ? a : b; }`
+("a `ref T` result must borrow `this`, a `ref` parameter, or static storage"), each arm of which is a parameter.
 
 **Size:** S.
 
@@ -3992,8 +3930,13 @@ fn void set(const ref DynamicArray<int32> a, ref DynamicArray<int32> b, bool c) 
 Also: a `match` subject cleared through `(c ? this : o).clear()` while its arm reads the payload (139); `foreach (ref …
 in (c ? a : b))`; `(c ? s : t) += "x"` on strings (a C error); and a `give fn` called on a `?:` is told to write
 `give (c ? w : v).unwrap()`, which does not parse (on `0.9.1223` the message named nothing: "`.unwrap()` consumes ``").
-Every one has a direct spelling that kama refuses or gets right: `a.add` under `a`'s view is refused, `a[0] = 42` on a
-`const ref` is refused, `a.n = 42` writes `a`.
+A third review added the worst: over a class and one derived from it, `(c ? a : d) = Animal.make()` with `c` false writes
+an `Animal` into the `Dog` `d`, whose calls then dispatch as an `Animal`'s (1 where 41, `0.9.1223`): a write through a
+`?:` place can change an object's type, and over handles `(c ? sa : sd) = copy na` puts a `Shared<Animal>` in a
+`Shared<Dog>` the same way. Every one has a direct spelling that kama refuses or gets right: `a.add` under
+`a`'s view is refused, `a[0] = 42` on a `const ref` is refused, `a.n = 42` writes `a`, and `d = Animal.make()` is
+refused ("an assignment expects a `Dog`"). `0.9.1224` already refuses one write, a `foreach` over a `?:` of two named
+iterators, which advanced a copy and freed it twice (133).
 
 **Who writes through a `?:` today.** Nobody outside the compiler's own fixtures. In std, the examples, the benchmarks and
 every package and program built on kama that the Mac holds, a call, an assignment or an index on a parenthesized `?:` of
@@ -4040,6 +3983,82 @@ and SPEC § *A ternary hands off one arm* says "a place it reads".
 
 **Size:** S–M (one test where a place is written, from the receiver, `ref`-argument, assignment-target, `foreach ref`
 and `give fn` paths; the fixtures).
+
+<a id="s2-ternary-read"></a>
+
+### A read through a `?:` place escapes the overlap and payload checks (KR-587)
+
+Found by the third adversarial review of the `?:` place (`0.9.1224`); every shape is present on `0.9.1223`. A `?:` that
+is borrowed is a place either arm may be, and three checks that hold a read against a write ask the place's root
+through helpers with no `?:` case:
+- a receiver's overlap with a `ref` argument (`elemPlaces(receiver)`): `(c ? arr[0] : r2).firstAfter(all: ref arr)`,
+  where `firstAfter` is a `const fn` that grows `arr`, reads its own receiver after the reallocation (panic, 134;
+  ASan heap-use-after-free); `arr[0].firstAfter(all: ref arr)` is refused;
+- two arguments' overlap: `f(a: c ? arr[0] : z, b: ref arr)` with `a` a `const ref string` (0, ASan use-after-free),
+  and `g(a: c ? x : y, b: ref x)` changes `a` under the callee (1 where 41); the direct forms are refused;
+- a `match` payload: `match ((c ? e : f)) { case Full(items: v): { e = St::Junk(…); r = cast<int32>(v[0].length()); } … }`
+  reads the replaced payload (139); `match (e)` is refused, "`v` borrows the payload of `e`, which the write … replaced".
+
+And `borrow (c ? a : b) as r` is refused as "a value", followed by a stray "raw pointer access requires an `unsafe fn`",
+where SPEC says a borrowed `?:` is a place. A read through the place is kept under either answer to KR-585, so this is
+fixed either way: `borrowHostRoots` already walks both arms (`0.9.1224`), and `elemPlaces`, the argument check and the
+payload check want the same walk. Probes: the review's `x01`, `x03`, `a01`, `a03`, `a07`, `ms10`, `ms14`, `l06`.
+
+**Size:** S–M.
+
+<a id="s2-store-rule-bypass"></a>
+
+### A view stored into a window-closing view escapes the store rule through a second `ref` or a contract (KR-588)
+
+Found by the same review; present on `0.9.1223`. The store rule (a composite view's, held at its method and, since
+`0.9.1224`, at a helper's call site and inside the helper) compares a view being stored with the view it is stored into.
+Three routes reach the store without the comparison:
+- two `ref` closing views: `fn void steal(ref Tx outer, ref Tx inner) { outer.redirect(to: inner.logView()); }` called
+  as `steal(outer: tx, inner: ty)` with `ty` from an inner window: the call-site rule compares a by-value view argument
+  with a `ref` closing view, never two `ref`s (0 where 1; ASan use-after-free when `tx` closes);
+- a contract value over a view: `Redirectable s = tx;` then `s.redirect(to: vt)` in an inner window, and
+  `fn void redirectIt(Redirectable t, View<int32> to)` called as `redirectIt(t: tx, to: vt)`: a contract value carries
+  no view depth (0 where 1; ASan use-after-free);
+- the same through a contract over a plain composite view (`Holder`): 4 where 1.
+
+The call-site rule wants every pair of view-bearing arguments the callee could store one into the other, and a contract
+value bound to a view wants the view's depth. **Size:** M.
+
+<a id="s2-match-elem-subject"></a>
+
+### An element as a `match` subject does not freeze its container (KR-589)
+
+Found by the same review, with no `?:` in it; present on `0.9.1223`. `match (arr[0]) { case Some(value: v): { for (…)
+{ arr.add(item: Optional::None); } r = cast<int32>(v.length()); } … }` builds, and `v` is read after `arr` reallocated
+(0; ASan heap-use-after-free, freed by `realloc`). A named subject is held: a write to `e` in an arm that binds its
+payload is refused. A subject that is an element is a borrow of its container for the arm's length, as a `foreach`
+over `arr[0]` is. **Size:** S.
+
+<a id="s2-ternary-c-errors"></a>
+
+### Four `?:` and `match` shapes kama accepts and clang refuses (KR-590)
+
+Found by the same review; each present on `0.9.1223`, each "kama: built" never reached, a clang error instead:
+- `this` as an arm of a `?:` over a type that owns nothing (a `type value`, a plain view): `(c ? this : o).a` emits
+  `c ? self : k_o`, a pointer beside a struct. SPEC says `this` in a member is an arm like any other; the owning-type
+  path emits `(P*)self` since `0.9.1224`, and the value path wants the same.
+- `o = this` in a value type's `const fn`: `(*k_o) = self`.
+- a contract arm beside a concrete one: `Num k = a;` then `get(v: c ? k : b)` with `b` an `A`: the one-type check
+  (`0.9.1224`) asks `_classes`, where a contract is not.
+- a value `match` of views into a contract parameter, `finish(k: match (o) { … tx; … ty; })`: the arm's view is
+  assigned to the contract's C type. Resource arms are refused earlier.
+
+**Size:** S–M.
+
+<a id="s2-match-render"></a>
+
+### A `match` is rendered as nothing in a diagnostic (KR-591)
+
+Found by the same review; present on `0.9.1223`. `Committable k = match (o) { case Some(value: _): tx; case None: ty; };`
+is refused with "`k` borrows its object, and `` is a value, which nothing holds beyond this statement. Bind it to a
+local first", whose suggestion is `Tx v = ; Committable k = v;`: it names nothing, and a local of a transaction is
+refused. `unparseExpr` renders a `?:` since `0.9.1224` and wants a `match`; for a view that closes its window the remedy
+is `if`/`else`. **Size:** S.
 
 <a id="s2-probe-inner-calls"></a>
 
