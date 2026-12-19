@@ -11907,42 +11907,6 @@ first step. Candidates are the window's activation, the page's `document.hasFocu
 each over the first second, with a click made every 100 ms. Then check whether Puppeteer or Playwright wait on anything
 after `Target.createTarget` before they make input. Visible Firefox on the Mac has not been checked for the same loss.
 
-<a id="s10-asan-guard-pool"></a>
-
-### The compiler-ASan guard runs in every guard pool, and the Linux leg outgrew its step (KR-574)
-
-**Found 2026-12-19** reading CI #633 (on `d52e5b57`), whose linux-x64 test step was killed at its 180-minute limit
-(`The action 'Test suite' has timed out after 180 minutes`) while the fixtures were still passing. Every other leg passed.
-
-- **The cause is a marker the runner cannot see.** `tools/run-checks.sh`'s `marker()` reads lines 1–40 of a guard, so
-  that prose further down cannot set one by accident. `check-compiler-asan.sh` declares `# check-heavy: yes` on line 41,
-  where it has been since it landed (`03db7b52`, 2026-08-29), and on line 50 since `40682f41` (2026-12-17) added a
-  paragraph above it. So the guard its own header calls "too slow for run_tests.sh's set" runs inside every
-  `run_tests.sh` pool. `check-compiler-path.sh` also declares a marker past line 40, but it is `check-legs: native`, the
-  default, so its loss changes nothing.
-- **What it costs on linux-x64** (the guard's time; the guard phase's; the job's):
-
-  | run | commit | guard | phase | job |
-  |---|---|---|---|---|
-  | #630 | `e036d66b` | 6169 s | 6225 s | 136 min |
-  | #632 | `bce59c0e` | 7718 s | 7786 s | 181 min |
-  | #633 | `d52e5b57` | 8124 s | 8197 s | killed at the step's 180 |
-
-  The guard builds a whole compiler under ASan, with libstdc++'s debug containers since `40682f41` (a fifth more, by its
-  own measure), and drives the corpus through it. It grows with the corpus, and the fixture phase starts only after it.
-- **Why CI still wants the guard.** Honoring the marker as written takes the guard out of CI, where it is the only place
-  the compiler's own C++ runs under ASan on every push. LLVM keeps its sanitizer builds apart from its test builders, on
-  workers of their own (llvm-zorg's `sanitizer-x86_64-linux-bootstrap-asan`, tagged `sanitizer`).
-
-**Recommendation** (one commit, since either half alone is wrong):
-1. `run-checks.sh` reads a guard's markers from its whole leading comment block, and fails a guard that has a marker
-   line outside the window it reads, so a marker is never silently lost again.
-2. CI gains a linux-x64 job that builds the compiler and runs `check-compiler-asan.sh` alone, beside the other legs,
-   with its own limit. The test step's 180 minutes then bound the suite again, as its comment says they do.
-
-Not chosen: raising the step's limit. It keeps every push's Linux verdict three hours away, and the limit exists to
-catch a hang, which a larger one catches later.
-
 <a id="s10-firefox-headless-bar"></a>
 
 ### Headless Firefox drew something over the page under load (KR-571)

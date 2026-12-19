@@ -112,6 +112,28 @@ jobs:
         if: failure()
         run: sh tools/ci-leftovers.sh
 
+  # The compiler itself built with AddressSanitizer and libstdc++'s debug containers, driven over the whole corpus and an
+  # LSP session (tools/check-compiler-asan.sh). The guard is `check-heavy`, so run_tests.sh leaves it out. Until
+  # 2026-12-19 the runner missed its marker and ran it inside every leg's guard pool. On Linux it grew to 8,124 s
+  # there, and the leg's test step ran past its 180 minutes (KR-574). Here it runs beside the other legs, alone on its
+  # runner as its header asks, and this is the only place it runs on every push. It took about 60 minutes alone in a
+  # 4 GB WSL VM at three jobs; this limit is two and a half times that.
+  compiler-asan:
+    name: compiler under ASan (linux-x64)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install flex + bison
+        run: |   # as the Linux leg, without its debugger
+          for t in flex bison make clang clang++; do command -v "$t" >/dev/null || miss=1; done
+          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y flex bison make clang; }
+      - name: The compiler under ASan, over every fixture and an LSP session
+        run: sh tools/check-compiler-asan.sh
+        timeout-minutes: 150
+      - name: What the job left running
+        if: failure()
+        run: sh tools/ci-leftovers.sh
+
   windows-test:
     name: build + test (windows-x64)
     runs-on: windows-2025

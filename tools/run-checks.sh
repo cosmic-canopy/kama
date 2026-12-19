@@ -27,8 +27,9 @@
 #                               the pool has drained.
 #
 # Markers live in the guard, not in a list here, so a new tools/check-*.sh still joins the gate with
-# nothing to update. Only two guards carry one today: check-argv-env.sh (also runs under SAN) and
-# check-no-inheritance.sh (heavy).
+# nothing to update: in its header, the comment block above its first line of code, and nowhere below it.
+# Two guards are heavy today, check-no-inheritance.sh and check-compiler-asan.sh; CI runs the second in a
+# job of its own (.github/workflows/ci.yml), the only place it runs on every push.
 #
 # THE CONCURRENCY CONTRACT for a guard, since they now share a machine: work in a private
 # `mktemp -d`, do not write into the worktree, do not `cd` outside a subshell, and resolve the
@@ -91,18 +92,28 @@ fi
 # passes -j on the command line, where it wins) still measures what it means to.
 export KAMA_BUILD_JOBS="${KAMA_BUILD_JOBS:-1}"
 
-# Read a marker from the guard's OWN header. Bounded to the first 40 lines so a guard that merely
-# discusses the markers in prose cannot accidentally set one.
-marker() { sed -n "1,40{s/^# *$2: *//p;}" "$1" | head -1; }
+# Read a marker from the guard's OWN header: its leading comment block, every line before its first line of code, so
+# a script that writes the markers out (a heredoc, a probe) cannot set one. Until 2026-12-19 this read the first 40
+# lines, and check-compiler-asan.sh's `check-heavy` sat on line 41 from the day it landed: the guard meant to run alone
+# ran in every pool, and outgrew the Linux leg (KR-574). A marker line below the header is refused at enrolment.
+header_end() { awk 'NR > 1 && !/^#/ && !/^[[:space:]]*$/ { print NR - 1; found = 1; exit } END { if (!found) print NR }' "$1"; }
+marker() { sed -n "1,$3{s/^# *$2: *//p;}" "$1" | head -1; }
 
 # --- enrolment: the glob IS the list ---------------------------------------------------------------
 sel=          # every enrolled guard, in glob order — the PRINT order
 par=          # runs in the pool
 exc=          # runs alone, after the pool
 for g in "$ROOT"/tools/check-*.sh; do
-    legs=$(marker "$g" check-legs); [ -n "$legs" ] || legs=native
+    hdr=$(header_end "$g")
+    stray=$(awk -v h="$hdr" 'NR > h && /^# *check-(legs|heavy):/ { print NR; exit }' "$g")
+    if [ -n "$stray" ]; then
+        echo "run-checks.sh: tools/$(basename "$g") declares a marker on line $stray, below its header (lines 1-$hdr)," >&2
+        echo "  where it is not read: move it into the comment block above the guard's first line of code." >&2
+        exit 2
+    fi
+    legs=$(marker "$g" check-legs "$hdr"); [ -n "$legs" ] || legs=native
     case " $legs " in *" $LEG "*) ;; *) continue ;; esac
-    heavy=$(marker "$g" check-heavy)
+    heavy=$(marker "$g" check-heavy "$hdr")
     if [ -n "$heavy" ] && [ "$heavy" != no ]; then
         [ "$ALL" = 1 ] || continue
         exc="$exc $g"
