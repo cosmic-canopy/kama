@@ -578,8 +578,9 @@ commits nothing the window sees. A helper takes it `ref`/`const ref` to call it,
 since the helper may store it there, as the view's own method may: `redirectIt(t: tx, to: vt)` is refused when `vt` is <!-- xfail: closing_view_ref_helper_store -->
 from a window inside `tx`'s, and inside the helper the view is the caller's, so one of the helper's own windows is <!-- xfail: closing_view_ref_param_store -->
 never stored into it. A `?:` over aliases is the alias it chose, a place, as a borrowed <!-- test: closing_view_ternary_place -->
-`?:` over a type that owns something is (*A ternary hands off one arm*), so `(first ? tx : ty).commit()` commits
-`tx` or `ty`. Its arms name aliases, since `copy tx` there would be a second, and it is not assigned, as `a = b` is <!-- xfail: closing_view_ternary_copy_arm, closing_view_ternary_target -->
+`?:` over a type that owns something is (*A ternary hands off one arm*), so `(first ? tx : ty).isDone()` reads
+`tx` or `ty` where it lives, and `(first ? tx : ty).commit()` is a write through it, refused: choose with <!-- xfail: ternary_write_closing_view -->
+`if`/`else`. Its arms name aliases, since `copy tx` there would be a second, and it is not assigned, as `a = b` is <!-- xfail: closing_view_ternary_copy_arm, closing_view_ternary_target -->
 not. A value `match` yields a copy of an arm that names one, so it never names one: choose with `if`/`else`; an arm <!-- xfail: closing_view_match_copy -->
 that makes a fresh one, in a mint's `return`, is moved. Refused are a local <!-- test: closing_view_match_mint -->
 of it, a copy of the alias, <!-- xfail: view_closes_local, view_closes_copy, view_closes_by_value, view_closes_out -->
@@ -1713,15 +1714,23 @@ its type's bare default when that default leaves the source alive: a `Shared` re
 A ternary runs one arm, so a move there would leave the value moved on one path and live on the other. That is
 the "moved on some paths" error an `if` gets. A move nested deeper in an arm, such as `f ? wrap(s: give a) : …`
 or the right side of `&&`/`||`, is judged the same way. <!-- xfail: ternary_move_in_arm, shortcircuit_move_rhs -->
-Where the ternary is borrowed instead of handed off, it is a place: a receiver, a `ref`/`const ref` argument,
-a `match` subject, an operand, the collection a `foreach` walks (not an iterator, which the loop advances: choose <!-- xfail: ternary_foreach_iterators -->
-it with `if`/`else`). `(useName ? name : fallback).length()` reads <!-- test: ternary_foreach_place -->
+Where the ternary is borrowed instead of handed off, it is a place it reads: the receiver of a `const fn`, a
+`const ref` argument, a `match` subject (its bindings are `const`), an operand, the collection a by-value `foreach`
+walks. `(useName ? name : fallback).length()` reads <!-- test: ternary_foreach_place -->
 the chosen string where it lives and copies nothing. A fresh arm there is held in a temporary, which is dropped only if that arm ran, and a
 marker there is refused as on any other sub-expression. <!-- xfail: ternary_arm_copy_borrow -->
 A ternary yields one of its arms, handed off or as a place, so its arms are one type; a class and a class derived <!-- xfail: ternary_place_mixed_types, ternary_handoff_mixed_types -->
 from it are the base, and two handles over them the base's handle. <!-- test: ternary_base_derived_arms -->
-The place is `const` where either arm is: `(c ? a : b).add(item: 5)` with `a` a `const ref` is refused, as <!-- xfail: ternary_place_const_arm -->
-`a.add(item: 5)` is. `this` in a member is an arm like any other. <!-- test: ternary_this_arm -->
+**A ternary place is read and never written.** It is one of two places, and each check kama makes on a write names
+one: a view freezing its host, two arguments of one call, `const`, a `match` subject an arm still reads. So a write
+through it is refused, wherever it is: a call that is not `const`, a `ref` argument, an assignment to it or into a <!-- xfail: ternary_write_receiver, ternary_write_ref_argument, ternary_write_assign -->
+field or element of it, a compound assignment, `++`/`--`, a `foreach ref`, an iterator the loop advances, and a <!-- xfail: ternary_write_field, ternary_write_element, ternary_write_compound, ternary_write_increment -->
+`give fn`. `if`/`else` writes the one chosen: `if (c) { a.add(item: 5); } else { b.add(item: 5); }`. `const` is <!-- xfail: ternary_write_foreach_ref, ternary_foreach_iterators, ternary_write_give_fn, ternary_place_const_arm -->
+deep here as everywhere, so a non-`const` call through a ternary of two handles is refused too, while <!-- xfail: ternary_write_handle -->
+`Shared<Pane> h = c ? a : b;` hands one off and `h` writes. This is Swift's rule ("result of conditional operator
+'? :' is never mutable"); of the other memory-safe languages, C# and Rust write through a conditional only with each
+arm marked as a reference, and Rust then needs its borrow checker to judge it.
+`this` in a member is an arm like any other. <!-- test: ternary_this_arm -->
 
 **A value-producing `match` hands off one arm the same way.** A named owning value in an arm carries its <!-- test: match_arm_handoff -->
 marker, whether it is a local from outside the `match` or the arm's own binding: `case A: copy t;`,

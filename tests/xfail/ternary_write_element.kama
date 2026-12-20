@@ -1,0 +1,10 @@
+// A store into an element of a `?:` writes one of two places (KR-585). Through 0.9.1228 it wrote `a`, a `const ref`,
+// where `a[0] = 42` is refused.
+import { std::collections::DynamicArray };
+fn void set(const ref DynamicArray<int32> a, ref DynamicArray<int32> b, bool c) { (c ? a : b)[0] = 42; }
+fn uint8 main() {
+    DynamicArray<int32> s = DynamicArray.empty(); DynamicArray<int32> t = DynamicArray.empty();
+    s.add(item: 0); t.add(item: 0);
+    set(a: s, b: ref t, c: true);
+    return cast<uint8>(s[0]);
+}

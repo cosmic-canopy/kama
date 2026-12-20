@@ -1,0 +1,12 @@
+// A `?:` passed to a `ref` parameter is written there (KR-585). Through 0.9.1228 `x` reached `a` and `b` at once, a
+// `ref` and a `const ref`, with no `ref` marker written, and `b` read freed memory (2 where 7).
+import { std::collections::DynamicArray };
+fn int32 f(ref DynamicArray<int32> a, const ref DynamicArray<int32> b) {
+    for (int32 i = 0; i < 64; i++) { a.add(item: i); }
+    return b[0];
+}
+fn uint8 main() {
+    DynamicArray<int32> x = DynamicArray.empty(); DynamicArray<int32> y = DynamicArray.empty();
+    x.add(item: 7); bool c = true;
+    return cast<uint8>(f(a: c ? x : y, b: x));
+}

@@ -1,5 +1,5 @@
-// A `?:` that is a place is either arm, so it is const where either is. Through 0.9.1223 `(c ? a : b).add(item: 5)` grew
-// `a`, a `const ref`, as `a.add(item: 5)` is refused for doing.
+// A `?:` is read and never written (KR-585). Through 0.9.1223 `(c ? a : b).add(item: 5)` grew `a`, a `const ref`, as
+// `a.add(item: 5)` is refused for doing; until 0.9.1236 it was refused only because one arm was `const`.
 import { std::collections::DynamicArray };
 fn void f(const ref DynamicArray<int32> a, ref DynamicArray<int32> b, bool c) { (c ? a : b).add(item: 5); }
 fn uint8 main() {

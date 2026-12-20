@@ -1,13 +1,15 @@
 // A `?:` with `this` as an arm is the receiver itself, which a method holds by address. Through 0.9.1223 the arm took
-// the address of that address: `(c ? this : o).inc()` wrote into the frame (the two `pick`s left 40 where 41 is right),
-// and the same over a transaction did not compile in C.
+// the address of that address: `(c ? this : o).inc()` wrote into the frame, and the same over a transaction did not
+// compile in C. A `?:` is read and never written (KR-585), so what reaches the arm now is a read through it: the
+// wrong address reads the frame, not `b`.
 import { std::collections::DynamicArray, std::collections::View };
 @viewable type contract Transacts for resource { fn Tx begin(); }
 type view Tx {
     View<int32> log; bool done;
     public ctor over(View<int32> log) { this.log = log; this.done = false; }
     public fn void commit() { this.done = true; }
-    public fn void commitOne(ref Tx other, bool c) { (c ? this : other).commit(); }
+    public const fn bool isDone() { return this.done; }
+    public const fn bool doneOf(const ref Tx other, bool c) { return (c ? this : other).isDone(); }
     ~Tx() { if (!this.done) { this.log[0] = this.log[0] + 1; } }   // counts rollbacks
 }
 type resource Conn implements Transacts {
@@ -19,15 +21,17 @@ type resource Conn implements Transacts {
 type resource R {
     int32 n;
     public ctor make(int32 n) { this.n = n; }
-    public fn void inc() { this.n = this.n + 1; }
-    public fn void pick(ref R o, bool c) { (c ? this : o).inc(); }
     public const fn int32 get() { return this.n; }
+    public const fn int32 pick(const ref R o, bool c) { return (c ? this : o).get(); }
 }
 fn uint8 main() {
-    R a = R.make(n: 39); R b = R.make(n: 0);
-    a.pick(o: ref b, c: true);
-    a.pick(o: ref b, c: false);
+    R a = R.make(n: 40); R b = R.make(n: 1);
+    int32 r = a.pick(o: b, c: true) + a.pick(o: b, c: false);       // 40 + 1
     Conn x = Conn.make(); Conn y = Conn.make();
-    borrow x.begin() as tx, y.begin() as ty { tx.commitOne(other: ty, c: true); }   // tx commits, ty rolls back
-    return cast<uint8>(a.get() + b.get() + x.rollbacks() * 10 + y.rollbacks());   // 40 + 1 + 0 + 1
+    borrow x.begin() as tx, y.begin() as ty {
+        tx.commit();
+        if (ty.doneOf(other: tx, c: false)) { r = r + 10; }          // `tx`, committed
+        if (ty.doneOf(other: tx, c: true)) { r = r + 100; }          // `ty` itself, not yet
+    }
+    return cast<uint8>(r - 10 + x.rollbacks() * 10 + y.rollbacks());   // 41 - 10 + 10 + 0 + 1
 }

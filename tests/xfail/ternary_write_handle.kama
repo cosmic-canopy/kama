@@ -1,0 +1,9 @@
+// A `?:` of two handles is read-only, and `const` is deep: a non-`const` call through it is refused, as through a
+// `const Shared<Pane>` (KR-585). `Shared<Pane> h = c ? a : b;` hands one off, and `h` writes.
+import { std::memory::Shared };
+type resource Pane { int32 n; public ctor make() { this.n = 0; } public fn void raise() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+fn uint8 main() {
+    Shared<Pane> a = new Pane.make(); Shared<Pane> b = new Pane.make(); bool c = true;
+    (c ? a : b).raise();
+    return cast<uint8>(a.get());
+}

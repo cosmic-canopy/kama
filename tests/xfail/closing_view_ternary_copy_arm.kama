@@ -1,11 +1,13 @@
 // KR-583: an arm of a `?:` over transactions names an alias; `copy tx` would be a second transaction, closed by no
-// window. Through 0.9.1223 the copy was committed and `tx` rolled back (11 where 10 is right).
+// window. Through 0.9.1223 the copy was committed and `tx` rolled back (11 where 10 is right). Since 0.9.1236 a `?:`
+// is read and never written, so the arm is read here.
 import { std::collections::DynamicArray, std::collections::View };
 @viewable type contract Transacts for resource { fn Tx begin(); }
 type view Tx {
     View<int32> log; bool done;
     public ctor over(View<int32> log) { this.log = log; this.done = false; }
     public fn void commit() { this.done = true; }
+    public const fn bool isDone() { return this.done; }
     ~Tx() { if (!this.done) { this.log[0] = this.log[0] + 1; } }   // counts rollbacks
 }
 type resource Conn implements Transacts {
@@ -17,6 +19,6 @@ type resource Conn implements Transacts {
 fn uint8 main() {
     Conn x = Conn.make(); Conn y = Conn.make();
     bool c = true;
-    borrow x.begin() as tx, y.begin() as ty { (c ? copy tx : ty).commit(); }
+    borrow x.begin() as tx, y.begin() as ty { if (!(c ? copy tx : ty).isDone()) { tx.commit(); } }
     return cast<uint8>(x.rollbacks() * 10 + y.rollbacks());
 }

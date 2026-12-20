@@ -9618,7 +9618,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             if (!mmi->isIntrinsic && !canAccess(&_classes[mcls], mmi->visibility, mint, bn->line)) return false;
             if (!mmi->isConst) recordStaticWrite(mrecv);   // a writable mint writes its receiver (see emitMethodCall)
             if (!mmi->isConst && isConstReceiver(mrecv)) {
-                if (!rejectCaptureWrite(mrecv, bn->line)) unsupported(("cannot call non-const method `" + mint + "` on a const receiver — `" + unparseExpr(mrecv)
+                if (!rejectCaptureWrite(mrecv, bn->line) && !refuseTernaryWrite(mrecv, bn->line)) unsupported(("cannot call non-const method `" + mint + "` on a const receiver — `" + unparseExpr(mrecv)
                              + "` is read-only here").c_str(), bn);
                 return false;
             }
@@ -9813,7 +9813,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             if (!vmi->isConst) recordStaticWrite(recvExpr);   // a writable window writes its host (see emitMethodCall)
             if (!vmi->isConst && isConstReceiver(recvExpr)) {
                 const bool bytesMint = mint == "bytesMut";   // a byte view's read-only twin is `bytes()` (KR-127)
-                if (!rejectCaptureWrite(recvExpr, bn->line)) unsupported(("cannot call non-const method `" + mint + "` on a const receiver — a window over "
+                if (!rejectCaptureWrite(recvExpr, bn->line) && !refuseTernaryWrite(recvExpr, bn->line)) unsupported(("cannot call non-const method `" + mint + "` on a const receiver — a window over "
                              "a `const` place is the read-only one; open it with `" + (bytesMint ? "bytes" : "view")
                              + "()` (a `const fn`, yielding a `ConstView<" + (bytesMint ? "uint8" : "T") + ">`)").c_str(),
                             bn);
@@ -10158,7 +10158,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
     // A `ref` worker writes its slice, so the operand must be writable: a read-only place is refused here, where
     // `viewMut()` is called straight from the lowering and no dispatch-site check would see it (KR-175).
     if (!reads && isConstReceiver(pf->expression)) {
-        unsupported((KW + " binds " + writes + ", so every worker writes its slice, and `" + rootBinding(pf->expression)
+        if (!refuseTernaryWrite(pf->expression, pf->line)) unsupported((KW + " binds " + writes + ", so every worker writes its slice, and `" + rootBinding(pf->expression)
                      + "` is read-only here — workers that only read take `" + readForm + "`").c_str(), pf);
         return;
     }
@@ -12878,6 +12878,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // read-only place (a `const ref` parameter, a `const` local, a `const fn`'s field — KR-175): the `ref`
         // binding exists to write back, and there is nothing writable to bind to.
         if (fe->isRef && !fe->isConstRef && (constRecv || isConstReceiver(fe->expression))) {
+            if (refuseTernaryWrite(fe->expression, fe->line)) { *_out << "\n"; return; }
             const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
             // A `const` field is the read-only thing, not the `this` it hangs from.
             const std::string viaField = constRecv ? std::string() : constFieldInChain(fe->expression);
@@ -24219,7 +24220,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         if (mi->isConst) return true;
         recordStaticWrite(fe->expression);   // a writing loop writes its container (see emitMethodCall)
         if (isConstReceiver(fe->expression)) {
-            if (!rejectCaptureWrite(fe->expression, fe->line)) unsupported(("cannot call non-const method `" + std::string(mint) + "` on a const receiver — `"
+            if (!rejectCaptureWrite(fe->expression, fe->line) && !refuseTernaryWrite(fe->expression, fe->line)) unsupported(("cannot call non-const method `" + std::string(mint) + "` on a const receiver — `"
                          + unparseExpr(fe->expression) + "` is read-only here").c_str(), fe);
             *_out << "\n"; return false;
         }
@@ -24278,6 +24279,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     // say so — `emitBorrow` says the same thing for its mint for the same reason — so without it the loop wrote
     // into the caller's collection while `a[0] = 9` beside it was refused. The read is `foreach (const ref …)`.
     if (fe->isRef && !fe->isConstRef && isConstReceiver(fe->expression)) {
+        if (refuseTernaryWrite(fe->expression, fe->line)) { *_out << "\n"; return; }
         const std::string viaField = constFieldInChain(fe->expression);   // the field is the read-only thing, not `this`
         const std::string root = !viaField.empty() ? "const " + viaField : rootBinding(fe->expression);
         const std::string tn = fe->type ? kamaTypeText(fe->type) : "T";
@@ -24904,20 +24906,6 @@ std::string CEmitter::arrayElemHandoff(const SharedExpression& el, const std::st
     if (isMoveOnlyValue(cls))
         return (isCopyable(cls) && it->second.bareDefault == COPY) ? copyIn() : moveIn();
     return emitExpression(v);   // a plain value copies
-}
-
-// The depth a store into `e` must outlive. A `?:` target is either arm, so what it stores must outlive the shallower;
-// viewDepthOf answers the deeper, which is right for a value being stored and wrong for a target: through 0.9.1223
-// `(c ? tx : ty).redirect(to: vt)` with `tx` in the outer window stored `vt` past its window's close.
-int CEmitter::storeTargetDepth(const SharedExpression& e)
-{
-    if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) {
-        const int l = storeTargetDepth(t->LHS), r = storeTargetDepth(t->RHS);
-        if (l == kViewUnbounded) return r;
-        if (r == kViewUnbounded) return l;
-        return std::min(l, r);
-    }
-    return viewDepthOf(e);
 }
 
 // One arm of an owning ternary that is a PLACE, as a `cls*`. A named arm is addressed where it lives (cast,
@@ -34806,7 +34794,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             for (auto& f : rc->second.fields) if (f.type && isViewCType(cTypeInInstance(rp.className, f.type))) { composite = true; break; }
         auto ra = byName.find(rp.name);
         if (!composite || ra == byName.end() || !ra->second->expression) continue;
-        const int rd = storeTargetDepth(ra->second->expression);
+        const int rd = viewDepthOf(ra->second->expression);
         if (rd == kViewUnbounded) continue;
         for (auto& vp : params) {
             if (vp.byRef || vp.className.empty() || !isViewCType(vp.className)) continue;
@@ -37606,11 +37594,17 @@ bool CEmitter::invocationIsConstPlace(InvocationNode* iv)
 // ROOT binding may be perfectly mutable — it is the call that narrows — which is exactly the case
 // `rootIsConst` cannot see, and the reason this predicate exists beside it. Same shape as
 // chainThroughConstRawPtr, one level up: that one is the raw seam's read-only place, this is the safe one.
+//
+// A borrowed `?:` is read-only too (KR-585): it is one of two places, and every check on a write names one root.
+// Through 0.9.1228 each check was taught `?:` one at a time, and three review rounds found fifteen it had not been:
+// a grow under its own view, two arguments of one call, a `const` element, a value type's copy, an `Animal` stored
+// into a `Dog`. Answered here, every write path refuses it, a later one included, and `if`/`else` writes the one chosen.
 bool CEmitter::chainThroughConstPlace(SharedExpression e)
 {
     if (!e) return false;
     ASTNode* n = e.get();
     if (chainLinkIsFreshValue(n)) return false;
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return !_handoffTernaries.count(t);
     if (auto* h = dynamic_cast<HandoffNode*>(n)) return chainThroughConstPlace(h->value);
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
         if (invocationIsConstPlace(inv)) return true;
@@ -37640,6 +37634,36 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
         return chainThroughConstPlace(ma->expression);
     }
     return !constFieldStep(n).empty();   // a bare `const` field name inside a method
+}
+
+// The borrowed `?:` a place is reached through, walked as chainThroughConstPlace walks it, or null.
+TernaryExpressionNode* CEmitter::ternaryPlaceIn(SharedExpression e)
+{
+    for (int hops = 0; e && hops < 256; ++hops) {
+        ASTNode* n = e.get();
+        if (chainLinkIsFreshValue(n)) return nullptr;
+        if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return _handoffTernaries.count(t) ? nullptr : t;
+        if (auto* h = dynamic_cast<HandoffNode*>(n)) e = h->value;
+        else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+            auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+            if (!ma) return nullptr;
+            e = ma->expression;
+        } else if (auto* ea = dynamic_cast<ElementAccessNode*>(n))
+            e = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) e = ma->expression;
+        else return nullptr;
+    }
+    return nullptr;
+}
+
+// The one sentence for a write through a `?:`, wherever the write is (KR-585). True when it refused.
+bool CEmitter::refuseTernaryWrite(SharedExpression place, int line)
+{
+    TernaryExpressionNode* t = ternaryPlaceIn(place);
+    if (!t) return false;
+    unsupported(("`" + unparseExpr(SharedExpression(place, t)) + "` is one of two places, so it is read here and "
+                 "never written: choose with `if`/`else`").c_str(), line);
+    return true;
 }
 
 // KR-211: may an object of `cls` be the value a mutable `Shared` holds, so that another handle may reach it while code
@@ -38045,12 +38069,7 @@ bool CEmitter::rejectCaptureWrite(SharedExpression place, int line)
 void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
 {
     if (!target) return;
-    // A write through a `?:` writes whichever arm it chose, so each must be writable (KR-583).
-    if (auto* t = dynamic_cast<TernaryExpressionNode*>(target.get())) {
-        checkConstWrite(t->LHS, srcLine);
-        checkConstWrite(t->RHS, srcLine);
-        return;
-    }
+    if (refuseTernaryWrite(target, srcLine)) return;   // a `?:` is read and never written (KR-585)
     // The window's freeze rides this helper for the same reason the const rules do: it is on every write
     // path there is. Independent of the const arms below, so a write that is both gets both sentences.
     rejectFrozenWrite(target, srcLine);
@@ -38129,10 +38148,6 @@ bool CEmitter::rootsInComptimeConst(SharedExpression e)
 // `self` out of memory the pointer only reads. So is a `comptime` constant (KR-93).
 bool CEmitter::isConstReceiver(SharedExpression receiver)
 {
-    // A `?:` that is a place is either arm, so it is const where either is: `(c ? a : b).add(item: 5)` with `a` a
-    // `const ref` grew `a` through 0.9.1223 (KR-583).
-    if (auto* t = dynamic_cast<TernaryExpressionNode*>(receiver.get()))
-        return isConstReceiver(t->LHS) || isConstReceiver(t->RHS);
     return receiver && (rootIsConst(rootBinding(receiver)) || chainThroughConstRawPtr(receiver)
                         || chainThroughConstPlace(receiver) || rootsInComptimeConst(receiver));
 }
@@ -55134,7 +55149,8 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
                 // `Deref<T>`), the pointee is a const receiver — only its `const fn`s are reachable. Said here
                 // in kama's words; the C backstop (`T const*` into a `T*` self) would otherwise say it.
                 if (roDeref && !tmi->isConst && !tmi->isStatic)
-                    if (!rejectCaptureWrite(recvExpr, srcLine)) unsupported(("cannot call non-const method `" + method + "` through `deref()` — a "
+                    if (!rejectCaptureWrite(recvExpr, srcLine) && !refuseTernaryWrite(recvExpr, srcLine))
+                        unsupported(("cannot call non-const method `" + method + "` through `deref()` — a "
                                  "read-only place. Implement `DerefMut<T>` on `" + clsName + "` (the writable "
                                  "half, `derefMut()`), or hold the handle mutably").c_str(), srcLine);
                 std::string derefed = dref->cName + "((" + clsName + "*)" + recvPtr + ")";
@@ -57329,6 +57345,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             return "0";
         }
         if (isConsumingMethod(cmi)) {
+            if (refuseTernaryWrite(receiver, call->line)) return "0";   // a `?:` is read, never moved out of (KR-585)
             if (!isNamedValue(receiver.get())) {
                 if (consumeFlagged)
                     unsupported(("`give` before `" + shown() + "` — its receiver is a fresh value, already the call's "
@@ -57376,7 +57393,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         ClassInfo* owner = nullptr;
         MethodInfo* mi = _classes.count(mcls) ? findMethod(&_classes[mcls], method, &owner) : nullptr;
         if (mi && !mi->isConst && !isConsumingMethod(mi))   // a consuming call's own refusal says it, once (KR-261)
-            if (!rejectCaptureWrite(receiver, call->line)) unsupported(("cannot call non-const method `" + method + "` on a const receiver "
+            if (!rejectCaptureWrite(receiver, call->line) && !refuseTernaryWrite(receiver, call->line))
+                unsupported(("cannot call non-const method `" + method + "` on a const receiver "
                          "(declare it `const fn` if it does not mutate)").c_str(), call);
         // A CONTRACT-typed receiver resolves in `_interfaces`, not `_classes`, so the lookup above comes
         // back null and the call sails through. The contract member is the only thing visible here — the
@@ -57386,7 +57404,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             if (const std::vector<InterfaceMethod>* need = contractMethods(mcls))
                 for (auto& nm : *need)
                     if (nm.name == method && !nm.isConst)
-                        if (!rejectCaptureWrite(receiver, call->line)) unsupported(("cannot call non-const contract method `" + method + "` on a const "
+                        if (!rejectCaptureWrite(receiver, call->line) && !refuseTernaryWrite(receiver, call->line))
+                            unsupported(("cannot call non-const contract method `" + method + "` on a const "
                                      "receiver (declare it `const fn` on `" + mcls
                                      + "` if it does not mutate)").c_str(), call);
     }
@@ -57426,7 +57445,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         if (rmi && !rmi->isConst && isViewCType(mcls) && call->args) {
             bool composite = false;
             for (auto& f : _classes[mcls].fields) if (f.type && isViewCType(cTypeInInstance(mcls, f.type))) { composite = true; break; }
-            const int rd = composite ? storeTargetDepth(receiver) : kViewUnbounded;
+            const int rd = composite ? viewDepthOf(receiver) : kViewUnbounded;
             if (rd != kViewUnbounded)
                 for (auto& a : *call->args) {
                     if (!a || !a->name || !a->name->value || !a->expression) continue;

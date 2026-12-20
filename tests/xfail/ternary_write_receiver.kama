@@ -1,0 +1,9 @@
+// A `?:` is one of two places, so it is read and never written (KR-585). Through 0.9.1228 a non-`const` call on one grew
+// `a` under its own view, as `a.add` there is refused for doing: the read after it saw freed memory (4 where 7).
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); DynamicArray<int32> b = DynamicArray.empty();
+    a.add(item: 7); bool c = true; int32 r = 0;
+    borrow a.view() as v { (c ? a : b).add(item: 1); r = v[0]; }
+    return cast<uint8>(r);
+}

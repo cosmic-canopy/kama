@@ -4157,86 +4157,6 @@ mint choosing between two locks are refused by the same path. So is `fn const re
 
 **Size:** S.
 
-<a id="s2-ternary-write"></a>
-
-### A write through a `?:` place escapes the checks a write through either arm gets (KR-585)
-
-**The problem.** Since `0.9.509` a `?:` that is borrowed instead of handed off is a place, `(*(c ? &a : &b))`, so
-`(c ? a : b).add(item: 5)` grows whichever array `c` chose. kama checks every write against the place it writes: a host
-frozen under a view, the two arguments of one call, `const`, a `match` subject an arm still reads, a value type's copy.
-Each of those checks names one root, and a `?:` has two, so each had to be taught `?:` one at a time. Two review rounds
-of the change that makes a closing view's `?:` a place found these, all present on `0.9.1223`:
-
-```kama
-borrow a.view() as v { (c ? a : b).add(item: 1); r = v[0]; }   // grows `a` under its own view: exits 4 where 7 (freed memory)
-f(a: c ? x : y, b: x);        // `a` a `ref`, `b` a `const ref`: `x` both at once, and no `ref` marker: exits 2 where 7
-fn void set(const ref DynamicArray<int32> a, ref DynamicArray<int32> b, bool c) { (c ? a : b)[0] = 42; }  // writes `a`: 42 where 0
-(c ? a : b).n = 42;           // `V` a `type value`: the write lands in a copy, exits 0 where 42
-(c ? x : y) = 40;             // plain `int32`s: kama accepts it, clang refuses "expression is not assignable"
-```
-
-Also: a `match` subject cleared through `(c ? this : o).clear()` while its arm reads the payload (139); `foreach (ref …
-in (c ? a : b))`; `(c ? s : t) += "x"` on strings (a C error); and a `give fn` called on a `?:` is told to write
-`give (c ? w : v).unwrap()`, which does not parse (on `0.9.1223` the message named nothing: "`.unwrap()` consumes ``").
-A third review added the worst: over a class and one derived from it, `(c ? a : d) = Animal.make()` with `c` false writes
-an `Animal` into the `Dog` `d`, whose calls then dispatch as an `Animal`'s (1 where 41, `0.9.1223`): a write through a
-`?:` place can change an object's type, and over handles `(c ? sa : sd) = copy na` puts a `Shared<Animal>` in a
-`Shared<Dog>` the same way. Every one has a direct spelling that kama refuses or gets right: `a.add` under
-`a`'s view is refused, `a[0] = 42` on a `const ref` is refused, `a.n = 42` writes `a`, and `d = Animal.make()` is
-refused ("an assignment expects a `Dog`"). `0.9.1224` already refuses one write, a `foreach` over a `?:` of two named
-iterators, which advanced a copy and freed it twice (133).
-
-**Who writes through a `?:` today.** Nobody outside the compiler's own fixtures. In std, the examples, the benchmarks and
-every package and program built on kama that the Mac holds, a call, an assignment or an index on a parenthesized `?:` of
-names, and a `?:` passed by `ref`, appear only in `tests/`: `ternary_this_arm` and `closing_view_ternary_place` (both
-written with that change) and the xfails. Reads through one stay, `(f ? x : y).length()` in `ternary_owning_arms`.
-
-**What others do** (each compiled on the Mac, 2026-12-19):
-
-| | `(c ? a : b) = 5` | a mutating call on `(c ? a : b)` | the spelling that writes the chosen one |
-|---|---|---|---|
-| C (clang 21) | refused: "expression is not assignable" | — (a value) | `*(c ? &a : &b) = 5` |
-| C++17 (clang 21) | assigns `a` | acts on the chosen object | the `?:` itself |
-| C# (.NET 10.0.301) | refused, CS0131: "The left-hand side of an assignment must be a variable, property or indexer" | a class: the object; a `struct`: **a copy**, the write lost (`1 0` printed where `2 0`) | `(c ? ref a : ref b) = 5`, each arm marked |
-| Swift 6.4.2 | refused: "result of conditional operator '? :' is never mutable" | refused: "cannot use mutating member on immutable value: result of conditional operator '? :' is never mutable" | `if`/`else` |
-| Rust 1.97.1 | refused, E0070: "invalid left-hand side of assignment" | — (an `if` value) | `*(if c { &mut a } else { &mut b }) = 5`, each arm a `&mut`, judged by the borrow checker (E0502 with a shared borrow of `a` live) |
-| Zig 0.16.0 | assigns `a` | — | `(if (c) &a else &b).* = 5` |
-
-The two that allow it unmarked, C++ and Zig, check no aliasing at all. Of the memory-safe ones, Rust and C# allow it only
-with each arm marked as a reference, and Rust then needs its borrow checker to judge the result. Swift, which like kama
-has no borrow checker, makes the result of `?:` never writable.
-
-**What GOALS says.** 3e, no borrow checker: kama's checks name one root they can see, and a place with two roots is the
-reasoning kama chose not to do. 4, one way: `if (c) { a.add(item: 5); } else { b.add(item: 5); }` already writes the
-chosen one. 5, explicit: the `?:` is the one place a `ref` argument needs no `ref` (the second line above).
-
-**Ruled 2026-12-19 (user: "agreed"): fork 1, a `?:` place is read-only.** Every write through one is refused
-with one message that names `if`/`else`; reads stay, and KR-587 makes the checks on a read walk both arms.
-
-**The forks.**
-1. **(Recommended.) A `?:` place is read-only.** It stays a place where it is read: the receiver of a `const fn`, a
-   `const ref` argument, an operand, a `match` subject (its bindings `const`), the collection of a by-value `foreach`.
-   A write through it is refused with the remedy: a non-`const` method, a `ref` argument, an assignment to it or into a
-   field or element of it, a compound assignment, `++`/`--`, `foreach ref`, a `give fn`: "`(c ? a : b)` is one of two
-   places, so it is read here and never written: choose with `if`/`else`". One rule in one spot closes every shape above,
-   and no later check has to learn `?:`. Sacrifice: `(c ? a : b).add(item: 5)` becomes an `if`/`else` of two calls; a
-   source break (the last was `0.9.1121`) for a form nothing outside the compiler's fixtures writes.
-2. **The place stays writable, and every write check learns two roots.** The shapes above are fixed one by one: freeze,
-   exclusivity, `const` under a field or element, `match` subject, a value type's write-back, the C of plain values, the
-   `ref` marker. Sacrifice: every write check, today's and each later one, must remember `?:`, and one that does not is
-   silently unsound; round 2 found ten after round 1 found five. No program gains anything `if`/`else` does not give.
-3. **Writable only when marked, C#'s `c ? ref a : ref b`.** Explicit, but its checks are fork 2's, plus a syntax.
-
-**My uncertainty.** Low on the direction: it is Swift's answer and the one GOALS 3e implies. The judgement is to keep
-reads, which SPEC already teaches (`(useName ? name : fallback).length()`). Round 3 did break three reads through the place
-(KR-587), but each is a check that looks at one root where a sibling looks at both, so reads are fixed by walking both
-arms, as `borrowHostRoots` does, not refused.
-Under fork 1, `ternary_this_arm` and `closing_view_ternary_place` read instead of write, each write shape gets an xfail,
-and SPEC § *A ternary hands off one arm* says "a place it reads".
-
-**Size:** S–M (one test where a place is written, from the receiver, `ref`-argument, assignment-target, `foreach ref`
-and `give fn` paths; the fixtures).
-
 <a id="s2-ternary-read"></a>
 
 ### A read through a `?:` place escapes the overlap and payload checks (KR-587)
@@ -4253,9 +4173,9 @@ through helpers with no `?:` case:
   reads the replaced payload (139); `match (e)` is refused, "`v` borrows the payload of `e`, which the write … replaced".
 
 And `borrow (c ? a : b) as r` is refused as "a value", followed by a stray "raw pointer access requires an `unsafe fn`",
-where SPEC says a borrowed `?:` is a place. A read through the place is kept under either answer to KR-585, so this is
-fixed either way: `borrowHostRoots` already walks both arms (`0.9.1224`), and `elemPlaces`, the argument check and the
-payload check want the same walk. Probes: the review's `x01`, `x03`, `a01`, `a03`, `a07`, `ms10`, `ms14`, `l06`.
+where SPEC says a borrowed `?:` is a place. A read through the place stays (SPEC, *A ternary place is read and never
+written*, since `0.9.1236`): `borrowHostRoots` already walks both arms (`0.9.1224`), and `elemPlaces`, the argument check
+and the payload check want the same walk. Probes: the review's `x01`, `x03`, `a01`, `a03`, `a07`, `ms10`, `ms14`, `l06`.
 
 **Size:** S–M.
 

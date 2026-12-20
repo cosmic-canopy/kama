@@ -1,0 +1,18 @@
+// An assignment to a `?:` writes one of two places (KR-585). Through 0.9.1228, over a class and one derived from it,
+// `(c ? a : d) = Animal.make()` stored an `Animal` in the `Dog` `d`, whose calls then dispatched as an `Animal`'s
+// (1 where 41), where `d = Animal.make()` is refused.
+type virtual(maxDepth: 1) resource Animal {
+    string name;
+    public ctor make() { this.name = "a".concat(other: "b"); }
+    protected virtual const fn int32 own() { return 1; }
+    public const fn int32 total() { return this.own(); }
+}
+type final resource Dog extends Animal {
+    public ctor make() { this.base = Base.make(); }
+    protected override const fn int32 own() { return 41; }
+}
+fn uint8 main() {
+    Animal a = Animal.make(); Dog d = Dog.make(); bool c = false;
+    (c ? a : d) = Animal.make();
+    return cast<uint8>(d.total());
+}

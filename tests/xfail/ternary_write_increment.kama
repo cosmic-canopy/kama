@@ -1,0 +1,7 @@
+// `++` on a `?:` writes one of two places (KR-585). Through 0.9.1228 kama accepted `(c ? x : y) = 40` over plain
+// `int32`s and clang refused the C, "expression is not assignable".
+fn uint8 main() {
+    int32 x = 41; int32 y = 0; bool c = true;
+    (c ? x : y)++;
+    return cast<uint8>(x);
+}

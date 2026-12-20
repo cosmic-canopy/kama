@@ -1,0 +1,8 @@
+// A `foreach ref` over a `?:` writes each element of one of two places (KR-585).
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); DynamicArray<int32> b = DynamicArray.empty();
+    a.add(item: 41); bool c = true;
+    foreach (ref int32 x in (c ? a : b)) { x = x + 1; }
+    return cast<uint8>(a[0]);
+}

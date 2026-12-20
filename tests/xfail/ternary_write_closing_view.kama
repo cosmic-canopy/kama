@@ -1,0 +1,20 @@
+// A `?:` over views that close their windows is read-only too (KR-585): `(first ? tx : ty).commit()` is two places, so
+// the commit is written with `if`/`else`.
+import { std::collections::DynamicArray, std::collections::View };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    View<int32> log; bool done;
+    public ctor over(View<int32> log) { this.log = log; this.done = false; }
+    public fn void commit() { this.done = true; }
+    ~Tx() { if (!this.done) { this.log[0] = this.log[0] + 1; } }
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log;
+    public ctor make() { this.log = DynamicArray.empty(); this.log.add(item: 0); }
+    public fn Tx begin() { return Tx.over(log: this.log.viewMut()); }
+}
+fn uint8 main() {
+    Conn x = Conn.make(); Conn y = Conn.make(); bool first = true;
+    borrow x.begin() as tx, y.begin() as ty { (first ? tx : ty).commit(); }
+    return 42;
+}

@@ -3957,7 +3957,9 @@ private:
     bool        isMutRawCType(const std::string& ct);     // `T*` and not a struct/view — a writable one
     bool        exprIsConstRawPtr(SharedExpression e);    // the expression's type is a const raw pointer (a place goes through lvalueCType)
     bool        chainThroughConstRawPtr(SharedExpression e);   // some `[i]` step of the place derefs a const raw pointer
-    bool        chainThroughConstPlace(SharedExpression e);    // some step of the place is a `const ref T` call / `operator[]`
+    bool        chainThroughConstPlace(SharedExpression e);    // some step of the place is a `const ref T` call / `operator[]` / a `?:`
+    TernaryExpressionNode* ternaryPlaceIn(SharedExpression e);   // KR-585: the borrowed `?:` a place goes through, or null
+    bool        refuseTernaryWrite(SharedExpression place, int line);   // KR-585: says why a write through a `?:` is refused
     bool        invocationIsConstPlace(InvocationNode* iv);    // the call resolves to a `const ref T` method / free fn
     static std::string placeRetSuffix(bool isPlace, bool isConstPlace);   // "" / "*" / " const*" — the C return of a place-returner
     static std::string placeKamaPrefix(bool isPlace, bool isConstPlace);  // "" / "ref " / "const ref " — its kama spelling
@@ -4006,7 +4008,6 @@ private:
     bool isLockGuard(const std::string& cls) const;           // a `LockGuard<T>` or `SharedLockGuard<T>`: a window holding a lock
     // KR-572: a method outside `unsafe` code that returns a lock guard only forwards one; called as it is emitted.
     void checkLockMint(BlockNode* body, const std::string& cName, int line);
-    int storeTargetDepth(const SharedExpression& e);   // the depth a store INTO `e` must outlive: a `?:`'s shallower arm
     std::set<std::string> _lockMintsChecked;   // by C name, once: a checked twin is the same body
     // The fields a backend actually sees, in WIRE order — ascending `serId`, `@skip` dropped, and
     // `@deprecated` dropped too when writing (it is read when present, never written).

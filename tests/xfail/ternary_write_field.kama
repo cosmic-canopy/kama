@@ -1,0 +1,8 @@
+// A store into a field of a `?:` writes one of two places (KR-585). Through 0.9.1228, over a `type value`, the store
+// landed in a copy and was lost (0 where 42).
+type value V { public int32 n; public ctor of(int32 n) { this.n = n; } }
+fn uint8 main() {
+    V a = V.of(n: 0); V b = V.of(n: 0); bool c = true;
+    (c ? a : b).n = 42;
+    return cast<uint8>(a.n);
+}

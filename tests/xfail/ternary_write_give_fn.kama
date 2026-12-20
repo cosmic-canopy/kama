@@ -1,0 +1,13 @@
+// A `give fn` on a `?:` moves one of two places (KR-585). Through 0.9.1228 the message told the program to write
+// `give (c ? w : v).unwrap()`, which does not parse.
+type resource Box { string s; public ctor make(string s) { this.s = give s; } public const fn int32 len() { return cast<int32>(this.s.length()); } }
+type resource Wrap {
+    Box inner;
+    public ctor make(Box inner) { this.inner = give inner; }
+    public give fn Box unwrap() { return give this.inner; }
+}
+fn uint8 main() {
+    Wrap w = Wrap.make(inner: Box.make(s: "ab")); Wrap v = Wrap.make(inner: Box.make(s: "c")); bool c = true;
+    Box b = (c ? w : v).unwrap();
+    return cast<uint8>(b.len());
+}
