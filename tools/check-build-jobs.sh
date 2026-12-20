@@ -85,21 +85,22 @@ fi
 # --- 1. objects byte-identical, built at the same paths ---------------------------------------------
 # STATIC is the output kind that produces objects at BOTH widths, which is what makes them comparable.
 mkdir -p "$tmp/w" "$tmp/ref"
+kw=$(kama_kept_c "$tmp/w/libpr.a")   # where --keep-c keeps the build's files, its objects with them
 "$KAMA" build $MULTI --select OUTPUT=STATIC -o "$tmp/w/libpr.a" -j 1 --keep-c >/dev/null 2>&1 || true
-if ! ls "$tmp/w"/*.o >/dev/null 2>&1; then
+if ! ls "$kw"/*.o >/dev/null 2>&1; then
     bad "OUTPUT=STATIC -j 1 produced no objects at all"
 else
-    cp "$tmp/w"/*.o "$tmp/ref/"
+    cp "$kw"/*.o "$tmp/ref/"
     n1=$(ls "$tmp/ref"/*.o | wc -l | tr -d ' ')
-    rm -f "$tmp/w"/*.o "$tmp/w"/*.a
+    rm -f "$kw"/*.o "$tmp/w"/*.a
     "$KAMA" build $MULTI --select OUTPUT=STATIC -o "$tmp/w/libpr.a" -j 10 --keep-c >/dev/null 2>&1 || true
-    n2=$(ls "$tmp/w"/*.o 2>/dev/null | wc -l | tr -d ' ')
+    n2=$(ls "$kw"/*.o 2>/dev/null | wc -l | tr -d ' ')
     if [ "$n1" != "$n2" ]; then
         bad "STATIC produced $n1 objects at -j 1 but $n2 at -j 10"
     else
         diffs=0
         for o in "$tmp/ref"/*.o; do
-            cmp -s "$o" "$tmp/w/$(basename "$o")" || diffs=$((diffs+1))
+            cmp -s "$o" "$kw/$(basename "$o")" || diffs=$((diffs+1))
         done
         [ "$diffs" = 0 ] && ok "all $n1 objects byte-identical at -j 1 and -j 10" \
                          || bad "$diffs of $n1 objects differ between -j 1 and -j 10"
@@ -196,7 +197,7 @@ invocations "release-j10" 1 -- --release -j 10
 
 # --release wasm folds the same way (KR-252, 0.9.755); before it, std::math ran 2.46 times slower there. wasm
 # always compiles in one emcc invocation, so the count above cannot see a fold; what can is the number of C files
-# that invocation is handed, which --keep-c leaves beside -o. The shim stands in for emcc, so no emsdk is needed.
+# that invocation is handed, which --keep-c keeps in the build's directory. The shim stands in for emcc, so no emsdk is needed.
 # The control is a debug wasm build of the same program, which keeps one C file per module: without it, a
 # --keep-c that kept nothing would count 0 and a broken count could read 1 for any build.
 wasm_c_files() {   # wasm_c_files <label> <extra kama args...> -> how many .c a --target wasm --keep-c build left
@@ -205,7 +206,7 @@ wasm_c_files() {   # wasm_c_files <label> <extra kama args...> -> how many .c a 
     COUNTDIR="$(kama_native_path "$tmp")/count.$lab"; export COUNTDIR
     "$KAMA" build $MULTI -o "$tmp/w_$lab/w.js" --target wasm --keep-c --cc "$CCOUNT" "$@" >/dev/null 2>&1 || true
     unset COUNTDIR
-    ls "$tmp/w_$lab" | grep -c '\.c$' || true
+    ls "$(kama_kept_c "$tmp/w_$lab/w.js")" 2>/dev/null | grep -c '\.c$' || true
 }
 wasmDebug=$(wasm_c_files wasm-debug)
 wasmRelease=$(wasm_c_files wasm-release --release)

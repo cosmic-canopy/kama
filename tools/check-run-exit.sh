@@ -63,8 +63,9 @@ if [ -z "$left" ]; then
         echo "check-run-exit: FAIL — \`kama run\` wrote outside a directory of its own in the temp directory:" \
              "$(ls -A "$tmp/keeptmp" | tr '\n' ' ')" >&2; exit 1
     fi
-    if [ ! -f "$tmp/keeptmp/$kept/seven.c" ]; then
-        echo "check-run-exit: FAIL — \`kama run --keep-c\` kept no seven.c in $kept: $(ls -A "$tmp/keeptmp/$kept" | tr '\n' ' ')" >&2
+    # The build inside it keeps its C in its own directory, `.kama-cache/<binary>/` (KR-586).
+    if [ -z "$(find "$tmp/keeptmp/$kept" -path '*/.kama-cache/*' -name seven.c -print 2>/dev/null)" ]; then
+        echo "check-run-exit: FAIL — \`kama run --keep-c\` kept no seven.c in $kept: $(find "$tmp/keeptmp/$kept" | tr '\n' ' ')" >&2
         exit 1
     fi
 fi

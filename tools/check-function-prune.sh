@@ -61,8 +61,9 @@ K
     || { sed 's/^/  /' "$tmp/b.log" >&2; fail "a build failed on a dependency's uncalled function (or on something else above)"; }
 rc=0; "$tmp/out/app" || rc=$?
 [ "$rc" = 21 ] || fail "the program returned $rc, expected 21 — something reached was pruned"
-grep -q 'heavy__unused' "$tmp/out"/*.c && fail "\`heavy::unused\`, called by nothing, is still in the C the build compiled"
-grep -q 'hostEntry' "$tmp/out"/*.c || fail "\`expose fn hostEntry\` was pruned — the host calls it by symbol"
+kc=$(kama_kept_c "$tmp/out/app")   # the build's own directory, where --keep-c keeps the C (KR-586)
+grep -q 'heavy__unused' "$kc"/*.c && fail "\`heavy::unused\`, called by nothing, is still in the C the build compiled"
+grep -q 'hostEntry' "$kc"/*.c || fail "\`expose fn hostEntry\` was pruned — the host calls it by symbol"
 # The release build folds every module into one translation unit; it prunes the same.
 "$KAMA" build "$tmp/app/kama.json" --release -o "$tmp/rel/app" >"$tmp/r.log" 2>&1 \
     || { sed 's/^/  /' "$tmp/r.log" >&2; fail "the release build failed"; }

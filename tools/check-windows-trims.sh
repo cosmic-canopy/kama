@@ -43,7 +43,8 @@ EOF
 # 1. A std-only program: every TU it writes carries the gate.
 "$KAMA" build "$tmp/own/main.kama" -o "$tmp/own/main" --keep-c > "$tmp/own.log" 2>&1 || { cat "$tmp/own.log" >&2; fail "the std-only program did not build"; }
 n=0
-for f in "$tmp"/own/*.c "$tmp"/own/*.gen.h; do
+# Each build keeps its C in its own directory, `.kama-cache/main/` beside its output (KR-586).
+for f in "$tmp"/own/.kama-cache/main/*.c "$tmp"/own/.kama-cache/main/*.gen.h; do
     n=$((n + 1))
     grep -q '^#define KAMA_OWN_HEADERS_ONLY 1$' "$f" || fail "$(basename "$f") of a std-only program lacks KAMA_OWN_HEADERS_ONLY"
 done
@@ -51,15 +52,15 @@ done
 
 # 2. Its release fold: the gate leads every header.
 "$KAMA" build "$tmp/rel/main.kama" -o "$tmp/rel/main" --release --keep-c > "$tmp/rel.log" 2>&1 || { cat "$tmp/rel.log" >&2; fail "the release build did not build"; }
-gate=$(grep -n '^#define KAMA_OWN_HEADERS_ONLY 1$' "$tmp/rel/main.c" | head -1 | cut -d: -f1)
-first=$(grep -n '^#include "kama_[a-z_]*\.h"' "$tmp/rel/main.c" | grep -v kama_runtime.h | head -1 | cut -d: -f1)
+gate=$(grep -n '^#define KAMA_OWN_HEADERS_ONLY 1$' "$tmp/rel/.kama-cache/main/main.c" | head -1 | cut -d: -f1)
+first=$(grep -n '^#include "kama_[a-z_]*\.h"' "$tmp/rel/.kama-cache/main/main.c" | grep -v kama_runtime.h | head -1 | cut -d: -f1)
 [ -n "$gate" ] || fail "the release fold lacks KAMA_OWN_HEADERS_ONLY"
 [ -n "$first" ] || fail "the release fold includes none of the seam headers — the probe no longer probes"
 [ "$gate" -lt "$first" ] || fail "the release fold defines KAMA_OWN_HEADERS_ONLY at line $gate, after a seam header at line $first"
 
 # 3. A program naming a C header of its own: no TU carries it.
 "$KAMA" build "$tmp/user/main.kama" -o "$tmp/user/main" --keep-c > "$tmp/user.log" 2>&1 || { cat "$tmp/user.log" >&2; fail "the user-header program did not build"; }
-if grep -l 'KAMA_OWN_HEADERS_ONLY' "$tmp"/user/*.c "$tmp"/user/*.gen.h > "$tmp/hits" 2>/dev/null; then
+if grep -l 'KAMA_OWN_HEADERS_ONLY' "$tmp"/user/.kama-cache/main/*.c "$tmp"/user/.kama-cache/main/*.gen.h > "$tmp/hits" 2>/dev/null; then
     fail "a program with its own C header is trimmed anyway: $(tr '\n' ' ' < "$tmp/hits")"
 fi
 

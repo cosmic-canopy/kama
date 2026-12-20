@@ -4255,12 +4255,15 @@ static std::vector<CSourceRef> g_csources;
 // nothing the package adds to the C command line (KR-437, KR-443: applyReach); a package that is only C has nothing
 // to reach, and always contributes.
 static std::set<std::string> g_depsWithKama;
-// KR-52: where `kama build` writes the host header (`<project>.kama.h` beside the output), or "" for a command that
-// writes none (`transpile`, `check`). Set by the build around its emit, read by writeHostHeaderIfExposed.
+// KR-52: where `kama build` writes the host header (`<project>.kama.h`), or "" for a command that writes none
+// (`transpile`, `check`). Set by the build around its emit, read by writeHostHeaderIfExposed. This is the build's own
+// copy, in its directory, which its `csources` read; `g_hostHeaderOut` is the one it publishes for a host, beside the
+// output (KR-586).
 static std::string g_hostHeaderPath;
+static std::string g_hostHeaderOut;
 // A dependency's own header (KR-440): for each reached package with `csources` and kama, by identity, where the build
-// writes `<name>.kama.h` with that package's `expose fn`s alone, under `g_packageHeaderRoot` (`.kama-headers/` beside
-// the output). Its directory is given to that package's C alone, as `-iquote`, for each one written.
+// writes `<name>.kama.h` with that package's `expose fn`s alone, under `g_packageHeaderRoot` (`.kama-headers/` in the
+// build's own directory). Its directory is given to that package's C alone, as `-iquote`, for each one written.
 static std::string g_packageHeaderRoot;
 static std::map<std::string, std::string> g_packageHeaders;
 static std::set<std::string> g_packageHeadersWritten;
@@ -9676,10 +9679,28 @@ static int writeKamaHeader(const std::string& path, const std::string& text, boo
         return 1;
     }
     if (!dirExists(dirName(path))) makeDirs(dirName(path));
-    std::ofstream out(osp(path), std::ios::binary);   // LF on every host
-    if (!out) { fprintf(stderr, "kama: error: cannot write '%s'\n", path.c_str()); return 1; }
-    out << text;
+    // Written beside and renamed into place, so two builds publishing one header (two programs of a project into one
+    // directory) leave one of them whole, never the tail of a longer one after a shorter (KR-586).
+    const std::string tmp = path + ".tmp-" + std::to_string((long)getpid());
+    {
+        std::ofstream out(osp(tmp), std::ios::binary);   // LF on every host
+        if (!(out << text)) { fprintf(stderr, "kama: error: cannot write '%s'\n", tmp.c_str()); remove(osp(tmp).c_str()); return 1; }
+    }
+    remove(osp(path).c_str());   // rename does not replace on Windows
+    if (rename(osp(tmp).c_str(), osp(path).c_str()) != 0) {
+        fprintf(stderr, "kama: error: cannot write '%s'\n", path.c_str()); remove(osp(tmp).c_str()); return 1;
+    }
     return 0;
+}
+
+// Removes `dir` if nothing is in it; a directory that holds anything stays.
+static void removeDirIfEmpty(const std::string& dir)
+{
+#ifdef _WIN32
+    _rmdir(osp(dir).c_str());
+#else
+    rmdir(dir.c_str());
+#endif
 }
 
 // Removes each header under `dir` that kama wrote and this build did not (`kept`), then each directory left empty.
@@ -9691,13 +9712,7 @@ static void sweepPackageHeaders(const std::string& dir, const std::set<std::stri
         if (dirExists(p)) sweepPackageHeaders(p, kept);
         else if (!kept.count(p) && kamaWroteHeader(p, exists)) remove(osp(p).c_str());
     }
-    if (listDir(dir).empty()) {
-#ifdef _WIN32
-        _rmdir(osp(dir).c_str());
-#else
-        rmdir(dir.c_str());
-#endif
-    }
+    removeDirIfEmpty(dir);
 }
 
 // The header a host includes to call this program's `expose fn`s (CEmitter::writeHostHeader), written when the
@@ -9717,14 +9732,17 @@ static int writeHostHeaderIfExposed(CEmitter& emitter)
 {
     if (g_hostHeaderPath.empty()) return 0;
     bool exists = false;
-    const std::string legacy = g_hostHeaderPath.substr(0, g_hostHeaderPath.size() - strlen(".kama.h")) + ".h";
+    const std::string& published = g_hostHeaderOut.empty() ? g_hostHeaderPath : g_hostHeaderOut;
+    const std::string legacy = published.substr(0, published.size() - strlen(".kama.h")) + ".h";
     if (kamaWroteHeader(legacy, exists)) remove(osp(legacy).c_str());
 
     std::ostringstream text;
     bool wrote = false;
     std::string err = emitter.writeHostHeader(text, baseName(g_hostHeaderPath), wrote);
     if (!err.empty()) { fprintf(stderr, "kama: error: %s\n", err.c_str()); return 1; }
-    if (writeKamaHeader(g_hostHeaderPath, text.str(), wrote, "this program exposes functions") != 0) return 1;
+    if (writeKamaHeader(published, text.str(), wrote, "this program exposes functions") != 0) return 1;
+    if (published != g_hostHeaderPath && writeKamaHeader(g_hostHeaderPath, text.str(), wrote, "this program exposes functions") != 0)
+        return 1;
 
     // Each reached package's own, which its C includes by the name a build of the package alone gives the program's.
     // A package's `expose fn`s are in the program's header too: a host calls them, and its C cannot name that header.
@@ -13221,10 +13239,12 @@ void usage(FILE* out = stderr)
         "                             [--cxx <compiler>]  the C++ driver for C++/Objective-C++ `csources`, when\n"
         "                              it cannot be derived from --cc (clang→clang++, gcc→g++, zig cc→zig c++)\n"
         "                             [-j|--jobs <n>]   concurrent C compiles (default: core count)\n"
-        "                             [--no-cache]  do not reuse or write `.kama-cache/` beside the output.\n"
+        "                             [--no-cache]  do not reuse or keep `.kama-cache/` beside the output.\n"
         "                              The per-unit object cache is on by default: a rebuild recompiles only\n"
         "                              the units whose C, compile command, compiler version or `-MMD`\n"
         "                              dependencies changed. See docs/targets.md.\n"
+        "                             [--keep-c]  keep the generated C, in `.kama-cache/<output>/` beside the\n"
+        "                              output, where the build says it is.\n"
         "                             [--dynamic-runtime]  link the runtime as a DLL instead of statically.\n"
         "                              Windows only in effect (elsewhere libc IS the system, so there is no\n"
         "                              non-system runtime to choose about); a target's `runtime` key in\n"
@@ -19286,10 +19306,10 @@ static int kamaMain(int argc, char** argv)
         // output there so any stray `-o` can't leave an artifact behind. An Android app builds as `kama build` builds
         // it, into `out/`, since the device installs the APK from there and the library beside it is a crash's symbols.
         //
-        // The directory, not a `kama-run-<pid>` binary straight in the temp directory: every generated file goes beside
-        // the output (`genDir`), named for its module (`hello.c`, `std__ptr__ptr.c`), so two runs at once on one machine
-        // wrote, compiled and removed each other's files, and failed with "no such file" or a failed link (9 runs of 20,
-        // four at a time, 0.9.947). A run alone never showed it.
+        // The directory, not a `kama-run-<pid>` binary straight in the temp directory: every generated file went beside
+        // the output, named for its module (`hello.c`, `std__ptr__ptr.c`), so two runs at once on one machine wrote,
+        // compiled and removed each other's files, and failed with "no such file" or a failed link (9 runs of 20, four
+        // at a time, 0.9.947). A run alone never showed it. (A build's files are in `.kama-cache/<binary>/` since KR-586.)
         //
         // A wasm run's directory holds more (KR-377): the page and its glue under `page/`, which the runner serves,
         // beside the runner, the pre-js that reports to it, and the browser's profile. The pre-js is linked into this
@@ -19588,14 +19608,23 @@ static int kamaMain(int argc, char** argv)
             }
         }
 
-        // Transpile to one or more .c (multi-file emits a shared header too).
-        // Generated files land in the output directory; cleaned unless --keep-c.
-        std::string genDir = dirName(outPath);
+        // Transpile to one or more .c (multi-file emits a shared header too), into a directory of this output's own,
+        // `.kama-cache/<binary>/` beside it, where the objects compiled from them are cached; the C goes at the end of
+        // the build unless --keep-c. Every name in it is fixed, so the C is the same bytes on every build, and two
+        // outputs in one directory share no file (KR-586): through 0.9.1242 the C went into `dirname(-o)` named for its
+        // modules (`main.c`), so two programs built at once into one directory compiled each other's, and both said
+        // `built`. Go builds in a private work directory per invocation, and Nim, which compiles through C too, in a
+        // nimcache per program.
+        const std::string outDir = dirName(outPath);
+        const std::string genDir = outDir + "/.kama-cache/" + baseName(stripExtension(outPath));
         // The output directory may not exist yet — `out/<triple>/<type>/` never does on a first build, and
         // `-o build/app` is a shape people already write. Create it before anything tries to open a file
         // inside it, or the failure surfaces as an unexplained transpile error.
+        if (!dirExists(outDir) && !makeDirs(outDir)) {
+            fprintf(stderr, "kama: cannot create output directory %s\n", outDir.c_str()); return 1;
+        }
         if (!dirExists(genDir) && !makeDirs(genDir)) {
-            fprintf(stderr, "kama: cannot create output directory %s\n", genDir.c_str()); return 1;
+            fprintf(stderr, "kama: cannot create %s, where a build writes its generated C\n", genDir.c_str()); return 1;
         }
         // A project's build holds this from here, before any generated file is written, until the build's files are gone:
         // at the end of a build, and before a run starts its program (KR-433). It sits beside the object cache,
@@ -19604,9 +19633,8 @@ static int kamaMain(int argc, char** argv)
         // nor do a private run's directory and `--no-cache`. Declared before `genCleanup`, so an early return removes
         // the generated files before it lets the next kama in.
         BuildLock buildLock;
-        if (!projectOutDir.empty() && !noCache && !runTemp && !stopsAtObject
-            && (dirExists(genDir + "/.kama-cache") || makeDirs(genDir + "/.kama-cache")))
-            buildLock.take(genDir + "/.kama-cache/" + baseName(stripExtension(outPath)) + ".lock", genDir);
+        if (!projectOutDir.empty() && !noCache && !runTemp && !stopsAtObject)
+            buildLock.take(outDir + "/.kama-cache/" + baseName(stripExtension(outPath)) + ".lock", outDir);
         std::vector<std::string> cFiles;     // .c to compile
         std::vector<std::string> genFiles;   // generated files to remove afterwards
         // RAII, not a call at the bottom, because the bottom is only reached on the SUCCESS path.
@@ -19616,13 +19644,25 @@ static int kamaMain(int argc, char** argv)
         // in tests/xfail/: the fixtures there are *meant* to fail, so they took the leaking path
         // every time. A destructor cannot be forgotten by the next early return added here.
         // A run calls `now()` before it starts its program, so the build directory is clean when its lock is let go.
+        // The directory goes too when nothing else is in it, and `.kama-cache/` after it: a loose file or a `--no-cache`
+        // build leaves nothing beside its output but what it built, while a cached build's objects keep it (KR-586).
         struct GenCleanup {
             const std::vector<std::string>& files;
             const bool& keep;
+            const std::string& dir;
             bool done;
-            void now() { if (!done && !keep) for (auto& f : files) remove(osp(f).c_str()); done = true; }
+            void now() {
+                if (done) return;
+                done = true;
+                if (keep) { fprintf(stderr, "kama: the generated C is kept in %s\n", dir.c_str()); return; }
+                for (auto& f : files) remove(osp(f).c_str());
+                // A package's own header, which only its C read, is written again by the next build.
+                if (dirExists(dir + "/.kama-headers")) sweepPackageHeaders(dir + "/.kama-headers", std::set<std::string>());
+                removeDirIfEmpty(dir);
+                removeDirIfEmpty(dirName(dir));
+            }
             ~GenCleanup() { now(); }
-        } genCleanup{genFiles, keepC, false};
+        } genCleanup{genFiles, keepC, genDir, false};
         std::string headerDir;
 
         // Parse the CLI inputs and transitively pull in every imported module. A single
@@ -19677,7 +19717,11 @@ static int kamaMain(int argc, char** argv)
                 if ((outShared || outStatic) && hostStem.compare(0, 3, "lib") == 0 && hostStem.size() > 3)
                     hostStem.erase(0, 3);
             }
+            // The build's own copy, which its `csources` read, is in its directory, where a build of another program of
+            // the project cannot change it under them; the one a host includes is published beside the output.
             g_hostHeaderPath = genDir + "/" + hostStem + ".kama.h";
+            g_hostHeaderOut = outDir + "/" + hostStem + ".kama.h";
+            genFiles.push_back(g_hostHeaderPath);
             // A reached package with C and kama gets its own: named as a build of it alone names the program's, in a
             // directory of its own, as `.kama/deps/<identity>` is, so two packages of one name are kept apart.
             g_packageHeaderRoot = genDir + "/.kama-headers";
@@ -19686,7 +19730,7 @@ static int kamaMain(int argc, char** argv)
                     g_packageHeaders.emplace(cs.owner, g_packageHeaderRoot + "/" + cs.owner + "/" + importNameOf(cs.owner) + ".kama.h");
         }
         struct HostHeaderScope {
-            ~HostHeaderScope() { g_hostHeaderPath.clear(); g_packageHeaderRoot.clear(); g_packageHeaders.clear(); g_packageHeadersWritten.clear(); }
+            ~HostHeaderScope() { g_hostHeaderPath.clear(); g_hostHeaderOut.clear(); g_packageHeaderRoot.clear(); g_packageHeaders.clear(); g_packageHeadersWritten.clear(); }
         } hostHeaderScope;
         bool needsLibm = false;   // set if the program `extern "<math.h>";`'s (std::math / libm) -> link -lm
         bool needsNetWeb = false; // set if the program `extern "kama_net_web.h";`'s (std::net::web) -> --js-library
@@ -20130,7 +20174,7 @@ static int kamaMain(int argc, char** argv)
         // Each `csources` entry's own folder, so a header BESIDE the .c is found by the kama file that
         // `extern "shim.h";`s it. A package whose own `<…>` must reach one names it in `cincludes`.
         SpillList incList;   // the one part of the prefix that grows with a package — see fitCommand
-        incList.rsp = stripExtension(outPath) + ".includes.rsp";
+        incList.rsp = genDir + "/" + baseName(stripExtension(outPath)) + ".includes.rsp";
         {
             std::set<std::string> seenDirs;
             for (const CSourceRef& cs : g_csources) {
@@ -20267,8 +20311,8 @@ static int kamaMain(int argc, char** argv)
             ccInputs.push_back({ "\"" + cf + "\" ", stripExtension(cf) + ".o", CLang::Kama, level });
         }
         // The project's own C, and its dependencies' — `csources`. Each is its own translation unit, and its
-        // object goes in genDir: `dirname(-o)` is the one directory a build may write to, and a user's source
-        // tree is not it. The OWNER
+        // object goes in genDir, the build's own directory beside `-o`, and a user's source tree is never one a build
+        // writes to. The OWNER
         // prefix is what keeps two packages that both ship `shim.c` from writing the same object — a
         // silent overwrite in a single invocation, and a RACE under `-j`.
         // std's own Swift (KR-281 decision 6): an iOS app that imports std::app compiles UIKit's half of its loop
@@ -20910,8 +20954,7 @@ static int kamaMain(int argc, char** argv)
         // `out/` and keeps the project's cache (KR-433).
         const std::string ccVersion = (noCache || runTemp) ? std::string() : ccIdentity(compiler);
         const bool useCache = !noCache && !runTemp && !stopsAtObject && !ccVersion.empty();
-        const std::string cacheDir = dirName(outPath) + "/.kama-cache/" + baseName(stripExtension(outPath));
-        if (useCache && !dirExists(cacheDir)) makeDirs(cacheDir);
+        const std::string& cacheDir = genDir;   // the build's own directory (KR-586), made above
         // Compile each input on its own `-c` job, `jobs` at a time, appending its object to `objs`.
         // A package's Swift module, compiled by Xcode's `swiftc` for the target's SDK (KR-410): the Swift 6 language
         // mode, a library (no top-level code), the whole module in one object. Its `-target` is the C's: iOS's triple
@@ -20946,8 +20989,8 @@ static int kamaMain(int argc, char** argv)
             // A compile-only job needs `-c`, which the flags already carry for OBJECT/STATIC.
             const std::string dashC = stopsAtObject ? "" : "-c ";
             for (const CcInput* in : inputs) {
-                // A cached object lives in the cache directory and SURVIVES the build; an uncached one is
-                // beside the output and is removed with the rest of the generated files, as it always was.
+                // A cached object SURVIVES the build; an uncached one is removed with the rest of the generated
+                // files, as it always was. Both are in the build's own directory, beside its C (KR-586).
                 const std::string objPath = useCache ? cacheDir + "/" + baseName(in->obj) : in->obj;
                 if (!useCache) genFiles.push_back(objPath);
                 objs.push_back(objPath);           // every input contributes its object, compiled or reused
@@ -21052,7 +21095,7 @@ static int kamaMain(int argc, char** argv)
                         ar << failedTool << " /NOLOGO /OUT:\"" << toolPath(linkOut) << "\"";
                     else
                         ar << failedTool << " rcs \"" << toolPath(linkOut) << "\"";
-                    SpillList arObjs; arObjs.rsp = stripExtension(outPath) + ".objects.rsp";
+                    SpillList arObjs; arObjs.rsp = genDir + "/" + baseName(stripExtension(outPath)) + ".objects.rsp";
                     for (auto& o : objs) arObjs.add(" \"" + toolPath(o) + "\"");
                     ar << arObjs.text;
                     rc = runCmd(fitCommand(ar.str(), { &arObjs }, genFiles));
@@ -21070,7 +21113,7 @@ static int kamaMain(int argc, char** argv)
                     ld << linkDriver(base.substr(0, stdPos)) << " " << base.substr(stdEnd, cflagsPos - stdEnd)
                        << base.substr(cflagsEnd) << linkGc;
                     // toolPath: the objects and the output are what GNU ld opens by name (see toolPath).
-                    SpillList ldObjs; ldObjs.rsp = stripExtension(outPath) + ".objects.rsp";
+                    SpillList ldObjs; ldObjs.rsp = genDir + "/" + baseName(stripExtension(outPath)) + ".objects.rsp";
                     for (auto& o : objs) ldObjs.add("\"" + toolPath(o) + "\" ");
                     ld << ldObjs.text << link.str() << "-o \"" << toolPath(linkOut) << "\"";
                     rc = runCmd(fitCommand(ld.str(), { &incList, &ldObjs }, genFiles));
@@ -21093,8 +21136,8 @@ static int kamaMain(int argc, char** argv)
                 // Under a C++ driver kama's `.c` inputs are spelled `-x c`, or it would compile them as C++.
                 // An input that already names its language (the gpu seam's `-x objective-c`) is left alone.
                 SpillList oneIns, oneObjs;
-                oneIns.rsp  = stripExtension(outPath) + ".inputs.rsp";
-                oneObjs.rsp = stripExtension(outPath) + ".objects.rsp";
+                oneIns.rsp  = genDir + "/" + baseName(stripExtension(outPath)) + ".inputs.rsp";
+                oneObjs.rsp = genDir + "/" + baseName(stripExtension(outPath)) + ".objects.rsp";
                 for (auto& in : ccInputs) {
                     if (in.lang != CLang::Kama || !in.level.empty()) continue;   // compiled on its own, above
                     if (cxxLinks && in.tok.compare(0, 3, "-x ") != 0) oneIns.add("-x c " + in.tok + "-x none ");

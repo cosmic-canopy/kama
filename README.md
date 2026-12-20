@@ -154,7 +154,7 @@ cross-compiling works with `--cc "zig cc"`), `--select GROUP=VALUE` (build-confi
 `OUTPUT=STATIC` for a static library), `--define NAME` (a `@compileFor` flag), `--webgpu`
 (link Emscripten's WebGPU port), `--cc`/`--cxx <compiler>`, `--link <lib>`, `--shared`, `--no-heap`
 (prove the program never allocates), `--dev` (dev-dependencies on the import path), `--no-line` (omit
-`#line`), `--keep-c`, `--no-cache`.
+`#line`), `--keep-c` (keep the generated C, in `.kama-cache/<binary>/` beside the output), `--no-cache`.
 Targets, cross-compilation and toolchain setup: **[targets & toolchains](docs/targets.md)**.
 
 For multi-file / dependency projects — `kama seed`, the `kama.json` manifest, `kama pkg add`/`install`,

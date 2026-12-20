@@ -40,7 +40,8 @@ exe="$tmp/out/app"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe="$exe.exe" ;; esac
 "$KAMA" build "$tmp/app/kama.json" --keep-c -o "$exe" > "$tmp/build.log" 2>&1 || fail "the build failed:" "$tmp/build.log"
 found=0
-for f in "$tmp/out"/*.c "$tmp/out"/*.h; do
+# The C is kept in the build's own directory (KR-586); a host header the build publishes is beside the output.
+for f in "$(kama_kept_c "$exe")"/*.c "$(kama_kept_c "$exe")"/*.h "$tmp/out"/*.h; do
     [ -f "$f" ] || continue
     found=$((found + 1))
     n=$(crs "$f")

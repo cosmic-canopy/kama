@@ -12421,58 +12421,6 @@ cited, 24-bit (which has no primitive) and the wasm numbers, measured on the bri
 
 ## 10. Tooling / distribution (deferred)
 
-<a id="s10-shared-out-dir"></a>
-
-### Two builds into one directory build each other's programs (KR-586)
-
-**The problem.** Two programs, the same but for the letter they print, built at once into one directory:
-
-```sh
-kama build x/main.kama -o out/x & kama build y/main.kama -o out/y; wait; out/x; out/y   # prints one letter twice
-```
-
-10 of 10 runs wrong on `0.9.1223` (reported on `0.9.1126` and `0.9.1216`, macOS and Linux, 40 of 40); each build exits 0
-and says `built`. With `-o out/x/p` and `-o out/y/p` none is wrong. The generated C goes into `dirname(-o)` named for its
-module (`main.c`, `std__ptr__ptr.c`, §2e.26), and so do the shared header, the host header `<stem>.kama.h`,
-`.kama-headers/`, `kama__slots.c` and a package's `csrc__*` objects; the second build overwrites the first's before
-clang reads them. the build lock (`0.9.1018`) is `.kama-cache/<binary>.lock`, so two builds of one binary take turns and two binaries
-do not; a loose file takes no lock at all. Programs met it as C errors at lines of neither tree when the files differed
-in length; the quiet case is the one to fear: a debug and a release build side by side, or two programs of one project,
-can test or ship the wrong one.
-
-**What others do** (measured on the Mac, 2026-12-19, except Nim, read):
-- Cargo 1.97.1 locks the whole build directory: two packages built at once with one `CARGO_TARGET_DIR` print `Blocking
-  waiting for file lock on build directory` and take turns; both binaries are right. Its intermediates are named by
-  crate and hash under `deps/`.
-- Go 1.27.4 builds in a private temporary directory per invocation (`go help build`: "-work print the name of the
-  temporary work directory and do not delete it when exiting"): the repro above in Go is 0 of 5 wrong, in parallel.
-- Nim, which like kama compiles through C: "The generated files that Nim produces all go into a subdirectory called
-  nimcache", `$XDG_CACHE_HOME/nim/$projectname(_r|_d)` on POSIX, one per program and per debug or release build
-  (nim-lang.org/docs/nimc.html, *Generated C code directory*; `--nimcache:PATH` overrides it).
-
-**Ruled 2026-12-19 (user: "yes"): fork 1, `.kama-cache/<binary>/`.** The build names the directory whenever it
-keeps C there, which answers the uncertainty about the name.
-
-**The forks.**
-1. **(Recommended.) A build's generated files live in a directory of its own, `.kama-cache/<binary>/`, beside the objects
-   compiled from them.** Every name in it stays fixed, so the C is the same bytes on every build (reproducibility,
-   `check-c-reproducible`), two outputs never share a file, and builds into one directory still run in parallel. A
-   loose file or `--no-cache` build makes it and removes it, so nothing stays beside the output; `--keep-c` keeps it,
-   and the build says where. Sacrifice: kept C moves from beside the binary into `.kama-cache/<binary>/`; about 15
-   guards that read kept C, `targets.md` § `.kama-cache/`, and `--no-cache`'s wording ("keeps nothing") follow.
-2. **One lock per output directory**, Cargo's model. Sacrifice: every build into one directory waits for the one
-   before it; a loose file would need a lock that leaves nothing behind (on Windows `LockFileEx` wants a file, not a
-   directory), and the shared names stay, one forgotten lock away from this bug.
-3. **Prefix every generated name with the output's stem** (`x.main.c`, `x.kama.h`, `x.kama-headers/`). Sacrifice: six
-   naming sites, and kept C stays beside the binary under longer names; the same guards change.
-
-**My uncertainty.** Low that fork 1 is right; it is Go's and Nim's shape, kept deterministic. Medium on the name: the
-`.kama-cache/` it already uses for a project's objects reads as "a cache" to someone looking for `--keep-c` output, so
-the build's message naming the directory matters.
-
-**Size:** M (the driver's one `genDir`, the loose-file cleanup of a directory, the guards that read kept C, a guard that
-builds two programs at once into one directory and fails on `0.9.1223`).
-
 <a id="s10-generate-step"></a>
 
 ### A manifest step that generates code before analysis (KR-338)

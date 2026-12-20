@@ -83,10 +83,11 @@ build_into() {
 
 build_into "$tmp/one" "$tmp/src/main.kama" "$tmp/src/a/x.kama" "$tmp/src/b/x.kama"
 build_into "$tmp/two" "$tmp/src/b/x.kama" "$tmp/src/a/x.kama" "$tmp/src/main.kama"
+c1=$(kama_kept_c "$tmp/one/app"); c2=$(kama_kept_c "$tmp/two/app")   # where each build kept its C (KR-586)
 
 # ---- 1. the same set of filenames ---------------------------------------------------------------------
-( cd "$tmp/one" && ls *.c *.h ) | LC_ALL=C sort > "$tmp/names.one"
-( cd "$tmp/two" && ls *.c *.h ) | LC_ALL=C sort > "$tmp/names.two"
+( cd "$c1" && ls *.c *.h ) | LC_ALL=C sort > "$tmp/names.one"
+( cd "$c2" && ls *.c *.h ) | LC_ALL=C sort > "$tmp/names.two"
 
 if ! cmp -s "$tmp/names.one" "$tmp/names.two"; then
     echo "check-c-reproducible: FAIL — the generated filenames depend on the operand order." >&2
@@ -106,16 +107,16 @@ fi
 
 # A file-private scope is `kF_<file>`, never `kF_<digits>`. `main.kama` is in the loose root, so it has no
 # module and `priv` is exactly this population.
-if LC_ALL=C grep -ohE 'kF_[0-9]+__[A-Za-z_]+' "$tmp/one"/*.c "$tmp/one"/*.h 2>/dev/null \
+if LC_ALL=C grep -ohE 'kF_[0-9]+__[A-Za-z_]+' "$c1"/*.c "$c1"/*.h 2>/dev/null \
         | sort -u > "$tmp/numbered" && [ -s "$tmp/numbered" ]; then
     echo "check-c-reproducible: FAIL — a file-private scope is still numbered by load position:" >&2
     head -5 "$tmp/numbered" | sed 's/^/  /' >&2
     exit 1
 fi
-if ! LC_ALL=C grep -q 'kF_main__priv' "$tmp/one"/*.c "$tmp/one"/*.h 2>/dev/null; then
+if ! LC_ALL=C grep -q 'kF_main__priv' "$c1"/*.c "$c1"/*.h 2>/dev/null; then
     echo "check-c-reproducible: FAIL — the loose-root file's private scope is not named after it." >&2
     echo "  Expected 'kF_main__priv' from main.kama; found:" >&2
-    LC_ALL=C grep -ohE 'kF_[A-Za-z0-9_]*__priv' "$tmp/one"/*.c "$tmp/one"/*.h 2>/dev/null \
+    LC_ALL=C grep -ohE 'kF_[A-Za-z0-9_]*__priv' "$c1"/*.c "$c1"/*.h 2>/dev/null \
         | sort -u | head -3 | sed 's/^/    /' >&2
     exit 1
 fi
@@ -124,9 +125,9 @@ fi
 # `#line` directives name the SOURCE, which is the same file in both builds, so there is nothing to
 # normalize away — a difference here is a real difference in the emitted C.
 while read -r f; do
-    if ! cmp -s "$tmp/one/$f" "$tmp/two/$f"; then
+    if ! cmp -s "$c1/$f" "$c2/$f"; then
         echo "check-c-reproducible: FAIL — '$f' differs between the two operand orders:" >&2
-        diff "$tmp/one/$f" "$tmp/two/$f" | head -12 | sed 's/^/  /' >&2
+        diff "$c1/$f" "$c2/$f" | head -12 | sed 's/^/  /' >&2
         echo "  A file-private scope is derived from the unit's name, and units are emitted in a" >&2
         echo "  canonical order — neither may depend on the position of an operand." >&2
         exit 1
@@ -147,8 +148,8 @@ build_into "$tmp/three" "$tmp/src/main.kama" "$tmp/src/a/x.kama" "$tmp/src/b/x.k
 # Into files, not process substitution: this is `#!/bin/sh`. `grep -Fxv -f` rather than `comm`, which is
 # locale-broken on macOS and silently reports nonsense.
 syms_of() { LC_ALL=C grep -ohE '\bkF_[A-Za-z0-9_]+__[A-Za-z_]+' "$1"/*.c "$1"/*.h 2>/dev/null | sort -u; }
-syms_of "$tmp/one"   > "$tmp/syms.before"
-syms_of "$tmp/three" > "$tmp/syms.after"
+syms_of "$c1"   > "$tmp/syms.before"
+syms_of "$(kama_kept_c "$tmp/three/app")" > "$tmp/syms.after"
 if [ ! -s "$tmp/syms.before" ]; then
     echo "check-c-reproducible: FAIL — no file-private symbol found; the fixture stopped testing this." >&2
     exit 1

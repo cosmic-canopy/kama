@@ -70,9 +70,13 @@ expect_listing() {
 # lives inside the output directory, so the rule this guard exists for is unchanged — a build still writes
 # nothing outside `dirname(-o)`, and nothing at all into the SOURCE tree. `--no-cache` restores the old
 # behaviour exactly, and case 6 below holds that down: with it, not even the cache directory appears.
+# Since KR-586 the build also writes its C into its own `.kama-cache/<binary>/`, so that two outputs in one directory
+# share no file, and removes it there as it ends: its objects and their stamps stay, and nothing it generated to
+# compile them does, so the search looks inside it too.
 expect_no_intermediates() {
     _dir=$1; _what=$2
     _got=$(find "$_dir" -name '.kama-cache' -prune -o \( -name '*.c' -o -name '*.gen.h' -o -name '*.o' -o -name '*.c.tmp' \) -print | tr '\n' ' ')
+    _got="$_got$(find "$_dir" -path '*/.kama-cache/*' \( -name '*.c' -o -name '*.h' -o -name '*.c.tmp' -o -name '*.rsp' -o -name '*.tmp-*' \) -print | tr '\n' ' ')"
     [ -z "$_got" ] || bad "$_what
     leftover intermediates: $_got"
 }
@@ -121,11 +125,13 @@ expect_listing "$tmp/c3b" "bad.kama " "case 3b: a FAILED no--o build leaked its 
 #    workflow the README advertises (drop the emitted C into an existing C codebase).
 mkdir -p "$tmp/c4"
 cp "$GOOD" "$tmp/c4/app.kama"
-( cd "$tmp/c4" && "$KAMA" build app.kama -o app --keep-c >/dev/null 2>&1 ) \
+( cd "$tmp/c4" && "$KAMA" build app.kama -o app --keep-c >"$tmp/c4.log" 2>&1 ) \
     || bad "case 4: --keep-c build failed"
-if [ -z "$(find "$tmp/c4" -name '*.c' -print -quit)" ]; then
-    bad "case 4: --keep-c kept no .c at all"
+if [ -z "$(find "$(kama_kept_c "$tmp/c4/app")" -name '*.c' -print -quit 2>/dev/null)" ]; then
+    bad "case 4: --keep-c kept no .c in $(kama_kept_c "$tmp/c4/app")"
 fi
+grep -q "the generated C is kept in .*\.kama-cache/app" "$tmp/c4.log" \
+    || bad "case 4: the --keep-c build did not say where it kept the C: $(tr '\n' ' ' < "$tmp/c4.log")"
 
 # 5. Multi-unit: per-module .c and the shared .gen.h are named off the OUTPUT, and must land in the
 #    output directory rather than beside whichever module they came from.

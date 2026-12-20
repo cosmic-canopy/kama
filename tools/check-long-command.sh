@@ -46,6 +46,7 @@ printf '{ "name": "longcmd", "version": "0.1.0", "kind": "executable", "entry": 
 
 exe="$out/longcmd"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe="$exe.exe"; windows=1 ;; *) windows=0 ;; esac
+kc=$(kama_kept_c "$exe")   # the build's own directory, where it writes its response files (KR-586)
 
 # Both build shapes reach the shell: the per-file `-j` pool, and `-j 1` (one job at a time, through system()).
 for jobs in 4 1; do
@@ -55,15 +56,15 @@ for jobs in 4 1; do
     rc=0; "$exe" || rc=$?
     [ "$rc" = "$N" ] || fail "the program returned $rc at -j $jobs, expected $N (every csource linked in)"
     if [ "$windows" = 1 ]; then
-        [ -f "$out/longcmd.includes.rsp" ] || fail "no response file at -j $jobs — the command was over cmd.exe's limit, so how did it run?"
+        [ -f "$kc/longcmd.includes.rsp" ] || fail "no response file at -j $jobs — the command was over cmd.exe's limit, so how did it run?"
         # One token per line, double-quoted: the GNU response-file form clang, gcc, zig cc, emcc and ar share.
-        [ "$(grep -c '^"-iquote"$' "$out/longcmd.includes.rsp")" -ge "$N" ] || fail "the response file does not hold the include list:" "$out/longcmd.includes.rsp"
+        [ "$(grep -c '^"-iquote"$' "$kc/longcmd.includes.rsp")" -ge "$N" ] || fail "the response file does not hold the include list:" "$kc/longcmd.includes.rsp"
         # The LINK names every object. Lists leave the line only until it FITS (includes first), so the object
         # list is spilled only when it is over the limit by itself — which is why the source file names above
         # are as long as they are. Both arms: the pool's link line, and the one-invocation command `-j 1` takes.
-        [ -f "$out/longcmd.objects.rsp" ] || fail "no object response file at -j $jobs — the link line names $N objects"
+        [ -f "$kc/longcmd.objects.rsp" ] || fail "no object response file at -j $jobs — the link line names $N objects"
     else
-        [ ! -f "$out/longcmd.includes.rsp" ] || fail "a response file was written for a command the host shell accepts — a build that fit changed shape"
+        [ ! -f "$kc/longcmd.includes.rsp" ] || fail "a response file was written for a command the host shell accepts — a build that fit changed shape"
     fi
 done
 
@@ -76,7 +77,7 @@ lib="$out/liblongcmd.a"
 members=$(ar t "$lib" | wc -l | tr -d ' ')
 [ "$members" -gt "$N" ] || fail "the archive holds $members member(s), expected more than $N (every csource, and kama's own C)"
 if [ "$windows" = 1 ]; then
-    [ -f "$out/liblongcmd.objects.rsp" ] || fail "no response file for \`ar\` — its line names $members objects, over cmd.exe's limit"
+    [ -f "$(kama_kept_c "$lib")/liblongcmd.objects.rsp" ] || fail "no response file for \`ar\` — its line names $members objects, over cmd.exe's limit"
 fi
 
 echo "check-long-command: PASS ($N csources directories build and run at -j 4 and -j 1, and archive ($members members); response files exactly where the host shell needs them)"

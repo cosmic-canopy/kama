@@ -101,8 +101,9 @@ EOF
     # ⚠️ Run from the BUILD directory. `#line` records the path as the build saw it — `lib/box.kama`,
     # relative to the cwd of that build — so resolving it anywhere else silently fails to stat every file,
     # and a check that cannot read its inputs reports no findings, which reads exactly like passing. It did.
-    n_seen=$(cd "$tmp/c" && LC_ALL=C grep -ho '#line [0-9]* "[^"]*"' ./*.c ./*.h 2>/dev/null | wc -l | tr -d ' ')
-    bad=$(cd "$tmp/c" && LC_ALL=C grep -ho '#line [0-9]* "[^"]*"' ./*.c ./*.h 2>/dev/null |
+    # The C is kept in the build's own directory, `.kama-cache/out/` (KR-586), and still read from the build's cwd.
+    n_seen=$(cd "$tmp/c" && LC_ALL=C grep -ho '#line [0-9]* "[^"]*"' ./.kama-cache/out/*.c ./.kama-cache/out/*.h 2>/dev/null | wc -l | tr -d ' ')
+    bad=$(cd "$tmp/c" && LC_ALL=C grep -ho '#line [0-9]* "[^"]*"' ./.kama-cache/out/*.c ./.kama-cache/out/*.h 2>/dev/null |
           LC_ALL=C awk '{ n = $2; p = $0; sub(/^#line [0-9]* "/, "", p); sub(/"$/, "", p)
                           if (p == "") { print "  an EMPTY file name, at line " n; next }
                           if (substr(p,1,1) == "<") { print "  the synthetic unit " p " named as a path"; next }

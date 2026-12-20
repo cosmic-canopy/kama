@@ -31,3 +31,11 @@ kama_native_path() {
         *)                    printf '%s' "$1" ;;
     esac
 }
+
+# Where a build keeps its generated C (`--keep-c`), from the `-o` it was given: `.kama-cache/<output, less its
+# extension>/` beside the output, the build's own directory, which it names as it ends (KR-586). Through 0.9.1242 the C
+# was beside the output itself, so two programs built at once into one directory compiled each other's.
+kama_kept_c() {
+    _kkc_b=$(basename -- "$1")
+    printf '%s/.kama-cache/%s' "$(dirname -- "$1")" "${_kkc_b%.*}"
+}

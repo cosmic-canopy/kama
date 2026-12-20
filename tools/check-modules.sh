@@ -87,7 +87,7 @@ if ! "$KAMA" build "$p/kama.json" -o "$tmp/c/app" --keep-c > "$tmp/build.log" 2>
     exit 1
 fi
 
-syms=$(grep -ohE '\b(deriv[A-Za-z_]*|kF_[A-Za-z0-9_]+)__[A-Za-z_]+' "$tmp/c"/*.c "$tmp/c"/*.h 2>/dev/null | sort -u)
+syms=$(grep -ohE '\b(deriv[A-Za-z_]*|kF_[A-Za-z0-9_]+)__[A-Za-z_]+' "$(kama_kept_c "$tmp/c/app")"/*.c "$(kama_kept_c "$tmp/c/app")"/*.h 2>/dev/null | sort -u)
 emitted() {
     printf '%s\n' "$syms" | grep -Fxq "$1" && ok "$2" || bad "$2 — no \`$1\` in the emitted C"
 }
@@ -113,7 +113,7 @@ emitted deriv__vendored__kF_v__v         "...at any depth"
 # compiler built that way now fails to build a one-line `new int32()` program at all.
 if printf '%s\n' "$syms" | grep -qE '^kF_[0-9]+__(Owned|Shared|Weak)'; then
     bad "the embedded triad lost its module and fell back to a file-private scope"
-elif grep -qE '\bstd__memory__Owned' "$tmp/c"/*.c "$tmp/c"/*.h 2>/dev/null; then
+elif grep -qE '\bstd__memory__Owned' "$(kama_kept_c "$tmp/c/app")"/*.c "$(kama_kept_c "$tmp/c/app")"/*.h 2>/dev/null; then
     ok "the embedded prelude module keeps the identity it states, having no path to derive one from"
 else
     bad "the embedded triad emitted no \`std__memory__Owned\` — did app.kama stop instantiating it?"
@@ -158,7 +158,7 @@ if ! "$KAMA" build "$l/app.kama" "$l/geo/area.kama" "$l/geo/deep/nested.kama" "$
     bad "a loose program whose modules are folders does not build:"
     head -5 "$tmp/loose.log" >&2
 else
-    lsyms=$(grep -ohE '\b(geo__[A-Za-z_]+|kF_[A-Za-z0-9_]+__[A-Za-z_]+)' "$tmp/lc"/*.c "$tmp/lc"/*.h 2>/dev/null | sort -u)
+    lsyms=$(grep -ohE '\b(geo__[A-Za-z_]+|kF_[A-Za-z0-9_]+__[A-Za-z_]+)' "$(kama_kept_c "$tmp/lc/app")"/*.c "$(kama_kept_c "$tmp/lc/app")"/*.h 2>/dev/null | sort -u)
     lemitted() { printf '%s\n' "$lsyms" | grep -Fxq "$1" && ok "$2" || bad "$2 — no \`$1\` in the emitted C"; }
     lemitted geo__area        "a loose file's folder is its module, with no manifest and no declaration"
     lemitted geo__deep__nested "...composing every folder down from the root"
@@ -170,7 +170,7 @@ else
         || bad "a file in the loose root gained a module, or its private scope is not named after it"
     # A folder whose name is not a legal kama identifier is not a module: nothing could write
     # `import oddly-named::{ … }`. It must not become one ANYWAY and put a hyphen in a C symbol.
-    grep -qE '[A-Za-z0-9_]-[A-Za-z0-9_]*__' "$tmp/lc"/*.c "$tmp/lc"/*.h 2>/dev/null \
+    grep -qE '[A-Za-z0-9_]-[A-Za-z0-9_]*__' "$(kama_kept_c "$tmp/lc/app")"/*.c "$(kama_kept_c "$tmp/lc/app")"/*.h 2>/dev/null \
         && bad "a folder that is not a legal identifier reached a C symbol" \
         || ok "...while a folder no \`import\` could spell is not a module at all"
     rc=0; "$tmp/lc/app" || rc=$?
@@ -186,8 +186,8 @@ fi
 mkdir -p "$tmp/lc2"
 if "$KAMA" build "$l/oddly-named/x.kama" "$l/geo/deep/nested.kama" "$l/geo/area.kama" "$l/app.kama" \
         -o "$tmp/lc2/app" --keep-c > "$tmp/loose2.log" 2>&1; then
-    a=$(grep -ohE '\b(geo__[A-Za-z_]+|kF_[A-Za-z0-9_]+__[A-Za-z_]+)' "$tmp/lc"/*.c  "$tmp/lc"/*.h  2>/dev/null | sort -u)
-    b=$(grep -ohE '\b(geo__[A-Za-z_]+|kF_[A-Za-z0-9_]+__[A-Za-z_]+)' "$tmp/lc2"/*.c "$tmp/lc2"/*.h 2>/dev/null | sort -u)
+    a=$(grep -ohE '\b(geo__[A-Za-z_]+|kF_[A-Za-z0-9_]+__[A-Za-z_]+)' "$(kama_kept_c "$tmp/lc/app")"/*.c  "$(kama_kept_c "$tmp/lc/app")"/*.h  2>/dev/null | sort -u)
+    b=$(grep -ohE '\b(geo__[A-Za-z_]+|kF_[A-Za-z0-9_]+__[A-Za-z_]+)' "$(kama_kept_c "$tmp/lc2/app")"/*.c "$(kama_kept_c "$tmp/lc2/app")"/*.h 2>/dev/null | sort -u)
     [ -n "$a" ] && [ "$a" = "$b" ] \
         && ok "the operand ORDER does not reach the symbols — the derivation reads a set" \
         || bad "reordering the operands changed the emitted symbols"

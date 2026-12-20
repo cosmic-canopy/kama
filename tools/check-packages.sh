@@ -661,8 +661,9 @@ if "$KAMA" build "$scp/kama.json" -o "$tmp/scc/scapp" --keep-c >"$tmp/scb.out" 2
 else echo "check-packages: FAIL — build of the scoped consumer failed:" >&2; sed 's/^/  /' "$tmp/scb.out" >&2; exit 1; fi
 # A scoped package's C names carry its scope (KR-291): `@acme/sc`'s `val` is `kS_acme__sc__val`, so another
 # scope's `sc` could never share it, and `kama demangle` reads it back as the package's full name.
-grep -q 'kS_acme__sc__val' "$tmp/scc"/*.c "$tmp/scc"/*.h 2>/dev/null \
-    || { echo "check-packages: FAIL — @acme/sc's val is not kS_acme__sc__val in the emitted C:" >&2; grep -oh '[A-Za-z_]*val\b' "$tmp/scc"/*.c | sort -u | head -5 >&2; exit 1; }
+scc=$(kama_kept_c "$tmp/scc/scapp")   # the build's own directory, where --keep-c keeps the C (KR-586)
+grep -q 'kS_acme__sc__val' "$scc"/*.c "$scc"/*.h 2>/dev/null \
+    || { echo "check-packages: FAIL — @acme/sc's val is not kS_acme__sc__val in the emitted C:" >&2; grep -oh '[A-Za-z_]*val\b' "$scc"/*.c | sort -u | head -5 >&2; exit 1; }
 dm=$("$KAMA" demangle "$scp/kama.json" -- kS_acme__sc__val 2>&1) || true
 [ "$dm" = "@acme/sc::val" ] || { echo "check-packages: FAIL — kS_acme__sc__val demangled to \`$dm\`, expected \`@acme/sc::val\`" >&2; exit 1; }
 # opt-out: an UNSCOPED name with `default:false` and no source is unresolvable (a clean hard error).
@@ -2221,7 +2222,7 @@ arun a42 north
     || { echo "check-packages: FAIL — KR-291: the view does not hold @north/net at .kama/deps/@north/net:" >&2; find "$al/apps/a42/.kama" -maxdepth 3 >&2; exit 1; }
 grep -qF '"@north/net"' "$al/apps/a42/kama.lock" && ! grep -qF '"nnet"' "$al/apps/a42/kama.lock" \
     || { echo "check-packages: FAIL — KR-291: the lock does not hold the package by its full name:" >&2; cat "$al/apps/a42/kama.lock" >&2; exit 1; }
-grep -q 'kS_north__net__who' "$al/apps/a42/c"/*.c \
+grep -q 'kS_north__net__who' "$(kama_kept_c "$al/apps/a42/c/app")"/*.c \
     || { echo "check-packages: FAIL — KR-291: @north/net's who is not kS_north__net__who" >&2; exit 1; }
 # 43. Two scopes' `net` in one consumer, one of them under a local name.
 aapp a43 a43 "\"@north/net\": { $N }, \"snet\": { \"package\": \"@south/net\", $S }" 'import { core::println, net::who, snet::who as swho };

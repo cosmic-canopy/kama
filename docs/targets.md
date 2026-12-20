@@ -1091,7 +1091,7 @@ A reached package has every `expose fn` emitted, from every module, whether the 
 package's C may call any of them. <!-- test: expose_dep_unreached_module -->
 Its C declares them by including `<name>.kama.h`, the package's name without its scope (`window.kama.h` for
 `@kama/window`): the header a build of the package alone writes as the program's. As a dependency, the build writes it
-to `.kama-headers/<package>/` beside the output, with the package's own `expose fn`s and the types they name, and only
+to `.kama-headers/<package>/` in its own directory (`.kama-cache/<binary>/`), with the package's own `expose fn`s and the types they name, and only
 that package's C finds it there, ahead of any header of the same name on the include path, as cgo gives each package
 its own `_cgo_export.h`. A call that has drifted from the kama signature is then the C compiler's error, not a wrong
 answer at run time. <!-- test: expose_dep_own_header, expose_dep_header_program_named --> <!-- xfail: expose_dep_header_drift -->
@@ -1971,15 +1971,27 @@ beside the source. `out/` is a project's concept, and one file is not a project.
 
 ### `.kama-cache/` — rebuilds skip what did not change
 
-A build keeps each translation unit's object in `.kama-cache/<binary>/` beside the output, and the next build
-reuses the ones whose input did not change. It is **on by default**, like Rust's `target/` or Go's build
-cache; `--no-cache` turns it off and restores the old behaviour exactly — compile everything, keep nothing. A
-project's `kama run` builds into the same directory and keeps the same cache, so a run and a build warm each other.
+A build writes its generated C into a directory of its own output, `.kama-cache/<binary>/` beside it (`<binary>` is
+the output's name less its extension: `app` for `-o out/app.exe`), compiles it there, and keeps each translation unit's
+object there for the next build, which reuses the ones whose input did not change. The C goes as the build ends;
+`--keep-c` keeps it, and the build says where (`kama: the generated C is kept in out/.kama-cache/app`). The cache is
+**on by default**, like Rust's `target/` or Go's build cache; `--no-cache` turns it off: compile everything, and
+leave nothing beside the output but what it built. A project's `kama run` builds into the same directory and keeps the
+same cache, so a run and a build warm each other.
 
-Two kamas building one project at once take turns. The build holds a lock on `.kama-cache/<binary>.lock` from writing
-the generated C through the link (`LockFileEx` on Windows, `flock` elsewhere, so it goes with the process however it
-ends), and the second one says `waiting for another kama building in <dir>` until then. Every generated file and
-cached object there has a fixed name, so without it two builds wrote, compiled and removed each other's files.
+Every name in a build's directory is fixed, so the C is the same bytes on every build, and two outputs never share a
+file: programs built at once into one directory, a debug and a release build side by side, or two programs of one
+project, each compile their own (`tools/check-parallel-builds.sh`). Through 0.9.1242 the C went beside the output,
+named for its modules (`main.c`), so two programs built at once into one directory compiled each other's, and both
+said `built`. This is Go's private work directory and Nim's `nimcache` per program, at a fixed path. What a build
+publishes stays beside its output: the program, a library's `<project>.kama.h`, a debug build's symbols.
+
+Two kamas building one binary of a project at once take turns. The build holds a lock on `.kama-cache/<binary>.lock`
+from writing the generated C through the link (`LockFileEx` on Windows, `flock` elsewhere, so it goes with the process
+however it ends), and the second one says `waiting for another kama building in <dir>` until then. A loose file or a
+`--no-cache` build takes none, so it leaves no lock file behind: two of those building one binary at once share its
+directory, and since they compile the same C, the worst that can happen is that one fails, never that it builds
+another program.
 
 Measured on a 61-unit project: a cold build is 0.37 s, an unchanged rebuild 0.15 s, and a rebuild after
 editing one function body 0.17 s. An edit that changes a DECLARATION (adding a function, changing a
