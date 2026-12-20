@@ -2078,7 +2078,11 @@ The production answer for a text constant is a view of static bytes under the la
 (C++'s `string_view`, Rust's `&'static str`, Zig's slice), built from literals and their concatenation. The answer
 for a requirement is Rust's associated `const` and C#'s `static abstract`: read through a bound, never off a value.
 
-**Verdict: scheduled.** Decisions for the maintainer, each with a recommendation:
+**Verdict: scheduled.** Decisions for the maintainer, each with a recommendation. Presented 2026-12-19: decision 4 is
+**ruled as recommended**; decisions 1, 2, 3 and 5 are presented again at session 35's start, each against the
+GOALS.md principle that decides it, since the maintainer asked why text was refused before (answered: no decision ever
+refused it; the storage gate is `static`'s, which must own what it stores, and the interpreter began as scalar-only)
+and what a required constant means in use.
 
 1. **The type is `string`.** A `comptime string` is the borrowed form the type already has, as a literal is: no new
    type, and SPEC's "one string type" holds. The storage gate admits a `comptime string` and keeps refusing a
@@ -2106,11 +2110,35 @@ for a requirement is Rust's associated `const` and C#'s `static abstract`: read 
    `&'static [T]`. kama refuses a view in a `static` today, since a view usually borrows something that dies. A view
    of a baked table never dies. *Recommended:* one `string` now (a separated list, as the reported program states its
    extensions), and a static-slice constant (`comptime ConstView<T>`, any element type) filed as its own row, since it
-   is a general feature (a lookup table a contract requires is the same need).
+   is a general feature (a lookup table a contract requires is the same need). *Ruled as
+   recommended, 2026-12-19;* the static-slice constant is KR-603.
 5. **The query's `value` for text is a JSON string**, the bytes as UTF-8. *Recommended.*
 
 **Size:** M for decisions 1–3 and 5: the gate, a text `CTValue`, baking it, the contract requirement and its
 conformance check, and fixtures for each refusal.
+
+<a id="s1-comptime-static-slice"></a>
+
+### A compile-time list whose length is not part of its type (KR-603)
+
+Filed 2026-12-19 by KR-599's decision 4 (ruled as recommended): one text constant now, and a length-free list as its own
+row, since it is a general feature. A compile-time table is `comptime InlineArray<T>#(N)`, so its length is part of its
+type. A contract that requires a list cannot state one `N` for every implementer: one type reads `["glb", "gltf"]`,
+another `["png"]`. Nor can a lookup table be required whose size each implementer chooses.
+
+**What others do.** Rust's `const EXTS: &'static [&str] = &["glb", "gltf"];`, and an associated
+`const EXTS: &'static [&'static str];` a trait requires. C++'s `static constexpr std::array` behind a
+`std::span<const T>` (C++20). Zig's comptime slice of a static array. Each is a read-only view of storage the program
+image holds, which never dies.
+
+**The shape to decide** (a brief before code):
+- the spelling: a `comptime ConstView<T>` initialized by an array literal is the recommendation to test, since kama's
+  read-only view already exists and SPEC refuses a view in a `static` only because a view usually borrows what dies;
+- the element types: every type a `comptime` may hold, and text once KR-599 lands;
+- a contract's requirement, read through a bound as KR-599's decision 3 reads a constant;
+- the query's `value`, a JSON array, as a table's is today.
+
+**Depends on** KR-599 (text, and a contract that requires a constant). **Size:** M?.
 
 <a id="s2"></a>
 
@@ -3780,6 +3808,39 @@ fn uint8 main() { return cast<uint8>(g()); }
   type"), and `cast<UnsafePtr<int32>>(q)[0]` builds and runs (exit 3).
 - **Where to look.** The element access through a raw pointer, which takes the element from the pointer's C type and
   has no case for `void` (reasoned from the outcome; the emitter is not read yet). **Size:** S?.
+
+<a id="s2-arg-literal-destination"></a>
+
+### A case built for a `const ref` argument is typed by where the call's result goes (KR-602)
+
+**Reported 2026-12-20 and measured on `0.9.1230`.** Claimed by the Windows box for session 35.
+
+```kama
+fn Optional<int32> read(const ref Optional<string> at) { return at.isSome() ? Optional::Some(value: 1) : Optional::None; }
+fn uint8 main() {
+    string path = "x";
+    Optional<int32> got = read(at: Optional::Some(value: copy path));
+    return got.isSome() ? 0 : 1;
+}
+```
+
+- **What happens.** Refused at the argument: "cannot borrow a `Optional<int32>` as `ref Optional<string>` — it is not
+  that object (a `Weak` must `tryUpgrade` to a `Shared` first)". The argument is an `Optional<string>`, and the
+  program holds no `Weak`.
+- **Where it is refused.** In a call whose result goes somewhere typed: a declaration's initializer, a `return`, and a
+  field store (`this.g = read(…)`). A user's generic enum fails the same way (`Maybe<int32> got = look(at:
+  Maybe::Has(v: "x"));`).
+- **What builds and runs.** The literal bound to a local first; the call read into a `bool` (`read(…).isSome()`); a
+  plain assignment `got = read(…)`; a by-value parameter, both in a declaration and in a `return`; `Optional::None` as
+  the argument; and a parameter of the destination's own instance.
+- **Where to look** (read, not yet run). The argument path builds a case under the parameter's type
+  (`_variantTargetType = p.className`, then emits it, then restores the outer one), and only then reads its class for
+  the identity check (`argCls = exprClass(argExpr)`, `kama.cemit.cpp` near 35329). `exprClass` of a bare generic case
+  answers with the outer target, which is the declaration's, the return's or the field's. A plain assignment of a call
+  sets no outer target, which is why it builds.
+- **The fix, and its class.** An argument built for its parameter is of the parameter's type at every later step of
+  that argument. Look for each read of `exprClass` on an argument after its target is restored. The hint names a
+  `Weak` whatever the argument is, and should say it only when the argument is one. **Size:** S.
 
 <a id="s2-contract-narrow"></a>
 
