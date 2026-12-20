@@ -42396,12 +42396,19 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     borrowedHere.push_back(bn);
                     _refParams.insert(bn);                                   // reads/writes go through the alias
                     _refBindingOperand[bn] = m->subject;                     // ...into the subject's payload
-                    // A `?:` subject is either arm, so a write to either one replaces the payload (KR-587).
+                    // What the payload is in, so a write to any of it replaces the payload: a `?:` subject is either arm
+                    // (KR-587), an element is in its container, a place a call hands back is in what the call reads
+                    // (`match (h.get())` is in `h`), and a payload binding is in its own subject, so a nested `match (i)`
+                    // is in the outer one too. Through 0.9.1241 only a named path counted, and the last three read a
+                    // payload their arm had retagged.
                     std::vector<std::vector<std::string>> subjPlaces;
+                    std::set<std::string> seenAlias;
                     std::function<void(SharedExpression)> armPlaces = [&](SharedExpression e) {
                         if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) { armPlaces(t->LHS); armPlaces(t->RHS); return; }
-                        std::vector<std::string> p = placePath(e);
-                        if (!p.empty()) subjPlaces.push_back(p);
+                        elemPlaces(e, subjPlaces);
+                        const std::string r = rootBinding(e);
+                        auto it = _refBindingOperand.find(r);
+                        if (!r.empty() && it != _refBindingOperand.end() && it->second && seenAlias.insert(r).second) armPlaces(it->second);
                     };
                     armPlaces(m->subject);
                     for (auto& sp : subjPlaces) {

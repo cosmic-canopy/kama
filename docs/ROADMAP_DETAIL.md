@@ -4175,16 +4175,6 @@ Three routes reach the store without the comparison:
 The call-site rule wants every pair of view-bearing arguments the callee could store one into the other, and a contract
 value bound to a view wants the view's depth. **Size:** M.
 
-<a id="s2-match-elem-subject"></a>
-
-### An element as a `match` subject does not freeze its container (KR-589)
-
-Found by the same review, with no `?:` in it; present on `0.9.1223`. `match (arr[0]) { case Some(value: v): { for (…)
-{ arr.add(item: Optional::None); } r = cast<int32>(v.length()); } … }` builds, and `v` is read after `arr` reallocated
-(0; ASan heap-use-after-free, freed by `realloc`). A named subject is held: a write to `e` in an arm that binds its
-payload is refused. A subject that is an element is a borrow of its container for the arm's length, as a `foreach`
-over `arr[0]` is. **Size:** S.
-
 <a id="s2-give-beside-borrow"></a>
 
 ### A `give` of a place another argument of the same call reads (KR-644)

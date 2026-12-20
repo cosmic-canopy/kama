@@ -1229,8 +1229,10 @@ match_bad_variant	match_bad_variant.kama:7:13
 match_block_no_value	match_block_no_value.kama:6:13
 match_borrow_give_iface_payload	match_borrow_give_iface_payload.kama:8:37
 match_borrow_give_payload	match_borrow_give_payload.kama:7:39
+match_call_subject_write	match_call_subject_write.kama:12:71
 match_const_payload_mutate	match_const_payload_mutate.kama:4:39
 match_const_ptr_payload_mutate	match_const_ptr_payload_mutate.kama:7:47
+match_element_subject_grow	match_element_subject_grow.kama:9:113
 match_empty_arm	match_empty_arm.kama:8:48
 match_give_call_result	match_give_call_result.kama:13:16
 match_handle_give	match_handle_give.kama:7:14
@@ -1240,6 +1242,7 @@ match_integer_subject	match_integer_subject.kama:6:14
 match_label_duplicate	match_label_duplicate.kama:5:23 match_label_duplicate.kama:5:40
 match_label_missing	match_label_missing.kama:5:23 match_label_missing.kama:5:40
 match_label_unknown	match_label_unknown.kama:6:23 match_label_unknown.kama:6:40
+match_nested_payload_write	match_nested_payload_write.kama:13:136
 match_nonexhaustive	match_nonexhaustive.kama:5:19
 match_partial_move	match_partial_move.kama:15:4
 match_place_call_give_payload	match_place_call_give_payload.kama:20:33

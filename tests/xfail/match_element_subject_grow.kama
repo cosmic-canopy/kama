@@ -1,0 +1,13 @@
+// An element is in its container: `match (arr[0])` binds `v` in the array's buffer, so growing `arr` in the arm frees
+// what `v` points into. Through 0.9.1241 an element subject recorded nothing, and `v.length()` read 0 where 41 (KR-589).
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    DynamicArray<Optional<string>> arr = DynamicArray.empty();
+    arr.add(item: Optional::Some(value: "abcdefghij".concat(other: "0123456789012345678901234567890")));
+    int32 r = 0;
+    match (arr[0]) {
+        case Some(value: v): { for (int32 i = 0; i < 64; i++) { arr.add(item: Optional::None); } r = cast<int32>(v.length()); }
+        case None: r = 1;
+    };
+    return cast<uint8>(r);
+}

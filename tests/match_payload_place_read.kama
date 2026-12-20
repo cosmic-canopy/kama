@@ -1,0 +1,27 @@
+// A borrowing `match` over a place a call hands back, an element, or a nested payload reads its binding where it lies,
+// and the place may be written once the binding's last use is behind: `h.count()` after `v.length()`. (The writes
+// that land while the binding is still read are refused: xfail/match_call_subject_write, match_element_subject_grow,
+// match_nested_payload_write.)
+import { std::collections::DynamicArray };
+type resource H { Optional<string> o; int32 n;
+  public ctor make() { this.o = Optional::Some(value: "abcdefghij".concat(other: "0123456789012345678901234567890")); this.n = 0; }
+  public fn void count() { this.n = this.n + 1; }
+  public const fn int32 hits() { return this.n; }
+  public const fn const ref Optional<string> get() { return this.o; } }
+type enum Outer { Nothing, Box(Optional<string> inner) }
+fn uint8 main() {
+    H h = H.make(); int32 r = 0;
+    match (h.get()) { case Some(value: v): { r = cast<int32>(v.length()); h.count(); } case None: r = 100; };
+    if (r != 41 || h.hits() != 1) { return 1; }
+    DynamicArray<Optional<string>> arr = DynamicArray.empty();
+    arr.add(item: Optional::Some(value: "ab".concat(other: "c")));
+    match (arr[0]) { case Some(value: v): { r = cast<int32>(v.length()); arr.add(item: Optional::None); } case None: r = 100; };
+    if (r != 3 || arr.length() != 2) { return 2; }
+    Outer o = Outer::Box(inner: Optional::Some(value: "hello".concat(other: "")));
+    match (o) {
+        case Box(inner: i): { match (i) { case Some(value: v): { r = cast<int32>(v.length()); } case None: r = 100; }; o = Outer::Nothing; }
+        case Nothing: r = 100;
+    };
+    if (r != 5) { return 3; }
+    return 42;
+}
