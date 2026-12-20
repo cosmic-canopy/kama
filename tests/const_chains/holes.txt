@@ -38,3 +38,6 @@ shi.* hole KR-544
 *.view.vaddall.* hole KR-545
 
 # ==== built, and refused by the C compiler
+# KR-600: `downgrade().tryUpgrade()` on a handle over a contract; not about `const` (each chain's control fails the
+#   same), reached through the `src` carrier at 3 moves
+*.src.*.downgrade.upgrade.* built-not KR-600

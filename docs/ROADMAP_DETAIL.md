@@ -4469,6 +4469,13 @@ below):
   - Positions in a std generic's body are reported at the program's own line, column 0, and only the first per line;
     the trace that found std's sites was a local probe, not kept.
 
+- **KR-600 filed and pushed alone** (`78a6ee45`, unclaimed, at the maintainer's word): `downgrade().tryUpgrade()` on a
+  handle over a contract passes `kama check` and clang refuses its C, on `0.9.1222` and `0.9.1228`. Not about `const`:
+  the generator met it three moves deep through the `src` carrier, and each chain's control fails the same. Its 10
+  chains are listed `built-not` under it.
+- **The generator at 3 moves** (`0.9.1423`, the first such run with the 2026-12-19 carriers and `rawfirst`): 234,581
+  chains, 1,354 minimal findings, each explained; the 10 the C compiler refuses are KR-600's, and none is the
+  `borrow` receiver's, whose six lines were found at that depth.
 - **Replayed that night:** `origin/dev` had moved by 13 commits (`0.9.1223` to `0.9.1228`, and KR-579 to KR-599 issued
   elsewhere), so the three held fixes were renumbered past it: the `FixedArray` fix `0.9.1421`, the `borrow` receiver
   `0.9.1422`, R3 for the raw pointer `0.9.1423`. The held change is the same line for line but the `VERSION` base and one
@@ -4494,9 +4501,12 @@ decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-c
 with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
-1. Step 1, the raw pointer alone, in this order: the `borrow` receiver defect (a defect first; fixed, `0.9.1422`); R3 for the raw pointer, measured over the
-   corpus before it is kept; the spelling (the grammar, R1, R2 and point a's inference); then the bare read-only
-   pointer briefed and the rename.
+1. What is left of step 1, in this order: the spelling (the grammar takes `const` as a type argument, R1, R2, point
+   a's inference, messages that print `UnsafePtr<const X>`); then the bare read-only pointer briefed (C's `const void*`,
+   a bare `UnsafeConstPtr` today; the ruling that an opaque pointer stays as it is through `const` bears on it, and its
+   spelling is still needed for C's own signatures, `memcpy`'s source among them); then the rename with its script, the
+   tree-sitter grammar, and step 1's whole gate. Done of it on 2026-12-19, night: the `borrow` receiver defect
+   (`0.9.1422`) and R3 for the raw pointer (`0.9.1423`).
 2. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
    after its plain one) with decision 7's deep form and privacy, as the spike built them (`99894a88`, `d1a325de`); the
    read-only handle over a contract (`g2`, `g7`); KR-578; `when [T: nonconst]`; `x2` as a matrix cell, a generator
