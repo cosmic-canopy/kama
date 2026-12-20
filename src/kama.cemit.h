@@ -2812,6 +2812,7 @@ private:
     std::string resolveFunc(const std::string& name, SharedStringList qualifier,
                             const IdentifierNode* site = nullptr);                      // function ref
     std::string resolveUserNameImpl(const std::string& value, SharedStringList qualifier);  // the search itself
+    const std::string& thisTypeHere() const;   // the type `This` names where a name is read now (KR-597)
     std::string resolveFuncImpl(const std::string& name, SharedStringList qualifier);       // the search itself
     std::string resolveModuleVar(const std::string& name, SharedStringList qualifier);      // module `static`/`comptime`
     std::string resolveModuleVarImpl(const std::string& name, SharedStringList qualifier);
@@ -5018,6 +5019,9 @@ private:
                            ASTNode* decl = nullptr; SharedIdentifier nameId; };
     std::map<std::string, TypeConstInfo> _typeConsts;
     std::string typeConstCType(const TypeConstInfo& tc);   // its declared type, resolved in the OWNER's scope
+    // `owner::name`, by the type a name resolved to. A generic type's constants are registered once, under its
+    // template, so an instance (`This` inside `Box<int32>`) reads its template's.
+    std::map<std::string, TypeConstInfo>::iterator findTypeConst(const std::string& owner, const std::string& name);
     // const-eval 6b-3: `comptime fn` registry — compile-time-only functions the interpreter runs. Free
     // fns are keyed by qualified name; type-associated ones as "<qualifiedClass>::<name>". NOT in _funcs:
     // a comptime fn is never emitted as a C symbol (comptime-only model). Populated in collect passes.

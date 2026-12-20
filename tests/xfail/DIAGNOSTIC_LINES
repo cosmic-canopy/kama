@@ -2039,8 +2039,10 @@ ternary_place_const_arm	ternary_place_const_arm.kama:4:80
 ternary_place_mixed_types	ternary_place_mixed_types.kama:11:49
 this_assign	this_assign.kama:10:31 this_assign.kama:14:31
 this_bare_handoff	this_bare_handoff.kama:6:36
+this_free_comptime_fn	this_free_comptime_fn.kama:2:41
 this_give_in_method	this_give_in_method.kama:6:36
 this_outside	this_outside.kama:3:3
+this_outside_type	this_outside_type.kama:2:29
 time_boot_mixed	time_boot_mixed.kama:6:17
 track_caller_args	track_caller_args.kama:2:0
 track_caller_contract	track_caller_contract.kama:7:0

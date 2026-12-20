@@ -1170,7 +1170,26 @@ std::string CEmitter::resolveUserNameImpl(const std::string& value, SharedString
         auto it = _classes.find(_thisType);
         if (it != _classes.end() && !it->second.baseName.empty()) return it->second.baseName;
     }
+    // `This` names the enclosing type as a receiver too, as `Base` does its base: `This::K`, `This::f()`, `This.make()`.
+    // In a generic type it is the instance being emitted, so `Box<K>` needs no turbofish to name itself. Through
+    // 0.9.1228 `This` was a type-position name only, and each of the three was refused as "not a type or module in
+    // reach here" (KR-597).
+    if ((!qualifier || qualifier->empty()) && value == "This") {
+        const std::string& t = thisTypeHere();
+        if (!t.empty()) return t;
+    }
     return value;   // builtin/forward/unresolved — caller handles
+}
+
+// The type `This` names where a name is read now. Three phases read a type's code, and each binds its own:
+// - the interpreter running a `comptime fn` or a value type's member binds that member's type, and a free `comptime fn`
+//   none, so its body never sees its caller's type, and running a type constant's initializer binds its owner;
+// - a body being emitted binds its type (`_thisType`);
+// - collection reading a type's members (a constant's integer fold, a size) binds the type it reads (`_constReaderType`).
+const std::string& CEmitter::thisTypeHere() const
+{
+    if (_ctDepth > 0 || !_ctCurrentOwner.empty()) return _ctCurrentOwner;
+    return !_thisType.empty() ? _thisType : _constReaderType;
 }
 
 // A name no scope of this file binds, reported by what ANOTHER file declares under it: "not imported — add
@@ -1954,7 +1973,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
                     // enum as on any type. Asked FIRST: the payload-less arm below answers "an `E`" for every
                     // `E::X` without checking `X`, so an enum's `E::K + 1` was refused as arithmetic on an enum
                     // (KR-93). A class head used to answer "" here, hiding `V::K` from every numeric rule.
-                    auto tcIt = _typeConsts.find(en + "::" + *id->value);
+                    auto tcIt = findTypeConst(en, *id->value);
                     if (tcIt != _typeConsts.end()) ct = typeConstCType(tcIt->second);
                     else if (isEnum(scalarEnumInstanceOf(en))) ct = scalarEnumInstanceOf(en);
                     else {
@@ -3634,6 +3653,11 @@ void CEmitter::rejectUnresolvedName(IdentifierNode* v, const std::string& nm)
             && reportDeclaredElsewhere("type", head, [&](const std::string& k) { return isTypeKey(k); },
                                        "this reference", line))
             return;
+        if (v->qualifier->size() == 1 && head == "This") {
+            unsupported(("cannot resolve `" + path + "` — `This` names the type it is written in, and this code is in "
+                         "no type: name the type itself").c_str(), line, head);
+            return;
+        }
         unsupported(("cannot resolve `" + path + "` — `" + head + "` is not a type or module in reach here").c_str(),
                     line, head);
         return;
@@ -3670,7 +3694,7 @@ void CEmitter::rejectUnresolvedName(IdentifierNode* v, const std::string& nm)
         return;
     }
     // Not a type either. The two likeliest misspellings of something that DOES exist come first.
-    if (_currentClass && _typeConsts.count(_currentClass->name + "::" + nm)) {
+    if (_currentClass && findTypeConst(_currentClass->name, nm) != _typeConsts.end()) {
         unsupported(("`" + nm + "` is a `comptime` constant of `" + _currentClass->name + "` — read it as `"
                      + _currentClass->name + "::" + nm + "`").c_str(), line);
         return;
@@ -4314,7 +4338,7 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
             if (qualified) {
                 // `Type::NAME`, a type-associated constant — how `constArgN` reads a qualified size.
                 auto tq = std::make_shared<StringList>(k->qualifier->begin(), k->qualifier->end() - 1);
-                if (_typeConsts.count(resolveUserNameImpl(*k->qualifier->back(), tq) + "::" + *k->value)) return;
+                if (findTypeConst(resolveUserNameImpl(*k->qualifier->back(), tq), *k->value) != _typeConsts.end()) return;
             }
             if (!qualified && reportDeclaredElsewhere("constant", *k->value, [&](const std::string& mk) {
                     return _moduleStatics.count(mk) > 0; }, what, k->line))
@@ -5431,7 +5455,7 @@ std::string CEmitter::constantTempCType(SharedExpression e)
         const std::string en = exprEnumType(e);
         if (!en.empty()) return en;
         auto tq = std::make_shared<StringList>(id->qualifier->begin(), id->qualifier->end() - 1);
-        auto tc = _typeConsts.find(resolveUserName(*id->qualifier->back(), tq) + "::" + *id->value);
+        auto tc = findTypeConst(resolveUserName(*id->qualifier->back(), tq), *id->value);
         if (tc != _typeConsts.end()) return valueTemp(typeConstCType(tc->second));
     }
     if ((!id->qualifier || id->qualifier->empty())   // a qualified name is no local (KR-450)
@@ -6654,7 +6678,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             // 6b-2: `Type::NAME` -> a type-associated `comptime` constant. Access-checked (public/private,
             // same as a field), then read through its real `static const` symbol.
             {
-                auto tc = _typeConsts.find(en + "::" + nm);
+                auto tc = findTypeConst(en, nm);
                 if (tc != _typeConsts.end()) {
                     auto oc = _classes.find(tc->second.owner);
                     canAccess(oc != _classes.end() ? &oc->second : nullptr, tc->second.visibility, nm, v->line);
@@ -13543,6 +13567,15 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                             && _collections.count(rc))
                             lhsCType = _collections[rc].elemCType;
                     }
+                // …and a FIELD of a primitive or plain-enum type, which `exprClass` answers "" for too: through
+                // 0.9.1228 `this.k = match (p) { … };` into an `int32` field was refused here, with a plain local
+                // as the only spelling. `lvalueCType` reads the field's declared type, under its owner's arguments —
+                // taken for a scalar or a plain enum only: a field whose type failed to resolve answers a C name
+                // too, and its unknown type is the one diagnostic it gets.
+                if (lhsCType.empty()) {
+                    const std::string ft = lvalueCType(as->unaryExpression);
+                    if (isScalarPrimKey(primKeyOfCType(ft)) || isEnum(ft)) lhsCType = ft;
+                }
                 if (lhsCType.empty()) {
                     unsupported("a value-producing `match` / variant construction here needs a typed "
                                 "assignment target — assign to a plain local", n);
@@ -17168,7 +17201,7 @@ bool CEmitter::constArgN(SharedIdentifier arg, int64_t& out)
         auto tq = std::make_shared<StringList>();
         for (size_t i = 0; i + 1 < arg->qualifier->size(); ++i) tq->push_back((*arg->qualifier)[i]);
         std::string en = resolveUserName(*arg->qualifier->back(), tq);
-        auto tc = _typeConsts.find(en + "::" + *arg->value);
+        auto tc = findTypeConst(en, *arg->value);
         if (tc != _typeConsts.end() && !typeConstReadable(tc->second, *arg->value, arg.get())) {
             reportTypeConstAccess(tc->second, *arg->value, arg->line);
             return false;
@@ -20674,7 +20707,7 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
             auto tq = std::make_shared<StringList>(id->qualifier->begin(), id->qualifier->end() - 1);
             const std::string owner = resolveUserName(*id->qualifier->back(), tq);
             if (_enums.count(owner)) return synthId(owner);
-            auto tc = _typeConsts.find(owner + "::" + *id->value);
+            auto tc = findTypeConst(owner, *id->value);
             if (tc != _typeConsts.end()) {
                 if (!tc->second.type) return nullptr;
                 return tc->second.type->builtInVal ? primTypeNode(tc->second.type->builtInVal) : synthId(typeConstCType(tc->second));
@@ -22263,6 +22296,7 @@ void CEmitter::walkComptimeCode(const std::vector<SharedCompilationUnit>& units)
 void CEmitter::checkComptimeMembersIn(const SharedClassMemberDeclarationList& members, ClassInfo* owner)
 {
     if (!members) return;
+    ScopedStr _self(_thisType, owner ? owner->name : _thisType);   // `This::K` in an initializer is the owner's (KR-597)
     for (auto& m : *members) {
         if (auto* kd = dynamic_cast<ClassConstDeclarationNode*>(m.get())) {
             if (kd->isComptime && kd->declarators)
@@ -28710,9 +28744,9 @@ SharedIdentifier CEmitter::unsizedFixedPlaceholder(const SharedIdentifier& t, co
         std::string tk;
         if (nArg->qualifier && !nArg->qualifier->empty()) {
             auto tq = std::make_shared<StringList>(nArg->qualifier->begin(), nArg->qualifier->end() - 1);
-            tk = resolveUserName(*nArg->qualifier->back(), tq) + "::" + *nArg->value;
+            tk = resolveUserName(*nArg->qualifier->back(), tq);
         }
-        if (!tk.empty() && _typeConsts.count(tk)) reported = true;
+        if (!tk.empty() && findTypeConst(tk, *nArg->value) != _typeConsts.end()) reported = true;
         else if (_ctErroredConsts.count(mk)) reported = true;
         else if (!mk.empty() && !_constStatics.count(mk))
             why = "`" + *nArg->value + "` is a runtime `static` — declare it `comptime`";
@@ -34357,17 +34391,26 @@ static std::string seqArgCType(const ParamSig& p, bool constRaw)
 // threads its type in when this answers yes. The ternary was missing: `o = c ? Optional::Some(value: 1) :
 // Optional::None;` reached its arms untyped as an assignment or an argument, and reported two false errors
 // (KR-157).
+//
+// Only a CASE is a construction. A type's `comptime` constant is spelled the same way (`Box::<K>::empty`, an enum's
+// `Pick::K`), and through 0.9.1228 any member of a generic type or a tagged enum answered yes here: a store of one
+// into a field (`this.n = Box::<K>::empty;`) went down the typed-target path and was refused as "a value-producing
+// `match` / variant construction", which it is not (KR-597).
 bool CEmitter::isVariantCtorExpr(ASTNode* e)
 {
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(e)) return isVariantCtorExpr(t->LHS.get()) || isVariantCtorExpr(t->RHS.get());
     SharedStringList qual;
-    if (auto* iv = dynamic_cast<InvocationNode*>(e)) { if (iv->identifier) qual = iv->identifier->qualifier; }
-    else if (auto* id = dynamic_cast<IdentifierNode*>(e)) qual = id->qualifier;
-    if (!qual || qual->empty()) return false;
+    SharedString member;
+    if (auto* iv = dynamic_cast<InvocationNode*>(e)) { if (iv->identifier) { qual = iv->identifier->qualifier; member = iv->identifier->value; } }
+    else if (auto* id = dynamic_cast<IdentifierNode*>(e)) { qual = id->qualifier; member = id->value; }
+    if (!qual || qual->empty() || !member) return false;
     auto q = std::make_shared<StringList>();
     for (size_t i = 0; i + 1 < qual->size(); ++i) q->push_back((*qual)[i]);
     std::string en = resolveUserName(*qual->back(), q);
-    return (_classes.count(en) && _classes[en].isVariant) || _genericTypeParams.count(en);
+    const ClassInfo* owner = _classes.count(en) ? &_classes[en] : _genericTypes.count(en) ? &_genericTypes[en] : nullptr;
+    if (!owner || !owner->isVariant) return false;
+    for (const auto& c : owner->variants) if (c.name == *member) return true;
+    return false;
 }
 
 // The SOURCE spelling of an inline `Type(...)` call, for a diagnostic — falls back to the mangled name.
@@ -37855,7 +37898,7 @@ bool CEmitter::rootsInComptimeConst(SharedExpression e)
     if (!id || !id->value) return false;
     if (id->qualifier && !id->qualifier->empty()) {
         auto tq = std::make_shared<StringList>(id->qualifier->begin(), id->qualifier->end() - 1);
-        return _typeConsts.count(resolveUserName(*id->qualifier->back(), tq) + "::" + *id->value) > 0;
+        return findTypeConst(resolveUserName(*id->qualifier->back(), tq), *id->value) != _typeConsts.end();
     }
     if (_localTypes.count(*id->value) || _paramNames.count(*id->value)) return false;
     const std::string mk = resolveModuleVar(*id->value, id->qualifier);
@@ -39670,6 +39713,18 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
 }
 
 // access control --------------------------------------------------------
+// A type's `comptime` constant, by the type a name resolved to. Every type's constants are registered once, when its
+// declaration is collected; a generic's under its template, which `Box::<int32>::K` resolves to. `This::K` inside the
+// instance resolves to the instance, so an instance falls back to its template (KR-597).
+std::map<std::string, CEmitter::TypeConstInfo>::iterator CEmitter::findTypeConst(const std::string& owner,
+                                                                               const std::string& name)
+{
+    auto it = _typeConsts.find(owner + "::" + name);
+    if (it != _typeConsts.end()) return it;
+    auto of = _genericTypeInstOf.find(owner);
+    return of == _genericTypeInstOf.end() ? it : _typeConsts.find(of->second + "::" + name);
+}
+
 // The C type of a type-associated `comptime` constant, resolved where it was DECLARED: its type names the
 // owner's imports, which the reading file need not share (`Permissions::OwnerRead` read from a file that
 // imports only `Permissions`).
@@ -40348,7 +40403,7 @@ void CEmitter::resolveFriends()
                 // in `_typeConsts` and a `comptime fn` in `_comptimeMethods`, so a grant naming either was
                 // reported as an UNKNOWN member although SPEC says a type's `comptime` members are
                 // visibility-controlled like every other (KR-80).
-                if (!found) { auto tc = _typeConsts.find(ci.name + "::" + m); if (tc != _typeConsts.end()) { v = tc->second.visibility; found = true; } }
+                if (!found) { auto tc = findTypeConst(ci.name, m); if (tc != _typeConsts.end()) { v = tc->second.visibility; found = true; } }
                 if (!found) { auto cm = _comptimeMethods.find(ci.name + "::" + m); if (cm != _comptimeMethods.end()) { v = cm->second.vis; found = true; } }
                 if (!found)
                     unsupported(("`friend` grant names unknown member '" + m + "' in '" + ci.name + "'").c_str(), rg.line);
@@ -42278,7 +42333,7 @@ std::string CEmitter::exprEnumType(SharedExpression e)
             if (!r.empty()) return r;
             // A type's constant of enum type (`match (Pen::DEFAULT)`), at its declared type: it was taken for a number,
             // and refused with the advice to branch with `if` (through 0.9.1009).
-            auto tc = _typeConsts.find(owner + "::" + *id->value);
+            auto tc = findTypeConst(owner, *id->value);
             if (tc != _typeConsts.end()) return asEnum(typeConstCType(tc->second));
         }
         // Any other qualified name is no local, binding or field, only a module `static` (KR-450).
@@ -43960,8 +44015,11 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         // name IT, with the import when another file declares it.
         const std::string& head = *qual->back();
         if (qual->size() == 1 && !isNamespace(head) && !isTypeKey(resolveUserNameImpl(head, nullptr))) {
-            if (!reportDeclaredElsewhere("type", head, [&](const std::string& k) { return isTypeKey(k); },
-                                         "this call", call->line))
+            if (head == "This")
+                unsupported(("`This::" + name + "` — `This` names the type it is written in, and this code is in no "
+                             "type: name the type itself").c_str(), call, head);
+            else if (!reportDeclaredElsewhere("type", head, [&](const std::string& k) { return isTypeKey(k); },
+                                              "this call", call->line))
                 unsupported(("`" + head + "::" + name + "` — `" + head + "` is not a type or module in reach "
                              "here").c_str(), call, head);
             return "0";
@@ -54194,7 +54252,7 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
         if (id->qualifier && !id->qualifier->empty()) {
             auto tq = std::make_shared<StringList>();
             for (size_t i = 0; i + 1 < id->qualifier->size(); ++i) tq->push_back((*id->qualifier)[i]);
-            auto tc = _typeConsts.find(resolveUserName(*id->qualifier->back(), tq) + "::" + *id->value);
+            auto tc = findTypeConst(resolveUserName(*id->qualifier->back(), tq), *id->value);
             if (tc != _typeConsts.end()) { std::string ct = typeConstCType(tc->second); return isClass(ct) ? ct : ""; }
         }
         // Nor is any other qualified name a local or a field: `Color::Red` beside a local `Red` (KR-450).
@@ -54519,7 +54577,7 @@ bool CEmitter::rejectDotOnTypeRead(MemberAccessNode* ma, IdentifierNode* head, c
     DotMemberKind kind;
     ClassInfo* owner = nullptr;
     MethodInfo* mi = nullptr;
-    if (_typeConsts.count(t + "::" + field))         kind = DotMemberKind::Const;
+    if (findTypeConst(t, field) != _typeConsts.end())         kind = DotMemberKind::Const;
     else if (findFieldOwner(ci, field))               kind = DotMemberKind::Field;
     else if ((mi = findMethod(ci, field, &owner)))    kind = mi->isCtor ? DotMemberKind::Ctor
                                                            : mi->isStatic ? DotMemberKind::Static : DotMemberKind::Method;

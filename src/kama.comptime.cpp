@@ -424,8 +424,8 @@ bool CEmitter::ctResolveConst(SharedIdentifier id, CTValue& out)
         auto tq = std::make_shared<StringList>();
         for (size_t i = 0; i + 1 < id->qualifier->size(); ++i) tq->push_back((*id->qualifier)[i]);
         const std::string owner = resolveUserName(*id->qualifier->back(), tq);
-        std::string key = owner + "::" + *id->value;
-        auto tc = _typeConsts.find(key);
+        auto tc = findTypeConst(owner, *id->value);   // an instance's `This::K` is its template's
+        std::string key = tc != _typeConsts.end() ? tc->first : owner + "::" + *id->value;
         if (tc != _typeConsts.end()) {
             // Member visibility, as at run time (KR-93: this read used to skip it), and then ON DEMAND
             // evaluation — a type constant the interpreter folds may be read before its turn, as a module
@@ -590,7 +590,7 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
         // A type's own constant read bare, in that type's `comptime fn`: the run-time body's hint, in its words
         // (rejectUnresolvedName) — one mistake is told one thing, whichever scope it is made in (KR-97).
         if (id->value && (!id->qualifier || id->qualifier->empty()) && !_ctCurrentOwner.empty()
-            && _typeConsts.count(_ctCurrentOwner + "::" + *id->value))
+            && findTypeConst(_ctCurrentOwner, *id->value) != _typeConsts.end())
             return ctFail(("`" + *id->value + "` is a `comptime` constant of `" + _ctCurrentOwner
                            + "` — read it as `" + _ctCurrentOwner + "::" + *id->value + "`").c_str(), e);
         // Phrased for BOTH callers: a `comptime fn` body and (M7) a `comptime assert` predicate, which has
@@ -2052,7 +2052,7 @@ bool CEmitter::ctEvalCallExpr(InvocationNode* inv, CTEnv& env, CTValue& out)
             std::string cls = arg ? cType(arg) : resolveUserName(*rid->value, rid->qualifier);
             if (_genericTypeParams.count(cls)) cls = ctGenericInstance(ma, cls, inv);
             auto cit = _classes.find(cls);
-            if (cit != _classes.end() && !_typeConsts.count(cls + "::" + member))
+            if (cit != _classes.end() && findTypeConst(cls, member) == _typeConsts.end())
                 return ctConstruct(cit->second, member, inv, env, line, out);
             if (_genericTypeParams.count(cls))   // the run-time sentence, not "unknown identifier"
                 return ctFail(unpinnedCtor(*rid->value, member).c_str(), line);

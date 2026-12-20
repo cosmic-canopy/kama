@@ -1,0 +1,68 @@
+// `This` names the type it is written in as a receiver too, as `Base` names the base: a constant (`This::K`), a static
+// (`This::f()`) and a constructor (`This.make()`). In a generic type it is the instance, so `Box<K>` names itself with
+// no turbofish. Through 0.9.1228 `This` was a type-position name only, and each of these was refused (KR-597).
+import { std::fs::Permissions };
+
+type value P {
+    public uint32 n = This::a;                              // a field default
+    public comptime uint32 a = 7;
+    public comptime uint32 b = This::a + 1;                 // another constant's initializer
+    public comptime InlineArray<uint32>#(2) t = [This::a, This::b];
+    comptime fn uint32 twice() { return This::a * 2; }      // the type's own `comptime fn`
+    public comptime uint32 c = This::twice();
+    public ctor make() { }
+    public ctor viaStatic() { this.n = This::f(); }
+    public static fn uint32 f() { return This::a + 1; }
+    public static fn uint32 viaCtor() { P p = This.make(); return p.n; }
+}
+
+type value Box<K> {
+    public uint32 n = This::empty;
+    public comptime uint32 empty = 7;
+    public comptime uint32 full = This::empty + 1;
+    public ctor make() { this.n = This::empty; }
+    public ctor viaStatic() { this.n = This::f(); }
+    public static fn uint32 f() { return This::full; }
+    public static fn uint32 viaCtor() { Box<K> b = This.make(); return b.n; }
+    public const fn bool isEmpty() { return this.n == This::empty; }
+}
+
+type enum Pick {
+    One(int32 v),
+    Two(int32 a);
+    public comptime int32 K = 5;
+    public const fn int32 val() { return This::K; }
+    public static fn Pick first() { return This::One(v: This::K); }
+}
+
+type enum Side<T> {
+    L(T v),
+    R(T v);
+    public static fn Side<T> left(T v) { return This::L(v: v); }
+}
+
+type enum Color { Red, Green; public static fn Color pick() { return This::Green; } }
+
+// In an adapter `This` is the target being adapted.
+type contract Readable for value { const fn bool ownerReads(); }
+type adapter <Permissions> implements Readable {
+    public const fn bool ownerReads() { return this.has(p: This::OwnerRead); }
+}
+fn bool reads(Readable r) { return r.ownerReads(); }
+
+fn uint8 main() {
+    P p = P.make();
+    if (p.n != 7 || P::b != 8 || P::t[1] != 8 || P::c != 14) { return 1; }
+    if (P.viaStatic().n != 8 || P::viaCtor() != 7) { return 2; }
+    Box<int32> b = Box::<int32>.make();
+    if (b.n != 7 || !b.isEmpty() || Box::<int32>::full != 8) { return 3; }
+    if (Box::<int32>.viaStatic().n != 8 || Box::<int32>::viaCtor() != 7) { return 4; }
+    Pick k = Pick::first();
+    int32 got = match (k) { case One(v: x): x; case Two(a: y): 0; };
+    if (got != 5 || k.val() != 5) { return 5; }
+    Side<int32> s = Side::<int32>::left(v: 4);
+    int32 sv = match (s) { case L(v: x): x; case R(v: y): 0; };
+    if (sv != 4 || Color::pick() != Color::Green) { return 6; }
+    if (!reads(r: Permissions::OwnerRead)) { return 7; }
+    return 42;
+}

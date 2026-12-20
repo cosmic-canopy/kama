@@ -1,0 +1,47 @@
+// A type's `comptime` constant is a typed value wherever it is written, never a variant construction. Through
+// 0.9.1228 a generic type's own constant (`Box::<K>::empty`) and an enum's (`Pick::K`) read as an
+// `Optional::None`-shaped construction, so a store of one into a field was refused as "a value-producing `match` /
+// variant construction here needs a typed assignment target" (KR-597). The same refusal met a real `match` stored
+// into a field of a primitive type, whose C type the assignment never asked the field for.
+fn uint32 take<T>(T v) { return 1; }
+fn uint32 plain(uint32 v) { return v; }
+
+type enum Pick {
+    One(int32 v),
+    Two(int32 a);
+    public comptime int32 K = 5;
+}
+
+type value Box<K> {
+    public uint32 n;
+    public uint32 m;
+    public comptime uint32 empty = 7;
+    public ctor make(bool c) {
+        this.n = Box::<K>::empty;                    // a field store
+        this.m = c ? Box::<K>::empty : 3;            // a ternary arm
+    }
+    public const fn bool isEmpty() { return this.n == Box::<K>::empty; }
+    public const fn uint32 arg() { return plain(v: Box::<K>::empty); }
+    public const fn uint32 inferred() { return take(v: Box::<K>::empty); }
+}
+
+type value Holder {
+    public int32 k;
+    public int32 picked;
+    public ctor make(Pick p) {
+        this.k = Pick::K;                                                   // an enum's constant
+        this.picked = match (p) { case One(v: x): x; case Two(a: y): y + 1; };   // a `match` into an `int32` field
+    }
+}
+
+fn uint8 main() {
+    Box<int32> b = Box::<int32>.make(c: true);
+    if (b.n != 7 || b.m != 7 || !b.isEmpty()) { return 1; }
+    if (b.arg() != 7 || b.inferred() != 1) { return 2; }
+    uint32 outside = 0;
+    outside = Box::<int32>::empty;
+    if (outside != 7) { return 3; }
+    Holder h = Holder.make(p: Pick::Two(a: 4));
+    if (h.k != 5 || h.picked != 5) { return 4; }
+    return 42;
+}

@@ -1568,7 +1568,7 @@ std::string CEmitter::constRefKey(const IdentifierNode& id)
     if (id.qualifier && !id.qualifier->empty()) {
         auto tq = std::make_shared<StringList>();
         for (size_t i = 0; i + 1 < id.qualifier->size(); ++i) tq->push_back((*id.qualifier)[i]);
-        auto tc = _typeConsts.find(resolveUserName(*id.qualifier->back(), tq) + "::" + *id.value);
+        auto tc = findTypeConst(resolveUserName(*id.qualifier->back(), tq), *id.value);
         if (tc != _typeConsts.end()) return typeConstKey(tc->second.owner, *id.value);
     }
     return resolveModuleVar(*id.value, id.qualifier);

@@ -3955,39 +3955,6 @@ Decisions (ruled as recommended, 2026-12-19):
 
 **Size:** M to build. Remove both xfails and the SPEC sentence when it ships, and add a fixture for each form.
 
-<a id="s2-generic-own-constant-store"></a>
-
-### A generic type's own constant cannot be stored into a field in its own body (KR-597)
-
-Reported 2026-12-19. Reproduced on `0.9.1228`:
-
-```kama
-type value Box<K> {
-    uint32 n;
-    public comptime uint32 empty = 7;
-    public ctor make() { this.n = Box::<K>::empty; }                       // refused
-    public const fn bool isEmpty() { return this.n == Box::<K>::empty; }   // resolves
-}
-```
-
-The store is refused with "a value-producing `match` / variant construction here needs a typed assignment target —
-assign to a plain local". The right-hand side is neither a `match` nor a variant. The same constant resolves in every
-other position measured:
-- read into a typed local first (`uint32 e = Box::<K>::empty; this.n = e;`), which builds and runs;
-- compared in a method;
-- read outside the type (`Box::<int32>::empty`);
-- in a non-generic type's field store (`this.slot = Handle::noneSlot;`), which compiles.
-
-Inside the type, `This::empty` and a bare `empty` do not resolve, so the turbofish spelling is the only one there is.
-Unprobed: the likely cause is that a field store reads `Type::<Args>::name` as a variant construction, the
-`Enum::Case` shape, where a local's initializer resolves it as a constant first.
-
-**Fix:** a field store resolves a generic type's constant as a local's initializer does, and no refusal names a
-construct that is not there. Probe `This::empty` and a bare `empty` in the same pass, against what SPEC says names a
-type's own constant from inside it.
-
-**Size:** S?: unprobed past the measurement.
-
 <a id="s2-generic-contract-handle-param"></a>
 
 ### A generic function whose signature names a handle over a generic contract crashes the compiler (KR-577)

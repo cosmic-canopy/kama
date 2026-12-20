@@ -7708,7 +7708,9 @@ fn void demo() {
   `static` above, which is file-private and not exportable at all.) A **type** `comptime` is read as
   **`Type::NAME`**, in its own type's `comptime fn` too — via `::` <!-- xfail: comptime_fn_own_const_bare -->
   (the associated-item operator, like an enum variant `Result::Ok` or a static factory `Deque::withAllocator`);
-  `.` stays reserved for constructors and instance access. A type `comptime` obeys **member visibility**
+  `.` stays reserved for constructors and instance access. Inside the type, `This::NAME` names it too (*`This`*, below), <!-- test: this_receiver -->
+  and a field's store takes it as it takes any value of its type, a generic type's and an enum's included. <!-- test: type_constant_store -->
+  A type `comptime` obeys **member visibility**
   (`public`/`private`/`protected`, default private for a `value`) — a private one is usable only inside the
   type's own code, its fields' types and defaults, its members' signatures and an enum's payloads and values
   included, the same rule and diagnostic as a private field, <!-- test: type_comptime_private_own_code --> <!-- xfail: type_comptime_private_field_default --> and that holds in a compile-time position
@@ -8187,7 +8189,11 @@ fn uint8 main() {
     the kind still accepts one for parity with the other type kinds.
 - **`This`** — the self-type. Inside a type's **own** body it is that type (`fn This clone()`,
   `implements Comparable<This>`), as a type argument too (`fn Optional<This> half()`, and in a generic type's member <!-- test: this_type_arg -->
-  the instance), and needs no declaration, because nothing is erased there. A **contract**
+  the instance), and needs no declaration, because nothing is erased there. It names the type as a **receiver** too, as `Base` <!-- test: this_receiver -->
+  names the base: a constant (`This::K`), a static (`This::f()`) and a constructor (`This.make()`), in a member, a field
+  default, a constant's initializer and the type's own `comptime fn`; in a generic type it is the instance, so `Box<K>`
+  names itself with no turbofish, and in an adapter it is the target. Code in no type has no `This`: a module function, <!-- xfail: this_outside_type -->
+  and a free `comptime fn` wherever it is called from. A **contract** <!-- xfail: this_free_comptime_fn -->
   may not name `This` in a signature, bare or inside a type argument (`Result<This, E>`); it declares the <!-- xfail: contract_this_nested -->
   self-type as a **pinned type parameter** instead:
 

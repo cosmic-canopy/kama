@@ -1,0 +1,9 @@
+// A free `comptime fn` is in no type, wherever it is called from: `This` there is not its caller's type (KR-597).
+comptime fn uint32 leak() { return This::a; }
+type value P {
+    public uint32 n;
+    public comptime uint32 a = 7;
+    public comptime uint32 b = leak();
+    public ctor make() { this.n = 0; }
+}
+fn uint8 main() { return cast<uint8>(P::b); }
