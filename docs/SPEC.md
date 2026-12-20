@@ -139,7 +139,8 @@ ships — all compiler intrinsics on the primitive (no import), byte-oriented li
   to mix values into text; see below). An interpolation counts as a `string` operand (`name == "hi ${x}"`).
   For the same reason a type's operator cannot take a `string` operand (`V operator+(string s)` is refused; <!-- xfail: operator_string_operand -->
   give the operation a method that names it, `path.join(part: "dir")`).
-  Chains and compose: `a + b + c`, `s.trim() == "x"`.
+  Chains and compose: `a + b + c`, `s.trim() == "x"`. `s += t` appends `t` to `s` in place, growing its buffer <!-- test: string_plus_assign -->
+  as a builder does, and is the one compound assignment a string has. <!-- xfail: string_compound_minus -->
 - **slice** — `substring(start:, end:)` copies the byte range `[start, end)` into an owned string. A
   **byte** range (use `.chars()` for codepoints), and **total with respect to the UTF-8 invariant**: it
   traps on an out-of-range offset *and* on one that would split a character, so it can never hand back an

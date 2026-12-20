@@ -2032,6 +2032,7 @@ static_virtual	static_virtual.kama:5:4
 string_bytes_no_constview	string_bytes_no_constview.kama:6:14
 string_bytes_no_constview_borrow	string_bytes_no_constview_borrow.kama:5:4
 string_bytes_no_constview_chained	string_bytes_no_constview_chained.kama:5:23
+string_compound_minus	string_compound_minus.kama:3:34
 string_into_bytes_moved	string_into_bytes_moved.kama:8:23
 string_into_bytes_no_dynamicarray	string_into_bytes_no_dynamicarray.kama:7:13
 string_into_bytes_unmarked	string_into_bytes_unmarked.kama:6:28

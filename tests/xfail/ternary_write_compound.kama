@@ -1,5 +1,5 @@
-// A compound assignment to a `?:` writes one of two places (KR-585). Through 0.9.1228 kama accepted it over strings and
-// clang refused the C.
+// A compound assignment to a `?:` writes one of two places (KR-585). Through 0.9.1228 kama accepted it, and clang refused
+// the C, as it refused `s += "x"` on any string until 0.9.1239.
 fn uint8 main() {
     string s = "a"; string t = "b"; bool c = true;
     (c ? s : t) += "x";

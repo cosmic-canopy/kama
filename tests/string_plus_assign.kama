@@ -1,0 +1,19 @@
+// `s += t` appends `t` to `s` in place: compound assignment is its operator, and `string`'s `+` concatenates. Through
+// 0.9.1236 kama passed it and clang refused the C (`KAMA_ADDEQ` has no `kama_string` case), on a local and an element.
+import { std::collections::DynamicArray };
+fn string mk() { return "MK".concat(other: ""); }
+fn uint8 main() {
+    string s = "ab";                        // a literal: the first push copies it to the heap
+    s += "zzz";                             // 5
+    s += mk();                              // 7, the temporary dropped
+    string t = "!".concat(other: "");
+    s += t;                                 // 8
+    s += s;                                 // 16, itself
+    DynamicArray<string> a = DynamicArray.empty(); a.add(item: "x".concat(other: ""));
+    a[0] += "yz";                           // 3
+    string u = "";
+    for (int32 i = 0; i < 1000; i++) { u += "q"; }
+    if (s != "abzzzMK!abzzzMK!") { return 1; }
+    if (a[0] != "xyz") { return 2; }
+    return cast<uint8>(cast<int32>(s.length()) + cast<int32>(a[0].length()) + cast<int32>(u.length()) - 977);   // 16+3+1000-977 = 42
+}

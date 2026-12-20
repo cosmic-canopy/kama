@@ -7139,6 +7139,28 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                              "— `null` is only for `UnsafePtr<T>` at the FFI boundary. Use a zero value, "
                              "or `Optional<T>` to model absence").c_str(), v);
         }
+        // `s += t` on a `string` appends in place: compound assignment is its operator (`s = s + t`), and string's `+`
+        // concatenates. Through 0.9.1236 it reached `KAMA_ADDEQ`, whose `_Generic` has no `kama_string`, and clang
+        // refused what `kama check` passed. The place is reached once, and `kama_str_push` grows it amortized.
+        if (v->token != EQ && v->token != PLUSEQ && compoundToBinary(v->token) && exprIsString(v->unaryExpression)) {
+            unsupported(("operator '" + assignmentOperator(v->token) + "' is not defined for `string` (only `+=`)").c_str(), v->line);
+            return "0";
+        }
+        if (v->token == PLUSEQ && exprIsString(v->unaryExpression)) {
+            if (!exprIsString(v->expression)) {
+                unsupported("operator on `string` requires both operands to be `string` (no implicit conversion — build "
+                            "the other side into a string first)", v->line);
+                return "0";
+            }
+            rejectIfNoHeap("`string += string` grows the string", v->line);
+            std::string at = "&(" + emitPlace(v->unaryExpression) + ")";
+            const size_t h0 = _hoisted.size();
+            const std::string t = hoistStringTemp(v->expression);
+            const std::string add = t.empty() ? addrOfOperand(v->expression, "kama_string", v->line) : "&" + t;
+            const std::string pre = placeBeforeValue({ &at }, v->expression, h0);
+            const std::string call = "kama_str_push(" + at + ", " + add + ")";
+            return pre.empty() ? call : "({ " + pre + call + "; })";
+        }
         // Indexed assignment to a collection lowers to __set, not `lhs = rhs`.
         if (auto* ea = dynamic_cast<ElementAccessNode*>(v->unaryExpression.get())) {
             std::string coll, recvExpr, idx;
