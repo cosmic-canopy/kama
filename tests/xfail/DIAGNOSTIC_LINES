@@ -65,6 +65,7 @@ arg_kind_intrinsic_inline_array	arg_kind_intrinsic_inline_array.kama:5:4
 arg_kind_intrinsic_string	arg_kind_intrinsic_string.kama:7:15
 arg_label_one_diagnostic	arg_label_one_diagnostic.kama:5:37 arg_label_one_diagnostic.kama:5:55
 arg_order_give_first	arg_order_give_first.kama:8:39
+arg_place_moved_by_later_arg	arg_place_moved_by_later_arg.kama:23:34 arg_place_moved_by_later_arg.kama:32:34 arg_place_moved_by_later_arg.kama:33:29 arg_place_moved_by_later_arg.kama:34:41 arg_place_moved_by_later_arg.kama:35:41 arg_place_moved_by_later_arg.kama:36:42 arg_place_moved_by_later_arg.kama:40:51 arg_place_moved_by_later_arg.kama:41:63 arg_place_moved_by_later_arg.kama:42:59 arg_place_moved_by_later_arg.kama:43:56 arg_place_moved_by_later_arg.kama:44:39 arg_place_moved_by_later_arg.kama:45:51 arg_place_moved_by_later_arg.kama:49:4 arg_place_moved_by_later_arg.kama:56:4 arg_place_moved_by_later_arg.kama:64:15 arg_place_moved_by_later_arg.kama:69:11
 arg_str_bare	arg_str_bare.kama:3:54
 arg_unknown	arg_unknown.kama:3:37
 arith_unbounded	arith_unbounded.kama:4:28
@@ -302,6 +303,7 @@ compound_rhs_contract_param_place	compound_rhs_contract_param_place.kama:10:24
 compound_rhs_element_payload_alias	compound_rhs_element_payload_alias.kama:8:40
 compound_rhs_element_receiver	compound_rhs_element_receiver.kama:11:4
 compound_rhs_element_ref_arg	compound_rhs_element_ref_arg.kama:9:4
+compound_rhs_fnptr_unmarked	compound_rhs_fnptr_unmarked.kama:12:4
 compound_rhs_grows_element	compound_rhs_grows_element.kama:10:4
 compound_rhs_grows_string_element	compound_rhs_grows_string_element.kama:10:4
 compound_rhs_grows_this_element	compound_rhs_grows_this_element.kama:7:25

@@ -2103,14 +2103,24 @@ before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with 
 So a compound assignment reaches its place before its right side runs, and a right side that could move the place
 is refused: one that writes the array an element is in (it may grow), the map a looked-up place is in (it may <!-- xfail: compound_rhs_grows_element, compound_rhs_grows_string_element, compound_rhs_grows_this_element -->
 rehash), or the enum a payload binding is in (it may retag), since the place would then point at storage moved or <!-- xfail: compound_rhs_rehashes_map_place, compound_rhs_retags_payload_subject -->
-freed. What the right side writes is read off each callee's signature, since the `ref` marker is optional.
-`a[0] += grow(b: a)` is refused as the marked form is, and so is a writable contract argument or a constructor's `ref` <!-- xfail: compound_rhs_unmarked_ref, compound_rhs_contract_arg, compound_rhs_new_ref_arg -->
+freed. What the right side writes is read off each callee's signature, a `fnptr`'s included, since the `ref` marker is
+optional. `a[0] += grow(b: a)` is refused as the marked form is, and so are `a[0] += g(a: a)` through a `fnptr` whose <!-- xfail: compound_rhs_fnptr_unmarked -->
+parameter is a `ref`, a writable contract argument and a constructor's `ref` <!-- xfail: compound_rhs_unmarked_ref, compound_rhs_contract_arg, compound_rhs_new_ref_arg -->
 argument, a write of an element (`g[0][0] += growRow(r: ref g[0])`), a method reached through an `Owned`, a <!-- xfail: compound_rhs_element_ref_arg, compound_rhs_element_receiver, compound_rhs_owned_receiver, compound_rhs_shared_receiver -->
 `Shared` or a contract, and a contract local, which writes the object it borrows (`h.at(i: 0) += k.grow()`). <!-- xfail: compound_rhs_contract_local, compound_rhs_contract_local_place, compound_rhs_contract_param_place -->
 Compute the right side first: `int32 d = grow(b: ref a); a[0] += d;`. A place that cannot move may be
 written by its right side: `n += next(n: ref n)` reads `n` after `next` ran, and so does `this.n += this.bump()`. <!-- test: compound_rhs_plain_place -->
 An element of an `InlineArray` is in the array wherever the array is (`ia[0] += touch(a: ref ia)`), and a handle <!-- test: compound_inline_array_element -->
 handed to a parameter of its pointee's type lends the object, not the box (`o.x += setTo(p: ref o)`). <!-- test: compound_owned_field_ref_object -->
+A call's arguments are judged the same way. A place a `ref`, `const ref` or contract argument hands the callee, what
+a view argument reads, and an element receiver are reached where they are written and used once every argument ran,
+so an argument written after one that writes what its place is in is refused: `put(p: ref a[0], v: grow(a: ref a))`, <!-- xfail: arg_place_moved_by_later_arg -->
+a `const ref` or view argument read so, `a[0].add(by: grow(a: ref a))`, and `put(p: ref s.at(i: 0), v: s.grow())`.
+A box field handed over as the object it holds is in the box, which replacing frees (`this.box.add(by: this.replace())`),
+and a `string` a read-only intrinsic is handed is read where it lies (`h.replace(old: ss[0], with: clear(ss: ref ss))`).
+A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->
+nor is an element written in place beside one (`a[0].add(by: a[1].bump())`: `a[1]` may be `a[0]`, which stays where
+it is), a `?:` over values, which is copied where it is written, or a later argument that only reads.
 
 `ref` and `out` parameters both pass by pointer, but they are **different promises**:
 

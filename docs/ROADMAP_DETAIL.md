@@ -4061,6 +4061,13 @@ guards), and three things the ruling's sweep did not count came back:
 both checked languages chose. Low that 3 is worse: it is the qualifier the ruling declined, and the package it saves
 is fixed by a form kama already has.
 
+**Two more shapes it decides.** The write scan behind the compound and argument rules reads no operator as a write, so
+an operator that writes `this` is unseen: `put(p: ref h.at(i: 0), v: h + 2)` with an `operator+` that grows `h`, and
+`put(p: ref m[0], v: m[100] + 1)` with a `ref int32 operator[]` that extends its buffer, build and write freed storage
+(ASan heap-use-after-free, `0.9.1252`), and so do `h.at(i: 0) += h + 2` and `m[0] += m[100]`. Once ruled, the scan
+reads an operator's write of `this` off the ruling: under every option a `const`-reading operator writes nothing, and
+under 2 and 3 a writable one writes its receiver.
+
 <a id="s2-trackcaller-mint"></a>
 
 ### A `@trackCaller` mint named in a `borrow` does not compile in C (KR-580)
@@ -4367,27 +4374,26 @@ holds the receiver for already. **Size:** S.
 
 <a id="s2-write-beside-held"></a>
 
-#### A write beside a place held for a later use is not judged (KR-626)
+#### A place held for a later use outside a call's arguments is not judged against a write (KR-626)
 
 ```kama fragment
-fn string grow(ref DynamicArray<int32> xs) { xs.add(item: 1); xs.add(item: 2); return ""; }   // reallocates
-fa(a: xs[0], b: grow(xs: ref xs))            // `a` points into the freed buffer
-fv(v: xs.view(), b: grow(xs: ref xs))        // the view the same
-xs[0].contains(substring: grow(xs: ref xs))  // the receiver the same
-fa2(a: x[0], b: match (k) { case A: { x = DynamicArray.empty(); x.add(item: 5); := 2; } case B: 1; })
+a[0] + clearRs(a: ref a)                                // `R`'s method-form `operator+` reads the freed element
+g[0][growG(g: ref g)]                                   // the row `g[0]` is indexed after `growG` freed it
+useP(p: P::Both(v: a.view(), k: growArr(a: ref a)))     // the view payload reads the freed buffer
+xs[0] + grow(xs: ref xs)                                // over `string`: 41 where 40
 ```
 
-Each builds and reads freed storage (probes `constref_ref_mut`, `view_ref_mut`, `recv_ref_mut`, `arm_store_held`;
-ASan heap-use-after-free on `0.9.1249` and `0.9.1250`). The argument-overlap check compares the arguments of one call,
-so a `ref` one call deeper is unseen, and a store in an arm is no argument. The same shape in an operator is memory-safe
-and out of order: `xs[0] + grow(xs: ref xs)` reads its left operand after the right side wrote it, 41 where 40
-(`lop_ref_mut`), and a value field read through a method the same (`lop_types`), where SPEC says an operator's
-operands run in the order written. The compound form, `xs[0] += grow(xs: ref xs)`, is refused already. Since
-`0.9.1250` every construct that uses a place after its other parts run holds the place, and a MOVE of a held place is
-refused at `markMoved`; a write is the same question, asked where a write is noted (`noteSubjectWrite`, which ends a
-payload binding a write replaces; whether every store, `ref` argument and non-`const` receiver reaches it is to be
-checked first). For a left operand the answer may be a temporary instead of a refusal, as a scalar takes one already.
-**Size:** M.
+The first three build and read freed storage (probes `b09r_operator_left_resource_element`, `b22_index_on_element`,
+`b23_index_on_element_arg`, `b29_variant_view_payload`; ASan heap-use-after-free on `0.9.1252`). Since `0.9.1252` a
+call's arguments and receiver are judged: a place one hands over is reached where it is written, so a later argument
+that writes what it is in is refused (`fa(a: xs[0], b: grow(xs: ref xs))`, a view, an element receiver, a store in a
+`match` arm). An operator's left operand, an index's container and a variant's earlier payloads are reached the same
+way and are not judged yet; the `give` of each is refused since `0.9.1250`, so the places are held already
+(`_heldInFlight`), and the write question is asked of the same set. The fourth is memory-safe and out of order:
+`xs[0] + grow(xs: ref xs)` reads its left operand after the right side wrote it (`lop_ref_mut`, and `p01` over a
+`clear`, 39 where 61), and a value field read through a method the same (`lop_types`), where SPEC says an operator's
+operands run in the order written. For a left operand the answer may be a temporary instead of a refusal, as a scalar
+takes one already. **Size:** M.
 
 <a id="s2-simd-lane-read"></a>
 

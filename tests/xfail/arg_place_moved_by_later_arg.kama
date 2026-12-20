@@ -1,0 +1,76 @@
+// A place an argument hands the callee is reached where it is written, and used once every argument has run, so an
+// argument written after it that writes what the place is in would leave it pointing at freed storage, as a compound's
+// right side would. Through 0.9.1251 each of these built and wrote or read the buffer the later argument had freed
+// (ASan heap-use-after-free): a `ref` or `const ref` element, a view, a place a method hands back, an element
+// receiver, the same through `this`, through one `Shared` handle, and with the write nested in a later argument; a box
+// field handed over as the object it holds (a receiver, a `ref`, `const ref` or contract argument), which replacing the
+// box frees; a call through a `fnptr` whose `ref` marker is left out; a `string` a read-only intrinsic borrows; and a
+// store in a `match` arm of a later argument.
+import { std::collections::DynamicArray, std::collections::ConstView };
+type contract Getter for value, resource { const fn int32 get(); }
+type enum K { A, B }
+type value V implements Getter { int32 x; public ctor make(int32 x) { this.x = x; } public fn void add(int32 by) { this.x += by; } public const fn int32 get() { return this.x; } }
+fn int32 growArr(ref DynamicArray<int32> a) { for (int32 i = 0; i < 64; i++) { a.add(item: 1); } return 2; }
+fn int32 growVs(ref DynamicArray<V> a) { for (int32 i = 0; i < 64; i++) { a.add(item: V.make(x: 1)); } return 2; }
+fn int32 wrap(int32 x) { return x; }
+fn void put(ref int32 p, int32 v) { p += v; }
+fn int32 readc(const ref int32 p, int32 v) { return p + v; }
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+type resource H { DynamicArray<int32> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+  public fn ref int32 at(isize i) { return this.items[i]; }
+  public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+  public fn int32 throughThis() { put(p: ref this.items[0], v: this.grow()); return this.items[0]; }
+  public const fn int32 first() { return this.items[0]; } }
+type resource W { int32 x; public ctor make(int32 x) { this.x = x; } public fn void add(int32 by) { this.x += by; } public const fn int32 get() { return this.x; } }
+fn void putV(ref V p, int32 v) { p.add(by: v); }
+fn int32 readV(const ref V p, int32 v) { return p.get() + v; }
+fn int32 show(Getter g, int32 v) { return g.get() + v; }
+type resource B { Owned<V> box; Shared<W> sh;
+  public ctor make() { Owned<V> nb = new V.make(x: 40); this.box = give nb; Shared<W> ns = new W.make(x: 40); this.sh = give ns; }
+  public fn int32 replace() { Owned<V> nb = new V.make(x: 1); this.box = give nb; Shared<W> ns = new W.make(x: 1); this.sh = give ns; return 2; }
+  public fn int32 boxReceiver() { this.box.add(by: this.replace()); return this.box.get(); }
+  public fn int32 boxRef() { putV(p: ref this.box, v: this.replace()); return this.box.get(); }
+  public fn int32 boxConstRef() { return readV(p: this.box, v: this.replace()); }
+  public fn int32 boxContract() { return show(g: this.box, v: this.replace()); }
+  public fn int32 sharedFieldReceiver() { this.sh.add(by: this.replace()); return this.sh.get(); } }
+fnptr int32 Grow(ref DynamicArray<int32> a);
+fn string clearS(ref DynamicArray<string> ss) { ss.clear(); for (int32 i = 0; i < 64; i++) { ss.add(item: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); } return "Y"; }
+fn DynamicArray<int32> arr() { DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40); return give a; }
+fn int32 refArg() { DynamicArray<int32> a = arr(); put(p: ref a[0], v: growArr(a: ref a)); return a[0]; }
+fn int32 constRefArg() { DynamicArray<int32> a = arr(); return readc(p: a[0], v: growArr(a: ref a)); }
+fn int32 viewArg() { DynamicArray<int32> a = arr(); return sumv(v: a.view(), k: growArr(a: ref a)); }
+fn int32 nestedLater() { DynamicArray<int32> a = arr(); put(p: ref a[0], v: wrap(x: growArr(a: ref a))); return a[0]; }
+fn int32 placeCall() { H h = H.make(); put(p: ref h.at(i: 0), v: h.grow()); return h.first(); }
+fn int32 oneShared() { Shared<H> s = new H.make(); put(p: ref s.at(i: 0), v: s.grow()); return s.first(); }
+fn int32 elementReceiver() {
+    DynamicArray<V> a = DynamicArray.empty();
+    a.add(item: V.make(x: 40));
+    a[0].add(by: growVs(a: ref a));
+    return a[0].get();
+}
+fn int32 viaThis() { H h = H.make(); return h.throughThis(); }
+fn int32 fnptrUnmarked() {
+    DynamicArray<int32> a = arr();
+    Grow g = growArr;
+    put(p: ref a[0], v: g(a: a));
+    return a[0];
+}
+fn int32 stringIntrinsic() {
+    DynamicArray<string> ss = DynamicArray.empty();
+    string k0 = "hello, world, this string"; string k = k0 + " is long enough to live on the heap";
+    ss.add(item: give k);
+    string h = "say hello, world, this string is long enough to live on the heap!";
+    string r = h.replace(old: ss[0], with: clearS(ss: ref ss));
+    return cast<int32>(r.length());
+}
+fn int32 armStore(K k) {
+    DynamicArray<int32> x = arr();
+    return readc(p: x[0], v: match (k) { case A: { x = DynamicArray.empty(); x.add(item: 5); := 2; } case B: 1; });
+}
+fn int32 boxes() { B b = B.make(); return b.boxReceiver() + b.boxRef() + b.boxConstRef() + b.boxContract() + b.sharedFieldReceiver(); }
+fn uint8 main() {
+    return cast<uint8>(refArg() + constRefArg() + viewArg() + nestedLater() + placeCall() + oneShared()
+                       + elementReceiver() + viaThis() + fnptrUnmarked() + stringIntrinsic() + armStore(k: K::A)
+                       + boxes() - 294);
+}

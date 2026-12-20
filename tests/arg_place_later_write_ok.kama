@@ -1,0 +1,49 @@
+// What the later-argument rule leaves alone: a place that cannot move (a field of `this`, a receiver that is a field), a
+// write of a number beside an element (it moves no storage), a write in place of an element beside one, which may be it
+// (a value, a row), a field of a box's object beside a method of that object, which writes it in place, a box's own
+// method beside the object it holds (`downgrade()` reseats nothing), a `?:` over values, which is copied where it is
+// written, a later argument that only reads, and a plain store, whose collection is read again when the value is stored. Each builds and runs as written.
+import { std::collections::DynamicArray };
+type value V { int32 x; public ctor make(int32 x) { this.x = x; } public fn void add(int32 by) { this.x += by; }
+  public fn int32 bump() { this.x += 1; return 2; } public const fn int32 get() { return this.x; }
+  public const fn int32 plus(int32 k) { return this.x + k; } }
+fn void putV(ref V p, int32 v) { p.add(by: v); }
+fn int32 touch(ref V v) { v.add(by: 1); return 2; }
+fn int32 growRow(ref DynamicArray<int32> r) { for (int32 i = 0; i < 64; i++) { r.add(item: 1); } return 2; }
+fn int32 growVs(ref DynamicArray<V> a) { for (int32 i = 0; i < 64; i++) { a.add(item: V.make(x: 1)); } return 2; }
+fn int32 readc(const ref int32 p, int32 v) { return p + v; }
+type value P { public int32 n; public ctor make() { this.n = 40; } public fn int32 bumpN() { this.n += 0; return 2; }
+  public fn void keep(Weak<P> w) { } }
+fn int32 growArr(ref DynamicArray<int32> a) { for (int32 i = 0; i < 64; i++) { a.add(item: 1); } return 2; }
+fn int32 setTo(ref int32 x) { x = 7; return 2; }
+fn void put(ref int32 p, int32 v) { p += v; }
+type resource H { DynamicArray<int32> items; int32 n;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); this.n = 40; }
+  public fn int32 bumpN() { this.n += 0; return 2; }
+  public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+  public fn int32 fieldPlace() { put(p: ref this.n, v: this.bumpN()); return this.n; }
+  public fn int32 fieldReceiver() { this.items.add(item: this.grow()); return this.items[0] + (this.items.length() == 66 ? 0 : 100); } }
+fn DynamicArray<int32> arr() { DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40); a.add(item: 0); return give a; }
+fn int32 scalarSibling() { DynamicArray<int32> a = arr(); put(p: ref a[0], v: setTo(x: ref a[1])); return a[0] + a[1] - 7; }
+fn int32 laterReads() { DynamicArray<int32> a = arr(); put(p: ref a[0], v: cast<int32>(a.length())); return a[0]; }
+fn int32 plainStore() { DynamicArray<int32> a = arr(); a[0] = 40 + growArr(a: ref a); return a[0]; }
+fn DynamicArray<V> vs() { DynamicArray<V> a = DynamicArray.empty(); a.add(item: V.make(x: 40)); a.add(item: V.make(x: 0)); return give a; }
+fn int32 valueSibling() { DynamicArray<V> a = vs(); putV(p: ref a[0], v: touch(v: ref a[1])); return a[0].get(); }       // 42
+fn int32 valueSiblingReceiver() { DynamicArray<V> a = vs(); a[0].add(by: a[1].bump()); return a[0].get(); }             // 42
+fn int32 rowSibling() {
+    DynamicArray<DynamicArray<int32>> g = DynamicArray.empty();
+    DynamicArray<int32> r0 = DynamicArray.empty(); r0.add(item: 40); g.add(item: give r0);
+    DynamicArray<int32> r1 = DynamicArray.empty(); r1.add(item: 0); g.add(item: give r1);
+    g[0].add(item: growRow(r: ref g[1]));
+    return g[0][0] + g[0][1];   // 42
+}
+fn int32 ternaryValueReceiver() { DynamicArray<V> a = vs(); DynamicArray<V> b = vs(); bool c = a.length() > 0; return (c ? a[0] : b[0]).plus(k: growVs(a: ref a)); }   // 42
+fn int32 ternaryScalar() { DynamicArray<int32> a = arr(); DynamicArray<int32> b = arr(); bool c = a.length() > 0; return readc(p: c ? a[0] : b[0], v: growArr(a: ref a)); }   // 42
+fn int32 boxObjectField() { Owned<P> o = new P.make(); put(p: ref o.n, v: o.bumpN()); return o.n; }   // 42
+fn int32 boxOwnMethod() { Shared<P> s = new P.make(); s.keep(w: s.downgrade()); return s.n + 2; }        // 42
+fn uint8 main() {
+    H h = H.make();
+    return cast<uint8>(h.fieldPlace() + h.fieldReceiver() + scalarSibling() + laterReads() + plainStore()
+                       + valueSibling() + valueSiblingReceiver() + rowSibling() + ternaryValueReceiver() + ternaryScalar()
+                       + boxObjectField() + boxOwnMethod() - 460);
+}

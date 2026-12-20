@@ -1,0 +1,14 @@
+// A call through a `fnptr` is read off the `fnptr`'s signature, as any call is, since the `ref` marker is optional:
+// `a[0] += g(a: a)`, with `g`'s parameter a `ref`, grows the array `a[0]` is in. Through 0.9.1252 the call was no write
+// to the compound rule (only the marked `g(a: ref a)` was), so this built and wrote into the freed buffer (ASan
+// heap-use-after-free).
+import { std::collections::DynamicArray };
+fnptr int32 Grow(ref DynamicArray<int32> a);
+fn int32 growArr(ref DynamicArray<int32> a) { for (int32 i = 0; i < 64; i++) { a.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 40);
+    Grow g = growArr;
+    a[0] += g(a: a);
+    return cast<uint8>(a[0]);
+}

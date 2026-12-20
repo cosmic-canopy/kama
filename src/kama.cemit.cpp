@@ -9459,7 +9459,17 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             bool recvWrites = false;
             const bool known = writesOnly && callSignature(inv, sig, &recvWrites);
             if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
-                if (recvWrites) wrote(ma->expression, ln);
+                // For the compound and argument rules, a box's write is told apart: a method of the object it holds,
+                // reached by auto-deref, writes that object in place (`*`), and a method of the box's own reseats it
+                // only when it consumes it (`downgrade()` counts a weak reference; `intoInner()` moves).
+                const std::string rc = recvWrites && _writeScanSkipsScalars ? exprClass(ma->expression) : std::string();
+                const bool box = !rc.empty() && _classes.count(rc) && (isSmartPtrClass(rc) || !derefTarget(rc).empty())
+                                 && ma->identifier && ma->identifier->value;
+                std::vector<std::string> hp = box ? placePath(ma->expression) : std::vector<std::string>();
+                if (hp.empty()) { if (recvWrites) wrote(ma->expression, ln); }
+                else if (MethodInfo* own = findMethod(&_classes[rc], *ma->identifier->value, nullptr)) {
+                    if (isConsumingMethod(own)) wrote(ma->expression, ln);
+                } else { hp.push_back("*"); fn(hp, ln); }
                 E(ma->expression, ln);
             }
             if (inv->args) for (auto& a : *inv->args) if (a) {
@@ -35421,6 +35431,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     // ref` to what it had been given and freed. A `give` written first is a use of `x` after the move, said as one.
     const HeldMark heldMark{ _heldInFlight, _heldInFlight.size() };
     std::vector<HeldPlace> pendingHold;
+    const long callSaid = _diagAttempts;   // what the arguments say, which the later-write rule below does not repeat
     for (size_t pi : order) {
         _heldInFlight.insert(_heldInFlight.end(), pendingHold.begin(), pendingHold.end());
         pendingHold.clear();
@@ -36069,6 +36080,75 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 s = "(kama__fe[" + std::to_string(ix) + "] = 0, " + t + ")";
             }
             if (_hoistOK) _hoisted.push_back(decl); else unhoisted.push_back(decl);
+        }
+    }
+    // A place the callee is handed — a `ref`, `const ref`, `out` or contract argument, or what a view argument reads — is
+    // reached where its argument is written, and used once every argument has run. An argument written after it that
+    // writes what the place is in leaves it pointing at storage that argument moved or freed, as a compound's right side
+    // would (refuseCompoundRhsWrite): through 0.9.1250 `put(p: ref a[0], v: growArr(a: ref a))` wrote into the buffer
+    // `growArr` freed, and a `const ref` or view argument read it (ASan heap-use-after-free). Rust refuses each (E0499,
+    // E0502). A place that cannot move is not refused: `put(p: ref this.n, v: this.bump())` writes `n` where it is.
+    // What the arguments themselves were refused for is not said twice (a `give` of a held place is KR-644's).
+    if (_diagAttempts == callSaid) {
+        auto argOf = [&](size_t w) -> SharedExpression {
+            auto f = byName.find(params[order[w]].name);
+            return f == byName.end() ? SharedExpression() : f->second->expression;
+        };
+        bool said = false;
+        for (size_t w = 0; w + 1 < order.size() && !said; ++w) {
+            const ParamSig& p = params[order[w]];
+            SharedExpression ax = argOf(w);
+            if (!ax) continue;
+            const bool view = !p.byRef && isViewCType(p.className);
+            const bool contract = !p.byRef && !p.isOut && isInterface(p.className);
+            // A read-only `string` intrinsic borrows a bare `string` argument, as KR-644 holds it: its bytes are read
+            // when the call runs, so any write of the string frees them (`s.replace(old: ss[0], with: clear(ss: ref ss))`).
+            const bool str = !p.byRef && !p.isOut && p.className.empty() && exprIsString(ax)
+                             && !dynamic_cast<HandoffNode*>(ax.get());
+            const bool reads = view || str;
+            if (!p.byRef && !reads && !contract) continue;
+            // Each place the argument hands over, with what it stands in.
+            struct Held { std::vector<std::vector<std::string>> in; bool boxOnly = false; std::string text; size_t own = 0; };
+            std::vector<Held> held;
+            if (reads) {
+                Held h; h.text = unparseExpr(ax);
+                if (view) viewRootPlaces(ax, h.in); else elemPlaces(ax, h.in);
+                if (!h.in.empty()) held.push_back(h);
+            } else {
+                std::vector<SharedExpression> borrowed;
+                if (p.byRef) borrowed.push_back(ax);
+                else contractBorrowPlaces(ax, borrowed);
+                for (auto& b : borrowed) {
+                    // A box handed to a parameter of its pointee's type, or a contract its pointee implements, hands over
+                    // the object it holds.
+                    const std::string bc = exprClass(b);
+                    Held h; h.text = unparseExpr(b);
+                    if (placeCanMove(b, h.in, h.boxOnly, !p.byRef || bc != p.className, &h.own)) held.push_back(h);
+                }
+            }
+            if (held.empty()) continue;
+            const std::string what = view ? "the view argument `" + p.name + "`"
+                                   : str ? "the `string` argument `" + p.name + "`"
+                                   : contract ? "the contract argument `" + p.name + "`"
+                                   : std::string(p.isOut ? "the `out`" : p.isConst ? "the `const ref`" : "the `ref`")
+                                     + " argument `" + p.name + "`";
+            for (size_t w2 = w + 1; w2 < order.size() && !said; ++w2) {
+                SharedExpression later = argOf(w2);
+                if (!later || argIsPlainRead(later)) continue;
+                for (auto& h : held) {
+                    std::vector<std::string> hit;
+                    int hitLine = 0;
+                    if (!laterWriteMoves(h.in, h.boxOnly, reads, later, hit, hitLine, h.own)) continue;
+                    const std::string& by = params[order[w2]].name;
+                    unsupported(("the argument `" + by + "` writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
+                                 + "), which " + (view ? "`" + h.text + "` views" : "`" + h.text + "` is in")
+                                 + ", passed before it as " + what + ": arguments run in the order written, so `" + p.name
+                                 + "` would " + (reads ? "read" : "point at") + " storage `" + by + "` moved or freed. "
+                                 "Compute `" + by + "` into a local first").c_str(), srcLine);
+                    said = true;
+                    break;
+                }
+            }
         }
     }
     // KR-211: a call handed a field's interior — its receiver, a `ref`/`const ref` argument — is an access for the
@@ -36875,7 +36955,20 @@ bool CEmitter::callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, boo
                 }
         return false;
     }
-    if (!inv->identifier || !inv->identifier->value || callsThroughLocal(inv)) return false;
+    if (!inv->identifier || !inv->identifier->value) return false;
+    // A call through a `fnptr` value is typed by its signature: through 0.9.1252 `g(a: a)`, with `g`'s parameter a `ref`
+    // and the marker left out, was no write to the compound and argument rules.
+    if (callsThroughLocal(inv)) {
+        const SigInfo* sg = calledSig(_localTypes[*inv->identifier->value]);
+        if (sg) ps = sg->params;
+        return sg != nullptr;
+    }
+    {
+        const std::string ms = resolveModuleVar(*inv->identifier->value, inv->identifier->qualifier);
+        auto mit = ms.empty() ? _moduleStatics.end() : _moduleStatics.find(ms);
+        if (mit != _moduleStatics.end() && mit->second && mit->second->value)
+            if (const SigInfo* sg = calledSig(cType(mit->second))) { ps = sg->params; return true; }
+    }
     const std::string k = resolveFunc(*inv->identifier->value, inv->identifier->qualifier);
     auto fit = _funcs.find(k);
     if (fit != _funcs.end()) { ps = fit->second.params; return true; }
@@ -38367,10 +38460,51 @@ bool CEmitter::refuseValueTarget(SharedExpression target, int line)
 bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
 {
     SharedExpression target = v->unaryExpression;
+    std::vector<std::vector<std::string>> in;
+    bool boxOnly = false;
+    std::vector<std::string> hit;
+    int hitLine = 0;
+    size_t own = 0;
+    if (!placeCanMove(target, in, boxOnly, false, &own)
+        || !laterWriteMoves(in, boxOnly, false, v->expression, hit, hitLine, own)) return false;
+    unsupported(("the right side of `" + assignmentOperator(v->token) + "` writes `" + placeText(hit) + "` (line "
+                 + std::to_string(hitLine) + "), which `" + unparseExpr(target) + "` is in, and the place it writes is "
+                 "reached first: it would point at storage the right side moved or freed. Compute the right side into "
+                 "a local first").c_str(), v->line);
+    return true;
+}
+
+// What a place stands in, and whether a write of that can move it: an element of a heap container, a place a call hands
+// back, or a place reached through an alias, a contract local or a box. A variable or field reached through nothing that
+// can move stays where it is, whatever is written. `boxOnly`: a box is the one way it moves, so a write of the object the
+// box holds, in place, leaves it. `pointee`: the place is a box handed over as the object it holds (`this.box.add(…)`,
+// `ref this.box` to a `ref V`), which a write that replaces the box frees. `own`: how many of `in`, first, are the
+// place's own path, at or below which a write moves nothing of it (laterWriteMoves). The compound rule and the argument
+// rule (emitReorderedCall) ask it.
+bool CEmitter::placeCanMove(SharedExpression target, std::vector<std::vector<std::string>>& in, bool& boxOnly,
+                            bool pointee, size_t* own)
+{
+    if (own) *own = 0;
+    // A `?:` over values that own nothing is a copy, taken where it is written (isNamedValue): no place is handed over.
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(target.get()))
+        if (!isNamedValue(t)) return false;
     // What the place stands in: its own place, element-aware, and for an alias (a `match` payload, a `ref` loop binding,
     // a `borrow` place) the place it was made from.
-    std::vector<std::vector<std::string>> in;
     elemPlaces(target, in);
+    // The place's own path, when no call's opaque answer is on it: a write at or below it (`a[1]` beside `a[0]`, which
+    // may be it, or `a[0].x`) writes in place and moves none of it. A box handed as its pointee moves when the box is
+    // written, so it has none.
+    std::function<bool(ASTNode*)> plain = [&](ASTNode* n) -> bool {
+        if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)) return true;
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return plain(ma->expression.get());
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(n))
+            return ea->expression ? plain(ea->expression.get()) : ea->identifier != nullptr;
+        if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return plain(t->LHS.get()) && plain(t->RHS.get());
+        return false;
+    };
+    const std::string tcls = exprClass(target);
+    const bool handsPointee = pointee && !tcls.empty() && (isSmartPtrClass(tcls) || !derefTarget(tcls).empty());
+    const size_t ownN = !handsPointee && plain(target.get()) ? in.size() : 0;
     // An element of an `InlineArray` lives in the array, wherever the array is: only a heap container's element moves.
     auto inPlace = [&](SharedExpression t) {
         for (ASTNode* n = t.get(); n; ) {
@@ -38423,11 +38557,22 @@ bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
             && !findFieldOwner(&_classes[cls], *ma->identifier->value) && !derefTarget(cls).empty()) { moves = boxed = true; break; }
         n = ma->expression.get();
     }
-    const bool boxOnly = boxed && !otherwise;
-    if (!moves || in.empty()) return false;
-    std::vector<std::string> hit;
-    int hitLine = 0;
-    ScopedBool _ss(_writeScanSkipsScalars, true);   // `a[0] += set(x: ref a[1])` over numbers moves no storage
+    if (handsPointee) moves = boxed = true;
+    boxOnly = boxed && !otherwise;
+    if (own) *own = ownN;
+    return moves && !in.empty();
+}
+
+// The first write in `later` of what a place stands in (placeCanMove), read off each callee's signature, since the `ref`
+// marker is optional. A scalar's write moves no storage (`a[0] += set(x: ref a[1])` over numbers), and a write a window's
+// freeze refuses is said there. `viewed`: `in` is what a view reads, which a write of an element moves no buffer of.
+// The first `own` of `in` are the place's own path (placeCanMove), which a write at or below it leaves where it is.
+bool CEmitter::laterWriteMoves(const std::vector<std::vector<std::string>>& in, bool boxOnly, bool viewed,
+                               SharedExpression later, std::vector<std::string>& hit, int& hitLine, size_t own)
+{
+    hit.clear();
+    hitLine = 0;
+    ScopedBool _ss(_writeScanSkipsScalars, true);
     forEachPlaceUse(nullptr, [&](const std::vector<std::string>& w, int ln) {
         std::vector<std::string> p = w;
         if (!p.empty() && p.back() == "*") {   // the object a handle holds, written in place
@@ -38435,14 +38580,13 @@ bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
             p.pop_back();
         }
         if (!hit.empty() || frozenConflict(p)) return;   // a held place's own rule says it, at the write
-        for (auto& t : in) if (placesConflict(t, p)) { hit = p; hitLine = ln; return; }
-    }, /*writesOnly=*/true, v->expression);
-    if (hit.empty()) return false;
-    unsupported(("the right side of `" + assignmentOperator(v->token) + "` writes `" + placeText(hit) + "` (line "
-                 + std::to_string(hitLine) + "), which `" + unparseExpr(target) + "` is in, and the place it writes is "
-                 "reached first: it would point at storage the right side moved or freed. Compute the right side into "
-                 "a local first").c_str(), v->line);
-    return true;
+        for (size_t i = 0; i < in.size(); ++i) {
+            const std::vector<std::string>& t = in[i];
+            if (i < own && t.size() <= p.size() && std::equal(t.begin(), t.end(), p.begin())) continue;
+            if (viewed ? writeHits(t, p) : placesConflict(t, p)) { hit = p; hitLine = ln; return; }
+        }
+    }, /*writesOnly=*/true, later);
+    return !hit.empty();
 }
 
 // `++`/`--` on a string: its one arithmetic is `+`, so its one compound is `+=` (KAMA_ADDEQ has no `kama_string`).
@@ -58309,12 +58453,19 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             e->_recvAliasPending.erase(it);
         }
     } recvAliasGuard{ this, call->args.get(), call->line };
+    // The later-write rule's sentence for the receiver, said once the arguments are emitted and only if they said
+    // nothing: a `give` of the receiver in an argument is KR-644's to refuse, in its own words.
+    struct LaterSay {
+        CEmitter* e; std::string msg; const ASTNode* at = nullptr; long mark = 0;
+        ~LaterSay() { if (!msg.empty() && e->_diagAttempts == mark) e->unsupported(msg.c_str(), at); }
+    } recvMoved{ this, std::string() };
     // Mutable-borrow uniqueness, RECEIVER side. `emitReorderedCall` compares the `ref`/`out` arguments
     // against each other, but it only ever sees the receiver as an already-emitted C string, so
     // `p.absorb(other: p)` and `p.take(n: p.hi)` slipped through it. A non-`const fn` method borrows its
     // receiver mutably, so it participates in exactly the same prefix test — checked here, where the
     // receiver EXPRESSION is still in hand, rather than by threading it through `emitDispatch`.
     if (!cls.empty()) {
+        const long recvSaid = _diagAttempts;   // what the receiver rules below say, which the later-write rule does not repeat
         std::string mcls = isSmartPtrClass(cls) ? _classes[cls].collElemClass : cls;
         ClassInfo* rowner = nullptr;
         MethodInfo* rmi = _classes.count(mcls) ? findMethod(&_classes[mcls], method, &rowner) : nullptr;
@@ -58509,6 +58660,34 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                                  "first, or, if `" + method + "` writes neither, declare it a `const fn` and take `"
                                  + ps->name + "` by `const ref`").c_str(), call);   // a `const fn` alone is refused above
             }
+        }
+        // The receiver is reached before its arguments run, and the method works on it after: an argument that writes
+        // what the receiver is in leaves `this` pointing at storage it moved or freed, as a compound's right side would
+        // the place it writes. Through 0.9.1250 `a[0].add(by: growVs(a: ref a))` ran `add` on the buffer `growVs` had
+        // freed (ASan heap-use-after-free); Rust refuses it (E0499). A receiver that cannot move is not refused:
+        // `this.items.add(item: this.grow())` adds to `this.items` where it is. A `const fn` reads it there as well.
+        // A scalar receiver is passed by value, before anything runs.
+        const bool byAddress = _classes.count(mcls) ? !_classes[mcls].isScalarRecv && rmi && !rmi->isStatic
+                                                    : isInterface(mcls);
+        if (byAddress && call->args && !call->args->empty() && _diagAttempts == recvSaid) {
+            std::vector<std::vector<std::string>> rin;
+            bool rbox = false;
+            size_t rown = 0;
+            if (placeCanMove(receiver, rin, rbox, mcls != cls, &rown))   // a box auto-derefed hands over its pointee
+                for (auto& a : *call->args) {
+                    if (!a || !a->expression || argIsPlainRead(a->expression)) continue;
+                    std::vector<std::string> hit;
+                    int hitLine = 0;
+                    if (!laterWriteMoves(rin, rbox, false, a->expression, hit, hitLine, rown)) continue;
+                    const std::string by = a->name && a->name->value ? *a->name->value : std::string("?");
+                    recvMoved.msg = "the argument `" + by + "` writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
+                                  + "), which `" + unparseExpr(receiver) + "`, the receiver of `" + method + "`, is in: a "
+                                  "receiver is reached before its arguments run, so `this` would point at storage `" + by
+                                  + "` moved or freed. Compute `" + by + "` into a local first";
+                    recvMoved.at = call;
+                    recvMoved.mark = _diagAttempts;
+                    break;
+                }
         }
     }
     // std's `Shared.intoInner()` moves a `T` out by value, which only an exact type can be: behind a contract box is an

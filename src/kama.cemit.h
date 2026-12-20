@@ -3973,6 +3973,12 @@ private:
     bool        refuseValueTarget(SharedExpression target, int line);              // a write into a value, not a place
     bool        refuseStringStep(SharedExpression target, int token, int line);    // `++`/`--` on a string
     bool        refuseCompoundRhsWrite(AssignmentNode* v);   // `a[0] += grow(b: ref a)`: the place is reached first
+    // What a place stands in, and whether a write of that can move it (`boxOnly`: only by replacing the box it is in).
+    bool        placeCanMove(SharedExpression target, std::vector<std::vector<std::string>>& in, bool& boxOnly,
+                             bool pointee = false, size_t* own = nullptr);
+    // The first write in `later` of what `in` names: through each callee's signature, a scalar's write left out.
+    bool        laterWriteMoves(const std::vector<std::vector<std::string>>& in, bool boxOnly, bool viewed,
+                                SharedExpression later, std::vector<std::string>& hit, int& hitLine, size_t own = 0);
     bool        refuseTernaryWrite(SharedExpression place, int line);   // KR-585: says why a write through a `?:` is refused
     bool        invocationIsConstPlace(InvocationNode* iv);    // the call resolves to a `const ref T` method / free fn
     static std::string placeRetSuffix(bool isPlace, bool isConstPlace);   // "" / "*" / " const*" — the C return of a place-returner

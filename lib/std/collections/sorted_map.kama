@@ -858,7 +858,8 @@ type resource BTreeNode<K: Comparable<K>, V, A: Allocator = GlobalAllocator> imp
         match (give oe) {
             case Some(value: e): {
                 while (e.slots().length() > 0) {
-                    Owned<BTreeNode<K,V,A>, A> c = e.slots().remove(index: e.slots().length() - 1);
+                    const isize last = e.slots().length() - 1;   // read before the call: `slots()` is not `const`
+                    Owned<BTreeNode<K,V,A>, A> c = e.slots().remove(index: last);
                     c.emptyInto(boxes: ref boxes);
                     boxes.keepNode(n: give c);
                 }
