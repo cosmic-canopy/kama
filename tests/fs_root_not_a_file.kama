@@ -1,0 +1,97 @@
+// A `std::fs::Root`'s opens accept a regular file only (KR-592): a root's names come from strangers (a request path,
+// an archive entry), and an open of a named pipe nobody writes to waited for a writer forever, and on a fiber stopped
+// its whole isolate, so a file server stopped at the first request naming one. Through 0.9.1244 `root.openFile` of a
+// FIFO never answered. Now a FIFO and a socket answer `NotAFile` at once, whatever the mode, and a directory answers
+// `IsADirectory` (a read-only open of one used to succeed, and its read then failed); a regular file beside them reads
+// and writes as before, and the FIFO is left as it was, mode and all. `File.open` of the joined path is not a root's
+// open and keeps waiting, as C, Rust, Go and Python do: a program handed a pipe on its command line means to read it.
+// POSIX only: Windows has no FIFO in a directory. Returns 42.
+import {
+    std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::Metadata, std::fs::FileKind, std::fs::stat, std::fs::createDirAll,
+    std::fs::removeDirAll, std::fs::writeText, std::io::IoError, std::net::UnixListener,
+    std::process::Command, std::process::Output, std::collections::DynamicArray,
+};
+
+// 1 `NotAFile`, 2 `IsADirectory`, 3 opened, 9 any other refusal.
+fn int32 how(Result<File, IoError> r) {
+    return match (r) {
+        case Ok(value: f): 3;
+        case Err(error: e): match (e.kind()) { case NotAFile: 1; case IsADirectory: 2; case _: 9; };
+    };
+}
+fn int32 kindOf<T>(const ref Result<T, IoError> r) {
+    return match (r) {
+        case Ok(value: v): 3;
+        case Err(error: e): match (e.kind()) { case NotAFile: 1; case IsADirectory: 2; case _: 9; };
+    };
+}
+
+fn bool isFifo(FileKind k) { return match (k) { case Fifo: true; case _: false; }; }
+// Still a FIFO after every open, and its mode unchanged: no refused open wrote it.
+fn bool sameFifo(Result<Metadata, IoError> b, Result<Metadata, IoError> a) {
+    uint32 was = match (b) { case Ok(value: m): m.permissions.mode(); case Err(error: e): 0xFFFFFFFF; };
+    return match (a) {
+        case Ok(value: m): isFifo(k: m.kind) && m.permissions.mode() == was;
+        case Err(error: e): false;
+    };
+}
+
+unsafe fn bool exec(string program, string a) {
+    Command cmd = Command.make(program: give program);
+    cmd.arg(a: give a);
+    return match (cmd.run()) { case Ok(value: o): o.status().success(); case Err(error: e): false; };
+}
+
+@compileFor(!OS_WINDOWS)
+unsafe fn int32 posix() {
+    const string dir = "rootnf";
+    Result<Unit, IoError> made = createDirAll(path: dir + "/root/sub");
+    if (!exec(program: "mkfifo", a: dir + "/root/pipe")) { return 1; }
+    Result<isize, IoError> w = writeText(path: dir + "/root/file.txt", text: "hello");
+    Root root = match (Root.open(path: dir + "/root")) { case Ok(value: r): give r; case Err(error: e): { return 2; } };
+    Result<Metadata, IoError> before = stat(path: dir + "/root/pipe");
+
+    // The FIFO, in every mode and through every call that opens a file: an answer, at once.
+    if (how(r: root.openFile(path: "pipe", mode: OpenMode::Read)) != 1)      { return 10; }
+    if (how(r: root.openFile(path: "pipe", mode: OpenMode::Write)) != 1)     { return 11; }   // no reader: ENXIO
+    if (how(r: root.openFile(path: "pipe", mode: OpenMode::Append)) != 1)    { return 12; }
+    if (how(r: root.openFile(path: "pipe", mode: OpenMode::ReadWrite)) != 1) { return 13; }   // Linux opens it
+    Result<DynamicArray<uint8>, IoError> rf = root.readFile(path: "pipe");
+    if (kindOf(r: rf) != 1) { return 14; }
+    Result<string, IoError> rt = root.readText(path: "pipe");
+    if (kindOf(r: rt) != 1) { return 15; }
+    Result<isize, IoError> wt = root.writeText(path: "pipe", text: "x");
+    if (kindOf(r: wt) != 1) { return 16; }
+    Result<Metadata, IoError> after = stat(path: dir + "/root/pipe");
+    if (!sameFifo(b: before, a: after)) { return 17; }
+
+    // A directory, where a file was asked for.
+    if (how(r: root.openFile(path: "sub", mode: OpenMode::Read)) != 2)  { return 20; }
+    if (how(r: root.openFile(path: "sub", mode: OpenMode::Write)) != 2) { return 21; }
+    Result<string, IoError> rd = root.readText(path: "sub");
+    if (kindOf(r: rd) != 2) { return 22; }
+
+    // A socket, which macOS refuses to open (EOPNOTSUPP) and Linux too (ENXIO): the same answer on both.
+    {
+        UnixListener l = match (UnixListener.bind(path: dir + "/root/sock")) { case Ok(value: v): give v; case Err(error: e): { return 30; } };
+        if (how(r: root.openFile(path: "sock", mode: OpenMode::Read)) != 1)  { return 31; }
+        if (how(r: root.openFile(path: "sock", mode: OpenMode::Write)) != 1) { return 32; }
+    }
+
+    // A regular file beside them, as before: read, written, read again.
+    Result<string, IoError> t1 = root.readText(path: "file.txt");
+    match (t1) { case Ok(value: s): { if (s != "hello") { return 40; } } case Err(error: e): { return 40; } };
+    Result<isize, IoError> t2 = root.writeText(path: "file.txt", text: "kama!");
+    if (kindOf(r: t2) != 3) { return 41; }
+    Result<string, IoError> t3 = root.readText(path: "file.txt");
+    match (t3) { case Ok(value: s): { if (s != "kama!") { return 42; } } case Err(error: e): { return 42; } };
+    Result<isize, IoError> t4 = root.writeText(path: "new.txt", text: "n");   // a file it makes
+    if (kindOf(r: t4) != 3) { return 43; }
+
+    Result<Unit, IoError> gone = removeDirAll(path: dir);
+    return 42;
+}
+@compileFor(OS_WINDOWS)
+unsafe fn int32 posix() { return 42; }
+
+fn uint8 main() { return cast<uint8>(posix()); }

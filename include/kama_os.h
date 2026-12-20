@@ -158,6 +158,7 @@ static inline ptrdiff_t kama_os_error_text(int32_t code, uint8_t* into, size_t c
     return m > 0 ? (ptrdiff_t)m : 0;
 }
 static inline int32_t kama_ENOENT(void)       { return (int32_t)ENOENT; }
+static inline int32_t kama_EISDIR(void)       { return (int32_t)EISDIR; }
 static inline int32_t kama_EACCES(void)       { return (int32_t)EACCES; }
 static inline int32_t kama_EPERM(void)        { return (int32_t)EPERM; }
 static inline int32_t kama_EAGAIN(void)       { return (int32_t)EAGAIN; }
@@ -1246,6 +1247,7 @@ typedef kama__ntstatus (NTAPI *kama__NtSetInformationFile)(HANDLE, kama__iosb*, 
 #define KAMA__FSCTL_GET_REPARSE_POINT    0x000900A8UL
 #define KAMA__FSCTL_SET_REPARSE_POINT    0x000900A4UL
 #define KAMA__ROOT_ESCAPE (-2)          /* the path leaves the root: std::io::IoErrorKind::OutsideRoot */
+#define KAMA__ROOT_NOT_FILE (-4)        /* a root's open met no regular file: std::io::IoErrorKind::NotAFile (KR-592) */
 #define KAMA__ROOT_LINKS 40             /* links followed in one resolution, Linux's own limit */
 #define KAMA__ROOT_PREFIX 6             /* `\\?\?\`, the stand-in root a name is cleaned under */
 
@@ -1267,7 +1269,10 @@ static inline void kama__nt_fail(kama__ntstatus st) {
     const kama__RtlNtStatusToDosError f = (kama__RtlNtStatusToDosError)kama__ntdll(1);
     if (!f) return;                                    // ENOSYS, set by the lookup
     const DWORD e = f(st);
-    kama__os_fail(e, e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY : e == ERROR_NOT_SAME_DEVICE ? EXDEV : kama__win_path_errno(e));
+    // A file's open of a directory (FILE_NON_DIRECTORY_FILE) is STATUS_FILE_IS_A_DIRECTORY, whose Win32 code is
+    // ERROR_ACCESS_DENIED: EISDIR, as POSIX answers (KR-592).
+    kama__os_fail(e, st == KAMA__STATUS_IS_A_DIRECTORY ? EISDIR : e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY
+                     : e == ERROR_NOT_SAME_DEVICE ? EXDEV : kama__win_path_errno(e));
 }
 // A create's failure (FILE_CREATE): anything already at the name is EEXIST, as O_CREAT | O_EXCL answers, which is
 // kama__new_errno's ruling. NT answers by the KIND of what is there when the create asked for the other kind: a
@@ -1479,6 +1484,9 @@ static inline int32_t kama_root_open_file(intptr_t root, const char* path, int32
     HANDLE h;
     const int r = kama__root_resolve((HANDLE)root, path, &kama__root_ops[how], &h);
     if (r != 0) return (int32_t)r;
+    // A regular file only, as on POSIX (KR-592): a directory is refused by the open itself (FILE_NON_DIRECTORY_FILE,
+    // EISDIR above), and a handle that is not a disk file (a device a link beneath the root reached) is refused here.
+    if (GetFileType(h) != FILE_TYPE_DISK) { CloseHandle(h); return KAMA__ROOT_NOT_FILE; }
     const int fd = _open_osfhandle((intptr_t)h, _O_BINARY | _O_NOINHERIT | (how == 2 ? _O_APPEND : 0));
     if (fd < 0) { const int e = errno; CloseHandle(h); errno = e; return -1; }
     return (int32_t)fd;
@@ -1885,6 +1893,8 @@ static inline int32_t kama_root_open_create_mode(intptr_t root, const char* path
         }
     }
     if (r != 0) return (int32_t)r;
+    // A regular file only, as kama_root_open_file says, and before the list is written or the file emptied.
+    if (!made && GetFileType(h) != FILE_TYPE_DISK) { CloseHandle(h); return KAMA__ROOT_NOT_FILE; }
     int bad = 0;
     if (made || !relist) {
         const int is = kama__mode_is(h, NULL, mode);
@@ -2906,6 +2916,7 @@ static inline ptrdiff_t kama_os_error_text(int32_t code, uint8_t* into, size_t c
 #endif
 }
 static inline int32_t kama_ENOENT(void)       { return (int32_t)ENOENT; }
+static inline int32_t kama_EISDIR(void)       { return (int32_t)EISDIR; }
 static inline int32_t kama_EACCES(void)       { return (int32_t)EACCES; }
 static inline int32_t kama_EPERM(void)        { return (int32_t)EPERM; }
 static inline int32_t kama_EAGAIN(void)       { return (int32_t)EAGAIN; }
@@ -3293,6 +3304,7 @@ extern int symlinkat(const char*, int, const char*);
 extern int linkat(int, const char*, int, const char*, int);
 extern int renameat(int, const char*, int, const char*);      // <stdio.h>'s
 #define KAMA__ROOT_ESCAPE (-2)          /* the path leaves the root: std::io::IoErrorKind::OutsideRoot */
+#define KAMA__ROOT_NOT_FILE (-4)        /* a root's open met no regular file: std::io::IoErrorKind::NotAFile (KR-592) */
 #define KAMA__ROOT_LINKS 40             /* links followed in one resolution, Linux's own limit */
 // What a component on the way is opened as: a place to resolve from, which needs search permission alone where
 // the OS has O_PATH. emscripten's VFS defines the flag and does not implement it; glibc hides it behind _GNU_SOURCE.
@@ -3443,9 +3455,29 @@ static inline int32_t kama__root_do(intptr_t root, const char* path, int what, i
 // A directory to resolve beneath: its own path is followed like any other (the caller chose it).
 static inline intptr_t kama_root_open(const char* path) { return (intptr_t)open(path, O_RDONLY | O_DIRECTORY | KAMA__O_CLOEXEC); }
 static inline void     kama_root_close(intptr_t root)   { (void)close((int)root); }
-// A file beneath the root. `how` is std::fs::OpenMode's order. -1, or KAMA__ROOT_ESCAPE.
+// A root's names come from strangers (a request path, an archive entry), so what it opens as a file is a regular file
+// and nothing else (KR-592). The open does not wait: O_NONBLOCK makes a FIFO's answer immediate, where a read-only open
+// of one waits for a writer (C, Rust, Go and Python all do, measured), and a write-only open of one with no reader is
+// ENXIO, as a socket's is on Linux (macOS answers a socket EOPNOTSUPP). O_NOCTTY keeps a terminal beneath the root
+// from becoming the process's controlling one on its way to the refusal. Then the descriptor is asked what it is, so
+// the check and the open are one file: a directory is EISDIR, anything else but a regular file KAMA__ROOT_NOT_FILE,
+// and a regular file is handed back blocking again.
+// nginx's mechanism (`ngx_open_and_stat_file`, "not to hang on FIFO files"); lighttpd opens the same way.
+#define KAMA__O_ROOTFILE (O_NONBLOCK | O_NOCTTY)
+static inline int32_t kama__root_regular(int32_t fd) {
+    if (fd < 0) return fd == -1 && (errno == ENXIO || errno == EOPNOTSUPP) ? KAMA__ROOT_NOT_FILE : fd;
+    struct stat st;
+    if (fstat((int)fd, &st) != 0) { const int e = errno; close((int)fd); errno = e; return -1; }
+    if (S_ISDIR(st.st_mode)) { close((int)fd); errno = EISDIR; return -1; }
+    if (!S_ISREG(st.st_mode)) { close((int)fd); return KAMA__ROOT_NOT_FILE; }
+    const int fl = fcntl((int)fd, F_GETFL);
+    if (fl < 0 || fcntl((int)fd, F_SETFL, fl & ~O_NONBLOCK) != 0) { const int e = errno; close((int)fd); errno = e; return -1; }
+    return fd;
+}
+// A file beneath the root. `how` is std::fs::OpenMode's order. -1, KAMA__ROOT_ESCAPE, or KAMA__ROOT_NOT_FILE.
 static inline int32_t  kama_root_open_file(intptr_t root, const char* path, int32_t how) {
-    return kama__root_do(root, path, KAMA__ROOT_OPEN, kama__root_flags((int)how), 0666u, NULL, NULL);
+    return kama__root_regular(kama__root_do(root, path, KAMA__ROOT_OPEN, kama__root_flags((int)how) | KAMA__O_ROOTFILE,
+                                            0666u, NULL, NULL));
 }
 // A directory beneath the root, as a descriptor: a root of its own, or one to list. `follow` 0 asks for the
 // directory the path names itself, and a link there is ENOTDIR: a tree is removed through it, never through a link.
@@ -3589,7 +3621,7 @@ static inline int32_t kama_root_set_permissions(intptr_t root, const char* path,
 // kama_open_create_mode beneath a root: the same order (made new, or opened without emptying; the mode made
 // exact; only then emptied), each open a resolution of its own.
 static inline int32_t kama_root_open_create_mode(intptr_t root, const char* path, uint32_t mode, int32_t how) {
-    const int flags = (how == 2 ? O_RDWR : O_WRONLY) | (how == 1 ? O_APPEND : 0);
+    const int flags = (how == 2 ? O_RDWR : O_WRONLY) | (how == 1 ? O_APPEND : 0) | KAMA__O_ROOTFILE;
     int made = 1;
     int32_t fd = kama__root_do(root, path, KAMA__ROOT_OPEN, flags | O_CREAT | O_EXCL, mode, NULL, NULL);
     if (fd == -1 && errno == EEXIST && how != 3) {
@@ -3597,6 +3629,7 @@ static inline int32_t kama_root_open_create_mode(intptr_t root, const char* path
         fd = kama__root_do(root, path, KAMA__ROOT_OPEN, flags, 0, NULL, NULL);
         if (fd == -1 && errno == ENOENT) fd = kama__root_do(root, path, KAMA__ROOT_OPEN, flags | O_CREAT, mode, NULL, NULL);
     }
+    fd = kama__root_regular(fd);   // before its mode is set or it is emptied: a FIFO's mode is never changed
     if (fd < 0) return fd;
     if (kama__mode_exact((int)fd, mode) != 0 || (how == 0 && !made && ftruncate((int)fd, 0) != 0)) {
         const int e = errno;

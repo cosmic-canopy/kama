@@ -11,6 +11,7 @@ export { IoError, IoErrorKind, lastError, Unfinished };
 @compileFor(HOSTED) extern fn int32 kama_last_os_error();
 @compileFor(HOSTED) extern fn isize kama_os_error_text(int32 code, UnsafePtr<uint8> into, usize cap);
 @compileFor(HOSTED) extern fn int32 kama_ENOENT();
+@compileFor(HOSTED) extern fn int32 kama_EISDIR();
 @compileFor(HOSTED) extern fn int32 kama_EACCES();
 @compileFor(HOSTED) extern fn int32 kama_EPERM();
 @compileFor(HOSTED) extern fn int32 kama_EAGAIN();
@@ -57,6 +58,9 @@ export { IoError, IoErrorKind, lastError, Unfinished };
 // `OutsideRoot` is a path given to a `std::fs::Root` that would leave the root's directory: by `..`, by a leading
 // separator, or by a link that points out of it (KR-311). kama raises it, so it carries no OS code: Linux answers
 // EXDEV for it, which is also a rename across filesystems, and the other systems have no code of their own.
+// `IsADirectory` is a directory where a file was asked for (EISDIR). `NotAFile` is a `std::fs::Root`'s open that found
+// something other than a regular file or a directory, a named pipe, a socket or a device, which a root opens without
+// waiting and refuses (KR-592); kama raises it, so it carries no OS code. A file server answers 404 for both.
 @nonExhaustive
 type enum IoErrorKind implements Sendable {
     NotFound,
@@ -81,6 +85,8 @@ type enum IoErrorKind implements Sendable {
     LimitExceeded,
     Unsupported,
     OutsideRoot,
+    IsADirectory,
+    NotAFile,
     Other;
 
     public const fn string message() {
@@ -107,6 +113,8 @@ type enum IoErrorKind implements Sendable {
             case LimitExceeded:     "limit exceeded";
             case Unsupported:       "unsupported";
             case OutsideRoot:       "path leaves the root";
+            case IsADirectory:      "is a directory";
+            case NotAFile:          "not a regular file";
             case Other:             "i/o error";
         };
     }
@@ -181,6 +189,7 @@ unsafe fn IoError lastError() {
 @compileFor(HOSTED)
 unsafe fn IoErrorKind kindOf(int32 e) {
     if (e == kama_ENOENT())       { return IoErrorKind::NotFound; }
+    if (e == kama_EISDIR())       { return IoErrorKind::IsADirectory; }
     if (e == kama_EEXIST())       { return IoErrorKind::AlreadyExists; }   // a create-new, a directory that is there (KR-177)
     if (e == kama_ESRCH())        { return IoErrorKind::ProcessNotFound; } // a group signal that finds nobody (KR-170)
     // EPERM too: "not permitted" is what `chmod` of another user's file answers (KR-92), and Rust and Go

@@ -534,80 +534,10 @@ random bytes find. **Design first.** The questions:
   LLVM have one, and Apple's clang does not;
 - how a corpus and crashes are kept in a project.
 
-### Reported by an HTTP package, 2026-12-19 (KR-592..593)
+### Reported by an HTTP package, 2026-12-19 (KR-593)
 
 Each was run on `0.9.1223` and `0.9.1224` on macOS, and where the OS matters in the Linux container; the comparisons were
 measured on the Mac the same day, except nginx's and Rust's Windows table, which were read in their source.
-
-<a id="s1-fifo-open"></a>
-
-#### An open of a named pipe waits for a writer, and on a fiber its whole isolate waits (KR-592)
-
-**The problem.** A file server over a directory holding a named pipe stops at the first request for it:
-
-```kama fragment
-Result<File, IoError> f = root.openFile(path: "pipe", mode: OpenMode::Read);   // never answers while nobody writes
-```
-
-POSIX makes a read-only open of a FIFO wait for a writer. On `0.9.1223` neither `root.openFile` nor `File.open` answers
-after 3 s (macOS; reported on Linux too). On a fiber no other fiber of the isolate runs meanwhile, so every connection
-of that core stops, and a stranger can do it by naming the file.
-
-**What others do** (measured on the Mac, 2026-12-19, except nginx, read):
-- C's `open(2)`, Rust 1.97.1's `File::open` and Python 3.9's `open()` all wait: each was still waiting when a 2 s alarm
-  ended it. The same `open` with `O_NONBLOCK` answered at once (descriptor 3).
-- Go 1.27.4's `http.FileServer` over a directory with a FIFO: the request for the FIFO had no answer at 3 s, and a
-  request for a regular file beside it answered 200 in 1.8 ms. Go's open blocks one thread and its goroutine, forever,
-  not the server (`os/file_unix.go`: `openFileNolog` calls `open` and blocks; `newFile` then keeps a FIFO out of
-  kqueue on Darwin, issue 24164).
-- nginx, `src/core/ngx_open_file_cache.c`, `ngx_open_and_stat_file`: "Use non-blocking open() not to hang on FIFO files,
-  etc. This flag has no effect on a regular files.", then `ngx_open_file_wrapper(name, of,
-  NGX_FILE_RDONLY|NGX_FILE_NONBLOCK, …)` and `fstat`; `ngx_http_static_module.c` answers 404 when `!of.is_file`,
-  logging "is not a regular file". It maps `ENOTDIR` and `ENAMETOOLONG` to 404 and `ELOOP` to 403.
-
-**Two parts.** The isolate stopping is KR-3 step 7's: decision 15 sends every file call of a fiber to the offload pool,
-so the fiber parks and the rest of the isolate runs. That does not close this row: the pool's worker then waits for a
-writer forever, as Go's thread does, and the pool's cap (512) is a number of requests. The second part is what a server
-asks for: an open that does not wait and does not hand back a FIFO, a socket or a device.
-
-**Ruled 2026-12-19 (user: "if this is the production answer"; checked that day, below): fork 1, and the sub-decision
-as recommended (`IsADirectory`, a new `NotAFile`).** The open also passes `O_NOCTTY`, as lighttpd's does, so a terminal
-beneath a root never becomes the process's controlling one on its way to the refusal.
-
-**Checked for the ruling** (2026-12-19, read unless marked). Apache httpd's `ap_directory_walk` (`server/request.c`)
-answers 403 for a name that is neither a regular file nor a directory, logging "doesn't point to a file or directory".
-lighttpd opens every file with `O_NONBLOCK | O_NOCTTY` (`src/fdevent.c`, `FDEVENT_O_FLAGS`) and serves whatever it
-opened (`src/response.c`: "any special handling of other non-reg files ?"). Caddy's `fileserver/staticfiles.go` and
-Node's `send` check only for a directory. Go 1.27.4's `os.Root.Open` of a FIFO was still waiting at 3 s (measured on
-the Mac); its open passes only the caller's flags (`src/os/root_unix.go`), and its docs leave device files reachable.
-cap-std's `compute_oflags` adds `NONBLOCK` only when asked, an option only `cap-fs-ext` exposes. So the C servers
-hardened longest all guard (nginx and Apache refuse, lighttpd never waits), and the newer stacks and every root API do
-not. kama's own `Root` already keeps a stranger's name from a device on Windows, where a DOS device name (`NUL`,
-`COM1`) is outside the root (`lib/std/fs/fs.kama`); fork 1 is that rule's POSIX half, by nginx's race-free mechanism.
-
-**The forks.**
-1. **(Recommended.) A `Root`'s opens accept a regular file only.** `root.openFile`, `readFile`, `readText` and the
-   writes open with `O_NONBLOCK | O_NOCTTY`, `fstat` the descriptor, clear the flag on a regular file, and refuse anything else at
-   once. nginx's mechanism, put on the type kama made for names from outside the program (SPEC, *A directory as a
-   root*: "an archive entry, a request path"). `File.open` keeps waiting, as C, Rust, Go and Python do, since a program
-   given a FIFO or `/dev/fd/63` (bash's `<(cmd)`, a pipe) on its command line means to read it. Sacrifice: a FIFO,
-   socket or device beneath a `Root` cannot be opened through it; `File.open` of the joined path can, without the
-   beneath guarantee. Go's `os.Root` opens a FIFO and waits (measured) and cap-std's `Dir` does unless asked (read), so
-   kama is alone among the root APIs; the reason is that a root's names come from strangers, which is nginx's case.
-2. **A required typed argument on `root.openFile`** naming the kinds it accepts (a `FileKinds` set beside
-   `Permissions`, `FileKinds::Regular` or `FileKinds::Any`). Explicit at every call; sacrifice: every `Root` open
-   states a choice that is almost always the same, and `Any` is one keystroke from the hazard.
-3. **Every open refuses what is not a regular file.** Sacrifice: `prog <(cmd)` on Linux (a pipe through `/dev/fd`) and
-   every FIFO a user names stop working; refused here.
-
-**Sub-decision: the kind it answers.** nginx answers 404. Recommended: `IsADirectory` for a directory and a new
-`NotAFile` for the rest, beside KR-593's kinds, so a server maps both to 404 without matching `Other`.
-
-**My uncertainty.** Low since the check below. Fork 1 changes what an existing call answers, and the pre-1.0 notes must
-say so. Low that `File.open` must keep waiting.
-
-**Size:** S on POSIX (one open path in `kama_os.h`'s root walk, the `fstat` it already has nearby, two fixtures and a
-FIFO guard); Windows has no FIFO in a directory, and its named pipes live under `\\.\pipe\`, outside any root.
 
 <a id="s1-path-error-kinds"></a>
 

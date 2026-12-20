@@ -3007,6 +3007,8 @@ permissions on the Xbox: ENOSYS, ENOTSUP or EOPNOTSUPP (Win32's `ERROR_CALL_NOT_
 which `Other` would leave a program unable to tell from a failure it cannot name. `OutsideRoot` is a path given to a
 `std::fs::Root` that would leave the root's directory (*A directory as a root*, below). kama raises it, so it carries
 no OS code: Linux's own answer is EXDEV, which is also a rename across file systems. <!-- test: fs_root -->
+`IsADirectory` is a directory where a file was asked for (EISDIR), and `NotAFile` is a root's open that met neither a <!-- test: fs_root_not_a_file -->
+file nor a directory (*A directory as a root*, below), which kama raises and which carries no OS code.
 
 **A write to a peer that has gone is an error, not the end of the program.** Writing to a socket whose peer <!-- test: net_write_closed_peer -->
 closed, or to the stdin of a child that exited, returns an error of kind `BrokenPipe` (or `ConnectionReset` or `NotConnected`, as the <!-- test: proc_write_exited_child -->
@@ -3083,6 +3085,15 @@ inside is followed wherever it sits in the path, forty of them at most in one re
 link makes its target, and `CreateNew` finds the link there. `openRoot` hands back a root of its own, so what was
 beneath the first root may be outside the second. `"."` names the root itself, and an empty path is `NotFound`. <!-- test: fs_root -->
 
+A root opens regular files only. `root.openFile`, `openFileWith`, `readFile`, `readText`, `writeFile` and `writeText` <!-- test: fs_root_not_a_file -->
+answer `Err(IsADirectory)` for a directory, and `Err(NotAFile)` at once for a named pipe, a socket or a device,
+whatever the mode, and leave it as it was. The names a root opens come from outside the program, and the open of a
+pipe nobody writes to would wait for a writer forever, holding up on a fiber every other fiber of its isolate. So the
+open does not wait (`O_NONBLOCK`) and never makes a terminal the process's own (`O_NOCTTY`), and then checks the file
+it opened, so that the check and the open are one file. On Windows the open itself refuses a directory, and a handle
+that is not a disk file is `NotAFile`. `File.open` of the joined path is not a root's open and still waits, as C, Rust,
+Go and Python do: a program handed a pipe by name means to read it.
+
 A root makes, removes and renames beneath itself by the same rule, each call the `std::fs` call of the same name:
 `root.createDir(path:)`, `createDirWith(path:, permissions:)` and `createDirAll(path:)`; `root.remove(path:)`,
 `removeDir(path:)` and `removeDirAll(path:)`; `root.rename(from:, to:)`, `root.symlink(original:, link:)` and
@@ -3117,8 +3128,7 @@ and make the system's own call in the directory it reaches (`mkdirat`, `unlinkat
 entry itself beneath the root's handle and remove, rename or link it through that handle.
 
 What a `Root` does not promise: a hard link inside the tree to a file outside it is that file, since nothing in a path
-tells the two apart; a mount point beneath the root is crossed; opening a device or a FIFO beneath the root does what
-opening one does; if the root's own directory is moved, its paths move with it; and `Root.open`'s own path is trusted,
+tells the two apart; a mount point beneath the root is crossed; if the root's own directory is moved, its paths move with it; and `Root.open`'s own path is trusted,
 links and all. On wasm the same walk holds links and `..` to the root, but a directory's descriptor there is its
 name, not the directory, so a rename that races the walk is not held, whether another isolate of the program makes
 it or the host does under a mapped directory. That is what Go documents for `js/wasm`.

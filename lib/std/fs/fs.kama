@@ -926,9 +926,11 @@ unsafe fn Result<Unit, IoError> rootUnit(int32 rc) {
     return Result::Err(error: rootError(rc: cast<isize>(rc)));
 }
 
-// What a failed resolution answers: the path leaving the root (-2), which kama raises, or the OS's own error.
+// What a failed resolution answers: the path leaving the root (-2) or an open that met no regular file (-4), which
+// kama raises, or the OS's own error.
 unsafe fn IoError rootError(isize rc) {
     if (rc == -2) { return IoError.make(kind: IoErrorKind::OutsideRoot); }
+    if (rc == -4) { return IoError.make(kind: IoErrorKind::NotAFile); }
     return lastError();
 }
 
