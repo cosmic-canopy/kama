@@ -4132,6 +4132,60 @@ yet probed it passed on as a `ref` argument or bound by `foreach ref`, and the f
 **Size:** S (fork 1: an operator body's `this` is `const` unless the operator is `++`/`--`; the index operator's returned
 place; an xfail per shape).
 
+**Built 2026-12-19 as fork 1, and reopened before its commit.** The build passed the suite (4137 fixtures, 133
+guards), and three things the ruling's sweep did not count came back:
+
+1. **A package's operators call a method that hands out a handle.** `@kama/graphics` builds shader expressions with
+   operators, 33 of them in `src/nodes.kama`, and kyoten builds on it:
+
+   ```kama fragment
+   type resource FloatNode implements Copyable<This>(bare: copy), Node<This> {
+       Shared<Expr> e;
+       public fn Shared<Expr> expr() { return copy this.e; }
+       public FloatNode operator+(FloatNode rhs) { return FloatNode.of(e: binary(op: "+", wgslType: "f32", a: this.expr(), b: rhs.expr())); }
+   }
+   ```
+
+   `expr()` copies a writable `Shared<Expr>` out of `this`, so it cannot be a `const fn` (kama's `const` is deep: a
+   copy out of a `const` place stays read-only, and making it `const` moves the refusal to the call). With `this` read-only, all 33
+   are refused, and kyoten went from `OK` to 33 errors. The sweep counted operators that write a field of `this`;
+   these call a method that does not write and is not `const`. The free form, `FloatNode operator+(FloatNode a,
+   FloatNode b)`, takes both operands by value, as Rust's `fn add(self, rhs)` does, and builds on both compilers
+   (probe `gfx/p2.kama`, 42); the package already writes its scalar-on-the-left operators that way.
+2. **A `ref T operator[]` can reach its element only through fields and elements.** Through a field holding an
+   `Owned` or a `Shared`, its own `fn ref` accessor, `Map.getRefMut`, or after growing its storage, it is refused, and
+   no safe spelling remains: the message's own advice (`…Mut`, `derefMut()`) is refused too (review probes
+   `b04`–`b07`, `b11`, `b20`). Every index operator in every tree on the Mac (25, five in std) reaches its element
+   through fields and elements, so nothing breaks today; what is lost is a map- or handle-backed container offering
+   `operator[]`. Rust's `IndexMut` takes `&mut self`.
+3. **The build opened one hole and left an older one.** An operator returning a copy of a handle held in a `const`
+   field (`public Shared<Leaf> operator~() { return this.pinned; }`) was refused before and built after (probes
+   `i17`–`i19`): with `this` `const`, the `const fn` return exemption (a caller holds a `const fn`'s result as
+   `const`) applied inside operator bodies. It assumes the caller judges the result, and for an operator the caller
+   does not: `fn void f(const ref H h) { Shared<Leaf> q = ~h; q.bump(); }` writes through `const` on both compilers
+   (`i02`–`i16`), where `q = h.handle()` is refused. That is KR-542's shape for operators, and every fork closes it.
+
+**The forks, again.** Each closes the defect: no operator body writes a `const` receiver.
+
+1. **Fork 1 as built.** Operators read `this` as `const` but `++`/`--`; a `ref T operator[]` returns a place in
+   fields and elements. Sacrifices: the 33 graphics operators move to the free form (by value, one more handle copy
+   per operator); a container whose element is reached through a handle, a map or a growth cannot offer `operator[]`,
+   only a named `fn ref` method.
+2. **Fork 1, with Rust's two index operators (recommended).** As fork 1 for every operator but the index one: a
+   `ref T operator[]` reads `this` as a method does, writable, and so needs a writable receiver; a type indexed
+   through a `const` receiver also declares `const ref T operator[]`, which reads `this` as `const`. A read picks
+   the read one, and a write through `v[i]` (or a `ref` to it) the writable one: Rust's `Index` and `IndexMut`, C++'s
+   `const` and non-`const` pair. Sacrifices: the five std containers declare both; the graphics operators move to the
+   free form, as in fork 1; and `operator[]` takes a second declaration where a type wants both.
+3. **The ruling's fork 2: an operator may say `const`, and one that does not needs a writable receiver.** Operators
+   follow the method rule. Sacrifices: the 115 std operators gain the word, and one left out refuses `a + b` on a
+   `const ref` operand; `const ref T operator[]` already spells a read-only place, so `const` on the operator needs a
+   spelling of its own. The graphics package is unchanged.
+
+**My uncertainty.** Medium on 2 against 1: 1 keeps one index declaration and loses a container kind; 2 is the model
+both checked languages chose. Low that 3 is worse: it is the qualifier the ruling declined, and the package it saves
+is fixed by a form kama already has.
+
 <a id="s2-trackcaller-mint"></a>
 
 ### A `@trackCaller` mint named in a `borrow` does not compile in C (KR-580)
@@ -4220,6 +4274,113 @@ match (o1) {
 `reset(o: ref o1)` in the window is the same (ASan heap-use-after-free). A window over a payload binding wants the
 subject's place held for the window, as a window over a named place holds that place, so the write is refused at the
 write. The probes are `u011`, `u015`. **Size:** S.
+
+### Found by the third review of the place rules and the review of KR-579, 2026-12-19 (KR-608..616)
+
+The third adversarial review of `0.9.1240`–`0.9.1242` (the `?:`, compound-assignment and `match` place rules) and the
+review of KR-579's first build ran every probe on the build under review, `0.9.1239` and `0.9.1228`. What they found
+in the new rules was fixed in `0.9.1244`; these are the older defects their baselines showed. Each was measured on
+`0.9.1242`, except KR-608, measured on `0.9.1244`.
+
+<a id="s2-shared-two-handles-compound"></a>
+
+#### Two `Shared` handles to one object let a compound assignment write freed memory (KR-608)
+
+```kama fragment
+Shared<H> a = new H.make();
+Shared<H> b = copy a;
+a.at(i: 0) += b.grow();   // 40 where 42: `at`'s place is in the array `grow` reallocated
+```
+
+The compile-time rule sees one handle (`s.at(i: 0) += s.grow()` is refused since `0.9.1244`) and cannot see two: which
+handles share an object is a run-time fact. A `Shared` place is guarded at run time instead: a write through a mutable
+`Shared` takes an exclusive access to its object, and that check does not trap here (it does for a `match` over
+`s.get()` whose arm calls `s.junk()`, 134), so the run-time half is what is missing. Probe `r1_shared_two_handles`. **Size:** M (the access a compound's place takes through a
+`Shared` must span its right side).
+
+<a id="s2-user-operator-element-compound"></a>
+
+#### A compound assignment on an element of a user value type reaches clang (KR-609)
+
+`vs[0] += V.make(x: 2)`, with `V` a value type declaring `V operator+(V rhs)`, is emitted as `KAMA_ADDEQ`, the
+primitive macro, on a struct; clang refuses its `_Generic` controlling expression. `w += V.make(x: 2)` on a local
+lowers to the operator and returns 42. KR-648 is the primitive half of compound typing; this is the user-type half,
+on a place that is not a local. Probe `c1_user_operator_compound_plain`. **Size:** S.
+
+<a id="s2-comptime-table-ref"></a>
+
+#### A `ref T` into a module `comptime` table writes read-only memory (KR-610)
+
+```kama fragment
+comptime InlineArray<int32>#(2) TABLE = [1, 2];
+type value H { public ref int32 operator[](isize i) { return TABLE[i]; } }
+// … h[0] = 42;   builds, then SIGBUS (138)
+```
+
+A module `comptime` value is emitted `const` and lives in read-only memory. Writing it by name is refused (`TABLE[0] =
+42`), but a place returned from it is not judged against its root: the free `fn ref`, the `fn ref` method and the `ref`
+index operator all hand it out writable, and the emitted C casts the `const` away. A `comptime int32` returned the same
+way is a clang error. The answer is the one a `const` root already has: a place in a `comptime` value is a `const`
+place, so a `fn ref` returning one is refused at the return. Probes `b13_index_module_comptime`,
+`b16_fn_ref_module_comptime`, `b22_ref_method_comptime_table`, `b21`. **Size:** S.
+
+<a id="s2-contract-value-operator"></a>
+
+#### An operator on a contract value is emitted as the raw C operator (KR-611)
+
+A contract that declares operators can be used as a value (`Counter c`), and `!c`, `++c` and `c + 1` pass kama and are
+emitted as C's own operators on the fat pointer (`++c` as `KAMA_ADDEQ(&k_c, …)`), which clang refuses. `++c` on a
+`const` contract value is refused correctly, so the type rule sees the operator; the lowering does not dispatch it
+through the vtable. Probes `d13`, `d14`, `d15`. **Size:** S.
+
+<a id="s2-unary-operator-type"></a>
+
+#### A unary `-` or `~` result takes its operand's type (KR-612)
+
+With `int32 operator~()` on `W`, `int32 a = ~w;` is refused ("cannot be initialized with a `W`") and `W r = ~w;` is
+accepted by kama and refused by clang. `!` and every binary operator are typed by their declared return, so the unary
+`-` and `~` path types the expression by its operand instead. Probes `z05`, `z07`, `z08`. **Size:** S.
+
+<a id="s2-contract-index-operator"></a>
+
+#### A contract cannot declare `ref T operator[]` (KR-613)
+
+`type contract Indexed for resource { ref int32 operator[](isize i); }`: the member is recorded as returning `int32`, so
+a type whose `public ref int32 operator[](isize i)` matches it is refused as not implementing it, and a by-value `int32
+operator[]` does not parse. So a generic over "something indexable" cannot be written with the operator. Probe `d17`.
+**Size:** S.
+
+<a id="s2-pointee-field-shadowed"></a>
+
+#### A pointee field named like a handle's private field is unreachable (KR-614)
+
+`s.c` on a `Shared<Inner>` whose `Inner` declares `c` resolves to `Shared`'s own private `UnsafePtr<Ctrl> c` and is
+refused as private, so `Inner`'s `c` is reachable only by renaming it. Privacy holds, so nothing leaks; the lookup should
+skip a member the site may not name before it stops. Probes `z01`, `z03`. **Size:** S.
+
+<a id="s2-operator-diagnostics"></a>
+
+#### An operator's diagnostics name it wrong, and two `operator[]`s cannot differ by index type (KR-615)
+
+- `[]`, `++` and `--` are printed `operator/*?op*/` in diagnostics (probes `m01`, `d17`).
+- A derived type's refusal names `kama_op_not`, the C key, for `operator!` (`m02`).
+- Two `operator[]` with different index types, `ref T operator[](isize i)` and `ref T operator[](Key k)`, are refused as
+  "duplicate … for the same operand type" (`m01`), where two binary operators that differ by operand type are allowed
+  (SPEC § *Type-based dispatch*).
+
+**Size:** S.
+
+<a id="s2-place-diagnostics"></a>
+
+#### Three diagnostics name the wrong place or column (KR-616)
+
+- A `match` over an element that is refused because its container was grown names the element, `arr[…]`, where the
+  write was of `arr` (probes `r2_nested_element_outer`, `r2_element_subject_loop`).
+- `bump(x: c ? a : b)`, a `?:` place handed to an unmarked `ref` parameter, prints a wrong "cannot take a temporary"
+  line beside the right one (`r3_ternary_unmarked_ref_arg`).
+- The `out` and `slot` read diagnostics are reported at column 0 (`o1`–`o4`).
+
+**Size:** S.
 
 <a id="s2-base-field-place"></a>
 
