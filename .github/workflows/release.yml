@@ -45,9 +45,12 @@ jobs:
         shell: bash
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
-      - name: Install flex + bison (Linux)
+      - name: Install flex + bison + lldb (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y flex bison make clang
+        # lldb as ci.yml installs it: run_tests.sh runs every guard here too, and check-lldb-formatters fails a Linux
+        # Actions run that has none rather than skip in silence. Without it the release of v0.9.1230, the first tag
+        # since the guard came to Linux, failed both Linux builds on it.
+        run: sudo apt-get update && sudo apt-get install -y flex bison make clang lldb python3-lldb
 
       - name: Install flex + bison (macOS)
         if: runner.os == 'macOS'
