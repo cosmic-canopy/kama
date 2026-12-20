@@ -4185,6 +4185,45 @@ Found by the same review, with no `?:` in it; present on `0.9.1223`. `match (arr
 payload is refused. A subject that is an element is a borrow of its container for the arm's length, as a `foreach`
 over `arr[0]` is. **Size:** S.
 
+<a id="s2-give-beside-borrow"></a>
+
+### A `give` of a place another argument of the same call reads (KR-644)
+
+Found by the adversarial review of `0.9.1236`'s read-only `?:` place, as the control for its `?:` twin; present on
+`0.9.1228`. The argument-overlap check refuses a `ref` argument beside a `const ref` one over the same place, and a view
+written beside a `const ref` it covers. A `give` hands the place's value to the callee, which may drop it, so it is a
+write to that place as a `ref` is, and the check does not count it:
+
+```kama
+fn int32 f(const ref DynamicArray<int32> a, DynamicArray<int32> b) {
+    DynamicArray<int32> z = DynamicArray.empty(); b = give z; return a[0];
+}
+// f(a: x, b: give x) builds: 2 where 7, ASan heap-use-after-free in `f`
+```
+
+Its `?:` twin, `f(a: c ? x : y, b: give x)`, is the same once the check counts it: since `0.9.1237` the check walks both
+arms of a `?:`. The probes are `u013` and `u014` in the review's set. **Size:** S.
+
+<a id="s2-payload-view-subject-write"></a>
+
+### A view of a `match` payload outlives a write to the subject (KR-645)
+
+Found by the same review; present on `0.9.1228`. A borrowing `match` binds its payload in place, and a write to the
+subject in an arm that still uses the binding is refused: the write marks the binding stale, and the next use names it.
+A `borrow` window over the binding (`borrow v.view() as w`) makes a second name for the same storage, and the mark does not
+reach it:
+
+```kama
+match (o1) {
+    case Some(value: v): { borrow v.view() as w { o1 = Optional::None; r = w[2]; } }   // 0 where 42: `w` reads freed memory
+    case None: r = 1;
+};
+```
+
+`reset(o: ref o1)` in the window is the same (ASan heap-use-after-free). A window over a payload binding wants the
+subject's place held for the window, as a window over a named place holds that place, so the write is refused at the
+write. The probes are `u011`, `u015`. **Size:** S.
+
 <a id="s2-ternary-c-errors"></a>
 
 ### Four `?:` and `match` shapes kama accepts and clang refuses (KR-590)
@@ -8957,6 +8996,20 @@ And children sharing a read-only borrow (shipped `0.9.858`), a `spawn` over seve
 are the same design: what a child may borrow from a phase's data, and what proves it. **Not settled here:** when the reporter first
 needs the pool, which it leaves to a measurement, so it does not set the order on its own. How the job-entry rule identifies a job is
 this brief's as well, if `spawn job` survives.
+
+<a id="s6-sleep-check-windows-x64"></a>
+
+### `fiber_sched` check 26 failed on the windows-x64 runner (KR-646)
+
+CI #642 (`78a6ee45`, a docs commit over `0.9.1228`) failed one fixture on windows-x64: `fiber_sched`, check 26, which
+judges a fiber's twelve 1 ms sleeps one by one and passes when at most half reach 10 ms and none returns early. They took
+4.9, 5.8, 1.5, 4.2, 4.3, 11.1, 18.1, 13.8, 19.7, 13.4, 20.2 and 11.6 ms. windows-msvc ran the same check in the same run
+and passed, and nothing between the last green run (#640) and #642 touched the scheduler. CI #510 failed this check
+once before, which is why it judges each sleep instead of their total. Two readings fit, and the log does not decide
+between them: the runner stalled the process (the fixture suite runs in parallel on a small machine), or the
+scheduler's high-resolution timer fell back to the ~15.6 ms tick partway, which is where the last seven sit. The Windows
+box can tell them apart: whether the timer handle the scheduler made is the high-resolution kind for the whole run,
+and the check run alone under load. **Size:** S.
 
 <a id="s6-pools"></a>
 
