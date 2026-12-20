@@ -95,10 +95,14 @@ inline void serializeInto(std::string& out, const Json& j) {
         case Json::Bool: out += j.b ? "true" : "false"; break;
         case Json::Num: {
             double d = j.n;
-            long long ll = (long long)d;
+            // An integral value in full; the range test comes first, as a cast past long long's range (or of a NaN) is undefined.
+            const bool whole = d > -1e18 && d < 1e18 && (double)(long long)d == d;
+            long long ll = whole ? (long long)d : 0;
             char buf[32];
-            if ((double)ll == d) snprintf(buf, sizeof buf, "%lld", ll);
-            else                 snprintf(buf, sizeof buf, "%g", d);
+            if (whole) snprintf(buf, sizeof buf, "%lld", ll);
+            // The shortest spelling that reads back as this double. `%g` kept six digits, which no position or id
+            // noticed, and which would have answered a constant's `0.1234567` as 0.123457 (KR-598).
+            else for (int p = 1; p <= 17; ++p) { snprintf(buf, sizeof buf, "%.*g", p, d); if (strtod(buf, nullptr) == d) break; }
             out += buf;
             break;
         }

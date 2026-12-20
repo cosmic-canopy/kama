@@ -1,0 +1,55 @@
+// KR-598 — a constant answers its type, the declaration its type resolved to, and the value it resolved to, so a tool
+// that runs none of a program's code can read what the program states at compile time. tools/check-query.sh asserts
+// on this file's positions.
+export { Model, Box, Color, Perm, Pick, COUNT, BIG, HUGE, SMALL, RATIO, THIRD, NOPE, FAR, ON, TINT, TABLE, ORIGIN, TWO, NIL, DOUBLE, Op, twice };
+
+comptime int32 COUNT = 2;
+comptime int64 BIG = 9007199254740993i64;            // past 2^53: a JSON string, so no digit is lost
+comptime uint64 HUGE = 18446744073709551615ui64;      // the top bit set: unsigned, never negative
+comptime int8 SMALL = -3;
+comptime float64 RATIO = 0.1234567;                  // seven digits, all of them
+comptime float32 THIRD = 0.1f32;
+comptime float64 NOPE = 0.0 / 0.0;
+comptime float64 FAR = 1.0 / 0.0;
+comptime bool ON = true;
+comptime Color TINT = Color::Green;
+comptime InlineArray<int32>#(3) TABLE = [1, 2, 3];
+comptime Perm ORIGIN = Perm.of(bits: 4);
+comptime Pick TWO = Pick::Two(a: 3, b: 4);
+comptime UnsafePtr<uint8> NIL = null;
+comptime Op DOUBLE = twice;                           // a function: its name
+static int32 counter = 0;                             // a `static` changes: its type, and no value
+
+fnptr int32 Op(int32 x);
+fn int32 twice(int32 x) { return x * 2; }
+
+type enum Color { Red, Green, Blue; }
+
+type enum Pick {
+    One(int32 v),
+    Two(int32 a, int32 b);
+}
+
+type value Perm {
+    public uint32 bits;
+    public ctor of(uint32 bits) { this.bits = bits; }
+}
+
+type value Model {
+    public int32 n;
+    public comptime int32 version = 3;
+    public comptime int32 next = Model::version + COUNT;
+    public ctor make() { this.n = 0; }
+}
+
+type value Box<K> {
+    public K held;
+    public comptime uint32 empty = 7;
+    public ctor make(K held) { this.held = held; }
+}
+
+fn uint8 main() {
+    counter = DOUBLE(x: COUNT);
+    int32 v = Model::next + counter;
+    return cast<uint8>(v);
+}

@@ -643,6 +643,117 @@ void CEmitter::fillFieldSignature(DefSite& d, const SharedIdentifier& type, cons
     d.signature = (words.empty() ? "" : words + " ") + d.type + " " + name;
 }
 
+// KR-598 — a constant answers its type as a field does, and its value as its build bakes it: the interpreter's value
+// when the build ran it, else its initializer evaluated now, quietly, where it was declared (a type's as the type).
+// `--type` then reads `constant COUNT: comptime int32 COUNT = 2`; an aggregate's signature stops at its name, and its
+// contents are in `value`. Until 0.9.1230 a constant answered its place and name alone.
+void CEmitter::fillConstant(DefSite& d, const SharedIdentifier& type, const std::string& name, SharedExpression init,
+                            const std::string& owner, const std::string& words)
+{
+    fillFieldSignature(d, type, name, words);
+    if (words != "comptime" || !type) return;   // a `static` changes and an `extern const` is its header's: no value
+    CTValue v;
+    const std::string key = owner.empty() ? d.key : owner + "::" + name;   // as the value tables key it, not the def site
+    if (!resolvedConstValue(key, d.node, type, init, owner, d.unit, v)) return;
+    d.hasValue = true;
+    d.value    = ctValueJson(v);
+    const std::string spelled = ctValueSpelled(v);
+    if (!spelled.empty()) d.signature += " = " + spelled;
+}
+
+bool CEmitter::resolvedConstValue(const std::string& key, ASTNode* decl, SharedIdentifier type, SharedExpression init,
+                                  const std::string& owner, const CompilationUnit* unit, CTValue& out)
+{
+    if (_ctErroredConsts.count(key)) return false;   // the build reported it
+    auto baked = _comptimeConstVals.find(key);
+    if (baked != _comptimeConstVals.end()) { out = baked->second; return true; }
+    if (!init) return false;
+    bool ok = false;
+    indexOnly([&] {   // nothing it registers stays, and nothing it says is reported
+        NsCtx savedNs = _nsCtx;
+        const long savedSteps = _ctSteps; const int savedDepth = _ctDepth;
+        const bool savedFailed = _ctFailed, savedQuiet = _ctQuiet;
+        const std::string savedOwner = _ctCurrentOwner;
+        auto scopeOf = [&](const auto& info) {
+            _nsCtx = NsCtx{}; _nsCtx.scope = info.scope; _nsCtx.usings = info.usings;
+            _nsCtx.symbolAliases = info.symbolAliases; restoreFileRung(_nsCtx, info.declFile);
+        };
+        auto cls = _classes.find(owner);
+        auto gen = _genericTypes.find(owner);
+        if (owner.empty()) { auto uc = _unitCtx.find(unit); if (uc != _unitCtx.end()) _nsCtx = uc->second; }
+        else if (cls != _classes.end()) scopeOf(cls->second);
+        else if (gen != _genericTypes.end()) scopeOf(gen->second);
+        else if (EnumInfo* ei = enumInfo(owner)) scopeOf(*ei);
+        _ctSteps = 0; _ctDepth = 0; _ctFailed = false; _ctQuiet = true; _ctCurrentOwner = owner;
+        CTValue v;
+        ok = ctEvalConstInit(init, type, key, "a `comptime` initializer", decl ? decl->line : 0, v);
+        if (ok) out = v;
+        _nsCtx = savedNs; _ctSteps = savedSteps; _ctDepth = savedDepth;
+        _ctFailed = savedFailed; _ctQuiet = savedQuiet; _ctCurrentOwner = savedOwner;
+    });
+    return ok;
+}
+
+namespace {
+// The shortest spelling that reads back as `d` — as a float32 when the constant is one, so `0.1f32` reads 0.1 and
+// not the double it widens to. A whole number keeps its `.0`, as written in source, when `wholeDot` asks for it.
+std::string shortestFloat(double d, bool f32, bool wholeDot)
+{
+    if (d != d) return "nan";
+    if (d > 1.7976931348623157e308) return "inf";
+    if (d < -1.7976931348623157e308) return "-inf";
+    char buf[40];
+    if (wholeDot && d == (double)(long long)d && d > -1e16 && d < 1e16) { std::snprintf(buf, sizeof buf, "%.1f", d); return buf; }
+    for (int p = 1; p <= 17; ++p) {
+        std::snprintf(buf, sizeof buf, "%.*g", p, d);
+        if (f32 ? std::strtof(buf, nullptr) == (float)d : std::strtod(buf, nullptr) == d) break;
+    }
+    return buf;
+}
+}
+
+// An integer within ±2^53 is a JSON number; past that a string, which every JSON reader takes exactly (a double cannot).
+// A float is a number, and NaN and the infinities, which JSON cannot spell, the strings "nan", "inf" and "-inf".
+Json CEmitter::ctValueJson(const CTValue& v)
+{
+    if (v.isPtr) return Json();
+    if (v.isFnRef) return Json(demangleForDisplay(v.fnC));
+    if (v.isArray) { Json a = Json::array(); for (auto& e : v.elems) a.push(ctValueJson(e)); return a; }
+    if (v.isStruct || v.isVariant) {
+        Json o = Json::object();
+        if (v.isVariant) o.set("case", v.variant);
+        for (size_t k = 0; k < v.elems.size() && k < v.fieldNames.size(); ++k) o.set(v.fieldNames[k], ctValueJson(v.elems[k]));
+        return o;
+    }
+    if (v.kind == CTValue::Bool) return Json(v.i != 0);
+    if (v.kind == CTValue::Float) {
+        const double d = v.isF32 ? (double)(float)v.f : v.f;
+        if (d != d || d > 1.7976931348623157e308 || d < -1.7976931348623157e308) return Json(shortestFloat(d, v.isF32, false));
+        return Json(std::strtod(shortestFloat(d, v.isF32, false).c_str(), nullptr));   // the number its spelling reads
+    }
+    if (!v.enumClass.empty()) { const std::string s = ctValueSpelled(v); return Json(s.substr(s.rfind("::") + 2)); }
+    const bool big = v.isSigned ? (v.i > (1LL << 53) || v.i < -(1LL << 53)) : (uint64_t)v.i > (1ULL << 53);
+    if (big) return Json(v.isSigned ? std::to_string(v.i) : std::to_string((uint64_t)v.i));
+    return Json(v.isSigned ? (double)v.i : (double)(uint64_t)v.i);
+}
+
+std::string CEmitter::ctValueSpelled(const CTValue& v)
+{
+    if (v.isPtr) return "null";
+    if (v.isFnRef) return demangleForDisplay(v.fnC);
+    if (v.isArray || v.isStruct) return "";
+    if (v.isVariant) return v.elems.empty() ? demangleForDisplay(v.structClass) + "::" + v.variant : "";
+    if (v.kind == CTValue::Bool) return v.i ? "true" : "false";
+    if (v.kind == CTValue::Float) return shortestFloat(v.isF32 ? (double)(float)v.f : v.f, v.isF32, true);
+    if (!v.enumClass.empty())
+        if (EnumInfo* ei = enumInfo(v.enumClass))
+            for (size_t k = 0; k < ei->members.size(); ++k) {
+                int64_t mv;
+                if (enumMemberValue(*ei, k, mv) && mv == v.i) return demangleForDisplay(v.enumClass) + "::" + ei->members[k].name;
+            }
+    return v.isSigned ? std::to_string(v.i) : std::to_string((uint64_t)v.i);
+}
+
 void CEmitter::addDefSite(const std::string& key, SymKind kind, const CompilationUnit* unit,
                           ASTNode* declNode, const SharedIdentifier& nameId,
                           const std::string& display, const std::string& container,
@@ -1010,9 +1121,11 @@ void CEmitter::buildDefSites()
 
     // `extern const T NAME;` (KR-56) — keyed by its literal name, which is what a reference records.
     for (auto& kv : _externConsts)
-        if (kv.second.node)
+        if (kv.second.node) {
             addDefSite(kv.first, SymKind::Constant, unitOfDecl(kv.second.node), kv.second.node, kv.second.node->name,
                        kv.first, "");
+            fillConstant(_defSites[kv.first], kv.second.node->type, kv.first, nullptr, "", "extern const");
+        }
 
     // KR-97: module `static`s and `comptime` constants, keyed as the resolver keys them (`qualify(name)`). That
     // is also the key an `import { … }` list and an `export { … }` list record, so both resolve with no more work.
@@ -1021,6 +1134,11 @@ void CEmitter::buildDefSites()
         if (!mv.node || !mv.name || !mv.name->value) continue;
         addDefSite(kv.first, _constStatics.count(kv.first) ? SymKind::Constant : SymKind::Static,
                    unitOfDecl(mv.node), mv.node, mv.name, *mv.name->value, "");
+        if (auto* md = dynamic_cast<ModuleVariableDeclaration*>(mv.node)) {   // KR-598: its type, and a constant's value
+            SharedExpression init;
+            if (md->variables) for (auto& vd : *md->variables) if (vd && vd->name == mv.name) init = vd->initializer;
+            fillConstant(_defSites[kv.first], md->type, *mv.name->value, init, "", md->isComptime ? "comptime" : "static");
+        }
     }
     // KR-97: a module `comptime fn` — the key space `_funcs` uses, since a name is one or the other (KR-95).
     for (auto& kv : _comptimeFns) {
@@ -1055,6 +1173,7 @@ void CEmitter::buildDefSites()
         const std::string& nm = *tc.nameId->value;
         addDefSite(typeConstKey(tc.owner, nm), SymKind::Constant, o.unit, tc.decl, tc.nameId,
                    o.bare + "::" + nm, o.bare, o.bfile);
+        fillConstant(_defSites[typeConstKey(tc.owner, nm)], tc.type, nm, tc.initializer, tc.owner, "comptime");
         setExported(typeConstKey(tc.owner, nm), _exported.count(tc.owner) > 0, tc.visibility);
     }
     for (auto& kv : _comptimeMethods) {
@@ -2357,7 +2476,7 @@ std::vector<SymbolInfo> CEmitter::documentSymbols(const std::string& uri) const
         if (d.unit != unit) continue;
         out.push_back(SymbolInfo{ d.display, d.kind, d.range, d.selectionRange, d.container, uri, d.signature, d.params,
                                   d.returns, d.returnsPath, d.exported, d.typeParams, d.comptimeParams, d.implements,
-                                  d.type, d.path, d.wire });
+                                  d.type, d.path, d.wire, d.hasValue, d.value });
     }
     std::sort(out.begin(), out.end(), [](const SymbolInfo& a, const SymbolInfo& b) {
         if (a.range.line != b.range.line) return a.range.line < b.range.line;
@@ -2452,7 +2571,7 @@ std::vector<SymbolInfo> CEmitter::workspaceSymbols(const std::string& query) con
         }
         out.push_back(SymbolInfo{ d.display, d.kind, d.range, d.selectionRange, d.container, *d.unit->name, d.signature,
                                   d.params, d.returns, d.returnsPath, d.exported, d.typeParams, d.comptimeParams,
-                                  d.implements, d.type, d.path, d.wire });
+                                  d.implements, d.type, d.path, d.wire, d.hasValue, d.value });
     }
     std::sort(out.begin(), out.end(), [](const SymbolInfo& a, const SymbolInfo& b) {
         if (a.uri != b.uri) return a.uri < b.uri;

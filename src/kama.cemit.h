@@ -1445,6 +1445,9 @@ private:
     void fillDeclSignature(ASTNode* node, DefSite& d);   // a declaration's head as written (DefSite::signature)
     void fillFieldSignature(DefSite& d, const SharedIdentifier& type, const std::string& name,
                             const std::string& words = "");   // KR-520: `Ref head`; KR-521: `ref Looker into`
+    // KR-598: a constant's `type`, `path`, signature and the value its build bakes; a `static`'s first three.
+    void fillConstant(DefSite& d, const SharedIdentifier& type, const std::string& name, SharedExpression init,
+                      const std::string& owner, const std::string& words);
     void addDefSite(const std::string& key, SymKind kind, const CompilationUnit* unit,
                     ASTNode* declNode, const SharedIdentifier& nameId,
                     const std::string& display, const std::string& container,
@@ -5101,6 +5104,13 @@ private:
     // Baked comptime-fn-derived constant values, keyed by qualified cName; consulted at the const emit site.
     std::map<std::string, CTValue> _comptimeConstVals;
     std::map<std::string, CTValue> _comptimeLocalVals;   // KR-93: a local `comptime`'s interpreted value (floats, tables too)
+    // KR-598: a constant's value as `kama query` answers it. `resolvedConstValue` reads the baked one, else evaluates the
+    // initializer quietly where it was declared; `ctValueJson` maps it to JSON; `ctValueSpelled` gives a scalar or a case as
+    // the source spells it, and "" for an aggregate, whose signature stops at its name.
+    bool resolvedConstValue(const std::string& key, ASTNode* decl, SharedIdentifier type, SharedExpression init,
+                            const std::string& owner, const CompilationUnit* unit, CTValue& out);
+    Json ctValueJson(const CTValue& v);
+    std::string ctValueSpelled(const CTValue& v);
     std::set<std::string> _ctErroredConsts;   // consts whose interpreter eval already errored (suppress a duplicate emit-time diagnostic)
     // Module `comptime` consts whose fold needed the interpreter (a `comptime fn` call), in declaration order.
     // `owner` is "" for a module constant; for a type constant (KR-93) it is the owning type, so the

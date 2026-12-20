@@ -2051,8 +2051,8 @@ type. A tool that learns a program through `kama query` and runs none of its cod
 record names a file its type can read) cannot learn such a fact today. It has to be stated a second time, outside
 the program, beside the type, and the two copies can drift. Engines state it on the loader (Bevy's
 `fn extensions(&self) -> &[&str]`, Godot's `get_recognized_extensions`, Unity's `[ScriptedImporter(1, "cube")]`), and
-each is read by an editor that runs the code. The query answering a constant's value is KR-598;
-this row is about what a constant may hold.
+each is read by an editor that runs the code. The query answers a constant's value since
+`0.9.1230`; this row is about what a constant may hold.
 
 **What kama already has.** A `string` is a fat value whose `kama_cap == 0` means its bytes are borrowed from static
 storage and never written or freed (`include/kama_runtime.h`, `kama_string_lit`). A string literal is exactly that
@@ -2097,7 +2097,7 @@ for a requirement is Rust's associated `const` and C#'s `static abstract`: read 
    `public comptime string extensions = "glb gltf";`, and read `K::extensions` through a bound. A contract value has
    no slot for it, exactly as a required `static fn` has none (SPEC § contracts: "a static member is called on a
    TYPE"). This is Rust's associated `const` and C#'s `static abstract`. `kama query` then reports the constant on
-   each implementer, with its value (KR-598). *Recommended*, for every constant type a `comptime` may hold, not text
+   each implementer, with its value. *Recommended*, for every constant type a `comptime` may hold, not text
    only. A default value in the contract (Rust allows one) is a sub-decision: *recommended no* for now, since every
    reported use states its own value and a default is a silent conformance.
 4. **A list.** For a concrete type, `comptime InlineArray<string>#(2) EXTS = ["glb", "gltf"];` follows from
@@ -2107,7 +2107,7 @@ for a requirement is Rust's associated `const` and C#'s `static abstract`: read 
    of a baked table never dies. *Recommended:* one `string` now (a separated list, as the reported program states its
    extensions), and a static-slice constant (`comptime ConstView<T>`, any element type) filed as its own row, since it
    is a general feature (a lookup table a contract requires is the same need).
-5. **KR-598's `value` for text is a JSON string**, the bytes as UTF-8. *Recommended.*
+5. **The query's `value` for text is a JSON string**, the bytes as UTF-8. *Recommended.*
 
 **Size:** M for decisions 1–3 and 5: the gate, a text `CTValue`, baking it, the contract requirement and its
 conformance check, and fixtures for each refusal.
@@ -13299,29 +13299,3 @@ since it answers from what the compiler resolved and a renderer outside the comp
 `kama doc` renderer, whose shape, and whether the registry hosts its output, wants its own brief. Beside KR-40.
 Whether a symbol is exported shipped in `0.9.897` (`exported` on every query result); the doc comment stays here.
 
-<a id="s10-query-constant-value"></a>
-
-### `kama query` gives a constant's name and neither its type nor its value (KR-598)
-
-Reported 2026-12-19. Measured on `0.9.1228`, over `comptime int32 COUNT = 2;` and a type's
-`public comptime int32 version = 3;`:
-- `--symbols --json` gives `{"line":4,"column":15,"kind":"constant","name":"COUNT","exported":false}` and
-  `{"kind":"constant","name":"Model::version","container":"Model",…}`;
-- `--type 4:15` answers "constant COUNT".
-
-Neither says the type or the value. A field's result carries `signature`, `type`, `path` and `wire` (`0.9.1136`). A
-method's carries `signature`, `returns` and `params`. GOALS § 7 says `kama query --json` exposes what the compiler
-resolved about a program. A constant's value is resolved before any code runs, and a tool that learns a program
-through the query and runs none of it has no other way to read it.
-
-**Verdict: scheduled.** A constant's result gains:
-- `signature` (`comptime int32 COUNT = 2`);
-- `type` and `path`, as a field's do;
-- `value`, the resolved value: a JSON number for an integer or a float, a JSON boolean for a `bool`, and the case's
-  name for an enum. An integer outside ±2^53 is a JSON string, so a reader never loses a digit, as Go's
-  `encoding/json` `,string` and protobuf's JSON mapping of 64-bit integers do.
-
-`--type` answers `constant COUNT: int32 = 2`. These are new fields, so `schema` stays 3 (docs/agents.md: a new field
-does not bump it). A text constant's value follows once KR-599 decides what one is.
-
-**Size:** S?: the value is already folded (`Model::version + COUNT` builds). The work is reporting it per kind.

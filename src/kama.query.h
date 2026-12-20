@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "kama.forward.h"
+#include "kama.json.h"   // a constant's resolved value (KR-598) is a JSON value from the start
 
 // LSP / front-end-as-library query surface (M0 T4/T5). Framework-free, LSP-shaped value types that the
 // driver (and later the `kama lsp` server) map to protocol JSON — no editor/framework types leak in here,
@@ -103,6 +104,10 @@ struct DefSite {
     // `signature` is `Ref head`. Empty for anything but a field.
     std::string                    type, path;
     FieldWire                      wire;
+    // KR-598 — a constant's value, as the build bakes it. `hasValue` is false for an `extern const`, whose value is the
+    // header's, for a constant whose initializer failed, and for a generic's constant that reads its parameters.
+    bool                           hasValue = false;
+    Json                           value;
 };
 
 // One indexed source position: a declaration NAME, a signature TYPE reference, or (M3) a BODY use-site.
@@ -142,7 +147,8 @@ struct SymbolInfo { std::string name; SymKind kind; SrcRange range, selectionRan
                     std::string returnsPath; bool exported = false;
                     std::vector<TypeParamInfo> typeParams; std::vector<ComptimeParamInfo> comptimeParams;
                     std::vector<Conformance> implements;
-                    std::string type, path; FieldWire wire; };   // as DefSite's
+                    std::string type, path; FieldWire wire;
+                    bool hasValue = false; Json value; };   // as DefSite's
 
 // ---- completion + signature help (M4) --------------------------------------------------------------------
 //

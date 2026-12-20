@@ -1645,6 +1645,37 @@ expect --type 83:70 -- "local v: U v"                                         # 
 expect --type 85:30 -- "local part: View<int32> part"                         # a `parallel_for` chunk
 expect --type 85:74 -- "local e: ref int32 e"
 
+# KR-598 — a constant answers its type as a field does, and its value as the build bakes it: an integer past ±2^53 as a
+# string, a float by its shortest exact spelling (a float32's as a float32), NaN and the infinities as strings, a case by
+# its name, a table, a value type and a case with a payload whole, a null pointer as null, a function by its name. A
+# `static` answers its type and no value. Up to 0.9.1229 a constant answered its place and name alone.
+echo "check-query: a constant's type and value"
+FIXTURE="$ROOT/tests/query/constants.kama"
+if [ ! -f "$FIXTURE" ]; then echo "check-query: missing $FIXTURE" >&2; exit 1; fi
+expect --symbols --json -- '"name":"COUNT","exported":true,"signature":"comptime int32 COUNT = 2","type":"int32","path":"int32","value":2}'
+expect --symbols --json -- '"name":"BIG","exported":true,"signature":"comptime int64 BIG = 9007199254740993","type":"int64","path":"int64","value":"9007199254740993"}'
+expect --symbols --json -- '"signature":"comptime uint64 HUGE = 18446744073709551615","type":"uint64","path":"uint64","value":"18446744073709551615"}'
+expect --symbols --json -- '"signature":"comptime int8 SMALL = -3","type":"int8","path":"int8","value":-3}'
+expect --symbols --json -- '"signature":"comptime float64 RATIO = 0.1234567","type":"float64","path":"float64","value":0.1234567}'
+expect --symbols --json -- '"signature":"comptime float32 THIRD = 0.1","type":"float32","path":"float32","value":0.1}'
+expect --symbols --json -- '"signature":"comptime float64 NOPE = nan","type":"float64","path":"float64","value":"nan"}'
+expect --symbols --json -- '"signature":"comptime float64 FAR = inf","type":"float64","path":"float64","value":"inf"}'
+expect --symbols --json -- '"signature":"comptime bool ON = true","type":"bool","path":"bool","value":true}'
+expect --symbols --json -- '"signature":"comptime Color TINT = Color::Green","type":"Color","path":"Color","value":"Green"}'
+expect --symbols --json -- '"signature":"comptime InlineArray<int32>#(3) TABLE","type":"InlineArray<int32>#(3)","path":"InlineArray<int32>#(3)","value":[1,2,3]}'
+expect --symbols --json -- '"signature":"comptime Perm ORIGIN","type":"Perm","path":"Perm","value":{"bits":4}}'
+expect --symbols --json -- '"signature":"comptime Pick TWO","type":"Pick","path":"Pick","value":{"case":"Two","a":3,"b":4}}'
+expect --symbols --json -- '"signature":"comptime UnsafePtr<uint8> NIL = null","type":"UnsafePtr<uint8>","path":"UnsafePtr<uint8>","value":null}'
+expect --symbols --json -- '"signature":"comptime Op DOUBLE = twice","type":"Op","path":"Op","value":"twice"}'
+expect --symbols --json -- '"kind":"static","name":"counter","exported":false,"signature":"static int32 counter","type":"int32","path":"int32"}'
+expect --symbols --json -- '"name":"Model::next","container":"Model","exported":true,"signature":"comptime int32 next = 5","type":"int32","path":"int32","value":5}'
+expect --symbols --json -- '"name":"Box::empty","container":"Box","exported":true,"signature":"comptime uint32 empty = 7","type":"uint32","path":"uint32","value":7}'
+expect --search TINT --json -- '"kind":"constant","name":"TINT","exported":true,"signature":"comptime Color TINT = Color::Green"'
+expect --type 6:15  -- "constant COUNT: comptime int32 COUNT = 2"
+expect --type 52:24 -- "constant COUNT: comptime int32 COUNT = 2"                 # a use
+expect --type 53:21 -- "constant Model::next: comptime int32 next = 5"
+expect --type 52:4  -- "static counter: static int32 counter"
+
 # KR-540 — `this` answers for the type around it: hover gives the receiver as the member receives it, go-to-definition the
 # type's declaration, find-references the type's references; a rename is refused there (check-lsp.sh). Up to 0.9.1174
 # `this` was in the index nowhere, and a `fn void` method's `void` spanned the whole method, so a cursor on `this` (or

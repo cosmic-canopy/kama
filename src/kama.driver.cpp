@@ -12364,6 +12364,9 @@ Json jsonSymbol(const SymbolInfo& s, bool withUri)
         j.set("type", s.type);
         if (!s.path.empty()) j.set("path", s.path);
     }
+    // KR-598: a constant's value as the build bakes it, so a tool reads what a program states at compile time without
+    // running any of it — an integer outside ±2^53 as a string, a case by its name, a table or a value type whole.
+    if (s.hasValue) j.set("value", s.value);
     if (s.wire.present) {
         Json w = Json::object();
         if (s.wire.skip) w.set("skip", true);

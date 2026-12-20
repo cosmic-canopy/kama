@@ -193,6 +193,34 @@ $ kama query tests/query/fields.kama --type 79:4
 param into: ref Looker into
 ```
 
+A constant answers its `type` and `path` too, and its `value`, which is the value the build bakes. A program's compile-time
+facts can then be read without running any of it. Each kind of value is shown this way:
+
+| Constant | `value` |
+|---|---|
+| a `bool` | a JSON boolean |
+| an integer | a JSON number, or a string when it is past ±2^53, so that no digit is lost |
+| a float | a JSON number in its shortest exact spelling (a `float32`'s as a `float32`); NaN and the infinities are `"nan"`, `"inf"` and `"-inf"` |
+| a case of a plain enum | its name, as a string |
+| a fixed array | a JSON array |
+| a value type | an object keyed by field name |
+| a case with a payload | an object with its `case` and fields |
+| a null pointer | `null` |
+| an `fnptr` | the function's name |
+
+The `signature` ends with `= value` for anything that is not an aggregate. A `static` answers its type and no
+value, since its value changes at run time. An `extern const` also has no value, because its value is the header's.
+A generic type's constant that reads its type parameters has no single value, so it has none either:
+
+```console
+$ kama query tests/query/constants.kama --type 6:15
+constant COUNT: comptime int32 COUNT = 2
+
+$ kama query tests/query/constants.kama --search TWO --json
+… "kind":"constant","name":"TWO","exported":true,"signature":"comptime Pick TWO","type":"Pick","path":"Pick",
+  "value":{"case":"Two","a":3,"b":4}}, …
+```
+
 `this` answers for the type around it. `--type` reads the receiver as the member receives it: `this: P` in a
 method, a constructor or a destructor, `this: const P` in a `const fn`, and `this: Shared<N>` in a `shared fn`, where
 `this` is the handle. A generic type's reads as written (`this: Box<T>`), and an adapter's member reads its target.
@@ -285,7 +313,7 @@ keys `@probe/lib` as `plib` reads `"app2":{"@probe/lib":"plib","app2":"app2","st
 imported there: a dependency's dependency is not the program's. A diagnostic names a type by its identity too.
 
 A new field is added without bumping `schema`. `exported`, `path` and `returnsPath` arrived that way in `0.9.897`,
-a `--search` result's `package` and `module` in `0.9.1032`, `imports` in `0.9.1109`, and a field's `signature`, `type`, `path` and `wire` in `0.9.1136`. A field whose meaning changes bumps it. `schema` 2
+a `--search` result's `package` and `module` in `0.9.1032`, `imports` in `0.9.1109`, a field's `signature`, `type`, `path` and `wire` in `0.9.1136`, and a constant's `value` in `0.9.1230`. A field whose meaning changes bumps it. `schema` 2
 (`0.9.1086`) is that kind of change: a generic's `kind` became what it is, so `generic-type` and `generic-fn` are
 retired, and a `view` and an adapter block stopped reading as `value` and `class`. The same version added
 `typeParams`, `comptimeParams`, `implements` and a type's `signature`. `schema` 3 (`0.9.1101`) changed a parameter's
