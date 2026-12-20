@@ -4240,6 +4240,9 @@ added and 3 removed, on top of the spike's 482 for read-only forms.
 
 #### The bare read-only pointer, C's `const void*`, once the name folds (step 1, briefed 2026-12-20)
 
+**Ruled 2026-12-20 as recommended: A, `UnsafePtr<const void>`.** It lands with the rename: the grammar line, a message for
+`UnsafePtr<void>` that says bare `UnsafePtr` is `void*`, and std's 5 declarations and 9 casts respelled.
+
 **The problem.** Step 1 replaces `UnsafeConstPtr<T>` with `UnsafePtr<const T>`, and the rename deletes the old name.
 One use has no type argument to put `const` on: the bare `UnsafeConstPtr`, C's `const void*`. Bare `UnsafePtr` is
 C's `void*`, and `UnsafePtr<void>` does not parse. In kama's sources the bare form is 5 extern declarations
@@ -4296,7 +4299,7 @@ writes. Its rule of its own is short and says why: `void` is a type argument onl
 **Found while probing, not about `const`:** an element read through an opaque pointer, `q[0]` on an `UnsafePtr` or a
 bare `UnsafeConstPtr`, passes `kama check`, and clang refuses its C ("assigning to `int32_t` from incompatible type
 `void`"), on origin's `0.9.1228` and on this box's own build. SPEC says a bare pointer takes a cast to a typed one
-before an element is reached. Not filed yet: outside this arc's standing yes.
+before an element is reached. Filed and pushed alone at the maintainer's word, unclaimed, as KR-601.
 
 <a id="s2-const-where-it-stands"></a>
 
@@ -4306,7 +4309,7 @@ before an element is reached. Not filed yet: outside this arc's standing yes.
 decisions; the matrix as a guard before step 1; point h's decisions 3, 4 and 6; and, on 2026-12-16, the two instruments in
 the order, this arc's filings out as they are made, and KR-329 held with it; on 2026-12-18, decision 11, the
 audit's 2 and 3, and [the representation](#s2-const-representation)'s three decisions; on 2026-12-19, point h's 1, 2 (as
-(a), GUT's rule whole), 5 and 7.
+(a), GUT's rule whole), 5 and 7; on 2026-12-20, the bare read-only pointer's spelling, `UnsafePtr<const void>`.
 
 **Open, and what each holds up:**
 
@@ -4314,7 +4317,6 @@ audit's 2 and 3, and [the representation](#s2-const-representation)'s three deci
 |---|---|---|
 | point h (finding 12) | step 2, where the copy rule leaves generic bodies (its decision 4 shipped in `0.9.1421`) | ruled whole on 2026-12-19, as recommended (2 as (a)); probed after the ruling, which completed decision 7 on the spike ([point h](#s2-const-point-h), *Ruled 2026-12-19*) |
 | a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 2 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`); moved from step 1 on 2026-12-19, since it needs `Shared<const T>` |
-| how the bare read-only pointer (C's `const void*`, today a bare `UnsafeConstPtr`) is spelled once the name folds | step 1's rename | found 2026-12-19: 5 declarations in std (`memcpy`'s and `memmove`'s source, `kama_locked_new`), 9 casts that reach them, and SPEC; no decision covers it, and `UnsafePtr<void>` does not parse; briefed and probed 2026-12-20 ([the brief](#s2-const-bare-pointer)): recommended `UnsafePtr<const void>`, put to the maintainer |
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
@@ -4583,7 +4585,8 @@ below):
 - **The bare read-only pointer briefed and probed** ([the brief](#s2-const-bare-pointer)): `UnsafePtr<const void>`
   recommended, built on a scratch worktree, its C identical over the corpus and `kama check` answering alike; put to the
   maintainer. Probing it found a defect that is not about `const` (an element read through an opaque pointer passes
-  `kama check` and clang refuses it), not filed until the maintainer says.
+  `kama check` and clang refuses it). The spelling was ruled as recommended the same day, and the defect filed
+  unclaimed at the maintainer's word as KR-601 (pushed alone; the arc replayed onto it).
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
@@ -4605,8 +4608,8 @@ decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-c
 with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
-1. What is left of step 1, in this order: the bare read-only pointer's spelling, briefed and probed
-   ([the brief](#s2-const-bare-pointer), recommended `UnsafePtr<const void>`) and put for a ruling; then the rename with its script, the
+1. What is left of step 1, in this order: the rename, with the bare read-only pointer spelled `UnsafePtr<const void>`
+   ([ruled 2026-12-20](#s2-const-bare-pointer)), its script for the packages, the
    tree-sitter grammar, and step 1's whole gate. Done of it: the `borrow` receiver defect (`0.9.1422`) and R3 for the
    raw pointer (`0.9.1423`) on 2026-12-19, night; the spelling (`0.9.1424`) on 2026-12-20.
 2. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
