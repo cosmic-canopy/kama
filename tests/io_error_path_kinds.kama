@@ -1,0 +1,67 @@
+// A path's failure answers Rust's kind for its code (KR-593), so a program tells a path through a file, a directory
+// that still has entries, links that loop and a name the system cannot hold apart from a failing disk, without
+// matching each system's numbers. Through 0.9.1245 each of these was `Other` ("i/o error") on POSIX, and a name Windows
+// cannot hold was `NotFound` there. Windows' answer for a path through a file and for a loop of links is not asserted:
+// this repo's Windows leg has not measured either. Returns 42.
+import { std::fs::File, std::fs::OpenMode, std::fs::writeText, std::fs::createDirAll, std::fs::removeDir,
+         std::fs::removeDirAll, std::fs::symlink, std::io::IoError, std::io::IoErrorKind };
+
+fn bool is<T>(const ref Result<T, IoError> r, IoErrorKind k) {
+    return match (r) { case Ok(value: v): false; case Err(error: e): e.kind() == k; };
+}
+
+fn string repeated(string s, int32 n) {
+    string out = "";
+    for (int32 i = 0; i < n; i++) { out = out + s; }
+    return out;
+}
+
+// A path through a file, a loop of links, a directory opened for writing, and a file too long.
+@compileFor(!OS_WINDOWS)
+unsafe fn int32 posix() {
+    if (!is(r: File.open(path: "iokinds/file.txt/x", mode: OpenMode::Read), k: IoErrorKind::NotADirectory)) { return 10; }
+    Result<Unit, IoError> la = symlink(original: "loopb", link: "iokinds/loopa");
+    Result<Unit, IoError> lb = symlink(original: "loopa", link: "iokinds/loopb");
+    if (!is(r: File.open(path: "iokinds/loopa", mode: OpenMode::Read), k: IoErrorKind::FilesystemLoop)) { return 11; }
+    if (!is(r: File.open(path: "iokinds/full", mode: OpenMode::Write), k: IoErrorKind::IsADirectory)) { return 12; }
+    // A file longer than its file system can hold (EFBIG).
+    File f = match (File.open(path: "iokinds/big", mode: OpenMode::Write)) { case Ok(value: v): give v; case Err(error: e): { return 14; } };
+    if (!is(r: f.setLength(length: 0x7FFFFFFFFFFFFFFFui64), k: IoErrorKind::FileTooLarge)) { return 15; }
+    return 0;
+}
+// A name no Windows file can hold.
+@compileFor(OS_WINDOWS)
+unsafe fn int32 posix() {
+    if (!is(r: File.open(path: "iokinds/a<b", mode: OpenMode::Read), k: IoErrorKind::InvalidFilename)) { return 13; }
+    return 0;
+}
+
+// A write to /dev/full, which Linux and Android have and the others do not.
+@compileFor(OS_LINUX)
+unsafe fn int32 full() {
+    File f = match (File.open(path: "/dev/full", mode: OpenMode::Write)) { case Ok(value: v): give v; case Err(error: e): { return 20; } };
+    string one = "x";
+    if (!is(r: f.write(bytes: one.bytes()), k: IoErrorKind::StorageFull)) { return 21; }
+    return 0;
+}
+@compileFor(!OS_LINUX)
+unsafe fn int32 full() { return 0; }
+
+unsafe fn int32 run() {
+    Result<Unit, IoError> made = createDirAll(path: "iokinds/full/inner");
+    Result<isize, IoError> w = writeText(path: "iokinds/file.txt", text: "x");
+    int32 p = posix();
+    if (p != 0) { return p; }
+    int32 f = full();
+    if (f != 0) { return f; }
+    // Every system: a directory with an entry, and one name of 300 bytes.
+    if (!is(r: removeDir(path: "iokinds/full"), k: IoErrorKind::DirectoryNotEmpty)) { return 30; }
+    if (!is(r: File.open(path: "iokinds/" + repeated(s: "n", n: 300), mode: OpenMode::Read), k: IoErrorKind::InvalidFilename)) { return 31; }
+    // Each kind says what it is.
+    if (IoErrorKind::NotADirectory.message() != "not a directory") { return 40; }
+    if (IoErrorKind::NotSeekable.message() != "not seekable") { return 41; }
+    Result<Unit, IoError> gone = removeDirAll(path: "iokinds");
+    return 42;
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

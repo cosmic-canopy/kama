@@ -5,6 +5,7 @@
 import {
     std::io::IoError, std::io::IoErrorKind,
     std::fs::File, std::fs::OpenMode, std::fs::createDir, std::fs::removeDir, std::fs::writeText, std::fs::remove,
+    std::collections::FixedArray,
 };
 
 fn bool startsWith(const ref string s, const ref string p) {
@@ -31,12 +32,20 @@ fn uint8 main() {
     IoError dup = match (again) { case Ok(value: u): { return 6; } case Err(error: e): e; };
     if (match (dup.kind()) { case AlreadyExists: false; case _: true; }) { return 14; }
     if (!hasCode(e: dup) || !startsWith(s: dup.message(), p: "already exists (os error ")) { return 15; }
-    // An unclassified one is `Other`, and still says what the OS said: a directory that is not empty.
+    // A directory that is not empty is `DirectoryNotEmpty` (KR-593: ENOTEMPTY was `Other`), with the OS's code.
     Result<isize, IoError> w = writeText(path: "io-error-model-dir/f.txt", text: "x");
     Result<Unit, IoError> notEmpty = removeDir(path: "io-error-model-dir");
-    IoError ex = match (notEmpty) { case Ok(value: u): { return 16; } case Err(error: e): e; };
+    IoError ne = match (notEmpty) { case Ok(value: u): { return 16; } case Err(error: e): e; };
     Result<Unit, IoError> rmf = remove(path: "io-error-model-dir/f.txt");
     Result<Unit, IoError> gone = removeDir(path: "io-error-model-dir");
+    if (match (ne.kind()) { case DirectoryNotEmpty: false; case _: true; }) { return 17; }
+    if (!hasCode(e: ne) || !startsWith(s: ne.message(), p: "directory not empty (os error ")) { return 18; }
+    // An unclassified one is `Other`, and still says what the OS said: a read from a file opened only to write
+    // (EBADF, which Rust leaves uncategorized too).
+    File wo = match (File.open(path: "io-error-model-wo.txt", mode: OpenMode::Write)) { case Ok(value: f): give f; case Err(error: e): { return 19; } };
+    FixedArray<uint8> buf = FixedArray.make(size: 4);
+    IoError ex = match (wo.read(into: buf.viewMut())) { case Ok(value: n): { return 20; } case Err(error: e): e; };
+    Result<Unit, IoError> rmw = remove(path: "io-error-model-wo.txt");
     if (match (ex.kind()) { case Other: false; case _: true; }) { return 7; }
     if (!hasCode(e: ex)) { return 8; }
     if (!startsWith(s: ex.message(), p: "i/o error (os error ")) { return 9; }

@@ -2861,7 +2861,7 @@ gives `IoError` + error classification; `std::fs` gives a RAII `File` (fd closed
 `AlreadyExists` if anything is at the path, in the same step as the create <!-- test: fs_create_new -->), with random access: `seek`
 (a `SeekFrom` — `Start`, `Current` or `End`), `readAt`/`writeAt` at an offset, which leave the cursor where it was on
 every OS (Windows moves it for a positioned call, so kama puts it back, as Go does), and `setLength`; a pipe has no
-position and answers `InvalidInput` <!-- test: fs_random_access --> <!-- test: proc_pipe_seek -->; a lock on the whole file — `lock`/`lockShared` <!-- test: fs_file_lock -->
+position and answers `NotSeekable` <!-- test: fs_random_access --> <!-- test: proc_pipe_seek -->; a lock on the whole file — `lock`/`lockShared` <!-- test: fs_file_lock -->
 wait, `tryLock`/`tryLockShared` answer `WouldBlock` when it is held elsewhere, `unlock` and closing release it, and so
 does the holder's death, so a lock file needs no pid check (Rust's `File::lock`; `flock` on Linux and macOS, advisory;
 `LockFileEx` on Windows, mandatory — another handle's read or write fails while it is held; none on wasm, `Unsupported`); plus free `readFile`/`writeFile`/`readText`/`writeText`/`stat`/`readDir`/`remove`,
@@ -3009,6 +3009,16 @@ which `Other` would leave a program unable to tell from a failure it cannot name
 no OS code: Linux's own answer is EXDEV, which is also a rename across file systems. <!-- test: fs_root -->
 `IsADirectory` is a directory where a file was asked for (EISDIR), and `NotAFile` is a root's open that met neither a <!-- test: fs_root_not_a_file -->
 file nor a directory (*A directory as a root*, below), which kama raises and which carries no OS code.
+The rest are Rust's kinds, each read from the code Rust reads it from, so a file server answers 404 for a path that <!-- test: io_error_path_kinds -->
+names no file without matching each system's numbers: `NotADirectory` (a path through a file, ENOTDIR, Win32's
+`ERROR_DIRECTORY`), `DirectoryNotEmpty` (ENOTEMPTY), `FilesystemLoop` (links that loop, ELOOP), `InvalidFilename` (a
+name the system cannot hold: ENAMETOOLONG, and on Windows `ERROR_INVALID_NAME`, `ERROR_BAD_PATHNAME` and
+`ERROR_FILENAME_EXCED_RANGE`), `ReadOnlyFilesystem` (EROFS, `ERROR_WRITE_PROTECT`), `StorageFull` (ENOSPC),
+`QuotaExceeded` (EDQUOT), `FileTooLarge` (EFBIG), `TooManyLinks` (EMLINK), `CrossesDevices` (a rename across volumes,
+EXDEV), `ResourceBusy` (EBUSY), `ExecutableFileBusy` (ETXTBSY), `NotSeekable` (a seek on a pipe, a socket or a
+terminal, ESPIPE), `ArgumentListTooLong` (E2BIG), `NetworkUnreachable` (ENETUNREACH), `NetworkDown` (ENETDOWN),
+`Deadlock` (EDEADLK) and `StaleNetworkFileHandle` (ESTALE). Before `0.9.1246` a seek on a pipe was `InvalidInput`, an
+unreachable network `HostUnreachable`, a name Windows cannot hold `NotFound`, and the others `Other`.
 
 **A write to a peer that has gone is an error, not the end of the program.** Writing to a socket whose peer <!-- test: net_write_closed_peer -->
 closed, or to the stdin of a child that exited, returns an error of kind `BrokenPipe` (or `ConnectionReset` or `NotConnected`, as the <!-- test: proc_write_exited_child -->

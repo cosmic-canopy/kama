@@ -182,6 +182,35 @@ static inline int32_t kama_ENOTCONN(void)     { return (int32_t)ENOTCONN; } // a
 static inline int32_t kama_ENOSYS(void)       { return (int32_t)ENOSYS; }   // no such call here: IoErrorKind::Unsupported
 static inline int32_t kama_ENOTSUP(void)      { return (int32_t)ENOTSUP; }  // ...or not on this file or socket
 static inline int32_t kama_EOPNOTSUPP(void)   { return (int32_t)EOPNOTSUPP; } // (Apple numbers the two apart)
+// The two codes Rust's kinds read that the UCRT's <errno.h> has no number for (KR-593): kama's own, above every
+// errno the UCRT sets and below Winsock's 10000s, which kama__wsa_errno carries through as they are. No Windows call
+// answers ESTALE; a full quota is WSAEDQUOT or ERROR_DISK_QUOTA_EXCEEDED.
+#ifdef EDQUOT
+#define KAMA__EDQUOT EDQUOT
+#else
+#define KAMA__EDQUOT 9001
+#endif
+#ifdef ESTALE
+#define KAMA__ESTALE ESTALE
+#else
+#define KAMA__ESTALE 9002
+#endif
+static inline int32_t kama_ENOTDIR(void)      { return (int32_t)ENOTDIR; }
+static inline int32_t kama_ENOTEMPTY(void)    { return (int32_t)ENOTEMPTY; }
+static inline int32_t kama_ELOOP(void)        { return (int32_t)ELOOP; }
+static inline int32_t kama_ENAMETOOLONG(void) { return (int32_t)ENAMETOOLONG; }
+static inline int32_t kama_EROFS(void)        { return (int32_t)EROFS; }
+static inline int32_t kama_ENOSPC(void)       { return (int32_t)ENOSPC; }
+static inline int32_t kama_EDQUOT(void)       { return (int32_t)KAMA__EDQUOT; }
+static inline int32_t kama_EFBIG(void)        { return (int32_t)EFBIG; }
+static inline int32_t kama_EMLINK(void)       { return (int32_t)EMLINK; }
+static inline int32_t kama_EXDEV(void)        { return (int32_t)EXDEV; }
+static inline int32_t kama_EBUSY(void)        { return (int32_t)EBUSY; }
+static inline int32_t kama_ETXTBSY(void)      { return (int32_t)ETXTBSY; }
+static inline int32_t kama_E2BIG(void)        { return (int32_t)E2BIG; }
+static inline int32_t kama_ENETDOWN(void)     { return (int32_t)ENETDOWN; }
+static inline int32_t kama_EDEADLK(void)      { return (int32_t)EDEADLK; }
+static inline int32_t kama_ESTALE(void)       { return (int32_t)KAMA__ESTALE; }
 
 // Winsock's code as the uniform errno set — one table, for the call that failed and for a connect's SO_ERROR.
 static inline int kama__wsa_errno(int e) {
@@ -204,6 +233,8 @@ static inline int kama__wsa_errno(int e) {
         case WSAETIMEDOUT:    return ETIMEDOUT;
         case WSAEHOSTUNREACH: return EHOSTUNREACH;
         case WSAENETUNREACH:  return ENETUNREACH;
+        case WSAENETDOWN:     return ENETDOWN;
+        case WSAEDQUOT:       return KAMA__EDQUOT;
         case WSAEMSGSIZE:     return EMSGSIZE;
         case WSAEINVAL:       return EINVAL;
         case WSAEMFILE:       return EMFILE;         // out of sockets: accept() and socket() at the limit (KR-210)
@@ -317,21 +348,43 @@ static inline wchar_t* kama__wpath(const char* utf8, kama__wpathbuf* b) {
 }
 
 // A Win32 failure on a path, as the uniform errno set. The rows are the file-related part of the CRT's own table
-// (`__acrt_errno_map_os_error`, which `_wopen` applied), so an open answers what it did through the CRT, with two
-// rulings of kama's: a name Windows cannot hold is ENOENT (no such file can exist), where the CRT says EINVAL, and
-// ERROR_DIRECTORY is ENOTDIR. ERROR_CALL_NOT_IMPLEMENTED is ENOSYS. Anything else is EINVAL, as the CRT's default is.
+// (`__acrt_errno_map_os_error`, which `_wopen` applied), so an open answers what it did through the CRT, and every
+// code Rust's `decode_error_kind` (library/std/src/sys/io/error/windows.rs) reads as a kind of its own answers that
+// kind here (KR-593): a name Windows cannot hold is ENAMETOOLONG, `InvalidFilename`, where the CRT says EINVAL, and
+// ERROR_WRITE_PROTECT is EROFS, where it says EACCES. Anything else is EINVAL, as the CRT's default is.
+#ifndef ERROR_DIRECTORY_NOT_SUPPORTED
+#define ERROR_DIRECTORY_NOT_SUPPORTED 336L
+#endif
+#ifndef ERROR_CANT_RESOLVE_FILENAME
+#define ERROR_CANT_RESOLVE_FILENAME 1921L
+#endif
 static inline int kama__win_path_errno(DWORD e) {
     switch (e) {
-        case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: case ERROR_INVALID_NAME: case ERROR_INVALID_DRIVE:
-        case ERROR_BAD_NETPATH: case ERROR_BAD_NET_NAME: case ERROR_BAD_PATHNAME: case ERROR_FILENAME_EXCED_RANGE:
+        case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: case ERROR_INVALID_DRIVE:
+        case ERROR_BAD_NETPATH: case ERROR_BAD_NET_NAME:
             return ENOENT;
+        case ERROR_INVALID_NAME: case ERROR_BAD_PATHNAME: case ERROR_FILENAME_EXCED_RANGE:
+            return ENAMETOOLONG;
         case ERROR_ACCESS_DENIED: case ERROR_SHARING_VIOLATION: case ERROR_LOCK_VIOLATION:
-        case ERROR_NETWORK_ACCESS_DENIED: case ERROR_WRITE_PROTECT: case ERROR_CANNOT_MAKE:
+        case ERROR_NETWORK_ACCESS_DENIED: case ERROR_CANNOT_MAKE:
             return EACCES;
         case ERROR_FILE_EXISTS: case ERROR_ALREADY_EXISTS: return EEXIST;
         case ERROR_TOO_MANY_OPEN_FILES:                    return EMFILE;
-        case ERROR_DISK_FULL:                              return ENOSPC;
+        case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: return ENOSPC;
+        case ERROR_DISK_QUOTA_EXCEEDED:                    return KAMA__EDQUOT;
+        case ERROR_WRITE_PROTECT:                          return EROFS;
         case ERROR_DIRECTORY:                              return ENOTDIR;
+        case ERROR_DIRECTORY_NOT_SUPPORTED:                return EISDIR;
+        case ERROR_DIR_NOT_EMPTY:                          return ENOTEMPTY;
+        case ERROR_CANT_RESOLVE_FILENAME:                  return ELOOP;
+        case ERROR_NOT_SAME_DEVICE:                        return EXDEV;
+        case ERROR_TOO_MANY_LINKS:                         return EMLINK;
+        case ERROR_FILE_TOO_LARGE:                         return EFBIG;
+        case ERROR_BUSY:                                   return EBUSY;
+        case ERROR_SEEK_ON_DEVICE:                         return ESPIPE;
+        case ERROR_POSSIBLE_DEADLOCK:                      return EDEADLK;
+        case ERROR_HOST_UNREACHABLE:                       return EHOSTUNREACH;
+        case ERROR_NETWORK_UNREACHABLE:                    return ENETUNREACH;
         case ERROR_CALL_NOT_IMPLEMENTED:                   return ENOSYS;   // IoErrorKind::Unsupported, as Rust reads it
         default:                                           return EINVAL;
     }
@@ -1271,8 +1324,7 @@ static inline void kama__nt_fail(kama__ntstatus st) {
     const DWORD e = f(st);
     // A file's open of a directory (FILE_NON_DIRECTORY_FILE) is STATUS_FILE_IS_A_DIRECTORY, whose Win32 code is
     // ERROR_ACCESS_DENIED: EISDIR, as POSIX answers (KR-592).
-    kama__os_fail(e, st == KAMA__STATUS_IS_A_DIRECTORY ? EISDIR : e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY
-                     : e == ERROR_NOT_SAME_DEVICE ? EXDEV : kama__win_path_errno(e));
+    kama__os_fail(e, st == KAMA__STATUS_IS_A_DIRECTORY ? EISDIR : kama__win_path_errno(e));
 }
 // A create's failure (FILE_CREATE): anything already at the name is EEXIST, as O_CREAT | O_EXCL answers, which is
 // kama__new_errno's ruling. NT answers by the KIND of what is there when the create asked for the other kind: a
@@ -2940,6 +2992,22 @@ static inline int32_t kama_ENOTCONN(void)     { return (int32_t)ENOTCONN; } // a
 static inline int32_t kama_ENOSYS(void)       { return (int32_t)ENOSYS; }   // no such call here: IoErrorKind::Unsupported
 static inline int32_t kama_ENOTSUP(void)      { return (int32_t)ENOTSUP; }  // ...or not on this file or socket
 static inline int32_t kama_EOPNOTSUPP(void)   { return (int32_t)EOPNOTSUPP; } // (Apple numbers the two apart)
+static inline int32_t kama_ENOTDIR(void)      { return (int32_t)ENOTDIR; }
+static inline int32_t kama_ENOTEMPTY(void)    { return (int32_t)ENOTEMPTY; }
+static inline int32_t kama_ELOOP(void)        { return (int32_t)ELOOP; }
+static inline int32_t kama_ENAMETOOLONG(void) { return (int32_t)ENAMETOOLONG; }
+static inline int32_t kama_EROFS(void)        { return (int32_t)EROFS; }
+static inline int32_t kama_ENOSPC(void)       { return (int32_t)ENOSPC; }
+static inline int32_t kama_EDQUOT(void)       { return (int32_t)EDQUOT; }
+static inline int32_t kama_EFBIG(void)        { return (int32_t)EFBIG; }
+static inline int32_t kama_EMLINK(void)       { return (int32_t)EMLINK; }
+static inline int32_t kama_EXDEV(void)        { return (int32_t)EXDEV; }
+static inline int32_t kama_EBUSY(void)        { return (int32_t)EBUSY; }
+static inline int32_t kama_ETXTBSY(void)      { return (int32_t)ETXTBSY; }
+static inline int32_t kama_E2BIG(void)        { return (int32_t)E2BIG; }
+static inline int32_t kama_ENETDOWN(void)     { return (int32_t)ENETDOWN; }
+static inline int32_t kama_EDEADLK(void)      { return (int32_t)EDEADLK; }
+static inline int32_t kama_ESTALE(void)       { return (int32_t)ESTALE; }
 
 // ---- close-on-exec (KR-174) -------------------------------------------------
 // Every descriptor kama makes is close-on-exec, so a child std::process starts holds the three streams it was

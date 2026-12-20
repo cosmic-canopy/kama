@@ -65,9 +65,9 @@ cat > "$tmp/app.kama" <<'KAMA'
 import { std::fs::Root, std::fs::File, std::fs::OpenMode, std::fs::Metadata, std::fs::Permissions, std::fs::stat, std::fs::exists,
          std::fs::symlinkStat, std::fs::removeDirAll, std::io::IoError };
 
-// -1 `OutsideRoot`, -2 `NotFound`, -3 `AlreadyExists`, -9 any other.
+// -1 `OutsideRoot`, -2 `NotFound`, -3 `AlreadyExists`, -5 `InvalidFilename`, -9 any other.
 fn int32 errCode(IoError e) {
-    return match (e.kind()) { case OutsideRoot: -1; case NotFound: -2; case AlreadyExists: -3; case _: -9; };
+    return match (e.kind()) { case OutsideRoot: -1; case NotFound: -2; case AlreadyExists: -3; case InvalidFilename: -5; case _: -9; };
 }
 // The length of what a read through the root finds (`inside` is 6 bytes, `outside` 7), or the code of what refused it.
 fn int32 readLen(const ref Root r, const ref string path) {
@@ -101,7 +101,7 @@ fn uint8 main() {
     if (readLen(r: root, path: "A/FILE.TXT") != 6) { return 3; }
     if (readLen(r: root, path: "nope/../a/file.txt") != 6) { return 4; }
     if (readLen(r: root, path: "a/file.txt.") != 6) { return 5; }
-    if (readLen(r: root, path: "a?b") != -2) { return 6; }
+    if (readLen(r: root, path: "a?b") != -5) { return 6; }   // a name no Windows file can hold (KR-593: was NotFound)
     if (kindCode(m: root.stat(path: "a/")) != 2 || readLen(r: root, path: "a/file.txt/") >= 0) { return 7; }
     // A junction, wherever it points and wherever it sits.
     if (readLen(r: root, path: "junc_out/outside.txt") != -1) { return 10; }

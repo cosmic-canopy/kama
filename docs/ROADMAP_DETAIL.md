@@ -534,62 +534,7 @@ random bytes find. **Design first.** The questions:
   LLVM have one, and Apple's clang does not;
 - how a corpus and crashes are kept in a project.
 
-### Reported by an HTTP package, 2026-12-19 (KR-593)
-
-Each was run on `0.9.1223` and `0.9.1224` on macOS, and where the OS matters in the Linux container; the comparisons were
-measured on the Mac the same day, except nginx's and Rust's Windows table, which were read in their source.
-
-<a id="s1-path-error-kinds"></a>
-
-#### `IoErrorKind` names no error that says a path names no file, but `NotFound` (KR-593)
-
-**The problem.** A path can fail to name a file four ways a program meets: nothing is there, a part of it is a file,
-its links loop, or it is too long. On `0.9.1223` and `0.9.1224` (macOS):
-
-```
-missing       not found (os error 2: No such file or directory)
-below a file  Other: i/o error (os error 20: Not a directory)
-a loop        Other: i/o error (os error 62: Too many levels of symbolic links)
-too long      Other: i/o error (os error 63: File name too long)
-```
-
-`Other` is also what a failing disk answers, so a file server answers 500 where it means 404 unless it matches each
-system's numbers. Windows already answers differently: kama's own table (`kama__win_path_errno`, read, not run) maps
-`ERROR_FILENAME_EXCED_RANGE` to `ENOENT`, so a name too long is `NotFound` there and `Other` on POSIX.
-
-**What others do.** Rust 1.97.1, measured (`io::Error::from_raw_os_error(n).kind()` for each macOS errno, and a
-program naming each kind compiled without a feature gate): `ENOTDIR` `NotADirectory`, `EISDIR` `IsADirectory`, `ELOOP`
-`FilesystemLoop` (unstable), `ENAMETOOLONG` `InvalidFilename`, `ENOTEMPTY` `DirectoryNotEmpty`, `EROFS`
-`ReadOnlyFilesystem`, `ENOSPC` `StorageFull`, `EXDEV` `CrossesDevices`, `EMLINK` `TooManyLinks`, `EBUSY`
-`ResourceBusy`, `ETXTBSY` `ExecutableFileBusy`, `EFBIG` `FileTooLarge`, `EDQUOT` `QuotaExceeded`, `ESPIPE`
-`NotSeekable`, `E2BIG` `ArgumentListTooLong`, `ENETUNREACH` `NetworkUnreachable`, `ENETDOWN` `NetworkDown`, `EDEADLK`
-`Deadlock`, `ESTALE` `StaleNetworkFileHandle`, all stable but the loop. Its Windows table
-(`library/std/src/sys/io/error/windows.rs`, read): `ERROR_DIRECTORY` `NotADirectory`; `ERROR_INVALID_NAME`,
-`ERROR_BAD_PATHNAME` and `ERROR_FILENAME_EXCED_RANGE` `InvalidFilename`; `ERROR_CANT_RESOLVE_FILENAME` `FilesystemLoop`;
-`ERROR_PATH_NOT_FOUND` `NotFound`. Python 3.9, measured: `NotADirectoryError` and `IsADirectoryError`; a loop, a long
-name and the rest are a plain `OSError`. nginx (read): `ENOTDIR`, `ENAMETOOLONG` 404; `ELOOP` 403.
-
-**Ruled 2026-12-19 (user: "yes"): fork 1, Rust's set on every OS,** `ELOOP` as `FilesystemLoop`, and the three
-moved answers in the version notes.
-
-**The forks.**
-1. **(Recommended.) Rust's set, all at once, on every OS.** The 19 kinds above that std's calls can produce, with
-   `ELOOP` as `FilesystemLoop` (Rust's name; kama's kinds already follow Rust's, `TooManyOpenFiles`, `AddrInUse`), and
-   Windows' codes mapped as Rust maps them. Three answers move: `ESPIPE` from `InvalidInput` to `NotSeekable` (the
-   choice made with `File.seek`), `ENETUNREACH` from `HostUnreachable` to `NetworkUnreachable`, and a name Windows cannot hold from
-   `NotFound` to `InvalidFilename` (kama's own Windows ruling). Sacrifice: a program matching the old answer for those
-   three changes behaviour, which pre-1.0 the version notes say. `IoErrorKind` is `@nonExhaustive`, so the additions
-   break no match.
-2. **The three asked for only** (`NotADirectory`, a loop, `InvalidFilename`). Sacrifice: the next server meets
-   `EISDIR`, `ENOSPC` or `EROFS` as `Other`, and the set grows one report at a time.
-3. **Fold them into `NotFound`**, nginx's 404. Sacrifice: a program creating `a/b` cannot tell a missing `a` from a
-   file named `a`, which Rust and Python both can.
-
-**My uncertainty.** Low on the set: it is measured, and the kinds are what the OS already says. Medium on
-`FilesystemLoop` against the report's `LinkLoop`: Rust has not stabilized its own name for it (unstable on 1.97.1, measured).
-
-**Size:** M (the kinds and their messages, the POSIX and Windows tables, a fixture per kind that each OS can produce,
-SPEC's list).
+### Reported by an HTTP package, 2026-12-19 (KR-594)
 
 <a id="s1-unix-sendfile"></a>
 
