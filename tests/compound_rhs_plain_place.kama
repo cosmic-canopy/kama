@@ -1,0 +1,26 @@
+// A compound assignment whose place cannot move may have a right side that writes it: a variable, a field of `this`,
+// an element of another array. `n += next(n: ref n)` reaches `n` first and reads it after `next` ran, as `KAMA_ADDEQ`
+// always has. (The refused shapes, where the right side moves what the place is in, are xfail/compound_rhs_*.)
+import { std::collections::DynamicArray };
+fn int32 next(ref int32 n) { n = n + 10; return 1; }
+fn int32 swap(ref string s) { s = "abcdef".concat(other: ""); return 0; }
+fn int32 touch(ref DynamicArray<int32> b) { b.add(item: 5); return 1; }
+type resource T {
+    int32 n; DynamicArray<int32> other;
+    public ctor make() { this.n = 0; this.other = DynamicArray.empty(); }
+    public fn int32 bump() { this.n = this.n + 20; return 2; }
+    public fn int32 run() { this.n += this.bump(); return this.n; }
+}
+fn uint8 main() {
+    int32 n = 1;
+    n += next(n: ref n);                   // reads `n` after `next`: 11 + 1 = 12
+    string s = "x".concat(other: "");
+    s += "!".concat(other: "");
+    int32 z = swap(s: ref s);              // not on the right of `+=`: plain
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 1);
+    DynamicArray<int32> b = DynamicArray.empty();
+    a[0] += touch(b: ref b);               // another array: 2
+    T t = T.make();
+    int32 r = t.run();                     // 20 + 2 = 22
+    return cast<uint8>(n + a[0] + r + z + cast<int32>(s.length()));   // 12 + 2 + 22 + 0 + 6 = 42
+}

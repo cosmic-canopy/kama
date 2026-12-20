@@ -1,0 +1,8 @@
+// `this.items[0] += this.growAndGet()`: a method on `this` writes `this`, so it may grow `this.items` after the place
+// was reached (0.9.1239: a segfault, 139).
+import { std::collections::DynamicArray };
+type resource H { DynamicArray<string> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: "abcdefghij".concat(other: "0123456789012345678901234567890")); }
+  public fn string growAndGet() { for (int32 i = 0; i < 64; i++) { this.items.add(item: "q".concat(other: "")); } return "x".concat(other: ""); }
+  public fn int32 go() { this.items[0] += this.growAndGet(); return cast<int32>(this.items[0].length()); } }
+fn uint8 main() { H h = H.make(); return cast<uint8>(h.go()); }

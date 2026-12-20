@@ -1,0 +1,12 @@
+// A compound assignment reaches its place before its right side runs, so a right side that grows the array the place
+// is in leaves it pointing into the freed buffer: through 0.9.1240 `a[0] += growi(b: ref a)` returned 40 where 42.
+import { std::collections::DynamicArray };
+fn int32 growi(ref DynamicArray<int32> b) {
+    for (int32 i = 0; i < 64; i++) { b.add(item: 1); }
+    return 2;
+}
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40);
+    a[0] += growi(b: ref a);
+    return cast<uint8>(a[0]);   // 42 if sound
+}

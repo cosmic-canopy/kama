@@ -1,0 +1,2 @@
+// `string` has `+` and no other arithmetic, so `s++` is refused; through 0.9.1240 it reached clang (`KAMA_ADDEQ`).
+fn uint8 main() { string s = "a".concat(other: ""); s++; return 0; }

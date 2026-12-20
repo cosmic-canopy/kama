@@ -1,0 +1,4 @@
+// `s += 1` reads `s` before it writes it, so on an `out` parameter not yet assigned it reads whatever the caller left
+// there: through 0.9.1240 it built, and `f(s: out s)` over a `slot int32` returned 1 plus that.
+fn void f(out int32 s) { s += 1; }
+fn uint8 main() { slot int32 s; f(s: out s); return cast<uint8>(s); }

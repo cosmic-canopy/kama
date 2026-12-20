@@ -3963,6 +3963,8 @@ private:
     bool        callIsFreshValue(SharedExpression e);               // a by-value call, read through nothing `const`
     TernaryExpressionNode* ternaryPlaceIn(SharedExpression e);   // KR-585: the borrowed `?:` a place goes through, or null
     bool        refuseValueTarget(SharedExpression target, int line);              // a write into a value, not a place
+    bool        refuseStringStep(SharedExpression target, int token, int line);    // `++`/`--` on a string
+    bool        refuseCompoundRhsWrite(AssignmentNode* v);   // `a[0] += grow(b: ref a)`: the place is reached first
     bool        refuseTernaryWrite(SharedExpression place, int line);   // KR-585: says why a write through a `?:` is refused
     bool        invocationIsConstPlace(InvocationNode* iv);    // the call resolves to a `const ref T` method / free fn
     static std::string placeRetSuffix(bool isPlace, bool isConstPlace);   // "" / "*" / " const*" — the C return of a place-returner

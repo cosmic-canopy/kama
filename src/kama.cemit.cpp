@@ -7071,6 +7071,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         if (rejectThisHandleWrite(v->unaryExpression, v->line)) return "0";   // a `shared fn`'s handle (KR-395)
         if (refuseValueTarget(v->unaryExpression, v->line)) return "0";
         checkConstWrite(v->unaryExpression, v->line);   // no write to/through const
+        if (v->token != EQ && refuseCompoundRhsWrite(v)) return "0";
         // A write in an expression is an access too (KR-211); a statement's was checked before it (emitStatement).
         if (_writeChecked != v) {
             const std::string wc = writeAccessC(v->unaryExpression, v->line);
@@ -7306,7 +7307,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<PreIncrDecrNode*>(n)) {
-        if (refuseValueTarget(v->expression, v->line)) return "0";
+        if (refuseValueTarget(v->expression, v->line) || refuseStringStep(v->expression, v->token, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
         if (_writeChecked != v) {   // an access to the storage it changes (KR-211)
             const std::string wc = writeAccessC(v->expression, v->line);
@@ -7325,7 +7326,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<PostIncrDecrNode*>(n)) {
-        if (refuseValueTarget(v->expression, v->line)) return "0";
+        if (refuseValueTarget(v->expression, v->line) || refuseStringStep(v->expression, v->token, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
         if (_writeChecked != v) {   // an access to the storage it changes (KR-211)
             const std::string wc = writeAccessC(v->expression, v->line);
@@ -37754,6 +37755,59 @@ bool CEmitter::refuseValueTarget(SharedExpression target, int line)
     return true;
 }
 
+// A compound assignment reaches its place before its right side runs (place before value, as every operand is), and
+// writes it after. A right side that writes what the place is in, growing the array an element is in or replacing the
+// payload or box it is reached through, leaves the place pointing at storage it moved or freed: through 0.9.1240
+// `a[0] += grow(b: ref a)` wrote into a freed buffer (40 where 42 over `int32`, a segfault over `string`). So it is
+// refused, as Rust refuses `v[0] += grow(&mut v)`. A variable or field reached through nothing that can move is not:
+// its storage stays where it is whatever the right side does.
+bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
+{
+    SharedExpression target = v->unaryExpression;
+    // What the place stands in: its own place, element-aware, and for an alias (a `match` payload, a `ref` loop binding,
+    // a `borrow` place) the place it was made from.
+    std::vector<std::vector<std::string>> in;
+    elemPlaces(target, in);
+    bool moves = in.empty() || placePath(target).empty();   // an element, or a place a call hands back
+    std::set<std::string> seen;
+    for (std::string r = rootBinding(target); !r.empty() && seen.insert(r).second; ) {
+        auto it = _refBindingOperand.find(r);
+        if (it == _refBindingOperand.end() || !it->second) break;
+        moves = true;
+        elemPlaces(it->second, in);
+        r = rootBinding(it->second);
+    }
+    for (ASTNode* n = target.get(); n; ) {   // a field reached by auto-deref lives in a box the right side may replace
+        auto* ma = dynamic_cast<MemberAccessNode*>(n);
+        if (!ma || !ma->expression) break;
+        const std::string cls = exprClass(ma->expression);
+        if (ma->identifier && ma->identifier->value && !cls.empty() && _classes.count(cls)
+            && !findFieldOwner(&_classes[cls], *ma->identifier->value) && !derefTarget(cls).empty()) { moves = true; break; }
+        n = ma->expression.get();
+    }
+    if (!moves || in.empty()) return false;
+    std::vector<std::string> hit;
+    int hitLine = 0;
+    forEachPlaceUse(nullptr, [&](const std::vector<std::string>& p, int ln) {
+        if (!hit.empty() || frozenConflict(p)) return;   // a held place's own rule says it, at the write
+        for (auto& t : in) if (placesConflict(t, p)) { hit = p; hitLine = ln; return; }
+    }, /*writesOnly=*/true, v->expression);
+    if (hit.empty()) return false;
+    unsupported(("the right side of `" + assignmentOperator(v->token) + "` writes `" + placeText(hit) + "` (line "
+                 + std::to_string(hitLine) + "), which `" + unparseExpr(target) + "` is in, and the place it writes is "
+                 "reached first: it would point at storage the right side moved or freed. Compute the right side into "
+                 "a local first").c_str(), v->line);
+    return true;
+}
+
+// `++`/`--` on a string: its one arithmetic is `+`, so its one compound is `+=` (KAMA_ADDEQ has no `kama_string`).
+bool CEmitter::refuseStringStep(SharedExpression target, int token, int line)
+{
+    if (!target || !exprIsString(target)) return false;
+    unsupported(("operator '" + std::string(token == PLUSPLUS ? "++" : "--") + "' is not defined for `string` (only `+=`)").c_str(), line);
+    return true;
+}
+
 // The one sentence for a write through a `?:`, wherever the write is (KR-585). True when it refused.
 bool CEmitter::refuseTernaryWrite(SharedExpression place, int line)
 {
@@ -39776,7 +39830,9 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             --condDepth;
             for (auto& k : joined) unassigned.insert(k);
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
-            if (writeTargetKey(as->unaryExpression).empty()) rec(as->unaryExpression);
+            // `x += 1` reads `x` before it writes it, so on an unfilled `out` or `slot` it reads the hole (through
+            // 0.9.1240 an `out int32` read whatever the caller left there).
+            if (as->token != EQ || writeTargetKey(as->unaryExpression).empty()) rec(as->unaryExpression);
             rec(as->expression);
             slotAssignFill(as);
             outFieldFill(as);
@@ -39926,7 +39982,7 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             }
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
             std::string wk = writeTargetKey(as->unaryExpression);
-            if (wk.empty()) scan(as->unaryExpression);       // a write-through LHS may itself read
+            if (wk.empty() || as->token != EQ) scan(as->unaryExpression);   // a write-through LHS, or `x += …`, reads
             scan(as->expression);
             // Rule 1 — an assignment is not a slot fill. `T x = …;` states the same thing with the value
             // in hand, and a branch-initialized one has a stronger spelling still (`match`/ternary build

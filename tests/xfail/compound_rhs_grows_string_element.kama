@@ -1,0 +1,12 @@
+// The same over a `string` element: `a[0] += grow(b: ref a)` was a C error before 0.9.1239, and the in-place `+=` of
+// 0.9.1239 and 0.9.1240 pushed into the freed element (a segfault, 139).
+import { std::collections::DynamicArray };
+fn string grow(ref DynamicArray<string> b) {
+    for (int32 i = 0; i < 64; i++) { b.add(item: "q".concat(other: "")); }
+    return "xyz".concat(other: "");
+}
+fn uint8 main() {
+    DynamicArray<string> a = DynamicArray.empty(); a.add(item: "ab".concat(other: "cdefghijklmnopqrstuvwxyz0123456789"));
+    a[0] += grow(b: ref a);
+    return cast<uint8>(a[0].length());   // 39 if sound
+}

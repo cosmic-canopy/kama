@@ -1,0 +1,9 @@
+// A place a call hands back is in its receiver: `m.getRefMut(key: "k") += fill(m: ref m)` rehashed the map under the
+// place (0.9.1239: a segfault, 139).
+import { std::collections::Map };
+fn string fill(ref Map<string, string> m) { for (int32 i = 0; i < 200; i++) { m.put(key: "k${i}", value: "v".concat(other: "")); } return "x".concat(other: ""); }
+fn uint8 main() {
+    Map<string, string> m = Map.empty(); m.put(key: "k", value: "abcdefghij".concat(other: "0123456789012345678901234567890"));
+    m.getRefMut(key: "k") += fill(m: ref m);
+    return 42;
+}

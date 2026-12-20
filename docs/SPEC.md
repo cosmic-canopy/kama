@@ -140,7 +140,7 @@ ships — all compiler intrinsics on the primitive (no import), byte-oriented li
   For the same reason a type's operator cannot take a `string` operand (`V operator+(string s)` is refused; <!-- xfail: operator_string_operand -->
   give the operation a method that names it, `path.join(part: "dir")`).
   Chains and compose: `a + b + c`, `s.trim() == "x"`. `s += t` appends `t` to `s` in place, growing its buffer <!-- test: string_plus_assign -->
-  as a builder does, and is the one compound assignment a string has. <!-- xfail: string_compound_minus -->
+  as a builder does, and is the one compound assignment a string has: `s -= t` and `s++` are refused. <!-- xfail: string_compound_minus, string_increment -->
 - **slice** — `substring(start:, end:)` copies the byte range `[start, end)` into an owned string. A
   **byte** range (use `.chars()` for codepoints), and **total with respect to the UTF-8 invariant**: it
   traps on an out-of-range offset *and* on one that would split a character, so it can never hand back an
@@ -2088,6 +2088,11 @@ nothing for the copy to read, which is refused. <!-- xfail: arg_order_give_first
 C leaves a call's argument order unspecified; kama does not. The same order holds for an operator's operands, a <!-- test: operand_order -->
 method's receiver and a compound assignment: `a() + b()` calls `a` first, `make().scale(by: f())` calls `make`
 before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with any C compiler.
+So a compound assignment reaches its place before its right side runs, and a right side that could move the place
+is refused: one that writes the array an element is in (it may grow), the map a looked-up place is in (it may <!-- xfail: compound_rhs_grows_element, compound_rhs_grows_string_element, compound_rhs_grows_this_element -->
+rehash), or the enum a payload binding is in (it may retag), since the place would then point at storage moved or <!-- xfail: compound_rhs_rehashes_map_place, compound_rhs_retags_payload_subject -->
+freed. Compute the right side first: `int32 d = grow(b: ref a); a[0] += d;`. A place that cannot move may be
+written by its right side: `n += next(n: ref n)` reads `n` after `next` ran, and so does `this.n += this.bump()`. <!-- test: compound_rhs_plain_place -->
 
 `ref` and `out` parameters both pass by pointer, but they are **different promises**:
 
@@ -2097,7 +2102,8 @@ before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with 
   call. On any other by-value parameter it would mean nothing, and is refused, and it never makes <!-- xfail: ref_marker_by_value -->
   a pointer: a raw pointer parameter takes `addr(of: v)`, not `ref v`. <!-- xfail: ref_marker_to_pointer -->
 - **`out T x`** — the callee **must assign it** on every path before returning, and may not read the <!-- xfail: out_read_before_assign -->
-  incoming value. A fill in the right operand of `&&` or `||`, or in one arm of a ternary, is on some paths only. <!-- xfail: out_fill_short_circuit, out_fill_ternary_arm -->
+  incoming value, which `x += 1` reads too. A fill in the right operand of `&&` or `||`, or in one arm of a <!-- xfail: out_compound_read -->
+  ternary, is on some paths only. <!-- xfail: out_fill_short_circuit, out_fill_ternary_arm -->
   It is assigned **whole**, by `x = …` or by handing it on as an `out` argument: a field write before that is no
   fill, since the other fields would hold nothing, and building a value field by field is a constructor's job. <!-- xfail: out_param_field_fill -->
   **The call site must say `out`** (`divmod(a: 17, b: 5, q: out quotient, r: out rem)`).
