@@ -9816,8 +9816,10 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
         _localCTypes[alias] = ct;
         _localTypeNodes[alias] = exprTypeNode(host, _localTypeNodes);
         _scopes.back().declaredNames.push_back(alias);
-        for (auto& r : roots) { Scope::FrozenPlace fz; fz.place = r; fz.alias = alias; fz.line = bn->line; fz.placeAlias = true;
-                                frozenNow.push_back(fz); }
+        std::vector<std::vector<std::string>> held = roots;   // a payload binding's subject is held too (KR-645)
+        for (auto& r : roots) payloadSubjects(r, held);
+        for (auto& r : held) { Scope::FrozenPlace fz; fz.place = r; fz.alias = alias; fz.line = bn->line; fz.placeAlias = true;
+                               frozenNow.push_back(fz); }
         return true;
     };
     if (bn->bindings) {
@@ -10005,6 +10007,12 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             for (const std::vector<std::string>& hp : hostRoots) {
                 frozenNow.push_back({ hp, alias, bn->line });
                 frozenNow.back().reads = isConstViewCType(viewCType);
+                std::vector<std::vector<std::string>> subjects;   // a payload binding's subject is viewed too (KR-645)
+                payloadSubjects(hp, subjects);
+                for (auto& s : subjects) {
+                    frozenNow.push_back({ s, alias, bn->line });
+                    frozenNow.back().reads = isConstViewCType(viewCType);
+                }
             }
             _refusedBindings.erase(alias);
             // A view that CLOSES its window (KR-124): the window's scope owns the alias, so its destructor runs when
@@ -35546,6 +35554,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             for (auto& b : borrowed) {
                 std::vector<std::vector<std::string>> bs;
                 elemPlaces(b, bs);
+                // A payload binding is a place in its subject (KR-645): through 0.9.1250 `inner(d: v, o: ref o1)` let
+                // `inner` free the payload `d` reads.
+                const size_t own = bs.size();
+                for (size_t k = 0; k < own; ++k) { const std::vector<std::string> at = bs[k]; payloadSubjects(at, bs); }
                 for (auto& me : bs) { mes.push_back(me); mine.push_back(RefArg{ me, p.name, p.isConst, pi, b, contractArg }); }
             }
             std::set<size_t> decided;   // one diagnostic or check per pair of arguments, however many roots each has
@@ -37488,34 +37500,66 @@ const std::vector<std::string>* CEmitter::frozenAliasRoot(const std::string& nam
     return nullptr;
 }
 
+// The subjects a place is in through `match` payload bindings (KR-645): `v` bound from `o1` is a place in `o1`, and one
+// bound from `v` in turn is in `o1` as well. Every binding of the name counts, since a subject with several places (a
+// `?:`, a call's receiver and its `ref` arguments) binds it to each: through 0.9.1250 a window over `v` froze the first
+// and `match (c ? o1 : o2)` let `o2` be freed under it. Appended to `out`, each once.
+void CEmitter::payloadSubjects(const std::vector<std::string>& place, std::vector<std::vector<std::string>>& out)
+{
+    std::vector<std::vector<std::string>> work{ place };
+    for (size_t k = 0; k < work.size() && work.size() < 256; ++k) {
+        if (work[k].empty()) continue;
+        const std::string root = work[k][0];
+        for (auto& sc : _scopes)
+            for (auto& pa : sc.payloadAliases)
+                if (pa.alias == root && !pa.subject.empty()
+                    && std::find(work.begin(), work.end(), pa.subject) == work.end()) {
+                    work.push_back(pa.subject);
+                    out.push_back(pa.subject);
+                }
+    }
+}
+
 // `handle`: a method of a synchronized handle (isSyncHandle), which writes nothing a reading child reads.
 bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader, bool handle)
 {
     std::vector<std::vector<std::string>> ws;
     elemPlaces(target, ws);
+    // A write through a payload binding writes its subject's payload, which a window over another binding of the same
+    // subject may view (KR-645): `match (o1) { case Some(value: u): u = mk(); }` inside `borrow v.view() as w`.
+    const size_t own = ws.size();
+    {
+        std::vector<std::vector<std::string>> subjects;
+        for (auto& w : ws) payloadSubjects(w, subjects);
+        ws.insert(ws.end(), subjects.begin(), subjects.end());
+    }
     std::vector<std::string> p;
     const Scope::FrozenPlace* f = nullptr;
-    for (auto& w : ws) if ((f = frozenWriteConflict(w, reader || handle))) { p = w; break; }
+    size_t at = 0;
+    for (; at < ws.size(); ++at) if ((f = frozenWriteConflict(ws[at], reader || handle))) { p = ws[at]; break; }
     if (!f) return false;
+    // Said as written, with the subject it reaches: "`u` (a payload of `o1`)".
+    auto shownP = [&] { return at < own ? "`" + placeText(p) + "`"
+                                        : "`" + unparseExpr(target) + "` (a payload of `" + placeText(p) + "`)"; };
     if (reader) {   // a child that only reads, stopped by a holder that may write while it does
         const std::string by = f->fromBorrow ? "the enclosing `borrow` (opened at line " + std::to_string(f->line) + " as `"
                                                + f->alias + "`)"
                              : f->fromMatchWindow ? "the `match` arm binding `" + f->alias + "` (line " + std::to_string(f->line) + ")"
                              : "the `foreach` at line " + std::to_string(f->line);
-        unsupported(("the child `spawn`ed here reads `" + placeText(p) + "`, but " + by + " may write it while the child "
+        unsupported(("the child `spawn`ed here reads " + shownP() + ", but " + by + " may write it while the child "
                      "does, which would race. Spawn the child outside it, or hold `" + placeText(p) + "` there "
                      "read-only").c_str(), line);
         return true;
     }
     if (f->fromChild) {
-        unsupported(("`" + placeText(p) + "` is borrowed by " + f->who + " at line " + std::to_string(f->line)
+        unsupported((shownP() + " is borrowed by " + f->who + " at line " + std::to_string(f->line)
                      + " until this `scope` joins it — the child reads it, so writing it here races with the "
                        "child. Write it before the `spawn` or after the `scope`; reading it, and writing a "
                        "DISJOINT sibling field, stay legal").c_str(), line);
         return true;
     }
     if (f->fromMatch) {
-        unsupported(("`" + placeText(p) + "` is written in this arm, but `" + f->alias + "`, the `match` binding at line "
+        unsupported((shownP() + " is written in this arm, but `" + f->alias + "`, the `match` binding at line "
                      + std::to_string(f->line) + ", reads its payload in place — the arm was judged not to write the "
                        "subject, and the copy that would have made this write safe was left out. That judgement is "
                        "the compiler's, and it missed this write: a defect to report. Meanwhile write `"
@@ -37523,25 +37567,25 @@ bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader,
         return true;
     }
     if (f->fromMatchWindow) {
-        unsupported(("`" + placeText(p) + "` is held still by this `match` arm, whose binding `" + f->alias + "` (line "
+        unsupported((shownP() + " is held still by this `match` arm, whose binding `" + f->alias + "` (line "
                      + std::to_string(f->line) + ") is a view into it — growing or reseating it would leave `" + f->alias
                      + "` dangling. Change it in an arm that binds no view (`case None: { … }`), or after the `match`; "
                        "reading it, and writing a DISJOINT sibling field, stay legal").c_str(), line);
         return true;
     }
     if (f->placeAlias) {
-        unsupported(("`" + placeText(p) + "` is held by the enclosing `borrow` (opened at line " + std::to_string(f->line)
+        unsupported((shownP() + " is held by the enclosing `borrow` (opened at line " + std::to_string(f->line)
                      + "), which names a place in it as `" + f->alias + "` — writing it could move or free that place "
                        "under `" + f->alias + "`. " + (_constLocals.count(f->alias) ? std::string("Write it") : "Write through `" + f->alias + "`, or")
                      + " after the window closes; reading it, and writing a DISJOINT sibling field, stay legal").c_str(), line);
         return true;
     }
     unsupported((f->fromBorrow
-        ? ("`" + placeText(p) + "` is frozen by the enclosing `borrow` (opened at line "
+        ? (shownP() + " is frozen by the enclosing `borrow` (opened at line "
            + std::to_string(f->line) + " as `" + f->alias + "`) — a view is live over that storage, so "
            "growing or reseating it would leave `" + f->alias + "` dangling. Mutate it after the window "
            "closes, or narrow the window. A DISJOINT sibling field stays mutable inside it")
-        : ("`" + placeText(p) + "` is frozen by the `foreach` at line " + std::to_string(f->line)
+        : (shownP() + " is frozen by the `foreach` at line " + std::to_string(f->line)
            + " that is iterating it — the loop holds a borrowing iterator into that storage, so growing or "
            "reseating it mid-loop would leave the iterator dangling. Collect what you need and apply it "
            "after the loop. Reading it, and writing a DISJOINT sibling field, stay legal")).c_str(), line);
@@ -58349,6 +58393,10 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         // a window on `this` while `other` grew it, unchecked up to 0.9.860.
         std::vector<std::vector<std::string>> recvElems;
         elemPlaces(receiver, recvElems);
+        {   // a payload binding is a place in its subject (KR-645)
+            const size_t own = recvElems.size();
+            for (size_t k = 0; k < own; ++k) { const std::vector<std::string> at = recvElems[k]; payloadSubjects(at, recvElems); }
+        }
         // The method's `this` is the receiver's own address only for a class receiver: through a smart pointer or a
         // contract it is a pointee or a vtable's object, so a pair that needs comparing there is refused instead.
         const bool recvAddressable = !isSmartPtrClass(cls) && !isInterface(mcls);

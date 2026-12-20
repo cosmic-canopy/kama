@@ -5405,6 +5405,8 @@ private:
     // `reader`: the access only reads, as a `const ref` child does, so a freeze whose holder only reads is no conflict.
     const Scope::FrozenPlace* frozenWriteConflict(const std::vector<std::string>& w, bool reader = false) const;
     const std::vector<std::string>* frozenAliasRoot(const std::string& name) const;  // the place a `borrow` ALIAS views
+    // The subjects a place is in through `match` payload bindings, transitively, every binding of a name (KR-645).
+    void payloadSubjects(const std::vector<std::string>& place, std::vector<std::vector<std::string>>& out);
     void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);   // every place a VIEW may borrow
     std::set<std::string> byRefArgNames(InvocationNode* inv);   // a call's `ref`/`const ref`/`out` arguments, by name
     bool callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, bool* writesReceiver);   // the callee's, resolved

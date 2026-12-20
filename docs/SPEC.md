@@ -8626,7 +8626,14 @@ that hands back a place (`h.junk()` in `match (h.get())`), and the outer subject
 turn (`o = …` in `match (i)` inside `case Box(inner: i)`). A write after the alias's last use is legal. It counts on every path it may <!-- test: match_payload_place_read -->
 have taken, and inside a loop a use anywhere in the loop is refused when the loop writes the subject, because <!-- xfail: match_alias_subject_write_branch, match_alias_subject_write_loop -->
 the next pass runs it after the write. Read what you need first, or `match` again. Writing THROUGH the alias,
-and writing a disjoint sibling field, stay legal.
+and writing a disjoint sibling field, stay legal. A `borrow` window over an alias views the payload as well, so the <!-- xfail: borrow_payload_subject_write -->
+subject is frozen while it is open, and written freely once it closes: `borrow v.view() as w { o = Optional::None; }` <!-- test: borrow_payload_subject_after -->
+is refused at the write, and so is a write of a binding's outer subject, of either place of a subject with two <!-- xfail: borrow_payload_subject_write -->
+(`match (c ? o1 : o2)`), under a place `borrow v[0] as p`, and through a second binding of the same subject
+(`u = …` in a `match (o)` inside the window). Outside every window, writing through either binding stays legal.
+A call judges a binding as a place in its subject too, so handing a binding and a `ref` of its subject to one call
+is two overlapping borrows and is refused, as an argument (`inner(d: v, o: ref o1)`) or as the receiver <!-- xfail: borrow_payload_subject_write -->
+(`b.drain(o: ref ob)`).
 
 **A pattern NAMES the fields it binds** — `field: local` — exactly as a call names its arguments; there is
 no positional form, and kama no more exempts a one-field variant here than it exempts a one-argument call

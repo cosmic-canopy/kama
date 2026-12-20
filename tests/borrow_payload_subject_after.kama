@@ -1,0 +1,40 @@
+// A `borrow` window over a `match` payload binding freezes the subject while it is open, and only then (KR-645): the
+// subject is read in the window and written after it closes, a second binding of it is written where no window views
+// it, and two windows over two bindings of it both read. `tests/xfail/borrow_payload_subject_write` writes it inside.
+import { std::collections::DynamicArray };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn int32 afterWindow() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o1) {
+        case Some(value: v): { borrow v.view() as w { r = w[2] + (o1.isSome() ? 0 : 100); } o1 = Optional::None; }
+        case None: r = 1;
+    };
+    return o1.isNone() ? r : 2;
+}
+fn int32 secondAliasNoWindow() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o1) {
+        case Some(value: v): {
+            match (o1) { case Some(value: u): { for (int32 i = 0; i < 200; i++) { u.add(item: 1); } } case None: r = 1; };
+            r = v[2] + (v.length() == 264 ? 0 : 100);
+        }
+        case None: r = 1;
+    };
+    return r;
+}
+fn int32 twoReadWindows() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o1) {
+        case Some(value: v): {
+            borrow v.view() as w {
+                match (o1) { case Some(value: u): { borrow u.view() as x { r = w[2] + x[0] - 40; } } case None: r = 1; };
+            }
+        }
+        case None: r = 1;
+    };
+    return r;
+}
+fn uint8 main() { return cast<uint8>(afterWindow() + secondAliasNoWindow() + twoReadWindows() - 84); }

@@ -1,0 +1,111 @@
+// A `borrow` window over a `match` payload binding views the subject's storage, so a write to the subject in it frees
+// what the window reads (KR-645). Through 0.9.1250 each of these built and read freed memory (ASan heap-use-after-free):
+// the subject assigned or passed `ref`, a binding of a binding, either place of a subject with two (a `?:`, a call's two
+// `ref` arguments), a place `borrow` over the binding and a window inside one, and a second binding of the same subject
+// written in the window, in either direction. Outside a window the write is refused already, as the binding's subject.
+// A call is judged the same way: a binding beside a `ref` of its subject, as an argument or the receiver, is refused.
+import { std::collections::DynamicArray };
+fn void reset(ref Optional<DynamicArray<int32>> o) { o = Optional::None; }
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> dd = DynamicArray.empty(); dd.add(item: mk()); return give dd; }
+fn ref Optional<DynamicArray<int32>> sel(ref Optional<DynamicArray<int32>> a, ref Optional<DynamicArray<int32>> b, bool c) { if (c) { return a; } return b; }
+fn bool pick(int32 n) { return n > 100; }
+fn int32 inner(const ref DynamicArray<int32> d, ref Optional<DynamicArray<int32>> o) { int32 r = 0; borrow d.view() as w { o = Optional::None; r = w[2]; } return r; }
+type resource Bag { DynamicArray<int32> items;
+  public ctor make() { this.items = mk(); }
+  public fn int32 drain(ref Optional<Bag> o) { o = Optional::None; return this.items[2]; } }
+fn int32 assigned() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o1) { case Some(value: v): { borrow v.view() as w { o1 = Optional::None; r = w[2]; } } case None: r = 1; };
+    return r;
+}
+fn int32 passedRef() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o1) { case Some(value: v): { borrow v.view() as w { reset(o: ref o1); r = w[2]; } } case None: r = 1; };
+    return r;
+}
+fn int32 nested() {
+    Optional<Optional<DynamicArray<int32>>> oo = Optional::Some(value: Optional::Some(value: mk()));
+    int32 r = 0;
+    match (oo) {
+        case Some(value: v): {
+            match (v) {
+                case Some(value: x): { borrow x.view() as w { oo = Optional::None; r = w[2]; } }
+                case None: r = 1;
+            };
+        }
+        case None: r = 1;
+    };
+    return r;
+}
+fn int32 ternaryArm() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    Optional<DynamicArray<int32>> o2 = Optional::Some(value: mk());
+    bool c = pick(n: 5);   // false: `v` is in `o2`
+    int32 r = 0;
+    match ((c ? o1 : o2)) { case Some(value: v): { borrow v.view() as w { o2 = Optional::None; r = w[2]; } } case None: r = 1; };
+    return r;
+}
+fn int32 callArgs() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    Optional<DynamicArray<int32>> o2 = Optional::Some(value: mk());
+    bool c = pick(n: 5);
+    int32 r = 0;
+    match (sel(a: ref o1, b: ref o2, c: c)) { case Some(value: v): { borrow v.view() as w { o2 = Optional::None; r = w[2]; } } case None: r = 1; };
+    return r;
+}
+fn int32 placeBorrow() {
+    Optional<DynamicArray<DynamicArray<int32>>> o1 = Optional::Some(value: mk2());
+    int32 r = 0;
+    match (o1) { case Some(value: v): { borrow v[0] as p { o1 = Optional::None; r = p[2]; } } case None: r = 1; };
+    return r;
+}
+fn int32 placeThenMint() {
+    Optional<DynamicArray<DynamicArray<int32>>> o1 = Optional::Some(value: mk2());
+    int32 r = 0;
+    match (o1) { case Some(value: v): { borrow v[0] as p { borrow p.view() as w { o1 = Optional::None; r = w[2]; } } } case None: r = 1; };
+    return r;
+}
+fn int32 secondAlias() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o1) {
+        case Some(value: v): {
+            borrow v.view() as w {
+                match (o1) { case Some(value: u): { u = mk(); } case None: { } };
+                r = w[2];
+            }
+        }
+        case None: r = 1;
+    };
+    return r;
+}
+fn int32 secondAliasOuter() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o1) {
+        case Some(value: v): {
+            match (o1) { case Some(value: u): { borrow u.view() as w { v = mk(); r = w[2]; } } case None: { } };
+        }
+        case None: r = 1;
+    };
+    return r;
+}
+fn int32 calleeBoth() {
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o1) { case Some(value: v): { r = inner(d: v, o: ref o1); } case None: r = 1; };
+    return r;
+}
+fn int32 receiverBoth() {
+    Optional<Bag> ob = Optional::Some(value: Bag.make());
+    int32 r = 0;
+    match (ob) { case Some(value: b): { r = b.drain(o: ref ob); } case None: r = 1; };
+    return r;
+}
+fn uint8 main() {
+    return cast<uint8>(assigned() + passedRef() + nested() + ternaryArm() + callArgs() + placeBorrow() + placeThenMint()
+                       + secondAlias() + secondAliasOuter() + calleeBoth() + receiverBoth() - 420);
+}

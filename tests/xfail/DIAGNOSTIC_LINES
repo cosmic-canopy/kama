@@ -181,6 +181,7 @@ borrow_mint_temp_receiver	borrow_mint_temp_receiver.kama:17:4
 borrow_nested_alias_frozen	borrow_nested_alias_frozen.kama:22:50
 borrow_nested_same_place	borrow_nested_same_place.kama:13:8
 borrow_not_viewable	borrow_not_viewable.kama:18:4
+borrow_payload_subject_write	borrow_payload_subject_write.kama:105:44 borrow_payload_subject_write.kama:20:63 borrow_payload_subject_write.kama:26:63 borrow_payload_subject_write.kama:35:62 borrow_payload_subject_write.kama:48:74 borrow_payload_subject_write.kama:56:92 borrow_payload_subject_write.kama:62:59 borrow_payload_subject_write.kama:68:82 borrow_payload_subject_write.kama:77:52 borrow_payload_subject_write.kama:90:71 borrow_payload_subject_write.kama:99:44
 borrow_place_comptime_call	borrow_place_comptime_call.kama:7:4
 borrow_place_const_write	borrow_place_const_write.kama:7:38
 borrow_place_fn_ref_local	borrow_place_fn_ref_local.kama:7:24

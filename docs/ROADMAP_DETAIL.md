@@ -4090,26 +4090,6 @@ compares a view being stored with the view it is stored into. Three routes reach
 The call-site rule wants every pair of view-bearing arguments the callee could store one into the other, and a contract
 value bound to a view wants the view's depth. **Size:** M.
 
-<a id="s2-payload-view-subject-write"></a>
-
-### A view of a `match` payload outlives a write to the subject (KR-645)
-
-Found by the adversarial review of `0.9.1236`'s read-only `?:` place; present on `0.9.1228`. A borrowing `match` binds its payload in place, and a write to the
-subject in an arm that still uses the binding is refused: the write marks the binding stale, and the next use names it.
-A `borrow` window over the binding (`borrow v.view() as w`) makes a second name for the same storage, and the mark does not
-reach it:
-
-```kama
-match (o1) {
-    case Some(value: v): { borrow v.view() as w { o1 = Optional::None; r = w[2]; } }   // 0 where 42: `w` reads freed memory
-    case None: r = 1;
-};
-```
-
-`reset(o: ref o1)` in the window is the same (ASan heap-use-after-free). A window over a payload binding wants the
-subject's place held for the window, as a window over a named place holds that place, so the write is refused at the
-write. The probes are `u011`, `u015`. **Size:** S.
-
 ### Found by the third review of the place rules and the review of KR-579, 2026-12-19 (KR-608..616)
 
 The third adversarial review of `0.9.1240`–`0.9.1242` (the `?:`, compound-assignment and `match` place rules) and the
@@ -4509,6 +4489,33 @@ does not reach that refusal, and the C calls a copy function a bindable does not
 where it is lowered is to be found first. The same refusal belongs there, and wherever else a `copy` is lowered. **Size:** S.
 
 <a id="s2-base-field-place"></a>
+
+### Found by the review of the payload-subject freeze, 2026-12-20 (KR-632)
+
+The adversarial review of the rule that a `borrow` window over a `match` payload binding freezes its subject
+(`0.9.1251`) ran 57 probes on the build under review and on `0.9.1249`. What it found in the rule was fixed before the commit: the walk followed
+only the first binding of a name, so either place of a subject with two (`match (c ? o1 : o2)`, a call's two `ref`
+arguments) could be freed; a place `borrow v[0] as p` froze nothing of the subject; a second binding of the subject
+could be written inside the window; and a call handed a binding beside a `ref` of its subject. The one sound program
+it newly refuses, `arr[1]` written in a window over a binding from `match (arr[0])`, is refused by the existing
+element rule in a plain window too. This one is older, and `0.9.1249` shows it.
+
+<a id="s2-contract-window-write"></a>
+
+#### A `borrow` window through a contract value misses a write of what the contract borrows (KR-632)
+
+```kama fragment
+type contract Holder for resource { fn void junk(); fn ref DynamicArray<int32> arr(); }
+fn int32 go(Holder k) { int32 r = 0; borrow k.arr().view() as w { k.junk(); r = w[2]; } return r; }
+// … and with no parameter:  Holder k = h; borrow k.arr().view() as w { h.junk(); r = w[2]; }
+```
+
+Both build on `0.9.1249` and `0.9.1251` and read the array `junk` replaced (ASan heap-use-after-free). Two gaps: a
+call of a contract member that is not `const` is noted as a write of its subject (`noteSubjectWrite`), but never judged
+against a window's freeze (`rejectFrozenWrite`), which a class method's call is; and a window through a contract local
+freezes the local, not the object it borrows (`contractLocalPlaces`), so a write of that object directly is not seen.
+The reverse is refused today: a window through `h` and `k.junk()` inside it. Probes `p13d_baseline_contract_param` and
+`p13e_baseline_contract_local` (the `match` forms are `p13` and `p13c`). **Size:** S.
 
 ### `base.f` is not a place of `this` (KR-647)
 
