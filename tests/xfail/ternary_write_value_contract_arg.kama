@@ -1,0 +1,11 @@
+// The same over a `for value` contract (KR-585): through 0.9.1236 the callee wrote a copy of the chosen arm, so the
+// write was lost without a word (0, where `poke(d: a)` gives 42).
+type contract Bumps for value { fn void bump(); const fn int32 get(); }
+type value V implements Bumps {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 42; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Bumps d) { d.bump(); }
+fn uint8 main() { V a = V.make(); V b = V.make(); bool c = true; poke(d: c ? a : b); return cast<uint8>(a.n); }

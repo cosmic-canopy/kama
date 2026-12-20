@@ -1,0 +1,24 @@
+// A `?:` whose arms are both fresh is a value, not one of two places, so it may be written as a call's result may
+// (`mk().add(item: 1)`); through 0.9.1236 `(c ? mk() : mk()).add(item: 1)` was refused as a place. A `const` contract
+// parameter reads a `?:` of two places. (KR-585)
+import { std::collections::DynamicArray };
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn int32 peek(const Counter d) { return d.get(); }
+fn DynamicArray<int32> mk(int32 v) { DynamicArray<int32> x = DynamicArray.empty(); x.add(item: v); return give x; }
+fn uint8 main() {
+    bool c = true;
+    (c ? mk(v: 1) : mk(v: 2)).add(item: 9);                                    // writes a temporary
+    int32 n = 2;
+    poke(d: c ? Leaf.make() : Leaf.make());                                    // writes a temporary
+    Leaf x = Leaf.make(); Leaf y = Leaf.make();
+    x.bump();
+    n = n + peek(d: c ? x : y) * 40;                                           // 40
+    return cast<uint8>(n);                                                     // 42
+}

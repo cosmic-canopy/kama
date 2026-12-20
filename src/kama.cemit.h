@@ -3958,6 +3958,7 @@ private:
     bool        exprIsConstRawPtr(SharedExpression e);    // the expression's type is a const raw pointer (a place goes through lvalueCType)
     bool        chainThroughConstRawPtr(SharedExpression e);   // some `[i]` step of the place derefs a const raw pointer
     bool        chainThroughConstPlace(SharedExpression e);    // some step of the place is a `const ref T` call / `operator[]` / a `?:`
+    bool        ternaryIsPlace(TernaryExpressionNode* t);           // borrowed, and an arm is a place: one of two places
     TernaryExpressionNode* ternaryPlaceIn(SharedExpression e);   // KR-585: the borrowed `?:` a place goes through, or null
     bool        refuseTernaryWrite(SharedExpression place, int line);   // KR-585: says why a write through a `?:` is refused
     bool        invocationIsConstPlace(InvocationNode* iv);    // the call resolves to a `const ref T` method / free fn

@@ -1,0 +1,19 @@
+// An operator's contract operand that is not `const` is borrowed for writing too (KR-585): through 0.9.1236 `rhs.bump()`
+// wrote `a` (42).
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 42; }
+    public const fn int32 get() { return this.n; }
+}
+type value Sum {
+    public int32 k;
+    public ctor make(int32 k) { this.k = k; }
+    public Sum operator+(Counter rhs) { rhs.bump(); return Sum.make(k: this.k + rhs.get()); }
+}
+fn uint8 main() {
+    Leaf a = Leaf.make(); Leaf b = Leaf.make(); bool c = true; Sum s = Sum.make(k: 0);
+    Sum t = s + (c ? a : b);
+    return cast<uint8>(a.get());
+}

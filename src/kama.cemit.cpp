@@ -32665,6 +32665,7 @@ void CEmitter::contractBorrowPlaces(SharedExpression e, std::vector<SharedExpres
 
 void CEmitter::judgeContractBorrow(SharedExpression e, const std::string& via, int line, bool constantInPlace)
 {
+    if (refuseTernaryWrite(e, line)) return;   // borrowed for writing, as a contract: a `?:` is never written (KR-585)
     std::vector<SharedExpression> places;
     contractBorrowPlaces(e, places, constantInPlace);
     if (places.empty()) return;
@@ -37617,7 +37618,7 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
     if (!e) return false;
     ASTNode* n = e.get();
     if (chainLinkIsFreshValue(n)) return false;
-    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return !_handoffTernaries.count(t);
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return ternaryIsPlace(t);
     if (auto* h = dynamic_cast<HandoffNode*>(n)) return chainThroughConstPlace(h->value);
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
         if (invocationIsConstPlace(inv)) return true;
@@ -37649,13 +37650,20 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
     return !constFieldStep(n).empty();   // a bare `const` field name inside a method
 }
 
+// A `?:` that is borrowed, not handed off, and has an arm that is a place: one of two places. Two fresh arms make a
+// value, which `(c ? mk() : mk()).add(item: 1)` may write as `mk().add(item: 1)` may.
+bool CEmitter::ternaryIsPlace(TernaryExpressionNode* t)
+{
+    return !_handoffTernaries.count(t) && !(borrowHostIsTemporary(t->LHS) && borrowHostIsTemporary(t->RHS));
+}
+
 // The borrowed `?:` a place is reached through, walked as chainThroughConstPlace walks it, or null.
 TernaryExpressionNode* CEmitter::ternaryPlaceIn(SharedExpression e)
 {
     for (int hops = 0; e && hops < 256; ++hops) {
         ASTNode* n = e.get();
         if (chainLinkIsFreshValue(n)) return nullptr;
-        if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return _handoffTernaries.count(t) ? nullptr : t;
+        if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return ternaryIsPlace(t) ? t : nullptr;
         if (auto* h = dynamic_cast<HandoffNode*>(n)) e = h->value;
         else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
             auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());

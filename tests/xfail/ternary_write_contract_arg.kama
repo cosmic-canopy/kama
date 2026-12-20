@@ -1,0 +1,15 @@
+// A `?:` handed to a contract parameter that is not `const` is borrowed for writing (KR-585). Through 0.9.1236 the
+// contract route judged each arm alone, so the chosen one was written (exit 40).
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 get() { return this.n; }
+}
+fn void poke(Counter d) { d.bump(); }
+fn uint8 main() {
+    Leaf x = Leaf.make(); Leaf y = Leaf.make(); bool c = true;
+    poke(d: c ? x : y);
+    return cast<uint8>(x.get() * 40 + y.get());
+}

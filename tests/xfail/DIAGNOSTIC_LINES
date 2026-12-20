@@ -2070,6 +2070,8 @@ ternary_read_receiver_ref_arg	ternary_read_receiver_ref_arg.kama:14:23
 ternary_write_assign	ternary_write_assign.kama:16:4
 ternary_write_closing_view	ternary_write_closing_view.kama:18:46
 ternary_write_compound	ternary_write_compound.kama:5:4
+ternary_write_contract_arg	ternary_write_contract_arg.kama:13:4
+ternary_write_contract_operand	ternary_write_contract_operand.kama:17:12
 ternary_write_element	ternary_write_element.kama:4:82
 ternary_write_field	ternary_write_field.kama:6:4
 ternary_write_foreach_ref	ternary_write_foreach_ref.kama:6:4
@@ -2078,6 +2080,7 @@ ternary_write_handle	ternary_write_handle.kama:7:4
 ternary_write_increment	ternary_write_increment.kama:5:4
 ternary_write_receiver	ternary_write_receiver.kama:7:27
 ternary_write_ref_argument	ternary_write_ref_argument.kama:11:23
+ternary_write_value_contract_arg	ternary_write_value_contract_arg.kama:11:65
 this_assign	this_assign.kama:10:31 this_assign.kama:14:31
 this_bare_handoff	this_bare_handoff.kama:6:36
 this_free_comptime_fn	this_free_comptime_fn.kama:2:41
