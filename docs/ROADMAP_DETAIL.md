@@ -4376,26 +4376,6 @@ address, and a writable contract is judged against a `const` or `?:` place. So `
 operator[](Counter d)` and `x` a `Leaf`, is a C error, and once that builds, `t[c ? x : y]` and `t[x]` over a `const
 Leaf x` must be refused as `poke(d: c ? x : y)` is. The index wants the call path's argument lowering. **Size:** S.
 
-<a id="s2-ternary-c-errors"></a>
-
-### Five `?:` and `match` shapes kama accepts and clang refuses (KR-590)
-
-Found by the same review; each present on `0.9.1223`, each "kama: built" never reached, a clang error instead:
-- `this` as an arm of a `?:` over a type that owns nothing (a `type value`, a plain view): `(c ? this : o).a` emits
-  `c ? self : k_o`, a pointer beside a struct. SPEC says `this` in a member is an arm like any other; the owning-type
-  path emits `(P*)self` since `0.9.1224`, and the value path wants the same.
-- `o = this` in a value type's `const fn`: `(*k_o) = self`.
-- a contract arm beside a concrete one: `Num k = a;` then `get(v: c ? k : b)` with `b` an `A`: the one-type check
-  (`0.9.1224`) asks `_classes`, where a contract is not.
-- a value `match` of views into a contract parameter, `finish(k: match (o) { … tx; … ty; })`: the arm's view is
-  assigned to the contract's C type. Resource arms are refused earlier.
-- a value `match` of two values that own nothing, as a method receiver: `(match (this.k) { case Some(value: _): this.b;
-  case None: this.a; }).view()` over two `InlineArray` fields assigns the array to the `ConstView` temporary (found by
-  the review of the `?:` return rule, present on `0.9.1242`). Built, it is a view of the copy the `match` yields, so in
-  a `return` it is refused as `(c ? this.b : this.a).view()` is since `0.9.1247`.
-
-**Size:** S–M.
-
 <a id="s2-probe-inner-calls"></a>
 
 ### The as-written probe solves a generic call inside a generic body (KR-286)

@@ -1,0 +1,10 @@
+// A value `match` takes its type from where it stands, and a receiver or an indexed operand names none (KR-590): it
+// took the enclosing position's, so in a `return` of a `ConstView` it was emitted as a `ConstView` and the
+// `InlineArray` arm was assigned to it, which clang refused, and in an `int32` initializer it was refused as "a `match`
+// arm expects a number" (through 0.9.1248).
+type resource Two {
+    InlineArray<int32>#(4) a; InlineArray<int32>#(4) b; Optional<int32> k;
+    public ctor make() { this.a = [1; 4]; this.b = [42; 4]; this.k = Optional::Some(value: 1); }
+    public const fn int32 first() { return (match (this.k) { case Some(value: _): this.b; case None: this.a; })[0]; }
+}
+fn uint8 main() { Two t = Two.make(); return cast<uint8>(t.first()); }

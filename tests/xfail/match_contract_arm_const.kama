@@ -1,0 +1,11 @@
+// A value `match` into a writable contract parameter borrows its arms for writing, so a `const` object there is refused
+// (KR-590), as it is passed alone.
+type contract Bump for value { fn void bump(); }
+type value A implements Bump { public int32 v; public ctor make(int32 v) { this.v = v; } public fn void bump() { this.v = this.v + 1; } }
+fn void up(Bump k) { k.bump(); }
+fn uint8 main() {
+    const A a = A.make(v: 41); const A b = A.make(v: 1);
+    Optional<int32> o = Optional::None;
+    up(k: match (o) { case Some(value: _): b; case None: a; });
+    return cast<uint8>(a.v);
+}

@@ -1747,7 +1747,9 @@ one it built, and `(c ? a : b).snapshot().add(item: 1)` to what a `const fn` bui
 through something `const` is as `const` as that, so `(c ? h.handle() : g.handle()).add(item: 1)` over two `const` <!-- xfail: ternary_fresh_handle_arms_const -->
 holders is refused, and a `base.` field is a place like any other field of `this`. A value is not a place, so <!-- xfail: ternary_base_field_arms_write -->
 assigning to one is refused: `(c ? 1 : 2) += 3`, as `f() = 5` is. <!-- xfail: assign_ternary_value, assign_call_result -->
-`this` in a member is an arm like any other. <!-- test: ternary_this_arm -->
+`this` in a member is an arm like any other, the object it names in a type that owns nothing too, and so is a <!-- test: ternary_this_arm, value_this_arm -->
+store of it, `o = this`. A contract value beside an object implementing that contract is the contract, the object <!-- test: contract_arm_choice -->
+borrowed as one.
 
 **A value-producing `match` hands off one arm the same way.** A named owning value in an arm carries its <!-- test: match_arm_handoff -->
 marker, whether it is a local from outside the `match` or the arm's own binding: `case A: copy t;`,
@@ -1756,6 +1758,9 @@ the source alive, as a ternary arm does; otherwise it is refused. <!-- xfail: ma
 Unlike a ternary arm, an arm may `give`: every arm's moves meet at the end of the `match`, as an `if`'s
 branches meet, so a value given in one arm and not another is the "moved on some paths" error an `if` gets.
 A value-producing `match` may also be assigned to an existing binding or field of any type, `string` included.
+It takes its type from where it stands, so as a receiver or an indexed operand, which name none, it is refused: <!-- xfail: match_receiver_untyped -->
+bind it to a typed local first. Handed to a contract parameter, each arm is borrowed as that contract, for <!-- test: contract_arm_choice -->
+writing unless the parameter is `const`, so a `const` object is an arm only of a `const` one. <!-- xfail: match_contract_arm_const -->
 
 **Move-only `resource` values + the `Copyable` contract.** A **`type resource`** value (it owns something, or
 has identity) is **move-only**: a bare named hand-off *moves* (the source is consumed, its destructor

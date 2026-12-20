@@ -1,0 +1,24 @@
+// `this` in a value type's member is the object, wherever it stands (KR-590): an arm of a `?:` beside a `const ref`
+// parameter, the source of an assignment to a `ref` parameter, and a declaration's, a `return`'s and an argument's
+// value, each a copy. Through 0.9.1248 the first two reached clang with the receiver's address where the object was
+// wanted (`c ? self : k_o`, `(*k_o) = self`). Returns 42.
+type value P {
+    public int32 a;
+    public ctor make(int32 a) { this.a = a; }
+    public const fn int32 pick(const ref P o, bool c) { return (c ? this : o).a; }
+    public const fn void into(ref P o) { o = this; }
+    public const fn P copyDecl() { P p = this; return p; }
+    public const fn P copyRet() { return this; }
+    public const fn int32 viaArg() { return take(p: this); }
+}
+fn int32 take(P p) { return p.a; }
+
+fn uint8 main() {
+    P x = P.make(a: 1); P y = P.make(a: 42);
+    if (x.pick(o: y, c: false) != 42 || x.pick(o: y, c: true) != 1) { return 1; }
+    P z = P.make(a: 0);
+    y.into(o: ref z);
+    if (z.a != 42) { return 2; }
+    if (y.copyDecl().a + y.copyRet().a + y.viaArg() != 126) { return 3; }
+    return cast<uint8>(z.a);
+}

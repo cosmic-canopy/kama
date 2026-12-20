@@ -3021,6 +3021,7 @@ private:
     bool               _returnIsConstPlace = false;    // …and that place is `const ref T`: a read-only root may be returned
     std::string        _placeRetCType, _placeElemCType;  // …its C result `T*`/`T const*`, and the `T` it points at (KR-584)
     std::string        _matchTargetCType;              // result C type of a value-producing `match` (set by the liftable site)
+    bool               _matchTargetConst = false;      // ...a `const` contract parameter, which its arms borrow to read (KR-590)
     std::string        _variantTargetType;             // target union instance for a generic-variant construction (Optional<int32>)
     // A1 — a value-producing variant ctor as a `match` SUBJECT (`match (Optional::Some(x))`). The instance
     // must be inferred + registered at DISCOVERY (so its struct emits), but that pass has no local types;
@@ -3752,6 +3753,7 @@ private:
     std::string ternaryArmPlace(const SharedExpression& arm, const std::string& cls, int line);
     // The address of a place; of a `?:`, the choice between its arms' addresses, each arm's statements on its own path
     // and each arm an `elemT` (or a class derived from it, cast to `ptrT`). `yields` ends the sentence a mismatch reads.
+    bool refuseMatchReceiver(SharedExpression recv, const std::string& use, int line);   // KR-590
     std::string placeAddress(const SharedExpression& e, const std::string& elemT, const std::string& ptrT,
                              const std::string& yields, int line, bool inTernary = false);
     // A contract value BORROWS its object (a fat pointer), so it's second-class —

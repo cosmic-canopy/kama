@@ -1696,7 +1696,39 @@ static bool needsTargetType(const ASTNode* n)
         return needsTargetType(t->LHS.get()) || needsTargetType(t->RHS.get());
     return false;
 }
+
+// A value `match` (or a `?:` yielding one) is typed by where it stands, and a receiver names no type: it took the
+// enclosing position's, so `(match (k) { … this.b; … this.a; }).view()` in a `return` assigned an `InlineArray` to the
+// `ConstView` the function returns (KR-590).
+static const MatchNode* untypedMatchIn(const ASTNode* n)
+{
+    if (auto* m = dynamic_cast<const MatchNode*>(n)) return m;
+    if (auto* t = dynamic_cast<const TernaryExpressionNode*>(n)) {
+        if (auto* m = untypedMatchIn(t->LHS.get())) return m;
+        return untypedMatchIn(t->RHS.get());
+    }
+    return nullptr;
+}
 }  // namespace
+
+bool CEmitter::refuseMatchReceiver(SharedExpression recv, const std::string& use, int line)
+{
+    const MatchNode* m = untypedMatchIn(recv.get());
+    if (!m) return false;
+    std::string t;   // the first arm's type, for the repair
+    if (m->arms)
+        for (auto& a : *m->arms)
+            if (a && a->body && !a->block) {
+                const std::string c = exprClass(a->body), k = primKeyOfCType(typeOfExpr(a->body));
+                t = !c.empty() ? demangleForDisplay(c) : k;
+                break;
+            }
+    const std::string as = use[0] == '[' ? "what `" + use + "` indexes" : "the receiver of `" + use + "`";
+    unsupported(("a value-producing `match` takes its type from where it stands, and as " + as + " it stands nowhere "
+                 "typed — bind it to a typed local first (`" + (t.empty() ? "T" : t) + " v = match (…) { … }; v" + use
+                 + "`)").c_str(), line);
+    return true;
+}
 
 // `try cast<T>(x)` — the fallible conversion. Three verbs share `CastNode`, and only this one is a
 // STATEMENT form (it needs a destination type to read `Some`'s payload from, and a slot to evaluate the
@@ -7033,16 +7065,21 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         if (intoDst.empty()) {
             auto bare = [](const SharedExpression& e) { auto* h = dynamic_cast<HandoffNode*>(e.get()); return h ? h->value : e; };
             const std::string lc = exprClass(bare(v->LHS)), rc = exprClass(bare(v->RHS));
-            if (!lc.empty() && !rc.empty() && lc != rc && _classes.count(lc) && _classes.count(rc)
-                && ternaryJoin(lc, rc).empty())
+            auto typed = [&](const std::string& c) { return _classes.count(c) || isInterface(c); };
+            if (!lc.empty() && !rc.empty() && lc != rc && typed(lc) && typed(rc) && ternaryJoin(lc, rc).empty())
                 unsupported(("the arms of this `?:` are a `" + demangleForDisplay(lc) + "` and a `" + demangleForDisplay(rc)
                              + "`, and it yields one of them, so they are one type; choose with `if`/`else`").c_str(), v);
         }
+        // An arm of a type that owns nothing is a value: `this` the object it points at, and an object beside a contract
+        // value the contract's borrow of it, as an argument of that contract is (KR-590).
         auto arm = [&](const SharedExpression& e) {
             if (!intoDst.empty() && intoHandleKind(intoDst, e) != IntoHandle::None) return intoHandleArm(intoDst, e, v->line);
-            return handoff ? ternaryArmHandoff(e, tcls, v->line)
-                 : place   ? ternaryArmPlace(e, tcls, v->line)
-                           : emitExpression(e);
+            if (handoff) return ternaryArmHandoff(e, tcls, v->line);
+            if (place) return ternaryArmPlace(e, tcls, v->line);
+            if (isInterface(tcls) && exprClass(e) != tcls)
+                return contractBorrowOf(tcls, e, emitPlace(e), false, "an arm of this `?:`", v->line, /*readOnly=*/true);
+            if (dynamic_cast<ThisAccessNode*>(e.get())) return receiverObject(emitExpression(e));
+            return emitExpression(e);
         };
         std::string c;
         { ScopedBool _nc(_closingViewReturnOK, false); c = emitExpression(v->condition); }   // only an arm is handed back
@@ -7297,6 +7334,9 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         const std::string lc = v->token == EQ ? lvalueCType(v->unaryExpression) : std::string();
         const bool intoContract = isInterface(lc) && exprClass(v->expression) != lc;
         std::string rhs = intoContract ? emitPlace(v->expression) : emitExpression(v->expression);
+        // `this` is `self`, the receiver's address, so a store of it stores the object it points at (KR-590), as a
+        // declaration and a `return` of it already do.
+        if (!intoContract && dynamic_cast<ThisAccessNode*>(v->expression.get())) rhs = receiverObject(rhs);
         if (v->token == EQ) rhs = narrowViewValue(lc, v->expression, rhs, v->line);
         if (isInterface(lc)) {   // KR-534: the binding borrows what it is given, and stands for it from here on
             const auto* lid = dynamic_cast<IdentifierNode*>(v->unaryExpression.get());
@@ -7312,6 +7352,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+        if (refuseMatchReceiver(ea->expression, "[…]", ea->line)) return "0";
         std::string coll, recvExpr, idx;
         if (collectionElemAccess(ea, coll, recvExpr, idx)) {
             // `__get` borrows its receiver by address (`&recv`); a receiver with no address — a string
@@ -24895,6 +24936,9 @@ std::string CEmitter::ternaryJoin(const std::string& c, const std::string& d)
     if (c == d) return c;
     if (isBaseOf(c, d)) return c;
     if (isBaseOf(d, c)) return d;
+    // A contract value beside an object implementing that contract: the arm is borrowed as one (KR-590).
+    if (isInterface(c) && !isInterface(d) && classDeclaresContract(d, c)) return c;
+    if (isInterface(d) && !isInterface(c) && classDeclaresContract(c, d)) return d;
     auto gc = _genericTypeInsts.find(c), gd = _genericTypeInsts.find(d);
     if (gc == _genericTypeInsts.end() || gd == _genericTypeInsts.end()) return "";
     const auto& a = gc->second; const auto& b = gd->second;
@@ -32915,6 +32959,9 @@ void CEmitter::bindContractLocal(const std::string& name, SharedExpression from,
 std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpression e, std::string val, bool hoisted,
                                        const std::string& what, int line, bool readOnly)
 {
+    // A value `match` yields into its destination's type (`_matchTargetCType`), so here it is the contract value already,
+    // each arm borrowed as one: wrapped again, `finish(k: match (o) { … tx; … ty; })` committed the wrapper (KR-590).
+    if (dynamic_cast<MatchNode*>(e.get())) return val;
     if (!readOnly)
         judgeContractBorrow(e, " — " + what + " borrows it for writing; declare it `const "
                                + demangleForDisplay(iface) + "` if it only reads", line);
@@ -35596,7 +35643,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 // target-type the union instance / match result to the param's type, then emit
                 std::string pmt = _matchTargetCType, pvt = _variantTargetType;
                 _matchTargetCType = _variantTargetType = p.className;
-                val = emitExpression(argExpr);
+                {
+                    ScopedBool _mc(_matchTargetConst, p.isConst);
+                    val = emitExpression(argExpr);
+                }
                 _matchTargetCType = pmt; _variantTargetType = pvt;
                 valHoisted = true;   // union/match compound literal — keep its existing addressable form
                 // Every shape here is built for this call, so a borrow of it is a borrow of a temporary (KR-567): a
@@ -42113,6 +42163,17 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     if (intoHandleKind(dstCType, v) != IntoHandle::None) {
         bool ph = _hoistOK; _hoistOK = true;
         std::string e = emitIntoHandle(dstCType, v, handoff, line);
+        _hoistOK = ph;
+        flushHoisted(depth);
+        this->line(line);
+        indent(depth); *_out << dst << " = " << e << ";\n";
+        return;
+    }
+    // A `match` arm into a contract value borrows its object, as an argument of that contract does (KR-590): the arm's
+    // object, never a copy of it, which a view that closes its window would refuse to be.
+    if (what == kMatchArm && v && isInterface(dstCType) && !exprClass(v).empty() && exprClass(v) != dstCType) {
+        bool ph = _hoistOK; _hoistOK = true;
+        std::string e = contractBorrowOf(dstCType, v, emitPlace(v), false, "a `match` arm", line, _matchTargetConst);
         _hoistOK = ph;
         flushHoisted(depth);
         this->line(line);
@@ -55484,6 +55545,7 @@ std::string CEmitter::receiverClass(SharedExpression e)
 std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
 {
     std::string field = (ma->identifier && ma->identifier->value) ? *ma->identifier->value : "";
+    if (refuseMatchReceiver(ma->expression, "." + field, ma->line)) return "0";
     if (!ma->expression) {
         if (ma->classType && ma->classType->value)   // `int32.max`, `string.x`: a type's name before `.` only constructs
             unsupported(("`" + *ma->classType->value + "` has no member `" + field + "` — dot on a type calls one of "
@@ -57866,6 +57928,8 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
 {
     std::string method = (recv->identifier && recv->identifier->value) ? *recv->identifier->value : "";
     SharedExpression receiver = recv->expression;
+    if (refuseMatchReceiver(receiver, "." + method + (call->args && !call->args->empty() ? "(…)" : "()"), call->line))
+        return "0";
     // A method takes NO turbofish. There is exactly one way to name a type argument on a call, and it is
     // on the callee: a free fn (`decode::<T>(…)`) or a type (`Type::<Arg>.ctor(…)`). `r.deserialize::<T>()`
     // used to be an exception, lowered through a `__kamaDeserialize<T>` trampoline; it was pure sugar for

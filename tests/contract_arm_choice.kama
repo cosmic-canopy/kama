@@ -1,0 +1,42 @@
+// A choice handed to a contract parameter borrows the object chosen (KR-590): a `?:` of a contract value and an object
+// implementing that contract is the contract, the object borrowed as one, and a value `match` of two open transactions
+// into a contract parameter borrows the transaction its arm names, so `finish` commits `ty` and `tx` rolls back; into a
+// `const` contract parameter it borrows its `const` objects to read.
+// Through 0.9.1248 both reached clang: the `?:` as a `Num` beside a `B`, and the `match` arm's view assigned to the
+// contract's C type. Returns 102 + 42 - 42 = 102: one rollback of `x`, none of `y`, both closed once.
+import { std::collections::DynamicArray, std::collections::View };
+
+type contract Num for value { const fn int32 get(); }
+type value A implements Num { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 get() { return this.v; } }
+type value B implements Num { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 get() { return this.v; } }
+fn int32 read(const Num v) { return v.get(); }
+
+type contract Committable for view { fn void commit(); }
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx implements Committable {
+    View<int32> log; bool done;
+    public ctor over(View<int32> log) { this.log = log; this.done = false; }
+    public fn void commit() { this.done = true; }
+    ~Tx() { this.log[1] = this.log[1] + 1; if (!this.done) { this.log[0] = this.log[0] + 1; } }
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log;
+    public ctor make() { this.log = DynamicArray.empty(); this.log.add(item: 0); this.log.add(item: 0); }
+    public fn Tx begin() { return Tx.over(log: this.log.viewMut()); }
+    public const fn int32 rollbacks() { return this.log[0]; }
+    public const fn int32 closes() { return this.log[1]; }
+}
+fn void finish(Committable k) { k.commit(); }
+
+fn uint8 main() {
+    A a = A.make(v: 40); B b = B.make(v: 2);
+    Num k = a;
+    bool c = true;
+    const int32 n = read(v: c ? k : b) + read(v: !c ? k : b);   // 40 + 2
+    Optional<int32> o = Optional::None;
+    const A ca = A.make(v: 42); const B cb = B.make(v: 1);
+    if (read(v: match (o) { case Some(value: _): cb; case None: ca; }) != 42) { return 1; }
+    Conn x = Conn.make(); Conn y = Conn.make();
+    borrow x.begin() as tx, y.begin() as ty { finish(k: match (o) { case Some(value: _): tx; case None: ty; }); }
+    return cast<uint8>(x.rollbacks() * 100 + y.rollbacks() * 10 + x.closes() + y.closes() + n - 42);
+}

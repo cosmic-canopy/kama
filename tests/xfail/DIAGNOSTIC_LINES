@@ -1245,6 +1245,7 @@ match_borrow_give_payload	match_borrow_give_payload.kama:7:39
 match_call_subject_write	match_call_subject_write.kama:12:71
 match_const_payload_mutate	match_const_payload_mutate.kama:4:39
 match_const_ptr_payload_mutate	match_const_ptr_payload_mutate.kama:7:47
+match_contract_arm_const	match_contract_arm_const.kama:9:10
 match_contract_receiver_in_arm	match_contract_receiver_in_arm.kama:10:105
 match_element_assign_in_arm	match_element_assign_in_arm.kama:10:114
 match_element_receiver_in_arm	match_element_receiver_in_arm.kama:12:79
@@ -1267,6 +1268,7 @@ match_nonexhaustive	match_nonexhaustive.kama:5:19
 match_owned_receiver_in_arm	match_owned_receiver_in_arm.kama:12:71
 match_partial_move	match_partial_move.kama:15:4
 match_place_call_give_payload	match_place_call_give_payload.kama:20:33
+match_receiver_untyped	match_receiver_untyped.kama:8:43
 match_replace_element_in_arm	match_replace_element_in_arm.kama:9:161
 match_statement_no_semicolon	match_statement_no_semicolon.kama:5:0
 match_subject_not_enum	match_subject_not_enum.kama:11:14
