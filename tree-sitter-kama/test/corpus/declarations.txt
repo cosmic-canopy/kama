@@ -843,7 +843,7 @@ fn const ref int32 pick(const ref Cell c) { return c.view(); }
 The C ABI elements: cchar as a raw-pointer element, clong and culong as values
 ================================================================================
 
-extern fn clong strtol(UnsafeConstPtr<cchar> s, UnsafePtr end, int32 radix);
+extern fn clong strtol(UnsafePtr<const cchar> s, UnsafePtr end, int32 radix);
 
 fn void main()
 {
@@ -862,7 +862,8 @@ fn void main()
         (type_name
           (identifier)
           (type_arguments
-            (primitive_type)))
+            (const_type
+              (primitive_type))))
         (identifier))
       (parameter
         (type_name
@@ -1035,3 +1036,80 @@ fn void use(Wrap w) { give w.close(); Box b = give w.unwrap(); }
                 (identifier)
                 (identifier))
               (argument_list))))))))
+
+================================================================================
+The read-only raw pointer: const as a type argument, const void as C's const void*
+================================================================================
+
+extern fn UnsafePtr memcpy(UnsafePtr d, UnsafePtr<const void> s, usize n);
+
+unsafe fn int32 f(UnsafePtr<const UnsafePtr<int32>> p, UnsafePtr<UnsafePtr<const int32>> q)
+{
+    UnsafePtr<const void> a = cast<UnsafePtr<const void>>(p);
+    return 0;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_declaration
+    (type_name
+      (identifier))
+    (identifier)
+    (parameter_list
+      (parameter
+        (type_name
+          (identifier))
+        (identifier))
+      (parameter
+        (type_name
+          (identifier)
+          (type_arguments
+            (const_type
+              (void_type))))
+        (identifier))
+      (parameter
+        (primitive_type)
+        (identifier))))
+  (function_declaration
+    (primitive_type)
+    (identifier)
+    (parameter_list
+      (parameter
+        (type_name
+          (identifier)
+          (type_arguments
+            (const_type
+              (type_name
+                (identifier)
+                (type_arguments
+                  (primitive_type))))))
+        (identifier))
+      (parameter
+        (type_name
+          (identifier)
+          (type_arguments
+            (type_name
+              (identifier)
+              (type_arguments
+                (const_type
+                  (primitive_type))))))
+        (identifier)))
+    (block
+      (local_variable_declaration
+        (type_name
+          (identifier)
+          (type_arguments
+            (const_type
+              (void_type))))
+        (variable_declarator
+          (identifier)
+          (cast_expression
+            (type_name
+              (identifier)
+              (type_arguments
+                (const_type
+                  (void_type))))
+            (identifier))))
+      (return_statement
+        (integer_literal)))))

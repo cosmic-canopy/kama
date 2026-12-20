@@ -2886,6 +2886,29 @@
     }
   },
   {
+    "type": "const_type",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "primitive_type",
+          "named": true
+        },
+        {
+          "type": "type_name",
+          "named": true
+        },
+        {
+          "type": "void_type",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "constant_declaration",
     "named": true,
     "fields": {
@@ -8545,6 +8568,10 @@
       "required": true,
       "types": [
         {
+          "type": "const_type",
+          "named": true
+        },
+        {
           "type": "primitive_type",
           "named": true
         },
@@ -8739,6 +8766,10 @@
       "multiple": false,
       "required": false,
       "types": [
+        {
+          "type": "const_type",
+          "named": true
+        },
         {
           "type": "primitive_type",
           "named": true

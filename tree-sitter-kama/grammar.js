@@ -751,7 +751,12 @@ module.exports = grammar({
         $._type,
         // A NAMED override, `A: Arena`, skipping an earlier default.
         seq(field('name', $.identifier), ':', $._type),
+        $.const_type,
       ),
+
+    // kama.y — `const X` as a type argument, for what a raw pointer points at (KR-532): `UnsafePtr<const int32>` is
+    // C's `const int32_t*`, and `UnsafePtr<const void>` C's `const void*` (`void` only after `const`).
+    const_type: ($) => seq('const', choice($._type, $.void_type)),
 
     _qualified_name: ($) => seq($.identifier, repeat(seq('::', $.identifier))),
 

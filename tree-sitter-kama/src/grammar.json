@@ -3652,6 +3652,32 @@
               "name": "_type"
             }
           ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "const_type"
+        }
+      ]
+    },
+    "const_type": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "const"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "_type"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "void_type"
+            }
+          ]
         }
       ]
     },
