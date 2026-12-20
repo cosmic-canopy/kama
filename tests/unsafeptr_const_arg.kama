@@ -1,0 +1,47 @@
+// KR-532, step 1: `UnsafePtr<const T>` is the read-only raw pointer, C's `const T*`. Until the rename, the old spelling
+// `UnsafeConstPtr<T>` names the same type. `const` is a type argument only here (R1; `tests/xfail/const_arg_*`).
+//  - the two spellings are one type, each way;
+//  - `UnsafePtr<T>` narrows to `UnsafePtr<const T>` at an initializer, an assignment, an argument and a `return` (R2),
+//    and never back (`tests/xfail/const_ptr_to_mut_*`);
+//  - a generic function over `UnsafePtr<const T>` takes either pointer, with `T` the pointee (point a);
+//  - `string.cstr()` and `dataPtr()` hand back the read-only pointer, which C reads as `const char*` (`strlen`), and a
+//    signature over it is emitted `int32_t const*`;
+//  - a pointer to read-only pointers (`int32 const**`) and a read-only pointer to pointers (`int32* const*`) lower as C
+//    reads them: the first's elements are replaced, the second's are read, and a copy of one is read-only (R3).
+// Exit 42.
+import {
+    std::collections::DynamicArray,
+};
+
+extern fn usize strlen(UnsafePtr<const cchar> s);
+
+unsafe fn UnsafePtr<const int32> readOnly(UnsafePtr<int32> p) { return p; }   // narrowing at a `return`
+unsafe fn int32 first(UnsafePtr<const int32> p) { return p[0]; }              // ...and at an argument
+unsafe fn T at<T>(UnsafePtr<const T> p, isize i) { return p[i]; }              // point a: `T` is the pointee
+
+unsafe fn int32 run() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 5);
+    xs.add(item: 7);
+    UnsafePtr<int32> w = xs.dataPtrMut();
+    UnsafePtr<const int32> r = w;                     // an initializer
+    UnsafeConstPtr<int32> old = r;                    // the old spelling, the same type
+    UnsafePtr<const int32> back = old;
+    r = w;                                            // an assignment
+    UnsafePtr<const int32> d = xs.dataPtr();          // a `const fn`'s read-only pointer
+    UnsafePtr<const int32> viaReturn = readOnly(p: w);
+    int32 sum = first(p: w) + first(p: back) + at(p: w, i: 1) + at(p: d, i: 1) + viaReturn[1];   // 5 + 5 + 7 + 7 + 7
+    // `int32 const**`: an element is replaced, and what it points at is only read.
+    UnsafePtr<const int32> cell = r;
+    UnsafePtr<UnsafePtr<const int32>> cells = addr(of: cell);
+    cells[0] = d;
+    sum = sum + cells[0][1] - 7;                       // 31
+    // `int32* const*`: an element is read, and a copy of it is the read-only pointer.
+    UnsafePtr<const UnsafePtr<int32>> fixed = addr(of: w);
+    UnsafePtr<const int32> seen = fixed[0];
+    sum = sum + seen[0] - 5;                           // 31
+    string s = "hello";
+    return sum + cast<int32>(strlen(s: s.cstr())) + 6;   // 31 + 5 + 6
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

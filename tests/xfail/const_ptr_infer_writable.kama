@@ -1,0 +1,14 @@
+// Point a (KR-532): a generic function that declares `UnsafePtr<T>` asks for a writable pointer, and handed an
+// `UnsafePtr<const int32>` it binds `T` to `int32`, never to `const int32`, which would make `T` read-only in a body
+// written for a writable one. The argument is then the read-only pointer at a writable sink, and the message says so.
+// Through `0.9.1423` the old spelling bound nothing here and the message was "cannot infer type parameter 'T'", which
+// points away from the mistake.
+unsafe fn usize slots<T>(UnsafePtr<T> p) { return sizeof(T); }
+
+unsafe fn int32 run() {
+    int32 x = 1;
+    UnsafePtr<const int32> q = addr(of: x);
+    return cast<int32>(slots(p: q));         // -> REJECT
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

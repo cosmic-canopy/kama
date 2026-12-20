@@ -1,1 +1,1 @@
-may appear only inside `UnsafePtr<…>`/`UnsafeConstPtr<…>`
+may appear only inside `UnsafePtr<…>`

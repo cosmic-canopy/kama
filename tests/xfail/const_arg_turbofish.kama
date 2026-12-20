@@ -1,0 +1,5 @@
+// R1 (KR-532), on a turbofish: a generic function's type parameter is never bound to `const X`. A function that only
+// reads says so in its own signature (`const ref T`, `UnsafePtr<const T>`), so its `T` is plain in every body.
+fn int32 id<T>(T x) { return 0; }
+
+fn uint8 main() { return cast<uint8>(id::<const int32>(x: 1)); }   // -> REJECT

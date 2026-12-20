@@ -441,6 +441,12 @@ private:
     void takeTokenSpan(CodeGenContext& context);
 };
 
+// KR-532: `const X` written as a type argument (`UnsafePtr<const int32>`) is carried as STRUCTURE, the node `const<X>`,
+// so every clone and substitution of a type keeps it without being told to; a flag would have to be copied at each.
+// `const` is a reserved word, so no declared type can be named by that node.
+inline bool isConstTypeArg(const SharedIdentifier& t) { return t && t->value && *t->value == "const" && t->genericArg; }
+SharedIdentifier makeConstTypeArg(CodeGenContext& context, SharedIdentifier of);
+
 //------------------------------------------------------------------------------ 
 //                              Modifiers
 //------------------------------------------------------------------------------

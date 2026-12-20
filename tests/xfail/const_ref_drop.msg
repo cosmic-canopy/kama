@@ -1,1 +1,1 @@
-cannot `drop` through an `UnsafeConstPtr<T>`
+cannot `drop` through an `UnsafePtr<const T>`

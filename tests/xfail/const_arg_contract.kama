@@ -1,0 +1,8 @@
+// R1 (KR-532), in an `implements` clause: a contract's type argument is never `const`.
+type contract Src<T> for value { fn T get(); }
+type value V implements Src<const int32> {   // -> REJECT
+    public ctor make() { }
+    public fn int32 get() { return 1; }
+}
+
+fn uint8 main() { return 0; }

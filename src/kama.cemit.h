@@ -2119,6 +2119,7 @@ private:
     // `synthesized` so the reference index skips it — see ASTNode::synthesized for why that matters.
     // Every emitter-built IdentifierNode should come from here; a hand-made clone sets the flag itself.
     SharedIdentifier synthId(const std::string& name, int builtInVal = 0 /* IDENTIFIER_NONE_VAL */);
+    SharedIdentifier constRawPtrTo(SharedIdentifier elem);   // `UnsafePtr<const elem>` (KR-532)
     SharedIdentifier synthClone(const IdentifierNode& src);   // a copy of a real node is still not source text
 
     // Generic TYPES (`type value Box<T>`). The TEMPLATE is kept OUT of _classes (so the normal
@@ -4860,7 +4861,8 @@ private:
     bool isTypeKey(const std::string& k) const;   // a class/enum/contract/generic table holds `k`
     void checkBodyType(const SharedIdentifier& t, const char* what, int line);   // a type written in a body, whole spelling
     static void forEachTypeArg(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
-    bool namesRefusedImport(const SharedIdentifier& t);   // `DynamicArray<Command>` with `Command`'s import refused (KR-530)
+    bool rejectConstTypeArgs(const SharedIdentifier& holder, bool isFunction);   // R1 (KR-532): `const` only as a raw pointer's argument
+    bool namesRefusedType(const SharedIdentifier& t);   // `DynamicArray<Command>` with `Command`'s import refused (KR-530), `DynamicArray<const int32>` (R1)
     static void forEachConstArgName(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
     bool constArgReaches(const SharedIdentifier& k, const char* what, const std::string& refFile);
     bool reportUnreachedIn(const SharedExpression& e, const char* what, int line);     // a constant or a type
@@ -6507,8 +6509,8 @@ private:
     // Helpers
     std::string cType(SharedIdentifier type);
     std::string cTypeSpelled(SharedIdentifier type);   // cType's body; cType also notes a refused spelling (KR-530)
-    // The C types of spellings that name a refused import (`DynamicArray<Command>`), for a destination known only by
-    // its C type — a `return`, a parameter. A node at hand asks `namesRefusedImport` instead: the same rule.
+    // The C types of spellings refused where they are written (`DynamicArray<Command>`), for a destination known only by
+    // its C type — a `return`, a parameter. A node at hand asks `namesRefusedType` instead: the same rule.
     std::set<std::string> _refusedCTypes;
     bool refusedCType(const std::string& c) const { return !_refusedCTypes.empty() && _refusedCTypes.count(c); }
     // The conformance-registry key: the KAMA spelling for a scalar primitive, `cType` for everything else.

@@ -1,1 +1,1 @@
-cannot store through `UnsafeConstPtr<T>`
+cannot store through `UnsafePtr<const T>`

@@ -1,0 +1,10 @@
+// R2 (KR-532): the `return` half of the four sinks. A function that declares the writable pointer cannot hand back the
+// read-only one it was given.
+unsafe fn UnsafePtr<int32> writable(UnsafePtr<const int32> q) { return q; }   // -> REJECT
+
+unsafe fn int32 run() {
+    int32 x = 1;
+    return writable(q: addr(of: x))[0];
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

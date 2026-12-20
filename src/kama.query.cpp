@@ -473,6 +473,7 @@ static std::string labelled(const std::string& name, const std::string& words, c
 std::string CEmitter::typePathText(const SharedIdentifier& t, const std::map<std::string, std::string>* subst)
 {
     if (!t || !t->value) return "";
+    if (isConstTypeArg(t)) return "const " + typePathText(t->genericArg, subst);   // KR-532: `UnsafePtr<const X>`
     const bool bare = (!t->qualifier || t->qualifier->empty()) && !t->genericArg
                    && (!t->genericArgs || t->genericArgs->empty());
     if (subst && bare) { auto s = subst->find(*t->value); if (s != subst->end()) return s->second; }
@@ -1612,6 +1613,7 @@ void CEmitter::buildRenameGroups()
 static void addTypeRef(const SharedIdentifier& t, std::vector<PosEntry>& out)
 {
     if (!t) return;
+    if (isConstTypeArg(t)) { addTypeRef(t->genericArg, out); return; }   // KR-532: `const X` names only `X`
     out.push_back(PosEntry{ SrcRange{ t->line, t->column, t->endLine, t->endColumn }, t.get(), false, "" });
     if (t->genericArgs) for (auto& a : *t->genericArgs) addTypeRef(a, out);
     else                addTypeRef(t->genericArg, out);   // single-arg collections mirror [0] here

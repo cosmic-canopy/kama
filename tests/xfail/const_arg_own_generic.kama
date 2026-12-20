@@ -1,0 +1,9 @@
+// R1 (KR-532), in a declaration: a program's own generic takes no `const` argument either. A field's type is judged
+// where it is declared, whether or not anything builds the type.
+type value Box<T> { public T v; public ctor make(T v) { this.v = v; } }
+type value Holder {
+    public Box<const int32> b;   // -> REJECT
+    public ctor make() { this.b = Box.make(v: 1); }
+}
+
+fn uint8 main() { return 0; }

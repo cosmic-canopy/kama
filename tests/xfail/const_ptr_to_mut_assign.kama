@@ -1,0 +1,11 @@
+// R2 (KR-532): `UnsafePtr<T>` narrows to `UnsafePtr<const T>` and never back. The assignment's half of the four sinks;
+// `const_ptr_to_mut_local`, `const_ptr_to_mut_arg` and `const_ptr_to_mut_return` hold the others.
+unsafe fn int32 run() {
+    int32 x = 1;
+    UnsafePtr<const int32> q = addr(of: x);
+    UnsafePtr<int32> p = addr(of: x);
+    p = q;                                   // -> REJECT
+    return p[0];
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

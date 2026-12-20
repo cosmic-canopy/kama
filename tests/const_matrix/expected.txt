@@ -14,6 +14,7 @@
 # KR-543: what KR-532's step 1 leaves (a raw pointer read through a `const` place is read-only since `0.9.1423`): the
 #   explicit `cast`, and a handle a program writes over a raw pointer, copied plain (its general half, step 5)
 ptr.twin.cast accepted KR-543
+ptr.arg.cast accepted KR-543
 userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
 # KR-578: a handle copied out through a read-only raw pointer (the copy rule's reader stops at a raw pointer step;
@@ -21,6 +22,7 @@ userhandle.field accepted KR-543
 ptr.handle.twin.copy accepted KR-578
 ptr.handle.constbinding.copy accepted KR-578
 ptr.handle.dataptr.copy accepted KR-578
+ptr.arg.handle.copy accepted KR-578
 # KR-551: a `const fn` hands back a copy of a handle its object holds in a `const` field
 sink.return.constfield accepted KR-551
 sink.return.constfield.generic accepted KR-551

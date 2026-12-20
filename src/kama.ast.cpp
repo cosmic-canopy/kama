@@ -23,6 +23,17 @@ void IdentifierNode::takeTokenSpan(CodeGenContext& context)
     }
 }
 
+// KR-532: the node `const<X>`. It sits where `X` was written, so a diagnostic about the argument points at it.
+SharedIdentifier makeConstTypeArg(CodeGenContext& context, SharedIdentifier of)
+{
+    auto id = std::make_shared<IdentifierNode>(context, std::make_shared<std::string>("const"), std::make_shared<StringList>(), of);
+    id->genericArgs = std::make_shared<IdentifierList>();
+    id->genericArgs->push_back(of);
+    id->nTypeArgs = 1;
+    if (of) { id->line = of->line; id->column = of->column; id->endLine = of->endLine; id->endColumn = of->endColumn; id->file = of->file; }
+    return id;
+}
+
 // KR-395: `this.name` in a `shared fn`. The grammar built the hidden local's name for `this`; a member reads the object
 // instead, as it does in every method, and the handle is kept beside it for the one case that wants it.
 void MemberAccessNode::splitSharedThis(CodeGenContext& context)

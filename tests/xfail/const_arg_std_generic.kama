@@ -1,0 +1,10 @@
+// R1 (KR-532): `const` is a type argument only for what a raw pointer points at, `UnsafePtr<const T>`. A list holds its
+// elements by value, so whether they are written is said by the binding that holds it: `const DynamicArray<int32> xs`.
+import {
+    std::collections::DynamicArray,
+};
+
+fn uint8 main() {
+    DynamicArray<const int32> xs = DynamicArray.empty();   // -> REJECT
+    return 0;
+}

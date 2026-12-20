@@ -943,6 +943,12 @@ basic_identifier
         /* `InlineArray<int32>#(4)` — values are APPENDED, so the merged vector is positionally the
            same one the declaration's typeParams/constTypes describe. */
         if ($7) for (auto& a : *$7) id->genericArgs->push_back(a);
+        /* KR-532, until the rename: `UnsafeConstPtr<X>` is the old spelling of `UnsafePtr<const X>`, made that node
+           here so the compiler holds one representation of the read-only pointer. */
+        if (*$1 == "UnsafeConstPtr" && $4->size() == 1 && !$7) {
+            id->value = std::make_shared<std::string>("UnsafePtr");
+            (*id->genericArgs)[0] = id->genericArg = makeConstTypeArg(SCANNER_CODEGENCONTEXT, (*$4)[0]);
+        }
         $$ = id;
     }
   ;
@@ -959,6 +965,9 @@ type_arg_list
 type_arg
   : type
   | IDENTIFIER COLON type   { $3->argName = $1; $$ = $3; }   /* NAMED override: `A: Arena` skips an earlier default */
+  /* KR-532: `const X` as a type argument, for what a raw pointer points at (`UnsafePtr<const int32>`, C's
+     `const int32_t*`). Carried as the node `const<X>` (makeConstTypeArg); the emitter says where it may stand (R1). */
+  | CONST type   { $$ = makeConstTypeArg(SCANNER_CODEGENCONTEXT, $2); }
   ;
 
 qualified_identifier_no_generic

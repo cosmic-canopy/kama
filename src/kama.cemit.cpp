@@ -285,6 +285,7 @@ std::string CEmitter::demangleForDisplay(const std::string& msg, int depth, bool
                 [&](const SharedIdentifier& a, int d) -> std::string {
                     if (a && !a->value && a->constArgValue) return unparseExpr(a->constArgValue);
                     if (!a || !a->value) return "?";
+                    if (isConstTypeArg(a)) return "const " + renderArg(a->genericArg, d);   // KR-532: `UnsafePtr<const X>`
                     std::string r = demangleForDisplay(*a->value, d);
                     if (d < 4 && a->genericArgs && !a->genericArgs->empty()) {
                         std::string types, values;
@@ -337,6 +338,10 @@ std::string CEmitter::demangleForDisplay(const std::string& msg, int depth, bool
         {
             std::string tmpl, rest;
             std::vector<std::string> args;
+            if (depth < 4 && splitInstance(tok, tmpl, args, rest) && tmpl == "const" && args.size() == 1 && rest.empty()) {
+                out += "const " + demangleForDisplay(args[0], depth + 1);   // KR-532: a `const` type argument (mangleElem)
+                continue;
+            }
             if (depth < 4 && splitInstance(tok, tmpl, args, rest)) {
                 std::string s = demangleForDisplay(tmpl, depth + 1) + "<";
                 for (size_t a = 0; a < args.size(); ++a) s += (a ? ", " : "") + demangleForDisplay(args[a], depth + 1);
@@ -3929,6 +3934,7 @@ bool CEmitter::rejectBareGeneric(const SharedIdentifier& t, const char* what, in
 void CEmitter::checkBodyType(const SharedIdentifier& t, const char* what, int line)
 {
     if (!t || !t->value) return;
+    if (isConstTypeArg(t)) { checkBodyType(t->genericArg, what, line); return; }   // `const X` names `X` (KR-532)
     if (rejectBareGeneric(t, what, line)) return;
     // A C spelling this file's own `extern fn` introduced (see `_externCSpellings`) is the header's to judge.
     if (!t->qualifier || t->qualifier->empty()) {
@@ -3940,6 +3946,7 @@ void CEmitter::checkBodyType(const SharedIdentifier& t, const char* what, int li
     if (!t->synthesized)
         checkReach(resolveUserNameImpl(*t->value, t->qualifier), *t->value, what, line, refFilePath(),
                    t->qualifier && !t->qualifier->empty());
+    rejectConstTypeArgs(t, false);
     forEachTypeArg(t, [&](const SharedIdentifier& a) { checkBodyType(a, what, line); });
     forEachConstArgName(t, [&](const SharedIdentifier& k) { constArgReaches(k, what, refFilePath()); recordTypeParamRef(k.get()); });
     recordTypeParamRef(t.get());
@@ -3977,20 +3984,55 @@ void CEmitter::forEachTypeArg(const SharedIdentifier& t, const std::function<voi
     if (t->qualifierGenericArgs) for (auto& a : *t->qualifierGenericArgs) if (a) f(a);
 }
 
-// A spelling that names a refused import anywhere in it: the head (`Command`) or a type argument at any depth
-// (`DynamicArray<Command>`, `Optional<DynamicArray<Command>>`). The import said why, so a value of this type is
-// built and used without a second word (KR-389 for the bare name): a destination of this type — a local, a place
-// assigned, a `return`, a parameter — takes its value indexed, not lowered, and a call on such a receiver says
-// nothing. Before this a type argument escaped it: on wasm, `DynamicArray<Command> cs = DynamicArray.empty();
-// cs.clear();` added "cannot tell which `DynamicArray` to construct" and "… has no method `clear`" to the refusal,
-// each pointing at something that is not wrong (KR-530).
-bool CEmitter::namesRefusedImport(const SharedIdentifier& t)
+// R1 (KR-532): `const` is a type argument only for what a raw pointer points at, `UnsafePtr<const T>` (C's `const T*`).
+// Any other type argument is held by value, and whether a value is written is said by the binding that holds it. Asked
+// of a spelling's own arguments wherever a written type is judged: a declaration's (checkDeclaredTypes), a body's
+// (checkBodyType) and a turbofish's, whose holder is the function called.
+bool CEmitter::rejectConstTypeArgs(const SharedIdentifier& holder, bool isFunction)
 {
-    if (!t || !t->value || _nsCtx.refusedImports.empty()) return false;
-    if ((!t->qualifier || t->qualifier->empty()) && _nsCtx.refusedImports.count(*t->value)) return true;
-    bool hit = false;
-    forEachTypeArg(t, [&](const SharedIdentifier& a) { hit = hit || namesRefusedImport(a); });
-    return hit;
+    if (!holder || !holder->value || isRawPtrName(holder)) return false;
+    bool refused = false;
+    forEachTypeArg(holder, [&](const SharedIdentifier& a) {
+        if (refused || !isConstTypeArg(a)) return;
+        refused = true;
+        const std::string head = *holder->value;
+        if (isFunction)
+            unsupported(("`const` is a type argument only for what a raw pointer points at (`UnsafePtr<const T>`), so `"
+                         + head + "::<const " + kamaTypeText(a->genericArg) + ">` binds no type parameter: a generic "
+                         "function that only reads says so in its own signature (`const ref T`, `UnsafePtr<const T>`)").c_str(), a.get());
+        else
+            unsupported(("`const` is a type argument only for what a raw pointer points at (`UnsafePtr<const T>`), so `"
+                         + head + "<const " + kamaTypeText(a->genericArg) + ">` names no type: whether a value is written is "
+                         "said by the binding that holds it, `const " + head + "<…> x`").c_str(), a.get());
+    });
+    return refused;
+}
+
+// A spelling refused where it is written, anywhere in it. Two ways:
+//  - it names a refused import: the head (`Command`) or a type argument at any depth (`DynamicArray<Command>`,
+//    `Optional<DynamicArray<Command>>`);
+//  - a type argument is `const` where only a raw pointer's may be (R1, KR-532): `DynamicArray<const int32>`.
+// The refusal said why, so a value of this type is built and used without a second word (KR-389 for the bare name): a
+// destination of this type — a local, a place assigned, a `return`, a parameter — takes its value indexed, not lowered,
+// and a call on such a receiver says nothing. Before this a type argument escaped it: on wasm, `DynamicArray<Command>
+// cs = DynamicArray.empty(); cs.clear();` added "cannot tell which `DynamicArray` to construct" and "… has no method
+// `clear`" to the refusal, each pointing at something that is not wrong (KR-530). The walk is written out rather than
+// through `forEachTypeArg`: `cType` asks it of every spelling.
+bool CEmitter::namesRefusedType(const SharedIdentifier& t)
+{
+    if (!t || !t->value) return false;
+    if (!_nsCtx.refusedImports.empty() && (!t->qualifier || t->qualifier->empty()) && _nsCtx.refusedImports.count(*t->value))
+        return true;
+    const bool raw = isRawPtrName(t);
+    auto refused = [&](const SharedIdentifier& a) { return a && ((!raw && isConstTypeArg(a)) || namesRefusedType(a)); };
+    if (t->genericArgs) {
+        for (size_t i = 0; i < t->genericArgs->size(); ++i) {
+            const SharedIdentifier& a = (*t->genericArgs)[i];
+            if (a && !a->constArgValue && (t->nTypeArgs < 0 || (int)i < t->nTypeArgs) && refused(a)) return true;
+        }
+    } else if (refused(t->genericArg)) return true;
+    if (t->qualifierGenericArgs) for (auto& a : *t->qualifierGenericArgs) if (refused(a)) return true;
+    return false;
 }
 
 // The `#(…)` values a spelling writes that are NAMES (`#(K)`, `#(geo::CAP)`) — a literal or an expression
@@ -4231,6 +4273,19 @@ SharedIdentifier CEmitter::synthId(const std::string& name, int builtInVal)
     auto n = std::make_shared<IdentifierNode>(*_synthCtx, std::make_shared<std::string>(name), builtInVal);
     n->synthesized = true;
     return n;
+}
+
+// `UnsafePtr<const T>`, the read-only pointer a `const fn` hands out (`cstr()`, `dataPtr()`).
+SharedIdentifier CEmitter::constRawPtrTo(SharedIdentifier elem)
+{
+    auto c = synthId("const");
+    c->genericArg = elem;
+    c->genericArgs = std::make_shared<IdentifierList>(1, elem);
+    c->nTypeArgs = 1;
+    auto p = synthId("UnsafePtr");
+    p->genericArg = c;
+    p->genericArgs = std::make_shared<IdentifierList>(1, c);
+    return p;
 }
 
 // A copy of a parsed node, re-tagged: the ORIGINAL is source text and stays indexable, but this copy is an
@@ -4869,6 +4924,7 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
     std::function<void(const SharedIdentifier&, const char*, const char*)> checkTypeNode =
         [&](const SharedIdentifier& t, const char* what, const char* noun) {
         if (!t || !t->value) return;
+        if (isConstTypeArg(t)) { checkTypeNode(t->genericArg, what, noun); return; }   // `const X` names `X` (KR-532)
         PosGuard at(*this, t.get());   // a line-only report here is about THIS type name, and points at it (KR-147)
         // `This` is resolved against the enclosing type, which is not on the stack during this pass —
         // cType would reject it here for the wrong reason. It is always valid where the grammar allows it.
@@ -4897,6 +4953,7 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
                 unsupported(("`" + *t->value + "` is a type, not a contract, so " + what
                              + " cannot name it").c_str(), t);
         }
+        rejectConstTypeArgs(t, false);
         forEachTypeArg(t, [&](const SharedIdentifier& a) { checkTypeNode(a, what, "type"); });
         // A `#(K)` argument names a VALUE, so it is judged as one: a module constant must be in reach of this
         // file like any other name. It was never looked at, so an unimported, private or unknown `K` emitted
@@ -5366,18 +5423,20 @@ static bool typeNamesThis(const SharedIdentifier& t)
     return false;
 }
 
-// Every spelling passes here, so this is where one that names a refused import is noted by the C type it lowers to
+// Every spelling passes here, so this is where one refused where it is written is noted by the C type it lowers to
 // (KR-530). Never a C type that is a real class: a refused spelling's instance is never registered.
 std::string CEmitter::cType(SharedIdentifier type)
 {
     std::string c = cTypeSpelled(type);
-    if (namesRefusedImport(type) && c != "void" && !_classes.count(c)) _refusedCTypes.insert(c);
+    if (namesRefusedType(type) && c != "void" && !_classes.count(c)) _refusedCTypes.insert(c);
     return c;
 }
 
 std::string CEmitter::cTypeSpelled(SharedIdentifier type)
 {
     if (!type) return "void";
+    // KR-532: by value a `const X` is an `X`. A raw pointer's argument keeps the `const`, in the arm below.
+    if (isConstTypeArg(type)) return cType(type->genericArg);
     // inside a generic instantiation, a bare type-param name (`T`, no <...> of its own)
     // resolves to the concrete type it was bound to. Guarded on !genericArg so a real `List<T>`
     // still flows to the collection arm (whose element then hits this same substitution).
@@ -5436,7 +5495,7 @@ std::string CEmitter::cTypeSpelled(SharedIdentifier type)
     if (type->value && isRawPtrName(*type->value)) {
         recordBuiltinRef(*type->value, type.get());
         const std::string base = type->genericArg ? cType(type->genericArg) : std::string("void");
-        return isConstRawPtrName(*type->value) ? base + " const*" : base + "*";
+        return isConstRawPtrName(type) ? base + " const*" : base + "*";
     }
 
     // `InlineArray<T,N>` spells `instanceName("InlineArray", {T, N})`, and `Simd`, `Mask` and `InlineStorage` the
@@ -14282,7 +14341,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // mangles to some name regardless — and a `#(K)` constant's reach (`constArgN` folds a qualified
             // private one, so `#(geo::HIDK)` compiled). An unresolved `K` is left to the fold's diagnostic.
             checkBodyType(declType, "a local declaration", n->line);
-            const bool refusedTy = namesRefusedImport(declType);
+            const bool refusedTy = namesRefusedType(declType);
             if (_typeSubst.empty()) rejectBareCChar(declType, "a local", n->line);   // not during a poisoned instance's re-walk
             rejectMintProtocolValue(declType, "a local", n->line);
             // Containment: a local BINDING of raw-pointer type. Declaring an `UnsafePtr` FIELD stays legal
@@ -15932,7 +15991,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (nodeCast<ThisAccessNode*>(as->unaryExpression.get())) { rejectThisAssign(as->expression, n->line); return; }
         if (rejectThisHandleWrite(as->unaryExpression, n->line)) return;   // a `shared fn`'s handle (KR-395)
         // A place whose type names a refused import, which said why (KR-530): the value is indexed, not lowered.
-        if (namesRefusedImport(receiverTypeNode(as->unaryExpression))) { indexOnly([&] { emitExpression(as->expression); }); return; }
+        if (namesRefusedType(receiverTypeNode(as->unaryExpression))) { indexOnly([&] { emitExpression(as->expression); }); return; }
         // The kind rule in ASSIGNMENT position — the SIXTH hand-off, and the one the spine missed. It
         // wired the five that hand a value into a *declared* destination (initializer, return, `match`
         // arm, argument, variant payload) and left the plainest one open: `int32 x = 0; x = "oops";`
@@ -20967,6 +21026,9 @@ std::string CEmitter::mangleElem(SharedIdentifier elem)
         if (s != _typeSubst.end()) return mangleElem(s->second);
     }
     if (SharedIdentifier self = selfInScope(elem)) return mangleElem(self);
+    // KR-532: a `const` type argument names its own instance, `const<X>`, so `UnsafePtr<const X>` and `UnsafePtr<X>` are
+    // two C names wherever they are arguments (`Optional<UnsafePtr<const X>>`). `const` is reserved: no type is named so.
+    if (isConstTypeArg(elem)) return instanceName("const", { mangleElem(elem->genericArg) });
     switch (elem->builtInVal) {
         case IDENTIFIER_STRING_VAL:  return "string";
         case IDENTIFIER_INT8_VAL:    return "int8";
@@ -21067,6 +21129,10 @@ bool CEmitter::validateGenericArgs(const std::string& tmpl, const char* kind,
                                    const std::vector<std::string>& params, SharedIdentifierList args,
                                    const std::vector<SharedIdentifier>& bound, int line)
 {
+    // R1 (KR-532): no generic type or contract takes a `const` argument; only a raw pointer, which registers nothing. The
+    // spelling is refused where it is written (rejectConstTypeArgs), so the instance is not made: made, it would fail
+    // inside the template, in words about its body.
+    for (auto& b : bound) if (isConstTypeArg(b)) return false;
     // The template's slots split into a TYPE group and a compile-time VALUE group (types first — see
     // splitFnParams / makeTypeDeclaration). Every count and every noun below has to name the group the
     // reader actually wrote, or the diagnostic sends them to the wrong pair of brackets: an omitted
@@ -21602,12 +21668,8 @@ void CEmitter::registerCollection(SharedIdentifier collType)
         // `p = s.cstr(); p[0] = 'x'` on a `const ref string` built, ran, and died with SIGBUS writing
         // into a literal (measured 2026-09-06). Naming the type closes both.
         {
-            auto cstrRet = synthId("UnsafeConstPtr");
-            auto ch = synthId("cchar", IDENTIFIER_CCHAR_VAL);   // C's `char`, not the codepoint (0.9.232)
-            cstrRet->genericArg  = ch;
-            cstrRet->genericArgs = std::make_shared<IdentifierList>();
-            cstrRet->genericArgs->push_back(ch);
-            addMethod("cstr", {}, cstrRet);
+            // C's `char`, not the codepoint (0.9.232)
+            addMethod("cstr", {}, constRawPtrTo(synthId("cchar", IDENTIFIER_CCHAR_VAL)));
         }
         addMethod("get",    { SZ("index") }, elem);        // `s[i]` -> the i-th byte (uint8)
         addMethod("chars",  {}, synthId("Chars"));   // codepoint iterator
@@ -21758,13 +21820,9 @@ void CEmitter::registerFixed(SharedIdentifier fixedType)
     // rejected exactly as it is for `FixedArray.dataPtr()`.
     //
     // Two halves, as on FixedArray/DynamicArray: `dataPtr()` is `const fn` and returns the read-only
-    // `UnsafeConstPtr<T>` (what a const receiver may hand to a `const T*` C API); `dataPtrMut()` needs a
+    // `UnsafePtr<const T>` (what a const receiver may hand to a `const T*` C API); `dataPtrMut()` needs a
     // mutable receiver and returns the writable pointer.
-    auto ptrRet = synthId("UnsafeConstPtr");
-    ptrRet->genericArg  = elem;
-    ptrRet->genericArgs = std::make_shared<IdentifierList>();
-    ptrRet->genericArgs->push_back(elem);
-    addMethod("dataPtr", {}, ptrRet, true);
+    addMethod("dataPtr", {}, constRawPtrTo(elem), true);
     auto ptrMutRet = synthId("UnsafePtr");
     ptrMutRet->genericArg  = elem;
     ptrMutRet->genericArgs = std::make_shared<IdentifierList>();
@@ -21870,9 +21928,7 @@ void CEmitter::registerStorage(SharedIdentifier storageType)
     if (!_synthCtx) _synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<generic>"));
     // The way in, and the only one: the raw-pointer containment check reads the `*`-suffixed return type at the call,
     // so a caller outside an `unsafe fn` is refused exactly as for `DynamicArray.dataPtrMut()`.
-    auto ptrRet = synthId("UnsafeConstPtr");
-    ptrRet->genericArg = elem; ptrRet->genericArgs = std::make_shared<IdentifierList>(); ptrRet->genericArgs->push_back(elem);
-    addMethod("dataPtr", ptrRet, true);
+    addMethod("dataPtr", constRawPtrTo(elem), true);
     auto ptrMutRet = synthId("UnsafePtr");
     ptrMutRet->genericArg = elem; ptrMutRet->genericArgs = std::make_shared<IdentifierList>(); ptrMutRet->genericArgs->push_back(elem);
     addMethod("dataPtrMut", ptrMutRet, false);
@@ -22362,7 +22418,7 @@ SharedIdentifier CEmitter::absolutizeType(SharedIdentifier t)
     // A user class/enum/contract NAME is rebound to its use-site mangle (qualifier dropped); primitives
     // (`isize`/`usize` among them since 0.9.136), `UnsafePtr` and `This` keep their spelling — they resolve
     // context-free. Generic args recurse either way (`UnsafePtr<Counter>`, `List<Counter>`, `Owned<Counter>`).
-    bool contextFree = (t->builtInVal != 0) || isRawPtrName(*t->value) || *t->value == "This";
+    bool contextFree = (t->builtInVal != 0) || isRawPtrName(*t->value) || *t->value == "This" || isConstTypeArg(t);
     if (!contextFree) {
         clone->value = std::make_shared<std::string>(resolveUserName(*t->value, t->qualifier));
         clone->qualifier = SharedStringList();                   // now an absolute name — no qualifier
@@ -24521,6 +24577,7 @@ bool CEmitter::isConcreteTypeArg(SharedIdentifier t)
 {
     if (!t) return false;
     if (t->builtInVal != IDENTIFIER_NONE_VAL) return true;   // primitive
+    if (isConstTypeArg(t)) return isConcreteTypeArg(t->genericArg);   // KR-532: as concrete as what it qualifies
     // A RAW POINTER is concrete, and it is neither a primitive nor a registered type — it is one machine
     // word whatever it points at, which is why nothing ever registers a class for it. Without this,
     // `T = UnsafePtr` failed EVERY generic inference over a pointer element: declaring an
@@ -24680,6 +24737,12 @@ bool CEmitter::inferGenericInst(FunctionDeclarationNode* tmpl, const std::string
             return true;
         }
         if (!pt || !pt->value || !at || !at->value) return true;
+        // KR-532, point a: a `const` type argument unifies through to what it qualifies. `UnsafePtr<const T>` takes either
+        // pointer with `T` its pointee. A bare `T` handed `UnsafePtr<const X>`'s argument binds `X`, never `const X`, which
+        // would make `T` read-only in a body written for a writable one; the argument's sink then says the read-only pointer
+        // does not widen, as it does for `View<T>` handed a `ConstView` (`viewPair` below).
+        if (isConstTypeArg(pt)) return unify(pt->genericArg, isConstTypeArg(at) ? at->genericArg : at);
+        if (isConstTypeArg(at)) return unify(pt, at->genericArg);
         if (!pt->genericArg && tps.count(*pt->value)) {          // a bare type-param position — bind it
             if (!isConcreteTypeArg(at)) { if (argCarriesUnboundParam(at)) _inferSawOpenArg = true; return true; }
             auto b = bind.find(*pt->value);
@@ -32357,6 +32420,7 @@ void CEmitter::resolveInterfaceNames(std::vector<std::string>& names, SharedIden
         // reported a second time as "unknown contract in implements", naming no name.
         // `nodes` is the AST's own list and stays whole; only the resolved names drop the entry.
         if (itfNode && !_interfaces.count(base) && !_genericContracts.count(base)) continue;
+        if (itfNode && namesRefusedType(itfNode)) continue;   // ...and so was a spelling refused there (KR-530, R1)
         // A generic contract spelled bare is its all-defaulted instance (`implements Dg` == `implements
         // Dg<SocketAddr>`), as a bare all-defaulted TYPE is; with a parameter that has no default it names no
         // contract at all, which the vtable emit used to report as "unknown contract in implements", naming
@@ -34964,6 +35028,7 @@ bool CEmitter::containsBareCChar(SharedIdentifier type, bool underRawPtr)
 {
     if (!type) return false;
     if (type->builtInVal == IDENTIFIER_CCHAR_VAL) return !underRawPtr;
+    if (isConstTypeArg(type)) return containsBareCChar(type->genericArg, underRawPtr);   // `UnsafePtr<const cchar>`
     const bool raw = type->value && isRawPtrName(*type->value);
     if (type->genericArgs) {
         for (auto& a : *type->genericArgs) if (containsBareCChar(a, raw)) return true;
@@ -34974,7 +35039,7 @@ bool CEmitter::rejectBareCChar(const SharedIdentifier& type, const char* what, i
 {
     if (!containsBareCChar(type)) return false;
     unsupported((std::string("`cchar` is C's `char`, an FFI element only — it may appear only inside "
-                 "`UnsafePtr<…>`/`UnsafeConstPtr<…>`, not as ") + what
+                 "`UnsafePtr<…>` (`UnsafePtr<cchar>`, `UnsafePtr<const cchar>`), not as ") + what
                  + "; cast to `UnsafePtr<uint8>` to read bytes").c_str(), line);
     return true;
 }
@@ -35278,6 +35343,7 @@ std::string CEmitter::kamaTypeText(SharedIdentifier t)
     auto s = _typeSubst.find(*t->value);
     if (s != _typeSubst.end() && s->second && s->second.get() != t.get() && s->second->value)
         return kamaTypeText(s->second);
+    if (isConstTypeArg(t)) return "const " + kamaTypeText(t->genericArg);   // KR-532: as written
     std::string out = *t->value;
     if (t->genericArgs && !t->genericArgs->empty()) {
         // A comptime argument has no name of its own: it is spelled after the type arguments, `#(…)`, as written
@@ -37737,6 +37803,7 @@ std::string CEmitter::resolveWhenBound(const SharedIdentifier& b)
 static std::string spellTypeNode(const SharedIdentifier& t)
 {
     if (!t || !t->value) return "";
+    if (isConstTypeArg(t)) return "const " + spellTypeNode(t->genericArg);   // KR-532
     std::string s = *t->value;
     if (t->genericArgs && !t->genericArgs->empty()) {
         s += "<";
@@ -47591,7 +47658,7 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
     // The read-only raw pointer. The root binding may be perfectly mutable — `UnsafeConstPtr<uint8> p`
     // is an ordinary local — and it is the `[i]` step that reaches memory this pointer only reads.
     else if (chainThroughConstRawPtr(target))
-        unsupported("cannot store through `UnsafeConstPtr<T>` — it is a read-only pointer. Take the "
+        unsupported("cannot store through `UnsafePtr<const T>` — it is a read-only pointer. Take the "
                     "mutable form where the pointer was made (`dataPtrMut()`, `viewMut()`), or "
                     "`cast<UnsafePtr<T>>(…)` in an `unsafe fn` to say the launder out loud", srcLine);
     // The read-only PLACE: a `const ref T` call or `operator[]` somewhere in the chain. Like the const raw
@@ -47860,14 +47927,18 @@ void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy,
                  + nm + " in …)`").c_str(), line);
 }
 
-// ---- `UnsafeConstPtr<T>` — the read-only raw pointer ----------------------------------------------
+// ---- `UnsafePtr<const T>` — the read-only raw pointer ---------------------------------------------
 // It lowers to `T const*` (see the cType arm, which explains the east-const), which is what makes "is
 // this C type a const raw pointer" an exact suffix test — `uint8_t const*` yes, `uint8_t const**` no
-// (that is a mutable pointer to const pointers, and storing through it is fine).
+// (that is a mutable pointer to const pointers, and storing through it is fine). Its argument is the node
+// `const<T>` (KR-532); the bare `UnsafeConstPtr` is C's `const void*`, its own name until its spelling is ruled.
 bool CEmitter::isRawPtrName(const std::string& v)           { return v == "UnsafePtr" || v == "UnsafeConstPtr"; }
 bool CEmitter::isConstRawPtrName(const std::string& v)      { return v == "UnsafeConstPtr"; }
 bool CEmitter::isRawPtrName(const SharedIdentifier& t)      { return t && t->value && isRawPtrName(*t->value); }
-bool CEmitter::isConstRawPtrName(const SharedIdentifier& t) { return t && t->value && isConstRawPtrName(*t->value); }
+bool CEmitter::isConstRawPtrName(const SharedIdentifier& t)
+{
+    return t && t->value && (isConstRawPtrName(*t->value) || (*t->value == "UnsafePtr" && isConstTypeArg(t->genericArg)));
+}
 
 bool CEmitter::isConstRawCType(const std::string& ct)
 {
@@ -47953,9 +48024,9 @@ void CEmitter::rejectConstPtrWiden(const std::string& dstCType, SharedExpression
                           && isMutRawCType(placeCType(v));
     unsupported(((viaPlace ? "`" + unparseExpr(v) + "` is read through a `const` place, so it is a read-only pointer, and "
                            : std::string())
-                 + "`UnsafeConstPtr<T>` does not convert to `UnsafePtr<T>` — " + what
+                 + "`UnsafePtr<const T>` does not convert to `UnsafePtr<T>` — " + what
                  + " would make a read-only pointer writable. "
-                 + (viaPlace ? "Declare the destination `UnsafeConstPtr<T>` or `const`, or take the writable pointer where "
+                 + (viaPlace ? "Declare the destination `UnsafePtr<const T>` or `const`, or take the writable pointer where "
                                "the place is held mutably; "
                              : "Take the mutable form where the pointer was made (`dataPtrMut()`, `viewMut()`); ")
                  + "an `unsafe fn` says the launder out loud with `cast<UnsafePtr<T>>(…)`").c_str(), line);
@@ -48006,7 +48077,8 @@ bool CEmitter::rejectRawPtrAsValue(const std::string& dstCType, SharedExpression
     SharedExpression v = src;
     if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
     const std::string name = unparseExpr(v);
-    const std::string ptr = std::string(ro ? "UnsafeConstPtr<" : "UnsafePtr<") + (pointee == "void" ? "" : shown(pointee)) + ">";
+    const std::string ptr = pointee == "void" ? std::string(ro ? "UnsafeConstPtr" : "UnsafePtr")
+                                              : "UnsafePtr<" + std::string(ro ? "const " : "") + shown(pointee) + ">";
     unsupported((std::string(what) + " expects " + aOrAn(shown(dstCType)) + ", and `" + name + "` is " + aOrAn(ptr)
                  + " — a pointer is not the value it points at"
                  + (pointee == dstCType ? std::string("; that value is `") + name + "[0]`" : std::string())).c_str(), line);
@@ -53860,6 +53932,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
     // A turbofish's type arguments are types written in a body, judged like any other (KR-46) — on the
     // routed path too, where a private qualified argument used to instantiate and run.
     const auto unsupportedBefore = _unsupported;
+    rejectConstTypeArgs(call->identifier, true);
     forEachTypeArg(call->identifier, [&](const SharedIdentifier& a) {
         checkBodyType(a, "a turbofish type argument", call->line); });
     const bool badTypeArg = _unsupported != unsupportedBefore;
@@ -54197,7 +54270,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         const std::string pc = rawPointeeCType(dst);
         if (pc.empty()) {
             unsupported(("`" + name + "(ptr:)` takes an `UnsafePtr<T>` — the storage it "
-                         + (rangeDrop ? "destroys" : "fills") + ". An `UnsafeConstPtr<T>` cannot be written "
+                         + (rangeDrop ? "destroys" : "fills") + ". An `UnsafePtr<const T>` cannot be written "
                            "through, and a bare `UnsafePtr` names no element type").c_str(), call);
             return "(void)0";
         }
@@ -54301,7 +54374,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
                 // HAS with the wrong half of a pair. (`UnsafeConstPtr<T>` lowers east-const to `T const*`.)
                 const std::string ct = lvalueCType(a);
                 if (ct.size() > 7 && ct.compare(ct.size() - 7, 7, " const*") == 0)
-                    unsupported("cannot `drop` through an `UnsafeConstPtr<T>` — a destructor mutates what it "
+                    unsupported("cannot `drop` through an `UnsafePtr<const T>` — a destructor mutates what it "
                                 "runs on. Drop through the writable pointer (`derefMut()`'s owner, "
                                 "`addr(of: …)` on a mutable root, or `dataPtrMut()`)", call);
                 else
@@ -54651,7 +54724,7 @@ std::string CEmitter::paramListC(SharedParameterList params, const char* selfTyp
             // status register). Raw pointers only.
             bool hwPtr = p->isHardware && isRawPtrName(p->type);
             if (p->isHardware && !hwPtr)
-                unsupported("`hardware` applies only to an `UnsafePtr<T>` or `UnsafeConstPtr<T>` parameter (a pointer to an MMIO register)", p);
+                unsupported("`hardware` applies only to an `UnsafePtr<T>` or `UnsafePtr<const T>` parameter (a pointer to an MMIO register)", p);
             // a `ref`/`const ref` parameter may not name a smart pointer — you borrow
             // the OBJECT (`ref T`), or transfer ownership by value (`give`/`copy`). Borrowing
             // the handle never makes sense (and would make `ref p` ambiguous). `out` producing
@@ -69809,7 +69882,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         // Its declaration was refused, or its import (KR-389), and said why.
         if (!who.empty() && (_refusedBindings.count(who) || _nsCtx.refusedImports.count(who))) return "0";
         if (_refusedBindings.count(rootBinding(receiver))) return "0";    // `q[0].length()`, `q` refused
-        if (namesRefusedImport(receiverTypeNode(receiver))) return "0";   // `DynamicArray<Command>` (KR-530)
+        if (namesRefusedType(receiverTypeNode(receiver))) return "0";   // `DynamicArray<Command>` (KR-530)
         // A generic enum's bare member (`Slot::Empty.isEmpty()`) names no instance — say THAT, as a read of it does.
         if (auto* rid = dynamic_cast<IdentifierNode*>(receiver.get()))
             if (rid->value && rid->qualifier && !rid->qualifier->empty()) {

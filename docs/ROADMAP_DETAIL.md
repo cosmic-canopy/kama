@@ -4252,7 +4252,7 @@ audit's 2 and 3, and [the representation](#s2-const-representation)'s three deci
 |---|---|---|
 | point h (finding 12) | step 2, where the copy rule leaves generic bodies (its decision 4 shipped in `0.9.1421`) | ruled whole on 2026-12-19, as recommended (2 as (a)); probed after the ruling, which completed decision 7 on the spike ([point h](#s2-const-point-h), *Ruled 2026-12-19*) |
 | a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 2 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`); moved from step 1 on 2026-12-19, since it needs `Shared<const T>` |
-| how the bare read-only pointer (C's `const void*`, today a bare `UnsafeConstPtr`) is spelled once the name folds | step 1's rename | found 2026-12-19: 18 uses in kama sources (`memcpy`'s and `memmove`'s source, `kama_locked_new`) and SPEC, no decision covers it, and `UnsafePtr<void>` does not parse; briefed and probed before the rename |
+| how the bare read-only pointer (C's `const void*`, today a bare `UnsafeConstPtr`) is spelled once the name folds | step 1's rename | found 2026-12-19: 5 declarations in std (`memcpy`'s and `memmove`'s source, `kama_locked_new`), 9 casts that reach them, and SPEC; no decision covers it, and `UnsafePtr<void>` does not parse; briefed and probed before the rename, the next thing step 1 does |
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
@@ -4481,6 +4481,44 @@ below):
   `0.9.1422`, R3 for the raw pointer `0.9.1423`. The held change is the same line for line but the `VERSION` base and one
   merge: origin had given `isConstReceiver` a `?:` case (its `0.9.1224`), and it moved into `readThroughConst` with the predicate.
 
+**Done in a ninth session (2026-12-20).**
+- `origin/dev` had not moved (`78a6ee45`), so nothing was replayed. On `0.9.1423` before the change: the matrix 1,212
+  cells, the generator 16,737 chains and 711 minimal findings, each explained.
+- **Step 1's spelling, built** (`0.9.1424`). The grammar takes `const X` as a type argument, carried as the node
+  `const<X>` (`makeConstTypeArg`), so every clone and substitution keeps it. Until the rename, `UnsafeConstPtr<X>` is
+  made that node where it is parsed: the compiler holds one representation of the read-only pointer, and the corpus's
+  435 uses of the old spelling run through the new one. The bare `UnsafeConstPtr` (`const void*`) keeps its name until
+  its spelling is ruled (the table above, and the next item).
+  - **R1** is one hook, `rejectConstTypeArgs`, asked by the two walks every written type passes through (a
+    declaration's, a body's) and by a turbofish: `const` stands only as a raw pointer's argument. The instance is then
+    not made, and a spelling R1 refuses joins a refused import's (`namesRefusedType`, the predicate that already kept a refused
+    import's spelling from a second word, widened), so a local, a field, an assignment and an `implements` of it say
+    nothing more. Each refusal is one error.
+  - **R2** needed nothing new: both spellings are one C type (`T const*`), and the narrowing and its four refusals are
+    the existing ones.
+  - **Point a** is two lines of the unifier. `fn f<T>(UnsafePtr<const T>)` takes either pointer with `T` plain (the old
+    spelling inferred nothing from a writable pointer), and `fn f<T>(UnsafePtr<T>)` handed the read-only one binds `T`
+    plain, so the message is the read-only pointer's and not "cannot infer".
+  - **Messages** print `UnsafePtr<const T>`, as do `kama query` and `kama demangle`. In C a `const` argument names its
+    own instance inside the pointer's (`UnsafePtr__kama_of__const__kama_of__X__kama_end__kama_end`), so the two pointers
+    are two names wherever they are arguments.
+- **Two sites would have answered wrong for the node,** each found by the corpus through the alias and neither by
+  reading: inference took `UnsafePtr<const X>` as not concrete (`isConcreteTypeArg`), and the `cchar` rule refused
+  `UnsafePtr<const cchar>` (`containsBareCChar`). A third was order: `Shared<const Leaf>` failed inside std's template
+  before R1 spoke, until registration stopped making a refused instance.
+- **Measured.** The emitted C of all 1,493 fixtures against `0.9.1423`'s: identical but the instance names over the
+  read-only pointer, the order those are declared in, and one panic message that prints the type. Native fixtures
+  3,980 pass, 0 fail (3,979 in the whole run, and the accepted fixture alone once its `.expect` was added). The matrix 1,227 cells (15 for the spelling, at every position it can stand: two are the filed
+  holes of their old-spelling twins, `ptr.arg.cast` KR-543 and `ptr.arg.handle.copy` KR-578). The generator answers
+  exactly as before. Compiler: 152 lines added, 49 removed. `kama check` over the 1,493 fixtures at 16 jobs, three
+  rounds each: 504 s of CPU on both compilers (502 to 517 on `0.9.1423`, 504 on the change).
+- Fixtures: `unsafeptr_const_arg` (both spellings one type, the four narrowings, point a, `cstr()` and `dataPtr()`, a
+  pointer to read-only pointers and a read-only pointer to pointers), `xfail/const_arg_*` (R1 on a std generic, a
+  program's own, a contract, a turbofish, and `Shared` until step 2), `xfail/const_ptr_to_mut_assign` and `_return`
+  (the two sinks the old fixtures lacked), `xfail/const_ptr_infer_writable` (point a's message).
+- Not run: the sanitizer and wasm legs, `./dev check`, macOS and Windows. Those are step 1's whole gate, after the
+  rename.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
 of 2026-12-18, from VS Code's terminal), is the last full gate: native 3,920, sanitizers 3,921 and wasm 3,774 fixtures, and 135
@@ -4501,12 +4539,11 @@ decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-c
 with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
-1. What is left of step 1, in this order: the spelling (the grammar takes `const` as a type argument, R1, R2, point
-   a's inference, messages that print `UnsafePtr<const X>`); then the bare read-only pointer briefed (C's `const void*`,
-   a bare `UnsafeConstPtr` today; the ruling that an opaque pointer stays as it is through `const` bears on it, and its
+1. What is left of step 1, in this order: the bare read-only pointer briefed and probed (C's `const void*`, a bare
+   `UnsafeConstPtr` today; the ruling that an opaque pointer stays as it is through `const` bears on it, and its
    spelling is still needed for C's own signatures, `memcpy`'s source among them); then the rename with its script, the
-   tree-sitter grammar, and step 1's whole gate. Done of it on 2026-12-19, night: the `borrow` receiver defect
-   (`0.9.1422`) and R3 for the raw pointer (`0.9.1423`).
+   tree-sitter grammar, and step 1's whole gate. Done of it: the `borrow` receiver defect (`0.9.1422`) and R3 for the
+   raw pointer (`0.9.1423`) on 2026-12-19, night; the spelling (`0.9.1424`) on 2026-12-20.
 2. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
    after its plain one) with decision 7's deep form and privacy, as the spike built them (`99894a88`, `d1a325de`); the
    read-only handle over a contract (`g2`, `g7`); KR-578; `when [T: nonconst]`; `x2` as a matrix cell, a generator
