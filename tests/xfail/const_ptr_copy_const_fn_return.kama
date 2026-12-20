@@ -1,0 +1,10 @@
+// The `return` sink: an `unsafe const fn` hands back its pointer field read through a `const` `this`, which is the
+// read-only pointer (KR-532's R3; KR-543), so it does not go out as an `UnsafePtr<T>`. Declare `UnsafeConstPtr<T>`, as
+// `dataPtr()` does, or hand out the writable one from a plain `fn`, as `dataPtrMut()` does.
+type resource R {
+    UnsafePtr<int32> p;
+    public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
+    public unsafe const fn UnsafePtr<int32> raw() { return this.p; }   // -> REJECT
+}
+unsafe fn uint8 go() { int32 x = 0; R r = R.over(p: addr(of: x)); UnsafePtr<int32> q = r.raw(); q[0] = 1; return cast<uint8>(x); }
+fn uint8 main() { return go(); }

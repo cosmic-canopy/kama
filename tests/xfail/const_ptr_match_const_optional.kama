@@ -1,0 +1,8 @@
+// A `match` over an `Optional` lent `const ref` binds its raw pointer `const`, the read-only pointer (KR-532's R3), as it
+// binds a handle `const`: a write through the binding is refused. It built before.
+unsafe fn int32 poke(const ref Optional<UnsafePtr<int32>> o) {
+    match (o) { case Some(value: p): { p[0] = 1; } case None: { } };   // -> REJECT
+    return 0;
+}
+unsafe fn uint8 go() { int32 x = 0; Optional<UnsafePtr<int32>> o = Optional::Some(value: addr(of: x)); return cast<uint8>(poke(o: o)); }
+fn uint8 main() { return go(); }

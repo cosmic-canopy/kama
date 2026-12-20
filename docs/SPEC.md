@@ -5405,6 +5405,15 @@ writable halves are `dataPtrMut()` and `addr(of:)` on a mutable root), so a buff
 a `const T*` C API with no cast and no mutable borrow — Rust's `*const T`, Swift's `UnsafePointer<T>`, the stdlib's own `get`/`getRef` split applied at
 the FFI seam. A `const UnsafePtr<T>` *parameter* is unchanged: a const binding of a mutable pointer, <!-- test: unsafe_const_ptr -->
 still lowered `const T*`, which is why it accepts either pointer.
+
+**Read through a `const` place, a typed pointer is the read-only one.** A `const UnsafePtr<T>` binding, a pointer
+field read in a `const fn`, an element of a `const ref` list and a pointer read through a read-only pointer are each an
+`UnsafeConstPtr<T>`, so a copy of one into a writable pointer (a local, an argument, a `return`) is the refused
+conversion, as a write through it already was; `cast<UnsafePtr<T>>(…)` in an `unsafe fn` says the launder out loud. <!-- xfail: const_ptr_copy_const_binding, const_ptr_copy_const_fn_field, const_ptr_copy_const_element, const_ptr_copy_through_const_ptr, const_ptr_copy_const_arg, const_ptr_copy_const_fn_return -->
+A `const` local of a typed pointer lowers as the parameter does. The opaque `UnsafePtr` (C's `void*`) is not made <!-- test: const_ptr_read_through_const -->
+read-only: kama reads and writes nothing through it, so `const` has nothing there to protect, and a `const fn` hands its
+C object's handle to the C API as it is, as a C++ `const` method does with a `void*` member (`void* const`, never
+`const void*`). A typed field handed to a `void*` parameter is still the refused conversion.
 | **call** an `unsafe fn` | | unrestricted |
 | `unsafe` on **`main`** | `unsafe fn uint8 main()` | **rejected** — see below |
 

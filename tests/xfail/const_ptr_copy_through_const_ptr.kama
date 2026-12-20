@@ -1,0 +1,10 @@
+// A pointer read through a read-only pointer is read-only too: a write through `q[0][0]` was refused ("const is
+// deep"), and the same pointer copied out first, `UnsafePtr<int32> r = q[0]`, was accepted and written through (KR-532's
+// R3; KR-543). The pointer's own C type is unchanged (`int32_t* const*`); what a copy of its element is, is not.
+unsafe fn int32 poke(UnsafeConstPtr<UnsafePtr<int32>> q) {
+    UnsafePtr<int32> r = q[0];                            // -> REJECT
+    r[0] = 1;
+    return 0;
+}
+unsafe fn uint8 go() { int32 x = 0; UnsafePtr<int32> p = addr(of: x); return cast<uint8>(poke(q: addr(of: p))); }
+fn uint8 main() { return go(); }

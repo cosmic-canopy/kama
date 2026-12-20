@@ -1,0 +1,14 @@
+// A by-value `foreach` over a list lent `const ref` copies each raw pointer out of a `const` place, so the binding is the
+// read-only pointer (KR-532's R3): a write through it is refused, as a write through `xs[0][0]` is. It built before.
+import { std::collections::DynamicArray };
+unsafe fn int32 poke(const ref DynamicArray<UnsafePtr<int32>> xs) {
+    foreach (UnsafePtr<int32> p in xs) { p[0] = 1; }     // -> REJECT
+    return 0;
+}
+unsafe fn uint8 go() {
+    int32 x = 0;
+    DynamicArray<UnsafePtr<int32>> xs = DynamicArray.empty();
+    xs.add(item: addr(of: x));
+    return cast<uint8>(poke(xs: xs));
+}
+fn uint8 main() { return go(); }

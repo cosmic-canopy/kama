@@ -1,0 +1,6 @@
+// The argument sink: a `const UnsafePtr<T>` binding reads as the read-only pointer (KR-532's R3; KR-543), so it does not
+// go to an `UnsafePtr<T>` parameter.
+unsafe fn int32 write(UnsafePtr<int32> p) { p[0] = 1; return 0; }
+unsafe fn int32 pass(const UnsafePtr<int32> p) { return write(p: p); }   // -> REJECT
+unsafe fn uint8 go() { int32 x = 0; return cast<uint8>(pass(p: addr(of: x))); }
+fn uint8 main() { return go(); }

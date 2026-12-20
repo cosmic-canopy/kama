@@ -20,11 +20,12 @@ type view WalkMut implements IteratorMut<int32> {
     unsafe ~WalkMut() { this.log[0] = this.log[0] * 10i64 + 7i64; }
 }
 type view WalkConst implements IteratorConst<int32> {
-    UnsafeConstPtr<int32> cell; UnsafePtr<int64> log; int32 left;
-    unsafe ctor over(UnsafeConstPtr<int32> cell, UnsafePtr<int64> log) { this.cell = cell; this.log = log; this.left = 2; }
+    UnsafeConstPtr<int32> cell; UnsafeConstPtr<int64> log; int32 left;
+    unsafe ctor over(UnsafeConstPtr<int32> cell, UnsafeConstPtr<int64> log) { this.cell = cell; this.log = log; this.left = 2; }
     public const fn bool hasNext() { return this.left > 0; }
     public unsafe fn const ref int32 next() { this.left -= 1; return this.cell[0]; }
-    unsafe ~WalkConst() { this.log[0] = this.log[0] * 10i64 + 6i64; }
+    // A `const fn` minted this view and read the log through `const` (KR-532's R3): the write is the launder, said here.
+    unsafe ~WalkConst() { UnsafePtr<int64> l = cast<UnsafePtr<int64>>(this.log); l[0] = l[0] * 10i64 + 6i64; }
 }
 
 type resource Bag implements Walks, Iterable<int32>, IterableMut<int32>, IterableConst<int32> {

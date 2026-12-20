@@ -3,8 +3,8 @@ export { FixedArray, FixedArrayIter, FixedArrayIterMut, FixedArrayIterConst };
 
 // A by-value iterator (the `foreach (T x in arr)` protocol): yields each element by value.
 type view FixedArrayIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafePtr<T> data; isize pos; isize len;
-    unsafe ctor make(UnsafePtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    UnsafeConstPtr<T> data; isize pos; isize len;
+    unsafe ctor make(UnsafeConstPtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
     public unsafe fn Optional<T> next() {
         if (this.pos >= this.len) { return Optional::None; }
         isize p = this.pos; this.pos = this.pos + 1;

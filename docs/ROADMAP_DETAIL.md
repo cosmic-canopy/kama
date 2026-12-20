@@ -4442,6 +4442,33 @@ below):
   an operator's operand, a user `operator[]` and both mint paths call. `tests/const_fn_result_mint` builds and runs all
   four; native fixtures 3,923 pass, 0 fail; the generator's six lines for it are gone (none needs a deeper run now).
 
+- **R3 for the raw pointer, built** (`0.9.1423`): a typed raw pointer read through a `const` place is the read-only
+  pointer, at a local, an argument, a `return`, a by-value `foreach` and a `match` binding, as a write through it already
+  was. One hook, `readThroughConst`, the predicate a receiver was already judged by; step 2 gives it the marked handles.
+  A `const` local of a typed pointer lowers as the parameter does (`T const*`): `const UnsafePtr<int32> b = p;` from a
+  `const` parameter passed `kama check` and clang refused it, the same disagreement as KR-543's first program.
+  - **Measured before it was kept.** Over every raw pointer, it refused std's `FixedArrayIter` (a by-value iterator
+    holding `UnsafePtr<T>` though it only reads; `ViewIter` already held the read-only one), `SharedLockGuard`'s payload
+    (read only), `ReadWriteLocked.lockShared()` (a `const fn` that takes the shared lock, writing the lock's word through
+    its `cell`), one fixture's own `const fn` (`foreach_view_closes`, a log in the caller's memory), and in the packages
+    319 places: kama-gpu 184, kama-graphics 94, kama-window 22, kama-jolt 10, kama-tls 8, kama-freetype 1. Every package
+    site, and the lock, is an opaque `UnsafePtr` (C's `void*`) holding a C object's handle that a `const fn` returns or
+    hands to its C API.
+  - **Ruled 2026-12-19, night (the maintainer: typed pointers only, as recommended):** the opaque `UnsafePtr` is not
+    made read-only through `const`. kama reads and writes nothing through it, so `const` has nothing there to protect;
+    C++ (compiled: a `void*` member is `void* const` in a `const` method, passed to `c_query(void*)` with no cast) and Rust
+    (`*mut c_void` through `&self`, from its reference) leave every raw pointer shallow, and kama keeps the typed one
+    deep. A typed field handed to a `void*` parameter is still the refused conversion (`ptr.typed.constfn.toopaque`). An
+    explicit `cast` on each of the 319 calls would have said only "C uses this handle", and buried the casts that mark a
+    real launder.
+  - With the rule: the packages answer exactly as on `0.9.1422`; std respells the two read-only types; the fixture's
+    view casts at its one write. Native fixtures 3,932 pass (below), the matrix 1,212 cells (KR-543's two copies refused,
+    and 11 cells for the sinks and both sides of the rule), the generator 0 chains the C compiler refuses (110 before:
+    KR-543's `built-not` line is gone). What is left of KR-543 is its general half, a value that holds raw pointers
+    copied whole (decision 9, step 5).
+  - Positions in a std generic's body are reported at the program's own line, column 0, and only the first per line;
+    the trace that found std's sites was a local probe, not kept.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
 of 2026-12-18, from VS Code's terminal), is the last full gate: native 3,920, sanitizers 3,921 and wasm 3,774 fixtures, and 135

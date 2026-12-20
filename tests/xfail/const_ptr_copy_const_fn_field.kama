@@ -1,0 +1,13 @@
+// An `unsafe const fn` reads its own pointer field through a `const` `this`, so the field reads as the read-only
+// pointer (KR-532's R3; KR-543): a copy into a writable local is refused. It built before, and wrote through the copy.
+type resource R {
+    UnsafePtr<int32> p;
+    public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
+    public unsafe const fn int32 poke() {
+        UnsafePtr<int32> q = this.p;                      // -> REJECT
+        q[0] = 9;
+        return 0;
+    }
+}
+unsafe fn uint8 go() { int32 x = 0; R r = R.over(p: addr(of: x)); return cast<uint8>(r.poke()); }
+fn uint8 main() { return go(); }

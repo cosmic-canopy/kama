@@ -62,8 +62,8 @@ type view LockGuard<T> {
 // The read-only window of a `ReadWriteLocked`: any number may be open at once, on any isolates.
 type view SharedLockGuard<T> {
     UnsafePtr cell;
-    UnsafePtr<T> payload;
-    unsafe ctor over(UnsafePtr cell, UnsafePtr<T> payload) { this.cell = cell; this.payload = payload; }
+    UnsafeConstPtr<T> payload;
+    unsafe ctor over(UnsafePtr cell, UnsafeConstPtr<T> payload) { this.cell = cell; this.payload = payload; }
     public unsafe const fn const ref T value() { return this.payload[0]; }
     unsafe ~SharedLockGuard() { kama_locked_unlock_shared(cell: this.cell); }
 }

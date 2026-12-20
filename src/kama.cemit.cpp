@@ -14275,6 +14275,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     declType = ph;   // this walk only — the AST node stays: the query index holds raw pointers into it
                 }
             std::string ty = cType(declType);
+            // A `const` binding of a raw pointer IS the read-only pointer (KR-532's R3), in C as a `const` parameter is:
+            // `T const*`, so it may be initialized from one, as its type says. It lowered `T*` and clang refused that.
+            if (isConstDecl && isTypedMutRawCType(ty)) ty = ty.substr(0, ty.size() - 1) + " const*";
             // Every name in the spelling — the head alone waves `Optional<Zork>` through, because the instance
             // mangles to some name regardless — and a `#(K)` constant's reach (`constArgN` folds a qualified
             // private one, so `#(geo::HIDK)` compiled). An unresolved `K` is left to the fold's diagnostic.
@@ -15120,7 +15123,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 : "take the place it is read through mutably, or keep the copy in a `const` local";
             checkConstCopy(retExpr, cd, n->line);
         }
-        rejectConstPtrWiden(_currentReturnCType, retExpr, "this `return`", n->line);
+        // A place return hands back the place, not a pointer value: its read-only check is the `ref T` result's own.
+        if (!_returnIsPlace) rejectConstPtrWiden(_currentReturnCType, retExpr, "this `return`", n->line);
         // A `ref T operator[]` returns a PLACE: address the lvalue directly (`return &(place)`) — no
         // by-value return-temp (you can't copy a place). The place borrows `self`, which outlives the
         // call, so it's valid for the caller's enclosing statement (used transiently, never stored).
@@ -47630,10 +47634,24 @@ bool CEmitter::rootsInComptimeConst(SharedExpression e)
 // a non-const method may not be invoked on a const receiver (it could mutate). A receiver reached
 // THROUGH a const raw pointer (`p[i].bump()`) is one too: the method would take `&p[i]` as a writable
 // `self` out of memory the pointer only reads. So is a `comptime` constant (KR-93).
+// A `?:` place is read-only besides (KR-585): chainThroughConstPlace answers that, here for a `?:` receiver itself.
 bool CEmitter::isConstReceiver(SharedExpression receiver)
 {
-    return receiver && (rootIsConst(rootBinding(receiver)) || chainThroughConstRawPtr(receiver)
-                        || chainThroughConstPlace(receiver) || rootsInComptimeConst(receiver));
+    return readThroughConst(receiver) || chainThroughConstPlace(receiver);
+}
+
+// Is `e` read through a `const` place: a `const` binding (`this` in a `const fn` among them), a `const ref` place, an
+// element of a read-only pointer, a `comptime` constant? KR-532's R3: what such a read reaches has the read-only form of
+// its type, so a copy of it is checked as types are. A raw pointer's is the read-only pointer (exprIsConstRawPtr), and a
+// receiver's is the reason a non-`const fn` is refused on it.
+bool CEmitter::readThroughConst(SharedExpression e)
+{
+    // A `?:` value is read through `const` where either arm is. That it is two places, and so never written as one, is
+    // KR-585's rule and not `const`: `UnsafePtr<int32> t = c ? w1 : w2;` copies a writable pointer.
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get()))
+        return readThroughConst(t->LHS) || readThroughConst(t->RHS);
+    return e && (rootIsConst(rootBinding(e)) || chainThroughConstRawPtr(e)
+                 || chainThroughConstPlace(e) || rootsInComptimeConst(e));
 }
 
 // ---- KR-531: `const` is deep through a copied handle ---------------------------------------------------------------
@@ -47830,6 +47848,9 @@ void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy,
     if (!fe || fe->isRef || _probingTemplate || !constDerived(fe->expression)) return;
     if (constOnlyViaCopySource(fe->expression)) return;   // a copy constructor copies its source's handles (KR-677)
     const std::string nm = (fe->name && fe->name->value) ? *fe->name->value : "x";
+    // KR-532's R3: a typed raw pointer read through a `const` place is the read-only pointer, so its copy binds `const`,
+    // as a `match` over such a subject does; the deep write rule and R3 then judge what is done with it.
+    if (isTypedMutRawCType(elemTy)) { _constLocals.insert(nm); return; }
     std::set<std::string> seen;
     const std::string reason = regionInputReason(elemTy, nm, seen, /*definite=*/true);
     if (reason.empty()) return;
@@ -47866,13 +47887,40 @@ bool CEmitter::isMutRawCType(const std::string& ct)
 // resolver `exprClass` uses (`addr(of:)` included — see callReturnTypeRaw), and anything else is a place,
 // typed by `lvalueCType` so a field resolves under its owner instance's type args. A "" from either means
 // the rules stay silent and the C backstop (`-Werror=incompatible-pointer-types`, kama.driver.cpp) speaks.
+//
+// KR-532's R3: a writable pointer READ THROUGH a `const` place is the read-only pointer, the way a write through it is
+// already refused ("const is deep"). Without it a copy laundered the `const`: `UnsafePtr<int32> q = p;` from a
+// `const UnsafePtr<int32> p`, a field copied in an `unsafe const fn`, an element of a `const ref` list or of a read-only
+// pointer (KR-543). A by-value call hands back what its return type says; a place call is a place like any other.
 bool CEmitter::exprIsConstRawPtr(SharedExpression e)
 {
     if (!e) return false;
     if (auto* h = dynamic_cast<HandoffNode*>(e.get())) return exprIsConstRawPtr(h->value);
     if (auto* c = dynamic_cast<CastNode*>(e.get())) return isConstRawPtrName(c->type);
-    if (auto* inv = dynamic_cast<InvocationNode*>(e.get())) return isConstRawCType(callReturnTypeRaw(inv));
-    return isConstRawCType(lvalueCType(e));
+    std::string t;
+    bool place = true;
+    if (auto* inv = dynamic_cast<InvocationNode*>(e.get())) { t = callReturnTypeRaw(inv); place = invocationReturnsPlace(inv); }
+    else t = placeCType(e);
+    if (isConstRawCType(t)) return true;
+    return place && isTypedMutRawCType(t) && readThroughConst(e);
+}
+
+// A writable raw pointer to something kama can name (`T*`), not the opaque one (`void*`). R3 makes a copy as read-only
+// as a write through the same place is, and kama writes nothing through an opaque pointer: it has no element to index.
+// So an opaque pointer stays as it is through `const` — a C object's handle a `const fn` passes to its C API, a lock's
+// cell — as every raw pointer does in C++ and Rust. A typed one does not, wherever it goes: a `void*` parameter is a
+// widening, refused for a read-only pointer like any other.
+bool CEmitter::isTypedMutRawCType(const std::string& ct)
+{
+    return isMutRawCType(ct) && ct != "void*";
+}
+
+// The C type of a place: `lvalueCType` types a name or a field, and leaves an element of an array of pointers
+// (`open[d][0]`, KR-364; `xs[0]` of a list of pointers) to `typeOfExpr`, which reads the collection's element type.
+std::string CEmitter::placeCType(SharedExpression e)
+{
+    std::string t = lvalueCType(e);
+    return t.empty() ? typeOfExpr(e) : t;
 }
 
 // Does some `[i]` step of this place dereference a const raw pointer? `p[i]`, `p[i].f`, `this.p[i]`,
@@ -47883,11 +47931,7 @@ bool CEmitter::chainThroughConstRawPtr(SharedExpression e)
     if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) {
         SharedExpression base = ea->expression ? ea->expression
                                                : std::static_pointer_cast<ExpressionNode>(ea->identifier);
-        // `lvalueCType` types a name or a field; an element of an array of pointers (`open[d][0]`, KR-364) it leaves
-        // unanswered, and `typeOfExpr` reads it from the collection's element type.
-        std::string bt = lvalueCType(base);
-        if (bt.empty()) bt = typeOfExpr(base);
-        if (isConstRawCType(bt)) return true;
+        if (isConstRawCType(placeCType(base))) return true;
         return chainThroughConstRawPtr(base);
     }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) return chainThroughConstRawPtr(ma->expression);
@@ -47901,10 +47945,20 @@ bool CEmitter::chainThroughConstRawPtr(SharedExpression e)
 void CEmitter::rejectConstPtrWiden(const std::string& dstCType, SharedExpression src, const char* what, int line)
 {
     if (dstCType.empty() || !isMutRawCType(dstCType) || !exprIsConstRawPtr(src)) return;
-    unsupported((std::string("`UnsafeConstPtr<T>` does not convert to `UnsafePtr<T>` — ") + what
-                 + " would make a read-only pointer writable. Take the mutable form where the pointer was "
-                   "made (`dataPtrMut()`, `viewMut()`), or `cast<UnsafePtr<T>>(…)` in an `unsafe fn` to "
-                   "say the launder out loud").c_str(), line);
+    // Read-only by the place it is read through (R3), not by its own type: say so, or the message names a type the
+    // program never wrote.
+    SharedExpression v = src;
+    if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+    const bool viaPlace = !dynamic_cast<CastNode*>(v.get()) && !dynamic_cast<InvocationNode*>(v.get())
+                          && isMutRawCType(placeCType(v));
+    unsupported(((viaPlace ? "`" + unparseExpr(v) + "` is read through a `const` place, so it is a read-only pointer, and "
+                           : std::string())
+                 + "`UnsafeConstPtr<T>` does not convert to `UnsafePtr<T>` — " + what
+                 + " would make a read-only pointer writable. "
+                 + (viaPlace ? "Declare the destination `UnsafeConstPtr<T>` or `const`, or take the writable pointer where "
+                               "the place is held mutably; "
+                             : "Take the mutable form where the pointer was made (`dataPtrMut()`, `viewMut()`); ")
+                 + "an `unsafe fn` says the launder out loud with `cast<UnsafePtr<T>>(…)`").c_str(), line);
 }
 
 // ...and at a sink inside another value, a payload or an element, where the pointer is written as one. A type parameter
@@ -52114,9 +52168,10 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                 // KR-531: a subject read through a `const` place, or handed back by a `const fn` called on one, binds a
                 // writable handle `const` — the subject's own constness, which a call's fresh value hides from the rule
                 // above. `_constBindingSource` keeps where it came from, so a `const fn` may still hand it back.
+                // KR-532's R3: a typed raw pointer read so is the read-only pointer, and binds `const` the same way.
                 if (!discard && !_constLocals.count(bn) && constDerived(m->subject)) {
                     std::set<std::string> seen;
-                    if (!regionInputReason(bcty, bn, seen, /*definite=*/true).empty()) { _constLocals.insert(bn); _constBindingSource[bn] = m->subject; }
+                    if (isTypedMutRawCType(bcty) || !regionInputReason(bcty, bn, seen, /*definite=*/true).empty()) { _constLocals.insert(bn); _constBindingSource[bn] = m->subject; }
                 } else if (_constLocals.count(bn) && !_refBindingOperand.count(bn)) _constBindingSource[bn] = m->subject;
                 _localTypes[bn] = (isClass(bcty) || isInterface(bcty) || isSigType(bcty)) ? bcty : "";
                 // …and the TYPE NODE, which `_localTypes` deliberately drops (it keeps classes only, so a

@@ -1,0 +1,35 @@
+// What a raw pointer read through a `const` place may still do (KR-532's R3): be read, be kept as the read-only pointer
+// or as a `const` binding, go to a read-only parameter, and come back from an `unsafe const fn` declared read-only. The
+// opaque `UnsafePtr` (C's `void*`) is not made read-only: kama writes nothing through it, and a `const fn` hands its C
+// object's handle on as it is, as a C++ `const` method does with a `void*` member.
+import { std::collections::DynamicArray };
+type resource R {
+    UnsafePtr<int32> p;
+    public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
+    public unsafe const fn UnsafeConstPtr<int32> look() { return this.p; }
+    public unsafe const fn int32 peek() { UnsafeConstPtr<int32> q = this.p; return q[0]; }
+}
+type resource H {
+    UnsafePtr h;
+    public unsafe ctor over(UnsafePtr h) { this.h = h; }
+    public unsafe const fn int32 query() { return opaque(h: this.h); }
+}
+unsafe fn int32 opaque(UnsafePtr h) { UnsafePtr<int32> q = cast<UnsafePtr<int32>>(h); return q[0]; }
+unsafe fn int32 read(UnsafeConstPtr<int32> q) { return q[0]; }
+unsafe fn int32 viaBinding(const UnsafePtr<int32> p) {
+    UnsafeConstPtr<int32> a = p;
+    const UnsafePtr<int32> b = p;
+    return a[0] + b[0] + read(q: p);
+}
+unsafe fn int32 viaList(const ref DynamicArray<UnsafePtr<int32>> xs) { UnsafeConstPtr<int32> a = xs[0]; return a[0] + read(q: xs[0]); }
+unsafe fn int32 viaPtr(UnsafeConstPtr<UnsafePtr<int32>> q) { UnsafeConstPtr<int32> a = q[0]; return a[0]; }
+unsafe fn uint8 go() {
+    int32 x = 4;
+    UnsafePtr<int32> p = addr(of: x);
+    R r = R.over(p: p);
+    DynamicArray<UnsafePtr<int32>> xs = DynamicArray.empty();
+    xs.add(item: p);
+    H h = H.over(h: cast<UnsafePtr>(p));
+    return cast<uint8>(viaBinding(p: p) + viaList(xs: xs) + viaPtr(q: addr(of: p)) + r.look()[0] + r.peek() + h.query());   // 12 + 8 + 4 + 4 + 4 + 4 = 36
+}
+fn uint8 main() { return go(); }

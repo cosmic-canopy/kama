@@ -4415,7 +4415,9 @@ private:
     // The same two questions of a RESOLVED C type, for the sites where the source spelling is gone.
     static bool isConstRawCType(const std::string& ct);   // `T const*` — a read-only raw pointer
     bool        isMutRawCType(const std::string& ct);     // `T*` and not a struct/view — a writable one
-    bool        exprIsConstRawPtr(SharedExpression e);    // the expression's type is a const raw pointer (a place goes through lvalueCType)
+    bool        exprIsConstRawPtr(SharedExpression e);    // the expression's type is a const raw pointer (a place goes through placeCType)
+    std::string placeCType(SharedExpression e);           // a place's C type: lvalueCType, or typeOfExpr for an element it leaves
+    bool        isTypedMutRawCType(const std::string& ct); // a writable `T*` with a nameable pointee, not the opaque `void*` (R3)
     bool        chainThroughConstRawPtr(SharedExpression e);   // some `[i]` step of the place derefs a const raw pointer
     bool        chainThroughConstPlace(SharedExpression e);    // some step of the place is a `const ref T` call / `operator[]` / a `?:`
     bool        ternaryIsPlace(TernaryExpressionNode* t);           // borrowed, and an arm is a place: one of two places
@@ -6417,6 +6419,7 @@ private:
     // fires; `kind` names the binder. See the definition for why the binders were ever outside it.
     void        checkBinderShadow(const std::string& nm, const char* kind, int srcLine);
     bool        isConstReceiver(SharedExpression receiver);             // const-call restriction (a const root, or a const raw pointer step)
+    bool        readThroughConst(SharedExpression e);                   // R3 (KR-532): `e` is read through a `const` place
     // KR-531: `const` is deep through a copied handle. A value read through a const place, or handed back by a `const
     // fn` called on one, that reaches a writable `Shared`/`Weak` (regionInputReason's test) goes only into a `const`
     // local or a `const` parameter, or back out of the `const fn` whose `this` it came through. One destination, as

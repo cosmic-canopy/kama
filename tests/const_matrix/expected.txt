@@ -11,10 +11,9 @@
 # A line whose row has left ROADMAP.md fails the guard, so no hole is listed here that is not filed there.
 
 # ==== writes accepted
-# KR-543: a raw pointer copied out of a `const` place, and a handle a program writes over one
-ptr.constbinding.copy accepted KR-543
+# KR-543: what KR-532's step 1 leaves (a raw pointer read through a `const` place is read-only since `0.9.1423`): the
+#   explicit `cast`, and a handle a program writes over a raw pointer, copied plain (its general half, step 5)
 ptr.twin.cast accepted KR-543
-ptr.field.constfn.copy accepted KR-543
 userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
 # KR-578: a handle copied out through a read-only raw pointer (the copy rule's reader stops at a raw pointer step;
