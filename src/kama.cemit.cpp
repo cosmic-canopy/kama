@@ -5086,6 +5086,8 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
         return s + (v->value ? *v->value : "");
     }
     if (dynamic_cast<ThisAccessNode*>(n) || dynamic_cast<ThisHandleNode*>(n)) return "this";
+    if (auto* v = dynamic_cast<BaseAccessNode*>(n))   // `base.f`, which a diagnostic printed as nothing
+        return v->identifier && v->identifier->value ? "base." + *v->identifier->value : std::string("base[…]");
     if (auto* v = dynamic_cast<BooleanNode*>(n)) return v->value ? "true" : "false";
     if (dynamic_cast<NullNode*>(n))              return "null";
     if (auto* v = dynamic_cast<Int8Node*>(n))    return std::to_string((int)v->value);
@@ -7067,6 +7069,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // Before the const rule: in a `const fn` the thing wrong with `this = …` is not the const.
         if (dynamic_cast<ThisAccessNode*>(v->unaryExpression.get())) { rejectThisAssign(v->expression, v->line); return "0"; }
         if (rejectThisHandleWrite(v->unaryExpression, v->line)) return "0";   // a `shared fn`'s handle (KR-395)
+        if (refuseValueTarget(v->unaryExpression, v->line)) return "0";
         checkConstWrite(v->unaryExpression, v->line);   // no write to/through const
         // A write in an expression is an access too (KR-211); a statement's was checked before it (emitStatement).
         if (_writeChecked != v) {
@@ -7303,6 +7306,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<PreIncrDecrNode*>(n)) {
+        if (refuseValueTarget(v->expression, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
         if (_writeChecked != v) {   // an access to the storage it changes (KR-211)
             const std::string wc = writeAccessC(v->expression, v->line);
@@ -7321,6 +7325,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<PostIncrDecrNode*>(n)) {
+        if (refuseValueTarget(v->expression, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
         if (_writeChecked != v) {   // an access to the storage it changes (KR-211)
             const std::string wc = writeAccessC(v->expression, v->line);
@@ -35970,6 +35975,29 @@ CEmitter::BorrowPair CEmitter::judgeBorrowPair(const std::vector<std::string>& p
                                                std::string& shown, std::string& why)
 {
     if (!placesConflict(px, py)) return BorrowPair::Apart;
+    // A `?:` is whichever arm `px` (or `py`) is the place of (elemPlaces gives each arm its own, KR-587): each such arm
+    // is judged, and the worst answer stands, so `c ? arr[0] : z` beside `ref arr[1]` is Apart as `arr[0]` is, while
+    // `c ? arr[0] : arr[1]` beside it is not.
+    for (int side = 0; side < 2; ++side) {
+        auto* t = dynamic_cast<TernaryExpressionNode*>((side ? ey : ex).get());
+        if (!t) continue;
+        const std::vector<std::string>& p = side ? py : px;
+        auto rank = [](BorrowPair b) { return b == BorrowPair::Overlap ? 2 : b == BorrowPair::Check ? 1 : 0; };
+        BorrowPair worst = BorrowPair::Apart;
+        bool matched = false;
+        for (const SharedExpression& arm : { t->LHS, t->RHS }) {
+            std::vector<std::vector<std::string>> ps;
+            elemPlaces(arm, ps);
+            if (std::find(ps.begin(), ps.end(), p) == ps.end()) continue;
+            matched = true;
+            std::string s2, w2;
+            const BorrowPair b = side ? judgeBorrowPair(px, ex, py, arm, s2, w2) : judgeBorrowPair(px, arm, py, ey, s2, w2);
+            if (rank(b) > rank(worst) || (rank(b) == rank(worst) && shown.empty())) { worst = b; shown = s2; why = w2; }
+        }
+        if (matched) return worst;
+        shown = placeText(p);
+        return BorrowPair::Overlap;
+    }
     const size_t n = std::min(px.size(), py.size());
     shown = placeText(n == px.size() ? px : py);
     bool indexed = false;
@@ -36033,6 +36061,7 @@ bool CEmitter::borrowHostIsTemporary(SharedExpression e)
 {
     ASTNode* n = e.get();
     if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)) return false;
+    if (auto* ba = dynamic_cast<BaseAccessNode*>(n)) return !ba->identifier;   // `base.f` is a field of `this`
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n))   // a borrowed `?:` is a place when both arms are (KR-587)
         return _handoffTernaries.count(t) || borrowHostIsTemporary(t->LHS) || borrowHostIsTemporary(t->RHS);
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return !ma->expression || borrowHostIsTemporary(ma->expression);
@@ -37644,6 +37673,7 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
     if (auto* h = dynamic_cast<HandoffNode*>(n)) return chainThroughConstPlace(h->value);
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
         if (invocationIsConstPlace(inv)) return true;
+        if (callIsFreshValue(e)) return false;
         // A non-const place call on a read-only receiver is refused by isConstReceiver at the call; here the
         // chain only needs to keep walking so `cv[i].getRefMut(k)` still answers through `cv`.
         if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) return chainThroughConstPlace(ma->expression);
@@ -37676,7 +37706,17 @@ bool CEmitter::chainThroughConstPlace(SharedExpression e)
 // value, which `(c ? mk() : mk()).add(item: 1)` may write as `mk().add(item: 1)` may.
 bool CEmitter::ternaryIsPlace(TernaryExpressionNode* t)
 {
-    return !_handoffTernaries.count(t) && !(borrowHostIsTemporary(t->LHS) && borrowHostIsTemporary(t->RHS));
+    // A fresh arm read through something `const` (a handle a `const fn` hands back, KR-531) is as `const` as that.
+    auto value = [&](SharedExpression a) { return borrowHostIsTemporary(a) && !constDerived(a); };
+    return !_handoffTernaries.count(t) && !(value(t->LHS) && value(t->RHS));
+}
+
+// A call that hands back a value of its own, `(c ? x : y).spawnLeaf()`: nothing beneath it is the place a write through
+// it reaches. Not a place call, and not a value read through something `const` (KR-531), which stays as `const` as that.
+bool CEmitter::callIsFreshValue(SharedExpression e)
+{
+    auto* inv = dynamic_cast<InvocationNode*>(e.get());
+    return inv && !invocationReturnsPlace(inv) && !constDerived(e);
 }
 
 // The borrowed `?:` a place is reached through, walked as chainThroughConstPlace walks it, or null.
@@ -37689,7 +37729,7 @@ TernaryExpressionNode* CEmitter::ternaryPlaceIn(SharedExpression e)
         if (auto* h = dynamic_cast<HandoffNode*>(n)) e = h->value;
         else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
             auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
-            if (!ma) return nullptr;
+            if (!ma || callIsFreshValue(e)) return nullptr;
             e = ma->expression;
         } else if (auto* ea = dynamic_cast<ElementAccessNode*>(n))
             e = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
@@ -37697,6 +37737,21 @@ TernaryExpressionNode* CEmitter::ternaryPlaceIn(SharedExpression e)
         else return nullptr;
     }
     return nullptr;
+}
+
+// A write needs a place. A value a call hands back, or a `?:` of two fresh arms, is held by nothing past the statement,
+// and C cannot assign it: through 0.9.1239 `f() = 5`, `mk() += "x"` and `(c ? 1 : 2) += 3` passed kama and clang refused
+// them. (A `ref` argument has its own sentence for a temporary.)
+bool CEmitter::refuseValueTarget(SharedExpression target, int line)
+{
+    // The call or `?:` itself: a field of either is a member of a temporary C holds, as `mk().add(item: 1)` writes one.
+    if (!target || (!dynamic_cast<InvocationNode*>(target.get()) && !dynamic_cast<TernaryExpressionNode*>(target.get())))
+        return false;
+    if (ternaryPlaceIn(target) || !isCRvalue(target)) return false;   // a `?:` place has its own sentence
+    const std::string text = unparseExpr(target);
+    unsupported(((text.empty() ? std::string("this") : "`" + text + "`")
+                 + " is a value, not a place: nothing holds what would be written to it").c_str(), line);
+    return true;
 }
 
 // The one sentence for a write through a `?:`, wherever the write is (KR-585). True when it refused.
@@ -46155,15 +46210,21 @@ std::string CEmitter::placeCallee(InvocationNode* ci)
     if (ci->expression || !ci->identifier || !ci->identifier->value) return "";
     const std::string f = resolveFuncImpl(*ci->identifier->value, ci->identifier->qualifier);
     if (_funcs.count(f)) return f;   // a free function (resolveFuncImpl answers a name it did not find unchanged)
-    if (!ci->identifier->qualifier || ci->identifier->qualifier->empty()) return "";
-    // `Type::m()`, a static method: the qualifier names the type.
+    MethodInfo* mi = staticMethodCalled(ci);
+    return mi ? mi->cName : std::string();
+}
+
+// `Type::m()`: the method a qualified bare call names, the qualifier naming its type (nullptr for anything else).
+MethodInfo* CEmitter::staticMethodCalled(InvocationNode* ci)
+{
+    if (!ci || ci->expression || !ci->identifier || !ci->identifier->value) return nullptr;
+    if (!ci->identifier->qualifier || ci->identifier->qualifier->empty()) return nullptr;
     SharedStringList tq = std::make_shared<StringList>(ci->identifier->qualifier->begin(), ci->identifier->qualifier->end() - 1);
     const std::string cls = resolveUserName(*ci->identifier->qualifier->back(), tq->empty() ? SharedStringList() : tq);
     auto c = _classes.find(cls);
-    if (c == _classes.end()) return "";
+    if (c == _classes.end()) return nullptr;
     ClassInfo* owner = nullptr;
-    MethodInfo* mi = findMethod(&c->second, *ci->identifier->value, &owner);
-    return mi ? mi->cName : std::string();
+    return findMethod(&c->second, *ci->identifier->value, &owner);
 }
 
 void CEmitter::resolvePlaceWrites()
@@ -55515,7 +55576,9 @@ bool CEmitter::invocationReturnsPlace(InvocationNode* iv)
     if (iv->identifier && iv->identifier->value) {           // bare call: a free fn (or an inline ctor)
         if (callsThroughLocal(iv)) return false;             // a `fnptr` returns a value
         auto fit = _funcs.find(resolveFunc(*iv->identifier->value, iv->identifier->qualifier));
-        return fit != _funcs.end() && fit->second.isPlaceReturn;   // a ctor isn't in _funcs -> false (a value)
+        if (fit != _funcs.end()) return fit->second.isPlaceReturn;   // a ctor isn't in _funcs -> false (a value)
+        MethodInfo* sm = staticMethodCalled(iv);   // `Buf::at(b: ref b, i: 0)`, a `static fn ref`, is a place
+        return sm && sm->isStatic && sm->isPlaceReturn;
     }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(iv->expression.get())) {   // method call `recv.m()`
         std::string rcls = receiverClass(ma->expression);   // as callReturnTypeRaw types the same call

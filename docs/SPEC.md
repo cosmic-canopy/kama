@@ -1735,6 +1735,11 @@ A read through it is judged against both arms, since either may be the one read:
 beside it in one call, a view of either written in that call, a write to either arm in a `match` arm that binds <!-- xfail: ternary_read_const_ref_view_arg, ternary_read_const_ref_two_refs, ternary_match_subject_write -->
 the subject's payload, and a write to either while a `borrow` holds the `?:`. A `?:` is a place only when both arms <!-- xfail: ternary_match_subject_ref_arg, ternary_match_subject_retag, ternary_borrow_freezes_arms -->
 are, so `borrow (c ? a : mk()) as r` is refused as a borrow of a value is. <!-- xfail: ternary_borrow_alias_write, ternary_borrow_value_arm -->
+Two fresh arms make a value, which is written as a call's result is: `(c ? mk() : mk()).add(item: 1)` adds to the <!-- test: ternary_fresh_arms_write, ternary_fresh_value_from_place -->
+one it built, and `(c ? a : b).snapshot().add(item: 1)` to what a `const fn` built from the place. An arm read
+through something `const` is as `const` as that, so `(c ? h.handle() : g.handle()).add(item: 1)` over two `const` <!-- xfail: ternary_fresh_handle_arms_const -->
+holders is refused, and a `base.` field is a place like any other field of `this`. A value is not a place, so <!-- xfail: ternary_base_field_arms_write -->
+assigning to one is refused: `(c ? 1 : 2) += 3`, as `f() = 5` is. <!-- xfail: assign_ternary_value, assign_call_result -->
 `this` in a member is an arm like any other. <!-- test: ternary_this_arm -->
 
 **A value-producing `match` hands off one arm the same way.** A named owning value in an arm carries its <!-- test: match_arm_handoff -->

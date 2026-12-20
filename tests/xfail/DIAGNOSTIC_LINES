@@ -77,8 +77,10 @@ array_literal_nested_out_of_range	array_literal_nested_out_of_range.kama:3:39
 as_downcast_uncopyable	as_downcast_uncopyable.kama:11:23 as_downcast_uncopyable.kama:11:86
 asm_outside_unsafe	asm_outside_unsafe.kama:4:4
 asset_select_both	-
+assign_call_result	assign_call_result.kama:4:18
 assign_kind_int_from_string	assign_kind_int_from_string.kama:7:4
 assign_str_bare	assign_str_bare.kama:2:52
+assign_ternary_value	assign_ternary_value.kama:3:33
 atomic_bool_fetch_add	atomic_bool_fetch_add.kama:6:17
 atomic_float_fetch_add	atomic_float_fetch_add.kama:4:78
 atomic_nonscalar	atomic_nonscalar.kama:12:0 atomic_nonscalar.kama:12:24
@@ -2051,10 +2053,12 @@ template_escape	template_escape.kama:7:4 template_escape.kama:8:4
 ternary_arm_copy_borrow	ternary_arm_copy_borrow.kama:7:28 ternary_arm_copy_borrow.kama:7:37
 ternary_arm_give	ternary_arm_give.kama:7:15
 ternary_arm_move_resource	ternary_arm_move_resource.kama:10:12
+ternary_base_field_arms_write	ternary_base_field_arms_write.kama:14:53
 ternary_borrow_alias_write	ternary_borrow_alias_write.kama:7:30
 ternary_borrow_freezes_arms	ternary_borrow_freezes_arms.kama:8:30
 ternary_borrow_value_arm	ternary_borrow_value_arm.kama:7:4
 ternary_foreach_iterators	ternary_foreach_iterators.kama:16:4
+ternary_fresh_handle_arms_const	ternary_fresh_handle_arms_const.kama:6:77
 ternary_handoff_bare_named	ternary_handoff_bare_named.kama:7:15
 ternary_handoff_mixed_types	ternary_handoff_mixed_types.kama:8:29
 ternary_match_subject_ref_arg	ternary_match_subject_ref_arg.kama:9:65

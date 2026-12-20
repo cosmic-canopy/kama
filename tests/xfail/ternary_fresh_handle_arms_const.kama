@@ -1,0 +1,6 @@
+// A fresh arm read through something `const` is as `const` as that (KR-531): `(c ? h.handle() : g.handle()).add(…)`
+// over two `const` holders wrote their array in 0.9.1238 and 0.9.1239 (42), where 0.9.1236 refused it.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource Bag { DynamicArray<int32> items; public ctor make() { this.items = DynamicArray.empty(); } public fn void add(int32 item) { this.items.add(item: item); } public const fn int32 length() { return cast<int32>(this.items.length()); } }
+type resource H { Shared<Bag> bag; public ctor make() { Shared<Bag> t = new Bag.make(); this.bag = t; } public const fn Shared<Bag> handle() { return this.bag; } public const fn int32 n() { return this.bag.length(); } }
+fn uint8 main() { const H h = H.make(); const H g = H.make(); bool c = true; (c ? h.handle() : g.handle()).add(item: 1); return cast<uint8>(h.n() + 41); }

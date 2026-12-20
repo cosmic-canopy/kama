@@ -2387,6 +2387,7 @@ private:
     std::map<std::string, std::map<std::string, StaticRead>>    _placeCallWrites;
     void resolvePlaceWrites();
     std::string placeCallee(InvocationNode* ci);
+    MethodInfo* staticMethodCalled(InvocationNode* ci);
     void checkForeignEntryStatics();
     // ROADMAP row 2 — `@onPanic(recover: <literal>)`: a `@noheap` body whose panics (bounds, arithmetic,
     // `panic`, `assert`, …) longjmp back to its prologue and return the literal, instead of aborting the
@@ -3959,7 +3960,9 @@ private:
     bool        chainThroughConstRawPtr(SharedExpression e);   // some `[i]` step of the place derefs a const raw pointer
     bool        chainThroughConstPlace(SharedExpression e);    // some step of the place is a `const ref T` call / `operator[]` / a `?:`
     bool        ternaryIsPlace(TernaryExpressionNode* t);           // borrowed, and an arm is a place: one of two places
+    bool        callIsFreshValue(SharedExpression e);               // a by-value call, read through nothing `const`
     TernaryExpressionNode* ternaryPlaceIn(SharedExpression e);   // KR-585: the borrowed `?:` a place goes through, or null
+    bool        refuseValueTarget(SharedExpression target, int line);              // a write into a value, not a place
     bool        refuseTernaryWrite(SharedExpression place, int line);   // KR-585: says why a write through a `?:` is refused
     bool        invocationIsConstPlace(InvocationNode* iv);    // the call resolves to a `const ref T` method / free fn
     static std::string placeRetSuffix(bool isPlace, bool isConstPlace);   // "" / "*" / " const*" — the C return of a place-returner

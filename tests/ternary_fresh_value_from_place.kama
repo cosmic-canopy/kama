@@ -1,0 +1,65 @@
+// A `?:` place is read and never written, but what a `const fn` builds FROM it is a fresh value, and a fresh value is
+// the caller's to write: `(c ? x : y).spawn().bump()` writes the new Leaf, not `x` or `y`. And reading one arm's element
+// beside a `ref` to a different constant index of the same array is apart, as `g(a: arr[0], b: ref arr[1])` is. Through
+// 0.9.1239 every shape here was refused, either "one of two places, so it is read here and never written" or "may alias".
+import { std::collections::DynamicArray };
+
+type contract Counter for resource { fn void bump(); const fn int32 get(); }
+type resource Leaf implements Counter {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 2; }
+    public const fn int32 get() { return this.n; }
+    public const fn Leaf spawn() { return Leaf.make(n: this.n); }
+}
+fn int32 poke(Counter d) { d.bump(); return d.get(); }
+
+type resource H {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 7); }
+    public const fn DynamicArray<int32> snapshot() {
+        DynamicArray<int32> o = DynamicArray.empty();
+        foreach (int32 v in this.xs) { o.add(item: v); }
+        return give o;
+    }
+    public const fn isize count() { return this.xs.length(); }
+}
+
+type resource R {
+    DynamicArray<int32> items;
+    public ctor make(int32 v) { this.items = DynamicArray.empty(); this.items.add(item: v); }
+    public const fn int32 peekAfterReset(ref R other) { other = R.make(v: 1); return this.items[0]; }
+    public const fn int32 first() { return this.items[0]; }
+}
+
+fn int32 g(const ref string a, ref string b) { b = "q".concat(other: ""); return cast<int32>(a.length()); }
+
+fn uint8 main() {
+    bool c = true;
+    Leaf x = Leaf.make(n: 40); Leaf y = Leaf.make(n: 0);
+    (c ? x : y).spawn().bump();                                   // writes the fresh Leaf
+    if (x.get() != 40) { return 1; }
+    if (poke(d: (c ? x : y).spawn()) != 42) { return 2; }         // a fresh value to a writable contract
+    if (x.get() != 40) { return 3; }
+
+    string s1 = "abc".concat(other: ""); string s2 = "de".concat(other: "");
+    DynamicArray<uint8> b = (c ? s1 : s2).toUpper().intoBytes();  // consumes the fresh string
+    if (b.length() != 3 || s1 != "abc") { return 4; }
+
+    H ha = H.make(); H hb = H.make();
+    (c ? ha : hb).snapshot().add(item: 1);                        // grows the fresh array
+    if (ha.count() != 1) { return 5; }
+
+    DynamicArray<string> arr = DynamicArray.empty();
+    arr.add(item: "abcdefghij".concat(other: "0123456789"));
+    arr.add(item: "b".concat(other: ""));
+    string z = "z".concat(other: "");
+    if (g(a: c ? arr[0] : z, b: ref arr[1]) != 20) { return 6; }  // index 0 beside `ref` index 1
+    if (arr[1] != "q") { return 7; }
+
+    DynamicArray<R> bs = DynamicArray.empty(); bs.add(item: R.make(v: 42)); bs.add(item: R.make(v: 9));
+    R rz = R.make(v: 3);
+    int32 got = (c ? bs[0] : rz).peekAfterReset(other: ref bs[1]); // receiver index 0 beside `ref` index 1
+    if (bs[1].first() != 1) { return 8; }
+    return cast<uint8>(got);
+}

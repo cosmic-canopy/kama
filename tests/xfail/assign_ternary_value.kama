@@ -1,0 +1,3 @@
+// A `?:` of two fresh arms is a value, so it cannot be assigned: `(c ? 1 : 2) += 3` reached clang in 0.9.1238 and
+// 0.9.1239 ("cannot take the address of an rvalue"); 0.9.1236 and 0.9.1237 refused it as a place.
+fn uint8 main() { bool c = true; (c ? 1 : 2) += 3; return 0; }

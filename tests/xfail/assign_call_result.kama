@@ -1,0 +1,4 @@
+// A call's result is a value, not a place: `f() = 5` passed kama and clang refused it ("expression is not assignable"),
+// through 0.9.1239.
+fn int32 f() { return 1; }
+fn uint8 main() { f() = 5; return 0; }

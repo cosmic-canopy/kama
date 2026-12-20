@@ -1,0 +1,16 @@
+// `base.a` is a field of `this`, so `(c ? base.a : base.b) += 1` is a write through a `?:` place; 0.9.1238 and
+// 0.9.1239 counted base fields as fresh, and clang refused the C. (In a `const fn`, `this` is `const` as well.)
+type virtual(maxDepth: 1) resource Base {
+    int32 a; int32 b;
+    friend Leaf[a, b];
+    public ctor make() { this.a = 41; this.b = 7; }
+    public const fn int32 getA() { return this.a; }
+    public const fn int32 sneak(bool c) { return this.impl(c: c); }
+    protected virtual const fn int32 impl(bool c) { return 0; }
+}
+type final resource Leaf extends Base {
+    int32 k;
+    public ctor make() { this.base = Base.make(); this.k = 0; }
+    protected override const fn int32 impl(bool c) { (c ? base.a : base.b) += 1; return 0; }
+}
+fn uint8 main() { Leaf l = Leaf.make(); int32 z = l.sneak(c: true); return cast<uint8>(l.getA() + z); }
