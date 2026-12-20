@@ -3809,6 +3809,34 @@ fn uint8 main() { return cast<uint8>(g()); }
 - **Where to look.** The element access through a raw pointer, which takes the element from the pointer's C type and
   has no case for `void` (reasoned from the outcome; the emitter is not read yet). **Size:** S?.
 
+<a id="s2-const-cond-arms"></a>
+
+### A conditional over a writable and a read-only raw pointer passes `kama check` (KR-604)
+
+Found 2026-12-20 probing KR-532's step 2, which makes a read-only handle a type and so has to say what a conditional
+over a writable and a read-only one is. The raw pointer already has both forms, and its answer is wrong today:
+
+```kama fragment
+unsafe fn void leak(UnsafeConstPtr<int32> r) {
+    int32 x = 0;
+    UnsafePtr<int32> fresh = addr(of: x);
+    UnsafePtr<int32> t = false ? fresh : r;   // typed by the writable arm
+    t[0] = 7;
+}
+```
+
+`kama check` answers OK, and `kama build` stops in clang: "initializing `int32_t *` (aka `int *`) with an expression of
+type `const int32_t *` (aka `const int *`) discards qualifiers" (`0.9.1228` and `0.9.1230`, and the Linux box's own build). The
+conditional takes its writable arm's type, so only the C compiler stands between a read-only pointer and a write through
+it; over a handle whose read-only form is the same C type, nothing would. Arms of a `View` and a `ConstView` are refused
+today ("the arms of this `?:` are a `View<int32>` and a `ConstView<int32>`, and it yields one of them, so they are one
+type; choose with `if`/`else`").
+
+Two answers are sound: the conditional's type is the read-only form, as C types `c ? int* : const int*` as `const int*`
+and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as `shared_ptr<const T>` (both compiled, g++ 13.3
+and clang 18.1); or the arms are refused, as `View`'s are. Which one is ruled with KR-532's step 2, and the fix lands
+with that arc.
+
 <a id="s2-arg-literal-destination"></a>
 
 ### A case built for a `const ref` argument is typed by where the call's result goes (KR-602)
