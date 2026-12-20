@@ -1,1 +1,1 @@
-cannot borrow a
+a `Weak` may be dead, so `tryUpgrade()` it to a `Shared` first

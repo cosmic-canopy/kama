@@ -3075,7 +3075,11 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
     // A wrapper that holds the very value wanted says how to take it out, as the number case does.
     if (si != _genericTypeInsts.end() && !si->second.typeArgs.empty() && si->second.typeArgs[0]
         && cType(si->second.typeArgs[0]) == dstCType) {
-        const std::string how = unwrapHow(preludeLeaf(si->second.templateKey));
+        // A `Weak` holds its value only while some `Shared` does, so it is upgraded, never read as the value: through
+        // 0.9.1230 `width(s: w)` with `Weak<Sz> w` at a `const ref Sz` was told to take a contract both implement.
+        const std::string how = si->second.templateKey == _weakTmpl
+            ? " — a `Weak` may be dead, so `tryUpgrade()` it to a `Shared` first and pass that"
+            : unwrapHow(preludeLeaf(si->second.templateKey));
         if (!how.empty()) {
             unsupported((std::string(what) + " expects " + aOrAn(demangleForDisplay(dstCType)) + ", so it cannot be given "
                          + aOrAn(demangleForDisplay(src)) + how).c_str(), line);
@@ -34853,6 +34857,17 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         }
         int handoff = 0;   // 0 none, 1 give, 2 copy
         if (auto* h = dynamic_cast<HandoffNode*>(argExpr.get())) { handoff = h->isGive ? 1 : 2; argExpr = h->value; }
+        // An argument is typed by its PARAMETER at every step, never by where the call's result goes (KR-602). A case,
+        // a value `match` or a ternary of them built for the parameter takes the parameter's type; any other argument
+        // has no destination (the FAIL CLOSED rule where it is emitted). Through 0.9.1230 only the argument's own
+        // emission saw the parameter, and every check before and after it read the call's destination:
+        // `Optional<int32> got = read(at: Optional::Some(value: copy path))` at a `const ref Optional<string>` was
+        // refused as borrowing an `Optional<int32>`, in a declaration, a `return` and a constructor's field store but
+        // not in a plain assignment, which sets no destination.
+        const bool argTargeted = !p.className.empty()
+                              && (isVariantCtorExpr(argExpr.get()) || needsTargetType(argExpr.get()));
+        ScopedStr argVariantTarget(_variantTargetType, argTargeted ? p.className : std::string());
+        ScopedStr argMatchTarget(_matchTargetCType, argTargeted ? p.className : std::string());
         // A by-value OWNING parameter consumes its argument; a `ref`, an `out`, a contract (a borrowed fat
         // pointer) and the untyped read-only intrinsics borrow it, and there a ternary stays a place.
         if (!p.byRef && !p.isOut && !p.className.empty() && !isInterface(p.className) && ternaryOwns(p.className))
@@ -35371,10 +35386,13 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 // smart-ptr / Deref<T> owner of T (both handled above). An unrelated class — most
                 // notably borrowing through a `Weak<T>` (no Deref) — is a type error, caught here
                 // instead of emitting a bad reinterpreting cast.
+                // One sentence for one mistake: the identity check above has already named most of these.
                 if (isClass(p.className) && isClass(argCls) && argCls != p.className
-                    && !isBaseOf(p.className, argCls))
-                    unsupported(("cannot borrow a `" + argCls + "` as `ref " + p.className
-                                 + "` — it is not that object (a `Weak` must `tryUpgrade` to a `Shared` first)").c_str(), srcLine);
+                    && !isBaseOf(p.className, argCls) && _diagAttempts == argSaid)
+                    unsupported(("cannot borrow a `" + demangleForDisplay(argCls) + "` as `ref "
+                                 + demangleForDisplay(p.className) + "` — it is not that object"
+                                 + (isSmartPtrClass(argCls) && smartKind(argCls) == CollKind::Weak
+                                        ? " (a `Weak` must `tryUpgrade` to a `Shared` first)" : "")).c_str(), srcLine);
                 // A `const ref` parameter lowers to a plain `T*` (`const fn` is ABI-neutral — see paramListC),
                 // while a READ-ONLY place — a `const` binding, an `UnsafeConstPtr<T>` element, a `const ref T`
                 // result such as `cv[i]` — addresses as `T const*`. The front end has already ruled the pass

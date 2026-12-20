@@ -8608,12 +8608,16 @@ Zig refuses every ignored value, and Rust and Swift warn on an unused `Result`; 
 choice was an error or nothing, and a `Result` nobody looks at is a failure nobody handles.
 
 `Weak<T>.tryUpgrade()` returns `Optional<Shared<T>>`; a fallible `static fn` factory returns `Result<T, E>`
-(see Fallible construction above).
+(see Fallible construction above). A `Weak<T>` is never handed over as its `T`, since it may be dead: the refusal <!-- xfail: ref_through_weak -->
+names `tryUpgrade()`.
 
 A value is wrapped by naming its variant — `Optional::Some(value: x)`, `Result::Ok(value: x)`,
 `Result::Err(error: e)`. Nothing converts a `T` into an `Optional<T>` on its own, so handing one where the
 wrapper is expected is refused at every crossing, with the variant to write: <!-- xfail: optional_given_element -->
 an initializer, an assignment, an argument, a return, a field. The same holds for either arm of a `Result`. <!-- xfail: result_given_element -->
+A variant written without its type arguments takes them from where it goes, and an argument goes to its parameter,
+whatever receives the call's result: in `Optional<int32> n = read(at: Optional::Some(value: copy path));` the argument is <!-- test: arg_case_param_typed -->
+the parameter's `Optional<string>`. A value `match` or a ternary of variants is typed the same way.
 
 **A boxed error — `Owned<Error>` — and `.as<T>()`.** Where a failure can come from more than one error type, the
 error is boxed: reading data returns `Result<T, Owned<Error>>`, because the format reader fails with its own

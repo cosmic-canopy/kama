@@ -1,0 +1,51 @@
+// A case, a value `match` or a ternary of cases built for a parameter is typed by that PARAMETER, wherever the call's
+// result goes (KR-602). Through 0.9.1230 only the argument's own emission saw the parameter; the checks before and after
+// it read the call's destination, so each call below was refused as borrowing an `Optional<int32>` (or a `Maybe<int32>`)
+// at a `const ref Optional<string>`, except a plain assignment, which gives the call's result no destination.
+fn Optional<int32> read(const ref Optional<string> at) {
+    return match (at) { case Some(value: s): Optional::Some(value: cast<int32>(s.length())); case None: Optional::None; };
+}
+fn Optional<int32> readByValue(Optional<string> at) { return read(at: at); }
+
+type enum Maybe<T> { Has(T v), Not }
+fn Maybe<int32> look(const ref Maybe<string> at) {
+    return match (at) { case Has(v: s): Maybe::Has(v: cast<int32>(s.length())); case Not: Maybe::Not; };
+}
+
+fn int32 lengthOf(Optional<int32> o) { return match (o) { case Some(value: n): n; case None: -1; }; }
+
+fn Optional<int32> viaReturn(string p) { return read(at: Optional::Some(value: copy p)); }
+
+type resource Holder {
+    Optional<int32> got;
+    public ctor make(string p) { this.got = read(at: Optional::Some(value: copy p)); }      // a constructor's field store
+    public fn void reload(string p) { this.got = read(at: Optional::Some(value: copy p)); } // a method's
+    public const fn int32 length() { return lengthOf(o: this.got); }
+}
+
+fn uint8 main() {
+    string path = "abc";
+    int32 bits = 0;
+    Optional<int32> declared = read(at: Optional::Some(value: copy path));                 // a declaration
+    if (lengthOf(o: declared) == 3) { bits = bits | 1; }
+    if (lengthOf(o: viaReturn(p: "abcd")) == 4) { bits = bits | 2; }                       // a `return`
+    Holder h = Holder.make(p: "ab");
+    if (h.length() == 2) { bits = bits | 4; }
+    h.reload(p: "abcde");
+    if (h.length() == 5) { bits = bits | 8; }
+    Maybe<int32> mine = look(at: Maybe::Has(v: "xyz"));                                    // a user's generic enum
+    if (match (mine) { case Has(v: n): n == 3; case Not: false; }) { bits = bits | 16; }
+    Optional<int32> pick = Optional::Some(value: 7);
+    Optional<int32> matched = read(at: match (pick) { case Some(value: v): Optional::Some(value: "q"); case None: Optional::None; });
+    if (lengthOf(o: matched) == 1) { bits = bits | 32; }
+    bool yes = path.length() > 0;
+    Optional<int32> chosen = read(at: yes ? Optional::Some(value: "pq") : Optional::None);  // a ternary of cases
+    if (lengthOf(o: chosen) == 2) { bits = bits | 64; }
+    // The shapes that always built, kept beside them: no destination, a by-value parameter, a bare `None`.
+    Optional<int32> assigned = Optional::None;
+    assigned = read(at: Optional::Some(value: copy path));
+    Optional<int32> byValue = readByValue(at: Optional::Some(value: "wxyz"));
+    Optional<int32> none = read(at: Optional::None);
+    if (lengthOf(o: assigned) == 3 && lengthOf(o: byValue) == 4 && lengthOf(o: none) == -1) { bits = bits | 128; }
+    return cast<uint8>(bits);
+}

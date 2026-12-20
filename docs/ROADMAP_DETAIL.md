@@ -3837,39 +3837,6 @@ and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as `share
 and clang 18.1); or the arms are refused, as `View`'s are. Which one is ruled with KR-532's step 2, and the fix lands
 with that arc.
 
-<a id="s2-arg-literal-destination"></a>
-
-### A case built for a `const ref` argument is typed by where the call's result goes (KR-602)
-
-**Reported 2026-12-20 and measured on `0.9.1230`.** Claimed by the Windows box for session 35.
-
-```kama
-fn Optional<int32> read(const ref Optional<string> at) { return at.isSome() ? Optional::Some(value: 1) : Optional::None; }
-fn uint8 main() {
-    string path = "x";
-    Optional<int32> got = read(at: Optional::Some(value: copy path));
-    return got.isSome() ? 0 : 1;
-}
-```
-
-- **What happens.** Refused at the argument: "cannot borrow a `Optional<int32>` as `ref Optional<string>` — it is not
-  that object (a `Weak` must `tryUpgrade` to a `Shared` first)". The argument is an `Optional<string>`, and the
-  program holds no `Weak`.
-- **Where it is refused.** In a call whose result goes somewhere typed: a declaration's initializer, a `return`, and a
-  field store (`this.g = read(…)`). A user's generic enum fails the same way (`Maybe<int32> got = look(at:
-  Maybe::Has(v: "x"));`).
-- **What builds and runs.** The literal bound to a local first; the call read into a `bool` (`read(…).isSome()`); a
-  plain assignment `got = read(…)`; a by-value parameter, both in a declaration and in a `return`; `Optional::None` as
-  the argument; and a parameter of the destination's own instance.
-- **Where to look** (read, not yet run). The argument path builds a case under the parameter's type
-  (`_variantTargetType = p.className`, then emits it, then restores the outer one), and only then reads its class for
-  the identity check (`argCls = exprClass(argExpr)`, `kama.cemit.cpp` near 35329). `exprClass` of a bare generic case
-  answers with the outer target, which is the declaration's, the return's or the field's. A plain assignment of a call
-  sets no outer target, which is why it builds.
-- **The fix, and its class.** An argument built for its parameter is of the parameter's type at every later step of
-  that argument. Look for each read of `exprClass` on an argument after its target is restored. The hint names a
-  `Weak` whatever the argument is, and should say it only when the argument is one. **Size:** S.
-
 <a id="s2-contract-narrow"></a>
 
 ### A boxed contract cannot be narrowed back to its type (KR-314)
