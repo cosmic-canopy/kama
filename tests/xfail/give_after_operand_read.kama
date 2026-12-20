@@ -1,0 +1,19 @@
+// An operand read where it lives is read after the rest of its expression runs, so a `give` of its place later in the
+// expression drops what it reads (KR-644). Through 0.9.1249 each of these built: `s + eat(x: give s)` read `s` after the
+// `give` had taken it (42 where 82), and an element or a field of the given local read freed storage (ASan
+// heap-use-after-free). One read into a temporary first, `s.length() + …`, is free (`tests/give_beside_other_place`).
+import { std::collections::DynamicArray };
+fn string eat(string x) { return "-tail-of-the-string-that-lives-on-the-heap"; }
+fn string eatXs(DynamicArray<string> x) { return "-tail"; }
+type resource W { string s;
+    public ctor make() { this.s = "a-string-long-enough-"; this.s += "to-live-on-the-heap"; }
+    public static fn isize go() { W o = W.make(); string v = o.s + eatW(x: give o); return v.length(); }
+}
+fn string eatW(W x) { return "-tail"; }
+fn uint8 main() {
+    string s = "a-string-long-enough-"; s += "to-live-on-the-heap";
+    string t = s + eat(x: give s);
+    DynamicArray<string> xs = DynamicArray.empty(); xs.add(item: copy t);
+    string u = xs[0] + eatXs(x: give xs);
+    return cast<uint8>(t.length() + u.length() + W::go());
+}

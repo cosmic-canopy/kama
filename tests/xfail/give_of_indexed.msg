@@ -1,0 +1,1 @@
+cannot move `d` here: the indexed `d` uses it after this runs

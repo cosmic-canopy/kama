@@ -1,0 +1,13 @@
+// A read-only `string` method takes its `string` arguments as borrows and reads them when it runs, so a move of one in
+// a later argument hands it freed bytes (KR-644). Through 0.9.1249 both built and compared against the freed `t` (ASan
+// heap-use-after-free).
+fn string eat(string x) { return "-tail"; }
+fn isize eatLen(string x) { return 0; }
+fn uint8 main() {
+    string s = "a-string-long-enough-to-live-on-the-heap!!";
+    string t = "a-string-long-enough-"; t += "to-live-on-the-heap";
+    string r = s.replace(old: t, with: eat(x: give t));
+    string u = "a-string-long-enough-"; u += "to-live-on-the-heap";
+    Optional<isize> at = s.findFrom(substring: u, start: eatLen(x: give u));
+    return cast<uint8>(r.length());
+}

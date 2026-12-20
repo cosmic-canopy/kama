@@ -7138,6 +7138,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<AssignmentNode*>(n)) {
+        const std::unique_ptr<HeldScope> heldTarget(holdStoreTarget(v));   // the store's holder (KR-644)
         // Before the const rule: in a `const fn` the thing wrong with `this = …` is not the const.
         if (dynamic_cast<ThisAccessNode*>(v->unaryExpression.get())) { rejectThisAssign(v->expression, v->line); return "0"; }
         if (rejectThisHandleWrite(v->unaryExpression, v->line)) return "0";   // a `shared fn`'s handle (KR-395)
@@ -9056,6 +9057,7 @@ void CEmitter::emitLoopJump(int srcLine, bool isBreak, int depth)
         return;
     }
     if (isBreak && _scopes[li].loopNode) _loopsBroken.insert(_scopes[li].loopNode);
+    for (LeaveFrame& f : _leaveFrames) f.jumps.push_back((size_t)li);   // where a region that leaves lands (KR-644)
     // Re-arming: a `continue` is a back edge; a `break` carries its move states out of the loop. A `continue` into a
     // `for`'s update is judged there instead, its state merged with the body's end (emitForUpdate): the update may be
     // what gives a moved local its value again.
@@ -10650,6 +10652,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         auto savedSlotDeclared        = _slotDeclared;
         auto savedMoveState           = _moveState;
         auto savedScopes              = _scopes;
+        const HeldPause heldPause(*this);
         auto savedHoisted             = _hoisted;
         ClassInfo* savedClass         = _currentClass;
         const bool savedConsuming     = _consumingThis;   // a worker has no receiver to consume (KR-261)
@@ -11413,6 +11416,9 @@ void CEmitter::emitAggregateFill(const std::string& nm, const std::string& ty, i
 void CEmitter::emitStatement(SharedStatement stmt, int depth)
 {
     ASTNode* n = stmt.get();
+    // A statement every path of which jumps (an `if` branch in a `match` arm that returns or breaks) may leave what holds
+    // a place around the expression it is in (KR-644; HeldLeave says when it does).
+    const HeldLeave leaves(*this, stmt);
     const bool plain = n && (dynamic_cast<LocalVariableDeclaration*>(n) || dynamic_cast<ConstLocalVariableDeclaration*>(n)
                              || dynamic_cast<ExpressionStatementNode*>(n));
     const size_t scopes = _scopes.size();
@@ -13226,6 +13232,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         CEmitter& e; const ASTNode* saved; std::string key;
         ~WriteTargetGuard() { e._writeTarget = saved; if (!key.empty()) e._moveState[key] = MoveState::NotMoved; }
     } writeGuard{ *this, _writeTarget, std::string() };
+    // The store's holder, as the expression arm holds it (KR-644).
+    const std::unique_ptr<HeldScope> heldTarget(holdStoreTarget(dynamic_cast<AssignmentNode*>(n)));
     if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
 #if KAMA_INHERITANCE
         // A base install that reached here is a MISPLACED one — the well-formed one is lifted into the
@@ -14057,6 +14065,9 @@ std::map<std::string, int> CEmitter::condMoves(const std::map<std::string, MoveS
 
 void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
 {
+    // A branch that leaves is a region as a statement is (KR-644). A loop's body is not: its own `continue` goes to the
+    // loop's head, outside the body, yet the loop's scope opens inside it.
+    const HeldLeave leaves(*this, loopBoundary ? SharedStatement() : stmt);
     if (auto* b = dynamic_cast<BlockNode*>(stmt.get())) {
         emitBlockScoped(b, depth, loopBoundary, /*functionRoot=*/false);
     } else {
@@ -23974,6 +23985,8 @@ bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll,
     SharedExpression recv = ea->expression ? ea->expression
                                            : std::static_pointer_cast<ExpressionNode>(ea->identifier);
     if (!recv) return false;
+    // The collection is read when the access runs, after its index (KR-644): `d[eatIdx(x: give d)]` read freed storage.
+    const HeldScope held(*this, recv, "the indexed `" + heldText(recv) + "`");
     // receiverClass, not exprClass: a collection reached THROUGH a raw element (`p[0].bytes[1]`) is still a
     // collection, read through its bounds-checked accessor — not a bare C subscript on the struct (KR-138).
     std::string cls = receiverClass(recv);
@@ -24032,6 +24045,8 @@ std::string CEmitter::emitPlace(SharedExpression e)
             // method dispatch does for its receiver. The receiver goes first: holding a value receiver in
             // a temporary hoists it, and source order is receiver, then index.
             const std::string ownerCls = receiverClass(recv);
+            // ...and the operator runs after its index, so a `give` of the receiver there is refused (KR-644).
+            const HeldScope held(*this, recv, "the indexed `" + heldText(recv) + "`");
             std::string recvAddr = dynamic_cast<ThisAccessNode*>(recv.get())
                                        ? emitExpression(recv)
                                        : ((chainThroughConstPlace(recv) ? "(" + ownerCls + "*)" : std::string())
@@ -26188,6 +26203,106 @@ bool CEmitter::satisfiesBound(const std::string& t, const std::string& bound_) c
 }
 
 
+void CEmitter::heldOf(const std::vector<std::string>& p, const std::string& what, bool refill,
+                      std::vector<HeldPlace>& out)
+{
+    if (p.empty()) return;
+    out.push_back({ p, what, refill, _scopes.size() });
+    // A payload binding is a place in its subject: `give o` takes what `v` reads (`case Some(value: v): f(a: v, b: give o)`).
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i)
+        for (auto& pa : _scopes[i].payloadAliases)
+            if (pa.alias == p[0]) out.push_back({ pa.subject, what, false, _scopes.size() });
+}
+
+CEmitter::HeldLeave::HeldLeave(CEmitter& m, SharedStatement s, const ASTNode* e) : em(m), on(false)
+{
+    if (m._heldInFlight.empty()) return;
+    LeaveFrame f{ m._heldInFlight.size(), m._scopes.size(), s, s ? nullptr : e, {}, {} };
+    if (!m.regionLeaves(f)) return;
+    on = true;
+    m._leaveFrames.push_back(std::move(f));
+}
+
+CEmitter::HeldLeave::~HeldLeave()
+{
+    if (!on) return;
+    LeaveFrame fr = std::move(em._leaveFrames.back());
+    em._leaveFrames.pop_back();
+    // Read again now that its jumps are emitted: a `break` inside an expression (`match (k) { case A: { break; } … }`) is
+    // seen only once emitted (loopBroken), and the loop it leaves then falls through to what follows the region.
+    const bool falls = !em.regionLeaves(fr);
+    const size_t outer = em._leaveFrames.empty() ? 0 : em._leaveFrames.back().held;
+    for (DeferredMove& d : fr.deferred) {
+        std::vector<DeferredHold> reached;
+        for (const DeferredHold& h : d.holds) {
+            bool reaches = falls;
+            for (size_t j : fr.jumps) if (j >= h.depth && j < fr.depth) reaches = true;   // a loop between the two
+            if (reaches) reached.push_back(h);
+        }
+        if (reached.empty()) continue;
+        // A place held inside the enclosing region (or with none around this one) is reached from here: refused. The
+        // rest wait on the enclosing region.
+        bool refused = false;
+        for (const DeferredHold& h : reached)
+            if (h.held >= outer) { em.reportMove(d, h); refused = true; break; }
+        if (refused) continue;
+        d.holds = std::move(reached);
+        em._leaveFrames.back().deferred.push_back(std::move(d));
+    }
+}
+
+void CEmitter::reportMove(const DeferredMove& d, const DeferredHold& h)
+{
+    _heldRefused.push_back(d.key);
+    if (d.at) unsupported(h.msg.c_str(), d.at); else unsupported(h.msg.c_str(), d.line);
+}
+
+// A store into a field or an element addresses its holder after the right side runs, so a move of the holder there is
+// refused (KR-644): `d[0] = eatSum(x: give d)` stored into the array `eatSum` freed. A bare local is refilled, not
+// addressed through: `x = f(v: give x)` is the hand-off it reads as, and `x += f(v: give x)` a use after the move. A
+// bare name for another place is not: an implicit `this` field, a payload binding, a contract local.
+CEmitter::HeldScope* CEmitter::holdStoreTarget(AssignmentNode* as)
+{
+    if (!as || !as->unaryExpression || _scopes.empty()) return nullptr;
+    if (dynamic_cast<IdentifierNode*>(as->unaryExpression.get())) {
+        const std::vector<std::string> p = placePath(as->unaryExpression);
+        bool standsIn = p.size() != 1 || contractLocalPlaces(as->unaryExpression);
+        for (int i = (int)_scopes.size() - 1; i >= 0 && !standsIn && !p.empty(); --i)
+            for (auto& pa : _scopes[i].payloadAliases) if (pa.alias == p[0]) standsIn = true;
+        if (!standsIn) return nullptr;
+    }
+    if (ternaryPlaceIn(as->unaryExpression)) return nullptr;   // never written: refused as a `?:` place (KR-585)
+    return new HeldScope(*this, as->unaryExpression, "the store into `" + heldText(as->unaryExpression) + "`",
+                         as->token == EQ);
+}
+
+std::string CEmitter::heldText(SharedExpression e)
+{
+    std::vector<std::vector<std::string>> ps;
+    elemPlaces(e, ps);
+    if (ps.size() == 1 && !dynamic_cast<InvocationNode*>(e.get())) return placeText(ps[0]);
+    // Several places, or one a call returns: the expression as written, an index still shown as `[…]`.
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get()))
+        if (ea->expression) return heldText(ea->expression) + "[…]";
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get()))
+        if (ma->expression && ma->identifier && ma->identifier->value) return heldText(ma->expression) + "." + *ma->identifier->value;
+    return unparseExpr(e);
+}
+
+CEmitter::HeldScope::HeldScope(CEmitter& m, const SharedExpression& e, const std::string& what, bool refill)
+    : em(m), mark(m._heldInFlight.size())
+{
+    if (!e || m._scopes.empty()) return;
+    std::vector<std::vector<std::string>> ps;
+    m.elemPlaces(e, ps);
+    // A view a call returns is a place in what it views: `x.view()[eatIdx(x: give x)]` read the freed array.
+    if (dynamic_cast<InvocationNode*>(e.get()) && m.isViewCType(m.exprClass(e))) m.viewRootPlaces(e, ps);
+    // Only the expression's own place is exempt, never a root reached through a call: `g.at(i: 0) = eatG(x: give g)`
+    // stores through what `give g` took.
+    const std::vector<std::string> own = refill ? m.placePath(e) : std::vector<std::string>();
+    for (auto& p : ps) m.heldOf(p, what, !own.empty() && p == own, m._heldInFlight);
+}
+
 void CEmitter::markMoved(const std::string& cVar)
 {
     // `give`ing the host out of the window is as fatal as growing it — the storage leaves with the value
@@ -26197,6 +26312,8 @@ void CEmitter::markMoved(const std::string& cVar)
     // not see its move.
     std::vector<std::string> place;
     for (size_t st = 0;;) { size_t dot = cVar.find('.', st); place.push_back(cVar.substr(st, dot - st)); if (dot == std::string::npos) break; st = dot + 1; }
+    const SharedExpression moveSrc = std::move(_moveSrc);
+    _moveSrc = nullptr;   // one judgment, one move
     // A `give` of a `match` subject, or of what it is in, takes the payload a binding points into (through 0.9.1242 the
     // binding read it after `eat(x: give e)` freed it).
     notePlaceWritten(place, _curLine);
@@ -26211,13 +26328,38 @@ void CEmitter::markMoved(const std::string& cVar)
                        "view, or after the `match`").c_str(), _curLine);
     else if (f && !f->fromBorrow && !f->fromMatch)   // a `foreach`'s operand (rejectFrozenWrite says the same)
         unsupported(("cannot `give` `" + cVar + "` — it is frozen by the `foreach` at line " + std::to_string(f->line)
-                     + " that is iterating it, and moving it would take what the loop iterates with it; move it after "
-                       "the loop").c_str(), _curLine);
+                     + ", which reads it on every pass (what it iterates, or a `split`'s separator), and moving it "
+                       "would take that storage from under the loop; move it after the loop").c_str(), _curLine);
     else if (f)
         unsupported(("cannot `give` `" + cVar + "` — it is frozen by the enclosing `borrow` (opened at "
                      "line " + std::to_string(f->line) + " as `" + f->alias + "`), and moving it would "
                      "take the storage `" + f->alias + "` views with it; move it after the window closes")
                         .c_str(), _curLine);
+    else {
+        // A place held where this runs is refused now; one held around a region that leaves waits (HeldLeave), with
+        // every other such place it takes.
+        const size_t waits = _leaveFrames.empty() ? 0 : _leaveFrames.back().held;
+        // Pointed at the `give`, or at what moved: an argument's `give` is `_moveAt`, any other move its source.
+        const ASTNode* at = moveSrc ? moveSrc.get() : _moveAt;
+        if (auto* h = dynamic_cast<const HandoffNode*>(_moveAt)) if (!moveSrc || h->value.get() == moveSrc.get()) at = h;
+        if (!at) at = _posNode;
+        DeferredMove d{ {}, _curLine, at, cVar };
+        bool now = false;
+        for (size_t i = 0; i < _heldInFlight.size() && !now; ++i) {
+            const HeldPlace& h = _heldInFlight[i];
+            if (!placesConflict(h.place, place) || (h.refill && h.place == place)) continue;
+            std::set<std::string> seen;   // a `copy` is the way out only for a value that has one
+            const std::string mc = moveSrc ? exprClass(moveSrc) : std::string();
+            const bool copies = mc.empty() || (notCopyableReason(mc, seen).empty() && !isBindableClass(mc));
+            const DeferredHold dh{ i, h.depth, "cannot move `" + cVar + "` here: " + h.what + " uses it after this runs, so "
+                                               "it would use what the move took — "
+                                               + std::string(copies ? "move a `copy` of it, or move it after" : "move it after") };
+            if (i >= waits) { d.holds.assign(1, dh); now = true; }   // one mistake, one diagnostic: this one
+            else d.holds.push_back(dh);
+        }
+        if (now) reportMove(d, d.holds[0]);
+        else if (!d.holds.empty()) _leaveFrames.back().deferred.push_back(std::move(d));
+    }
     //  (Increment 3): moving a local declared OUTSIDE the enclosing loop would move it again on the next
     // iteration — unless every path back to the loop's start gives it a new value (as in `one.add(item: give
     // t); t = Tree::Node(kids: give one);`). So the move is a REQUIREMENT on each loop between the local's scope
@@ -26576,6 +26718,7 @@ bool CEmitter::giveOfBorrowedBinding(SharedExpression e, int line)
 
 std::string CEmitter::moveOnlySource(SharedExpression e, int line)
 {
+    _moveSrc = e;   // where a refused move of it is pointed, and what it is (markMoved)
     if (giveOfBorrowedBinding(e, line)) return "";
     if (rejectThisHandleWrite(e, line)) return "";   // a `shared fn`'s handle is the caller's (KR-395)
     // A method's receiver is the CALLER's: moving it out would leave the caller holding a moved-from value it
@@ -34772,8 +34915,9 @@ bool CEmitter::leftOperandTakesTemp(const SharedExpression& e)
     if (!n || _scopes.empty() || _ctCheck || _chainTemps.count(n) || !bareCtorClass(e).empty() || exprIsString(e))
         return false;
     if (argIsConstant(e) || isUnsuffixedLiteralTree(n)) return false;   // last: the tree walk is as deep as the operand
-    if (auto* iv = dynamic_cast<InvocationNode*>(n)) if (invocationReturnsPlace(iv)) return false;
     const std::string ty = typeOfExpr(e), cls = exprClass(e);
+    // A place a call returns is written through when it is an object; a scalar read from one is a value like any other.
+    if (auto* iv = dynamic_cast<InvocationNode*>(n)) if (invocationReturnsPlace(iv) && !cls.empty()) return false;
     if (ownsByValue(ty) || ownsByValue(cls)) return false;
     auto c = _classes.find(cls.empty() ? ty : cls);
     return c == _classes.end() || (!c->second.destructible && !c->second.isBorrow);
@@ -34811,7 +34955,13 @@ std::string CEmitter::emitBinaryInOrder(int token, SharedExpression lhs, SharedE
     // as the operand, and at every link of a 10,000-link chain of names `kama check` took 170 s where it took 68 (0.9.1056).
     if (_scopes.empty() || _ctCheck || _chainTemps.count(lhs.get())) return emitBinaryOperator(token, lhs, rhs, line);
     const bool rightReads = !argIsConstant(rhs) && !isUnsuffixedLiteralTree(rhs.get());
-    if (!(operandMayAct(rhs) || (rightReads && operandMayAct(lhs))) || !leftOperandTakesTemp(lhs))
+    if (!leftOperandTakesTemp(lhs)) {
+        // ...and one read where it lives is read after the right one ran, so a `give` there may not take it (KR-644):
+        // `s + eat(x: give s)` read the emptied `s`. One read into a temporary first (`s.length()`, `d[0]`) is free.
+        const HeldScope held(*this, lhs, "the left operand `" + unparseExpr(lhs) + "`");
+        return emitBinaryOperator(token, lhs, rhs, line);
+    }
+    if (!(operandMayAct(rhs) || (rightReads && operandMayAct(lhs))))
         return emitBinaryOperator(token, lhs, rhs, line);
     const std::string left = emitExpression(lhs);
     const std::string t = "kama_opl" + std::to_string(_tempCounter++);
@@ -35258,7 +35408,14 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         if (_hoistOK) _hoisted.push_back(decl); else unhoisted.push_back(decl);
         leadC = t;
     }
+    // What an argument borrows is held from once it is emitted until the call's other arguments are, so a `give` of it
+    // anywhere in a later one is refused (KR-644): `f(a: x, b: give x)` and `f(a: x, b: g(c: give x))` handed `f` a `const
+    // ref` to what it had been given and freed. A `give` written first is a use of `x` after the move, said as one.
+    const HeldMark heldMark{ _heldInFlight, _heldInFlight.size() };
+    std::vector<HeldPlace> pendingHold;
     for (size_t pi : order) {
+        _heldInFlight.insert(_heldInFlight.end(), pendingHold.begin(), pendingHold.end());
+        pendingHold.clear();
         const ParamSig& p = params[pi];
         std::string& s = argC[pi];
         const InFlightMark argFlying = inFlightMark();   // what this argument's text holds in flight (a `give`, a handle)
@@ -35309,7 +35466,9 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             }
         }
         int handoff = 0;   // 0 none, 1 give, 2 copy
-        if (auto* h = dynamic_cast<HandoffNode*>(argExpr.get())) { handoff = h->isGive ? 1 : 2; argExpr = h->value; }
+        const ASTNode* giveAt = _moveAt;
+        if (auto* h = dynamic_cast<HandoffNode*>(argExpr.get())) { handoff = h->isGive ? 1 : 2; if (h->isGive) giveAt = h; argExpr = h->value; }
+        ScopedPtr<const ASTNode> _giveAt(_moveAt, giveAt);
         // An argument is typed by its PARAMETER at every step, never by where the call's result goes (KR-602). A case,
         // a value `match` or a ternary of them built for the parameter takes the parameter's type; any other argument
         // has no destination (the FAIL CLOSED rule where it is emitted). Through 0.9.1230 only the argument's own
@@ -35395,6 +35554,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                     if (!decided.count(seen.pi) && refPairConflict(seen, m))
                         decided.insert(seen.pi);
             for (auto& m : mine) refArgs.push_back(m);
+            // Not an `out` argument: the hole it fills may be named nowhere else in the call (KR-495's rule says so).
+            const std::string what = contractArg ? "the contract argument `" + p.name + "`"
+                                   : std::string(p.isConst ? "the `const ref`" : "the `ref`") + " argument `" + p.name + "`";
+            if (!p.isOut) for (auto& me : mes) heldOf(me, what, false, pendingHold);
             if (p.isConst) {   // a reader beside a written view of its buffer (KR-487)
                 ViewBorrow rb; rb.places = mes; rb.name = p.name; rb.text = unparseExpr(argExpr);
                 for (auto& vb : viewBorrows)
@@ -35413,6 +35576,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             for (auto& r : roots) checkViewArgOverlap(r, p.name);
             ViewBorrow vb; vb.writes = carriesMutView(p.className); vb.name = p.name; vb.text = unparseExpr(argExpr);
             vb.known = viewStoragePlaces(argExpr, vb.places);
+            for (auto& r : roots) heldOf(r, "the view argument `" + p.name + "`", false, pendingHold);
+            for (auto& pl : vb.places) heldOf(pl, "the view argument `" + p.name + "`", false, pendingHold);
             bool said = false;   // one report per argument (KR-487)
             for (auto& o : viewBorrows)
                 if (!said && (vb.writes || o.writes) && !borrowsApart(vb, o)) {
@@ -35869,6 +36034,13 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             s += val;   // a fresh handle the callee owns
         } else {
             s += byValueArg(p, argExpr, handoff, val, srcLine, argSaid);
+            // A read-only `string` intrinsic (its parameter has no class) borrows a bare `string` argument, read when the
+            // call runs: `s.replace(old: t, with: eat(x: give t))` compared against the freed `t` (KR-644).
+            if (handoff == 0 && p.className.empty() && exprIsString(argExpr)) {
+                std::vector<std::vector<std::string>> ps;
+                elemPlaces(argExpr, ps);
+                for (auto& pl : ps) heldOf(pl, "the `string` argument `" + p.name + "`", false, pendingHold);
+            }
         }
         if (sequence[pi]) {   // evaluated HERE, before any argument written after it — see argIsConstant
             std::string t = "kama_seqarg" + std::to_string(_tempCounter++);
@@ -36797,10 +36969,14 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
                 viewRootPlaces(ma->expression, out);
         }
         const std::set<std::string> byRef = byRefArgNames(inv);
+        // A `Split` reads its separator in place as it steps, as it reads the string it splits.
+        const bool split = ma && ma->expression && ma->identifier && ma->identifier->value && *ma->identifier->value == "split"
+                           && exprIsString(ma->expression);
         if (inv->args)
             for (auto& a : *inv->args) {
                 if (!a || !a->expression) continue;
-                if (a->name && a->name->value && byRef.count(*a->name->value)) elemPlaces(a->expression, out);
+                if (a->name && a->name->value && (byRef.count(*a->name->value) || (split && *a->name->value == "separator")))
+                    elemPlaces(a->expression, out);
                 else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
                     viewRootPlaces(a->expression, out);
             }
@@ -42913,6 +43089,9 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
             *_out << sp << "->kama_tag = (" << tagTy << ")" << ci.variants.size() << ";\n";
         }
 
+        // An arm that jumps may leave what holds a place around this `match` (KR-644; emitMatch says how it is judged).
+        const HeldLeave armLeaves(*this, a->block ? std::static_pointer_cast<StatementNode>(a->block) : SharedStatement(),
+                                  a->block ? nullptr : a->body.get());
         // Arm body: a single expression, OR a block. Hoist temps INSIDE the arm braces.
         if (a->block) {
             // block arm — emit its statements in the arm scope. For a value-producing match the
@@ -43288,6 +43467,10 @@ void CEmitter::emitMatchPlainEnum(MatchNode* m, const std::string& enumTy, const
         // naming the NEXT arm, the most misleading answer available.
         line(a->line);
 
+        // An arm every path of which jumps may leave what holds a place around this `match`, so a move in it waits to see
+        // where its jumps land: `f(a: x, b: match (o) { … case None: { return eatSum(x: give x); } })` builds (KR-644).
+        const HeldLeave armLeaves(*this, a->block ? std::static_pointer_cast<StatementNode>(a->block) : SharedStatement(),
+                                  a->block ? nullptr : a->body.get());
         Scope sc; _scopes.push_back(sc);
         if (a->block) {
             SharedStatementList stmts = a->block->statements;
@@ -43695,7 +43878,13 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
         for (size_t i : apart) sequence[i] = true;
         std::vector<std::string> fieldC(vc->payload.size());
         std::vector<bool> filled(vc->payload.size(), false);
+        // A view payload borrows its storage from its emission on, as a view argument does, so a move of that storage
+        // in a later field is refused (KR-644): `E::P(v: x.view(), d: give x)` built a view of the array `d` owned.
+        const HeldMark heldMark{ _heldInFlight, _heldInFlight.size() };
+        std::vector<HeldPlace> pendingHold;
         for (size_t fi : order) {
+            _heldInFlight.insert(_heldInFlight.end(), pendingHold.begin(), pendingHold.end());
+            pendingHold.clear();
             const auto& f = vc->payload[fi];
             const InFlightMark fieldFlying = inFlightMark();   // what this field's text holds in flight
             auto ai = byName.find(f.name);
@@ -43712,8 +43901,15 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             recordNodeRef(ai->second->name.get(), f.nameId.get());
             SharedExpression argExpr = ai->second->expression;
             int handoff = 0;                             // 0 none, 1 give, 2 copy
-            if (auto* h = dynamic_cast<HandoffNode*>(argExpr.get())) { handoff = h->isGive ? 1 : 2; argExpr = h->value; }
+            const ASTNode* giveAt = _moveAt;
+            if (auto* h = dynamic_cast<HandoffNode*>(argExpr.get())) { handoff = h->isGive ? 1 : 2; if (h->isGive) giveAt = h; argExpr = h->value; }
+            ScopedPtr<const ASTNode> _giveAt(_moveAt, giveAt);
             noteHandoffValue(argExpr);
+            if (handoff == 0 && isViewCType(fcls)) {
+                std::vector<std::vector<std::string>> roots;
+                viewRootPlaces(argExpr, roots);
+                for (auto& r : roots) heldOf(r, "the view payload `" + f.name + "`", false, pendingHold);
+            }
             // KR-531: a construction is the hand-off around it, which judged this payload already; one built as a
             // temporary (a receiver, a discarded value) keeps the payload where nothing holds it `const`.
             if (!_constCopyJudged.count(argExpr.get())) {
@@ -44358,6 +44554,9 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         recordRef(bindingKeyOf(name), call->identifier.get());
         // A `ref` parameter is a pointer to the caller's bindable, as it is for a plain `fnptr` above: read bare, the
         // call was `k_f.kama_fn` on a pointer, which passed `kama check` and failed in the C compiler.
+        // It is read when the call runs, after its arguments, so a `give` of it in one is refused (KR-644):
+        // `g(by: eatG(g: give g))` called through the function `eatG` had dropped.
+        const HeldScope held(*this, call->identifier, "the function `" + name + "`");
         return emitBindableInvoke(name, _refParams.count(name) ? "(*" + kName(name) + ")" : kName(name),
                                   _localTypes[name], call->args, call->line, rootIsConst(name));
     }
@@ -47864,6 +48063,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
     _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
     _moveState.clear();   // per-function move analysis
+    const HeldPause heldPause(*this);
     _pendingParamDtors.clear();
     _currentClass = nullptr;
     _currentFunc  = name;   // a free function may be a `friend` accessor
@@ -48980,6 +49180,7 @@ void CEmitter::emitDtorDefinition(ClassInfo& ci)
     // analysis makes a local's state depend on emission order. It went unnoticed while no destructor
     // happened to reuse a name another body had left moved-from.
     _moveState.clear();
+    const HeldPause heldPause(*this);
     _slotLocals.clear(); _slotDeclared.clear();
     _currentReturnCType = "void";
     _returnsVoid = true;
@@ -49253,6 +49454,7 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
     _constLocals.clear(); _constLocalVals.clear(); _comptimeLocalVals.clear(); _constBindingSource.clear();
     _moveState.clear();   // per-method move analysis
+    const HeldPause heldPause(*this);
     if (isConstMethod) _constLocals.insert("this");   // `this` is immutable (deep)
     _currentReturnCType = retType;
     {   // a place-returning member's C result is `T*`/`T const*` already: the `T` is what is left without the suffix
@@ -50756,6 +50958,7 @@ void CEmitter::emitSerDeclaredValueFill(ClassInfo& ci, const std::string& place,
     auto savedLocalTypes = _localTypes;     auto savedLocalCTypes = _localCTypes;   auto savedLocalTypeNodes = _localTypeNodes;
     auto savedConstLocals = _constLocals;   auto savedMoveState = _moveState;       auto savedSlotLocals = _slotLocals;
     auto savedSlotDeclared = _slotDeclared; auto savedScopes = _scopes;
+    const HeldPause heldPause(*this);
     auto savedHoisted = _hoisted;           ClassInfo* savedClass = _currentClass;  std::string savedRetC = _currentReturnCType;
     _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _paramNames.clear();
     _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
@@ -58281,14 +58484,17 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     // Smart-pointer receiver: an intrinsic (lock/expired/valid) or auto-deref to T. A fresh handle is held in a temporary
     // the scope drops, as a class receiver is below (KR-600): an intrinsic takes the receiver's address, which clang
     // refused for a call's result (`s.downgrade().tryUpgrade()`, `make().downgrade()`), and a contract call through one
-    // (`make().get()`) left the object behind, its handle never dropped.
-    if (isSmartPtrClass(cls))
-        return emitSmartPtrCall(cls, isCRvalue(receiver) ? indexReceiverPlace(receiver, cls, call->line, method, /*call=*/true)
-                                                         : emitExpression(receiver),
-                                method, call->args, call->line, recv->identifier.get(), receiver);
-    if (isInterface(cls))
+    // (`make().get()`) left the object behind, its handle never dropped. A handle or a contract value is read when the
+    // call runs, after its arguments, as any receiver is (KR-644).
+    if (isSmartPtrClass(cls) || isInterface(cls)) {
+        const HeldScope held(*this, receiver, "the receiver of `." + method + "()`");
+        if (isSmartPtrClass(cls))
+            return emitSmartPtrCall(cls, isCRvalue(receiver) ? indexReceiverPlace(receiver, cls, call->line, method, /*call=*/true)
+                                                             : emitExpression(receiver),
+                                    method, call->args, call->line, recv->identifier.get(), receiver);
         return emitInterfaceDispatch(emitExpression(receiver), cls, method, call->args, call->line, "",
                                      recv->identifier.get(), receiver);
+    }
     // An `fnptr` receiver's two derived methods (KR-275, beside its bound in satisfiesBound): `hash` is the address and
     // `equals` is `==`. Reached through a bound only, as a primitive's conformance is (below).
     {
@@ -58529,6 +58735,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                                                                           : SharedExpression();
         std::string sv = stableBorrow(receiver, "receiver");
         if (sv.empty()) return "0";
+        const HeldScope held(*this, receiver, "the receiver of `.split()`");   // read as it steps, after this (KR-644)
         std::string sep = sepExpr ? stableBorrow(sepExpr, "separator") : std::string("kama_string_lit(\"\", 0)");
         if (sep.empty()) return "0";
         std::string splitC = cType(synthId("Split"));
@@ -58616,14 +58823,40 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     _concreteReceiver = concreteRecv;   // consumed by emitDispatch's own lookup, and by nothing after it
     // A consumed receiver is in flight, like an owner argument: every argument that may act runs first (KR-502).
     _inFlightLead = _frame && (consumeTemp || !consumeKey.empty());
-    std::string callStr = emitDispatch(cls, recvPtr, method, call->args, call->line, recv->identifier.get(), receiver);
+    // Whether the receiver was whole before its arguments ran: one taken before the call is the read's error, not this.
+    const bool recvWhole = consumeKey.empty() || !_moveState.count(consumeKey) || _moveState[consumeKey] == MoveState::NotMoved;
+    const size_t refusedMark = _heldRefused.size();
+    std::string callStr;
+    {
+        // A borrowed receiver is read when the call runs, after its arguments, so a `give` of it in one is refused
+        // (KR-644): `d.add(item: eatSum(x: give d))` added to the array `eatSum` had freed.
+        // A consumed one is read there too, and a move of what holds it is refused; one of the receiver itself is judged
+        // after the arguments, below.
+        std::unique_ptr<HeldScope> heldRecv;
+        if (!consumeTemp) {
+            std::string what = "the receiver of `." + method + "()`";
+            if (ClassInfo* fo = _classes.count(cls) ? findFieldOwner(&_classes[cls], method) : nullptr)   // a callable field
+                for (auto& f : fo->fields)
+                    if (f.name == method && f.type && (isSigType(fieldCType(cls, f)) || isBindableClass(fieldCType(cls, f))))
+                        what = "the function `" + unparseExpr(receiver) + "." + method + "`";
+            heldRecv.reset(new HeldScope(*this, receiver, what, !consumeKey.empty()));
+        }
+        callStr = emitDispatch(cls, recvPtr, method, call->args, call->line, recv->identifier.get(), receiver);
+    }
     _inFlightLead = false;
     _concreteReceiver = false;
     if (!consumeKey.empty()) {   // the receiver is the call's now — unless an argument already took it (KR-261)
+        // On some paths is as fatal as on all: `give h.consume(k: c && eatH(h: give h))` ran `consume` on the freed `h`
+        // whenever `c` held, through 0.9.1249 (KR-644).
         auto ms = _moveState.find(consumeKey);
-        if (ms != _moveState.end() && ms->second == MoveState::Moved)
-            unsupported(("`" + consumeKey + "` is consumed by this call and moved by one of its arguments too").c_str(), call);
-        else markMoved(consumeKey);
+        const bool saidOnce = std::find(_heldRefused.begin() + (long)refusedMark, _heldRefused.end(), consumeKey)
+                              != _heldRefused.end();   // an argument's move of it was refused already
+        if (!recvWhole || saidOnce) { if (ms != _moveState.end()) ms->second = MoveState::Moved; }   // refused where it was read
+        else if (ms != _moveState.end() && ms->second != MoveState::NotMoved) {
+            unsupported(("`" + consumeKey + "` is consumed by this call and moved by one of its arguments too"
+                         + std::string(ms->second == MoveState::MaybeMoved ? ", on some paths" : "")).c_str(), call);
+            ms->second = MoveState::Moved;   // one mistake, one diagnostic: not also "still live at scope exit"
+        } else { _moveSrc = receiver; markMoved(consumeKey); }
     }
     const std::string consumeClear = consumeKey.empty() ? std::string() : takeMoveClear(consumeKey);   // runs before the call
     // a place-returning `fn ref T m(…)` returns a `T*`; deref it so the call is an lvalue EVERYWHERE

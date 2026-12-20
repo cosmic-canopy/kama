@@ -1,0 +1,22 @@
+// A `give` hands the place's value to the callee, which may drop it, so a `const ref` argument over the same place
+// reads what the callee freed (KR-644). Through 0.9.1249 each of these built: `f` read `a` after replacing `b` (3 where
+// 7, ASan heap-use-after-free), however deep in the argument the `give` sat, and of `this` beside a field of it.
+import { std::collections::DynamicArray };
+fn int32 f(const ref DynamicArray<int32> a, DynamicArray<int32> b) {
+    DynamicArray<int32> z = DynamicArray.empty(); b = give z; return a[0];
+}
+fn int32 g(DynamicArray<int32> c) { return 0; }
+fn int32 fg(const ref DynamicArray<int32> a, int32 b) { return a[0] + b; }
+type resource H { DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 7); }
+    public give fn int32 both() { return fh(a: this.d, b: give this); }
+}
+fn int32 fh(const ref DynamicArray<int32> a, H b) { return a[0]; }
+fn uint8 main() {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 7);
+    int32 r = f(a: x, b: give x);
+    DynamicArray<int32> y = DynamicArray.empty(); y.add(item: 7);
+    r = r + fg(a: y, b: g(c: give y));
+    H h = H.make(); int32 hb = give h.both(); r = r + hb;
+    return cast<uint8>(r);
+}

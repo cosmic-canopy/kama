@@ -1,0 +1,1 @@
+cannot move `x` here: the `const ref` argument `a` uses it after this runs

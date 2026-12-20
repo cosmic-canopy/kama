@@ -5337,6 +5337,58 @@ private:
     // (some element: nothing proves two indices apart), a field of one extending that, and a call that returns a place
     // as every root it may point into, whole. What a write through `e` may land in, and what a view of `e` reads.
     void elemPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);
+    // Places a call or an expression reads in place while the rest of it is emitted (KR-644): a `ref`/`const ref`, view
+    // or contract argument, a receiver, a left operand read where it lives, an indexed collection, a store's holder.
+    // `markMoved` refuses a `give` of one, which would take what it reads. `refill`: a move of exactly this place is
+    // judged elsewhere: a store's own place, which the `give` leaves to be filled again (`this.d = keep(v: give
+    // this.d)`), or a consumed receiver, which KR-261 refuses moving in its own call.
+    // `depth`: `_scopes.size()` when it was held, so a loop whose scope is at or past it is inside the construct.
+    struct HeldPlace { std::vector<std::string> place; std::string what; bool refill = false; size_t depth = 0; };
+    std::vector<HeldPlace> _heldInFlight;
+    // A statement or a `match` arm every path of which jumps (`return`, `panic`, `break`, `continue`) may leave the
+    // constructs that hold places around it, so a move of one of those in it waits (`held`: how many were held when it
+    // opened; `depth`: the scopes open then). When it closes the move stands only if control can come back to the use:
+    // a `break`/`continue` in it lands on a loop inside the construct and outside the region, or the region turns out
+    // to fall through after all. A `return`, a jump to a loop around the construct, or one to a loop inside the region
+    // (which still leaves) never reaches it. A move that stands waits on the region around this one, if it too opened
+    // inside the construct; otherwise it is refused. A move set aside keeps EVERY held place it would take, each judged on
+    // its own: one held again inside the enclosing region is reached from there even when the outer one is not.
+    struct DeferredHold { size_t held; size_t depth; std::string msg; };
+    struct DeferredMove { std::vector<DeferredHold> holds; int line; const ASTNode* at; std::string key; };
+    struct LeaveFrame {
+        size_t held; size_t depth; SharedStatement stmt; const ASTNode* expr;
+        std::vector<DeferredMove> deferred; std::vector<size_t> jumps;
+    };
+    std::vector<LeaveFrame> _leaveFrames;
+    struct HeldLeave {   // a region that leaves: a statement, or a `match` arm's block or expression
+        CEmitter& em; bool on;
+        HeldLeave(CEmitter& m, SharedStatement s, const ASTNode* e = nullptr);
+        ~HeldLeave();
+    };
+    bool regionLeaves(const LeaveFrame& f) const { return f.stmt ? bodyDiverges(f.stmt) : (f.expr && exprDiverges(f.expr)); }
+    void reportMove(const DeferredMove& d, const DeferredHold& h);
+    std::vector<std::string> _heldRefused;   // the places a held use refused a move of, so a later check says it once
+    struct HeldMark {   // drops what was held after it, at the end of a construct that holds as it goes
+        std::vector<HeldPlace>& v; size_t n;
+        ~HeldMark() { if (n < v.size()) v.erase(v.begin() + (long)n, v.end()); }
+    };
+    const ASTNode* _moveAt = nullptr;   // the `give` being emitted, where a refused move is pointed at
+    SharedExpression _moveSrc;          // what moveOnlySource last judged, read (and cleared) by the next markMoved
+    struct HeldScope;
+    HeldScope* holdStoreTarget(AssignmentNode* as);
+    std::string heldText(SharedExpression e);   // a held place as a diagnostic names it: `d[…]`, never the index's text
+    void heldOf(const std::vector<std::string>& p, const std::string& what, bool refill, std::vector<HeldPlace>& out);
+    struct HeldScope {   // holds `e`'s places for its own lifetime
+        CEmitter& em; size_t mark;
+        HeldScope(CEmitter& m, const SharedExpression& e, const std::string& what, bool refill = false);
+        ~HeldScope() { em._heldInFlight.erase(em._heldInFlight.begin() + (long)mark, em._heldInFlight.end()); }
+    };
+    struct HeldPause {   // a body emitted mid-expression (a worker, an instance) holds nothing of its caller's
+        std::vector<HeldPlace>& v; std::vector<HeldPlace> saved;
+        std::vector<LeaveFrame>& f; std::vector<LeaveFrame> savedF;
+        explicit HeldPause(CEmitter& m) : v(m._heldInFlight), f(m._leaveFrames) { saved.swap(v); savedF.swap(f); }
+        ~HeldPause() { saved.swap(v); savedF.swap(f); }
+    };
     bool elemSteps(SharedExpression e, std::vector<ElementAccessNode*>& out);
     enum class BorrowPair { Apart, Overlap, Check };
     BorrowPair judgeBorrowPair(const std::vector<std::string>& px, const SharedExpression& ex,

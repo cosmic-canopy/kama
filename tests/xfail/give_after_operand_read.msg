@@ -1,0 +1,1 @@
+cannot move `s` here: the left operand `s` uses it after this runs

@@ -2158,7 +2158,18 @@ only read; it is what makes the borrow usable at a call site.
 callee two mutable borrows of one object, and so does a `ref`/`out` argument overlapping the receiver of a
 non-`const fn`. A `const ref` argument is a borrow too: overlapping a mutable argument or such a receiver, it
 lets the callee change or free what it reads (`two(a: o, b: ref o)`, `b.absorb(other: b)`). Each is refused at <!-- xfail: const_ref_arg_aliases_ref, const_ref_arg_aliases_receiver -->
-the call. The test is the window's prefix test over places, so disjoint fields stay legal:
+the call. A `give` is a write to its place, since what it is handed to may drop it, so it is refused wherever something <!-- xfail: give_beside_const_ref_arg -->
+still to run uses that place: a `const ref`, `ref`, view or contract argument over it earlier in the call, at any <!-- xfail: give_beside_view_arg -->
+depth (`f(a: x, b: give x)`, `f(a: x, b: g(c: give x))`), a view payload earlier in a variant, or a `string` that a <!-- xfail: give_beside_string_arg -->
+`string` method reads (`s.replace(old: t, with: eat(x: give t))`); the receiver of the call it is an argument of <!-- xfail: give_of_call_receiver -->
+(`d.add(item: eatSum(x: give d))`); the collection it indexes (`d[eatIdx(x: give d)]`); the holder of the field or <!-- xfail: give_of_indexed, give_into_own_store -->
+element a store writes, by `=` or a compound operator (`d[0] = eatSum(x: give d)`); and an operand read where it <!-- xfail: give_after_operand_read -->
+lives (`s + eat(x: give s)`). A `match` arm's payload binding counts as its subject, and a move nobody writes, a <!-- xfail: give_of_payload_subject -->
+resource operand an operator takes by value, is judged the same (`a + a`). Give a copy, or move it after. A read into a <!-- xfail: operator_operand_moved_generic -->
+temporary is done before the `give` runs, so `s.length() + eatLen(x: give s)` builds, and so does a `give` on a path <!-- test: give_beside_other_place -->
+that returns before the read, or breaks out of or continues a loop around the call, or a loop inside that path. A
+`break` or `continue` to a loop inside the call, around that path, comes back to the read, and is refused. The test is <!-- xfail: give_in_arm_that_loops_back -->
+the window's prefix test over places, so disjoint fields stay legal:
 `f(a: ref p.lo, b: p.hi)`. A receiver that is an element is compared by what holds it, so an argument that
 CONTAINS the receiver is refused too: `this.items[0].touch(owner: ref this)` would let the method grow <!-- xfail: ref_arg_holds_receiver, ref_arg_holds_receiver_local -->
 `this.items` and move its own `this`. A receiver behind a contract — an `Owned<Handler>` element — is judged <!-- xfail: ref_arg_holds_receiver_contract -->
@@ -7008,6 +7019,8 @@ Box b = give w.unwrap();                                         // `w` is moved
   Using `w` after the call is the use-after-move error, and a consuming call in a loop moves its receiver on <!-- xfail: consume_use_after_call -->
   every pass unless the body gives it a new value. A void one is a statement, `give w.close();`, and the second <!-- xfail: consume_loop_caller -->
   call of a chain takes the first one's fresh result unmarked: `(give w.intoInner()).take()`. <!-- test: consume_forms -->
+  The receiver is taken when the call runs, after its arguments, so an argument that moves `w` on any path is <!-- xfail: give_consumed_receiver_some_paths -->
+  refused: `give w.finish(k: c && eat(w: give w))` would run `finish` on what `eat` took whenever `c` held.
 - **Only what the caller owns:** a local, or a by-value parameter. A field, an element, a `ref` parameter and a <!-- xfail: consume_field_receiver, consume_ref_receiver -->
   `const` binding are refused, as a `give` out of them is. A contract value is a borrow and a handle's pointee <!-- xfail: consume_const_receiver -->
   is not the caller's, so neither reaches a consuming member; a generic bound does, <!-- xfail: consume_contract_value, consume_handle -->

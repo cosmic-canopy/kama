@@ -1,0 +1,12 @@
+// A collection is read when its element is, after the index, so a `give` of it in the index reads freed storage
+// (KR-644). Through 0.9.1249 both of these built and read the array `eatIdx` had freed (ASan heap-use-after-free): the
+// array itself, and a view of it.
+import { std::collections::DynamicArray };
+fn isize eatIdx(DynamicArray<int32> x) { return 0; }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 42);
+    int32 v = d[eatIdx(x: give d)];
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 42);
+    int32 w = x.view()[eatIdx(x: give x)];
+    return cast<uint8>(v + w);
+}

@@ -1,0 +1,1 @@
+cannot move `d` here: the store into `d[…]` uses it after this runs

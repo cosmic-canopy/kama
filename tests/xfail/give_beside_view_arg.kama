@@ -1,0 +1,18 @@
+// A view over a place, beside a move of it in the same call, is a window over storage the callee may drop (KR-644).
+// Through 0.9.1249 each built and read the freed storage: a view argument (3 where 7, ASan heap-use-after-free), a view
+// payload of a variant handed beside the array it views, and a `Split`, which reads its separator as it steps.
+import { std::collections::DynamicArray, std::collections::ConstView };
+fn int32 f(ConstView<int32> v, DynamicArray<int32> b) { DynamicArray<int32> z = DynamicArray.empty(); b = give z; return v[0]; }
+type enum E { P(ConstView<int32> v, DynamicArray<int32> d), Q }
+fn int32 eatD(DynamicArray<int32> d) { return 0; }
+fn int32 rd(E e) { match (give e) { case P(v: v, d: d): { int32 z = eatD(d: give d); return v[0] + z; } case Q: { return 0; } }; }
+fn int32 count(Split sp, string x) { string z = "zz"; x = give z; int32 n = 0; foreach (string p in sp) { n = n + 1; } return n; }
+fn uint8 main() {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 7);
+    int32 r = f(v: x.view(), b: give x);
+    DynamicArray<int32> y = DynamicArray.empty(); y.add(item: 7);
+    r = r + rd(e: E::P(v: y.view(), d: give y));
+    string s = "aaa-a-string-long-enough-to-live-on-the-heap-bbb";
+    string t = "a-string-long-enough-"; t += "to-live-on-the-heap";
+    return cast<uint8>(r + count(sp: s.split(separator: t), x: give t));
+}

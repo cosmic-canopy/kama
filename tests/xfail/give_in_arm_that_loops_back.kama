@@ -1,0 +1,66 @@
+// A `match` arm that leaves by `break` or `continue` leaves only the loop it names, and when that loop is inside the
+// call that holds a place, control comes back to the call, which reads what the move took (KR-644). Through 0.9.1249
+// both built: the `break` read the array `eatSum` freed (ASan heap-use-after-free), and the `continue` read a freed
+// element though the local was given a new array before it. An `if` branch that leaves is judged the same, and so is a
+// loop whose `break` sits in a `match` expression, which the arm is first taken to leave by and then falls out of: both
+// read the freed array too, and so do two calls that hold `x`, one inside the other's arm, when the `break` lands on a
+// loop inside the inner call: the inner call reads (or, holding a store's target, writes) what the move took, though
+// the outer arm returns. An arm that returns, or leaves a loop around the call, builds
+// (`tests/give_beside_other_place`).
+import { std::collections::DynamicArray };
+type enum K { A }
+fn int32 eatSum(DynamicArray<int32> x) { return x[0]; }
+fn int32 fa(const ref DynamicArray<int32> a, int32 b) { return a[0] + b; }
+fn int32 fe(const ref int32 a, int32 b) { return a + b; }
+fn int32 broken(bool c, K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    return fa(a: x, b: match (k) {
+        case A: { int32 r = 0;
+                  while (true) { match (k) { case A: { r = eatSum(x: give x); if (c) { break; } return 1; } }; }
+                  := r; }
+    });
+}
+fn int32 continued(bool c, K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    return fe(a: x[0], b: match (k) {
+        case A: { int32 r = 0; int32 i = 0;
+                  while (i < 1) { i++; match (k) { case A: { r = eatSum(x: give x); x = DynamicArray.empty(); x.add(item: 3);
+                                                             if (c) { continue; } return 1; } }; }
+                  := r; }
+    });
+}
+fn int32 branch(K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    return fa(a: x, b: match (k) {
+        case A: { int32 i = 0; while (true) { i++; if (i == 2) { i = i + eatSum(x: give x); break; } } := i; }
+    });
+}
+fn int32 fallsOut(K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    return fa(a: x, b: match (k) {
+        case A: { int32 s = 0;
+                  while (true) { s = eatSum(x: give x); int32 q = match (k) { case A: { break; } }; return q; }
+                  := s; }
+    });
+}
+fn int32 id32(int32 v) { return v; }
+fn int32 nested(K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    return fa(a: x, b: match (k) {
+        case A: { int32 r = fa(a: x, b: match (k) {
+                      case A: { int32 s = 0; while (true) { match (k) { case A: { s = eatSum(x: give x); break; } }; } := s; } });
+                  return r; }
+    });
+}
+fn int32 nestedStore(K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    return fa(a: x, b: match (k) {
+        case A: { x[0] = id32(v: match (k) {
+                      case A: { int32 s = 0; while (true) { match (k) { case A: { s = eatSum(x: give x); break; } }; } := s; } });
+                  return 1; }
+    });
+}
+fn uint8 main() {
+    return cast<uint8>(broken(c: true, k: K::A) + continued(c: true, k: K::A) + branch(k: K::A) + fallsOut(k: K::A)
+                       + nested(k: K::A) + nestedStore(k: K::A));
+}

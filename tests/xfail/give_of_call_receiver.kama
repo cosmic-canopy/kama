@@ -1,0 +1,48 @@
+// A borrowed receiver is read when its call runs, after the arguments, so a move of it in one of them drops what the
+// call is made on (KR-644). Through 0.9.1249 these built: `d.add(item: eatSum(x: give d))` grew the array `eatSum` had
+// freed, `h.m(other: give h)` read `this.d` after replacing `other`, a consumed field receiver ran on the object its
+// argument had taken, a call through an `Owned` ran on the object its argument dropped, and a `Split` stepped through
+// the string its separator's call freed (ASan heap-use-after-free each); a `string` method searched `s` after its
+// argument took it; and a call through a `BindableFunctionPtr` local ran the function its argument had dropped (SEGV).
+import { std::collections::DynamicArray };
+fn int32 eatSum(DynamicArray<int32> x) { return x[0]; }
+fn string eat(string x) { return "-tail"; }
+type resource H { DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 m(H other) { H z = H.make(v: 1); other = give z; return this.d[0] + 35; }
+    public give fn int32 consume(int32 k) { return this.d[0] + k; }
+}
+type resource O { H h;
+    public ctor make() { this.h = H.make(v: 7); }
+    public give fn int32 go() { return give this.h.consume(k: eatO(x: give this)); }
+}
+fn int32 eatO(O x) { return 1; }
+fn int32 eatP(Owned<H> p) { return 2; }
+fn string eatT(O x) { return "-"; }
+type resource T { string s;
+    public ctor make() { this.s = "aaa-a-string-long-enough-"; this.s += "to-live-on-the-heap-bbb"; }
+    public static fn int32 pieces() { T o = T.make(); int32 n = 0; foreach (string p in o.s.split(separator: eatS(x: give o))) { n++; } return n; }
+}
+fn string eatS(T x) { return "-"; }
+fnptr int32 Step(int32 by);
+type resource Impl { DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public fn int32 run(int32 by) { return this.d[0] + by; }
+}
+fn int32 eatF(BindableFunctionPtr<Step> f) { return 2; }
+fn int32 callee() {
+    Shared<Impl> o = new Impl.make();
+    BindableFunctionPtr<Step> f = BindableFunctionPtr.bind(obj: o, method: Impl::run);
+    return f(by: eatF(f: give f));
+}
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 7);
+    d.add(item: eatSum(x: give d));
+    H h = H.make(v: 7);
+    int32 r = h.m(other: give h);
+    string s = "a-string-long-enough-"; s += "to-live-on-the-heap";
+    bool b = s.contains(substring: eat(x: give s));
+    O o = O.make(); int32 g = give o.go();
+    Owned<H> p = new H.make(v: 7); int32 q = p.m(other: H.make(v: 1)) + p.m(other: H.make(v: eatP(p: give p)));
+    return cast<uint8>(r + g + (b ? 1 : 0) + q + T::pieces() + callee());
+}

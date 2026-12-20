@@ -1,0 +1,20 @@
+// A `give fn` takes its receiver when the call runs, after its arguments, so an argument that moves the receiver on
+// SOME paths leaves the call running on what the move took whenever that path is taken. Through 0.9.1249 each of these
+// built and ran `consume` on the freed `h` (ASan heap-use-after-free): only an argument that moved it on every path was
+// refused, "consumed by this call and moved by one of its arguments too" (KR-644).
+import { std::collections::DynamicArray };
+type resource H { DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public give fn int32 consume(int32 k) { return this.d[0] + k; }
+    public give fn int32 test(bool k) { return this.d[0] + (k ? 2 : 0); }
+}
+fn int32 eatH(H h) { return give h.consume(k: 0); }
+fn bool eatB(H h) { return true; }
+type enum K { A, B }
+fn int32 shortCircuit(bool c) { H h = H.make(v: 40); return give h.test(k: c && eatB(h: give h)); }
+fn int32 oneArm(K k) { H h = H.make(v: 40); return give h.consume(k: match (k) { case B: 2; case A: { int32 r = eatH(h: give h); := r; } }); }
+fn int32 oneBranch(K k, bool c) {
+    H h = H.make(v: 40);
+    return give h.consume(k: match (k) { case B: 2; case A: { int32 r = 2; if (c) { r = eatH(h: give h); } := r; } });
+}
+fn uint8 main() { return cast<uint8>(shortCircuit(c: true) + oneArm(k: K::A) + oneBranch(k: K::A, c: true) - 84); }

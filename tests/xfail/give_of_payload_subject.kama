@@ -1,0 +1,12 @@
+// A `match` arm's payload binding is a place in its subject, so a `give` of the subject beside a `const ref` of the
+// binding drops what the binding reads (KR-644): through 0.9.1249 this built and `fs` read `a` after clearing `b` (ASan
+// heap-use-after-free).
+import { std::collections::DynamicArray };
+fn int32 fs(const ref DynamicArray<int32> a, Optional<DynamicArray<int32>> b) { b = Optional::None; return a[0] + 35; }
+fn int32 drop2(Optional<DynamicArray<int32>> b) { return 1; }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 7);
+    Optional<DynamicArray<int32>> o = Optional::Some(value: give d); int32 r = 0;
+    match (o) { case Some(value: v): { r = fs(a: v, b: give o); } case None: { r = drop2(b: give o); } };
+    return cast<uint8>(r);
+}

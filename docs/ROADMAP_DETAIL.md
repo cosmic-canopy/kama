@@ -4090,37 +4090,11 @@ compares a view being stored with the view it is stored into. Three routes reach
 The call-site rule wants every pair of view-bearing arguments the callee could store one into the other, and a contract
 value bound to a view wants the view's depth. **Size:** M.
 
-<a id="s2-give-beside-borrow"></a>
-
-### A `give` of a place another argument of the same call reads (KR-644)
-
-Found by the adversarial review of `0.9.1236`'s read-only `?:` place, as the control for its `?:` twin; present on
-`0.9.1228`. The argument-overlap check refuses a `ref` argument beside a `const ref` one over the same place, and a view
-written beside a `const ref` it covers. A `give` hands the place's value to the callee, which may drop it, so it is a
-write to that place as a `ref` is, and the check does not count it:
-
-```kama
-fn int32 f(const ref DynamicArray<int32> a, DynamicArray<int32> b) {
-    DynamicArray<int32> z = DynamicArray.empty(); b = give z; return a[0];
-}
-// f(a: x, b: give x) builds: 2 where 7, ASan heap-use-after-free in `f`
-```
-
-Its `?:` twin, `f(a: c ? x : y, b: give x)`, is the same once the check counts it: since `0.9.1237` the check walks both
-arms of a `?:`. The probes are `u013` and `u014` in the review's set.
-
-The second review (of `0.9.1239`) found the same in an expression: an operand is read in place, as a `const ref`
-argument is, so `string t = s + eat(x: give s);` reads `s` after the right side moved it. That gives 40 where 60, the
-length of the right side alone, and `s = s + keep(x: give s)` gives 20 where 40. kama evaluates operands in the order
-they are written (SPEC § *Arguments are evaluated in the order they are written*), so `s` was reached first. The answer
-is the call's: a `give` of a place another operand of the same expression reads is refused, as `both(a: copy s, b:
-give s)` with the `give` first is. Probes `s044`, `s055`, `s056`. **Size:** S.
-
 <a id="s2-payload-view-subject-write"></a>
 
 ### A view of a `match` payload outlives a write to the subject (KR-645)
 
-Found by the same review; present on `0.9.1228`. A borrowing `match` binds its payload in place, and a write to the
+Found by the adversarial review of `0.9.1236`'s read-only `?:` place; present on `0.9.1228`. A borrowing `match` binds its payload in place, and a write to the
 subject in an arm that still uses the binding is refused: the write marks the binding stale, and the next use names it.
 A `borrow` window over the binding (`borrow v.view() as w`) makes a second name for the same storage, and the mark does not
 reach it:
@@ -4317,6 +4291,222 @@ check (`ternaryJoin`) wants that narrowing as it has a base and a derived class:
 `copy` makes a value, and a place result is no value, so the marker means nothing there; SPEC refuses a marker on any
 sub-expression that is borrowed, and an arm of an owning `?:` in a returned place is refused so ("`give`/`copy` mark a
 value being handed off"). A whole returned place wants the same refusal. **Size:** S.
+
+### Found by the second review of the move rule, 2026-12-20 (KR-622..624)
+
+The adversarial review of the second build of the rule that refuses a move of a place something still to run uses
+(`0.9.1250`) ran about 110 probes on it and on `0.9.1249`. What it found among the rule's own positions was fixed before
+the commit: a compound store into a field, a bare field of `this` and a store through a `ref` method as store targets, a
+consumed field receiver, a variant's view payload, a `string` method's arguments, a `Split`'s separator, a store into a
+payload binding, and a `give` in a `match` arm that returns first. These three are older, and `0.9.1249` shows each,
+quoted with the review's probe name.
+
+<a id="s2-contract-local-move"></a>
+
+#### A contract local does not hold its object against a move (KR-622)
+
+```kama fragment
+type contract Counter for resource { const fn int32 get(int32 k); }
+// Leaf implements Counter and owns a DynamicArray<int32>; eatL(Leaf x) drops it
+Leaf l = Leaf.make(); const Counter c = l;
+int32 z = eatL(x: give l);
+return cast<uint8>(c.get(k: z));   // builds; `get` reads the freed array (ASan heap-use-after-free)
+```
+
+Probes `contract_local_give` (`const`) and `contract_local_mut` (writable), and inside one call `contract_local_recv`,
+`c.get(k: eatL(x: give l))`, and `contract_local_arg`, `two(a: cm, b: give m)`. SPEC § *Contracts* says a contract
+local "borrows its object for as long as the local lives". `bindContractLocal` records what a writable one borrows, for
+the rule on writes through it only, and a `const` one records nothing, so a move of the object is never judged against
+the local.
+The fix records both, and `markMoved` refuses a move of a place a live contract local borrows, as a `borrow` window's
+freeze does. To decide with it: whether the borrow ends at the local's scope, as SPEC says, or at its last use. **Size:** M.
+
+<a id="s2-payload-through-call"></a>
+
+#### A payload binding of a `match` on a place a call returns loses its subject (KR-623)
+
+```kama fragment
+// B owns DynamicArray<Optional<DynamicArray<int32>>> xs; `const fn const ref … items()` returns it
+match (o) {   // Optional<B>
+    case Some(value: v): { match (v.items()[0]) {
+        case Some(value: w): { int32 z = drop2(b: give o); r = w[0] + z; }   // builds; reads the freed array
+        case None: { r = drop2(b: give o); } }; }
+    case None: { r = drop2(b: give o); }
+};
+```
+
+Probes `nested_payload_call_stale` and, with `fs(a: w, b: give o)`, `nested_payload_elem`. A payload binding is a place
+in its subject, and the write rule marks it stale when the subject is written. `armPlaces` follows the subject with
+`rootBinding`, which stops at a call, so `w` maps to `v` and never to `o`; `match (v)` and `match (v[0])` are followed
+and refused. A place a call hands back roots where `elemPlaces` roots it, at the receiver's places. **Size:** S.
+
+<a id="s2-ctor-give-this"></a>
+
+#### `give this` in a named constructor passes `kama check`, and clang refuses its C (KR-624)
+
+```kama fragment
+type resource H { DynamicArray<int32> d; int32 n;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 7); this.n = 0;
+                         int32 k = eatH(b: give this); this.n = this.d[0] + k; }
+}
+fn int32 eatH(H b) { return 1; }
+```
+
+`kama check` passes it and the build fails in C: "passing `kF_t__H *` to parameter of incompatible type `kF_t__H`"
+(probes `ctor_give_this_plain`, `ctor_give_this_cref`). In a constructor `this` is the pointer to what is being built.
+A method's `give this` hands the object on; here the hand-off neither dereferences it nor is refused. Either the
+constructor's `this` is handed on by value like a `give fn`'s, and nothing after the `give` may touch it, or a
+constructor may not give away what it is building. The second is the smaller rule. **Size:** S.
+
+### Found by the third review of the move rule, 2026-12-20 (KR-625..627)
+
+The third adversarial review of the same rule (`0.9.1250`, after the second review's fixes) ran about 130 probes on it
+and on `0.9.1249`. What it found in the rule was fixed before the commit: a move in a `match` arm that breaks out of a
+loop inside the construct, the receiver of `.split()` and of a call through a handle or a contract value, and a
+false refusal of a move in an arm that breaks out of a loop around the construct. These three are older, and
+`0.9.1249` shows each.
+
+<a id="s2-contract-handle-move"></a>
+
+#### A `give` of a contract handle is not recorded as a move (KR-625)
+
+```kama fragment
+type contract Getter for resource { fn int32 get(int32 k); }
+fn int32 eatO(Owned<Getter> p) { return 2; }
+Owned<Getter> p = new W.make();   // W implements Getter
+int32 z = eatO(p: give p);
+int32 r = p.get(k: z);            // passes `kama check`; the call reads the nulled handle (UBSan)
+```
+
+The `give` nulls the handle's object pointer at run time, so a second `give` hands on a null handle harmlessly, but a
+call through it dereferences null. Nothing at compile time records the move: `eatO(p: give p)` twice passes `kama
+check`, and so do `Owned<Getter> q = give p;` after one and the same over `Shared<Getter>`. Over a class, `Owned<W>`,
+the use is refused, "use of `p` after it was moved". The handle's `give` wants the class handle's `markMoved`, which
+also lets the move rule judge `p.get(k: eatO(p: give p))` (probes `sp_recv_contract`, `sp_recv_contract_sh`), which it
+holds the receiver for already. **Size:** S.
+
+<a id="s2-write-beside-held"></a>
+
+#### A write beside a place held for a later use is not judged (KR-626)
+
+```kama fragment
+fn string grow(ref DynamicArray<int32> xs) { xs.add(item: 1); xs.add(item: 2); return ""; }   // reallocates
+fa(a: xs[0], b: grow(xs: ref xs))            // `a` points into the freed buffer
+fv(v: xs.view(), b: grow(xs: ref xs))        // the view the same
+xs[0].contains(substring: grow(xs: ref xs))  // the receiver the same
+fa2(a: x[0], b: match (k) { case A: { x = DynamicArray.empty(); x.add(item: 5); := 2; } case B: 1; })
+```
+
+Each builds and reads freed storage (probes `constref_ref_mut`, `view_ref_mut`, `recv_ref_mut`, `arm_store_held`;
+ASan heap-use-after-free on `0.9.1249` and `0.9.1250`). The argument-overlap check compares the arguments of one call,
+so a `ref` one call deeper is unseen, and a store in an arm is no argument. The same shape in an operator is memory-safe
+and out of order: `xs[0] + grow(xs: ref xs)` reads its left operand after the right side wrote it, 41 where 40
+(`lop_ref_mut`), and a value field read through a method the same (`lop_types`), where SPEC says an operator's
+operands run in the order written. The compound form, `xs[0] += grow(xs: ref xs)`, is refused already. Since
+`0.9.1250` every construct that uses a place after its other parts run holds the place, and a MOVE of a held place is
+refused at `markMoved`; a write is the same question, asked where a write is noted (`noteSubjectWrite`, which ends a
+payload binding a write replaces; whether every store, `ref` argument and non-`const` receiver reaches it is to be
+checked first). For a left operand the answer may be a temporary instead of a refusal, as a scalar takes one already.
+**Size:** M.
+
+<a id="s2-simd-lane-read"></a>
+
+#### A `Simd` lane read passes `kama check`, and clang refuses its C (KR-627)
+
+`Simd<float32>#(4) s = [2.0f32; 4]; if (s[0] == 2.0f32) { return 42; }` passes `kama check` and the build fails:
+"call to undeclared function `Simd__kama_of__float32__kama_and__4__kama_end__get`" (probe `simd_index`, `0.9.1249`).
+Either a lane is read by index and the accessor is emitted, or indexing a `Simd` is refused with the way to read a
+lane. **Size:** S.
+
+### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-628..631)
+
+The fourth review (`0.9.1250` with the third's fixes) ran 103 probes on it and on `0.9.1249`. What it found in the rule
+was fixed before the commit: a region that leaves was taken to come back to the use when a loop inside the region broke
+or continued; a consumed receiver that an argument moved on only some paths ran on what the move took; and a call
+through a `BindableFunctionPtr` local was not held against a move of the local. Also fixed there, for one mistake, one
+diagnostic: a receiver moved before its consuming call is no longer also said to be "moved by one of its arguments".
+The fifth review (83 probes on the region rules) found that a move set aside kept only the first place it took, so
+passed out to an enclosing region it forgot a place held again inside that region (two calls holding `x`, one in the
+other's arm, with a `break` to a loop inside the inner call: the inner call read the freed array); fixed before the
+commit too. These four are older, and `0.9.1249` shows each.
+
+<a id="s2-loop-condition-jump"></a>
+
+#### A `break` or `continue` in a loop's own condition goes where the compiler does not think it does (KR-628)
+
+```kama fragment
+for (int32 j = 0; j < 3; j++) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 14);
+    while (match (k) { case A: { r = r + eatSum(x: give x); continue; } case B: false; }) { r = 100; }
+}
+```
+
+A loop's condition is emitted before its scope opens, so the analysis takes a `continue` in it as the enclosing loop's:
+the `for`'s next pass, where `x` is declared again. The C lowering hoists the condition inside the `while`'s own
+`while (1) {`, and the `continue` there runs the condition again, which hands the freed `x` to `eatSum` (probe
+`h_cond_jump_nohold`, ASan heap-use-after-free on `0.9.1249`; `h_for_cond` and `h_dowhile_cond` the same in the other
+two headers, and `h_while_cond_heldread` with a held `const ref` argument read after it). A `break` there is lowered as
+a jump to the enclosing loop's exit, so the two agree (the probe's `brk` returns 1). The rule of `0.9.1250` that judges
+a move in a region that leaves by where its jumps land inherits the analysis's answer.
+
+**What others do.** Rust 1.97.1 (run here): an unlabelled `break` or `continue` in a `while` condition is error
+E0590, "`break` or `continue` with no label in the condition of a `while` loop", and a labelled one (`break 'outer`) is
+accepted. C, Go and Swift have no statement in an expression, so the question does not arise.
+
+**Recommendation:** refuse a `break` or `continue` written in a loop's condition, or in a `for`'s update, as Rust does
+without a label. kama has no labels, so the loop it would leave cannot be named, and the test is written in the body
+instead (`while (true) { … if (!c) { break; } … }`). The other answer, a `continue` lowered as the enclosing loop's next
+pass, keeps a construct whose meaning a reader must look up. Once refused, the move rule may also stop counting a jump
+written before the move in its region, since a jump is then always emitted in the order it runs: `{ if (i < 2) {
+continue; } int32 s = eatSum(x: give x); return s; }` in a loop inside the call is refused by `0.9.1250` and is sound
+(probe `fr_jump_before_move`; the same arm with `return eatSum(x: give x);` builds). **Size:** S.
+
+<a id="s2-store-maybe-moved-target"></a>
+
+#### A store into a bare local whose right side moves it on some paths drops nothing (KR-629)
+
+```kama fragment
+L x = L.make(v: 1);
+x = match (k) { case B: L.make(v: 2); case A: { s = eat(l: give x); := L.make(v: 3); } };
+```
+
+Run with `K::B`, the old `x` is never dropped: a destructor counting live values leaves one (probe `s_bare_store_leak`,
+exit 102 where 2, `0.9.1249` and `0.9.1250`). A store drops the old value only if the target is still live after the
+right side (`assignTargetLive`), and a target moved on some paths reads as not live. The same state before the store is
+refused, "was given away on some paths but not others, so this assignment cannot know whether to drop its old value".
+After the right side it wants the same refusal; kama keeps no drop flag. **Size:** S.
+
+<a id="s2-hidden-loop-break"></a>
+
+#### A `break` inside a `match` expression is not seen to leave its loop (KR-630)
+
+```kama fragment
+fn DynamicArray<int32> run(K k) {
+    while (true) { int32 q = match (k) { case A: { break; } case B: 1; }; DynamicArray<int32> r = DynamicArray.empty(); r.add(item: q); return r; }
+}
+```
+
+passes `kama check`, and clang refuses it: "non-void function does not return a value in all control paths" (probe
+`x_hidden_break_fn`); as a value arm's block, "variable `kama_match1` is used uninitialized whenever switch case is
+taken" (`x_hidden_break_noval`), `0.9.1249`. `alwaysExits` and `bodyDiverges` read a `while (true)` as never falling
+out unless `hasLoopBreak` finds a `break`, and it walks statements and a statement `match`'s arms, never a `match` in
+an expression. A loop already emitted is read right (`loopBroken` asks `_loopsBroken` first), so the fix is
+`hasLoopBreak` walking expressions too. **Size:** S.
+
+<a id="s2-bindable-copy-arg"></a>
+
+#### `copy` of a `BindableFunctionPtr` as an argument is not refused (KR-631)
+
+```kama fragment
+fn int32 eatG(BindableFunctionPtr<Op> g) { return 1; }
+BindableFunctionPtr<Op> g = mkG(k: 2);
+int32 r = g(a: eatG(g: copy g), b: 0);   // passes `kama check`; clang: undeclared `…__kama_copy`
+```
+
+`BindableFunctionPtr<Op> h = copy g;` is refused at the initializer: "a `BindableFunctionPtr` can't be `copy`d — whether
+its bound receiver is unique or shared is only known at run time; use `give`" (`0.9.1249`). An argument's `copy`
+does not reach that refusal, and the C calls a copy function a bindable does not have (probe `diag_copy_bindable`);
+where it is lowered is to be found first. The same refusal belongs there, and wherever else a `copy` is lowered. **Size:** S.
 
 <a id="s2-base-field-place"></a>
 

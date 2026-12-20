@@ -940,8 +940,18 @@ generic_uninst_view_escape	generic_uninst_view_escape.kama:11:4
 generic_value_owns_resource	generic_value_owns_resource.kama:4:0 generic_value_owns_resource.kama:4:60
 generic_when_unsatisfied	generic_when_unsatisfied.kama:23:11
 generic_wrong_bound_call	generic_wrong_bound_call.kama:5:4
+give_after_operand_read	give_after_operand_read.kama:10:75 give_after_operand_read.kama:15:26 give_after_operand_read.kama:17:32
+give_beside_const_ref_arg	give_beside_const_ref_arg.kama:12:58 give_beside_const_ref_arg.kama:17:25 give_beside_const_ref_arg.kama:19:29
+give_beside_string_arg	give_beside_string_arg.kama:11:67 give_beside_string_arg.kama:9:46
+give_beside_view_arg	give_beside_view_arg.kama:12:32 give_beside_view_arg.kama:14:39 give_beside_view_arg.kama:17:63
+give_consumed_receiver_some_paths	give_consumed_receiver_some_paths.kama:14:65 give_consumed_receiver_some_paths.kama:15:56 give_consumed_receiver_some_paths.kama:18:16
 give_copyable_local	give_copyable_local.kama:9:14
+give_in_arm_that_loops_back	give_in_arm_that_loops_back.kama:19:69 give_in_arm_that_loops_back.kama:27:75 give_in_arm_that_loops_back.kama:35:83 give_in_arm_that_loops_back.kama:42:47 give_in_arm_that_loops_back.kama:51:96 give_in_arm_that_loops_back.kama:59:96
 give_inline_ctor_arg	give_inline_ctor_arg.kama:7:22
+give_into_own_store	give_into_own_store.kama:10:71 give_into_own_store.kama:11:46 give_into_own_store.kama:22:21 give_into_own_store.kama:23:41 give_into_own_store.kama:25:56 give_into_own_store.kama:9:67
+give_of_call_receiver	give_of_call_receiver.kama:17:70 give_of_call_receiver.kama:24:117 give_of_call_receiver.kama:36:25 give_of_call_receiver.kama:40:26 give_of_call_receiver.kama:42:25 give_of_call_receiver.kama:44:42 give_of_call_receiver.kama:46:101
+give_of_indexed	give_of_indexed.kama:10:33 give_of_indexed.kama:8:26
+give_of_payload_subject	give_of_payload_subject.kama:10:55
 give_positional_call	give_positional_call.kama:6:18
 give_ptr_local_reuse	give_ptr_local_reuse.kama:13:34 give_ptr_local_reuse.kama:16:11
 give_unknown_method	give_unknown_method.kama:7:13
@@ -1518,7 +1528,7 @@ operator_instance_collision	operator_instance_collision.kama:11:0
 operator_literal_fits_two	operator_literal_fits_two.kama:11:10
 operator_missing	operator_missing.kama:10:13
 operator_operand_moved	operator_operand_moved.kama:13:23
-operator_operand_moved_generic	operator_operand_moved_generic.kama:13:52
+operator_operand_moved_generic	operator_operand_moved_generic.kama:14:48 operator_operand_moved_generic.kama:14:52
 operator_operand_no_conversion	operator_operand_no_conversion.kama:11:10
 operator_scalar_ambiguous	operator_scalar_ambiguous.kama:11:10
 operator_string_operand	operator_string_operand.kama:10:0 operator_string_operand.kama:18:0 operator_string_operand.kama:9:0

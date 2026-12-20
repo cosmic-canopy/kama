@@ -1,0 +1,128 @@
+// A `give` is refused only where something still to run uses the place it gives (KR-644). Each shape here gives a place
+// beside a read that is done first, or of another place, and builds and moves only what it names. Returns 42.
+import { std::collections::DynamicArray };
+fn int32 f(const ref DynamicArray<int32> a, DynamicArray<int32> b) { return a[0] + b[0]; }
+fn string keep(string x) { return give x; }
+fn isize eatLen(string x) { return x.length(); }
+fn int32 eatSum(DynamicArray<int32> x) { return x[0]; }
+fn string up(const ref string a) { return a + "!"; }
+fn int32 fi(isize a, int32 b) { return cast<int32>(a) + b; }
+fn int32 fn2(const ref int32 a, int32 b) { return a + b; }
+fn string eatXs(DynamicArray<string> x) { return copy x[0]; }
+type resource H { DynamicArray<int32> d; DynamicArray<int32> e; string a; string b;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 21); this.e = DynamicArray.empty(); this.e.add(item: 7);
+                         this.a = "twelve-bytes"; this.b = "eight-by"; }
+    public const fn int32 get() { return this.d[0]; }
+    public give fn int32 fields() { return f(a: this.e, b: give this.d); }          // another field: 7 + 21
+    public give fn isize disjoint() { string t = this.a + keep(x: give this.b); return t.length(); }   // 20
+    public give fn int32 element() { return this.d[0] + eatSum(x: give this.d); }   // read into a temporary: 42
+}
+fn int32 eatH(H x) { return x.get(); }
+type resource G { DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 37); }
+    public fn ref int32 at(isize i) { return this.d[i]; }
+}
+fn int32 eatG(G x) { return 5; }
+fn Optional<int32> parse(bool ok) { if (ok) { return Optional::Some(value: 2); } return Optional::None; }
+fn int32 fa(const ref DynamicArray<int32> a, int32 b) { return a[0] + b; }
+// A move on a path that leaves first never reaches the read: an arm that returns, or an `if` in one.
+fn int32 early(bool ok, bool c) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    return fa(a: x, b: match (parse(ok: ok)) { case Some(value: v): v; case None: { if (c) { return eatSum(x: give x) + 2; } := 2; } });
+}
+// ...and an arm that breaks out of, or continues, a loop around the call.
+fn int32 brokenOut() {
+    int32 total = 0; int32 i = 0;
+    while (true) {
+        DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 10);
+        total = total + fa(a: x, b: match (parse(ok: i < 2)) { case Some(value: v): v; case None: { total = total + eatSum(x: give x); break; } });
+        i++;
+    }
+    return total;   // 12 + 12 + 10
+}
+fn int32 continuedOut() {
+    int32 total = 0;
+    for (int32 i = 0; i < 3; i++) {
+        DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 14);
+        total = total + fa(a: x, b: match (parse(ok: i != 1)) { case Some(value: v): v; case None: { total = total + eatSum(x: give x); continue; } });
+    }
+    return total;   // 16 + 14 + 16
+}
+// ...and loops inside such an arm after the move: a `break` or `continue` that lands inside the arm still leaves it, as
+// does an `if` branch that takes the value, iterates it and returns.
+fn int32 loopsInside(bool ok) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40); x.add(item: -3); x.add(item: 5);
+    return fa(a: x, b: match (parse(ok: ok)) {
+        case Some(value: v): v;
+        case None: {
+            DynamicArray<int32> rest = give x;
+            int32 sum = 0; int32 i = 0;
+            foreach (int32 e in rest) { if (e < 0) { continue; } sum += e; }   // 45
+            while (true) { i++; if (i > 2) { break; } }                       // 3
+            return sum - i;
+        }
+    });
+}
+fn int32 branchInside(bool ok) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40); x.add(item: -1); x.add(item: 2);
+    return fa(a: x, b: match (parse(ok: ok)) {
+        case Some(value: v): v;
+        case None: {
+            if (!ok) { DynamicArray<int32> mine = give x; int32 s = 0; foreach (int32 e in mine) { if (e < 0) { continue; } s += e; } return s; }
+            := 2;
+        }
+    });
+}
+// ...and a `break` out of a loop between two calls that both hold the place, inside an arm that returns: neither call
+// runs after the move.
+fn int32 betweenCalls(bool ok) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    return fa(a: x, b: match (parse(ok: ok)) {
+        case Some(value: v): v;
+        case None: {
+            int32 r = 1;
+            while (true) { r = fa(a: x, b: match (parse(ok: ok)) { case None: { r = eatSum(x: give x); break; } case Some(value: w): w; }); }
+            return r + 2;
+        }
+    });
+}
+fn int32 earlyRecv(bool ok) {
+    DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 40);
+    d.add(item: match (parse(ok: ok)) { case Some(value: v): v; case None: { return eatSum(x: give d) + 2; } });
+    return d[0] + d[1];
+}
+fn uint8 main() {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 7);
+    DynamicArray<int32> y = DynamicArray.empty(); y.add(item: 35);
+    if (f(a: x, b: give y) != 42) { return 1; }                                      // another local
+    string s = "twenty-bytes-string!"; string u = "twenty-two-bytes-text!";
+    if ((s + keep(x: give u)).length() != 42) { return 2; }                          // another operand
+    if (s.length() + eatLen(x: copy s) != 40) { return 3; }
+    string s2 = "twenty-bytes-string!";
+    if (s2.length() + eatLen(x: give s2) != 40) { return 4; }                        // a length, read first
+    string s3 = "twenty-bytes-string!";
+    if ((up(a: s3) + keep(x: give s3)).length() != 41) { return 5; }                 // a fresh string, made first
+    string s4 = "twenty-bytes-string!";
+    if ((keep(x: copy s4) + keep(x: give s4)).length() != 40) { return 6; }          // a copy, made first
+    DynamicArray<string> xs = DynamicArray.empty(); xs.add(item: "nine-byte");
+    if (("${xs[0]}" + eatXs(x: give xs)).length() != 18) { return 7; }              // an interpolation, made first
+    if (fi(a: x.length(), b: eatSum(x: give x)) != 8) { return 8; }                  // a by-value read, made first
+    int32 n = 7;
+    if (fn2(a: n, b: give n) != 14) { return 9; }                                    // a plain value is copied
+    string r = "abc";
+    r = keep(x: give r);                                                              // a bare name, refilled
+    if (r.length() != 3) { return 10; }
+    H h1 = H.make(); int32 r1 = give h1.fields(); if (r1 != 28) { return 11; }
+    H h2 = H.make(); isize r2 = give h2.disjoint(); if (r2 != 20) { return 12; }
+    H h3 = H.make(); int32 r3 = give h3.element(); if (r3 != 42) { return 13; }
+    H h4 = H.make(); if (h4.get() + eatH(x: give h4) != 42) { return 14; }           // a method's result, read first
+    G g = G.make(); if (g.at(i: 0) + eatG(x: give g) != 42) { return 15; }            // a scalar a `ref` method returns
+    if (early(ok: true, c: true) != 42 || early(ok: false, c: true) != 42) { return 16; }
+    if (earlyRecv(ok: true) != 42 || earlyRecv(ok: false) != 42) { return 17; }
+    if (brokenOut() != 34) { return 18; }
+    if (continuedOut() != 46) { return 19; }
+    if (loopsInside(ok: true) != 42 || loopsInside(ok: false) != 42) { return 20; }
+    if (branchInside(ok: true) != 42 || branchInside(ok: false) != 42) { return 21; }
+    if (betweenCalls(ok: true) != 42 || betweenCalls(ok: false) != 42) { return 22; }
+    return 42;
+}

@@ -1,0 +1,1 @@
+cannot move `d` here: the receiver of `.add()` uses it after this runs

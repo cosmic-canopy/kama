@@ -1,6 +1,7 @@
 // A generic body's operator over its own parameter is judged in each instance (tests/operator_resource_operand): with a
 // number, a value or a `Copyable(bare: copy)` resource `a + a + a` copies; with a resource that has no `Copyable`, the
-// right operand moves, and the third `a` is a use after the move, refused where that instance is made.
+// right operand moves, refused where that instance is made: the second `a` is moved into `rhs` while the left one is
+// still the operator's `this` (KR-644), and the third `a` is a use after the move.
 type resource Tok implements Arithmetic<This> {
     int64 v;
     public ctor make(int64 v) { this.v = v; }
