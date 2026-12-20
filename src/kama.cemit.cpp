@@ -5208,6 +5208,32 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
         const std::string e = unparseExpr(v->value);
         return e.empty() ? std::string() : (v->isGive ? "give " : "copy ") + e;
     }
+    // A `match` reads back whole, each arm's pattern and value as written, and a block arm as `{ … }` (KR-591: unhandled
+    // through 0.9.1247, so a message naming one printed "`` is a value" and suggested `Tx v = ;`).
+    if (auto* m = dynamic_cast<MatchNode*>(n)) {
+        const std::string subj = unparseExpr(m->subject);
+        if (subj.empty() || !m->arms) return "";
+        std::string out = "match (" + subj + ") {";
+        for (auto& a : *m->arms) {
+            if (!a || !a->variantName) return "";
+            out += " case " + *a->variantName;
+            if (a->bindings && !a->bindings->empty()) {
+                out += "(";
+                for (size_t i = 0; i < a->bindings->size(); ++i) {
+                    const auto& b = (*a->bindings)[i];
+                    const auto* l = a->labels && i < a->labels->size() ? (*a->labels)[i].get() : nullptr;
+                    out += (i ? ", " : "") + (l ? *l + ": " : std::string()) + (b ? *b : std::string("_"));
+                }
+                out += ")";
+            }
+            if (a->body) {
+                const std::string v = unparseExpr(a->body);
+                if (v.empty()) return "";
+                out += ": " + v + ";";
+            } else out += ": { … }";
+        }
+        return out + " }";
+    }
     return "";   // unhandled form → caller degrades to a bare "assertion failed"
 }
 
@@ -37123,13 +37149,23 @@ bool CEmitter::checkContractObject(const std::string& nm, SharedExpression rhs, 
         // hidden owner; kama writes the owner down.
         auto* h = dynamic_cast<HandoffNode*>(rhs.get());
         auto* t = dynamic_cast<TernaryExpressionNode*>(rhs.get());
+        auto* m = dynamic_cast<MatchNode*>(rhs.get());
         const std::string c = exprClass(h ? h->value : rhs);
         if (c.empty() || !valueReachesContract(h ? h->value : rhs, c, lt->second)) return false;
-        // The whole initializer, so a `?:` and a hand-off are spelled here: `unparseExpr` leaves both out, since it
-        // writes no parentheses and a `?:` inside a larger expression would read with the wrong precedence.
-        const std::string shown = h ? std::string(h->isGive ? "give " : "copy ") + unparseExpr(h->value)
-                                : t ? unparseExpr(t->condition) + " ? " + unparseExpr(t->LHS) + " : " + unparseExpr(t->RHS)
+        // The whole initializer, a `?:` without the parentheses `unparseExpr` puts around one.
+        const std::string shown = t ? unparseExpr(t->condition) + " ? " + unparseExpr(t->LHS) + " : " + unparseExpr(t->RHS)
                                     : unparseExpr(rhs);
+        // A `match` whose every arm names an object of its own (not one its pattern binds) chooses among objects as a
+        // `?:` of two names does: the repair is the statement form, which stores each into the binding (KR-591).
+        bool matchOfNames = m && m->arms && !m->arms->empty();
+        if (matchOfNames)
+            for (auto& a : *m->arms) {
+                auto* id = a && a->body ? dynamic_cast<IdentifierNode*>(a->body.get()) : nullptr;
+                bool bound = false;
+                if (id && id->value && a->bindings)
+                    for (auto& b : *a->bindings) if (b && *b == *id->value) bound = true;
+                if (!id || !isNamedValue(id) || bound) { matchOfNames = false; break; }
+            }
         const std::string bind = isStore ? nm : demangleForDisplay(lt->second) + " " + nm;   // `Counts c` or `c`
         std::string repair;
         if (h && h->isGive)   // nothing moves into a borrow
@@ -37138,6 +37174,24 @@ bool CEmitter::checkContractObject(const std::string& nm, SharedExpression rhs, 
         else if (t && isNamedValue(t->LHS.get()) && isNamedValue(t->RHS.get()))
             repair = "Choose the object with `if`/`else` (`" + bind + " = " + unparseExpr(t->LHS) + "; if (!("
                    + unparseExpr(t->condition) + ")) { " + nm + " = " + unparseExpr(t->RHS) + "; }`)";
+        else if (matchOfNames) {
+            std::string arms;
+            const auto& first = (*m->arms)[0];
+            for (auto& a : *m->arms) {
+                arms += " case " + *a->variantName;
+                if (a->bindings && !a->bindings->empty()) {
+                    arms += "(";
+                    for (size_t i = 0; i < a->bindings->size(); ++i) {
+                        const auto* l = a->labels && i < a->labels->size() ? (*a->labels)[i].get() : nullptr;
+                        arms += (i ? ", " : "") + (l ? *l + ": " : std::string()) + "_";
+                    }
+                    arms += ")";
+                }
+                arms += a == first ? ": { }" : ": { " + nm + " = " + unparseExpr(a->body) + "; }";
+            }
+            repair = "Choose the object with a `match` statement (`" + bind + " = " + unparseExpr(first->body) + "; match ("
+                   + unparseExpr(m->subject) + ") {" + arms + " };`)";
+        }
         else
             repair = "Bind it to a local first (`" + demangleForDisplay(c) + " v = " + shown + "; " + bind + " = v;`)";
         unsupported(("`" + nm + "` borrows its object, and `" + shown + "` is a value, which nothing holds beyond this "

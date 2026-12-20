@@ -4396,16 +4396,6 @@ Found by the same review; each present on `0.9.1223`, each "kama: built" never r
 
 **Size:** S–M.
 
-<a id="s2-match-render"></a>
-
-### A `match` is rendered as nothing in a diagnostic (KR-591)
-
-Found by the same review; present on `0.9.1223`. `Committable k = match (o) { case Some(value: _): tx; case None: ty; };`
-is refused with "`k` borrows its object, and `` is a value, which nothing holds beyond this statement. Bind it to a
-local first", whose suggestion is `Tx v = ; Committable k = v;`: it names nothing, and a local of a transaction is
-refused. `unparseExpr` renders a `?:` since `0.9.1224` and wants a `match`; for a view that closes its window the remedy
-is `if`/`else`. **Size:** S.
-
 <a id="s2-probe-inner-calls"></a>
 
 ### The as-written probe solves a generic call inside a generic body (KR-286)

@@ -1,0 +1,25 @@
+// The repair xfail/contract_local_match_value suggests, built (KR-591): a contract local chooses among open transactions
+// with a `match` statement that stores each into it. `o` is `None`, so `ty` commits and `tx` rolls back. Returns 102.
+import { std::collections::DynamicArray, std::collections::View };
+type contract Committable for view { fn void commit(); }
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx implements Committable {
+    View<int32> log; bool done;
+    public ctor over(View<int32> log) { this.log = log; this.done = false; }
+    public fn void commit() { this.done = true; }
+    ~Tx() { this.log[1] = this.log[1] + 1; if (!this.done) { this.log[0] = this.log[0] + 1; } }
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log;
+    public ctor make() { this.log = DynamicArray.empty(); this.log.add(item: 0); this.log.add(item: 0); }
+    public fn Tx begin() { return Tx.over(log: this.log.viewMut()); }
+    public const fn int32 rollbacks() { return this.log[0]; }
+    public const fn int32 closes() { return this.log[1]; }
+}
+// a contract local initialized by a value `match` over closing aliases
+fn uint8 main() {
+    Conn x = Conn.make(); Conn y = Conn.make();
+    Optional<int32> o = Optional::None;
+    borrow x.begin() as tx, y.begin() as ty { Committable k = tx; match (o) { case Some(value: _): { } case None: { k = ty; } }; k.commit(); }
+    return cast<uint8>(x.rollbacks() * 100 + y.rollbacks() * 10 + x.closes() + y.closes());   // 100 + 0 + 2
+}
