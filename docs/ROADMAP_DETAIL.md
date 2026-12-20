@@ -2032,6 +2032,41 @@ dead in practice.
 
 **Next:** step 1, the frame design below, with D11's write rule taking the owner walk's place in the gate (D11d).
 
+<a id="s1-comptime-text"></a>
+
+### A type cannot state a text fact at compile time (KR-599)
+
+Reported 2026-12-19. Measured on `0.9.1228`:
+
+| form | today |
+|---|---|
+| `comptime string EXT = "glb gltf";` | refused: "a `comptime` is a value the compiler bakes into read-only storage, which owns nothing — `string` owns memory" |
+| a type's `public comptime string extensions = "glb gltf";` | refused: "unsupported expression in comptime fn (no I/O, allocation, pointers, or strings)" |
+| a module `static string` | refused the same way |
+| a contract requiring a constant | refused: "a `contract` holds no state"; it can require only a `static fn` |
+| `public static fn string extensions() { return "glb gltf"; }`, called through `K::extensions()` | builds and runs, but `kama query` cannot answer it without running it |
+
+**Why it matters.** Some facts about a type are text: the file extensions an asset type reads, a format's name, a MIME
+type. A tool that learns a program through `kama query` and runs none of its code (a build tool that checks every
+record names a file its type can read) cannot learn such a fact today. It has to be stated a second time, outside
+the program, beside the type, and the two copies can drift. Engines state it on the loader (Bevy's
+`fn extensions(&self) -> &[&str]`, Godot's `get_recognized_extensions`, Unity's `[ScriptedImporter(1, "cube")]`), and
+each is read by an editor that runs the code. The query answering a constant's value is KR-598; this row is about
+what a constant may hold.
+
+**Verdict: scheduled, design first.** A brief for the maintainer, comparing general-purpose languages first:
+- C++ `static constexpr std::string_view` or `const char*`;
+- Rust `const EXT: &str`, and an associated `const` a trait requires (`trait Reads { const EXTENSIONS: &'static [&'static str]; }`);
+- Zig's comptime `[]const u8`; Go's untyped string `const`; C# `const string`; Swift `static let`.
+
+Questions for the brief:
+1. The type. Is it `string`, whose bytes a literal's constant would not own, or a view over static bytes? A `string`
+   owns memory today, which is why the refusal exists.
+2. Is a literal the only initializer, or any compile-time text?
+3. May a contract require a constant (an associated `const`)? That is what lets a generic read the fact through its
+   bound and the query report it per implementer.
+4. Is a list of strings in scope, or only one?
+
 <a id="s2"></a>
 
 ## 2. Deferred language bits (tracked)
@@ -3868,6 +3903,39 @@ Decisions (ruled as recommended, 2026-12-19):
    is read from the template. A type parameter as the base itself stays refused, as in C#, Java, Kotlin and Go.
 
 **Size:** M to build. Remove both xfails and the SPEC sentence when it ships, and add a fixture for each form.
+
+<a id="s2-generic-own-constant-store"></a>
+
+### A generic type's own constant cannot be stored into a field in its own body (KR-597)
+
+Reported 2026-12-19. Reproduced on `0.9.1228`:
+
+```kama
+type value Box<K> {
+    uint32 n;
+    public comptime uint32 empty = 7;
+    public ctor make() { this.n = Box::<K>::empty; }                       // refused
+    public const fn bool isEmpty() { return this.n == Box::<K>::empty; }   // resolves
+}
+```
+
+The store is refused with "a value-producing `match` / variant construction here needs a typed assignment target —
+assign to a plain local". The right-hand side is neither a `match` nor a variant. The same constant resolves in every
+other position measured:
+- read into a typed local first (`uint32 e = Box::<K>::empty; this.n = e;`), which builds and runs;
+- compared in a method;
+- read outside the type (`Box::<int32>::empty`);
+- in a non-generic type's field store (`this.slot = Handle::noneSlot;`), which compiles.
+
+Inside the type, `This::empty` and a bare `empty` do not resolve, so the turbofish spelling is the only one there is.
+Unprobed: the likely cause is that a field store reads `Type::<Args>::name` as a variant construction, the
+`Enum::Case` shape, where a local's initializer resolves it as a constant first.
+
+**Fix:** a field store resolves a generic type's constant as a local's initializer does, and no refusal names a
+construct that is not there. Probe `This::empty` and a bare `empty` in the same pass, against what SPEC says names a
+type's own constant from inside it.
+
+**Size:** S?: unprobed past the measurement.
 
 <a id="s2-generic-contract-handle-param"></a>
 
@@ -13167,3 +13235,30 @@ docs.rs, Go `go doc` and pkg.go.dev, Zig `-femit-docs`. **Recommended:** the two
 since it answers from what the compiler resolved and a renderer outside the compiler then gets them right; then a
 `kama doc` renderer, whose shape, and whether the registry hosts its output, wants its own brief. Beside KR-40.
 Whether a symbol is exported shipped in `0.9.897` (`exported` on every query result); the doc comment stays here.
+
+<a id="s10-query-constant-value"></a>
+
+### `kama query` gives a constant's name and neither its type nor its value (KR-598)
+
+Reported 2026-12-19. Measured on `0.9.1228`, over `comptime int32 COUNT = 2;` and a type's
+`public comptime int32 version = 3;`:
+- `--symbols --json` gives `{"line":4,"column":15,"kind":"constant","name":"COUNT","exported":false}` and
+  `{"kind":"constant","name":"Model::version","container":"Model",…}`;
+- `--type 4:15` answers "constant COUNT".
+
+Neither says the type or the value. A field's result carries `signature`, `type`, `path` and `wire` (`0.9.1136`). A
+method's carries `signature`, `returns` and `params`. GOALS § 7 says `kama query --json` exposes what the compiler
+resolved about a program. A constant's value is resolved before any code runs, and a tool that learns a program
+through the query and runs none of it has no other way to read it.
+
+**Verdict: scheduled.** A constant's result gains:
+- `signature` (`comptime int32 COUNT = 2`);
+- `type` and `path`, as a field's do;
+- `value`, the resolved value: a JSON number for an integer or a float, a JSON boolean for a `bool`, and the case's
+  name for an enum. An integer outside ±2^53 is a JSON string, so a reader never loses a digit, as Go's
+  `encoding/json` `,string` and protobuf's JSON mapping of 64-bit integers do.
+
+`--type` answers `constant COUNT: int32 = 2`. These are new fields, so `schema` stays 3 (docs/agents.md: a new field
+does not bump it). A text constant's value follows once KR-599 decides what one is.
+
+**Size:** S?: the value is already folded (`Model::version + COUNT` builds). The work is reporting it per kind.
