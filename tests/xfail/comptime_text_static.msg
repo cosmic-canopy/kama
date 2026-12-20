@@ -1,0 +1,1 @@
+module `static` must be a value, UnsafePtr, `Simd`, or an `InlineArray` of values — `string` owns memory

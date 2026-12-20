@@ -310,6 +310,7 @@ comptime_assert_type_bind	comptime_assert_type_bind.kama:11:4
 comptime_call_unknown_arg	comptime_call_unknown_arg.kama:4:19
 comptime_const_calls_runtime_fn	comptime_const_calls_runtime_fn.kama:4:19
 comptime_const_cycle	comptime_const_cycle.kama:5:19
+comptime_const_dot_read	comptime_const_dot_read.kama:4:44
 comptime_fn_budget	comptime_fn_budget.kama:5:41
 comptime_fn_dup_runtime_fn	comptime_fn_dup_runtime_fn.kama:4:0
 comptime_fn_duplicate	comptime_fn_duplicate.kama:4:0
@@ -341,6 +342,13 @@ comptime_payload_kind_once	comptime_payload_kind_once.kama:5:29
 comptime_sizeof_extern_value	main.kama:8:19
 comptime_sizeof_unknown_arch	main.kama:8:19
 comptime_subset_every_path	comptime_subset_every_path.kama:10:4 comptime_subset_every_path.kama:11:17 comptime_subset_every_path.kama:12:14 comptime_subset_every_path.kama:13:14 comptime_subset_every_path.kama:14:4 comptime_subset_every_path.kama:15:4 comptime_subset_every_path.kama:16:39
+comptime_text_fn	comptime_text_fn.kama:2:34
+comptime_text_kind_mismatch	comptime_text_kind_mismatch.kama:3:0
+comptime_text_number_hole	comptime_text_number_hole.kama:3:26
+comptime_text_operator	comptime_text_operator.kama:3:24
+comptime_text_ref_arg	comptime_text_ref_arg.kama:5:18
+comptime_text_spec	comptime_text_spec.kama:3:25
+comptime_text_static	comptime_text_static.kama:3:0
 comptime_type_probe_member	comptime_type_probe_member.kama:8:37
 comptime_unknown_type_once	comptime_unknown_type_once.kama:5:18
 comptime_value_fallible_ctor	comptime_value_fallible_ctor.kama:6:0
@@ -494,6 +502,15 @@ contract_borrow_two_args	contract_borrow_two_args.kama:14:4
 contract_borrow_two_locals	contract_borrow_two_locals.kama:16:4
 contract_box_no_valid	contract_box_no_valid.kama:10:11
 contract_box_release	contract_box_release.kama:10:4
+contract_const_default	contract_const_default.kama:3:61
+contract_const_field	contract_const_field.kama:3:0
+contract_const_missing	contract_const_missing.kama:3:0
+contract_const_not_public	contract_const_not_public.kama:4:0
+contract_const_refined_missing	contract_const_refined_missing.kama:5:0
+contract_const_through_contract	contract_const_through_contract.kama:3:33
+contract_const_through_value	contract_const_through_value.kama:3:38
+contract_const_unproven	contract_const_unproven.kama:3:44
+contract_const_wrong_type	contract_const_wrong_type.kama:4:0
 contract_ctor_fallible_impl	contract_ctor_fallible_impl.kama:9:0
 contract_ctor_missing	contract_ctor_missing.kama:10:15 contract_ctor_missing.kama:5:0
 contract_enum_nonconforming	contract_enum_nonconforming.kama:15:23
@@ -545,6 +562,7 @@ contract_static_mismatch	contract_static_mismatch.kama:12:0
 contract_static_through_value	contract_static_through_value.kama:7:35
 contract_this_nested	contract_this_nested.kama:5:0
 contract_type_arg	contract_type_arg.kama:9:0
+contract_value_no_field	contract_value_no_field.kama:5:36
 contract_value_not_refined	contract_value_not_refined.kama:14:36
 contract_with_body	contract_with_body.kama:2:30
 contract_with_field	contract_with_field.kama:2:30

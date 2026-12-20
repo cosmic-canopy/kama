@@ -199,6 +199,7 @@ facts can then be read without running any of it. Each kind of value is shown th
 | Constant | `value` |
 |---|---|
 | a `bool` | a JSON boolean |
+| a `string` | a JSON string; the `signature` spells it as a kama literal (`comptime string FORMAT = "glTF"`) |
 | an integer | a JSON number, or a string when it is past ±2^53, so that no digit is lost |
 | a float | a JSON number in its shortest exact spelling (a `float32`'s as a `float32`); NaN and the infinities are `"nan"`, `"inf"` and `"-inf"` |
 | a case of a plain enum | its name, as a string |
@@ -210,6 +211,8 @@ facts can then be read without running any of it. Each kind of value is shown th
 
 The `signature` ends with `= value` for anything that is not an aggregate. A `static` answers its type and no
 value, since its value changes at run time. An `extern const` also has no value, because its value is the header's.
+A contract's required constant (`comptime string extension;`) answers its type and no value, since each implementer
+states its own; `--impl` lists them, and a read through a bound (`T::extension`) goes to the requirement.
 A generic type's constant that reads its type parameters has no single value, so it has none either:
 
 ```console

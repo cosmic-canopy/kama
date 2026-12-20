@@ -1,0 +1,1 @@
+`f` is a `Format` contract value, which has no fields — it reaches its object through the contract's methods

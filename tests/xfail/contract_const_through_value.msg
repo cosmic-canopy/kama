@@ -1,0 +1,1 @@
+`version` is a constant `Format` requires of each implementer, and a contract value does not know which type it holds — read it through a bound: `T::version`

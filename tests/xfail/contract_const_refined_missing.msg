@@ -1,0 +1,1 @@
+`Cell` implements `Wide<int32>`, which requires the constant `width`

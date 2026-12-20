@@ -1,0 +1,5 @@
+// KR-599 — a `comptime` constant is the type's, read `T::NAME`, through a bound as on a concrete type: `.` on a value
+// reads a field, which the constant is not.
+type contract Format for value { comptime int32 version; fn int32 size(); }
+fn int32 versionOf<T: Format>(T t) { return t.version; }
+fn uint8 main() { return 0; }

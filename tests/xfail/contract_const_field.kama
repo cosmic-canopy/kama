@@ -1,0 +1,8 @@
+// KR-599 — a field does not meet a required constant: each value holds a field, and a bound reads the type's.
+type contract Format for value { comptime int32 version; fn int32 size(); }
+type value Gltf implements Format {
+    public int32 version;
+    public ctor make() { this.version = 2; }
+    public fn int32 size() { return 1; }
+}
+fn uint8 main() { return 0; }

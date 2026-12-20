@@ -1,0 +1,1 @@
+a `contract` states no value — each implementer of `Format` gives its own `extension`, so remove the initializer

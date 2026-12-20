@@ -1,0 +1,1 @@
+`Format::extension` is a requirement, not a value — each implementer of `Format` states its own, so read it through a type: `T::extension`

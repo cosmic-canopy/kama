@@ -1,0 +1,4 @@
+// KR-599 — a contract value does not know which type it holds, so it reads no required constant: a bound does.
+type contract Format for value { comptime int32 version; fn int32 size(); }
+fn int32 versionOf(Format f) { return f.version; }
+fn uint8 main() { return 0; }

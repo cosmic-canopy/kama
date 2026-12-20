@@ -1,0 +1,4 @@
+// KR-599 — a format spec formats a number, and compile-time formatting is KR-605.
+comptime string NAME = "glTF";
+comptime string PADDED = "[${NAME:.2}]";
+fn uint8 main() { return 0; }

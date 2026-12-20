@@ -1,0 +1,1 @@
+a `comptime fn` builds no text yet (KR-605)

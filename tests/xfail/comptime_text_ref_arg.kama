@@ -1,0 +1,5 @@
+// KR-599 — a text constant is read-only storage: a `ref` argument is refused once, as a write, and not again as a
+// temporary.
+comptime string NAME = "glTF";
+fn void rename(ref string s) { s = "glb"; }
+fn uint8 main() { rename(s: ref NAME); return 0; }

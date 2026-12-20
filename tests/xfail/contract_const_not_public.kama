@@ -1,0 +1,9 @@
+// KR-599 — a required constant is public: any generic bound by the contract reads it.
+type contract Format for value { comptime string extension; fn int32 size(); }
+type value Gltf implements Format {
+    comptime string extension = "gltf";
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 size() { return 1; }
+}
+fn uint8 main() { return 0; }

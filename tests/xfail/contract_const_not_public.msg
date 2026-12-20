@@ -1,0 +1,1 @@
+`Gltf::extension` is not public, and `Format` requires it of every implementer

@@ -1,0 +1,79 @@
+// KR-599 — a contract may require a constant: `comptime T NAME;`, with no value, which each implementer states as a
+// `public comptime` member of that type. A generic reads it through its bound as `T::NAME`, resolved per instance — a
+// generic function's parameter and a generic type's alike. A refinement requires its parent's constants too, a generic
+// contract's instance as any other, and a contract may require constants alone. A contract value has none to read
+// (tests/xfail/contract_const_through_value).
+type contract Format for value {
+    comptime string extension;
+    comptime int32 version;
+    fn int32 size();
+}
+type contract Archive for value implements Format { comptime bool compressed; }
+type contract Named for value { comptime string name; }
+
+type value Gltf implements Format, Named {
+    int32 n;
+    public comptime string extension = "gltf";
+    public comptime int32 version = 2;
+    public comptime string name = "glTF";
+    public ctor make() { this.n = 1; }
+    public fn int32 size() { return this.n; }
+}
+
+type value Zip implements Archive {
+    int32 n;
+    public comptime string extension = "zip";
+    public comptime int32 version = 20;
+    public comptime bool compressed = true;
+    public ctor make() { this.n = 2; }
+    public fn int32 size() { return this.n; }
+}
+
+type value Raw<T> implements Format {                       // a generic implementer: every instance reads its template's
+    T held;
+    public comptime string extension = "raw";
+    public comptime int32 version = 1;
+    public ctor make(T held) { this.held = held; }
+    public fn int32 size() { return 3; }
+}
+
+type value Shelf<F: Format> {                               // a generic TYPE reads its parameter's constant too
+    F item;
+    public ctor make(F item) { this.item = item; }
+    public fn int32 version() { return F::version + this.item.size(); }
+}
+
+type contract Sized<T> for value { comptime int32 width; fn T get(); }       // a generic contract requires one too
+type contract Wide<T> for value implements Sized<T> { comptime bool wide; }   // ...and so does its refinement
+
+type value Cell implements Wide<int32> {
+    int32 v;
+    public comptime int32 width = 4;
+    public comptime bool wide = true;
+    public ctor make(int32 v) { this.v = v; }
+    public fn int32 get() { return this.v; }
+}
+
+fn int32 ver<T: Format>(T t) { return T::version + t.size(); }
+fn string ext<T: Format>(T t) { return T::extension; }
+fn bool packed<T: Archive>(T t) { return T::compressed && T::version > 10; }   // a parent's, through the child
+fn string nameOf<T: Named>(T t) { return T::name; }
+fn int32 widthOf<S: Sized<int32>>(S s) { return S::width + s.get(); }
+fn bool isWide<S: Wide<int32>>(S s) { return S::wide && S::width == 4; }
+
+fn uint8 main() {
+    Gltf g = Gltf.make();
+    Zip z = Zip.make();
+    Raw<int32> r = Raw.make(held: 5);
+    int32 bits = 0;
+    if (ver(t: g) == 3 && ver(t: z) == 22 && ver(t: r) == 4) { bits = bits | 1; }
+    if (ext(t: g) == "gltf" && ext(t: z) == "zip" && ext(t: r) == "raw") { bits = bits | 2; }
+    if (packed(t: z)) { bits = bits | 4; }
+    if (nameOf(t: g) == "glTF") { bits = bits | 8; }
+    Shelf<Zip> s = Shelf.make(item: z);
+    if (s.version() == 22) { bits = bits | 16; }
+    if (Gltf::extension == "gltf" && Raw::<int32>::version == 1) { bits = bits | 32; }   // the type's own, directly
+    Cell c = Cell.make(v: 3);
+    if (widthOf(s: c) == 7 && isWide(s: c)) { bits = bits | 64; }
+    return cast<uint8>(bits);
+}

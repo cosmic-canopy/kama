@@ -2032,99 +2032,21 @@ dead in practice.
 
 **Next:** step 1, the frame design below, with D11's write rule taking the owner walk's place in the gate (D11d).
 
-<a id="s1-comptime-text"></a>
-
-### A type cannot state a text fact at compile time (KR-599)
-
-Reported 2026-12-19. Measured on `0.9.1228`:
-
-| form | today |
-|---|---|
-| `comptime string EXT = "glb gltf";` | refused: "a `comptime` is a value the compiler bakes into read-only storage, which owns nothing — `string` owns memory" |
-| a type's `public comptime string extensions = "glb gltf";` | refused: "unsupported expression in comptime fn (no I/O, allocation, pointers, or strings)" |
-| a module `static string` | refused the same way |
-| a contract requiring a constant | refused: "a `contract` holds no state"; it can require only a `static fn` |
-| `public static fn string extensions() { return "glb gltf"; }`, called through `K::extensions()` | builds and runs, but `kama query` cannot answer it without running it |
-
-**Why it matters.** Some facts about a type are text: the file extensions an asset type reads, a format's name, a MIME
-type. A tool that learns a program through `kama query` and runs none of its code (a build tool that checks every
-record names a file its type can read) cannot learn such a fact today. It has to be stated a second time, outside
-the program, beside the type, and the two copies can drift. Engines state it on the loader (Bevy's
-`fn extensions(&self) -> &[&str]`, Godot's `get_recognized_extensions`, Unity's `[ScriptedImporter(1, "cube")]`), and
-each is read by an editor that runs the code. The query answers a constant's value since
-`0.9.1230`; this row is about what a constant may hold.
-
-**What kama already has.** A `string` is a fat value whose `kama_cap == 0` means its bytes are borrowed from static
-storage and never written or freed (`include/kama_runtime.h`, `kama_string_lit`). A string literal is exactly that
-today. So a baked text constant needs no new representation: `comptime string EXT = "glb gltf";` lowers to
-`static const kama_string EXT = { "glb gltf", 8, 0 };`, which owns nothing and drops nothing. Two things refuse it:
-- the storage gate on a `static`'s and a `comptime`'s type, which refuses `string` because a `string` *may* own
-  memory (`kama.cemit.cpp`, "owns memory");
-- the interpreter, which has no text value.
-
-**What others do** (general-purpose languages first):
-
-| language | a text constant | built from | a type or contract requiring one | a list |
-|---|---|---|---|---|
-| C++17/20 | `static constexpr std::string_view ext = "glb";` | literals; C++20 `constexpr std::string` is transient (freed before evaluation ends), so a persistent one is a view of a literal or a `std::array<char, N>` | a concept: `requires { { T::ext } -> std::convertible_to<std::string_view>; }` | `static constexpr std::array<std::string_view, 2>` |
-| Rust | `const EXT: &str = "glb";` | literals and `concat!` (literals only); a `const fn` cannot build a `String` | an associated `const` a trait requires, with an optional default, read `K::EXT` through a bound; a trait with one is not `dyn`-compatible | `const EXTS: &[&str] = &["glb", "gltf"];` (a static slice) |
-| Zig | `const ext = "glb";` (`*const [3:0]u8`) | `++` and `std.fmt.comptimePrint` at comptime | duck-typed: `@hasDecl(T, "ext")`, then `T.ext` | `[_][]const u8{ "glb", "gltf" }` |
-| Go | `const Ext = "glb"` (an untyped string constant) | `+` of constants | none: an interface holds methods only | none: no array constants, a `var` instead |
-| C# | `const string Ext = "glb";` | `+` of constants; C# 10 interpolation whose holes are all `const string` | C# 11 `static abstract` members (a property or a method, not a `const`), read `T.Ext` through `where T : IReads` | `static readonly string[]` (not a constant) |
-| Java | `static final String EXT = "glb";` | `+` of constants, folded (JLS 15.29) | none per implementer: an interface's fields are the interface's own | `static final String[]` (not a constant) |
-| Swift | `static let ext = "glb"` (lazily initialized) | any expression | a protocol's `static var ext: String { get }`, read `K.ext` through a bound | `[String]` |
-
-The production answer for a text constant is a view of static bytes under the language's one string-literal type
-(C++'s `string_view`, Rust's `&'static str`, Zig's slice), built from literals and their concatenation. The answer
-for a requirement is Rust's associated `const` and C#'s `static abstract`: read through a bound, never off a value.
-
-**Verdict: scheduled.** Decisions for the maintainer, each with a recommendation. Presented 2026-12-19: decision 4 is
-**ruled as recommended**; decisions 1, 2, 3 and 5 are presented again at session 35's start, each against the
-GOALS.md principle that decides it, since the maintainer asked why text was refused before (answered: no decision ever
-refused it; the storage gate is `static`'s, which must own what it stores, and the interpreter began as scalar-only)
-and what a required constant means in use.
-
-1. **The type is `string`.** A `comptime string` is the borrowed form the type already has, as a literal is: no new
-   type, and SPEC's "one string type" holds. The storage gate admits a `comptime string` and keeps refusing a
-   `static string` (a `static` is writable, and a store would have to own what it stores). *Recommended.* The
-   alternative, a new view type for static text, is what C++ and Rust need because their owned string is another
-   type; kama's `string` already carries both forms.
-2. **The initializer is compile-time text: a literal, another text constant, and `+`/`concat` of those.** The
-   interpreter gains a text value, and the result is baked as one literal. This is Go's, C#'s and Java's rule, and
-   Rust's `concat!`. Interpolation follows from it when every hole is text (C# 10's rule), since kama's interpolation
-   of a `string` hole is concatenation. *Recommended.* Two parts are separate verdicts:
-   - a hole holding a number needs compile-time formatting (Zig's `comptimePrint`). *Scheduled* with the next item,
-     where the interpreter learns to build text;
-   - a `comptime fn` returning text (Zig yes, C++ through `std::array<char, N>`, Rust no). *Scheduled* as its own
-     row: a type's fact is a literal in every case reported so far, while a computed one is a table generator's need.
-3. **A contract may require a constant:** `comptime string extensions;` in a contract, satisfied by an implementer's
-   `public comptime string extensions = "glb gltf";`, and read `K::extensions` through a bound. A contract value has
-   no slot for it, exactly as a required `static fn` has none (SPEC § contracts: "a static member is called on a
-   TYPE"). This is Rust's associated `const` and C#'s `static abstract`. `kama query` then reports the constant on
-   each implementer, with its value. *Recommended*, for every constant type a `comptime` may hold, not text
-   only. A default value in the contract (Rust allows one) is a sub-decision: *recommended no* for now, since every
-   reported use states its own value and a default is a silent conformance.
-4. **A list.** For a concrete type, `comptime InlineArray<string>#(2) EXTS = ["glb", "gltf"];` follows from
-   decisions 1 and 2, since an `InlineArray` of compile-time values is already a constant. For a contract, `N` differs
-   per implementer, so a requirement needs a length-free type: a read-only view of static storage, Rust's
-   `&'static [T]`. kama refuses a view in a `static` today, since a view usually borrows something that dies. A view
-   of a baked table never dies. *Recommended:* one `string` now (a separated list, as the reported program states its
-   extensions), and a static-slice constant (`comptime ConstView<T>`, any element type) filed as its own row, since it
-   is a general feature (a lookup table a contract requires is the same need). *Ruled as
-   recommended, 2026-12-19;* the static-slice constant is KR-603.
-5. **The query's `value` for text is a JSON string**, the bytes as UTF-8. *Recommended.*
-
-**Size:** M for decisions 1–3 and 5: the gate, a text `CTValue`, baking it, the contract requirement and its
-conformance check, and fixtures for each refusal.
-
 <a id="s1-comptime-static-slice"></a>
 
 ### A compile-time list whose length is not part of its type (KR-603)
 
-Filed 2026-12-19 by KR-599's decision 4 (ruled as recommended): one text constant now, and a length-free list as its own
+Filed 2026-12-19 by the ruling on compile-time text (shipped `0.9.1232`): one text constant then, and a length-free list as its own
 row, since it is a general feature. A compile-time table is `comptime InlineArray<T>#(N)`, so its length is part of its
 type. A contract that requires a list cannot state one `N` for every implementer: one type reads `["glb", "gltf"]`,
 another `["png"]`. Nor can a lookup table be required whose size each implementer chooses.
+
+**A fixed table of text is refused too** (measured on `0.9.1232`). The brief expected `comptime InlineArray<string>#(2)
+EXTS = ["glb", "gltf"];` to follow from text constants; it does not. Three places refuse it: the storage gate, since an
+`InlineArray` of `string` owns its elements ("`InlineArray<string>#(2)` owns memory"); the interpreter's array arm,
+which builds no text element ("unsupported expression" at a type's constant); and an element read, which asks for
+`give`/`copy` where a text constant's read takes none. The element is a borrowed literal like any text constant, so the
+fix is the same three admissions. It belongs here, since a length-free list of text is built the same way.
 
 **What others do.** Rust's `const EXTS: &'static [&str] = &["glb", "gltf"];`, and an associated
 `const EXTS: &'static [&'static str];` a trait requires. C++'s `static constexpr std::array` behind a
@@ -2134,11 +2056,33 @@ image holds, which never dies.
 **The shape to decide** (a brief before code):
 - the spelling: a `comptime ConstView<T>` initialized by an array literal is the recommendation to test, since kama's
   read-only view already exists and SPEC refuses a view in a `static` only because a view usually borrows what dies;
-- the element types: every type a `comptime` may hold, and text once KR-599 lands;
-- a contract's requirement, read through a bound as KR-599's decision 3 reads a constant;
+- the element types: every type a `comptime` may hold, text included (`0.9.1232`);
+- a contract's requirement, read through a bound as a required constant is (SPEC § contracts, `0.9.1232`);
 - the query's `value`, a JSON array, as a table's is today.
 
-**Depends on** KR-599 (text, and a contract that requires a constant). **Size:** M?.
+**Depends on** nothing open: text and a contract's required constant shipped in `0.9.1232`. **Size:** M?.
+
+<a id="s1-comptime-format"></a>
+
+### Compile-time text holds only text (KR-605)
+
+Filed 2026-12-20 by the ruling on compile-time text. It shipped in `0.9.1232`, built from
+literals, other text constants, `+`, and an interpolation whose holes are all text. Two forms are refused, each naming
+this row:
+- a hole that holds a number (`comptime string VERSION = "v${MAJOR}.${MINOR}";`) or carries a format spec (`${x:.2}`).
+  The interpreter would format the number as run time does, digit for digit, so the baked text is what `"${x}"` prints:
+  `-0`, the shortest float spelling, NaN and the infinities included;
+- a `comptime fn` that returns text (`comptime fn string ext() { … }`). The interpreter's text value lives only in a
+  constant's initializer today; a fn's locals, arguments and return would carry it.
+
+**What others do.** Zig formats at compile time (`std.fmt.comptimePrint("v{d}.{d}", .{ major, minor })`), and a comptime
+fn returns `[]const u8`. C++20 `constexpr` builds a `std::string` only transiently, so a persistent result is a
+`std::array<char, N>` sized by a first pass. Rust's `const fn` builds no `String`, and `concat!` takes literals only
+(`formatcp!` is a crate's). C# 10 interpolates only `const string` holes; Go and Java fold `+` of constants only.
+
+**The shape to decide** (a brief before code): one formatter for both times, or a second checked against the first;
+which number kinds a hole takes (integers first, floats with the run-time spelling); and whether a `comptime fn` may
+build text in a loop, as Zig's may. **Size:** M?.
 
 <a id="s2"></a>
 
@@ -3836,6 +3780,23 @@ Two answers are sound: the conditional's type is the read-only form, as C types 
 and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as `shared_ptr<const T>` (both compiled, g++ 13.3
 and clang 18.1); or the arms are refused, as `View`'s are. Which one is ruled with KR-532's step 2, and the fix lands
 with that arc.
+
+<a id="s2-interp-path-hole"></a>
+
+### A type's constant in an interpolation hole is refused as a format specifier (KR-606)
+
+Found 2026-12-20 building compile-time text, where `"mesh: ${Mesh::extensions}"` is the natural way to splice a type's
+text constant. SPEC restricts a hole to a name with `.field` and `[index]` accessors, as Rust's inline format arguments
+take no path, so refusing it is right; the reason given is not. The lexer reads the first `:` of `::` as the start of a
+format spec, and says "Lexical error: unexpected character in a string interpolation format specifier [:]" on
+`0.9.1231` (measured with `${T::extension}`; the rule is lexical, so any `::` in a hole, read in the lexer). The sentence to give: a hole holds a value,
+and `::` names a type's or a module's member, so bind it to a local first (`string e = Mesh::extensions;`, then
+`${e}`), or join it with `+`.
+
+- **Where to look.** `src/kama.l`, `IN_INTERP_HOLE`: a `"::"` rule ahead of the `":"` one, reporting and then entering
+  `IN_INTERP_SPEC`, as today's path does, so the rest of the hole draws nothing more. Its xfail is a lexical error, so
+  `tools/check-treesitter.sh` wants the grammar to reject it too and a `test/parse-errors.txt` row; check first
+  whether the grammar already does. **Size:** S.
 
 <a id="s2-contract-narrow"></a>
 

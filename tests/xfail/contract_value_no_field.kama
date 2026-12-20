@@ -1,0 +1,6 @@
+// A contract value reaches an object of a type it does not name, through the contract's methods: it has no fields.
+// Through 0.9.1231 `f.bogus` passed `kama check` and reached clang as a member of the fat pointer's C struct.
+type contract Format for value { fn int32 size(); }
+type value Gltf implements Format { int32 n; public ctor make() { this.n = 0; } public fn int32 size() { return 1; } }
+fn int32 read(Format f) { int32 n = f.bogus; return n; }
+fn uint8 main() { Gltf g = Gltf.make(); return cast<uint8>(read(f: g)); }

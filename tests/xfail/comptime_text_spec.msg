@@ -1,0 +1,1 @@
+a format spec in a compile-time text formats a number, which is KR-605

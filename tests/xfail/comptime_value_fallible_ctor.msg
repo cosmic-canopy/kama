@@ -1,1 +1,1 @@
-returns a `Result`, and a compile-time value is built by a ctor that cannot fail
+a constant expects a `P`, so it cannot be given a `Result<P, E>` — a compile-time value is built by a ctor that cannot fail

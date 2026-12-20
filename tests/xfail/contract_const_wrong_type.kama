@@ -1,0 +1,9 @@
+// KR-599 — an implementer's constant has the type its contract requires.
+type contract Format for value { comptime string extension; fn int32 size(); }
+type value Gltf implements Format {
+    public comptime int32 extension = 2;
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 size() { return 1; }
+}
+fn uint8 main() { return 0; }

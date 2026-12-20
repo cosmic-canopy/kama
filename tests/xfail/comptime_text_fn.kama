@@ -1,0 +1,4 @@
+// KR-599 — a `comptime fn` builds no text yet (KR-605): a constant states its text directly.
+comptime fn string ext() { return "gltf"; }
+comptime string EXT = ext();
+fn uint8 main() { return 0; }

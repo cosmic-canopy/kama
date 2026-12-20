@@ -1,0 +1,11 @@
+// KR-599 — a refinement requires its parent's constants, so a type that implements it states them too, and a missing
+// one is said once: the type implements the refinement and, through it, the parent, which require the same constant.
+type contract Sized<T> for value { comptime int32 width; fn T get(); }
+type contract Wide<T> for value implements Sized<T> { comptime bool wide; }
+type value Cell implements Wide<int32> {
+    int32 v;
+    public comptime bool wide = true;
+    public ctor make(int32 v) { this.v = v; }
+    public fn int32 get() { return this.v; }
+}
+fn uint8 main() { return 0; }

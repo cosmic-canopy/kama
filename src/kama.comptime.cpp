@@ -42,6 +42,7 @@ bool CEmitter::ctExprKindSupported(const ASTNode* n)
         || dynamic_cast<const LogicalAndOrNode*>(n) || dynamic_cast<const BinaryExpressionNode*>(n)
         || dynamic_cast<const TernaryExpressionNode*>(n) || dynamic_cast<const ElementAccessNode*>(n)
         || dynamic_cast<const MatchNode*>(n)
+        || dynamic_cast<const StringNode*>(n) || dynamic_cast<const InterpolatedStringNode*>(n)   // text (KR-599)
         || (dynamic_cast<const InvocationNode*>(n) && !dynamic_cast<const InvocationNode*>(n)->consumesReceiver);
     // A consuming call (`give w.finish()`, KR-261) never runs at compile time: only a `type value`'s methods do, and a
     // value declares no `give fn`.
@@ -61,6 +62,14 @@ std::string CEmitter::ctFlowLeavesInit(const char* keyword)
            "apart from any function or loop around it — a `match` arm gives the initializer its value with `:=`";
 }
 const char* const CEmitter::kCtUnsupportedExpr = "unsupported expression in comptime fn (no I/O, allocation, pointers, or strings)";
+const char* const CEmitter::kCtTextInFn = "a `comptime fn` builds no text yet (KR-605) — state the text in a `comptime string` "
+                                          "constant: a literal, another text constant, `+` of them, or an interpolation of them";
+const char* const CEmitter::kCtTextHole = "a hole in a compile-time text must be text: formatting a number at compile time is "
+                                          "KR-605 — state the digits in the literal";
+const char* const CEmitter::kCtTextSpec = "a format spec in a compile-time text formats a number, which is KR-605 — state the "
+                                          "digits in the literal";
+const char* const CEmitter::kCtTextTag = "a tagged interpolation runs its tag at run time, so it is no compile-time text";
+const char* const CEmitter::kCtTextOperator = "compile-time text is joined with `+` and read; no other operator applies to it";
 const char* const CEmitter::kCtUnsupportedStmt = "unsupported statement in comptime fn (no I/O, allocation, unsafe, or spawn)";
 const char* const CEmitter::kCtPlainAssign = "only plain `=` assignment is supported in a comptime fn";
 const char* const CEmitter::kCtLocalType =
@@ -252,6 +261,7 @@ void CEmitter::ctCoerce(const CTValue& proto, CTValue& v)
     if (proto.isVariant || v.isVariant) return;                                // ...and so does an enum with payloads
     if (proto.isFnRef || v.isFnRef) return;                                    // ...and a function, which the bind judged
     if (proto.isPtr || v.isPtr) return;                                       // a pointer is `null` whatever its type
+    if (proto.isText || v.isText) return;                                     // text is its bytes (KR-599)
     if (proto.kind == CTValue::Float) {
         // A literal stored to a float32 is its own float32 value, never its float64 value rounded again.
         double d = (proto.isF32 && v.kind == CTValue::Float && v.isLit) ? (double)v.lit32 : ctAsF(v);
@@ -321,7 +331,7 @@ bool CEmitter::ctFailAt(const char* what, int line, int column, int endLine, int
 // Is this value all zero bytes? A float's `-0.0` is not, nor any variant (its tag is a name, not a number).
 bool CEmitter::ctIsZero(const CTValue& v)
 {
-    if (v.isVariant || v.isFnRef) return false;
+    if (v.isVariant || v.isFnRef || v.isText) return false;
     if (v.isPtr) return true;   // null
     if (v.isStruct || v.isArray) {
         for (const auto& e : v.elems) if (!ctIsZero(e)) return false;
@@ -353,6 +363,11 @@ std::string CEmitter::ctRender(const CTValue& v) const
     }
     if (v.isFnRef) return v.fnC;
     if (v.isPtr) return "0";
+    // Text → a borrowed `kama_string` over the literal's static bytes, as `kama_string_lit` builds one at run time: `cap` 0
+    // is never written or freed, so the constant owns nothing and drops nothing (KR-599). The length carries a NUL.
+    if (v.isText)
+        return "{ .kama_data = (char*)\"" + cEscapeStringBody(v.text) + "\", .kama_len = " + std::to_string(v.text.size())
+             + ", .kama_cap = 0 }";
     // A `type value` → a designated initializer over the emitter's own C field names (KR-93).
     if (v.isStruct) {
         if (v.elems.empty()) return "{0}";
@@ -532,6 +547,27 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
     if (auto* v = dynamic_cast<BooleanNode*>(n)) { out = CTValue{}; out.kind = CTValue::Bool; out.width = 1; out.isSigned = false; out.i = v->value ? 1 : 0; return true; }
     if (auto* v = dynamic_cast<CharNode*>(n))    { out = CTValue{}; out.width = 32; out.isSigned = false; out.i = (int64_t)v->value; return true; }
 
+    // --- text (KR-599): a literal, and interpolation whose every hole is text, as a constant's initializer states it ---
+    // Concatenation is all a constant needs, and it is what Go, Java and C# fold. Formatting a number at compile time and a
+    // `comptime fn` that returns text are KR-605: the interpreter would have to build text, where here it only joins it.
+    if (dynamic_cast<StringNode*>(n) || dynamic_cast<InterpolatedStringNode*>(n)) {
+        if (_ctDepth > 0) return ctFail(kCtTextInFn, e);
+        out = CTValue{}; out.isText = true;
+        if (auto* s = dynamic_cast<StringNode*>(n)) { if (s->value) out.text = *s->value; return true; }
+        auto* is = dynamic_cast<InterpolatedStringNode*>(n);
+        if (is->tag) return ctFail(kCtTextTag, e);
+        for (size_t k = 0; k < is->parts.size(); ++k) {
+            if (is->parts[k]) out.text += *is->parts[k];
+            if (k >= is->holes.size()) continue;
+            if (k < is->specs.size() && is->specs[k]) return ctFail(kCtTextSpec, e);
+            CTValue h;
+            if (!ctEvalExpr(is->holes[k], env, h)) return false;
+            if (!h.isText) return ctFail(kCtTextHole, is->holes[k].get());
+            out.text += h.text;
+        }
+        return true;
+    }
+
     // --- sizeof(T) / alignof(T) on this build's target (KR-94) ---
     // constValue already folds this on the fast path; the interpreter needs its own arm for the cases
     // that reach here instead — a `comptime fn` body, and a deferred module constant whose initializer
@@ -679,6 +715,13 @@ bool CEmitter::ctEvalExpr(SharedExpression e, CTEnv& env, CTValue& out)
     if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) {
         CTValue lv, rv;
         if (!ctEvalExpr(b->LHS, env, lv) || !ctEvalExpr(b->RHS, env, rv)) return false;
+        // Text joins with `+` and nothing else (KR-599); the type rules have already refused text beside a number.
+        if (lv.isText || rv.isText) {
+            if (b->token != PLUS || !lv.isText || !rv.isText)
+                return ctFail(kCtTextOperator, e);
+            out = CTValue{}; out.isText = true; out.text = lv.text + rv.text;
+            return true;
+        }
         // A value type's operand: `==`/`!=` is its equality, anything else its declared operator (KR-93).
         if (lv.isStruct || rv.isStruct) {
             if (b->token == EQEQ || b->token == NOTEQ) {
@@ -2496,8 +2539,13 @@ bool CEmitter::ctEvalConstInit(SharedExpression init, SharedIdentifier type, con
     auto built = [&]() -> std::string {
         if (v.isStruct || v.isVariant) return "a `" + demangleForDisplay(v.structClass) + "`";
         if (v.isFnRef) return "a function";
+        if (v.isText) return "text";
         return "a number";
     };
+    // A `string` constant holds text, and text is held by a `string` constant alone (KR-599).
+    if ((dest == "kama_string") != v.isText)
+        return ctFail(("`" + shown + "` is declared a `" + declared + "`, and its initializer builds " + built()).c_str(), line);
+    if (v.isText) return true;
     auto dcls = _classes.find(dest);
     const bool destVariant = dcls != _classes.end() && dcls->second.isVariant;
     if (v.isVariant != destVariant || (v.isVariant && v.structClass != dest) || v.isFnRef != isSigType(dest))
@@ -2600,6 +2648,10 @@ bool CEmitter::evalLocalComptime(SharedIdentifier type, SharedExpression init, c
                        line);
             return false;
         }
+        if ((ctDest(type) == "kama_string") != v.isText)   // as ctEvalConstInit: text is a `string` constant's alone
+            return ctFail(("`" + name + "` is declared a `" + (type ? typeArgDisplay(type) : std::string("?"))
+                           + "`, and its initializer builds " + (v.isText ? "text" : "a number")).c_str(), line);
+        if (v.isText) { out = v; return true; }
         if (isArray) {
             if (!v.isArray || (int64_t)v.elems.size() != an)
                 return ctFail(("a `comptime` array local's initializer must produce an `InlineArray` of the declared "

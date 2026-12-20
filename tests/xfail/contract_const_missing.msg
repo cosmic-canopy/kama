@@ -1,0 +1,1 @@
+`Gltf` implements `Format`, which requires the constant `extension` — declare `public comptime string extension = …;`

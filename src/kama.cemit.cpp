@@ -638,7 +638,7 @@ void CEmitter::unsupportedAt(const char* rawWhat, int srcLine, int column, int e
         if (dfile != f0 || srcLine != l0) column = endLine = endColumn = 0;
     }
     if (!sameOrAfter(srcLine, column, endLine, endColumn)) endLine = endColumn = 0;   // a span ends after it starts
-    if (_ctCheck) _ctCheckedAt.insert(dfile + ":" + std::to_string(srcLine));   // see dropShadowedComptimeDiags
+    if (_ctCheck || _ctJudgeInit) _ctCheckedAt.insert(dfile + ":" + std::to_string(srcLine));   // see dropShadowedComptimeDiags
     const char* what = display.c_str();
     // ONE mistake, ONE diagnostic. A generic type's member body is emitted once per instantiation, so a
     // rule that fires inside one fired once per instantiation: `Box<int32>` and `Box<bool>` turned a
@@ -1973,7 +1973,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
                     // enum as on any type. Asked FIRST: the payload-less arm below answers "an `E`" for every
                     // `E::X` without checking `X`, so an enum's `E::K + 1` was refused as arithmetic on an enum
                     // (KR-93). A class head used to answer "" here, hiding `V::K` from every numeric rule.
-                    auto tcIt = findTypeConst(en, *id->value);
+                    auto tcIt = findTypeConst(boundHeadType(id, en), *id->value);
                     if (tcIt != _typeConsts.end()) ct = typeConstCType(tcIt->second);
                     else if (isEnum(scalarEnumInstanceOf(en))) ct = scalarEnumInstanceOf(en);
                     else {
@@ -3077,9 +3077,14 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
         && cType(si->second.typeArgs[0]) == dstCType) {
         // A `Weak` holds its value only while some `Shared` does, so it is upgraded, never read as the value: through
         // 0.9.1230 `width(s: w)` with `Weak<Sz> w` at a `const ref Sz` was told to take a contract both implement.
+        // ...and a constant holds no error to take out: its fallible ctor's `Result` is refused for what it is (KR-93), which
+        // the interpreter said too until this sentence spoke for the constant's line (KR-599).
+        const std::string leaf = preludeLeaf(si->second.templateKey);
         const std::string how = si->second.templateKey == _weakTmpl
             ? " — a `Weak` may be dead, so `tryUpgrade()` it to a `Shared` first and pass that"
-            : unwrapHow(preludeLeaf(si->second.templateKey));
+            : _ctJudgeInit && leaf == "Result"
+            ? " — a compile-time value is built by a ctor that cannot fail, since a constant holds no error"
+            : unwrapHow(leaf);
         if (!how.empty()) {
             unsupported((std::string(what) + " expects " + aOrAn(demangleForDisplay(dstCType)) + ", so it cannot be given "
                          + aOrAn(demangleForDisplay(src)) + how).c_str(), line);
@@ -3250,6 +3255,7 @@ void CEmitter::checkConstMemberInits(ClassConstDeclarationNode* kd, ClassInfo* o
     const char* what = kd->isComptime ? "a constant" : "a field";
     ClassInfo* saved = _currentClass;
     _currentClass = owner;   // read AS the type: its own private constants are in reach of its initializers
+    ScopedBool judge(_ctJudgeInit, kd->isComptime);
     for (auto& d : *kd->declarators)
         if (d) { rejectNullInit(kd->type, d->initializer, what, kd->line);
                  rejectInitKindMismatch(kd->type, d->initializer, what, kd->line); }
@@ -3628,7 +3634,17 @@ void CEmitter::rejectUnresolvedName(IdentifierNode* v, const std::string& nm)
         if (isValueName(head, nullptr)) return;
         auto rest = std::make_shared<StringList>();
         for (size_t i = 0; i + 1 < v->qualifier->size(); ++i) rest->push_back((*v->qualifier)[i]);
-        const std::string t = resolveUserName(last, rest);
+        const std::string t = boundHeadType(v, resolveUserName(last, rest));   // `T::NAME`: the bound type (KR-599)
+        // A contract's required constant is each implementer's, and the contract has none of its own to read (KR-599).
+        auto ct = _interfaces.find(t);
+        if (ct != _interfaces.end())
+            for (auto& rc : ct->second.consts)
+                if (rc.name == nm) {
+                    unsupported(("`" + path + "` is a requirement, not a value — each implementer of `" + last + "` states "
+                                 "its own, so read it through a type: `T::" + nm + "` in a generic bound by `" + last
+                                 + "`").c_str(), line, nm);
+                    return;
+                }
         ClassInfo* ci = nullptr;
         if (_classes.count(t))            ci = &_classes[t];
         else if (_genericTypes.count(t))  ci = &_genericTypes[t];
@@ -4595,6 +4611,7 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
                 if (_unsupported != before) _staticTypeRefused.insert(mv);   // its initializer is then not evaluated
                 // The initializer answers to its declared type, as a local's does (KR-102): neither a
                 // `static` nor a `comptime` was checked, so `static int32 G = 1 + sizeof(int32);` built.
+                ScopedBool judge(_ctJudgeInit, mv->isComptime);
                 if (mv->variables) for (auto& d : *mv->variables)
                     if (d) { rejectNullInit(mv->type, d->initializer, mv->isComptime ? "a constant" : "a static", mv->line);
                              rejectInitKindMismatch(mv->type, d->initializer, mv->isComptime ? "a constant" : "a static",
@@ -5459,7 +5476,7 @@ std::string CEmitter::constantTempCType(SharedExpression e)
         const std::string en = exprEnumType(e);
         if (!en.empty()) return en;
         auto tq = std::make_shared<StringList>(id->qualifier->begin(), id->qualifier->end() - 1);
-        auto tc = findTypeConst(resolveUserName(*id->qualifier->back(), tq), *id->value);
+        auto tc = findTypeConst(qualifiedOwner(id), *id->value);
         if (tc != _typeConsts.end()) return valueTemp(typeConstCType(tc->second));
     }
     if ((!id->qualifier || id->qualifier->empty())   // a qualified name is no local (KR-450)
@@ -5499,8 +5516,9 @@ std::string CEmitter::addrOfOperand(SharedExpression e, const std::string& cls, 
         // A READ-ONLY place (a `const ref T` call, `cv[i]` through a const `operator[]`) is a `T const*` in
         // C, and every runtime helper takes `T*`: `const fn` is ABI-neutral, so the front end has already
         // refused every write and the cast only restates that. Same cast method dispatch applies to its
-        // receiver; this is the operator/intrinsic-operand half of it.
-        if (!cls.empty() && chainThroughConstPlace(e)) return "(" + cls + "*)&(" + em + ")";
+        // receiver; this is the operator/intrinsic-operand half of it. A `comptime` constant is a `static const` object,
+        // read the same way (`FORMAT == "glTF"`, KR-599).
+        if (!cls.empty() && (chainThroughConstPlace(e) || rootsInComptimeConst(e))) return "(" + cls + "*)&(" + em + ")";
         return "&(" + em + ")";
     }
     // A FRESH value that owns something — a by-value call's result, or a user operator's (`(x + y) + z`'s `x + y`), a
@@ -6136,6 +6154,17 @@ std::string CEmitter::emitUnaryUserOp(int opToken, SharedExpression operand, int
 std::string CEmitter::emitInterpolation(InterpolatedStringNode* is)
 {
     if (!is) return "\"\"";
+    // A constant's initializer (the check walk): compile-time text, whose every hole is text and is joined, never formatted
+    // (KR-599). Each hole is still read by the run-time rules; the interpreter builds the value.
+    if (_ctCheck) {
+        if (is->tag) { ctRefuse(kCtTextTag, is->line); return "kama_string_lit(\"\", 0)"; }
+        for (size_t k = 0; k < is->holes.size(); ++k) {
+            if (k < is->specs.size() && is->specs[k]) { ctRefuse(kCtTextSpec, is->line); continue; }
+            emitExpression(is->holes[k]);
+            if (!exprIsString(is->holes[k])) ctRefuse(kCtTextHole, is->holes[k]->line);
+        }
+        return "kama_string_lit(\"\", 0)";
+    }
     if (!_hoistOK) {
         unsupported("string interpolation builds its string in statements ahead of this one, and this position has "
                     "none — bind the string to a local first", is);
@@ -6548,6 +6577,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         ctRefuse(kCtUnsupportedExpr, n->line);
         return "0";
     }
+    // ...and text, which only a constant's initializer builds: a `comptime fn` body builds none yet (KR-599, KR-605).
+    if (_ctCheck && !_ctTextOK && !n->synthesized
+        && (dynamic_cast<StringNode*>(n) || dynamic_cast<InterpolatedStringNode*>(n))) {
+        ctRefuse(kCtTextInFn, n->line);
+        return "0";
+    }
 
     if (auto* mm = dynamic_cast<MatchNode*>(n)) return emitMatch(mm);   // value-producing match (lifted)
     if (auto* al = dynamic_cast<ArrayLiteralNode*>(n)) return emitArrayLiteral(al);   // `[…]` -> a Fixed value
@@ -6682,11 +6717,17 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             // 6b-2: `Type::NAME` -> a type-associated `comptime` constant. Access-checked (public/private,
             // same as a field), then read through its real `static const` symbol.
             {
-                auto tc = findTypeConst(en, nm);
+                auto tc = findTypeConst(boundHeadType(v, en), nm);
                 if (tc != _typeConsts.end()) {
                     auto oc = _classes.find(tc->second.owner);
                     canAccess(oc != _classes.end() ? &oc->second : nullptr, tc->second.visibility, nm, v->line);
-                    recordRef(typeConstKey(tc->second.owner, nm), v);   // and the qualifier with it (KR-97)
+                    // Through a generic's bound the reference is the contract's requirement, as a call's is the contract
+                    // member (KR-134), and outranks what each instance recorded: the opaque's entry names no declaration.
+                    if (oc != _classes.end() && oc->second.isOpaqueParam) {
+                        if (_analysis && _refUnit && !v->synthesized && tc->second.nameId)
+                            _nodeRefs.push_back(RecordedNodeRef{ _refUnit, v, tc->second.nameId.get(), true });
+                    } else
+                        recordRef(typeConstKey(tc->second.owner, nm), v);   // and the qualifier with it (KR-97)
                     return tc->second.cName;
                 }
             }
@@ -11516,12 +11557,14 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             }
             // ...and a `const` or `comptime` local, which is a local all the same. It skipped all three, so
             // `const int8 g = 300;` built and held 44 while `int8 g = 300;` was refused (KR-102).
-            if (cvd && cvd->variables)
+            if (cvd && cvd->variables) {
+                ScopedBool judge(_ctJudgeInit, cvd->isComptime);   // a `const` local is run time: no interpreter twin
                 for (auto& d : *cvd->variables)
                     if (d) { rejectNullInit(declType, d->initializer, "a local", n->line);
                              rejectInitKindMismatch(declType, d->initializer, "a local", n->line);
                              rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line);
                              if (rejectRawPtrAsValue(ty, d->initializer, "a local", n->line)) rawPtrInits.insert(d.get()); }
+            }
             bool cls = isClass(ty);
             bool iface = isInterface(ty);
             auto emitDeclarator = [&](auto& d) {
@@ -14672,7 +14715,21 @@ void CEmitter::collectInterfaces(SharedCompilationUnit unit)
                         rejectThis(std::string("operator") + binaryOperator(d->opToken), od->line);
                     ii.methods.push_back({opName, d->returnType, operatorParamList(d)});
                 } else if (dynamic_cast<ClassFieldDeclarationNode*>(m.get()) || dynamic_cast<ClassConstDeclarationNode*>(m.get())) {
-                    unsupported(("a `contract` holds no state — remove the field from `" + ii.name + "`").c_str(), m);
+                    auto* kd = dynamic_cast<ClassConstDeclarationNode*>(m.get());
+                    if (!kd || !kd->isComptime)
+                        unsupported(("a `contract` holds no state — remove the field from `" + ii.name + "`").c_str(), m);
+                    // `comptime T NAME;` is a constant each implementer states (KR-599). The contract states no value:
+                    // an initializer would be a default, and an implementer that forgot the constant would inherit it.
+                    else if (kd->declarators)
+                        for (auto& d : *kd->declarators) {
+                            if (!d || !d->name || !d->name->value) continue;
+                            if (d->initializer)
+                                unsupported(("a `contract` states no value — each implementer of `" + ii.name + "` gives its "
+                                             "own `" + *d->name->value + "`, so remove the initializer").c_str(),
+                                            d->initializer);
+                            else
+                                ii.consts.push_back({*d->name->value, kd->type, d->name, kd->line});
+                        }
                 } else if (dynamic_cast<ClassConstructorDeclarationNode*>(m.get()) || dynamic_cast<ClassDestructorDeclarationNode*>(m.get())) {
                     unsupported(("a `contract` has no constructor/destructor — `" + ii.name + "` is a guarantee").c_str(), m);
                 } else if (dynamic_cast<FriendGrantNode*>(m.get())) {
@@ -17205,7 +17262,7 @@ bool CEmitter::constArgN(SharedIdentifier arg, int64_t& out)
         auto tq = std::make_shared<StringList>();
         for (size_t i = 0; i + 1 < arg->qualifier->size(); ++i) tq->push_back((*arg->qualifier)[i]);
         std::string en = resolveUserName(*arg->qualifier->back(), tq);
-        auto tc = findTypeConst(en, *arg->value);
+        auto tc = findTypeConst(boundHeadType(arg.get(), en), *arg->value);
         if (tc != _typeConsts.end() && !typeConstReadable(tc->second, *arg->value, arg.get())) {
             reportTypeConstAccess(tc->second, *arg->value, arg->line);
             return false;
@@ -20176,9 +20233,11 @@ void CEmitter::registerGenericContractInst(const std::string& tmpl_, SharedIdent
             }
             if (_interfaces.count(pn)) rs.push_back(pn);
         }
-        std::set<std::string> seen;
+        std::set<std::string> seen, seenConst;
         for (auto& own : ii.methods) seen.insert(own.name);
+        for (auto& own : ii.consts) seenConst.insert(own.name);
         std::vector<InterfaceMethod> merged;
+        std::vector<InterfaceConst> mergedConsts;   // required constants (KR-599), merged as linkContracts merges them
         for (const std::string& parent : rs) {
             const InterfaceInfo pi = _interfaces[parent];
             ContractSubst _cs(*this, pi);
@@ -20202,12 +20261,21 @@ void CEmitter::registerGenericContractInst(const std::string& tmpl_, SharedIdent
                 }
                 merged.push_back(im);
             }
+            for (auto& pc : pi.consts) {
+                if (!seenConst.insert(pc.name).second) continue;
+                InterfaceConst c = pc;
+                c.type = absolutizeType(deepSubstType(c.type));
+                mergedConsts.push_back(c);
+            }
             if (!pi.isGenericInst) _nsCtx = _genericContractCtx[tmpl];
         }
         for (auto& own : ii.methods) merged.push_back(own);
+        for (auto& own : ii.consts) mergedConsts.push_back(own);
         ii.methods = merged;
+        ii.consts = mergedConsts;
         ii.refines = rs;
         _interfaces[mangled].methods = merged;
+        _interfaces[mangled].consts = mergedConsts;
         _interfaces[mangled].refines = rs;
     }
 
@@ -20711,7 +20779,7 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
             auto tq = std::make_shared<StringList>(id->qualifier->begin(), id->qualifier->end() - 1);
             const std::string owner = resolveUserName(*id->qualifier->back(), tq);
             if (_enums.count(owner)) return synthId(owner);
-            auto tc = findTypeConst(owner, *id->value);
+            auto tc = findTypeConst(boundHeadType(id, owner), *id->value);
             if (tc != _typeConsts.end()) {
                 if (!tc->second.type) return nullptr;
                 return tc->second.type->builtInVal ? primTypeNode(tc->second.type->builtInVal) : synthId(typeConstCType(tc->second));
@@ -22369,6 +22437,7 @@ void CEmitter::checkComptimeInit(ClassInfo* owner, const SharedIdentifier& type,
 void CEmitter::ctCheckInitializer(const std::string& ty, const SharedExpression& init)
 {
     ScopedStr _tv(_variantTargetType, ty), _tm(_matchTargetCType, ty);
+    ScopedBool _text(_ctTextOK, true);   // an initializer builds text; a `comptime fn` body does not (KR-599)
     const bool ph = _hoistOK, pb = _ctFnBody; const int pf = _ctInitFloor;
     _hoistOK = true; _ctFnBody = true; _ctInitFloor = (int)_scopes.size();
     std::vector<std::string> hoisted; hoisted.swap(_hoisted);
@@ -22457,6 +22526,7 @@ void CEmitter::probeSandboxBegin()
     snapKeys(_primConformances,      _probeSnap.primConf);
     snapKeys(_genericInsts,          _probeSnap.fnInsts);      // a turbofish resolved mid-walk registers one
     snapKeys(_callInst,              _probeSnap.callInsts);
+    snapKeys(_typeConsts,            _probeSnap.typeConsts);
     _probeSnap.contractInsts = _genericContractInsts;             // already a set of names
     _probeSnap.typeInstOrder   = _genericTypeInstOrder.size();
     _probeSnap.collectionOrder = _collectionOrder.size();
@@ -22474,6 +22544,7 @@ void CEmitter::probeSandboxEnd()
     eraseNew(_primConformances,       _probeSnap.primConf);
     eraseNew(_genericInsts,           _probeSnap.fnInsts);
     eraseNew(_callInst,               _probeSnap.callInsts);
+    eraseNew(_typeConsts,             _probeSnap.typeConsts);
     _genericContractInsts = _probeSnap.contractInsts;
     _opaqueDisplay.clear();          // diagnostics render eagerly, so nothing needs this past the walk
     _probeSigIds.clear();            // ...nor the opaques' names, nor what the walk left unscanned
@@ -22693,6 +22764,27 @@ std::vector<std::string> CEmitter::buildOpaqueParams(const std::string& template
                     _classes[names[i]].ctors[m.name] =
                         CtorInfo{ nullptr, mi.params, Visibility::Public, (bool)m.returnType, mi.returnType, false };
             }
+            // ...and its required constants (KR-599): `T::NAME` reads one at the type its contract declares, resolved in
+            // the contract's file as a member's are. A placeholder with no value — the probe's C is discarded, and its
+            // sandbox erases the entry with the opaque.
+            auto cit = _interfaces.find(contract);
+            if (cit != _interfaces.end())
+                for (auto& rc : cit->second.consts) {
+                    const std::string key = names[i] + "::" + rc.name;
+                    if (_typeConsts.count(key)) continue;   // two bounds requiring one name: the first answers
+                    TypeConstInfo tc{};
+                    {
+                        ScopedContractNs _cns(_nsCtx, _collectingUnitPath, cit->second);
+                        ContractSubst _cs(*this, cit->second);
+                        tc.type = absolutizeType(cit->second.isGenericInst ? deepSubstType(rc.type) : rc.type);
+                    }
+                    tc.visibility = Visibility::Public;
+                    tc.owner      = names[i];
+                    tc.cName      = names[i] + "__" + rc.name;   // never emitted
+                    tc.line       = rc.line;
+                    tc.nameId     = rc.nameId;                   // what a read through the bound refers to
+                    _typeConsts[key] = tc;
+                }
         }
         // No bound admits a `resource` => the parameter is a value at every instantiation, so it is
         // bitwise-copyable and `when [P: Copyable<P>]` members are present. This is READ off the
@@ -24868,6 +24960,7 @@ bool CEmitter::isNamedValue(ASTNode* e)
     // on a fresh value, and a bare `take(r: this)` passed the receiver POINTER where a value was expected.
     if (dynamic_cast<ThisAccessNode*>(e) && (_inNamedCtorBody || _currentClass)) return true;
     if (auto* id = dynamic_cast<IdentifierNode*>(e)) {
+        if (isTextConstant(id)) return false;   // read as the literal it was baked from (KR-599)
         // a `::`-scope-resolved enum member / variant construction (`Color::Blue`, `Box::Empty`)
         // is a FRESH rvalue, not a movable named lvalue. Distinguish it from an object access
         // `obj.field` (also a qualified IdentifierNode) by the qualifier head: a local/current-class
@@ -24888,6 +24981,42 @@ bool CEmitter::isNamedValue(ASTNode* e)
         return true;
     }
     return false;
+}
+
+// A `comptime string` — a module's (`FORMAT`) or a type's (`Mesh::extensions`, `K::extensions` through a bound) — is
+// read as the literal it was baked from (KR-599): its bytes are borrowed from static storage, so a hand-off copies the fat
+// value, nothing is moved out of it, and nothing frees it. `string s = FORMAT;` is `string s = "glTF";`, as Rust's
+// `let s: &str = FORMAT;` needs no marker either. A local of the same name shadows the constant.
+bool CEmitter::isTextConstant(IdentifierNode* id)
+{
+    if (!id || !id->value) return false;
+    if (id->qualifier && !id->qualifier->empty()) {
+        const std::string& head = *(*id->qualifier)[0];
+        if (_localTypes.count(head) || (_currentClass && findFieldOwner(_currentClass, head))) return false;   // obj.field
+        auto tc = findTypeConst(qualifiedOwner(id), *id->value);
+        if (tc != _typeConsts.end()) return typeConstCType(tc->second) == "kama_string";
+    } else if (_localTypes.count(*id->value) || _paramNames.count(*id->value)) return false;
+    const std::string key = resolveModuleVar(*id->value, id->qualifier);
+    auto ms = key.empty() ? _moduleStatics.end() : _moduleStatics.find(key);
+    return ms != _moduleStatics.end() && _constStatics.count(key) && ms->second && cType(ms->second) == "kama_string";
+}
+
+// `T::NAME` in `fn f<T: Format>()`: a type parameter heads it, and the head is the type bound to it — the instance's type
+// argument, or, under the template's probe, the opaque its bounds describe, which carries their required constants
+// (buildOpaqueParams). A static call's head is substituted the same way. A name that resolves in reach is that type.
+std::string CEmitter::boundHeadType(const IdentifierNode* id, const std::string& resolved)
+{
+    if (id->qualifier->size() != 1 || _classes.count(resolved) || _enums.count(resolved)) return resolved;
+    auto sit = _typeSubst.find(*id->qualifier->back());
+    if (sit == _typeSubst.end() || !sit->second) return resolved;
+    const std::string bound = primKey(sit->second);
+    return _classes.count(bound) || _enums.count(bound) ? bound : resolved;
+}
+
+std::string CEmitter::qualifiedOwner(const IdentifierNode* id)
+{
+    auto tq = std::make_shared<StringList>(id->qualifier->begin(), id->qualifier->end() - 1);
+    return boundHeadType(id, resolveUserName(*id->qualifier->back(), tq));
 }
 
 // an interface value borrows its object, so it's a second-class view — it may
@@ -26264,6 +26393,14 @@ std::string CEmitter::moveOnlySource(SharedExpression e, int line)
                          "and `give` moves a move-only value; drop the `give`").c_str(), line);
             return "";
         }
+    // A QUALIFIED name is no field or element either: a type's constant, an enum's member, a module's `static` (a value,
+    // always) — or a name that resolved to nothing and has said so. `return T::other;` in a `string` fn added this
+    // sentence to "`T` has no bound providing `other`" (KR-599).
+    if (auto* id = dynamic_cast<IdentifierNode*>(e.get()))
+        if (id->qualifier && !id->qualifier->empty()) return "";
+    // ...nor a contract value's member, which has no field to give out of, and whose read was refused (emitMemberAccess).
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get()))
+        if (ma->expression && isInterface(receiverClass(ma->expression))) return "";
     unsupported("cannot `give` out of a field/element — it would leave the owner holding a "
                 "moved-from value; `replace(place: …, with: …)` from `std::memory` hands it out and leaves a value "
                 "in its place, or move a local instead", line);
@@ -27609,8 +27746,10 @@ void CEmitter::linkContracts()
         if (it == _interfaces.end() || it->second.refines.empty()) return;
         InterfaceInfo& ii = it->second;
         std::vector<InterfaceMethod> merged;
-        std::set<std::string> seen;
+        std::vector<InterfaceConst> mergedConsts;              // ...and its required constants (KR-599), the same way
+        std::set<std::string> seen, seenConst;
         for (auto& own : ii.methods) seen.insert(own.name);    // own methods take precedence over inherited
+        for (auto& own : ii.consts) seenConst.insert(own.name);
         for (auto& parent : ii.refines) {
             merge(parent);                                     // fully merge the parent first (transitive)
             auto pit = _interfaces.find(parent);
@@ -27646,10 +27785,18 @@ void CEmitter::linkContracts()
                 }
                 merged.push_back(im);
             }
+            for (auto& pc : pi.consts) {
+                if (!seenConst.insert(pc.name).second) continue;
+                InterfaceConst c = pc;
+                c.type = absolutizeType(c.type);
+                mergedConsts.push_back(c);
+            }
             _nsCtx = savedNs;
         }
         for (auto& own : ii.methods) merged.push_back(own);    // then own, after the inherited slots
         ii.methods = std::move(merged);
+        for (auto& own : ii.consts) mergedConsts.push_back(own);
+        ii.consts = std::move(mergedConsts);
     };
     for (auto& kv : _interfaces) merge(kv.first);
 }
@@ -30662,6 +30809,44 @@ CEmitter::ConfSig CEmitter::implSigOf(ClassInfo& tci, ClassInfo* owner, MethodIn
     return s;
 }
 
+// A contract's required constant (KR-599) is met by a `public comptime` member of the type it declares — what `T::NAME`
+// reads through a bound. Each way to miss it is its own sentence, naming what to write; a generic implementer is judged
+// once, as written, since its instances read its template's constants.
+void CEmitter::checkRequiredConsts(ClassInfo& tci, InterfaceInfo& ii, const std::string& tkey, int line)
+{
+    if (ii.consts.empty()) return;
+    auto gi = _genericTypeInsts.find(tci.name);
+    const std::string subject = gi != _genericTypeInsts.end() ? gi->second.templateKey : tkey;
+    for (auto& rc : ii.consts) {
+        std::string want;
+        {
+            ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii);
+            ContractSubst _cs(*this, ii);
+            want = cType(ii.isGenericInst ? deepSubstType(rc.type) : rc.type);
+        }
+        // Once per name and required type: a refinement carries its parent's constant, and the type implements both. Two
+        // contracts that require one name at two types are each judged.
+        if (!_conformanceSigChecked.insert(subject + "|const " + rc.name + "|" + want).second) continue;
+        const std::string shown = kamaTypeText(rc.type);
+        auto tc = findTypeConst(tkey, rc.name);
+        if (tc == _typeConsts.end()) {
+            const std::string decl = "`public comptime " + shown + " " + rc.name + " = …;`";
+            unsupported(("`" + subject + "` implements `" + ii.name + "`, which requires the constant `" + rc.name + "` — "
+                         + (findFieldOwner(&tci, rc.name)
+                            ? "its `" + rc.name + "` is a field, which each value holds, while a bound reads the type's: "
+                              "declare " + decl
+                            : "declare " + decl)).c_str(), line);
+            continue;
+        }
+        if (tc->second.visibility != Visibility::Public)
+            unsupported(("`" + subject + "::" + rc.name + "` is not public, and `" + ii.name + "` requires it of every "
+                         "implementer, for any generic bound by it to read: declare it `public`").c_str(), tc->second.line);
+        if (typeConstCType(tc->second) != want)
+            unsupported(("`" + subject + "::" + rc.name + "` is declared `" + kamaTypeText(tc->second.type) + "`, and `"
+                         + ii.name + "` requires a `" + shown + "`").c_str(), tc->second.line);
+    }
+}
+
 // An `implements` clause is a promise about SIGNATURES, and it was the one thing not being checked.
 // `type resource File implements Reader, Writer` returned `Result<usize, IoError>` from `read` and
 // `write` where both contracts declare `Result<isize, IoError>`; so did `TcpStream` and `WsConnection`.
@@ -30681,6 +30866,7 @@ void CEmitter::checkConformanceSignature(ClassInfo& tci, const std::string& cont
     auto ifIt = _interfaces.find(contract);
     if (ifIt == _interfaces.end()) return;   // a base class, or unresolved — already diagnosed
     InterfaceInfo& ii = ifIt->second;
+    checkRequiredConsts(tci, ii, tkey, line);
     // `HeapHeader<H>` has no members to match; what it promises is a layout (KR-399): `new` draws the `H` in front of
     // the object and never constructs it, `adopt` writes its bytes, and the owner frees the block with the object. So
     // the header is plain data — nothing would ever drop a resource there — and only a heap owner has a `new` to lay out.
@@ -35350,10 +35536,11 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             // / Deref / `this` keep their dedicated paths below (excluded here).
             if (!valHoisted && isClass(argCls) && !isSmartPtrClass(argCls) && dt.empty()
                 && !isNamedValue(argExpr.get()) && !dynamic_cast<ThisAccessNode*>(argExpr.get())) {
-                if (!p.isConst)
-                    unsupported("a non-const `ref` cannot take a temporary (a call/constructor result) — "
-                                "its mutation would be lost; bind it to a local first, then pass that", srcLine);
-                else if (_hoistOK) {
+                if (!p.isConst) {
+                    if (_diagAttempts == argSaid)   // a `comptime` constant was already refused as unwritable
+                        unsupported("a non-const `ref` cannot take a temporary (a call/constructor result) — "
+                                    "its mutation would be lost; bind it to a local first, then pass that", srcLine);
+                } else if (_hoistOK) {
                     std::string t = "kama_refarg" + std::to_string(_tempCounter++);
                     _hoisted.push_back(argCls + " " + t + " = " + val + ";");
                     if (_classes[argCls].destructible) recordDestructibleLocal(t, argCls);
@@ -37916,7 +38103,7 @@ bool CEmitter::rootsInComptimeConst(SharedExpression e)
     if (!id || !id->value) return false;
     if (id->qualifier && !id->qualifier->empty()) {
         auto tq = std::make_shared<StringList>(id->qualifier->begin(), id->qualifier->end() - 1);
-        return findTypeConst(resolveUserName(*id->qualifier->back(), tq), *id->value) != _typeConsts.end();
+        return findTypeConst(qualifiedOwner(id), *id->value) != _typeConsts.end();
     }
     if (_localTypes.count(*id->value) || _paramNames.count(*id->value)) return false;
     const std::string mk = resolveModuleVar(*id->value, id->qualifier);
@@ -42351,7 +42538,7 @@ std::string CEmitter::exprEnumType(SharedExpression e)
             if (!r.empty()) return r;
             // A type's constant of enum type (`match (Pen::DEFAULT)`), at its declared type: it was taken for a number,
             // and refused with the advice to branch with `if` (through 0.9.1009).
-            auto tc = findTypeConst(owner, *id->value);
+            auto tc = findTypeConst(boundHeadType(id, owner), *id->value);
             if (tc != _typeConsts.end()) return asEnum(typeConstCType(tc->second));
         }
         // Any other qualified name is no local, binding or field, only a module `static` (KR-450).
@@ -54270,7 +54457,7 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
         if (id->qualifier && !id->qualifier->empty()) {
             auto tq = std::make_shared<StringList>();
             for (size_t i = 0; i + 1 < id->qualifier->size(); ++i) tq->push_back((*id->qualifier)[i]);
-            auto tc = findTypeConst(resolveUserName(*id->qualifier->back(), tq), *id->value);
+            auto tc = findTypeConst(qualifiedOwner(id), *id->value);
             if (tc != _typeConsts.end()) { std::string ct = typeConstCType(tc->second); return isClass(ct) ? ct : ""; }
         }
         // Nor is any other qualified name a local or a field: `Color::Red` beside a local `Red` (KR-450).
@@ -54727,6 +54914,25 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
             && rejectDotOnTypeRead(ma, rid, field))
             return "0";
     std::string cls = receiverClass(ma->expression);
+    // A contract value reaches an object of a type it does not name, through the contract's methods: it has no field,
+    // and no constant either — a required one (KR-599) is its type's, read through a bound. `f.bogus` passed
+    // `kama check` and reached clang as a member of the fat pointer's struct through 0.9.1231.
+    if (isInterface(cls) && !ma->synthesized) {
+        auto ii = _interfaces.find(cls);
+        bool required = false, method = false;
+        if (ii != _interfaces.end()) {
+            for (auto& rc : ii->second.consts) required = required || rc.name == field;
+            for (auto& m : ii->second.methods) method = method || m.name == field;
+        }
+        const std::string place = unparseExpr(ma->expression);
+        unsupported((required ? "`" + field + "` is a constant `" + cls + "` requires of each implementer, and a contract "
+                                "value does not know which type it holds — read it through a bound: `T::" + field
+                                + "` in a generic bound by `" + cls + "`"
+                     : method ? "`" + place + "." + field + "` names a method — call it (`" + place + "." + field + "(...)`)"
+                              : "`" + place + "` is a `" + cls + "` contract value, which has no fields — it reaches its "
+                                "object through the contract's methods").c_str(), ma, field);
+        return "0";
+    }
     // Auto-deref an Owned/Shared: `n.field` -> `(n).ptr->[base]field` (T*).
     // A Weak can't be dereffed — it must be upgraded with upgrade() first.
     if (isSmartPtrClass(cls)) {
@@ -54826,6 +55032,14 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
 // and "no field" only when the type really has none of that name.
 void CEmitter::rejectMissingField(ClassInfo* ci, const std::string& cls, MemberAccessNode* ma, const std::string& field)
 {
+    // A `comptime` constant is the type's, not each value's — a bound's required one included (KR-599).
+    if (findTypeConst(cls, field) != _typeConsts.end()) {
+        auto dn = _opaqueDisplay.find(cls);
+        const std::string head = dn != _opaqueDisplay.end() ? dn->second : cls;
+        unsupported(("`" + field + "` is a constant of `" + head + "`, not a field of each value — read it `" + head + "::"
+                     + field + "`").c_str(), ma, field);
+        return;
+    }
     if (rejectUnprovenBound(cls, field, ma->line)) return;
     ClassInfo* owner = nullptr;
     if (findMethod(ci, field, &owner)) {
@@ -59676,7 +59890,11 @@ void CEmitter::emitModuleStaticDecl(ModuleVariableDeclaration* mv, bool declOnly
     // both; reject heap collections, smart pointers, destructible and move-only values.
     bool isValueArray = _classes.count(ty)
                      && (isPlainFixed(ty) || isValueVectorKind(_classes[ty].collKind));   // an owning array owns memory
-    if (!isPtr && !isValueArray && _classes.count(ty)
+    // A `comptime string` is the borrowed form a literal already has: its bytes are baked into read-only storage and its
+    // `kama_string` owns nothing (KR-599). A `static string` stays refused: a static is writable, and a store into it would
+    // have to own what it stores, with no teardown seam to free it.
+    const bool comptimeText = mv->isComptime && ty == "kama_string";
+    if (!isPtr && !isValueArray && !comptimeText && _classes.count(ty)
         && (_classes[ty].destructible || _classes[ty].isIntrinsicColl
             || isSmartPtrClass(ty) || isMoveOnlyValue(ty))) {
         // The message states the STANCE, not a promise: this used to end "(no destructible resources yet)",

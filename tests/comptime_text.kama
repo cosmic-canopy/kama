@@ -1,0 +1,46 @@
+// KR-599 — a `comptime string`: text the compiler builds from literals, other text constants, `+`, and an interpolation
+// whose holes are all text, baked once as a literal in static storage. A read IS that literal: a hand-off copies the fat
+// value, nothing moves out of it, and nothing frees it. A module's, a type's and a local's.
+import { std::collections::Map };
+
+comptime string FORMAT = "glTF";
+comptime string FULL = FORMAT + " 2.0";
+comptime string BANNER = "${FORMAT} / ${FULL}";
+comptime string ESC = "a\tb\"c\\d\u{e9}\0z";             // escapes, a two-byte scalar and a NUL, kept by length: 11 bytes
+
+type resource Mesh {
+    public comptime string extensions = "glb gltf";
+    public comptime string described = "mesh: " + Mesh::extensions;
+    int32 n;
+    public ctor make() { this.n = 0; }
+}
+
+type resource Holder {
+    string name;
+    public ctor make(string name) { this.name = give name; }
+    public const fn isize len() { return this.name.length(); }
+}
+
+fn isize lengthOf(const ref string s) { return s.length(); }
+fn isize byValue(string s) { return s.length(); }
+fn string pick() { return FULL; }                           // returned as it is read
+
+fn uint8 main() {
+    int32 bits = 0;
+    if (FORMAT == "glTF") { bits = bits | 1; }
+    if (FULL == "glTF 2.0") { bits = bits | 2; }
+    if (BANNER == "glTF / glTF 2.0") { bits = bits | 4; }
+    if (ESC.length() == 11) { bits = bits | 8; }
+    if (Mesh::described == "mesh: glb gltf") { bits = bits | 16; }
+    string local = FORMAT;
+    local = local + "!";                                    // a new string: the constant's bytes are untouched
+    if (local == "glTF!" && FORMAT == "glTF") { bits = bits | 32; }
+    Holder h = Holder.make(name: FULL);
+    Map<string, int32> m = Map.empty();
+    m.put(key: FORMAT, value: 2);
+    if (h.len() == 8 && lengthOf(s: Mesh::extensions) == 8 && byValue(s: FORMAT) == 4 && pick().length() == 8
+        && m.contains(key: "glTF")) { bits = bits | 64; }
+    comptime string LOCAL = FORMAT + "!";
+    if (LOCAL == "glTF!") { bits = bits | 128; }
+    return cast<uint8>(bits);
+}

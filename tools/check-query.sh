@@ -1675,6 +1675,16 @@ expect --type 6:15  -- "constant COUNT: comptime int32 COUNT = 2"
 expect --type 52:24 -- "constant COUNT: comptime int32 COUNT = 2"                 # a use
 expect --type 53:21 -- "constant Model::next: comptime int32 next = 5"
 expect --type 52:4  -- "static counter: static int32 counter"
+# KR-599 — a compile-time text is a JSON string in `value`, and its signature spells it as kama reads it back. A contract's
+# required constant answers its type and no value; a read through a bound (`T::extension`) goes to it, and each
+# implementer's constant implements it.
+expect --symbols --json -- '"name":"FORMAT","exported":true,"signature":"comptime string FORMAT = \"glTF\"","type":"string","path":"string","value":"glTF"}'
+expect --symbols --json -- '"signature":"comptime string QUOTED = \"say \\\"hi\\\"\\tglTF\\n\"","type":"string","path":"string","value":"say \"hi\"\tglTF\n"}'
+expect --symbols --json -- '"name":"Format::extension","container":"Format","exported":true,"signature":"comptime string extension","type":"string","path":"string"}'
+expect --type 71:42 -- "constant Format::extension: comptime string extension"
+expect --def  71:42 -- "constants.kama:62:49"
+expect --refs 62:49 -- "constants.kama:71:42"
+expect --impl 62:49 -- "constants.kama:66:27"
 
 # KR-540 — `this` answers for the type around it: hover gives the receiver as the member receives it, go-to-definition the
 # type's declaration, find-references the type's references; a rename is refused there (check-lsp.sh). Up to 0.9.1174

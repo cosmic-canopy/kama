@@ -6206,7 +6206,8 @@ every function, so declarations are greppable and self-describing:
   for `View<T>`.
 - **`type contract Name for <kinds> { … }`** — a public-only guarantee (an interface); signatures only, no
   bodies, no fields, no dtor. A `ctor` **may** be required (a conformer has to supply that constructor),
-  which is what lets a bound construct: `T.parse(text: …)`. Types satisfy it via `implements`; it may refine
+  which is what lets a bound construct: `T.parse(text: …)`, and so may a `comptime` constant, which a bound reads
+  as `T::NAME`. Types satisfy it via `implements`; it may refine
   another with `implements` too (`type contract Animated for value, resource implements Drawable { … }` — a
   conformer must supply Drawable's methods as well, and dispatch through `Animated` reaches them).
   The **`for` clause is mandatory** and names which kinds may implement the contract — see below.
@@ -6301,6 +6302,15 @@ declaration — not at the call sites, and not by the C compiler:
   sides. A required `ctor` is exempt — one is static by construction. A static member is called on a TYPE: <!-- test: contract_static_member -->
   it has no receiver, so a contract value cannot dispatch it and has no slot for it, and `h.finish(raw: 5)`
   through a value is refused, naming the `T::finish(…)` spelling; <!-- xfail: contract_static_through_value -->
+- each **required constant** is met. A contract may require one — `comptime string extension;`, of any type a <!-- test: contract_required_const -->
+  `comptime` holds — and states no value for it: each implementer gives its own, so there is no default to inherit. <!-- xfail: contract_const_default -->
+  The implementer declares a `public comptime` member of that type; a missing one, one of another type, a private <!-- xfail: contract_const_missing, contract_const_wrong_type, contract_const_not_public -->
+  one and a field of that name are each refused. A refinement requires its parent's constants too, and a type <!-- xfail: contract_const_field -->
+  missing one is told once, naming the contract it wrote. A generic reads it through its bound as `T::extension`, resolved <!-- xfail: contract_const_refined_missing -->
+  per instance, and reads no constant its bound does not require. Like a static member it is the TYPE's, so it has <!-- xfail: contract_const_unproven -->
+  no vtable slot: a contract value does not know which type it holds and reads none (`f.extension`), and <!-- xfail: contract_const_through_value, contract_const_through_contract -->
+  `Format::extension` names a requirement, not a value. `.` on a value reads a field, never a constant, through a <!-- xfail: comptime_const_dot_read -->
+  bound as on a concrete type; and a contract value has no fields at all; <!-- xfail: contract_value_no_field -->
 - **`const fn`** on the member is honored, and so is **`const`** on a parameter. Only in one
   direction: an implementation may be *more* const than the member asks, which widens where it can be
   called and breaks nothing.
@@ -7338,7 +7348,7 @@ handle or a scope-local borrow; an un-owned contract value can't be stored — s
 ## Contracts ✅
 
 A **`contract`** is a public-only guarantee — "some type satisfying this contract." It carries signatures
-only: no bodies, no fields, no dtor. Besides methods it may require a **`ctor`** or a **`static fn`**, which
+only: no bodies, no fields, no dtor. Besides methods it may require a **`ctor`**, a **`static fn`** or a **`comptime` constant** (below), which
 is how a bound gets to *construct* rather than only to call — `ctor T fromWide(int64 v)` on
 `std::num::FixedBacking` is what lets generic fixed-point arithmetic narrow back to its backing type
 (`tests/contract_requires_ctor.kama`).
@@ -7741,6 +7751,14 @@ fn void demo() {
   reads an enum constant at compile time as at run time (*The subset*, below). <!-- test: comptime_match -->
   At run time the constant reads as a value: an operator or a `const fn` gets a copy, and a method that is
   not `const fn`, a `ref` argument or a field store is refused — it is read-only storage. <!-- xfail: comptime_value_mutate, comptime_value_write -->
+- **Text.** A `comptime string` holds text the compiler builds from literals, other text constants, `+`, and an <!-- test: comptime_text -->
+  interpolation whose holes are all text: `comptime string BANNER = "${FORMAT} / ${FULL}";`, at a module, in a type
+  (`"mesh: " + Mesh::extensions`) or in a body. It is baked once as a literal in read-only storage, and a read IS that
+  literal: a hand-off takes it with no `give` or `copy`, nothing frees it, and a `ref` argument or a write is refused, <!-- xfail: comptime_text_ref_arg -->
+  once. A number hole, a format spec and a `comptime fn` that returns text are compile-time formatting, which is <!-- xfail: comptime_text_number_hole, comptime_text_spec, comptime_text_fn -->
+  KR-605, and each is refused naming it; so is any operator but `+` — `NAME == "glTF"` is a question for run time. <!-- xfail: comptime_text_operator -->
+  Text where a number is declared, or the reverse, is one mistake and said once. A `static string` stays refused: a <!-- xfail: comptime_text_kind_mismatch, comptime_text_static -->
+  `static` is a value with no teardown, and text that changes is owned.
 - **A generic value type** is a value type like any other: `public comptime Metric<VirtualMachine> CPU_USAGE_AVERAGE = <!-- test: comptime_typed_metric, comptime_generic_value -->
   Metric.of(counter: 2);`. A bare ctor's instance is named as at run time — by a turbofish on the type
   (`Metric::<VirtualMachine>.of(…)`), else by the type of the place it is built for: the constant itself, a local,

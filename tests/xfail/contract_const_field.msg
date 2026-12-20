@@ -1,0 +1,1 @@
+`Gltf` implements `Format`, which requires the constant `version` — its `version` is a field, which each value holds

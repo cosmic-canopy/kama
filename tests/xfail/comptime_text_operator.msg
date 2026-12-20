@@ -1,0 +1,1 @@
+compile-time text is joined with `+` and read; no other operator applies to it

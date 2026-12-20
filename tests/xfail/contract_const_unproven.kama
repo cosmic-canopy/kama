@@ -1,0 +1,4 @@
+// KR-599 — a generic reads the constants its bound requires, and no other, whatever the types it is used with declare.
+type contract Format for value { comptime string extension; fn int32 size(); }
+fn string label<T: Format>(T t) { return T::label; }
+fn uint8 main() { return 0; }

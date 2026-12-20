@@ -1,0 +1,4 @@
+// KR-599 — a constant declared a number and initialized with text is one mistake, said once: the declared type's rule
+// speaks, and the interpreter's twin of it is dropped.
+comptime int32 COUNT = "two";
+fn uint8 main() { return 0; }

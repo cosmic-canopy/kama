@@ -1,7 +1,7 @@
 // KR-598 — a constant answers its type, the declaration its type resolved to, and the value it resolved to, so a tool
 // that runs none of a program's code can read what the program states at compile time. tools/check-query.sh asserts
 // on this file's positions.
-export { Model, Box, Color, Perm, Pick, COUNT, BIG, HUGE, SMALL, RATIO, THIRD, NOPE, FAR, ON, TINT, TABLE, ORIGIN, TWO, NIL, DOUBLE, Op, twice };
+export { Model, Box, Color, Perm, Pick, COUNT, BIG, HUGE, SMALL, RATIO, THIRD, NOPE, FAR, ON, TINT, TABLE, ORIGIN, TWO, NIL, DOUBLE, Op, twice, FORMAT, QUOTED, Format, Gltf, ext };
 
 comptime int32 COUNT = 2;
 comptime int64 BIG = 9007199254740993i64;            // past 2^53: a JSON string, so no digit is lost
@@ -53,3 +53,19 @@ fn uint8 main() {
     int32 v = Model::next + counter;
     return cast<uint8>(v);
 }
+
+// KR-599 — a compile-time text is a JSON string in `value`, and its signature spells it as kama reads it back; a
+// contract's required constant answers its type and no value, and a read through a bound goes to it.
+comptime string FORMAT = "glTF";
+comptime string QUOTED = "say \"hi\"\t${FORMAT}\n";
+
+type contract Format for value { comptime string extension; comptime int32 version; }
+
+type value Gltf implements Format {
+    public int32 n;
+    public comptime string extension = "gltf";
+    public comptime int32 version = 2;
+    public ctor make() { this.n = 0; }
+}
+
+fn string ext<T: Format>(T t) { return T::extension; }

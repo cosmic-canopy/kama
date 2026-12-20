@@ -1,0 +1,4 @@
+// KR-599 — compile-time text is joined with `+` and read; comparing it is a run-time question.
+comptime string NAME = "glTF";
+comptime bool IS_GLTF = NAME == "glTF";
+fn uint8 main() { return 0; }

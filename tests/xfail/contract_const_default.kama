@@ -1,0 +1,4 @@
+// KR-599 — a contract's required constant has no default: each implementer states its own, so an implementer that
+// forgot it cannot inherit one.
+type contract Format for value { comptime string extension = "bin"; fn int32 size(); }
+fn uint8 main() { return 0; }

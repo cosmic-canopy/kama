@@ -756,9 +756,15 @@ enum ImplKind : unsigned {
 unsigned    kamaImplKindBit(const std::string& word);
 std::string kamaImplKindListText(unsigned mask);
 
+// `comptime T NAME;` in a contract (KR-599): a constant every implementer states as a `public comptime` member of type
+// `T`, read `T::NAME` through a bound. It takes no vtbl slot — a contract value has no type to read it from — and has
+// no default, since a contract states no value.
+struct InterfaceConst { std::string name; SharedIdentifier type; SharedIdentifier nameId; int line = 0; };
+
 struct InterfaceInfo {
     std::string                  name;
     std::vector<InterfaceMethod> methods;
+    std::vector<InterfaceConst>  consts;   // its required constants, a refined parent's merged in by linkContracts()
     std::string                  scope;
     std::string                  privScope;      // the declaring file's private scope + export set — the file
     std::set<std::string>        exportedHere;   // rung's key material, restored with `scope` (ScopedContractNs)
@@ -1353,6 +1359,7 @@ private:
     bool _ctFnBody = false;   // ...inside a `comptime fn` BODY, or an initializer's `match` arm blocks (KR-417): compile-time
                               // statements, whose `comptime` locals are their own locals
     std::set<std::string> _ctCheckedAt;   // "file:line" a check walk reported: the interpreter's twin is dropped
+    bool _ctJudgeInit = false;   // a constant's initializer judged against its declared type: its lines mark _ctCheckedAt too
     // Compile-time code is checked by the SAME rules as run-time code, on every path (KR-102, a maintainer
     // ruling). The interpreter reads only the branches it takes and nothing of a `comptime fn` no constant
     // calls, so this walk — after every other pass, in a build and a check alike — is what reaches the rest.
@@ -1371,6 +1378,13 @@ private:
     static bool ctExprKindSupported(const ASTNode* n);
     static bool ctStmtKindSupported(const ASTNode* n);
     static const char* const kCtUnsupportedExpr;
+    // Compile-time text (KR-599): what a `comptime string`'s initializer may not do, in one wording for both.
+    static const char* const kCtTextInFn;
+    static const char* const kCtTextHole;
+    static const char* const kCtTextSpec;
+    static const char* const kCtTextTag;
+    static const char* const kCtTextOperator;
+    bool _ctTextOK = false;   // the check walk is in a constant's initializer, where text is built; never a `comptime fn`'s body
     static const char* const kCtUnsupportedStmt;
     static const char* const kCtPlainAssign;
     static const char* const kCtLocalType;
@@ -1970,7 +1984,8 @@ private:
     std::map<std::string, std::string> _opaqueDisplay;
     struct ProbeSnapshot {
         std::set<std::string> classes, interfaces, typeInsts, typeInstOf, typeInstCtx,
-                              collections, contractInsts, contractInstCtx, primConf, fnInsts;
+                              collections, contractInsts, contractInstCtx, primConf, fnInsts,
+                              typeConsts;   // an opaque parameter's, projected from its bounds' required constants
         // Keyed by AST node, not by name: a turbofish resolved during the walk records its callee per
         // call site, and those entries name an instance the walk is about to erase.
         std::set<const InvocationNode*> callInsts;
@@ -3711,6 +3726,11 @@ private:
     // as opposed to a FRESH rvalue (a `new`/constructor/call result/literal). A marker
     // (`give`/`copy`) rides a named value; a fresh rvalue is consumed in place, never marked.
     bool isNamedValue(ASTNode* e);
+    bool isTextConstant(IdentifierNode* id);   // a `comptime string`, read as its literal (KR-599)
+    // The type a qualified name's head names, given what it resolved to in reach: a type parameter's (`T::NAME`) is
+    // the type bound to it, as a static call's head is (KR-599).
+    std::string boundHeadType(const IdentifierNode* id, const std::string& resolved);
+    std::string qualifiedOwner(const IdentifierNode* id);   // boundHeadType of the head as resolved in reach
     // A ternary over a type that owns something (a `string`, a collection, a handle, a destructible
     // `resource` or enum) chooses between VALUES OTHERS OWN when an arm names one. Lowered as a C `?:` it was a
     // bitwise copy of the chosen value, which the copy's consumer then dropped as its own: a double free in
@@ -3893,6 +3913,7 @@ private:
     std::string typePathText(const SharedIdentifier& t, const std::map<std::string, std::string>* subst = nullptr);
     void checkConformanceSignature(ClassInfo& tci, const std::string& contract,
                                    const std::string& tkey, int line);
+    void checkRequiredConsts(ClassInfo& tci, InterfaceInfo& ii, const std::string& tkey, int line);   // KR-599
     void checkConformanceSignatures();   // the `_classes` sweep; enums/intrinsics come via checkImplCompleteness
     void checkOverrideSignatures();      // the same promise one axis over: a derived `override` vs its base
     void reportSigMismatch(const ConfSig& want, const ConfSig& have, const std::string& lead,
@@ -5081,6 +5102,10 @@ private:
         // A raw pointer (`UnsafePtr<T>`): its one compile-time value is `null`, since nothing at compile time allocates or
         // takes an address (ruled 2026-11-16, as Rust's, C++'s and Zig's constants hold a null pointer).
         bool isPtr = false;
+        // Text (KR-599): a `comptime string`'s bytes, baked as a borrowed `kama_string` over static storage, exactly as a
+        // literal is. Built from literals, other text constants, `+` and interpolation of them; never inside a `comptime fn`.
+        bool isText = false;
+        std::string text;
     };
     // A place in a call frame: a local (or `this`) and the fields and indices that reach inside it — a `borrow` alias
     // in a `comptime fn` (KR-123), resolved once when its window opens, as the run-time alias's pointer is.

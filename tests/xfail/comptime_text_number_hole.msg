@@ -1,0 +1,1 @@
+a hole in a compile-time text must be text: formatting a number at compile time is KR-605

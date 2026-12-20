@@ -1,0 +1,4 @@
+// KR-599 — compile-time text is a `comptime string`; a `static string` stays refused, since a static is a value with no
+// teardown and a string's bytes are owned.
+static string NAME = "glTF";
+fn uint8 main() { return 0; }

@@ -1,0 +1,4 @@
+// KR-599 — a hole in a compile-time text must be text; formatting a number at compile time is KR-605.
+comptime int32 MAJOR = 2;
+comptime string VERSION = "v${MAJOR}";
+fn uint8 main() { return 0; }

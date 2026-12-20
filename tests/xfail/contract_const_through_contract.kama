@@ -1,0 +1,4 @@
+// KR-599 — the contract states no value of its own to read: each implementer does.
+type contract Format for value { comptime string extension; fn int32 size(); }
+fn string ext() { return Format::extension; }
+fn uint8 main() { return 0; }

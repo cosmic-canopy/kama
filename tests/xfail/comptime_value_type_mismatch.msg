@@ -1,1 +1,1 @@
-is declared a `P`, and its initializer builds a `Q`
+a constant expects a `P`, so it cannot be given a `Q` — these are unrelated types

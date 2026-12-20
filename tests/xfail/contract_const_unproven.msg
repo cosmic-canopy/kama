@@ -1,0 +1,1 @@
+`T` has no bound providing `label` — its bound (`Format`) declares no such member; add one that does

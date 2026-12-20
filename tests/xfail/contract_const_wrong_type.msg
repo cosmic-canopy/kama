@@ -1,0 +1,1 @@
+`Gltf::extension` is declared `int32`, and `Format` requires a `string`

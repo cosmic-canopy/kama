@@ -710,6 +710,24 @@ std::string shortestFloat(double d, bool f32, bool wholeDot)
     }
     return buf;
 }
+
+// A text constant as a kama literal that reads back as its bytes (KR-599): a quote, a backslash, a `${` and a control
+// character escaped, and every other byte — UTF-8 included — as it is.
+std::string kamaTextLiteral(const std::string& s)
+{
+    std::string r = "\"";
+    for (size_t i = 0; i < s.size(); ++i) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') { r += '\\'; r += (char)c; }
+        else if (c == '$' && i + 1 < s.size() && s[i + 1] == '{') r += "\\$";
+        else if (c == '\n') r += "\\n";
+        else if (c == '\r') r += "\\r";
+        else if (c == '\t') r += "\\t";
+        else if (c < 0x20 || c == 0x7F) { char b[12]; std::snprintf(b, sizeof b, "\\u{%X}", c); r += b; }
+        else r += (char)c;
+    }
+    return r + "\"";
+}
 }
 
 // An integer within ±2^53 is a JSON number; past that a string, which every JSON reader takes exactly (a double cannot).
@@ -717,6 +735,7 @@ std::string shortestFloat(double d, bool f32, bool wholeDot)
 Json CEmitter::ctValueJson(const CTValue& v)
 {
     if (v.isPtr) return Json();
+    if (v.isText) return Json(v.text);   // KR-599: the text, as a JSON string
     if (v.isFnRef) return Json(demangleForDisplay(v.fnC));
     if (v.isArray) { Json a = Json::array(); for (auto& e : v.elems) a.push(ctValueJson(e)); return a; }
     if (v.isStruct || v.isVariant) {
@@ -740,6 +759,7 @@ Json CEmitter::ctValueJson(const CTValue& v)
 std::string CEmitter::ctValueSpelled(const CTValue& v)
 {
     if (v.isPtr) return "null";
+    if (v.isText) return kamaTextLiteral(v.text);
     if (v.isFnRef) return demangleForDisplay(v.fnC);
     if (v.isArray || v.isStruct) return "";
     if (v.isVariant) return v.elems.empty() ? demangleForDisplay(v.structClass) + "::" + v.variant : "";
@@ -988,6 +1008,15 @@ void CEmitter::buildDefSites()
                 addDefSite(contractMethodKey(kv.first, im.name), SymKind::Method, unit,
                            im.nameId.get(), im.nameId, im.name, bare, bfile);
                 setExported(contractMethodKey(kv.first, im.name), _exported.count(kv.first) > 0, Visibility::Public);
+            }
+            // ...and its required constants (KR-599): a type and no value, each implementer's being its own. The NAME node
+            // is the declaration, which is what a read through a bound (`T::NAME`) records.
+            for (const auto& rc : ii.consts) {
+                if (!rc.nameId) continue;
+                const std::string key = typeConstKey(kv.first, rc.name);
+                addDefSite(key, SymKind::Constant, unit, rc.nameId.get(), rc.nameId, bare + "::" + rc.name, bare, bfile);
+                fillConstant(_defSites[key], rc.type, rc.name, nullptr, kv.first, "comptime");
+                setExported(key, _exported.count(kv.first) > 0, Visibility::Public);
             }
         }
     }
@@ -1509,6 +1538,13 @@ void CEmitter::buildRenameGroups()
                 if (im.nameId) unite(contractMethodKey(ckey, im.name), mi->cName);   // the operator arm has no name node
                 if (mi->node && !mi->fromAdapter) addImpl(contractMethodKey(ckey, im.name), mi->cName);
             }
+            for (const auto& rc : info->consts) {   // a required constant and each implementer's (KR-599)
+                auto tc = findTypeConst(kv.first, rc.name);
+                if (tc == _typeConsts.end()) continue;
+                const std::string impl = typeConstKey(tc->second.owner, rc.name);
+                unite(typeConstKey(ckey, rc.name), impl);
+                addImpl(typeConstKey(ckey, rc.name), impl);
+            }
         }
     }
     // A `type adapter` block's conformance, from its declaration: the contract it names, under its own unit's scope.
@@ -1978,9 +2014,11 @@ void CEmitter::buildPositions()
                 PosEntry{ SrcRange{ r.id->line, r.id->column, r.id->endLine, r.id->endColumn },
                           const_cast<IdentifierNode*>(r.id), false, r.key });
         }
+        // A contract's member, called through a bound, or its required constant, read through one (`T::NAME`, KR-599).
         std::map<const ASTNode*, const std::string*> boundKeyOf;
         for (const auto& kv : _defSites)
-            if (kv.second.node && kv.second.kind == SymKind::Method) boundKeyOf[kv.second.node] = &kv.first;
+            if (kv.second.node && (kv.second.kind == SymKind::Method || kv.second.kind == SymKind::Constant))
+                boundKeyOf[kv.second.node] = &kv.first;
         for (const auto& nr : _nodeRefs) {
             const CompilationUnit* u = nr.unit && nr.site ? own(nr.site) : nullptr;
             if (!nr.priority || !u || !nr.declNode) continue;
