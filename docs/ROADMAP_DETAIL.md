@@ -4388,7 +4388,7 @@ below):
   The spike's branch is fast-forwarded onto the change; both probes stay as local branches (`spike/kr532-fold`,
   `spike/kr532-record-after`).
 - **Replayed again that night:** `origin/dev` had moved by 6 commits (`0.9.1215` and `0.9.1216`, the lock-window work;
-  KR-572 and KR-573 filed). None of it touches this arc's files but `VERSION` and the roadmap, and the `FixedArray` fix
+  KR-573 and a lock-window row filed, the latter shipped since). None of it touches this arc's files but `VERSION` and the roadmap, and the `FixedArray` fix
   is `0.9.1421`. The matrix and the generator answer exactly as before (1,179 cells; 463 minimal findings, each
   explained).
 
@@ -4468,6 +4468,11 @@ below):
     copied whole (decision 9, step 5).
   - Positions in a std generic's body are reported at the program's own line, column 0, and only the first per line;
     the trace that found std's sites was a local probe, not kept.
+
+- **Replayed that night:** `origin/dev` had moved by 13 commits (`0.9.1223` to `0.9.1228`, and KR-579 to KR-599 issued
+  elsewhere), so the three held fixes were renumbered past it: the `FixedArray` fix `0.9.1421`, the `borrow` receiver
+  `0.9.1422`, R3 for the raw pointer `0.9.1423`. The held change is the same line for line but the `VERSION` base and one
+  merge: origin had given `isConstReceiver` a `?:` case (its `0.9.1224`), and it moved into `readThroughConst` with the predicate.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
