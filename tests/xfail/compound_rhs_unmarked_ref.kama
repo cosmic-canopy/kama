@@ -1,0 +1,10 @@
+// A compound assignment's right side may not grow what its place is in, with or without the optional `ref` marker:
+// `a[0] += grow(b: a)` is xfail/compound_rhs_grows_element without the word. Through 0.9.1243 the check read the
+// call-site marker alone, so this built and wrote into the freed buffer (40).
+import { std::collections::DynamicArray };
+fn int32 grow(ref DynamicArray<int32> b) { for (int32 i = 0; i < 64; i++) { b.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40);
+    a[0] += grow(b: a);
+    return cast<uint8>(a[0]);   // 42 if sound
+}

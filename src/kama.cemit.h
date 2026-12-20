@@ -1723,6 +1723,7 @@ private:
     // Why a borrowed-`match` alias reads as moved: the subject place written, and the line (KR-181).
     std::map<std::string, std::pair<std::string, int>> _staleAlias;
     void noteSubjectWrite(SharedExpression target, int line);
+    void notePlaceWritten(const std::vector<std::string>& p, int line);   // ends the payload aliases into `p`
     // ONE name's entry in EVERY per-name local table above (and `_constLocals`/`_constLocalVals` below),
     // so a scoped binding can be undone at scope exit. Those tables are flat maps with no scope of their
     // own; until a `Scope` owned the bindings it introduced, a block-declared local lived to the end of its
@@ -5347,6 +5348,11 @@ private:
     const std::vector<std::string>* frozenAliasRoot(const std::string& name) const;  // the place a `borrow` ALIAS views
     void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);   // every place a VIEW may borrow
     std::set<std::string> byRefArgNames(InvocationNode* inv);   // a call's `ref`/`const ref`/`out` arguments, by name
+    bool callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, bool* writesReceiver);   // the callee's, resolved
+    bool argWrites(const ArgumentNode* a, const std::vector<ParamSig>* ps);   // a `ref`/`out`/contract argument written
+    bool exprIsScalarPlace(SharedExpression e);   // a number, a `bool`, a `char`: owns no storage
+    // Set by the compound-assignment check alone: a scalar's write is no write it weighs (the other scans keep it).
+    bool _writeScanSkipsScalars = false;
     // The window rule, as a DEPTH: the `_scopes` index of the innermost `borrow` window a view expression's root
     // depends on, `kViewCaller` when it roots in what the caller holds (a by-value view parameter, a view built from
     // one), or `kViewUnbounded` when nothing bounds it (a mint from a container this frame may still grow).

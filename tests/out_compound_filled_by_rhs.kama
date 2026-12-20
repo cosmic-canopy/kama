@@ -1,0 +1,5 @@
+// `x += fill(y: out x)` on an `out` parameter: a variable's value is read after the right side runs, so `x` is filled by
+// then. Refused in 0.9.1241–1236 as a read of the hole. Returns 42.
+fn int32 fill(out int32 y) { y = 40; return 2; }
+fn void f(out int32 x) { x += fill(y: out x); }
+fn uint8 main() { slot int32 s; f(x: out s); return cast<uint8>(s); }

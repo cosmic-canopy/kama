@@ -2091,8 +2091,14 @@ before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with 
 So a compound assignment reaches its place before its right side runs, and a right side that could move the place
 is refused: one that writes the array an element is in (it may grow), the map a looked-up place is in (it may <!-- xfail: compound_rhs_grows_element, compound_rhs_grows_string_element, compound_rhs_grows_this_element -->
 rehash), or the enum a payload binding is in (it may retag), since the place would then point at storage moved or <!-- xfail: compound_rhs_rehashes_map_place, compound_rhs_retags_payload_subject -->
-freed. Compute the right side first: `int32 d = grow(b: ref a); a[0] += d;`. A place that cannot move may be
+freed. What the right side writes is read off each callee's signature, since the `ref` marker is optional.
+`a[0] += grow(b: a)` is refused as the marked form is, and so is a writable contract argument or a constructor's `ref` <!-- xfail: compound_rhs_unmarked_ref, compound_rhs_contract_arg, compound_rhs_new_ref_arg -->
+argument, a write of an element (`g[0][0] += growRow(r: ref g[0])`), a method reached through an `Owned`, a <!-- xfail: compound_rhs_element_ref_arg, compound_rhs_element_receiver, compound_rhs_owned_receiver, compound_rhs_shared_receiver -->
+`Shared` or a contract, and a contract local, which writes the object it borrows (`h.at(i: 0) += k.grow()`). <!-- xfail: compound_rhs_contract_local, compound_rhs_contract_local_place, compound_rhs_contract_param_place -->
+Compute the right side first: `int32 d = grow(b: ref a); a[0] += d;`. A place that cannot move may be
 written by its right side: `n += next(n: ref n)` reads `n` after `next` ran, and so does `this.n += this.bump()`. <!-- test: compound_rhs_plain_place -->
+An element of an `InlineArray` is in the array wherever the array is (`ia[0] += touch(a: ref ia)`), and a handle <!-- test: compound_inline_array_element -->
+handed to a parameter of its pointee's type lends the object, not the box (`o.x += setTo(p: ref o)`). <!-- test: compound_owned_field_ref_object -->
 
 `ref` and `out` parameters both pass by pointer, but they are **different promises**:
 
@@ -2102,8 +2108,8 @@ written by its right side: `n += next(n: ref n)` reads `n` after `next` ran, and
   call. On any other by-value parameter it would mean nothing, and is refused, and it never makes <!-- xfail: ref_marker_by_value -->
   a pointer: a raw pointer parameter takes `addr(of: v)`, not `ref v`. <!-- xfail: ref_marker_to_pointer -->
 - **`out T x`** — the callee **must assign it** on every path before returning, and may not read the <!-- xfail: out_read_before_assign -->
-  incoming value, which `x += 1` reads too. A fill in the right operand of `&&` or `||`, or in one arm of a <!-- xfail: out_compound_read -->
-  ternary, is on some paths only. <!-- xfail: out_fill_short_circuit, out_fill_ternary_arm -->
+  incoming value, which `x += 1` reads too, after its right side: `x += fill(y: out x)` reads a filled `x`. <!-- xfail: out_compound_read -->
+  A fill in the right operand of `&&` or `||`, or in one arm of a ternary, is on some paths only. <!-- test: out_compound_filled_by_rhs --> <!-- xfail: out_fill_short_circuit, out_fill_ternary_arm -->
   It is assigned **whole**, by `x = …` or by handing it on as an `out` argument: a field write before that is no
   fill, since the other fields would hold nothing, and building a value field by field is a constructor's job. <!-- xfail: out_param_field_fill -->
   **The call site must say `out`** (`divmod(a: 17, b: 5, q: out quotient, r: out rem)`).
@@ -8092,7 +8098,9 @@ works on a **free function** and a **`static` method** — `fn ref int32 at(ref 
 b.d[i]; }`, called as `at(b: ref b, i: 0) = 5`. Because a free/static function has no `this`, the
 returned place must borrow a **`ref`/`out` parameter** (the caller-held borrow that outlives the call);
 a place into a local or a by-value param is rejected (*"would dangle"*), the same escape rule as a <!-- xfail: refreturn_local, reffn_byval -->
-method borrowing `this`. Generic free functions work too (monomorphized per `T`). A **`ref` of a
+method borrowing `this`. Generic free functions work too (monomorphized per `T`). A `static` method's place is judged <!-- xfail: static_ref_borrow_host, static_ref_overlapping_args, static_ref_compound_grow, static_ref_const_ref_beside_ref, static_ref_ternary_arm, static_ref_match_subject -->
+as a free function's: it is in its `ref` arguments, and a `static fn const ref`'s is read-only, also on a generic type <!-- xfail: static_const_ref_method, static_const_ref_ref_arg, static_const_ref_contract_arg, generic_static_const_ref_method -->
+named with its arguments (`Buf::<int32>::at(a: ref a, i: 0) = 42`). A **`ref` of a <!-- test: static_ref_generic_place, static_ref_generic_compound, generic_static_const_ref_read -->
 `contract`** is *not* returnable — a contract value already borrows its object, so own it
 (`Shared<Contract>`) to hand polymorphism back.
 
@@ -8558,7 +8566,9 @@ gets one, and so does a `const ref` parameter's payload, which code the arm call
 **Writing the subject ends its aliases.** The arm may write the subject — `state = State::Ready(…)` is the
 commonest arm there is — but the write replaces the payload an alias points into, so from that write on the <!-- test: match_alias_subject_write_ok -->
 alias is gone, and a use of it is refused. A write is an assignment, a `ref`/`out` argument, or a non-`const fn` <!-- xfail: match_alias_after_subject_write, match_alias_subject_write_ref_arg, match_alias_subject_write_method -->
-on the subject or on what contains it (`this.reset()` writes `this.state`). What contains the subject is what it is
+on the subject or on what contains it (`this.reset()` writes `this.state`), an element's included (`arr[0] = …`, <!-- xfail: match_element_assign_in_arm, match_element_ref_arg_in_arm, match_replace_element_in_arm, match_element_receiver_in_arm -->
+`junk(e: ref arr[0])`), through a handle or a contract (`o.junk()`, `k.junk()`), and a `give` of either, which <!-- xfail: match_owned_receiver_in_arm, match_contract_receiver_in_arm, match_give_subject_in_arm, match_give_container_in_arm -->
+takes the payload with it; a call's writes are read off its signature, the `ref` marker being optional. <!-- xfail: match_unmarked_ref_in_loop, match_element_write_in_loop --> What contains the subject is what it is
 read from: an element's container (`arr.add(…)` in `match (arr[0])`), the receiver and `ref` arguments of a call <!-- xfail: match_element_subject_grow, match_call_subject_write -->
 that hands back a place (`h.junk()` in `match (h.get())`), and the outer subject of a payload binding matched in <!-- xfail: match_nested_payload_write -->
 turn (`o = …` in `match (i)` inside `case Box(inner: i)`). A write after the alias's last use is legal. It counts on every path it may <!-- test: match_payload_place_read -->

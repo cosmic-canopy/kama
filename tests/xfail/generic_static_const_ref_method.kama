@@ -1,0 +1,7 @@
+// `Sel::<H>::peek(a: hs, i: 0).bump()`: a generic type's `static fn const ref`, named with its arguments, is read-only
+// too. Through 0.9.1243 `Sel::<H>::peek` was not resolved, and this wrote the caller's `const` element (41).
+import { std::collections::DynamicArray };
+type resource H { int32 n; public ctor make() { this.n = 41; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+type value Sel<T> { public ctor make() { } public static fn const ref T peek(const ref DynamicArray<T> a, isize i) { return a[i]; } }
+fn int32 f(const ref DynamicArray<H> hs) { Sel::<H>::peek(a: hs, i: 0).bump(); return hs[0].get(); }
+fn uint8 main() { DynamicArray<H> hs = DynamicArray.empty(); hs.add(item: H.make()); return cast<uint8>(f(hs: hs)); }

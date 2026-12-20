@@ -1,0 +1,10 @@
+// `Buf::at(a: ref a, i: 0) += grow(b: ref a)`: the right side grows the array the static method's place is in. Built
+// through 0.9.1243 (40).
+import { std::collections::DynamicArray };
+type value Buf { public ctor make() { } public static fn ref int32 at(ref DynamicArray<int32> a, isize i) { return a[i]; } }
+fn int32 grow(ref DynamicArray<int32> b) { for (int32 i = 0; i < 64; i++) { b.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40);
+    Buf::at(a: ref a, i: 0) += grow(b: ref a);
+    return cast<uint8>(a[0]);   // 42 if sound
+}

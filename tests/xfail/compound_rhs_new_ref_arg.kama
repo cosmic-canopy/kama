@@ -1,0 +1,12 @@
+// A constructor's `ref` argument is written as a call's is: `a[0] += take(g: new Grower.make(b: ref a))` grows `a`.
+// Through 0.9.1243 a `new` expression's arguments were no write to the compound check, so this built (40).
+import { std::collections::DynamicArray };
+type resource Grower { int32 k;
+  public ctor make(ref DynamicArray<int32> b) { for (int32 i = 0; i < 64; i++) { b.add(item: 1); } this.k = 2; }
+  public const fn int32 n() { return this.k; } }
+fn int32 take(Owned<Grower> g) { return g.n(); }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40);
+    a[0] += take(g: new Grower.make(b: ref a));
+    return cast<uint8>(a[0]);   // 42 if sound
+}

@@ -1,0 +1,16 @@
+// A writable contract argument is a write of the object it borrows: `h.at(i: 0) += viaContract(k: h)` grows `h`'s array
+// through the contract. Through 0.9.1243 a contract argument was no write to the compound check, so this built and wrote
+// into the freed buffer (40).
+import { std::collections::DynamicArray };
+type contract Grower for resource { fn int32 grow(); }
+type resource H implements Grower { DynamicArray<int32> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+  public fn ref int32 at(isize i) { return this.items[i]; }
+  public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+  public const fn int32 first() { return this.items[0]; } }
+fn int32 viaContract(Grower k) { return k.grow(); }
+fn uint8 main() {
+    H h = H.make();
+    h.at(i: 0) += viaContract(k: h);
+    return cast<uint8>(h.first());   // 42 if sound
+}

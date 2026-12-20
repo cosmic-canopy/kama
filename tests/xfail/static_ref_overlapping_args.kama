@@ -1,0 +1,10 @@
+// `put(x: ref Buf::at(a: ref a, i: 0), b: ref a)`: the place is in `a`, so the two arguments overlap. In 0.9.1240–1236
+// the static call was a place with no roots, and the callee wrote through a freed element (40).
+import { std::collections::DynamicArray };
+type value Buf { public ctor make() { } public static fn ref int32 at(ref DynamicArray<int32> a, isize i) { return a[i]; } }
+fn void put(ref int32 x, ref DynamicArray<int32> b) { for (int32 i = 0; i < 64; i++) { b.add(item: 1); } x = 42; }
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40);
+    put(x: ref Buf::at(a: ref a, i: 0), b: ref a);
+    return cast<uint8>(a[0]);   // 42 if sound
+}

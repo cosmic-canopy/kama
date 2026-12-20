@@ -1,0 +1,9 @@
+// `poke(d: Sel::peek(a: hs, i: 0))`: a `static fn const ref` place handed to a writable contract parameter. Written in
+// 0.9.1240–1236 (42).
+import { std::collections::DynamicArray };
+type contract Bumper for resource { fn void bump(); }
+type resource H implements Bumper { int32 n; public ctor make() { this.n = 41; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+type value Sel { public ctor make() { } public static fn const ref H peek(const ref DynamicArray<H> a, isize i) { return a[i]; } }
+fn void poke(Bumper d) { d.bump(); }
+fn int32 f(const ref DynamicArray<H> hs) { poke(d: Sel::peek(a: hs, i: 0)); return hs[0].get(); }
+fn uint8 main() { DynamicArray<H> hs = DynamicArray.empty(); hs.add(item: H.make()); return cast<uint8>(f(hs: hs)); }

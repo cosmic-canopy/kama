@@ -5081,8 +5081,15 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
 
     if (auto* v = dynamic_cast<IdentifierNode*>(n)) {
         if (v->thisHandle) return "this";   // a `shared fn`'s handle, as it was written (KR-395)
+        // `Buf::at`, `Color::Red`, `Buf::<int32>::at`: a qualifier is a type's scope, spelled as it was written (through
+        // 0.9.1243 with `.`, so a diagnostic named `Buf.at(…)`, a constructor's spelling).
         std::string s;
-        if (v->qualifier) for (auto& q : *v->qualifier) if (q) s += *q + ".";
+        if (v->qualifier) for (auto& q : *v->qualifier) if (q) s += *q + "::";
+        if (!s.empty() && v->qualifierGenericArgs && !v->qualifierGenericArgs->empty()) {
+            std::string args;
+            for (auto& a : *v->qualifierGenericArgs) args += (args.empty() ? "" : ", ") + (a ? spellTypeNode(a) : std::string("?"));
+            s.insert(s.size() - 2, "::<" + args + ">");
+        }
         return s + (v->value ? *v->value : "");
     }
     if (dynamic_cast<ThisAccessNode*>(n) || dynamic_cast<ThisHandleNode*>(n)) return "this";
@@ -9327,9 +9334,19 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
     std::function<void(SharedStatement)> S;
     bool armed = after == nullptr;   // with `after`, only what follows that statement, in source order, is reported
     auto fn = [&](const std::vector<std::string>& p, int ln) { if (armed) fn_(p, ln); };
-    auto wrote = [&](SharedExpression t, int ln) {   // a write's target, at its widest nameable extent
+    // A write's target, at its widest nameable extent: an element or a place a call hands back is a write of what it is
+    // in (`ref g[0]` writes `g`'s element, which may own storage another place is in). Through 0.9.1242 those had no
+    // path here, so `g[0][0] += growRow(r: ref g[0])` went unseen.
+    auto wrote = [&](SharedExpression t, int ln) {
         std::vector<std::string> p = placePath(t);
-        if (!p.empty()) fn(p, ln);
+        // A contract local writes the object it borrows (`Grower k = h; k.grow()` writes `h`).
+        if (const std::vector<SharedExpression>* cp = writesOnly ? contractLocalPlaces(t) : nullptr)
+            for (auto& x : *cp) { std::vector<std::string> q = placePath(x); if (!q.empty()) fn(q, ln); }
+        if (!p.empty()) { fn(p, ln); return; }
+        if (_writeScanSkipsScalars && exprIsScalarPlace(t)) return;   // a number's write moves nothing
+        std::vector<std::vector<std::string>> ps;
+        elemPlaces(t, ps);
+        for (auto& q : ps) fn(q, ln);
     };
     // A second child: a place it borrows by `ref` is judged by the children's disjointness rule (bundleBorrow), and what
     // it is handed by value is read here, at the `spawn`, beside the first. What it WRITES is a write like any call's —
@@ -9363,19 +9380,30 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             std::vector<std::string> p = writesOnly ? std::vector<std::string>() : placePath(e);
             if (!p.empty()) fn(p, ln); else E(ma->expression, ln);
         } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
+            // What the callee writes, from its resolved signature (the `ref` marker is optional): a method that is not a
+            // `const fn` writes its receiver, through a `Shared`/`Owned` or a contract too, and a `ref`, `out` or
+            // writable contract argument is written. Through 0.9.1242 this read the markers and `_classes` alone, so
+            // `a[0] += grow(b: a)` without the word `ref`, and `s.at(i: 0) += s.grow()` on a `Shared`, wrote freed memory.
+            std::vector<ParamSig> sig;
+            bool recvWrites = false;
+            const bool known = writesOnly && callSignature(inv, sig, &recvWrites);
             if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
-                if (writesOnly && ma->identifier && ma->identifier->value) {   // a non-`const fn` writes its receiver
-                    std::string cls = exprClass(ma->expression);
-                    if (!cls.empty() && _classes.count(cls))
-                        if (MethodInfo* mi = findMethod(&_classes[cls], *ma->identifier->value, nullptr))
-                            if (!mi->isConst) wrote(ma->expression, ln);
-                }
+                if (recvWrites) wrote(ma->expression, ln);
                 E(ma->expression, ln);
             }
             if (inv->args) for (auto& a : *inv->args) if (a) {
-                if (writesOnly && a->modifier && a->modifier->value
-                    && (*a->modifier->value == "ref" || *a->modifier->value == "out"))
-                    wrote(a->expression, ln);
+                if (writesOnly && argWrites(a.get(), known ? &sig : nullptr)) {
+                    // A handle handed to a parameter of its pointee's type (`ref o` to a `ref P`) lends the object, not
+                    // the box: told apart by a last step `*`, for the compound check alone.
+                    std::vector<std::string> hp = _writeScanSkipsScalars && known ? placePath(a->expression)
+                                                                                  : std::vector<std::string>();
+                    const std::string ac = hp.empty() ? std::string() : exprClass(a->expression);
+                    bool pointee = false;
+                    if ((isSmartPtrClass(ac) || !derefTarget(ac).empty()) && a->name && a->name->value)
+                        for (const ParamSig& p : sig) if (p.name == *a->name->value) pointee = p.className != ac;
+                    if (pointee) { hp.push_back("*"); fn(hp, ln); }
+                    else wrote(a->expression, ln);
+                }
                 E(a->expression, ln);
             }
         } else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
@@ -9396,7 +9424,17 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
         } else if (auto* po = dynamic_cast<PostIncrDecrNode*>(n)) { if (writesOnly) wrote(po->expression, ln); E(po->expression, ln);
         } else if (auto* h = dynamic_cast<HandoffNode*>(n)) { if (writesOnly && h->isGive) wrote(h->value, ln); E(h->value, ln);
         } else if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) {
-            if (oc->args) for (auto& a : *oc->args) if (a) E(a->expression, ln);
+            // `new Grower.make(b: ref a)`: a constructor's `ref` argument is written as a call's is.
+            const std::vector<ParamSig>* ctorSig = nullptr;
+            if (writesOnly && oc->type && oc->ctorName && oc->ctorName->value) {
+                const std::string cls = cType(oc->type);
+                if (_classes.count(cls))
+                    if (MethodInfo* mi = findMethod(&_classes[cls], *oc->ctorName->value, nullptr)) ctorSig = &mi->params;
+            }
+            if (oc->args) for (auto& a : *oc->args) if (a) {
+                if (writesOnly && argWrites(a.get(), ctorSig)) wrote(a->expression, ln);
+                E(a->expression, ln);
+            }
             E(oc->value, ln);   // `new give v` (KR-470)
         } else if (auto* al = dynamic_cast<ArrayLiteralNode*>(n)) {
             if (al->elements) for (auto& x : *al->elements) E(x, ln);
@@ -25980,6 +26018,9 @@ void CEmitter::markMoved(const std::string& cVar)
     // not see its move.
     std::vector<std::string> place;
     for (size_t st = 0;;) { size_t dot = cVar.find('.', st); place.push_back(cVar.substr(st, dot - st)); if (dot == std::string::npos) break; st = dot + 1; }
+    // A `give` of a `match` subject, or of what it is in, takes the payload a binding points into (through 0.9.1242 the
+    // binding read it after `eat(x: give e)` freed it).
+    notePlaceWritten(place, _curLine);
     const Scope::FrozenPlace* f = frozenConflict(place);
     if (f && f->fromChild)
         unsupported(("cannot `give` `" + cVar + "` — " + f->who + " at line " + std::to_string(f->line)
@@ -26283,7 +26324,16 @@ void CEmitter::checkNotMoved(const std::string& cVar, int line)
 // reads as MOVED from here, and the move tracker's branch merge and loop rearm decide every later read.
 void CEmitter::noteSubjectWrite(SharedExpression target, int line)
 {
+    // Element-aware: `arr[0] = …`, `junk(e: ref arr[0])` and a call's place write what they are in. Through 0.9.1242 a
+    // write with no name of its own (`placePath` is empty for both) ended no alias, and the arm read a retagged payload.
+    std::vector<std::vector<std::string>> ps;
     std::vector<std::string> p = placePath(target);
+    if (!p.empty()) ps.push_back(p); else elemPlaces(target, ps);
+    for (auto& q : ps) notePlaceWritten(q, line);
+}
+
+void CEmitter::notePlaceWritten(const std::vector<std::string>& p, int line)
+{
     if (p.empty()) return;
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
         for (auto& pa : _scopes[i].payloadAliases)
@@ -35874,7 +35924,13 @@ const std::vector<ParamSig>* CEmitter::placeCallParams(InvocationNode* inv, bool
     if (!inv || !invocationReturnsPlace(inv)) return nullptr;
     if (inv->identifier && inv->identifier->value) {
         auto fit = _funcs.find(resolveFunc(*inv->identifier->value, inv->identifier->qualifier));
-        if (fit == _funcs.end()) return nullptr;
+        if (fit == _funcs.end()) {
+            // `Buf::at(a: ref a, i: 0)`, a `static fn ref`: its place is in its `ref` arguments, as a free function's is.
+            MethodInfo* sm = staticMethodCalled(inv);
+            if (!sm || !sm->isStatic || !sm->isPlaceReturn) return nullptr;
+            if (constPlace) *constPlace = sm->isConstPlace;
+            return &sm->params;
+        }
         if (constPlace) *constPlace = fit->second.isConstPlace;
         return &fit->second.params;
     }
@@ -36399,6 +36455,71 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
     const size_t before = out.size();
     elemPlaces(e, out);
     return out.size() > before;
+}
+
+// The resolved signature of a call: its parameters, and whether it writes its receiver (a method that is not a `const
+// fn`, on the handle's own type or through a `Shared`/`Owned` on its pointee's, or a contract's member that is not). False
+// when kama cannot see the callee, and then the call-site markers are all there is.
+bool CEmitter::callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, bool* writesReceiver)
+{
+    if (writesReceiver) *writesReceiver = false;
+    if (!inv) return false;
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) {
+        if (!ma->identifier || !ma->identifier->value || !ma->expression) return false;
+        const std::string& m = *ma->identifier->value;
+        std::string rcls = receiverClass(ma->expression);
+        MethodInfo* mi = !rcls.empty() && _classes.count(rcls) ? findMethod(&_classes[rcls], m, nullptr) : nullptr;
+        if (!mi && !rcls.empty() && _classes.count(rcls)) {   // the pointee's, reached by auto-deref (`Owned`, `Shared`)
+            const std::string pc = isSmartPtrClass(rcls) ? _classes[rcls].collElemClass : derefTarget(rcls);
+            if (!pc.empty()) {
+                rcls = pc;
+                mi = _classes.count(rcls) ? findMethod(&_classes[rcls], m, nullptr) : nullptr;
+            }
+        }
+        if (mi) {
+            ps = mi->params;
+            if (writesReceiver) *writesReceiver = !mi->isConst && !mi->isStatic && !mi->isCtor;
+            return true;
+        }
+        if (isInterface(rcls))
+            for (auto& im : _interfaces[rcls].methods)
+                if (im.name == m) {
+                    ps = paramSigsOf(im.params);
+                    if (writesReceiver) *writesReceiver = !im.isConst && !im.isStatic;
+                    return true;
+                }
+        return false;
+    }
+    if (!inv->identifier || !inv->identifier->value || callsThroughLocal(inv)) return false;
+    const std::string k = resolveFunc(*inv->identifier->value, inv->identifier->qualifier);
+    auto fit = _funcs.find(k);
+    if (fit != _funcs.end()) { ps = fit->second.params; return true; }
+    if (MethodInfo* sm = staticMethodCalled(inv)) { ps = sm->params; return true; }
+    auto git = _generics.find(k);
+    if (git != _generics.end() && git->second) { ps = paramSigsOf(git->second->parameters); return true; }
+    return false;
+}
+
+// A number, a `bool` or a `char`: a place that owns no storage, so writing it moves nothing another place is in.
+bool CEmitter::exprIsScalarPlace(SharedExpression e)
+{
+    const std::string ct = typeOfExpr(e);
+    return !ct.empty() && isScalarPrimKey(primKeyOfCType(ct));
+}
+
+// Does an argument hand its callee a place to write: a `ref` or `out` parameter that is not `const`, or a contract
+// parameter that is not, which borrows its object writable (KR-534). Read off the resolved signature, since the `ref`
+// marker is optional at a call site; the marker is the fallback for a callee kama cannot see.
+bool CEmitter::argWrites(const ArgumentNode* a, const std::vector<ParamSig>* ps)
+{
+    if (!a) return false;
+    if (ps && a->name && a->name->value) {
+        for (const ParamSig& p : *ps)
+            if (p.name == *a->name->value)
+                return p.isOut || (p.byRef && !p.isConst) || (!p.byRef && !p.isConst && isInterface(p.className));
+        return false;
+    }
+    return a->modifier && a->modifier->value && (*a->modifier->value == "ref" || *a->modifier->value == "out");
 }
 
 // The arguments of a call that its callee takes by reference (`ref`, `const ref`, `out`), by argument name — read off
@@ -37636,7 +37757,9 @@ bool CEmitter::invocationIsConstPlace(InvocationNode* iv)
     if (iv->identifier && iv->identifier->value) {
         if (callsThroughLocal(iv)) return false;   // a `fnptr` returns a value
         auto fit = _funcs.find(resolveFunc(*iv->identifier->value, iv->identifier->qualifier));
-        return fit != _funcs.end() && fit->second.isConstPlace;
+        if (fit != _funcs.end()) return fit->second.isConstPlace;
+        MethodInfo* sm = staticMethodCalled(iv);   // a `static fn const ref`, as a free function's
+        return sm && sm->isStatic && sm->isPlaceReturn && sm->isConstPlace;
     }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(iv->expression.get())) {
         std::string rcls = exprClass(ma->expression);
@@ -37759,8 +37882,10 @@ bool CEmitter::refuseValueTarget(SharedExpression target, int line)
 // writes it after. A right side that writes what the place is in, growing the array an element is in or replacing the
 // payload or box it is reached through, leaves the place pointing at storage it moved or freed: through 0.9.1240
 // `a[0] += grow(b: ref a)` wrote into a freed buffer (40 where 42 over `int32`, a segfault over `string`). So it is
-// refused, as Rust refuses `v[0] += grow(&mut v)`. A variable or field reached through nothing that can move is not:
-// its storage stays where it is whatever the right side does.
+// refused, for every element type: Rust refuses `v[0] += grow(&mut v)` over a `String` (E0499) and accepts it over an
+// `i32`, whose right operand it evaluates first (rustc 1.97.1), where kama reaches every place first, one order for all
+// types. A variable or field reached through nothing that can move is not refused: its storage stays where it is
+// whatever the right side does.
 bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
 {
     SharedExpression target = v->unaryExpression;
@@ -37768,7 +37893,22 @@ bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
     // a `borrow` place) the place it was made from.
     std::vector<std::vector<std::string>> in;
     elemPlaces(target, in);
-    bool moves = in.empty() || placePath(target).empty();   // an element, or a place a call hands back
+    // An element of an `InlineArray` lives in the array, wherever the array is: only a heap container's element moves.
+    auto inPlace = [&](SharedExpression t) {
+        for (ASTNode* n = t.get(); n; ) {
+            if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)) return true;
+            if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) { n = ma->expression.get(); continue; }
+            auto* ea = dynamic_cast<ElementAccessNode*>(n);
+            if (!ea) return false;
+            SharedExpression c = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            auto ci = _classes.find(exprClass(c));
+            if (ci == _classes.end() || !ci->second.isIntrinsicColl
+                || (ci->second.collKind != CollKind::Fixed && ci->second.collKind != CollKind::Storage)) return false;
+            n = c.get();
+        }
+        return false;
+    };
+    bool moves = in.empty() || (placePath(target).empty() && !inPlace(target));   // an element, or a place a call hands back
     std::set<std::string> seen;
     for (std::string r = rootBinding(target); !r.empty() && seen.insert(r).second; ) {
         auto it = _refBindingOperand.find(r);
@@ -37777,18 +37917,45 @@ bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
         elemPlaces(it->second, in);
         r = rootBinding(it->second);
     }
-    for (ASTNode* n = target.get(); n; ) {   // a field reached by auto-deref lives in a box the right side may replace
+    // A place reached through a contract local is in the object it borrows (`Slotted k = h; k.slot() += h.grow()`).
+    {
+        SharedExpression r = target;
+        for (;;) {
+            if (auto* ma = dynamic_cast<MemberAccessNode*>(r.get())) { r = ma->expression; continue; }
+            if (auto* ea = dynamic_cast<ElementAccessNode*>(r.get())) {
+                r = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier); continue;
+            }
+            auto* inv = dynamic_cast<InvocationNode*>(r.get());
+            auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
+            if (!ma) break;
+            r = ma->expression;
+        }
+        if (const std::vector<SharedExpression>* cp = contractLocalPlaces(r))
+            for (auto& x : *cp) { moves = true; elemPlaces(x, in); }
+    }
+    // A field reached by auto-deref lives in a box the right side may replace. When that is the one way the place can
+    // move, a write of the object the box holds, in place (`ref o` to a `ref P`), leaves it where it is.
+    const bool otherwise = moves;
+    bool boxed = false;
+    for (ASTNode* n = target.get(); n; ) {
         auto* ma = dynamic_cast<MemberAccessNode*>(n);
         if (!ma || !ma->expression) break;
         const std::string cls = exprClass(ma->expression);
         if (ma->identifier && ma->identifier->value && !cls.empty() && _classes.count(cls)
-            && !findFieldOwner(&_classes[cls], *ma->identifier->value) && !derefTarget(cls).empty()) { moves = true; break; }
+            && !findFieldOwner(&_classes[cls], *ma->identifier->value) && !derefTarget(cls).empty()) { moves = boxed = true; break; }
         n = ma->expression.get();
     }
+    const bool boxOnly = boxed && !otherwise;
     if (!moves || in.empty()) return false;
     std::vector<std::string> hit;
     int hitLine = 0;
-    forEachPlaceUse(nullptr, [&](const std::vector<std::string>& p, int ln) {
+    ScopedBool _ss(_writeScanSkipsScalars, true);   // `a[0] += set(x: ref a[1])` over numbers moves no storage
+    forEachPlaceUse(nullptr, [&](const std::vector<std::string>& w, int ln) {
+        std::vector<std::string> p = w;
+        if (!p.empty() && p.back() == "*") {   // the object a handle holds, written in place
+            if (boxOnly) return;
+            p.pop_back();
+        }
         if (!hit.empty() || frozenConflict(p)) return;   // a held place's own rule says it, at the write
         for (auto& t : in) if (placesConflict(t, p)) { hit = p; hitLine = ln; return; }
     }, /*writesOnly=*/true, v->expression);
@@ -39832,8 +39999,12 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
             // `x += 1` reads `x` before it writes it, so on an unfilled `out` or `slot` it reads the hole (through
             // 0.9.1240 an `out int32` read whatever the caller left there).
-            if (as->token != EQ || writeTargetKey(as->unaryExpression).empty()) rec(as->unaryExpression);
+            // A write-through place is reached before the right side; a variable's value is read after it (`n += next(n:
+            // ref n)` reads what `next` left), so `x += fill(y: out x)` reads a filled `x`.
+            const bool plainTarget = !writeTargetKey(as->unaryExpression).empty();
+            if (!plainTarget) rec(as->unaryExpression);
             rec(as->expression);
+            if (plainTarget && as->token != EQ) rec(as->unaryExpression);
             slotAssignFill(as);
             outFieldFill(as);
         } else if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
@@ -39982,8 +40153,9 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
             }
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
             std::string wk = writeTargetKey(as->unaryExpression);
-            if (wk.empty() || as->token != EQ) scan(as->unaryExpression);   // a write-through LHS, or `x += …`, reads
+            if (wk.empty()) scan(as->unaryExpression);   // a write-through LHS may itself read, before the right side
             scan(as->expression);
+            if (!wk.empty() && as->token != EQ) scan(as->unaryExpression);   // `x += …` reads `x` after its right side
             // Rule 1 — an assignment is not a slot fill. `T x = …;` states the same thing with the value
             // in hand, and a branch-initialized one has a stronger spelling still (`match`/ternary build
             // a resource), so nothing is lost by removing the hole.
@@ -46283,7 +46455,11 @@ MethodInfo* CEmitter::staticMethodCalled(InvocationNode* ci)
     if (!ci || ci->expression || !ci->identifier || !ci->identifier->value) return nullptr;
     if (!ci->identifier->qualifier || ci->identifier->qualifier->empty()) return nullptr;
     SharedStringList tq = std::make_shared<StringList>(ci->identifier->qualifier->begin(), ci->identifier->qualifier->end() - 1);
-    const std::string cls = resolveUserName(*ci->identifier->qualifier->back(), tq->empty() ? SharedStringList() : tq);
+    std::string cls = resolveUserName(*ci->identifier->qualifier->back(), tq->empty() ? SharedStringList() : tq);
+    // `Buf::<int32>::at(…)`: the turbofish on the qualifier names the instance, as the call itself resolves it.
+    if (ci->identifier->qualifierGenericArgs && !ci->identifier->qualifierGenericArgs->empty() && !_classes.count(cls)
+        && _genericTypeParams.count(cls))
+        cls = genericTypeMangle(cls, ci->identifier->qualifierGenericArgs);
     auto c = _classes.find(cls);
     if (c == _classes.end()) return nullptr;
     ClassInfo* owner = nullptr;
@@ -57616,13 +57792,20 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         std::string mcls = isSmartPtrClass(cls) ? _classes[cls].collElemClass : cls;
         ClassInfo* rowner = nullptr;
         MethodInfo* rmi = _classes.count(mcls) ? findMethod(&_classes[mcls], method, &rowner) : nullptr;
+        if (!rmi && _classes.count(mcls)) {   // std's `Owned`/`Shared`: the pointee's method, reached by auto-deref
+            const std::string dt = derefTarget(mcls);
+            if (!dt.empty() && _classes.count(dt)) { mcls = dt; rmi = findMethod(&_classes[mcls], method, &rowner); }
+        }
         std::vector<std::string> recvPlace = placePath(receiver);
         // A non-`const fn` borrows its receiver MUTABLY, so calling one on frozen storage is the shape
         // finding ⑤ rides — `a.add(item: 3)` can realloc, and the window's alias would be left pointing
         // at the freed buffer. `const fn` is what makes this precise rather than "any method call": the
         // stdlib marks 247 of them, so a read inside a window stays free.
         // An element receiver (`arr[0].add(…)`) has no place of its own, and is judged by its container's (elemPlaces).
-        if (rmi && !rmi->isConst) { rejectFrozenWrite(receiver, call->line, /*reader=*/false, isSyncHandle(mcls)); if (!recvPlace.empty()) noteSubjectWrite(receiver, call->line); }
+        if (rmi && !rmi->isConst) { rejectFrozenWrite(receiver, call->line, /*reader=*/false, isSyncHandle(mcls)); noteSubjectWrite(receiver, call->line); }
+        else if (!rmi && isInterface(mcls))   // a contract's member that is not `const` writes the object it borrows
+            for (auto& im : _interfaces[mcls].methods)
+                if (im.name == method && !im.isConst) { noteSubjectWrite(receiver, call->line); break; }
         // A composite view's non-`const fn` may store a view it is handed into a field (KR-225), so it may be handed
         // only views that outlive its receiver — the store rule, applied where the caller can see both depths.
         // `t.reset(other: vb)` with `vb` from a window nested inside `t`'s left `t.rest` dangling once it closed.

@@ -1,0 +1,14 @@
+// `match (o.get())` through an `Owned<H>`; the arm calls `o.junk()`, which retags what `v` is in, and reads `v`.
+// Through 0.9.1243 a method of std's `Owned` pointee ended no alias (139).
+import { std::collections::DynamicArray };
+type enum St { Empty, Full(DynamicArray<string> items), Junk(int64 a, int64 b, int64 c, int64 d) }
+type resource H { St e;
+  public ctor make() { DynamicArray<string> d = DynamicArray.empty(); d.add(item: "hello".concat(other: "world")); this.e = St::Full(items: give d); }
+  public fn void junk() { this.e = St::Junk(a: 4096i64, b: 4096i64, c: 4096i64, d: 4096i64); }
+  public const fn const ref St get() { return this.e; } }
+fn uint8 main() {
+    Owned<H> o = new H.make();
+    int32 r = 0;
+    match (o.get()) { case Full(items: v): { o.junk(); r = cast<int32>(v[0].length()); } case _: r = 1; };
+    return cast<uint8>(r);   // 10 if sound
+}

@@ -1,0 +1,11 @@
+// `Sel::<H>::peek(a: hs, i: 0).count()` over an element that owns storage, read through a `const fn`: the place is read in
+// place. Through 0.9.1243 `Sel::<H>::peek` was not resolved, its result taken for a fresh value and dropped, freeing the
+// caller's element (133). Returns 3.
+import { std::collections::DynamicArray };
+type resource H { DynamicArray<int32> xs; public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 1); } public const fn int32 count() { return cast<int32>(this.xs.length()); } }
+type value Sel<T> { public ctor make() { } public static fn const ref T peek(const ref DynamicArray<T> a, isize i) { return a[i]; } }
+fn uint8 main() {
+    DynamicArray<H> hs = DynamicArray.empty(); hs.add(item: H.make());
+    int32 n = Sel::<H>::peek(a: hs, i: 0).count() + Sel::<H>::peek(a: hs, i: 0).count() + Sel::<H>::peek(a: hs, i: 0).count();
+    return cast<uint8>(n);
+}

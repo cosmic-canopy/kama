@@ -1,0 +1,11 @@
+// `k.slot() += k.grow()` through one contract parameter: the contract's member that is not `const` writes what `slot()`
+// points into. Built through 0.9.1243 (40).
+import { std::collections::DynamicArray };
+type contract Slotted for resource { fn ref int32 slot(); fn int32 grow(); }
+type resource H implements Slotted { DynamicArray<int32> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+  public fn ref int32 slot() { return this.items[0]; }
+  public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+  public const fn int32 first() { return this.items[0]; } }
+fn void go(Slotted k) { k.slot() += k.grow(); }
+fn uint8 main() { H h = H.make(); go(k: h); return cast<uint8>(h.first()); }

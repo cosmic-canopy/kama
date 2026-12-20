@@ -1,0 +1,5 @@
+// `o.x += setTo(p: ref o)` with `o` an `Owned<P>`: `ref o` to a `ref P` lends the object, not the box, so the callee
+// rewrites the value in place and `o.x` cannot move. Refused in 0.9.1241–1236. Returns 42.
+type value P { public int32 x; public ctor make(int32 x) { this.x = x; } }
+fn int32 setTo(ref P p) { p = P.make(x: 40); return 2; }
+fn uint8 main() { Owned<P> o = new P.make(x: 1); o.x += setTo(p: ref o); return cast<uint8>(o.x); }

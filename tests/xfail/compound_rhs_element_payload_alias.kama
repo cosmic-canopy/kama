@@ -1,0 +1,10 @@
+// `match (arr[0]) { case Full(s: v): v += junk(e: ref arr[0]) }`: the right side retags the element the payload binding
+// is in. Through 0.9.1243 a write of an element had no place in the compound check, so this built and crashed (139).
+import { std::collections::DynamicArray };
+type enum St { Empty, Full(string s), Junk(int64 a, int64 b, int64 c, int64 d) }
+fn string junk(ref St e) { e = St::Junk(a: 4096i64, b: 4096i64, c: 4096i64, d: 4096i64); return "x".concat(other: ""); }
+fn uint8 main() {
+    DynamicArray<St> arr = DynamicArray.empty(); arr.add(item: St::Full(s: "abcdefghij".concat(other: "0123456789012345678901234567890"))); int32 r = 0;
+    match (arr[0]) { case Full(s: v): { v += junk(e: ref arr[0]); r = 7; } case _: r = 1; };
+    return cast<uint8>(r);
+}

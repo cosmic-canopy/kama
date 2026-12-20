@@ -1,0 +1,14 @@
+// A `static fn ref`'s place is in its `ref` arguments, as a free function's is: `borrow Sel::at(a: ref g, i: 0) as row`
+// holds `g`, so growing `g` in the window is refused. In 0.9.1240–1236 the call was a place with no roots (139).
+import { std::collections::DynamicArray };
+type value Sel { public ctor make() { } public static fn ref DynamicArray<int32> at(ref DynamicArray<DynamicArray<int32>> a, isize i) { return a[i]; } }
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> g = DynamicArray.empty();
+    DynamicArray<int32> r0 = DynamicArray.empty(); r0.add(item: 7); g.add(item: give r0);
+    int32 out = 0;
+    borrow Sel::at(a: ref g, i: 0) as row {
+        for (int32 i = 0; i < 64; i++) { DynamicArray<int32> e = DynamicArray.empty(); g.add(item: give e); }
+        out = row[0];
+    }
+    return cast<uint8>(out);   // 7 if sound
+}

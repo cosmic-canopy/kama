@@ -1,0 +1,15 @@
+// `Grower k = h; h.at(i: 0) += k.grow()`: a contract local writes the object it borrows. Through 0.9.1243 the write was
+// seen as one of `k` alone, so this built (40).
+import { std::collections::DynamicArray };
+type contract Grower for resource { fn int32 grow(); }
+type resource H implements Grower { DynamicArray<int32> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+  public fn ref int32 at(isize i) { return this.items[i]; }
+  public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+  public const fn int32 first() { return this.items[0]; } }
+fn uint8 main() {
+    H h = H.make();
+    Grower k = h;
+    h.at(i: 0) += k.grow();
+    return cast<uint8>(h.first());   // 42 if sound
+}

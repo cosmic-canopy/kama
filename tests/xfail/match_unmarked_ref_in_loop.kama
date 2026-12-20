@@ -1,0 +1,11 @@
+// `match (e)`; inside a `while`, `v` is read and then `junk(x: e)`, an unmarked `ref` argument, retags `e`. Through
+// 0.9.1243 the loop check read the call-site marker alone (139).
+import { std::collections::DynamicArray };
+type enum St { Empty, Full(DynamicArray<string> items), Junk(int64 a, int64 b, int64 c, int64 d) }
+fn St mk() { DynamicArray<string> d = DynamicArray.empty(); d.add(item: "hello".concat(other: "world")); return St::Full(items: give d); }
+fn void junk(ref St x) { x = St::Junk(a: 4096i64, b: 4096i64, c: 4096i64, d: 4096i64); }
+fn uint8 main() {
+    St e = mk(); int32 r = 0; int32 i = 0;
+    match (e) { case Full(items: v): { while (i < 2) { r = r + cast<int32>(v[0].length()); junk(x: e); i = i + 1; } } case _: r = 1; };
+    return cast<uint8>(r);
+}

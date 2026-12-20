@@ -294,11 +294,22 @@ compilefor_ptr_two_widths	compilefor_ptr_two_widths.kama:2:26
 compilefor_ptr_unmodelled	main.kama:3:0 main.kama:4:0
 compilefor_second_file_named	audio.kama:3:0
 compilefor_unknown_platform	compilefor_unknown_platform.kama:8:0
+compound_rhs_contract_arg	compound_rhs_contract_arg.kama:14:4
+compound_rhs_contract_local	compound_rhs_contract_local.kama:13:4
+compound_rhs_contract_local_place	compound_rhs_contract_local_place.kama:13:4
+compound_rhs_contract_param_place	compound_rhs_contract_param_place.kama:10:24
+compound_rhs_element_payload_alias	compound_rhs_element_payload_alias.kama:8:40
+compound_rhs_element_receiver	compound_rhs_element_receiver.kama:11:4
+compound_rhs_element_ref_arg	compound_rhs_element_ref_arg.kama:9:4
 compound_rhs_grows_element	compound_rhs_grows_element.kama:10:4
 compound_rhs_grows_string_element	compound_rhs_grows_string_element.kama:10:4
 compound_rhs_grows_this_element	compound_rhs_grows_this_element.kama:7:25
+compound_rhs_new_ref_arg	compound_rhs_new_ref_arg.kama:10:4
+compound_rhs_owned_receiver	compound_rhs_owned_receiver.kama:11:4
 compound_rhs_rehashes_map_place	compound_rhs_rehashes_map_place.kama:7:4
 compound_rhs_retags_payload_subject	compound_rhs_retags_payload_subject.kama:7:35
+compound_rhs_shared_receiver	compound_rhs_shared_receiver.kama:11:4
+compound_rhs_unmarked_ref	compound_rhs_unmarked_ref.kama:8:4
 compress_deflate_level_closed	compress_deflate_level_closed.kama:6:11
 compress_deflate_limit_required	compress_deflate_limit_required.kama:4:35
 compress_gzip_members_required	compress_gzip_members_required.kama:4:32
@@ -915,6 +926,7 @@ generic_literal_fold_oob	generic_literal_fold_oob.kama:7:13
 generic_resource_uam	generic_resource_uam.kama:10:23
 generic_return_only	generic_return_only.kama:3:17 generic_return_only.kama:6:14
 generic_static_call_narrow	generic_static_call_narrow.kama:5:18
+generic_static_const_ref_method	generic_static_const_ref_method.kama:6:43
 generic_turbofish_arg	generic_turbofish_arg.kama:11:4
 generic_unbounded_call	generic_unbounded_call.kama:9:4
 generic_unbounded_instantiated	generic_unbounded_instantiated.kama:11:31
@@ -1232,9 +1244,16 @@ match_borrow_give_payload	match_borrow_give_payload.kama:7:39
 match_call_subject_write	match_call_subject_write.kama:12:71
 match_const_payload_mutate	match_const_payload_mutate.kama:4:39
 match_const_ptr_payload_mutate	match_const_ptr_payload_mutate.kama:7:47
+match_contract_receiver_in_arm	match_contract_receiver_in_arm.kama:10:105
+match_element_assign_in_arm	match_element_assign_in_arm.kama:10:114
+match_element_receiver_in_arm	match_element_receiver_in_arm.kama:12:79
+match_element_ref_arg_in_arm	match_element_ref_arg_in_arm.kama:10:68
 match_element_subject_grow	match_element_subject_grow.kama:9:113
+match_element_write_in_loop	match_element_write_in_loop.kama:9:0
 match_empty_arm	match_empty_arm.kama:8:48
 match_give_call_result	match_give_call_result.kama:13:16
+match_give_container_in_arm	match_give_container_in_arm.kama:10:65
+match_give_subject_in_arm	match_give_subject_in_arm.kama:11:63
 match_handle_give	match_handle_give.kama:7:14
 match_handle_weak	match_handle_weak.kama:7:14
 match_integer_pattern	match_integer_pattern.kama:6:31
@@ -1244,12 +1263,15 @@ match_label_missing	match_label_missing.kama:5:23 match_label_missing.kama:5:40
 match_label_unknown	match_label_unknown.kama:6:23 match_label_unknown.kama:6:40
 match_nested_payload_write	match_nested_payload_write.kama:13:136
 match_nonexhaustive	match_nonexhaustive.kama:5:19
+match_owned_receiver_in_arm	match_owned_receiver_in_arm.kama:12:71
 match_partial_move	match_partial_move.kama:15:4
 match_place_call_give_payload	match_place_call_give_payload.kama:20:33
+match_replace_element_in_arm	match_replace_element_in_arm.kama:9:161
 match_statement_no_semicolon	match_statement_no_semicolon.kama:5:0
 match_subject_not_enum	match_subject_not_enum.kama:11:14
 match_ternary_arg_kind	match_ternary_arg_kind.kama:6:14 match_ternary_arg_kind.kama:6:26 match_ternary_arg_kind.kama:7:26
 match_ternary_arg_narrow	match_ternary_arg_narrow.kama:10:26 match_ternary_arg_narrow.kama:9:14 match_ternary_arg_narrow.kama:9:26
+match_unmarked_ref_in_loop	match_unmarked_ref_in_loop.kama:9:4
 match_window_frozen_write	match_window_frozen_write.kama:17:50
 match_window_give_root	match_window_give_root.kama:17:50
 match_window_ref_root	match_window_ref_root.kama:17:50
@@ -2024,6 +2046,9 @@ spawn_view_not_sendable	spawn_view_not_sendable.kama:10:0
 split_missing_separator	split_missing_separator.kama:7:29
 split_wrong_label	split_wrong_label.kama:7:29
 static_call_nonstatic	static_call_nonstatic.kama:8:23
+static_const_ref_contract_arg	static_const_ref_contract_arg.kama:8:43
+static_const_ref_method	static_const_ref_method.kama:6:43
+static_const_ref_ref_arg	static_const_ref_ref_arg.kama:7:43
 static_ctor_error_names_its_file	lib.kama:7:8
 static_init_div_zero	static_init_div_zero.kama:3:0
 static_init_match_not_exhaustive	static_init_match_not_exhaustive.kama:6:17
@@ -2037,6 +2062,12 @@ static_on_field	static_on_field.kama:8:0 static_on_field.kama:9:0
 static_on_generic_needs_turbofish	static_on_generic_needs_turbofish.kama:8:65
 static_on_operator	static_on_operator.kama:7:0
 static_raw_read_safe	static_raw_read_safe.kama:6:15
+static_ref_borrow_host	static_ref_borrow_host.kama:10:87
+static_ref_compound_grow	static_ref_compound_grow.kama:8:4
+static_ref_const_ref_beside_ref	static_ref_const_ref_beside_ref.kama:8:23
+static_ref_match_subject	static_ref_match_subject.kama:10:113
+static_ref_overlapping_args	static_ref_overlapping_args.kama:8:4
+static_ref_ternary_arm	static_ref_ternary_arm.kama:8:23
 static_shadows_inherited	static_shadows_inherited.kama:11:0
 static_this	static_this.kama:5:42
 static_virtual	static_virtual.kama:5:4

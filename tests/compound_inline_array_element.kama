@@ -1,0 +1,4 @@
+// An `InlineArray`'s element lives in the array, wherever the array is, so `ia[0] += touch(a: ref ia)` may write the
+// whole array on its right side: the place cannot move. Refused in 0.9.1241–1236. Returns 42.
+fn int32 touch(ref InlineArray<int32>#(4) a) { a = [40; 4]; return 2; }
+fn uint8 main() { InlineArray<int32>#(4) ia = [0; 4]; ia[0] += touch(a: ref ia); return cast<uint8>(ia[0]); }

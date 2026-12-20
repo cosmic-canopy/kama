@@ -1,0 +1,11 @@
+// `g[0][0] += growRow(r: ref g[0])`: the right side grows the inner array the place is in, through a `ref` to the
+// element. Through 0.9.1243 a write of an element had no place in the compound check, so this built (40).
+import { std::collections::DynamicArray };
+fn int32 growRow(ref DynamicArray<int32> r) { for (int32 i = 0; i < 64; i++) { r.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> g = DynamicArray.empty();
+    DynamicArray<int32> row = DynamicArray.empty(); row.add(item: 40);
+    g.add(item: give row);
+    g[0][0] += growRow(r: ref g[0]);
+    return cast<uint8>(g[0][0]);   // 42 if sound
+}

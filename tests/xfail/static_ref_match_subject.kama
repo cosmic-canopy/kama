@@ -1,0 +1,14 @@
+// A `static fn ref` as a borrowing `match` subject is in `arr`: the arm grows `arr` and reads the payload. Built through
+// 0.9.1243 (0 where 41).
+import { std::collections::DynamicArray };
+type value Sel { public ctor make() { } public static fn ref Optional<string> at(ref DynamicArray<Optional<string>> a, isize i) { return a[i]; } }
+fn uint8 main() {
+    DynamicArray<Optional<string>> arr = DynamicArray.empty();
+    arr.add(item: Optional::Some(value: "abcdefghij".concat(other: "0123456789012345678901234567890")));
+    int32 r = 0;
+    match (Sel::at(a: ref arr, i: 0)) {
+        case Some(value: v): { for (int32 i = 0; i < 64; i++) { arr.add(item: Optional::None); } r = cast<int32>(v.length()); }
+        case None: r = 1;
+    };
+    return cast<uint8>(r);   // 41 if sound
+}

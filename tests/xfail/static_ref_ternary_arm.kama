@@ -1,0 +1,9 @@
+// A `static fn ref` as a `?:` arm is a place in `a`, judged against a `ref a` beside it. Built through 0.9.1243 (0).
+import { std::collections::DynamicArray };
+type value Sel { public ctor make() { } public static fn ref string at(ref DynamicArray<string> a, isize i) { return a[i]; } }
+fn int32 g(const ref string x, ref DynamicArray<string> b) { for (int32 i = 0; i < 64; i++) { b.add(item: "q".concat(other: "")); } return cast<int32>(x.length()); }
+fn uint8 main() {
+    DynamicArray<string> a = DynamicArray.empty(); a.add(item: "abcdefghij".concat(other: "0123456789012345678901234567890"));
+    string z = "z".concat(other: ""); bool c = true;
+    return cast<uint8>(g(x: c ? Sel::at(a: ref a, i: 0) : z, b: ref a));   // 41 if sound
+}
