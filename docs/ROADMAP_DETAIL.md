@@ -4192,7 +4192,14 @@ fn int32 f(const ref DynamicArray<int32> a, DynamicArray<int32> b) {
 ```
 
 Its `?:` twin, `f(a: c ? x : y, b: give x)`, is the same once the check counts it: since `0.9.1237` the check walks both
-arms of a `?:`. The probes are `u013` and `u014` in the review's set. **Size:** S.
+arms of a `?:`. The probes are `u013` and `u014` in the review's set.
+
+The second review (of `0.9.1239`) found the same in an expression: an operand is read in place, as a `const ref`
+argument is, so `string t = s + eat(x: give s);` reads `s` after the right side moved it. That gives 40 where 60, the
+length of the right side alone, and `s = s + keep(x: give s)` gives 20 where 40. kama evaluates operands in the order
+they are written (SPEC § *Arguments are evaluated in the order they are written*), so `s` was reached first. The answer
+is the call's: a `give` of a place another operand of the same expression reads is refused, as `both(a: copy s, b:
+give s)` with the `give` first is. Probes `s044`, `s055`, `s056`. **Size:** S.
 
 <a id="s2-payload-view-subject-write"></a>
 
@@ -4213,6 +4220,64 @@ match (o1) {
 `reset(o: ref o1)` in the window is the same (ASan heap-use-after-free). A window over a payload binding wants the
 subject's place held for the window, as a window over a named place holds that place, so the write is refused at the
 write. The probes are `u011`, `u015`. **Size:** S.
+
+<a id="s2-base-field-place"></a>
+
+### `base.f` is not a place of `this` (KR-647)
+
+Found by the second adversarial review of the read-only `?:` place (of `0.9.1239`), as the baselines for its `base.`
+arms; present on `0.9.1228`. In a derived type, `base.f` names a field the base declares and grants it (`friend
+Leaf[a, b]`). It is the same storage as `this.f` would be, and every rule that judges a write asks the question of
+`this.f` by its spelling: the `const` receiver, the drop of the old value, the overlap of two arguments, a window's
+host. None asks it of `base.f`. Measured on `0.9.1240`, in a `Leaf extends Base`:
+
+- **`const` is not held:** `base.a = 42`, `base.a += 1` and `base.s = …` in a `const fn` build and write (`i014`,
+  `i016`, `i020`, `i024`), and a `const fn` that replaces `base.s` while a caller reads it reads freed memory (`i023`).
+- **the old value is not dropped:** `base.p = Probe.make(v: 2)` leaves the first `Probe` undropped (`i025`: 40 where 41).
+- **overlap is not judged:** `rd(a: base.items, b: ref base.items)` builds where `rd(a: this.x, b: ref this.x)` is
+  refused (`i007`).
+- **the wrong answers:** `borrow base.items.view() as v` is refused as "a container that can mint a view" (`i004`),
+  `base.items.add(item: 1)` in a `const fn` is told "cannot resolve the receiver of `add`" (`i002`), and an element of a
+  base field as a `const ref` argument is "raw pointer access" (`i010`).
+- **a C error:** `base.s += "…"` (`i018`).
+
+The `?:` with `base.` arms has been refused as a place since `0.9.1240`. The fix is one resolution: `base.f` is
+`this.f` for every place rule, with the base's own field access (and its grant) still checked where it is today.
+**Size:** M, from the number of rules that read a place's spelling.
+
+<a id="s2-primitive-operator-typing"></a>
+
+### A primitive operator is typed looser than an assignment (KR-648)
+
+Found by the same review, as baselines for string `+=`; present on `0.9.1228`. An assignment, an initializer and an
+argument refuse a value of another number type ("kama has no implicit numeric conversion"), and refuse a fractional
+literal for an integer destination. An operator's operands are not held to that:
+
+```kama
+int32 n = 3;
+int32 z = n + 1.5;    // builds: z is 4, the literal typed `int32` by its destination and cut to 1
+int32 x = true + 1;   // builds: 2
+bool c = b * b;       // builds
+float64 g = f % 2.0;  // clang: invalid operands to binary expression
+```
+
+The compound forms reach C instead (`b += true`, `b++`, `f %= 2.0`: "controlling expression type … not compatible") or
+truncate (`n += 1.5` is 4), and `n += "x"` hands clang a `kama_string`. SPEC states that `a += b` lowers to `a = a + b`.
+The fix is to type it that way: the operator's operands are checked as for the binary operator, and the result as for
+an assignment to `a`. A literal takes the other operand's type only where it fits it exactly, `bool` has no
+arithmetic, and `%` is integer-only, or lowers to `fmod` if kama wants float remainder (a decision for then, with what
+C#, Rust and Swift do). **Size:** S.
+
+<a id="s2-index-operator-argument"></a>
+
+### A user `operator[]`'s index is emitted raw (KR-655)
+
+Found by the same review (`c009`, `c035`, `c036`); present on `0.9.1228`. `emitPlace` lowers `t[i]` over a user
+`operator[]` to `(*T__op_index(&t, <i>))`, with `<i>` from a bare `emitExpression`. Every other call, `operator+`
+included, lowers its arguments through the parameter: a contract parameter takes a contract value, a `ref` one an
+address, and a writable contract is judged against a `const` or `?:` place. So `t[x]`, with `const ref int32
+operator[](Counter d)` and `x` a `Leaf`, is a C error, and once that builds, `t[c ? x : y]` and `t[x]` over a `const
+Leaf x` must be refused as `poke(d: c ? x : y)` is. The index wants the call path's argument lowering. **Size:** S.
 
 <a id="s2-ternary-c-errors"></a>
 
