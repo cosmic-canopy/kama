@@ -1,0 +1,10 @@
+// A `?:` of two `InlineArray` fields is a copy, held by the `return` statement, so a view of it borrows the copy and
+// not `this` (KR-584): judged arm by arm as rooted at `this`, it would hand the caller a view of a dead frame.
+import { std::collections::ConstView };
+@viewable type contract Picks for resource { const fn ConstView<int32> pick(); }
+type resource Two implements Picks {
+    InlineArray<int32>#(4) a; InlineArray<int32>#(4) b; bool useB;
+    public ctor make() { this.a = [1; 4]; this.b = [7; 4]; this.useB = true; }
+    public const fn ConstView<int32> pick() { return (this.useB ? this.b : this.a).view(); }
+}
+fn uint8 main() { Two t = Two.make(); int32 r = 0; borrow t.pick() as v { r = v[0]; } return cast<uint8>(r); }

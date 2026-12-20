@@ -1,0 +1,6 @@
+// The arms of a nested `?:` are each judged (KR-584): `l` is a local, two levels down.
+fn const ref string pick(const ref string a, const ref string b, bool c, bool d) {
+    string l = "x";
+    return c ? a : (d ? b : l);
+}
+fn uint8 main() { string x = "no"; string y = "y"; return cast<uint8>(pick(a: x, b: y, c: false, d: false).length()); }

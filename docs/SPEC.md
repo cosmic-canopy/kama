@@ -671,7 +671,13 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   view itself (*Views compose*, below). It may be **returned only** when it borrows `this` or a `ref`/view
   parameter (so `arr.slice(...)` on a `ref`/`this` receiver is fine; a view over a *local* is rejected); a <!-- xfail: view_return_over_local, view_ctor_over_local, enum_payload_view -->
   `foreach (ref …)` or borrowing-`match` binding is as returnable as what it aliases, and a view's own by-value <!-- xfail: view_return_ref_binding, view_return_own_storage -->
-  storage is what holds the view, not what it borrows. To hand back data you own, copy into a `DynamicArray`.
+  storage is what holds the view, not what it borrows. A `?:` hands back one of its arms, so each arm is judged as <!-- test: ternary_return_arms, ternary_return_mints -->
+  it would be returned alone: `return c ? this.b.viewMut() : this.a.viewMut();` is returned, and so is a mint's
+  choice between two constructors or two locks (its condition is no window, so a lock it opens is refused), and <!-- xfail: ternary_mint_condition_lock -->
+  an arm over a local is refused. A `?:` of values that own nothing is a copy the statement holds, and a value a <!-- xfail: ternary_return_view_arm_local, ternary_return_view_copy -->
+  call hands back is dropped when the function returns, so a view of either is refused: <!-- xfail: view_return_fresh_receiver -->
+  `(c ? this.b : this.a).view()` over two `InlineArray` fields, `this.mk().view()`. To hand back data you own,
+  copy into a `DynamicArray`.
 - **A view may not be passed by `ref`/`out`** — it is already a borrow, and the only thing the extra <!-- xfail: view_ref_param, view_out_param -->
   indirection adds is the power to reseat the caller's view at storage the caller never named. Pass it by
   value (it is two words) or return one. The ban covers contract members too, where a bodiless signature
@@ -1718,9 +1724,10 @@ or the right side of `&&`/`||`, is judged the same way. <!-- xfail: ternary_move
 Where the ternary is borrowed instead of handed off, it is a place it reads: the receiver of a `const fn`, a
 `const ref` argument, a `match` subject (its bindings are `const`), an operand, the collection a by-value `foreach`
 walks, the place a `borrow` names (`borrow (c ? a : b) as r`, with `r` `const`). `(useName ? name : fallback).length()` reads <!-- test: ternary_foreach_place, borrow_ternary_place -->
-the chosen string where it lives and copies nothing. A fresh arm there is held in a temporary, which is dropped only if that arm ran, and a
+the chosen string where it lives and copies nothing, and so does one over a type C holds by value: two `int32`s, <!-- test: ternary_borrow_value_arms -->
+two value structs. A fresh arm there is held in a temporary, which is dropped only if that arm ran, and a
 marker there is refused as on any other sub-expression. <!-- xfail: ternary_arm_copy_borrow -->
-A ternary yields one of its arms, handed off or as a place, so its arms are one type; a class and a class derived <!-- xfail: ternary_place_mixed_types, ternary_handoff_mixed_types -->
+A ternary yields one of its arms, handed off or as a place, so its arms are one type; a class and a class derived <!-- xfail: ternary_place_mixed_types, ternary_handoff_mixed_types, ternary_borrow_arm_types -->
 from it are the base, and two handles over them the base's handle. <!-- test: ternary_base_derived_arms -->
 **A ternary place is read and never written.** It is one of two places, and each check kama makes on a write names
 one: a view freezing its host, two arguments of one call, `const`, a `match` subject an arm still reads. So a write
@@ -6881,7 +6888,14 @@ compound assignment, `give` out of it, passing it as a `ref`/`out` argument, and
 it. The root binding may be perfectly mutable — it is the call that narrowed the place, which is what a
 root-const rule alone cannot see. The same form is available on a free function and on `operator[]`
 (below), and a `const ref T` result must borrow `this` or a `ref`/`const ref` parameter, exactly as a <!-- xfail: const_ref_over_local -->
-`ref T` must.
+`ref T` must. A `?:` is judged arm by arm, each as it would be returned alone, so `return c ? a : b;` over two <!-- test: ternary_return_arms -->
+`const ref` parameters, two fields or two elements is a `const ref T` result, and an arm over a local or a by-value <!-- xfail: ternary_return_place_arm_byval, ternary_return_nested_arm_local -->
+parameter is refused, nested or not. A writable `ref T` result cannot be one: a `?:` is one of two places, read and <!-- xfail: ternary_return_writable_place -->
+never written. Its arms are one type, the declared one or a class derived from it, and so is a place returned <!-- xfail: ternary_return_arm_types -->
+alone: a place is the storage itself and is never converted, so an `int32` is no `const ref uint32`. A value a <!-- xfail: place_return_signedness -->
+call hands back by value is no place to hand back, as an arm or alone, since the `return` drops it. A `borrow` or <!-- xfail: ternary_return_fresh_arm -->
+`foreach` binding over a `?:` is returned as either arm would be. The place's address is taken before the frame <!-- test: ternary_borrow_value_arms -->
+unwinds, so its index, a condition or an argument may read a local. <!-- test: ternary_return_hoist -->
 
 ```kama fragment
 type resource Bag {

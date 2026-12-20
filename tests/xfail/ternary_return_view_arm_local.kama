@@ -1,0 +1,13 @@
+// A returned view through a `?:` is judged arm by arm (KR-584), so one arm over a local is refused as that view alone is.
+import { std::collections::DynamicArray, std::collections::View };
+@viewable type contract Picks for resource { fn View<int32> pick(); }
+type resource Two implements Picks {
+    DynamicArray<int32> a; bool useB;
+    public ctor make() { this.a = DynamicArray.empty(); this.a.add(item: 1); this.useB = true; }
+    public fn View<int32> pick() {
+        DynamicArray<int32> mine = DynamicArray.empty();
+        mine.add(item: 1);
+        return this.useB ? mine.viewMut() : this.a.viewMut();
+    }
+}
+fn uint8 main() { Two t = Two.make(); int32 r = 0; borrow t.pick() as v { r = v[0]; } return cast<uint8>(r); }

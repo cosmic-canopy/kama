@@ -1,0 +1,48 @@
+// A returned place's address is taken before the frame unwinds, so everything it reads runs while the locals live
+// (KR-584): a `?:`'s condition reading a local that owns heap memory, an index read off one, a place call handed a
+// fresh `string`, and an arm whose argument hoists a statement, which runs only when that arm is chosen. Through
+// 0.9.1246 the address was the `return`'s own expression, evaluated after the unwind: the index and the condition read
+// freed memory and the fresh argument was dropped before the call (1 where 42). Two variant literals carrying views are
+// judged by their payloads. Returns 42.
+import { std::collections::DynamicArray, std::collections::ConstView };
+
+fn const ref int32 pick(const ref int32 a, const ref int32 b) {
+    DynamicArray<int32> local = DynamicArray.empty(); local.add(item: 5);
+    return local[0] > 3 ? a : b;
+}
+
+fn string mk(const ref string a) { return a + "-and-a-tail-long-enough-to-live-on-the-heap"; }
+
+@viewable type contract Finds for resource { const fn Optional<ConstView<int32>> find(); }
+type resource Bag implements Finds {
+    DynamicArray<int32> xs; string s; string t; InlineArray<int32>#(4) ys; bool on;
+    public ctor make() {
+        this.xs = DynamicArray.empty(); this.xs.add(item: 1); this.xs.add(item: 42);
+        this.s = "a-string-of-forty-two-bytes-long-xxxxxxxxx"; this.t = "t";
+        this.ys = [42; 4]; this.on = true;
+    }
+    public const fn const ref int32 at() {
+        DynamicArray<int32> local = DynamicArray.empty(); local.add(item: 1);
+        return this.xs[cast<isize>(local[0])];
+    }
+    public const fn const ref string name(const ref string key) { if (key.length() > 3) { return this.s; } return this.t; }
+    public const fn const ref int32 slot(const ref string key) { return key.length() > 3 ? this.ys[1] : this.ys[0]; }
+    public const fn Optional<ConstView<int32>> find() { return this.on ? Optional::Some(value: this.xs.view()) : Optional::None; }
+}
+
+fn const ref string named(const ref Bag b, const ref string d) { return b.name(key: mk(a: d)); }
+fn const ref int32 either(const ref Bag b, const ref int32 d, bool c, int32 n) { return c ? d : b.slot(key: "k${n}"); }
+
+fn uint8 main() {
+    int32 a = 42; int32 b = 1;
+    if (pick(a: a, b: b) != 42) { return 1; }
+    Bag g = Bag.make();
+    if (g.at() != 42) { return 2; }
+    string d = "dd";
+    if (named(b: g, d: d).length() != 42) { return 3; }
+    int32 one = 1;
+    if (either(b: g, d: one, c: false, n: 7) != 42 || either(b: g, d: one, c: true, n: 7) != 1) { return 4; }
+    int32 r = 0;
+    borrow g.find() as f { match (f) { case Some(value: v): { r = v[1]; } case None: { r = 5; } }; }
+    return cast<uint8>(r);
+}

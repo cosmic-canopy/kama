@@ -4,6 +4,7 @@
 #include "kama.parser.hpp"   // bison token constants (PLUS, STAR, EQEQ, ...)
 
 #include <cstdio>
+#include <cstring>
 #include <cmath>
 #include <sstream>
 #include <fstream>       // the shipped runtime headers, read by the no-heap call graph (KR-74)
@@ -7017,7 +7018,8 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                  : place   ? ternaryArmPlace(e, tcls, v->line)
                            : emitExpression(e);
         };
-        std::string c = emitExpression(v->condition);
+        std::string c;
+        { ScopedBool _nc(_closingViewReturnOK, false); c = emitExpression(v->condition); }   // only an arm is handed back
         const size_t h0 = _hoisted.size(), l0 = scopeLocalCount();
         // Each arm runs on its own path, so moves in them join as an `if`/`else`'s branches do.
         const auto beforeArms = _moveState;
@@ -9726,12 +9728,16 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             }
         }
         bool ph = _hoistOK; _hoistOK = true;   // an argument's temporary lives for the window (its scope owns it)
-        const std::string placeC = emitPlace(host);
+        // A `?:` of places C holds by value (`c ? this.a : this.b` over two `int32`s) is a choice between their addresses:
+        // `&(c ? a : b)` is not C (KR-584).
+        const bool armAddrs = dynamic_cast<TernaryExpressionNode*>(host.get()) && !isNamedValue(host.get());
+        const std::string placeC = armAddrs ? placeAddress(host, ct, ct + "*", "this `?:` yields", bn->line)
+                                            : "&(" + emitPlace(host) + ")";
         _hoistOK = ph;
         if (mintNode) _closingMintTemps.erase(mintNode);
         flushHoisted(depth + 1);
         indent(depth + 1);
-        *_out << ct << "* " << kName(alias) << " = (" << ct << "*)&(" << placeC << ");\n";
+        *_out << ct << "* " << kName(alias) << " = (" << ct << "*)" << placeC << ";\n";
         noteScopedBinding(alias);
         _refParams.insert(alias);                // reads and writes go through the pointer, as a `ref` parameter's
         _refBindingOperand[alias] = host;        // a `fn ref` return of it is judged by what it points into
@@ -12391,7 +12397,15 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         SharedExpression retExpr = ret->expression;
         if (retExpr)
             if (auto* h = dynamic_cast<HandoffNode*>(retExpr.get())) retExpr = h->value;
-        noteHandoffValue(retExpr);
+        if (!_returnIsPlace) noteHandoffValue(retExpr);   // a returned place is borrowed, a `?:` of them too (KR-584)
+        // The arms a `?:` may hand back, nested ones flattened: each is judged as it would be returned alone (KR-584).
+        std::vector<SharedExpression> retArms;
+        std::function<void(const SharedExpression&)> armsOf = [&](const SharedExpression& e) {
+            if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) { armsOf(t->LHS); armsOf(t->RHS); return; }
+            auto* h = dynamic_cast<HandoffNode*>(e.get());
+            retArms.push_back(h ? h->value : e);
+        };
+        if (retExpr) armsOf(retExpr);
         if (retExpr && !_returnIsPlace) {   // KR-531: a `const fn` hands back what it reads through `this`; its caller judges that
             ConstCopyDest cd;
             cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0;
@@ -12435,25 +12449,49 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // treats this as the easy case: Rust's `&'static`, C++'s Meyers singleton, a Go package-level
             // var. Widening it here rather than exempting the intrinsic keeps ONE rule (GOALS #4) and no
             // builtin privileged over user code.
-            bool aliasStatic = false;
-            const std::string owner = retExpr ? refReturnRoot(retExpr, aliasStatic) : root;
             // A place a window reached through a view that closes it (KR-226) is held only until the window closes: a
             // lock guard's payload, a transaction's row. Said as that, not as a local.
             // Walked back through the `ref` bindings the result is reached through (`x`, `x.f`, a `ref` loop nested in
             // another), so a field of the binding is judged as the binding is — `return x.f` returned the place too.
-            SharedExpression closedHost;
-            std::string hop = retExpr ? rootBinding(retExpr) : std::string();
-            for (std::set<std::string> seen; !hop.empty() && seen.insert(hop).second; ) {
-                auto op = _refBindingOperand.find(hop);
-                if (op == _refBindingOperand.end() || !op->second) break;
-                if (_closingLoopRefs.count(hop) || closingMintIn(op->second, nullptr)) { closedHost = op->second; break; }
-                hop = rootBinding(op->second);
+            // A `?:` hands back one of its arms, so each is judged as it would be returned alone (KR-584).
+            const bool viaTernary = retArms.size() > 1;
+            bool rootRefused = false;
+            for (const SharedExpression& arm : retArms) {
+                // A call that hands back a value of its own: the value is a temporary of this statement, dropped when
+                // this returns, so it is no place to hand back (KR-584). `this.mk()` rooted at its receiver.
+                if (auto* ai = dynamic_cast<InvocationNode*>(arm.get()))
+                    if (!isGlobalCall(arm.get()) && !invocationReturnsPlace(ai)) {
+                        unsupported(("`" + unparseExpr(arm) + "` hands back a value of its own, which is dropped when this "
+                                     "returns, so it is no place to hand back — return a place of `this` or a `ref` "
+                                     "parameter, or return the value itself").c_str(), n);
+                        rootRefused = true;
+                        break;
+                    }
+                bool aliasStatic = false;
+                const std::string owner = refReturnRoot(arm, aliasStatic);
+                SharedExpression closedHost;
+                std::string hop = rootBinding(arm);
+                for (std::set<std::string> seen; !hop.empty() && seen.insert(hop).second; ) {
+                    auto op = _refBindingOperand.find(hop);
+                    if (op == _refBindingOperand.end() || !op->second) break;
+                    if (_closingLoopRefs.count(hop) || closingMintIn(op->second, nullptr)) { closedHost = op->second; break; }
+                    hop = rootBinding(op->second);
+                }
+                if (closedHost)
+                    unsupported(("`" + unparseExpr(arm) + "` is `" + unparseExpr(closedHost) + "`, reached through a view "
+                                 "whose window closes when this returns — the place is held only inside it. Return a copy "
+                                 "of what it holds, or do the work inside the window").c_str(), n);
+                else if (!rootHasStaticStorage(arm) && !aliasStatic && owner != "this" && !_refParams.count(owner))
+                    unsupported(viaTernary
+                        ? ("a `ref T` result must borrow `this`, a `ref` parameter, or static storage, and `" + unparseExpr(arm)
+                           + "`, one arm of this `?:`, borrows none of them — returning a place into a local would dangle").c_str()
+                        : "a `ref T` result must borrow `this`, a `ref` parameter, or static storage — "
+                          "returning a place into a local would dangle", n);
+                else continue;
+                rootRefused = true;
+                break;
             }
-            if (closedHost)
-                unsupported(("`" + unparseExpr(retExpr) + "` is `" + unparseExpr(closedHost) + "`, reached through a view "
-                             "whose window closes when this returns — the place is held only inside it. Return a copy "
-                             "of what it holds, or do the work inside the window").c_str(), n);
-            else if (!rootHasStaticStorage(retExpr) && !aliasStatic && owner != "this" && !_refParams.count(owner))
+            if (!retExpr && !_refParams.count(root) && root != "this")
                 unsupported("a `ref T` result must borrow `this`, a `ref` parameter, or static storage — "
                             "returning a place into a local would dangle", n);
             // A place into static storage is handed out: a write through this function's result is a write to that
@@ -12487,7 +12525,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // writable alias into a const parameter, and `return this.m.getRef(k)` one into a `const ref`
             // place — the C backstop (`T const*` → `T*`) would catch the second; the first lowers to a
             // plain pointer and would not. `const ref T` is the return type both want.
-            if (!_returnIsConstPlace && retExpr && (rootIsConst(root) || chainThroughConstPlace(retExpr)))
+            if (!_returnIsConstPlace && retExpr && !rootRefused && refuseTernaryWrite(retExpr, n->line)) {}
+            else if (!_returnIsConstPlace && retExpr && (rootIsConst(root) || chainThroughConstPlace(retExpr)))
                 unsupported("a `ref T` result is a writable place, and this one is read-only — it roots in a "
                             "`const` binding or passes through a `const ref` place. Return `const ref T` "
                             "instead, or take the mutable form (`…Mut`) where the place was made", n);
@@ -12500,13 +12539,26 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // `this` is the one place that is already a pointer — `self` — so it is addressed as the object it
             // points at, `(*self)`, as every other receiver use does. `&(self)` was the address of the parameter
             // slot: `fn ref B me() { return this; }` reached clang as a `B**` (KR-153).
+            // The address is taken BEFORE the unwind, into `kama_rp`: the place's index, a `?:`'s condition and a call's
+            // arguments may read what the unwind drops, so `return local[0] > 3 ? a : b;` and `return this.xs[local[0]];`
+            // read freed memory when the address was the `return`'s own expression (KR-584). A `?:` is an `if`/`else`,
+            // each arm's statements on its own path, and each arm the declared type (or a class derived from it, cast up).
             bool ph = _hoistOK; _hoistOK = true;
-            std::string p = retExpr ? receiverObject(emitPlace(retExpr)) : std::string("0");
+            const std::string rp = "kama_rp" + std::to_string(_tempCounter++);
+            // A refused arm has said why, so its address is not taken, which would say it twice; the place is still
+            // emitted, for what else it says (a private field).
+            const bool addressed = retExpr && !rootRefused;
+            if (addressed)
+                _hoisted.push_back(_placeRetCType + " " + rp + " = "
+                                   + placeAddress(retExpr, _placeElemCType, _placeRetCType, "this function hands back", n->line)
+                                   + ";");
+            else if (retExpr)
+                (void)emitPlace(retExpr);
             _hoistOK = ph;
             flushHoisted(depth);
             emitUnwindAll(depth);
             indent(depth);
-            *_out << "return &(" << p << ");\n";
+            *_out << "return " << (addressed ? rp : std::string("0")) << ";\n";
             return;
         }
         // View-return escape check (B4): a `type view` return borrows its buffer, so allow it only when
@@ -12518,15 +12570,22 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // so skip the fn-shaped check here for a ctor body.
         if (retExpr && !_inNamedCtorBody && isViewCType(_currentReturnCType)) {
             std::string root = viewReturnRoot(retExpr);
-            SharedExpression own;   // the view's own by-value storage this derives from, if that is what it is
-            for (SharedExpression r = retExpr; r && !own; ) {
-                auto* rinv = dynamic_cast<InvocationNode*>(r.get());
-                auto* rma = rinv ? dynamic_cast<MemberAccessNode*>(rinv->expression.get()) : nullptr;
-                if (!rma || !rma->expression) break;
-                if (viewOwnStorage(rma->expression)) own = rma->expression;
-                r = rma->expression;
-            }
-            if (own)
+            SharedExpression own;     // the view's own by-value storage this derives from, if that is what it is
+            SharedExpression fresh;   // ...or a value a call handed back, which this statement drops
+            for (const SharedExpression& arm : retArms)   // each arm of a `?:` (KR-584)
+                for (SharedExpression r = arm; r && !own && !fresh; ) {
+                    auto* rinv = dynamic_cast<InvocationNode*>(r.get());
+                    auto* rma = rinv ? dynamic_cast<MemberAccessNode*>(rinv->expression.get()) : nullptr;
+                    if (!rma || !rma->expression) break;
+                    if (viewOwnStorage(rma->expression)) own = rma->expression;
+                    else if (isFreshValueReceiver(rma->expression)) fresh = rma->expression;
+                    r = rma->expression;
+                }
+            if (fresh)
+                unsupported(("`" + unparseExpr(fresh) + "` hands back a value of its own, which is dropped when this "
+                             "returns, so a view of it cannot be returned — return a view of `this` or of a `ref` "
+                             "parameter, or return the value itself").c_str(), n);
+            else if (own)
                 unsupported(("`" + unparseExpr(own) + "` is this view's own storage, not what it borrows — it lives "
                              "wherever the view is held, which for a by-value view parameter is the callee's own frame, "
                              "so a view of it cannot be returned. Return a view of what this view borrows").c_str(), n);
@@ -25008,6 +25067,56 @@ std::string CEmitter::ternaryArmPlace(const SharedExpression& arm, const std::st
     return "&" + t;
 }
 
+std::string CEmitter::placeAddress(const SharedExpression& e, const std::string& elemT, const std::string& ptrT,
+                                   const std::string& yields, int line, bool inTernary)
+{
+    auto* t = dynamic_cast<TernaryExpressionNode*>(e.get());
+    if (!t) {
+        const std::string a = "&(" + receiverObject(emitPlace(e)) + ")";
+        auto bareC = [](std::string c) {   // a C type without its `const`s, to compare two spellings of one type
+            for (const char* q : { " const", "const " }) for (size_t i; (i = c.find(q)) != std::string::npos; ) c.erase(i, strlen(q));
+            return c;
+        };
+        auto showT = [&](const std::string& c) {   // `int32`, not `int32_t`
+            const std::string b = bareC(c), k = primKeyOfCType(b);
+            return demangleForDisplay(k.empty() ? b : k);
+        };
+        if (inTernary && isCRvalue(e)) {
+            unsupported(("`" + unparseExpr(e) + "`, one arm of this `?:`, is a value, which no place holds — a `?:` "
+                         "names a place only when both its arms do; choose with `if`/`else`").c_str(), line);
+            return a;
+        }
+        const std::string at = typeOfExpr(e), ac = exprClass(e);
+        if (at.empty() || bareC(at) == bareC(elemT)) return a;   // an untyped place has said why elsewhere
+        if (!ac.empty() && isBaseOf(elemT, ac)) return "(" + ptrT + ")" + a;
+        const std::string shownT = aOrAn(ac.empty() ? showT(at) : demangleForDisplay(ac));
+        // A place is the storage itself, so it is never converted: `fn const ref uint32 f(const ref int32 a) { return a; }`
+        // read -1 as 4294967295 (KR-584).
+        if (!inTernary) {
+            unsupported(("`" + unparseExpr(e) + "` is " + shownT + ", and " + yields + " a place of " + aOrAn(showT(elemT))
+                         + " — a place is never converted, so it is one type; return a place of that type, or a value")
+                            .c_str(), line);
+            return a;
+        }
+        unsupported(("`" + unparseExpr(e) + "`, one arm of this `?:`, is " + shownT + ", and " + yields + " " + aOrAn(showT(elemT))
+                     + " — a `?:` yields one of its arms, so they are one type; choose with `if`/`else`").c_str(), line);
+        return a;
+    }
+    std::string c;
+    { ScopedBool _nc(_closingViewReturnOK, false); c = emitExpression(t->condition); }
+    const std::string sc = "kama_rc" + std::to_string(_tempCounter++);
+    _hoisted.push_back("bool " + sc + " = " + c + ";");
+    const size_t h0 = _hoisted.size(), l0 = scopeLocalCount();
+    const std::string a = placeAddress(t->LHS, elemT, ptrT, yields, line, true);
+    const size_t h1 = _hoisted.size(), l1 = scopeLocalCount();
+    const std::string b = placeAddress(t->RHS, elemT, ptrT, yields, line, true);
+    std::vector<std::string> ha(_hoisted.begin() + h0, _hoisted.begin() + h1), hb(_hoisted.begin() + h1, _hoisted.end());
+    _hoisted.resize(h0);
+    guardHoisted(ha, l0, l1, sc);
+    guardHoisted(hb, l1, scopeLocalCount(), "!" + sc);
+    return "(" + sc + " ? " + a + " : " + b + ")";
+}
+
 // A "named value" is an existing binding you can hand off (a variable / field /
 // element / base member) — as opposed to a FRESH rvalue (a `new`/constructor, a
 // call result, a literal), which is consumed in place and never needs a marker.
@@ -36226,6 +36335,22 @@ std::string CEmitter::refReturnRoot(SharedExpression e, bool& isStatic)
         if (b == _refBindingOperand.end() || !b->second || !seen.insert(root).second) return root;
         e = b->second;
         if (rootHasStaticStorage(e)) { isStatic = true; return root; }
+        // A binding of a `?:` (`borrow (c ? this.a : this.b) as x`, a `foreach` over one) borrows one of its arms, so
+        // it is rooted where the arm that roots nowhere safe is, else where either is (KR-584).
+        if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) {
+            bool sl = false, sr = false;
+            const std::string l = refReturnRoot(t->LHS, sl), r = refReturnRoot(t->RHS, sr);
+            auto safe = [&](const std::string& o, bool s, const SharedExpression& a) {
+                return s || rootHasStaticStorage(a) || o == "this" || _refParams.count(o);
+            };
+            const bool okL = safe(l, sl, t->LHS), okR = safe(r, sr, t->RHS);
+            if (!okL) return l;
+            if (!okR) return r;
+            if (l == "this" || _refParams.count(l)) return l;
+            if (r == "this" || _refParams.count(r)) return r;
+            isStatic = true;
+            return root;
+        }
     }
 }
 
@@ -37283,6 +37408,16 @@ bool CEmitter::viewOwnStorage(SharedExpression e) const
 //    derive off a mint (`this.view().slice(...)`) roots at `this` instead of nowhere;
 //  - a bare place (a view local/param) -> rootBinding (a param roots at itself; a local likewise, and a
 //    local's borrow provenance is unknown, so it is correctly rejected).
+bool CEmitter::isFreshValueReceiver(const SharedExpression& recv) const
+{
+    auto* inv = dynamic_cast<InvocationNode*>(recv.get());
+    if (!inv || !inv->expression) return false;
+    auto* self = const_cast<CEmitter*>(this);
+    const std::string rc = self->exprClass(recv);
+    return !self->isVariantLiteral(recv) && !self->invocationReturnsPlace(inv) && !rc.empty() && _classes.count(rc)
+        && !isViewCType(rc);
+}
+
 std::string CEmitter::viewReturnRoot(SharedExpression e) const
 {
     if (auto* inv = dynamic_cast<InvocationNode*>(e.get())) {
@@ -37316,6 +37451,9 @@ std::string CEmitter::viewReturnRoot(SharedExpression e) const
                 // generalization: for any non-invocation receiver `viewReturnRoot` IS `rootBinding`.
                 if (ma->expression) {
                     if (viewOwnStorage(ma->expression)) return "";   // what holds the view, not what it borrows
+                    // A receiver a call hands back by value, and no view itself, is a temporary of this statement: a view
+                    // of `this.mk()` borrows what `mk` returned, not `this`, and read freed memory (KR-584).
+                    if (isFreshValueReceiver(ma->expression)) return "";
                     const std::string r = viewReturnRoot(ma->expression);
                     if (!isSafeViewRoot(r)) return r;
                     // ...and every view the method was handed, and whatever it took by reference: its own return
@@ -37335,6 +37473,22 @@ std::string CEmitter::viewReturnRoot(SharedExpression e) const
                 }
             }
         return "";                                                      // unknown call form -> reject
+    }
+    // A `?:` yields one of its arms, so it roots where the first unsafe one does, else where they do (KR-584).
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) {
+        auto* self = const_cast<CEmitter*>(this);
+        // A `?:` of values that own nothing and are no views yields a copy, held by this statement: what a view of it
+        // borrows is the copy (`(c ? this.b : this.a).view()` over two `InlineArray` fields viewed a dead frame).
+        const std::string tc = self->ternaryClass(t);   // "" for two variant literals, which their payloads judge below
+        if (!tc.empty() && !isViewCType(tc) && !self->ternaryOwns(tc)) return "";
+        // An arm that borrows nothing (`Optional::None`) or only what the caller handed in leaves it to the other.
+        const std::string l = viewReturnRoot(t->LHS), r = viewReturnRoot(t->RHS);
+        auto defers = [&](const SharedExpression& a, const std::string& root) {
+            return root.empty() && self->viewDepthOf(a) == kViewCaller;
+        };
+        if (!isSafeViewRoot(l) && !defers(t->LHS, l)) return l;
+        if (!isSafeViewRoot(r) && !defers(t->RHS, r)) return r;
+        return isSafeViewRoot(l) ? l : r;
     }
     // A value-producing `match` yields one of its arms: an arm yielding its own payload binding roots where the subject
     // does (KR-234 — the arm held the subject still), any other where its expression does. The first unsafe one decides.
@@ -47632,6 +47786,8 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
     }
 
     _currentReturnCType = cType(fn->returnType);
+    _placeElemCType = _currentReturnCType;
+    _placeRetCType = _currentReturnCType + placeRetSuffix(fn->isRef, fn->isConstRef);
     _returnsVoid = fn->returnType && !fn->returnType->genericArg && fn->returnType->builtInVal == IDENTIFIER_VOID_VAL;
     _tempCounter = 0;
     _scopes.clear();
@@ -48984,6 +49140,11 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     _moveState.clear();   // per-method move analysis
     if (isConstMethod) _constLocals.insert("this");   // `this` is immutable (deep)
     _currentReturnCType = retType;
+    {   // a place-returning member's C result is `T*`/`T const*` already: the `T` is what is left without the suffix
+        const std::string suf = placeRetSuffix(_returnIsPlace, _returnIsConstPlace);
+        _placeRetCType = _returnIsPlace ? std::string(retType) : std::string();
+        _placeElemCType = _placeRetCType.size() >= suf.size() ? _placeRetCType.substr(0, _placeRetCType.size() - suf.size()) : _placeRetCType;
+    }
     {   // declared `void`, read off the member's own return type where it has one (a body synthesized for a twin has not)
         auto mit = memberName ? owner.methods.find(memberName) : owner.methods.end();
         const SharedIdentifier& rt = mit != owner.methods.end() ? mit->second.returnType : SharedIdentifier();

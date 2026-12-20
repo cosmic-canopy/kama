@@ -1,0 +1,16 @@
+// A by-value result is a temporary of the `return` statement, dropped when the function returns, so it is no place to
+// hand back, as an arm of a `?:` or alone (KR-584): judged rooted at `this`, the caller would read the freed `R`.
+// Through 0.9.1246 the call returned alone reached clang ("cannot take the address of an rvalue").
+import { std::collections::DynamicArray };
+type resource R {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 first() { return this.d[0]; }
+}
+type resource Host {
+    R r; bool c;
+    public ctor make() { this.r = R.make(v: 1); this.c = false; }
+    public const fn R mk() { return R.make(v: 42); }
+    public const fn const ref R pick() { return this.c ? this.r : this.mk(); }
+}
+fn uint8 main() { Host h = Host.make(); return cast<uint8>(h.pick().first()); }

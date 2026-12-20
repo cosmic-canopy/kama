@@ -1,0 +1,52 @@
+// A `?:` hands back one of its arms, so a returned place or view is judged arm by arm, each as it would be returned
+// alone (KR-584). Through 0.9.1246 every one here was refused as "a view over a local" or "a place into a local",
+// because the return rules read a single root and a `?:` has none of its own: a view of either of two fields, a
+// `const ref` of either of two `const ref` parameters, of two fields, of two elements, of a nested `?:`, of two
+// statics, and of `this` beside a parameter. A `?:` of places that own nothing is addressed arm by arm. Returns 42.
+import { std::collections::DynamicArray, std::collections::View };
+
+@viewable type contract Picks for resource { fn View<int32> pick(); }
+type resource Two implements Picks {
+    DynamicArray<int32> a; DynamicArray<int32> b; bool useB;
+    public ctor make() {
+        this.a = DynamicArray.empty(); this.a.add(item: 1);
+        this.b = DynamicArray.empty(); this.b.add(item: 5); this.b.add(item: 9);
+        this.useB = true;
+    }
+    public fn View<int32> pick() { return this.useB ? this.b.viewMut() : this.a.viewMut(); }
+    public const fn const ref int32 element() { return this.useB ? this.b[1] : this.a[0]; }
+    public const fn int32 b0() { return this.b[0]; }
+}
+
+type value Pair {
+    public int32 x; int32 y; bool second;
+    public ctor make(int32 x, int32 y) { this.x = x; this.y = y; this.second = true; }
+    public const fn const ref int32 field() { return this.second ? this.y : this.x; }
+    public const fn const ref Pair either(const ref Pair o, bool mine) { return mine ? this : o; }
+}
+
+fn const ref string longer(const ref string a, const ref string b) { return a.length() >= b.length() ? a : b; }
+fn const ref int32 third(const ref int32 a, const ref int32 b, const ref int32 c, int32 k) { return k == 0 ? a : (k == 1 ? b : c); }
+
+static int32 low = 1;
+static int32 high = 2;
+fn const ref int32 limit(bool up) { return up ? high : low; }
+
+fn uint8 main() {
+    Two t = Two.make();
+    borrow t.pick() as v { v[0] = v[0] + 1; }                        // b[0]: 5 -> 6
+    if (t.b0() != 6) { return 1; }
+    if (t.element() != 9) { return 2; }
+    Pair p = Pair.make(x: 3, y: 4);
+    Pair q = Pair.make(x: 7, y: 8);
+    if (p.field() != 4) { return 3; }
+    if (p.either(o: q, mine: false).x != 7 || p.either(o: q, mine: true).x != 3) { return 4; }
+    string s = "four";
+    string u = "seven";
+    if (longer(a: s, b: u).length() != 5) { return 5; }
+    int32 i = 10; int32 j = 20; int32 k = 30;
+    if (third(a: i, b: j, c: k, k: 2) != 30 || third(a: i, b: j, c: k, k: 0) != 10) { return 6; }
+    high = 5;
+    if (limit(up: true) != 5 || limit(up: false) != 1) { return 7; }
+    return 42;
+}

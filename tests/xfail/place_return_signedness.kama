@@ -1,0 +1,4 @@
+// A place is the storage itself, so it is never converted: an `int32` handed back as a `const ref uint32` read -1 as
+// 4294967295 through 0.9.1246, where the value form is refused as an implicit numeric conversion (KR-584).
+fn const ref uint32 pick(const ref int32 a) { return a; }
+fn uint8 main() { int32 v = -1; return pick(a: v) == 4294967295 ? 1 : 0; }

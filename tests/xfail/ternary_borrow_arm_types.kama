@@ -1,0 +1,7 @@
+// A `borrow` over a `?:` names one of its arms, so they are one type: an `int32` arm beside an `int64` one would read
+// four bytes of the `int64` as the whole (KR-584).
+type value Two { int32 a; int64 l; bool c;
+    public ctor make() { this.a = 1; this.l = 42; this.c = false; }
+    public const fn int64 pick() { borrow (this.c ? this.a : this.l) as x { return cast<int64>(x); } }
+}
+fn uint8 main() { Two t = Two.make(); return cast<uint8>(t.pick()); }

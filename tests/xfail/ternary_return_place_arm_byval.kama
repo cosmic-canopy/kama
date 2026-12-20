@@ -1,0 +1,3 @@
+// A returned place through a `?:` is judged arm by arm (KR-584): a by-value parameter is the callee's own.
+fn const ref string pick(const ref string a, string b, bool c) { return c ? a : b; }
+fn uint8 main() { string x = "no"; return cast<uint8>(pick(a: x, b: "forty-two!", c: false).length()); }

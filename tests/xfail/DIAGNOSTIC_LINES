@@ -1644,6 +1644,7 @@ pin_on_value	pin_on_value.kama:4:0
 pin_operand_not_this	pin_operand_not_this.kama:7:0
 pin_twice	pin_twice.kama:3:0
 pkg_undeclared_import	-
+place_return_signedness	place_return_signedness.kama:3:46
 place_store_bare	place_store_bare.kama:6:4
 platform_include_no_header	-
 platform_packager_kama_packaged	-
@@ -2096,6 +2097,7 @@ ternary_arm_give	ternary_arm_give.kama:7:15
 ternary_arm_move_resource	ternary_arm_move_resource.kama:10:12
 ternary_base_field_arms_write	ternary_base_field_arms_write.kama:14:53
 ternary_borrow_alias_write	ternary_borrow_alias_write.kama:7:30
+ternary_borrow_arm_types	ternary_borrow_arm_types.kama:5:35
 ternary_borrow_freezes_arms	ternary_borrow_freezes_arms.kama:8:30
 ternary_borrow_value_arm	ternary_borrow_value_arm.kama:7:4
 ternary_foreach_iterators	ternary_foreach_iterators.kama:16:4
@@ -2105,6 +2107,7 @@ ternary_handoff_mixed_types	ternary_handoff_mixed_types.kama:8:29
 ternary_match_subject_ref_arg	ternary_match_subject_ref_arg.kama:9:65
 ternary_match_subject_retag	ternary_match_subject_retag.kama:11:109
 ternary_match_subject_write	ternary_match_subject_write.kama:8:98
+ternary_mint_condition_lock	ternary_mint_condition_lock.kama:8:56
 ternary_move_in_arm	ternary_move_in_arm.kama:8:4
 ternary_place_const_arm	ternary_place_const_arm.kama:4:80
 ternary_place_mixed_types	ternary_place_mixed_types.kama:11:48 ternary_place_mixed_types.kama:11:49
@@ -2113,6 +2116,13 @@ ternary_read_const_ref_two_refs	ternary_read_const_ref_two_refs.kama:8:23
 ternary_read_const_ref_view_arg	ternary_read_const_ref_view_arg.kama:9:35
 ternary_read_receiver_elem_arm	ternary_read_receiver_elem_arm.kama:16:23
 ternary_read_receiver_ref_arg	ternary_read_receiver_ref_arg.kama:14:23
+ternary_return_arm_types	ternary_return_arm_types.kama:5:60
+ternary_return_fresh_arm	ternary_return_fresh_arm.kama:14:41
+ternary_return_nested_arm_local	ternary_return_nested_arm_local.kama:4:4
+ternary_return_place_arm_byval	ternary_return_place_arm_byval.kama:2:65
+ternary_return_view_arm_local	ternary_return_view_arm_local.kama:10:8
+ternary_return_view_copy	ternary_return_view_copy.kama:8:46
+ternary_return_writable_place	ternary_return_writable_place.kama:6:33
 ternary_write_assign	ternary_write_assign.kama:16:4
 ternary_write_closing_view	ternary_write_closing_view.kama:18:46
 ternary_write_compound	ternary_write_compound.kama:5:4
@@ -2277,6 +2287,7 @@ view_ref_operator	view_ref_operator.kama:8:4
 view_ref_param	view_ref_param.kama:12:4 view_ref_param.kama:7:0
 view_ref_this_operator	view_ref_this_operator.kama:8:4
 view_ref_this_param	view_ref_this_param.kama:8:0
+view_return_fresh_receiver	view_return_fresh_receiver.kama:9:46
 view_return_over_local	view_return_over_local.kama:3:85
 view_return_own_storage	view_return_own_storage.kama:11:46
 view_return_ref_binding	view_return_ref_binding.kama:11:51

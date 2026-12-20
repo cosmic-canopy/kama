@@ -1,0 +1,42 @@
+// A mint may choose with a `?:` as it may with a value `match` (KR-584): a granted mint between two fresh transactions,
+// and an `unsafe` lock mint between two locks. Through 0.9.1246 both were refused as "a view over a local", since the
+// view-return rule read a single root and a `?:` has none of its own. Returns 42.
+import { std::collections::DynamicArray, std::collections::View, std::concurrent::Locked, std::concurrent::Lockable,
+         std::concurrent::LockGuard };
+@viewable type contract Transacts for resource { fn Tx begin(); }
+type view Tx {
+    View<int32> log; bool done;
+    public ctor over(View<int32> log) { this.log = log; this.done = false; }
+    public fn void commit() { this.done = true; }
+    ~Tx() { this.log[1] = this.log[1] + 1; if (!this.done) { this.log[0] = this.log[0] + 1; } }
+}
+type resource Conn implements Transacts {
+    DynamicArray<int32> log; DynamicArray<int32> alt; Optional<int32> mode;
+    public ctor make() {
+        this.log = DynamicArray.empty(); this.log.add(item: 0); this.log.add(item: 0);
+        this.alt = DynamicArray.empty(); this.alt.add(item: 0); this.alt.add(item: 0);
+        this.mode = Optional::None;
+    }
+    public fn Tx begin() {
+        bool other = match (this.mode) { case Some(value: _): true; case None: false; };
+        return other ? Tx.over(log: this.alt.viewMut()) : Tx.over(log: this.log.viewMut());
+    }
+    public const fn int32 closes() { return this.log[1] * 10 + this.log[0]; }
+}
+type value Counter implements Sendable { public int32 n; public ctor of(int32 n) { this.n = n; } }
+type resource Pair implements Lockable<LockGuard<Counter>> {
+    Locked<Counter> a; Locked<Counter> b; bool second;
+    public ctor make() { this.a = Locked.make(value: Counter.of(n: 1)); this.b = Locked.make(value: Counter.of(n: 20)); this.second = true; }
+    public unsafe fn LockGuard<Counter> lock() { return this.second ? this.b.lock() : this.a.lock(); }
+}
+fn uint8 main() {
+    Conn x = Conn.make();
+    borrow x.begin() as tx { tx.commit(); }
+    borrow x.begin() as tx { }
+    if (x.closes() != 21) { return 1; }   // two closes, one rolled back
+    Pair p = Pair.make();
+    borrow p.lock().value() as c { c.n = c.n + 1; }
+    int32 r = 0;
+    borrow p.lock().value() as c { r = c.n; }
+    return cast<uint8>(r + 21);            // b's 20, written once: 42
+}

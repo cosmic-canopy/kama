@@ -4072,27 +4072,13 @@ mint's call wants the same argument tail every other call of a `@trackCaller` me
 
 **Size:** S.
 
-<a id="s2-ternary-view-return"></a>
-
-### A view returned through a `?:` whose arms both borrow `this` is refused (KR-584)
-
-Found by an adversarial review of the change that makes a closing view's `?:` a place; present on `0.9.1223`. The view-return rule reads a returned view's root,
-and a `?:` has none of its own, so `return this.useB ? this.b.viewMut() : this.a.viewMut();` is "a view over a local",
-though each arm returned alone is accepted. SPEC (rule 4's neighbour on calls) says a `?:` roots wherever any arm does,
-and `viewRootPlaces` already walks both arms for the store rule; the return rule wants the same walk, accepting when
-every arm roots at `this` or a `ref` parameter. A granted mint choosing between two constructors and an `unsafe` lock
-mint choosing between two locks are refused by the same path. So is `fn const ref string pick(const ref string a, const ref string b, bool c) { return c ? a : b; }`
-("a `ref T` result must borrow `this`, a `ref` parameter, or static storage"), each arm of which is a parameter.
-
-**Size:** S.
-
 <a id="s2-store-rule-bypass"></a>
 
 ### A view stored into a window-closing view escapes the store rule through a second `ref` or a contract (KR-588)
 
-Found by the same review; present on `0.9.1223`. The store rule (a composite view's, held at its method and, since
-`0.9.1224`, at a helper's call site and inside the helper) compares a view being stored with the view it is stored into.
-Three routes reach the store without the comparison:
+Found by an adversarial review of the change that makes a closing view's `?:` a place; present on `0.9.1223`. The store
+rule (a composite view's, held at its method and, since `0.9.1224`, at a helper's call site and inside the helper)
+compares a view being stored with the view it is stored into. Three routes reach the store without the comparison:
 - two `ref` closing views: `fn void steal(ref Tx outer, ref Tx inner) { outer.redirect(to: inner.logView()); }` called
   as `steal(outer: tx, inner: ty)` with `ty` from an inner window: the call-site rule compares a by-value view argument
   with a `ref` closing view, never two `ref`s (0 where 1; ASan use-after-free when `tx` closes);
@@ -4257,6 +4243,81 @@ skip a member the site may not name before it stops. Probes `z01`, `z03`. **Size
 
 **Size:** S.
 
+### Found by the review of the `?:` return rule, 2026-12-20 (KR-617..621)
+
+The adversarial review of the first build of the rule that judges a returned `?:` arm by arm (`0.9.1247`) ran every
+probe on that build and on `0.9.1242`. What it found in the new rule was fixed before the commit: a view of a `?:` copy,
+arms of two types, a fresh call arm, a returned place's address taken after the unwind, a lock opened in a mint's
+condition. These are the older defects `0.9.1242` showed too, each quoted with the review's probe name.
+
+<a id="s2-place-call-temp-arg"></a>
+
+#### A place call that hands back its `const ref` argument, handed a temporary, is judged rooted at its receiver (KR-617)
+
+```kama fragment
+type resource Bag { string s; public ctor make() { this.s = "s"; }
+    public const fn const ref string echo(const ref string k) { return k; } }
+fn const ref string pick(const ref Bag b, const ref string d) { return b.echo(k: mk(a: d)); }   // mk returns a string
+```
+
+The return rule roots a place call at its receiver, `b`, a `const ref` parameter, so it is returned. `echo`'s own rule let
+its result root at `k` as well, and `k` is the temporary `mk` made, which the `return` drops: 0 where 45, and ASan reports
+stack-use-after-return (probes `echo0`; `echo1` is the `?:` form). The view rule already asks this of a derive: every
+view and `ref` argument a call was handed must be safe to hand back too (`viewReturnRoot`'s `byRefArgNames` walk). The
+place rule wants the same walk over a place call's `ref`/`const ref` arguments. **Size:** S–M.
+
+<a id="s2-view-out-of-lock-window"></a>
+
+#### A view of a lock guard's payload is returned out of the lock window (KR-618)
+
+```kama fragment
+public fn View<int32> pick() { borrow this.l.lock().value() as v { return v.a.viewMut(); } }
+...
+borrow h.pick() as w { w[0] = 42; }   // no lock is held here
+```
+
+The emitted C runs the `LockGuard` destructor, the unlock, before the `return`, so the caller writes the payload with the
+lock released (probe `close5`; `close4` is the `ConstView` form and `close3` the `?:` form). The place form is refused,
+"reached through a view whose window closes when this returns" (`close1`), as SPEC says a place reached this way may
+not be returned. The view rule has no such check: `viewReturnRoot` follows `v` to `this`. The view form wants the same
+walk the place form makes (`closingMintIn` over each binding's operand). **Size:** S.
+
+<a id="s2-mint-argument-mint"></a>
+
+#### A closing mint in an argument of a mint's returned constructor is never closed (KR-619)
+
+```kama fragment
+public fn Tx begin() { return Tx.over(log: this.log.viewMut(), seen: this.l.lock().value().n); }
+```
+
+`_closingViewReturnOK` covers the whole `return` expression of a mint, so the rule that a closing view "is made only
+where a window holds it" is lifted for its arguments too: the lock guard is a compound literal nothing releases, and the
+next `lock()` panics, "a lock is taken inside a lock window" (probe `mintc2`, exit 134). `0.9.1247` narrowed the flag for a
+`?:` condition (`xfail/ternary_mint_condition_lock`); an argument of the returned constructor wants the same, so only
+the value handed back is exempt. **Size:** S.
+
+<a id="s2-view-constview-arms"></a>
+
+#### A `View` arm beside a `ConstView` arm is refused as two types (KR-620)
+
+```kama fragment
+fn int32 either(View<int32> m, ConstView<int32> k, bool c) { ConstView<int32> v = c ? m : k; return v[0]; }
+```
+
+Refused, "the arms of this `?:` are a `View<int32>` and a `ConstView<int32>`, and it yields one of them, so they are one
+type" (probe `vmix0`), where SPEC narrows a `View<T>` to a `ConstView<T>` "implicitly at every sink". The one-type
+check (`ternaryJoin`) wants that narrowing as it has a base and a derived class: the join is the `ConstView`, and the
+`View` arm is narrowed. **Size:** S.
+
+<a id="s2-copy-on-place-return"></a>
+
+#### A `copy` on a returned place is ignored (KR-621)
+
+`fn const ref string pick(const ref string a) { return copy a; }` builds and hands back `a` itself (probe `mark4`). A
+`copy` makes a value, and a place result is no value, so the marker means nothing there; SPEC refuses a marker on any
+sub-expression that is borrowed, and an arm of an owning `?:` in a returned place is refused so ("`give`/`copy` mark a
+value being handed off"). A whole returned place wants the same refusal. **Size:** S.
+
 <a id="s2-base-field-place"></a>
 
 ### `base.f` is not a place of `this` (KR-647)
@@ -4317,7 +4378,7 @@ Leaf x` must be refused as `poke(d: c ? x : y)` is. The index wants the call pat
 
 <a id="s2-ternary-c-errors"></a>
 
-### Four `?:` and `match` shapes kama accepts and clang refuses (KR-590)
+### Five `?:` and `match` shapes kama accepts and clang refuses (KR-590)
 
 Found by the same review; each present on `0.9.1223`, each "kama: built" never reached, a clang error instead:
 - `this` as an arm of a `?:` over a type that owns nothing (a `type value`, a plain view): `(c ? this : o).a` emits
@@ -4328,6 +4389,10 @@ Found by the same review; each present on `0.9.1223`, each "kama: built" never r
   (`0.9.1224`) asks `_classes`, where a contract is not.
 - a value `match` of views into a contract parameter, `finish(k: match (o) { … tx; … ty; })`: the arm's view is
   assigned to the contract's C type. Resource arms are refused earlier.
+- a value `match` of two values that own nothing, as a method receiver: `(match (this.k) { case Some(value: _): this.b;
+  case None: this.a; }).view()` over two `InlineArray` fields assigns the array to the `ConstView` temporary (found by
+  the review of the `?:` return rule, present on `0.9.1242`). Built, it is a view of the copy the `match` yields, so in
+  a `return` it is refused as `(c ? this.b : this.a).view()` is since `0.9.1247`.
 
 **Size:** S–M.
 

@@ -1,0 +1,35 @@
+// A `borrow` or a `foreach` over a `?:` of places C holds by value (two `int32`s, two value structs, two `InlineArray`
+// locals) names whichever arm the condition picks, and its alias may be returned as a `const ref` of either arm
+// (KR-584). Through 0.9.1246 the borrow was emitted as `&(c ? a : b)`, which clang refuses, and a returned alias of a
+// `borrow` or a `foreach` over a `?:` was refused as "a place into a local". Each arm's bounds check runs only on its
+// own path. Returns 42.
+import { std::collections::DynamicArray };
+
+type value P { public int32 v; public ctor make(int32 v) { this.v = v; } }
+type resource Two {
+    int32 a; int32 b; P pa; P pb; DynamicArray<int32> da; DynamicArray<int32> db; bool useB;
+    public ctor make() {
+        this.a = 1; this.b = 42; this.pa = P.make(v: 1); this.pb = P.make(v: 42);
+        this.da = DynamicArray.empty(); this.da.add(item: 1); this.db = DynamicArray.empty(); this.db.add(item: 42);
+        this.useB = true;
+    }
+    public const fn const ref int32 scalar() { borrow (this.useB ? this.b : this.a) as x { return x; } }
+    public const fn int32 field() { borrow (this.useB ? this.pb : this.pa) as x { return x.v; } }
+    public const fn const ref int32 element() { foreach (const ref int32 e in this.useB ? this.db : this.da) { return e; } return this.da[0]; }
+    public const fn int32 guarded(isize i) { borrow (i < this.da.length() ? this.da[i] : this.b) as x { return x; } }
+}
+
+fn const ref P either(const ref P p, const ref P q, bool c) { borrow (c ? p : q) as x { return x; } }
+
+fn uint8 main() {
+    Two t = Two.make();
+    if (t.scalar() != 42) { return 1; }
+    if (t.field() != 42) { return 2; }
+    if (t.element() != 42) { return 3; }
+    if (t.guarded(i: cast<isize>(3)) != 42 || t.guarded(i: cast<isize>(0)) != 1) { return 4; }
+    P a = P.make(v: 1); P b = P.make(v: 42);
+    if (either(p: a, q: b, c: false).v != 42) { return 5; }
+    InlineArray<int32>#(4) xa = [1; 4]; InlineArray<int32>#(4) xb = [42; 4]; bool c = true; int32 r = 0;
+    borrow (c ? xb : xa) as x { r = x[0]; }
+    return cast<uint8>(r);
+}

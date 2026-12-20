@@ -1,0 +1,10 @@
+// A `?:` yields one of its arms, so they are one type (KR-584): an `A` (4 bytes) handed back as a `const ref B` (16
+// bytes) would be read past its end.
+type value A { public int32 x; public ctor make(int32 x) { this.x = x; } }
+type value B { public int64 y; public int64 z; public ctor make(int64 y) { this.y = y; this.z = 99; } }
+fn const ref B pick(const ref B b, const ref A a, bool c) { return c ? b : a; }
+fn uint8 main() {
+    A a = A.make(x: 1);
+    B b = B.make(y: 5);
+    return cast<uint8>(pick(b: b, a: a, c: false).z);
+}

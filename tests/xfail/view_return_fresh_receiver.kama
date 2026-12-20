@@ -1,0 +1,11 @@
+// A view of a value a call hands back borrows that value, which the `return` statement drops: `this.mk().view()` was
+// judged rooted at `this` through 0.9.1246, and the caller read freed memory (KR-584).
+import { std::collections::DynamicArray, std::collections::ConstView };
+@viewable type contract Picks for resource { const fn ConstView<int32> pick(); }
+type resource Two implements Picks {
+    DynamicArray<int32> a;
+    public ctor make() { this.a = DynamicArray.empty(); this.a.add(item: 1); }
+    public const fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 42); return give d; }
+    public const fn ConstView<int32> pick() { return this.mk().view(); }
+}
+fn uint8 main() { Two t = Two.make(); int32 r = 0; borrow t.pick() as v { r = v[0]; } return cast<uint8>(r); }

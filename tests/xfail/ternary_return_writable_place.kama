@@ -1,0 +1,8 @@
+// A `?:` is one of two places, so it is read and never written (KR-585), and a writable `ref T` result through one
+// is refused with that sentence; `const ref int32` is the result it can be (KR-584).
+type value Two {
+    int32 a; public int32 b; bool useB;
+    public ctor make() { this.a = 1; this.b = 41; this.useB = true; }
+    public fn ref int32 pick() { return this.useB ? this.b : this.a; }
+}
+fn uint8 main() { Two t = Two.make(); t.pick() = 42; return cast<uint8>(t.b); }

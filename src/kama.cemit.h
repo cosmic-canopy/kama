@@ -3019,6 +3019,7 @@ private:
     bool               _returnsVoid = false;          // DECLARED `void` — `cType`'s error fallback is "void" too (KR-435)
     bool               _returnIsPlace = false;         // emitting a `ref T operator[]` body: `return e` -> `return &(place)`
     bool               _returnIsConstPlace = false;    // …and that place is `const ref T`: a read-only root may be returned
+    std::string        _placeRetCType, _placeElemCType;  // …its C result `T*`/`T const*`, and the `T` it points at (KR-584)
     std::string        _matchTargetCType;              // result C type of a value-producing `match` (set by the liftable site)
     std::string        _variantTargetType;             // target union instance for a generic-variant construction (Optional<int32>)
     // A1 — a value-producing variant ctor as a `match` SUBJECT (`match (Optional::Some(x))`). The instance
@@ -3749,6 +3750,10 @@ private:
     std::string ternaryJoin(const std::string& c, const std::string& d);   // the one type two arms yield, or ""
     std::string ternaryArmHandoff(const SharedExpression& arm, const std::string& cls, int line);
     std::string ternaryArmPlace(const SharedExpression& arm, const std::string& cls, int line);
+    // The address of a place; of a `?:`, the choice between its arms' addresses, each arm's statements on its own path
+    // and each arm an `elemT` (or a class derived from it, cast to `ptrT`). `yields` ends the sentence a mismatch reads.
+    std::string placeAddress(const SharedExpression& e, const std::string& elemT, const std::string& ptrT,
+                             const std::string& yields, int line, bool inTernary = false);
     // A contract value BORROWS its object (a fat pointer), so it's second-class —
     // it can't be stored beyond the call that made it (it would dangle). Reject a bare
     // contract in a stored/returned position; own the object instead (`Shared<I>`).
@@ -5398,6 +5403,8 @@ private:
     // dispatches on the return form (view ctor / chained call / bare place); `borrowArgRoot` traces a
     // view-ctor's borrowed-pointer argument through `addr(of: …)` and a `recv.dataPtr()` call.
     std::string viewReturnRoot(SharedExpression e) const;
+    // A receiver a call hands back by value that is no view: a temporary, so a view of it borrows nothing that lasts.
+    bool isFreshValueReceiver(const SharedExpression& recv) const;
     SharedParameterList viewCtorParams(IdentifierNode* typeId, const std::string& method) const;
     bool viewOwnStorage(SharedExpression e) const;   // a view method's own by-value field, not its borrow
     std::string borrowArgRoot(SharedExpression e) const;
