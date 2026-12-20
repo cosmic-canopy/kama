@@ -4318,7 +4318,15 @@ probe (two lines of std); C++ compiled and run with g++ 13.3 and clang 18.1, `-s
 `static_assert`. Every positive program also ran clean under ASan, UBSan and the leak checker. The programs are the
 spike's `probes/step2/`. Rust and Swift are cited from their references: neither is on this box.
 
-| | decision | recommended | evidence |
+**Ruled 2026-12-20, all six as recommended.** B was asked about first: the maintainer recalled that a conditional is
+not writable. That is SPEC's rule for a conditional used as a place (`(c ? a : b).add(item: 5)` is `const` where either
+arm is, `xfail/ternary_place_const_arm`), and it holds. B is the other use, a conditional's value copied out, where
+SPEC already says the arms are one type and a class and a class derived from it meet at the base. KR-604 is a raw
+pointer slipping past that rule, and B is the same rule for `const`: a writable and a read-only handle meet at the
+read-only one, so the copy is not writable. C was explained in plain words (a `const fn` following its parent link)
+before the yes.
+
+| | decision | ruled 2026-12-20 | evidence |
 |---|---|---|---|
 | A | narrowing (decision 4) | implicit, at the handle, at every place a value goes, a hand-off included; never back; not one level down by value | run, spike and C++ |
 | B | a conditional with a writable and a read-only arm | its type is the read-only form | run: a hole on the spike, a disagreement on `dev` |
@@ -4432,7 +4440,9 @@ after its count in std.
 decisions; the matrix as a guard before step 1; point h's decisions 3, 4 and 6; and, on 2026-12-16, the two instruments in
 the order, this arc's filings out as they are made, and KR-329 held with it; on 2026-12-18, decision 11, the
 audit's 2 and 3, and [the representation](#s2-const-representation)'s three decisions; on 2026-12-19, point h's 1, 2 (as
-(a), GUT's rule whole), 5 and 7; on 2026-12-20, the bare read-only pointer's spelling, `UnsafePtr<const void>`.
+(a), GUT's rule whole), 5 and 7; on 2026-12-20, the bare read-only pointer's spelling, `UnsafePtr<const void>`, and
+[step 2's decisions](#s2-const-step2-decisions) A to F (decisions 4, 6 and 8, finding 9, a conditional's arms, and a
+member's parameters in a read-only form).
 
 **Open, and what each holds up:**
 
@@ -4442,7 +4452,6 @@ audit's 2 and 3, and [the representation](#s2-const-representation)'s three deci
 | a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 2 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`); moved from step 1 on 2026-12-19, since it needs `Shared<const T>` |
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
-| decisions 4, 6 and 8, finding 9, and two found probing them (a conditional's arms; a member's parameters in a read-only form) | step 2 | [briefed and probed 2026-12-20](#s2-const-step2-decisions), A to F, and put to the maintainer (decision 11 ruled 2026-12-18) |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -4756,7 +4765,7 @@ below):
   wasm leg and the guards were still running when this was written; the next commit records them.
 - **Step 2's decisions briefed and probed** ([the brief](#s2-const-step2-decisions)): decisions 4, 6 and 8 and finding 9,
   and two more the probes found (B, a conditional's arms; F, a member's parameters in a read-only form), each run on the
-  spike, `dev` and C++. Put to the maintainer the same day. Probing found two holes on the spike (B and F, each exit 2),
+  spike, `dev` and C++. Put to the maintainer the same day and ruled, all six as recommended. Probing found two holes on the spike (B and F, each exit 2),
   two places the spike falls short of the rules (a hand-off is not narrowed; no bound is checked against a read-only
   form), and a defect on `dev` and origin, filed and claimed under the standing yes as KR-604 and pushed alone
   (`e330df3b`, with the roadmap's line ceiling raised to 240); the arc was replayed onto it, the held change the same
@@ -4789,8 +4798,8 @@ with step 2, KR-543's first half with step 1).
 pointer (`0.9.1423`) on 2026-12-19, night; the spelling (`0.9.1424`) and the rename with tree-sitter (`0.9.1425`) on
 2026-12-20.
 1. KR-604 first, since a defect comes before a feature: a conditional over a writable and a read-only raw pointer is
-   typed as B rules it.
-2. Step 2's build, on [its decisions](#s2-const-step2-decisions) A to F as ruled (briefed, probed and put 2026-12-20).
+   typed as B rules it, the read-only pointer, so its copy cannot be declared writable.
+2. Step 2's build, on [its decisions](#s2-const-step2-decisions) A to F, all ruled as recommended on 2026-12-20.
    KR-544's decision 3, the rule derived from a handle's `Sendable` clause, is the first thing the build shows, and goes
    back if it cannot be derived. The spike's two shortfalls are not copied: it narrows no hand-off (A), and checks no
    bound against a read-only form (E).
