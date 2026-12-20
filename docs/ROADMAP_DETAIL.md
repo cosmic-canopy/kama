@@ -4236,6 +4236,68 @@ added and 3 removed, on top of the spike's 482 for read-only forms.
 3. **The spike's forwards are not decided here.** `Sendable` and `Immutable` sent on to the plain form say what a
    read-only form's answer *is*, which is KR-544's decision 3, decided with step 2.
 
+<a id="s2-const-bare-pointer"></a>
+
+#### The bare read-only pointer, C's `const void*`, once the name folds (step 1, briefed 2026-12-20)
+
+**The problem.** Step 1 replaces `UnsafeConstPtr<T>` with `UnsafePtr<const T>`, and the rename deletes the old name.
+One use has no type argument to put `const` on: the bare `UnsafeConstPtr`, C's `const void*`. Bare `UnsafePtr` is
+C's `void*`, and `UnsafePtr<void>` does not parse. In kama's sources the bare form is 5 extern declarations
+(`memcpy`'s and `memmove`'s source, in `dynamic_array`, `inline_dynamic_array` and `deque`, and `kama_locked_new`'s),
+9 `cast<UnsafeConstPtr>(…)` in std that reach them, and SPEC's sentence that defines it. No package names it.
+
+**Why kama needs it.** Not for C: kama emits no prototype for an extern, so C reads the header's. For kama's own rule:
+a read-only pointer is refused at a writable parameter, the opaque `void*` included (`ptr.typed.constfn.toopaque`),
+since C may write through it. The opaque pointer itself stays as it is through `const` (ruled 2026-12-19), but a C
+parameter that promises not to write, `memcpy`'s source, must be declared so in kama to take a read-only pointer.
+
+**The candidates.** Each grammar was run through bison 3.8.2 on a copy of `src/kama.y`, and none adds a conflict.
+
+| | spelling | reads as | its cost |
+|---|---|---|---|
+| A | `UnsafePtr<const void>` | C's own words, `const void*` | `void` becomes a type argument, but only after `const`: bare `UnsafePtr` already says `void*`, so `UnsafePtr<void>` stays refused, one spelling for each |
+| B | bare `UnsafeConstPtr`, kept | a second name | the old name survives with one meaning beside `UnsafePtr<const T>`, and `UnsafeConstPtr<T>` becomes an error naming the new spelling |
+| C | `UnsafePtr<const>` | a pointer to something read-only | a `const` with nothing after it, which no language writes |
+| D | none: a C `const void*` parameter declared as a typed read-only pointer (`UnsafePtr<const uint8>`) | a byte pointer | every such extern says a type C does not; kama loses the spelling C has |
+
+**Prior art.** C and C++, compiled here (g++ 13.3 and clang 18.1, `-Werror`): `const void*` is the read-only opaque
+pointer, the `const` on the pointee as for a typed one; `T const*` and `T*` convert to it implicitly, and it converts
+to neither `void*` nor a typed pointer (`static_assert`s, and a refused `return`). Rust's `*const c_void` and Zig's
+`*const anyopaque` name an opaque pointee and put `const` on it, as A does; D writes `const(void)*`. Swift alone uses a
+second name, `UnsafeRawPointer` beside `UnsafeMutableRawPointer`, as B would. Rust, Zig, D and Swift are cited from
+their references: none is on this box.
+
+**A, built and run** on a scratch worktree over `0.9.1424` (throwaway, never committed): one grammar line
+(`CONST VOID`), one message, and std's 5 declarations and 9 casts respelled.
+- **The C is unchanged:** all 1,494 fixtures emit byte-identical C to `0.9.1424`'s, but the build mark.
+- **It answers as the bare `UnsafeConstPtr` does,** both spellings run on that compiler. A read-only or writable
+  typed pointer, and the writable opaque one, convert to it implicitly. It converts implicitly to a typed read-only
+  pointer, as C's does (C++ refuses that), and to a writable pointer, opaque or typed, only by `cast` ("does not
+  convert" otherwise). A store through `UnsafePtr<const UnsafePtr>` is refused, and `UnsafePtr<UnsafePtr<const void>>`
+  takes one. A message prints it as `UnsafePtr<const void>`.
+- **R1 holds:** `DynamicArray<const void>` is refused with R1's words.
+- **Not built:** `UnsafePtr<void>` is still refused by the parser's generic "`void` is a reserved word", where A wants
+  a message that says bare `UnsafePtr` is already `void*`.
+- **`kama check` answers alike:** over all 3,476 fixtures, accepted and refused, every message and exit is the same
+  on both compilers but the path of each one's own tree.
+- **Not run:** the fixtures run over A (its C is identical), and the rename's script respelling it in the packages.
+
+**Recommended: A, `UnsafePtr<const void>`.** It is step 1's one rule with no exception (`const` goes on what the
+pointer points at), it reads as C does, and it is what every language with a qualified opaque pointer but Swift
+writes. Its rule of its own is short and says why: `void` is a type argument only after `const`.
+- **Against B:** the ruling it would rest on ("a read-only second type only where a `const` type argument cannot say
+  it") is about what `const` cannot reach, and here it can, given a pointee to stand on. B keeps a name whose generic
+  form is refused, which a reader meets as two ways to say read-only.
+- **Against C:** a new form with no prior art, and `UnsafePtr<const>` beside `UnsafePtr<const T>` reads as an
+  argument left out by mistake.
+- **Against D:** a stopgap: it removes a type C has, and every program that binds a C `const void*` API (`fwrite`,
+  `send`, a hash function) declares a byte pointer that its header does not.
+
+**Found while probing, not about `const`:** an element read through an opaque pointer, `q[0]` on an `UnsafePtr` or a
+bare `UnsafeConstPtr`, passes `kama check`, and clang refuses its C ("assigning to `int32_t` from incompatible type
+`void`"), on origin's `0.9.1228` and on this box's own build. SPEC says a bare pointer takes a cast to a typed one
+before an element is reached. Not filed yet: outside this arc's standing yes.
+
 <a id="s2-const-where-it-stands"></a>
 
 #### Where it stands (2026-12-16), and what the next session does first
@@ -4252,7 +4314,7 @@ audit's 2 and 3, and [the representation](#s2-const-representation)'s three deci
 |---|---|---|
 | point h (finding 12) | step 2, where the copy rule leaves generic bodies (its decision 4 shipped in `0.9.1421`) | ruled whole on 2026-12-19, as recommended (2 as (a)); probed after the ruling, which completed decision 7 on the spike ([point h](#s2-const-point-h), *Ruled 2026-12-19*) |
 | a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 2 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`); moved from step 1 on 2026-12-19, since it needs `Shared<const T>` |
-| how the bare read-only pointer (C's `const void*`, today a bare `UnsafeConstPtr`) is spelled once the name folds | step 1's rename | found 2026-12-19: 5 declarations in std (`memcpy`'s and `memmove`'s source, `kama_locked_new`), 9 casts that reach them, and SPEC; no decision covers it, and `UnsafePtr<void>` does not parse; briefed and probed before the rename, the next thing step 1 does |
+| how the bare read-only pointer (C's `const void*`, today a bare `UnsafeConstPtr`) is spelled once the name folds | step 1's rename | found 2026-12-19: 5 declarations in std (`memcpy`'s and `memmove`'s source, `kama_locked_new`), 9 casts that reach them, and SPEC; no decision covers it, and `UnsafePtr<void>` does not parse; briefed and probed 2026-12-20 ([the brief](#s2-const-bare-pointer)): recommended `UnsafePtr<const void>`, put to the maintainer |
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
 | finding 9: does a read-only handle over a contract satisfy a bound that names the contract | step 2 | recommended yes when every member the bound needs is a `const fn`; not built |
 | KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
@@ -4518,6 +4580,10 @@ below):
   (the two sinks the old fixtures lacked), `xfail/const_ptr_infer_writable` (point a's message).
 - Not run: the sanitizer and wasm legs, `./dev check`, macOS and Windows. Those are step 1's whole gate, after the
   rename.
+- **The bare read-only pointer briefed and probed** ([the brief](#s2-const-bare-pointer)): `UnsafePtr<const void>`
+  recommended, built on a scratch worktree, its C identical over the corpus and `kama check` answering alike; put to the
+  maintainer. Probing it found a defect that is not about `const` (an element read through an opaque pointer passes
+  `kama check` and clang refuses it), not filed until the maintainer says.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
@@ -4539,9 +4605,8 @@ decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-c
 with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.**
-1. What is left of step 1, in this order: the bare read-only pointer briefed and probed (C's `const void*`, a bare
-   `UnsafeConstPtr` today; the ruling that an opaque pointer stays as it is through `const` bears on it, and its
-   spelling is still needed for C's own signatures, `memcpy`'s source among them); then the rename with its script, the
+1. What is left of step 1, in this order: the bare read-only pointer's spelling, briefed and probed
+   ([the brief](#s2-const-bare-pointer), recommended `UnsafePtr<const void>`) and put for a ruling; then the rename with its script, the
    tree-sitter grammar, and step 1's whole gate. Done of it: the `borrow` receiver defect (`0.9.1422`) and R3 for the
    raw pointer (`0.9.1423`) on 2026-12-19, night; the spelling (`0.9.1424`) on 2026-12-20.
 2. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
