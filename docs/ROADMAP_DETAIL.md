@@ -3709,6 +3709,33 @@ fn uint8 main() { Shared<Src> s = new Bs.make(); return cast<uint8>(chain(s: cop
 - **Where to look.** The dispatch of a method on std's handles over a contract, which the emitter writes itself. **Size:**
   S?.
 
+<a id="s2-opaque-element"></a>
+
+### An element of an opaque pointer: checked, then refused by the C compiler or stepped by bytes (KR-601)
+
+**Found 2026-12-20 on `0.9.1228`,** while probing how KR-532 spells C's `const void*`. Not about `const`: the writable
+`UnsafePtr` fails the same way. Unclaimed.
+
+```kama
+unsafe fn int32 f(UnsafePtr q) { return q[0]; }
+unsafe fn int32 g() { int32 x = 3; return f(q: cast<UnsafePtr>(addr(of: x))); }
+fn uint8 main() { return cast<uint8>(g()); }
+```
+
+- **What happens.** `kama check` accepts it, and clang refuses the C: "assigning to 'int32_t' (aka 'int') from
+  incompatible type 'void'", the element of a `void*`. The same through a bare `UnsafeConstPtr` ("… type 'const
+  void'"), into a local (`int32 v = q[0];`), as a store (`q[0] = 4;`, "incomplete type 'void' is not assignable") and
+  through a field (`this.q[0]` in a method).
+- **And one that builds.** `addr(of: q[1])` on a bare pointer is one byte past `q`, and on an `UnsafePtr<int32>` four:
+  a program returning ten times the first plus the second exits 14. The C is `&((k_q)[1])` on a `void*`, which GNU C
+  steps by bytes.
+- **What SPEC says.** "An offset is `addr(of: p[i])`, which scales by the element type (a bare `UnsafePtr` takes a
+  `cast<UnsafePtr<uint8>>(…)` first)", and a byte-stepping bare pointer is the spelling it keeps out because it
+  "disagrees with the typed form". `drop(ptr:)` already refuses a bare pointer ("a bare `UnsafePtr` names no element
+  type"), and `cast<UnsafePtr<int32>>(q)[0]` builds and runs (exit 3).
+- **Where to look.** The element access through a raw pointer, which takes the element from the pointer's C type and
+  has no case for `void` (reasoned from the outcome; the emitter is not read yet). **Size:** S?.
+
 <a id="s2-contract-narrow"></a>
 
 ### A boxed contract cannot be narrowed back to its type (KR-314)
