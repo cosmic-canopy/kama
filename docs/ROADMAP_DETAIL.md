@@ -570,15 +570,30 @@ so the fiber parks and the rest of the isolate runs. That does not close this ro
 writer forever, as Go's thread does, and the pool's cap (512) is a number of requests. The second part is what a server
 asks for: an open that does not wait and does not hand back a FIFO, a socket or a device.
 
+**Ruled 2026-12-19 (user: "if this is the production answer"; checked that day, below): fork 1, and the sub-decision
+as recommended (`IsADirectory`, a new `NotAFile`).** The open also passes `O_NOCTTY`, as lighttpd's does, so a terminal
+beneath a root never becomes the process's controlling one on its way to the refusal.
+
+**Checked for the ruling** (2026-12-19, read unless marked). Apache httpd's `ap_directory_walk` (`server/request.c`)
+answers 403 for a name that is neither a regular file nor a directory, logging "doesn't point to a file or directory".
+lighttpd opens every file with `O_NONBLOCK | O_NOCTTY` (`src/fdevent.c`, `FDEVENT_O_FLAGS`) and serves whatever it
+opened (`src/response.c`: "any special handling of other non-reg files ?"). Caddy's `fileserver/staticfiles.go` and
+Node's `send` check only for a directory. Go 1.27.4's `os.Root.Open` of a FIFO was still waiting at 3 s (measured on
+the Mac); its open passes only the caller's flags (`src/os/root_unix.go`), and its docs leave device files reachable.
+cap-std's `compute_oflags` adds `NONBLOCK` only when asked, an option only `cap-fs-ext` exposes. So the C servers
+hardened longest all guard (nginx and Apache refuse, lighttpd never waits), and the newer stacks and every root API do
+not. kama's own `Root` already keeps a stranger's name from a device on Windows, where a DOS device name (`NUL`,
+`COM1`) is outside the root (`lib/std/fs/fs.kama`); fork 1 is that rule's POSIX half, by nginx's race-free mechanism.
+
 **The forks.**
 1. **(Recommended.) A `Root`'s opens accept a regular file only.** `root.openFile`, `readFile`, `readText` and the
-   writes open with `O_NONBLOCK`, `fstat` the descriptor, clear the flag on a regular file, and refuse anything else at
+   writes open with `O_NONBLOCK | O_NOCTTY`, `fstat` the descriptor, clear the flag on a regular file, and refuse anything else at
    once. nginx's mechanism, put on the type kama made for names from outside the program (SPEC, *A directory as a
    root*: "an archive entry, a request path"). `File.open` keeps waiting, as C, Rust, Go and Python do, since a program
    given a FIFO or `/dev/fd/63` (bash's `<(cmd)`, a pipe) on its command line means to read it. Sacrifice: a FIFO,
    socket or device beneath a `Root` cannot be opened through it; `File.open` of the joined path can, without the
-   beneath guarantee. Go's `os.Root` and cap-std's `Dir` open a FIFO and wait (not measured), so kama would be alone
-   among the root APIs; the reason is that a root's names come from strangers, which is nginx's case.
+   beneath guarantee. Go's `os.Root` opens a FIFO and waits (measured) and cap-std's `Dir` does unless asked (read), so
+   kama is alone among the root APIs; the reason is that a root's names come from strangers, which is nginx's case.
 2. **A required typed argument on `root.openFile`** naming the kinds it accepts (a `FileKinds` set beside
    `Permissions`, `FileKinds::Regular` or `FileKinds::Any`). Explicit at every call; sacrifice: every `Root` open
    states a choice that is almost always the same, and `Any` is one keystroke from the hazard.
@@ -588,8 +603,8 @@ asks for: an open that does not wait and does not hand back a FIFO, a socket or 
 **Sub-decision: the kind it answers.** nginx answers 404. Recommended: `IsADirectory` for a directory and a new
 `NotAFile` for the rest, beside KR-593's kinds, so a server maps both to 404 without matching `Other`.
 
-**My uncertainty.** Medium. Fork 1 changes what an existing call answers, and the pre-1.0 notes must say so; and I have
-not measured cap-std. Low that `File.open` must keep waiting.
+**My uncertainty.** Low since the check below. Fork 1 changes what an existing call answers, and the pre-1.0 notes must
+say so. Low that `File.open` must keep waiting.
 
 **Size:** S on POSIX (one open path in `kama_os.h`'s root walk, the `fstat` it already has nearby, two fixtures and a
 FIFO guard); Windows has no FIFO in a directory, and its named pipes live under `\\.\pipe\`, outside any root.
@@ -623,6 +638,9 @@ program naming each kind compiled without a feature gate): `ENOTDIR` `NotADirect
 `ERROR_BAD_PATHNAME` and `ERROR_FILENAME_EXCED_RANGE` `InvalidFilename`; `ERROR_CANT_RESOLVE_FILENAME` `FilesystemLoop`;
 `ERROR_PATH_NOT_FOUND` `NotFound`. Python 3.9, measured: `NotADirectoryError` and `IsADirectoryError`; a loop, a long
 name and the rest are a plain `OSError`. nginx (read): `ENOTDIR`, `ENAMETOOLONG` 404; `ELOOP` 403.
+
+**Ruled 2026-12-19 (user: "yes"): fork 1, Rust's set on every OS,** `ELOOP` as `FilesystemLoop`, and the three
+moved answers in the version notes.
 
 **The forks.**
 1. **(Recommended.) Rust's set, all at once, on every OS.** The 19 kinds above that std's calls can produce, with
@@ -4088,6 +4106,10 @@ write a receiver is what this row is. 5, explicit over implicit: a method says i
 operator's symbol already says it (`~w` reads, `++w` writes), so the answer can be fixed by the symbol, with no word to
 forget on the common case.
 
+**Ruled 2026-12-19 (user: "I'll take your rec"): fork 1.** The probes under *My uncertainty* (a place an index
+operator hands out of a `const` receiver, passed on as a `ref` argument and bound by `foreach ref`) are the fix's
+first fixtures.
+
 **The forks.**
 1. **(Recommended.) An operator reads `this` as `const`, except `++`/`--` and a `ref` index operator's place.** Its body
    reads `this` as a `const fn`'s does: a write to it, or a call of a non-`const` method on it, is refused there, so
@@ -4187,6 +4209,9 @@ has no borrow checker, makes the result of `?:` never writable.
 **What GOALS says.** 3e, no borrow checker: kama's checks name one root they can see, and a place with two roots is the
 reasoning kama chose not to do. 4, one way: `if (c) { a.add(item: 5); } else { b.add(item: 5); }` already writes the
 chosen one. 5, explicit: the `?:` is the one place a `ref` argument needs no `ref` (the second line above).
+
+**Ruled 2026-12-19 (user: "agreed"): fork 1, a `?:` place is read-only.** Every write through one is refused
+with one message that names `if`/`else`; reads stay, and KR-587 makes the checks on a read walk both arms.
 
 **The forks.**
 1. **(Recommended.) A `?:` place is read-only.** It stays a place where it is read: the receiver of a `const fn`, a
@@ -12418,6 +12443,9 @@ can test or ship the wrong one.
 - Nim, which like kama compiles through C: "The generated files that Nim produces all go into a subdirectory called
   nimcache", `$XDG_CACHE_HOME/nim/$projectname(_r|_d)` on POSIX, one per program and per debug or release build
   (nim-lang.org/docs/nimc.html, *Generated C code directory*; `--nimcache:PATH` overrides it).
+
+**Ruled 2026-12-19 (user: "yes"): fork 1, `.kama-cache/<binary>/`.** The build names the directory whenever it
+keeps C there, which answers the uncertainty about the name.
 
 **The forks.**
 1. **(Recommended.) A build's generated files live in a directory of its own, `.kama-cache/<binary>/`, beside the objects
