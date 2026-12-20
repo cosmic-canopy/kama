@@ -5,7 +5,7 @@ export { InlineDynamicArray, InlineDynamicArrayIter, InlineDynamicArrayIterMut, 
 // send or a byte view of the array never carries a popped element's bytes, and two arrays holding the same elements
 // are the same bytes.
 extern "kama_mem.h";   // memcpy, memmove, memset: <string.h> on a hosted target, kama's own on bare metal (KR-341)
-extern fn UnsafePtr memmove(UnsafePtr d, UnsafeConstPtr s, usize n);
+extern fn UnsafePtr memmove(UnsafePtr d, UnsafePtr<const void> s, usize n);
 extern fn UnsafePtr memset(UnsafePtr p, int32 value, usize n);
 
 // The three iterators read the array's LIVE length through a pointer at every step. Its places never move, so a
@@ -13,8 +13,8 @@ extern fn UnsafePtr memset(UnsafePtr p, int32 value, usize n);
 // an alias the static window cannot see (two `Shared` handles to one holder) only shortens the walk. The array
 // itself has no modification counter: its bytes are its contents, nothing else.
 type view InlineDynamicArrayIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafeConstPtr<T> data; isize pos; UnsafeConstPtr<int32> lenp;
-    unsafe ctor make(UnsafeConstPtr<T> data, UnsafeConstPtr<int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
+    UnsafePtr<const T> data; isize pos; UnsafePtr<const int32> lenp;
+    unsafe ctor make(UnsafePtr<const T> data, UnsafePtr<const int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
     public unsafe fn Optional<T> next() {
         if (this.pos >= cast<isize>(this.lenp[0])) { return Optional::None; }
         isize p = this.pos; this.pos = this.pos + 1;
@@ -23,15 +23,15 @@ type view InlineDynamicArrayIter<T: Copyable<T>> implements Iterator<T> {
 }
 
 type view InlineDynamicArrayIterMut<T> implements IteratorMut<T> {
-    UnsafePtr<T> data; isize pos; UnsafeConstPtr<int32> lenp;
-    unsafe ctor make(UnsafePtr<T> data, UnsafeConstPtr<int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
+    UnsafePtr<T> data; isize pos; UnsafePtr<const int32> lenp;
+    unsafe ctor make(UnsafePtr<T> data, UnsafePtr<const int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
     public unsafe const fn bool hasNext() { return this.pos < cast<isize>(this.lenp[0]); }
     public unsafe fn ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
 }
 
 type view InlineDynamicArrayIterConst<T> implements IteratorConst<T> {
-    UnsafeConstPtr<T> data; isize pos; UnsafeConstPtr<int32> lenp;
-    unsafe ctor make(UnsafeConstPtr<T> data, UnsafeConstPtr<int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
+    UnsafePtr<const T> data; isize pos; UnsafePtr<const int32> lenp;
+    unsafe ctor make(UnsafePtr<const T> data, UnsafePtr<const int32> lenp) { this.data = data; this.pos = 0; this.lenp = lenp; }
     public unsafe const fn bool hasNext() { return this.pos < cast<isize>(this.lenp[0]); }
     public unsafe fn const ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
 }
@@ -74,7 +74,7 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
 
     // The array->pointer bridge, as `DynamicArray`'s: obtaining either is safe, dereferencing is `unsafe`. The places
     // never move, so the pointer stays valid for the array's life — but only `0..length()` hold an element.
-    public unsafe const fn UnsafeConstPtr<T> dataPtr() { return this.items.dataPtr(); }
+    public unsafe const fn UnsafePtr<const T> dataPtr() { return this.items.dataPtr(); }
     public unsafe fn UnsafePtr<T> dataPtrMut() { return this.items.dataPtrMut(); }
 
     public unsafe const fn ConstView<T> view() { return ConstView::<T>.over(at: this.items.dataPtr(), count: this.length()); }
@@ -119,7 +119,7 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
         if (this.len == N) { return Result::Err(error: CapacityFull::Item(item: give item)); }
         UnsafePtr<T> d = this.items.dataPtrMut();
         if (index < this.length()) {   // open place `index`: a raw tail shift, one memmove for any `T`
-            UnsafePtr moved = memmove(d: cast<UnsafePtr>(addr(of: d[index + 1])), s: cast<UnsafeConstPtr>(addr(of: d[index])),
+            UnsafePtr moved = memmove(d: cast<UnsafePtr>(addr(of: d[index + 1])), s: cast<UnsafePtr<const void>>(addr(of: d[index])),
                                       n: cast<usize>(this.length() - index) * sizeof(T));
         }
         d[index] = give item;   // the opened place's old bytes moved up; nothing to drop
@@ -168,7 +168,7 @@ type resource InlineDynamicArray<T> comptime(int32 N) value when [T: value]
         T x = this.takeAt(idx: index);
         UnsafePtr<T> d = this.items.dataPtrMut();
         if (index + 1 < this.length()) {
-            UnsafePtr moved = memmove(d: cast<UnsafePtr>(addr(of: d[index])), s: cast<UnsafeConstPtr>(addr(of: d[index + 1])),
+            UnsafePtr moved = memmove(d: cast<UnsafePtr>(addr(of: d[index])), s: cast<UnsafePtr<const void>>(addr(of: d[index + 1])),
                                       n: cast<usize>(this.length() - index - 1) * sizeof(T));
         }
         this.len = this.len - 1;

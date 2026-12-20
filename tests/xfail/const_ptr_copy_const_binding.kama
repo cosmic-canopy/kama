@@ -1,5 +1,5 @@
 // A raw pointer read through a `const` place is the read-only pointer (KR-532's R3; KR-543): a `const UnsafePtr<T>`
-// binding reads as an `UnsafeConstPtr<T>`, so its copy into a writable local is the refused conversion. `kama check`
+// binding reads as an `UnsafePtr<const T>`, so its copy into a writable local is the refused conversion. `kama check`
 // passed it before, and clang refused the C (`int32_t const*` into `int32_t*`).
 unsafe fn int32 poke(const UnsafePtr<int32> p) {
     UnsafePtr<int32> q = p;                               // -> REJECT

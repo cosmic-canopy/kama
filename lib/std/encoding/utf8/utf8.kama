@@ -26,8 +26,8 @@ export { decode, decodeLossy, validate, adopt, adoptUnchecked, Utf8Error, Utf8By
 // The runtime string constructor and the validator — an `extern` is a reference to a C symbol,
 // redeclared per module with the one signature every declaration in the program must share
 // (tools/check-extern-rung.sh).
-extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
-extern fn isize  kama_utf8_bad_offset(UnsafeConstPtr<uint8> src, isize start, isize len);
+extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, isize len);
+extern fn isize  kama_utf8_bad_offset(UnsafePtr<const uint8> src, isize start, isize len);
 extern fn string kama_string_adopt(UnsafePtr<uint8> data, isize len, isize cap);
 
 @nonExhaustive

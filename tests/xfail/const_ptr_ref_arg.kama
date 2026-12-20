@@ -4,7 +4,7 @@ fn void bump(ref int32 n) { n = n + 1; }
 
 unsafe fn int32 run() {
     int32 x = 1;
-    UnsafeConstPtr<int32> q = addr(of: x);
+    UnsafePtr<const int32> q = addr(of: x);
     bump(n: ref q[0]);                                    // -> REJECT
     return x;
 }

@@ -7,9 +7,9 @@ import { IpAddr, SocketAddr, parseIp, std::io::IoError, std::io::IoErrorKind, st
 export { resolve, resolveOne, interfaceIndexOf };
 
 extern "kama_os.h";
-extern fn int32 kama_resolve_host(UnsafeConstPtr<cchar> host, UnsafePtr<int32> outFamily, UnsafePtr<uint8> outIps,
+extern fn int32 kama_resolve_host(UnsafePtr<const cchar> host, UnsafePtr<int32> outFamily, UnsafePtr<uint8> outIps,
                                   UnsafePtr<uint32> outScope, int32 max);
-extern fn uint32 kama_interface_index(UnsafeConstPtr<cchar> name);
+extern fn uint32 kama_interface_index(UnsafePtr<const cchar> name);
 
 // A network interface's index from its name (`lo0`, `eth0`) — what `UdpSocket.joinMulticastV6` and a link-local
 // `SocketAddr.scopeId` take. `Err(NotFound)` when there is no such interface. ⚠️ On Windows the name is the NDIS

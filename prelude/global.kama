@@ -817,7 +817,7 @@ type view Chars implements Iterator<char> {
 // byte-range copy is done by a tiny runtime helper (kama can't allocate a string from raw bytes on its
 // own). Byte semantics (a literal separator), Go `strings.Split` behaviour: consecutive/trailing
 // separators yield "" pieces; an empty separator yields the whole string once.
-extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, isize len);
 type view Split implements Iterator<string> {
     UnsafePtr<uint8> data; isize len; UnsafePtr<uint8> sep; isize seplen; isize pos; bool done;
     // As with `Chars.over` — the compiler calls this for `s.split(separator:)`, in place of a six-field
@@ -999,9 +999,9 @@ type adapter <string>  implements Formattable { public const fn void format(ref 
 // `Formattable` with its format spec; `Template<C>` for a contract `C` hands them over as `C` values, each
 // checked against `C` where the tagged string is written. There is no kama ctor: only the compiler builds one.
 type view Template<H = string> {
-    UnsafeConstPtr<string> _parts;
+    UnsafePtr<const string> _parts;
     int32 _nparts;
-    UnsafeConstPtr<H> _holes;
+    UnsafePtr<const H> _holes;
     int32 _nholes;
     public const fn int32 partCount() { return this._nparts; }
     public const fn int32 holeCount() { return this._nholes; }

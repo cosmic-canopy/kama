@@ -911,7 +911,7 @@ CcFamily ccFamily(const std::string& cc)
 //
 // Two silent-UB classes are hard errors on every family (the front end has no return-path / definite-
 // assignment analysis yet): a non-void function that falls off the end, and a read of an uninitialized
-// local. The third — an incompatible POINTER assignment, the C-level backstop for `UnsafeConstPtr<T>` —
+// local. The third — an incompatible POINTER assignment, the C-level backstop for `UnsafePtr<const T>` —
 // is where the families part, and it is not a matter of spelling but of what each can express:
 //
 //   clang names the function-pointer case separately (`-Wincompatible-function-pointer-types`), so kama
@@ -20666,7 +20666,7 @@ static int kamaMain(int argc, char** argv)
         // and a read of an uninitialized local. The #line directives map these back to the
         // .kama source. (Audit Step 2 — "no silent surprises".)
         //
-        // The third is the C-level BACKSTOP for `UnsafeConstPtr<T>` (`T const*`): the emitter refuses a
+        // The third is the C-level BACKSTOP for `UnsafePtr<const T>` (`T const*`): the emitter refuses a
         // const→mutable pointer conversion at every sink it knows (kama.cemit.cpp rejectConstPtrWiden),
         // and this catches whatever shape it does not — clang's `-discards-qualifiers` is a sub-flag of
         // this group. Spelled the way BOTH compilers accept: gcc hard-errors on an unknown `-Werror=`

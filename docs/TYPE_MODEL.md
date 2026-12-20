@@ -113,14 +113,14 @@ type resource Token { }   // owns nothing, but move-only by *identity* — a cap
 - An **empty `resource`** (`Token`) is valid: "move" is decoupled from "has-a-dtor." It's the linear
   / capability / witness pattern. (A genuinely-unused one is caught by the general dead-code lint, not
   a special rule.)
-- A non-owning member does **not** make you a resource: a raw `UnsafePtr<T>` / `UnsafeConstPtr<T>` (unsafe borrow) or a borrowed
+- A non-owning member does **not** make you a resource: a raw `UnsafePtr<T>` / `UnsafePtr<const T>` (unsafe borrow) or a borrowed
   `contract` value confers no ownership → still a `value`.
 
 ### `view` — borrows a range it doesn't own, stack-only
 
 A `view` is a **non-owning, second-class borrow** of a contiguous run of memory — a slice / span. The
 flagship is the stdlib pair `View<T>` (`{ UnsafePtr<T> data; isize len }`) and its read-only half
-`ConstView<T>` (`{ UnsafeConstPtr<T> data; isize len }`), but the kind is general: an engine can
+`ConstView<T>` (`{ UnsafePtr<const T> data; isize len }`), but the kind is general: an engine can
 declare its own `type view StridedView<T>`, `type view Grid2D<T>`, `type view EcsQuery { UnsafePtr<World> world; … }`
 — a view borrows through raw pointers, since a field is never a `ref`, or through other views it holds: a type
 that holds a view is a view, so a zero-copy tokenizer is `type view Tokens { ConstView<uint8> rest; … }`, with a

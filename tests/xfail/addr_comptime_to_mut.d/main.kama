@@ -1,4 +1,4 @@
-// A module `comptime` is real `static const` storage, so its address is an `UnsafeConstPtr<int32>` —
+// A module `comptime` is real `static const` storage, so its address is an `UnsafePtr<const int32>` —
 // binding it to an `UnsafePtr<int32>` is the launder the const pointer exists to refuse. Until 0.9.204
 // this built, and only clang's `-Wdiscards-qualifiers` (a warning) ever saw it. The read-only twin is
 // tests/mod_export_const.d.

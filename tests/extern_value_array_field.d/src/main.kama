@@ -2,7 +2,7 @@
 // array type in every use. An element write, a compound one and a whole-array write passed `kama check` and failed in
 // C; a read, a copy out, an argument, a `foreach` and `.length()` are held here beside them. Exit 42.
 extern "gpad.h";
-extern fn float32 gpad_sum(UnsafeConstPtr<gpad> p);
+extern fn float32 gpad_sum(UnsafePtr<const gpad> p);
 
 // What the C side reads of the field.
 unsafe fn float32 sumInC(ref gpad p) { return gpad_sum(p: addr(of: p)); }

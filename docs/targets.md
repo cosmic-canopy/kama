@@ -1153,7 +1153,7 @@ public func purchase(_ id: UnsafePointer<CChar>, _ done: @convention(c) (Int32) 
 
 ```kama fragment
 extern "store.h";                     // void store_purchase(const char* id, void (*done)(int32_t status));
-extern fn void store_purchase(UnsafeConstPtr<cchar> id, PurchaseDone done);
+extern fn void store_purchase(UnsafePtr<const cchar> id, PurchaseDone done);
 ```
 
 Its `-target` is the C's: an iOS triple's, or on macOS `$MACOSX_DEPLOYMENT_TARGET` when set (swiftc does not read the

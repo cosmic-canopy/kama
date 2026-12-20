@@ -9,8 +9,8 @@ type value Cell {
 }
 
 type value Holder {
-    UnsafeConstPtr<Cell> data;
-    public unsafe ctor over(UnsafeConstPtr<Cell> at) { this.data = at; }
+    UnsafePtr<const Cell> data;
+    public unsafe ctor over(UnsafePtr<const Cell> at) { this.data = at; }
     public unsafe fn void poke() { this.data[0].bump(); }          // -> REJECT
     public unsafe const fn int32 peek() { return this.data[0].get(); }
 }

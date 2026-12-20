@@ -36,7 +36,7 @@ export { JsonSerializer, JsonDeserializer, JsonValue, JsonValueReader, JsonReada
 // The runtime string constructor. An `extern` is a reference to a C symbol, not a module symbol — it keeps
 // its literal C spelling, so it is never `export`ed or `import`ed and a file that names one declares it
 // (SPEC; the file rung). Every declaration of it in a program must agree, which is checked.
-extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, isize len);
 
 // Serializes JSON tokens straight into an owned `W: Writer` sink — a file, socket, buffered writer, or the
 // in-memory `StringWriter` behind `serializeJsonBuffer -> string`. Owns its sink by value (kama forbids stored borrows,
@@ -1002,15 +1002,15 @@ type enum JsonValue implements Serializable, Deserializable<This>, JsonReadable<
 // It is a view, so it borrows the tree in place and allocates nothing: a cursor (`next`, the value the next read takes)
 // and a stack of the objects and arrays open around it, each with the position of its next member or element.
 type view JsonValueReader implements Deserializer {
-    UnsafeConstPtr<JsonValue> next;                   // the value the next read takes; null when none is pending
-    InlineArray<UnsafeConstPtr<JsonValue>>#(128) open;  // the objects and arrays open around the cursor
+    UnsafePtr<const JsonValue> next;                   // the value the next read takes; null when none is pending
+    InlineArray<UnsafePtr<const JsonValue>>#(128) open;  // the objects and arrays open around the cursor
     InlineArray<isize>#(128) at;                      // in each: its next member's entry position, or next element's index
     isize depth;
     bool err;
     DeErrorKind code;
     bool refuseUnknown;
 
-    unsafe ctor over(UnsafeConstPtr<JsonValue> root, bool strict) {
+    unsafe ctor over(UnsafePtr<const JsonValue> root, bool strict) {
         this.next = root;
         this.open = [null; 128];
         this.at = [0; 128];
@@ -1021,13 +1021,13 @@ type view JsonValueReader implements Deserializer {
     }
 
     // The value the next read takes, or null (and the reader failed) when none is pending.
-    unsafe fn UnsafeConstPtr<JsonValue> take() {
-        UnsafeConstPtr<JsonValue> v = this.next;
+    unsafe fn UnsafePtr<const JsonValue> take() {
+        UnsafePtr<const JsonValue> v = this.next;
         this.next = null;
         if (v == null) { this.failWith(kind: DeErrorKind::UnexpectedEnd); }
         return v;
     }
-    unsafe fn void enter(UnsafeConstPtr<JsonValue> node) {
+    unsafe fn void enter(UnsafePtr<const JsonValue> node) {
         if (this.depth >= 128) { this.failWith(kind: DeErrorKind::TooDeep); return; }
         this.open[this.depth] = node;
         this.at[this.depth] = 0;
@@ -1036,13 +1036,13 @@ type view JsonValueReader implements Deserializer {
 
     // --- structural (Deserializer) ---
     public unsafe fn void beginObject(usize count) {
-        UnsafeConstPtr<JsonValue> v = this.take();
+        UnsafePtr<const JsonValue> v = this.take();
         if (v == null) { return; }
         match (v[0]) { case Object(members: _): { this.enter(node: v); return; } case _: { } };
         this.failWith(kind: DeErrorKind::TypeMismatch);
     }
     public unsafe fn void beginArray() {
-        UnsafeConstPtr<JsonValue> v = this.take();
+        UnsafePtr<const JsonValue> v = this.take();
         if (v == null) { return; }
         match (v[0]) { case Array(items: _): { this.enter(node: v); return; } case _: { } };
         this.failWith(kind: DeErrorKind::TypeMismatch);
@@ -1103,7 +1103,7 @@ type view JsonValueReader implements Deserializer {
 
     // --- scalars ---
     unsafe fn int64 readInt() {
-        UnsafeConstPtr<JsonValue> v = this.take();
+        UnsafePtr<const JsonValue> v = this.take();
         if (v == null) { return 0i64; }
         match (v[0]) {
             case Number(value: n): { match (jsonInt64(tok: n.text())) { case Some(value: x): { return x; } case None: { } }; }
@@ -1112,7 +1112,7 @@ type view JsonValueReader implements Deserializer {
         this.failWith(kind: DeErrorKind::TypeMismatch); return 0i64;
     }
     unsafe fn uint64 readUint() {
-        UnsafeConstPtr<JsonValue> v = this.take();
+        UnsafePtr<const JsonValue> v = this.take();
         if (v == null) { return 0ui64; }
         match (v[0]) {
             case Number(value: n): { match (jsonUint64(tok: n.text())) { case Some(value: x): { return x; } case None: { } }; }
@@ -1154,7 +1154,7 @@ type view JsonValueReader implements Deserializer {
     }
     public fn uint64 readU64() { return this.readUint(); }
     public unsafe fn float64 readF64() {
-        UnsafeConstPtr<JsonValue> v = this.take();
+        UnsafePtr<const JsonValue> v = this.take();
         if (v == null) { return 0.0; }
         match (v[0]) {
             case Number(value: n): {
@@ -1166,7 +1166,7 @@ type view JsonValueReader implements Deserializer {
         this.failWith(kind: DeErrorKind::TypeMismatch); return 0.0;
     }
     public unsafe fn float32 readF32() {
-        UnsafeConstPtr<JsonValue> v = this.take();
+        UnsafePtr<const JsonValue> v = this.take();
         if (v == null) { return 0.0f32; }
         match (v[0]) {
             case Number(value: n): {
@@ -1178,7 +1178,7 @@ type view JsonValueReader implements Deserializer {
         this.failWith(kind: DeErrorKind::TypeMismatch); return 0.0f32;
     }
     public unsafe fn bool readBool() {
-        UnsafeConstPtr<JsonValue> v = this.take();
+        UnsafePtr<const JsonValue> v = this.take();
         if (v == null) { return false; }
         match (v[0]) { case Bool(value: b): { return b; } case _: { } };
         this.failWith(kind: DeErrorKind::TypeMismatch); return false;
@@ -1195,12 +1195,12 @@ type view JsonValueReader implements Deserializer {
         return cast<char>(0ui32);                // empty string
     }
     public unsafe fn string readString() {
-        UnsafeConstPtr<JsonValue> v = this.take();
+        UnsafePtr<const JsonValue> v = this.take();
         if (v == null) { return ""; }
         match (v[0]) { case String(value: s): { return copy s; } case _: { } };
         this.failWith(kind: DeErrorKind::TypeMismatch); return "";
     }
-    public unsafe fn void skipValue() { UnsafeConstPtr<JsonValue> v = this.take(); }   // a subtree is skipped whole
+    public unsafe fn void skipValue() { UnsafePtr<const JsonValue> v = this.take(); }   // a subtree is skipped whole
     public const fn bool failed() { return this.err; }
     public fn void fail() { this.err = true; }
     public fn void failWith(DeErrorKind kind) { if (!this.err) { this.code = kind; } this.err = true; }   // the first failure is the one reported
@@ -1224,7 +1224,7 @@ type view JsonValueReader implements Deserializer {
         };
     }
     public unsafe fn string readNumberText() {
-        UnsafeConstPtr<JsonValue> v = this.take();
+        UnsafePtr<const JsonValue> v = this.take();
         if (v == null) { return ""; }
         match (v[0]) { case Number(value: n): { return copy n.text(); } case _: { } };
         this.failWith(kind: DeErrorKind::TypeMismatch); return "";

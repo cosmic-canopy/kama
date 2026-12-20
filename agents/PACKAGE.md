@@ -51,11 +51,11 @@ system libraries at all, and a shipped binary links one known version. One scrip
 ## The C seam is spelled from the header
 
 kama emits no prototype for an `extern fn`; the header's is the only one, and the C compiler never sees
-kama's declaration. So an input the library declares `const unsigned char *` is an `UnsafeConstPtr<uint8>`,
-an output stays `UnsafePtr<uint8>`, and a C string is `UnsafeConstPtr<cchar>` — read the header for every
-one, because getting the read-only direction wrong is **silent** (`uint8_t *` into a `const uint8_t *` is
-legal C). The extern-agreement rule does catch one symbol declared two ways across files. A byte-holder
-exposes its bytes through a `const fn` returning `UnsafeConstPtr<uint8>`, and a caller's `ConstView<uint8>`
+kama's declaration. So an input the library declares `const unsigned char *` is an `UnsafePtr<const uint8>`,
+an output stays `UnsafePtr<uint8>`, a C string is `UnsafePtr<const cchar>`, and a `const void *` is
+`UnsafePtr<const void>` — read the header for every one, because getting the read-only direction wrong is
+**silent** (`uint8_t *` into a `const uint8_t *` is legal C). The extern-agreement rule does catch one symbol declared two ways across files. A byte-holder
+exposes its bytes through a `const fn` returning `UnsafePtr<const uint8>`, and a caller's `ConstView<uint8>`
 window types straight through to a `const` input.
 
 ## Private helpers across modules

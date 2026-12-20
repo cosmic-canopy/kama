@@ -19,7 +19,7 @@ export { input, Step, Pointer, Button, Request, RequestStatus, RunnerError };
 extern "kama_app_runner.h";
 extern fn int32 kama_app_runner_begin();
 extern fn void kama_app_runner_step(int32 h, int32 kind, int32 pointer, int32 id, int32 button, float64 x, float64 y,
-                                    float64 dx, float64 dy, UnsafeConstPtr<cchar> text);
+                                    float64 dx, float64 dy, UnsafePtr<const cchar> text);
 extern fn void kama_app_runner_send(int32 h);
 extern fn int32 kama_app_runner_state(int32 h);
 extern fn int32 kama_app_runner_reason(int32 h, UnsafePtr<uint8> buf, usize n);

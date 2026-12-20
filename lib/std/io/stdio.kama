@@ -27,7 +27,7 @@ extern "kama_os.h";
 // waits for readiness by parking only the fiber, and its mode is never switched — the three descriptors are the
 // process's, shared with whoever started it. `mode` caches what kind of descriptor each is.
 extern fn isize kama_stream_read(int32 fd, UnsafePtr<int32> mode, UnsafePtr<uint8> buf, usize n);
-extern fn isize kama_stream_write(int32 fd, UnsafePtr<int32> mode, UnsafeConstPtr<uint8> buf, usize n);
+extern fn isize kama_stream_write(int32 fd, UnsafePtr<int32> mode, UnsafePtr<const uint8> buf, usize n);
 
 // Standard input (fd 0) as a `Reader`. Wrap it in a `BufReader` for `readLine`.
 type resource StdIn implements Reader {

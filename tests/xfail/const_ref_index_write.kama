@@ -3,8 +3,8 @@
 // element is read-only by CONSTRUCTION of the type, not by the binding that roots it.
 import { std::collections::DynamicArray };
 type view ConstWindow {
-    UnsafeConstPtr<int32> data; isize len;
-    unsafe ctor over(UnsafeConstPtr<int32> at, isize count) { this.data = at; this.len = count; }
+    UnsafePtr<const int32> data; isize len;
+    unsafe ctor over(UnsafePtr<const int32> at, isize count) { this.data = at; this.len = count; }
     public unsafe const ref int32 operator[](isize i) { return this.data[i]; }
 }
 type resource Buf implements Viewable<ConstWindow> {

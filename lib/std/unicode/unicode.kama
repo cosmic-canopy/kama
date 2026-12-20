@@ -18,8 +18,8 @@ import { std::collections::FixedArray, std::collections::ConstView };
 export { NormalizationForm, normalize, isNormalized };
 
 extern "kama_unicode.h";
-extern fn isize kama_unicode_normalize(UnsafeConstPtr<uint8> src, usize n, int32 form, UnsafePtr<uint8> into, usize cap);
-extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+extern fn isize kama_unicode_normalize(UnsafePtr<const uint8> src, usize n, int32 form, UnsafePtr<uint8> into, usize cap);
+extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, isize len);
 
 type enum NormalizationForm implements Sendable { Nfc, Nfd, Nfkc, Nfkd }
 

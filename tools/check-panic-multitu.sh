@@ -32,7 +32,7 @@ KAMA
 cat > "$tmp/main.kama" <<'KAMA'
 import { core::setPanicHandler, core::PanicInfo, lib::boom };
 extern "<unistd.h>";
-extern fn int64 write(int32 fd, UnsafeConstPtr buf, usize n);
+extern fn int64 write(int32 fd, UnsafePtr<const void> buf, usize n);
 unsafe fn void onPanic(const ref PanicInfo info) {
     string m = "HANDLER-RAN-CROSS-TU\n";
     write(fd: 2, buf: m.cstr(), n: cast<usize>(m.length()));

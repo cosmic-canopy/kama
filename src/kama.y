@@ -88,6 +88,20 @@ static void requireBraced(const SharedStatement& body, YYLTYPE* loc, yyscan_t sc
                            + shape + "`").c_str());
 }
 
+/* KR-532: `UnsafeConstPtr` was the read-only raw pointer's name. `const` is a type argument for what a pointer points
+ * at now, so `UnsafeConstPtr<T>` is `UnsafePtr<const T>` and the bare one, C's `const void*`, is `UnsafePtr<const void>`.
+ * Refused where it is written, as `workers:` is, so each site is said once and nothing after it is judged over a name
+ * the compiler no longer has. `tools/respell-const.sh` rewrites a project. */
+static void refuseUnsafeConstPtr(const std::string& name, bool generic, YYLTYPE* loc, yyscan_t scanner)
+{
+    if (name != "UnsafeConstPtr") return;
+    yyerror(loc, scanner, generic
+        ? "`UnsafeConstPtr<T>` is now spelled `UnsafePtr<const T>` — `const` is a type argument for what a raw pointer "
+          "points at, and C's `const void*` is `UnsafePtr<const void>`"
+        : "`UnsafeConstPtr` is now spelled `UnsafePtr<const void>`, C's `const void*` — a typed read-only pointer is "
+          "`UnsafePtr<const T>`");
+}
+
 /* `case 1:` — a VALUE as a `match` pattern. `match` branches on an enum's variants, and integers, strings and bools
  * branch with `if`/`else if`: one construct per concept, and there is no `switch` (SPEC *Control flow*). Bison could
  * only say "unexpected DEC_LITERAL_NO_SUFFIX, expecting IDENTIFIER", naming the grammar rather than the rule, so a
@@ -923,6 +937,7 @@ qualifier
   ;
 basic_identifier
   : IDENTIFIER comptime_args_opt   {
+        refuseUnsafeConstPtr(*$1, false, &@1, scanner);
         auto id = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1);
         if ($2 && !$2->empty()) {   /* `Buf#(4)` — a type whose only parameters are compile-time values */
             id->genericArgs = $2;
@@ -943,12 +958,7 @@ basic_identifier
         /* `InlineArray<int32>#(4)` — values are APPENDED, so the merged vector is positionally the
            same one the declaration's typeParams/constTypes describe. */
         if ($7) for (auto& a : *$7) id->genericArgs->push_back(a);
-        /* KR-532, until the rename: `UnsafeConstPtr<X>` is the old spelling of `UnsafePtr<const X>`, made that node
-           here so the compiler holds one representation of the read-only pointer. */
-        if (*$1 == "UnsafeConstPtr" && $4->size() == 1 && !$7) {
-            id->value = std::make_shared<std::string>("UnsafePtr");
-            (*id->genericArgs)[0] = id->genericArg = makeConstTypeArg(SCANNER_CODEGENCONTEXT, (*$4)[0]);
-        }
+        refuseUnsafeConstPtr(*$1, true, &@1, scanner);
         $$ = id;
     }
   ;
@@ -968,6 +978,14 @@ type_arg
   /* KR-532: `const X` as a type argument, for what a raw pointer points at (`UnsafePtr<const int32>`, C's
      `const int32_t*`). Carried as the node `const<X>` (makeConstTypeArg); the emitter says where it may stand (R1). */
   | CONST type   { $$ = makeConstTypeArg(SCANNER_CODEGENCONTEXT, $2); }
+  /* C's `const void*` is `UnsafePtr<const void>` (ruled 2026-12-20): `void` is a type argument only after `const`,
+     since a bare `UnsafePtr` already says `void*`, so each pointer has one spelling. */
+  | CONST VOID   { $$ = makeConstTypeArg(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $2, IDENTIFIER_VOID_VAL)); }
+  | VOID   {
+        yyerror(&@1, scanner, "`void` is a type argument only after `const`, in `UnsafePtr<const void>` (C's `const void*`) "
+                              "— a bare `UnsafePtr` is already C's `void*`");
+        $$ = std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $1, IDENTIFIER_VOID_VAL);
+    }
   ;
 
 qualified_identifier_no_generic

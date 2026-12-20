@@ -1,6 +1,5 @@
-// KR-532, step 1: `UnsafePtr<const T>` is the read-only raw pointer, C's `const T*`. Until the rename, the old spelling
-// `UnsafeConstPtr<T>` names the same type. `const` is a type argument only here (R1; `tests/xfail/const_arg_*`).
-//  - the two spellings are one type, each way;
+// KR-532, step 1: `UnsafePtr<const T>` is the read-only raw pointer, C's `const T*`. `const` is a type argument only
+// here (R1; `tests/xfail/const_arg_*`), and the old name is refused (`tests/xfail/unsafeconstptr_*`).
 //  - `UnsafePtr<T>` narrows to `UnsafePtr<const T>` at an initializer, an assignment, an argument and a `return` (R2),
 //    and never back (`tests/xfail/const_ptr_to_mut_*`);
 //  - a generic function over `UnsafePtr<const T>` takes either pointer, with `T` the pointee (point a);
@@ -25,8 +24,7 @@ unsafe fn int32 run() {
     xs.add(item: 7);
     UnsafePtr<int32> w = xs.dataPtrMut();
     UnsafePtr<const int32> r = w;                     // an initializer
-    UnsafeConstPtr<int32> old = r;                    // the old spelling, the same type
-    UnsafePtr<const int32> back = old;
+    UnsafePtr<const int32> back = r;                  // a read-only pointer copied
     r = w;                                            // an assignment
     UnsafePtr<const int32> d = xs.dataPtr();          // a `const fn`'s read-only pointer
     UnsafePtr<const int32> viaReturn = readOnly(p: w);

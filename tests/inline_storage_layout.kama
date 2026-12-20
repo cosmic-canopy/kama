@@ -12,7 +12,7 @@ comptime usize S3 = sizeof(InlineStorage<uint8>#(5));   // 5
 comptime usize A3 = alignof(InlineStorage<uint8>#(5));  // 1
 
 unsafe fn int32 put(ref Snap s, int32 v) { UnsafePtr<int32> p = s.xs.dataPtrMut(); p[0] = v; return 0; }
-unsafe fn int32 first(const ref Snap s) { UnsafeConstPtr<int32> p = s.xs.dataPtr(); return p[0] + p[3]; }   // p[3]: zero
+unsafe fn int32 first(const ref Snap s) { UnsafePtr<const int32> p = s.xs.dataPtr(); return p[0] + p[3]; }   // p[3]: zero
 
 fn uint8 main() {
     if (S1 != 24 || A1 != 8 || S2 != 48 || S3 != 5 || A3 != 1) { return 1; }

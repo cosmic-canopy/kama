@@ -33,7 +33,7 @@ export { Url, UrlHost, UrlParts, UrlError };
 // cannot change the URL's shape (a host of `a.com/@b.com` is refused, where interpolating it into text parses as
 // another URL). `url.parts()` goes the other way.
 
-extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, isize len);
 
 type enum UrlHost implements Sendable {
     Name(string name),      // a `reg-name`, as written: percent-encoding and case kept

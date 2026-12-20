@@ -67,7 +67,7 @@ type value Box<T> { public T v; public ctor make(T v) { this.v = give v; } }
 comptime int32 LIMIT = 4;
 unsafe fn int32 raw() { return 1; }
 extern "<string.h>";
-extern fn isize strlen(UnsafeConstPtr<uint8> s);
+extern fn isize strlen(UnsafePtr<const uint8> s);
 fn uint8 main() { Box<int32> b = Box.make(v: 1); return cast<uint8>(b.v - 1); }
 KAMA
 "$KAMA" stats "$tmp/kinds.kama" --json > "$tmp/kinds.json" 2>"$tmp/kinds.err" \

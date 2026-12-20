@@ -1,0 +1,1 @@
+`void` is a type argument only after `const`

@@ -3,8 +3,8 @@ export { FixedArray, FixedArrayIter, FixedArrayIterMut, FixedArrayIterConst };
 
 // A by-value iterator (the `foreach (T x in arr)` protocol): yields each element by value.
 type view FixedArrayIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafeConstPtr<T> data; isize pos; isize len;
-    unsafe ctor make(UnsafeConstPtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    UnsafePtr<const T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
     public unsafe fn Optional<T> next() {
         if (this.pos >= this.len) { return Optional::None; }
         isize p = this.pos; this.pos = this.pos + 1;
@@ -23,8 +23,8 @@ type view FixedArrayIterMut<T> implements IteratorMut<T> {
 // A read-only iterator (the `foreach (const ref T x in arr)` protocol): hasNext() + a READ-ONLY place. Minted by
 // `iterConst()`, a `const fn`, so a `const ref` array can be looped in place (KR-175).
 type view FixedArrayIterConst<T> implements IteratorConst<T> {
-    UnsafeConstPtr<T> data; isize pos; isize len;
-    unsafe ctor make(UnsafeConstPtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    UnsafePtr<const T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
     public const fn bool hasNext() { return this.pos < this.len; }
     public unsafe fn const ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
 }
@@ -181,7 +181,7 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
     // `iterator`/`iterMut`): the reading half is `const fn` and hands out the read-only pointer, so a
     // buffer held `const` reaches a `const T*` C API with no cast and no mutable borrow; the writing half
     // needs a mutable receiver. Obtaining either is safe; dereferencing is `unsafe`.
-    public unsafe const fn UnsafeConstPtr<T> dataPtr() { return this.data; }
+    public unsafe const fn UnsafePtr<const T> dataPtr() { return this.data; }
     public unsafe fn UnsafePtr<T> dataPtrMut() { return this.data; }
 
     // Borrow the whole array (or a sub-range) as a non-owning `View<T>` slice — zero copy. See

@@ -3294,7 +3294,7 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
     const std::string src = exprClass(value);
     // The two stdlib windows. `View<X>` NARROWS to `ConstView<X>` at every sink (the sink spells it —
     // narrowViewValue), the direction kama already takes for `const ref` parameters and `UnsafePtr<T>` →
-    // `UnsafeConstPtr<T>`; the reverse would make a read-only window writable, and "unrelated types"
+    // `UnsafePtr<const T>`; the reverse would make a read-only window writable, and "unrelated types"
     // would name the wrong problem — the remedy is the writable half, taken where the view was made.
     if (!src.empty() && !dstCType.empty()) {
         if (constViewOf(dstCType, src)) return;
@@ -5488,7 +5488,7 @@ std::string CEmitter::cTypeSpelled(SharedIdentifier type)
     // both answered. `usize`/`isize` sat in this same arm until 0.9.136 for the same reason; they are
     // reserved words now, so they take the ordinary path and the switch below spells them.
     //
-    // `UnsafeConstPtr<T>` -> `T const*`, EAST-const on purpose: `UnsafeConstPtr<UnsafePtr<uint8>>` is then
+    // `UnsafePtr<const T>` -> `T const*`, EAST-const on purpose: `UnsafePtr<const UnsafePtr<uint8>>` is then
     // `uint8_t* const*` (a pointer to a const pointer — what it says), where a left `const` would spell
     // `const uint8_t**` (a pointer to a pointer to const — something else). It also makes "is this C type a
     // const raw pointer" an exact suffix test (isConstRawCType), which every resolved-type site relies on.
@@ -21052,7 +21052,7 @@ std::string CEmitter::mangleElem(SharedIdentifier elem)
         case IDENTIFIER_ISIZE_VAL:   return "isize";
         case IDENTIFIER_USIZE_VAL:   return "usize";
         // The C ABI elements mangle by their kama spelling too — `cchar` included, because a raw-pointer generic
-        // argument (`DynamicArray<UnsafeConstPtr<cchar>>`) reaches this switch, and `default:` would hand
+        // argument (`DynamicArray<UnsafePtr<const cchar>>`) reaches this switch, and `default:` would hand
         // `resolveUserName("cchar")` back empty: the unmangled-call defect the size types had.
         case IDENTIFIER_CCHAR_VAL:   return "cchar";
         case IDENTIFIER_CLONG_VAL:   return "clong";
@@ -35018,7 +35018,7 @@ bool CEmitter::namesUnsafePtr(SharedIdentifier type)
 }
 
 // `cchar` is C's `char`: an FFI ELEMENT, legal only as what a raw pointer points at — `UnsafePtr<cchar>`,
-// `UnsafeConstPtr<cchar>`, nested (`UnsafePtr<UnsafeConstPtr<cchar>>`), in an extern signature, a `type
+// `UnsafePtr<const cchar>`, nested (`UnsafePtr<UnsafePtr<const cchar>>`), in an extern signature, a `type
 // extern value` field, a local holding such a pointer. It never names a value: kama's `char` is a 32-bit
 // codepoint and C's is a byte that is a third type beside `int8`/`uint8`, so a `cchar` VALUE would be a
 // number with no width story and a codepoint with no encoding. Reading the bytes is a cast to
@@ -38265,7 +38265,7 @@ std::string CEmitter::rawPtrIndexElem(SharedExpression e)
 // `drop(ptr:)`'s whole gate. Two shapes reach it: a pointer NAME (a field like `Owned`'s `p`, a local, a
 // parameter), answered by `lvalueCType`; and `addr(of: place)`, whose pointee is the place's own type —
 // that one is how a container drops an element sitting in its hand-managed buffer.
-// ⚠️ `UnsafeConstPtr<T>` lowers east-const to `T const*`, and a destructor MUTATES what it runs on, so a
+// ⚠️ `UnsafePtr<const T>` lowers east-const to `T const*`, and a destructor MUTATES what it runs on, so a
 // const pointer is deliberately NOT accepted here; the caller is told to use the writable form.
 // ⚠️ `addr(of: someLocal)` DOES launder a local back into a pointer, and that is accepted on purpose:
 // `addr(of: …)` itself requires an `unsafe fn`, so reaching it means the author has taken responsibility.
@@ -38313,7 +38313,7 @@ std::string CEmitter::rawPointeeCType(SharedExpression e)
 // -> `void*` is not indexable (excluded). Only locals/params live in `_localCTypes`, and a `ref T` param
 // lowers to `T` (no `*`), so no false positives.
 // Is `recv` (the receiver of a raw-element access) a pointer to `cchar`? The element C type comes from
-// the field or local pointer's own type; one `*` is stripped for a nested `pp[i][j]`. `UnsafeConstPtr`
+// the field or local pointer's own type; one `*` is stripped for a nested `pp[i][j]`. `UnsafePtr<const T>`
 // leaves a trailing ` const`, hence the prefix test.
 bool CEmitter::rawElemIsCChar(SharedExpression access)
 {
@@ -38370,7 +38370,7 @@ std::string CEmitter::handoffSourceClass(SharedExpression e, int handoff)
 {
     std::string c = exprClass(e);
     if (!c.empty() || !handoff || !e) return c;
-    // `UnsafeConstPtr<T>` lowers east-const (`T const*`), so the stripped element carries a ` const`
+    // `UnsafePtr<const T>` lowers east-const (`T const*`), so the stripped element carries a ` const`
     // suffix that is not part of the class name — copying OUT of a read-only buffer is still a copy.
     std::string et = ptrLocalElemType(e);
     const std::string csuf = " const";
@@ -41146,9 +41146,9 @@ static std::string seqArgCType(const ParamSig& p, bool constRaw)
     if (p.byRef) return t + "*";
     if (t.back() == '*') {                                     // a raw pointer keeps its qualifiers
         if (p.isHardware) t = "volatile " + t;
-        // ...as paramListC adds them: `const` only for a mutable `UnsafePtr<T>`. An `UnsafeConstPtr<T>` is already
+        // ...as paramListC adds them: `const` only for a mutable `UnsafePtr<T>`. An `UnsafePtr<const T>` is already
         // `T const*`, and a second `const` on the pointee was a clang `-Wduplicate-decl-specifier` warning in every
-        // build of a call that sequenced one (`const hardware UnsafeConstPtr<uint8>`, up to 0.9.704).
+        // build of a call that sequenced one (`const hardware UnsafePtr<const uint8>`, up to 0.9.704).
         if (p.isConst && !constRaw) t = "const " + t;
     }
     return t;
@@ -42405,7 +42405,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                                  + (isSmartPtrClass(argCls) && smartKind(argCls) == CollKind::Weak
                                         ? " (a `Weak` must `tryUpgrade` to a `Shared` first)" : "")).c_str(), srcLine);
                 // A `const ref` parameter lowers to a plain `T*` (`const fn` is ABI-neutral — see paramListC),
-                // while a READ-ONLY place — a `const` binding, an `UnsafeConstPtr<T>` element, a `const ref T`
+                // while a READ-ONLY place — a `const` binding, an `UnsafePtr<const T>` element, a `const ref T`
                 // result such as `cv[i]` — addresses as `T const*`. The front end has already ruled the pass
                 // legal (a `const ref` borrow may take a read-only place), so the cast states the ABI, the
                 // same way every receiver and `__at` site does. A class param was always cast (the upcast).
@@ -46277,7 +46277,7 @@ void CEmitter::checkBinderShadow(const std::string& nm, const char* kind, int sr
 //
 // The form a const method MAY return is `const ref T` — a READ-ONLY place (C#'s `ref readonly`, Rust's
 // `&T`), the fourth const-rooted place beside a `const` local, a `const ref` parameter and an element of an
-// `UnsafeConstPtr<T>`. It lowers to `T const*`, and every write path — assignment, `give`, a `ref`/`out`
+// `UnsafePtr<const T>`. It lowers to `T const*`, and every write path — assignment, `give`, a `ref`/`out`
 // argument, a non-const call, `addr(of:)` — sees it through `chainThroughConstPlace`. The stdlib's
 // two-name split (`getRef`/`getRefMut`, `iterator`/`iterMut`) is the convention for the WRITABLE twin; it
 // is no longer the only way to read through a const receiver.
@@ -47655,7 +47655,7 @@ void CEmitter::checkConstWrite(SharedExpression target, int srcLine)
         unsupported(("cannot write through the `const` field `" + constFieldInChain(target) + "` — const is deep: a "
                      "`const` field is built in a constructor, and neither it nor anything reached through it is "
                      "written afterwards").c_str(), srcLine);
-    // The read-only raw pointer. The root binding may be perfectly mutable — `UnsafeConstPtr<uint8> p`
+    // The read-only raw pointer. The root binding may be perfectly mutable — `UnsafePtr<const uint8> p`
     // is an ordinary local — and it is the `[i]` step that reaches memory this pointer only reads.
     else if (chainThroughConstRawPtr(target))
         unsupported("cannot store through `UnsafePtr<const T>` — it is a read-only pointer. Take the "
@@ -47931,13 +47931,12 @@ void CEmitter::checkConstForeachCopy(ForEachNode* fe, const std::string& elemTy,
 // It lowers to `T const*` (see the cType arm, which explains the east-const), which is what makes "is
 // this C type a const raw pointer" an exact suffix test — `uint8_t const*` yes, `uint8_t const**` no
 // (that is a mutable pointer to const pointers, and storing through it is fine). Its argument is the node
-// `const<T>` (KR-532); the bare `UnsafeConstPtr` is C's `const void*`, its own name until its spelling is ruled.
-bool CEmitter::isRawPtrName(const std::string& v)           { return v == "UnsafePtr" || v == "UnsafeConstPtr"; }
-bool CEmitter::isConstRawPtrName(const std::string& v)      { return v == "UnsafeConstPtr"; }
+// `const<T>` (KR-532), C's `const void*` included: `UnsafePtr<const void>`.
+bool CEmitter::isRawPtrName(const std::string& v)           { return v == "UnsafePtr"; }
 bool CEmitter::isRawPtrName(const SharedIdentifier& t)      { return t && t->value && isRawPtrName(*t->value); }
 bool CEmitter::isConstRawPtrName(const SharedIdentifier& t)
 {
-    return t && t->value && (isConstRawPtrName(*t->value) || (*t->value == "UnsafePtr" && isConstTypeArg(t->genericArg)));
+    return isRawPtrName(t) && isConstTypeArg(t->genericArg);
 }
 
 bool CEmitter::isConstRawCType(const std::string& ct)
@@ -48009,7 +48008,7 @@ bool CEmitter::chainThroughConstRawPtr(SharedExpression e)
     return false;
 }
 
-// `UnsafeConstPtr<T>` -> `UnsafePtr<T>` is the one raw-pointer conversion kama refuses (the reverse is
+// `UnsafePtr<const T>` -> `UnsafePtr<T>` is the one raw-pointer conversion kama refuses (the reverse is
 // implicit, as in C). Asked at every sink a raw pointer can land in — a local's initializer, an
 // assignment, an argument, a `return` — the same list the containment rule enumerates. `dstCType` is the
 // DECLARED destination; empty or unknown means stay silent and let the C backstop speak.
@@ -48077,7 +48076,7 @@ bool CEmitter::rejectRawPtrAsValue(const std::string& dstCType, SharedExpression
     SharedExpression v = src;
     if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
     const std::string name = unparseExpr(v);
-    const std::string ptr = pointee == "void" ? std::string(ro ? "UnsafeConstPtr" : "UnsafePtr")
+    const std::string ptr = pointee == "void" ? std::string(ro ? "UnsafePtr<const void>" : "UnsafePtr")
                                               : "UnsafePtr<" + std::string(ro ? "const " : "") + shown(pointee) + ">";
     unsupported((std::string(what) + " expects " + aOrAn(shown(dstCType)) + ", and `" + name + "` is " + aOrAn(ptr)
                  + " — a pointer is not the value it points at"
@@ -48086,7 +48085,7 @@ bool CEmitter::rejectRawPtrAsValue(const std::string& dstCType, SharedExpression
 }
 
 // ---- `ConstView<T>` — the read-only window ----------------------------------------------------------
-// The same seam one level up: `View<T>` is to `ConstView<T>` what `UnsafePtr<T>` is to `UnsafeConstPtr<T>`.
+// The same seam one level up: `View<T>` is to `ConstView<T>` what `UnsafePtr<T>` is to `UnsafePtr<const T>`.
 // Both stdlib windows are `type view`s (`isBorrow`), so isViewCType cannot tell them apart; the TEMPLATE
 // can, identified structurally (viewTemplateKeyFor), never by a hardcoded path.
 bool CEmitter::isConstViewCType(const std::string& ct)
@@ -48240,7 +48239,7 @@ void CEmitter::analyzeCtorStmt(SharedStatement st, ClassInfo& owner, const std::
 // Does the type have a DEFAULT — what `when [T: default]` asks, what `T.default()` produces, and what a ctor
 // fills an unassigned field with? ONE rule (KR-106, the maintainer 2026-09-30): a type has one BY NATURE when
 // it is the language's own and its all-zero bytes ARE a usable value — a number, `bool`, `char`, a raw
-// `UnsafePtr`/`UnsafeConstPtr` (null is the unsafe world's empty), `string` (""), a `Simd`/`Mask` (zero
+// `UnsafePtr` of any pointee (null is the unsafe world's empty), `string` (""), a `Simd`/`Mask` (zero
 // lanes), and an `InlineArray` whose element has one — and otherwise only by ELECTING it (`default ctor`).
 // Everything a program declares elects: a `value`, a `resource`, and an `enum` too, because variant order
 // must not pick a value (and `: uint8 { Ok = 3 }` has no zero member at all). Never: an `fnptr` (non-null —
@@ -50727,7 +50726,7 @@ void CEmitter::noteNoParksBind(const std::string& sigCName, const std::string& c
 // A FLAT walk is enough, and that is worth stating because a transitive one looks necessary and is not:
 // nesting is covered because the inner struct declares the sig field itself (`Outer{Inner i}` +
 // `Inner{Op f}` records `Op` when the walk reaches `Inner`), and a pointer field is covered for the same
-// reason — `UnsafeConstPtr<Desc>` names `Desc`, whose own fields this walk visits on its own account.
+// reason — `UnsafePtr<const Desc>` names `Desc`, whose own fields this walk visits on its own account.
 //
 // Runs after bakeFieldCTypes, which is the ONLY sanctioned way to read a field's type (see fieldCType).
 void CEmitter::mapCVisibleSigs()
@@ -50852,13 +50851,13 @@ void CEmitter::emitExternLayoutChecks()
 // more fields down and the bind that put it there was legitimate — an `fnptr` field on an ordinary type
 // is a kama callback table and needs no annotation — so it is the CROSSING that has to look.
 //
-// It sees through a raw pointer, which is not a concession: `UnsafeConstPtr<Desc>` NAMES `Desc`, so the
+// It sees through a raw pointer, which is not a concession: `UnsafePtr<const Desc>` NAMES `Desc`, so the
 // pointee is knowable, and a descriptor pointing at sub-descriptors is the shape WebGPU actually uses.
 // Cycle-safe on the class set rather than on depth, since a field cycle can only close through a pointer.
 bool CEmitter::reachesUnannotatedSig(const std::string& cty, std::string& chainOut,
                                      std::set<std::string>& seen)
 {
-    // Peel the pointer(s): `UnsafePtr<T>` lowers to `T*` and `UnsafeConstPtr<T>` east-const to `T const*`.
+    // Peel the pointer(s): `UnsafePtr<T>` lowers to `T*` and `UnsafePtr<const T>` east-const to `T const*`.
     std::string t = cty;
     while (!t.empty() && t[t.size() - 1] == '*') {
         t.erase(t.size() - 1);
@@ -50964,7 +50963,7 @@ void CEmitter::checkForeignCrossing(const std::string& calleeCName, const ParamS
         std::string chain;
         for (const std::string& cand : { p.className, exprClass(e) }) {
             if (cand.empty()) continue;
-            // Behind a pointer too (`UnsafeConstPtr<Holder>` + `addr(of:)`): since KR-45 a plain type cannot
+            // Behind a pointer too (`UnsafePtr<const Holder>` + `addr(of:)`): since KR-45 a plain type cannot
             // cross BY VALUE at all, so the pointer is the one route left, and the filter looked the POINTER
             // type up (`Holder const*`), found no class, and let it through unwalked.
             std::string base = cand;
@@ -51763,7 +51762,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
     } else if (subjPlaceCall) {
         indent(depth); *_out << subjCls << "* " << sp << " = (" << subjCls << "*)&(" << subjExpr << ");\n";
     } else if (subjLvalue) {
-        // A place reached through an `UnsafeConstPtr` is `T const` in C. The rules already hold its bindings read-only
+        // A place reached through an `UnsafePtr<const T>` is `T const` in C. The rules already hold its bindings read-only
         // (`isConstReceiver`), so the subject pointer is cast as a `const ref` place-call's is just above (KR-364).
         const std::string cast = isConstReceiver(m->subject) ? "(" + subjCls + "*)" : "";
         indent(depth); *_out << subjCls << "* " << sp << " = " << cast << "&(" << subjExpr << ");\n";
@@ -54114,7 +54113,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         rejectRawOutsideUnsafe("`addr(of: …)`", call->line);
         SharedExpression a = (*call->args)[0]->expression;
         // …and it does not launder const. On a const root the pointer that comes back is an
-        // `UnsafeConstPtr<T>` (callReturnTypeRaw types it `T const*`), so `addr` is no longer the spelling
+        // `UnsafePtr<const T>` (callReturnTypeRaw types it `T const*`), so `addr` is no longer the spelling
         // that skips the assignment-LHS `checkConstWrite` watches: a store through it is refused there, and
         // handing it to an `UnsafePtr<T>` local, argument or return is refused at that sink
         // (rejectConstPtrWiden). It used to be rejected outright, because there was no expression-level
@@ -54296,7 +54295,7 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         // The source may be either half of the pointer pair — reading is all `copyElements` does through it.
         SharedExpression src = (*call->args)[1]->expression;
         std::string sc = rawPointeeCType(src);
-        if (sc.empty()) {   // `UnsafeConstPtr<T>` (east-const `T const*`), or a call's result (`view.dataPtr()`)
+        if (sc.empty()) {   // `UnsafePtr<const T>` (east-const `T const*`), or a call's result (`view.dataPtr()`)
             std::string ct = lvalueCType(src);
             if (ct.empty()) ct = typeOfExpr(src);
             const std::string csuf = " const*";
@@ -54369,9 +54368,9 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
         if (label == "ptr") {
             std::string pc = rawPointeeCType(a);
             if (pc.empty()) {
-                // A destructor MUTATES what it runs on, so an `UnsafeConstPtr<T>` is refused — and named,
+                // A destructor MUTATES what it runs on, so an `UnsafePtr<const T>` is refused — and named,
                 // rather than swept into the generic message, because the author asked for something kama
-                // HAS with the wrong half of a pair. (`UnsafeConstPtr<T>` lowers east-const to `T const*`.)
+                // HAS with the wrong half of a pair. (`UnsafePtr<const T>` lowers east-const to `T const*`.)
                 const std::string ct = lvalueCType(a);
                 if (ct.size() > 7 && ct.compare(ct.size() - 7, 7, " const*") == 0)
                     unsupported("cannot `drop` through an `UnsafePtr<const T>` — a destructor mutates what it "
@@ -54715,12 +54714,12 @@ std::string CEmitter::paramListC(SharedParameterList params, const char* selfTyp
             // `const UnsafePtr<T>`/`const UnsafePtr` emits `const T*`/`const void*` (FFI const
             // pointers — to match C const callback/API signatures). Only pointer types:
             // a `const ref <class>` stays plain (its methods take a non-const `self`).
-            // An `UnsafeConstPtr<T>` already spells its `const` in its C type (`T const*`), so the prefix is
+            // An `UnsafePtr<const T>` already spells its `const` in its C type (`T const*`), so the prefix is
             // for the `const UnsafePtr<T>` form alone — a const BINDING of a mutable pointer, kept lowering
             // to `const T*` as it always has.
             bool constPtr = p->isConst && isRawPtrName(p->type) && !isConstRawPtrName(p->type);
             // `hardware UnsafePtr<T>` emits `volatile T*` — a pointer to an MMIO register (mirrors `const UnsafePtr<T>`).
-            // `const hardware UnsafePtr<T>` / `hardware UnsafeConstPtr<T>` → `const volatile T*` (a read-only
+            // `const hardware UnsafePtr<T>` / `hardware UnsafePtr<const T>` → `const volatile T*` (a read-only
             // status register). Raw pointers only.
             bool hwPtr = p->isHardware && isRawPtrName(p->type);
             if (p->isHardware && !hwPtr)
@@ -55202,7 +55201,7 @@ std::string CEmitter::copyCall(const std::string& cls, const std::string& lvalue
     }
     // `__copy` READS its source, and every copy ctor takes a plain `T*` (`const ref` is ABI-neutral — see
     // paramListC), while a read-only place addresses as `T const*`: `copy this.data[p]` in `ViewIter.next()`
-    // walks an `UnsafeConstPtr<T>`, and `copy cv[i]` reads through a `const ref T` place. The cast states
+    // walks an `UnsafePtr<const T>`, and `copy cv[i]` reads through a `const ref T` place. The cast states
     // the ABI at the one site every deep copy funnels through, as the receiver and `__at` sites do.
     // `copy this`: the receiver is emitted as `self`, which is already the object's ADDRESS (every user name is
     // `k_`-prefixed, so `self` can only be the receiver). `&(self)` would be the address of the pointer, which
@@ -65526,7 +65525,7 @@ std::string CEmitter::lvalueCType(SharedExpression e)
     }
     if (auto* ma = nodeCast<MemberAccessNode*>(n)) {             // `obj.field` — resolve the receiver's field
         // receiverClass: a field of a raw element (`c[0].world`) has its declared type too, which is what lets the
-        // const-pointer rules see an `UnsafeConstPtr` field one hop down (chainThroughConstRawPtr, KR-138).
+        // const-pointer rules see an `UnsafePtr<const T>` field one hop down (chainThroughConstRawPtr, KR-138).
         std::string recv = receiverClass(ma->expression);
         // Auto-deref a smart-pointer / `Deref<T>` receiver to its pointee — but ONLY when the member is
         // not a field of the wrapper itself, the rule `exprClass`'s own member arm already follows and
@@ -65848,7 +65847,7 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
     // Free / qualified function call — its C return type, if that names a class.
     // `addr(of: place)` — the builtin's result is a pointer to the place's type, and it is READ-ONLY when
     // the place roots in a const binding: that is how `addr(of:)` on `const this` / a `const` local hands
-    // back an `UnsafeConstPtr<T>` instead of being refused, and the sinks (rejectConstPtrWiden) are what
+    // back an `UnsafePtr<const T>` instead of being refused, and the sinks (rejectConstPtrWiden) are what
     // keep it from becoming a writable one. Typed by `lvalueCType`, with the fallbacks below for the places it
     // does not type.
     if (inv->identifier && inv->identifier->value && *inv->identifier->value == "addr" && !inv->expression
@@ -66604,7 +66603,7 @@ std::string CEmitter::receiverClass(SharedExpression e)
     if (!c.empty() || !e) return c;
     std::string et = ptrLocalElemType(e);
     if (!et.empty()) {
-        // `UnsafeConstPtr<T>` lowers east-const (`T const*`); the read-only half is checked where the place is
+        // `UnsafePtr<const T>` lowers east-const (`T const*`); the read-only half is checked where the place is
         // used (a store, a non-`const fn` call), so the class is the bare `T`.
         const std::string csuf = " const";
         if (et.size() > csuf.size() && et.compare(et.size() - csuf.size(), csuf.size(), csuf) == 0)

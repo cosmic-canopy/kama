@@ -18,14 +18,14 @@ extern fn isize kama_socket_udp(int32 family);
 extern fn int32 kama_set_reuseaddr(isize fd);
 extern fn int32 kama_set_reuseport(isize fd);
 extern fn int32 kama_set_exclusiveaddr(isize fd);
-extern fn int32 kama_bind_addr(isize fd, int32 family, UnsafeConstPtr<uint8> ip, uint16 port, uint32 scopeId);
-extern fn int32 kama_connect_addr(isize fd, int32 family, UnsafeConstPtr<uint8> ip, uint16 port, uint32 scopeId);
-extern fn isize kama_sendto_addr(isize fd, UnsafeConstPtr<uint8> buf, usize n, int32 family, UnsafeConstPtr<uint8> ip,
+extern fn int32 kama_bind_addr(isize fd, int32 family, UnsafePtr<const uint8> ip, uint16 port, uint32 scopeId);
+extern fn int32 kama_connect_addr(isize fd, int32 family, UnsafePtr<const uint8> ip, uint16 port, uint32 scopeId);
+extern fn isize kama_sendto_addr(isize fd, UnsafePtr<const uint8> buf, usize n, int32 family, UnsafePtr<const uint8> ip,
                                  uint16 port, uint32 scopeId, int32 mode);
 extern fn isize kama_recvfrom_addr(isize fd, UnsafePtr<uint8> buf, usize n, UnsafePtr<int32> outFamily,
                                    UnsafePtr<uint8> outIp, UnsafePtr<uint16> outPort, UnsafePtr<uint32> outScope, int32 mode);
 extern fn isize kama_recv(isize fd, UnsafePtr<uint8> buf, usize n, int32 mode);
-extern fn isize kama_send(isize fd, UnsafeConstPtr<uint8> buf, usize n, int32 mode);
+extern fn isize kama_send(isize fd, UnsafePtr<const uint8> buf, usize n, int32 mode);
 // A socket's wait (kama_os.h, KR-3 step 5), as net.kama binds it.
 extern fn int32 kama_net_ready(isize fd, UnsafePtr io, UnsafePtr<int32> mode, uint64 by);
 extern fn int32 kama_net_retry(isize fd, UnsafePtr io, int32 mode, int32 interest, uint64 by);
@@ -40,9 +40,9 @@ extern fn int32 kama_getpeername_addr(isize fd, UnsafePtr<int32> outFamily, Unsa
 extern fn int32 kama_set_nonblocking(isize fd, int32 on);
 extern fn int32 kama_set_ttl(isize fd, uint32 ttl);
 extern fn int32 kama_set_broadcast(isize fd, int32 on);
-extern fn int32 kama_multicast_v4(isize fd, UnsafeConstPtr<uint8> group, UnsafeConstPtr<uint8> iface, int32 join);
-extern fn int32 kama_multicast_v6(isize fd, UnsafeConstPtr<uint8> group, uint32 index, int32 join);
-extern fn int32 kama_multicast_if_v4(isize fd, UnsafeConstPtr<uint8> iface);
+extern fn int32 kama_multicast_v4(isize fd, UnsafePtr<const uint8> group, UnsafePtr<const uint8> iface, int32 join);
+extern fn int32 kama_multicast_v6(isize fd, UnsafePtr<const uint8> group, uint32 index, int32 join);
+extern fn int32 kama_multicast_if_v4(isize fd, UnsafePtr<const uint8> iface);
 extern fn int32 kama_multicast_if_v6(isize fd, uint32 index);
 extern fn int32 kama_multicast_opt(isize fd, int32 hops, uint32 value);
 extern fn int32 kama_close_socket(isize fd);

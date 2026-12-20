@@ -59,7 +59,7 @@ type value usize { }       // unsigned platform width (C `size_t`)
 // are C's `long`/`unsigned long` — 4 bytes on Windows, 8 elsewhere, so `isize` would be WRONG there — and
 // take the same refusals as the size types (`sizeof` does not fold, a literal's range is not checked, no
 // wire format). `cchar` is C's `char`: NOT a value — kama's `char` is a 32-bit codepoint and C's is a byte
-// that is a third type beside `int8`/`uint8` — but the element `UnsafePtr<cchar>`/`UnsafeConstPtr<cchar>`
+// that is a third type beside `int8`/`uint8` — but the element `UnsafePtr<cchar>`/`UnsafePtr<const cchar>`
 // point at, which is what `string.cstr()` returns and what a `const char*` parameter is spelled as. Any
 // bare `cchar` (a local, a field, a generic argument, `p[i]`, `sizeof`) is refused; the bytes are a
 // `cast<UnsafePtr<uint8>>` away.
@@ -83,7 +83,7 @@ type value string {
     public fn isize length();                                   // length in BYTES, not codepoints
     public fn bool equals(string other);                        // also what `==` resolves to
     public fn string concat(string other);                      // a new owned string
-    public fn UnsafeConstPtr<cchar> cstr();                     // FFI: the NUL-terminated C pointer (`const char*`), read-only, never null
+    public fn UnsafePtr<const cchar> cstr();                     // FFI: the NUL-terminated C pointer (`const char*`), read-only, never null
     public fn uint8 get(isize index);                           // `s[i]` — the i-th BYTE
     public fn Chars chars();                                    // codepoint iterator (see the prelude)
     public fn ConstView<uint8> bytes();                         // the UTF-8 bytes, BORROWED — needs std::collections
@@ -120,14 +120,13 @@ type value string {
 
 // A raw C pointer, and the whole of kama's unsafe boundary. Bare `UnsafePtr` is C's `void*`; storing one
 // is safe, and only DEREFERENCING it needs `unsafe`.
-type value UnsafePtr<T> { }
-
-// The read-only raw pointer: C's `const T*` (bare, `const void*`). Reading through it is the same `unsafe`
-// as `UnsafePtr`; STORING through it is a compile error, and it does not convert to `UnsafePtr<T>` (the
-// reverse conversion is implicit, as in C). It is what a `const fn` hands out — `dataPtr()`, `cstr()` —
-// so a buffer held `const` can reach C without laundering deep const: Rust's `*const T`, Swift's
+//
+// `UnsafePtr<const T>` is the read-only one: C's `const T*`, and `UnsafePtr<const void>` C's `const void*`.
+// Reading through it is the same `unsafe`; STORING through it is a compile error, and it does not convert to
+// `UnsafePtr<T>` (the reverse conversion is implicit, as in C). It is what a `const fn` hands out — `dataPtr()`,
+// `cstr()` — so a buffer held `const` can reach C without laundering deep const: Rust's `*const T`, Swift's
 // `UnsafePointer<T>`, kama's `get`/`getRef` split applied at the FFI seam.
-type value UnsafeConstPtr<T> { }
+type value UnsafePtr<T> { }
 
 // The const-generic in-place array: `struct { T v[N]; }`, sized at compile time. Its kind follows its element's:
 // over a value it owns nothing, copies bitwise and has no destructor; over an element that owns something it owns

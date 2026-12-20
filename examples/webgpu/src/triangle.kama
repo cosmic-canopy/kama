@@ -21,7 +21,7 @@ extern "<stdlib.h>";
 // This project's platform layer (csrc/gpu.h): surface creation, present, and the per-tick pump — the only
 // web-vs-native differences. Same source builds for `--target wasm` and native.
 extern "gpu.h";
-extern fn UnsafePtr   gpu_surface(UnsafePtr instance, uint32 width, uint32 height, UnsafeConstPtr<cchar> title);
+extern fn UnsafePtr   gpu_surface(UnsafePtr instance, uint32 width, uint32 height, UnsafePtr<const cchar> title);
 extern fn void  gpu_present(UnsafePtr surface);
 extern fn int32 gpu_pump(UnsafePtr device);
 extern fn void  gpu_sleep_ms(int32 ms);   // throttles a frame we do NOT present — see frameTick
@@ -64,7 +64,7 @@ extern const uint64 WGPUBufferUsage_Uniform;
 extern const uint64 WGPUBufferUsage_CopyDst;
 
 // ----- WebGPU C structs (only the fields we touch; the header owns the layout) -----
-type extern value WGPUStringView { UnsafeConstPtr<cchar> data; usize length; }
+type extern value WGPUStringView { UnsafePtr<const cchar> data; usize length; }
 type extern value WGPUChainedStruct { UnsafePtr next; WGPUSType sType; }
 @generate(zero)
 type extern value WGPUSurfaceConfiguration {

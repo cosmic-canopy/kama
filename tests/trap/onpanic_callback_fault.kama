@@ -7,7 +7,7 @@ extern "<stdlib.h>";
 @callerThread fnptr int32 Cmp(const UnsafePtr a, const UnsafePtr b);
 extern fn void qsort(UnsafePtr buf, usize nmemb, usize size, Cmp compar);
 unsafe fn int32 cmp(const UnsafePtr a, const UnsafePtr b) {
-    UnsafeConstPtr<int32> x = cast<UnsafeConstPtr<int32>>(a);
+    UnsafePtr<const int32> x = cast<UnsafePtr<const int32>>(a);
     int32 z = x[0] - x[0];
     return x[0] / z;                          // division by zero, inside the callback qsort makes
 }

@@ -8,7 +8,7 @@ fnptr int32 Op(int32 x);
 
 type value Holder { public Op f; public int32 n; public ctor make(Op f) { this.f = f; this.n = 1; } }
 
-extern fn int32 c_submit(UnsafeConstPtr<Holder> h);
+extern fn int32 c_submit(UnsafePtr<const Holder> h);
 
 fn int32 cb(int32 x) { return x + 1; }
 

@@ -1,0 +1,6 @@
+// KR-532: `void` is a type argument only after `const`. A bare `UnsafePtr` is already C's `void*`, so `UnsafePtr<void>`
+// would be a second spelling of it; the parse error says which one to write, where bison alone said only that `void`
+// is a reserved word.
+extern fn usize strlen(UnsafePtr<void> s);   // -> REJECT
+
+fn uint8 main() { return 0; }

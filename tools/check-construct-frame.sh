@@ -35,7 +35,7 @@ printf '#include <stdint.h>\nint64_t cfOpaque(const int64_t* p);\n' > "$tmp/cf_o
 cat > "$tmp/cf.kama" <<'KAMA'
 import { std::memory::Owned };
 extern "cf_opaque.h";
-extern fn int64 cfOpaque(UnsafeConstPtr<int64> p);   // defined nowhere the C compiler can see
+extern fn int64 cfOpaque(UnsafePtr<const int64> p);   // defined nowhere the C compiler can see
 type value Big {
     InlineArray<int64>#(2048) a;
     int64 n;

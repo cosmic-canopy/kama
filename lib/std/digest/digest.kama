@@ -1,7 +1,7 @@
 import { std::collections::View, std::collections::ConstView };
 export { BlockDigest, Hmac, pbkdf2, constantTimeEquals };
 
-extern fn bool kama_ct_equal(UnsafeConstPtr<uint8> a, UnsafeConstPtr<uint8> b, isize n);
+extern fn bool kama_ct_equal(UnsafePtr<const uint8> a, UnsafePtr<const uint8> b, isize n);
 
 // What every hash in `std::digest` is — `Sha1`, `Sha256` and `Sha512` implement it — so that HMAC and PBKDF2 are
 // written once, over any of them. A fresh hasher is its own prototype: a hasher is a `value`, so copying one starts

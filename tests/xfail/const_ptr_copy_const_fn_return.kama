@@ -1,5 +1,5 @@
 // The `return` sink: an `unsafe const fn` hands back its pointer field read through a `const` `this`, which is the
-// read-only pointer (KR-532's R3; KR-543), so it does not go out as an `UnsafePtr<T>`. Declare `UnsafeConstPtr<T>`, as
+// read-only pointer (KR-532's R3; KR-543), so it does not go out as an `UnsafePtr<T>`. Declare `UnsafePtr<const T>`, as
 // `dataPtr()` does, or hand out the writable one from a plain `fn`, as `dataPtrMut()` does.
 type resource R {
     UnsafePtr<int32> p;

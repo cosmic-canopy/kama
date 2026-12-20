@@ -110,7 +110,7 @@ type resource OrderedMap<K: Hashable + Equatable<K>, V, H: Hasher = DefaultHashe
         return -1;
     }
     unsafe const fn const ref K keyAt(isize pos) { return this.keys[pos]; }
-    unsafe const fn UnsafeConstPtr<V> valueAt(isize pos) { return addr(of: this.vals[pos]); }
+    unsafe const fn UnsafePtr<const V> valueAt(isize pos) { return addr(of: this.vals[pos]); }
 
     const fn uint64 hashKey(const ref K k) { return H::finish(raw: k.hash()); }
     const fn bool eqKeys(const ref K a, const ref K b) { return a.equals(other: b); }

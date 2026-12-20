@@ -8,7 +8,7 @@ import { std::fs::File, std::fs::OpenMode, std::fs::remove, std::fs::createDir, 
 
 @compileFor(!OS_WINDOWS) extern "umask_probe.h";
 @compileFor(!OS_WINDOWS) extern fn int32 kama_test_set_umask(int32 mask);
-@compileFor(!OS_WINDOWS) extern fn int32 kama_test_mode_of(UnsafeConstPtr<cchar> path);
+@compileFor(!OS_WINDOWS) extern fn int32 kama_test_mode_of(UnsafePtr<const cchar> path);
 
 @compileFor(!OS_WINDOWS)
 unsafe fn int32 check() {

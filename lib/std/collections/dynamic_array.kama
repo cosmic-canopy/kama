@@ -5,15 +5,15 @@ export { DynamicArray, DynamicArrayIter, DynamicArrayIterMut, DynamicArrayIterCo
 // the buffer and shifting its tail are one memcpy/memmove whatever `T` is. (A COPY is a per-type question, and
 // that one is `copyElements`'s.)
 extern "kama_mem.h";   // memcpy, memmove, memset: <string.h> on a hosted target, kama's own on bare metal (KR-341)
-extern fn UnsafePtr memcpy(UnsafePtr d, UnsafeConstPtr s, usize n);
-extern fn UnsafePtr memmove(UnsafePtr d, UnsafeConstPtr s, usize n);
+extern fn UnsafePtr memcpy(UnsafePtr d, UnsafePtr<const void> s, usize n);
+extern fn UnsafePtr memmove(UnsafePtr d, UnsafePtr<const void> s, usize n);
 
 // A by-value iterator (the `foreach (T x in list)` protocol): yields each element by value. It keeps a
 // live pointer to the list's mutation counter + the value it saw at creation, and rejects a structural
 // change (an `add`) made mid-iteration — the buffer may have reallocated, so its cursor would dangle.
 type view DynamicArrayIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafeConstPtr<T> data; isize pos; isize len; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<T> data, isize len, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const T> data; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const T> data, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.data = data; this.pos = 0; this.len = len; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe fn Optional<T> next() {
@@ -41,8 +41,8 @@ type view DynamicArrayIterMut<T> implements IteratorMut<T> {
 // A read-only iterator (the `foreach (const ref T x in list)` protocol): hasNext() + a READ-ONLY place. Minted by
 // `iterConst()`, a `const fn`, so a `const ref` list can be looped in place (KR-175).
 type view DynamicArrayIterConst<T> implements IteratorConst<T> {
-    UnsafeConstPtr<T> data; isize pos; isize len; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<T> data, isize len, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const T> data; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const T> data, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.data = data; this.pos = 0; this.len = len; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe const fn bool hasNext() {
@@ -143,7 +143,7 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
         nd = cast<UnsafePtr<T>>(unwrapPtr(o: this.alloc.allocate(bytes: bytes, align: alignof(T))));
         UnsafePtr<T> od = this.data;
         if (this.len > 0) {   // relocate the live prefix: a raw move, so one memcpy for any `T`
-            UnsafePtr moved = memcpy(d: cast<UnsafePtr>(nd), s: cast<UnsafeConstPtr>(od), n: cast<usize>(this.len) * sizeof(T));
+            UnsafePtr moved = memcpy(d: cast<UnsafePtr>(nd), s: cast<UnsafePtr<const void>>(od), n: cast<usize>(this.len) * sizeof(T));
         }
         this.data = nd; this.cap = nc;
         // The buffer MOVED, so every live iterator's pointer is now stale — a structural change even
@@ -243,7 +243,7 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
     // The DynamicArray->pointer bridge (see FixedArray.dataPtr for the split): `dataPtr()` is the
     // read-only half a const receiver may call, `dataPtrMut()` the writable one. Obtaining either is
     // safe; dereferencing is `unsafe`. Valid only until the next resizing op (add/insert/reserve).
-    public unsafe const fn UnsafeConstPtr<T> dataPtr() { return this.data; }
+    public unsafe const fn UnsafePtr<const T> dataPtr() { return this.data; }
     public unsafe fn UnsafePtr<T> dataPtrMut() { return this.data; }
 
     // Borrow the whole array as a window (a non-owning slice / span) — zero copy, no ownership transfer,
@@ -278,7 +278,7 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
         if (index < 0 || index > this.len) { panic(msg: "DynamicArray.insertAt index out of bounds"); }
         if (this.len == this.cap) { this.growTo(nc: this.grownCapacity(need: this.len + 1)); }
         if (index < this.len) {   // open slot `index`: a raw tail shift, one memmove for any `T`
-            UnsafePtr moved = memmove(d: cast<UnsafePtr>(addr(of: this.data[index + 1])), s: cast<UnsafeConstPtr>(addr(of: this.data[index])),
+            UnsafePtr moved = memmove(d: cast<UnsafePtr>(addr(of: this.data[index + 1])), s: cast<UnsafePtr<const void>>(addr(of: this.data[index])),
                                       n: cast<usize>(this.len - index) * sizeof(T));
         }
         this.data[index] = give item;                      // tracked hand-off into the slot
@@ -358,7 +358,7 @@ type resource DynamicArray<T, A: Allocator = GlobalAllocator> implements Copyabl
         // Relocate the tail down one slot: a raw move (no owner is left holding a moved-from value), so one
         // memmove for any `T`.
         if (index + 1 < this.len) {
-            UnsafePtr moved = memmove(d: cast<UnsafePtr>(addr(of: this.data[index])), s: cast<UnsafeConstPtr>(addr(of: this.data[index + 1])),
+            UnsafePtr moved = memmove(d: cast<UnsafePtr>(addr(of: this.data[index])), s: cast<UnsafePtr<const void>>(addr(of: this.data[index + 1])),
                                       n: cast<usize>(this.len - index - 1) * sizeof(T));
         }
         this.len = this.len - 1;

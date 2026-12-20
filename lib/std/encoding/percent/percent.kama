@@ -21,7 +21,7 @@ export { encode, decode, PercentSet, DecodeError };
 //
 // `application/x-www-form-urlencoded` (space as `+`) is a different format with its own set: `std::encoding::form`.
 
-extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, isize len);
 
 // What a component of RFC 3986 lets stand unencoded. Every set keeps the unreserved bytes (ALPHA, DIGIT, `-._~`).
 type enum PercentSet implements Sendable {

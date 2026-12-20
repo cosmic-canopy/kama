@@ -7,6 +7,6 @@ type value Stats {
 }
 
 unsafe fn int32 read(UnsafePtr<Stats> s) { return s.get(); }
-unsafe fn int32 readConst(UnsafeConstPtr<Stats> s) { return s.get(); }
+unsafe fn int32 readConst(UnsafePtr<const Stats> s) { return s.get(); }
 
 fn uint8 main() { return 0; }

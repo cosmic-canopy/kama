@@ -7,7 +7,7 @@ import { std::app::App, std::app::Lifecycle, std::app::run, std::app::quit, std:
 extern "<stdlib.h>";
 extern fn UnsafePtr malloc(usize n);
 extern "kama_net_web.h";
-extern fn int32 kama_rtc_create(UnsafeConstPtr<uint8> ice, usize iceLen);
+extern fn int32 kama_rtc_create(UnsafePtr<const uint8> ice, usize iceLen);
 extern fn int32 kama_rtc_datachannel(int32 h, int32 unreliable);
 extern fn int32 kama_rtc_offer(int32 h);
 extern fn int32 kama_rtc_answer(int32 h);

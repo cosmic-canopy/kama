@@ -26,7 +26,7 @@ type value Outer { public Inner inner; public ctor make() { this.inner = Inner.m
 static UnsafePtr<div_t> g_d = null;
 static UnsafePtr<Counter> g_c = null;
 
-unsafe fn int32 viaParam(UnsafeConstPtr<div_t> p) { return p[0].quot; }      // read through a parameter
+unsafe fn int32 viaParam(UnsafePtr<const div_t> p) { return p[0].quot; }      // read through a parameter
 
 unsafe fn int32 run() {
     div_t r = div(numer: 17, denom: 5);                  // quot 3, rem 2
@@ -45,7 +45,7 @@ unsafe fn int32 run() {
     Outer o = Outer.make();
     UnsafePtr<Outer> q = addr(of: o);
     q[0].inner.a = 4;                                    // a member of a member, written
-    UnsafeConstPtr<Outer> cq = addr(of: o);
+    UnsafePtr<const Outer> cq = addr(of: o);
     total = total + q[0].inner.a + cq[0].inner.twice();  // 23 + 4 + 8, read through a const pointer too
     return total;                                        // 35
 }

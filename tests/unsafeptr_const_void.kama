@@ -1,0 +1,36 @@
+// KR-532: C's `const void*` is `UnsafePtr<const void>`, `void` a type argument only after `const`.
+//  - a C parameter that promises not to write (`memcpy`'s source, `memcmp`'s two) takes a read-only pointer;
+//  - a typed pointer, read-only or writable, and the writable opaque one convert to it implicitly, as in C;
+//  - it converts implicitly to a typed read-only pointer, as C's does, and to a writable one only by `cast`
+//    (`tests/xfail/const_void_to_mut`);
+//  - a pointer to read-only opaque pointers takes a store, its elements being writable places.
+// Exit 7.
+import {
+    std::collections::DynamicArray,
+};
+
+extern fn UnsafePtr memcpy(UnsafePtr d, UnsafePtr<const void> s, usize n);
+extern fn int32 memcmp(UnsafePtr<const void> a, UnsafePtr<const void> b, usize n);
+
+unsafe fn int32 run() {
+    DynamicArray<int32> src = DynamicArray.empty();
+    src.add(item: 3);
+    src.add(item: 4);
+    DynamicArray<int32> dst = DynamicArray.empty();
+    dst.add(item: 0);
+    dst.add(item: 0);
+    UnsafePtr<const int32> ro = src.dataPtr();
+    UnsafePtr<const void> any = ro;                         // a typed read-only pointer
+    UnsafePtr opaque = cast<UnsafePtr>(dst.dataPtrMut());
+    UnsafePtr moved = memcpy(d: opaque, s: any, n: 2 * sizeof(int32));
+    UnsafePtr<const void> fromOpaque = opaque;              // the writable opaque pointer
+    UnsafePtr<const void> fromTyped = dst.dataPtrMut();     // a writable typed one
+    UnsafePtr<const int32> back = fromTyped;                // to a typed read-only pointer, as C's does
+    UnsafePtr<const void> slot = any;
+    UnsafePtr<UnsafePtr<const void>> slots = addr(of: slot);
+    slots[0] = fromOpaque;                                   // a store into a pointer to read-only pointers
+    UnsafePtr<int32> again = cast<UnsafePtr<int32>>(slots[0]);   // the launder, said out loud
+    return memcmp(a: fromOpaque, b: ro, n: 2 * sizeof(int32)) + back[0] + again[1];   // 0 + 3 + 4
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

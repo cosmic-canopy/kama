@@ -120,7 +120,7 @@ These are the ones that actually cost time. kama is deliberately stricter; the s
   safe type is a compile error. <!-- xfail: null_safe_compare --> A **constructor may fail** — the return type goes between `ctor` and
   the name: `public ctor Result<Buffer, SizeError> create(int32 size)`, and an infallible ctor returns
   the bare type. Do NOT write a `static fn` returning its own type; that is rejected as a disguised <!-- xfail: self_returning_static_fn -->
-  constructor. `null` exists only for `UnsafePtr<T>` / `UnsafeConstPtr<T>` at the FFI boundary.
+  constructor. `null` exists only for `UnsafePtr<T>` / `UnsafePtr<const T>` at the FFI boundary.
 - **A `type resource`'s fields are always private.** Expose behavior, not state. (A `type value`
   owns nothing, so its fields may be public.)
 - **`.` constructs, `::` resolves scope.** `Box.make(v: 10)` builds; `Plain::tag()` is a static.
@@ -166,7 +166,7 @@ These are the ones that actually cost time. kama is deliberately stricter; the s
   its mutation would be lost. A **`const ref` parameter takes one fine**, so a reader's signature is the
   usual fix (`hash(of: const ref …)` fed by `pair.secretKey()`); only a MUTATING callee needs the owner
   passed by `ref` instead, or a value copied out to a local first.
-- **A read-only buffer reaches C as `UnsafeConstPtr<T>`** — the read-only raw pointer, C's `T const*`.
+- **A read-only buffer reaches C as `UnsafePtr<const T>`** — the read-only raw pointer, C's `T const*`.
   `dataPtr()` is `const fn` and returns one (`dataPtrMut()` is the writable half), `cstr()` is
   read-only, and `addr(of:)` on a const root hands one back. So an FFI wrapper that only reads takes
   `const ref` all the way down, and const-correctness survives the crossing.

@@ -25,12 +25,12 @@ extern "kama_os.h";
 // argv/envp marshalling — kama can't build a `char*[]`, so the vector is assembled in C (strdup'd, so it
 // survives the source kama-string RAII across fork). kama holds only the opaque `UnsafePtr` + scalars.
 extern fn UnsafePtr   kama_argv_new(int32 n);
-extern fn void  kama_argv_set(UnsafePtr v, int32 i, UnsafeConstPtr<cchar> s);
+extern fn void  kama_argv_set(UnsafePtr v, int32 i, UnsafePtr<const cchar> s);
 extern fn void  kama_argv_free(UnsafePtr v);
 extern fn UnsafePtr   kama_envp_build(UnsafePtr overrides, int32 clear);
 // pipe + spawn + wait + signal (POSIX fork/exec behind the seam)
 extern fn int32 kama_pipe(int32 parentWrites, UnsafePtr<int32> outRd, UnsafePtr<int32> outWr);
-extern fn int32 kama_proc_spawn(UnsafePtr argv, UnsafePtr envp, UnsafeConstPtr<cchar> cwd, int32 inFd, int32 outFd, int32 errFd, int32 group, int32 pgid, UnsafePtr<isize> outHandle, UnsafePtr<int32> outPid, UnsafePtr<isize> outJob);
+extern fn int32 kama_proc_spawn(UnsafePtr argv, UnsafePtr envp, UnsafePtr<const cchar> cwd, int32 inFd, int32 outFd, int32 errFd, int32 group, int32 pgid, UnsafePtr<isize> outHandle, UnsafePtr<int32> outPid, UnsafePtr<isize> outJob);
 extern fn int32 kama_group_signal(isize job, int32 pgid, int32 sig);
 extern fn void  kama_job_close(isize job);
 // A reap also answers the child's CPU time (KR-272), which nothing can read once the child is reaped.

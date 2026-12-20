@@ -253,6 +253,11 @@ type_arg
   /* KR-532: `const X` as a type argument, for what a raw pointer points at (`UnsafePtr<const int32>`, C's
      `const int32_t*`). Carried as the node `const<X>` (makeConstTypeArg); the emitter says where it may stand (R1). */
   | CONST type
+  /* C's `const void*` is `UnsafePtr<const void>` (ruled 2026-12-20): `void` is a type argument only after `const`,
+     since a bare `UnsafePtr` already says `void*`, so each pointer has one spelling. */
+  | CONST VOID
+  | VOID
+
   ;
 
 qualified_identifier_no_generic

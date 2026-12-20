@@ -1,7 +1,7 @@
 // An element read through a raw pointer, passed where a contract value is wanted, is borrowed in place as its
 // pointee: `serializeJsonBuffer(v: q[0])` over an `UnsafePtr<P>`, a user contract whose method writes (the write
 // lands in the pointee, so it is no copy), and a field of such an element (`hp[0].c`). The same holds through an
-// `UnsafeConstPtr`.
+// `UnsafePtr<const T>`.
 //
 // Through 0.9.1152 the contract argument was typed by `exprClass`, which leaves a raw element untyped, so the struct
 // itself was handed to the contract parameter: `kama check` passed, and clang refused "passing 'P' to parameter of
@@ -44,7 +44,7 @@ unsafe fn int32 run() {
     Holder h = Holder.make();
     UnsafePtr<Holder> hp = addr(of: h);
     bumpIt(b: hp[0].c);                                // a field of a raw element: h.c.n is 21
-    UnsafeConstPtr<Counter> cq = addr(of: c);
+    UnsafePtr<const Counter> cq = addr(of: c);
     return total + c.n + h.c.n + read(b: cq[0]) + 8;   // 7 + 3 + 21 + 3 + 8
 }
 

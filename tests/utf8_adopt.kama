@@ -15,11 +15,11 @@ fn DynamicArray<uint8> bytesOf(string text, isize spare) {
 unsafe fn uint8 run() {
     // Room for the NUL: the block moves, and the string reads it where the array held it.
     DynamicArray<uint8> roomy = bytesOf(text: "héllo", spare: 1);
-    UnsafeConstPtr<uint8> was = roomy.view().dataPtr();
+    UnsafePtr<const uint8> was = roomy.view().dataPtr();
     Result<string, Utf8BytesError> r = adopt(bytes: give roomy);
     string s = match (give r) { case Ok(value: t): { := give t; } case Err(error: e): { return 1; } };
     if (s != "héllo" || s.length() != 6) { return 2; }
-    if (cast<UnsafeConstPtr<uint8>>(s.cstr()) != was) { return 3; }   // the same bytes, not a copy
+    if (cast<UnsafePtr<const uint8>>(s.cstr()) != was) { return 3; }   // the same bytes, not a copy
     isize n = 0;
     foreach (char c in s.chars()) { n = n + 1; }
     if (n != 5) { return 4; }
@@ -34,7 +34,7 @@ unsafe fn uint8 run() {
     DynamicArray<uint8> bad = bytesOf(text: "ok", spare: 4);
     bad.add(item: 255ui8);
     bad.add(item: 33ui8);
-    UnsafeConstPtr<uint8> badAt = bad.view().dataPtr();
+    UnsafePtr<const uint8> badAt = bad.view().dataPtr();
     Result<string, Utf8BytesError> rb = adopt(bytes: give bad);
     Utf8BytesError err = match (give rb) { case Ok(value: t): { return 7; } case Err(error: e): { := give e; } };
     isize at = match (err.error()) { case Invalid(at: a): a; case _: -1; };

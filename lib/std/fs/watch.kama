@@ -26,28 +26,28 @@ export { Watcher, WatchEvent, WatchError };
 
 extern "kama_os.h";
 @compileFor(OS_LINUX) extern fn int32 kama_watch_open();
-@compileFor(OS_LINUX) extern fn int32 kama_watch_add(int32 fd, UnsafeConstPtr<cchar> path);
+@compileFor(OS_LINUX) extern fn int32 kama_watch_add(int32 fd, UnsafePtr<const cchar> path);
 @compileFor(OS_LINUX) extern fn int32 kama_watch_rm(int32 fd, int32 wd);
 @compileFor(OS_LINUX) extern fn isize kama_watch_read(int32 fd, UnsafePtr io, UnsafePtr<int32> mode, uint64 by,
                                                       UnsafePtr<uint8> buf, usize n);
-@compileFor(OS_LINUX) extern fn int32 kama_watch_entry(UnsafeConstPtr<uint8> buf, int32 at, UnsafePtr<int32> wd,
+@compileFor(OS_LINUX) extern fn int32 kama_watch_entry(UnsafePtr<const uint8> buf, int32 at, UnsafePtr<int32> wd,
                                                        UnsafePtr<uint32> mask, UnsafePtr<uint32> cookie,
                                                        UnsafePtr<int32> nameAt, UnsafePtr<int32> nameLen);
-@compileFor(OS_LINUX) extern fn int32 kama_watch_unreported(UnsafeConstPtr<cchar> path);
-@compileFor(OS_LINUX) extern fn string kama_string_from_raw(UnsafeConstPtr<uint8> src, isize start, isize len);
+@compileFor(OS_LINUX) extern fn int32 kama_watch_unreported(UnsafePtr<const cchar> path);
+@compileFor(OS_LINUX) extern fn string kama_string_from_raw(UnsafePtr<const uint8> src, isize start, isize len);
 @compileFor(!WIN32) extern fn int32 kama_file_close(int32 fd, UnsafePtr io);
 @compileFor(OS_IOS) extern fn int32 kama_watch_kq_open();
-@compileFor(OS_IOS) extern fn int32 kama_watch_kq_add(int32 kq, UnsafeConstPtr<cchar> path, uint32 notes, uint64 stamp);
+@compileFor(OS_IOS) extern fn int32 kama_watch_kq_add(int32 kq, UnsafePtr<const cchar> path, uint32 notes, uint64 stamp);
 @compileFor(OS_IOS) extern fn void kama_watch_kq_rm(int32 fd);
 @compileFor(OS_IOS) extern fn isize kama_watch_kq_read(int32 kq, UnsafePtr io, uint64 by, UnsafePtr<uint8> buf, usize n);
-@compileFor(OS_IOS) extern fn void kama_watch_kq_entry(UnsafeConstPtr<uint8> buf, int32 i, UnsafePtr<int32> fd,
+@compileFor(OS_IOS) extern fn void kama_watch_kq_entry(UnsafePtr<const uint8> buf, int32 i, UnsafePtr<int32> fd,
                                                        UnsafePtr<uint32> notes, UnsafePtr<uint64> stamp);
-@compileFor(OS_IOS) extern fn UnsafePtr kama_diropen(UnsafeConstPtr<cchar> path);
+@compileFor(OS_IOS) extern fn UnsafePtr kama_diropen(UnsafePtr<const cchar> path);
 @compileFor(OS_IOS) extern fn int32 kama_dirclose(UnsafePtr dirp);
 @compileFor(OS_IOS) extern fn string kama_watch_kq_dirnext(UnsafePtr dirp, UnsafePtr<uint64> ino, UnsafePtr<int32> kind);
 @compileFor(WIN32) extern fn UnsafePtr kama_watch_win_open();
 @compileFor(WIN32) extern fn void kama_watch_win_close(UnsafePtr w);
-@compileFor(WIN32) extern fn int32 kama_watch_win_add(UnsafePtr w, UnsafeConstPtr<cchar> path, int32 subtree);
+@compileFor(WIN32) extern fn int32 kama_watch_win_add(UnsafePtr w, UnsafePtr<const cchar> path, int32 subtree);
 @compileFor(WIN32) extern fn void kama_watch_win_remove(UnsafePtr w, int32 slot);
 @compileFor(WIN32) extern fn isize kama_watch_win_wait(UnsafePtr w, uint64 by, UnsafePtr<int32> slot);
 @compileFor(WIN32) extern fn int32 kama_watch_win_entry(UnsafePtr w, int32 slot, int32 at, UnsafePtr<int32> action,

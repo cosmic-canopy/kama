@@ -1,5 +1,5 @@
 // A destructor MUTATES what it runs on — it leaves a dropped value behind — so `drop` is refused through
-// an `UnsafeConstPtr<T>`, the read-only half of the pointer pair. Drop through the writable one.
+// an `UnsafePtr<const T>`, the read-only half of the pointer pair. Drop through the writable one.
 //
 // This used to be spelled `drop(value: o.deref())`, refusing the `const ref T` half of auto-deref. `drop`
 // takes an `UnsafePtr<T>` now, so the read-only case is a CONST POINTER rather than a const place — and it
@@ -14,7 +14,7 @@ type resource Noisy {
 }
 
 unsafe fn void dropEarly(ref DynamicArray<Noisy> xs) {
-    UnsafeConstPtr<Noisy> ro = xs.dataPtr();   // the read-only half — `dataPtrMut()` is the writable one
+    UnsafePtr<const Noisy> ro = xs.dataPtr();   // the read-only half — `dataPtrMut()` is the writable one
     drop(ptr: ro);                             // -> REJECT
 }
 

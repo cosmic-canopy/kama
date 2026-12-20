@@ -14,7 +14,7 @@ export { Locked, ReadWriteLocked, LockGuard, SharedLockGuard, Lockable, Lockable
 // copies share one cell, so isolates share one value through them; the payload must be `Sendable` too, since a
 // non-atomic `Shared` inside it would race through the window. kama_locked.h has the lock per OS and the bytes.
 extern "kama_locked.h";
-extern fn UnsafePtr kama_locked_new(UnsafeConstPtr src, usize size, usize align, int32 rw);
+extern fn UnsafePtr kama_locked_new(UnsafePtr<const void> src, usize size, usize align, int32 rw);
 extern fn UnsafePtr kama_locked_payload(UnsafePtr cell);
 extern fn void      kama_locked_retain(UnsafePtr cell);
 extern fn int32     kama_locked_release(UnsafePtr cell);
@@ -62,8 +62,8 @@ type view LockGuard<T> {
 // The read-only window of a `ReadWriteLocked`: any number may be open at once, on any isolates.
 type view SharedLockGuard<T> {
     UnsafePtr cell;
-    UnsafeConstPtr<T> payload;
-    unsafe ctor over(UnsafePtr cell, UnsafeConstPtr<T> payload) { this.cell = cell; this.payload = payload; }
+    UnsafePtr<const T> payload;
+    unsafe ctor over(UnsafePtr cell, UnsafePtr<const T> payload) { this.cell = cell; this.payload = payload; }
     public unsafe const fn const ref T value() { return this.payload[0]; }
     unsafe ~SharedLockGuard() { kama_locked_unlock_shared(cell: this.cell); }
 }
@@ -74,7 +74,7 @@ type resource Locked<T: Sendable> implements Sendable, Copyable<This>(bare: give
     UnsafePtr cell;
     UnsafePtr<T> payload;   // inside the cell, where `make` moved the value
     public unsafe ctor make(T value) {
-        this.cell = kama_locked_new(src: cast<UnsafeConstPtr>(addr(of: value)), size: sizeof(T), align: alignof(T), rw: 0);
+        this.cell = kama_locked_new(src: cast<UnsafePtr<const void>>(addr(of: value)), size: sizeof(T), align: alignof(T), rw: 0);
         this.payload = cast<UnsafePtr<T>>(kama_locked_payload(cell: this.cell));
         forget(value: give value);   // its bytes moved into the cell
     }
@@ -114,7 +114,7 @@ type resource ReadWriteLocked<T: Sendable> implements Sendable, Copyable<This>(b
     UnsafePtr cell;
     UnsafePtr<T> payload;
     public unsafe ctor make(T value) {
-        this.cell = kama_locked_new(src: cast<UnsafeConstPtr>(addr(of: value)), size: sizeof(T), align: alignof(T), rw: 1);
+        this.cell = kama_locked_new(src: cast<UnsafePtr<const void>>(addr(of: value)), size: sizeof(T), align: alignof(T), rw: 1);
         this.payload = cast<UnsafePtr<T>>(kama_locked_payload(cell: this.cell));
         forget(value: give value);
     }

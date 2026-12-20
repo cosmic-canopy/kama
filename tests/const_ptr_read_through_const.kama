@@ -6,8 +6,8 @@ import { std::collections::DynamicArray };
 type resource R {
     UnsafePtr<int32> p;
     public unsafe ctor over(UnsafePtr<int32> p) { this.p = p; }
-    public unsafe const fn UnsafeConstPtr<int32> look() { return this.p; }
-    public unsafe const fn int32 peek() { UnsafeConstPtr<int32> q = this.p; return q[0]; }
+    public unsafe const fn UnsafePtr<const int32> look() { return this.p; }
+    public unsafe const fn int32 peek() { UnsafePtr<const int32> q = this.p; return q[0]; }
 }
 type resource H {
     UnsafePtr h;
@@ -15,14 +15,14 @@ type resource H {
     public unsafe const fn int32 query() { return opaque(h: this.h); }
 }
 unsafe fn int32 opaque(UnsafePtr h) { UnsafePtr<int32> q = cast<UnsafePtr<int32>>(h); return q[0]; }
-unsafe fn int32 read(UnsafeConstPtr<int32> q) { return q[0]; }
+unsafe fn int32 read(UnsafePtr<const int32> q) { return q[0]; }
 unsafe fn int32 viaBinding(const UnsafePtr<int32> p) {
-    UnsafeConstPtr<int32> a = p;
+    UnsafePtr<const int32> a = p;
     const UnsafePtr<int32> b = p;
     return a[0] + b[0] + read(q: p);
 }
-unsafe fn int32 viaList(const ref DynamicArray<UnsafePtr<int32>> xs) { UnsafeConstPtr<int32> a = xs[0]; return a[0] + read(q: xs[0]); }
-unsafe fn int32 viaPtr(UnsafeConstPtr<UnsafePtr<int32>> q) { UnsafeConstPtr<int32> a = q[0]; return a[0]; }
+unsafe fn int32 viaList(const ref DynamicArray<UnsafePtr<int32>> xs) { UnsafePtr<const int32> a = xs[0]; return a[0] + read(q: xs[0]); }
+unsafe fn int32 viaPtr(UnsafePtr<const UnsafePtr<int32>> q) { UnsafePtr<const int32> a = q[0]; return a[0]; }
 unsafe fn uint8 go() {
     int32 x = 4;
     UnsafePtr<int32> p = addr(of: x);

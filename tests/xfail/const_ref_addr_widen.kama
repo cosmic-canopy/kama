@@ -1,4 +1,4 @@
-// `addr(of:)` on a `const ref` place hands out an `UnsafeConstPtr<T>` — the read-only raw pointer — and
+// `addr(of:)` on a `const ref` place hands out an `UnsafePtr<const T>` — the read-only raw pointer — and
 // binding that to an `UnsafePtr<T>` is the widening the raw seam refuses at every sink.
 import { std::collections::DynamicArray };
 fn const ref T pick<T>(const ref DynamicArray<T> d, isize i) { return d[i]; }

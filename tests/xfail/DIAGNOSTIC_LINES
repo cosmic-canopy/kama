@@ -54,7 +54,7 @@ adapter_when_unknown_param	adapter_when_unknown_param.kama:4:0
 addr_comptime_to_mut	main.kama:7:28
 addr_of_contract_deref	addr_of_contract_deref.kama:8:63 addr_of_contract_deref.kama:8:86
 addr_of_temporary	addr_of_temporary.kama:7:25
-addr_of_temporary_element	addr_of_temporary_element.kama:7:31
+addr_of_temporary_element	addr_of_temporary_element.kama:7:32
 alias_write_moves_place	alias_write_moves_place.kama:22:28 alias_write_moves_place.kama:27:58 alias_write_moves_place.kama:32:35 alias_write_moves_place.kama:37:28 alias_write_moves_place.kama:41:24 alias_write_moves_place.kama:46:31 alias_write_moves_place.kama:51:80
 align_no_argument	align_no_argument.kama:4:0
 align_not_power_of_two	align_not_power_of_two.kama:5:0
@@ -273,7 +273,7 @@ cc_family_on_link	-
 cc_family_unknown	-
 cchar_adapter_target	cchar_adapter_target.kama:3:0
 cchar_bare_local	cchar_bare_local.kama:2:18
-cchar_elem_read	cchar_elem_read.kama:2:99
+cchar_elem_read	cchar_elem_read.kama:2:100
 cchar_field	cchar_field.kama:2:0
 cchar_generic_arg	cchar_generic_arg.kama:3:18
 cchar_turbofish	cchar_turbofish.kama:3:28
@@ -481,7 +481,7 @@ const_ptr_match_const_optional	const_ptr_match_const_optional.kama:4:39
 const_ptr_ref_arg	const_ptr_ref_arg.kama:8:4
 const_ptr_store	const_ptr_store.kama:6:4
 const_ptr_store_field	const_ptr_store_field.kama:11:4
-const_ptr_store_give	const_ptr_store_give.kama:10:54 const_ptr_store_give.kama:11:66 const_ptr_store_give.kama:12:56 const_ptr_store_give.kama:8:43
+const_ptr_store_give	const_ptr_store_give.kama:10:55 const_ptr_store_give.kama:11:67 const_ptr_store_give.kama:12:56 const_ptr_store_give.kama:8:43
 const_ptr_to_mut_arg	const_ptr_to_mut_arg.kama:9:4
 const_ptr_to_mut_assign	const_ptr_to_mut_assign.kama:7:4
 const_ptr_to_mut_local	const_ptr_to_mut_local.kama:6:4
@@ -505,6 +505,7 @@ const_ref_write	const_ref_write.kama:11:4
 const_this_write	const_this_write.kama:12:23 const_this_write.kama:7:33
 const_view_to_mut	const_view_to_mut.kama:9:8
 const_view_write	const_view_write.kama:9:8
+const_void_to_mut	const_void_to_mut.kama:7:4
 constgen_arity	constgen_arity.kama:4:27 constgen_arity.kama:4:4 constgen_arity.kama:5:11
 constgen_count	constgen_count.kama:3:31
 constgen_oob	constgen_oob.kama:4:23
@@ -1893,7 +1894,7 @@ raw_ptr_call_element_unknown_field	raw_ptr_call_element_unknown_field.kama:11:11
 raw_ptr_deref_star	raw_ptr_deref_star.kama:10:60 raw_ptr_deref_star.kama:11:47 raw_ptr_deref_star.kama:9:51
 raw_ptr_element_contract_method	raw_ptr_element_contract_method.kama:6:11
 raw_ptr_field_access	raw_ptr_field_access.kama:6:51
-raw_ptr_method	raw_ptr_method.kama:10:60 raw_ptr_method.kama:9:50
+raw_ptr_method	raw_ptr_method.kama:10:61 raw_ptr_method.kama:9:50
 rc_bare_handoff	rc_bare_handoff.kama:6:0
 reach_as_downcast_private	main.kama:2:175
 reach_as_downcast_unimported	main.kama:2:175
@@ -2511,8 +2512,11 @@ unsafe_ptr_local_outside	unsafe_ptr_local_outside.kama:7:25 unsafe_ptr_local_out
 unsafe_ptr_match_binding	unsafe_ptr_match_binding.kama:13:4 unsafe_ptr_match_binding.kama:13:63 unsafe_ptr_match_binding.kama:13:76
 unsafe_ptr_signature_param	unsafe_ptr_signature_param.kama:4:9
 unsafe_ptr_signature_return	unsafe_ptr_signature_return.kama:6:13 unsafe_ptr_signature_return.kama:6:36
+unsafeconstptr_bare_renamed	unsafeconstptr_bare_renamed.kama:4:40
+unsafeconstptr_renamed	unsafeconstptr_renamed.kama:4:22
 unsafeptr_as_pointee	unsafeptr_as_pointee.kama:10:4 unsafeptr_as_pointee.kama:11:4 unsafeptr_as_pointee.kama:12:4 unsafeptr_as_pointee.kama:13:4 unsafeptr_as_pointee.kama:14:4 unsafeptr_as_pointee.kama:15:11 unsafeptr_as_pointee.kama:15:30 unsafeptr_as_pointee.kama:17:35
 unsafeptr_contract_ref_arg	unsafeptr_contract_ref_arg.kama:11:4
+unsafeptr_void	unsafeptr_void.kama:4:33
 upcast_bad	upcast_bad.kama:8:4
 use_after_give_shared	use_after_give_shared.kama:8:23
 use_after_move	use_after_move.kama:8:23

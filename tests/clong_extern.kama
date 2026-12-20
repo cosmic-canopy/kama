@@ -3,7 +3,7 @@
 // literal's range is not checked at compile time, and neither has a wire format. `strtol` is the libc
 // prototype that uses both new spellings at once.
 extern "<stdlib.h>";
-extern fn clong strtol(UnsafeConstPtr<cchar> s, UnsafePtr end, int32 radix);
+extern fn clong strtol(UnsafePtr<const cchar> s, UnsafePtr end, int32 radix);
 unsafe fn clong parse(const ref string s) { return strtol(s: s.cstr(), end: null, radix: 10); }
 fn uint8 main() {
     string a = "40"; string b = "2";

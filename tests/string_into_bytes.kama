@@ -7,7 +7,7 @@ import { std::collections::DynamicArray, std::encoding::utf8::adopt, std::encodi
 unsafe fn uint8 run() {
     string a = "ab";
     string s = a + "cd";                                       // a heap string
-    UnsafeConstPtr<uint8> at = cast<UnsafeConstPtr<uint8>>(s.cstr());
+    UnsafePtr<const uint8> at = cast<UnsafePtr<const uint8>>(s.cstr());
     DynamicArray<uint8> b = give s.intoBytes();
     if (b.length() != 4 || b[0] != 97ui8 || b[3] != 100ui8) { return 1; }
     if (b.view().dataPtr() != at) { return 2; }                // the same block, not a copy
@@ -16,7 +16,7 @@ unsafe fn uint8 run() {
     b[0] = 65ui8;                                              // edit as bytes...
     Result<string, Utf8BytesError> r = adopt(bytes: give b);   // ...and back, the block still the same
     string t = match (give r) { case Ok(value: x): { := give x; } case Err(error: e): { return 4; } };
-    if (t != "Abcd" || cast<UnsafeConstPtr<uint8>>(t.cstr()) != at) { return 5; }
+    if (t != "Abcd" || cast<UnsafePtr<const uint8>>(t.cstr()) != at) { return 5; }
 
     string lit = "xyz";                                        // a literal: copied into a block of its own
     DynamicArray<uint8> lb = give lit.intoBytes();

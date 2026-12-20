@@ -1,7 +1,7 @@
 // KR-138 types a raw element one hop further (`c[0].world[0]`), and the read-only half follows it: through an
-// `UnsafeConstPtr<World>` FIELD, a non-`const fn` call is refused as it is through a const pointer local.
+// `UnsafePtr<const World>` FIELD, a non-`const fn` call is refused as it is through a const pointer local.
 type value World { public int32 n; public ctor make() { this.n = 1; } public fn void step() { this.n = this.n + 1; } }
-type value Ctx { public UnsafeConstPtr<World> world; public unsafe ctor make(UnsafeConstPtr<World> w) { this.world = w; } }
+type value Ctx { public UnsafePtr<const World> world; public unsafe ctor make(UnsafePtr<const World> w) { this.world = w; } }
 
 unsafe fn int32 run() {
     World w = World.make();

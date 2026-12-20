@@ -12,14 +12,14 @@ export { RtcConnection, RtcState, RtcDelivery, IceServer };
 // WebRTC DataChannel bindings (KR-172) — bodies in kama_net_web.js (emcc --js-library), the glue the raw fixtures
 // drove for a year with no type over it. Handles are int32 (< 0 = error). See kama_net_web.h.
 extern "kama_net_web.h";
-extern fn int32 kama_rtc_create(UnsafeConstPtr<uint8> ice, usize iceLen);
+extern fn int32 kama_rtc_create(UnsafePtr<const uint8> ice, usize iceLen);
 extern fn int32 kama_rtc_datachannel(int32 h, int32 unreliable);
 extern fn int32 kama_rtc_offer(int32 h);
 extern fn int32 kama_rtc_answer(int32 h);
 extern fn int32 kama_rtc_local_sdp(int32 h, UnsafePtr<uint8> buf, usize n);
-extern fn int32 kama_rtc_set_remote(int32 h, UnsafeConstPtr<uint8> buf, usize n);
+extern fn int32 kama_rtc_set_remote(int32 h, UnsafePtr<const uint8> buf, usize n);
 extern fn int32 kama_rtc_dc_state(int32 h);
-extern fn int32 kama_rtc_send(int32 h, UnsafeConstPtr<uint8> buf, usize n);
+extern fn int32 kama_rtc_send(int32 h, UnsafePtr<const uint8> buf, usize n);
 extern fn int32 kama_rtc_recv(int32 h, UnsafePtr<uint8> buf, usize n);
 extern fn void  kama_rtc_close(int32 h);
 

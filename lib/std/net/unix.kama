@@ -41,27 +41,27 @@ extern fn int32 kama_net_cell_leave(UnsafePtr socket);
 extern fn void kama_net_cell_free(UnsafePtr socket, usize size);
 extern fn int32 kama_unix_pair(int32 datagram, out isize a, out isize b);
 extern fn int32 kama_unix_path_max();
-extern fn int32 kama_bind_unix(isize fd, UnsafeConstPtr<uint8> path, usize n, int32 kind);
-extern fn int32 kama_connect_unix(isize fd, UnsafeConstPtr<uint8> path, usize n, int32 kind);
+extern fn int32 kama_bind_unix(isize fd, UnsafePtr<const uint8> path, usize n, int32 kind);
+extern fn int32 kama_connect_unix(isize fd, UnsafePtr<const uint8> path, usize n, int32 kind);
 extern fn isize kama_unix_name(isize fd, int32 peer, UnsafePtr<int32> kind, UnsafePtr<uint8> into, usize cap);
-extern fn isize kama_sendto_unix(isize fd, UnsafeConstPtr<uint8> buf, usize n, UnsafeConstPtr<uint8> path, usize pn, int32 kind,
+extern fn isize kama_sendto_unix(isize fd, UnsafePtr<const uint8> buf, usize n, UnsafePtr<const uint8> path, usize pn, int32 kind,
                                  int32 mode);
 extern fn isize kama_recvfrom_unix(isize fd, UnsafePtr<uint8> buf, usize n, UnsafePtr<int32> kind, UnsafePtr<uint8> name,
                                    usize cap, UnsafePtr<isize> nameLen, int32 mode);
 extern fn int32 kama_listen(isize fd, int32 backlog);
 extern fn isize kama_accept(isize fd);
 extern fn isize kama_recv(isize fd, UnsafePtr<uint8> buf, usize n, int32 mode);
-extern fn isize kama_send(isize fd, UnsafeConstPtr<uint8> buf, usize n, int32 mode);
+extern fn isize kama_send(isize fd, UnsafePtr<const uint8> buf, usize n, int32 mode);
 extern fn int32 kama_close_socket(isize fd);
 extern fn int32 kama_set_nonblocking(isize fd, int32 on);
 extern fn int32 kama_shutdown(isize fd, int32 how);
-extern fn int32 kama_unlink(UnsafeConstPtr<cchar> path);
+extern fn int32 kama_unlink(UnsafePtr<const cchar> path);
 extern fn int32 kama_last_error();
 extern fn int32 kama_EINTR();
 extern fn int32 kama_EINPROGRESS();
 extern fn int32 kama_socket_error(isize fd);
 extern fn isize kama_desc_dup(isize h, int32 kind);
-extern fn isize kama_send_fds(isize sock, UnsafeConstPtr<uint8> buf, usize n, UnsafeConstPtr<isize> hs, UnsafeConstPtr<int32> kinds, usize count,
+extern fn isize kama_send_fds(isize sock, UnsafePtr<const uint8> buf, usize n, UnsafePtr<const isize> hs, UnsafePtr<const int32> kinds, usize count,
                               UnsafePtr io, int32 mode, uint64 by);
 extern fn isize kama_recv_fds(isize sock, UnsafePtr<uint8> buf, usize n, UnsafePtr<isize> hs, UnsafePtr<int32> kinds, usize cap,
                               UnsafePtr<usize> count, UnsafePtr io, int32 mode, uint64 by);
@@ -70,7 +70,7 @@ extern fn int32 kama_net_ready(isize fd, UnsafePtr io, UnsafePtr<int32> mode, ui
 extern fn int32 kama_net_retry(isize fd, UnsafePtr io, int32 mode, int32 interest, uint64 by);
 extern fn int32 kama_net_connected(isize fd, UnsafePtr io, int32 mode, uint64 by);
 extern fn isize kama_net_read(isize fd, UnsafePtr io, UnsafePtr<int32> mode, uint64 by, UnsafePtr<uint8> buf, usize n);
-extern fn isize kama_net_write(isize fd, UnsafePtr io, UnsafePtr<int32> mode, uint64 by, UnsafeConstPtr<uint8> buf, usize n);
+extern fn isize kama_net_write(isize fd, UnsafePtr io, UnsafePtr<int32> mode, uint64 by, UnsafePtr<const uint8> buf, usize n);
 extern fn int32 kama_net_backoff(UnsafePtr io, int32 mode, int32 attempt, uint64 by);
 extern fn int32 kama_net_close(isize fd, UnsafePtr io);
 extern fn void kama_net_settle(isize fd, UnsafePtr io, int32 mode);

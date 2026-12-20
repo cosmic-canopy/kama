@@ -18,7 +18,7 @@ type value Bank {
 }
 
 unsafe fn UnsafePtr<Gain> pointerTo(UnsafePtr<Gain> p) { return p; }
-unsafe fn UnsafeConstPtr<Gain> readOnly(UnsafePtr<Gain> p) { return p; }
+unsafe fn UnsafePtr<const Gain> readOnly(UnsafePtr<Gain> p) { return p; }
 unsafe fn UnsafePtr<T> same<T>(UnsafePtr<T> p) { return p; }
 
 // The primitive half, reachable through a bound: a sample buffer's element is a `T`.

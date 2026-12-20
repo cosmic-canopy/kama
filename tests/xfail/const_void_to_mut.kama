@@ -1,0 +1,11 @@
+// KR-532: `UnsafePtr<const void>`, C's `const void*`, does not convert to the writable opaque pointer, as a typed
+// read-only pointer does not convert to a writable one: C may write through a `void*`. `cast<UnsafePtr>(…)` in an
+// `unsafe fn` is the launder, said out loud (`tests/unsafeptr_const_void`).
+unsafe fn int32 run() {
+    int32 x = 1;
+    UnsafePtr<const void> q = addr(of: x);
+    UnsafePtr w = q;                         // -> REJECT
+    return 0;
+}
+
+fn uint8 main() { return cast<uint8>(run()); }

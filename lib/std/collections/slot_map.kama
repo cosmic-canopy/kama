@@ -49,8 +49,8 @@ type value Handle implements Sendable, Serializable, Deserializable<This> {
 // yields each value BY VALUE (a copy). Rejects a structural change (insert/remove) made mid-iteration via the
 // `mods` snapshot — same contract as `MapValueIter`.
 type view SlotMapValueIter<V: Copyable<V>> implements Iterator<V> {
-    UnsafeConstPtr<V> values; UnsafeConstPtr<uint32> gens; isize slotCount; isize pos; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<V> values, UnsafeConstPtr<uint32> gens, isize slotCount, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const V> values; UnsafePtr<const uint32> gens; isize slotCount; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const V> values, UnsafePtr<const uint32> gens, isize slotCount, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.values = values; this.gens = gens; this.slotCount = slotCount; this.pos = 0;
         this.modsp = modsp; this.modsAt = modsAt;
     }
@@ -88,8 +88,8 @@ type view SlotMapValueIterMut<V> implements IteratorMut<V> {
 
 // The read-only twin (`foreach (const ref V v in sm.valuesConst())`, KR-175), from a `const fn`.
 type view SlotMapValueIterConst<V> implements IteratorConst<V> {
-    UnsafeConstPtr<V> values; UnsafeConstPtr<uint32> gens; isize slotCount; isize pos; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<V> values, UnsafeConstPtr<uint32> gens, isize slotCount, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const V> values; UnsafePtr<const uint32> gens; isize slotCount; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const V> values, UnsafePtr<const uint32> gens, isize slotCount, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.values = values; this.gens = gens; this.slotCount = slotCount; this.pos = 0;
         this.modsp = modsp; this.modsAt = modsAt;
     }

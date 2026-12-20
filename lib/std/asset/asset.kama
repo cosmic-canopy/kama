@@ -28,10 +28,10 @@ export { Asset, read, readText };
 // (KR-345).
 
 extern "kama_asset.h";
-extern fn int32 kama_asset_known(UnsafeConstPtr<uint8> name, isize len);
+extern fn int32 kama_asset_known(UnsafePtr<const uint8> name, isize len);
 extern fn int32 kama_asset_recorded();
 extern fn int32 kama_asset_manager();
-extern fn UnsafePtr kama_asset_open(UnsafeConstPtr<uint8> name, isize len);
+extern fn UnsafePtr kama_asset_open(UnsafePtr<const uint8> name, isize len);
 extern fn isize kama_asset_read(UnsafePtr a, UnsafePtr<uint8> into, isize n);
 extern fn int64 kama_asset_seek(UnsafePtr a, int64 off, int32 whence);
 extern fn int64 kama_asset_length(UnsafePtr a);

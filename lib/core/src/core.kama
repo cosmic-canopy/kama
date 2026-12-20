@@ -62,8 +62,8 @@ unsafe fn void setPanicHandler(PanicHandler handler) { kama_set_panic_handler(h:
 // Each reads its own `s` by borrow (`cstr()`/`length()`) — it never re-passes the string by value, so there
 // is no ownership transfer. A literal / interpolation temp binds to the by-value param directly; a NAMED
 // string is passed with `copy`/`give` like anywhere else in the value model.
-extern fn void kama_print_write(int32 fd, UnsafeConstPtr<cchar> bytes, usize len);
-extern fn void kama_print_line(int32 fd, UnsafeConstPtr<cchar> bytes, usize len);
+extern fn void kama_print_write(int32 fd, UnsafePtr<const cchar> bytes, usize len);
+extern fn void kama_print_line(int32 fd, UnsafePtr<const cchar> bytes, usize len);
 @parks
 unsafe fn void print(string s)    { kama_print_write(fd: 1, bytes: s.cstr(), len: cast<usize>(s.length())); }
 @parks

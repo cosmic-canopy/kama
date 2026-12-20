@@ -3,15 +3,15 @@ export { Deque, DequeIter, DequeIterMut, DequeIterConst };
 
 // Relocation is a bitwise MOVE for every element type, so re-homing the ring is one memcpy per run.
 extern "kama_mem.h";   // memcpy, memmove, memset: <string.h> on a hosted target, kama's own on bare metal (KR-341)
-extern fn UnsafePtr memcpy(UnsafePtr d, UnsafeConstPtr s, usize n);
+extern fn UnsafePtr memcpy(UnsafePtr d, UnsafePtr<const void> s, usize n);
 
 // A by-value iterator (the `foreach (T x in deque)` protocol): yields each element by value, front to back.
 // Like the DynamicArray iterator it snapshots the deque's mutation counter and rejects a structural change
 // made mid-iteration (a push may have reallocated + re-homed the buffer, so a cursor would dangle). The
 // logical position `pos` maps to the physical slot `(head + pos) % cap` — the ring wraps.
 type view DequeIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafeConstPtr<T> data; isize head; isize cap; isize pos; isize len; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<T> data, isize head, isize cap, isize len, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const T> data; isize head; isize cap; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const T> data, isize head, isize cap, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.data = data; this.head = head; this.cap = cap; this.pos = 0; this.len = len;
         this.modsp = modsp; this.modsAt = modsAt;
     }
@@ -43,8 +43,8 @@ type view DequeIterMut<T> implements IteratorMut<T> {
 // A read-only iterator (the `foreach (const ref T x in deque)` protocol): hasNext() + a READ-ONLY place. Minted by
 // `iterConst()`, a `const fn`, so a `const ref` deque can be looped in place (KR-175).
 type view DequeIterConst<T> implements IteratorConst<T> {
-    UnsafeConstPtr<T> data; isize head; isize cap; isize pos; isize len; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<T> data, isize head, isize cap, isize len, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const T> data; isize head; isize cap; isize pos; isize len; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const T> data, isize head, isize cap, isize len, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.data = data; this.head = head; this.cap = cap; this.pos = 0; this.len = len;
         this.modsp = modsp; this.modsAt = modsAt;
     }
@@ -105,9 +105,9 @@ type resource Deque<T, A: Allocator = GlobalAllocator> implements Copyable<This>
         UnsafePtr<T> nd = cast<UnsafePtr<T>>(p);
         if (this.len > 0) {   // relocate the ring's two runs, front first, into the new block's start
             isize first = this.firstRun();
-            UnsafePtr m1 = memcpy(d: cast<UnsafePtr>(nd), s: cast<UnsafeConstPtr>(addr(of: this.data[this.head])), n: cast<usize>(first) * sizeof(T));
+            UnsafePtr m1 = memcpy(d: cast<UnsafePtr>(nd), s: cast<UnsafePtr<const void>>(addr(of: this.data[this.head])), n: cast<usize>(first) * sizeof(T));
             if (first < this.len) {
-                UnsafePtr m2 = memcpy(d: cast<UnsafePtr>(addr(of: nd[first])), s: cast<UnsafeConstPtr>(this.data), n: cast<usize>(this.len - first) * sizeof(T));
+                UnsafePtr m2 = memcpy(d: cast<UnsafePtr>(addr(of: nd[first])), s: cast<UnsafePtr<const void>>(this.data), n: cast<usize>(this.len - first) * sizeof(T));
             }
         }
         if (this.cap > 0) {

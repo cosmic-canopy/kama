@@ -31,7 +31,7 @@ type resource Three {
         return give x;
     }
     public unsafe const fn int32 sum() {
-        UnsafeConstPtr<H> p = this.places.dataPtr();
+        UnsafePtr<const H> p = this.places.dataPtr();
         int32 s = 0; isize i = 0;
         while (i < this.len) { s = s + p[i].get(); i = i + 1; }
         return s;

@@ -7,8 +7,8 @@ type resource Cell<T> {
     public unsafe ctor over(UnsafePtr<T> at) { this.d = at; }
     public unsafe const fn void put(T v) { this.d[0] = give v; }              // -> REJECT: `this` is const
 }
-unsafe fn void through<T>(UnsafeConstPtr<T> p, T v) { p[0] = give v; }       // -> REJECT: a read-only pointer
-unsafe fn void copied<T: Copyable<T>>(UnsafeConstPtr<T> p, T v) { p[0] = copy v; }   // -> REJECT
+unsafe fn void through<T>(UnsafePtr<const T> p, T v) { p[0] = give v; }       // -> REJECT: a read-only pointer
+unsafe fn void copied<T: Copyable<T>>(UnsafePtr<const T> p, T v) { p[0] = copy v; }   // -> REJECT
 unsafe fn void bound(const UnsafePtr<Item> p, Item v) { p[0] = give v; }      // -> REJECT: a `const` binding
 unsafe fn int32 run() {
     Item a = Item.make(n: 1);

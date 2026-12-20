@@ -4402,14 +4402,13 @@ private:
     static bool containsBareCChar(SharedIdentifier type, bool underRawPtr = false);   // a `cchar` outside a raw pointer?
     bool rejectBareCChar(const SharedIdentifier& type, const char* what, int line);   // ...the one diagnostic for it
     bool rawElemIsCChar(SharedExpression access);                                     // a `p[i]` whose element is `cchar`?
-    // The two raw-pointer spellings. `UnsafePtr<T>` is `T*`; `UnsafeConstPtr<T>` is `T const*` — the
-    // read-only capability, which is what lets a `const fn` hand a buffer to C without laundering deep
-    // const (rejectConstPtrWiden / checkConstWrite). ONE predicate, so a site that means "any raw pointer"
-    // cannot know about one spelling and forget the other.
-    // (Defined in the .cpp: the spellings are named THERE, which is what tools/check-builtin-doc.sh holds
-    // the prelude's `type value UnsafeConstPtr<T>` line against — and IdentifierNode is incomplete here.)
+    // The raw pointer. `UnsafePtr<T>` is `T*`; `UnsafePtr<const T>` is `T const*` — the read-only
+    // capability, which is what lets a `const fn` hand a buffer to C without laundering deep const
+    // (rejectConstPtrWiden / checkConstWrite). ONE predicate for each question, so a site that means "any raw
+    // pointer" cannot know about one form and forget the other.
+    // (Defined in the .cpp: the name is spelled THERE, which is what tools/check-builtin-doc.sh holds the
+    // prelude's `type value UnsafePtr<T>` line against — and IdentifierNode is incomplete here.)
     static bool isRawPtrName(const std::string& v);
-    static bool isConstRawPtrName(const std::string& v);
     static bool isRawPtrName(const SharedIdentifier& t);
     static bool typeHoldsParam(const SharedIdentifier& t, const std::string& p);   // holds a `p`, not behind a raw pointer
     static bool isConstRawPtrName(const SharedIdentifier& t);

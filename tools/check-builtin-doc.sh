@@ -67,7 +67,7 @@ grep -oE '^#define IDENTIFIER_[A-Z0-9]+_VAL' "$ROOT/src/kama.ast.h" \
 # assertion below would be asserting the very special-casing that change deleted. Being on this list was
 # the whole defect: a type the emitter knows only by spelling is invisible to every `switch` over a
 # builtin, which is why they could not appear in a `type adapter <…>` conformance list.
-IDENT_BUILTINS='UnsafePtr UnsafeConstPtr InlineArray InlineStorage BindableFunctionPtr Simd'
+IDENT_BUILTINS='UnsafePtr InlineArray InlineStorage BindableFunctionPtr Simd'
 for n in $IDENT_BUILTINS; do echo "$n"; done | sort -u >> "$tmp/registered"
 sort -u -o "$tmp/registered" "$tmp/registered"
 
@@ -107,7 +107,7 @@ awk '/^void CEmitter::registerIntrinsicViews/,/^}/' "$ROOT/src/kama.cemit.cpp" \
 sort -u -o "$tmp/reg_methods" "$tmp/reg_methods"
 
 sed -n '/^type value string {/,/^}/p' "$DOC" \
-    | grep -oE 'fn +[A-Za-z0-9_<>]+ +[a-zA-Z]+\(' | sed 's/.* //; s/(//' | sort -u > "$tmp/doc_methods"
+    | grep -oE 'fn +([A-Za-z0-9_<>]|const )+ +[a-zA-Z]+\(' | sed 's/.* //; s/(//' | sort -u > "$tmp/doc_methods"
 
 cmp_sets "every \`string\` intrinsic is documented, and vice versa" \
     "$tmp/reg_methods" "$tmp/doc_methods" \
@@ -135,7 +135,7 @@ KAMA
 # docline <name>            -> the 1-based line of `type <kind> <name>`
 # docmethodline <name>      -> the 1-based line of `fn … <name>(` inside `type value string`
 docline()       { grep -nE "^type +[a-z]+ +$1( |<|\{)" "$DOC" | head -1 | cut -d: -f1; }
-docmethodline() { grep -nE "^ +public fn +[A-Za-z0-9_<>]+ +$1\(" "$DOC" | head -1 | cut -d: -f1; }
+docmethodline() { grep -nE "^ +public fn +([A-Za-z0-9_<>]|const )+ +$1\(" "$DOC" | head -1 | cut -d: -f1; }
 
 probe() {   # probe <label> <L:C> <expected-line>
     _got=$( cd "$tmp" && "$KAMA" query "$tmp/p.kama" --def "$2" 2>/dev/null | tail -1 )

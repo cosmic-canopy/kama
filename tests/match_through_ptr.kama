@@ -8,12 +8,12 @@ import { std::collections::DynamicArray };
 type enum Tree { Leaf(int32 v), Node(DynamicArray<Tree> kids) }
 
 // The pointee's payload, read in place through a parameter.
-unsafe fn int32 leafOf(UnsafeConstPtr<Tree> p) {
+unsafe fn int32 leafOf(UnsafePtr<const Tree> p) {
     match (p[0]) { case Leaf(v: x): { return x; } case _: { } };
     return -1;
 }
 // Through an element of an array of pointers, as a reader's frame stack holds them.
-unsafe fn isize kidsAt(InlineArray<UnsafeConstPtr<Tree>>#(2) open, isize i) {
+unsafe fn isize kidsAt(InlineArray<UnsafePtr<const Tree>>#(2) open, isize i) {
     match (open[i][0]) { case Node(kids: k): { return k.length(); } case _: { } };
     return -1;
 }
@@ -23,7 +23,7 @@ unsafe fn void grow(UnsafePtr<Tree> p) {
     match (p[0]) { case Node(kids: k): { k.add(item: Tree::Leaf(v: 9)); } case _: { } };
 }
 // A `borrow` window names the pointee for a block.
-unsafe fn int32 viaBorrow(UnsafeConstPtr<Tree> p) {
+unsafe fn int32 viaBorrow(UnsafePtr<const Tree> p) {
     borrow p[0] as t {
         match (t) { case Leaf(v: x): { return x; } case _: { } };
     }
@@ -36,9 +36,9 @@ unsafe fn uint8 run() {
     DynamicArray<Tree> ks = DynamicArray.empty();
     ks.add(item: Tree::Leaf(v: 1)); ks.add(item: Tree::Leaf(v: 2)); ks.add(item: Tree::Leaf(v: 3));
     Tree node = Tree::Node(kids: give ks);
-    InlineArray<UnsafeConstPtr<Tree>>#(2) open = [addr(of: leaf), addr(of: node)];
+    InlineArray<UnsafePtr<const Tree>>#(2) open = [addr(of: leaf), addr(of: node)];
     if (kidsAt(open: open, i: 1) != 3 || kidsAt(open: open, i: 0) != -1) { return 2; }
-    UnsafeConstPtr<Tree> local = addr(of: leaf);
+    UnsafePtr<const Tree> local = addr(of: leaf);
     match (local[0]) { case Leaf(v: x): { if (x != 41) { return 3; } } case _: { return 3; } };
     grow(p: addr(of: node));
     if (kidsAt(open: [addr(of: leaf), addr(of: node)], i: 1) != 4) { return 4; }

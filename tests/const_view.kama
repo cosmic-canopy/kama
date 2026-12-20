@@ -1,5 +1,5 @@
 // The read-only window: `ConstView<T>` — Rust `&[T]`, C# `ReadOnlySpan<T>`. It is to `View<T>` what
-// `UnsafeConstPtr<T>` is to `UnsafePtr<T>` and what a `const ref T` place is to `ref T`: the same window,
+// `UnsafePtr<const T>` is to `UnsafePtr<T>` and what a `const ref T` place is to `ref T`: the same window,
 // minus every write. Its `operator[]` hands out a `const ref T` place, so it indexes ANY element (a
 // move-only one too) without copying; there is no `get(index:)`. A `View<T>` NARROWS to it implicitly at
 // every sink — an argument, a local's initializer, an assignment, a `return` — lvalue or rvalue, and a
@@ -25,7 +25,7 @@ fn int32 viaAssign(View<int32> xs) {
     cv = xs;                           // narrowed at an assignment
     return cast<int32>(cv.length());
 }
-unsafe fn int32 firstRaw(ConstView<int32> xs) { UnsafeConstPtr<int32> p = xs.dataPtr(); return p[0]; }
+unsafe fn int32 firstRaw(ConstView<int32> xs) { UnsafePtr<const int32> p = xs.dataPtr(); return p[0]; }
 
 fn uint8 main() {
     int32 r = 0;

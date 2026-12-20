@@ -6,7 +6,7 @@ import { std::collections::DynamicArray };
 type value P { public int32 a; public ctor make(int32 a) { this.a = a; } }
 fn int32 take(DynamicArray<int32> l) { return cast<int32>(l.length()); }
 fn int32 takeP(P v) { return v.a; }
-unsafe fn int32 locals(UnsafePtr<DynamicArray<int32>> xs, UnsafePtr<P> q, UnsafeConstPtr<int32> p) {
+unsafe fn int32 locals(UnsafePtr<DynamicArray<int32>> xs, UnsafePtr<P> q, UnsafePtr<const int32> p) {
     DynamicArray<int32> c = copy xs;
     DynamicArray<int32> d = xs;
     P v = q;

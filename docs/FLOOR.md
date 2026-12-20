@@ -151,7 +151,7 @@ Available everywhere without import (the tier of `Optional`/`Result`); see [SPEC
   `@globalAllocator` implements; `GlobalAllocator` is the default `value` behind it),
   `Serializable`/`Deserializable`/`Serializer`/`Deserializer` (+ `SerError`, `DeError`, `DeErrorKind`, `FieldKey`).
 - **String iteration:** `Chars` (from `.chars()`) and `Split` (from `.split(separator:)`), both views.
-- **Raw memory and the compile-time-sized types:** `UnsafePtr<T>`, `UnsafeConstPtr<T>` (and `ptrOrNull`),
+- **Raw memory and the compile-time-sized types:** `UnsafePtr<T>`, `UnsafePtr<const T>` (and `ptrOrNull`),
   `InlineArray<T>#(N)`, `Simd<T>#(N)`, and `BindableFunctionPtr<Sig>` behind `fnptr`.
 - **Text rendering (`std::fmt` core):** the `Formattable` contract + `Formatter` sink, and `"${x}"` interpolation
   — the machinery `"${…}"` interpolation lowers onto.

@@ -32,7 +32,7 @@ A column counts bytes, a tab as one, which is what the language server reports. 
 | `uint8 uint16 uint32 uint64` | `uint8_t … uint64_t` |
 | `isize` / `usize` | `ptrdiff_t` / `size_t` — platform-varying (8 bytes on x86_64/arm64, 4 on wasm32/thumbv6m) |
 | `clong` / `culong` | `long` / `unsigned long` — platform-varying the other way (4 bytes on Windows, 8 elsewhere); for an `extern` that mirrors a C `long` |
-| `cchar` | `char` — C's byte, as a raw-pointer element only (`UnsafeConstPtr<cchar>` is `const char*`; `string.cstr()` returns one); never a value |
+| `cchar` | `char` — C's byte, as a raw-pointer element only (`UnsafePtr<const cchar>` is `const char*`; `string.cstr()` returns one); never a value |
 | `float32` / `float64` | `float` / `double` |
 | `bool` | `bool` |
 | `string` | `kama_string` (borrowed view or heap-owned RAII string) |
@@ -707,14 +707,14 @@ behind a `Shared` gets the arm the runtime access a window gets. <!-- test: matc
   (a mutate-through place), `swap`/`reverse`, and `iterator()`/`iterMut()`; `ConstView<T>` has `slice`
   (read-only), `splitAt`, `length()`, `isEmpty()`, a **`const ref T operator[]`** — the read-only place, which indexes
   any element, copyable or not, without copying it, so there is no `get(index:)` — `iterator()`, and
-  `dataPtr()` (the `UnsafeConstPtr<T>` for C). `InlineArray` is built in, so its `view()`/`viewMut()` exist
+  `dataPtr()` (the `UnsafePtr<const T>` for C). `InlineArray` is built in, so its `view()`/`viewMut()` exist
   only in a program that has the view types; without them the call is refused with the import it needs. <!-- xfail: inline_array_view_no_constview -->
   A view a call returns indexes directly — `s.bytes()[1]`, `d.viewMut()[0] = 7` — as does any value: an
   array returned by value, or a member of one. <!-- test: index_rvalue_receiver -->
 - A view **flows down the call stack** as a by-value parameter. A callee that only reads takes a
   **`ConstView<T>`**, and a `View<T>` argument **narrows to it implicitly** at every sink — an argument, an
   initializer, an assignment, a `return` — the direction kama already takes for `const ref` parameters
-  and `UnsafePtr<T>` → `UnsafeConstPtr<T>`; a generic `ConstView<T>` parameter infers `T` from a `View<T>`
+  and `UnsafePtr<T>` → `UnsafePtr<const T>`; a generic `ConstView<T>` parameter infers `T` from a `View<T>`
   argument through the same pair. The reverse is refused, naming `viewMut()`, and a write through a <!-- xfail: const_view_to_mut -->
   `ConstView<T>` — `cv[0] = x`, a `foreach (ref …)`, a `parallel_for` — is refused as a write through a <!-- xfail: const_view_write, foreach_ref_const_view, parfor_const_view -->
   `const ref` place; `viewMut()` on a `const ref` container is refused like any non-`const fn` call. <!-- xfail: view_from_const_receiver -->
@@ -2669,7 +2669,7 @@ holds for a `type extern value` — matching field names and types. A disagreeme
 files.
 
 `UnsafePtr` is `void*`; `UnsafePtr<T>` is `T*` — an **opaque carrier** (hold, pass to/from C, `null`-check, compare;
-**no dereference** in kama outside an `unsafe fn`). `UnsafeConstPtr<T>` is the read-only twin, `T const*`
+**no dereference** in kama outside an `unsafe fn`). `UnsafePtr<const T>` is the read-only twin, `T const*`
 (bare, `const void*`): same carrier, no store through it, no conversion back to `UnsafePtr<T>` (see
 *`unsafe fn`*). `usize`/`isize` map to `size_t`/`ptrdiff_t`. Names beginning
 `kama_` are reserved for the runtime: no declaration, member, enum value or variant may take one (§ *C names*), <!-- xfail: reserved_kama_type, reserved_kama_function, reserved_kama_static, reserved_kama_comptime, reserved_kama_method, reserved_kama_ctor, reserved_kama_type_constant, reserved_kama_value, reserved_kama_variant -->
@@ -3071,7 +3071,7 @@ mirroring a C `long` must say `clong`, never `isize`. All four take the same ref
 
 **`cchar` is C's `char`, and never a value.** kama's `char` is a 32-bit codepoint; C's is a byte that is a
 third type beside `int8` and `uint8`, and a libc prototype spelled `const char*` warns on either. So `cchar`
-exists only as what a raw pointer points at — `UnsafeConstPtr<cchar>` is `const char*` (what `string.cstr()` <!-- test: cchar_extern -->
+exists only as what a raw pointer points at — `UnsafePtr<const cchar>` is `const char*` (what `string.cstr()` <!-- test: cchar_extern -->
 returns), `UnsafePtr<cchar>` is `char*`, nested and in a `type extern value` field alike — and every bare use
 is a compile error: a local, a field, a parameter or return outside a pointer, a generic argument, a `cast` <!-- xfail: cchar_bare_local, cchar_field, cchar_generic_arg, cchar_adapter_target, cchar_elem_read -->
 target, `sizeof`, and reading `p[i]` through one; the bytes are a `cast<UnsafePtr<uint8>>` away. A raw
@@ -4290,7 +4290,7 @@ implementation, and `int32` is how a binding spells it. The check is a C11 `_Sta
 compiler, not kama, reads the header's layout — so it fails at `kama build`, not at `kama check`.
 `addr(of: x)` takes the address of a
 real local (out-params, descriptor pointers) — a *controlled* op, though its result is a raw pointer and so lives in an `unsafe fn`. `s.cstr()` yields an
-`UnsafeConstPtr<cchar>` — C's `const char*`, read-only (`cchar` is C's `char`, a pointee only — see *Numbers*).
+`UnsafePtr<const cchar>` — C's `const char*`, read-only (`cchar` is C's `char`, a pointee only — see *Numbers*).
 
 **A struct crossing by value.** A struct passed or returned BY VALUE through an `extern fn` or an `expose fn` needs
 a layout both sides agree on, and the marker on the type says **who owns that layout** — exactly as `extern fn`
@@ -5292,7 +5292,7 @@ hygienic, one grammar (the `"${x}"`/`assert`/`print` shape), exactly like Rust `
 
 ### `unsafe fn` — raw pointer memory access
 
-The **only** place kama can touch arbitrary memory through a raw pointer. Raw `UnsafePtr<T>` / `UnsafeConstPtr<T>` index/store is a
+The **only** place kama can touch arbitrary memory through a raw pointer. Raw `UnsafePtr<T>` / `UnsafePtr<const T>` index/store is a
 **compile error outside** an `unsafe fn` — so the entire dangerous surface is explicit and greppable, and
 greppable *at the declaration* (`grep -rn 'unsafe fn'`) rather than buried in a body. Everything else
 (collections, smart pointers, FFI structs/handles/out-params, `addr`) stays safe.
@@ -5328,7 +5328,7 @@ fn int32 caller() {
 }
 
 unsafe fn void upload(const ref FixedArray<float32> verts) {
-    UnsafeConstPtr<float32> data = verts.dataPtr();   // a `const fn` — Rust's as_ptr; `dataPtrMut()` is as_mut_ptr
+    UnsafePtr<const float32> data = verts.dataPtr();   // a `const fn` — Rust's as_ptr; `dataPtrMut()` is as_mut_ptr
     usize n = cast<usize>(verts.length()) * sizeof(float32);   // byte count: there is no `byteLen()` — one way, `length() * sizeof(T)`
     // ... pass (data, n) to a C upload fn
 }
@@ -5370,7 +5370,7 @@ the root (`addr(of: b.at(i: 0))`) is storage the callee still owns and is fine.
 #### What requires an `unsafe fn` — the decision table
 
 **One rule, and it keys on the TYPE, not the spelled token: an expression, declaration, or binding whose
-type IS or CONTAINS `UnsafePtr<T>` or `UnsafeConstPtr<T>` may only occur inside an `unsafe fn`.** Plus one more: **calling an
+type IS or CONTAINS `UnsafePtr<T>` or `UnsafePtr<const T>` may only occur inside an `unsafe fn`.** Plus one more: **calling an
 `extern fn` requires one too.**
 
 | construct | example | verdict |
@@ -5390,16 +5390,23 @@ type IS or CONTAINS `UnsafePtr<T>` or `UnsafeConstPtr<T>` may only occur inside 
 | **call** an `extern fn`, **scalar-only included** | `kama_close_socket(fd: fd)` | `unsafe fn` only |
 | inline `asm(…)` | | `unsafe fn` only |
 
-**The read-only raw pointer — `UnsafeConstPtr<T>`.** C's `const T*` (bare, `const void*`), lowered
-east-const as `T const*` so that `UnsafeConstPtr<UnsafePtr<uint8>>` is `uint8_t* const*` — a pointer to a
-const pointer, which is what it says. It obeys the containment rule above exactly as `UnsafePtr<T>` does,
-reading through it is the same `unsafe` read, and it differs in three ways: a
+**The read-only raw pointer — `UnsafePtr<const T>`.** `const` is a type argument for what a raw pointer points
+at: `UnsafePtr<const T>` is C's `const T*`, and `UnsafePtr<const void>` is C's `const void*`. `void` is a type
+argument only after `const`, since a bare `UnsafePtr` already says `void*` (`UnsafePtr<void>` is a parse error that <!-- xfail: unsafeptr_void -->
+says so). `const` stands as a type argument nowhere else: `DynamicArray<const int32>`, a program's own generic, a <!-- xfail: const_arg_std_generic, const_arg_own_generic, const_arg_contract, const_arg_turbofish -->
+contract and a turbofish refuse it, because whether a value is written is said by the binding that holds it. The
+pointer's old name, `UnsafeConstPtr`, is a parse error naming this spelling; `tools/respell-const.sh` rewrites a <!-- xfail: unsafeconstptr_renamed, unsafeconstptr_bare_renamed -->
+project. It is lowered east-const as `T const*`, so that `UnsafePtr<const UnsafePtr<uint8>>` is `uint8_t* const*`
+— a pointer to a const pointer, which is what it says. It obeys the containment rule above exactly as
+`UnsafePtr<T>` does, reading through it is the same `unsafe` read, and it differs in three ways: a
 **store** through it — `q[i] = x`, `q[i] = give x`, `q[i].f = x`, a `ref`/`out` borrow of `q[i]` — is rejected; <!-- xfail: const_ptr_store, const_ptr_store_give, const_ptr_store_field, const_ptr_ref_arg -->
 a **non-`const fn` call** on `q[i]` is rejected as a call on a const receiver; and it <!-- xfail: const_ptr_call_nonconst -->
 **does not convert to `UnsafePtr<T>`** — at a local's initializer, an assignment, an argument, a `return`, <!-- xfail: const_ptr_to_mut_local, const_ptr_to_mut_arg, const_addr -->
 a payload, an array literal's element — <!-- xfail: const_ptr_into_payload, const_ptr_into_element, const_ptr_into_fill -->
-while `UnsafePtr<T>` → `UnsafeConstPtr<T>` is implicit, as in C, and `cast<UnsafePtr<T>>(q)` inside an
-`unsafe fn` is the explicit launder. It is what a `const fn` may honestly hand out: `addr(of: …)` on a
+while `UnsafePtr<T>` → `UnsafePtr<const T>` is implicit, as in C, and `cast<UnsafePtr<T>>(q)` inside an
+`unsafe fn` is the explicit launder. Every typed pointer and the opaque one convert to `UnsafePtr<const void>`
+implicitly, and it converts implicitly to a typed read-only pointer, as C's does, and to a writable one only by
+`cast`. A generic `fn f<T>(UnsafePtr<const T> p)` takes either pointer with `T` the plain element. <!-- test: unsafeptr_const_arg --> It is what a `const fn` may honestly hand out: `addr(of: …)` on a
 const root yields one, and so do `dataPtr()` on every contiguous container and `string.cstr()` (the <!-- test: const_dataptr -->
 writable halves are `dataPtrMut()` and `addr(of:)` on a mutable root), so a buffer held `const` reaches
 a `const T*` C API with no cast and no mutable borrow — Rust's `*const T`, Swift's `UnsafePointer<T>`, the stdlib's own `get`/`getRef` split applied at
@@ -5408,7 +5415,7 @@ still lowered `const T*`, which is why it accepts either pointer.
 
 **Read through a `const` place, a typed pointer is the read-only one.** A `const UnsafePtr<T>` binding, a pointer
 field read in a `const fn`, an element of a `const ref` list and a pointer read through a read-only pointer are each an
-`UnsafeConstPtr<T>`, so a copy of one into a writable pointer (a local, an argument, a `return`) is the refused
+`UnsafePtr<const T>`, so a copy of one into a writable pointer (a local, an argument, a `return`) is the refused
 conversion, as a write through it already was; `cast<UnsafePtr<T>>(…)` in an `unsafe fn` says the launder out loud. <!-- xfail: const_ptr_copy_const_binding, const_ptr_copy_const_fn_field, const_ptr_copy_const_element, const_ptr_copy_through_const_ptr, const_ptr_copy_const_arg, const_ptr_copy_const_fn_return -->
 A `const` local of a typed pointer lowers as the parameter does. The opaque `UnsafePtr` (C's `void*`) is not made <!-- test: const_ptr_read_through_const -->
 read-only: kama reads and writes nothing through it, so `const` has nothing there to protect, and a `const fn` hands its
@@ -6052,7 +6059,7 @@ be written **in the language** rather than baked into the compiler. Three builti
   hand-managed buffer (`drop(ptr: addr(of: this.data[i]))` — what the containers do).
   **It needs no rule of its own to stay inside `unsafe`**: an `UnsafePtr` expression already requires an
   `unsafe fn`, so `drop` sits behind the same gate as its two siblings, which is where it belongs.
-  A destructor mutates what it runs on, so an `UnsafeConstPtr<T>` is refused. <!-- xfail: const_ref_drop -->
+  A destructor mutates what it runs on, so an `UnsafePtr<const T>` is refused. <!-- xfail: const_ref_drop -->
   ⚠️ **To end a LOCAL's life early, give it a scope** — `{ T x = …; }`. A local is already owned, so running
   its destructor explicitly would run it *again* at scope exit. That is why `drop` takes a pointer and not a
   place: the double drop is **unspellable** rather than diagnosed. The old `drop(value: place)` form allowed <!-- xfail: drop_value_form -->
@@ -6090,7 +6097,7 @@ be written **in the language** rather than baked into the compiler. Three builti
   That is `Owned`/`Shared`'s destructor. They take a pointer and nothing else, and never fold, since the
   answer is the object's, not the type's: `sizeof(ptr: x)` on a value is an error, as is any label but `ptr`. <!-- xfail: sizeof_ptr_not_pointer, sizeof_label, alignof_label -->
 - **`addr(of: place)`** — the address of a place (a field/local/element) as an `UnsafePtr<T>`, or as an
-  `UnsafeConstPtr<T>` when the place roots in a `const` binding (a const local or parameter, `this` inside
+  `UnsafePtr<const T>` when the place roots in a `const` binding (a const local or parameter, `this` inside
   a `const fn`). Taking an address is safe (either pointer is safe to hold); dereferencing stays `unsafe`. Lets a library type hold a live
   back-pointer to another's field (e.g. an iterator to its container's mutation counter).
 - **A place-returning method** — `public fn ref T at(usize i) { … }` returns a place, exactly like
@@ -6183,7 +6190,7 @@ An element with no equality is refused, naming it, and an `InlineArray` has no o
 `FixedArray` has `equals` too, as `DynamicArray` always had.
 
 **Every contiguous container hands out the same two bridges, `InlineArray` included.** `dataPtr()` <!-- test: inline_array_view, const_dataptr, string_cstr_empty -->
-(a `const fn`) returns an `UnsafeConstPtr<T>` for C and `dataPtrMut()` the writable `UnsafePtr<T>` —
+(a `const fn`) returns an `UnsafePtr<const T>` for C and `dataPtrMut()` the writable `UnsafePtr<T>` —
 both safe to obtain, `unsafe` to dereference; `string.cstr()` is the same read-only bridge, and never null (an empty
 string's is a NUL, whether written `""` or computed) — and `view()` returns
 the read-only `ConstView<T>` and `viewMut()` the writable `View<T>` for kama — which is what reaches `borrow`,
@@ -7291,7 +7298,7 @@ instantiation" error rather than a collection with a zero allocator. Use `withAl
 
 **One rule for a default.** `when [T: default]` holds, and `T.default()` exists, for exactly the same
 types. A **language-owned** type whose all-zero bytes are a real value has its default **by nature**: the
-numbers, `bool`, `char`, `UnsafePtr`/`UnsafeConstPtr` (null), `string` (`""`), `Simd`/`Mask` (zero lanes),
+numbers, `bool`, `char`, `UnsafePtr` of any pointee (null), `string` (`""`), `Simd`/`Mask` (zero lanes),
 and an `InlineArray` whose element has one (element by element). **Every type a program declares** — a
 `value`, a `resource` and an **`enum`** — has one only by **electing** it: variant order must not pick a <!-- test: default_one_rule -->
 value, and `type enum Code : uint8 { Ok = 3, Bad = 200 }` has no zero member at all. An enum elects the <!-- xfail: default_plain_enum, default_enum_unelected -->
@@ -7417,7 +7424,7 @@ is compile-time evaluation; see *Compile-time constants*.) It appears in exactly
 | `const T x = init;` | a **local** — no reassign, no write through it, no `++`/`--` |
 | `const T f;` in a type body | a **field** — built in a constructor, and read-only from then on (see *A `const` field*) |
 | `const T x` / `const ref T x` parameter | a **read-only** argument; `const ref` is a read-only borrow, and so is a `const` contract value (`const Counter c`) |
-| `const UnsafePtr<T> p` parameter | lowers to C `const T*`, for const-correct FFI — a const *binding* of a mutable pointer; the read-only pointer *type* is `UnsafeConstPtr<T>` (see *`unsafe fn`*) |
+| `const UnsafePtr<T> p` parameter | lowers to C `const T*`, for const-correct FFI — a const *binding* of a mutable pointer; the read-only pointer *type* is `UnsafePtr<const T>` (see *`unsafe fn`*) |
 | `const fn` on a method | the method does not mutate its receiver |
 | `const fnptr R Name(…);` | a signature to which only a `const fn` binds, so a bindable over it may be called through a `const` place (see *Function pointers*) |
 | `comptime(int32 N)` parameter list | a **comptime parameter** — a compile-time value, an unrelated feature |
@@ -7449,7 +7456,7 @@ Until `0.9.1176` only assigning the field itself was refused, and every other wr
 Inside a `const fn` the receiver is immutable, deeply. Writing `this.f`, writing a bare field name, writing
 through `this.a.b[i]`, `++`/`--` on any of those, and passing any of them to a non-const `ref`/`out`
 parameter are all rejected. So is **moving** out of it — `give` leaves its source holding a moved-from
-value, which is a mutation. `addr(of: …)` into it hands back an `UnsafeConstPtr<T>`, never a writable
+value, which is a mutation. `addr(of: …)` into it hands back an `UnsafePtr<const T>`, never a writable
 pointer, and returning that as an `UnsafePtr<T>` is rejected at the `return`. <!-- xfail: const_addr -->
 
 Symmetrically, a **const receiver** — a `const` local, a `const`/`const ref` parameter, `this` inside a
@@ -7523,8 +7530,8 @@ way, so marking a method costs nothing and changes no generated code.
 method is a writable alias into the receiver, so `c.place() = 99` would mutate a `const` binding with no
 `unsafe` anywhere. What a const method may hand out is a **read-only place** — `const ref T`, C#'s
 `ref readonly`, Rust's `&T` — the fourth const-rooted place beside a `const` local, a `const ref` parameter
-and an element reached through an `UnsafeConstPtr<T>`. It reads like any place (index, field, a `const fn`
-call, `copy`, `addr(of:)` — which yields an `UnsafeConstPtr<T>`) and refuses every write: assignment and <!-- xfail: const_ref_write, const_ref_compound, const_ref_addr_widen -->
+and an element reached through an `UnsafePtr<const T>`. It reads like any place (index, field, a `const fn`
+call, `copy`, `addr(of:)` — which yields an `UnsafePtr<const T>`) and refuses every write: assignment and <!-- xfail: const_ref_write, const_ref_compound, const_ref_addr_widen -->
 compound assignment, `give` out of it, passing it as a `ref`/`out` argument, and a non-`const fn` call on <!-- xfail: const_ref_give, const_ref_refarg, const_ref_nonconst_call -->
 it. The root binding may be perfectly mutable — it is the call that narrowed the place, which is what a
 root-const rule alone cannot see. The same form is available on a free function and on `operator[]`
@@ -7566,7 +7573,7 @@ caller handed through the contract.
 
 Unlike `const fn`, **`const ref T` is not ABI-neutral**: it lowers to `T const*` where `ref T` lowers to
 `T*`, so the C compiler's own pointer-qualifier check agrees with the front end, and a body that returns
-`this.data[i]` out of an `UnsafeConstPtr<T>` field type-checks in C without a cast.
+`this.data[i]` out of an `UnsafePtr<const T>` field type-checks in C without a cast.
 
 The standard library's two-name split — `get`/`getRef`, `iterator`/`iterMut`, `peek`/`peekRef` — is the
 convention for the WRITABLE twin (Rust's `get`/`get_mut`, not C++'s const-overloading, which would need
@@ -7639,7 +7646,7 @@ What it deliberately does **not** mark is as informative:
 - **`viewMut()`, `sliceMut()`, `iterMut()`, `dataPtrMut()`, `getRefMut()`, `peekRefMut()`, `derefMut()`,
   `innerRefMut()`** hand out a mutable window into the receiver. Const on any of them would launder exactly
   what the rule above closes. Each has a read-only twin that IS const — `view()`/`slice()` mint the
-  `ConstView<T>`, `dataPtr()`/`cstr()` hand out the `UnsafeConstPtr<T>`, and `getRef()`/`peekRef()`/
+  `ConstView<T>`, `dataPtr()`/`cstr()` hand out the `UnsafePtr<const T>`, and `getRef()`/`peekRef()`/
   `deref()`/`innerRef()`/`Entry.key()`/`value()`/`Output.stdout()` hand out a `const ref T` place — which
   is **the naming convention**: for a read/write pair the unmarked name is the read-only form and `Mut`
   marks the writable one (`view`/`viewMut`, `iterator`/`iterMut`, `dataPtr`/`dataPtrMut`,
@@ -8210,7 +8217,7 @@ rebinding, an operator's operand), it borrows that place for writing, as a `ref`
 value is `const`, which borrows it as `const ref` does. So a `const` place goes only to a `const` contract value:
 a `const` local, a `const ref` parameter or loop variable, `this` and a field in a `const fn`, an element of a <!-- xfail: contract_borrow_const_local, contract_borrow_const_ref_param, contract_borrow_const_loop_var, contract_borrow_const_fn_this, contract_borrow_const_fn_field, contract_borrow_const_element -->
 `const ref` collection, a `const` handle, a payload a `match` binds over a `const` subject, a `const` contract value <!-- xfail: contract_borrow_const_shared, contract_borrow_const_match_binding -->
-passed on, copied or rebound, a module constant a local is declared over, and an element behind an `UnsafeConstPtr`. <!-- xfail: contract_borrow_const_passed_on, contract_borrow_const_copy, contract_borrow_const_rebind, contract_borrow_comptime_constant, contract_borrow_const_raw_element -->
+passed on, copied or rebound, a module constant a local is declared over, and an element behind an `UnsafePtr<const T>`. <!-- xfail: contract_borrow_const_passed_on, contract_borrow_const_copy, contract_borrow_const_rebind, contract_borrow_comptime_constant, contract_borrow_const_raw_element -->
 It holds for every contract, whatever its members: one whose members are all `const fn` is no exception, so adding a
 writing member to a contract breaks its implementers and no caller. A contract value that is not `const` answers to
 every other rule a `ref` argument answers to: a loop or a window that froze the place, a `scope` child reading it, a <!-- xfail: contract_borrow_frozen_loop, contract_borrow_scope_body -->
@@ -8873,7 +8880,7 @@ and where the code can name the type's fields (its own methods, a `friend`) it i
 body may reach as `this.cells[i]` too: `match (this[0])` is in `this`, so `this.cells[0] = …` ends its payload bindings
 and is refused under a window over one or `this[0]`; outside the type `g[0]` stays an element, apart from `g[1]`, <!-- test: binding_write_ok -->
 and a `const` receiver indexes through the `const ref T operator[]` declared beside it (§ `const fn`). A type whose elements are read-only by construction — a
-read-only view over an `UnsafeConstPtr<T>` — declares that in the operator itself: **`const ref T
+read-only view over an `UnsafePtr<const T>` — declares that in the operator itself: **`const ref T
 operator[](isize i)`** returns a read-only place (§ `const fn`), so `cv[i].method()` reaches only `const fn`
 methods and `cv[i] = v` is refused whatever the receiver's own constness. Bounds safety is the operator's responsibility — a <!-- xfail: const_ref_index_write -->
 `InlineArray`/collection-backed body is auto-checked; a raw `UnsafePtr<T>` body is `unsafe`. The index is the operator's <!-- test: operator_index_argument -->
@@ -9361,7 +9368,7 @@ a `None` **arm** of the same construct, never as a trap.
 returns a place (`fn ref T`, `const fn const ref T`), so its payload bindings read storage the owner keeps. <!-- test: match_place_subject -->
 In an `unsafe fn` that includes what a raw pointer points at, `match (p[0])`, whether `p` is a field, a local, a <!-- test: match_through_ptr -->
 parameter or an element of an array of pointers, and `borrow p[0] as v` names it the same way; through an
-`UnsafeConstPtr` the subject is const, so its owning payloads are const aliases. <!-- xfail: match_const_ptr_payload_mutate -->
+`UnsafePtr<const T>` the subject is const, so its owning payloads are const aliases. <!-- xfail: match_const_ptr_payload_mutate -->
 Only a fresh value, such as a constructor or a by-value call result, is held in a temporary, and the `match` OWNS <!-- test: match_call_result_move -->
 it, as `match (give x)` owns a local: nothing else does, so an arm may `give` an owning payload out, and the
 payloads it leaves drop at the arm's end: `match (resolve(host: h, port: 443)) { case Ok(value: list): addrs = give

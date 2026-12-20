@@ -73,8 +73,8 @@ unsafe fn isize firstOf(uint64 slots) { return cast<isize>(kama_ctz_u64(x: slots
 // so it exists only for a `Copyable` key. Like `DynamicArrayIter` it snapshots the map's mutation counter and
 // rejects a structural change (a `put`/`remove` that could rehash) made mid-iteration.
 type view MapKeyIter<K: Copyable<K>> implements Iterator<K> {
-    UnsafeConstPtr<K> keys; UnsafeConstPtr<uint8> state; isize cap; isize pos; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<K> keys, UnsafeConstPtr<uint8> state, isize cap, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const K> keys; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const K> keys, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.keys = keys; this.state = state; this.cap = cap; this.pos = 0; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe fn Optional<K> next() {
@@ -91,8 +91,8 @@ type view MapKeyIter<K: Copyable<K>> implements Iterator<K> {
 // value. Like `MapKeyIter` it borrows the value + state buffers, walks only FULL slots, yields each value BY
 // VALUE (a copy), and rejects a structural change made mid-iteration via the `mods` snapshot.
 type view MapValueIter<V: Copyable<V>> implements Iterator<V> {
-    UnsafeConstPtr<V> vals; UnsafeConstPtr<uint8> state; isize cap; isize pos; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<V> vals, UnsafeConstPtr<uint8> state, isize cap, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const V> vals; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const V> vals, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.vals = vals; this.state = state; this.cap = cap; this.pos = 0; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe fn Optional<V> next() {
@@ -132,8 +132,8 @@ type view MapValueIterMut<V> implements IteratorMut<V> {
 // The read-only twin (`foreach (const ref V v in map.valuesConst())`, KR-175): each live value in place, for ANY
 // value type, from a `const fn` — so a function that only borrows a map (`const ref Map`) can walk its values.
 type view MapValueIterConst<V> implements IteratorConst<V> {
-    UnsafeConstPtr<V> vals; UnsafeConstPtr<uint8> state; isize cap; isize pos; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<V> vals, UnsafeConstPtr<uint8> state, isize cap, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const V> vals; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const V> vals, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.vals = vals; this.state = state; this.cap = cap; this.pos = 0; this.modsp = modsp; this.modsAt = modsAt;
     }
     public unsafe fn bool hasNext() {   // scans forward past empty slots, as MapValueIterMut's does
@@ -198,8 +198,8 @@ type view SetDrain<K: Hashable + Equatable<K>, V, H: Hasher, A: Allocator> imple
 // value + state buffers, walks only FULL slots, yields each pair BY VALUE (a deep copy of both), and rejects
 // a structural change made mid-iteration via the `mods` snapshot.
 type view MapEntryIter<K: Copyable<K>, V: Copyable<V>> implements Iterator<Entry<K,V>> {
-    UnsafeConstPtr<K> keys; UnsafeConstPtr<V> vals; UnsafeConstPtr<uint8> state; isize cap; isize pos; UnsafeConstPtr<uint32> modsp; uint32 modsAt;
-    unsafe ctor make(UnsafeConstPtr<K> keys, UnsafeConstPtr<V> vals, UnsafeConstPtr<uint8> state, isize cap, UnsafeConstPtr<uint32> modsp, uint32 modsAt) {
+    UnsafePtr<const K> keys; UnsafePtr<const V> vals; UnsafePtr<const uint8> state; isize cap; isize pos; UnsafePtr<const uint32> modsp; uint32 modsAt;
+    unsafe ctor make(UnsafePtr<const K> keys, UnsafePtr<const V> vals, UnsafePtr<const uint8> state, isize cap, UnsafePtr<const uint32> modsp, uint32 modsAt) {
         this.keys = keys; this.vals = vals; this.state = state; this.cap = cap; this.pos = 0;
         this.modsp = modsp; this.modsAt = modsAt;
     }

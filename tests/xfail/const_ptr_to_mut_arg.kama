@@ -5,7 +5,7 @@ unsafe fn void poke(UnsafePtr<int32> dst) { dst[0] = 9; }
 
 unsafe fn int32 run() {
     int32 x = 1;
-    UnsafeConstPtr<int32> q = addr(of: x);
+    UnsafePtr<const int32> q = addr(of: x);
     poke(dst: q);                                         // -> REJECT
     return x;
 }

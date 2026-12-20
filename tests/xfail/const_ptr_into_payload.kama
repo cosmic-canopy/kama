@@ -1,6 +1,6 @@
 // A read-only pointer does not become a writable one by going inside another value: an `Optional`'s payload is a sink like
 // a local or an argument. Through `0.9.1375` this passed `kama check`, and the C compiler refused it.
-unsafe fn int32 f(UnsafeConstPtr<int32> p) {
+unsafe fn int32 f(UnsafePtr<const int32> p) {
     Optional<UnsafePtr<int32>> o = Optional::Some(value: p);
     match (o) { case Some(value: q): { q[0] = 1; } case None: { } };
     return 0;

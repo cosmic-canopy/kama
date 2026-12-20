@@ -34,7 +34,7 @@ extern fn int32 kama_boot_time_ns(UnsafePtr<int64> into);
 @compileFor(!WIN32) extern fn int32 kama_nofile_limit(UnsafePtr<uint64> soft, UnsafePtr<uint64> hard);
 @compileFor(!WIN32) extern fn int32 kama_nofile_raise();
 extern fn isize kama_getcwd(UnsafePtr<uint8> into, usize cap);
-extern fn int32 kama_chdir(UnsafeConstPtr<cchar> path);
+extern fn int32 kama_chdir(UnsafePtr<const cchar> path);
 extern fn isize kama_temp_dir(UnsafePtr<uint8> into, usize cap);
 @compileFor(WIN32) extern fn isize kama_known_folder(int32 which, UnsafePtr<uint8> into, usize cap);
 @compileFor(!WIN32) extern fn uint32 kama_getuid();
@@ -43,9 +43,9 @@ extern fn isize kama_temp_dir(UnsafePtr<uint8> into, usize cap);
 @compileFor(WIN32)  extern fn isize  kama_token_open(int32 pid);
 @compileFor(WIN32)  extern fn void   kama_token_close(isize tok);
 @compileFor(WIN32)  extern fn int32  kama_token_sid(isize tok, int32 which, UnsafePtr<uint8> into, usize cap);
-@compileFor(WIN32)  extern fn int32  kama_sid_name(UnsafeConstPtr<uint8> sid, UnsafePtr<uint8> name, usize ncap, UnsafePtr<int32> nlen,
+@compileFor(WIN32)  extern fn int32  kama_sid_name(UnsafePtr<const uint8> sid, UnsafePtr<uint8> name, usize ncap, UnsafePtr<int32> nlen,
                                                         UnsafePtr<uint8> dom, usize dcap, UnsafePtr<int32> dlen);
-@compileFor(WIN32)  extern fn isize  kama_sid_home(UnsafeConstPtr<uint8> sid, UnsafePtr<uint8> into, usize cap);
+@compileFor(WIN32)  extern fn isize  kama_sid_home(UnsafePtr<const uint8> sid, UnsafePtr<uint8> into, usize cap);
 
 // This process's id — what `Process.id()` reports for a child, and `PeerCredentials.processId()` for the
 // process on the other end of a Unix socket.

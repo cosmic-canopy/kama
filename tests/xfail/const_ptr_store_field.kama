@@ -7,7 +7,7 @@ type value Cell {
 
 unsafe fn int32 run() {
     Cell c = Cell.make();
-    UnsafeConstPtr<Cell> q = addr(of: c);
+    UnsafePtr<const Cell> q = addr(of: c);
     q[0].n = 2;                                           // -> REJECT
     return q[0].n;
 }

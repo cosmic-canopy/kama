@@ -24,27 +24,27 @@ export { File, Root, TempDir, OpenMode, SeekFrom, Metadata, FileId, FileKind, Pe
 // POSIX/Windows file bindings — see kama_os.h. Structs (`stat`, `dirent`, `DIR`) stay opaque; kama holds
 // only `int32` fds, `UnsafePtr` handles, and scalar out-params.
 extern "kama_os.h";
-extern fn int32  kama_open_read(UnsafeConstPtr<cchar> path);
-extern fn int32  kama_open_create(UnsafeConstPtr<cchar> path);
-extern fn int32  kama_open_append(UnsafeConstPtr<cchar> path);
-extern fn int32  kama_open_create_mode(UnsafeConstPtr<cchar> path, uint32 mode, int32 how);
-extern fn int32  kama_open_rw(UnsafeConstPtr<cchar> path);
-extern fn int32  kama_open_new(UnsafeConstPtr<cchar> path);
+extern fn int32  kama_open_read(UnsafePtr<const cchar> path);
+extern fn int32  kama_open_create(UnsafePtr<const cchar> path);
+extern fn int32  kama_open_append(UnsafePtr<const cchar> path);
+extern fn int32  kama_open_create_mode(UnsafePtr<const cchar> path, uint32 mode, int32 how);
+extern fn int32  kama_open_rw(UnsafePtr<const cchar> path);
+extern fn int32  kama_open_new(UnsafePtr<const cchar> path);
 extern fn int64  kama_seek(int32 fd, int64 off, int32 whence);
 extern fn isize  kama_pread(int32 fd, UnsafePtr<uint8> buf, usize n, uint64 off);
-extern fn isize  kama_pwrite(int32 fd, UnsafeConstPtr<uint8> buf, usize n, uint64 off);
+extern fn isize  kama_pwrite(int32 fd, UnsafePtr<const uint8> buf, usize n, uint64 off);
 extern fn int32  kama_set_length(int32 fd, uint64 len);
-extern fn int32  kama_mkdir_mode(UnsafeConstPtr<cchar> path, uint32 mode);
-extern fn int32  kama_set_permissions(UnsafeConstPtr<cchar> path, uint32 mode);
+extern fn int32  kama_mkdir_mode(UnsafePtr<const cchar> path, uint32 mode);
+extern fn int32  kama_set_permissions(UnsafePtr<const cchar> path, uint32 mode);
 // A File's read, write and close, which park on a fiber where its descriptor is a pipe, FIFO or terminal (KR-7).
 extern fn isize  kama_file_read(int32 fd, UnsafePtr io, UnsafePtr<int32> mode, UnsafePtr<uint8> buf, usize n);
-extern fn isize  kama_file_write(int32 fd, UnsafePtr io, UnsafePtr<int32> mode, UnsafeConstPtr<uint8> buf, usize n);
+extern fn isize  kama_file_write(int32 fd, UnsafePtr io, UnsafePtr<int32> mode, UnsafePtr<const uint8> buf, usize n);
 extern fn int32  kama_file_close(int32 fd, UnsafePtr io);
 extern fn void   kama_file_settle(int32 fd, UnsafePtr io, UnsafePtr<int32> mode);
 // A stat's owner and group: a uid and gid on Linux and macOS, a SID each on Windows (a length of 0 where the file's
 // security descriptor cannot be read).
 @compileFor(!WIN32)
-extern fn int32  kama_path_meta(UnsafeConstPtr<cchar> path, int32 follow, UnsafePtr<uint64> outSize, UnsafePtr<int32> outKind,
+extern fn int32  kama_path_meta(UnsafePtr<const cchar> path, int32 follow, UnsafePtr<uint64> outSize, UnsafePtr<int32> outKind,
                                 UnsafePtr<int64> outMtimeNs, UnsafePtr<uint32> outMode, UnsafePtr<uint32> outUid,
                                 UnsafePtr<uint32> outGid, UnsafePtr<int64> outCtimeNs, UnsafePtr<uint64> outDev,
                                 UnsafePtr<uint64> outIno);
@@ -53,7 +53,7 @@ extern fn int32  kama_fd_meta(int32 fd, UnsafePtr<uint64> outSize, UnsafePtr<int
                               UnsafePtr<uint32> outMode, UnsafePtr<uint32> outUid, UnsafePtr<uint32> outGid,
                               UnsafePtr<int64> outCtimeNs, UnsafePtr<uint64> outDev, UnsafePtr<uint64> outIno);
 @compileFor(WIN32)
-extern fn int32  kama_path_meta(UnsafeConstPtr<cchar> path, int32 follow, UnsafePtr<uint64> outSize, UnsafePtr<int32> outKind,
+extern fn int32  kama_path_meta(UnsafePtr<const cchar> path, int32 follow, UnsafePtr<uint64> outSize, UnsafePtr<int32> outKind,
                                 UnsafePtr<int64> outMtimeNs, UnsafePtr<uint32> outMode, UnsafePtr<uint8> outOwner,
                                 UnsafePtr<int32> outOwnerLen, UnsafePtr<uint8> outGroup, UnsafePtr<int32> outGroupLen,
                                 UnsafePtr<int64> outCtimeNs, UnsafePtr<uint64> outVol, UnsafePtr<uint64> outIdLo,
@@ -63,42 +63,42 @@ extern fn int32  kama_fd_meta(int32 fd, UnsafePtr<uint64> outSize, UnsafePtr<int
                               UnsafePtr<uint32> outMode, UnsafePtr<uint8> outOwner, UnsafePtr<int32> outOwnerLen,
                               UnsafePtr<uint8> outGroup, UnsafePtr<int32> outGroupLen, UnsafePtr<int64> outCtimeNs,
                               UnsafePtr<uint64> outVol, UnsafePtr<uint64> outIdLo, UnsafePtr<uint64> outIdHi);
-extern fn int32  kama_unlink(UnsafeConstPtr<cchar> path);
+extern fn int32  kama_unlink(UnsafePtr<const cchar> path);
 extern fn isize  kama_desc_dup(isize h, int32 kind);
-extern fn int32  kama_mkdir(UnsafeConstPtr<cchar> path);
-extern fn int32  kama_rmdir(UnsafeConstPtr<cchar> path);
-extern fn int32  kama_rename(UnsafeConstPtr<cchar> from, UnsafeConstPtr<cchar> to);
-extern fn int32  kama_symlink(UnsafeConstPtr<cchar> original, UnsafeConstPtr<cchar> at);
-extern fn int32  kama_hard_link(UnsafeConstPtr<cchar> original, UnsafeConstPtr<cchar> at);
-extern fn int32  kama_exists(UnsafeConstPtr<cchar> path);
+extern fn int32  kama_mkdir(UnsafePtr<const cchar> path);
+extern fn int32  kama_rmdir(UnsafePtr<const cchar> path);
+extern fn int32  kama_rename(UnsafePtr<const cchar> from, UnsafePtr<const cchar> to);
+extern fn int32  kama_symlink(UnsafePtr<const cchar> original, UnsafePtr<const cchar> at);
+extern fn int32  kama_hard_link(UnsafePtr<const cchar> original, UnsafePtr<const cchar> at);
+extern fn int32  kama_exists(UnsafePtr<const cchar> path);
 extern fn int32  kama_flock(int32 fd, int32 op);
-extern fn UnsafePtr    kama_diropen(UnsafeConstPtr<cchar> path);
+extern fn UnsafePtr    kama_diropen(UnsafePtr<const cchar> path);
 extern fn string kama_dirnext(UnsafePtr dirp);
 extern fn int32  kama_dirclose(UnsafePtr dirp);
 extern fn int32  kama_last_error();
 extern fn int32  kama_EINTR();
 // A directory as a root (KR-311). A root and a directory under it are a descriptor, or on Windows a handle; an
 // answer of -2 is the path leaving the root, which no OS code names.
-extern fn isize  kama_root_open(UnsafeConstPtr<cchar> path);
+extern fn isize  kama_root_open(UnsafePtr<const cchar> path);
 extern fn void   kama_root_close(isize root);
-extern fn int32  kama_root_open_file(isize root, UnsafeConstPtr<cchar> path, int32 how);
-extern fn isize  kama_root_open_dir(isize root, UnsafeConstPtr<cchar> path, int32 follow);
-extern fn int32  kama_root_open_create_mode(isize root, UnsafeConstPtr<cchar> path, uint32 mode, int32 how);
-extern fn int32  kama_root_mkdir(isize root, UnsafeConstPtr<cchar> path);
-extern fn int32  kama_root_mkdir_mode(isize root, UnsafeConstPtr<cchar> path, uint32 mode);
-extern fn int32  kama_root_set_permissions(isize root, UnsafeConstPtr<cchar> path, uint32 mode);
-extern fn int32  kama_root_unlink(isize root, UnsafeConstPtr<cchar> path);
-extern fn int32  kama_root_rmdir(isize root, UnsafeConstPtr<cchar> path);
-extern fn int32  kama_root_rename(isize root, UnsafeConstPtr<cchar> from, UnsafeConstPtr<cchar> to);
-extern fn int32  kama_root_symlink(isize root, UnsafeConstPtr<cchar> original, UnsafeConstPtr<cchar> at);
-extern fn int32  kama_root_hard_link(isize root, UnsafeConstPtr<cchar> original, UnsafeConstPtr<cchar> at);
+extern fn int32  kama_root_open_file(isize root, UnsafePtr<const cchar> path, int32 how);
+extern fn isize  kama_root_open_dir(isize root, UnsafePtr<const cchar> path, int32 follow);
+extern fn int32  kama_root_open_create_mode(isize root, UnsafePtr<const cchar> path, uint32 mode, int32 how);
+extern fn int32  kama_root_mkdir(isize root, UnsafePtr<const cchar> path);
+extern fn int32  kama_root_mkdir_mode(isize root, UnsafePtr<const cchar> path, uint32 mode);
+extern fn int32  kama_root_set_permissions(isize root, UnsafePtr<const cchar> path, uint32 mode);
+extern fn int32  kama_root_unlink(isize root, UnsafePtr<const cchar> path);
+extern fn int32  kama_root_rmdir(isize root, UnsafePtr<const cchar> path);
+extern fn int32  kama_root_rename(isize root, UnsafePtr<const cchar> from, UnsafePtr<const cchar> to);
+extern fn int32  kama_root_symlink(isize root, UnsafePtr<const cchar> original, UnsafePtr<const cchar> at);
+extern fn int32  kama_root_hard_link(isize root, UnsafePtr<const cchar> original, UnsafePtr<const cchar> at);
 @compileFor(!WIN32)
-extern fn int32  kama_root_meta(isize root, UnsafeConstPtr<cchar> path, int32 follow, UnsafePtr<uint64> outSize,
+extern fn int32  kama_root_meta(isize root, UnsafePtr<const cchar> path, int32 follow, UnsafePtr<uint64> outSize,
                                 UnsafePtr<int32> outKind, UnsafePtr<int64> outMtimeNs, UnsafePtr<uint32> outMode,
                                 UnsafePtr<uint32> outUid, UnsafePtr<uint32> outGid, UnsafePtr<int64> outCtimeNs,
                                 UnsafePtr<uint64> outDev, UnsafePtr<uint64> outIno);
 @compileFor(WIN32)
-extern fn int32  kama_root_meta(isize root, UnsafeConstPtr<cchar> path, int32 follow, UnsafePtr<uint64> outSize,
+extern fn int32  kama_root_meta(isize root, UnsafePtr<const cchar> path, int32 follow, UnsafePtr<uint64> outSize,
                                 UnsafePtr<int32> outKind, UnsafePtr<int64> outMtimeNs, UnsafePtr<uint32> outMode,
                                 UnsafePtr<uint8> outOwner, UnsafePtr<int32> outOwnerLen, UnsafePtr<uint8> outGroup,
                                 UnsafePtr<int32> outGroupLen, UnsafePtr<int64> outCtimeNs, UnsafePtr<uint64> outVol,
@@ -1063,7 +1063,7 @@ unsafe fn bool exists(const ref string path) {
     return kama_exists(path: path.cstr()) != 0;
 }
 
-extern fn isize kama_realpath(UnsafeConstPtr<cchar> path, UnsafePtr<uint8> into, usize cap);
+extern fn isize kama_realpath(UnsafePtr<const cchar> path, UnsafePtr<uint8> into, usize cap);
 
 // The canonical form of `path` (KR-167): absolute, every `.` and `..` resolved and every symbolic link followed, so
 // two spellings of one file compare equal. The file must exist (`NotFound` otherwise) — a canonical path is a fact

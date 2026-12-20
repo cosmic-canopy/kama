@@ -5,10 +5,10 @@ export { View, ConstView, ViewIter, ViewIterMut, ViewIterConst, ViewHalves, Cons
 // FIXED borrow, so — unlike the growable containers — there is no `mods` counter to snapshot (nothing
 // structural can change under it; the borrowed buffer's owner is responsible for not resizing while a
 // view is live). Mirrors `FixedArrayIter`. It only READS, so it holds the read-only pointer and serves
-// both halves: `ConstView<T>` hands it its own `UnsafeConstPtr<T>`, `View<T>` widens its `UnsafePtr<T>`.
+// both halves: `ConstView<T>` hands it its own `UnsafePtr<const T>`, `View<T>` widens its `UnsafePtr<T>`.
 type view ViewIter<T: Copyable<T>> implements Iterator<T> {
-    UnsafeConstPtr<T> data; isize pos; isize len;
-    unsafe ctor make(UnsafeConstPtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    UnsafePtr<const T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
     public unsafe fn Optional<T> next() {
         if (this.pos >= this.len) { return Optional::None; }
         isize p = this.pos; this.pos = this.pos + 1;
@@ -27,8 +27,8 @@ type view ViewIterMut<T> implements IteratorMut<T> {
 // A read-only iterator (the `foreach (const ref T x in view)` protocol): hasNext() + a READ-ONLY place. Minted by
 // `iterConst()`, a `const fn`, so a `const ref` window can be looped in place (KR-175).
 type view ViewIterConst<T> implements IteratorConst<T> {
-    UnsafeConstPtr<T> data; isize pos; isize len;
-    unsafe ctor make(UnsafeConstPtr<T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
+    UnsafePtr<const T> data; isize pos; isize len;
+    unsafe ctor make(UnsafePtr<const T> data, isize len) { this.data = data; this.pos = 0; this.len = len; }
     public const fn bool hasNext() { return this.pos < this.len; }
     public unsafe fn const ref T next() { isize p = this.pos; this.pos = this.pos + 1; return this.data[p]; }
 }
@@ -42,15 +42,15 @@ type view ViewIterConst<T> implements IteratorConst<T> {
 // can open one) and what a callee that only reads a buffer should take: `write(ConstView<uint8> bytes)`,
 // `sha256(ConstView<uint8> bytes)`, `binarySearch(ConstView<T> items)`. A `View<T>` narrows to it
 // implicitly at every sink (an argument, an initializer, an assignment, a `return`) — the direction kama
-// already takes for `const ref` parameters and `UnsafePtr<T>` → `UnsafeConstPtr<T>`; the reverse is
+// already takes for `const ref` parameters and `UnsafePtr<T>` → `UnsafePtr<const T>`; the reverse is
 // refused, naming `viewMut()`.
 type view ConstView<T> implements Iterable<T> when [T: Copyable<T>], IterableConst<T>, Formattable when [T: Formattable] {
-    UnsafeConstPtr<T> data; isize len;
+    UnsafePtr<const T> data; isize len;
 
     // Private, like every `view` constructor (the mint rule): born in a container's `view()` — the member
     // `Viewable<ConstView<T>>` grants — or here, in `slice`, the view narrowing itself. `at`/`count`
     // because the escape check matches a borrow by argument NAME.
-    unsafe ctor over(UnsafeConstPtr<T> at, isize count) { this.data = at; this.len = count; }
+    unsafe ctor over(UnsafePtr<const T> at, isize count) { this.data = at; this.len = count; }
 
     // `${xs}` writes `[a, b, c]`: each element through its own `format`, into the one sink (KR-216).
     public const fn void format(ref Formatter f) when [T: Formattable] {
@@ -86,7 +86,7 @@ type view ConstView<T> implements Iterable<T> when [T: Copyable<T>], IterableCon
 
     // The read-only pointer to the first element — the FFI bridge (`kama_write(fd, bytes.dataPtr(), n)`),
     // valid for `length()` elements. Obtaining it is safe; dereferencing it is `unsafe`.
-    public unsafe const fn UnsafeConstPtr<T> dataPtr() { return this.data; }
+    public unsafe const fn UnsafePtr<const T> dataPtr() { return this.data; }
 
     // A sub-view `[from, from+count)` — bounds-checked, zero copy. It borrows `this`, which borrows the
     // buffer, so it is escape-safe.
