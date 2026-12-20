@@ -24,9 +24,12 @@ unsafe fn int32 posix() {
     Result<Unit, IoError> lb = symlink(original: "loopa", link: "iokinds/loopb");
     if (!is(r: File.open(path: "iokinds/loopa", mode: OpenMode::Read), k: IoErrorKind::FilesystemLoop)) { return 11; }
     if (!is(r: File.open(path: "iokinds/full", mode: OpenMode::Write), k: IoErrorKind::IsADirectory)) { return 12; }
-    // A file longer than its file system can hold (EFBIG).
+    // A file longer than its file system can hold (EFBIG): macOS's APFS refuses 2^63-1 bytes, and the overlayfs of this
+    // repo's Linux container holds it, sparse. Either answer is the file system's; any other kind is a wrong mapping.
     File f = match (File.open(path: "iokinds/big", mode: OpenMode::Write)) { case Ok(value: v): give v; case Err(error: e): { return 14; } };
-    if (!is(r: f.setLength(length: 0x7FFFFFFFFFFFFFFFui64), k: IoErrorKind::FileTooLarge)) { return 15; }
+    Result<Unit, IoError> big = f.setLength(length: 0x7FFFFFFFFFFFFFFFui64);
+    bool held = match (big) { case Ok(value: u): true; case Err(error: e): false; };
+    if (!held && !is(r: big, k: IoErrorKind::FileTooLarge)) { return 15; }
     return 0;
 }
 // A name no Windows file can hold.
