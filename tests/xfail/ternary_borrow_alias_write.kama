@@ -1,0 +1,9 @@
+// The alias of a `?:` place is read-only, as the `?:` is (KR-587): the message names the `?:` behind `r`.
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    DynamicArray<string> a = DynamicArray.empty(); a.add(item: "x".concat(other: "y"));
+    DynamicArray<string> b = DynamicArray.empty(); b.add(item: "abcdef".concat(other: "g"));
+    bool c = false; int32 n = 0;
+    borrow (c ? a : b) as r { r.add(item: "z".concat(other: "")); n = cast<int32>(r[0].length()); }
+    return cast<uint8>(n);
+}

@@ -7270,7 +7270,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             // reach — said "raw pointer access requires an `unsafe fn`". Emitting it names what is wrong.
             const long said = _diagAttempts;
             if (typeOfExpr(recv).empty()) emitExpression(recv);
-            if (_diagAttempts == said) unsupported("raw pointer access requires an `unsafe fn`", ea);
+            // ...and a name whose binding was refused already said why (a `borrow` of a value, say).
+            const auto* rid = dynamic_cast<IdentifierNode*>(recv.get());
+            const bool refused = rid && rid->value && (!rid->qualifier || rid->qualifier->empty()) && _refusedBindings.count(*rid->value);
+            if (_diagAttempts == said && !refused) unsupported("raw pointer access requires an `unsafe fn`", ea);
             return "0";
         }
         if (_typeSubst.empty() && rawElemIsCChar(expr)) { rejectBareCChar(synthId("cchar", IDENTIFIER_CCHAR_VAL), "an element read through the pointer", ea->line); return "0"; }
@@ -9692,6 +9695,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
                 auto* pinv = dynamic_cast<InvocationNode*>(b->host.get());
                 const bool placeHost = (pinv && invocationReturnsPlace(pinv))
                                     || dynamic_cast<ElementAccessNode*>(b->host.get())
+                                    || dynamic_cast<TernaryExpressionNode*>(b->host.get())
                                     || (!pinv && dynamic_cast<MemberAccessNode*>(b->host.get()));
                 if (placeHost) { if (borrowPlace(b->host, alias)) _refusedBindings.erase(alias); continue; }
             }
@@ -35896,6 +35900,13 @@ void CEmitter::borrowHostRoots(SharedExpression e, std::vector<std::vector<std::
 void CEmitter::elemPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out)
 {
     if (!e) return;
+    // Either arm: a `?:` place is read as both, as borrowHostRoots reads it. Through 0.9.1236 it had no places here, so
+    // a `ref arr` beside `(c ? arr[0] : z)` went unjudged and the callee read its argument after growing `arr` (KR-587).
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) {
+        elemPlaces(t->LHS, out);
+        elemPlaces(t->RHS, out);
+        return;
+    }
     std::vector<std::string> p = placePath(e);
     if (!p.empty()) { out.push_back(p); return; }
     auto extend = [&](SharedExpression base, const std::string& step) {
@@ -35999,6 +36010,8 @@ bool CEmitter::borrowHostIsTemporary(SharedExpression e)
 {
     ASTNode* n = e.get();
     if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)) return false;
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n))   // a borrowed `?:` is a place when both arms are (KR-587)
+        return _handoffTernaries.count(t) || borrowHostIsTemporary(t->LHS) || borrowHostIsTemporary(t->RHS);
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return !ma->expression || borrowHostIsTemporary(ma->expression);
     if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) return ea->expression ? borrowHostIsTemporary(ea->expression) : false;
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
@@ -36940,8 +36953,8 @@ bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader,
     if (f->placeAlias) {
         unsupported(("`" + placeText(p) + "` is held by the enclosing `borrow` (opened at line " + std::to_string(f->line)
                      + "), which names a place in it as `" + f->alias + "` — writing it could move or free that place "
-                       "under `" + f->alias + "`. Write through `" + f->alias + "`, or after the window closes; reading it, "
-                       "and writing a DISJOINT sibling field, stay legal").c_str(), line);
+                       "under `" + f->alias + "`. " + (_constLocals.count(f->alias) ? std::string("Write it") : "Write through `" + f->alias + "`, or")
+                     + " after the window closes; reading it, and writing a DISJOINT sibling field, stay legal").c_str(), line);
         return true;
     }
     unsupported((f->fromBorrow
@@ -37660,9 +37673,19 @@ TernaryExpressionNode* CEmitter::ternaryPlaceIn(SharedExpression e)
 bool CEmitter::refuseTernaryWrite(SharedExpression place, int line)
 {
     TernaryExpressionNode* t = ternaryPlaceIn(place);
-    if (!t) return false;
-    unsupported(("`" + unparseExpr(SharedExpression(place, t)) + "` is one of two places, so it is read here and "
-                 "never written: choose with `if`/`else`").c_str(), line);
+    std::string via;
+    SharedExpression owner = place;
+    if (!t) {   // a `borrow` or `match` alias that points into a `?:` (KR-587) is read-only for the same reason
+        const std::string root = rootBinding(place);
+        auto it = _refBindingOperand.find(root);
+        if (root.empty() || !_refParams.count(root) || !_constLocals.count(root) || it == _refBindingOperand.end()) return false;
+        if (!(t = ternaryPlaceIn(it->second))) return false;
+        owner = it->second;
+        via = "`" + root + "` is reached through ";
+    }
+    const std::string text = unparseExpr(SharedExpression(owner, t));   // empty when an arm has no spelling (a `match`)
+    unsupported((via + (text.empty() ? std::string("this `?:`") : "`" + text + "`") + (via.empty() ? " is" : ",")
+                 + " one of two places, so it is read here and never written: choose with `if`/`else`").c_str(), line);
     return true;
 }
 
@@ -42232,10 +42255,18 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     borrowedHere.push_back(bn);
                     _refParams.insert(bn);                                   // reads/writes go through the alias
                     _refBindingOperand[bn] = m->subject;                     // ...into the subject's payload
-                    std::vector<std::string> subjPlace = placePath(m->subject);
-                    if (!subjPlace.empty()) {
-                        _scopes.back().payloadAliases.push_back({ subjPlace, bn });
+                    // A `?:` subject is either arm, so a write to either one replaces the payload (KR-587).
+                    std::vector<std::vector<std::string>> subjPlaces;
+                    std::function<void(SharedExpression)> armPlaces = [&](SharedExpression e) {
+                        if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) { armPlaces(t->LHS); armPlaces(t->RHS); return; }
+                        std::vector<std::string> p = placePath(e);
+                        if (!p.empty()) subjPlaces.push_back(p);
+                    };
+                    armPlaces(m->subject);
+                    for (auto& sp : subjPlaces) {
+                        _scopes.back().payloadAliases.push_back({ sp, bn });
                         _moveState[bn] = MoveState::NotMoved;   // tracked from here, so a branch merge sees it
+                        if (a->block) rejectSubjectWriteInLoop(a->block, sp, bn);
                     }
                     if (isConstReceiver(m->subject)) _constLocals.insert(bn);   // a const subject: a const alias
                 }
@@ -42247,9 +42278,6 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     if (!regionInputReason(bcty, bn, seen, /*definite=*/true).empty()) { _constLocals.insert(bn); _constBindingSource[bn] = m->subject; }
                 } else if (_constLocals.count(bn) && !_refBindingOperand.count(bn)) _constBindingSource[bn] = m->subject;
                 _localTypes[bn] = (isClass(bcty) || isInterface(bcty) || isSigType(bcty)) ? bcty : "";
-                if (!_scopes.empty() && !_scopes.back().payloadAliases.empty()
-                    && _scopes.back().payloadAliases.back().alias == bn && a->block)
-                    rejectSubjectWriteInLoop(a->block, _scopes.back().payloadAliases.back().subject, bn);
                 // …and the TYPE NODE, which `_localTypes` deliberately drops (it keeps classes only, so a
                 // primitive payload records ""). Without it the classifier cannot answer for a payload
                 // binding, and milestone 6's rule did not hold through one: `int8 n = match (big()) { case
@@ -57724,6 +57752,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         if (auto* rid = dynamic_cast<IdentifierNode*>(receiver.get())) if (rid->value) who = *rid->value;
         // Its declaration was refused, or its import (KR-389), and said why.
         if (!who.empty() && (_refusedBindings.count(who) || _nsCtx.refusedImports.count(who))) return "0";
+        if (_refusedBindings.count(rootBinding(receiver))) return "0";    // `q[0].length()`, `q` refused
         if (namesRefusedImport(receiverTypeNode(receiver))) return "0";   // `DynamicArray<Command>` (KR-530)
         // A generic enum's bare member (`Slot::Empty.isEmpty()`) names no instance — say THAT, as a read of it does.
         if (auto* rid = dynamic_cast<IdentifierNode*>(receiver.get()))

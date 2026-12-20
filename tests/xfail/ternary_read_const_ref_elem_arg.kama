@@ -1,0 +1,13 @@
+// A `const ref` argument `c ? arr[0] : z` beside `ref arr` (KR-587). Through 0.9.1236 the callee grew `arr` and then
+// read `a`, which pointed into the old buffer (0 where 8; a heap use-after-free under ASan).
+import { std::collections::DynamicArray };
+fn int32 f(const ref string a, ref DynamicArray<string> b) {
+    for (int32 i = 0; i < 64; i++) { b.add(item: "q".concat(other: "")); }
+    return cast<int32>(a.length());
+}
+fn uint8 main() {
+    DynamicArray<string> arr = DynamicArray.empty(); arr.add(item: "abcdefg".concat(other: "h"));
+    string z = "zz".concat(other: "");
+    bool c = true;
+    return cast<uint8>(f(a: c ? arr[0] : z, b: ref arr));
+}

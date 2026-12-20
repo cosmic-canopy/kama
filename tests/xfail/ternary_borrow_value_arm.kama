@@ -1,0 +1,9 @@
+// A `?:` is a place only when both arms are: `(c ? a : mk())` is a value, which nothing holds past the statement.
+import { std::collections::DynamicArray };
+fn DynamicArray<string> mk() { DynamicArray<string> x = DynamicArray.empty(); x.add(item: "m".concat(other: "")); return give x; }
+fn uint8 main() {
+    DynamicArray<string> a = DynamicArray.empty(); a.add(item: "x".concat(other: "y"));
+    bool c = false; int32 n = 0;
+    borrow (c ? a : mk()) as r { n = cast<int32>(r[0].length()); }
+    return cast<uint8>(n);
+}

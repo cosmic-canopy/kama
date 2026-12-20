@@ -4157,28 +4157,6 @@ mint choosing between two locks are refused by the same path. So is `fn const re
 
 **Size:** S.
 
-<a id="s2-ternary-read"></a>
-
-### A read through a `?:` place escapes the overlap and payload checks (KR-587)
-
-Found by the third adversarial review of the `?:` place (`0.9.1224`); every shape is present on `0.9.1223`. A `?:` that
-is borrowed is a place either arm may be, and three checks that hold a read against a write ask the place's root
-through helpers with no `?:` case:
-- a receiver's overlap with a `ref` argument (`elemPlaces(receiver)`): `(c ? arr[0] : r2).firstAfter(all: ref arr)`,
-  where `firstAfter` is a `const fn` that grows `arr`, reads its own receiver after the reallocation (panic, 134;
-  ASan heap-use-after-free); `arr[0].firstAfter(all: ref arr)` is refused;
-- two arguments' overlap: `f(a: c ? arr[0] : z, b: ref arr)` with `a` a `const ref string` (0, ASan use-after-free),
-  and `g(a: c ? x : y, b: ref x)` changes `a` under the callee (1 where 41); the direct forms are refused;
-- a `match` payload: `match ((c ? e : f)) { case Full(items: v): { e = St::Junk(…); r = cast<int32>(v[0].length()); } … }`
-  reads the replaced payload (139); `match (e)` is refused, "`v` borrows the payload of `e`, which the write … replaced".
-
-And `borrow (c ? a : b) as r` is refused as "a value", followed by a stray "raw pointer access requires an `unsafe fn`",
-where SPEC says a borrowed `?:` is a place. A read through the place stays (SPEC, *A ternary place is read and never
-written*, since `0.9.1236`): `borrowHostRoots` already walks both arms (`0.9.1224`), and `elemPlaces`, the argument check
-and the payload check want the same walk. Probes: the review's `x01`, `x03`, `a01`, `a03`, `a07`, `ms10`, `ms14`, `l06`.
-
-**Size:** S–M.
-
 <a id="s2-store-rule-bypass"></a>
 
 ### A view stored into a window-closing view escapes the store rule through a second `ref` or a contract (KR-588)

@@ -1,0 +1,15 @@
+// A `const fn` called on a `?:` that takes `ref` to one of its arms (KR-587). Through 0.9.1236 the overlap check asked
+// the receiver for one place and found none, so `firstAfter` grew `r1` while `this` was `r1`; `r1.firstAfter(other:
+// ref r1)` was refused.
+import { std::collections::DynamicArray };
+type resource R {
+    DynamicArray<int32> items;
+    public ctor make(int32 v) { this.items = DynamicArray.empty(); this.items.add(item: v); }
+    public fn void grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: i); } }
+    public const fn int32 firstAfter(ref R other) { other.grow(); return this.items[0]; }
+}
+fn uint8 main() {
+    R r1 = R.make(v: 7); R r2 = R.make(v: 9);
+    bool c = true;
+    return cast<uint8>((c ? r1 : r2).firstAfter(other: ref r1));
+}

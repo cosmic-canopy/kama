@@ -1,0 +1,17 @@
+// `borrow (c ? a : b) as r` names one of two places (KR-587): `r` reads whichever arm `c` chose, an element of either,
+// and a view over either, while both stay held for the window. Through 0.9.1236 it was refused as "a value", with a stray
+// "raw pointer access requires an `unsafe fn`" after it.
+import { std::collections::DynamicArray };
+fn uint8 main() {
+    DynamicArray<string> a = DynamicArray.empty(); a.add(item: "x".concat(other: "y"));
+    DynamicArray<string> b = DynamicArray.empty(); b.add(item: "abcdef".concat(other: "g"));
+    bool c = false; int32 n = 0;
+    borrow (c ? a : b) as r { n = cast<int32>(r[0].length()); }                      // b: 7
+    borrow (!c ? a[0] : b[0]) as s { n = n + cast<int32>(s.length()); }              // a[0]: 2
+    borrow (c ? a : b).view() as v { n = n + cast<int32>(v[0].length()); }           // b: 7
+    borrow (c ? a : b) as r { foreach (string t in a) { n = n + cast<int32>(t.length()); } }   // reading an arm: 2
+    a.add(item: "after".concat(other: ""));                                          // held no longer
+    bool d = true;
+    borrow (c ? b : (d ? a : b)) as w { n = n + cast<int32>(w.length()) * 12; }      // a, now 2 long: 24
+    return cast<uint8>(n);                                                           // 7 + 2 + 7 + 2 + 24 = 42
+}

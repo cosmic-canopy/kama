@@ -1,0 +1,12 @@
+// A `match` over `(c ? o1 : o2)` binds the payload in place, and the arm replaces `o1` (KR-587). Through 0.9.1236 the
+// subject had no place, so the write went unseen and `v` read the freed string; `match (o1)` was refused.
+fn uint8 main() {
+    Optional<string> o1 = Optional::Some(value: "abcdefghij".concat(other: "0123456789012345678901234567890"));
+    Optional<string> o2 = Optional::None;
+    bool c = true; int32 r = 0;
+    match ((c ? o1 : o2)) {
+        case Some(value: v): { o1 = Optional::Some(value: "q".concat(other: "")); r = cast<int32>(v.length()); }
+        case None: r = 1;
+    };
+    return cast<uint8>(r);
+}

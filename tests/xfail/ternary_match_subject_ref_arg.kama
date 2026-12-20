@@ -1,0 +1,13 @@
+// The same through a helper that takes `ref o1` (KR-587): through 0.9.1236 `v` read the payload `reset` freed (0 where
+// 41).
+fn void reset(ref Optional<string> o) { o = Optional::None; }
+fn uint8 main() {
+    Optional<string> o1 = Optional::Some(value: "abcdefghij".concat(other: "0123456789012345678901234567890"));
+    Optional<string> o2 = Optional::None;
+    bool c = true; int32 r = 0;
+    match ((c ? o1 : o2)) {
+        case Some(value: v): { reset(o: ref o1); r = cast<int32>(v.length()); }
+        case None: r = 1;
+    };
+    return cast<uint8>(r);
+}

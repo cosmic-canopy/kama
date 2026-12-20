@@ -1716,7 +1716,7 @@ the "moved on some paths" error an `if` gets. A move nested deeper in an arm, su
 or the right side of `&&`/`||`, is judged the same way. <!-- xfail: ternary_move_in_arm, shortcircuit_move_rhs -->
 Where the ternary is borrowed instead of handed off, it is a place it reads: the receiver of a `const fn`, a
 `const ref` argument, a `match` subject (its bindings are `const`), an operand, the collection a by-value `foreach`
-walks. `(useName ? name : fallback).length()` reads <!-- test: ternary_foreach_place -->
+walks, the place a `borrow` names (`borrow (c ? a : b) as r`, with `r` `const`). `(useName ? name : fallback).length()` reads <!-- test: ternary_foreach_place, borrow_ternary_place -->
 the chosen string where it lives and copies nothing. A fresh arm there is held in a temporary, which is dropped only if that arm ran, and a
 marker there is refused as on any other sub-expression. <!-- xfail: ternary_arm_copy_borrow -->
 A ternary yields one of its arms, handed off or as a place, so its arms are one type; a class and a class derived <!-- xfail: ternary_place_mixed_types, ternary_handoff_mixed_types -->
@@ -1730,6 +1730,10 @@ deep here as everywhere, so a non-`const` call through a ternary of two handles 
 `Shared<Pane> h = c ? a : b;` hands one off and `h` writes. This is Swift's rule ("result of conditional operator
 '? :' is never mutable"); of the other memory-safe languages, C# and Rust write through a conditional only with each
 arm marked as a reference, and Rust then needs its borrow checker to judge it.
+A read through it is judged against both arms, since either may be the one read: a `ref` argument to either arm <!-- xfail: ternary_read_receiver_ref_arg, ternary_read_receiver_elem_arm, ternary_read_const_ref_elem_arg -->
+beside it in one call, a view of either written in that call, a write to either arm in a `match` arm that binds <!-- xfail: ternary_read_const_ref_view_arg, ternary_read_const_ref_two_refs, ternary_match_subject_write -->
+the subject's payload, and a write to either while a `borrow` holds the `?:`. A `?:` is a place only when both arms <!-- xfail: ternary_match_subject_ref_arg, ternary_match_subject_retag, ternary_borrow_freezes_arms -->
+are, so `borrow (c ? a : mk()) as r` is refused as a borrow of a value is. <!-- xfail: ternary_borrow_alias_write, ternary_borrow_value_arm -->
 `this` in a member is an arm like any other. <!-- test: ternary_this_arm -->
 
 **A value-producing `match` hands off one arm the same way.** A named owning value in an arm carries its <!-- test: match_arm_handoff -->

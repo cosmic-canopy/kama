@@ -1,0 +1,9 @@
+// `g(a: c ? x : y, b: ref x)`, `a` a `const ref string` (KR-587). Through 0.9.1236 the callee replaced `b` and read
+// `a`, the string it had just freed (1 where 41); `g(a: x, b: ref x)` was refused.
+fn int32 g(const ref string a, ref string b) { b = "q".concat(other: ""); return cast<int32>(a.length()); }
+fn uint8 main() {
+    string x = "abcdefghij".concat(other: "0123456789012345678901234567890");
+    string y = "zz".concat(other: "");
+    bool c = true;
+    return cast<uint8>(g(a: c ? x : y, b: ref x));
+}

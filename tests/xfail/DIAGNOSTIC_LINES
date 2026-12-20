@@ -2030,7 +2030,7 @@ static_shadows_inherited	static_shadows_inherited.kama:11:0
 static_this	static_this.kama:5:42
 static_virtual	static_virtual.kama:5:4
 string_bytes_no_constview	string_bytes_no_constview.kama:6:14
-string_bytes_no_constview_borrow	string_bytes_no_constview_borrow.kama:5:4 string_bytes_no_constview_borrow.kama:5:47
+string_bytes_no_constview_borrow	string_bytes_no_constview_borrow.kama:5:4
 string_bytes_no_constview_chained	string_bytes_no_constview_chained.kama:5:23
 string_into_bytes_moved	string_into_bytes_moved.kama:8:23
 string_into_bytes_no_dynamicarray	string_into_bytes_no_dynamicarray.kama:7:13
@@ -2050,12 +2050,23 @@ template_escape	template_escape.kama:7:4 template_escape.kama:8:4
 ternary_arm_copy_borrow	ternary_arm_copy_borrow.kama:7:28 ternary_arm_copy_borrow.kama:7:37
 ternary_arm_give	ternary_arm_give.kama:7:15
 ternary_arm_move_resource	ternary_arm_move_resource.kama:10:12
+ternary_borrow_alias_write	ternary_borrow_alias_write.kama:7:30
+ternary_borrow_freezes_arms	ternary_borrow_freezes_arms.kama:8:30
+ternary_borrow_value_arm	ternary_borrow_value_arm.kama:7:4
 ternary_foreach_iterators	ternary_foreach_iterators.kama:16:4
 ternary_handoff_bare_named	ternary_handoff_bare_named.kama:7:15
 ternary_handoff_mixed_types	ternary_handoff_mixed_types.kama:8:29
+ternary_match_subject_ref_arg	ternary_match_subject_ref_arg.kama:9:65
+ternary_match_subject_retag	ternary_match_subject_retag.kama:11:109
+ternary_match_subject_write	ternary_match_subject_write.kama:8:98
 ternary_move_in_arm	ternary_move_in_arm.kama:8:4
 ternary_place_const_arm	ternary_place_const_arm.kama:4:80
 ternary_place_mixed_types	ternary_place_mixed_types.kama:11:48 ternary_place_mixed_types.kama:11:49
+ternary_read_const_ref_elem_arg	ternary_read_const_ref_elem_arg.kama:12:23
+ternary_read_const_ref_two_refs	ternary_read_const_ref_two_refs.kama:8:23
+ternary_read_const_ref_view_arg	ternary_read_const_ref_view_arg.kama:9:35
+ternary_read_receiver_elem_arm	ternary_read_receiver_elem_arm.kama:16:23
+ternary_read_receiver_ref_arg	ternary_read_receiver_ref_arg.kama:14:23
 ternary_write_assign	ternary_write_assign.kama:16:4
 ternary_write_closing_view	ternary_write_closing_view.kama:18:46
 ternary_write_compound	ternary_write_compound.kama:5:4

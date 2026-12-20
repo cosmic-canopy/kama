@@ -1,0 +1,17 @@
+// A `const fn` on `(c ? arr[0] : r2)` that grows `arr` through a `ref` argument (KR-587). Through 0.9.1236 the callee
+// read its own receiver after `arr` reallocated: "index out of bounds" (134), and a heap use-after-free under ASan.
+import { std::collections::DynamicArray };
+type resource R {
+    DynamicArray<int32> items;
+    public ctor make(int32 v) { this.items = DynamicArray.empty(); this.items.add(item: v); }
+    public const fn int32 firstAfter(ref DynamicArray<R> all) {
+        for (int32 i = 0; i < 64; i++) { all.add(item: R.make(v: i)); }
+        return this.items[0];
+    }
+}
+fn uint8 main() {
+    DynamicArray<R> arr = DynamicArray.empty(); arr.add(item: R.make(v: 7));
+    R r2 = R.make(v: 9);
+    bool c = true;
+    return cast<uint8>((c ? arr[0] : r2).firstAfter(all: ref arr));
+}
