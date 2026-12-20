@@ -4761,8 +4761,12 @@ below):
   clean and 57 refused files error, agreeing with the compiler. (Its message counts "0 corpus tests" under mawk, whose
   awk has no `{70,}`; the cases do run.)
 - **Step 1's whole gate** (`./dev matrix` at the editors' pin, `3f825ed3`, in a gate worktree with tree-sitter's
-  `node_modules` copied in; wasm with emsdk sourced): native 3,989 fixtures and sanitizers 3,990 passed, 0 failed. The
-  wasm leg and the guards were still running when this was written; the next commit records them.
+  `node_modules` copied in; wasm with emsdk sourced): **green.** Native 3,989, sanitizers 3,990 and wasm 3,844 fixtures
+  passed, 0 failed, and 137 guards passed, 0 failed, in 66 minutes (`check-compiler-asan` 55 of them); no browser was
+  left. `check-treesitter` ran its parser checks this time (4,492 accepted files parse clean). Skipped here, as always on
+  this box: the platform-only guards, and `check-syntax` (VS Code's grammar; no `editor/vscode/node_modules`). The gate
+  ran before the replay onto KR-604's filing, which changed only the roadmap's rows and line ceiling. Not run: macOS and
+  Windows.
 - **Step 2's decisions briefed and probed** ([the brief](#s2-const-step2-decisions)): decisions 4, 6 and 8 and finding 9,
   and two more the probes found (B, a conditional's arms; F, a member's parameters in a read-only form), each run on the
   spike, `dev` and C++. Put to the maintainer the same day and ruled, all six as recommended. Probing found two holes on the spike (B and F, each exit 2),
@@ -4772,12 +4776,9 @@ below):
   line for line, and the editors' pin set again.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, and the `FixedArray` fix. The whole gate over the arc on `0.9.1216`, the fix then numbered `0.9.1217` (the night
-of 2026-12-18, from VS Code's terminal), is the last full gate: native 3,920, sanitizers 3,921 and wasm 3,774 fixtures, and 135
-guards. One failed under the gate's load and passed alone: `check-wasm-run`'s steady case, KR-571's bar again (1366x682
-at load, 1366x620 a second later), its second sighting. No browser was left either time. `./dev matrix` stops after
-`test all` when a leg fails, so the guards then ran on their own (`./dev check`): 135 passed. The legs took 23 min and
-the guards 50 (`check-compiler-asan` 49). macOS and Windows were not run.
+briefs, the `FixedArray` fix and step 1 (`0.9.1421` to `0.9.1425`). The last full gate is step 1's, on 2026-12-20 at
+`0.9.1425` (*Done in a tenth session*): native 3,989, sanitizers 3,990 and wasm 3,844 fixtures and 137 guards, all
+passed; macOS and Windows were not run.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
