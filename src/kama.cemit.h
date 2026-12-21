@@ -5489,6 +5489,7 @@ private:
     // the rest of its path kept past an exact one. `exact`: `place` is the place itself (exactPlace), not a call's roots.
     std::vector<AliasSubject> payloadSubjects(const std::vector<std::string>& place, bool exact = true);
     static bool exactPlace(ASTNode* n);   // names, fields and elements alone: elemPlaces gives the place itself
+    SharedExpression inlineViewBase(SharedExpression e);   // the in-place storage a view reads, or null (KR-641)
     bool foreachElementBinding(const std::string& name) const;   // a live `foreach (ref …)` loop's binding
     bool elementStore(SharedExpression op, std::vector<std::vector<std::string>>& out);   // where `op[…]` is all of it
     std::map<std::string, SharedExpression> _viewAliasRecv;   // a view `borrow`'s alias -> the receiver its mint was called on

@@ -4552,7 +4552,8 @@ three, fixed too: a place or a view a method of a local object hands back from i
 hands back, a value `match`'s arms and a generic forwarder's view argument were held in nothing; a compound on a member
 of a `@packed` type took the member's misaligned address for the new bitwise and user-operator forms; and a hold span
 turned a clean body's unchecked call into a checked one with no hold emitted, 17% slower in a tight loop. KR-639..641
-are older, or a refusal, and `0.9.1249` shows each but KR-641 (a fourth, a `Simd` compound, was fixed in `0.9.1261`).
+are older, or a refusal, and `0.9.1249` shows each but the `InlineArray` view's refusal (fixed in `0.9.1281`); a fourth, a
+`Simd` compound, was fixed in `0.9.1261`.
 A fifth (176 probes) found three, fixed too: an element of a view (`a.vm()[0] += b.grow()`) and a block arm's `:=` value
 stood in nothing, held or judged, so with one handle or
 none they built and read freed storage, and the new bitwise forms did where C's had run the right side first; and a
@@ -4684,24 +4685,6 @@ always do. Rust refuses a reference to a packed field (E0793, "reference to pack
 answer is a copy: `{ let mut d = r.data; put(&mut d); r.data = d; }`. kama's choice is between refusing a `ref`, a
 receiver and a build into such a member, naming the copy to write, and making the copy itself where the member is
 handed over; the build into one is a store of a value built aside either way. **Size:** M.
-
-<a id="s2-inline-array-view-write"></a>
-
-#### A view over an `InlineArray` is refused beside an in-place write (KR-641)
-
-```kama fragment
-fn isize zap(ref InlineArray<int32>#(2) a) { a[1] = 2; return 0; }
-sumv(v: ia.view(), k: zap(a: ref ia))                 // refused since 0.9.1252
-ia.view().slice(from: zap(a: ref ia), count: 2)       // refused since 0.9.1253
-```
-
-Both say a later argument "would read storage `k` moved or freed" (probes `r05`, `r07`, `r09`), and `0.9.1249` built
-both, exit 42. An `InlineArray`'s elements live in the array, so a write through `ref ia`, even of the whole array,
-leaves them where the view reads them; with `string` elements the strings it replaces are dropped, and the view reads
-the new ones. The rules (`laterWriteMoves` for the argument and the view receiver) count every write of a view's root
-as a move. They want the `InlineArray` case placeCanMove already has (`inPlace`), for a root reached without a heap
-container or a handle on its path; and where a write is refused that does not move the storage, the sentence should
-say what it does. **Size:** S.
 
 <a id="s2-payload-handle-view"></a>
 

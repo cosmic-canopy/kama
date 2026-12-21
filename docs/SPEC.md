@@ -2194,7 +2194,10 @@ judged as a view argument: `Win.over(v: xs.view()).firstPlus(k: grow(xs: ref xs)
 `xs.view().slice(from: grow(xs: ref xs), count: 1)`. <!-- xfail: view_receiver_slice -->
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->
 nor is an element written in place beside one (`a[0].add(by: a[1].bump())`: `a[1]` may be `a[0]`, which stays where
-it is), a `?:` over values, which is copied where it is written, or a later argument that only reads.
+it is), a `?:` over values, which is copied where it is written, or a later argument that only reads. A view of an <!-- test: inline_array_view_later_write -->
+`InlineArray` reads the array's own storage, so it moves only as the array's place does: `sumv(v: ia.view(), k:
+zap(a: ref ia))` builds and reads what `zap` wrote. The same view is refused beside a growth of the list when the <!-- xfail: inline_array_view_moves -->
+array is an element of a `DynamicArray`, and beside any write of the object when a `Shared` holds it.
 
 `ref` and `out` parameters both pass by pointer, but they are **different promises**:
 

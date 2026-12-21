@@ -36888,10 +36888,17 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             std::vector<Held> held;
             if (reads) {
                 Held h; h.text = unparseExpr(ax);
-                if (view) viewRootPlaces(ax, h.in); else elemPlaces(ax, h.in);
-                // What a `Shared` may hold is held at run time whatever writes it (holdPlace), so it is judged so here.
-                h.strict = heldAtRunTime(ax, true);
-                if (!h.in.empty()) held.push_back(h);
+                // A view of storage held in place reads it where that place is, so it moves only as a `ref` of the place
+                // would (KR-641): through 0.9.1280 `sumv(v: ia.view(), k: zap(a: ref ia))` was refused as a move.
+                // ...unless a `Shared` may hold it, where any write of what it is in traps while the view is held.
+                if (SharedExpression in = view && !heldAtRunTime(ax, true) ? inlineViewBase(ax) : nullptr) {
+                    if (placeCanMove(in, h.in, h.box, false, &h.own, &h.strict)) held.push_back(h);
+                } else {
+                    if (view) viewRootPlaces(ax, h.in); else elemPlaces(ax, h.in);
+                    // What a `Shared` may hold is held at run time whatever writes it (holdPlace), so it is judged so here.
+                    h.strict = heldAtRunTime(ax, true);
+                    if (!h.in.empty()) held.push_back(h);
+                }
             } else {
                 std::vector<SharedExpression> borrowed;
                 if (p.byRef) borrowed.push_back(ax);
@@ -39430,6 +39437,29 @@ bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
                  : "a `Shared` may hold what it is in, so it is held from there until it is written, and any write "
                    "there traps while it is held") + ". Compute the right side into a local first").c_str(), v->line);
     return true;
+}
+
+// The place whose own storage a view reads, when the view is made from storage held in place by calls on views alone
+// (`ia.view()`, `ia.viewMut().slice(from: 1, count: 2)`): an `InlineArray`'s elements are in the array, so the view
+// moves only as that place does, and a write of the array leaves them where the view reads them. Null for any other
+// view, and for one a call in the chain may have made over other storage too (a view or a `ref` it was handed).
+SharedExpression CEmitter::inlineViewBase(SharedExpression e)
+{
+    if (!isViewCType(exprClass(e))) return nullptr;
+    SharedExpression at = e;
+    while (isViewCType(exprClass(at))) {
+        auto* inv = dynamic_cast<InvocationNode*>(at.get());
+        auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
+        if (!ma || !ma->expression) return nullptr;
+        at = ma->expression;
+    }
+    auto ci = _classes.find(exprClass(at));
+    if (ci == _classes.end() || !ci->second.isIntrinsicColl
+        || (ci->second.collKind != CollKind::Fixed && ci->second.collKind != CollKind::Storage)) return nullptr;
+    std::vector<std::vector<std::string>> viewed, own;
+    viewRootPlaces(e, viewed);
+    elemPlaces(at, own);
+    return viewed == own ? at : nullptr;
 }
 
 // A place reached through names, fields and elements alone (either arm of a `?:` of such): its elemPlaces path is the
@@ -59882,17 +59912,26 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         if (isViewCType(cls) && rmi && !rmi->isStatic && call->args && !call->args->empty() && _diagAttempts == recvSaid
             && recvMoved.msg.empty()) {
             std::vector<std::vector<std::string>> rin;
-            viewRootPlaces(receiver, rin);
-            const bool rstrict = !rin.empty() && heldAtRunTime(receiver, true);
+            std::vector<std::string> rbox;
+            size_t rown = 0;
+            bool rstrict = false;
+            // A view of storage held in place is where that place is, and moves only as a `ref` of it would (KR-641):
+            // through 0.9.1280 `ia.view().slice(from: zap(a: ref ia), count: 2)` was refused as a move.
+            if (SharedExpression inl = heldAtRunTime(receiver, true) ? nullptr : inlineViewBase(receiver)) {
+                if (!placeCanMove(inl, rin, rbox, false, &rown, &rstrict)) rin.clear();
+            } else {
+                viewRootPlaces(receiver, rin);
+                rstrict = !rin.empty() && heldAtRunTime(receiver, true);
+            }
             for (auto& a : *call->args) {
                 if (rin.empty() || !a || !a->expression || argIsPlainRead(a->expression)) continue;
                 std::vector<std::string> hit;
                 int hitLine = 0;
-                if (!laterWriteMoves(rin, {}, true, a->expression, hit, hitLine, 0, rstrict)) continue;
+                if (!laterWriteMoves(rin, rbox, true, a->expression, hit, hitLine, rown, rstrict)) continue;
                 const std::string by = a->name && a->name->value ? *a->name->value : std::string("?");
                 std::vector<std::string> moved;
                 int movedLine = 0;
-                const bool frees = !rstrict || laterWriteMoves(rin, {}, true, a->expression, moved, movedLine, 0, false);
+                const bool frees = !rstrict || laterWriteMoves(rin, rbox, true, a->expression, moved, movedLine, rown, false);
                 recvMoved.msg = "the argument `" + by + "` writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
                               + "), which `" + unparseExpr(receiver) + "`, the receiver of `" + method + "`, views: a "
                               "receiver is reached before its arguments run, so "

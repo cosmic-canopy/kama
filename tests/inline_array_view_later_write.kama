@@ -1,0 +1,22 @@
+// A view of an `InlineArray` reads the array's own storage, which no write of the array moves: it moves only as the
+// array's place does. So a later argument that writes the array is not refused, beside a view argument and beside a view
+// receiver, and the view reads what the write left, the strings it replaced included. 0.9.1249 to 0.9.1251 built these,
+// 0.9.1252 to 0.9.1280 refused them as reading storage the write moved or freed (KR-641).
+// tests/xfail/inline_array_view_moves holds the array somewhere that does move.
+import { std::collections::ConstView };
+fn isize zap(ref InlineArray<int32>#(3) a) { a[1] = 2; return 0; }
+fn isize swap(ref InlineArray<string>#(2) a) { InlineArray<string>#(2) b = ["fresh", "xx"]; a = give b; return 0; }
+fn int32 sumv(ConstView<int32> v, isize k) { return v[0] + v[1] + cast<int32>(k); }
+fn int32 lens(ConstView<string> v, isize k) { return cast<int32>(v[0].length() + v[1].length()) + cast<int32>(k); }
+fn int32 viaRef(ref InlineArray<string>#(2) a) { return lens(v: a.view(), k: swap(a: ref a)); }
+fn uint8 main() {
+    InlineArray<int32>#(3) ia = [40, 1, 7];
+    int32 a = sumv(v: ia.view(), k: zap(a: ref ia));                                       // 42
+    ia[1] = 1;
+    int32 b = sumv(v: ia.view().slice(from: zap(a: ref ia), count: 2), k: 0);              // 42
+    InlineArray<string>#(2) ss = ["a long string that lives on the heap", "b"];
+    int32 c = lens(v: ss.view(), k: swap(a: ref ss));                                      // 7
+    InlineArray<string>#(2) tt = ["another long string on the heap", "c"];
+    int32 d = viaRef(a: ref tt);                                                           // 7
+    return cast<uint8>(a + b + c + d - 56);                                                // 42
+}

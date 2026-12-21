@@ -1108,6 +1108,7 @@ inline_array_owning_static	inline_array_owning_static.kama:4:0
 inline_array_size_local	inline_array_size_local.kama:5:4
 inline_array_size_runtime_static	inline_array_size_runtime_static.kama:7:0
 inline_array_size_unknown	inline_array_size_unknown.kama:5:0 inline_array_size_unknown.kama:5:30
+inline_array_view_moves	inline_array_view_moves.kama:13:11 inline_array_view_moves.kama:18:41 inline_array_view_moves.kama:23:55 inline_array_view_moves.kama:24:71
 inline_array_view_no_constview	inline_array_view_no_constview.kama:6:23
 inline_dynamic_array_discarded_add	inline_dynamic_array_discarded_add.kama:6:4
 inline_dynamic_array_owning_in_value	inline_dynamic_array_owning_in_value.kama:4:0

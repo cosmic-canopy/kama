@@ -1,0 +1,25 @@
+// A view of an `InlineArray` moves as the array's place does, so it is still refused beside a later argument where that
+// place moves: an element of a heap list the argument grows, and a payload whose `Optional` the argument clears (which
+// drops the strings the view reads). So is one of an array a `Shared` holds, which the run-time hold traps on when any
+// write reaches the object while the view is held (`shared`, `sharedReceiver`: refused here, not built to panic).
+// tests/inline_array_view_later_write holds the array where nothing moves it.
+import { std::collections::DynamicArray, std::collections::ConstView };
+fn isize grow(ref DynamicArray<InlineArray<int32>#(2)> a) { for (int32 i = 0; i < 100; i++) { a.add(item: [1, 2]); } return 0; }
+fn isize clear(ref Optional<InlineArray<string>#(2)> o) { o = Optional::None; return 0; }
+fn int32 sumv(ConstView<int32> v, isize k) { return v[0] + v[1] + cast<int32>(k); }
+fn int32 lens(ConstView<string> v, isize k) { return cast<int32>(v[0].length() + v[1].length()) + cast<int32>(k); }
+fn int32 element() {
+    DynamicArray<InlineArray<int32>#(2)> d = DynamicArray.empty(); d.add(item: [40, 2]);
+    return sumv(v: d[0].view(), k: grow(a: ref d));
+}
+fn int32 payload() {
+    Optional<InlineArray<string>#(2)> o = Optional::Some(value: ["a long string that lives on the heap", "b"]);
+    int32 r = 0;
+    match (o) { case Some(value: v): r = lens(v: v.view(), k: clear(o: ref o)); case None: r = 1; };
+    return r;
+}
+type value S { public InlineArray<int32>#(2) ia; public ctor make() { this.ia = [40, 1]; } }
+fn isize zap(ref S x) { x.ia[1] = 2; return 0; }
+fn int32 shared() { Shared<S> s = new S.make(); return sumv(v: s.ia.view(), k: zap(x: ref s)); }
+fn int32 sharedReceiver() { Shared<S> s = new S.make(); return sumv(v: s.ia.view().slice(from: zap(x: ref s), count: 2), k: 0); }
+fn uint8 main() { return cast<uint8>(element() + payload() + shared() + sharedReceiver()); }
