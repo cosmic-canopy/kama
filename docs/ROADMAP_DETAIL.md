@@ -4004,6 +4004,17 @@ the same shapes calling a method that grows `b.h` trap (`op07`). Under every opt
 nothing, and under 2 and 3 a writable operator is a non-`const` method call to the freeze, the write scan and the
 run-time access alike.
 
+**Re-ruled 2026-12-21 (user): fork 2, Rust's index pair.** Asked whether KR-532 (the Linux box's `const` refactor)
+changes the answer: it does not decide it, since KR-532 types what is read through a `const` place and this row
+decides whether an operator's `this` is one. Under KR-532 a `const` `this`'s handle field reads as `Owned<const X>`,
+whose `derefMut()` exists only for a writable `X`, so fork 1 still could not reach an element through a handle and
+fork 2 can. KR-532's fold of `ConstView` into `View<const T>` hands back a read-only place from the one `ref T
+operator[]` by substitution, so `View`'s second declaration goes with that fold, and the four owning containers
+(`DynamicArray`, `FixedArray`, `InlineDynamicArray`, `Deque`) keep both. The hole the first build opened (an operator
+handing back a writable handle from a `const` field) is KR-542's shape, which KR-532's step 2 closes by typing; this
+build keeps it shut by today's rule. The cost said with the ruling: this is the one place kama picks between two
+declarations by how the result is used, where a method pair is `name`/`nameMut`; an operator has no name to mark.
+
 <a id="s2-trackcaller-mint"></a>
 
 ### A `@trackCaller` mint named in a `borrow` does not compile in C (KR-580)
@@ -4354,6 +4365,8 @@ pass, keeps a construct whose meaning a reader must look up. Once refused, the m
 written before the move in its region, since a jump is then always emitted in the order it runs: `{ if (i < 2) {
 continue; } int32 s = eatSum(x: give x); return s; }` in a loop inside the call is refused by `0.9.1250` and is sound
 (probe `fr_jump_before_move`; the same arm with `return eatSum(x: give x);` builds). **Size:** S.
+
+**Ruled 2026-12-21 (user): refuse**, as recommended.
 
 <a id="s2-store-maybe-moved-target"></a>
 
