@@ -4792,12 +4792,18 @@ below):
   over a writable and a read-only pointer is the read-only arm's type (`typeOfExpr` and `exprTypeNode`, so a generic's
   `T` is the read-only pointer), and each `match` arm is checked where the `match`'s value goes. 13 matrix cells; the
   10 write cells but `ptr.constbinding.cond` (already refused, by R3) fail on the compiler before it. Three `xfail`s and
-  `const_ptr_cond_read`, built and run.
+  `const_ptr_cond_read`, built and run. The corpus's C is the same but that fixture's, over 1,501 fixtures.
+- **The arc's whole gate at that head** (`./dev matrix` at B's rule for the raw pointer, in a gate worktree with tree-sitter's
+  `node_modules` copied in; wasm with emsdk sourced): **green.** Native 4,014, sanitizers 4,015 and wasm 3,869 fixtures
+  passed, 0 failed, and 137 guards passed, 0 failed, the guards in 63 minutes (`check-compiler-asan` 52 of them); no
+  browser was left. `check-treesitter` ran its parser checks (4,517 accepted files parse clean, 57 refused files error,
+  agreeing with the compiler). Skipped, as always on this box: the platform-only guards and `check-syntax`. Not run:
+  macOS and Windows.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, the `FixedArray` fix, step 1 and B's rule for the raw pointer (`0.9.1421` to `0.9.1426`). The last full gate is step 1's, on 2026-12-20 at
-its head, before the replay onto `0.9.1232` (*Done in a tenth session*): native 3,989, sanitizers 3,990 and wasm 3,844 fixtures and 137 guards, all
-passed; macOS and Windows were not run.
+briefs, the `FixedArray` fix, step 1 and B's rule for the raw pointer (`0.9.1421` to `0.9.1426`). The last full gate
+ran at that head, B's rule for the raw pointer (*Done in an eleventh session*): native 4,014, sanitizers 4,015 and wasm
+3,869 fixtures and 137 guards, all passed; macOS and Windows were not run.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
@@ -4827,6 +4833,36 @@ pointer (`0.9.1423`) on 2026-12-19, night; the spelling (`0.9.1424`) and the ren
    read-only handle over a contract (`g2`, `g7`); KR-578; `when [T: nonconst]`; `x2` as a matrix cell, a generator
    carrier that *takes* a `T` (every carrier today only holds one, which is why the generator never met `x1` or `x2`),
    and `u4`.
+
+**Step 2, prepared (2026-12-20, late).** Nothing in it waits on a ruling. The spike's handle half was mapped hunk by
+hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be23`, `085dfd04`, `b11c8133`,
+`4f23adb5`, `357409af`, `d1a325de`, and `07929d83`'s two lines of std).
+- **Most of it applies as it stands:** the marker and its two attribute arms, `when [T: nonconst]` (`resolveWhenBound`,
+  `whenConditionsHold`), a read-only form registered after its plain record with its arguments first, no C of its own
+  (`DiscardC`, the struct order, the header and collection skips), the R2, R3, R5 and R6 hooks, privacy through the
+  plain form, `drop`/`sizeof` in a handle's own body, and the std lines. **Not ported:** the spike's switches
+  (`KAMA_SPIKE_*`), its first C rewrite (`EraseConst`, replaced on the spike itself), and two hunks the spike backed out
+  (a generic `T` exempt from R3; R6's early return for any read-only form, narrowed there to a handle instance).
+- **The one conflict, and its answer.** Step 1 names a raw pointer's `const` argument as an instance of its own,
+  `const<X>`, because `Optional<UnsafePtr<const X>>` and `Optional<UnsafePtr<X>>` are two C structs. A handle's
+  read-only form is its plain form's struct, and the spike emits no C for it by stripping a prefix marker from the
+  emitted text, which cannot strip step 1's closing `__kama_end`. So the two keep two spellings, each because its C
+  differs: a handle position's `const` takes the spike's prefix marker, and a raw pointer's keeps its instance name.
+  The check is a corpus C diff: no fixture without a read-only handle changes.
+- **Also found mapping it.** The spike ignores a `@handleFor` that names no type parameter; the port refuses it.
+  `overlayBound` knows `default` and `value` and not `nonconst`. `4f23adb5` and `357409af` need point b's `b11c8133`, so
+  it ports first. `dev`'s `unify` binds a bare `T` from `const<X>` to `X`, so `Shared<const X>` handed to a `Shared<T>`
+  parameter is refused by R2 at the parameter; a fixture shows it.
+- **Increments, each green alone:**
+  1. *The type.* `@handleFor(T)` on `Shared`, `Weak`, `Owned` and `HeapOwner`; R1 (`rejectConstTypeArgs`,
+     `namesRefusedType`, `validateGenericArgs`) admits a marked parameter; the second record; no C of its own;
+     `when [T: nonconst]` on `derefMut()` and `DerefMut<T>`; KR-544's derived rule, shown first (its decision 3, back to
+     the maintainer if a handle's clause cannot say it); narrowing (A, a hand-off included), B and D.
+  2. *Depth is the type.* Point b, R3 for a handle, R4 with the caller-judges rule gone, C (`downgrade` and `tryUpgrade`
+     as `const fn`), R6, F, E at the call, a contract's dispatch (`g2`, `g7`), and the two waiting programs. KR-542,
+     KR-544, KR-551, KR-576 and KR-578 close here.
+  3. *Generic bodies.* Point h as ruled, decision 7's deep form, `u4`, the `x2` cell and a generator carrier that takes
+     a `T`.
 
 **Step 1, prepared for the next session (2026-12-19).** Nothing in it waits on a ruling.
 - **What it is.** `UnsafePtr<const T>` replaces `UnsafeConstPtr<T>`: the grammar takes `const` as a type argument, and
