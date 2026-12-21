@@ -1,0 +1,48 @@
+// KR-544's rule takes away only what replaces the object behind a SHARED immutable value. What stays, each run:
+//  - a local of an immutable type is a place, as an `int32` local is, and is given another value;
+//  - an `Owned` is its value's only handle (its clause asks `[T: Sendable]`, not `Immutable`), so it is replaced through;
+//  - a `View` puts another `Leaf` in a slot of a list its caller holds;
+//  - a `Shared` over a type that is not immutable writes through `derefMut()`;
+//  - a `Shared<Leaf>` is read, copied and handed on, and a program's own marked handle writes a mutable `T`.
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray, std::collections::View };
+
+type immutable value Leaf {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+}
+
+type value Counter {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+}
+
+@handleFor(T) type value Cell<T> implements Sendable when [T: Immutable] {
+    UnsafePtr<T> p;
+    public unsafe ctor make(UnsafePtr<T> p) { this.p = p; }
+    public unsafe fn ref T get() when [T: nonconst] { return this.p[0]; }
+}
+
+fn void fill(View<Leaf> v) { v[0] = Leaf.make(x: 5); }
+
+unsafe fn int32 viaCell() {
+    Counter k = Counter.make();
+    Cell<Counter> c = Cell.make(p: addr(of: k));
+    c.get().n = 6;
+    return k.n;
+}
+
+fn uint8 main() {
+    Leaf a = Leaf.make(x: 1);
+    a = Leaf.make(x: 2);                                  // 2
+    Owned<Leaf> o = new Leaf.make(x: 0);
+    o.derefMut() = Leaf.make(x: 3);                       // 3
+    DynamicArray<Leaf> xs = DynamicArray.empty();
+    xs.add(item: Leaf.make(x: 0));
+    fill(v: xs.viewMut());                                // 5
+    Shared<Counter> c = new Counter.make();
+    c.derefMut() = Counter.make();
+    c.n = 4;                                              // 4
+    Shared<Leaf> s = new Leaf.make(x: 7);
+    Shared<Leaf> t = s;                                   // 7
+    return cast<uint8>(a.x + o.x + xs[0].x + c.n + t.x + viaCell());   // 2 + 3 + 5 + 4 + 7 + 6 = 27
+}

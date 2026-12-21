@@ -169,12 +169,12 @@ static bool isValueBound(const SharedIdentifier& b)
     return b && b->value && *b->value == "value" && !b->genericArg && (!b->genericArgs || b->genericArgs->empty())
         && (!b->qualifier || b->qualifier->empty());
 }
-// A `when [...]` gate that names no contract: `default`, which `whenConditionsHold` answers itself, and the kind bound.
-// The one list, read by `resolveWhenBound` and by the declaration check that refuses an unknown contract (KR-658), so
-// a structural gate added later is added here once.
+// A `when [...]` gate that names no contract: `default`, which `whenConditionsHold` answers itself, the kind bound, and
+// `nonconst` (KR-532), which holds when a handle's argument is not `const`. The one list, read by `resolveWhenBound` and
+// by the declaration check that refuses an unknown contract (KR-658), so a structural gate added later is added here once.
 static bool isStructuralWhenBound(const SharedIdentifier& b)
 {
-    return isValueBound(b) || (b && b->value && *b->value == "default");
+    return isValueBound(b) || (b && b->value && (*b->value == "default" || *b->value == "nonconst"));
 }
 // The words that say what a type IS (`type value P`, `when [T: value]`). None may name a type or a type parameter.
 static bool isKindWord(const std::string& n)
@@ -4016,6 +4016,87 @@ bool CEmitter::rejectConstTypeArgs(const SharedIdentifier& holder, bool isFuncti
     return refused;
 }
 
+// `@handleFor(T)` (KR-532's step 2) marks the type parameter a handle points at: `Shared`'s `T`, not its allocator. That
+// parameter's argument may be `const` (`Shared<const T>`, a handle through which the object is read), and `when [T:
+// nonconst]` gates what writes through it. The positions the attribute names go in `out`; the answer is "" or why the
+// attribute is refused. Judged where the attribute is read (collectClasses, collectInterfaces) and read silently where
+// a generic is pre-registered (noteHandleParams), which runs first.
+std::string CEmitter::handleForPositions(const SharedAttribute& at, const ClassDeclarationNode* cd, std::set<size_t>& out)
+{
+    const std::string who = cd && cd->name && cd->name->value ? *cd->name->value : "this type";
+    std::vector<std::string> params;
+    if (cd && cd->typeParams) for (auto& p : *cd->typeParams) if (p) params.push_back(*p);
+    if (params.empty())
+        return "`@handleFor(T)` names the type parameter a handle points at, and `" + who + "` has no type parameter";
+    if (!at->args || at->args->empty())
+        return "`@handleFor` names the type parameter `" + who + "` points at: `@handleFor(" + params[0] + ")`";
+    for (auto& a : *at->args) {
+        const std::string which = (a && a->name && a->name->value && !a->expression) ? *a->name->value : "";
+        size_t i = 0;
+        while (i < params.size() && params[i] != which) ++i;
+        if (which.empty() || i == params.size()) {
+            std::string have;
+            for (auto& p : params) have += (have.empty() ? "`" : ", `") + p + "`";
+            return "`@handleFor` takes the names of `" + who + "`'s type parameters (" + have + "), and "
+                 + (which.empty() ? std::string("this argument is not one") : "`" + which + "` is not one");
+        }
+        if (cd->comptimeParams)
+            for (auto& k : *cd->comptimeParams)
+                if (k && *k == which)
+                    return "`@handleFor(" + which + ")` names a compile-time value, and a handle points at a type";
+        out.insert(i);
+    }
+    return "";
+}
+
+void CEmitter::noteHandleParams(const std::string& tmpl, const ClassDeclarationNode* cd)
+{
+    if (!cd || !cd->attributes) return;
+    std::set<size_t> pos;
+    for (auto& at : *cd->attributes)
+        if (at && at->name && *at->name == "handleFor") handleForPositions(at, cd, pos);
+    if (pos.empty()) _handleParams.erase(tmpl);
+    else _handleParams[tmpl] = pos;
+}
+
+bool CEmitter::handleParam(const std::string& tmpl, size_t i) const
+{
+    auto h = _handleParams.find(tmpl);
+    return h != _handleParams.end() && h->second.count(i);
+}
+
+// KR-544's rule, derived as ruled: the clause that makes a handle `Sendable` carries the duty. A handle that crosses
+// isolates when its marked parameter is `Immutable` (`Shared<T> implements Sendable when [T: Immutable, …]`) promises
+// every isolate the same object, which nothing may then replace, so over an immutable argument that parameter is
+// read-only and `when [T: nonconst]` does not hold: `Shared<Leaf>` and `Weak<Leaf>` over a `type immutable value Leaf`
+// have no `derefMut()`. A handle whose clause asks something else (`Owned`'s `[T: Sendable]`) is its value's only
+// handle, and replacing that harms nobody. A program's own handle gets the rule from the clause it already writes.
+bool CEmitter::readOnlyByClause(const std::string& tmpl, size_t i, const std::vector<std::string>& params,
+                                const std::vector<SharedIdentifier>& concrete)
+{
+    if (!handleParam(tmpl, i) || i >= params.size() || i >= concrete.size() || _sendableContract.empty()) return false;
+    auto tt = _genericTypes.find(tmpl);
+    if (tt == _genericTypes.end() || !tt->second.baseTypesDecl() || !tt->second.baseTypesDecl()->interfaces) return false;
+    NsCtx saved = _nsCtx;
+    auto hc = _genericTypeCtx.find(tmpl);
+    if (hc != _genericTypeCtx.end()) _nsCtx = hc->second;   // the clause is spelled in the template's module
+    bool ro = false;
+    for (auto& itf : *tt->second.baseTypesDecl()->interfaces) {
+        if (ro || !itf || !itf->value || !itf->whenParams) continue;
+        if (resolveUserName(*itf->value, itf->qualifier) != _sendableContract) continue;
+        for (size_t c = 0; c < itf->whenParams->size() && !ro; ++c) {
+            const SharedIdentifier& p = (*itf->whenParams)[c];
+            const SharedIdentifier& b = itf->whenBounds ? (*itf->whenBounds)[c] : p;
+            if (!p || !p->value || *p->value != params[i]) continue;
+            const std::string bound = resolveWhenBound(b);
+            if (preludeLeaf(bound) != "Immutable") continue;
+            ro = whenConditionsHold(tmpl, { params[i] }, { bound }, { b }, params, concrete);
+        }
+    }
+    _nsCtx = saved;
+    return ro;
+}
+
 // A spelling refused where it is written, anywhere in it. Two ways:
 //  - it names a refused import: the head (`Command`) or a type argument at any depth (`DynamicArray<Command>`,
 //    `Optional<DynamicArray<Command>>`);
@@ -5006,7 +5087,7 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
     // A `when [T: B]` bound names a contract as a parameter's bound does, and is judged the same way: through 0.9.1262
     // a misspelled or undeclared one was accepted, and the member or conformance it gates silently never existed, while
     // a call was told its argument "does not satisfy" a contract nobody declared (KR-658). The structural gates,
-    // `default` and `value`, name no contract.
+    // `default`, `value` and `nonconst`, name no contract.
     auto checkWhenBounds = [&](const SharedIdentifierList& wb) {
         if (wb) for (auto& b : *wb)
             if (b && b->value && !isStructuralWhenBound(b)) checkTypeNode(b, "a `when` bound", "contract");
@@ -17816,9 +17897,13 @@ void CEmitter::collectInterfaces(SharedCompilationUnit unit)
                         unsupported("`@viewable` takes no arguments — it marks the whole contract, and the "
                                     "return type of each member self-selects which ones may mint", cd);
                     ii.isViewable = true;
+                } else if (*at->name == "handleFor") {   // KR-532: recorded by noteHandleParams at pre-registration
+                    std::set<size_t> pos;
+                    const std::string why = handleForPositions(at, cd, pos);
+                    if (!why.empty()) unsupported(why.c_str(), cd);
                 } else {
                     unsupported(("unknown contract attribute `@" + *at->name
-                                 + "` (expected `@viewable`)").c_str(), cd);
+                                 + "` (expected `@viewable` or `@handleFor(T)`)").c_str(), cd);
                 }
             }
         // Kind gate: `for <kinds>` is MANDATORY on a contract — the designer must state which kinds may
@@ -19064,12 +19149,16 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                         (mono ? ci.monotonicClock : wall ? ci.wallClock : ci.bootClock) = true;
                         if (decl.empty()) decl = ci.name;
                     }
+                } else if (*at->name == "handleFor") {   // KR-532: recorded by noteHandleParams at pre-registration
+                    std::set<size_t> pos;
+                    const std::string why = handleForPositions(at, cd, pos);
+                    if (!why.empty()) unsupported(why.c_str(), cd);
                 } else {
                     unsupported(("unknown type attribute `@" + *at->name
                                  + (*at->name == "linkName" ? "` here — `@linkName` names a C symbol, and only a "
                                     "`type expose value` or a `type extern value` has a C name to fix"
-                                    : "` (expected `@generate`, `@align(N)`, `@packed`, `@globalAllocator`, `@monotonicClock`, "
-                                      "`@wallClock` or `@bootClock`)")).c_str(), cd);
+                                    : "` (expected `@generate`, `@align(N)`, `@packed`, `@handleFor(T)`, `@globalAllocator`, "
+                                      "`@monotonicClock`, `@wallClock` or `@bootClock`)")).c_str(), cd);
                 }
             }
 
@@ -19083,7 +19172,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
             if (cd->baseTypes->interfaces)
                 for (auto& itf : *cd->baseTypes->interfaces) {
                     if (!itf || !itf->value) continue;
-                    checkWhenParams(itf->whenParams, cd->typeParams, ci.name, ci.declLine());
+                    checkWhenParams(itf->whenParams, itf->whenBounds, cd->typeParams, ci.name, ci.declLine());
                     ci.interfaces.push_back(*itf->value);  // bare; resolved in linkBases
                     // Copyable is NOMINAL: `implements Copyable(bare: give|copy)` is the opt-in (a lone
                     // `copy()` no longer implies it). Recognized by name — the capability markers are
@@ -19369,7 +19458,7 @@ void CEmitter::collectClasses(SharedCompilationUnit unit)
                         mi.isShared = md->isShared;   // `shared fn …` (KR-395)
                         checkSharedDecl(md, ci.name, ci.isBorrow ? "a `type view`" : nullptr);
                         checkConstPlaceReturn(md->isConst, md->isRef, md->isConstRef, *md->name->value, md->line);
-                        checkWhenParams(md->whenParams, cd->typeParams, ci.name, md->line);
+                        checkWhenParams(md->whenParams, md->whenBounds, cd->typeParams, ci.name, md->line);
                         if (md->whenParams)   // `fn … when [P: B, …]` — conditional method (AND of all)
                             for (size_t c = 0; c < md->whenParams->size(); ++c) {
                                 auto& p = (*md->whenParams)[c];
@@ -22884,7 +22973,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     // though its element isn't copyable, while `copy list<int32>` still works.
     bool copyableActive = ci.copyable;
     if (!ci.copyableWhenParams.empty()) {
-        copyableActive = whenConditionsHold(ci.copyableWhenParams, ci.copyableWhenBounds, ci.copyableWhenBoundNodes, params, concrete);
+        copyableActive = whenConditionsHold(tmpl, ci.copyableWhenParams, ci.copyableWhenBounds, ci.copyableWhenBoundNodes, params, concrete);
         if (!copyableActive) { ci.copyable = false; ci.methods.erase("copy"); ci.ctors.erase("copy"); }
     }
     // A KIND CLAUSE (`type resource Pair<T> value when [T: value]`, KR-191): this instance is a `value` when every gated
@@ -22907,7 +22996,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     for (auto it = ci.methods.begin(); it != ci.methods.end(); ) {
         const MethodInfo& mi = it->second;
         bool drop = !mi.whenParams.empty()
-                 && !whenConditionsHold(mi.whenParams, mi.whenBounds, mi.whenBoundNodes, params, concrete);
+                 && !whenConditionsHold(tmpl, mi.whenParams, mi.whenBounds, mi.whenBoundNodes, params, concrete);
         if (drop) it = ci.methods.erase(it); else ++it;
     }
     // An operator the template keyed by one of its parameters (`kama_op_mul__T`, see operatorOperandKey) is keyed by
@@ -22950,7 +23039,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     }
     // Resolve the `implements` list under THIS instance's subst (linkBases skips generic instances).
     if (ci.baseTypesDecl() && ci.baseTypesDecl()->interfaces) {
-        ci.interfaces = instanceInterfaces(ci, mangled, params, concrete);
+        ci.interfaces = instanceInterfaces(tmpl, ci, mangled, params, concrete);
         closeUnderRefinement(ci.interfaces);   // and what each refines (KR-133)
     }
     if (valueInst)   // `Copyable` is `for resource`; a value instance copies by its kind (see above)
@@ -23213,15 +23302,24 @@ void CEmitter::openInstances()
 // name that is not one was accepted and then judged "conservatively": on a generic type the member silently
 // vanished from every instance, and on a concrete type — which has no parameters at all — the gate was
 // never read, so the member was always there. Both look like working code, so both are refused.
-void CEmitter::checkWhenParams(const SharedIdentifierList& whenParams, const SharedStringList& typeParams,
-                               const std::string& owner, int line)
+void CEmitter::checkWhenParams(const SharedIdentifierList& whenParams, const SharedIdentifierList& whenBounds,
+                               const SharedStringList& typeParams, const std::string& owner, int line)
 {
     if (!whenParams) return;
-    for (auto& p : *whenParams) {
+    for (size_t c = 0; c < whenParams->size(); ++c) {
+        const SharedIdentifier& p = (*whenParams)[c];
         if (!p || !p->value) continue;
-        bool known = false;
-        if (typeParams) for (auto& t : *typeParams) if (t && *t == *p->value) known = true;
-        if (known) continue;
+        size_t known = SIZE_MAX;
+        if (typeParams) for (size_t i = 0; i < typeParams->size(); ++i) if ((*typeParams)[i] && *(*typeParams)[i] == *p->value) known = i;
+        const SharedIdentifier b = whenBounds && c < whenBounds->size() ? (*whenBounds)[c] : SharedIdentifier();
+        // `nonconst` (KR-532) gates what writes through a handle, so it asks of the parameter `@handleFor` marks, the one
+        // whose argument may be `const`. Any other parameter is never `const`, and the gate would hold always.
+        if (known != SIZE_MAX && b && b->value && *b->value == "nonconst" && !handleParam(owner, known))
+            unsupported(("`when [" + *p->value + ": nonconst]` gates what writes through a handle, and `" + demangleForDisplay(owner)
+                         + "` does not mark `" + *p->value + "` as what it points at (`@handleFor(" + *p->value + ")`): an "
+                         "unmarked parameter is never `const`, so the gate would hold always; remove it, or mark the "
+                         "parameter").c_str(), b->line ? b->line : line);
+        if (known != SIZE_MAX) continue;
         const int at = p->line ? p->line : line;
         if (!typeParams || typeParams->empty())
             unsupported(("`when [" + *p->value + ": …]` conditions on a type parameter, and `" + owner
@@ -23230,6 +23328,25 @@ void CEmitter::checkWhenParams(const SharedIdentifierList& whenParams, const Sha
             unsupported(("`when [" + *p->value + ": …]` names `" + *p->value + "`, which is not a type parameter "
                          "of `" + owner + "` — a gate conditions on the type's own parameters").c_str(), at);
     }
+}
+
+// Why `when [P: nonconst]` fails for the instance `inst`, whose parameter `i` is `P`: its argument is `const`, or its own
+// `Sendable` clause makes an immutable argument read-only (KR-544). "" when the gate holds.
+std::string CEmitter::nonconstWhy(const std::string& inst, size_t i)
+{
+    auto gi = _genericTypeInsts.find(inst);
+    if (gi == _genericTypeInsts.end() || i >= gi->second.typeArgs.size()) return "";
+    const std::vector<std::string>& params = _genericTypeParams[gi->second.templateKey];
+    if (i >= params.size()) return "";
+    const SharedIdentifier& a = gi->second.typeArgs[i];
+    if (isConstTypeArg(a))
+        return ", and its `" + params[i] + "` is `const`: what it points at is read through it and never written";
+    if (readOnlyByClause(gi->second.templateKey, i, params, gi->second.typeArgs))
+        return ", and `" + typeArgDisplay(a) + "` (for `" + params[i] + "`) is immutable: `" + demangleForDisplay(inst)
+             + "` crosses isolates because of that (`Sendable when [" + params[i] + ": Immutable]`), so every holder "
+               "reads one object and nothing replaces it. A value its holders replace is a type with a field, `type value "
+               "Counter { int32 n; }`";
+    return "";
 }
 
 // Why a generic instance lacks a method its TEMPLATE declares: the method's `when [...]` gate failed for this
@@ -23280,7 +23397,9 @@ std::string CEmitter::whenGateReason(const std::string& inst, const std::string&
             }
             std::vector<std::string> wp{tm.whenParams[c]}, wb{tm.whenBounds[c]};
             std::vector<SharedIdentifier> wn{c < tm.whenBoundNodes.size() ? tm.whenBoundNodes[c] : SharedIdentifier()};
-            if (!whenConditionsHold(wp, wb, wn, params, gi->second.typeArgs))
+            if (whenConditionsHold(gi->second.templateKey, wp, wb, wn, params, gi->second.typeArgs)) break;
+            if (tm.whenBounds[c] == "nonconst") why = nonconstWhy(inst, i);
+            else
                 why = ", and `" + typeArgDisplay(gi->second.typeArgs[i]) + "` (for `" + params[i]
                     + "`) does not satisfy `" + boundText(c) + "`";
             break;
@@ -23317,12 +23436,14 @@ std::string CEmitter::conformanceGateReason(const std::string& inst, const std::
             auto& b = itf->whenBounds ? (*itf->whenBounds)[c] : p;
             std::vector<std::string> wp{p && p->value ? *p->value : ""}, wb{resolveWhenBound(b)};
             std::vector<SharedIdentifier> wn{b};
-            if (whenConditionsHold(wp, wb, wn, params, gi->second.typeArgs)) continue;
+            if (whenConditionsHold(gi->second.templateKey, wp, wb, wn, params, gi->second.typeArgs)) continue;
             for (size_t i = 0; i < params.size() && i < gi->second.typeArgs.size(); ++i)
-                if (params[i] == wp[0])
-                    out = " — `" + demangleForDisplay(inst) + "` implements it only `when [" + cond + "]`, and `"
-                        + typeArgDisplay(gi->second.typeArgs[i]) + "` (for `" + wp[0]
-                        + "`) does not satisfy `" + kamaTypeText(b) + "`";
+                if (params[i] == wp[0]) {
+                    const std::string nc = wb[0] == "nonconst" ? nonconstWhy(inst, i) : "";
+                    out = " — `" + demangleForDisplay(inst) + "` implements it only `when [" + cond + "]`" + (!nc.empty() ? nc
+                        : ", and `" + typeArgDisplay(gi->second.typeArgs[i]) + "` (for `" + wp[0]
+                          + "`) does not satisfy `" + kamaTypeText(b) + "`");
+                }
         }
         if (!out.empty()) break;
     }
@@ -23333,7 +23454,7 @@ std::string CEmitter::conformanceGateReason(const std::string& inst, const std::
 // A generic instance's `implements` list, resolved under THIS instance's subst (which the caller has bound).
 // A generic contract implemented with the type's own param (`Box<T> implements Deref<T>`) mangles to the
 // concrete instance (`Deref_Point`) and that instance is registered; plain contracts just resolve.
-std::vector<std::string> CEmitter::instanceInterfaces(const ClassInfo& ci, const std::string& mangled,
+std::vector<std::string> CEmitter::instanceInterfaces(const std::string& tmpl, const ClassInfo& ci, const std::string& mangled,
                                                       const std::vector<std::string>& params,
                                                       const std::vector<SharedIdentifier>& concrete)
 {
@@ -23359,7 +23480,7 @@ std::vector<std::string> CEmitter::instanceInterfaces(const ClassInfo& ci, const
                 wb.push_back(resolveWhenBound(b));
                 wn.push_back(b);
             }
-            if (!whenConditionsHold(wp, wb, wn, params, concrete)) continue;
+            if (!whenConditionsHold(tmpl, wp, wb, wn, params, concrete)) continue;
         }
         std::string base = resolveUserName(*itf->value, itf->qualifier);
         if (itf->genericArg && _genericContracts.count(base)) {
@@ -36227,7 +36348,7 @@ void CEmitter::overlayBound(ClassInfo* holder, const SharedIdentifier& bound)
 {
     if (!holder || !bound || !bound->value) return;
     const std::string base = resolveWhenBound(bound);
-    if (base == "default" || base == "value") return;
+    if (base == "default" || base == "value" || base == "nonconst") return;   // structural: no contract names a member
     const std::string exact = exactBoundName(base, bound, {});
     std::vector<std::string> named;
     for (const std::string& c : holder->interfaces) {
@@ -36607,7 +36728,7 @@ void CEmitter::collectEnumConformances(const std::vector<SharedCompilationUnit>&
                         unsupported(("`type enum " + bare + "` cannot declare a destructor — an enum owns "
                                      "nothing beyond its payloads, which drop themselves").c_str(), m);
                     else if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m.get())) {
-                        checkWhenParams(md->whenParams, ed->typeParams, bare, md->line);
+                        checkWhenParams(md->whenParams, md->whenBounds, ed->typeParams, bare, md->line);
                         // A type-associated `comptime fn`, exactly as collectClasses registers one: the
                         // interpreter runs it (`E::f()`) and it is never a runtime method. It used to fall into
                         // the method table and be emitted as C, while a comptime initializer calling it was
@@ -36666,7 +36787,7 @@ void CEmitter::collectEnumConformances(const std::vector<SharedCompilationUnit>&
                         enumGrants.push_back(rg);
                     }
             if (hasIfaces)
-                for (auto& i : *ifaceNodes) if (i) checkWhenParams(i->whenParams, ed->typeParams, bare, ed->line);
+                for (auto& i : *ifaceNodes) if (i) checkWhenParams(i->whenParams, i->whenBounds, ed->typeParams, bare, ed->line);
 
             if (ed->typeParams && !ed->typeParams->empty()) {
                 // A generic enum is a monomorphization TEMPLATE: its members and `implements` list land on
@@ -37001,7 +37122,7 @@ void CEmitter::applyTemplateAdapter(const TemplateAdapter& ta, const std::string
             wb.push_back(resolveWhenBound(b));
             wn.push_back(b);
         }
-        holds = whenConditionsHold(wp, wb, wn, params, gi->second.typeArgs);
+        holds = whenConditionsHold(gi->second.templateKey, wp, wb, wn, params, gi->second.typeArgs);
     }
     if (holds) {
         ScopedStr  _ts(_thisType, inst);
@@ -37792,8 +37913,8 @@ ClassInfo* CEmitter::implTargetInfo(const std::string& tkey)
 // bound check failing much later — "type argument `Queue` does not satisfy bound `MyContract`" on a
 // type that declares exactly that conformance.
 //
-// `default` is NOT a contract — it is the structural default-constructible gate `whenConditionsHold`
-// answers itself — so it is passed through untouched. A prelude name resolves to itself, which is why
+// `default` and `nonconst` are NOT contracts — they are structural gates `whenConditionsHold` answers
+// itself (`isStructuralWhenBound`) — so they are passed through untouched. A prelude name resolves to itself, which is why
 // the shipped `when [T: Copyable<T>]` clauses are unaffected.
 std::string CEmitter::resolveWhenBound(const SharedIdentifier& b)
 {
@@ -37840,7 +37961,8 @@ std::string CEmitter::exactBoundName(const std::string& base, const SharedIdenti
     return m;
 }
 
-bool CEmitter::whenConditionsHold(const std::vector<std::string>& whenParams,
+bool CEmitter::whenConditionsHold(const std::string& tmpl,
+                                  const std::vector<std::string>& whenParams,
                                   const std::vector<std::string>& whenBounds,
                                   const std::vector<SharedIdentifier>& whenBoundNodes,
                                   const std::vector<std::string>& params,
@@ -37863,7 +37985,11 @@ bool CEmitter::whenConditionsHold(const std::vector<std::string>& whenParams,
                 // so a custom-allocator collection's `empty()`/`withCapacity()` simply don't exist for an `A`
                 // without a `default` ctor (closes the M8c zero-allocator hole; killing the force-emit too).
                 // `when [A: value]` — the other structural gate (KR-191): the arg owns nothing (isPlainType).
-                held = whenBounds[c] == "value" ? isPlainType(concrete[i])
+                // `when [T: nonconst]` — the third (KR-532): the arg is not `const`, so what a handle points at may be
+                // written through it. A handle's own `Sendable` clause can make an immutable argument read-only too
+                // (KR-544, readOnlyByClause): a `Shared` crosses isolates on the promise that nothing replaces it.
+                held = whenBounds[c] == "nonconst" ? !isConstTypeArg(concrete[i]) && !readOnlyByClause(tmpl, i, params, concrete)
+                     : whenBounds[c] == "value" ? isPlainType(concrete[i])
                      : (whenBounds[c] == "default")
                      ? isDefaultFillable(cType(concrete[i]))
                      : satisfiesBound(primKey(concrete[i]),
@@ -46136,6 +46262,10 @@ void CEmitter::checkDeclaredNames(const std::vector<SharedCompilationUnit>& unit
                 unsupported((std::string(what) + " `" + *id->value + "` takes a kind word — `value`, `resource`, `view`, "
                              "`contract`, `adapter` and `intrinsic` say what a type is (`type value P`, `when [T: value]`), "
                              "so no type may be named one; rename it").c_str(), id, *id->value);
+            else if (id && id->value && *id->value == "nonconst")   // KR-532: the gate `when [T: nonconst]` names no type
+                unsupported((std::string(what) + " `nonconst` takes the name of a structural bound — `when [T: nonconst]` "
+                             "says a handle's argument is not `const`, so no type may be named it; rename it").c_str(),
+                            id, *id->value);
         };
         auto kindWordParams = [&](const SharedIdentifierList& ids, const SharedIdentifierList& constTypes) {
             if (ids) for (size_t i = 0; i < ids->size(); ++i)
@@ -46448,6 +46578,17 @@ bool CEmitter::refuseValueTarget(SharedExpression target, int line)
     if (!target || (!dynamic_cast<InvocationNode*>(target.get()) && !dynamic_cast<TernaryExpressionNode*>(target.get())))
         return false;
     if (ternaryPlaceIn(target) || !isCRvalue(target)) return false;   // a `?:` place has its own sentence
+    // A call of a member its receiver does not have is no value either: the call says why there is none, a `when` gate
+    // or a misspelling, where this sentence hid it (`b.derefMut() = …` over a `Shared` of an immutable type, KR-532).
+    if (auto* inv = dynamic_cast<InvocationNode*>(target.get()))
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get()))
+            if (ma->expression && ma->identifier && ma->identifier->value) {
+                const std::string cls = exprClass(ma->expression);
+                auto has = [&](const std::string& c) {
+                    return _classes.count(c) && findMethod(&_classes[c], *ma->identifier->value, nullptr);
+                };
+                if (_classes.count(cls) && !has(cls) && !has(derefTarget(cls))) return false;
+            }
     const std::string text = unparseExpr(target);
     unsupported(((text.empty() ? std::string("this") : "`" + text + "`")
                  + " is a value, not a place: nothing holds what would be written to it").c_str(), line);
@@ -63460,7 +63601,7 @@ void CEmitter::regateGenericInstances()
         for (auto& mkv : ti->second.methods) {
             const MethodInfo& tm = mkv.second;
             if (tm.whenParams.empty() || !inst.methods.count(mkv.first)) continue;
-            if (whenConditionsHold(tm.whenParams, tm.whenBounds, tm.whenBoundNodes, params, concrete)) continue;
+            if (whenConditionsHold(gi.templateKey, tm.whenParams, tm.whenBounds, tm.whenBoundNodes, params, concrete)) continue;
             inst.methods.erase(mkv.first);
             inst.ctors.erase(mkv.first);
         }
@@ -63478,7 +63619,7 @@ void CEmitter::regateGenericInstances()
                     wb.push_back(resolveWhenBound(b));
                     wn.push_back(b);
                 }
-                if (whenConditionsHold(wp, wb, wn, params, concrete)) continue;
+                if (whenConditionsHold(gi.templateKey, wp, wb, wn, params, concrete)) continue;
                 std::string base = resolveUserName(*itf->value, itf->qualifier);
                 if (itf->genericArg && _genericContracts.count(base)) base = genericTypeMangle(base, itf->genericArgs);
                 inst.interfaces.erase(std::remove(inst.interfaces.begin(), inst.interfaces.end(), base), inst.interfaces.end());
@@ -68779,7 +68920,7 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
                         std::vector<std::string> wp{gm.whenParams[c]}, wb{gm.whenBounds[c]};
                         std::vector<SharedIdentifier> wn;
                         if (c < gm.whenBoundNodes.size()) wn.push_back(gm.whenBoundNodes[c]);
-                        if (whenConditionsHold(wp, wb, wn, gp->second, gi->second.typeArgs)) continue;
+                        if (whenConditionsHold(gi->second.templateKey, wp, wb, wn, gp->second, gi->second.typeArgs)) continue;
                         std::string arg;
                         SharedIdentifier argNode;
                         for (size_t k = 0; k < gp->second.size() && k < gi->second.typeArgs.size(); ++k)
@@ -71440,6 +71581,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                             std::vector<std::string> ps;
                             for (auto& p : *cd->typeParams) if (p) ps.push_back(*p);
                             _genericContractParams[n] = ps;
+                            noteHandleParams(n, cd);   // KR-532: `@handleFor(T)`
                             if (cd->typeDefaults) _genericContractDefaults[n] = *cd->typeDefaults;
                             _genericContractCtx[n] = _nsCtx;
                         } else _interfaces[n].name = n;
@@ -71459,6 +71601,7 @@ void CEmitter::collectProgram(const std::vector<SharedCompilationUnit>& userUnit
                         std::vector<std::string> ps;
                         for (auto& p : *cd->typeParams) if (p) ps.push_back(*p);
                         _genericTypeParams[n] = ps;
+                        noteHandleParams(n, cd);   // KR-532: `@handleFor(T)`
                         if (cd->typeDefaults) _genericTypeDefaults[n] = *cd->typeDefaults;
                         _genericTypeCtx[n] = _nsCtx;
                     } else {

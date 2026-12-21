@@ -7119,6 +7119,14 @@ collection, a smart pointer, a `resource`, a `view` or a contract (both borrow).
 conformance (`fn int32 width() when [T: value]`) and bounds a type parameter (`fn void f<T: value>(T x)`), where
 the body may then copy a `T` as its bytes. <!-- test: kind_clause_bounds --> <!-- xfail: value_bound_owning, when_value_method_owning -->
 
+**`nonconst` is the third structural bound,** and it gates what writes through a handle. `@handleFor(T)` on a generic
+type or contract marks the parameter it points at (std marks `Shared`, `Weak`, `Owned` and `HeapOwner`), and `when [T:
+nonconst]` on a member or a conformance holds unless what that parameter names is read-only: `Shared`'s and `Owned`'s
+`derefMut()` and their `DerefMut<T>` are gated so. A handle whose `Sendable` clause asks its marked parameter to be
+`Immutable` makes an immutable argument read-only, so `Shared<Leaf>` over a `type immutable value Leaf` has no
+`derefMut()` (*Immutable sharing*). The gate asks only of a marked parameter, `@handleFor` names one of the type's own, <!-- xfail: nonconst_unmarked, handle_for_misuse -->
+and `nonconst`, like a kind word, names no type.
+
 **A kind word names no type.** `value`, `resource`, `view`, `contract`, `adapter` and `intrinsic` say what a type
 is, so none of them names a type or a type parameter: `type value value { … }` and `type contract resource for
 value { }` built through `0.9.687`, and would make `[T: value]` mean two things. As a field, binding or parameter
@@ -10857,6 +10865,15 @@ A `Shared<T>` over a deeply-immutable `T` is Sendable — `std::memory` writes i
 the same asset with no copy. Its control block switches to an atomic refcount only in that case, so
 an ordinary single-isolate `Shared` pays nothing. This is distinct from a `const` binding, which
 only promises *this* alias will not mutate and therefore cannot license cross-isolate sharing.
+
+**What a shared immutable value points at is never replaced.** Every isolate holding a `Shared<Leaf>` reads one
+object, so nothing may put another value in its place: over an immutable `T`, `Shared` and `Weak` have no `derefMut()`
+and do not implement `DerefMut<T>`, and `b.derefMut() = Leaf.make(x: 9)` is refused through any copy, in a `const fn` <!-- xfail: shared_immutable_replace, shared_immutable_constfn_replace, shared_immutable_isolate_replace -->
+and in any isolate. The rule is read off the handle's own clause, `Sendable when [T: Immutable]` on its `@handleFor`
+parameter, so a program's own handle that makes that claim has it too. What makes no such claim is replaced as any <!-- xfail: handle_clause_immutable_get -->
+place is: a local of an immutable type, an element through a `View<Leaf>`, and an `Owned<Leaf>`, its value's only <!-- test: shared_immutable_kept -->
+handle. A value its holders replace is a type with a field: a `Shared<Counter>` over `type value Counter { int32 n; }`
+is written, and stays in its isolate.
 
 ### Why fibers and not `async`/`await`
 

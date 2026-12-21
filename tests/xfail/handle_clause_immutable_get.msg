@@ -1,0 +1,1 @@
+(for `T`) is immutable

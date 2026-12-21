@@ -21,7 +21,7 @@ extern fn usize     kama_head_align(usize halign, usize align);
 // the one that allocated it. Constructs by
 // returning a FRESH ctor rvalue (never a named local, which would re-fire the `copy()` marker); the ctor
 // is also how it rebuilds a `Shared` (cross-type — field-poke can't reach the sibling's private fields).
-type resource Weak<T, A: Allocator = GlobalAllocator> implements Copyable<This>(bare: copy), Sendable when [T: Immutable, A: Sendable] {
+@handleFor(T) type resource Weak<T, A: Allocator = GlobalAllocator> implements Copyable<This>(bare: copy), Sendable when [T: Immutable, A: Sendable] {
     UnsafePtr<T> p;
     UnsafePtr<Ctrl> c;
     A alloc;

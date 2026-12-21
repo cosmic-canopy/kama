@@ -2338,131 +2338,6 @@ SPEC gains a section beside *Consuming methods*, and the row leaves both roadmap
   today's check is not patched. Whether an
   `UnsafePtr` field makes its type a handle to the copy rule is KR-532's decision 9, counted first.
 
-<a id="s2-shared-immutable-replaced"></a>
-
-### The value behind a `Shared` of an immutable type can be replaced whole (KR-544)
-
-**Found 2026-12-16 on `0.9.1176`,** from the maintainer's question on finding 7 of KR-532's spike: if `const` on an
-immutable type says nothing, should the compiler refuse it, or require it? Run, it does not say nothing, and the
-programs that show it are a defect of their own.
-
-#### The problem
-
-- **What SPEC says.** *Immutable sharing*: "The other way to share safely is to share something that cannot change."
-  Four rules rest on that sentence for a `Shared<immutable T>`: it crosses isolates (*"every isolate … nothing can
-  change"*), it copies freely out of a `const` place, it passes as a recoverable region's input, and a frame's payload
-  check has *"nothing to check"* for it.
-- **What happens.** With `type immutable value Leaf { public int32 x; … }`:
-
-  | program | answer |
-  |---|---|
-  | `Leaf a = …; a = Leaf.make(x: 4);` | accepted, as it should be: a local of an immutable type is a place, as an `int32`'s is |
-  | `this = Leaf.make(x: 0);` in a method of `Leaf` | refused |
-  | `a.x = 4;` | accepted, which is KR-733: through `0.9.1352` it builds and `a.x` reads 4. This table said "refused" until 2026-12-26, and nothing had run it |
-  | `Shared<Leaf> s = new Leaf.make(x: 3); Shared<Leaf> b = s; b.derefMut() = Leaf.make(x: 9);` | accepted. Run: `s.x` reads 9 where it read 3 |
-  | two isolates, each given a copy of one `Shared<Leaf>`: one loops on `s.derefMut() = Leaf.make(…)`, the other on `Leaf v = s.deref();` | accepted. Run under the thread sanitizer: *"data race … Read of size 8 … Previous write of size 8"* |
-  | the same two isolates with no `derefMut()`: `fn void set(ref Leaf d) { d = Leaf.make(…); }` called as `set(d: ref s)`, where the handle lends its `Leaf` to the `ref` parameter, and `Leaf` holds a `string` | accepted. Run under the address sanitizer (`0.9.1384`): a use after free in the reader |
-  | in a `const fn`, `Shared<Leaf> p = this.pt; p.derefMut() = Leaf.make(x: 9);`, called on a `const Holder` | accepted. Run: the holder reads 9 where it read 3 |
-  | a handle written in the program, `type value Cell<T> implements Sendable when [T: Immutable]` over an `UnsafePtr<T>`, with `fn ref T get()`, given to two isolates the same way | accepted. Run under the thread sanitizer: a data race |
-  | `v[0] = Leaf.make(x: 9);` through a `View<Leaf>` | accepted, as it should be |
-  | the same through a `ConstView<Leaf>` | refused |
-
-- **Why.** `immutable` is a property of a type: a value's fields are meant never to be written after its constructor
-  (KR-733 is where they are), and a method
-  cannot assign `this`. A *place* of that type is still a place. A local, an element and what a handle points at can
-  each be given another value, as an `int32` can, and `Shared.derefMut()` hands back that place as a `ref T`. The four
-  rules read `immutable` as "the place never changes", which holds for a local nobody else reaches and not for a place
-  that many handles share.
-- **Why the `const` audit did not find it.** Its ten types of value had no `Shared` of an immutable type. The matrix
-  gains one before it becomes a guard.
-- **What it costs today.** Nothing in the corpus does it: 24 fixtures and 4 files of `lib/` call `derefMut()`, none of
-  them in a file that has an immutable type, and no fixture, std module or example names a `Shared` of a primitive or
-  of a `string`.
-
-#### The solution (recommended)
-
-**What a `Shared` of an immutable type points at is never replaced.** `derefMut()` and the `DerefMut<T>` conformance
-do not exist over an immutable `T`. That makes SPEC's sentence true where four rules already use it, so none of the
-four changes. A `Weak` reaches its object only by becoming a `Shared`, so it follows.
-
-**Said in KR-532's words, it is one line of that brief.** Over an immutable `T`, the argument of a `Shared` and of a
-`Weak` is `const`. Then `when [T: nonconst]`, which point g already puts on `derefMut()` and on `DerefMut<T>`, removes
-both with nothing more written, and the two programs above are refused as a write through any read-only handle is.
-
-**The maintainer's question, answered per handle:**
-- **`View`, `Owned`, `UnsafePtr`:** `const` on an immutable type says something and stays as it is anywhere else,
-  allowed and never required. A `View<Leaf>` puts another `Leaf` in a slot and a `View<const Leaf>` does not; an
-  `Owned<Leaf>` is its value's only handle, so replacing it harms nobody.
-- **`Shared`, `Weak`:** once the fix is in, `Shared<const Leaf>` allows exactly what `Shared<Leaf>` allows, and one way
-  to say a thing means one spelling. **Recommended: refused, not required.** `Shared<Leaf>` is the type, and a `const`
-  written there is refused with a message that says `Leaf` is immutable. Where the `const` arrives without being
-  written (a generic's `Shared<const T>` with `T` bound to `Leaf`, or R3 through a `const` place) it is dropped. So
-  `Shared<Leaf> p = this.pt;` in a `const fn` stays accepted, as `tests/const_copy_ok.kama` has it. Requiring the
-  `const` would repeat at every use what `Leaf`'s declaration says once.
-
-**How a handle says it** is the open part, and the spike shows it before it is ruled:
-- **Derived (recommended).** The clause that makes the claim carries the duty. A handle whose `Sendable` conformance
-  is conditional on its marked parameter being `Immutable` has that parameter `const` whenever it is immutable. Std
-  writes nothing new, and the program's own `Cell<T>` above is closed by the same rule the day it marks its parameter
-  and puts the clause on `get()`.
-- **Declared.** A word on the marker (`@handleFor(T, …)`) saying an immutable argument is read-only. Explicit at the
-  declaration, and one more thing a handle's author can forget, with a data race as the result.
-
-#### Pros and cons
-
-- **For:** SPEC's sentence becomes true by construction; one spelling for a shared immutable value; no fixture changes;
-  a package's own handle is covered by the clause it already has to write.
-- **Against:** a shared cell of one immutable value that its holders replace (`Shared<int32>` as a counter) is no
-  longer written. The answer is a type with a field, `type value Counter { int32 n; }`: a `Shared<Counter>` is written
-  as today and does not cross isolates. And in the derived form nothing at `derefMut()` itself says an immutable type
-  is excluded, so SPEC's *Immutable sharing* has to.
-
-#### The alternatives
-
-- **An immutable value is never assigned whole, anywhere.** C++'s answer for a type whose fields are all `const`
-  (below). No: `int32`, `string` and an `enum` are immutable types, `i = i + 1` is that assignment, and a list of
-  immutable values could not be sorted.
-- **Only the read-only form crosses isolates** (`Shared<const T>` is `Sendable`, `Shared<T>` is not). Unsound: a
-  writable handle narrows to a read-only copy, the copy is sent, and the handle left behind still replaces the value.
-  `const` promises that this alias does not write, never that nothing does, which SPEC already says of a `const`
-  binding.
-- **`Shared<immutable T>` stops being `Sendable`.** It removes the shipped way to share an asset between isolates.
-- **A clause on `derefMut()` alone** that excludes an immutable type. It closes the race and leaves `Shared<Leaf>` and
-  `Shared<const Leaf>` as two types that allow the same things, with narrowing one way only: the two spellings the
-  maintainer asked about. It also needs a word for "not immutable" that the `when` clause does not have.
-
-#### What others do, compiled
-
-g++ 13.3 and clang 18.1, `-std=c++20`:
-
-| program | answer |
-|---|---|
-| `struct Leaf { const int x; };` then `*p = Leaf{9};` through a `std::shared_ptr<Leaf>` | refused: *"copy assignment operator is implicitly deleted"* |
-| the same type, `Leaf a{3}; a = Leaf{4};` | refused, for the same reason |
-| `struct Leaf { int x; };` then `*p = Leaf{9};` through a `std::shared_ptr<const Leaf>` | refused |
-
-C++ has no immutable type; a struct of `const` fields is the nearest thing, and it cannot be assigned at all, a local
-included. kama is right to be looser for a local and is looser than it means to be behind a `Shared`. No Rust
-toolchain is on this box, so nothing of Rust's is claimed here.
-
-#### Decisions to rule
-
-1. **What a `Shared` of an immutable type points at is never replaced.** Recommended yes.
-2. **`const` written on an immutable argument of a `Shared` or a `Weak` is refused,** and the same `const` arriving by
-   substitution or by R3 is dropped. Recommended yes. It replaces finding 7 of KR-532's spike, which said this of
-   every handle and was wrong for all but these two.
-3. **How a handle says it:** derived from its `Sendable when [T: Immutable]` clause (recommended), or a word on the
-   marker. Ruled after the spike shows the derived form.
-4. **When.** With KR-532's step 2, where `when [T: nonconst]` lands. Before then it can only be the compiler refusing
-   `derefMut()` by the handle's name, which step 2 would delete, so it is worth doing first only if step 2 is far off.
-
-**Ruled 2026-12-16, all four as recommended.** Decision 3's derived form is not yet built: it is the first thing
-KR-532's step 2 shows, and it comes back to the maintainer if a handle's own clause cannot say it.
-
-**The fix carries:** an xfail for each accepted row above that should be refused, the two-isolate program among them;
-and SPEC's *Immutable sharing* saying that a shared immutable value is not replaced, and why a `View`'s element is.
-**Size:** S inside step 2.
-
 <a id="s2-readonly-source-copy"></a>
 
 ### A generic that copies a `T` out of a read-only source, when `T` is a handle (KR-545)
@@ -2539,7 +2414,7 @@ member is judged three ways, by how the source is spelled:
 
 **Why the audit missed both.** Every operation in its matrix was written in the probe. None was a std member that
 makes the copy for the caller, and none of its ten types of value was a container that has such a member with a
-`const ref T` parameter. It is the audit's second blind spot, after the type of value KR-544 sat outside. A third:
+`const ref T` parameter. It is the audit's second blind spot, after the type of value the immutable-replacement row sat outside. A third:
 none of its positions was a window, which is how the eight rows above were found. The guard that replaced the audit's
 generator (`tools/check-const-matrix.sh`) holds all of it as cells: std's copying members among the operations, a
 window and a read-only view among the positions, and "the container can be declared over a handle" as rows.
@@ -2821,7 +2696,7 @@ Writes through each position, of those whose control compiles:
 3. **A raw pointer copied out of a `const` place** (KR-543), which is also how a handle type a program writes itself
    loses its depth: the copy rule reads `Shared`, `Weak` and views, and an `UnsafePtr` field is not one.
 
-**A fourth, found the next day and outside the matrix** (KR-544): the copy rule lets a `Shared` of an immutable type
+**A fourth, found the next day and outside the matrix** (the immutable-replacement row): the copy rule lets a `Shared` of an immutable type
 out of a `const` place as writable, and the value behind it can be replaced whole. None of the ten types of value
 was a `Shared` of an immutable type.
 
@@ -3358,10 +3233,10 @@ d). The copy rule stands down where the value already has a `const` form's type 
 7. **Over an immutable `T`, `const` still says something. Restated 2026-12-16: as first written this finding was
    wrong.** `Shared<Point> p = this.pt;` in a `const fn`, with `Point` a `type immutable`, is accepted today on the
    ground that nothing can be written through it, and the spike refuses it. The spike is right about today's compiler:
-   `p.derefMut() = Point.make(…)` replaces the value (KR-544). `immutable` closes a value's fields and the argument's
+   `p.derefMut() = Point.make(…)` replaces the value (the immutable-replacement row). `immutable` closes a value's fields and the argument's
    `const` closes the place a handle points at, so `View<Leaf>` and `View<const Leaf>` differ as `View<Leaf>` and
-   `ConstView<Leaf>` do today. Only for `Shared` and `Weak`, and only once KR-544 is fixed, do the two forms allow the
-   same things. KR-544's decisions 2 and 3 rule on that, and its section has what was run.
+   `ConstView<Leaf>` do today. Only for `Shared` and `Weak`, and only once the immutable-replacement row is fixed, do the two forms allow the
+   same things. The immutable-replacement row's decisions 2 and 3 rule on that, and its section has what was run.
 8. **A sink with no declared type needs the rule said to it.** `BindableFunctionPtr.bind(obj: t, method: Tally::bump)`
    with a `const Shared<Tally> t` was refused by the copy rule and is accepted by the spike: the copy rule stood down
    because `t` now has the read-only type, and `bind`'s `obj:` has no parameter type for that type to be checked
@@ -3456,7 +3331,7 @@ from which side of the call a type is on.
 
 **The numbers, second day.** Size: 456 lines added and 34 removed, in the same seven files. Corpus: 3,801 of 3,825 with point b in (3,806 before it). The 24 are: 2 accepted programs refused, for R4 itself (two `const fn`s that
 return `this.leaf` as a writable handle), for finding 6 at a sink it has not reached (a hand-off into a `const` local) and
-for the copy KR-544 is about; 5 for finding 10; 15 refusals that now give the typing message or moved a line, one more
+for the copy the immutable-replacement row is about; 5 for finding 10; 15 refusals that now give the typing message or moved a line, one more
 than before (a by-value `foreach` over a `const ref` list); finding 8's accepted program; and the suite's own
 comparison of `kama check` with `kama build`, once. Check time over the same 1,432 accepted fixtures:
 306.1 s, 4.9% over the 291.9 s of `0.9.1176` (299.6 s before point b), and 526 MB at the peak against 507 MB.
@@ -3465,14 +3340,14 @@ comparison of `kama check` with `kama build`, once. Check time over the same 1,4
 back, point b (amended), the `nonconst` clause, point g, both waiting programs, and C under `-Werror` on the native
 leg with clang. **Not shown:** point a's two changes to inference (finding 4), the template checked with its parameter
 `const` (5), a `const` binding's declared type everywhere (6, in for a local and a parameter), the untyped sink (8),
-KR-544's derived rule, the sanitizer and wasm legs, gcc, the audit's matrix over the new positions, and messages
+the immutable-replacement row's derived rule, the sanitizer and wasm legs, gcc, the audit's matrix over the new positions, and messages
 that print `const X`.
 
 **What moves into the build, and what the build should not start without:**
 - **Into the build,** each a contained change with its own fixture: findings 4, 5, 6, 8 and the messages.
 - **Before step 1:** finding 10's choice of representation, since steps 1 to 4 all stand on it, and the matrix as a
   guard (the audit's decision 4), since findings 8 and 11 are both sinks nothing listed.
-- **Before step 2:** the ruling on point b as amended, and KR-544's four decisions.
+- **Before step 2:** the ruling on point b as amended, and the immutable-replacement row's four decisions.
 
 #### The spike, later the second day (2026-12-16): the legs, the rulings, and finding 12
 
@@ -3481,7 +3356,7 @@ sanitizer (ASan and UBSan) 3,802 with no report in the log, wasm under node 3,66
 build with gcc 13.3, with no diagnostic, and run as they do under clang. So erasing the read-only form from the C
 adds nothing that one leg or one C compiler sees and another does not.
 
-**Ruled 2026-12-16** (the maintainer: "so far I think I will take your recs"): point b as amended; KR-544's four
+**Ruled 2026-12-16** (the maintainer: "so far I think I will take your recs"): point b as amended; the immutable-replacement row's four
 decisions; the audit's matrix as a guard before step 1. Not put to the maintainer again that day, and standing as
 recommended: decisions 4, 6, 8, 9 and 11 above, and finding 9's open question.
 
@@ -3518,7 +3393,7 @@ The candidate claimed that with the three, no member's body is judged at all. Th
 The brief says how, as typing.
 
 **Against the exit criteria, now:** also shown are the sanitizer and wasm legs and gcc. Still not shown: findings 4,
-5, 6 (beyond a local and a parameter) and 8, KR-544's derived rule, the audit's matrix over the new positions,
+5, 6 (beyond a local and a parameter) and 8, the immutable-replacement row's derived rule, the audit's matrix over the new positions,
 messages that print `const X`, and point h.
 
 #### What the arc needs of a body written only once it is reached
@@ -3678,9 +3553,9 @@ declared, as R4 says). Of 1,161 cells, 200 answer differently:
 |---|---|
 | KR-542's 13 | closed: one is refused, and 12 have no control left, since the getter now says `Shared<const Leaf>` and the program without the `const` is refused too |
 | KR-545's 60 | 42 refused: every window over a `const` list, and the iterator taken by hand. 10 still accepted: a `ConstView` parameter handed over by a caller that holds the list mutably, which waits on the fold (step 3). 8 have no control, by the spike's own tail in the fifth row |
-| KR-544's 36 | 34 refused by typing: a copy out of a `const` place is a `Shared<const Frozen>`. 2 still accepted, through a `ConstView` parameter |
+| the immutable-replacement row's 36 | 34 refused by typing: a copy out of a `const` place is a `Shared<const Frozen>`. 2 still accepted, through a `ConstView` parameter |
 | KR-543's 5 | still accepted: raw pointers are steps 1 and 5 |
-| 40 reads the spike refuses and `dev` accepts | 15 are a `const` local given a handle (finding 6, not built); 16 a `Shared` of an immutable type copied to be read (KR-544's rule, not built); 9 a container over `Optional<Shared>`, and `SortedMap` over a handle, that cannot be declared (the spike's own tail: `Sendable` asked of a read-only form while it is being registered) |
+| 40 reads the spike refuses and `dev` accepts | 15 are a `const` local given a handle (finding 6, not built); 16 a `Shared` of an immutable type copied to be read (the immutable-replacement row's rule, not built); 9 a container over `Optional<Shared>`, and `SortedMap` over a handle, that cannot be declared (the spike's own tail: `Sendable` asked of a read-only form while it is being registered) |
 | a write refused on `dev` and accepted on the spike | none |
 
 So the guard is the spike's instrument as well as `dev`'s: it names in one run what a step closes and what it breaks.
@@ -3872,7 +3747,7 @@ above). Each is left below as it was first put.
 6. **The representation comes before any more of the spike.** This day's change met two more places that ask a
    question of the read-only form's own record by name (the grant to mint a view, and the access check behind it),
    which is the cost finding 10 recorded. Recommended: choose it next, prove it on `Shared<const T>`, and build
-   decisions 1 and 2 on it. KR-542 and KR-544 then close with step 2 and KR-545 with step 3; decision 4 closed the `FixedArray` defect.
+   decisions 1 and 2 on it. KR-542 and the immutable-replacement row then close with step 2 and KR-545 with step 3; decision 4 closed the `FixedArray` defect.
 7. **The candidate's three parts stand as first written** ([above](#s2-const-handle-kept), finding 12): `const` at
    a handle's argument is deep; through a type parameter the two forms are never one type; a generic function binds
    `T` through the borrow. Recommended yes. None was built this day. The first is met in step 1
@@ -3972,10 +3847,10 @@ spike's emitter):
   without `const` crashes the same, and `dev` builds the same program and runs it.
 - **The matrix against the spike** (all 1,186 cells, from a scratch copy whose getter is spelled `Shared<const Leaf>`):
   no write the spike accepts that `dev` refuses. Of `dev`'s listed writes it closes all 13 of KR-542, both of KR-551,
-  34 of KR-544's 36 and 48 of KR-545's 64. Open still: KR-543's 5 (steps 1 and 5), and KR-544's 2 and KR-545's 16,
+  34 of the immutable-replacement row's 36 and 48 of KR-545's 64. Open still: KR-543's 5 (steps 1 and 5), and the immutable-replacement row's 2 and KR-545's 16,
   all through a window parameter (step 3). It refuses one write `dev` lists as right, `sink.return.constfn`, by R4 as
   ruled, the same before this change. The reads it refuses are the classes not built on the spike (a `const` local
-  given a handle, 15; KR-544's copy to read, 16) and the `FixedArray` fix its `0.9.1176` base predates (4). It accepts
+  given a handle, 15; the immutable-replacement row's copy to read, 16) and the `FixedArray` fix its `0.9.1176` base predates (4). It accepts
   point h's honest member (`genbody.newlist.byvalue.read`), which `dev` refuses.
 - **The spike's fixtures** (native): 3,805 pass and 20 fail, against 3,806 and 19 before the change, both runs this
   day. The one more is `xfail/ref_handle`, the fixture that proves the refusal decision 5 lifts. Every other fixture
@@ -4234,7 +4109,7 @@ added and 3 removed, on top of the spike's 482 for read-only forms.
    stored, and its read-only arguments before it. Both live in registration, so neither failure needs a forward to stay
    closed.
 3. **The spike's forwards are not decided here.** `Sendable` and `Immutable` sent on to the plain form say what a
-   read-only form's answer *is*, which is KR-544's decision 3, decided with step 2.
+   read-only form's answer *is*, which is the immutable-replacement row's decision 3, decided with step 2.
 
 <a id="s2-const-bare-pointer"></a>
 
@@ -4436,7 +4311,7 @@ after its count in std.
 
 #### Where it stands (2026-12-16), and what the next session does first
 
-**Ruled:** the shape and R1 to R6; decisions 1, 2, 3, 5, 7 and 10; points a to g, b as amended; KR-544's four
+**Ruled:** the shape and R1 to R6; decisions 1, 2, 3, 5, 7 and 10; points a to g, b as amended; the immutable-replacement row's four
 decisions; the matrix as a guard before step 1; point h's decisions 3, 4 and 6; and, on 2026-12-16, the two instruments in
 the order, this arc's filings out as they are made, and KR-329 held with it; on 2026-12-18, decision 11, the
 audit's 2 and 3, and [the representation](#s2-const-representation)'s three decisions; on 2026-12-19, point h's 1, 2 (as
@@ -4451,7 +4326,7 @@ member's parameters in a read-only form).
 | point h (finding 12) | step 2, where the copy rule leaves generic bodies (its decision 4 shipped in `0.9.1421`) | ruled whole on 2026-12-19, as recommended (2 as (a)); probed after the ruling, which completed decision 7 on the spike ([point h](#s2-const-point-h), *Ruled 2026-12-19*) |
 | a read-only handle over a contract: not read-only in dispatch, and a `const fn`'s `T` result not adapted through it (`g2`, `g7`) | step 2 | found 2026-12-18 and 19; what comes out is adapted, parameters stay plain (`x3`, `x4`); moved from step 1 on 2026-12-19, since it needs `Shared<const T>` |
 | a generic function's read-only instance checked under its own arguments (`u4`, SPEC's lent functor over read-only handles) | step 2 | found 2026-12-19; the spike checks it through its plain twin |
-| KR-544's decision 3, the rule derived from a handle's `Sendable` clause | step 2 | ruled as recommended and not yet built; it is the first thing step 2 shows, and it goes back to the maintainer if it cannot be derived |
+| the immutable-replacement rule (its decision 3), derived from a handle's `Sendable` clause | step 2 | built in `0.9.1428`, derived from the clause as ruled (*Done in a twelfth session*) |
 | decision 9, whether a raw pointer field makes its type a handle to R6 | step 5 | waits on a count in std |
 | findings 4, 5, 6 and 8, and messages that print `const X` | inside steps 1 and 2 | each a contained change with its own fixture |
 
@@ -4464,9 +4339,9 @@ were taken as fixed by point h's rule, as recommended, with no patch to today's 
   to answer alike share a program; alone, one cell costs 0.2 s for the analysis of what it imports. Every one of the
   first 1,161 was also run alone once, and answered the same.
 - Every accepted write is listed under the row it is filed in, and the guard fails both ways. Listed: 13 cells
-  under KR-542, 5 under KR-543, 36 under KR-544, 60 under KR-545, 2 under KR-551, and 7 that are right (a `match`
+  under KR-542, 5 under KR-543, 36 under the immutable-replacement row, 60 under KR-545, 2 under KR-551, and 7 that are right (a `match`
   binding's own copy; a `const fn` handing its handle to a caller that holds the object mutably).
-- The three additions are in: a `Shared` of an immutable type (KR-544 answers at every one of 16 positions), std's
+- The three additions are in: a `Shared` of an immutable type (the immutable-replacement row answers at every one of 16 positions), std's
   copying members with a window and a read-only view as positions, and the 24 "declarable" rows (the three over
   `FixedArray` refused, the 21 others accepted).
 - Also added, asking which axis was missing: `this` in a `shared const fn`, an operator's `const` operand, a
@@ -4534,7 +4409,7 @@ below):
 - `origin/dev` had moved by three commits, one of which issued two rows to the Windows box. The arc was replayed onto
   it, and its getter row renumbered KR-551 before it went out.
 - The maintainer ruled what waited on them: filings and claims of this arc go out as they are made; both instruments,
-  in the places proposed; KR-329 is held with this arc, and decided once KR-544's rule lands in step 2.
+  in the places proposed; KR-329 is held with this arc, and the rule it waited on landed in `0.9.1428`.
 - **The `FixedArray` defect is fixed** (`0.9.1421`, point h's decision 4): `filled`, `filledWithAllocator`,
   `tryFilledWithAllocator` and the `fillCopies` they share take their value by value. Of the matrix's cells it held,
   the three `declare` rows are accepted and the 15 `filled` writes are refused at the caller's copy, in the caller's
@@ -4831,7 +4706,7 @@ below):
   - Origin's rule refuses every store through a `?:` place, so `xfail/const_ptr_cond_store` was refused by it first and
     tested nothing of B's: deleted, and the matrix's `ptr.arg.cond.store` listed `none`.
   Native fixtures on the replayed head: 4,211 passed, 1 failed (that fixture); the generator passes at 2 moves (685
-  minimal findings, each explained).
+  minimal findings, each explained). After the second replay below: 4,215 passed, 0 failed.
 - **Two defects filed and pushed alone, unclaimed, at the maintainer's word** (neither is about `const`), each
   reproduced on origin's `0.9.1256`: KR-657, the matrix's `foreach.opt.matchmut` control refused since `0.9.1251`
   (bisected), now listed `none` under it; and KR-658, a `when` bound naming no contract accepted, found writing `when
@@ -4840,6 +4715,28 @@ below):
   fixes are `0.9.1421` to `0.9.1426`. The held change is the same line for line but the `VERSION` base and a rewording of
   the opaque-element row's claim, which origin shipped. Its fix arrived naming the bare `UnsafeConstPtr` that step 1 renamed: its message,
   its two fixtures and SPEC's sentence say `UnsafePtr<const void>` (`0.9.1427`).
+- **Step 2's increment 1, its first commit (`0.9.1428`): `@handleFor`, `when [T: nonconst]`, and a shared immutable
+  value never replaced.** The plan was shown first and approved. `@handleFor(T)` marks the parameter a handle points at
+  (`Shared`, `Weak`, `Owned`, `HeapOwner`), refused when it names no type parameter. `when [T: nonconst]` is the third
+  structural bound, refused on a parameter nothing marks, and `nonconst` names no type. The immutable-replacement rule is
+  **derived as ruled**: a marked parameter is read-only over an immutable argument when the handle's own `Sendable`
+  clause asks that parameter to be `Immutable`, one predicate the gate asks, with no case for `Shared` by name; a
+  program's own `Cell<T>` with that clause gets it (`xfail/handle_clause_immutable_get`). So `Shared<Leaf>` and
+  `Weak<Leaf>` over an immutable `Leaf` have no `derefMut()` and no `DerefMut<Leaf>`, and the refusal names the clause.
+  Its row shipped: an `xfail` per accepted program of its table (the isolate race, the `const fn` copy, a generic over
+  `DerefMut`), `shared_immutable_kept` for what stays (a local, an `Owned`, a `View`'s slot, a mutable `Shared`), and
+  SPEC's *Immutable sharing*. Its written spelling, `Shared<const Leaf>` refused as saying nothing, needs the type and
+  lands with the next commit.
+  - **Found on the way:** a call of a member its receiver lacks, assigned to, was told "is a value, not a place"
+    (`b.nosuch() = …`, on origin's `0.9.1256` too), which hid the gate's reason: `refuseValueTarget` leaves it to the call.
+  - **Instruments.** The matrix's four replace ops over `Shared<Frozen>` and their cells (56) went: their controls no
+    longer compile, and the five `xfail`s hold the rule; the leaf's two reads stay. The generator's `shi` target went
+    with its only sink. The generator's check of a step no chain covers sampled the first five chains, all on the first
+    bound, whose control (`ref Shared<Leaf>`) is refused for its own reason; `relist` then "tested nothing". It samples
+    one chain per bound now. Matrix 1,178 cells, generator 13,456 chains (482 minimal, each explained), both green.
+  - **Reach.** The twelve packages, respelled, answer the same before and after (nine resolve here). The corpus's C is
+    identical but two fixtures over an immutable type, where `derefMut` and its `DerefMut` vtable left and a field read
+    goes through `deref()`.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1 and B's rule for the raw pointer (`0.9.1421` to `0.9.1426`). The last full gate
@@ -4867,7 +4764,7 @@ pointer (`0.9.1423`) on 2026-12-19, night; the spelling (`0.9.1424`) and the ren
 2026-12-20; B's rule for the raw pointer (`0.9.1426`) on 2026-12-20, late.
 1. Step 2's build, on [its decisions](#s2-const-step2-decisions) A to F, all ruled as recommended on 2026-12-20, from
    the hunk map below (*Step 2, prepared*): its increment 1, *the type*, first, with a plan shown before it is built.
-   KR-544's decision 3, the rule derived from a handle's `Sendable` clause, is the first thing the build shows, and goes
+   The immutable-replacement row's decision 3, the rule derived from a handle's `Sendable` clause, is the first thing the build shows, and goes
    back if it cannot be derived. The spike's two shortfalls are not copied: it narrows no hand-off (A), and checks no
    bound against a read-only form (E).
 2. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
@@ -4892,6 +4789,12 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   emitted text, which cannot strip step 1's closing `__kama_end`. So the two keep two spellings, each because its C
   differs: a handle position's `const` takes the spike's prefix marker, and a raw pointer's keeps its instance name.
   The check is a corpus C diff: no fixture without a read-only handle changes.
+- **The name's mark, changed planning increment 1 (2026-12-21).** The spike marks a read-only form's name with
+  `kama_const_` and strips that text from every byte of the emitted C, which user text reaches unescaped: a string
+  literal (`cEscapeStringBody` escapes `\`, `"`, `?` and bytes below 0x20) and a `#line` path. Run on the spike,
+  `println(s: "[kama_const_x]")` printed `[x]` and then stray bytes, the literal's length having outlived the strip. The
+  one choke point stays, and the mark is a byte no program emits, `\x01`: a literal already escapes it and the `#line`
+  writer is made to; `demangleForDisplay` renders it as `const`. A raw pointer keeps step 1's `const<X>`.
 - **Also found mapping it.** The spike ignores a `@handleFor` that names no type parameter; the port refuses it.
   `overlayBound` knows `default` and `value` and not `nonconst`. `4f23adb5` and `357409af` need point b's `b11c8133`, so
   it ports first. `dev`'s `unify` binds a bare `T` from `const<X>` to `X`, so `Shared<const X>` handed to a `Shared<T>`
@@ -4899,11 +4802,11 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
 - **Increments, each green alone:**
   1. *The type.* `@handleFor(T)` on `Shared`, `Weak`, `Owned` and `HeapOwner`; R1 (`rejectConstTypeArgs`,
      `namesRefusedType`, `validateGenericArgs`) admits a marked parameter; the second record; no C of its own;
-     `when [T: nonconst]` on `derefMut()` and `DerefMut<T>`; KR-544's derived rule, shown first (its decision 3, back to
-     the maintainer if a handle's clause cannot say it); narrowing (A, a hand-off included), B and D.
+     `when [T: nonconst]` on `derefMut()` and `DerefMut<T>`, and the immutable-replacement rule derived from a handle's
+     own clause (both built first, `0.9.1428`); narrowing (A, a hand-off included), B and D.
   2. *Depth is the type.* Point b, R3 for a handle, R4 with the caller-judges rule gone, C (`downgrade` and `tryUpgrade`
      as `const fn`), R6, F, E at the call, a contract's dispatch (`g2`, `g7`), and the two waiting programs. KR-542,
-     KR-544, KR-551, KR-576 and KR-578 close here.
+     KR-551, KR-576 and KR-578 close here.
   3. *Generic bodies.* Point h as ruled, decision 7's deep form, `u4`, the `x2` cell and a generator carrier that takes
      a `T`.
 
@@ -4926,7 +4829,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   it closes deleted and none opened; an `xfail` for each refusal it adds and a fixture for each program it newly
   accepts; emitter lines changed and the corpus's `kama check` time, before and after.
 - **Sizes, estimated 2026-12-19:** step 1 two to three sessions; step 2 three to four (the largest: R4's twins, the
-  copy rule cut to R6, point h's two checks and `u4`, KR-544's derived rule, decisions 4, 6 and 8 and finding 9 to
+  copy rule cut to R6, point h's two checks and `u4`, the immutable-replacement row's derived rule, decisions 4, 6 and 8 and finding 9 to
   brief); step 3 two; step 4 one; steps 5 and 6 one to two; the push one (the whole gate, macOS and Windows on their
   own boxes, the packages moved). Ten to thirteen sessions, and every session of this arc so far has found something
   that went back for a ruling. **Again on 2026-12-20, step 1 done in three:** eight to ten more (step 2 three to four,
@@ -4934,13 +4837,13 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
-the representation costing a question-by-question list as the spike's did; KR-544's rule not derivable from the
+the representation costing a question-by-question list as the spike's did; the immutable-replacement row's rule not derivable from the
 handle's own clause; a type whose read-only form cannot be derived from its fields (point h's decision 2).
 
 **The generator, 2026-12-17: designed, built, and a guard** (item 1 of the order). `tools/check-const-chains.sh`,
 its steps `tests/const_chains/steps.txt`, the holes it finds today `tests/const_chains/holes.txt`.
 - **What it chains.** A `target` is an object `main` keeps its own handle to: `Shared<Leaf>`, `Weak<Leaf>`,
-  `Shared<Frozen>` (an immutable type, KR-544) and `UnsafePtr<Pt>` over a list's data (KR-543; its chains are
+  `Shared<Frozen>` (an immutable type, until `0.9.1428`, which left it nothing to replace) and `UnsafePtr<Pt>` over a list's data (KR-543; its chains are
   `unsafe fn`, which safe code may call). `Owned` is left out: it cannot be copied out of a `const` place (finding 9),
   and the matrix holds its one-step writes. A `wrap` puts it in a carrier, up to 2 deep: `DynamicArray`, `Optional`,
   `FixedArray`, a generic holder whose `const fn` hands back a `T` (`get()`) or a `const ref T` (`at()`), and a `pin`
@@ -4978,12 +4881,12 @@ its steps `tests/const_chains/steps.txt`, the holes it finds today `tests/const_
      tests nothing and the guard fails. Proven to bite: `addAll(items: list)` without its `.view()` fails it.
      `downgrade` passes it, refused through `const` everywhere at 2 moves because `downgrade()` is not yet a `const
      fn` (KR-532's decision 6), its controls compiling.
-  6. **`holes.txt` lists patterns, not chains.** One defect is many minimal chains: KR-544 alone is 144 at the
+  6. **`holes.txt` lists patterns, not chains.** One defect is many minimal chains: the immutable-replacement row alone is 144 at the
      default bound, one per bound and copying step. A line is `<steps, * for any run> hole|built-not KR-<n>`, as wide
      as its defect's mechanism: every minimal finding must be explained by a line, and every line must explain one.
 - **What it found on `dev` (`0.9.1421`), 2 moves:** 9,540 chains refused, 1,974 holes, 110 accepted and refused by
   the C compiler; 463 minimal, every one explained by a filed row. KR-543: any step that copies a raw pointer out of a
-  `const` place, and the copy clang refuses. KR-544: any step that copies a `Shared<Frozen>` out, then a replacement.
+  `const` place, and the copy clang refuses. The immutable-replacement row: any step that copies a `Shared<Frozen>` out, then a replacement.
   KR-551: a `pin` lent mutably, its `get()` handing back a writable copy of the handle (or of a list of handles) its
   `const` field holds. KR-542: a call made directly on what a holder's `const fn` handed back. KR-545: an iterator's
   `next()` taken by hand, a by-value `foreach` over a window, `addAll` from a window. **No hole that no row

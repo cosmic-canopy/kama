@@ -19,7 +19,7 @@ export { Owned };
 // binds the pointee's — two spellings of one line meaning different things. The compiler recognises all
 // three handles BY IDENTITY in the serde field walk instead (`ownedPointeeOf` in kama.cemit.cpp), which is
 // why the triad stays method-free: ctors, `deref`/`derefMut`, `release`, and nothing else.
-type resource Owned<T, A: Allocator = GlobalAllocator> implements Deref<T>, DerefMut<T>, HeapOwner<T>, Sendable when [T: Sendable, A: Sendable] {
+@handleFor(T) type resource Owned<T, A: Allocator = GlobalAllocator> implements Deref<T>, DerefMut<T> when [T: nonconst], HeapOwner<T>, Sendable when [T: Sendable, A: Sendable] {
     UnsafePtr<T> p;
     A alloc;
     friend Shared::from[alloc];   // moving the object into a `Shared`'s block draws it from this box's own allocator
@@ -33,7 +33,7 @@ type resource Owned<T, A: Allocator = GlobalAllocator> implements Deref<T>, Dere
     // The two halves of auto-deref (prelude `Deref`/`DerefMut`): a read-only place a const handle may hand
     // out, and the writable one a mutable handle uses.
     public unsafe const fn const ref T deref() { return this.p[0]; }
-    public unsafe fn ref T derefMut() { return this.p[0]; }
+    public unsafe fn ref T derefMut() when [T: nonconst] { return this.p[0]; }
     // The other half of `adopt` (Rust's `Box::into_raw` to its `from_raw`): give the block up to a FOREIGN
     // owner — a host API's userdata slot — and empty this handle, so the dtor below frees nothing. That is
     // how a value outlives the frame that made it: hand it over in one `unsafe fn`, borrow through the

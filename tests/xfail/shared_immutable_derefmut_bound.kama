@@ -1,0 +1,18 @@
+// KR-544: over an immutable `T` a `Shared` does not implement `DerefMut<T>` either, so a generic that replaces what a
+// `DerefMut` hands back cannot be given one (through 0.9.1427 this built, and `s` read 9). Over a type that is not
+// immutable the conformance stands: `swapPt` takes a `Shared<Pt>`.
+import { std::memory::Shared };
+
+type immutable value Leaf { public int32 x; public ctor make(int32 x) { this.x = x; } }
+type value Pt { public int32 x; public ctor make(int32 x) { this.x = x; } }
+
+fn void swapIn<H: DerefMut<Leaf>>(H h) { h.derefMut() = Leaf.make(x: 9); }
+fn void swapPt<H: DerefMut<Pt>>(H h) { h.derefMut() = Pt.make(x: 9); }
+
+fn uint8 main() {
+    Shared<Pt> p = new Pt.make(x: 3);
+    swapPt(h: copy p);
+    Shared<Leaf> s = new Leaf.make(x: 3);
+    swapIn(h: copy s);                                    // -> REJECT
+    return cast<uint8>(s.x + p.x);
+}

@@ -1,0 +1,6 @@
+// `@handleFor(T)` names the type parameter a handle points at (KR-532), so it names a type parameter of the type it
+// marks, and a type with none has nothing to mark.
+@handleFor(Q) type value Box<T> { T v; public ctor make(T v) { this.v = v; } }   // -> REJECT
+@handleFor(T) type value Plain { int32 v; public ctor make() { this.v = 0; } }   // -> REJECT
+
+fn uint8 main() { Box<int32> b = Box.make(v: 1); Plain p = Plain.make(); return 0; }

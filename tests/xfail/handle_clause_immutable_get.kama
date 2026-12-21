@@ -1,0 +1,19 @@
+// KR-544's rule is read off a handle's own clause, so a program's own handle has it too: `Cell` marks what it points
+// at (`@handleFor(T)`) and crosses isolates exactly when that is immutable, so its writable `get()` is `when [T:
+// nonconst]`, and over an immutable `T` it does not exist. Without the gate two isolates holding a `Cell<int32>` raced,
+// one writing through `get()` (KR-544's table).
+@handleFor(T) type value Cell<T> implements Sendable when [T: Immutable] {
+    UnsafePtr<T> p;
+    public unsafe ctor make(UnsafePtr<T> p) { this.p = p; }
+    public unsafe fn ref T get() when [T: nonconst] { return this.p[0]; }
+    public unsafe const fn const ref T read() { return this.p[0]; }
+}
+
+unsafe fn int32 bump(int32 seed) {
+    int32 x = seed;
+    Cell<int32> c = Cell.make(p: addr(of: x));
+    c.get() = 9;                                          // -> REJECT
+    return c.read();
+}
+
+fn uint8 main() { return cast<uint8>(bump(seed: 3)); }

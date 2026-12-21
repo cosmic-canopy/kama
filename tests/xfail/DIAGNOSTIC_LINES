@@ -1104,7 +1104,9 @@ graph_read_by_value	graph_read_by_value.kama:16:0
 graph_read_by_value_no_ctor	graph_read_by_value_no_ctor.kama:20:0 graph_read_by_value_no_ctor.kama:21:0
 handback_call_impure	handback_call_impure.kama:19:15
 handback_shared_chain	handback_shared_chain.kama:17:0
+handle_clause_immutable_get	handle_clause_immutable_get.kama:15:4
 handle_field_give	handle_field_give.kama:16:36 handle_field_give.kama:17:72 handle_field_give.kama:19:143 handle_field_give.kama:20:111 handle_field_give.kama:23:46
+handle_for_misuse	handle_for_misuse.kama:3:0 handle_for_misuse.kama:4:0
 handle_private_field	handle_private_field.kama:7:24
 handoff_cross_allocator	handoff_cross_allocator.kama:9:4
 handoff_fresh	handoff_fresh.kama:4:18
@@ -1610,6 +1612,7 @@ noheap_transitive_new	noheap_transitive_new.kama:6:0
 noheap_try_new	noheap_try_new.kama:4:4
 noheap_try_new_return	noheap_try_new_return.kama:5:48
 noheap_unmarked_alloc	noheap_unmarked_alloc.kama:14:0
+nonconst_unmarked	nonconst_unmarked.kama:6:0
 nonexhaustive_args	nonexhaustive_args.kama:2:0
 nonexhaustive_package_outside	main.kama:4:32
 nonexhaustive_std_closed_match	nonexhaustive_std_closed_match.kama:6:11
@@ -2186,6 +2189,10 @@ shared_hold_park_fnptr	shared_hold_park_fnptr.kama:15:0
 shared_hold_strict_sibling	shared_hold_strict_sibling.kama:10:26
 shared_hold_ternary_impure	shared_hold_ternary_impure.kama:18:23
 shared_hold_view_strict	shared_hold_view_strict.kama:10:33
+shared_immutable_constfn_replace	shared_immutable_constfn_replace.kama:16:8
+shared_immutable_derefmut_bound	shared_immutable_derefmut_bound.kama:16:4
+shared_immutable_isolate_replace	shared_immutable_isolate_replace.kama:14:8
+shared_immutable_replace	shared_immutable_replace.kama:15:4
 shared_into_inner_contract	shared_into_inner_contract.kama:8:29
 shared_into_inner_extensible	shared_into_inner_extensible.kama:8:28
 shortcircuit_move_rhs	shortcircuit_move_rhs.kama:8:4

@@ -40,7 +40,6 @@ head     public ctor make() { this.x = 0; }
 head     public fn int32 bump() { this.x = this.x + 1; return this.x; }
 head     public const fn int32 get() { return this.x; }
 head }
-head type immutable value Frozen { public int32 n; public ctor make(int32 n) { this.n = n; } }
 head fn void say(int32 n, int32 before, int32 after) { if (before != after) { println(s: "hole ${n}"); } else { println(s: "same ${n}"); } }
 
 # ---- what a run watches
@@ -52,10 +51,6 @@ target wk Weak<Leaf>
   make  Shared<Leaf> o{N} = new Leaf.make();
   value o{N}.downgrade()
   watch o{N}.get()
-target shi Shared<Frozen>
-  make  Shared<Frozen> o{N} = new Frozen.make(n: 3);
-  value copy o{N}
-  watch o{N}.n
 target ptr UnsafePtr<Pt>
   unsafe
   make  DynamicArray<Pt> o{N} = DynamicArray.empty(); o{N}.add(item: Pt.make());
@@ -165,6 +160,5 @@ move rehold {X} Hold{N}<{X}> Hold{N}::<{T}>.make(item: copy {E})
 # ---- what may change the target
 sink bump Shared<Leaf> {E}.bump();
 sink derefmut Shared<Leaf> {E}.derefMut().bump();
-sink replace Shared<Frozen> {E}.derefMut() = Frozen.make(n: 9);
 sink ptrbump UnsafePtr<Pt> {E}[0].bump();
 sink ptrput UnsafePtr<Pt> {E}[0] = Pt.make(); {E}[0].x = 7;

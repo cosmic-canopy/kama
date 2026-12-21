@@ -381,11 +381,15 @@ read -r total refused same holes builtnot crashed minimal unreached <"$tmp/sum"
 
 # A step in no chain the compiler accepts is refused wherever `const` is, which may be right (a call that is not a
 # `const fn`). Its CONTROLS settle it: the same chains with the `const` taken out. If one of a few checks clean, the
-# template is sound; if none does, the step tests nothing.
+# template is sound; if none does, the step tests nothing. They are taken one per bound: a bound's control can be
+# refused for its own reason (`const ref`'s is a `ref` parameter, which may not name a handle), and the first chains
+# of a step all share the first bound, so the first five said "tests nothing" of a step every other bound accepts.
 if [ -s "$tmp/uncovered" ]; then
     mkdir "$tmp/ctl"
+    bounds=$(awk '$1 == "bound" { printf "%s ", $2 }' "$DATA/steps.txt")
     while read -r kind step; do
-        awk -F '\t' -v s="$step" -v pro="$tmp/prologue" '
+        awk -F '\t' -v s="$step" -v pro="$tmp/prologue" -v bounds="$bounds" '
+            BEGIN { nb = split(bounds, bl, " "); for (i = 1; i <= nb; i++) isb[bl[i]] = 1 }
             '"$(sed -n '/^function alt(/,/^}/p' "$tmp/gen.awk")"'
             function die(m) { exit 2 }
             function rep(s, from, to,    o, i, n) {
@@ -393,7 +397,12 @@ if [ -s "$tmp/uncovered" ]; then
                 while ((i = index(s, from)) > 0) { o = o substr(s, 1, i - 1) to; s = substr(s, i + n) }
                 return o s
             }
-            { if (index("." $1 ".", "." s ".") && n < 5) { f = out "/" (++n) ".kama"
+            { if (!index("." $1 ".", "." s ".")) next
+              k = split($1, part, "."); bd = ""   # the first: a move may share the name of a bound (`view`), and follows it
+              for (i = 1; i <= k && bd == ""; i++) if (part[i] in isb) bd = part[i]
+              if (bd in took) next
+              took[bd] = 1
+              { f = out "/" (++n) ".kama"
                   while ((getline l <pro) > 0) print l >f; close(pro)
                   print alt(rep($2, "{N}", 1), 2) >f; print "fn uint8 main() { return 0; }" >f; close(f) } }' \
             out="$tmp/ctl" "$tmp/cells"

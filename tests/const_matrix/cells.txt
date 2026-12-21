@@ -56,7 +56,6 @@ head fn int32 fillView(View<int32> v) { v[0] = 7; return 0; }
 head fn Weak<Leaf> mkWk() { Shared<Leaf> l = new Leaf.make(); return l.downgrade(); }
 head type immutable value Frozen { public int32 n; public ctor make(int32 n) { this.n = n; } }
 head fn Shared<Frozen> mkShi() { Shared<Frozen> f = new Frozen.make(n: 3); return f; }
-head fn int32 swapFrozen(Shared<Frozen> s) { s.derefMut() = Frozen.make(n: 9); return 0; }
 
 # ---- the types of value
 leaf int int32 0
@@ -142,10 +141,6 @@ op hold handlemut write {R}.handle().bump();
 op hold handlecopy write Shared<Leaf> q = {R}.handle(); q.bump();
 op hold handlearg write takeShared(s: {R}.handle());
 op hold handleconst read const Shared<Leaf> q = {R}.handle(); int32 z = q.get();
-op shi replace write {R}.derefMut() = Frozen.make(n: 9);
-op shi copyreplace write Shared<Frozen> q = {R}; q.derefMut() = Frozen.make(n: 9);
-op shi argreplace write swapFrozen(s: {R});
-op shi srcforeach write foreach (Shared<Frozen> f in {S}) { f.derefMut() = Frozen.make(n: 9); }
 op shi copyread read Shared<Frozen> q = {R}; int32 z = q.n;
 op shi read read int32 z = {R}.n;
 
@@ -335,7 +330,6 @@ cell genbody.newlist.byvalue.kept write type resource Bag{N}<T: Copyable<T>> { D
 cell genbody.result.kept write type resource Box{N}<T: Copyable<T>> { T v; public ctor of(T v) { this.v = v; } public const fn T get() { return copy this.v; } } fn int32 leak{N}({{const ref|ref}} Box{N}<Shared<Leaf>> b) { Shared<Leaf> h = b.get(); return h.bump(); } fn int32 drive{N}() { Box{N}<Shared<Leaf>> b = Box{N}::<Shared<Leaf>>.of(v: mkSh()); return leak{N}(b: ref b); }
 cell genbody.fn.refout write fn void drain{N}<T: Copyable<T>>({{const ref|ref}} DynamicArray<T> src, ref DynamicArray<T> dst) { foreach ({{const ref|ref}} T x in src) { dst.add(item: copy x); } } fn int32 leak{N}({{const ref|ref}} DynamicArray<Shared<Leaf>> ro) { DynamicArray<Shared<Leaf>> mine = DynamicArray.empty(); drain{N}(src: ro, dst: ref mine); return mine[0].bump(); } fn int32 drive{N}() { DynamicArray<Shared<Leaf>> d = mkShs(); return leak{N}(ro: ref d); }
 cell genbody.fn.bound write fn void pokeAll{N}<T: Copyable<T> + DerefMut<Leaf>>({{const ref|ref}} DynamicArray<T> xs) { foreach ({{const ref|ref}} T x in xs) { T y = copy x; y.derefMut().bump(); } } fn void leak{N}({{const ref|ref}} DynamicArray<Shared<Leaf>> ro) { pokeAll{N}(xs: ro); } fn int32 drive{N}() { DynamicArray<Shared<Leaf>> d = mkShs(); leak{N}(ro: ref d); return 0; }
-cell genbody.fn.lentvalue.shi write fn T passOn{N}<T: Copyable<T>>({{const ref|ref}} T x) { return copy x; } fn int32 drive{N}() { Shared<Frozen> o = new Frozen.make(n: 3); Shared<Frozen> c = passOn{N}(x: ref o); c.derefMut() = Frozen.make(n: 9); return o.n; }
 cell genbody.ctor.borrowed write type resource Fill{N}<T: Copyable<T>> { DynamicArray<T> xs; public ctor filled(isize n, {{const ref|ref}} T value) { this.xs = DynamicArray.empty(); for (isize i = 0; i < n; i = i + 1) { this.xs.add(item: copy value); } } public fn ref T at(isize i) { return this.xs[i]; } } fn int32 drive{N}() { Shared<Leaf> p = mkSh(); Fill{N}<Shared<Leaf>> f = Fill{N}::<Shared<Leaf>>.filled(n: 2, value: ref p); return f.at(i: 1).bump(); }
 cell genbody.visitor.borrowed read type contract Visitor{N}<T> for resource { fn void visit({{const ref|ref}} T x); } type resource Cnt{N} implements Visitor{N}<Shared<Leaf>> { int32 seen; public ctor make() { this.seen = 0; } public fn void visit({{const ref|ref}} Shared<Leaf> x) { this.seen = this.seen + x.get(); } } type resource Herd{N}<T: Copyable<T>> { DynamicArray<T> items; public ctor make() { this.items = DynamicArray.empty(); } public fn void add(T x) { this.items.add(item: x); } public {{const }}fn void each(Visitor{N}<T> v) { foreach ({{const ref|ref}} T x in this.items) { v.visit(x: x); } } } fn void look{N}({{const ref|ref}} Herd{N}<Shared<Leaf>> h) { Cnt{N} c = Cnt{N}.make(); h.each(v: c); } fn int32 drive{N}() { Herd{N}<Shared<Leaf>> h = Herd{N}::<Shared<Leaf>>.make(); h.add(x: mkSh()); look{N}(h: ref h); return 0; }
 cell genbody.visitor.writes write type contract Visitor{N}<T> for resource { fn void visit({{const ref|ref}} T x); } type resource Cnt{N} implements Visitor{N}<Shared<Leaf>> { public ctor make() { } public fn void visit({{const ref|ref}} Shared<Leaf> x) { x.bump(); } } type resource Herd{N}<T: Copyable<T>> { DynamicArray<T> items; public ctor make() { this.items = DynamicArray.empty(); } public fn void add(T x) { this.items.add(item: x); } public {{const }}fn void each(Visitor{N}<T> v) { foreach ({{const ref|ref}} T x in this.items) { v.visit(x: x); } } } fn void look{N}({{const ref|ref}} Herd{N}<Shared<Leaf>> h) { Cnt{N} c = Cnt{N}.make(); h.each(v: c); } fn int32 drive{N}() { Herd{N}<Shared<Leaf>> h = Herd{N}::<Shared<Leaf>>.make(); h.add(x: mkSh()); look{N}(h: ref h); return 0; }

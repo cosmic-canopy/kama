@@ -124,43 +124,6 @@ view-narrowed.opt.srcforeach accepted KR-545
 view-narrowed.opt.srcaddall accepted KR-545
 view-narrowed.shs.iternext accepted KR-545
 view-narrowed.shs.viewforeach accepted KR-545
-# KR-544: the value behind a `Shared` of an immutable type is replaced whole
-local.shi.copyreplace accepted KR-544
-local.shi.argreplace accepted KR-544
-param.shi.copyreplace accepted KR-544
-param.shi.argreplace accepted KR-544
-field.shi.copyreplace accepted KR-544
-field.shi.argreplace accepted KR-544
-constfn.shi.copyreplace accepted KR-544
-constfn.shi.argreplace accepted KR-544
-constrefret.shi.copyreplace accepted KR-544
-constrefret.shi.argreplace accepted KR-544
-foreach.shi.copyreplace accepted KR-544
-foreach.shi.argreplace accepted KR-544
-hop-field.shi.copyreplace accepted KR-544
-hop-field.shi.argreplace accepted KR-544
-hop-elem.shi.copyreplace accepted KR-544
-hop-elem.shi.argreplace accepted KR-544
-match.shi.copyreplace accepted KR-544
-match.shi.argreplace accepted KR-544
-sharedconstfn.shi.copyreplace accepted KR-544
-sharedconstfn.shi.argreplace accepted KR-544
-operand.shi.copyreplace accepted KR-544
-operand.shi.argreplace accepted KR-544
-parfor.shi.copyreplace accepted KR-544
-parfor.shi.argreplace accepted KR-544
-window-constref.shi.copyreplace accepted KR-544
-window-constref.shi.argreplace accepted KR-544
-window-constref.shi.srcforeach accepted KR-544
-window-constfn.shi.copyreplace accepted KR-544
-window-constfn.shi.argreplace accepted KR-544
-window-constfn.shi.srcforeach accepted KR-544
-view.shi.copyreplace accepted KR-544
-view.shi.argreplace accepted KR-544
-view.shi.srcforeach accepted KR-544
-view-narrowed.shi.copyreplace accepted KR-544
-view-narrowed.shi.argreplace accepted KR-544
-view-narrowed.shi.srcforeach accepted KR-544
 
 # ==== reads refused
 # right as it is
@@ -247,7 +210,6 @@ view-narrowed.ow.give none a `give` out of a field or an element is refused with
 view-narrowed.opt.copylocal none a `give` out of a field or an element is refused with or without `const`
 # a `ref` parameter may not name a smart pointer
 sink.return.lentvalue.generic.sh none a `ref` parameter may not name a smart pointer
-genbody.fn.lentvalue.shi none a `ref` parameter may not name a smart pointer; once one may, `T` read through `const ref T` must be read-only in the body, or a `Shared` of an immutable type comes back writable
 genbody.handle.constref none a `ref` parameter may not name a smart pointer; once one may, what a generic's `const fn` hands back through a `const ref` handle must be read-only (on the spike it was not, 2026-12-19)
 contract.handle.constref none a `ref` parameter may not name a smart pointer; once one may, what a contract's `const fn` hands back through a `const ref` handle must be read-only (on the spike it was not, 2026-12-19)
 genbody.ctor.borrowed none a `ref` parameter may not name a smart pointer
@@ -272,9 +234,6 @@ constref.ow.mutcall none a `ref` parameter may not name a smart pointer
 constref.ow.give none a `ref` parameter may not name a smart pointer
 constref.ow.derefMut none a `ref` parameter may not name a smart pointer
 constref.ow.read none a `ref` parameter may not name a smart pointer
-constref.shi.replace none a `ref` parameter may not name a smart pointer
-constref.shi.copyreplace none a `ref` parameter may not name a smart pointer
-constref.shi.argreplace none a `ref` parameter may not name a smart pointer
 constref.shi.copyread none a `ref` parameter may not name a smart pointer
 constref.shi.read none a `ref` parameter may not name a smart pointer
 # a `foreach (ref …)` over a place with no home of its own is refused with or without `const`

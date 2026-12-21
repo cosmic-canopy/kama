@@ -53,7 +53,7 @@ type contract DerefMut<T> for value, resource { fn ref T derefMut(); }
 // `new` stays valid ONLY into such an owner, so it can never leak a bare raw pointer.
 // Construction-model (M8): `adopt` is a `ctor` — wrapping a raw block IS construction. Storing an `UnsafePtr`
 // is safe (no `unsafe`); only dereferencing is (that lives in `~Owned`/`deref`).
-type contract HeapOwner<T> for resource { ctor adopt(UnsafePtr<T> raw); }
+@handleFor(T) type contract HeapOwner<T> for resource { ctor adopt(UnsafePtr<T> raw); }
 // A heap owner that keeps a header beside its object — a `Shared`'s counts — says so with HeapHeader<H>, and `new`
 // then draws ONE block for both: [pad][H][T], the `H` immediately before the object, the pad there only when T's
 // alignment exceeds sizeof(H). `adopt` gets the object's address as always and finds its header at

@@ -3619,7 +3619,7 @@ private:
     std::string _writeVia;   // ends a refusal made while a contract borrow is judged: what borrows, and the remedy
     bool methodTrackCaller(ClassMethodDeclarationNode* md, const std::string& cName);   // KR-179, every member kind
     MethodInfo enumMethodInfo(ClassMethodDeclarationNode* md, const std::string& tkey, const std::string& contract);
-    std::vector<std::string> instanceInterfaces(const ClassInfo& ci, const std::string& mangled,
+    std::vector<std::string> instanceInterfaces(const std::string& tmpl, const ClassInfo& ci, const std::string& mangled,
                                                 const std::vector<std::string>& params,
                                                 const std::vector<SharedIdentifier>& concrete);
     void checkEnumInstanceConformances(ClassInfo& inst, const std::string& tmpl);
@@ -3678,7 +3678,8 @@ private:
         }
         ~ScopedAttrSite() { slot = saved; }
     };
-    void checkWhenParams(const SharedIdentifierList& whenParams, const SharedStringList& typeParams,
+    void checkWhenParams(const SharedIdentifierList& whenParams, const SharedIdentifierList& whenBounds,
+                         const SharedStringList& typeParams,
                          const std::string& owner, int line);
     // The impl must supply every method the contract requires.
     // `adapter`: the conformance is a `type adapter` block's, so each member must be one it wrote (under the contract's
@@ -4757,12 +4758,14 @@ private:
     bool classSatisfiesBound(ClassInfo* ci, const std::string& contract);
     ClassInfo* implTargetInfo(const std::string& tkey);   // collection/primitive impl-conformance ClassInfo
     // AND over a `when [P: B, …]` gate: every gated param's concrete arg must satisfy its bound. `params`
-    // are the template's type-param names, `concrete` the instance's args (index-aligned).
+    // are the template `tmpl`'s type-param names, `concrete` the instance's args (index-aligned). `nonconst` asks
+    // the template too: KR-544's rule is read off its own `Sendable` clause (readOnlyByClause).
     // The contract a `when [P: B]` gate names, RESOLVED — a conformance list holds resolved names.
     std::string resolveWhenBound(const SharedIdentifier& b);
     std::string exactBoundName(const std::string& base, const SharedIdentifier& b,
                                const std::map<std::string, SharedIdentifier>& bind);
-    bool whenConditionsHold(const std::vector<std::string>& whenParams,
+    bool whenConditionsHold(const std::string& tmpl,
+                            const std::vector<std::string>& whenParams,
                             const std::vector<std::string>& whenBounds,
                             const std::vector<SharedIdentifier>& whenBoundNodes,
                             const std::vector<std::string>& params,
@@ -4861,6 +4864,16 @@ private:
     void checkBodyType(const SharedIdentifier& t, const char* what, int line);   // a type written in a body, whole spelling
     static void forEachTypeArg(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
     bool rejectConstTypeArgs(const SharedIdentifier& holder, bool isFunction);   // R1 (KR-532): `const` only as a raw pointer's argument
+    // KR-532's step 2: `@handleFor(T)` marks the parameter a handle points at, read at pre-registration.
+    std::map<std::string, std::set<size_t>> _handleParams;   // a template -> the parameter positions it marks
+    bool handleParam(const std::string& tmpl, size_t i) const;
+    std::string handleForPositions(const SharedAttribute& at, const ClassDeclarationNode* cd, std::set<size_t>& out);
+    void noteHandleParams(const std::string& tmpl, const ClassDeclarationNode* cd);
+    // KR-544: a marked parameter is read-only whenever its argument is immutable, when the template is `Sendable` exactly
+    // then: `Shared<T>` and `Weak<T>` over an immutable `T` never replace it. Asked by `when [T: nonconst]`.
+    bool readOnlyByClause(const std::string& tmpl, size_t i, const std::vector<std::string>& params,
+                          const std::vector<SharedIdentifier>& concrete);
+    std::string nonconstWhy(const std::string& inst, size_t i);   // why `when [P: nonconst]` fails, or ""
     bool namesRefusedType(const SharedIdentifier& t);   // `DynamicArray<Command>` with `Command`'s import refused (KR-530), `DynamicArray<const int32>` (R1)
     static void forEachConstArgName(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
     bool constArgReaches(const SharedIdentifier& k, const char* what, const std::string& refFile);

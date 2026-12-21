@@ -1,0 +1,24 @@
+// KR-544: a `const fn` copied its `Shared<Leaf>` field to a local and replaced the object through the copy, so a
+// `const` receiver changed (built through 0.9.1427: the holder read 9 where it read 3). With no `derefMut()` over an
+// immutable `T`, nothing replaces it, through any copy.
+import { std::memory::Shared };
+
+type immutable value Leaf {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+}
+
+type resource Holder {
+    Shared<Leaf> pt;
+    public ctor make() { Shared<Leaf> p = new Leaf.make(x: 3); this.pt = give p; }
+    public const fn int32 sneak() {
+        Shared<Leaf> p = this.pt;
+        p.derefMut() = Leaf.make(x: 9);                   // -> REJECT
+        return this.pt.x;
+    }
+}
+
+fn uint8 main() {
+    const Holder h = Holder.make();
+    return cast<uint8>(h.sneak());
+}

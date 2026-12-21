@@ -14,9 +14,6 @@
 #   copied whole out of a `const` place (`copy`, `pass`, `passval` of a list), its general half (decision 9, step 5);
 #   and a window's by-value `foreach` (`view.veach`), KR-545's mechanism (step 3)
 ptr.* hole KR-543
-# KR-544: the value behind a `Shared` of an immutable type is replaced whole, after any step that copies the handle
-#   out of a `const` place; the direct replacement is refused at every bound
-shi.* hole KR-544
 # KR-551: a `const fn` hands back a writable copy of a handle its object holds in a `const` field (a `pin` lent
 #   mutably, whose field is the only `const` on the way)
 *.pin.mutref.* hole KR-551
