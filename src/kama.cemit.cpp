@@ -9118,7 +9118,7 @@ void CEmitter::emitForUpdate(const ForNode* f, const Scope& loop, int depth)
     sc.bodyDiverges = loop.bodyDiverges && loop.continueStates.empty();   // nothing reaches the update
     _scopes.push_back(sc);
     indent(depth); *_out << "{\n";
-    for (auto& st : *f->iteratorStatements) emitStatement(st, depth + 1);
+    { LoopHead lh(*this, "a `for` loop's update"); for (auto& st : *f->iteratorStatements) emitStatement(st, depth + 1); }
     emitScopeCleanup(_scopes.back(), depth + 1);
     indent(depth); *_out << "}";
     popScope();
@@ -9299,6 +9299,18 @@ void CEmitter::emitLoopJump(int srcLine, bool isBreak, int depth)
 {
     line(srcLine);
     int li = innermostLoopIndex();
+    // In a loop's own header the jump would leave a loop the reader cannot name: the C runs the condition again where
+    // the analysis saw the enclosing loop's next pass, and gave a freed value to the next test (KR-628). Rust refuses
+    // the same without a label (E0590), and kama has none. A loop written inside the header is the jump's own.
+    for (int i = (int)_scopes.size() - 1; i >= 0 && i >= li; --i) {
+        if (const char* head = _scopes[i].loopHead) {
+            unsupported(("`" + std::string(isBreak ? "break" : "continue") + "` cannot be written in " + head
+                         + ": kama has no labels, so the loop it would leave cannot be named — write the test in the "
+                           "loop's body instead: `while (true) { … if (!c) { break; } … }`").c_str(), srcLine);
+            return;
+        }
+        if (_scopes[i].isFunctionRoot) break;
+    }
     if (li < 0) {
         unsupported(isBreak
             ? "`break` is not inside a loop: it leaves the innermost `while`, `do`, `for` or `foreach`, and a `match` is not a loop"
@@ -9316,7 +9328,8 @@ void CEmitter::emitLoopJump(int srcLine, bool isBreak, int depth)
         return;
     }
     if (isBreak && _scopes[li].loopNode) _loopsBroken.insert(_scopes[li].loopNode);
-    for (LeaveFrame& f : _leaveFrames) f.jumps.push_back((size_t)li);   // where a region that leaves lands (KR-644)
+    const size_t seq = _jumpSeq++;
+    for (LeaveFrame& f : _leaveFrames) f.jumps.push_back({ seq, (size_t)li });   // where a region that leaves lands (KR-644)
     // Re-arming: a `continue` is a back edge; a `break` carries its move states out of the loop. A `continue` into a
     // `for`'s update is judged there instead, its state merged with the body's end (emitForUpdate): the update may be
     // what gives a moved local its value again.
@@ -13093,7 +13106,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         const int head = alwaysTrue(w->booleanExpression) ? -1 : openLandSpan();
         size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
         const std::map<std::string, MoveState> preCond = _moveState;
-        std::string cond = emitCondition(w->booleanExpression, "a `while` condition");
+        std::string cond;
+        { LoopHead lh(*this, "a `while` condition"); cond = emitCondition(w->booleanExpression, "a `while` condition"); }
         refuseCondFills(preCond, w->line, "this `while` condition");
         _nextLoopCondMoves = condMoves(preCond, w->line);   // the body must give each a new value before the next test
         _nextLoopExitsNormally = !alwaysTrue(w->booleanExpression);   // for settleLoopExit
@@ -13143,7 +13157,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         const size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
         // F5: the condition is a span, checked before the next pass; the literal `true` none, as a `while`'s.
         const int head = alwaysTrue(d->booleanExpression) ? -1 : openLandSpan();
-        const std::string cond = emitCondition(d->booleanExpression, "a `do … while` condition", d->line);
+        std::string cond;
+        { LoopHead lh(*this, "a `do … while` condition"); cond = emitCondition(d->booleanExpression, "a `do … while` condition", d->line); }
         _out = out;
         if (_hoisted.empty()) {                                   // fast path — unchanged
             indent(depth); *_out << "do " << body.str() << mark.str();
@@ -13211,11 +13226,12 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         const bool tail = ownInit || forClauseOwns(f->iteratorStatements);
         size_t preLoc = _scopes.empty() ? 0 : _scopes.back().locals.size();
         const std::map<std::string, MoveState> preCond = _moveState;
-        std::string cond = emitCondition(f->booleanExpression, "a `for` condition");
+        std::string cond, iter;
+        { LoopHead lh(*this, "a `for` condition"); cond = emitCondition(f->booleanExpression, "a `for` condition"); }
         refuseCondFills(preCond, f->line, "this `for` condition");
         std::map<std::string, int> forCondMoves = condMoves(preCond, f->line);
         const std::map<std::string, MoveState> preIter = _moveState;
-        std::string iter = tail ? std::string() : emitForClause(f->iteratorStatements);
+        if (!tail) { LoopHead lh(*this, "a `for` loop's update"); iter = emitForClause(f->iteratorStatements); }
         refuseCondFills(preIter, f->line, "this `for` loop's update");
         _nextLoopCondMoves = forCondMoves;
         _nextLoopExitsNormally = f->booleanExpression && !alwaysTrue(f->booleanExpression);   // for settleLoopExit
@@ -14382,9 +14398,8 @@ std::map<std::string, int> CEmitter::condMoves(const std::map<std::string, MoveS
 
 void CEmitter::emitBody(SharedStatement stmt, int depth, bool loopBoundary)
 {
-    // A branch that leaves is a region as a statement is (KR-644). A loop's body is not: its own `continue` goes to the
-    // loop's head, outside the body, yet the loop's scope opens inside it.
-    const HeldLeave leaves(*this, loopBoundary ? SharedStatement() : stmt);
+    // A branch that leaves is a region as a statement is (KR-644), and so is a loop's body.
+    const HeldLeave leaves(*this, stmt, nullptr, loopBoundary);
     if (auto* b = dynamic_cast<BlockNode*>(stmt.get())) {
         emitBlockScoped(b, depth, loopBoundary, /*functionRoot=*/false);
     } else {
@@ -26575,10 +26590,12 @@ void CEmitter::heldOf(const std::vector<std::string>& p, const std::string& what
             if (pa.alias == p[0]) out.push_back({ pa.subject, what, false, _scopes.size() });
 }
 
-CEmitter::HeldLeave::HeldLeave(CEmitter& m, SharedStatement s, const ASTNode* e) : em(m), on(false)
+CEmitter::HeldLeave::HeldLeave(CEmitter& m, SharedStatement s, const ASTNode* e, bool loopBody) : em(m), on(false)
 {
     if (m._heldInFlight.empty()) return;
-    LeaveFrame f{ m._heldInFlight.size(), m._scopes.size(), s, s ? nullptr : e, {}, {} };
+    // A loop's body opens the loop's scope inside it, and its own `break` and `continue` land outside it: a jump to that
+    // loop is one that leaves.
+    LeaveFrame f{ m._heldInFlight.size(), m._scopes.size() + (loopBody ? 1 : 0), s, s ? nullptr : e, {}, {} };
     if (!m.regionLeaves(f)) return;
     on = true;
     m._leaveFrames.push_back(std::move(f));
@@ -26597,7 +26614,8 @@ CEmitter::HeldLeave::~HeldLeave()
         std::vector<DeferredHold> reached;
         for (const DeferredHold& h : d.holds) {
             bool reaches = falls;
-            for (size_t j : fr.jumps) if (j >= h.depth && j < fr.depth) reaches = true;   // a loop between the two
+            for (const LeaveJump& j : fr.jumps)   // a loop between the two, by a jump taken after the move
+                if (j.seq >= d.seq && j.loop >= h.depth && j.loop < fr.depth) reaches = true;
             if (reaches) reached.push_back(h);
         }
         if (reached.empty()) continue;
@@ -26704,7 +26722,7 @@ void CEmitter::markMoved(const std::string& cVar)
         const ASTNode* at = moveSrc ? moveSrc.get() : _moveAt;
         if (auto* h = dynamic_cast<const HandoffNode*>(_moveAt)) if (!moveSrc || h->value.get() == moveSrc.get()) at = h;
         if (!at) at = _posNode;
-        DeferredMove d{ {}, _curLine, at, cVar };
+        DeferredMove d{ {}, _curLine, at, cVar, _jumpSeq };
         bool now = false;
         for (size_t i = 0; i < _heldInFlight.size() && !now; ++i) {
             const HeldPlace& h = _heldInFlight[i];

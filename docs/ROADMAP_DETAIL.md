@@ -4422,7 +4422,7 @@ An index's receiver that is a view or a borrowed `string` is the sixth (the four
 `r11`, `r12`, ASan heap-use-after-free on `0.9.1249` and `0.9.1253`): `xs.view()[grow(xs: ref xs)]` and
 `s.bytes()[clr(s: ref s)]` read the storage the index's own call freed. **Size:** M.
 
-### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-628..631)
+### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-629..631)
 
 The fourth review (`0.9.1250` with the third's fixes) ran 103 probes on it and on `0.9.1249`. What it found in the rule
 was fixed before the commit: a region that leaves was taken to come back to the use when a loop inside the region broke
@@ -4432,40 +4432,8 @@ diagnostic: a receiver moved before its consuming call is no longer also said to
 The fifth review (83 probes on the region rules) found that a move set aside kept only the first place it took, so
 passed out to an enclosing region it forgot a place held again inside that region (two calls holding `x`, one in the
 other's arm, with a `break` to a loop inside the inner call: the inner call read the freed array); fixed before the
-commit too. These four are older, and `0.9.1249` shows each.
-
-<a id="s2-loop-condition-jump"></a>
-
-#### A `break` or `continue` in a loop's own condition goes where the compiler does not think it does (KR-628)
-
-```kama fragment
-for (int32 j = 0; j < 3; j++) {
-    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 14);
-    while (match (k) { case A: { r = r + eatSum(x: give x); continue; } case B: false; }) { r = 100; }
-}
-```
-
-A loop's condition is emitted before its scope opens, so the analysis takes a `continue` in it as the enclosing loop's:
-the `for`'s next pass, where `x` is declared again. The C lowering hoists the condition inside the `while`'s own
-`while (1) {`, and the `continue` there runs the condition again, which hands the freed `x` to `eatSum` (probe
-`h_cond_jump_nohold`, ASan heap-use-after-free on `0.9.1249`; `h_for_cond` and `h_dowhile_cond` the same in the other
-two headers, and `h_while_cond_heldread` with a held `const ref` argument read after it). A `break` there is lowered as
-a jump to the enclosing loop's exit, so the two agree (the probe's `brk` returns 1). The rule of `0.9.1250` that judges
-a move in a region that leaves by where its jumps land inherits the analysis's answer.
-
-**What others do.** Rust 1.97.1 (run here): an unlabelled `break` or `continue` in a `while` condition is error
-E0590, "`break` or `continue` with no label in the condition of a `while` loop", and a labelled one (`break 'outer`) is
-accepted. C, Go and Swift have no statement in an expression, so the question does not arise.
-
-**Recommendation:** refuse a `break` or `continue` written in a loop's condition, or in a `for`'s update, as Rust does
-without a label. kama has no labels, so the loop it would leave cannot be named, and the test is written in the body
-instead (`while (true) { … if (!c) { break; } … }`). The other answer, a `continue` lowered as the enclosing loop's next
-pass, keeps a construct whose meaning a reader must look up. Once refused, the move rule may also stop counting a jump
-written before the move in its region, since a jump is then always emitted in the order it runs: `{ if (i < 2) {
-continue; } int32 s = eatSum(x: give x); return s; }` in a loop inside the call is refused by `0.9.1250` and is sound
-(probe `fr_jump_before_move`; the same arm with `return eatSum(x: give x);` builds). **Size:** S.
-
-**Ruled 2026-12-21 (user): refuse**, as recommended.
+commit too. The three below are older, and `0.9.1249` shows each (a fourth, a jump in a loop's header, shipped in
+`0.9.1282`).
 
 <a id="s2-store-maybe-moved-target"></a>
 

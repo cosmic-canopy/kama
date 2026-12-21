@@ -1,0 +1,24 @@
+// A loop's body that leaves is a region a move waits in, and its own `break` or `continue` written after the move comes
+// back to what holds the moved place: `break` reaches the arm's `:= 0` and `two` reads `a`, and `continue` a pass that
+// ends the loop the same way. tests/give_jump_before_move writes the jump before the move instead.
+import { std::collections::DynamicArray };
+type enum K { A, B }
+fn int32 eatSum(DynamicArray<int32> x) { int32 s = 0; foreach (int32 v in x) { s = s + v; } return s; }
+fn int32 two(const ref DynamicArray<int32> a, int32 b) { return cast<int32>(a.length()) + b; }
+fn int32 breakAfter(K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    int32 r = two(a: x, b: match (k) {
+        case A: { for (int32 i = 0; i < 3; i++) { if (i < 1) { continue; } int32 s = eatSum(x: give x); if (s > 0) { break; } return s + 2; } := 0; }
+        case B: 1;
+    });
+    return r;
+}
+fn int32 continueAfter(K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    int32 r = two(a: x, b: match (k) {
+        case A: { for (int32 i = 0; i < 3; i++) { int32 s = eatSum(x: give x); x = DynamicArray.empty(); if (s > 0) { continue; } return s + 2; } := 0; }
+        case B: 1;
+    });
+    return r;
+}
+fn uint8 main() { return 0; }

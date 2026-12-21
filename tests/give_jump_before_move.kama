@@ -1,0 +1,25 @@
+// A `break` or `continue` that runs before a move in a region that leaves never comes back to what holds the moved
+// place: only one written after the move does (tests/xfail/give_loop_body_jumps_back). A jump is emitted in the order
+// it runs, since none is written in a loop's header (KR-628); through 0.9.1281 one written before the move counted
+// too, and both of these were refused. A loop's body is such a region, its own `break` and `continue` leaving it.
+import { std::collections::DynamicArray };
+type enum K { A, B }
+fn int32 eatSum(DynamicArray<int32> x) { int32 s = 0; foreach (int32 v in x) { s = s + v; } return s; }
+fn int32 two(const ref DynamicArray<int32> a, int32 b) { return cast<int32>(a.length()) + b; }
+fn int32 inArm(K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    int32 r = two(a: x, b: match (k) {
+        case A: { for (int32 i = 0; i < 3; i++) { int32 t = match (k) { case A: { if (i < 2) { continue; } int32 s = eatSum(x: give x); return s + 2; } case B: 0; }; } := 0; }
+        case B: 1;
+    });
+    return r;
+}
+fn int32 inBody(K k) {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40);
+    int32 r = two(a: x, b: match (k) {
+        case A: { for (int32 i = 0; i < 3; i++) { if (i < 2) { continue; } int32 s = eatSum(x: give x); return s + 2; } := 0; }
+        case B: 1;
+    });
+    return r;
+}
+fn uint8 main() { return cast<uint8>(inArm(k: K::A) + inBody(k: K::A) - 42); }

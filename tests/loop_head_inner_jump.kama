@@ -1,0 +1,15 @@
+// A loop written inside a loop's condition or a `for`'s update is the target of the jumps inside it: only a jump that
+// would leave the header itself is refused (tests/xfail/loop_head_jump, KR-628).
+type enum K { A, B }
+fn int32 inCondition(K k) {
+    int32 r = 0;
+    int32 n = 0;
+    while (match (k) { case A: { for (int32 i = 0; i < 5; i++) { if (i == 3) { break; } if (i == 1) { continue; } r = r + 10; } := n < 2; } case B: false; }) { n = n + 1; }
+    return r + n;   // three tests of 20, and two passes: 62
+}
+fn int32 inUpdate(K k) {
+    int32 r = 0;
+    for (string s = "a"; r < 50; match (k) { case A: { for (int32 i = 0; i < 9; i++) { if (i == 2) { break; } r = r + 1; } } case B: { r = r + 2; } }) { r = r + 10; }
+    return r;   // 10 per pass and 2 per update until 50: 60
+}
+fn uint8 main() { return cast<uint8>(inCondition(k: K::A) + inUpdate(k: K::A) - 80); }

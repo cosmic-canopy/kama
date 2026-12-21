@@ -2862,6 +2862,9 @@ private:
                    // KR-534: what each contract local declared here borrows (bindContractLocal).
                    std::map<std::string, std::vector<SharedExpression>> contractPlaces;
                    bool isLoopBoundary = false; bool isFunctionRoot = false;
+                   // A loop's condition or a `for`'s update is being emitted here, and this is what it is: a `break` or
+                   // `continue` there landing on a loop at or below this scope is refused (LoopHead, KR-628).
+                   const char* loopHead = nullptr;
                    bool frameRoot = false;   // the root its body's frame unlinks at (KR-502), not an inner root a fill opens
                    int landSpan = -1;        // a loop body's land span, which its end and each `continue` check (F5)
                    // A loop body's `break` lands just past the C loop — unless a `match` arm's C `switch`
@@ -5326,6 +5329,12 @@ private:
     const ASTNode* _ctFlowAt = nullptr;   // the `return`/`break`/`continue` that made the flow now unwinding
     static std::string ctFlowLeavesInit(const char* keyword);   // one refusal, from the check walk and the interpreter
     int _ctInitFloor = -1;   // the check walk is in a compile-time initializer: `_scopes`' size where it began, else -1
+    struct LoopHead {   // marks the current scope as holding a loop's condition, or a `for`'s update, while it is emitted
+        CEmitter& m; size_t at; const char* prev;
+        LoopHead(CEmitter& e, const char* what) : m(e), at(e._scopes.size()), prev(nullptr)
+        { if (at) { prev = e._scopes[at - 1].loopHead; e._scopes[at - 1].loopHead = what; } }
+        ~LoopHead() { if (at && at <= m._scopes.size()) m._scopes[at - 1].loopHead = prev; }
+    };
     bool ctEnumProto(const std::string& ct, CTValue& proto);   // a payload-less enum: its declared width, and its type
     bool ctResolveConst(SharedIdentifier id, CTValue& out);                       // module/type comptime const -> CTValue
     bool ctTypeInfo(SharedIdentifier type, CTValue& proto);                       // Kama scalar/array type -> CTValue shape
@@ -5427,15 +5436,19 @@ private:
     // inside the construct; otherwise it is refused. A move set aside keeps EVERY held place it would take, each judged on
     // its own: one held again inside the enclosing region is reached from there even when the outer one is not.
     struct DeferredHold { size_t held; size_t depth; std::string msg; };
-    struct DeferredMove { std::vector<DeferredHold> holds; int line; const ASTNode* at; std::string key; };
+    // A jump is numbered as emitted, and a region's jumps are emitted in the order they run, since none is written in a
+    // loop's header (KR-628): a move reaches only through a jump numbered after it (`seq`, the next number when it ran).
+    struct DeferredMove { std::vector<DeferredHold> holds; int line; const ASTNode* at; std::string key; size_t seq; };
+    struct LeaveJump { size_t seq; size_t loop; };
     struct LeaveFrame {
         size_t held; size_t depth; SharedStatement stmt; const ASTNode* expr;
-        std::vector<DeferredMove> deferred; std::vector<size_t> jumps;
+        std::vector<DeferredMove> deferred; std::vector<LeaveJump> jumps;
     };
     std::vector<LeaveFrame> _leaveFrames;
+    size_t _jumpSeq = 0;
     struct HeldLeave {   // a region that leaves: a statement, or a `match` arm's block or expression
         CEmitter& em; bool on;
-        HeldLeave(CEmitter& m, SharedStatement s, const ASTNode* e = nullptr);
+        HeldLeave(CEmitter& m, SharedStatement s, const ASTNode* e = nullptr, bool loopBody = false);
         ~HeldLeave();
     };
     bool regionLeaves(const LeaveFrame& f) const { return f.stmt ? bodyDiverges(f.stmt) : (f.expr && exprDiverges(f.expr)); }

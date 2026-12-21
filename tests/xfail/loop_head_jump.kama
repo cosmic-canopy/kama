@@ -1,0 +1,41 @@
+// A `break` or `continue` written in a loop's condition, or in a `for`'s update, is refused (KR-628): kama has no labels,
+// so the loop it would leave cannot be named, and Rust refuses the same without one (E0590). Through 0.9.1281 the
+// analysis took the `continue` in `restart` as the `for`'s next pass, where `x` is new, while the C ran the `while`'s
+// condition again and handed `eatSum` the array it had freed (ASan heap-use-after-free); the `for` and `do … while`
+// conditions the same. tests/loop_head_inner_jump writes a loop inside a condition, whose jumps are its own.
+import { std::collections::DynamicArray };
+type enum K { A, B }
+fn int32 eatSum(DynamicArray<int32> x) { int32 s = 0; foreach (int32 v in x) { s = s + v; } return s; }
+fn int32 restart(K k) {
+    int32 r = 0;
+    for (int32 j = 0; j < 3; j++) {
+        DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 14);
+        while (match (k) { case A: { r = r + eatSum(x: give x); continue; } case B: false; }) { r = 100; }
+    }
+    return r;
+}
+fn int32 leave(K k) {
+    int32 r = 0;
+    while (match (k) { case A: { r = r + 1; break; } case B: false; }) { r = 100; }
+    return r;
+}
+fn int32 forCondition(K k) {
+    int32 r = 0;
+    for (int32 j = 0; j < 3; j++) {
+        for (int32 q = 0; match (k) { case A: { continue; } case B: q < 2; }; q++) { r = r + 1; }
+    }
+    return r;
+}
+fn int32 doCondition(K k) {
+    int32 r = 0;
+    for (int32 j = 0; j < 3; j++) {
+        do { r = r + 1; } while (match (k) { case A: { break; } case B: false; });
+    }
+    return r;
+}
+fn int32 update(K k) {
+    int32 r = 0;
+    for (string s = "a"; r < 50; match (k) { case A: { r = r + 1; break; } case B: { r = r + 2; } }) { r = r + 10; }
+    return r;
+}
+fn uint8 main() { return 0; }

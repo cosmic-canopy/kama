@@ -2257,7 +2257,8 @@ lives (`s + eat(x: give s)`). A `match` arm's payload binding counts as its subj
 resource operand an operator takes by value, is judged the same (`a + a`). Give a copy, or move it after. A read into a <!-- xfail: operator_operand_moved_generic -->
 temporary is done before the `give` runs, so `s.length() + eatLen(x: give s)` builds, and so does a `give` on a path <!-- test: give_beside_other_place -->
 that returns before the read, or breaks out of or continues a loop around the call, or a loop inside that path. A
-`break` or `continue` to a loop inside the call, around that path, comes back to the read, and is refused. The test is <!-- xfail: give_in_arm_that_loops_back -->
+`break` or `continue` to a loop inside the call, around that path, comes back to the read, and is refused when it runs <!-- xfail: give_in_arm_that_loops_back, give_loop_body_jumps_back -->
+after the `give`; one written before it runs first, and a loop's body that leaves is such a path too. The test is <!-- test: give_jump_before_move -->
 the window's prefix test over places, so disjoint fields stay legal:
 `f(a: ref p.lo, b: p.hi)`. A receiver that is an element is compared by what holds it, so an argument that
 CONTAINS the receiver is refused too: `this.items[0].touch(owner: ref this)` would let the method grow <!-- xfail: ref_arg_holds_receiver, ref_arg_holds_receiver_local -->
@@ -6275,6 +6276,11 @@ while (true) {
     };
 }
 ```
+
+**A loop's condition and a `for`'s update hold no `break` or `continue` of their own.** One written there, in a `match` <!-- xfail: loop_head_jump -->
+arm, would leave a loop the reader cannot name: kama has no labels, and the loop the header belongs to has not started
+its pass. It is an error, as an unlabelled one in a `while` condition is in Rust (E0590); write the test in the body, <!-- xfail: loop_head_jump -->
+`while (true) { … if (!c) { break; } … }`. A loop written inside the header is the target of the jumps inside it. <!-- test: loop_head_inner_jump -->
 
 **A `for` clause means what the same statement means in the body.** A counter that owns (`for (string s = first(); …; …)`) <!-- test: assign_owning_drop -->
 is dropped when the loop is left, by any exit; an update that stores into a place that owns drops what the place held, and

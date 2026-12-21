@@ -975,6 +975,7 @@ give_copyable_local	give_copyable_local.kama:9:14
 give_in_arm_that_loops_back	give_in_arm_that_loops_back.kama:19:69 give_in_arm_that_loops_back.kama:27:75 give_in_arm_that_loops_back.kama:35:83 give_in_arm_that_loops_back.kama:42:47 give_in_arm_that_loops_back.kama:51:96 give_in_arm_that_loops_back.kama:59:96
 give_inline_ctor_arg	give_inline_ctor_arg.kama:7:22
 give_into_own_store	give_into_own_store.kama:10:71 give_into_own_store.kama:11:46 give_into_own_store.kama:22:21 give_into_own_store.kama:23:41 give_into_own_store.kama:25:56 give_into_own_store.kama:9:67
+give_loop_body_jumps_back	give_loop_body_jumps_back.kama:11:95 give_loop_body_jumps_back.kama:14:4 give_loop_body_jumps_back.kama:19:70
 give_of_call_receiver	give_of_call_receiver.kama:17:70 give_of_call_receiver.kama:24:117 give_of_call_receiver.kama:36:25 give_of_call_receiver.kama:40:26 give_of_call_receiver.kama:42:25 give_of_call_receiver.kama:44:42 give_of_call_receiver.kama:46:101
 give_of_indexed	give_of_indexed.kama:10:33 give_of_indexed.kama:8:26
 give_of_payload_subject	give_of_payload_subject.kama:10:55
@@ -1259,6 +1260,7 @@ loop_cond_move	loop_cond_move.kama:6:42
 loop_cond_move_after	loop_cond_move_after.kama:6:102
 loop_cond_move_dowhile	loop_cond_move_dowhile.kama:6:42
 loop_cond_move_for	loop_cond_move_for.kama:6:42
+loop_head_jump	loop_head_jump.kama:13:64 loop_head_jump.kama:19:44 loop_head_jump.kama:25:48 loop_head_jump.kama:32:55 loop_head_jump.kama:38:66
 main_called	main_called.kama:6:20 main_called.kama:6:27
 main_exported	main_exported.kama:6:0
 main_int32	main_int32.kama:4:0
