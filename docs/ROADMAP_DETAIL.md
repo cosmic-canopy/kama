@@ -13245,6 +13245,9 @@ Not yet briefed.
 
 ### A web build packs only some of a folder's files (KR-656)
 
+**Status: ruled 2026-12-21, unclaimed.** Decision 1 replaced (an object entry, not a glob in the string), 4 and 6
+amended, 2, 3 and 5 as recommended. Next, the build.
+
 **Reported 2026-12-20 by a game engine on kama; reproduced on `0.9.1235`,** Windows, emsdk 7.0.4, under node. A project's
 `content/` holds `a.records.json`, `levels/b.records.json` and `models/crate.glb` (200,000 B), and its manifest says
 `"preloadFiles": ["content@/game/content"]`. The program `stat`s each file at its packed path:
@@ -13267,35 +13270,50 @@ key: `--preload-file` in `ldflags` is refused, naming `preloadFiles`.
 records into its `.data` and fetches each asset file from an asset host by its hash, when the game asks for it. Packing
 the folder whole downloads every asset twice.
 
-**Prior art** (from memory, not checked against each source):
-- **emcc** `--exclude-file`: "files and directories to be excluded", wildcards allowed. Same packager, so the same full
-  path match; emcc has no include pattern.
-- **Go** `//go:embed content/*.json`: `path.Match` per path segment (`*` stops at `/`). A folder names its tree,
-  leaving out names starting `.` or `_` unless `all:` prefixes it. No `**`.
-- **MSBuild** `<Content Include="content/**/*.records.json" Exclude="…" />`: `**` crosses folders, `*` stays in one name,
-  matched against files only.
-- **Bazel** `glob(["content/**/*.records.json"], exclude = [...])`: the same rules, files only by default.
-- **Cargo** `package.include` / `exclude`: gitignore patterns for what `cargo package` ships.
-- **Vite** `import.meta.glob('./content/**/*.records.json')`.
+**Prior art** (checked 2026-12-21 against each tool's own page, except where marked):
+- **emcc** `--exclude-file`: "Files and directories to be excluded from --embed-file and --preload-file. Wildcards (*)
+  are supported." It is the same packager, so the same full-path match, and emcc has no include pattern.
+- **Go** `//go:embed`: `path.Match` patterns. A folder embeds its tree, leaving out names that begin with `.` or `_`
+  unless the pattern starts `all:`. Its patterns only select; the page describes no exclusion.
+- **MSBuild**: an item's `Include`, with `Exclude` as its modifier ("it can't be used by itself, but only as a modifier
+  for `Include`"), and `*` and `**` in its examples (`Images\**\*.jpg`). `?` is not on the pages read.
+- **Bazel** `glob(include, exclude=[], exclude_directories=1, allow_empty=True)`: directories are left out by default.
+  For an empty result the function reference still shows `allow_empty=True`, while issue 8195 records
+  `--incompatible_disallow_empty_glob` flipped to true for Bazel 8.
+- **Gradle**'s copy spec: `from`, `into`, `include` and `exclude`, with Ant-style patterns (`**/*.html`).
+- **Godot**'s export preset: two filters below the resource list, one exporting non-resource files (`*.json`), one
+  leaving out every file of a kind.
+- **Cargo** `package.include` / `package.exclude`: gitignore-style patterns; "setting `include` will override an
+  `exclude`", and `!` leaves a file out inside `include`.
+- **webpack**'s CopyPlugin, `{ from, to, globOptions: { ignore } }`: not checked (its page came back empty).
 
-The common answer is a glob of files: `*` within one name, `**` across folders, matched against the path below a fixed
-prefix, never a folder.
+What they share is a base folder written as a literal, a destination, patterns that keep files and patterns that leave
+files out. Every one of them but Go's embed has both halves of the pattern; Go embeds into the package that names the
+files, so it has no destination either.
 
-**Recommendation and decisions** (for the maintainer to rule):
-1. **Spelling: a glob in the entry's source half.** `"preloadFiles": ["content/**/*.records.json@/game/content"]` packs
-   each matching file at `/game/content/` plus its path below `content/` (the glob's fixed prefix, which `@dst` maps
-   as it maps a folder today). One key, one string, emcc's `src@dst` shape kept. The alternative is an object entry
-   (`{ "from": "content", "to": "/game/content", "include": ["**/*.records.json"] }`): more room for exclusions, a
-   second shape for the same key. Recommended: the glob.
+**Ruled 2026-12-21** (the maintainer): decision 1 replaced, decisions 4 and 6 amended, 2, 3 and 5 as recommended.
+1. **An entry is a string or an object.** The string stays what it is, `"content@/game/content"`: a folder whole or
+   one file, emcc's `src@dst`. The object selects inside a folder:
+   `{ "path": "content", "to": "/game/content", "include": ["**/*.records.json"], "exclude": ["drafts/**"] }`.
+   `path` is a literal, a file or a folder, as in the string; `to` is where it is packed; `include` defaults to every
+   file below `path` and `exclude` to none. A file is packed when an `include` pattern matches it and no `exclude`
+   pattern does. It is the shape `csources`, `link`, `ldflags` and a dependency already take: a string, or an object
+   when the entry needs more. **Refused: a glob in the string's source half** (`content/**/*.records.json@/game/content`),
+   the brief's recommendation. It only keeps files, so with decision 4 it would take away the one exclusion that works
+   today: "everything but `*.glb`" becomes a list of every kind kept, wrong the day a kind is added. It gives every
+   existing `src@dst` a second reading, so a folder named `[draft]` or a file holding `*` changes meaning. And its base,
+   "the glob's fixed prefix", is inferred where the object writes it.
 2. **Glob rules: MSBuild's and Bazel's.** `*` and `?` stay within one path segment, `**` spans folders, and only files
-   match, against their path below the fixed prefix. No hidden-file exception (Go's `.`/`_` rule), so what is written is
-   what is packed.
-3. **kama expands the glob** into explicit `file@dst` pairs before running the packager, so emscripten never sees a
+   match, against their path below `path`. No hidden-file exception (Go's `.`/`_` rule), so what is written is what is
+   packed.
+3. **kama expands the patterns** into explicit `file@dst` pairs before running the packager, so emscripten never sees a
    pattern, and the same entry means the same files on every host.
-4. **`--exclude-file` in `ldflags` is refused**, naming the glob, as `--preload-file` there is refused naming
-   `preloadFiles`. One spelling: a pattern that leaves files out is written as one that names those kept.
+4. **`--exclude-file` in `ldflags` is refused**, naming the object entry's `exclude`, as `--preload-file` there is
+   refused naming `preloadFiles`.
 5. **The same grammar for `embedFiles`**, which shares the entry form, and the web's `assets` folder stays whole.
-6. **A glob matching no file is an error** naming the entry, rather than a `.data` silently missing what a typo dropped.
+6. **An `include` pattern matching no file is an error** naming the entry, rather than a `.data` silently missing what
+   a typo dropped, as a workspace's `"optional": false` glob matching nothing is. An `exclude` matching nothing is not:
+   leaving out what is not there is no mistake.
 
 <a id="s10-device-input"></a>
 
