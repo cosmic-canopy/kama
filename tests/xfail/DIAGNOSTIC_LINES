@@ -466,7 +466,6 @@ const_param_override_drops	const_param_override_drops.kama:17:0
 const_place_return	const_place_return.kama:8:0 const_place_return.kama:8:40
 const_ptr_call_nonconst	const_ptr_call_nonconst.kama:14:35
 const_ptr_cond_arm	const_ptr_cond_arm.kama:9:4
-const_ptr_cond_store	const_ptr_cond_store.kama:8:4
 const_ptr_copy_const_arg	const_ptr_copy_const_arg.kama:4:56
 const_ptr_copy_const_binding	const_ptr_copy_const_binding.kama:5:4
 const_ptr_copy_const_element	const_ptr_copy_const_element.kama:5:4

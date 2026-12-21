@@ -1876,8 +1876,8 @@ two value structs. A fresh arm there is held in a temporary, which is dropped on
 marker there is refused as on any other sub-expression. <!-- xfail: ternary_arm_copy_borrow -->
 A ternary yields one of its arms, handed off or as a place, so its arms are one type; a class and a class derived <!-- xfail: ternary_place_mixed_types, ternary_handoff_mixed_types, ternary_borrow_arm_types -->
 from it are the base, and two handles over them the base's handle. <!-- test: ternary_base_derived_arms -->
-A writable and a read-only raw pointer are the read-only one, as C types `c ? int* : const int*`: the ternary <!-- xfail: const_ptr_cond_arm, const_ptr_cond_store -->
-does not convert to a writable pointer, and nothing is stored through it. <!-- test: const_ptr_cond_read -->
+A writable and a read-only raw pointer are the read-only one, as C types `c ? int* : const int*`, so the ternary <!-- xfail: const_ptr_cond_arm -->
+does not convert to a writable pointer. <!-- test: const_ptr_cond_read -->
 Nothing converts an arm either: a `?:` over an `int32` and an `int64` is refused wherever its value goes, and `cast` <!-- xfail: ternary_numeric_arms -->
 says which one is meant; so is a number beside a `bool`, a `char`, an enum or a class, and one enum beside another. <!-- xfail: ternary_scalar_arms -->
 A literal arm takes the other arm's type, as an operand's literal does the other operand's, and must be a number of <!-- test: ternary_arms_one_type -->
