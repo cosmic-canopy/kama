@@ -1032,6 +1032,7 @@ immutable_on_const_field	immutable_on_const_field.kama:5:0 immutable_on_const_fi
 immutable_on_field	immutable_on_field.kama:13:4
 immutable_on_method	immutable_on_method.kama:10:4
 impl_conflict	impl_conflict.kama:7:0
+implements_arg_unknown_once	implements_arg_unknown_once.kama:6:33 implements_arg_unknown_once.kama:7:34 implements_arg_unknown_once.kama:8:34
 implements_names_a_type	implements_names_a_type.kama:4:24
 import_after_decl	import_after_decl.kama:4:0
 import_alias_claims_global	import_alias_claims_global.kama:6:9

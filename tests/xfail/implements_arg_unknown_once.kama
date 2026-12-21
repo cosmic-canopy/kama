@@ -1,0 +1,9 @@
+// A contract argument naming nothing is one mistake, said once, where it is written. From 0.9.1234 to 0.9.1253 each of
+// these also said "unknown contract in implements" at the type, naming nothing (KR-607): its instance was never minted,
+// since an argument naming nothing is deferred like an unbound parameter. The class form is reach_implements_arg_*; here
+// are a payload-less enum, a tagged enum and a generic implementer, whose conformances are resolved on paths of their own.
+type contract Holds<X> for value { fn int32 cm(); }
+type enum Plain implements Holds<ZorkVal> { A, B; public fn int32 cm() { return 1; } }
+type enum Tagged implements Holds<ZorkVal> { A(int32 n), B; public fn int32 cm() { return 1; } }
+type value Bx<T> implements Holds<ZorkVal> { T v; public ctor make(T v) { this.v = v; } public fn int32 cm() { return 1; } }
+fn uint8 main() { Bx<int32> b = Bx::<int32>.make(v: 1); return cast<uint8>(b.cm() - 1); }
