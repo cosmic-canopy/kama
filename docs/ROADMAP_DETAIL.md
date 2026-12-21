@@ -4300,7 +4300,7 @@ writes. Its rule of its own is short and says why: `void` is a type argument onl
 **Found while probing, not about `const`:** an element read through an opaque pointer, `q[0]` on an `UnsafePtr` or a
 bare `UnsafeConstPtr`, passes `kama check`, and clang refuses its C ("assigning to `int32_t` from incompatible type
 `void`"), on origin's `0.9.1228` and on this box's own build. SPEC says a bare pointer takes a cast to a typed one
-before an element is reached. Filed and pushed alone at the maintainer's word, unclaimed, as KR-601.
+before an element is reached. Filed and pushed alone at the maintainer's word, unclaimed; origin fixed it in `0.9.1255`.
 
 <a id="s2-const-step2-decisions"></a>
 
@@ -4721,7 +4721,7 @@ below):
   recommended, built on a scratch worktree, its C identical over the corpus and `kama check` answering alike; put to the
   maintainer. Probing it found a defect that is not about `const` (an element read through an opaque pointer passes
   `kama check` and clang refuses it). The spelling was ruled as recommended the same day, and the defect filed
-  unclaimed at the maintainer's word as KR-601 (pushed alone; the arc replayed onto it).
+  unclaimed at the maintainer's word (pushed alone; the arc replayed onto it; origin fixed it in `0.9.1255`).
 
 **Done in a tenth session (2026-12-20, evening): step 1 finished.**
 - **A guard had not run.** On `0.9.1424` before any change, `check-treesitter` alone failed: the 9 fixtures that spell
@@ -4802,10 +4802,10 @@ below):
 - **Replayed again, onto `0.9.1235`.** `origin/dev` moved by 5 commits while the gate ran (`0.9.1233`, a path in an
   interpolation hole refused for what it is; `0.9.1234`, a generic function naming a generic contract over its own
   parameter builds; `0.9.1235`, a fresh handle over a contract is a receiver held and dropped; and the element of a bare
-  pointer claimed out of KR-601 by the Windows box), issuing three held numbers. The six held fixes were renumbered past
+  pointer claimed by the Windows box out of the opaque-element row), issuing three held numbers. The six held fixes were renumbered past
   it. The held change is the same line for line but the `VERSION` base, the editors' pin, and
-  one clause of origin's KR-601 claim, which cited this box's shipped conditional row; `src/` merged with no conflict.
-  KR-601's fix will meet the rename at a later replay: a bare `UnsafeConstPtr` is `UnsafePtr<const void>` here.
+  one clause of origin's claim on the opaque-element row, which cited this box's shipped conditional row; `src/` merged
+  with no conflict.
   Origin's receiver fix closed the generator's `downgrade().tryUpgrade()` chains, so their line left `holes.txt`; at 3
   moves the generator builds 234,581 chains, none refused by the C compiler and none crashing, and each of its 1,346
   minimal findings is explained. Native fixtures on the replayed head: 4,014 passed and 3 failed, the three
@@ -4819,20 +4819,27 @@ below):
 - **Replayed onto `0.9.1254`.** `origin/dev` had moved by 26 commits overnight (`0.9.1236` to `0.9.1254`, rows to KR-655):
   among them a `?:` place read and never written, reads through one judged against both arms, a `match` over
   an element held as a named subject, the place rules reading what a call writes off its signature, and the fix of the
-  three `xfail`s above. The six held fixes were renumbered past it, `0.9.1421` to `0.9.1426`, and the editors' pin set
-  again. The held change is the same line for line but three merges and the `VERSION` base:
+  three `xfail`s above. The six held fixes were renumbered past it, and the editors' pin set again. The held change is the same line for line but three merges and the `VERSION` base:
   - `isConstReceiver`: origin dropped its per-arm `?:` clause, since its read-only-place predicate now answers for a
     `?:`; step 1 had moved that body into `readThroughConst`, which R3 asks of a raw pointer's copy. Both stay: a `?:`
     value is read through `const` where either arm is (R3), and a `?:` receiver is read-only besides. Dropping
     the per-arm clause would have made `UnsafePtr<int32> t = c ? w1 : w2;` a read-only copy, since a raw pointer is
     not a hand-off and its `?:` reads as a place.
   - `namesRefusedType` (step 1's name) beside origin's new refused-binding line; SPEC's `?:` passage as origin rewrote
-    it, with B's raw-pointer sentence; KR-601 as origin left it, its claim released, and the two sections both sides
-    shipped (the raw pointer's conditional here, the doubled `implements` error there) gone.
+    it, with B's raw-pointer sentence; the opaque-element row as origin left it, its claim released; and the two
+    sections both sides shipped (the raw pointer's conditional here, the doubled `implements` error there) gone.
   - Origin's rule refuses every store through a `?:` place, so `xfail/const_ptr_cond_store` was refused by it first and
     tested nothing of B's: deleted, and the matrix's `ptr.arg.cond.store` listed `none`.
   Native fixtures on the replayed head: 4,211 passed, 1 failed (that fixture); the generator passes at 2 moves (685
   minimal findings, each explained).
+- **Two defects filed and pushed alone, unclaimed, at the maintainer's word** (neither is about `const`), each
+  reproduced on origin's `0.9.1256`: KR-657, the matrix's `foreach.opt.matchmut` control refused since `0.9.1251`
+  (bisected), now listed `none` under it; and KR-658, a `when` bound naming no contract accepted, found writing `when
+  [T: nonconst]`, which a misspelling would make silently take `derefMut()` away.
+- **Replayed again, onto the filing (`0.9.1256`).** Origin had issued `0.9.1255` and `0.9.1256` meanwhile, so the held
+  fixes are `0.9.1421` to `0.9.1426`. The held change is the same line for line but the `VERSION` base and a rewording of
+  the opaque-element row's claim, which origin shipped. Its fix arrived naming the bare `UnsafeConstPtr` that step 1 renamed: its message,
+  its two fixtures and SPEC's sentence say `UnsafePtr<const void>` (`0.9.1427`).
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1 and B's rule for the raw pointer (`0.9.1421` to `0.9.1426`). The last full gate
