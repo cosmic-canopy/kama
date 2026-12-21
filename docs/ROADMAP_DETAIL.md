@@ -3707,7 +3707,8 @@ up, for the design pass.
 ### An element of an opaque pointer: checked, then refused by the C compiler or stepped by bytes (KR-601)
 
 **Found 2026-12-20 on `0.9.1228`,** while probing how KR-532 spells C's `const void*`. Not about `const`: the writable
-`UnsafePtr` fails the same way. Unclaimed.
+`UnsafePtr` fails the same way. Claimed 2026-12-20 by the Windows box, the element of a bare pointer only: the `const`
+raw-pointer rules beside it (KR-543, KR-604) stay with KR-532, on the Linux box.
 
 ```kama
 unsafe fn int32 f(UnsafePtr q) { return q[0]; }
