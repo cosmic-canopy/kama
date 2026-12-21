@@ -3623,6 +3623,65 @@ and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as `share
 and clang 18.1); or the arms are refused, as `View`'s are. Which one is ruled with KR-532's step 2, and the fix lands
 with that arc.
 
+<a id="s2-foreach-payload-call"></a>
+
+### A call that writes through a `match` payload inside `foreach (ref …)` is refused as growing the list (KR-657)
+
+**Found 2026-12-21 on `0.9.1256`,** by the `const` matrix: its cell `foreach.opt.matchmut` has a control, the same
+program without `const`, and the control stopped compiling. Not about `const`.
+
+```kama fragment
+fn int32 probe(ref DynamicArray<Optional<Shared<Leaf>>> xs) {
+    int32 t = 0;
+    foreach (ref Optional<Shared<Leaf>> c in xs) {
+        int32 z = match (c) { case Some(value: u): u.bump(); case None: 0; };   // refused
+        t = t + z;
+    }
+    return t;
+}
+```
+
+The refusal: "`u` (a payload of `xs`) is frozen by the `foreach` at line 4 that is iterating it — the loop holds a
+borrowing iterator into that storage, so growing or reseating it mid-loop would leave the iterator dangling".
+`0.9.1250` checks the probe clean; `0.9.1251` and every later build refuse it. On `0.9.1256`:
+
+| program | `0.9.1256` |
+|---|---|
+| the probe above, `u.bump()` on a `Shared<Leaf>` payload | refused |
+| the same with `u.derefMut().bump()` | refused |
+| a resource held by value, `Optional<Box>`, `u.bump()` | refused |
+| a `const fn` on the payload, `u.get()` | built, ran |
+| the element itself, `foreach (ref Box b in xs) { t = t + b.bump(); }` | built, ran (exit 12) |
+
+- **Why it is wrong.** A `foreach` freezes its list against growing and reseating; writing an element in place is what
+  `foreach (ref …)` is for, and the direct call builds. A call through the `Shared` payload does not touch the list's
+  storage at all, and one on a `Box` payload writes inside an element, as `b.bump()` does.
+- **Where it came from.** Bisected (`git bisect run`, the probe as the test) to `fa50bb3a`, *A `borrow` window over a
+  `match` payload binding freezes its subject*: the payload binding is now a place of the subject, and a non-`const`
+  call on it is judged as a write that reseats the frozen list rather than one inside an element (reasoned from the
+  message and the commit; the emitter is not read yet). **Size:** S.
+
+<a id="s2-when-unknown-bound"></a>
+
+### A `when` bound naming no contract is accepted, and its member silently never exists (KR-658)
+
+**Found 2026-12-21 on `0.9.1256`,** building KR-532's `when [T: nonconst]`, where a misspelling would silently take
+`derefMut()` away. Not about `const`.
+
+| program | answer |
+|---|---|
+| `type value Box<T> { … public fn int32 put() when [T: Copyabel] { return 1; } }`, `put` never called | checks clean |
+| `type value Box<T> implements Shows when [T: Zork] { … }`, no `Zork` declared | checks clean |
+| `put` called on a `Box<int32>`, with `when [T: Zork]` | "`Box<int32>` has no method `put` — it is declared `when [T: Zork]`, and `int32` (for `T`) does not satisfy `Zork`" |
+| `fn int32 f<T: Zork>(T x)` | "unknown contract `Zork` in a bound — no such contract is declared or imported" |
+
+- **Why it is wrong.** A gate that names nothing can never hold, so its member or conformance is dead code that
+  nothing reports, and the message at a call blames the argument for not satisfying a contract that does not exist.
+  The same name in a parameter's bound is refused where it is written.
+- **Where to look.** `checkWhenParams` judges the gated parameter's name and not its bound; `resolveWhenBound` resolves
+  the bound with no check that it names a contract, apart from the structural `default` and `value` (reasoned from the
+  code). The bound wants the check a parameter's bound already has. **Size:** S.
+
 <a id="s2-contract-narrow"></a>
 
 ### A boxed contract cannot be narrowed back to its type (KR-314)
