@@ -27663,7 +27663,7 @@ bool CEmitter::refuseUnindexable(SharedExpression recv, ElementAccessNode* ea)
     return true;
 }
 
-// `q[i]` through a bare raw pointer: `UnsafePtr` is C's `void*` and a bare `UnsafeConstPtr` its `const void*`, so there
+// `q[i]` through a bare raw pointer: `UnsafePtr` is C's `void*` and `UnsafePtr<const void>` its `const void*`, so there
 // is no element to read, store or step by. Through 0.9.1235 each passed `kama check`: a read or a store reached clang as
 // an element of `void` ("incomplete type 'void'"), and `addr(of: q[1])`, which takes this same place, stepped one byte
 // where `UnsafePtr<int32>` steps four (GNU C's `void*` arithmetic). SPEC's spelling is a typed pointer first, as
@@ -27672,11 +27672,12 @@ bool CEmitter::refuseOpaqueElement(SharedExpression recv, ElementAccessNode* ea)
 {
     const std::string t = typeOfExpr(recv);
     if (t != "void*" && t != "void const*") return false;
-    const std::string ptr = t == "void*" ? "UnsafePtr" : "UnsafeConstPtr";
+    const bool ro = t == "void const*";
+    const std::string bare = ro ? "UnsafePtr<const void>" : "UnsafePtr", bytes = ro ? "UnsafePtr<const uint8>" : "UnsafePtr<uint8>";
     const std::string q = unparseExpr(recv);
-    unsupported(("`" + q + "` is a bare `" + ptr + "`, C's `" + (t == "void*" ? "void*" : "const void*") + "`, so it names "
+    unsupported(("`" + q + "` is a bare `" + bare + "`, C's `" + (ro ? "const void*" : "void*") + "`, so it names "
                  "no element type: there is no element to read or store, and no size to step by. Index a typed pointer: `"
-                 + ptr + "<uint8> b = cast<" + ptr + "<uint8>>(" + q + ");` for bytes, or the element's own type").c_str(), ea);
+                 + bytes + " b = cast<" + bytes + ">(" + q + ");` for bytes, or the element's own type").c_str(), ea);
     return true;
 }
 

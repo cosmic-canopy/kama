@@ -5342,7 +5342,7 @@ A method is reached the same way: `p[0].get()`, and `p.get()` is refused with th
 `(*p)` and `p->x`, the C spellings, are refused with a note naming `p[0]`. <!-- xfail: raw_ptr_deref_star --> <!-- xfail: raw_ptr_arrow -->
 And a pointer is never the value it points at: given where a value is wanted (a local, an assignment, an
 argument, a `return`, with or without `give`/`copy`), it is refused, naming `p[0]` when that is the value asked for. <!-- xfail: unsafeptr_as_pointee -->
-A **bare** pointer (`UnsafePtr`, C's `void*`, or a bare `UnsafeConstPtr`) names no element, so `q[0]` is refused on <!-- xfail: bare_ptr_element, bare_const_ptr_element -->
+A **bare** pointer (`UnsafePtr`, C's `void*`, or `UnsafePtr<const void>`) names no element, so `q[0]` is refused on <!-- xfail: bare_ptr_element, bare_const_ptr_element -->
 one, read or stored, and so is the offset `addr(of: q[1])`, which would step by bytes. The spelling is a typed pointer
 first: `UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(q);`, or the element's own type. <!-- test: bare_ptr_typed_first -->
 

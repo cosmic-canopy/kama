@@ -94,7 +94,7 @@ atomic_width_hosted	main.kama:6:0
 attr_on_extern	attr_on_extern.kama:5:8
 attr_on_fnptr	attr_on_fnptr.kama:6:11
 bad_type_kind	bad_type_kind.kama:2:0
-bare_const_ptr_element	bare_const_ptr_element.kama:5:14 bare_const_ptr_element.kama:6:33
+bare_const_ptr_element	bare_const_ptr_element.kama:5:14 bare_const_ptr_element.kama:6:40
 bare_generic_contract_field	bare_generic_contract_field.kama:4:27
 bare_generic_contract_implements	bare_generic_contract_implements.kama:4:26
 bare_generic_contract_local	bare_generic_contract_local.kama:5:38
