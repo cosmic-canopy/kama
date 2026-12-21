@@ -76,8 +76,8 @@ wrap pin Pin{N}<{X}> Pin{N}::<{X}>.make(item: {E})
 # A handle over a carrier: what a `const fn` hands back through a `const` handle must be as read-only as through the
 # object itself. Added 2026-12-19, the axis no carrier had (a `shared const fn` and a contract reached through a handle).
 # The contract's handle is made by a static member, not a generic function: a generic function whose signature names a
-# handle over a generic contract over its own parameter crashes the compiler (`fn void f<T>(Shared<Src<T>> s) { }`,
-# never called, on 0.9.1222), which is not about `const` (KR-577).
+# handle over a generic contract over its own parameter crashed the compiler (`fn void f<T>(Shared<Src<T>> s) { }`,
+# never called, on 0.9.1222; not about `const`, and fixed on origin since).
 wrap shhold Shared<Box{N}<{X}>> boxOf{N}(x: {E})
   decl type resource Box{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public shared const fn T head() { return copy this.item; } } fn Shared<Box{N}<T>> boxOf{N}<T: Copyable<T>>(T x) { Shared<Box{N}<T>> s = new Box{N}::<T>.make(item: give x); return s; }
 wrap src Shared<Src{N}<{X}>> Bs{N}::<{X}>::wrap(x: {E})

@@ -4103,7 +4103,7 @@ or a contract that takes a `T` (`x3`, `x4`).
 4. **A compiler crash, not about `const`:** `type contract Src<T> for resource { const fn T get(); }` and
    `fn void f<T>(Shared<Src<T>> s) { }`, never called, crash `kama build` (exit 139) on `0.9.1222` and on the spike's
    `0.9.1176` base; also through `Owned<Src<T>>` and `DynamicArray<Src<T>>`. Outside the standing yes, so put to the
-   maintainer, who said file it: KR-577, unclaimed, pushed alone (`6093bc38`).
+   maintainer, who said file it: filed unclaimed and pushed alone (`6093bc38`), and fixed on origin since.
 5. **SPEC's lent functor over a `const` list of handles** (`u4`: `each::<Shared<const Pane>, Summer>(xs: l, v: ref s)`,
    a visitor over read-only panes) is refused on the spike, though sound: the spike checks a generic function's
    read-only instance through its plain twin, where the elements are read-only and the binding is not. The ruled
@@ -4608,7 +4608,7 @@ below):
   *Ruled 2026-12-19*). `origin/dev` had moved by 3 commits and issued `0.9.1222` to its own wasm change, so the arc was
   replayed and the `FixedArray` fix is `0.9.1421` (fixtures 3,922 pass, 0 fail). The probes found point h's rule open
   through a `const` handle on the spike, completed there as decision 7 says; KR-576 on `dev`, filed and pushed alone;
-  a compiler crash that is not about `const`, filed unclaimed as KR-577 at the maintainer's word; and step 2's `u4`. The matrix gained 13 cells
+  a compiler crash that is not about `const`, filed unclaimed at the maintainer's word (fixed on origin since); and step 2's `u4`. The matrix gained 13 cells
   (1,199) and the generator two carriers (15,320 chains), the axis both lacked.
 
 **Done in an eighth session (2026-12-19, night).**
@@ -4664,12 +4664,12 @@ below):
   - Positions in a std generic's body are reported at the program's own line, column 0, and only the first per line;
     the trace that found std's sites was a local probe, not kept.
 
-- **KR-600 filed and pushed alone** (`78a6ee45`, unclaimed, at the maintainer's word): `downgrade().tryUpgrade()` on a
+- **A defect not about `const` filed and pushed alone** (`78a6ee45`, unclaimed, at the maintainer's word; fixed on origin since): `downgrade().tryUpgrade()` on a
   handle over a contract passes `kama check` and clang refuses its C, on `0.9.1222` and `0.9.1228`. Not about `const`:
   the generator met it three moves deep through the `src` carrier, and each chain's control fails the same. Its 10
-  chains are listed `built-not` under it.
+  chains were listed `built-not` under it until origin's fix.
 - **The generator at 3 moves** (`0.9.1423`, the first such run with the 2026-12-19 carriers and `rawfirst`): 234,581
-  chains, 1,354 minimal findings, each explained; the 10 the C compiler refuses are KR-600's, and none is the
+  chains, 1,354 minimal findings, each explained; the 10 the C compiler refuses are that defect's, and none is the
   `borrow` receiver's, whose six lines were found at that depth.
 - **Replayed that night:** `origin/dev` had moved by 13 commits (`0.9.1223` to `0.9.1228`, and 21 row ids from KR-579 on
   issued elsewhere), so the three held fixes were renumbered past it: the `FixedArray` fix `0.9.1421`, the `borrow` receiver
@@ -4777,7 +4777,7 @@ below):
 
 **Done in an eleventh session (2026-12-20, late).**
 - **Replayed onto `0.9.1232`.** `origin/dev` moved by 4 commits while the session opened (`0.9.1231`, a case typed by
-  its parameter; `0.9.1232`, compile-time text and a contract's required constant; KR-605 and KR-606 issued, three rows
+  its parameter; `0.9.1232`, compile-time text and a contract's required constant; two row ids issued, three rows
   claimed by the Windows box), issuing two held numbers. The five held fixes were renumbered past it, `0.9.1421` to
   `0.9.1425`. The held change is the same line for line but the `VERSION` base and one merge: origin cast a `comptime`
   constant's address where an operator's operand is taken, and the `borrow` receiver fix had moved that cast into
@@ -4799,11 +4799,26 @@ below):
   browser was left. `check-treesitter` ran its parser checks (4,517 accepted files parse clean, 57 refused files error,
   agreeing with the compiler). Skipped, as always on this box: the platform-only guards and `check-syntax`. Not run:
   macOS and Windows.
+- **Replayed again, onto `0.9.1235`.** `origin/dev` moved by 5 commits while the gate ran (`0.9.1233`, a path in an
+  interpolation hole refused for what it is; `0.9.1234`, a generic function naming a generic contract over its own
+  parameter builds; `0.9.1235`, a fresh handle over a contract is a receiver held and dropped; and the element of a bare
+  pointer claimed out of KR-601 by the Windows box), issuing three held numbers. The six held fixes were renumbered past
+  it, `0.9.1421` to `0.9.1426`. The held change is the same line for line but the `VERSION` base, the editors' pin, and
+  one clause of origin's KR-601 claim, which cited this box's shipped conditional row; `src/` merged with no conflict.
+  KR-601's fix will meet the rename at a later replay: a bare `UnsafeConstPtr` is `UnsafePtr<const void>` here.
+  Origin's receiver fix closed the generator's `downgrade().tryUpgrade()` chains, so their line left `holes.txt`; at 3
+  moves the generator builds 234,581 chains, none refused by the C compiler and none crashing, and each of its 1,346
+  minimal findings is explained. Native fixtures on the replayed head: 4,014 passed and 3 failed, the three
+  `xfail/reach_implements_arg_*`, which origin fails the same at `0.9.1235`: from `0.9.1234` an unknown type as a generic
+  contract's argument (`implements Holds<ZorkVal>`) is reported, and then again as "unknown contract in implements",
+  because the contract's instance is deferred as if the name were an unbound type parameter. Not about `const`: filed
+  as KR-607 at the maintainer's word, unclaimed, and pushed alone (`c1d96133`), and the arc replayed onto it.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1 and B's rule for the raw pointer (`0.9.1421` to `0.9.1426`). The last full gate
-ran at that head, B's rule for the raw pointer (*Done in an eleventh session*): native 4,014, sanitizers 4,015 and wasm
-3,869 fixtures and 137 guards, all passed; macOS and Windows were not run.
+ran at B's rule for the raw pointer, before the replay onto origin's `0.9.1235` (*Done in an eleventh session*): native
+4,014, sanitizers 4,015 and wasm 3,869 fixtures and 137 guards, all passed; macOS and Windows were not run. After that
+replay the native fixtures fail only the three `xfail`s origin fails too (KR-607), and the generator passes at 3 moves.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
