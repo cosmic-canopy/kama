@@ -13182,6 +13182,62 @@ so the version is the package's to name, not the newest. Asked: one command, as 
 
 Not yet briefed.
 
+<a id="s10-preload-select"></a>
+
+### A web build packs only some of a folder's files (KR-656)
+
+**Reported 2026-12-20 by a game engine on kama; reproduced on `0.9.1235`,** Windows, emsdk 7.0.4, under node. A project's
+`content/` holds `a.records.json`, `levels/b.records.json` and `models/crate.glb` (200,000 B), and its manifest says
+`"preloadFiles": ["content@/game/content"]`. The program `stat`s each file at its packed path:
+
+| `ldflags` | `.data` | records | nested records | model |
+|---|---|---|---|---|
+| none | 200,016 B | yes | yes | yes |
+| `["--exclude-file", "*.glb"]` | 16 B | yes | yes | no |
+| `["--exclude-file", "*", "--exclude-file", "!*.records.json"]` | build fails: *file_packager: error: Nothing to do!* | | | |
+| `["--exclude-file", "*.*"]` | build fails, the same | | | |
+
+The driver hands each `ldflags` `--exclude-file` to emscripten's packager as `--exclude` (the packing kama runs itself
+since `0.9.1081`). The packager's `should_ignore` matches each pattern with `fnmatch` against a FULL path, the folder an
+entry names and every folder under it as well as each file. So `*` skips the folder itself, and `*.*` skips every path
+with a dot anywhere above it, which the build's own directory may hold. An exclude can leave a kind of file out, but
+nothing can say "only this kind". And `--exclude-file` is in no kama doc. Kept, it is a second spelling of a manifest
+key: `--preload-file` in `ldflags` is refused, naming `preloadFiles`.
+
+**The need.** A game's records and its asset files sit side by side in one content folder. A web build packs the
+records into its `.data` and fetches each asset file from an asset host by its hash, when the game asks for it. Packing
+the folder whole downloads every asset twice.
+
+**Prior art** (from memory, not checked against each source):
+- **emcc** `--exclude-file`: "files and directories to be excluded", wildcards allowed. Same packager, so the same full
+  path match; emcc has no include pattern.
+- **Go** `//go:embed content/*.json`: `path.Match` per path segment (`*` stops at `/`). A folder names its tree,
+  leaving out names starting `.` or `_` unless `all:` prefixes it. No `**`.
+- **MSBuild** `<Content Include="content/**/*.records.json" Exclude="…" />`: `**` crosses folders, `*` stays in one name,
+  matched against files only.
+- **Bazel** `glob(["content/**/*.records.json"], exclude = [...])`: the same rules, files only by default.
+- **Cargo** `package.include` / `exclude`: gitignore patterns for what `cargo package` ships.
+- **Vite** `import.meta.glob('./content/**/*.records.json')`.
+
+The common answer is a glob of files: `*` within one name, `**` across folders, matched against the path below a fixed
+prefix, never a folder.
+
+**Recommendation and decisions** (for the maintainer to rule):
+1. **Spelling: a glob in the entry's source half.** `"preloadFiles": ["content/**/*.records.json@/game/content"]` packs
+   each matching file at `/game/content/` plus its path below `content/` (the glob's fixed prefix, which `@dst` maps
+   as it maps a folder today). One key, one string, emcc's `src@dst` shape kept. The alternative is an object entry
+   (`{ "from": "content", "to": "/game/content", "include": ["**/*.records.json"] }`): more room for exclusions, a
+   second shape for the same key. Recommended: the glob.
+2. **Glob rules: MSBuild's and Bazel's.** `*` and `?` stay within one path segment, `**` spans folders, and only files
+   match, against their path below the fixed prefix. No hidden-file exception (Go's `.`/`_` rule), so what is written is
+   what is packed.
+3. **kama expands the glob** into explicit `file@dst` pairs before running the packager, so emscripten never sees a
+   pattern, and the same entry means the same files on every host.
+4. **`--exclude-file` in `ldflags` is refused**, naming the glob, as `--preload-file` there is refused naming
+   `preloadFiles`. One spelling: a pattern that leaves files out is written as one that names those kept.
+5. **The same grammar for `embedFiles`**, which shares the entry form, and the web's `assets` folder stays whole.
+6. **A glob matching no file is an error** naming the entry, rather than a `.data` silently missing what a typo dropped.
+
 <a id="s10-device-input"></a>
 
 ### Trusted input on an Android device run (KR-397)
