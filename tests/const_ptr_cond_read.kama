@@ -1,0 +1,25 @@
+// KR-532's B for the raw pointer: a `?:` over a writable and a read-only pointer is the read-only pointer, as C types
+// `c ? int* : const int*`, wherever it goes, a generic's `T` included; and a value `match` takes the type of where its
+// value goes. Each is read here with the writable arm first, the order that was typed writable through 0.9.1425.
+import { std::collections::DynamicArray };
+
+type enum Pick { Mine, Theirs }
+
+unsafe fn T same<T>(T v) { return v; }
+
+unsafe fn UnsafePtr<const int32> pick(bool mine, UnsafePtr<int32> w, UnsafePtr<const int32> r) { return mine ? w : r; }
+
+unsafe fn int32 run(Pick k) {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 7);
+    int32 x = 1;
+    UnsafePtr<int32> w = addr(of: x);
+    UnsafePtr<const int32> r = xs.dataPtr();
+    UnsafePtr<const int32> a = x > 5 ? w : r;                                   // 7
+    UnsafePtr<const int32> b = match (k) { case Mine: w; case Theirs: r; };     // 7
+    UnsafePtr<const int32> c = same(v: x > 5 ? w : r);                          // 7: `T` is the read-only pointer
+    UnsafePtr<const int32> d = pick(mine: false, w: w, r: r);                   // 7
+    return a[0] + b[0] + c[0] + d[0] + (x > 0 ? w : r)[0];                     // 1: read through the conditional
+}
+
+fn uint8 main() { return cast<uint8>(run(k: Pick::Theirs)); }

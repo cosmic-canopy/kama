@@ -4309,7 +4309,7 @@ before an element is reached. Filed and pushed alone at the maintainer's word, u
 **What step 2 is.** It makes `Shared<const T>`, `Weak<const T>` and `Owned<const T>` types: a handle through which the
 object is read and never written. Four of its decisions were recommended in the first brief and left until step 2 was
 next (decisions 4, 6 and 8, and finding 9). Probing them in the directions nobody had tried found two more that need a
-ruling (B and F below), a defect on `dev` and origin (KR-604), and two places the spike falls short of the rules, which
+ruling (B and F below), a defect on `dev` and origin (fixed since by B's rule), and two places the spike falls short of the rules, which
 the build must not copy.
 
 **How it was run.** `dev` (this box's `0.9.1425`) and origin's `0.9.1228` for today's behaviour; the spike
@@ -4321,8 +4321,8 @@ spike's `probes/step2/`. Rust and Swift are cited from their references: neither
 **Ruled 2026-12-20, all six as recommended.** B was asked about first: the maintainer recalled that a conditional is
 not writable. That is SPEC's rule for a conditional used as a place (`(c ? a : b).add(item: 5)` is `const` where either
 arm is, `xfail/ternary_place_const_arm`), and it holds. B is the other use, a conditional's value copied out, where
-SPEC already says the arms are one type and a class and a class derived from it meet at the base. KR-604 is a raw
-pointer slipping past that rule, and B is the same rule for `const`: a writable and a read-only handle meet at the
+SPEC already says the arms are one type and a class and a class derived from it meet at the base. A raw pointer
+slipped past that rule on `dev` (fixed since), and B is the same rule for `const`: a writable and a read-only handle meet at the
 read-only one, so the copy is not writable. C was explained in plain words (a `const fn` following its parent link)
 before the yes.
 
@@ -4358,7 +4358,7 @@ before the yes.
 **B. A conditional whose arms are a writable and a read-only handle** (new).
 - *Problem.* `c ? w : r`. On the spike it is typed by the writable arm, so `Shared<Pane> t = false ? fresh : r;`
   launders the read-only `r`, and the pane is written (run: exit 2). On `dev` the same for raw pointers passes
-  `kama check` and only clang refuses the C (KR-604, filed with this brief, on origin's `0.9.1228` too). `View` and
+  `kama check` and only clang refuses the C (filed with this brief, on origin's `0.9.1228` too; fixed by B, `0.9.1426`). `View` and
   `ConstView` arms are refused ("choose with `if`/`else`").
 - *Recommended.* A conditional is a place a value goes, so it narrows: its type is the read-only form. C types
   `c ? int* : const int*` as `const int*`, and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as
@@ -4765,13 +4765,13 @@ below):
   passed, 0 failed, and 137 guards passed, 0 failed, in 66 minutes (`check-compiler-asan` 55 of them); no browser was
   left. `check-treesitter` ran its parser checks this time (4,492 accepted files parse clean). Skipped here, as always on
   this box: the platform-only guards, and `check-syntax` (VS Code's grammar; no `editor/vscode/node_modules`). The gate
-  ran before the replay onto KR-604's filing, which changed only the roadmap's rows and line ceiling. Not run: macOS and
+  ran before the replay onto that defect's filing, which changed only the roadmap's rows and line ceiling. Not run: macOS and
   Windows.
 - **Step 2's decisions briefed and probed** ([the brief](#s2-const-step2-decisions)): decisions 4, 6 and 8 and finding 9,
   and two more the probes found (B, a conditional's arms; F, a member's parameters in a read-only form), each run on the
   spike, `dev` and C++. Put to the maintainer the same day and ruled, all six as recommended. Probing found two holes on the spike (B and F, each exit 2),
   two places the spike falls short of the rules (a hand-off is not narrowed; no bound is checked against a read-only
-  form), and a defect on `dev` and origin, filed and claimed under the standing yes as KR-604 and pushed alone
+  form), and a defect on `dev` and origin, filed and claimed under the standing yes and pushed alone
   (`e330df3b`, with the roadmap's line ceiling raised to 240); the arc was replayed onto it, the held change the same
   line for line, and the editors' pin set again.
 
@@ -4784,9 +4784,18 @@ below):
   `receiverAddr`, which every receiver's address goes through; origin's case moved there with it, so a `comptime`
   constant is cast as a method's, an `operator[]`'s and a mint's receiver too. Two held notes that cited rows origin
   shipped were reworded, and the editors' pin set again.
+- **B's rule built for the raw pointer, the defect step 2's probing found** (`0.9.1426`). A `?:` took its first arm's
+  type, so with the writable arm first `UnsafePtr<int32> t = c ? w : r;` passed `kama check` and only clang refused the C,
+  as did a store through `(c ? w : r)[0]`, an assignment, an argument, a `return`, and a generic's `T` bound from the
+  writable arm. A value `match` over the same arms was the same defect by another road: it is typed by where its value
+  goes, and only its first arm was read, so a `const` place in a later arm passed with nothing to refuse it. Now a `?:`
+  over a writable and a read-only pointer is the read-only arm's type (`typeOfExpr` and `exprTypeNode`, so a generic's
+  `T` is the read-only pointer), and each `match` arm is checked where the `match`'s value goes. 13 matrix cells; the
+  10 write cells but `ptr.constbinding.cond` (already refused, by R3) fail on the compiler before it. Three `xfail`s and
+  `const_ptr_cond_read`, built and run.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, the `FixedArray` fix and step 1 (`0.9.1421` to `0.9.1425`). The last full gate is step 1's, on 2026-12-20 at
+briefs, the `FixedArray` fix, step 1 and B's rule for the raw pointer (`0.9.1421` to `0.9.1426`). The last full gate is step 1's, on 2026-12-20 at
 its head, before the replay onto `0.9.1232` (*Done in a tenth session*): native 3,989, sanitizers 3,990 and wasm 3,844 fixtures and 137 guards, all
 passed; macOS and Windows were not run.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
@@ -4807,14 +4816,12 @@ with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.** Step 1 is built: the `borrow` receiver defect (`0.9.1422`) and R3 for the raw
 pointer (`0.9.1423`) on 2026-12-19, night; the spelling (`0.9.1424`) and the rename with tree-sitter (`0.9.1425`) on
-2026-12-20.
-1. KR-604 first, since a defect comes before a feature: a conditional over a writable and a read-only raw pointer is
-   typed as B rules it, the read-only pointer, so its copy cannot be declared writable.
-2. Step 2's build, on [its decisions](#s2-const-step2-decisions) A to F, all ruled as recommended on 2026-12-20.
+2026-12-20; B's rule for the raw pointer (`0.9.1426`) on 2026-12-20, late.
+1. Step 2's build, on [its decisions](#s2-const-step2-decisions) A to F, all ruled as recommended on 2026-12-20.
    KR-544's decision 3, the rule derived from a handle's `Sendable` clause, is the first thing the build shows, and goes
    back if it cannot be derived. The spike's two shortfalls are not copied: it narrows no hand-off (A), and checks no
    bound against a read-only form (E).
-3. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
+2. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
    after its plain one) with decision 7's deep form, F's plain parameters, and privacy, as the spike built them
    (`99894a88`, `d1a325de`; F is where it falls short); the
    read-only handle over a contract (`g2`, `g7`); KR-578; `when [T: nonconst]`; `x2` as a matrix cell, a generator
@@ -4951,34 +4958,6 @@ up, for the design pass.
   (docs/packages.md): a fetched package cannot carry a local path. A `kama_workspace.json` holding both packages
   permits it, and registry versions end it.
 - **`scope` is in the shipped agent guide's reserved words**, since `0.9.557`; the report read a guide that lists it.
-
-<a id="s2-const-cond-arms"></a>
-
-### A conditional over a writable and a read-only raw pointer passes `kama check` (KR-604)
-
-Found 2026-12-20 probing KR-532's step 2, which makes a read-only handle a type and so has to say what a conditional
-over a writable and a read-only one is. The raw pointer already has both forms, and its answer is wrong today:
-
-```kama fragment
-unsafe fn void leak(UnsafeConstPtr<int32> r) {
-    int32 x = 0;
-    UnsafePtr<int32> fresh = addr(of: x);
-    UnsafePtr<int32> t = false ? fresh : r;   // typed by the writable arm
-    t[0] = 7;
-}
-```
-
-`kama check` answers OK, and `kama build` stops in clang: "initializing `int32_t *` (aka `int *`) with an expression of
-type `const int32_t *` (aka `const int *`) discards qualifiers" (`0.9.1228` and `0.9.1230`, and the Linux box's own build). The
-conditional takes its writable arm's type, so only the C compiler stands between a read-only pointer and a write through
-it; over a handle whose read-only form is the same C type, nothing would. Arms of a `View` and a `ConstView` are refused
-today ("the arms of this `?:` are a `View<int32>` and a `ConstView<int32>`, and it yields one of them, so they are one
-type; choose with `if`/`else`").
-
-Two answers are sound: the conditional's type is the read-only form, as C types `c ? int* : const int*` as `const int*`
-and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as `shared_ptr<const T>` (both compiled, g++ 13.3
-and clang 18.1); or the arms are refused, as `View`'s are. Which one is ruled with KR-532's step 2, and the fix lands
-with that arc.
 
 <a id="s2-returned-handle-field"></a>
 

@@ -2290,7 +2290,15 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
             if (!oc.empty()) return oc;
         }
         std::string lc = typeOfExpr(tx->LHS);
-        return !lc.empty() ? lc : typeOfExpr(tx->RHS);
+        if (lc.empty()) return typeOfExpr(tx->RHS);
+        // A writable and a read-only raw pointer meet at the read-only one, as C types `c ? int* : const void*` as
+        // `const void*` (KR-532's B). Taken from the first arm, `UnsafePtr<int32> t = c ? w : r;` passed `kama check`
+        // with `r` read-only, and a store through `(c ? w : r)[0]` too, which only clang refused (through 0.9.1425).
+        if (isMutRawCType(lc)) {
+            std::string rc = typeOfExpr(tx->RHS);
+            if (isConstRawCType(rc)) return rc;
+        }
+        return lc;
     }
     if (auto* mx = nodeCast<MatchNode*>(n)) {
         // Two passes, for the same reason the ternary above takes one: an arm that is a bare LITERAL is
@@ -24150,7 +24158,11 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
         SharedIdentifier l = exprTypeNode(t->LHS, localTys);
         if (l && isUnsuffixedLiteralExpr(t->LHS.get()) && isUnsuffixedLiteralExpr(t->RHS.get()) && !cNumFloat(cType(l)))   // as `1 + 2.5`
             if (SharedIdentifier r = exprTypeNode(t->RHS, localTys)) if (cNumFloat(cType(r))) return r;
-        return l ? l : exprTypeNode(t->RHS, localTys);
+        if (!l) return exprTypeNode(t->RHS, localTys);
+        if (isRawPtrName(l) && !isConstRawPtrName(l))   // the read-only arm, as typeOfExpr answers: `T` is bound to it
+            if (SharedIdentifier r = exprTypeNode(t->RHS, localTys))
+                if (isConstRawPtrName(r)) return r;
+        return l;
     }
     // A `match` whose every value arm is a literal is a literal written once per arm (isLiteralMatch), so its first
     // value arm speaks for it, as a ternary's left arm does above: `same(x: match (k) { case A: 0; case B: 1; })` is
@@ -47966,6 +47978,7 @@ bool CEmitter::exprIsConstRawPtr(SharedExpression e)
 {
     if (!e) return false;
     if (auto* h = dynamic_cast<HandoffNode*>(e.get())) return exprIsConstRawPtr(h->value);
+    if (dynamic_cast<MatchNode*>(e.get())) return false;   // its arms are each checked where it goes (emitOwnedValueInto)
     if (auto* c = dynamic_cast<CastNode*>(e.get())) return isConstRawPtrName(c->type);
     std::string t;
     bool place = true;
@@ -51388,6 +51401,9 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
         if (dd != _constCopyDeferred.end()) cd = dd->second;
         else { cd.what = "a `match` arm"; cd.remedy = "bind the `match`'s value to a `const` local"; }
         checkConstCopy(v, cd, line);
+        // A `match` is typed by where its value goes, so each arm is a value going there: a read-only pointer arm of a
+        // writable `match` passed `kama check` through 0.9.1425, whatever arm came first.
+        rejectConstPtrWiden(dstCType, v, kMatchArm, line);
     }
     // A `match` ARM is a hand-off as a ternary arm is (SPEC): a NAMED owning value there says `give` or `copy`,
     // unless its type's bare default leaves the source alive — a `Shared` retains, a `Copyable(bare: copy)`

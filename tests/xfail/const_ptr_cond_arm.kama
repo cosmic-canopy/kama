@@ -1,0 +1,14 @@
+// A `?:` over a writable and a read-only pointer is the read-only pointer, as C types `c ? int* : const int*` (KR-532's
+// B), so a copy of it into a writable pointer is the refused conversion. Through 0.9.1425 it took its first arm's type:
+// this passed `kama check`, and only clang refused the C.
+unsafe fn int32 run(bool c) {
+    int32 x = 1;
+    int32 y = 2;
+    UnsafePtr<int32> w = addr(of: x);
+    UnsafePtr<const int32> r = addr(of: y);
+    UnsafePtr<int32> p = c ? w : r;                       // -> REJECT
+    p[0] = 3;
+    return y;
+}
+
+fn uint8 main() { return cast<uint8>(run(c: false)); }

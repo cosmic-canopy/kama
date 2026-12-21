@@ -1,0 +1,19 @@
+// A value `match` is typed by where its value goes, and each arm is a value going there: a read-only pointer arm of a
+// writable `match` is the refused conversion, whichever arm comes first. Through 0.9.1425 the `match` was judged by its
+// first arm's type, so with the writable arm first this passed `kama check`.
+type enum Pick { Mine, Theirs }
+
+unsafe fn int32 run(Pick k) {
+    int32 x = 1;
+    int32 y = 2;
+    UnsafePtr<int32> w = addr(of: x);
+    UnsafePtr<const int32> r = addr(of: y);
+    UnsafePtr<int32> p = match (k) {
+        case Mine: w;
+        case Theirs: r;                                   // -> REJECT
+    };
+    p[0] = 3;
+    return y;
+}
+
+fn uint8 main() { return cast<uint8>(run(k: Pick::Theirs)); }

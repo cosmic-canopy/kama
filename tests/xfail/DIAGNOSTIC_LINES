@@ -465,6 +465,8 @@ const_param_contract_drops	const_param_contract_drops.kama:9:0
 const_param_override_drops	const_param_override_drops.kama:17:0
 const_place_return	const_place_return.kama:8:0 const_place_return.kama:8:40
 const_ptr_call_nonconst	const_ptr_call_nonconst.kama:14:35
+const_ptr_cond_arm	const_ptr_cond_arm.kama:9:4
+const_ptr_cond_store	const_ptr_cond_store.kama:8:4
 const_ptr_copy_const_arg	const_ptr_copy_const_arg.kama:4:56
 const_ptr_copy_const_binding	const_ptr_copy_const_binding.kama:5:4
 const_ptr_copy_const_element	const_ptr_copy_const_element.kama:5:4
@@ -477,6 +479,7 @@ const_ptr_into_element	const_ptr_into_element.kama:4:42
 const_ptr_into_fill	const_ptr_into_fill.kama:4:4
 const_ptr_into_payload	const_ptr_into_payload.kama:4:35
 const_ptr_launder_cstr	const_ptr_launder_cstr.kama:6:4
+const_ptr_match_arm	const_ptr_match_arm.kama:13:0
 const_ptr_match_const_optional	const_ptr_match_const_optional.kama:4:39
 const_ptr_ref_arg	const_ptr_ref_arg.kama:8:4
 const_ptr_store	const_ptr_store.kama:6:4
