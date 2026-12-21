@@ -3682,6 +3682,29 @@ borrowing iterator into that storage, so growing or reseating it mid-loop would 
   the bound with no check that it names a contract, apart from the structural `default` and `value` (reasoned from the
   code). The bound wants the check a parameter's bound already has. **Size:** S.
 
+<a id="s2-raw-element-untyped"></a>
+
+### An element read through a typed raw pointer is not type-checked (KR-659)
+
+**Found 2026-12-21 on `0.9.1257`,** building KR-532's typing of a handle read through a `const` place: a handle copied
+out through a read-only raw pointer (KR-578) stayed writable, because the element has no type for that rule to use.
+Not about `const`.
+
+| program, in an `unsafe fn` | `kama check` | clang |
+|---|---|---|
+| `int32 a = q[0];` over `UnsafePtr<Pt> q` | clean | refused: an `int32` initialized from a `Pt` |
+| `a = q[0];` | clean | refused |
+| `take(v: q[0])`, `take` taking an `int32` | clean | refused |
+| `Pt b = copy p[0];` over `UnsafePtr<Shared<Leaf>> p` | clean | refused |
+| `int32 x = q[0].x;` | clean | builds |
+| the first three over a `ref DynamicArray<Pt> xs` (`xs[0]`) | refused at each, "a local is declared `int32`…" | |
+
+- **Why it is wrong.** Two tools disagree: what `kama check` passes, `kama build` cannot compile. Whatever a rule asks
+  of the element's type (its kind at a sink, whether it is a handle read through a `const` place) is never asked.
+- **Where to look.** The kind check at a sink asks the value's class, and an element read through a raw pointer
+  answers none, while a field read through it resolves (reasoned from the probes; the emitter is not read yet).
+  **Size:** S.
+
 <a id="s2-contract-narrow"></a>
 
 ### A boxed contract cannot be narrowed back to its type (KR-314)
