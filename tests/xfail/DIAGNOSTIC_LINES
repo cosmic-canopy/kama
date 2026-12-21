@@ -1073,6 +1073,7 @@ int_literal_suffix_overflow	int_literal_suffix_overflow.kama:8:13
 int_literal_suffix_overflow_unsigned	int_literal_suffix_overflow_unsigned.kama:5:14
 int_retired	int_retired.kama:11:4
 interp_hole_operator	interp_hole_operator.kama:6:22 interp_hole_operator.kama:6:25
+interp_hole_path	interp_hole_path.kama:6:28
 interp_no_format	interp_no_format.kama:11:24
 interp_spec_base_plus	interp_spec_base_plus.kama:2:47
 interp_spec_base_prec	interp_spec_base_prec.kama:2:47

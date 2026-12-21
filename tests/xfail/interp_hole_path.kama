@@ -1,0 +1,8 @@
+// A hole holds a value: a name with `.field` and `[index]` accessors. `Mesh::extensions` is a path to a type's member,
+// so it is bound to a local first (`string e = Mesh::extensions;`, then `${e}`) or joined with `+`. Refused once, at
+// the `::`; until KR-606 the `:` was read as the start of a format specifier, and that was the reason given.
+type value Mesh { public comptime string extensions = "obj"; }
+fn uint8 main() {
+    string s = "mesh: ${Mesh::extensions}";
+    return 0;
+}

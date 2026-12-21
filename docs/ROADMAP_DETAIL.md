@@ -3781,23 +3781,6 @@ and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as `share
 and clang 18.1); or the arms are refused, as `View`'s are. Which one is ruled with KR-532's step 2, and the fix lands
 with that arc.
 
-<a id="s2-interp-path-hole"></a>
-
-### A type's constant in an interpolation hole is refused as a format specifier (KR-606)
-
-Found 2026-12-20 building compile-time text, where `"mesh: ${Mesh::extensions}"` is the natural way to splice a type's
-text constant. SPEC restricts a hole to a name with `.field` and `[index]` accessors, as Rust's inline format arguments
-take no path, so refusing it is right; the reason given is not. The lexer reads the first `:` of `::` as the start of a
-format spec, and says "Lexical error: unexpected character in a string interpolation format specifier [:]" on
-`0.9.1231` (measured with `${T::extension}`; the rule is lexical, so any `::` in a hole, read in the lexer). The sentence to give: a hole holds a value,
-and `::` names a type's or a module's member, so bind it to a local first (`string e = Mesh::extensions;`, then
-`${e}`), or join it with `+`.
-
-- **Where to look.** `src/kama.l`, `IN_INTERP_HOLE`: a `"::"` rule ahead of the `":"` one, reporting and then entering
-  `IN_INTERP_SPEC`, as today's path does, so the rest of the hole draws nothing more. Its xfail is a lexical error, so
-  `tools/check-treesitter.sh` wants the grammar to reject it too and a `test/parse-errors.txt` row; check first
-  whether the grammar already does. **Size:** S.
-
 <a id="s2-contract-narrow"></a>
 
 ### A boxed contract cannot be narrowed back to its type (KR-314)

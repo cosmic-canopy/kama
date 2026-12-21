@@ -234,6 +234,8 @@ string s = "point ${p} at n=${n}, first=${who[0]}";   // p.format, n.format, who
 - **Holes are restricted** to an identifier — or **`this`** — with `.field` / `[index]` accessors
   (`${user.name}`, `${items[i]}`, `${this.id}`). Anything with an operator or call must be bound first
   (`int32 sum = a + b; "…${sum}"`) — logic stays out of string literals (Rust RFC 2795's restraint).
+  A path is not a name either, so `${Mesh::extensions}` is refused at the `::`. <!-- xfail: interp_hole_path -->
+  A type's or a module's member goes into a local first (`string e = Mesh::extensions;`, then `${e}`), or is joined with `+`.
   `this` is the only keyword admitted as a head, and it carries the same accessors as any other
   (`${this.inner.n}`, `${this.xs[0]}`); a bare `${this}` formats the receiver, exactly as `${p}` does for
   any other value. <!-- test: interp_this -->

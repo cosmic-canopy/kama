@@ -1,0 +1,1 @@
+`::` names a type's or a module's member: bind it to a local first

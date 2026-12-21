@@ -362,6 +362,16 @@ identifier                  ({letter_char}|"_"){ident_char}*
 <IN_INTERP_HOLE>"."                             { RETURN_TOKEN(DOT, 1); }
 <IN_INTERP_HOLE>"["                             { RETURN_TOKEN(LEFT_BRACKET, 1); }
 <IN_INTERP_HOLE>"]"                             { RETURN_TOKEN(RIGHT_BRACKET, 1); }
+  /* `${Mesh::extensions}`: a path is not a hole's name (SPEC, *Interpolation*), and without this rule the `:` below took
+     the first colon of `::` for a format spec and named the second "an unexpected character in a format specifier"
+     (KR-606). Longest match puts it ahead of `:`. It swallows the rest of the hole, so the `}` closes it as usual and the
+     parser sees a plain `${Mesh}`: one mistake, one diagnostic, however many `::` or `:` follow. */
+<IN_INTERP_HOLE>"::"[^}\n]*                     { yyextra->codeGenContext->line = yyextra->next_line_number;
+                                                  yyextra->codeGenContext->col = yyextra->next_column_number;
+                                                  yyextra->next_column_number += yyleng;
+                                                  error("a string interpolation hole holds a value, a name with `.field` and `[index]` accessors, "
+                                                        "and `::` names a type's or a module's member: bind it to a local first and interpolate "
+                                                        "that, or join it with `+`", yyscanner); }
 <IN_INTERP_HOLE>":"                             { yyextra->next_column_number += 1; BEGIN(IN_INTERP_SPEC); }   // a format spec follows the hole expr
 <IN_INTERP_HOLE>"}"                             {
                                                  yyextra->next_column_number += 1;

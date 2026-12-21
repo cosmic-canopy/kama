@@ -52,6 +52,7 @@ tests/xfail/import_empty_braces.kama
 tests/xfail/in_as_name.kama
 tests/xfail/int_retired.kama
 tests/xfail/interp_hole_operator.kama
+tests/xfail/interp_hole_path.kama
 tests/xfail/intrinsic_reserved.kama
 tests/xfail/leading_zero.kama
 tests/xfail/lex_char_bad_utf8.kama
