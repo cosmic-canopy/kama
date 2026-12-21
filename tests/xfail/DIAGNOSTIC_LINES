@@ -1743,6 +1743,7 @@ reach_generic_body_private	main.kama:2:21 main.kama:2:52
 reach_generic_body_unimported	main.kama:2:21 main.kama:2:54
 reach_generic_body_unknown	reach_generic_body_unknown.kama:2:21 reach_generic_body_unknown.kama:2:50
 reach_hex_decode_std_unimported	reach_hex_decode_std_unimported.kama:3:18
+reach_implements_arg_nested	reach_implements_arg_nested.kama:4:39
 reach_implements_arg_private	main.kama:3:30
 reach_implements_arg_unimported	main.kama:3:30
 reach_implements_arg_unknown	reach_implements_arg_unknown.kama:3:30

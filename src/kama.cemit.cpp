@@ -49447,7 +49447,19 @@ void CEmitter::emitClassInterfaceVtables(ClassInfo& ci)
         bool staticOnly = contractIsStaticOnlyFor(ci, ifn);
         if (staticOnly && !isPolyDispatchContract(ifn)) continue;
         auto it = _interfaces.find(ifn);
-        if (it == _interfaces.end()) { unsupported("unknown contract in implements", ci.declLine()); continue; }
+        if (it == _interfaces.end()) {
+            // A conformance whose type argument names no type the file can reach (`implements Holds<ZorkVal>`, a name
+            // private to another file, one not imported) has no instance: registerGenericContractInst defers an argument
+            // that resolves to nothing, as it must for a generic function's own `T` (KR-577). That name was reported
+            // where it is written, by checkDeclaredTypes, so saying it again here named no name. Reported here still
+            // when nothing else was, so a missing instance is never silent.
+            auto sp = _contractInstSpelling.find(ifn);
+            bool namesNothing = false;
+            if (sp != _contractInstSpelling.end())
+                for (auto& a : sp->second.typeArgs) if (argCarriesUnboundParam(a, /*contractArg=*/true)) namesNothing = true;
+            if (!(namesNothing && !_diagnostics.empty())) unsupported("unknown contract in implements", ci.declLine());
+            continue;
+        }
         InterfaceInfo& ii = it->second;
         if (ii.isViewable) continue;   // a mint protocol emits no type, so there is nothing to bind to
         // the slot casts must MATCH the vtbl struct's slot types EXACTLY, so render the contract's method

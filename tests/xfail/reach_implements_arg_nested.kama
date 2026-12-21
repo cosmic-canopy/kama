@@ -1,0 +1,5 @@
+// KR-46: a type argument of an `implements` contract, naming a name declared nowhere inside another type's argument. Must
+// be rejected, naming it, and once: 0.9.1234 to 0.9.1253 reported "unknown contract in implements" after it (KR-607).
+type contract Holds<X> for value { fn int32 cm(); }
+type value W implements Holds<Optional<ZorkVal>> { int32 a; public ctor make() { this.a = 1; } public fn int32 cm() { return this.a; } }
+fn uint8 main() { W w = W.make(); return cast<uint8>(w.cm() - 1); }

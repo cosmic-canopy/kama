@@ -3651,33 +3651,6 @@ and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as `share
 and clang 18.1); or the arms are refused, as `View`'s are. Which one is ruled with KR-532's step 2, and the fix lands
 with that arc.
 
-<a id="s2-implements-arg-cascade"></a>
-
-### An unknown type as a generic contract's argument is reported twice (KR-607)
-
-**Found 2026-12-21 on `0.9.1235`,** running the native fixtures; reproduced on origin's own build, and bisected to
-`0bd97828` (`0.9.1234`, a generic function naming a generic contract over its own parameter builds). Not about `const`.
-With `type contract Holds<X> for value { fn int32 cm(); }` and `ZorkVal` declared nowhere,
-`type value W implements Holds<ZorkVal> { … }` is refused with two errors, where `0.9.1233` gave the first alone:
-
-- at `3:30`, the name: "unknown type `ZorkVal` in an `implements` clause — no such type is declared or imported";
-- at `3:0`, the declaration's line: "unknown contract in implements", naming nothing.
-
-The second follows every reason the first can give: a name private to another file ("`HidVal` is not exported by
-`geo/lib.kama`"), one not imported ("type `ShownVal` is not imported"), and a nested one (`Holds<Optional<ZorkVal>>`).
-`Holds<int32>` and `Holds<Optional<int32>>` build. `xfail/reach_implements_arg_unknown`, `_private` and `_unimported`
-fail on it with "a diagnostic MOVED", so the native suite is red at `0.9.1234` and `0.9.1235` (measured on Linux).
-
-- **Cause.** That commit defers a generic contract's instance in `registerGenericContractInst` while an argument still
-  names an unbound type parameter, as a generic type's instance already was, so a generic function's signature does not
-  mint it with its own `T`. `argCarriesUnboundParam` takes a name that resolves to nothing for a parameter, and a type
-  declared nowhere resolves to nothing too: `Holds<ZorkVal>` registers no contract, and `emitClassInterfaceVtables`
-  finds none.
-- **Where to look.** `resolveInterfaceNames` already skips a contract name that is no contract, because
-  `checkDeclaredTypes` reported it where it is written ("Recording it anyway filed a conformance to nothing, which the
-  vtable emit then reported a second time"). An argument that `checkDeclaredTypes` reported wants the same skip
-  (reasoned from the code; not built). **Size:** S.
-
 <a id="s2-contract-narrow"></a>
 
 ### A boxed contract cannot be narrowed back to its type (KR-314)
