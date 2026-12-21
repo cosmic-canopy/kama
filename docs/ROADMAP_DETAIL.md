@@ -3620,8 +3620,15 @@ fn uint8 main() { return cast<uint8>(g()); }
   `cast<UnsafePtr<uint8>>(…)` first)", and a byte-stepping bare pointer is the spelling it keeps out because it
   "disagrees with the typed form". `drop(ptr:)` already refuses a bare pointer ("a bare `UnsafePtr` names no element
   type"), and `cast<UnsafePtr<int32>>(q)[0]` builds and runs (exit 3).
-- **Where to look.** The element access through a raw pointer, which takes the element from the pointer's C type and
-  has no case for `void` (reasoned from the outcome; the emitter is not read yet). **Size:** S?.
+- **Where to look** (read 2026-12-20, not yet probed). `emitExpressionNode` (`src/kama.cemit.cpp`) has a raw-pointer
+  arm for the read (`ElementAccessNode`, "Raw pointer read `p[i]`") and one for the store (the assignment's "Raw
+  pointer store `p[i] = v`", compound operators included). Both gate only on `unsafe` and a C `char` element, and
+  both emit `(recv)[i]`, so a `void*` or a `void const*` passes straight to clang. `addr(of:)` takes its operand's place
+  the same way. `drop(ptr:)` already asks the right question through `rawPointeeCType` ("a bare `UnsafePtr` names no
+  element type"). The fix is one check, beside the `cchar` one, that `typeOfExpr(recv)` names an element: refuse
+  `void*` and `void const*` in SPEC's words (`cast<UnsafePtr<uint8>>(q)` first). Probe the field form (`this.q[0]`)
+  and a `match (q[0])` and `borrow q[0] as v` subject too. Each of those reads the element from the pointer's C type
+  (`rawPtrIndexElem`). An xfail per form, and `kama check` must refuse what `kama build` does. **Size:** S.
 
 <a id="s2-const-cond-arms"></a>
 
