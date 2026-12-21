@@ -1,0 +1,45 @@
+// KR-532's step 2: depth is the type. A handle read through a `const` place is a read-only handle (R3), so what may be
+// done with it, and with every copy of it, is type checking; a `const fn` hands back what its return type says (R4).
+import { std::collections::DynamicArray };
+
+type resource Leaf {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+    public const fn int32 get() { return this.n; }
+}
+fn Shared<Leaf> mkLeaf() { Shared<Leaf> l = new Leaf.make(); return l; }
+
+type resource Holder {
+    Shared<Leaf> leaf;
+    const Shared<Leaf> pinned;
+    public ctor make(Shared<Leaf> l) { this.leaf = copy l; this.pinned = give l; }
+    public const fn Shared<const Leaf> handle() { return this.leaf; }   // read through `this`: read-only
+    public fn Shared<Leaf> handleMut() { return this.leaf; }            // the writable twin
+    public const fn Shared<Leaf> fresh() { return mkLeaf(); }           // a new object: writable to every caller
+    public const fn int32 look() {
+        const Shared<Leaf> mine = this.leaf;                            // a `const` binding reads it read-only
+        Shared<const Leaf> kept = this.leaf;                            // ...and so does a read-only handle, kept
+        return mine.get() + kept.get();
+    }
+    public fn int32 pin() { Shared<const Leaf> p = this.pinned; return p.get(); }   // a `const` field, `this` writable
+}
+
+fn int32 readParam(const Shared<Leaf> s) { Shared<const Leaf> r = s; return r.get(); }
+fn int32 readElem(const ref DynamicArray<Shared<Leaf>> xs) { Shared<const Leaf> q = copy xs[0]; return q.get(); }
+fn int32 pick(const Shared<Leaf> ro, Shared<Leaf> rw, bool c) { Shared<const Leaf> t = c ? ro : rw; return t.get(); }
+
+fn uint8 main() {
+    Shared<Leaf> l = mkLeaf();
+    l.bump();                                          // 1
+    Holder h = Holder.make(l: copy l);
+    h.handleMut().bump();                              // 2: a mutable receiver's writable twin
+    const Holder ch = Holder.make(l: copy l);
+    Shared<Leaf> f = ch.fresh();
+    f.bump();                                          // a new object, written through the handle it was handed
+    int32 sum = ch.handle().get() + ch.look() + h.pin() + readParam(s: l) + f.get();   // 2 + 4 + 2 + 2 + 1
+    DynamicArray<Shared<Leaf>> xs = DynamicArray.empty();
+    xs.add(item: copy l);
+    sum = sum + readElem(xs: xs) + pick(ro: l, rw: f, c: true);                         // + 2 + 2
+    return cast<uint8>(sum);
+}

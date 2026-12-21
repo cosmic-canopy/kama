@@ -3356,6 +3356,7 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
     // would name the wrong problem — the remedy is the writable half, taken where the view was made.
     if (!src.empty() && !dstCType.empty()) {
         if (constNarrows(dstCType, src)) return;                  // KR-532's A: a handle narrows to its read-only form
+        if (_constSink && constNarrows(src, dstCType)) return;    // ...and a `const` binding of the plain type reads it so
         if (rejectConstWiden(dstCType, src, what, line)) return;  // ...and never back
         if (constViewOf(dstCType, src)) return;
         if (constViewOf(src, dstCType)) {
@@ -4459,13 +4460,20 @@ SharedIdentifier CEmitter::synthId(const std::string& name, int builtInVal)
     return n;
 }
 
+// The type argument `const X` (KR-532), as the grammar builds it.
+SharedIdentifier CEmitter::constArgOf(SharedIdentifier x)
+{
+    auto c = synthId("const");
+    c->genericArg = x;
+    c->genericArgs = std::make_shared<IdentifierList>(1, x);
+    c->nTypeArgs = 1;
+    return c;
+}
+
 // `UnsafePtr<const T>`, the read-only pointer a `const fn` hands out (`cstr()`, `dataPtr()`).
 SharedIdentifier CEmitter::constRawPtrTo(SharedIdentifier elem)
 {
-    auto c = synthId("const");
-    c->genericArg = elem;
-    c->genericArgs = std::make_shared<IdentifierList>(1, elem);
-    c->nTypeArgs = 1;
+    auto c = constArgOf(elem);
     auto p = synthId("UnsafePtr");
     p->genericArg = c;
     p->genericArgs = std::make_shared<IdentifierList>(1, c);
@@ -14563,7 +14571,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 for (auto& d : *cvd->variables)
                     if (d) { const long attempts = _diagAttempts;
                              rejectNullInit(declType, d->initializer, "a local", n->line);
-                             if (_diagAttempts == attempts) rejectInitKindMismatch(declType, d->initializer, "a local", n->line);
+                             if (_diagAttempts == attempts) { ScopedBool sink(_constSink, true); rejectInitKindMismatch(declType, d->initializer, "a local", n->line); }
                              rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line);
                              rejectRawPtrAsValue(ty, d->initializer, "a local", n->line);
                              if (_diagAttempts != attempts) refusedInits.insert(d.get()); }
@@ -15358,8 +15366,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // An operator's caller holds its result as it holds any value, never as `const` (KR-579): no exemption.
             cd.what = "this `return`"; cd.constFnReturn = _constLocals.count("this") != 0 && !_operatorReadsThisBody;
             cd.remedy = cd.constFnReturn
-                ? "a `const fn` hands back what it reads through `this`, which its caller then holds as `const` as the "
-                  "receiver it called it on, and nothing it reads through another `const` place — take that one mutably"
+                ? (_resultSpelledHandle
+                   ? "a `const fn` hands back what its return type says, and a handle read through `this` is read-only: "
+                     "declare the result `" + readOnlyFormText(_currentReturnCType) + "`, or hand back a writable one from a "
+                     "`fn` that is not `const`"
+                   : std::string("a `const fn` hands back what it reads through `this`, which its caller then holds as "
+                                 "`const` as the receiver it called it on, and nothing it reads through another `const` "
+                                 "place — take that one mutably"))
                 : _operatorReadsThisBody
                 ? "an operator reads `this` as `const`, and its caller holds what it returns as a fresh value — hand the "
                   "copy out of a method, or write the operator in the free form, which takes its operands by value"
@@ -23334,6 +23347,32 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
         _readOnlyAfterPlain.erase(waiting);
         for (auto& r : later) registerGenericTypeInst(r.first, std::make_shared<IdentifierList>(r.second.begin(), r.second.end()));
     }
+    registerReadOnlyForm(tmpl, mangled, concrete);
+}
+
+// R3 (KR-532's step 2): a handle read through a `const` place has the read-only form of its type, so the form exists
+// beside every plain instance of a handle that can be copied out of such a place. An `Owned` cannot leave one (finding 9),
+// and over an immutable value a `Shared` is read-only already (readOnlyByClause). A read-only handle over a contract is
+// not built yet, and is left to the copy rule.
+void CEmitter::registerReadOnlyForm(const std::string& tmpl, const std::string& mangled,
+                                    const std::vector<SharedIdentifier>& concrete)
+{
+    if (_probingTemplate || hasConstMark(mangled) || _constFormOf.count(mangled)) return;
+    auto c = _classes.find(mangled);
+    auto ps = _genericTypeParams.find(tmpl);
+    if (c == _classes.end() || !c->second.copyable || ps == _genericTypeParams.end()) return;
+    std::vector<SharedIdentifier> form(concrete);
+    bool any = false;
+    for (size_t i = 0; i < form.size(); ++i) {
+        if (!form[i] || !handleParam(tmpl, i) || isConstTypeArg(form[i])) continue;
+        if (isInterface(cType(form[i]))) return;
+        if (readOnlyByClause(tmpl, i, ps->second, concrete)) continue;
+        form[i] = constArgOf(form[i]);
+        any = true;
+    }
+    if (!any) return;
+    _constFormOf[mangled] = instanceOf(tmpl, form);
+    registerGenericTypeInst(tmpl, std::make_shared<IdentifierList>(form.begin(), form.end()));
 }
 
 // A generic function's instance over a read-only form is a call of its instance over the plain types, whose name the
@@ -42224,6 +42263,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // plain `UnsafePtr<T>` one is a writable sink.
         if (!p.isConst) rejectConstPtrWiden(pKindCType, argExpr, argNoun(p.name).c_str(), srcLine);
         if (!pKindCType.empty() && !isInterface(pKindCType)) {
+            ScopedBool sink(_constSink, p.isConst);
             const int was = _kindDestParam;
             _kindDestParam = p.byRef ? 2 : 1;
             rejectValueKindMismatch(pKindCType, argExpr, argNoun(p.name).c_str(), srcLine);
@@ -48116,6 +48156,60 @@ bool CEmitter::readThroughConst(SharedExpression e)
                  || chainThroughConstPlace(e) || rootsInComptimeConst(e));
 }
 
+// R3 (KR-532's step 2): a handle read through a `const` place has the type `H<const T>`, so what may be done with it, and
+// with every copy of it, is ordinary type checking: a write through it, a call that is not `const`, a copy kept writable.
+// A `const` field is such a place outside its constructor. What a call hands back by value is a new value, typed as the
+// call declares (R4); a call that hands back a `const ref` place is read through like a field. Until point h (step 2's
+// third increment), a value of the generic body's own type parameter keeps its plain type, and the copy rule judges it.
+std::string CEmitter::constFormIfReadOnly(const std::string& cls, SharedExpression e)
+{
+    if (cls.empty() || _constFormOf.empty() || !e) return cls;
+    auto cf = _constFormOf.find(cls);
+    if (cf == _constFormOf.end()) return cls;
+    ASTNode* n = e.get();
+    if (dynamic_cast<ThisAccessNode*>(n) || isOwnTypeParamValue(cls)) return cls;
+    if (!_r3Busy.insert(n).second) return cls;
+    bool ro;
+    if (auto* inv = dynamic_cast<InvocationNode*>(n)) ro = invocationIsConstPlace(inv);
+    else ro = readThroughConst(e) || !constFieldStep(n).empty() || !constFieldInChain(e).empty();
+    _r3Busy.erase(n);
+    return ro ? cf->second : cls;
+}
+
+// How a message spells a handle type's read-only form: `Shared<const Leaf>` for `Shared<Leaf>`.
+std::string CEmitter::readOnlyFormText(const std::string& cls)
+{
+    auto cf = _constFormOf.find(cls);
+    return demangleForDisplay(cf != _constFormOf.end() ? cf->second : cls);
+}
+
+// Is `cls` what one of the generic body's own type parameters is bound to?
+bool CEmitter::isOwnTypeParamValue(const std::string& cls) const
+{
+    for (auto& kv : _typeSubst)
+        if (kv.second && !isConstTypeArg(kv.second) && const_cast<CEmitter*>(this)->cType(kv.second) == cls) return true;
+    return false;
+}
+
+// R4 (KR-532's step 2): what a `const fn` hands back is what its return type says. A handle written out there (`Shared<Leaf>`,
+// `Shared<T>`) is a value of that type, read-only only if the type says so: its `return` is checked as types are, and its
+// caller holds what the type says. A bare type parameter (`T`), and a handle held inside another value, are still judged
+// by the receiver they were read through, until point b types them and point h checks the body.
+bool CEmitter::resultIsSpelledHandle(const MethodInfo* mi, const std::string& cls, const std::string& retC)
+{
+    // `retC` is the result's C type where the caller already has it: the declaration's own identifier is resolved only
+    // in its own file's context, and resolving it here reported a missing import against whatever file was current.
+    if (!mi || !mi->isConst || mi->isStatic || !_constFormOf.count(retC)) return false;
+    const SharedIdentifier d = mi->node ? mi->node->returnType : SharedIdentifier();
+    if (d && d->value && !d->genericArg && (!d->genericArgs || d->genericArgs->empty())) {
+        auto io = _genericTypeInstOf.find(eraseConstMark(cls));
+        auto ps = io == _genericTypeInstOf.end() ? _genericTypeParams.end() : _genericTypeParams.find(io->second);
+        if (ps != _genericTypeParams.end())
+            for (auto& p : ps->second) if (p == *d->value) return false;
+    }
+    return true;
+}
+
 // ---- KR-531: `const` is deep through a copied handle ---------------------------------------------------------------
 // What a value is read through, when that is something `const`. `viaThis`: `this` of the current `const fn` (or a bare
 // field of it). `viaOther`: any other const place — a `const` local or parameter, a `const ref` binding, a `const ref`
@@ -48179,7 +48273,8 @@ void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
             const std::string m = (ma->identifier && ma->identifier->value) ? *ma->identifier->value : "";
             bool isConst = false, isConstPlace = false;
             if (MethodInfo* mi = (rcls.empty() || m.empty()) ? nullptr : placeMethodOf(rcls, m)) {
-                isConst = mi->isConst && !mi->isStatic; isConstPlace = mi->isConstPlace;
+                isConst = mi->isConst && !mi->isStatic && !resultIsSpelledHandle(mi, rcls, typeOfExpr(e));
+                isConstPlace = mi->isConstPlace;
             } else if (!rcls.empty() && isInterface(rcls)) {
                 for (auto& im : _interfaces[rcls].methods)
                     if (im.name == m) { isConst = im.isConst; isConstPlace = im.isConstPlace; }
@@ -48196,7 +48291,8 @@ void CEmitter::constSources(SharedExpression e, bool& viaThis, bool& viaOther)
         if (inv->identifier && inv->identifier->value && (!inv->identifier->qualifier || inv->identifier->qualifier->empty())
             && _currentClass && !callsThroughLocal(inv)) {
             if (MethodInfo* mi = findMethod(_currentClass, *inv->identifier->value, nullptr))
-                if (!mi->isStatic && (mi->isConst || mi->isConstPlace) && _constLocals.count("this")) { viaThis = true; return; }
+                if (!mi->isStatic && (mi->isConstPlace || (mi->isConst && !resultIsSpelledHandle(mi, _currentClass->name, typeOfExpr(e))))
+                    && _constLocals.count("this")) { viaThis = true; return; }
         }
         if (invocationIsConstPlace(inv)) classify(e);
         return;
@@ -48266,6 +48362,10 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
         return;
     }
     if (constOnlyViaCopySource(v)) return;   // a copy constructor copies its source's handles (KR-677)
+    // R6 (KR-532's step 2): a handle R3 typed read-only is checked as types are wherever it goes. What is left to this
+    // rule is what R3 does not type: a value whose type has no read-only form (a `Wrap` holding a `Shared`), a handle
+    // held inside another value, and, until point h, a value of the generic body's own type parameter.
+    if (_constInstOf.count(exprClass(v))) return;
     bool viaThis = false, viaOther = false;
     constSources(v, viaThis, viaOther);
     if (!viaThis && !viaOther) return;
@@ -48277,7 +48377,7 @@ void CEmitter::checkConstCopy(SharedExpression v, const ConstCopyDest& d, int li
     // it called it on — judged by the result's TYPE, so only where that type shows the handle. Boxed into an
     // `Owned<Contract>` on the way out, it would reach a caller that cannot see it.
     std::string hides;
-    if (d.constFnReturn && !viaOther) {
+    if (d.constFnReturn && !viaOther && !_resultSpelledHandle) {
         std::set<std::string> rs;
         if (!regionInputReason(_currentReturnCType, "the return", rs, /*definite=*/true).empty()) return;
         hides = " This `const fn` returns `" + demangleForDisplay(_currentReturnCType) + "`, whose type hides what it "
@@ -51517,9 +51617,15 @@ void CEmitter::emitBindableBind(const std::string& nm, const std::string& octy,
                      + "`, which is a `const fnptr` — a `const` place may call through one, so every method bound to "
                        "it is a `const fn`. Declare `" + cls + "::" + *mid->value + "` a `const fn`, or bind it to a "
                        "signature that is not `const`").c_str(), ln);
-    // The object is handed to the bindable, which keeps it: a handle read through a `const` place is kept only where
-    // nothing can write through it, as the copy rule keeps any copy of one. Through 0.9.1172 `bind(obj: s, …)` retained
-    // a `const Shared` and ran a method that wrote its object.
+    // The object is handed to the bindable, which keeps it and calls through it: a read-only handle, declared one or read
+    // through a `const` place (KR-532's R3), binds only onto a `const fnptr`, to which only a `const fn` binds. Its type
+    // says so, as the copy rule says it of anything else read through `const`. Through 0.9.1172 `bind(obj: s, …)`
+    // retained a `const Shared` and ran a method that wrote its object.
+    if (!_sigs.at(sigCName).isConst && _constInstOf.count(exprClass(objArg)))
+        unsupported(("`" + unparseExpr(objArg) + "` is a `" + demangleForDisplay(exprClass(objArg)) + "`, read-only, and a "
+                     "`BindableFunctionPtr` keeps the object it binds and calls through it, so the handle stays read-only "
+                     "only on a `const fnptr` signature, to which only a `const fn` binds. Bind it onto one, or take the "
+                     "writable handle where the object is held mutably").c_str(), ln);
     {
         ConstCopyDest cd;
         cd.what = "the `BindableFunctionPtr` that binds it"; cd.accepted = _sigs.at(sigCName).isConst;
@@ -60585,6 +60691,11 @@ void CEmitter::emitMethodOrCtorBody(const std::string& cName, const char* retTyp
     const HeldPause heldPause(*this);
     if (isConstMethod) _constLocals.insert("this");   // `this` is immutable (deep)
     _currentReturnCType = retType;
+    {
+        auto mit = memberName ? owner.methods.find(memberName) : owner.methods.end();
+        _resultSpelledHandle = !isStatic && retType && mit != owner.methods.end()
+                            && resultIsSpelledHandle(&mit->second, owner.name, retType);
+    }
     {   // a place-returning member's C result is `T*`/`T const*` already: the `T` is what is left without the suffix
         const std::string suf = placeRetSuffix(_returnIsPlace, _returnIsConstPlace);
         _placeRetCType = _returnIsPlace ? std::string(retType) : std::string();
@@ -66388,7 +66499,7 @@ std::string CEmitter::exprClass(SharedExpression e)
     ClassifierQuery q(_clsMemo);   // KR-78: see ClassifierMemo
     auto it = _clsMemo.cls.find(e.get());
     if (it != _clsMemo.cls.end()) return it->second;
-    std::string r = exprClassImpl(e);
+    std::string r = constFormIfReadOnly(exprClassImpl(e), e);   // R3 (KR-532)
     _clsMemo.cls[e.get()] = r;
     return r;
 }
@@ -72683,6 +72794,7 @@ std::string CEmitter::emitHeaderContent(const std::vector<SharedCompilationUnit>
     for (auto& inst : _genericTypeInstOrder) {
         auto ci = _classes.find(inst);
         if (ci == _classes.end() || ci->second.isIntrinsicColl || ci->second.isExternStruct) continue;
+        if (_constInstOf.count(inst)) continue;   // a read-only form's vtables are its plain instance's (KR-532)
         for (auto& ifn : contractsToEmitFor(ci->second)) {
             bool staticOnly = contractIsStaticOnlyFor(ci->second, ifn);
             if (staticOnly && !isPolyDispatchContract(ifn)) continue;

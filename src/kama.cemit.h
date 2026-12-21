@@ -4873,12 +4873,36 @@ private:
     std::map<std::string, std::string> _constInstOf;
     std::map<std::string, std::vector<std::pair<std::string, std::vector<SharedIdentifier>>>> _readOnlyAfterPlain;
     void dropConstArgs(const std::string& tmpl, std::vector<SharedIdentifier>& concrete);
+    // R3 (KR-532's step 2): a copyable handle instance's read-only form, registered beside it, so that a handle read
+    // through a `const` place is typed with it (constFormIfReadOnly) and every copy of it is checked as types are.
+    std::map<std::string, std::string> _constFormOf;   // a plain handle instance -> its read-only form
+    std::set<const ASTNode*> _r3Busy;
+    void registerReadOnlyForm(const std::string& tmpl, const std::string& mangled, const std::vector<SharedIdentifier>& concrete);
+    std::string constFormIfReadOnly(const std::string& cls, SharedExpression e);
+    bool isOwnTypeParamValue(const std::string& cls) const;
+    std::string readOnlyFormText(const std::string& cls);
+    // R4 (KR-532's step 2): a `const fn` hands back what its return type says. Where that is a handle written out (not a
+    // bare type parameter), the `return` is checked as types are and no caller judges the result.
+    bool resultIsSpelledHandle(const MethodInfo* mi, const std::string& cls, const std::string& retC);
+    bool _resultSpelledHandle = false;   // ...of the method being emitted
+    // A `const` binding (a `const` local or parameter, a `const ref` borrow) reads a handle as its read-only form (R3,
+    // point c), so its declared `H<X>` takes an `H<const X>`: set while such a binding's value is checked.
+    bool _constSink = false;
+    SharedIdentifier constArgOf(SharedIdentifier x);
     SharedIdentifier plainTypeOf(SharedIdentifier t);
     void ensurePlainFnTwins();
     struct DiscardC {   // while alive and `on`, what the emitter writes goes nowhere: a read-only form is checked only
-        CEmitter& e; std::ostream* saved = nullptr; std::ostringstream sink;
-        DiscardC(CEmitter& em, bool on) : e(em) { if (on) { saved = e._out; e._out = &sink; } }
-        ~DiscardC() { if (saved) e._out = saved; }
+        // ...and the ids its discarded bodies took are given back, so the C of every other body is numbered as it was
+        CEmitter& e; std::ostream* saved = nullptr; std::ostringstream sink; size_t spans = 0; int temps = 0;
+        DiscardC(CEmitter& em, bool on) : e(em) {
+            if (on) { saved = e._out; e._out = &sink; spans = e._landSpans.size(); temps = e._tempCounter; }
+        }
+        ~DiscardC() {
+            if (!saved) return;
+            e._out = saved;
+            e._tempCounter = temps;
+            if (e._landSpans.size() > spans) e._landSpans.erase(e._landSpans.begin() + (std::ptrdiff_t)spans, e._landSpans.end());
+        }
     };
     // A read-only form's name is its plain instance's with this byte before a marked argument; the emitted C drops it.
 public:

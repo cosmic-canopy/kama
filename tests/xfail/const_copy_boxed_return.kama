@@ -1,6 +1,6 @@
-// KR-531: a `const fn` may hand back what it reads through `this`, because its caller holds the result as `const` as
-// the receiver it called it on — judged by the result's type. Boxed into an `Owned<Error>`, the handle is hidden from
-// that judgement, so the return is refused.
+// KR-531: a `const fn` may hand back a value holding a handle it reads through `this`, because its caller holds the
+// result as `const` as the receiver it called it on — judged by the result's type. Boxed into an `Owned<Error>`, the
+// handle is hidden from that judgement, so the return is refused. (A handle itself is a read-only handle, KR-532's R3.)
 type resource Leaf {
     int32 n;
     public ctor make() { this.n = 0; }
@@ -8,12 +8,12 @@ type resource Leaf {
     public const fn int32 get() { return this.n; }
 }
 type enum Oops implements Error {
-    Held(Shared<Leaf> leaf);
+    Held(Optional<Shared<Leaf>> leaf);
     public const fn string message() { return "oops"; }
 }
 type resource Holder {
-    Shared<Leaf> leaf;
-    public ctor make() { Shared<Leaf> l = new Leaf.make(); this.leaf = give l; }
-    public const fn Owned<Error> boxed() { return Oops::Held(leaf: this.leaf); }
+    Optional<Shared<Leaf>> leaf;
+    public ctor make() { Shared<Leaf> l = new Leaf.make(); this.leaf = Optional::Some(value: give l); }
+    public const fn Owned<Error> boxed() { return Oops::Held(leaf: copy this.leaf); }
 }
 fn uint8 main() { Holder h = Holder.make(); Owned<Error> e = h.boxed(); return 42; }

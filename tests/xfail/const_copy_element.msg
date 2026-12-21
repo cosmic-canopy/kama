@@ -1,1 +1,1 @@
-cannot copy `xs[0]` into the local `s`
+a local expects a `std::memory::Shared<Leaf>`, and a `std::memory::Shared<const Leaf>` is read-only

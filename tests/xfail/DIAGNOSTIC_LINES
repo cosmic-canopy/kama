@@ -430,14 +430,14 @@ const_contract_param_override_drops	const_contract_param_override_drops.kama:21:
 const_contract_recv	const_contract_recv.kama:11:38
 const_copy_argument	const_copy_argument.kama:13:36
 const_copy_boxed_return	const_copy_boxed_return.kama:17:43
-const_copy_const_fn_result	const_copy_const_fn_result.kama:14:36
+const_copy_const_fn_result	const_copy_const_fn_result.kama:15:36
 const_copy_const_local	const_copy_const_local.kama:9:64
 const_copy_element	const_copy_element.kama:9:57
 const_copy_foreach	const_copy_foreach.kama:10:57
 const_copy_local	const_copy_local.kama:12:36
 const_copy_map_get	const_copy_map_get.kama:11:51
 const_copy_operand	const_copy_operand.kama:25:57 const_copy_operand.kama:26:59 const_copy_operand.kama:27:45
-const_copy_payload_field	const_copy_payload_field.kama:12:52
+const_copy_payload_field	const_copy_payload_field.kama:13:64
 const_copy_return	const_copy_return.kama:9:45
 const_copy_self	const_copy_self.kama:11:49
 const_copy_weak	const_copy_weak.kama:13:8
@@ -455,12 +455,16 @@ const_field_owned_call	const_field_owned_call.kama:29:36
 const_field_return	const_field_return.kama:29:38
 const_field_shared_call	const_field_shared_call.kama:29:36
 const_field_write_through	const_field_write_through.kama:29:29
+const_fn_handle_direct_call	const_fn_handle_direct_call.kama:17:29 const_fn_handle_direct_call.kama:18:37 const_fn_handle_direct_call.kama:19:23
+const_fn_result_spelled	const_fn_result_spelled.kama:19:44 const_fn_result_spelled.kama:20:42 const_fn_result_spelled.kama:21:35 const_fn_result_spelled.kama:22:48
 const_fnptr_bind_writing_method	const_fnptr_bind_writing_method.kama:13:4
 const_generic_qualified_private_local	main.kama:4:29 main.kama:4:4
 const_give	const_give.kama:7:4
+const_handle_bind_plain	const_handle_bind_plain.kama:10:36 const_handle_bind_plain.kama:11:36
 const_handle_contract	const_handle_contract.kama:7:27
 const_handle_immutable_spelled	const_handle_immutable_spelled.kama:7:27
 const_handle_not_nested	const_handle_not_nested.kama:13:4 const_handle_not_nested.kama:8:64
+const_handle_read_through	const_handle_read_through.kama:17:32 const_handle_read_through.kama:18:26 const_handle_read_through.kama:19:39 const_handle_read_through.kama:22:35 const_handle_read_through.kama:23:54 const_handle_read_through.kama:24:44 const_handle_read_through.kama:25:66 const_handle_read_through.kama:26:33
 const_handle_ternary_launder	const_handle_ternary_launder.kama:14:4
 const_handle_widen	const_handle_widen.kama:13:41 const_handle_widen.kama:14:43 const_handle_widen.kama:15:35 const_handle_widen.kama:16:77 const_handle_widen.kama:17:35 const_handle_widen.kama:18:62 const_handle_widen.kama:19:89 const_handle_widen.kama:20:52
 const_handle_write	const_handle_write.kama:13:35 const_handle_write.kama:14:35 const_handle_write.kama:15:33 const_handle_write.kama:16:33 const_handle_write.kama:17:34 const_handle_write.kama:18:81
@@ -2169,7 +2173,7 @@ shared_fn_assign_this	shared_fn_assign_this.kama:5:46
 shared_fn_bind_owned	shared_fn_bind_owned.kama:11:4
 shared_fn_conform	shared_fn_conform.kama:7:0
 shared_fn_const_copy	shared_fn_const_copy.kama:7:38
-shared_fn_const_downgrade	shared_fn_const_downgrade.kama:6:51
+shared_fn_const_downgrade	shared_fn_const_downgrade.kama:6:44 shared_fn_const_downgrade.kama:6:51
 shared_fn_const_handle	shared_fn_const_handle.kama:7:34
 shared_fn_const_write	shared_fn_const_write.kama:5:38
 shared_fn_contract_member	shared_fn_contract_member.kama:2:0

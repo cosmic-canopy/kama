@@ -1,0 +1,29 @@
+// KR-532's R4: a `const fn` hands back what its return type says. A handle it reads through `this` is read-only, so a
+// `const fn` that declares a writable one is refused where it returns it; the writable accessor is its `Mut` twin, a `fn`
+// that is not `const`. The same through a `Weak`, a `const` field, an element, and a handle a nested call handed back.
+import { std::memory::Shared, std::memory::Weak, std::collections::DynamicArray };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+fn Shared<Pane> mk() { Shared<Pane> p = new Pane.make(order: 1); return p; }
+
+type resource Holder {
+    Shared<Pane> pane;
+    Weak<Pane> up;
+    const Shared<Pane> pinned;
+    DynamicArray<Shared<Pane>> kids;
+    public ctor make() { this.pane = mk(); this.up = this.pane.downgrade(); this.pinned = mk(); this.kids = DynamicArray.empty(); }
+    public const fn Shared<Pane> handle() { return this.pane; }                       // -> REJECT
+    public const fn Weak<Pane> parent() { return this.up; }                           // -> REJECT
+    public fn Shared<Pane> pin() { return this.pinned; }                              // -> REJECT
+    public const fn Shared<Pane> kid(isize i) { return copy this.kids[i]; }           // -> REJECT
+}
+
+fn uint8 main() {
+    Holder h = Holder.make();
+    h.handle().raise(); h.parent(); h.pin(); h.kid(i: 0);
+    return 0;
+}

@@ -1,1 +1,1 @@
-cannot copy `s` into this `return` — it is read through a `const` place
+a return value expects a `std::memory::Shared<Leaf>`, and a `std::memory::Shared<const Leaf>` is read-only

@@ -2359,7 +2359,8 @@ each handle in RAII order and dispatches polymorphically through it. See **Gener
 A handle whose type argument is `const` reads what it points at and never writes it: `Shared<const Pane>` is a
 `Shared<Pane>` through which the pane is read. The parameter a handle points at is marked `@handleFor(T)` (*`nonconst`
 is the third structural bound*), and `const` is a type argument there and for a raw pointer only. One is made by `new`,
-or from a writable handle, and its object is read by `const fn`s, `deref()`, copies, and a `Weak` that is downgraded and <!-- test: const_handle_read -->
+or from a writable handle, and a handle read through a `const` place is one (*A copy out of a `const` place stays
+read-only*). Its object is read by `const fn`s, `deref()`, copies, and a `Weak` that is downgraded and <!-- test: const_handle_read -->
 upgraded again: a `Shared<const T>` downgrades to a `Weak<const T>`, which upgrades to a `Shared<const T>`. Its
 `derefMut()` and its `DerefMut<T>` are `when [T: nonconst]`, so a write by any spelling is refused: a call that is not <!-- xfail: const_handle_write -->
 `const` through auto-deref, `derefMut()`, a field store, the object replaced whole.
@@ -6452,9 +6453,9 @@ A signature may be a **`const fnptr`**, which carries the receiver's promise: `c
 functions. A free function binds to it freely, since it holds no object, and a `const fn` still binds to a plain
 signature. In exchange a `BindableFunctionPtr` over a `const fnptr` may be called through a `const` place (a field in
 a `const fn`, a `const` local, a `const ref` parameter), where one over a plain `fnptr` may not: a bindable holds its <!-- xfail: bindable_call_const_fn_field, bindable_call_const_local, bindable_call_const_ref_param -->
-object writable, and a call runs whatever method it was bound to. `bind`'s `obj:` is a hand-off the copy rule judges
-(*A copy out of a `const` place stays read-only*): a handle read through a `const` place is bound only onto a <!-- xfail: bindable_bind_const_handle -->
-`const fnptr`. Until `0.9.1173` a `const fn` that called its bindable field wrote the bound object, and `bind` kept a
+object writable, and a call runs whatever method it was bound to. So `bind`'s `obj:` is bound only onto a `const fnptr`
+when it is a read-only handle, declared `Shared<const T>` or read through a `const` place (*A copy out of a `const` <!-- xfail: bindable_bind_const_handle, const_handle_bind_plain -->
+place stays read-only*). Until `0.9.1173` a `const fn` that called its bindable field wrote the bound object, and `bind` kept a
 `const Shared` and wrote through it. C++ carried the same hole in `std::function`, whose call is `const`, until C++23's
 `std::move_only_function<void() const>`; Rust splits `Fn` from `FnMut`.
 
@@ -7515,33 +7516,49 @@ c.bump();                 // error: cannot call non-const method `bump` on a con
 ```
 
 **A copy out of a `const` place stays read-only.** A `Shared` or `Weak` is a second handle to its object, so a <!-- xfail: const_copy_local, const_copy_weak, const_copy_self -->
-writable one copied out of a `const` place would write what the place only reads. A value that reaches one is
-judged by its type: a writable `Shared` or `Weak`, or a writable view, through its fields, variants and type
-arguments. A `Locked<T>` (each write is made under its lock), a `Shared<immutable T>` and a plain value copy freely.
-Such a copy may initialize a `const` local or a `const` by-value parameter, and go nowhere else: not a plain local, <!-- xfail: const_copy_const_local, const_copy_element, const_copy_argument -->
+writable one copied out of a `const` place would write what the place only reads. A handle read through a `const` place
+has the read-only type (*Read-only handles*): a `const` parameter or local, `this` in a `const fn` (and in a `shared const
+fn`, whose `copy this` is a `Shared<const This>`), an element of a `const ref` list, a `const` field, a `?:` with a
+read-only arm. So a copy of it is a `Shared<const Leaf>`, kept, passed and handed back as one, and a destination that
+wants a `Shared<Leaf>` is refused, since nothing widens a read-only handle. A `const` binding of the plain type reads its <!-- xfail: const_handle_read_through -->
+handle so, and takes it: `const Shared<Leaf> mine = this.leaf;`.
+
+What has no read-only form is judged by its type instead, through its fields, variants and type arguments: a value that
+holds a handle inside it (an `Optional<Shared<Leaf>>`, a list of handles, a type with a `Shared` field) and a writable
+view. A `Locked<T>` (each write is made under its lock), a `Shared<immutable T>` and a plain value copy freely. Such a
+copy may initialize a `const` local or a `const` by-value parameter, and go nowhere else: not a plain local, <!-- xfail: const_copy_const_local, const_copy_element, const_copy_argument -->
 a field or an element, an argument to a parameter that is not `const`, an operator's operand or index that is not <!-- xfail: const_copy_operand -->
 `const`, or the `return` of a function that read it <!-- xfail: const_copy_return, const_copy_payload_field -->
 through a `const` parameter. A variant built around it and a value-producing `match` are judged where their whole
 value goes. A by-value `foreach` over a `const` place copies each element, so it borrows them instead: <!-- xfail: const_copy_foreach -->
 `foreach (const ref T x in …)`. `sameObject` takes `const` handles, so it compares them too.
 
-**What a `const fn` hands back is as `const` as its receiver** — Rust's `get(&self) -> &V`. Called on a `const` <!-- xfail: const_copy_const_fn_result, const_copy_map_get -->
-place, its result is judged as a copy out of that place, and a `match` over it binds a handle `const`. Called on a
-mutable receiver, the same call hands back an ordinary value. So inside a `const fn`, a `return` read through
-`this` is accepted, since the caller judges it, as long as the return type shows the handle: boxed into an <!-- xfail: const_copy_boxed_return -->
-`Owned<Error>`, it would reach a caller that cannot see it.
+**What a `const fn` hands back is what its return type says.** A handle it reads through `this` is read-only, so a
+`const fn` that hands one back declares the read-only type, and one that declares a writable handle is refused where it <!-- xfail: const_fn_result_spelled -->
+returns it. The writable accessor is its `Mut` twin, a `fn` that is not `const`: `handle()` and `handleMut()`, as
+`deref()` and `derefMut()` are. A `const fn` that hands back a new object's handle declares `Shared<Leaf>`, and every <!-- test: const_handle_depth -->
+caller holds it writable, `const` or not. A call made directly on what a `const fn` handed back is checked by that
+type, as on any handle. <!-- xfail: const_fn_handle_direct_call -->
+
+A result that is a generic's own type parameter (`const fn T get()`) or holds a handle inside it (`Optional<Shared<Leaf>>`)
+is judged as a copy out of the receiver it was called on — Rust's `get(&self) -> &V`. Called on a `const` place, it <!-- xfail: const_copy_const_fn_result, const_copy_map_get -->
+is judged as a copy out of that place, and a `match` over it binds a handle `const`. Called on a mutable receiver, the
+same call hands back an ordinary value. So inside such a `const fn`, a `return` read through `this` is accepted, since
+the caller judges it, as long as the return type shows the handle: boxed into an `Owned<Error>`, it would reach a <!-- xfail: const_copy_boxed_return -->
+caller that cannot see it.
 
 ```kama fragment
 type resource Holder {
     Shared<Leaf> leaf;
-    public const fn Shared<Leaf> handle() { return this.leaf; }   // the caller judges it
+    public const fn Shared<const Leaf> handle() { return this.leaf; }   // read through `this`: read-only
+    public fn Shared<Leaf> handleMut() { return this.leaf; }            // the writable twin
     public const fn int32 look() {
-        const Shared<Leaf> mine = this.leaf;    // fine: read-only
-        Shared<Leaf> sneak = this.leaf;         // error: cannot copy `this.leaf` into the local `sneak`
+        const Shared<Leaf> mine = this.leaf;    // fine: a `const` binding reads it read-only
+        Shared<Leaf> sneak = this.leaf;         // error: a `Shared<const Leaf>` is read-only, and nothing widens it
         return mine.get();
     }
 }
-Shared<Leaf> w = h.handle(); w.bump();          // fine: `h` is held mutably
+Shared<Leaf> w = h.handleMut(); w.bump();       // fine: `h` is held mutably
 ```
 
 **The synchronized cells write through `const`.** The one safe interior mutability is std's synchronized cells:
@@ -7784,8 +7801,8 @@ scene.add(child: new Node.make());
   hand-off of `this` does, and is a handle of the method's own. The borrowed one is never dropped, replaced or <!-- xfail: shared_fn_assign_this, shared_fn_give_this -->
   moved.
 - **`shared const fn`** writes nothing through `this`, which is a `const` handle: `this.downgrade()` is refused as <!-- xfail: shared_fn_const_write, shared_fn_const_downgrade -->
-  on any `const Shared`, and `copy this` goes only into a `const` local or parameter (*A copy out of a `const` <!-- xfail: shared_fn_const_copy -->
-  place stays read-only*). A `shared fn` that is not `const` is not called through a `const Shared`. <!-- xfail: shared_fn_const_handle -->
+  on any `const Shared`, and `copy this` is a `Shared<const This>` (*A copy out of a `const` place stays <!-- xfail: shared_fn_const_copy -->
+  read-only*). A `shared fn` that is not `const` is not called through a `const Shared`. <!-- xfail: shared_fn_const_handle -->
 - **The allocator.** The marker names the allocator of the `Shared` the method receives, since a copy of `this`
   frees through it: a `Shared` over another allocator is refused, naming both. Until the allocator can be <!-- xfail: shared_fn_other_allocator -->
   spelled on the marker (KR-395 step 2) it is `GlobalAllocator`.

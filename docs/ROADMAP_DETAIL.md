@@ -4772,10 +4772,57 @@ below):
   definition outside the class. Both fixed in `0.9.1430` and each rerun green. Skipped, as always here: the
   platform-only guards and `check-syntax`. Not run: macOS and Windows.
 
+**Done in a thirteenth session (2026-12-21, evening).** The plan for step 2's increment 2 was shown first and approved:
+five commits, each green alone (R3, R4 and R6; C; point b with F; the read-only contract handle with E; the two waiting
+programs).
+- **Replayed twice.** `origin/dev` issued `0.9.1257` to its own change (a module an installed dependency does not list)
+  and moved KR-656 between tables, so the held fixes were renumbered `0.9.1421` to `0.9.1430`, the held change the same
+  line for line but the `VERSION` base; then onto this session's own filing (below), each held commit's change the same.
+- **KR-659 filed, claimed and pushed alone** (`20fb0df8`, at the maintainer's word: file, claim, fix in the arc): an
+  element read through a typed raw pointer is not type-checked (`int32 a = q[0];` over an `UnsafePtr<Pt>` passes `kama
+  check` and clang refuses it, reproduced on origin's `0.9.1257`). Not about `const`, but KR-578 closes by typing only
+  once such an element has a type: R3 can only type what has one.
+- **Increment 2's first commit (`0.9.1431`): R3 for a handle, R4 for a spelled result, R6.**
+  - **R3** is one hook in `exprClass`, `constFormIfReadOnly`: a marked handle read through a `const` place (a `const`
+    binding, `this` in a `const fn` and in a `shared const fn`, an element of a `const ref` list, a `const` field, a
+    `?:` with a read-only arm, a call that hands back a `const ref` place) has its read-only form's type. A copyable
+    handle instance's form is registered beside it once its record is stored (`registerReadOnlyForm`); an `Owned`
+    cannot leave a `const` place, and a `Shared` of an immutable value is read-only already. A value of the generic
+    body's own type parameter keeps its plain type until point h, the copy rule judging it as before: without that,
+    std's getters over handles (`Map.get`, `peek`, `floor`) would refuse every writable caller.
+  - **R4**, one predicate on both sides (`resultIsSpelledHandle`): a `const fn` whose result is a handle written out
+    hands back that type, so its `return` is checked as types are and no caller judges it. A `T` result and a value
+    holding a handle inside it are still judged by their caller, until point b types them.
+  - **R6:** the copy rule skips a value R3 typed. A `const` binding of the plain type (a `const` local or parameter)
+    takes the read-only form, since it reads its handle as one (point c).
+  - **Found on the way, a hole of increment 1's:** a read-only handle bound with `BindableFunctionPtr.bind` onto a
+    plain `fnptr` was called and wrote its object (run: 1), declared `Shared<const T>` or, once R6 skipped the copy
+    rule, read through `const`. A bindable keeps its object and calls through it, so a read-only one binds only onto a
+    `const fnptr`, by its type: two matrix cells (`bind.*`), `xfail/const_handle_bind_plain`.
+  - **Found by the corpus, and mended:** the first draft resolved a method's declared return type outside its own
+    file and reported a missing import (std's tar reader; and every "does not import" in kama-graphics). And a read-only
+    form's discarded bodies still took safepoint ids and temporaries, and its vtables were declared beside its plain
+    instance's: `DiscardC` now gives the ids back, and the declarations skip a form, increment 1's miss, which the
+    corpus showed only once forms existed everywhere.
+  - **Measured.** Native fixtures 4,236 pass, 0 fail (`kama check` and `kama build` agree). Matrix 1,203 cells, 84
+    writes listed accepted where 104 were: KR-542's eleven `hold` cells and `chain.throughshared` closed, the
+    prologue's getter respelled to the ruled pair (`handle()` read-only, `handleMut()`), eight cells whose control R4
+    refuses listed `none`, R4's two other sides and the two `bind` cells added. The generator answers exactly as before
+    (13,902 chains, 508 minimal): its KR-542 and KR-551 lines all run through a generic carrier's `T`. The corpus's C
+    is the same but declaration order (53 fixtures), the fixtures that write a read-only form (the duplicate vtable
+    declarations gone), and three that call through a `const` handle with `deref()` where they used `derefMut()`, the
+    same pointer. `kama check` over the corpus: 573 to 577 s of CPU against 549 to 557 (+4%), the forms registered
+    beside every copyable handle. The packages: kama-graphics refuses 7 sites, each a `const fn` handing out a child or
+    slot handle (`copy this.args[i]`, `copy this.geo`) declared writable, which R4 answers with `Shared<const X>` or a
+    `Mut` twin; the other eight that resolve here answer as before.
+  - Fixtures: `const_handle_depth`, `xfail/const_handle_read_through`, `xfail/const_fn_result_spelled`,
+    `xfail/const_fn_handle_direct_call` (KR-542's program, refused by type), `xfail/const_handle_bind_plain`;
+    `const_copy_ok` and two `xfail`s whose helper getters R4 refuses declare what they mean.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, and step 2's increment 1 (`0.9.1421` to
-`0.9.1430`). The last full gate ran at increment 1's head (*Done in a twelfth session*): every leg passed but two guards
-this increment broke, fixed in `0.9.1430` and rerun green; macOS and Windows were not run.
+briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and the first commit of its
+increment 2 (`0.9.1421` to `0.9.1431`). The last full gate ran at increment 1's head (*Done in a twelfth session*);
+increment 2's first commit ran the native fixtures, the matrix and the generator; macOS and Windows were not run.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
@@ -4795,13 +4842,13 @@ with step 2, KR-543's first half with step 1).
 **The next session, in this order.** Step 1 is built (`0.9.1422` to `0.9.1425`), B's rule for the raw pointer
 (`0.9.1426`), and step 2's increment 1, *the type*, on 2026-12-21: `@handleFor`, `when [T: nonconst]` and the
 immutable-replacement rule (`0.9.1428`), and the read-only handle with decisions A, B and D (`0.9.1429`).
-1. Step 2's increment 2, *depth is the type* (*Step 2, prepared*), with a plan shown before it is built: point b, R3 for
-   a handle, R4 with the caller-judges rule gone, C (`downgrade` and `tryUpgrade` as `const fn`), R6 (the copy rule cut
-   to a handle instance), F, E at the call (the spike's other shortfall: it checks no bound against a read-only form),
-   a contract's dispatch (`g2`, `g7`, lifting the refusal of a read-only handle over a contract), and the two waiting
-   programs. It closes what increment 1 leaves open and lists under KR-532 (the matrix's `roform.holder.*`, the
-   generator's `*.shhold.rohandle.*`: a holder's `const fn` handing back its plain `T` through a read-only handle), and
-   KR-542, KR-551, KR-576 and KR-578.
+1. The rest of step 2's increment 2, *depth is the type* (*Step 2, prepared*; its plan was approved on 2026-12-21, and
+   its first commit is built, *Done in a thirteenth session*): KR-659 (an element read through a typed raw pointer
+   typed, so R3 types KR-578's copy); C (`downgrade` and `tryUpgrade` as `const fn`); point b with F; a read-only handle
+   over a contract (`g2`, `g7`) with E at the call (the spike's other shortfall: it checks no bound against a
+   read-only form); and the two waiting programs. It closes what increment 1 leaves open and lists under KR-532 (the
+   matrix's `roform.holder.*`, the generator's `*.shhold.rohandle.*`: a holder's `const fn` handing back its plain `T`
+   through a read-only handle), KR-542's generic getter, KR-576's generic contract and KR-578.
 2. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
    spike built it (`99894a88`, `d1a325de`), `u4`, `x2` as a matrix cell, and a generator carrier that *takes* a `T`
    (every carrier today only holds one, which is why the generator never met `x1` or `x2`).

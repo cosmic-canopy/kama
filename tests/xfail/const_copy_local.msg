@@ -1,1 +1,1 @@
-cannot copy `this.leaf` into the local `mine` — it is read through a `const` place
+a local expects a `std::memory::Shared<Leaf>`, and a `std::memory::Shared<const Leaf>` is read-only

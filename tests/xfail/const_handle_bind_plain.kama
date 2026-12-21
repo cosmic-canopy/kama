@@ -1,0 +1,16 @@
+// A `BindableFunctionPtr` keeps the object it binds and calls through it, so a read-only handle binds only onto a
+// `const fnptr`, to which only a `const fn` binds (KR-532). Declared `Shared<const Tally>`, step 2's first increment bound
+// it onto a plain signature and `b()` wrote the tally; a `const Shared<Tally>` reads as one (R3). Must fail.
+fnptr void Bump();
+type value Tally {
+    public int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void bump() { this.n = this.n + 1; }
+}
+fn void b1(Shared<const Tally> t) { BindableFunctionPtr<Bump> b = BindableFunctionPtr.bind(obj: t, method: Tally::bump); b(); }   // -> REJECT
+fn void b2(const Shared<Tally> t) { BindableFunctionPtr<Bump> b = BindableFunctionPtr.bind(obj: t, method: Tally::bump); b(); }   // -> REJECT
+fn uint8 main() {
+    Shared<Tally> w = new Tally.make();
+    b1(t: copy w); b2(t: w);
+    return cast<uint8>(w.n);
+}

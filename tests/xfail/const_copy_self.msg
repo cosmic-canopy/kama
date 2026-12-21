@@ -1,1 +1,1 @@
-cannot copy `s` into the local `mine` — it is read through a `const` place
+a local expects a `std::memory::Shared<Node>`, and a `std::memory::Shared<const Node>` is read-only

@@ -1,0 +1,37 @@
+// KR-532's R3: a handle read through a `const` place is a read-only handle, so a copy of it kept writable is refused by
+// typing, wherever it was read: a `const` parameter or local, an element of a `const ref` list, `this` in a `const fn`, a
+// `const` field, a `?:` with a read-only arm, a `Weak`, and `this` in a `shared const fn`.
+import { std::memory::Shared, std::memory::Weak, std::collections::DynamicArray };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+fn Shared<Pane> mk() { Shared<Pane> p = new Pane.make(order: 1); return p; }
+
+type resource Holder {
+    Shared<Pane> pane;
+    const Shared<Pane> pinned;
+    public ctor make() { this.pane = mk(); this.pinned = mk(); }
+    public const fn void b3() { Shared<Pane> t = this.pane; t.raise(); }                          // -> REJECT
+    public fn void b4() { Shared<Pane> t = this.pinned; t.raise(); }                              // -> REJECT
+    public shared const fn void b9() { Shared<Holder> me = copy this; }                            // -> REJECT
+}
+
+fn void b1(const Shared<Pane> s) { Shared<Pane> t = s; t.raise(); }                               // -> REJECT
+fn void b2(const ref DynamicArray<Shared<Pane>> xs) { Shared<Pane> t = copy xs[0]; t.raise(); }   // -> REJECT
+fn void b5() { const Shared<Pane> s = mk(); Shared<Pane> t = copy s; t.raise(); }                 // -> REJECT
+fn void b6(const Shared<Pane> s, bool c) { Shared<Pane> w = mk(); Shared<Pane> t = c ? w : s; }   // -> REJECT
+fn void b7(const Weak<Pane> w) { Weak<Pane> v = w; }                                              // -> REJECT
+
+fn uint8 main() {
+    Shared<Pane> s = mk();
+    DynamicArray<Shared<Pane>> xs = DynamicArray.empty();
+    xs.add(item: copy s);
+    Holder h = Holder.make();
+    Shared<Holder> sh = new Holder.make();
+    h.b3(); h.b4(); sh.b9();
+    b1(s: s); b2(xs: xs); b5(); b6(s: s, c: true); b7(w: s.downgrade());
+    return 0;
+}

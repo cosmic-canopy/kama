@@ -1,5 +1,6 @@
-// KR-531: a variant built around a handle read through a `const` place is judged where the whole value goes — here a
-// field, which would keep a writable handle to what the parameter only lent.
+// KR-531: a variant built around a handle read through a `const` place would keep a writable handle to what the
+// parameter only lent. The handle is read-only by its type (KR-532's R3), so the payload that wants a writable one
+// refuses it.
 type resource Leaf {
     int32 n;
     public ctor make() { this.n = 0; }

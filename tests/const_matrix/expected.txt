@@ -21,37 +21,17 @@ userhandle.field accepted KR-543
 ptr.handle.constbinding.copy accepted KR-578
 ptr.handle.dataptr.copy accepted KR-578
 ptr.arg.handle.copy accepted KR-578
-# KR-551: a `const fn` hands back a copy of a handle its object holds in a `const` field
-sink.return.constfield accepted KR-551
+# KR-551: a generic's `const fn` hands back a copy of the `T` its object holds in a `const` field (point h)
 sink.return.constfield.generic accepted KR-551
-# KR-542: a call made directly on what a `const fn` handed back
+# KR-542: a call made directly on what a generic's `const fn` handed back as its `T` (point b)
 chain.generic accepted KR-542
-chain.weak accepted KR-542
-chain.throughshared accepted KR-542
-local.hold.handlemut accepted KR-542
-param.hold.handlemut accepted KR-542
-constref.hold.handlemut accepted KR-542
-constfn.hold.handlemut accepted KR-542
-foreach.hold.handlemut accepted KR-542
-hop-field.hold.handlemut accepted KR-542
-hop-elem.hold.handlemut accepted KR-542
-match.hold.handlemut accepted KR-542
-sharedconstfn.hold.handlemut accepted KR-542
-operand.hold.handlemut accepted KR-542
 genbody.handle.direct accepted KR-542
 genbody.handle.shared accepted KR-542
 genbody.nested.direct accepted KR-542
-# KR-576: a contract's `const fn` hands out a writable handle through a `const` place (the copy rule looks for the
-#   method on the handle and never steps through to the contract)
-contract.handle.kept accepted KR-576
-contract.handle.passed accepted KR-576
-contract.handle.direct accepted KR-576
-contract.handle.constlocal accepted KR-576
-contract.handle.thisfield accepted KR-576
-contract.handle.owned accepted KR-576
+# KR-576: a generic contract's `const fn` hands out its writable `T` through a `const` handle (the copy rule looks for
+#   the method on the handle and never steps through to the contract)
 contract.handle.generic accepted KR-576
 # right as it is
-sink.return.constfn accepted right: what a `const fn` hands back is as `const` as its receiver, and this receiver is not
 match.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.refarg accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
@@ -164,6 +144,17 @@ genbody.newlist.read refused KR-532 a `const fn` of a generic that builds and ha
 genbody.newlist.byvalue.read refused KR-532 the same with each element taken by value, the spelling point h's rule accepts (its `n3`): the copy rule refuses the body, whoever calls it
 
 # ==== no control
+# R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the
+#   program that would hand out a writable one is refused where its getter is declared, with or without the `const`
+#   under test: the hole has no program (KR-542's `Weak` getter, KR-551's field, KR-576's contract implementations)
+chain.weak none R4: the getter `const fn Weak<Leaf> up() { return this.w; }` is refused, `this.w` being read-only
+sink.return.constfield none R4: the getter `const fn Shared<Leaf> get() { return this.c; }` is refused
+contract.handle.kept none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
+contract.handle.passed none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
+contract.handle.direct none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
+contract.handle.constlocal none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
+contract.handle.thisfield none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
+contract.handle.owned none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused
 # a call through a `Shared` that a call handed back is refused until the object is named
 chain.derefmut none a call through a `Shared` that a call handed back is refused until the object is named
 constrefret.sh.derefMut none a call through a `Shared` that a call handed back is refused until the object is named

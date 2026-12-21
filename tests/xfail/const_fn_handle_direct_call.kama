@@ -1,0 +1,25 @@
+// KR-542, closed by KR-532's R3 and R4: what a `const fn` hands back through `this` is a read-only handle, so a call
+// made directly on it that is not `const` is refused by its type, as on any read-only handle: through a `const` holder,
+// a `const` handle to the holder, and a holder held mutably alike.
+import { std::memory::Shared };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Holder {
+    Shared<Pane> pane;
+    public ctor make() { Shared<Pane> p = new Pane.make(order: 1); this.pane = give p; }
+    public const fn Shared<const Pane> handle() { return this.pane; }
+}
+
+fn void b1(const Holder h) { h.handle().raise(); }                  // -> REJECT
+fn void b2(const Shared<Holder> h) { h.handle().raise(); }          // -> REJECT
+fn void b3(Holder h) { h.handle().raise(); }                        // -> REJECT
+
+fn uint8 main() {
+    Shared<Holder> s = new Holder.make();
+    b1(h: Holder.make()); b2(h: s); b3(h: Holder.make());
+    return 0;
+}
