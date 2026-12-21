@@ -70,7 +70,23 @@ int secure_os_state(void* p) {
     return state;
 }
 #endif
+#if defined(__linux__)
+#include <linux/capability.h>
+/* The limit binds every process without CAP_IPC_LOCK, root included: the kernel asks for the capability, not for uid 0,
+   and a container's root runs without it (Docker's default set leaves it out). So this reads the effective set. */
+int secure_os_privileged(void) {
+    FILE* f = fopen("/proc/self/status", "r");
+    if (!f) return 0;
+    char line[256];
+    unsigned long long eff = 0;
+    int found = 0;
+    while (!found && fgets(line, sizeof line, f)) found = sscanf(line, "CapEff: %llx", &eff) == 1;
+    fclose(f);
+    return found && ((eff >> CAP_IPC_LOCK) & 1);
+}
+#else
 int secure_os_privileged(void) { return geteuid() == 0; }
+#endif
 int secure_os_lower(int hard) {
     struct rlimit r;
     if (getrlimit(RLIMIT_MEMLOCK, &r) != 0) return -1;

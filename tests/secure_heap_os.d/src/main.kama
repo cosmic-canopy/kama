@@ -7,9 +7,9 @@
 //      than a chunk is still handed out locked, since the pool raises the soft limit to the hard one. Windows: a 4 MiB
 //      block, far past the 176 KiB the working set locks by default, is handed out locked;
 //   8  past the limit, the pool answers `None`, never an unlocked block. POSIX: with both limits at 0, which this
-//      process cannot undo, a large block and a new chunk are refused (a process the limit does not bind, root on
-//      Linux, gets them). Windows: Windows Error Reporting excludes 512 blocks a process, so chunk-sized blocks run
-//      out at no more than 512 chunks;
+//      process cannot undo, a large block and a new chunk are refused (a process the limit does not bind, one holding
+//      CAP_IPC_LOCK on Linux, gets them; a container's root does not hold it by default). Windows: Windows Error
+//      Reporting excludes 512 blocks a process, so chunk-sized blocks run out at no more than 512 chunks;
 //   16 ...and a refused block takes nothing: after the blocks are freed, the pool hands one out again.
 // Under a sanitizer (the san, tsan and msan legs) the runtime takes `mlock` over and does nothing with it, so the OS
 // reports no page locked and no limit is reached: none of the cases above can be seen. There the fixture runs what the
