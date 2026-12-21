@@ -4763,12 +4763,19 @@ below):
     generic holder's getter, the same class, listed under KR-532. Both close with increment 2's point b and R4.
   - **Fixtures:** `const_handle_read`, `const_handle_narrow`, `owned_const_list`, and six `xfail`s; step 1's
     `xfail/const_arg_shared` went, as it said it would. The corpus's C is identical to the first commit's.
+- **The whole gate at increment 1's head** (`./dev matrix` at `0.9.1429`, replayed onto the Mac's claims, in a gate
+  worktree with tree-sitter's `node_modules` copied in, wasm with emsdk sourced): native 4,231, sanitizers 4,232 and
+  wasm 4,082 fixtures passed; in the wasm leg `check-wasm-run`'s steady case failed once on Firefox's drawn bar
+  (KR-571's shape) and passed alone (39 s). The guards leg (`./dev check`, 15 minutes): two failures, both this
+  increment's. `check-query` expected `Owned`'s name where `@handleFor(T)` moved it on its line. `check-compiler-asan`'s
+  debug-container build did not link: `std::remove` takes the mark by reference, which C++14 counts as a use needing a
+  definition outside the class. Both fixed in `0.9.1430` and each rerun green. Skipped, as always here: the
+  platform-only guards and `check-syntax`. Not run: macOS and Windows.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, the `FixedArray` fix, step 1 and B's rule for the raw pointer (`0.9.1421` to `0.9.1426`). The last full gate
-ran at B's rule for the raw pointer, before two replays (*Done in an eleventh session*): native 4,014, sanitizers
-4,015 and wasm 3,869 fixtures and 137 guards, all passed; macOS and Windows were not run. On the replayed head the
-native fixtures pass (*Done in a twelfth session*).
+briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, and step 2's increment 1 (`0.9.1421` to
+`0.9.1430`). The last full gate ran at increment 1's head (*Done in a twelfth session*): every leg passed but two guards
+this increment broke, fixed in `0.9.1430` and rerun green; macOS and Windows were not run.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
@@ -4785,20 +4792,19 @@ holds up is next, with what it rests on run first: KR-532's decisions 4, 6 and 8
 decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-const-audit) 2 and 3 (KR-542 closes
 with step 2, KR-543's first half with step 1).
 
-**The next session, in this order.** Step 1 is built: the `borrow` receiver defect (`0.9.1422`) and R3 for the raw
-pointer (`0.9.1423`) on 2026-12-19, night; the spelling (`0.9.1424`) and the rename with tree-sitter (`0.9.1425`) on
-2026-12-20; B's rule for the raw pointer (`0.9.1426`) on 2026-12-20, late.
-1. Step 2's build, on [its decisions](#s2-const-step2-decisions) A to F, all ruled as recommended on 2026-12-20, from
-   the hunk map below (*Step 2, prepared*): its increment 1, *the type*, first, with a plan shown before it is built.
-   The immutable-replacement row's decision 3, the rule derived from a handle's `Sendable` clause, is the first thing the build shows, and goes
-   back if it cannot be derived. The spike's two shortfalls are not copied: it narrows no hand-off (A), and checks no
-   bound against a read-only form (E).
-2. With step 2, when `dev` can spell a read-only handle: the read-only-form record as ruled (a second record, made
-   after its plain one) with decision 7's deep form, F's plain parameters, and privacy, as the spike built them
-   (`99894a88`, `d1a325de`; F is where it falls short); the
-   read-only handle over a contract (`g2`, `g7`); KR-578; `when [T: nonconst]`; `x2` as a matrix cell, a generator
-   carrier that *takes* a `T` (every carrier today only holds one, which is why the generator never met `x1` or `x2`),
-   and `u4`.
+**The next session, in this order.** Step 1 is built (`0.9.1422` to `0.9.1425`), B's rule for the raw pointer
+(`0.9.1426`), and step 2's increment 1, *the type*, on 2026-12-21: `@handleFor`, `when [T: nonconst]` and the
+immutable-replacement rule (`0.9.1428`), and the read-only handle with decisions A, B and D (`0.9.1429`).
+1. Step 2's increment 2, *depth is the type* (*Step 2, prepared*), with a plan shown before it is built: point b, R3 for
+   a handle, R4 with the caller-judges rule gone, C (`downgrade` and `tryUpgrade` as `const fn`), R6 (the copy rule cut
+   to a handle instance), F, E at the call (the spike's other shortfall: it checks no bound against a read-only form),
+   a contract's dispatch (`g2`, `g7`, lifting the refusal of a read-only handle over a contract), and the two waiting
+   programs. It closes what increment 1 leaves open and lists under KR-532 (the matrix's `roform.holder.*`, the
+   generator's `*.shhold.rohandle.*`: a holder's `const fn` handing back its plain `T` through a read-only handle), and
+   KR-542, KR-551, KR-576 and KR-578.
+2. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
+   spike built it (`99894a88`, `d1a325de`), `u4`, `x2` as a matrix cell, and a generator carrier that *takes* a `T`
+   (every carrier today only holds one, which is why the generator never met `x1` or `x2`).
 
 **Step 2, prepared (2026-12-20, late).** Nothing in it waits on a ruling. The spike's handle half was mapped hunk by
 hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be23`, `085dfd04`, `b11c8133`,

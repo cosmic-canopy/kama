@@ -86,6 +86,10 @@ void CEmitter::indent(int depth)
     for (int i = 0; i < depth; ++i) *_out << "    ";
 }
 
+// The read-only form's mark (KR-532), defined here as well as declared: `std::remove` takes it by reference, which C++14
+// odr-uses, and the debug-container build (KAMA_ASAN=1) did not link without it.
+constexpr char CEmitter::kConstMark;
+
 void EmitCapture::put(char c)
 {
     // KR-532's step 2: a handle's read-only form is its plain form's C, so its name's mark (`CEmitter::kConstMark`) is
