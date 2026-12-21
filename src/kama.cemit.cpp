@@ -23893,7 +23893,10 @@ bool CEmitter::isCRvalue(SharedExpression e)
 // A field's receiver is the same question (`field` names the field read): `Holder.make().n` read the field out of
 // `(Holder__make()).k_n` and never dropped the `Holder`, through 0.9.1207. Nothing can be moved out of the temporary
 // (a `give` of a field is refused), so dropping it after the read is sound.
-std::string CEmitter::indexReceiverPlace(SharedExpression recv, const std::string& cls, int line, const std::string& field)
+//
+// And a method's, on a smart pointer (`call`, `field` naming the method): `s.downgrade().tryUpgrade()` (KR-600).
+std::string CEmitter::indexReceiverPlace(SharedExpression recv, const std::string& cls, int line, const std::string& field,
+                                         bool call)
 {
     if (!isCRvalue(recv)) return emitPlace(recv);
     ASTNode* n = recv.get();
@@ -23913,9 +23916,10 @@ std::string CEmitter::indexReceiverPlace(SharedExpression recv, const std::strin
     rejectUnhoistableCtor(recv);
     if (owned) {
         if (!_hoistOK) {
-            unsupported(((field.empty() ? "indexing `" + unparseExpr(recv) + "` needs its value held until the element"
-                                        : "reading `" + unparseExpr(recv) + "." + field + "` needs its value held until the field")
-                         + " is read, and " + aOrAn(demangleForDisplay(cls)) + " must then be dropped — there is no "
+            unsupported(((call ? "calling `" + unparseExpr(recv) + "." + field + "()` needs its value held until the call returns"
+                          : field.empty() ? "indexing `" + unparseExpr(recv) + "` needs its value held until the element is read"
+                          : "reading `" + unparseExpr(recv) + "." + field + "` needs its value held until the field is read")
+                         + ", and " + aOrAn(demangleForDisplay(cls)) + " must then be dropped — there is no "
                          "statement slot for that here; bind it to a local first").c_str(), line);
             return "(*(" + cls + "[]){ " + emitExpression(recv) + " })";
         }
@@ -57609,10 +57613,14 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             return "0";
         }
     }
-    // Smart-pointer receiver: an intrinsic (lock/expired/valid) or auto-deref to T.
+    // Smart-pointer receiver: an intrinsic (lock/expired/valid) or auto-deref to T. A fresh handle is held in a temporary
+    // the scope drops, as a class receiver is below (KR-600): an intrinsic takes the receiver's address, which clang
+    // refused for a call's result (`s.downgrade().tryUpgrade()`, `make().downgrade()`), and a contract call through one
+    // (`make().get()`) left the object behind, its handle never dropped.
     if (isSmartPtrClass(cls))
-        return emitSmartPtrCall(cls, emitExpression(receiver), method, call->args, call->line,
-                                recv->identifier.get(), receiver);
+        return emitSmartPtrCall(cls, isCRvalue(receiver) ? indexReceiverPlace(receiver, cls, call->line, method, /*call=*/true)
+                                                         : emitExpression(receiver),
+                                method, call->args, call->line, recv->identifier.get(), receiver);
     if (isInterface(cls))
         return emitInterfaceDispatch(emitExpression(receiver), cls, method, call->args, call->line, "",
                                      recv->identifier.get(), receiver);

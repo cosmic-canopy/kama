@@ -3702,30 +3702,6 @@ up, for the design pass.
   permits it, and registry versions end it.
 - **`scope` is in the shipped agent guide's reserved words**, since `0.9.557`; the report read a guide that lists it.
 
-<a id="s2-contract-weak-temp"></a>
-
-### `downgrade().tryUpgrade()` on a handle over a contract: checked, and refused by the C compiler (KR-600)
-
-**Found 2026-12-19 on `0.9.1222`, and present on `0.9.1228`,** by KR-532's chain generator, three moves deep, through its carrier over a generic
-contract. Not about `const`: the same program without `const` fails the same way. Unclaimed.
-
-```kama
-type contract Src for resource { const fn int32 get(); }
-type resource Bs implements Src { int32 v; public ctor make() { this.v = 5; } public const fn int32 get() { return this.v; } }
-fn int32 chain(Shared<Src> s) {
-    match (s.downgrade().tryUpgrade()) { case Some(value: v2): { return v2.get(); } case None: { return 0; } };
-}
-fn uint8 main() { Shared<Src> s = new Bs.make(); return cast<uint8>(chain(s: copy s)); }
-```
-
-- **What happens.** `kama check` accepts it, and clang refuses the C: "cannot take the address of an rvalue of type
-  `Weak<Src>`". `tryUpgrade()` is handed the address of the `Weak` that `downgrade()` returned, a temporary.
-- **What builds.** The same over a class (`Shared<Bs>`), and the `Weak` held in a local first (`Weak<Src> w =
-  s.downgrade();`): each builds and runs (exit 5). So a call's fresh `Weak` over a contract is not held in a temporary
-  before a method takes its address, where one over a class is (reasoned from the outcome; the emitter is not read yet).
-- **Where to look.** The dispatch of a method on std's handles over a contract, which the emitter writes itself. **Size:**
-  S?.
-
 <a id="s2-opaque-element"></a>
 
 ### An element of an opaque pointer: checked, then refused by the C compiler or stepped by bytes (KR-601)

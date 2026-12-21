@@ -3496,7 +3496,8 @@ private:
     // Does `e` lower to a C rvalue, a value with no address (a by-value call, an operator result, a member
     // of one)? And the receiver of an index as a place: `e` itself, or the temporary holding its value.
     bool isCRvalue(SharedExpression e);
-    std::string indexReceiverPlace(SharedExpression recv, const std::string& cls, int line, const std::string& field = "");
+    std::string indexReceiverPlace(SharedExpression recv, const std::string& cls, int line, const std::string& field = "",
+                                   bool call = false);   // `call`: `field` names a method called on a smart pointer
     // The user-defined place-returning `operator[]` on `cls` (or a base), else null.
     MethodInfo* userIndexOp(const std::string& cls);
     // `foreach` over a user type via the iterator protocol (structural — direct monomorphized calls):

@@ -1,0 +1,47 @@
+import { std::memory::Shared, std::memory::Weak, std::memory::Owned };
+// A fresh handle over a contract, a call's result, as the receiver of a method (KR-600). Through 0.9.1234 the emitter
+// handed its intrinsics the address of the call (`&(Weak__downgrade(&s))`), which passed `kama check` and clang refused,
+// "cannot take the address of an rvalue": `s.downgrade().tryUpgrade()`, `mk().downgrade()`, `mk().deref()`. A contract
+// call through one built, and never dropped the handle, so its object was never freed: `mk().get()` on a `Shared` or an
+// `Owned`, and in a loop's condition. Each is now held in a temporary the scope drops, as a class receiver already was.
+static int32 drops = 0;
+type contract Src for resource { const fn int32 get(); }
+type resource Bs implements Src {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    ~Bs() { drops = drops + 1; }
+}
+type contract Gs<T> for resource { const fn T get(); }
+type resource Gb implements Gs<int32> {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    ~Gb() { drops = drops + 1; }
+}
+fn Shared<Src> mk(int32 v) { return new Bs.make(v: v); }
+fn Owned<Src> mkOwned(int32 v) { return new Bs.make(v: v); }
+
+fn int32 chain(Shared<Src> s) {
+    match (s.downgrade().tryUpgrade()) { case Some(value: up): { return up.get(); } case None: { return 0; } };
+}
+fn int32 chainGeneric(Shared<Gs<int32>> s) {
+    match (s.downgrade().tryUpgrade()) { case Some(value: up): { return up.get(); } case None: { return 0; } };
+}
+fn Weak<Src> weakOfFresh() { return mk(v: 3).downgrade(); }   // the `Shared` goes with the call: the `Weak` is expired
+fn int32 readShared() { return mk(v: 4).get(); }
+fn int32 readOwned() { return mkOwned(v: 6).get(); }
+fn int32 readDeref() { return mk(v: 7).deref().get(); }
+
+fn uint8 main() {
+    Shared<Src> s = new Bs.make(v: 5);
+    Shared<Gs<int32>> g = new Gb.make(v: 6);
+    int32 held = chain(s: copy s) + chainGeneric(s: copy g);                               // 11; both still held
+    Weak<Src> w = weakOfFresh();
+    int32 expired = match (w.tryUpgrade()) { case Some(value: u): u.get(); case None: 0; };   // 0
+    int32 read = readShared() + readOwned() + readDeref();                                  // 17
+    int32 n = 0;
+    while (n < 1 && mk(v: 2).get() == 2) { n = n + 1; }                                     // once
+    // Five objects made and let go: the one behind the `Weak`, the three read, the one in the condition.
+    return cast<uint8>(held + expired + read + n + drops * 10);                              // 11+0+17+1+50 = 79
+}
