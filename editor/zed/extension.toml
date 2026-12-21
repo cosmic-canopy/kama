@@ -28,5 +28,5 @@ repository = "https://github.com/cosmic-canopy/kama"
 # so no PUBLISHED state ever points at something the remote cannot serve.
 [grammars.kama]
 repository = "https://github.com/cosmic-canopy/kama"
-rev = "46597b38b006c64ed2785f65227d781d3333165c"
+rev = "93e7e5f640bbe360e9be97d558ace0eef856d111"
 path = "tree-sitter-kama"
