@@ -7093,6 +7093,33 @@ static std::string danglingLinkTarget(const std::string& link)
 #endif
 }
 
+// What a package's manifest says of the module `name` (spelled `segs`, its first segment the package) that did not
+// resolve: it lists the module and the folder has nothing to resolve, or it lists no such module. `who` opens the
+// second answer. Asked of this project's manifest, and of an installed dependency's, the same way.
+static void noteModuleOfManifest(const std::string& manifest, const std::string& projectDir,
+                                 const std::vector<std::string>& segs, const std::string& name, const std::string& who)
+{
+    std::string modName;
+    for (size_t k = 1; k < segs.size(); ++k) modName += (k > 1 ? "::" : "") + segs[k];
+    const ManifestModules& mm = manifestModulesCached(manifest);
+    const ModuleNode* n = nullptr;
+    if (!modName.empty()) n = nodeByModName(mm.mods, modName);
+    else for (const auto& r : mm.mods) if (r.isRoot()) n = &r;
+    if (n) {
+        // LISTED, with nothing there to resolve: the manifest is right and the folder is missing or holds no `.kama`
+        // file, which is what a fresh clone shows when a generator writes the module. Through 0.9.860 this said the
+        // module was unlisted, and sent the reader to edit a manifest that was already right.
+        const std::string dir = manifestSourceCached(manifest) + (n->relPath.empty() ? "" : "/" + n->relPath);
+        fprintf(stderr, "kama: note: %s lists `%s`, but its folder %s %s — a listed module resolves once a `.kama` "
+                        "file is there, so if a tool generates it, run that first\n",
+                manifest.c_str(), name.c_str(), dir.c_str(),
+                dirExists(projectDir + "/" + dir) ? "holds no `.kama` file" : "does not exist");
+        return;
+    }
+    fprintf(stderr, "kama: note: %s, but %s lists no module `%s` — a folder is a module only once it is listed under "
+                    "\"modules\"\n", who.c_str(), manifest.c_str(), name.c_str());
+}
+
 static void reportUnresolvedModule(const std::vector<std::string>& segs, const std::string& identity,
                                    const std::string& fromFile, const std::string& importerDir,
                                    const std::string& buildManifestDir, const std::string& stdlibDir, bool reserved)
@@ -7125,31 +7152,7 @@ static void reportUnresolvedModule(const std::vector<std::string>& segs, const s
             return;
         }
         if (fromRoot && !mm.projectName.empty() && mm.projectName == segs[0]) {
-            // LISTED, with nothing there to resolve: the manifest is right and the folder is missing or holds no `.kama`
-            // file, which is what a fresh clone shows when a generator writes the module. Through 0.9.860 this said the
-            // module was unlisted, and sent the reader to edit a manifest that was already right.
-            std::string modName;
-            for (size_t k = 1; k < segs.size(); ++k) modName += (k > 1 ? "::" : "") + segs[k];
-            std::function<const ModuleNode*(const std::vector<ModuleNode>&)> listed = [&](const std::vector<ModuleNode>& ns) -> const ModuleNode* {
-                for (const auto& n : ns) {
-                    if (!n.isRoot() && n.modName == modName) return &n;
-                    if (const ModuleNode* c = listed(n.children)) return c;
-                }
-                return nullptr;
-            };
-            if (const ModuleNode* n = modName.empty() ? nullptr : listed(mm.mods)) {
-                std::string src, serr;
-                if (!loadManifestSource(manifest, src, serr) || src.empty()) src = "src";
-                const std::string dir = src + "/" + n->relPath;
-                fprintf(stderr, "kama: note: %s lists `%s`, but its folder %s %s — a listed module resolves once a `.kama` "
-                                "file is there, so if a tool generates it, run that first\n",
-                        manifest.c_str(), name.c_str(), dir.c_str(),
-                        dirExists(buildManifestDir + "/" + dir) ? "holds no `.kama` file" : "does not exist");
-                return;
-            }
-            fprintf(stderr, "kama: note: `%s` is this project, but %s lists no module `%s` — a folder is a "
-                            "module only once it is listed under \"modules\"\n",
-                    segs[0].c_str(), manifest.c_str(), name.c_str());
+            noteModuleOfManifest(manifest, buildManifestDir, segs, name, "`" + segs[0] + "` is this project");
             return;
         }
         std::map<std::string, DepSpec> deps, devDeps; std::string derr;
@@ -7159,6 +7162,16 @@ static void reportUnresolvedModule(const std::vector<std::string>& segs, const s
             for (const auto& d : devDeps) dev  = dev  || depLocalName(d.first, d.second) == segs[0];
         }
         const std::string link = viewDirOf(buildManifestDir + (prod || !dev ? "/.kama/deps" : "/.kama/dev-deps"), identity);
+        // An installed dependency whose package does not have the module is answered from ITS manifest, as this
+        // project's own is above: installing again cures nothing, which "not installed" said through 0.9.1256.
+        if ((prod || dev) && dirExists(link) && manifestModulesCached(link + "/kama.json").packageName == identity) {
+            std::vector<std::string> idSegs = segs;
+            idSegs[0] = identity;
+            if (moduleFilesInProject(link, idSegs).empty()) {
+                noteModuleOfManifest(link + "/kama.json", link, segs, name, "`" + segs[0] + "` is installed");
+                return;
+            }
+        }
         const std::string target = danglingLinkTarget(link);
         if (!target.empty())
             fprintf(stderr, "kama: note: %s links to %s, which does not exist here — the dependencies were "
