@@ -50,6 +50,13 @@ unsafe fn int32 full() {
 @compileFor(!OS_LINUX)
 unsafe fn int32 full() { return 0; }
 
+// A name of 300 bytes is past every native file system's 255 this repo runs on. The wasm target's file system is
+// Emscripten's in-memory one, which caps no name, so there the open answers that nothing has it.
+@compileFor(!OS_EMSCRIPTEN)
+fn IoErrorKind longNameKind() { return IoErrorKind::InvalidFilename; }
+@compileFor(OS_EMSCRIPTEN)
+fn IoErrorKind longNameKind() { return IoErrorKind::NotFound; }
+
 unsafe fn int32 run() {
     Result<Unit, IoError> made = createDirAll(path: "iokinds/full/inner");
     Result<isize, IoError> w = writeText(path: "iokinds/file.txt", text: "x");
@@ -59,7 +66,7 @@ unsafe fn int32 run() {
     if (f != 0) { return f; }
     // Every system: a directory with an entry, and one name of 300 bytes.
     if (!is(r: removeDir(path: "iokinds/full"), k: IoErrorKind::DirectoryNotEmpty)) { return 30; }
-    if (!is(r: File.open(path: "iokinds/" + repeated(s: "n", n: 300), mode: OpenMode::Read), k: IoErrorKind::InvalidFilename)) { return 31; }
+    if (!is(r: File.open(path: "iokinds/" + repeated(s: "n", n: 300), mode: OpenMode::Read), k: longNameKind())) { return 31; }
     // Each kind says what it is.
     if (IoErrorKind::NotADirectory.message() != "not a directory") { return 40; }
     if (IoErrorKind::NotSeekable.message() != "not seekable") { return 41; }
