@@ -1,0 +1,14 @@
+// KR-608: a contract argument borrows the element it is bound to; reached through one `Shared` handle, that element is
+// held while the arguments after it run, and a second handle growing the array it is in traps. Through 0.9.1252
+// `readc` read the freed buffer (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Readable for value { const fn int32 value(); }
+type value V implements Readable { int32 x; public ctor make(int32 x) { this.x = x; } public const fn int32 value() { return this.x; } }
+type resource H {
+    DynamicArray<V> vs;
+    public ctor make() { this.vs = DynamicArray.empty(); this.vs.add(item: V.make(x: 40)); }
+    public fn ref V atV(isize i) { return this.vs[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.vs.add(item: V.make(x: 1)); } return 2; }
+}
+fn int32 readc(Readable r, int32 k) { return r.value() + k; }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; return cast<uint8>(readc(r: a.atV(i: 0), k: b.grow())); }

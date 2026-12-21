@@ -1,0 +1,22 @@
+// KR-608: `string +=` on a field of the object a `Shared` field holds is pushed only if the field still holds that
+// object once the right side has run. Here a second handle replaces the field in the right side, and the push traps.
+// Through 0.9.1252 it grew the freed `H`'s string (ASan heap-use-after-free).
+import { std::memory::Shared };
+type resource H {
+    friend main[...];
+    string name;
+    public ctor make() { this.name = "a name long enough to be on the heap"; }
+}
+type resource O {
+    friend main[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+}
+fn string tag(int32 k) { return "zz"; }
+fn uint8 main() {
+    Shared<O> o = new O.make();
+    Shared<O> o2 = o;
+    o.sh.name += tag(k: o2.replaceSh());
+    return cast<uint8>(o.sh.name.length());
+}

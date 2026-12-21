@@ -1,0 +1,21 @@
+// KR-608: a `Shared` field handed over as the object it holds (the receiver of one of its methods) is used only if the
+// field still holds that object once the arguments have run. Here a second handle replaces the field first, and the
+// call traps. Through 0.9.1252 nothing was held or checked, and `firstPlus` read the `H` that `replaceSh` had
+// freed (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn int32 firstPlus(int32 v) { return this.items[0] + v; }
+}
+type resource O {
+    friend main[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+}
+fn uint8 main() {
+    Shared<O> o = new O.make();
+    Shared<O> o2 = o;
+    return cast<uint8>(o.sh.firstPlus(v: o2.replaceSh()));
+}

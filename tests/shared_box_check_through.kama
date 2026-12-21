@@ -1,0 +1,41 @@
+// KR-608: a place in the object a box field holds (`this.st.log`, `this.own.log`) moves only when that box is replaced,
+// so where it is reached its box's pointer is read, and where it is used compared: it is not held. A call through the
+// same field among the arguments, or on a compound's right side, writes that object in place and meets nothing.
+// Through 0.9.1253's review each call in `see` trapped "a `Shared` value is mutated while a borrow into it is live",
+// because the line in `main` that puts a `Comp` in a `Shared` made `this` one a `Shared` may hold.
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+type resource State {
+    friend main[...]; friend Comp[...];
+    DynamicArray<int32> log;
+    int32 next;
+    int32 total;
+    string name;
+    public ctor make() { this.log = DynamicArray.empty(); this.next = 0; this.total = 0; this.name = "ab"; }
+    public fn int32 nextId() { this.next += 1; return this.next; }
+    public fn string suffix() { this.next += 1; return "cd"; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.log.add(item: 1); } return 2; }
+}
+type resource Comp {
+    friend main[...];
+    Shared<State> st;
+    Owned<State> own;
+    public ctor make(Shared<State> s) { this.st = s; Owned<State> t = new State.make(); this.own = give t; }
+    public fn void see() {
+        this.st.log.add(item: this.st.nextId());   // a receiver through `this.st`, and a call through it after
+        this.st.total += this.st.nextId();         // a compound's place, and its right side through the same field
+        this.st.name += this.st.suffix();          // a `string` compound
+        this.own.log.add(item: this.own.grow());   // through an `Owned` field, its object grown in place
+    }
+}
+fn void put(ref int32 p, int32 v) { p += v; }
+fn uint8 main() {
+    Shared<State> s = new State.make();
+    Comp c = Comp.make(s: s);
+    c.see();                                               // next 3, total 2, log [1], name "abcd", own 65
+    Shared<Comp> one = new Comp.make(s: s);
+    Shared<Comp> two = one;
+    put(p: ref one.st.next, v: two.st.nextId());           // a `ref` argument, a second handle through the field: 8
+    one.st.log.add(item: two.st.grow());                   // a receiver, its object grown in place: 66
+    if (s.log.length() != 66 || s.next != 8 || s.total != 2 || s.name != "abcd" || c.own.log.length() != 65) { return 1; }
+    return 42;
+}

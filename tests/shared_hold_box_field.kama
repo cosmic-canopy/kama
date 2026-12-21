@@ -1,0 +1,42 @@
+// KR-608: a field of the object a `Shared` holds sits in that object, which lives while the handle holds it, so only
+// replacing the handle moves it, and it is not held there: a second handle may write it in place while a call it is
+// handed to waits for its arguments. Through 0.9.1253's review each step below trapped, or was refused with one handle
+// as "storage … moved or freed", and `a.items.add(item: f(i: i))` in a loop ran 2.7 times as long, held for nothing.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    friend main[...];
+    DynamicArray<int32> items;
+    string name;
+    int32 n;
+    public ctor make() { this.items = DynamicArray.empty(); this.name = "ab"; this.n = 0; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 40; }
+    public fn int32 rename() { this.name = "abcd"; return 0; }
+    public fn int32 bumpN() { this.n += 1; return 1; }
+}
+type resource Log {
+    DynamicArray<int32> lines;
+    public ctor make() { this.lines = DynamicArray.empty(); }
+    public fn int32 step() { this.lines.add(item: 1); return 41; }
+    public fn void absorbOther(Shared<Log> o) { o.lines.add(item: this.step()); }
+    public fn void absorbSelf(Shared<Log> o) { o.lines.add(item: o.step()); }
+    public const fn int32 count() { return cast<int32>(this.lines.length()); }
+}
+fn string tag(int32 k) { return "zz"; }
+fn void putS(ref string s, string t) { s += t; }
+fn int32 slen(const ref string s, string t) { return cast<int32>(s.length()); }
+fn uint8 main() {
+    Shared<H> a = new H.make();
+    Shared<H> b = a;
+    a.items.add(item: b.grow());                                 // a receiver: 65 items
+    a.name += tag(k: b.rename());                                // a compound's place: "abcdzz"
+    putS(s: ref a.name, t: tag(k: b.rename()));                  // a `ref` argument: "abcdzz"
+    int32 l = slen(s: a.name, t: tag(k: b.rename()));            // a `const ref` argument: 4
+    bool has = a.name.contains(substring: tag(k: b.rename()));   // a string receiver: false
+    a.items.add(item: a.bumpN());                                // one handle, a scalar field written: 66 items
+    Shared<Log> g = new Log.make();
+    Shared<Log> h = g;
+    g.absorbOther(o: h);
+    g.absorbSelf(o: h);                                          // 4 lines
+    if (a.items.length() != 66 || a.items[64] != 40 || a.name != "abcd" || l != 4 || has || g.count() != 4) { return 1; }
+    return 42;
+}

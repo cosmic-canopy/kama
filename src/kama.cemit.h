@@ -2280,7 +2280,7 @@ private:
     // One region per scope carries both facts: the closing mints of a `borrow` (a lock window when one reaches the
     // acquire) and the lasting accesses to `Shared` storage opened in it (the park rule, KR-3 step 4). A call that
     // holds an access is a region of its own, around the call alone.
-    struct RegionAccess { std::string shown; std::string callee; int line = 0; std::string file; };   // callee: a call's
+    struct RegionAccess { std::string shown; std::string callee; int line = 0; std::string file; bool held = false; };   // callee: a call's
     // `lock` and `other`, as written (KR-569): the first window of its `borrow` that holds a lock, and the first that does
     // not — a plain view, a place, a view that closes its window but holds no lock (a transaction).
     struct LockRegion { int line = 0; std::string file; std::vector<std::string> mints; std::string lock, other;
@@ -3973,12 +3973,15 @@ private:
     bool        refuseValueTarget(SharedExpression target, int line);              // a write into a value, not a place
     bool        refuseStringStep(SharedExpression target, int token, int line);    // `++`/`--` on a string
     bool        refuseCompoundRhsWrite(AssignmentNode* v);   // `a[0] += grow(b: ref a)`: the place is reached first
-    // What a place stands in, and whether a write of that can move it (`boxOnly`: only by replacing the box it is in).
-    bool        placeCanMove(SharedExpression target, std::vector<std::vector<std::string>>& in, bool& boxOnly,
-                             bool pointee = false, size_t* own = nullptr);
+    // What a place stands in, and whether a write of that can move it (`box`: the path of the box it is in, when replacing
+    // that box is the one way it moves; `boxAt`: that box).
+    bool        placeCanMove(SharedExpression target, std::vector<std::vector<std::string>>& in, std::vector<std::string>& box,
+                             bool pointee = false, size_t* own = nullptr, bool* strict = nullptr,
+                             SharedExpression* boxAt = nullptr);
     // The first write in `later` of what `in` names: through each callee's signature, a scalar's write left out.
-    bool        laterWriteMoves(const std::vector<std::vector<std::string>>& in, bool boxOnly, bool viewed,
-                                SharedExpression later, std::vector<std::string>& hit, int& hitLine, size_t own = 0);
+    bool        laterWriteMoves(const std::vector<std::vector<std::string>>& in, const std::vector<std::string>& box, bool viewed,
+                                SharedExpression later, std::vector<std::string>& hit, int& hitLine, size_t own = 0,
+                                bool strict = false);
     bool        refuseTernaryWrite(SharedExpression place, int line);   // KR-585: says why a write through a `?:` is refused
     bool        invocationIsConstPlace(InvocationNode* iv);    // the call resolves to a `const ref T` method / free fn
     static std::string placeRetSuffix(bool isPlace, bool isConstPlace);   // "" / "*" / " const*" — the C return of a place-returner
@@ -4901,7 +4904,11 @@ private:
     std::set<std::string> _sharedClasses;
     bool _sharedClassesKnown = false;
     int sharedHandleKind(const std::string& cls);   // 1: a library `Shared<T>`, 2: a `Shared<Contract>`, 0: neither
-    bool accessTargetOf(SharedExpression place, AccessTarget& t, bool* impure, bool bareWhole = false);
+    // `nth`: the object a handle further along the path leads to, past the first one the place is in (heldTargets).
+    bool accessTargetOf(SharedExpression place, AccessTarget& t, bool* impure, bool bareWhole = false, int nth = 0);
+    // A bare name that is no local or parameter but a field of the enclosing type: an implicit `this.<name>` (placePath's
+    // resolution order). The access model asks it at a chain's root, where a local would be frame storage.
+    bool isImplicitField(const IdentifierNode* id);
     bool handleAccessTarget(const std::string& handleCls, const std::string& handleC, const std::string& shown,
                             AccessTarget& t);
     std::string accessCheckC(const AccessTarget& t, bool modify, int line);
@@ -4912,7 +4919,8 @@ private:
     static std::string classLit(const std::string& cls) { return cls.empty() ? "0" : "\"" + cls + "\""; }
     // The access a method call's receiver makes, armed by emitDispatch for the emitReorderedCall it is about to make,
     // which takes it first thing (so no call among the arguments can).
-    struct PendingAccess { AccessTarget t; bool modify = false; bool armed = false; std::string recvCls; bool handsNothing = false; };
+    struct PendingAccess { AccessTarget t; bool modify = false; bool armed = false; std::string recvCls; bool handsNothing = false;
+                           SharedExpression recv; };   // the receiver, for a hold while the arguments run (KR-608)
     PendingAccess _recvAccess;
     void armReceiverAccess(SharedExpression recvExpr, const MethodInfo* mi);
     const ASTNode* _writeChecked = nullptr;    // the write whose access is checked already, in this emission of it
@@ -4933,6 +4941,19 @@ private:
     bool recvIsFrameStorage(SharedExpression recvExpr, bool* throughThis = nullptr);
     std::string _localAlt;    // emitDispatch -> emitReorderedCall: the fast body to select when `kama_tclean` holds
     bool insideOwnWindow() const;
+    int _holdSpans = 0;       // emitting what runs while a place is held (KR-608): checked as inside a window
+    bool willHold(SharedExpression place, bool view, bool pointee, bool accessOnly = false);
+    bool holdTargets(SharedExpression place, std::vector<AccessTarget>& ts, bool view, bool pointee, int sayAt, bool sayImpure,
+                     SharedExpression* checkBox = nullptr);
+    bool boxCheckable(SharedExpression box);   // a box whose pointer a place's use can compare (see the definition)
+    std::map<std::string, std::string> _holdCheck;   // a box check (holdPlace) -> the C that compares it where it ends
+    std::string _storeValueCheck;   // placeBeforeValue's box check, which the store runs after its value (checkedValue)
+    std::string checkedValue(const std::string& value);
+    // The innermost object a place is a member of whose type is `@packed`, or null (see the definition).
+    SharedExpression packedContainer(SharedExpression place);
+    std::string emitPackedCompound(AssignmentNode* v, SharedExpression pk, int binTok);
+    const char* compoundOp(AssignmentNode* v);
+    bool localUnwrittenBy(SharedExpression place, SharedExpression value);
     bool ownsNothing(const AccessTarget& t);   // a field that holds nothing a mutation could free
     bool matchAliasesPayload(MatchNode* m, ClassInfo& ci, const std::string& subjCls);
     void emitDtorDefinition(ClassInfo& ci);
@@ -4959,7 +4980,22 @@ private:
     bool operandMayAct(const SharedExpression& e);
     bool leftOperandTakesTemp(const SharedExpression& e);
     std::string emitBinaryInOrder(int token, SharedExpression lhs, SharedExpression rhs, int line);
-    std::string placeBeforeValue(const std::vector<std::string*>& parts, const SharedExpression& value, size_t h0);
+    std::string placeBeforeValue(const std::vector<std::string*>& parts, const SharedExpression& value, size_t h0,
+                                 SharedExpression held = nullptr, int line = 0);
+    // KR-608: the hold a place reached through a `Shared` takes while what is written after it runs, appended to `decls`
+    // as a declaration; its name, or "" when the place cannot move or touches no shared object.
+    std::vector<std::string> holdPlace(SharedExpression place, int line, std::vector<std::string>& decls,
+                                       bool view = false, bool pointee = false, bool sayImpure = false);
+    // What a held place holds: the object it is in and each object a handle further along its path leads to, or, for a
+    // place a free function hands back, the objects its `ref` arguments hand it. `sayAt`: the line to refuse a link whose
+    // reading runs code at (0: say nothing), past the first object, and at it too with `sayFirst`.
+    void heldTargets(SharedExpression place, std::vector<AccessTarget>& ts, bool view, int sayAt, bool sayFirst);
+    // ...and whether one is held at all: what it reaches through a `Shared` (accessTargetOf), never a constructor's or a
+    // destructor's own `this`. `view`: a view argument, held whatever it views.
+    bool heldAtRunTime(SharedExpression place, bool view);
+    std::map<std::string, std::string> _holdRegionEnd;   // a hold -> the marker that closes its park-rule region
+    std::string _storeRegionEnd;   // placeBeforeValue's hold's region close, which placeFirst writes after the store
+    std::string placeFirst(const std::string& pre, const std::string& store);
     std::string emitInterpolation(InterpolatedStringNode* is);   // `"a ${x} b"` -> a hoisted Formatter build
     std::string emitTaggedInterpolation(InterpolatedStringNode* is);   // `tag"a ${x} b"` -> a Template + a `<tag>(ref Template)` call
     std::string emitInvocation(InvocationNode* call);
@@ -5427,6 +5463,7 @@ private:
     static constexpr int kViewUnbounded = INT_MAX;
     static constexpr int kViewTemporary = INT_MAX - 1;   // a contract value's object nothing holds past the statement
     int viewDepthOf(SharedExpression e);
+    bool refuseArmViewOfLocal(SharedExpression value, int line);   // a block arm's `:=` view of a local it declares
     bool isVariantLiteral(SharedExpression e);   // `Optional::None`, `Result::Ok(value: v)` — an enum case written in place
     int innermostWindowDepth() const;                       // where a binding declared HERE is bounded
     int aliasWindowDepth(const std::string& alias) const;   // the window a `borrow` alias belongs to, or -2

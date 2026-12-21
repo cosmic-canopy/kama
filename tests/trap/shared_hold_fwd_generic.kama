@@ -1,0 +1,13 @@
+// KR-608: a generic forwarder's view argument is told by the argument's own type, not the parameter's `ConstView<T>`,
+// which is no view until it is substituted. Through 0.9.1253 `passG(v: a.view())` was held in nothing, and `sumv`
+// read the buffer `grow` freed (ASan heap-use-after-free); the non-generic forwarder already trapped.
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::ConstView };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+}
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn ConstView<T> passG<T>(ConstView<T> v) { return v; }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; return cast<uint8>(sumv(v: passG(v: a.view()), k: b.grow())); }

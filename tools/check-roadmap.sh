@@ -30,7 +30,9 @@ RD="$ROOT/docs/ROADMAP_DETAIL.md"
 #   (KR-604), with rows of another machine's open beside it.
 # 240 -> 250 (2026-12-21): the Mac's defects and the Windows and Linux boxes' met in one list on a rebase, each row one
 #   line, and the list stood at 244 of 240.
-MAX_LINES=250
+# 250 -> 260 (2026-12-21): the reviews of the run-time hold filed the older defects they met beside it, and the list
+#   stood at 253 of 250: 178 one-line rows, 68 of them defects, beside the headings and the notes on reading each table.
+MAX_LINES=260
 
 fail() { echo "check-roadmap: FAIL — $1" >&2; exit 1; }
 

@@ -1,0 +1,16 @@
+// KR-608: a destructor's own `this` is no `Shared`'s, but what it reaches through a handle field is, and is held as
+// anywhere: `this.a.at(i: 0) += this.b.grow()` traps when `a` and `b` share their object. Through 0.9.1253 no place in a
+// destructor or a named constructor was held, and the compound wrote into the freed buffer.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+fn void put(ref int32 p, int32 v) { p += v; }
+type resource X { Shared<H> a; Shared<H> b;
+  public ctor make(Shared<H> a, Shared<H> b) { this.a = a; this.b = b; }
+  ~X() { if (this.a.first() == 0) { return; } this.a.at(i: 0) += this.b.grow(); } }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; { X x = X.make(a: a, b: b); } return cast<uint8>(a.first()); }

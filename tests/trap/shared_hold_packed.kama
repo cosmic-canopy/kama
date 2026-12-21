@@ -1,0 +1,14 @@
+// KR-608: a compound on a member of a `@packed` type reaches the packed object first and holds the place while the
+// right side runs, as any compound does: `b.grow()`, `b` a second handle to `a`'s object, traps. Through 0.9.1253
+// `KAMA_ADDEQ` was handed the member's own misaligned address, after the right side had freed the element.
+import { std::memory::Shared, std::collections::DynamicArray };
+@packed type value Reg { public uint8 ctrl; public bool on; public uint8 small; public uint32 data;
+    public ctor make() { this.ctrl = 1; this.on = false; this.small = 3; this.data = 32; } }
+type resource H {
+    DynamicArray<Reg> rs;
+    public ctor make() { this.rs = DynamicArray.empty(); this.rs.add(item: Reg.make()); this.rs.add(item: Reg.make()); }
+    public fn ref Reg at(isize i) { return this.rs[i]; }
+    public fn uint32 grow() { for (int32 i = 0; i < 64; i++) { this.rs.add(item: Reg.make()); } return 10ui32; }
+    public const fn uint32 dataOf(isize i) { return this.rs[i].data; }
+}
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; a.at(i: 1).data += b.grow(); return cast<uint8>(a.dataOf(i: 1)); }

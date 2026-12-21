@@ -1,0 +1,13 @@
+// KR-608: a place is held in each object its path leads to: `this.sh.at(i: 0)` is in the `Inner` that `this.sh` holds as
+// well as in `this`, so `c.grow()`, a second handle to that `Inner`, traps. Through 0.9.1253 only `this`'s field `sh`
+// was held, and the compound wrote into the buffer `grow` freed.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource Inner { DynamicArray<int32> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+  public fn ref int32 at(isize i) { return this.items[i]; }
+  public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+  public const fn int32 first() { return this.items[0]; } }
+type resource Outer { Shared<Inner> sh;
+  public ctor make(Shared<Inner> s) { this.sh = s; }
+  public fn void bump(Shared<Inner> c) { this.sh.at(i: 0) += c.grow(); } }
+fn uint8 main() { Shared<Inner> c = new Inner.make(); Shared<Outer> a = new Outer.make(s: c); a.bump(c: c); return cast<uint8>(c.first()); }

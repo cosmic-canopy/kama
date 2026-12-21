@@ -1,0 +1,38 @@
+// KR-608: what the hold leaves alone. With `b` a second handle to `a`'s object, a right side or a later argument may
+// READ the held object (`b.first()`, after a view argument too), and may write a place that cannot move (`this.n += o.bumpN()`, `ref this.n`, a
+// receiver that is a field: `this.items.add(item: o.grow())`). A hold ends with its statement, so growing the object
+// right after, in a loop too, is legal.
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::ConstView };
+type resource H {
+    DynamicArray<int32> items;
+    int32 n;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); this.n = 40; }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public fn int32 bumpN() { this.n += 0; return 2; }
+    public const fn int32 first() { return this.items[0]; }
+    public const fn int32 nOf() { return this.n; }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+    public fn void bumpFrom(Shared<H> o) { this.n += o.bumpN(); }
+    public fn void putFrom(Shared<H> o) { put(p: ref this.n, v: o.bumpN()); }
+    public fn void addFrom(Shared<H> o) { this.items.add(item: o.grow()); }
+}
+fn void put(ref int32 p, int32 v) { p += v; }
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 rounds(Shared<H> a, Shared<H> b) {
+    int32 r = 0;
+    for (int32 k = 0; k < 3; k++) { a.at(i: 0) += b.first() - 40; r += b.grow(); }
+    return r;
+}
+fn uint8 main() {
+    Shared<H> a = new H.make();
+    Shared<H> b = a;
+    a.at(i: 0) += b.first() - 40;   // read through the other handle: 40
+    int32 g = b.grow();             // the hold ended with the statement above
+    a.bumpFrom(o: b);               // n: 42
+    a.putFrom(o: b);                // n: 44
+    a.addFrom(o: b);
+    int32 r = rounds(a: a, b: b);   // 6
+    r += sumv(v: a.view(), k: b.first()) - 80;   // a view argument, then a read through the other handle: 0
+    return cast<uint8>(a.first() + a.nOf() - 44 + g + r - 6);   // 40 + 0 + 2 + 0
+}

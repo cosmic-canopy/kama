@@ -1,0 +1,20 @@
+// KR-608: with one handle, an element of an `InlineArray` in the object `o.sh` holds is in that object, so a right side
+// that replaces `o.sh` moves it, and is refused. Through 0.9.1252 the element was taken to stay where it is, and this
+// built and wrote freed memory.
+import { std::memory::Shared, std::memory::Owned };
+type resource H {
+    friend main[...];
+    InlineArray<int32>#(4) ia;
+    public ctor make() { this.ia = [40, 40, 40, 40]; }
+}
+type resource O {
+    friend main[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+}
+fn uint8 main() {
+    Owned<O> o = new O.make();
+    o.sh.ia[1] += o.replaceSh();
+    return cast<uint8>(o.sh.ia[1]);
+}

@@ -1,0 +1,13 @@
+// KR-608: a view a method hands back is in what its view arguments read. `m` is a local object, so the view
+// `m.pass(v: a.view())` is not in `m` but in `a`'s items, held while `b.grow()` runs, `b` a second handle to `a`'s
+// object. Through 0.9.1253 it was held in nothing, and `sumv` read the buffer `grow` freed (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::ConstView };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+}
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+type resource Maker { int32 k; public ctor make() { this.k = 0; } public const fn ConstView<int32> pass(ConstView<int32> v) { return v; } }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; Maker m = Maker.make(); return cast<uint8>(sumv(v: m.pass(v: a.view()), k: b.grow())); }

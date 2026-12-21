@@ -1392,6 +1392,13 @@ KAMA_PLACE_TYPES(volatile, v)
 #define KAMA_MODEQ(p, b, F, L)   KAMA_PLACE_SEL_INT(modeq, p)((p), (b), (F), (L))
 #define KAMA_SHLEQ(p, n, F, L)   KAMA_PLACE_SEL_INT(shleq, p)((p), (long long)(n), (F), (L))
 #define KAMA_SHREQ(p, n, F, L)   KAMA_PLACE_SEL_INT(shreq, p)((p), (long long)(n), (F), (L))
+// `&= |= ^=` cannot overflow, and a `bool` takes them as an integer does, so one form serves every type. The place's
+// address is read first, then the value, and the place last, as the operators above read them: through 0.9.1253 they
+// were C's own compounds, whose operands C leaves unsequenced, so `xs[idx()] |= f()` ran `f` first.
+#define KAMA_BITEQ_(OP, p, b) ({ __typeof__(p) kama_bp_ = (p); __auto_type kama_bv_ = (b); *kama_bp_ OP##= kama_bv_; })
+#define KAMA_ANDEQ(p, b, F, L)   ((void)(F), (void)(L), KAMA_BITEQ_(&, p, b))
+#define KAMA_OREQ(p, b, F, L)    ((void)(F), (void)(L), KAMA_BITEQ_(|, p, b))
+#define KAMA_XOREQ(p, b, F, L)   ((void)(F), (void)(L), KAMA_BITEQ_(^, p, b))
 #define KAMA_POSTADD(p, b, F, L) KAMA_PLACE_SEL(postadd, p)((p), (b), (F), (L))
 #define KAMA_POSTSUB(p, b, F, L) KAMA_PLACE_SEL(postsub, p)((p), (b), (F), (L))
 
@@ -3019,6 +3026,48 @@ static inline void kama_access_end(kama_access* a) {
     kama_access_begin_if(&ka, !kama_tclean, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line)
 #define KAMA_CALL_NONE(ka, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line) \
     (__builtin_expect(kama_tclean, 1) ? (void)0 : kama_access_check(obj, olen, ocls, lo, len, mod, file, line))
+// A place reached through a `Shared` that can move — an element, a place a method hands back — is reached before what
+// is written after it runs: a compound's right side, the arguments after a `ref` argument or an element receiver. It is
+// held against mutation until it is used (KR-608), handing nothing out, so a second handle to the same object that
+// grows it meanwhile traps, as the same write through one handle is refused when it compiles. A read passes. Ended where
+// it is used: by `KAMA_HOLD_END` at the close of a compound's statement, or by `kama_hold_drop` before a call's own
+// accesses begin; on any other way out, by its own cleanup. Ending it twice is nothing, and one ended out of order is
+// unlinked where it is (the bounds it leaves behind are wider, never narrower). It is declared apart from its begin, so
+// a forward jump that skips the begin (an operand that runs only sometimes, a long `else if` ladder's taken arm) can
+// sit after the declaration, as C requires of a variable with a cleanup: one never begun drops as nothing.
+static inline void kama_hold_drop(kama_access* h) {
+    if (!h->lo) return;
+    if (kama_accesses.head == h) kama_access_end(h);
+    else for (kama_access** p = &kama_accesses.head; *p; p = &(*p)->next) if (*p == h) { *p = h->next; break; }
+    h->lo = 0;
+}
+#define KAMA_HOLD_DECL(h) kama_access h __attribute__((cleanup(kama_hold_drop))) = { 0 }
+#define KAMA_HOLD(h, obj, olen, ocls, lo, len, at, file, line) \
+    kama_access_begin(&h, obj, olen, ocls, lo, len, 0, 0, 0, 0, 0, at, file, line)
+typedef struct kama_hold_end_t { kama_access* h; } kama_hold_end_t;
+static inline void kama_hold_end_run(kama_hold_end_t* e) { kama_hold_drop(e->h); }
+#define KAMA_HOLD_END(h) kama_hold_end_t h##_end __attribute__((cleanup(kama_hold_end_run))) = { &(h) }
+// A place in the object a box holds (a field of what a `Shared` or `Owned` holds, or the box handed over as that object)
+// moves only when the box is replaced. So it is not held, which a call through the box would meet: the box's pointer is
+// read where the place is reached and compared where it is used, and a box that holds another object by then traps
+// before the place is used (KR-608). Declared apart from its begin, as a hold is: a jump past the begin leaves it
+// unchecked.
+#define KAMA_BOX_DECL(b) const void* b = 0
+#define KAMA_BOX(b, ptr) ((b) = (const void*)(ptr))
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((cold))
+#endif
+static KAMA_NOINLINE KAMA_NORETURN void kama_box_replaced(const char* box, const char* file, int line) {
+    char m[384]; size_t n = 0;
+    const char* parts[3] = { box, " was replaced while a place in the object it held was in use",
+                             " — the place may point into what the replacement freed" };
+    for (int i = 0; i < 3; ++i) for (const char* s = parts[i]; *s && n + 1 < sizeof m; ++s) m[n++] = *s;
+    m[n] = 0;
+    kama_panic_at(kama_string_lit(m, n), file, line);
+}
+static inline void kama_box_check(const void* now, const void* then, const char* box, const char* file, int line) {
+    if (__builtin_expect(then != 0 && now != then, 0)) kama_box_replaced(box, file, line);
+}
 
 // The message's bytes, after `panic: ` or after `assertion failed[: cond] — `, into the failure's own buffer.
 static inline void kama__fail_text(char* buf, size_t* p, size_t cap, kama_string msg) {

@@ -1,0 +1,23 @@
+// KR-608: a compound on a `@packed` member of the object a `Shared` field holds: the packed object is reached first, the
+// right side runs, then the field is checked before the member is read and stored back. A second handle replaces the
+// field in the right side, and it traps. Through 0.9.1252 it stored into the freed `H` (ASan heap-use-after-free).
+import { std::memory::Shared };
+@packed type value Reg { public uint8 ctrl; public bool on; public uint8 small; public uint32 data;
+    public ctor make() { this.ctrl = 1; this.on = false; this.small = 3; this.data = 32; } }
+type resource H {
+    friend main[...];
+    Reg reg;
+    public ctor make() { this.reg = Reg.make(); }
+}
+type resource O {
+    friend main[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn uint32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 10ui32; }
+}
+fn uint8 main() {
+    Shared<O> o = new O.make();
+    Shared<O> o2 = o;
+    o.sh.reg.data |= o2.replaceSh();
+    return cast<uint8>(o.sh.reg.data);
+}

@@ -1,0 +1,13 @@
+// KR-608: the bitwise compounds reach a forwarded place first and hold it, as `+=` does. Through 0.9.1253
+// `m.pass(p: ref a.at(i: 0)) |= b.grow()` read and wrote the buffer `grow` freed (ASan heap-use-after-free); 0.9.1249
+// exited 42 only because clang evaluated C's `|=` right side first.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+type resource Fwd { int32 k; public ctor make() { this.k = 0; } public fn ref int32 pass(ref int32 p) { return p; } }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; Fwd m = Fwd.make(); m.pass(p: ref a.at(i: 0)) |= b.grow(); return cast<uint8>(a.first()); }

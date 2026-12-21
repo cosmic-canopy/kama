@@ -1,0 +1,11 @@
+// KR-608: a held place is a lasting access, so the park rule refuses a wait while it is held (KR-3 step 4): on a fiber,
+// `a.at(i: 0) += nap()` would let another fiber grow the object while the place is held. Through 0.9.1253 a debug build
+// panicked at the park ("the park rule missed it"), and a release one left the hold open while other fibers ran.
+import { std::memory::Shared, std::collections::DynamicArray, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type resource H { DynamicArray<int32> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+  public fn ref int32 at(isize i) { return this.items[i]; }
+  public const fn int32 first() { return this.items[0]; } }
+fn int32 nap() { sleep(d: Duration.fromMillis(ms: 1i64)); return 2; }
+fn int32 walk(Shared<H> a) { a.at(i: 0) += nap(); return a.first(); }
+fn uint8 main() { Shared<H> a = new H.make(); Fiber<int32> w = spawn fiber walk(a: copy a); return cast<uint8>(give w.join()); }

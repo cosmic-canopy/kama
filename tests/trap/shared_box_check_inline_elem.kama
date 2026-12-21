@@ -1,0 +1,21 @@
+// KR-608: an element of an `InlineArray` is in the array, so in the object the handle field `o.sh` holds: the other handle
+// replaces that field while the right side runs, and the compound traps before it writes the object the replacement
+// freed. Through 0.9.1252 the element was held, checked and judged by nothing, and this wrote freed memory.
+import { std::memory::Shared };
+type resource H {
+    friend main[...];
+    InlineArray<int32>#(4) ia;
+    public ctor make() { this.ia = [40, 40, 40, 40]; }
+}
+type resource O {
+    friend main[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+}
+fn uint8 main() {
+    Shared<O> o = new O.make();
+    Shared<O> o2 = o;
+    o.sh.ia[1] += o2.replaceSh();
+    return cast<uint8>(o.sh.ia[1]);
+}

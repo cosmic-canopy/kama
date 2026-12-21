@@ -1,0 +1,14 @@
+// KR-608: a place a free function hands back is in what its `ref` arguments hand it, so each of those objects is held
+// while the right side runs: `first(h: ref a) += b.grow()` traps when `a` and `b` share their object. Through 0.9.1253
+// it was not held, and the compound wrote into the freed buffer.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+fn void put(ref int32 p, int32 v) { p += v; }
+fn ref int32 first(ref H h) { return h.at(i: 0); }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; first(h: ref a) += b.grow(); return cast<uint8>(a.first()); }

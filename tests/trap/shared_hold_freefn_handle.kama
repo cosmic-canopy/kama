@@ -1,0 +1,14 @@
+// KR-608: a `ref` argument that is a handle read through a field (`ref o.sh`) hands the callee the object that handle
+// holds, so a place the callee hands back is held in it too: `pick(h: ref o.sh) += c.grow()` traps when `c` is a
+// second handle to that object. Through 0.9.1253 only `o`'s field was held, and the compound wrote into the freed buffer.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+type resource O { friend main[...]; Shared<H> sh; public ctor make(Shared<H> s) { this.sh = s; } }
+fn ref int32 pick(ref H h) { return h.at(i: 0); }
+fn uint8 main() { Shared<H> c = new H.make(); Shared<O> o = new O.make(s: c); pick(h: ref o.sh) += c.grow(); return cast<uint8>(c.first()); }

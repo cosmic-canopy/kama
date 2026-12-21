@@ -1,0 +1,19 @@
+// KR-608: an arm of a `?:` argument whose object is reached through code (`x.getH()`) cannot be held, so it is
+// refused, as the same argument without the `?:` is. Through 0.9.1253 it was neither, and `slc2` was handed the
+// string `shorten` had replaced (5 where 60).
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource S {
+    DynamicArray<string> ss;
+    public ctor make() { this.ss = DynamicArray.empty(); string k0 = "hello, world, this string"; string k = k0 + " is long enough to live on the heap"; this.ss.add(item: give k); }
+    public fn ref string atS(isize i) { return this.ss[i]; }
+    public fn string shorten() { this.ss[0] = "short"; return "hello"; }
+}
+type resource HolderS { Shared<S> h; public ctor make(Shared<S> h) { this.h = h; } public fn Shared<S> getH() { return copy this.h; } }
+fn int32 two() { return 2; }
+fn int32 slc2(const ref string s, string t) { return cast<int32>(s.length()); }
+fn uint8 main() {
+    Shared<S> a = new S.make(); Shared<S> b = a; Shared<S> d = new S.make();
+    HolderS x = HolderS.make(h: copy a);
+    bool c = two() == 2;
+    return cast<uint8>(slc2(s: c ? x.getH().atS(i: 0) : d.atS(i: 0), t: b.shorten()) - 18);
+}

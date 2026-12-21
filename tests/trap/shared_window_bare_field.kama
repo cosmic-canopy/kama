@@ -1,0 +1,19 @@
+// A `borrow` window over a field named bare is an access on the receiver's object, as one over `this.items` is: the
+// other handle's growth meets it and traps. Through 0.9.1252 the window took the bare name for a local and armed no
+// access, and the view read the buffer the growth freed (found by KR-608's seventh review).
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource R {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public fn int32 sum(Shared<R> other) {
+        int32 s = 0;
+        borrow items.view() as v { int32 k = other.grow(); s = v[0] + k; }
+        return s;
+    }
+}
+fn uint8 main() {
+    Shared<R> r = new R.make();
+    Shared<R> r2 = r;
+    return cast<uint8>(r.sum(other: r2));
+}

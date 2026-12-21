@@ -1,0 +1,49 @@
+// KR-608: on a fiber, a place a box check guards may be reached across a wait, since the check meets a fiber that replaces
+// the box there before the place is used, and a fiber that writes the object in place moves nothing the place is in.
+// Through the seventh review of the run-time hold, its span was a region of the park rule like a hold's, and each `nap`
+// below was refused. A hold's region closes where its compound ends, also when the compound's right side holds a
+// compound of its own: before, the inner one took the outer one's close, and the later, unrelated `nap()` was refused as
+// waiting inside it.
+import { std::memory::Shared, std::collections::DynamicArray, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type value W {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+    public W operator+(W rhs) { return W.make(x: this.x + rhs.x); }
+}
+type resource H {
+    friend walk[...];
+    DynamicArray<int32> items;
+    DynamicArray<W> ws;
+    int32 n;
+    public ctor make() {
+        this.items = DynamicArray.empty(); this.items.add(item: 40);
+        this.ws = DynamicArray.empty(); this.ws.add(item: W.make(x: 30));
+        this.n = 40;
+    }
+    public const fn int32 firstPlus(int32 v) { return this.items[0] + v; }
+    public fn ref W atW(isize i) { return this.ws[i]; }
+}
+type resource O {
+    friend walk[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+}
+type enum K { A, B }
+fn K kk() { return K::A; }
+fn int32 two() { return 2; }
+fn int32 nap() { sleep(d: Duration.fromMillis(ms: 1i64)); return 2; }
+fn int32 walk(Shared<O> o, Shared<H> a) {
+    o.sh.n += nap();                              // checked across the wait: 42
+    o.sh.items.add(item: nap());                  // [40, 2]
+    int32 f = o.sh.firstPlus(v: nap());           // 42
+    a.atW(i: 0) += W.make(x: match (kk()) { case A: { int32 k = 10; k += two(); := k; } case B: 0; });   // held: 42
+    nap();
+    if (o.sh.n != 42 || f != 42 || a.atW(i: 0).x != 42 || o.sh.items.length() != 2) { return 1; }
+    return 42;
+}
+fn uint8 main() {
+    Shared<O> o = new O.make();
+    Shared<H> a = new H.make();
+    Fiber<int32> w = spawn fiber walk(o: copy o, a: copy a);
+    return cast<uint8>(give w.join());
+}

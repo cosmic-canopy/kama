@@ -1,0 +1,14 @@
+// KR-608: a place in a value a `Shared` may hold is held at run time while the rest of its statement runs, and the hold
+// cannot tell a write in place from a move: any access to the field it is in traps while it lasts. So with one handle
+// the static rule judges such a place by what may be written at all. `this.items[0] += set(x: ref this.items[1])` is
+// accepted in a type no `Shared` holds (`arg_place_later_write_ok`, `G` below), and refused here, where `H` is a
+// `Shared`'s value: called while `H` is not clean (inside a window over another of its fields), it would trap.
+import { std::collections::DynamicArray };
+fn int32 set(ref int32 x) { x = 7; return 2; }
+type resource H { DynamicArray<int32> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); this.items.add(item: 0); }
+  public fn int32 sib() { this.items[0] += set(x: ref this.items[1]); return this.items[0]; } }
+type resource G { DynamicArray<int32> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); this.items.add(item: 0); }
+  public fn int32 sib() { this.items[0] += set(x: ref this.items[1]); return this.items[0]; } }
+fn uint8 main() { Shared<H> s = new H.make(); G g = G.make(); return cast<uint8>(s.sib() + g.sib() - 42); }

@@ -1,0 +1,13 @@
+// KR-608: an element of a view is in what the view reads, so `a.vm()[0]` is held in `a`'s items while `b.grow()` runs,
+// `b` a second handle to `a`'s object. Through 0.9.1253 it was held in nothing; its `|=` wrote into the buffer `grow`
+// freed (ASan heap-use-after-free), where 0.9.1252's C `|=` happened to run the right side first, and its `+=` the
+// same on 0.9.1249.
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::View };
+type resource G {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn View<int32> vm() { return this.items.viewMut(); }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+fn uint8 main() { Shared<G> a = new G.make(); Shared<G> b = a; a.vm()[0] |= b.grow(); return cast<uint8>(a.first()); }

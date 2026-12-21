@@ -1,0 +1,31 @@
+// KR-608: a compound on a member of a `@packed` type takes the packed object's address, whose type's alignment is 1, and
+// works on an aligned copy of the member: the place operators were handed the member's own address, a misaligned
+// `uint32_t*` here (UBSan "store to misaligned address", so the sanitizer leg failed; a strict-alignment target faults).
+// The place is reached once, before the right side runs: `rs[c.next()]` calls `next` once per compound.
+import { std::collections::DynamicArray };
+@packed type value Reg { public uint8 ctrl; public bool on; public uint8 small; public uint32 data;
+    public ctor make() { this.ctrl = 1; this.on = false; this.small = 3; this.data = 32; }
+    public fn void orIn(uint32 m) { this.data |= m; } }
+type resource Ctr { int32 n; public ctor make() { this.n = 0; } public fn isize next() { this.n += 1; return 1; }
+    public const fn int32 count() { return this.n; } }
+fn uint32 ten() { return 10ui32; }
+fn bool yes() { return ten() == 10ui32; }
+fn uint8 main() {
+    DynamicArray<Reg> rs = DynamicArray.empty();
+    rs.add(item: Reg.make());
+    rs.add(item: Reg.make());
+    Ctr c = Ctr.make();
+    rs[c.next()].data |= ten();     // 42
+    rs[c.next()].data += ten();     // 52
+    rs[1].data -= ten();            // 42
+    rs[1].data <<= 1;
+    rs[1].data >>= 1;
+    rs[1].data ^= 0ui32;
+    rs[1].on |= yes();
+    rs[1].small *= 2ui8;
+    rs[0].orIn(m: ten());
+    Reg r = Reg.make();
+    r.data += ten();
+    if (c.count() != 2 || !rs[1].on || rs[1].small != 6ui8 || rs[0].data != 42ui32 || r.data != 42ui32) { return 1; }
+    return cast<uint8>(rs[1].data);
+}

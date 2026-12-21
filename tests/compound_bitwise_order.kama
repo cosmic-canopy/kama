@@ -1,0 +1,20 @@
+// A compound assignment reaches its place before its right side runs, `&=`, `|=` and `^=` as well as `+=`: each step
+// below appends its digit to `STEP` as it runs. Through 0.9.1253 the bitwise forms were C's own compounds, whose
+// operands C leaves unsequenced, and clang ran `f()` before `idx()` (`STEP` 2121… where 1212…). `bool` takes them too.
+import { std::collections::DynamicArray };
+static int32 STEP = 0;
+fn isize idx() { STEP = STEP * 10 + 1; return 0; }
+fn int32 f(int32 v) { STEP = STEP * 10 + 2; return v; }
+fn bool t() { STEP = STEP * 10 + 2; return true; }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 40);
+    xs[idx()] |= f(v: 3);        // 43, STEP 12
+    xs[idx()] &= f(v: 46);       // 42, STEP 1212
+    xs[idx()] ^= f(v: 0);        // 42, STEP 121212
+    DynamicArray<bool> bs = DynamicArray.empty();
+    bs.add(item: false);
+    bs[idx()] |= t();            // true, STEP 12121212
+    if (STEP != 12121212 || !bs[0]) { return 1; }
+    return cast<uint8>(xs[0]);
+}

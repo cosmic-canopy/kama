@@ -1981,6 +1981,54 @@ What the model counts:
   begins, so `this.items.add(item: this.items.length())` is legal. <!-- test: shared_ref_into_heap, shared_field_box_replaced, shared_view_argument -->
 - **Accesses that last a window.** A window (`borrow`, `foreach`, a borrowing `match`) is an access for its extent.
   Through a handle, it is to the whole value, because a place a method returns is opaque at the call. <!-- test: shared_borrow_mutation, shared_borrow_field_write, shared_borrow_match, shared_method_window, shared_this_alias -->
+- **Accesses that last until a call or an assignment begins.** A place reached before something else runs (*Functions*)
+  is held while it runs: a compound assignment's place over its right side, a user operator's included, and over the
+  arguments after it a place a `ref`, `const ref` or contract argument hands the callee, what a view argument reads (a
+  view a constructor or an enum case builds included, `Win.over(v: a.view())`, `Optional::Some(value: a.view())`), a
+  bare `string` a read-only intrinsic is handed, an element receiver and a view receiver. A place is held in each
+  object its path leads to, however deep (`this.sh.at(i: 0)` in `this` and in the value `this.sh` holds), a place or
+  a view a call hands back in what its `ref` and view arguments hand it, a free function's, a generic one's and a
+  method's alike (a handle among them, `ref o.sh`, in the value it holds too; `m.pass(p: ref a.at(i: 0))` in `a`'s
+  value, not the local `m`), a view a view's method hands back in what that view reads, an element of a view in what
+  the view reads (`a.vm()[0]`, and `(c ? a.vm() : d.vm())[0]` in what both arms' views read), a `?:` in the objects of both arms and a value `match` in those of every arm, a block
+  arm's `:=` value included, and a place in a named constructor or a destructor as anywhere but in that body's own
+  `this`. A method that skips its own checks because its object was clean on entry
+  checks them while it holds a place, which may be in its own object through a handle. So
+  with `b` a second handle to `a`'s value, `a.at(i: 0) += b.grow()` traps at `grow`'s write, which would free the <!-- test: shared_hold_compound, shared_hold_this_compound -->
+  storage the place is in, as `put(p: ref a.at(i: 0), v: b.grow())` and `a.atV(i: 0).add(by: b.grow())` do. One <!-- test: shared_hold_ref_arg, shared_hold_receiver, shared_hold_view_arg, shared_hold_contract_arg -->
+  handle, named, is refused when it compiles; a copy of it handed to a callee is a second handle, met when it runs. <!-- xfail: compound_rhs_shared_receiver -->
+  A place that cannot move is not held (`this.n += o.bumpN()`), and reading the value meanwhile stays legal. <!-- test: shared_hold_sound, shared_hold_hoisted -->
+  Nor is a place whose one way to move is the replacement of the box it is in: a field of the object a `Shared` or
+  an `Owned` holds (`a.items`, `this.sh.items`) or an element of an `InlineArray` there (`o.sh.ia[1]`), or that box
+  handed over as the object it holds (the receiver of `this.sh.firstPlus(…)` and of a contract's `o.sc.get(…)`, <!-- test: shared_box_check_inline_elem, shared_box_check_contract_recv -->
+  `ref this.sh` to a `ref H`). Where it is reached, the box's pointer is read, and where it is used, compared: a box
+  another handle replaced meanwhile traps there, before the place is used, even if its old object lives on elsewhere,
+  since the check sees the replacement and not what it freed. A field named bare is `this.` that field, here as <!-- test: shared_box_check_bare_field, shared_hold_bare_field, shared_window_bare_field -->
+  everywhere (`sh.n += other.replaceSh()`, `items[0] += other.grow()`). A call through the <!-- test: shared_hold_box_field, shared_box_check_through -->
+  box among the arguments (`this.st.log.add(item: this.st.nextId())`) and a write of that object in place through <!-- test: shared_box_check_pointee, shared_box_check_owned, shared_box_check_compound -->
+  another handle (`a.items.add(item: b.grow())`) meet nothing. With one handle a method of an object further out is <!-- test: shared_box_check_string, shared_box_check_operator, shared_box_check_packed -->
+  refused there, since by its signature it may replace the box (`Owned<O> o; o.sh.items.add(item: o.replaceSh())`, <!-- xfail: box_outer_owned_write, box_outer_owned_compound -->
+  `o.sh.ia[1] += o.replaceSh()`), as is a later argument that replaces the box, with no `Shared` at all (`put(p: ref <!-- xfail: box_inline_elem_one_handle, owned_inline_elem_arm_move -->
+  a.ia[1], v: …)`, the second argument replacing an `Owned<H> a`).
+  A place a method hands back is held in its whole value, as a window through a handle is, so meanwhile any write to that value
+  through another handle traps, one that moves nothing included (`s.at(i: 0) += bump(h: s)`, `bump` writing `s.n`). <!-- test: shared_hold_copy_arg -->
+  <!-- test: shared_hold_box_arg, shared_hold_string_arg, shared_hold_inner, shared_hold_free_fn, shared_hold_ctor_arg, shared_hold_dtor, shared_hold_user_op -->
+  <!-- test: shared_hold_freefn_handle, shared_hold_freefn_view, shared_hold_ternary -->
+  <!-- test: shared_hold_clean_body, shared_hold_deep, shared_hold_view_ctor, shared_hold_view_variant, shared_hold_view_receiver, shared_hold_bitwise -->
+  <!-- test: shared_hold_fwd_method, shared_hold_fwd_bitwise, shared_hold_fwd_view, shared_hold_fwd_match, shared_hold_fwd_generic, shared_hold_fwd_view_method -->
+  <!-- test: shared_hold_view_elem, shared_hold_match_block, shared_hold_ternary_view_elem --> <!-- xfail: view_elem_compound_write, view_elem_arg_write, match_block_view_arg_write, ternary_view_elem_compound_write -->
+  A hold is a lasting access, so the park rule refuses a wait while one is open, as it does in a window: on a fiber, <!-- xfail: shared_hold_park -->
+  `a.at(i: 0) += nap()` is refused where `nap` sleeps, so wait first, into a local. <!-- xfail: shared_hold_park -->
+  A call through a `fnptr` there is refused too, as one that could switch fibers. <!-- xfail: shared_hold_park_fnptr -->
+  A box check is no lasting access, and a wait while one is open is legal: `o.sh.n += nap()` builds, a fiber that <!-- test: shared_box_check_park -->
+  writes the object in place meanwhile moves nothing the place is in, and one that replaces `o.sh` is met by the check. <!-- test: shared_box_check_park_swap -->
+  A held place whose object is reached through code (`x.getH().atV(i: 0)`, `this.m.getR().at(i: 0)`) is refused, <!-- xfail: shared_hold_impure_arg, shared_hold_impure_link -->
+  as a call's access through one is, an arm of a `?:` included: name the object first. <!-- xfail: shared_hold_ternary_impure -->
+  An operand that runs only sometimes and a long `else if` ladder hold only on the path that reaches them. <!-- test: shared_hold_jumps -->
+  The hold cannot tell a write in place from a move, so with one handle such a place is judged by what may be written
+  at all: `this.items[0] += set(x: ref this.items[1])` builds in a type no `Shared` holds and is refused in one that <!-- xfail: shared_hold_strict_sibling -->
+  may be a `Shared`'s value, where called while the value is not clean it would trap. A view argument is judged so too:
+  `sumv(v: this.items.view(), k: set(x: ref this.items[1]))` is refused there. <!-- xfail: shared_hold_view_strict -->
 - **The conflict rule.** Two accesses conflict when three things hold:
   - they overlap;
   - one of them may change the storage;
@@ -2099,7 +2147,9 @@ declared in: `add(b: f(), a: g())` calls `f` first. An enum variant's payload is
 nothing for the copy to read, which is refused. <!-- xfail: arg_order_give_first -->
 C leaves a call's argument order unspecified; kama does not. The same order holds for an operator's operands, a <!-- test: operand_order -->
 method's receiver and a compound assignment: `a() + b()` calls `a` first, `make().scale(by: f())` calls `make`
-before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with any C compiler.
+before `f`, and `xs[i()] += f()` calls `i` before `f`, on every target and with any C compiler. Every compound <!-- test: compound_bitwise_order -->
+does: `&=`, `|=` and `^=` too, on an integer or a `bool`, and a right side that runs nothing is read after the place <!-- test: compound_place_first_order -->
+is reached (`xs[idx()] |= STEP` reads `STEP` after `idx` runs).
 So a compound assignment reaches its place before its right side runs, and a right side that could move the place
 is refused: one that writes the array an element is in (it may grow), the map a looked-up place is in (it may <!-- xfail: compound_rhs_grows_element, compound_rhs_grows_string_element, compound_rhs_grows_this_element -->
 rehash), or the enum a payload binding is in (it may retag), since the place would then point at storage moved or <!-- xfail: compound_rhs_rehashes_map_place, compound_rhs_retags_payload_subject -->
@@ -2118,6 +2168,9 @@ so an argument written after one that writes what its place is in is refused: `p
 a `const ref` or view argument read so, `a[0].add(by: grow(a: ref a))`, and `put(p: ref s.at(i: 0), v: s.grow())`.
 A box field handed over as the object it holds is in the box, which replacing frees (`this.box.add(by: this.replace())`),
 and a `string` a read-only intrinsic is handed is read where it lies (`h.replace(old: ss[0], with: clear(ss: ref ss))`).
+A receiver that is a view is reached before the arguments too, and reads what it views when the method runs, so it is
+judged as a view argument: `Win.over(v: xs.view()).firstPlus(k: grow(xs: ref xs))` is refused, and so is <!-- xfail: view_receiver_arg_write -->
+`xs.view().slice(from: grow(xs: ref xs), count: 1)`. <!-- xfail: view_receiver_slice -->
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->
 nor is an element written in place beside one (`a[0].add(by: a[1].bump())`: `a[1]` may be `a[0]`, which stays where
 it is), a `?:` over values, which is copied where it is written, or a later argument that only reads.
@@ -8054,6 +8107,11 @@ comptime assert(cond: sizeof(Reg) == 5, msg: "the wire format is 5 bytes");
   declare the static with that type. Rust makes the same call — `#[repr(align(N))]` is types-only.
 - A type may carry both, and either may sit beside `@generate(...)`. Fixtures: `tests/layout_align_packed.kama`,
   `tests/xfail/align_not_power_of_two.kama`, `layout_attr_on_enum.kama`, `layout_attr_on_static.kama`.
+- **A member of a `@packed` type may sit at any address.** A compound assignment on one (`rs[1].data |= m`,
+  `p.w += W.make(x: 2)`) reaches it through the packed object it is in, whose alignment is 1, and works on an aligned
+  copy, so no pointer to it is made: the place is reached once, before the right side runs, and held as any place is. <!-- test: packed_compound, shared_hold_packed -->
+  A `ref` to one, a method called on one and a value built into one still take its address, which is misaligned
+  (KR-640).
 
 **Operator overloading** — the sanctioned exception to named-args-only (a binary operator has exactly two
 operands, positional by nature). The full overloadable set is supported: arithmetic `+ - * / %`, comparison
@@ -8692,6 +8750,9 @@ fn string describe(Optional<int32> reading) {
     return label;
 }
 ```
+
+The block's locals are dropped where the arm ends, before its value is read, so a view of one is refused <!-- xfail: match_arm_view_of_local -->
+(`case A: { DynamicArray<int32> t = …; := t.view(); }`): declare `t` before the `match`.
 
 The `match` subject can be a variable, a method call, a static-method call, a free-function call
 (`match (File.open(path: p, mode: OpenMode::Read)) { … }`), or a value-producing variant constructor

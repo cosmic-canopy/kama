@@ -1,0 +1,20 @@
+// KR-608: a view a constructor builds from a place is held as the place's own view is. `Win.over(v: a.view())` reads
+// `a`'s buffer, and `b.grow()`, `b` a second handle to `a`'s object, runs after it: the growth traps. Through 0.9.1253
+// nothing was held, and `useW` read the buffer `grow` had freed (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::ConstView };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+}
+type view Win {
+    ConstView<int32> v;
+    public ctor over(ConstView<int32> v) { this.v = v; }
+    public const fn int32 first() { return this.v[0]; }
+    public const fn int32 firstPlus(int32 k) { return this.v[0] + k; }
+}
+fn int32 useW(Win w, int32 k) { return w.first() + k; }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; return cast<uint8>(useW(w: Win.over(v: a.view()), k: b.grow())); }

@@ -1,0 +1,11 @@
+// KR-608: a view argument into a value a `Shared` may hold is held at run time whatever writes it, so the static rule
+// refuses any write of what it views beside it, an element written in place included. `sumv(v: this.items.view(), k:
+// set(x: ref this.items[1]))` built through 0.9.1253 and returned 42 when `HV` was clean, and trapped when it was not
+// (called while a window over `this.other` was open). Compute the argument into a local first.
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::ConstView };
+fn int32 set(ref int32 x) { x = 7; return 2; }
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+type resource HV { DynamicArray<int32> items;
+  public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); this.items.add(item: 0); }
+  public fn int32 sib() { return sumv(v: this.items.view(), k: set(x: ref this.items[1])); } }
+fn uint8 main() { Shared<HV> s = new HV.make(); return cast<uint8>(s.sib()); }

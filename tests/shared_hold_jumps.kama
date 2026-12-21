@@ -1,0 +1,99 @@
+// KR-608: a hold is declared apart from where it begins, so C that jumps past its beginning compiles: an argument held
+// in an operand that runs only sometimes (`&&`, `||`, a `?:` arm), in a later condition of an `else if` ladder past 64
+// arms (lowered flat, each taken arm jumping past the rest), and after a destructor's early `return`. Through 0.9.1253
+// clang refused each ("jump bypasses initialization of variable with __attribute__((cleanup))"). A hold never begun
+// holds nothing, so the object grows freely afterwards.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+fn int32 put2(ref int32 p, int32 v) { p += v; return 1; }
+fn int32 ladder(Shared<H> a, Shared<H> b, int32 k) {
+  int32 r = 0;
+  if (k == 0) { r = 100; }
+  else if (k == 1) { r = 1; }
+  else if (k == 2) { r = 2; }
+  else if (k == 3) { r = 3; }
+  else if (k == 4) { r = 4; }
+  else if (k == 5) { r = 5; }
+  else if (k == 6) { r = 6; }
+  else if (k == 7) { r = 7; }
+  else if (k == 8) { r = 8; }
+  else if (k == 9) { r = 9; }
+  else if (k == 10) { r = 10; }
+  else if (k == 11) { r = 11; }
+  else if (k == 12) { r = 12; }
+  else if (k == 13) { r = 13; }
+  else if (k == 14) { r = 14; }
+  else if (k == 15) { r = 15; }
+  else if (k == 16) { r = 16; }
+  else if (k == 17) { r = 17; }
+  else if (k == 18) { r = 18; }
+  else if (k == 19) { r = 19; }
+  else if (k == 20) { r = 20; }
+  else if (k == 21) { r = 21; }
+  else if (k == 22) { r = 22; }
+  else if (k == 23) { r = 23; }
+  else if (k == 24) { r = 24; }
+  else if (k == 25) { r = 25; }
+  else if (k == 26) { r = 26; }
+  else if (k == 27) { r = 27; }
+  else if (k == 28) { r = 28; }
+  else if (k == 29) { r = 29; }
+  else if (k == 30) { r = 30; }
+  else if (k == 31) { r = 31; }
+  else if (k == 32) { r = 32; }
+  else if (k == 33) { r = 33; }
+  else if (k == 34) { r = 34; }
+  else if (k == 35) { r = 35; }
+  else if (k == 36) { r = 36; }
+  else if (k == 37) { r = 37; }
+  else if (k == 38) { r = 38; }
+  else if (k == 39) { r = 39; }
+  else if (k == 40) { r = 40; }
+  else if (k == 41) { r = 41; }
+  else if (k == 42) { r = 42; }
+  else if (k == 43) { r = 43; }
+  else if (k == 44) { r = 44; }
+  else if (k == 45) { r = 45; }
+  else if (k == 46) { r = 46; }
+  else if (k == 47) { r = 47; }
+  else if (k == 48) { r = 48; }
+  else if (k == 49) { r = 49; }
+  else if (k == 50) { r = 50; }
+  else if (k == 51) { r = 51; }
+  else if (k == 52) { r = 52; }
+  else if (k == 53) { r = 53; }
+  else if (k == 54) { r = 54; }
+  else if (k == 55) { r = 55; }
+  else if (k == 56) { r = 56; }
+  else if (k == 57) { r = 57; }
+  else if (k == 58) { r = 58; }
+  else if (k == 59) { r = 59; }
+  else if (k == 60) { r = 60; }
+  else if (k == 61) { r = 61; }
+  else if (k == 62) { r = 62; }
+  else if (k == 63) { r = 63; }
+  else if (k == 64) { r = 64; }
+  else if (k == 65) { r = 65; }
+  else if (put2(p: ref a.at(i: 0), v: b.first()) > 0) { r = 1; }
+  return r;
+}
+type resource X { Shared<H> a; Shared<H> b;
+  public ctor make(Shared<H> a, Shared<H> b) { this.a = a; this.b = b; }
+  ~X() { if (this.a.first() == 40) { return; } int32 v = put2(p: ref this.a.at(i: 0), v: this.b.grow()); } }
+fn uint8 main() {
+  Shared<H> a = new H.make(); Shared<H> b = a;
+  bool c = a.first() == 0;
+  bool and_ = c && put2(p: ref a.at(i: 0), v: b.first()) > 0;
+  bool or_ = !c || put2(p: ref a.at(i: 0), v: b.first()) > 0;
+  int32 t = c ? put2(p: ref a.at(i: 0), v: b.first()) : 0;
+  int32 l = ladder(a: a, b: b, k: 0);
+  { X x = X.make(a: a, b: b); }
+  int32 g = b.grow();
+  return cast<uint8>(a.first() + g + (and_ ? 1 : 0) + (or_ ? 0 : 1) + t + l - 100);
+}

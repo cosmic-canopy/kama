@@ -1,0 +1,21 @@
+// KR-608: a compound's place in the object a `Shared` field holds is written only if the field still holds that object
+// once the right side has run. Here a second handle replaces the field in the right side, and the store traps. Through
+// 0.9.1252 it wrote into the freed `H` (ASan heap-use-after-free).
+import { std::memory::Shared };
+type resource H {
+    friend main[...];
+    int32 n;
+    public ctor make() { this.n = 40; }
+}
+type resource O {
+    friend main[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+}
+fn uint8 main() {
+    Shared<O> o = new O.make();
+    Shared<O> o2 = o;
+    o.sh.n += o2.replaceSh();
+    return cast<uint8>(o.sh.n);
+}

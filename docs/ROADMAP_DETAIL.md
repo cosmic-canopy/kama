@@ -4068,6 +4068,14 @@ an operator that writes `this` is unseen: `put(p: ref h.at(i: 0), v: h + 2)` wit
 reads an operator's write of `this` off the ruling: under every option a `const`-reading operator writes nothing, and
 under 2 and 3 a writable one writes its receiver.
 
+**And a third, the run-time model's.** The review of the run-time hold (2026-12-20, `0.9.1253`) found the same
+blindness wherever a write is looked for. On a plain local, `borrow x.at(i: 0) as y { int32 k = x + 1; … }` writes freed
+storage (ASan), and so does `x.at(i: 0) += x + 1` (probes `op04`, `op10`); through two handles to one object,
+`a.h.at(i: 0) += b.h + 1` and `put(p: ref a.h.at(i: 0), v: b.h + 1)` write freed storage too (`op06`, `op09`), where
+the same shapes calling a method that grows `b.h` trap (`op07`). Under every option a `const`-reading operator writes
+nothing, and under 2 and 3 a writable operator is a non-`const` method call to the freeze, the write scan and the
+run-time access alike.
+
 <a id="s2-trackcaller-mint"></a>
 
 ### A `@trackCaller` mint named in a `borrow` does not compile in C (KR-580)
@@ -4097,28 +4105,12 @@ compares a view being stored with the view it is stored into. Three routes reach
 The call-site rule wants every pair of view-bearing arguments the callee could store one into the other, and a contract
 value bound to a view wants the view's depth. **Size:** M.
 
-### Found by the third review of the place rules and the review of KR-579, 2026-12-19 (KR-608..616)
+### Found by the third review of the place rules and the review of KR-579, 2026-12-19 (KR-609..616)
 
 The third adversarial review of `0.9.1240`–`0.9.1242` (the `?:`, compound-assignment and `match` place rules) and the
 review of KR-579's first build ran every probe on the build under review, `0.9.1239` and `0.9.1228`. What they found
 in the new rules was fixed in `0.9.1244`; these are the older defects their baselines showed. Each was measured on
-`0.9.1242`, except KR-608, measured on `0.9.1244`.
-
-<a id="s2-shared-two-handles-compound"></a>
-
-#### Two `Shared` handles to one object let a compound assignment write freed memory (KR-608)
-
-```kama fragment
-Shared<H> a = new H.make();
-Shared<H> b = copy a;
-a.at(i: 0) += b.grow();   // 40 where 42: `at`'s place is in the array `grow` reallocated
-```
-
-The compile-time rule sees one handle (`s.at(i: 0) += s.grow()` is refused since `0.9.1244`) and cannot see two: which
-handles share an object is a run-time fact. A `Shared` place is guarded at run time instead: a write through a mutable
-`Shared` takes an exclusive access to its object, and that check does not trap here (it does for a `match` over
-`s.get()` whose arm calls `s.junk()`, 134), so the run-time half is what is missing. Probe `r1_shared_two_handles`. **Size:** M (the access a compound's place takes through a
-`Shared` must span its right side).
+`0.9.1242`.
 
 <a id="s2-user-operator-element-compound"></a>
 
@@ -4393,7 +4385,30 @@ way and are not judged yet; the `give` of each is refused since `0.9.1250`, so t
 `xs[0] + grow(xs: ref xs)` reads its left operand after the right side wrote it (`lop_ref_mut`, and `p01` over a
 `clear`, 39 where 61), and a value field read through a method the same (`lop_types`), where SPEC says an operator's
 operands run in the order written. For a left operand the answer may be a temporary instead of a refusal, as a scalar
-takes one already. **Size:** M.
+takes one already.
+
+A plain `=` is the fifth shape: `a.atV(i: 0) = V.make(x: 40 + a.grow())` stores a value type through a place a method
+hands back, emitted `(*atV(&a, 0)) = V_make(…)`, and clang reaches an aggregate store's place before its value, so the
+store writes into the buffer `grow` freed (probes `p04`/`p05` of the run-time hold's review, ASan heap-use-after-free on `0.9.1249`
+and `0.9.1253`). The third review met it through a handle field as well: `this.sh.v = V2.make(x: this.reset() + 42)`,
+with `reset` replacing `this.sh`, stores into the object it dropped (`n07`, one path; `n06` through two handles; ASan on
+both builds). A scalar, a `string` and an owning row stored the same way are sound (`p57`, `p58`, `p84`): the
+compound rule (refuseCompoundRhsWrite) is asked of compounds only. Whatever closes these shapes for one handle, the run-time
+hold must cover them for two, as it covers a compound's place and a call's arguments. The seventh review met two more
+through a box: an element of an `InlineArray` in the object it holds, `o.sh.ia[0] = o2.replaceSh() + 40`, which kama
+itself reaches before the value (`__set(kama_plc, 0, …)` on the array's address; `a13`, one handle `a21`, an `Owned`
+field `a22`), and an aggregate field, `o.sh.v = V.make(x: o2.replaceSh() + 40)` (`a15`, `a18`); ASan heap-use-after-free
+on `0.9.1249` and `0.9.1253` for each. The same places in a compound are checked since `0.9.1253`. The eighth met an
+index that replaces the box its container is reached through: `o.sh.ia[idx(o: o2)] += 2`, `idx` replacing `o.sh`, reaches
+the array before `idx` runs, with no hold and no box check, and so do a read, a `ref` argument and a plain `=` of it,
+a nested index, and a `DynamicArray` in the box (probes `c2_05` to `c2_05n`; ASan on `0.9.1249` and `0.9.1253`). With
+one handle it builds too (`int32 r = g.sg.items[g.replaceSg()]`, `c2_05k`, and through an `Owned`, `c2_05l`), where
+`o.sh.ia[1] += o.bumpK()` is refused: an index's operand is not asked whether it may replace a box on its container's
+path.
+
+An index's receiver that is a view or a borrowed `string` is the sixth (the fourth review of the run-time hold, probes
+`r11`, `r12`, ASan heap-use-after-free on `0.9.1249` and `0.9.1253`): `xs.view()[grow(xs: ref xs)]` and
+`s.bytes()[clr(s: ref s)]` read the storage the index's own call freed. **Size:** M.
 
 <a id="s2-simd-lane-read"></a>
 
@@ -4523,6 +4538,324 @@ freezes the local, not the object it borrows (`contractLocalPlaces`), so a write
 The reverse is refused today: a window through `h` and `k.junk()` inside it. Probes `p13d_baseline_contract_param` and
 `p13e_baseline_contract_local` (the `match` forms are `p13` and `p13c`). **Size:** S.
 
+### Found by the reviews of the run-time hold, 2026-12-20 (KR-633..643, KR-649..654)
+
+The adversarial review of the run-time hold on a place reached through a `Shared` (`0.9.1253`) ran 98 probes on the build under review and on `0.9.1249`. What
+it found in the hold was fixed before the commit: clang refused a hold an operand that runs only sometimes or a long
+`else if` ladder jumped past; a wait while a place was held let another fiber in, which a debug build caught as a
+missed park; a `ref` argument read through a box field, a `string` a read-only intrinsic is handed, a place in a named
+constructor or a destructor, a place a free function hands back, a place in a second `Shared` along its path and a user
+operator's compound were not held; a contract argument read through a fresh handle was neither held nor refused; and a
+held view argument was judged loosely, so one handle built a program the hold trapped. A second review (192 probes)
+found five more in the hold, fixed too: a free function's `ref` argument naming a handle by a field or an element, and
+a view a free function makes, were not held; neither were the arms of a `?:` argument or receiver; a call through a
+`fnptr` inside a hold was missed by the park rule; and a place reached through a method of a second object along the
+path was not held. KR-633 and KR-634 are older, and `0.9.1249` shows each, through a window as well as through the
+hold; KR-635..638 are older defects outside the hold that the probes met on the way. A user operator that writes its
+operand, which neither the hold nor the static rules see, is KR-579's. A third review (210 probes) found six more,
+fixed too: in a method entered clean, a write through `this` while a place reached through a handle to the same object
+was held skipped its check, since the fast body counted only `borrow` windows; a place nine objects down was held in
+none of them; a view a constructor or an enum case builds from a place was not held, nor a receiver that is a view,
+which no rule judged either, with or without a `Shared` (`Win.over(v: xs.view()).firstPlus(k: grow(xs: ref xs))`
+read freed storage); a `?:` arm reached through code was neither held nor refused; and `&=`, `|=` and `^=` were C's
+own compounds, with no hold and their operands unsequenced. A fourth review (161 probes) found
+three, fixed too: a place or a view a method of a local object hands back from its own argument, a view a view's method
+hands back, a value `match`'s arms and a generic forwarder's view argument were held in nothing; a compound on a member
+of a `@packed` type took the member's misaligned address for the new bitwise and user-operator forms; and a hold span
+turned a clean body's unchecked call into a checked one with no hold emitted, 17% slower in a tight loop. KR-639..642
+are older, or a refusal, and `0.9.1249` shows each but KR-641. A fifth (176 probes) found three, fixed too: an element of
+a view (`a.vm()[0] += b.grow()`) and a block arm's `:=` value stood in nothing, held or judged, so with one handle or
+none they built and read freed storage, and the new bitwise forms did where C's had run the right side first; and a
+field of the object a `Shared` holds was held there, though only replacing the handle moves it, so
+`a.items.add(item: b.grow())` trapped where it was sound, a one-handle form was refused, and a loop of the first ran
+2.7 times as long. KR-643 is older. A sixth (183 probes) found six, fixed too. The fifth's fix left a place in the
+object a handle field holds held in nothing, so replacing the handle freed what a later call read, while the hold it
+kept on the object the field is in trapped a sound call through that same field; and a write of an outer object that
+replaces the handle inside it, reached through an `Owned`, was counted by no rule. Such a place is now checked, not
+held: the handle is read where the place is reached and compared where it is used, and the program traps only if
+another handle replaced it. The fifth's loop runs as fast as on `0.9.1249` (200M iterations, `--release`, Apple M-series, runs
+interleaved: 0.340 s against 0.339–0.344 s; the hold took 0.347–0.350 s). An element of a `?:` or a `match` of views
+was held in nothing and judged by no rule; a view a block arm yields of a handle the arm declares outlived the
+handle, and is refused; and `&=`, `|=` and `^=` with a right side that only reads ran it before the place. A handle
+replaced by one at the same address is not caught; the place then writes into the live replacement. A seventh
+(229 probes) found five, fixed too: a field named bare, the implicit `this.`, was taken for a local by the access model,
+so a place reached through it was no access at all, hold, check, window or call (`sh.n += other.replaceSh()`,
+`borrow items.view() as v { other.grow(); }`), on `0.9.1249` too; an element of an `InlineArray` in the object a box
+holds stopped the walk for the box, so it was held, checked and judged by nothing; a contract box's receiver
+(`o.sc.get(k: o2.replaceSc())`) was read before the arguments and checked by nothing; and the park rule refused a wait
+that only a box check spans, and lost a hold's close when the compound's right side held a compound of its own. A box
+replaced while its old object lives on elsewhere traps too, since the check sees the replacement and not what it freed;
+`0.9.1249` built those. KR-649 is older. An eighth (241 probes, and the seventh's 229 again) found nothing in the
+hold or the check; KR-651..654 are older, and so is a box replaced by an index, which joins KR-626.
+
+<a id="s2-contract-access"></a>
+
+#### A place reached through a `Shared` of a contract, or a contract parameter, is no access at run time (KR-633)
+
+```kama fragment
+type contract Slots for resource { fn ref int32 slot(isize i); }
+Shared<Slots> g = a;  g.slot(i: 0) += a.grow();            // `a` a `Shared<HS>`, `HS implements Slots`
+fn void via(Slots k, Shared<HS> b) { k.slot(i: 0) += b.grow(); }
+```
+
+Each writes into the buffer `grow` freed (probes `p20`, `p66`, `p66b`; windows `p67`, `p68`). `accessTargetOf`, which
+the run-time accesses and the hold both ask, passes over a `Shared<Contract>`'s object because a contract is no class
+(the `kama_vtbl` size it would hold is written for it, and never reached), and takes a by-value contract parameter for
+the frame's own storage, which it is not: it borrows its object. With one handle the static rules refuse each shape
+(KR-632 is the window's gap there). The fix is in `accessTargetOf`: a contract object is held whole, by the size its
+vtable answers, and a contract parameter is a borrow, as `this` and a `ref` parameter are. **Size:** M.
+
+<a id="s2-place-other-object"></a>
+
+#### A place a method hands back from another object is held in its receiver (KR-634)
+
+```kama fragment
+type resource H { Shared<Inner> inner; public fn ref int32 at(isize i) { return this.inner.at(i: i); } }
+a.at(i: 0) += c.grow();          // `c` a second handle to the `Inner` that `a.inner` holds
+```
+
+The caller sees a place `at` hands back and holds `a`'s object, where the run-time accesses take every place a method hands back to be
+(`accessTargetOf`); the place is in the `Inner`, which `c.grow()` reallocates (probe `p03`; a window, `p07`). Swift
+answers with the accessor's own access: a `_modify` coroutine begins the access on the storage it yields and holds it
+for the yield, so the conflict is met inside the callee. kama's place-returning method hands back a pointer and is
+done, so the caller must know the object, either from the callee's body (the path its `return` takes, a summary the
+call reads) or by refusing a `ref` return through a handle the receiver holds. The choice wants a ruling. **Size:** M.
+
+<a id="s2-resource-op-compound-drop"></a>
+
+#### A compound assignment through a resource's `operator+` never drops the value it replaces (KR-635)
+
+```kama fragment
+type resource B { DynamicArray<int32> d; public B operator+(B rhs) { return B.make(x: this.d[0] + rhs.d[0]); } }
+{ B b = B.make(x: 40); b += B.make(x: 2); }      // makes 40, 2, 42; drops 2 and 42: the 40 is never dropped
+{ B b = B.make(x: 40); B c = B.make(x: 2); b = b + c; }   // drops all three
+```
+
+Probes `u20`, `u21` and a trace of each destructor, on `0.9.1243` to `0.9.1253`. The plain assignment drops the value
+it overwrites and the compound one does not (a value type, which has nothing to drop, shows nothing). The fix is the
+compound's store: the old left operand is dropped after the operator returns and before the
+result is written, as `b = b + c` does. **Size:** S.
+
+<a id="s2-trackcaller-local-variant"></a>
+
+#### A `@trackCaller` method reached through a field of a `Shared` receiver loses its location (KR-636)
+
+```kama fragment
+type resource P { DynamicArray<int32> data; public fn void flip() { this.data.swap(i: 0, j: 1); } }
+Shared<DynamicArray<int32>> d = new DynamicArray<int32>.empty();     // its presence is the trigger
+Shared<P> p = new P.make(); p.flip();
+```
+
+clang refuses the C: "too few arguments to function call, expected 5, have 3" (probe `x06`; `0.9.1243` to `0.9.1253`).
+A `Shared<DynamicArray<int32>>` makes `DynamicArray.swap` emit a `__kama_local` variant beside its ordinary one, and
+`swap` is `@trackCaller`, so both take the caller's file and line. The call through `this.data` of a `Shared<P>`'s
+object, made inside the run-time access the receiver arms, picks the local variant and passes the receiver and the two
+indices only. Without the `Shared<DynamicArray<int32>>` (`P p` or `Shared<P>` alone) it builds and returns 42.
+`Shared<PriorityQueue<int32>>`'s `pop()` hits the same path inside std (`priority_queue.kama:115`, probe `std01`).
+KR-580 is the same tail missing at another site, a mint in a `borrow` header; the two want the one rule that every call
+of a `@trackCaller` method appends it. **Size:** S.
+
+<a id="s2-ref-of-returned-handle"></a>
+
+#### `ref` of a handle a call returns reaches clang (KR-637)
+
+```kama fragment
+type resource Holder { Shared<H> h; public fn Shared<H> getH() { return copy this.h; } }
+fn ref int32 pick(ref H h) { return h.at(); }
+pick(h: ref x.getH()) += 2;
+```
+
+clang refuses the C: "cannot take the address of an rvalue" of the `Shared<H>` the call returns (probe `g05`;
+`0.9.1243` to `0.9.1253`). `ref` of a handle names its object, and the handle here is a temporary. `ref mk()`, with
+`mk` returning a value type, is refused, "a non-`const` `ref` cannot take a temporary (a call/constructor result)"; a
+call returning a handle passes that check because the place is the object, not the handle. The answer wants deciding:
+hold the returned handle in a temporary to the end of the statement, which keeps an object the handle alone owns alive
+for the call, or refuse it as every other temporary is. **Size:** S.
+
+<a id="s2-virtual-ref-method"></a>
+
+#### A place an overridden virtual method hands back reaches clang (KR-638)
+
+```kama fragment
+type virtual(maxDepth: 1) resource Base { DynamicArray<int32> items;
+    public fn ref int32 at(isize i) { return this.slot(i: i); }
+    protected virtual fn ref int32 slot(isize i) { return this.items[i]; } }
+type final resource Der extends Base { DynamicArray<int32> extra;
+    protected override fn ref int32 slot(isize i) { return this.extra[i]; } }
+```
+
+clang refuses the C: "indirection requires pointer operand ('int32_t' invalid)" at `return this.slot(i: i)`, emitted
+`&((*KAMA_SLOT(…, kama_vptr->k_slot)(self, k_i)))` (probe `b03`; `0.9.1249` and `0.9.1253`). Without the override the
+call is direct and the program returns 42. The call through the vtable is dereferenced as a place, and its slot's type
+returns the value, not its address; the slot wants the place's pointer type, as the direct call has. **Size:** S.
+
+<a id="s2-call-access-forwarder"></a>
+
+#### A call's own access misses a place or a view handed to it through a forwarder (KR-639)
+
+```kama fragment
+fn int32 gv(ConstView<int32> v, Shared<H> b) { int32 g = b.grow(); return v[0] + g; }
+gv(v: a.view(), b: b)              // traps: the call holds `a`'s items for its length
+gv(v: m.pass(v: a.view()), b: b)   // `m` a local `Maker`: reads the buffer `grow` freed
+```
+
+A call handed a view or a place holds the object it is in for the call's length (since `0.9.708`), so a callee that grows the
+object through a second handle traps. The object is the argument's first one (`accessTargetOf`), and a forwarder's is
+not where the place is: a method of a local object (`m.pass(v: a.view())`, probe `g12c4`), a free function
+(`passFree(v: a.view())`, `g12c3`), a view a constructor builds (`Win.over(v: a.view())`, `g12c1`; `g12` through a
+method), and a `ref` place (`ref m.pass(p: ref a.at(i: 0))`, `g13c`; `ref passFree(…)`, `g13b`). Each reads freed
+storage on `0.9.1249` and `0.9.1253`. The run-time hold over later arguments walks these shapes since
+`0.9.1253` (`heldTargets`); the call's access wants the same walk, with the region the place has where the
+forwarder's own access had one. **Size:** M.
+
+<a id="s2-packed-member-address"></a>
+
+#### A member of a `@packed` type is handed out by its misaligned address (KR-640)
+
+```kama fragment
+@packed type value Reg { public uint8 ctrl; public bool on; public uint8 small; public uint32 data; … }
+put(p: ref rs[1].data);            // `fn void put(ref uint32 p)`: a misaligned `uint32_t*`
+ps[1].w = W.make(x: 42);           // `@packed P { uint8 c; W w; }`: `W` built through a misaligned `W*`
+```
+
+UBSan reports "load of misaligned address" and "store to misaligned address" on both (probes `pq01`, `pq03`;
+`0.9.1249` and `0.9.1253`), and a strict-alignment target, where SPEC places `@packed` as the register-block idiom,
+faults. A method on such a member gets a misaligned `this` the same way (`ps[1].s.length()` on a `string` member,
+`p16`), and so do `rs[1].data++` (`p01`), a `string` member's `+=` (`p13`) and a compound on an element of an
+`InlineArray` member (`bs[1].arr[1] += ten()`, `p14`), each on `0.9.1249` too. A compound on one has reached the member
+through its packed object since `0.9.1253` (`emitPackedCompound`), which a pointer to a packed type, alignment 1, may
+always do. Rust refuses a reference to a packed field (E0793, "reference to packed field is unaligned"), and its
+answer is a copy: `{ let mut d = r.data; put(&mut d); r.data = d; }`. kama's choice is between refusing a `ref`, a
+receiver and a build into such a member, naming the copy to write, and making the copy itself where the member is
+handed over; the build into one is a store of a value built aside either way. **Size:** M.
+
+<a id="s2-inline-array-view-write"></a>
+
+#### A view over an `InlineArray` is refused beside an in-place write (KR-641)
+
+```kama fragment
+fn isize zap(ref InlineArray<int32>#(2) a) { a[1] = 2; return 0; }
+sumv(v: ia.view(), k: zap(a: ref ia))                 // refused since 0.9.1252
+ia.view().slice(from: zap(a: ref ia), count: 2)       // refused since 0.9.1253
+```
+
+Both say a later argument "would read storage `k` moved or freed" (probes `r05`, `r07`, `r09`), and `0.9.1249` built
+both, exit 42. An `InlineArray`'s elements live in the array, so a write through `ref ia`, even of the whole array,
+leaves them where the view reads them; with `string` elements the strings it replaces are dropped, and the view reads
+the new ones. The rules (`laterWriteMoves` for the argument and the view receiver) count every write of a view's root
+as a move. They want the `InlineArray` case placeCanMove already has (`inPlace`), for a root reached without a heap
+container or a handle on its path; and where a write is refused that does not move the storage, the sentence should
+say what it does. **Size:** S.
+
+<a id="s2-simd-compound"></a>
+
+#### A `Simd` compound assignment passes `kama check`, and clang refuses its C (KR-642)
+
+`Simd<int32>#(4) a = [8, 10, 2, 2]; Simd<int32>#(4) b = [32, 0, 1, 1]; a += b;` passes `kama check` and the build fails:
+"controlling expression type 'Simd__kama_of__int32__kama_and__4__kama_end *' not compatible with any generic association
+type" (probe `k08`, `0.9.1249` and `0.9.1253`): the compound reaches the place operators' `_Generic`, which has no
+`Simd`. `a = a + b` builds and returns 42. A `Simd` compound is its operator and a store, as a user type's is. KR-627 is
+the lane read's twin. **Size:** S.
+
+<a id="s2-payload-handle-view"></a>
+
+#### A view a `match` arm yields through a payload binding's handle is held in nothing (KR-643)
+
+```kama fragment
+Optional<Shared<H>> o = Optional::Some(value: a);
+sumv(v: match (o) { case Some(value: h): h.view(); case None: c.view(); }, k: a.grow());
+```
+
+The handle `o` holds is a second one to `a`'s object, so this is the two-handle case whichever is named: `sumv` reads
+the buffer `grow` freed (ASan heap-use-after-free, `0.9.1249` and `0.9.1253`, with `a` or a copy `b` growing it). The
+hold over a view argument walks a `match`'s subject and its arms (heldTargets); the subject `o` is frame storage, and
+the arm's `h.view()` names a binding that is out of scope where the hold begins, after the `match` has run, so it
+resolves to no object. The object is the one the payload's handle holds, which the hold can name through the subject's
+payload, as the access a borrowing `match` takes does; or the `match` can hold it in its arm, before the value leaves.
+**Size:** M.
+
+
+<a id="s2-inline-array-handle-field"></a>
+
+#### A field of an `InlineArray` element that is a handle reaches clang (KR-649)
+
+```kama fragment
+type resource R { InlineArray<Shared<H>>#(2) ih; … }
+o.ih[0].n += 2;                    // clang: "cannot take the address of an rvalue of type `Shared<H>`"
+int32 k = o.ih[0].n;               // the same
+o.ih[0].firstPlus(v: 2);           // builds
+```
+
+Each passes `kama check`, and clang refuses the C (probes `z11`..`z18` of the run-time hold's seventh review, on
+`0.9.1249` and `0.9.1253`; a local `InlineArray<Shared<H>>#(2) ih = [give a, give b]` the same). The element is read by
+value (`InlineArray<…>__get`), and a field reached through the handle auto-derefs it as a place, `…__derefMut(&(<that
+rvalue>))`. A method through the element takes the handle as a receiver and builds. The note in *The graph channel*
+below, that `InlineArray<Shared<X>>` "is refused earlier (an element must be a `value`)", does not hold: the type is
+accepted as a field and as a local. The fix reads the element as a place (`__at`) wherever a field or a method reaches
+through it, as a `DynamicArray<Shared<H>>` element already is. **Size:** S.
+
+<a id="s2-contract-arg-call-access"></a>
+
+#### A contract argument is no access for the call's length (KR-651)
+
+```kama fragment
+fn int32 viaC(Src s, Shared<OC> o2) { int32 k = o2.replaceSc(); return s.get(k: k); }
+viaC(s: o.sc, o2: o2)              // `o2` a second handle to `o`: `get` runs on the freed object
+```
+
+Found by the run-time hold's eighth review (probes `c3_36`, `c3_36b` through an `Owned<Src>`, `c3_40` a class object
+handed as `Src`, `c3_49` a `DynamicArray<HS>` element and the callee growing the array, `c3_53` in a method, `c3_32`
+the parameter as a receiver); ASan heap-use-after-free on `0.9.1249` and `0.9.1253` for each. A call holds what a `ref`
+or `const ref` argument hands it, and what a view argument reads, for the call's length, so the callee's write through
+another handle traps (`viaH(h: ref o.sh, o2: o2)` and the `const ref HS` twin do). The loop that arms those accesses
+skips every argument that is neither `ref` nor a view (`if (!p.byRef && !view) continue;` in emitReorderedCall), and a
+contract parameter is by value, though it borrows its object as a `ref` one does: the hold over later arguments
+(`contractBorrowPlaces`) and the static rule already treat it so. The fix arms the call's access over each place a
+contract argument borrows (`contractBorrowPlaces`), as for a `ref` one. With the old object kept alive elsewhere
+(`keep = copy o.sc`, `c3_54`) such a call then traps, as a box check does. KR-633 is the callee's side. **Size:** S.
+
+<a id="s2-inline-array-incr"></a>
+
+#### `++` or `--` on an `InlineArray` element reaches clang (KR-652)
+
+`InlineArray<int32>#(4) ia = [40, 40, 40, 40]; ia[1]++;` passes `kama check`, and clang refuses
+`KAMA_POSTADD(&(InlineArray…__get(…)), …)`: "cannot take the address of an rvalue of type `int32_t`" (probes `c2_35a`
+to `c2_35h` of the run-time hold's eighth review: a local, a value field, through `Shared<H>` and `Owned<H>`, prefix and
+postfix, `--`; `0.9.1249` and `0.9.1253`). `ia[1] += 1` reaches the element through the `__at` place accessor and
+builds, as does `d[0]++` on a `DynamicArray`. The increment reads the element through the `__get` accessor, which
+returns a value; it wants the place accessor `+=` uses. **Size:** S.
+
+<a id="s2-static-bare-field"></a>
+
+#### A static method takes a bare name for a field of its type (KR-653)
+
+```kama fragment
+type resource Q { Shared<H> sh;
+    public static fn int32 st() { return sh.n; } }       // "`n` is private in `H`"
+    // ... foreach (int32 sh in xs) { r = sh; }            // "an assignment expects a number, … a `Shared<H>`"
+```
+
+A static method has no `this`, so a field of its type is not in scope there by a bare name, yet the name resolves to
+it: `sh.n` is judged as the field's `n`, and a `foreach` binding named `sh` is typed as the field (probe `c1_48` of the
+run-time hold's eighth review, and `s2`/`s3` beside it; `0.9.1249` and `0.9.1253`). A local `int32 sh = 42` builds
+and returns 42. The implicit `this.` (placePath, isImplicitField, the name's type) wants a receiver, and a `foreach`
+binding wants to be found before the type's fields, as a local is. **Size:** S.
+
+<a id="s2-contract-handle-collection"></a>
+
+#### A collection of handles over a contract cannot be written or walked (KR-654)
+
+```kama fragment
+DynamicArray<Shared<Src>> scs = DynamicArray.empty();      // `Src` a contract
+scs.add(item: give t);                                     // builds
+scs[0] = give u;                                           // "cannot `give` out of a field/element"
+foreach (Shared<Src> s in scs) { … }                       // "needs a nullary `iterator()`"
+```
+
+Both refused on `0.9.1249` and `0.9.1253` (probes `c3_33` of the run-time hold's eighth review, and `c1` beside it);
+the same program over a class, `DynamicArray<Shared<HS>>`, builds. The first message is wrong on its face: the store
+puts a value into the element and takes none out. `foreach (ref Shared<Src> s in scs)` builds (`c3_34`). An `InlineArray`
+literal of `give`n contract handles is refused the same way. **Size:** S.
 ### `base.f` is not a place of `this` (KR-647)
 
 Found by the second adversarial review of the read-only `?:` place (of `0.9.1239`), as the baselines for its `base.`
@@ -6222,7 +6555,7 @@ and `binary` (KBIN)** — see [SPEC.md](SPEC.md) "Serialization". What remains i
     both claim it does. Both are wrong, and the comment has claimed it since Phase A.
   - **The "collection OF nodes is not walked yet" message has nothing to do with collections.** It fires only
     for `Owned<Shared<X>>`, reporting the subject as `std::memory::Shared<Leaf>` — it calls a smart pointer a
-    collection. `InlineArray<Shared<X>>` is refused earlier (an element must be a `value`), so no intrinsic
+    collection. `InlineArray<Shared<X>>` is refused earlier (an element must be a `value`; not so, KR-649 found), so no intrinsic
     collection of edges can exist at all.
   - **The adapters POLLUTE the user's type.** `head.typeName()` and `head.typeIndex()` compile from user code
     on a user's own `@generate` node type: 7 synthesized public members + 3 conformances, because a contract
@@ -12654,6 +12987,31 @@ C has no zero-size object, so the fix is one of these:
 - a one-case, payload-free enum lowers to something that `Map` can skip.
 
 Not yet briefed. The first is the least code if `Map` can tell at compile time.
+
+<a id="s9-clean-method-loop"></a>
+
+### A method whose object was clean on entry pays for its checks in a loop (KR-650)
+
+```kama fragment
+type resource R { DynamicArray<int32> items; int64 sum;
+    public fn void run(int32 n) {
+        for (int32 i = 0; i < n; i++) { this.items.add(item: i & 1023); this.sum += cast<int64>(this.items[cast<isize>(i)]); } } }
+Shared<R> r = new R.make(); r.run(n: 100000000);
+```
+
+Measured 2026-12-21 on `0.9.1253` against `0.9.1249`, `--release`, Apple M-series, six interleaved rounds on a quiet
+machine: 0.218–0.227 s on both. With the fields named bare, `0.9.1249` ran it in 0.124–0.130 s, because the access
+model took a bare field name for a local and checked nothing: a hole the run-time hold's seventh review found, closed
+in `0.9.1253`, where the bare spelling costs what `this.` always did. So 0.127 s is the loop with no checks, and the
+checks cost 75% here whether or not they ever run. Whose cost: every method of a type a `Shared` may hold that writes
+its fields in a hot loop.
+
+The run-time checks of two handles (SPEC *Smart pointers*, "Two handles to one value…") find the object clean on entry
+once (`kama_access_clean`) and branch on it at each access: a call through a field is `KAMA_CALL_NONE`, `(void)0` when
+clean, and a field write is `kama_tclean ? (void)0 : kama_access_write(…)`. So nothing runs on the clean path; the cost
+is what the other path's opaque call does to the loop around it, to be measured before deciding: likely `self->k_sum`
+stored and reloaded each pass, where the unchecked loop keeps it in a register, and the loop not unswitched on
+`kama_tclean`. The answers to weigh are a clean twin of the body that the entry branches to once, or clang's loop unswitching coaxed by the branch's form. **Size:** M.
 
 <a id="s9-packed-le-reads"></a>
 

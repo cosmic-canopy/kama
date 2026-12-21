@@ -1,0 +1,12 @@
+// KR-608: a `ref` argument handed the object a field `Owned` holds (`ref this.box` to a `ref V`) is checked: `putV` runs
+// only if the field still holds that object once the arguments after it have run, so `replace` through a second handle,
+// which drops the box, traps. Through 0.9.1253 nothing was held or checked, and `putV` wrote into the dropped box (ASan
+// heap-use-after-free).
+import { std::memory::Shared, std::memory::Owned };
+type value V { int32 x; public ctor make(int32 x) { this.x = x; } public fn void add(int32 by) { this.x += by; } public const fn int32 get() { return this.x; } }
+fn void putV(ref V p, int32 v) { p.add(by: v); }
+type resource B { Owned<V> box;
+  public ctor make() { Owned<V> nb = new V.make(x: 40); this.box = give nb; }
+  public fn int32 replace() { Owned<V> nb = new V.make(x: 1); this.box = give nb; return 2; }
+  public fn int32 boxRefFrom(Shared<B> o) { putV(p: ref this.box, v: o.replace()); return this.box.get(); } }
+fn uint8 main() { Shared<B> a = new B.make(); Shared<B> b = a; return cast<uint8>(a.boxRefFrom(o: b)); }

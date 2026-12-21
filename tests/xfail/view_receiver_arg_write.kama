@@ -1,0 +1,15 @@
+// A receiver that is a view is reached before its arguments run and read when the method runs, so an argument that
+// writes what it views is refused, as for a view argument. Through 0.9.1253 no rule judged a view receiver, and
+// `firstPlus` read the buffer `grow` had freed (ASan heap-use-after-free), with no `Shared` anywhere.
+import { std::collections::DynamicArray, std::collections::ConstView };
+type view Win {
+    ConstView<int32> v;
+    public ctor over(ConstView<int32> v) { this.v = v; }
+    public const fn int32 firstPlus(int32 k) { return this.v[0] + k; }
+}
+fn int32 grow(ref DynamicArray<int32> xs) { for (int32 i = 0; i < 64; i++) { xs.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 40);
+    return cast<uint8>(Win.over(v: xs.view()).firstPlus(k: grow(xs: ref xs)));
+}

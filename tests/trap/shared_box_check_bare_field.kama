@@ -1,0 +1,21 @@
+// KR-608: a field named bare is `this.` that field. A place in the object a handle field holds, reached through the bare
+// name, is checked as `this.sh.n` is: the other handle replaces `sh` while the right side runs, and the compound traps
+// before it writes the object that replacement freed. Through 0.9.1252 a bare field name was taken for a local, frame
+// storage, and this wrote freed memory (ASan heap-use-after-free).
+import { std::memory::Shared };
+type resource H {
+    friend Q[...];
+    int32 n;
+    public ctor make() { this.n = 40; }
+}
+type resource Q {
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+    public fn int32 bump(Shared<Q> other) { sh.n += other.replaceSh(); return sh.n; }
+}
+fn uint8 main() {
+    Shared<Q> q = new Q.make();
+    Shared<Q> q2 = q;
+    return cast<uint8>(q.bump(other: q2));
+}

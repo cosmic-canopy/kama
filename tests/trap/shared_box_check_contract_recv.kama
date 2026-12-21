@@ -1,0 +1,21 @@
+// KR-608: a handle field over a contract, called through, is read before the arguments run, so its box is checked as a
+// call's is: the other handle replaces the field in the argument, and the call traps before `get` runs on the object
+// the replacement freed. Through 0.9.1252 it ran there (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Src for resource { const fn int32 get(int32 k); }
+type resource HS implements Src {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn int32 get(int32 k) { return this.items[0] + k; }
+}
+type resource OC {
+    friend main[...];
+    Shared<Src> sc;
+    public ctor make() { Shared<Src> t = new HS.make(); this.sc = give t; }
+    public fn int32 replaceSc() { Shared<Src> t = new HS.make(); this.sc = give t; return 2; }
+}
+fn uint8 main() {
+    Shared<OC> o = new OC.make();
+    Shared<OC> o2 = o;
+    return cast<uint8>(o.sc.get(k: o2.replaceSc()));
+}

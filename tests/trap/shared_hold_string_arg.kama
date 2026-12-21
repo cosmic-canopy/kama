@@ -1,0 +1,14 @@
+// KR-608: a `string` a read-only intrinsic is handed, read through a `Shared`, is held while the arguments after it run:
+// its bytes are read when the call runs, so `grow` through a second handle, which overwrites it, traps. Through 0.9.1253
+// `replace` compared against the freed string (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource S { DynamicArray<string> ss;
+  public ctor make() { this.ss = DynamicArray.empty(); string k0 = "hello, world, this string"; string k = k0 + " is long enough to live on the heap"; this.ss.add(item: give k); }
+  public fn ref string atS(isize i) { return this.ss[i]; }
+  public fn string grow() { this.ss[0] = "short"; return "Y"; } }
+fn uint8 main() {
+  Shared<S> a = new S.make(); Shared<S> b = a;
+  string h = "say hello, world, this string is long enough to live on the heap!";
+  string r = h.replace(old: a.atS(i: 0), with: b.grow());
+  return cast<uint8>(r.length());
+}

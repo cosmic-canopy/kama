@@ -1,0 +1,20 @@
+// KR-608: the compound form of box_outer_owned_write: `o.replaceSh()` may replace `o.sh`, which `o.sh.n` is in, and the
+// place is reached before the right side runs. 0.9.1249 refused it; 0.9.1252 built it and wrote a freed `H`
+// (ASan heap-use-after-free).
+import { std::memory::Shared, std::memory::Owned };
+type resource H {
+    friend main[...];
+    int32 n;
+    public ctor make() { this.n = 40; }
+}
+type resource O {
+    friend main[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+}
+fn uint8 main() {
+    Owned<O> o = new O.make();
+    o.sh.n += o.replaceSh();
+    return cast<uint8>(o.sh.n);
+}

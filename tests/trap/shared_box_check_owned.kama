@@ -1,0 +1,20 @@
+// KR-608: an `Owned` field handed over as the object it holds, in an object two `Shared` handles reach. The other handle
+// replaces the field while the arguments run, and the call traps before it reads the object that replacement freed.
+// Through 0.9.1252 this read freed memory (ASan heap-use-after-free).
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn int32 firstPlus(int32 v) { return this.items[0] + v; }
+}
+type resource R {
+    friend main[...];
+    Owned<H> ow;
+    public ctor make() { Owned<H> t = new H.make(); this.ow = give t; }
+    public fn int32 replOw() { Owned<H> t = new H.make(); this.ow = give t; return 2; }
+}
+fn uint8 main() {
+    Shared<R> a = new R.make();
+    Shared<R> b = a;
+    return cast<uint8>(a.ow.firstPlus(v: b.replOw()));
+}

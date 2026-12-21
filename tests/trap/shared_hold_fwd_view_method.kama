@@ -1,0 +1,19 @@
+// KR-608: a view a view's method hands back reads what that view reads. `Win.over(v: a.view()).again()` is held in
+// `a`'s items while `b.grow()` runs. Through 0.9.1253 it was held in nothing, and `useW` read the buffer `grow` freed
+// (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::ConstView };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+}
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+type view Win {
+    ConstView<int32> v;
+    public ctor over(ConstView<int32> v) { this.v = v; }
+    public const fn int32 first() { return this.v[0]; }
+    public const fn Win again() { return Win.over(v: this.v); }
+}
+fn int32 useW(Win w, int32 k) { return w.first() + k; }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; return cast<uint8>(useW(w: Win.over(v: a.view()).again(), k: b.grow())); }

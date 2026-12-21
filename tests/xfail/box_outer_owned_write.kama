@@ -1,0 +1,21 @@
+// KR-608: a place in the object a `Shared` field holds moves when that field is replaced, and a method of the `O` the
+// field is in may replace it, by its signature: refused with one handle, which every write of `o` is seen through.
+// Through 0.9.1252 every write of an object in place was let go, the `O` here too, so with `o` an `Owned` (which nothing
+// checks at run time) `add` went into the `H` that `replaceSh` freed (ASan heap-use-after-free).
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+type resource H {
+    friend main[...];
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+}
+type resource O {
+    friend main[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+}
+fn uint8 main() {
+    Owned<O> o = new O.make();
+    o.sh.items.add(item: o.replaceSh());
+    return cast<uint8>(cast<int32>(o.sh.items.length()) + 40);
+}

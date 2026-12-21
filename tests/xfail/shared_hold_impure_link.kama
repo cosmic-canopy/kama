@@ -1,0 +1,15 @@
+// KR-608: a place is held in each object its path leads to, so a link that runs code past the first (`o.m.getR()`, a
+// method handing back a fresh handle) names no object the hold can hold, and is refused: name the object first.
+// Through 0.9.1253 the place was held in `o` alone, and the compound wrote into the buffer `grow` freed.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+type resource M { Shared<H> r; public ctor make(Shared<H> r) { this.r = r; } public fn Shared<H> getR() { return copy this.r; } }
+type resource O { Shared<M> m; public ctor make(Shared<M> m) { this.m = m; }
+  public fn void bump(Shared<H> c) { this.m.getR().at(i: 0) += c.grow(); } }
+fn uint8 main() { Shared<H> c = new H.make(); Shared<M> m = new M.make(r: c); Shared<O> o = new O.make(m: m); o.bump(c: c); return cast<uint8>(c.first()); }

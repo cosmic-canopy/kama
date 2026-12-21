@@ -1,0 +1,15 @@
+// A block arm of a `match` yields its `:=` value, so the view argument reads `xs`, which the argument after it grows.
+// Through 0.9.1253 only an expression arm was looked into, and `sumv` read the buffer `growX` freed (ASan
+// heap-use-after-free, 0.9.1249 as well).
+import { std::collections::DynamicArray, std::collections::ConstView };
+type enum K { A, B }
+fn K pick() { return K::A; }
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 growX(ref DynamicArray<int32> xs) { for (int32 i = 0; i < 64; i++) { xs.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 40);
+    DynamicArray<int32> ys = DynamicArray.empty();
+    ys.add(item: 1);
+    return cast<uint8>(sumv(v: match (pick()) { case A: { int32 z = 1; := xs.view(); } case B: ys.view(); }, k: growX(xs: ref xs)));
+}

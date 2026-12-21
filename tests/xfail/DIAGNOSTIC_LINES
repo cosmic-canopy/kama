@@ -201,6 +201,9 @@ bound_generic_contract_arg_mismatch	bound_generic_contract_arg_mismatch.kama:10:
 bound_names_a_type	bound_names_a_type.kama:5:14
 bound_nominal	bound_nominal.kama:15:23
 box_iface_nonimpl	box_iface_nonimpl.kama:13:18
+box_inline_elem_one_handle	box_inline_elem_one_handle.kama:18:4
+box_outer_owned_compound	box_outer_owned_compound.kama:18:4
+box_outer_owned_write	box_outer_owned_write.kama:19:4
 box_use_after_move	box_use_after_move.kama:14:23
 brace_do_bare	brace_do_bare.kama:5:8
 brace_else_bare	brace_else_bare.kama:7:8
@@ -1251,8 +1254,10 @@ match_arm_bare_named	match_arm_bare_named.kama:8:15
 match_arm_break_no_loop	match_arm_break_no_loop.kama:8:20
 match_arm_member_type_mismatch	match_arm_member_type_mismatch.kama:17:26 match_arm_member_type_mismatch.kama:17:4
 match_arm_stale_target	match_arm_stale_target.kama:10:35 match_arm_stale_target.kama:9:24 match_arm_stale_target.kama:9:35
+match_arm_view_of_local	match_arm_view_of_local.kama:12:0
 match_bad_variant	match_bad_variant.kama:7:13
 match_block_no_value	match_block_no_value.kama:6:13
+match_block_view_arg_write	match_block_view_arg_write.kama:14:23
 match_borrow_give_iface_payload	match_borrow_give_iface_payload.kama:8:37
 match_borrow_give_payload	match_borrow_give_payload.kama:7:39
 match_call_subject_write	match_call_subject_write.kama:12:71
@@ -1569,6 +1574,7 @@ override_param_mismatch	override_param_mismatch.kama:11:0
 override_return_mismatch	override_return_mismatch.kama:15:0
 owned_contract_string_bare	owned_contract_string_bare.kama:7:4
 owned_iface_nonimpl	owned_iface_nonimpl.kama:7:4
+owned_inline_elem_arm_move	owned_inline_elem_arm_move.kama:15:4
 packager_input_missing_file	-
 packager_input_own_target	-
 packager_input_required	-
@@ -1953,6 +1959,13 @@ shared_fn_this_ctor	shared_fn_this_ctor.kama:5:38
 shared_fn_this_dtor	shared_fn_this_dtor.kama:6:14
 shared_fn_this_plain	shared_fn_this_plain.kama:7:29
 shared_fn_unbound_ref	shared_fn_unbound_ref.kama:10:4
+shared_hold_impure_arg	shared_hold_impure_arg.kama:13:95
+shared_hold_impure_link	shared_hold_impure_link.kama:14:37
+shared_hold_park	shared_hold_park.kama:10:0
+shared_hold_park_fnptr	shared_hold_park_fnptr.kama:15:0
+shared_hold_strict_sibling	shared_hold_strict_sibling.kama:10:26
+shared_hold_ternary_impure	shared_hold_ternary_impure.kama:18:23
+shared_hold_view_strict	shared_hold_view_strict.kama:10:33
 shared_into_inner_contract	shared_into_inner_contract.kama:8:29
 shared_into_inner_extensible	shared_into_inner_extensible.kama:8:28
 shortcircuit_move_rhs	shortcircuit_move_rhs.kama:8:4
@@ -2139,6 +2152,7 @@ ternary_return_place_arm_byval	ternary_return_place_arm_byval.kama:2:65
 ternary_return_view_arm_local	ternary_return_view_arm_local.kama:10:8
 ternary_return_view_copy	ternary_return_view_copy.kama:8:46
 ternary_return_writable_place	ternary_return_writable_place.kama:6:33
+ternary_view_elem_compound_write	ternary_view_elem_compound_write.kama:12:4
 ternary_write_assign	ternary_write_assign.kama:16:4
 ternary_write_closing_view	ternary_write_closing_view.kama:18:46
 ternary_write_compound	ternary_write_compound.kama:5:4
@@ -2272,6 +2286,8 @@ view_ctor_over_local	view_ctor_over_local.kama:10:0
 view_ctor_public	view_ctor_public.kama:10:4
 view_ctor_public_raw_deep	view_ctor_public_raw_deep.kama:7:4
 view_ctor_public_ref	view_ctor_public_ref.kama:7:4
+view_elem_arg_write	view_elem_arg_write.kama:9:23
+view_elem_compound_write	view_elem_compound_write.kama:9:4
 view_enum_closing_payload	view_enum_closing_payload.kama:9:0
 view_enum_in_collection	view_enum_in_collection.kama:5:0
 view_enum_ref_param	view_enum_ref_param.kama:4:0
@@ -2297,6 +2313,8 @@ view_out_param	view_out_param.kama:7:0
 view_owns	view_owns.kama:3:0
 view_param_repoint	view_param_repoint.kama:5:45
 view_param_store	view_param_store.kama:9:4
+view_receiver_arg_write	view_receiver_arg_write.kama:14:23
+view_receiver_slice	view_receiver_slice.kama:9:23
 view_ref_arg_launders	view_ref_arg_launders.kama:15:8
 view_ref_contract_member	view_ref_contract_member.kama:6:0
 view_ref_operator	view_ref_operator.kama:8:4

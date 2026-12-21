@@ -1,0 +1,11 @@
+// An element of a view a call hands back is in what the view reads: the right side of the compound grows `xs`, which
+// would free the buffer the place points into. Through 0.9.1253 the element stood in nothing, so the program built
+// and wrote into freed storage (ASan heap-use-after-free; 0.9.1252's C `|=` happened to run `growX` first).
+import { std::collections::DynamicArray };
+fn int32 growX(ref DynamicArray<int32> xs) { for (int32 i = 0; i < 64; i++) { xs.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 40);
+    xs.viewMut()[0] |= growX(xs: ref xs);
+    return cast<uint8>(xs[0]);
+}

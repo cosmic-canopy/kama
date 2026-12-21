@@ -1,0 +1,26 @@
+// KR-608: a user operator's compound on a field of the object a `Shared` field holds: the right side runs, then the
+// field is checked, then the operator reads the place. Here a second handle replaces the field in the right side, and it
+// traps before the operator reads the freed `H` (through 0.9.1252: ASan heap-use-after-free).
+import { std::memory::Shared };
+type value W {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+    public W operator+(W rhs) { return W.make(x: this.x + rhs.x); }
+}
+type resource H {
+    friend main[...];
+    W w;
+    public ctor make() { this.w = W.make(x: 40); }
+}
+type resource O {
+    friend main[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+}
+fn uint8 main() {
+    Shared<O> o = new O.make();
+    Shared<O> o2 = o;
+    o.sh.w += W.make(x: o2.replaceSh());
+    return cast<uint8>(o.sh.w.x);
+}

@@ -1,0 +1,12 @@
+// KR-608: a view argument minted through one `Shared` handle reads the object's storage, so it is held while the
+// arguments after it run, and a second handle growing the object traps. Through 0.9.1252 `sumv` read the buffer `grow`
+// freed (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::ConstView };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+}
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; return cast<uint8>(sumv(v: a.view(), k: b.grow())); }

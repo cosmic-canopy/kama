@@ -1,0 +1,15 @@
+// KR-608: an element of a field named bare, in an object two `Shared` handles reach, is held while the right side runs,
+// as `this.items[0]` is: the other handle grows the array, and the hold traps before the compound writes the buffer the
+// growth freed. Through 0.9.1252 a bare field name was no access at all, and this wrote freed memory.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource R {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public fn int32 bump(Shared<R> other) { items[0] += other.grow(); return items[0]; }
+}
+fn uint8 main() {
+    Shared<R> r = new R.make();
+    Shared<R> r2 = r;
+    return cast<uint8>(r.bump(other: r2));
+}

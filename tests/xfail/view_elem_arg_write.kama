@@ -1,0 +1,10 @@
+// An element of a view handed to a `const ref` parameter is in what the view reads, and a later argument grows it.
+// Through 0.9.1253 it built and `rdc` read the buffer `growX` freed (ASan heap-use-after-free, 0.9.1249 as well).
+import { std::collections::DynamicArray };
+fn int32 rdc(const ref int32 p, int32 k) { return p + k; }
+fn int32 growX(ref DynamicArray<int32> xs) { for (int32 i = 0; i < 64; i++) { xs.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 40);
+    return cast<uint8>(rdc(p: xs.view()[0], k: growX(xs: ref xs)));
+}

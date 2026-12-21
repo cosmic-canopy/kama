@@ -1,0 +1,26 @@
+// KR-608: a box check across a wait meets a fiber that replaces the box there. `walk` reaches `o.sh.n` and waits in its
+// right side; `swap` runs then and replaces `o.sh`, freeing the object `walk`'s place is in, and the check traps before
+// the compound writes it.
+import { std::memory::Shared, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type resource H {
+    friend walk[...];
+    int32 n;
+    public ctor make() { this.n = 40; }
+}
+type resource O {
+    friend walk[...];
+    Shared<H> sh;
+    public ctor make() { Shared<H> t = new H.make(); this.sh = give t; }
+    public fn int32 replaceSh() { Shared<H> t = new H.make(); this.sh = give t; return 2; }
+}
+fn int32 nap() { sleep(d: Duration.fromMillis(ms: 5i64)); return 2; }
+fn int32 walk(Shared<O> o) { o.sh.n += nap(); return o.sh.n; }
+fn int32 swap(Shared<O> o) { return o.replaceSh(); }
+fn uint8 main() {
+    Shared<O> o = new O.make();
+    Fiber<int32> a = spawn fiber walk(o: copy o);
+    Fiber<int32> b = spawn fiber swap(o: copy o);
+    int32 s = give b.join();
+    int32 r = give a.join();
+    return cast<uint8>(r + s);
+}

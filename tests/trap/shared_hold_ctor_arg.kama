@@ -1,0 +1,14 @@
+// KR-608: a named constructor's own `this` is no `Shared`'s yet, but its parameters' objects are, and a `ref` argument
+// reached through one is held while the arguments after it run. Through 0.9.1253 `put` wrote into the freed buffer.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+fn void put(ref int32 p, int32 v) { p += v; }
+type resource X { int32 k;
+  public ctor make(Shared<H> a, Shared<H> b) { put(p: ref a.at(i: 0), v: b.grow()); this.k = 0; } }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; X x = X.make(a: a, b: b); return cast<uint8>(a.first()); }

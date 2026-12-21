@@ -1,0 +1,15 @@
+// KR-608: a `?:` is one of two places, so the objects of both arms are held while what is written after it runs, as
+// the static rules judge both: `(c ? a.atS(i: 0) : d.atS(i: 0)).contains(substring: b.shorten())` traps when `a` and `b`
+// share their object. Through 0.9.1253 a `?:` was never held, and `contains` read the string `shorten` had freed: it
+// answered false where, run in order, the receiver `hello, world, …` contains "hello".
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource S { DynamicArray<string> ss;
+  public ctor make() { this.ss = DynamicArray.empty(); string k0 = "hello, world, this string"; string k = k0 + " is long enough to live on the heap"; this.ss.add(item: give k); }
+  public fn ref string atS(isize i) { return this.ss[i]; }
+  public fn string shorten() { this.ss[0] = "short"; return "hello"; } }
+fn int32 two() { return 2; }
+fn uint8 main() {
+  Shared<S> a = new S.make(); Shared<S> b = a; Shared<S> d = new S.make(); bool c = two() == 2;
+  bool r = (c ? a.atS(i: 0) : d.atS(i: 0)).contains(substring: b.shorten());
+  return cast<uint8>(r ? 42 : 1);
+}

@@ -1,0 +1,15 @@
+// KR-608: a copy of a handle handed to a callee is a second handle to the same value, met when it runs. `s.at(i: 0)`
+// is a place a method hands back, so it is held in its whole value, as a window through a handle is (KR-211), and the
+// write `bump` makes through its copy traps even though it moves nothing (it writes `n`, beside `items`). The static
+// rule sees writes through the handle's own name; this one it cannot see, so it is met here rather than refused.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    int32 n;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); this.n = 40; }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 bumpN() { this.n += 0; return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+fn int32 bump(Shared<H> h) { return h.bumpN(); }
+fn uint8 main() { Shared<H> s = new H.make(); s.at(i: 0) += bump(h: s); return cast<uint8>(s.first()); }

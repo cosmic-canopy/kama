@@ -1,0 +1,10 @@
+// `xs.view()` is the receiver of `slice`, and its `from` argument grows `xs`: the view was taken first, so it would
+// read the buffer the argument freed. Refused, as a view argument is. Through 0.9.1253 it built (ASan
+// heap-use-after-free).
+import { std::collections::DynamicArray };
+fn int32 grow(ref DynamicArray<int32> xs) { for (int32 i = 0; i < 64; i++) { xs.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 40);
+    return cast<uint8>(xs.view().slice(from: cast<isize>(grow(xs: ref xs)) - 2, count: 1)[0] + 2);
+}

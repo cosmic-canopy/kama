@@ -1,0 +1,13 @@
+// KR-608: a method entered with its object clean checks none of its own writes, but a place it holds through a handle
+// may be in that same object. `s.f(o: s)` holds `o.at(i: 0)`, which is in `this`'s `items`, while `growRef` grows
+// `this.items`: the write traps against the hold. Through 0.9.1253 the fast body counted only `borrow` windows, so the
+// write skipped its check and the store went into the freed buffer (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+fn int32 growRef(ref DynamicArray<int32> xs) { for (int32 i = 0; i < 64; i++) { xs.add(item: 1); } return 2; }
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 f(Shared<H> o) { o.at(i: 0) += growRef(xs: ref this.items); return this.items[0]; }
+}
+fn uint8 main() { Shared<H> s = new H.make(); return cast<uint8>(s.f(o: s)); }

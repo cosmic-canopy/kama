@@ -1,0 +1,17 @@
+// KR-608: an element of an `InlineArray` in the object an `Owned` holds moves when the `Owned` is replaced, so a later
+// argument that replaces it is refused. Through 0.9.1252 the element was taken to stay where it is, and `put` wrote into
+// the object the `match` arm freed.
+import { std::memory::Owned };
+type resource H {
+    friend main[...];
+    InlineArray<int32>#(2) ia;
+    public ctor make() { this.ia = [40, 40]; }
+}
+type enum K { A, B }
+fn K kk() { return K::A; }
+fn void put(ref int32 p, int32 v) { p += v; }
+fn uint8 main() {
+    Owned<H> a = new H.make();
+    put(p: ref a.ia[1], v: match (kk()) { case A: { Owned<H> t = new H.make(); a = give t; := 2; } case B: 2; });
+    return cast<uint8>(a.ia[1]);
+}

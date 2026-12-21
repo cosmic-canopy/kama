@@ -1,0 +1,20 @@
+// KR-608: `a.at(i: 0) += b.grow()` with `b` a second handle to `a`'s object. The place is reached first, and `grow`
+// reallocates the array it is in; with one handle this is refused when it compiles, and with two the alias is a run-time
+// fact, so the place is held while the right side runs and the mutation traps. Through 0.9.1252 it wrote into the freed
+// buffer (40 where 42, ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type value V { int32 x; public ctor make(int32 x) { this.x = x; } public fn void add(int32 by) { this.x += by; } }
+type resource H {
+    DynamicArray<int32> items;
+    DynamicArray<V> vs;
+    int32 n;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); this.vs = DynamicArray.empty(); this.vs.add(item: V.make(x: 40)); this.n = 40; }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn ref V atV(isize i) { return this.vs[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); this.vs.add(item: V.make(x: 1)); } return 2; }
+    public fn int32 bumpN() { this.n += 0; return 2; }
+    public const fn int32 first() { return this.items[0]; }
+    public fn void addFrom(Shared<H> o) { this.items[0] += o.grow(); }
+}
+fn void put(ref int32 p, int32 v) { p += v; }
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; a.at(i: 0) += b.grow(); return cast<uint8>(a.first()); }

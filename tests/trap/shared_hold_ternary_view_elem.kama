@@ -1,0 +1,19 @@
+// KR-608: an element of a view a `?:` chooses is in what each arm's view reads, and is held there while the right side
+// runs. A second handle grows the array the chosen view reads, and the hold traps. Through 0.9.1252 the
+// element was held in nothing, and the store went into the buffer `grow` freed (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::View };
+type resource G {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn View<int32> vm() { return this.items.viewMut(); }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+fn bool yes() { return true; }
+fn uint8 main() {
+    Shared<G> a = new G.make();
+    Shared<G> b = a;
+    Shared<G> d = new G.make();
+    (yes() ? a.vm() : d.vm())[0] += b.grow();
+    return cast<uint8>(a.first());
+}

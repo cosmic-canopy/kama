@@ -1,0 +1,19 @@
+// KR-608: a block arm of a `match` yields its `:=` value, so the view it yields is held in `a`'s items while `b.grow()`
+// runs, `b` a second handle to `a`'s object. Through 0.9.1253 only an expression arm was walked, and `sumv` read the
+// buffer `grow` freed (ASan heap-use-after-free, 0.9.1249 as well).
+import { std::memory::Shared, std::collections::DynamicArray, std::collections::ConstView };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+}
+type enum K { A, B }
+fn K pick() { return K::A; }
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn uint8 main() {
+    Shared<H> a = new H.make();
+    Shared<H> b = a;
+    Shared<H> c = new H.make();
+    return cast<uint8>(sumv(v: match (pick()) { case A: { int32 z = 1; := a.view(); } case B: c.view(); }, k: b.grow()));
+}

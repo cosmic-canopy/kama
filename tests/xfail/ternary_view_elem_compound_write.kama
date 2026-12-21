@@ -1,0 +1,14 @@
+// KR-608: an element of a view a `?:` chooses is in what each arm's view reads, so a right side that grows one of those
+// arrays is refused, the element being reached first. Through 0.9.1252 it stood in nothing, and the store went
+// into the buffer `growX` freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray };
+fn bool yes() { return true; }
+fn int32 growX(ref DynamicArray<int32> xs) { for (int32 i = 0; i < 64; i++) { xs.add(item: 1); } return 2; }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 40);
+    DynamicArray<int32> ys = DynamicArray.empty();
+    ys.add(item: 40);
+    (yes() ? xs.viewMut() : ys.viewMut())[0] += growX(xs: ref xs);
+    return cast<uint8>(xs[0]);
+}

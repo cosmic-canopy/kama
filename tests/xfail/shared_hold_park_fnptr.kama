@@ -1,0 +1,16 @@
+// KR-608: a call through a `fnptr` may switch fibers, so the park rule refuses one while a place is held, as it does
+// in a window: `a.at(i: 0) += f()` on an isolate that runs fibers. Through 0.9.1253 it built, and a debug build
+// panicked at the park ("the park rule missed it").
+import { std::memory::Shared, std::collections::DynamicArray, std::concurrent::Fiber, std::time::sleep, std::time::Duration };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+fnptr int32 Op();
+fn int32 nap() { sleep(d: Duration.fromMillis(ms: 1i64)); return 2; }
+fn int32 idle(int32 n) { sleep(d: Duration.fromMillis(ms: 1i64)); return n; }
+fn int32 walk(Shared<H> a, Op f) { a.at(i: 0) += f(); return a.first(); }
+fn uint8 main() { Shared<H> a = new H.make(); Fiber<int32> o = spawn fiber idle(n: 0); int32 r = walk(a: a, f: nap); int32 z = give o.join(); return cast<uint8>(r + z); }

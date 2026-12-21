@@ -1,0 +1,22 @@
+// KR-608: a compound's place, reached through a `Shared`, is held while its right side runs, and the hold ends with the
+// statement even when the right side hoisted statements of its own (an argument evaluated first, into a temporary): the
+// place's temporary and its hold are hoisted ahead of them, and the statement lets go. So growing the object through a
+// second handle right after each statement is legal.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 64; i++) { this.items.add(item: 1); } return 2; }
+    public const fn int32 first() { return this.items[0]; }
+}
+fn int32 add2(int32 x, int32 y) { return x + y; }
+fn uint8 main() {
+    Shared<H> a = new H.make();
+    Shared<H> b = a;
+    a.at(i: 0) += add2(x: b.first(), y: b.first()) - 80;
+    int32 g = b.grow();     // after the statement: no hold is left
+    a.at(i: 0) += add2(x: b.first() - 40, y: b.first() - 40);
+    g += b.grow();
+    return cast<uint8>(a.first() + g - 2);   // 40 + 4 - 2
+}

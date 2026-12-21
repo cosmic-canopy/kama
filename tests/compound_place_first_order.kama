@@ -1,0 +1,25 @@
+// A compound reaches its place before its right side runs, whatever the operator, and the right side is read after:
+// `&=`, `|=` and `^=` too, though they lower to C's own operators where no order can differ. Through 0.9.1252
+// `xs[idx()] |= STEP` read `STEP` before `idx()` changed it (40 where 41), and `+=` read it after only because clang
+// evaluates a call's arguments left to right.
+import { std::collections::DynamicArray };
+static int32 STEP = 0;
+fn isize idx() { STEP = STEP * 10 + 1; return 0; }
+fn int32 bump(ref int32 c) { c += 1; return 0; }
+fn uint8 main() {
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 40);
+    xs[idx()] |= STEP;                   // `idx` makes STEP 1, then it is read: 41
+    DynamicArray<int32> ys = DynamicArray.empty();
+    ys.add(item: 40);
+    ys[idx()] += STEP;                   // STEP 11: 51
+    InlineArray<int32>#(1) ia = [40];
+    int32 k = 40;
+    ia[bump(c: ref k)] ^= k;             // k 41, then read: 40 ^ 41 = 1
+    DynamicArray<bool> fl = DynamicArray.empty();
+    fl.add(item: false);
+    int32 j = 1;
+    fl[bump(c: ref j)] |= j == 2;        // j 2, then `j == 2` is read: true
+    if (xs[0] != 41 || ys[0] != 51 || ia[0] != 1 || !fl[0]) { return 1; }
+    return 42;
+}
