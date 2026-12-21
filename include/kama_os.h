@@ -1343,9 +1343,12 @@ static inline void kama__root_create_fail(kama__ntstatus st) {
 // `?` of its own to put back. A `:` (a drive, an alternate stream) and a DOS device name (`NUL`, `COM1`; with an
 // extension where this Windows still says so) are not names under this directory at all: both are the escape.
 // `in` and `out->w` must be different buffers (GetFullPathNameW does not say that they may overlap).
+// A `?` is answered as Windows answers a name it cannot hold, ERROR_INVALID_NAME through kama__win_path_errno
+// (`InvalidFilename`, KR-593): it said ENOENT here after that table moved, so `root.openFile(path: "a?b")` was `NotFound`
+// while `a/x*y`, which the OS refuses, and `File.open(path: "a?b")` were `InvalidFilename` (0.9.1246 to 0.9.1255).
 static inline int kama__root_clean(wchar_t* in, kama__wpathbuf* out, size_t* n) {
     for (const wchar_t* q = in + KAMA__ROOT_PREFIX; *q; q++)
-        if (*q == L'?') { kama__os_fail(ERROR_INVALID_NAME, ENOENT); return -1; }
+        if (*q == L'?') { kama__os_fail(ERROR_INVALID_NAME, kama__win_path_errno(ERROR_INVALID_NAME)); return -1; }
     const DWORD got = GetFullPathNameW(in, KAMA__WPATH_CAP, out->w, NULL);
     if (got == 0) { kama__os_fail(GetLastError(), ENOENT); return -1; }
     if (got >= KAMA__WPATH_CAP) { kama__os_fail(ERROR_FILENAME_EXCED_RANGE, ENAMETOOLONG); return -1; }
