@@ -125,9 +125,13 @@ view-narrowed.opt.srcaddall accepted KR-545
 view-narrowed.shs.iternext accepted KR-545
 view-narrowed.shs.viewforeach accepted KR-545
 
+# KR-532's step 2, open between its increments 1 and 2: through a read-only handle over a generic holder, the holder's
+#   `const fn` hands back its plain `T`, writable (point b and R4 for a handle, increment 2)
+roform.holder.getkept accepted KR-532
+roform.holder.getcall accepted KR-532
+
 # ==== reads refused
 # right as it is
-typearg.const refused right: `const` is not written here today (a parse error)
 elemtype.const refused right: `const` is not written here today (a parse error)
 return.const refused right: `const` is not written here today (a parse error)
 module.const refused right: `const` is not written here today (a parse error)

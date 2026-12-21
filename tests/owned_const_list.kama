@@ -1,0 +1,38 @@
+// KR-532's decision D: `Owned<const T>` is allowed, by the mechanism with no special case. What is the owner's is not a
+// write through the handle: destroying the object (the plain form's destructor runs) and replacing the handle in a slot,
+// which drops the old object. So a list grows over objects nobody writes, from a `give` and from `new`, a slot is
+// replaced, and each destructor runs once: the tally counts four.
+import { std::collections::DynamicArray, std::memory::Shared, std::memory::Owned };
+
+type resource Tally {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public fn void add() { this.n = this.n + 1; }
+    public const fn int32 count() { return this.n; }
+}
+
+type resource Pane {
+    int32 order;
+    Shared<Tally> t;
+    public ctor make(int32 order, Shared<Tally> t) { this.order = order; this.t = t; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+    ~Pane() { this.t.add(); }
+}
+
+fn int32 fill(Shared<Tally> t) {
+    DynamicArray<Owned<const Pane>> xs = DynamicArray.empty();
+    Owned<Pane> a = new Pane.make(order: 1, t: copy t);
+    a.raise();
+    xs.add(item: give a);
+    xs.add(item: new Pane.make(order: 3, t: copy t));
+    int32 before = xs[0].rank() + xs[1].rank();                   // 2 + 3
+    xs[1] = new Pane.make(order: 7, t: copy t);                   // the old object is dropped here
+    return before * 10 + xs[1].rank();                            // 57
+}
+
+fn uint8 main() {
+    Shared<Tally> t = new Tally.make();
+    int32 got = fill(t: copy t);
+    return cast<uint8>(got + t.count() * 10 - 50);                // 57 + 30 - 50 = 37: three dropped
+}

@@ -17,6 +17,10 @@ ptr.* hole KR-543
 # KR-551: a `const fn` hands back a writable copy of a handle its object holds in a `const` field (a `pin` lent
 #   mutably, whose field is the only `const` on the way)
 *.pin.mutref.* hole KR-551
+# KR-532's step 2, open between its increments 1 and 2: through a read-only handle over a generic holder
+#   (`Shared<const Box<T>>`), what the holder's `const fn` hands back is its plain `T`, writable, and is written kept,
+#   passed or called on. Point b and R4 for a handle close it, with the copy rule cut to R6 (increment 2)
+*.shhold.rohandle.* hole KR-532
 # KR-542: a call made directly on what a `const fn` handed back, through a `const` place
 *.hold.*.get.* hole KR-542
 *.pin.*.pget.* hole KR-542

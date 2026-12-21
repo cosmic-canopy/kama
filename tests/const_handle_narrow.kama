@@ -1,0 +1,45 @@
+// KR-532's decision A: a writable handle narrows to its read-only form wherever a value goes, a hand-off included, and
+// never back. One object is read through every form, after the writable handle wrote it: each reader sees 3. And B: a
+// `?:` over a writable and a read-only handle is the read-only one, as C types `c ? int* : const int*`.
+import { std::memory::Shared, std::memory::Owned, std::memory::Weak, std::collections::DynamicArray };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+
+type resource Holder {
+    Shared<const Pane> p;
+    public ctor make(Shared<Pane> s) { this.p = s; }             // a field
+    public const fn int32 rank() { return this.p.rank(); }
+}
+
+fn int32 look(Shared<const Pane> r) { return r.rank(); }
+fn Shared<const Pane> ret(Shared<Pane> s) { return s; }
+fn Owned<const Pane> own(Owned<Pane> o) { return give o; }
+
+fn uint8 main() {
+    Shared<Pane> s = new Pane.make(order: 2);
+    Shared<const Pane> a = s;                                     // an initializer
+    Shared<const Pane> b = copy s;                                // a hand-off
+    Shared<const Pane> c = new Pane.make(order: 9);
+    c = s;                                                        // an assignment
+    int32 n = look(r: s) + look(r: copy s);                       // an argument, read at 2
+    Shared<const Pane> d = ret(s: copy s);                        // a `return`
+    Optional<Shared<const Pane>> o = Optional::Some(value: copy s);   // a variant, narrowed where it is made
+    DynamicArray<Shared<const Pane>> xs = DynamicArray.empty();
+    xs.add(item: copy s);                                         // an element
+    Holder h = Holder.make(s: copy s);
+    Owned<Pane> w = new Pane.make(order: 3);
+    w.raise();
+    Owned<const Pane> r = own(o: give w);                         // `give`, through a `return`
+    Shared<const Pane> t = true ? s : a;                          // B
+    Weak<const Pane> wk = s.downgrade();
+    s.raise();
+    int32 m = match (o) { case Some(value: q): q.rank(); case None: 0; };
+    int32 k = match (wk.tryUpgrade()) { case Some(value: q): q.rank(); case None: 0; };
+    return cast<uint8>(a.rank() + b.rank() + c.rank() + n + d.rank() + m + xs[0].rank() + h.rank() + r.rank() + t.rank() + k);
+    // 3 + 3 + 3 + (2 + 2) + 3 + 3 + 3 + 3 + 4 + 3 + 3 = 35
+}

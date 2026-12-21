@@ -4867,6 +4867,28 @@ private:
     // KR-532's step 2: `@handleFor(T)` marks the parameter a handle points at, read at pre-registration.
     std::map<std::string, std::set<size_t>> _handleParams;   // a template -> the parameter positions it marks
     bool handleParam(const std::string& tmpl, size_t i) const;
+    std::string mangleTypeArg(const std::string& tmpl, size_t i, SharedIdentifier a);
+    // A read-only form (KR-532's step 2): its plain instance, whose C it is; the forms asked for while that instance's
+    // record was being built, registered once it is stored; and what makes the plain types and functions.
+    std::map<std::string, std::string> _constInstOf;
+    std::map<std::string, std::vector<std::pair<std::string, std::vector<SharedIdentifier>>>> _readOnlyAfterPlain;
+    void dropConstArgs(const std::string& tmpl, std::vector<SharedIdentifier>& concrete);
+    SharedIdentifier plainTypeOf(SharedIdentifier t);
+    void ensurePlainFnTwins();
+    struct DiscardC {   // while alive and `on`, what the emitter writes goes nowhere: a read-only form is checked only
+        CEmitter& e; std::ostream* saved = nullptr; std::ostringstream sink;
+        DiscardC(CEmitter& em, bool on) : e(em) { if (on) { saved = e._out; e._out = &sink; } }
+        ~DiscardC() { if (saved) e._out = saved; }
+    };
+    // A read-only form's name is its plain instance's with this byte before a marked argument; the emitted C drops it.
+public:
+    static constexpr char kConstMark = '\x01';
+    static bool hasConstMark(const std::string& n) { return n.find(kConstMark) != std::string::npos; }
+    static std::string eraseConstMark(std::string n) {
+        n.erase(std::remove(n.begin(), n.end(), kConstMark), n.end());
+        return n;
+    }
+private:
     std::string handleForPositions(const SharedAttribute& at, const ClassDeclarationNode* cd, std::set<size_t>& out);
     void noteHandleParams(const std::string& tmpl, const ClassDeclarationNode* cd);
     // KR-544: a marked parameter is read-only whenever its argument is immutable, when the template is `Sendable` exactly
@@ -4874,6 +4896,9 @@ private:
     bool readOnlyByClause(const std::string& tmpl, size_t i, const std::vector<std::string>& params,
                           const std::vector<SharedIdentifier>& concrete);
     std::string nonconstWhy(const std::string& inst, size_t i);   // why `when [P: nonconst]` fails, or ""
+    std::string constArgRefusal(const SharedIdentifier& holder, size_t i, const SharedIdentifier& a);
+    bool constNarrows(const std::string& dst, const std::string& src);   // KR-532's A: a handle narrows to its read-only form
+    bool rejectConstWiden(const std::string& dst, const std::string& src, const char* what, int line);
     bool namesRefusedType(const SharedIdentifier& t);   // `DynamicArray<Command>` with `Command`'s import refused (KR-530), `DynamicArray<const int32>` (R1)
     static void forEachConstArgName(const SharedIdentifier& t, const std::function<void(const SharedIdentifier&)>& f);
     bool constArgReaches(const SharedIdentifier& k, const char* what, const std::string& refFile);
@@ -5107,7 +5132,8 @@ private:
     // array of pointers), from the pointer's own C type; else "". Only a `match` subject and a `borrow` host ask (KR-364).
     std::string rawPtrIndexPointee(SharedExpression e);
     std::string rawPtrIndexElem(SharedExpression e);
-    std::string rawPointeeCType(SharedExpression e);  // pointee class of an `UnsafePtr<T>` expression (drop(ptr:)'s gate), "" otherwise
+    std::string rawPointeeCType(SharedExpression e, bool allowConst = false);  // pointee class of an `UnsafePtr<T>` expression (drop(ptr:)'s gate), "" otherwise
+    bool inReadOnlyFormBody() const;
     std::string ptrLocalElemType(SharedExpression e);  // if `e` is `buf[i]` on a local/param/static UnsafePtr<T>, the element C-type; else "" (never a store's class)
     std::string exprClass(SharedExpression e);          // class name of expr, "" if unknown/primitive
     std::string memberFieldClass(std::string recv, MemberAccessNode* ma);   // the class of field `ma` off a `recv` receiver (auto-deref), ""

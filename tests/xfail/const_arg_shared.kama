@@ -1,7 +1,0 @@
-// R1 (KR-532), held until step 2: `Shared<const Leaf>` is the read-only handle the arc builds, and step 1 makes only the
-// raw pointer take `const`. Step 2 marks `Shared`'s parameter and turns this fixture into an accepted one.
-type resource Leaf { int32 n; public ctor make() { this.n = 1; } }
-
-fn int32 read(Shared<const Leaf> s) { return 0; }   // -> REJECT (until step 2)
-
-fn uint8 main() { return 0; }

@@ -421,7 +421,6 @@ cond_raw_pointer	cond_raw_pointer.kama:5:4 cond_raw_pointer.kama:6:4 cond_raw_po
 const_addr	const_addr.kama:9:53
 const_arg_contract	const_arg_contract.kama:3:34
 const_arg_own_generic	const_arg_own_generic.kama:5:21
-const_arg_shared	const_arg_shared.kama:5:27
 const_arg_std_generic	const_arg_std_generic.kama:8:23
 const_arg_turbofish	const_arg_turbofish.kama:5:48
 const_contract_impl	const_contract_impl.kama:9:0
@@ -459,6 +458,12 @@ const_field_write_through	const_field_write_through.kama:29:29
 const_fnptr_bind_writing_method	const_fnptr_bind_writing_method.kama:13:4
 const_generic_qualified_private_local	main.kama:4:29 main.kama:4:4
 const_give	const_give.kama:7:4
+const_handle_contract	const_handle_contract.kama:7:27
+const_handle_immutable_spelled	const_handle_immutable_spelled.kama:7:27
+const_handle_not_nested	const_handle_not_nested.kama:13:4 const_handle_not_nested.kama:8:64
+const_handle_ternary_launder	const_handle_ternary_launder.kama:14:4
+const_handle_widen	const_handle_widen.kama:13:41 const_handle_widen.kama:14:43 const_handle_widen.kama:15:35 const_handle_widen.kama:16:77 const_handle_widen.kama:17:35 const_handle_widen.kama:18:62 const_handle_widen.kama:19:89 const_handle_widen.kama:20:52
+const_handle_write	const_handle_write.kama:13:35 const_handle_write.kama:14:35 const_handle_write.kama:15:33 const_handle_write.kama:16:33 const_handle_write.kama:17:34 const_handle_write.kama:18:81
 const_intrinsic_set	const_intrinsic_set.kama:4:46
 const_override_drops	const_override_drops.kama:14:0
 const_param_contract_drops	const_param_contract_drops.kama:9:0

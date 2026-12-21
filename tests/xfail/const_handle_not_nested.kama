@@ -1,0 +1,15 @@
+// KR-532's decision A stops at the handle. A value that holds a handle one level down does not convert: an `Optional`
+// and a list of writable handles are not ones of read-only handles (made read-only where they are made). Lent `ref`, a
+// list of read-only handles could be given a writable one through it, so that is refused too.
+import { std::memory::Shared, std::collections::DynamicArray };
+
+type resource Pane { int32 order; public ctor make(int32 order) { this.order = order; } }
+
+fn Optional<Shared<const Pane>> one(Optional<Shared<Pane>> o) { return o; }     // -> REJECT
+fn void many(ref DynamicArray<Shared<const Pane>> xs) { }
+
+fn uint8 main() {
+    DynamicArray<Shared<Pane>> ws = DynamicArray.empty();
+    many(xs: ref ws);                                                            // -> REJECT
+    return 0;
+}

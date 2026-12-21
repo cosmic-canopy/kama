@@ -1,0 +1,8 @@
+// The immutable-replacement rule makes what a `Shared` of an immutable type points at read-only already, so `const`
+// there says nothing, and one way to say a thing is one spelling: `Shared<Leaf>` is the type.
+import { std::memory::Shared };
+
+type immutable value Leaf { public int32 x; public ctor make(int32 x) { this.x = x; } }
+
+fn int32 read(Shared<const Leaf> s) { return s.x; }   // -> REJECT
+fn uint8 main() { return 0; }

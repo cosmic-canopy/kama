@@ -1,0 +1,28 @@
+// KR-532's step 2: `Shared<const T>`, `Weak<const T>` and `Owned<const T>` are handles through which the object is read
+// and never written. Each is made by `new` and read: a `const fn`, `deref()`, a copy, a `Weak` downgraded and upgraded.
+//
+// A read-only form is its plain form's C under a second name, whose mark the emitted C drops. The spike's mark was the
+// text `kama_const_`, and dropping it from every emitted byte dropped it from a string literal too: `"[kama_const_x]"`
+// printed `[x]` and then bytes past the literal. The mark is a byte no program emits, and a literal that holds it, or
+// the old text, keeps every byte.
+import { std::memory::Shared, std::memory::Owned, std::memory::Weak, std::collections::ConstView };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+}
+
+fn int32 look(Shared<const Pane> r) { return r.rank(); }
+
+fn uint8 main() {
+    string m = "[kama_const_x\u{1}]";
+    if (cast<int32>(m.length()) != 15) { return 1; }
+    if (m.bytes()[13] != 1ui8 || m.bytes()[5] != 95ui8) { return 2; }   // the control byte, and the first `_`
+    Shared<const Pane> s = new Pane.make(order: 4);
+    Shared<const Pane> t = s;
+    Owned<const Pane> o = new Pane.make(order: 5);
+    Weak<const Pane> w = s.downgrade();
+    int32 u = match (w.tryUpgrade()) { case Some(value: q): q.rank(); case None: 0; };
+    return cast<uint8>(look(r: copy t) + o.rank() + u + s.deref().rank());   // 4 + 5 + 4 + 4 = 17
+}

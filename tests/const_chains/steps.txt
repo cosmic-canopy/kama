@@ -109,6 +109,16 @@ bound view
   call  borrow w{N}.{{view|viewMut}}() as v{N} { chain{N}(lent: v{N}); }
   entry lent
 # Lent mutably: the one `const` is the field of the `pin` it takes, so only a `pin` outside everything else
+bound rohandle
+  when  Shared<{X}>
+  chain {UNSAFE}fn void chain{N}(Shared<{{const |}}{X}> lent) { {BODY} }
+  call  chain{N}(lent: copy w{N});
+  entry lent
+bound roweak
+  when  Weak<{X}>
+  chain {UNSAFE}fn void chain{N}(Weak<{{const |}}{X}> lent) { {BODY} }
+  call  chain{N}(lent: copy w{N});
+  entry lent
 bound mutref
   when  Pin{N}<{X}>
   chain {UNSAFE}fn void chain{N}(ref {C} lent) { {BODY} }

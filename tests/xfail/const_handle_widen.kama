@@ -1,0 +1,27 @@
+// KR-532's decision A: a read-only handle never widens back to a writable one, by any sink: a `return`, a hand-off,
+// an assignment, an argument, a variant's value, an element, a `cast`. Each would hand out a writable handle over an
+// object that was lent to be read.
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+
+fn void take(Shared<Pane> p) { p.raise(); }
+fn Owned<Pane> b1(Owned<const Pane> o) { return give o; }                         // -> REJECT
+fn Shared<Pane> b2(Shared<const Pane> s) { return s; }                            // -> REJECT
+fn void b3(Shared<const Pane> s) { Shared<Pane> t = copy s; t.raise(); }          // -> REJECT
+fn void b4(Shared<const Pane> s) { Shared<Pane> t = new Pane.make(order: 0); t = s; }   // -> REJECT
+fn void b5(Shared<const Pane> s) { take(p: s); }                                  // -> REJECT
+fn void b6(Shared<const Pane> s) { Optional<Shared<Pane>> o = Optional::Some(value: s); }   // -> REJECT
+fn void b7(Shared<const Pane> s) { DynamicArray<Shared<Pane>> xs = DynamicArray.empty(); xs.add(item: s); }   // -> REJECT
+fn void b8(Shared<const Pane> s) { Shared<Pane> t = cast<Shared<Pane>>(s); }      // -> REJECT
+
+fn uint8 main() {
+    Shared<const Pane> s = new Pane.make(order: 1);
+    Owned<const Pane> o = new Pane.make(order: 1);
+    b1(o: give o); b2(s: copy s); b3(s: copy s); b4(s: copy s); b5(s: copy s); b6(s: copy s); b7(s: copy s); b8(s: copy s);
+    return 0;
+}

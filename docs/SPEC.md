@@ -2354,6 +2354,33 @@ own a concrete implementer behind a fat handle and dispatch polymorphically (see
 pointer works as a *field*, *return*, and a **collection element** — `DynamicArray<Shared<Shape>>` stores and drops
 each handle in RAII order and dispatches polymorphically through it. See **Generics** below.
 
+### Read-only handles — `Shared<const T>`, `Weak<const T>`, `Owned<const T>` ✅
+
+A handle whose type argument is `const` reads what it points at and never writes it: `Shared<const Pane>` is a
+`Shared<Pane>` through which the pane is read. The parameter a handle points at is marked `@handleFor(T)` (*`nonconst`
+is the third structural bound*), and `const` is a type argument there and for a raw pointer only. One is made by `new`,
+or from a writable handle, and its object is read by `const fn`s, `deref()`, copies, and a `Weak` that is downgraded and <!-- test: const_handle_read -->
+upgraded again: a `Shared<const T>` downgrades to a `Weak<const T>`, which upgrades to a `Shared<const T>`. Its
+`derefMut()` and its `DerefMut<T>` are `when [T: nonconst]`, so a write by any spelling is refused: a call that is not <!-- xfail: const_handle_write -->
+`const` through auto-deref, `derefMut()`, a field store, the object replaced whole.
+
+**A writable handle narrows to its read-only form wherever a value goes,** and nothing widens it back. An initializer,
+an assignment, an argument, a `return`, a field, an element and a variant's value take a `Shared<Pane>` where a <!-- test: const_handle_narrow -->
+`Shared<const Pane>` is asked for, and so do `copy h` and `give h`; it is no code, since both forms are one C struct.
+The other way is refused at every one of them, and so is a `cast`: the read-only handle was lent to be read. Narrowing <!-- xfail: const_handle_widen -->
+stops at the handle: an `Optional<Shared<Pane>>` or a list of writable handles is not one of read-only handles, and a <!-- xfail: const_handle_not_nested -->
+list of read-only handles lent `ref` would take a writable one through it; a value is read-only where it is made,
+`Optional::Some(value: h)`. A `?:` over a writable and a read-only handle is the read-only one, as C types `c ? int* : <!-- xfail: const_handle_ternary_launder -->
+const int*`. This is C's `T*` to `const T*`, C++'s `shared_ptr<T>` to `shared_ptr<const T>` and Rust's `&mut T` to
+`&T`: a conversion that can only take a right away, said by the destination's declared type.
+
+**`Owned<const T>` is allowed.** What is the owner's is not a write through it: destroying the object, and replacing the
+handle in a slot, which drops the old object. So a `DynamicArray<Owned<const Pane>>` grows over objects nobody writes, <!-- test: owned_const_list -->
+from `give` and from `new`, and a slot is replaced. `const` on what a `Shared` or a `Weak` points at says nothing when
+that is immutable, since such a handle never replaces it (*Immutable sharing*), and is refused there: `Shared<Leaf>` <!-- xfail: const_handle_immutable_spelled -->
+is the type. A read-only handle over a contract (`Shared<const Src>`) is not built yet and is refused where it is <!-- xfail: const_handle_contract -->
+written.
+
 ### Handing out what a place holds — `replace` and `swap` ✅
 
 A field or an element cannot be `give`n, a handle's included: that would leave its owner holding a moved-from <!-- xfail: handle_field_give -->
@@ -5395,7 +5422,8 @@ type IS or CONTAINS `UnsafePtr<T>` or `UnsafePtr<const T>` may only occur inside
 **The read-only raw pointer — `UnsafePtr<const T>`.** `const` is a type argument for what a raw pointer points
 at: `UnsafePtr<const T>` is C's `const T*`, and `UnsafePtr<const void>` is C's `const void*`. `void` is a type
 argument only after `const`, since a bare `UnsafePtr` already says `void*` (`UnsafePtr<void>` is a parse error that <!-- xfail: unsafeptr_void -->
-says so). `const` stands as a type argument nowhere else: `DynamicArray<const int32>`, a program's own generic, a <!-- xfail: const_arg_std_generic, const_arg_own_generic, const_arg_contract, const_arg_turbofish -->
+says so). Beside it, `const` is a type argument only for what a handle points at (*Read-only handles*, below), and
+nowhere else: `DynamicArray<const int32>`, a program's own generic, a <!-- xfail: const_arg_std_generic, const_arg_own_generic, const_arg_contract, const_arg_turbofish -->
 contract and a turbofish refuse it, because whether a value is written is said by the binding that holds it. The
 pointer's old name, `UnsafeConstPtr`, is a parse error naming this spelling; `tools/respell-const.sh` rewrites a <!-- xfail: unsafeconstptr_renamed, unsafeconstptr_bare_renamed -->
 project. It is lowered east-const as `T const*`, so that `UnsafePtr<const UnsafePtr<uint8>>` is `uint8_t* const*`

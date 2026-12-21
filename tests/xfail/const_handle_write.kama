@@ -1,0 +1,20 @@
+// KR-532's step 2: what a read-only handle points at is read through it and never written. Its `derefMut()` and its
+// `DerefMut<T>` are `when [T: nonconst]`, so a write by any spelling is refused: a call that is not `const` through
+// auto-deref, `derefMut()`, a field store, the object replaced whole, an `Owned`'s and an upgraded `Weak`'s.
+import { std::memory::Shared, std::memory::Owned, std::memory::Weak };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type value Pt { public int32 x; public ctor make(int32 x) { this.x = x; } }
+
+fn void a1(Shared<const Pane> s) { s.raise(); }                                  // -> REJECT
+fn void a2(Shared<const Pane> s) { s.derefMut().raise(); }                       // -> REJECT
+fn void a3(Shared<const Pt> s) { s.x = 5; }                                      // -> REJECT
+fn void a4(Shared<const Pt> s) { s.derefMut() = Pt.make(x: 9); }                 // -> REJECT
+fn void a5(Owned<const Pane> o) { o.raise(); }                                   // -> REJECT
+fn void a6(Weak<const Pane> w) { match (w.tryUpgrade()) { case Some(value: q): { q.raise(); } case None: { } }; }   // -> REJECT
+
+fn uint8 main() { return 0; }

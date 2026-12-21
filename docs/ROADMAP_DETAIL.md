@@ -4737,6 +4737,32 @@ below):
   - **Reach.** The twelve packages, respelled, answer the same before and after (nine resolve here). The corpus's C is
     identical but two fixtures over an immutable type, where `derefMut` and its `DerefMut` vtable left and a field read
     goes through `deref()`.
+- **Increment 1's second commit (`0.9.1429`): `Shared<const T>` is a type, with decisions A, B and D.** The plan's
+  second and third commits became one: the type without its conversions handed a read-only handle back writable at five
+  sinks (a `return`, an assignment, an argument, a variant's value, an element), run before the rule.
+  - **The type.** R1 admits `const` at a parameter `@handleFor` marks; a written `Shared<const Leaf>` over an immutable
+    `Leaf` is refused as saying nothing, and a read-only handle over a contract as not built yet. A form's name is its
+    plain instance's with the byte `\x01` before the argument (the name's mark, above); the emitted C drops it, so a form
+    is checked and writes nothing (its instance and function bodies discarded, its struct, typedef, collections, helpers
+    and graph edges the plain form's), and the plain form is registered first, the form once its record is stored. By
+    value, `const X` at an unmarked parameter is `X` (R5), in naming and in registration; a bare `T` binds `X` from
+    `const X` (point a) in a call's argument too, which `Shared`'s `intoInner()` needed inside the form. What a form is
+    (`Sendable`, `Immutable`) and whose privates it reaches are its plain form's; its own body drops and measures through
+    its read-only pointer; its fields order the structs as its plain form's.
+  - **A, B, D.** One predicate, `constNarrows`: the same handle with `const` added at a marked parameter. Every value sink
+    narrows and refuses the way back (`rejectClassIdentityMismatch`), a hand-off narrows (the spike's shortfall), and the
+    `?:` join (`ternaryJoin`, origin's, and `exprTypeNode`) takes the read-only arm. An `Owned<const Pane>` list grows from
+    `give` and `new`, replaces a slot and destroys each object once, clean under ASan, UBSan and the leak checker.
+  - **Found on the way:** the immutable-replacement rule asked `Immutable` of an instance still queued while signatures
+    are read, which answers yes for what has no record: `Shared<const Box<int32>>` read as already read-only, its
+    parameter's type as refused, and its arguments lowered to `0` with no diagnostic. The rule now answers only of a
+    primitive, an enum or a registered class (`0.9.1428`'s commit had the latent case; nothing in the corpus met it).
+  - **Instruments.** Matrix: 21 `roform` cells (`const` in the type argument, the writable handle the control), every
+    write refused and read accepted but two, a holder's `const fn` getter through a read-only handle, listed under KR-532.
+    Generator: two bounds that lend the target as a read-only `Shared` or `Weak` (446 chains); 44 write, all through a
+    generic holder's getter, the same class, listed under KR-532. Both close with increment 2's point b and R4.
+  - **Fixtures:** `const_handle_read`, `const_handle_narrow`, `owned_const_list`, and six `xfail`s; step 1's
+    `xfail/const_arg_shared` went, as it said it would. The corpus's C is identical to the first commit's.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1 and B's rule for the raw pointer (`0.9.1421` to `0.9.1426`). The last full gate
@@ -4803,7 +4829,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   1. *The type.* `@handleFor(T)` on `Shared`, `Weak`, `Owned` and `HeapOwner`; R1 (`rejectConstTypeArgs`,
      `namesRefusedType`, `validateGenericArgs`) admits a marked parameter; the second record; no C of its own;
      `when [T: nonconst]` on `derefMut()` and `DerefMut<T>`, and the immutable-replacement rule derived from a handle's
-     own clause (both built first, `0.9.1428`); narrowing (A, a hand-off included), B and D.
+     own clause (both built first, `0.9.1428`); narrowing (A, a hand-off included), B and D (`0.9.1429`). **Built.**
   2. *Depth is the type.* Point b, R3 for a handle, R4 with the caller-judges rule gone, C (`downgrade` and `tryUpgrade`
      as `const fn`), R6, F, E at the call, a contract's dispatch (`g2`, `g7`), and the two waiting programs. KR-542,
      KR-551, KR-576 and KR-578 close here.

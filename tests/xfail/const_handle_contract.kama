@@ -1,0 +1,8 @@
+// A read-only handle over a contract is not built yet (KR-532's step 2 brings its dispatch with its second part):
+// refused where it is written, rather than reaching the type-erased handle half made.
+import { std::memory::Shared };
+
+type contract Src for resource { const fn int32 n(); }
+
+fn int32 read(Shared<const Src> s) { return s.n(); }   // -> REJECT
+fn uint8 main() { return 0; }

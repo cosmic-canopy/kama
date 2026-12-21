@@ -1,0 +1,18 @@
+// KR-532's decision B: a `?:` over a writable and a read-only handle is the read-only one. Typed by its writable arm, the
+// read-only `r` came out writable and the pane was written (on the spike, which did that: exit 2).
+import { std::memory::Shared };
+
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+
+fn void leak(Shared<const Pane> r) {
+    Shared<Pane> fresh = new Pane.make(order: 0);
+    Shared<Pane> t = false ? fresh : r;                   // -> REJECT
+    t.raise();
+}
+
+fn uint8 main() { Shared<Pane> s = new Pane.make(order: 1); leak(r: copy s); return cast<uint8>(s.rank()); }
