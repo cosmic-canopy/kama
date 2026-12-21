@@ -4671,8 +4671,8 @@ below):
 - **The generator at 3 moves** (`0.9.1423`, the first such run with the 2026-12-19 carriers and `rawfirst`): 234,581
   chains, 1,354 minimal findings, each explained; the 10 the C compiler refuses are KR-600's, and none is the
   `borrow` receiver's, whose six lines were found at that depth.
-- **Replayed that night:** `origin/dev` had moved by 13 commits (`0.9.1223` to `0.9.1228`, and KR-579 to KR-599 issued
-  elsewhere), so the three held fixes were renumbered past it: the `FixedArray` fix `0.9.1421`, the `borrow` receiver
+- **Replayed that night:** `origin/dev` had moved by 13 commits (`0.9.1223` to `0.9.1228`, and 21 row ids from KR-579 on
+  issued elsewhere), so the three held fixes were renumbered past it: the `FixedArray` fix `0.9.1421`, the `borrow` receiver
   `0.9.1422`, R3 for the raw pointer `0.9.1423`. The held change is the same line for line but the `VERSION` base and one
   merge: origin had given `isConstReceiver` a `?:` case (its `0.9.1224`), and it moved into `readThroughConst` with the predicate.
 
@@ -4731,7 +4731,7 @@ below):
   copied from the main one (*How the session opens*). `check-syntax` skips the same way on this box everywhere, since
   `editor/vscode/node_modules` was never installed here.
 - `origin/dev` had moved by 4 commits (`0.9.1229` and `0.9.1230`: a generic type's own constant stored into a field, and `kama query` answering a
-  constant's type and value; KR-602 and KR-603 filed).
+  constant's type and value; KR-603 and one more row filed).
   The arc was replayed and its four fixes renumbered `0.9.1421` to `0.9.1424`; the held change is the same line for line
   but the `VERSION` base (3,770 changed lines both sides), and the matrix and the generator answer exactly as before.
 - **The rename, built** (`0.9.1425`). `UnsafeConstPtr<T>` is `UnsafePtr<const T>` and the bare one `UnsafePtr<const
@@ -4775,9 +4775,19 @@ below):
   (`e330df3b`, with the roadmap's line ceiling raised to 240); the arc was replayed onto it, the held change the same
   line for line, and the editors' pin set again.
 
+**Done in an eleventh session (2026-12-20, late).**
+- **Replayed onto `0.9.1232`.** `origin/dev` moved by 4 commits while the session opened (`0.9.1231`, a case typed by
+  its parameter; `0.9.1232`, compile-time text and a contract's required constant; KR-605 and KR-606 issued, three rows
+  claimed by the Windows box), issuing two held numbers. The five held fixes were renumbered past it, `0.9.1421` to
+  `0.9.1425`. The held change is the same line for line but the `VERSION` base and one merge: origin cast a `comptime`
+  constant's address where an operator's operand is taken, and the `borrow` receiver fix had moved that cast into
+  `receiverAddr`, which every receiver's address goes through; origin's case moved there with it, so a `comptime`
+  constant is cast as a method's, an `operator[]`'s and a mint's receiver too. Two held notes that cited rows origin
+  shipped were reworded, and the editors' pin set again.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix and step 1 (`0.9.1421` to `0.9.1425`). The last full gate is step 1's, on 2026-12-20 at
-`0.9.1425` (*Done in a tenth session*): native 3,989, sanitizers 3,990 and wasm 3,844 fixtures and 137 guards, all
+its head, before the replay onto `0.9.1232` (*Done in a tenth session*): native 3,989, sanitizers 3,990 and wasm 3,844 fixtures and 137 guards, all
 passed; macOS and Windows were not run.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
