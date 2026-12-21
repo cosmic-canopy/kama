@@ -4823,6 +4823,12 @@ programs).
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and the first commit of its
 increment 2 (`0.9.1421` to `0.9.1431`). The last full gate ran at increment 1's head (*Done in a twelfth session*);
 increment 2's first commit ran the native fixtures, the matrix and the generator; macOS and Windows were not run.
+**A whole gate at increment 2's first commit was left running** when the thirteenth session ended: `./dev matrix` at
+`129f9e88` in the detached worktree `../kama-gate` (tree-sitter's `node_modules` copied in, emsdk sourced), its log
+`/tmp/claude-1000/-home-matt-Documents-kama/0ea18a8b-ce27-4f00-9502-a20d03608f1b/scratchpad/gate1268.log`, whose last
+line is `GATE-EXIT <code>` once it ends (about 70 minutes). Read it first: record the legs here, rerun a failing guard
+alone before blaming the change (`check-wasm-run` failed under load before, KR-571), then `git worktree remove
+../kama-gate`. Until it ends, do not touch that worktree, and expect heavy runs in the main tree to slow both.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
@@ -4849,6 +4855,15 @@ immutable-replacement rule (`0.9.1428`), and the read-only handle with decisions
    read-only form); and the two waiting programs. It closes what increment 1 leaves open and lists under KR-532 (the
    matrix's `roform.holder.*`, the generator's `*.shhold.rohandle.*`: a holder's `const fn` handing back its plain `T`
    through a read-only handle), KR-542's generic getter, KR-576's generic contract and KR-578.
+   - **KR-659, prepared (read, not built).** The kind rule reads `typeOfExpr` (`exprKind`) and the class rule reads
+     `exprClass`, and both answer nothing for `p[i]` over a local or a parameter pointer, on purpose: std's unsafe
+     containers `give p[i]` into relocated storage, which a known class would hold to the rule against giving out of an
+     element (`rawPtrIndexPointee`'s comment). So the element is typed where a value meets a sink, not in `exprClass`:
+     one helper the kind check (`rejectValueKindMismatch`, `rejectInitKindMismatch`) and the class check
+     (`rejectClassIdentityMismatch`, the init's `plainUserClass` gate) fall back to when the value answers nothing,
+     giving the pointee (`rawPtrIndexElem`, `rawPtrIndexPointee`) with R3 applied (`constFormIfReadOnly`), so a handle
+     copied through a read-only pointer is read-only (KR-578's `ptr.handle.*` cells). Its probes: the filing's table,
+     and the matrix's three KR-578 cells, which should leave their list.
 2. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
    spike built it (`99894a88`, `d1a325de`), `u4`, `x2` as a matrix cell, and a generator carrier that *takes* a `T`
    (every carrier today only holds one, which is why the generator never met `x1` or `x2`).
