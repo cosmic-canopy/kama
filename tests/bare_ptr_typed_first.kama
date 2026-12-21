@@ -1,0 +1,16 @@
+// A bare pointer is read, written and stepped through a typed one, which is what the refusal of `q[0]` on a bare
+// `UnsafePtr` / `UnsafeConstPtr` advises (xfail/bare_ptr_element). An offset steps by the element type: one byte through
+// an `UnsafePtr<uint8>`, four through an `UnsafePtr<int32>`. Returns 3 * 1000 + 5 * 100 + 1 * 10 + 4 - 3500 = 14.
+unsafe fn int32 f(UnsafePtr q, UnsafeConstPtr r) {
+    UnsafePtr<int32> w = cast<UnsafePtr<int32>>(q);
+    UnsafeConstPtr<int32> c = cast<UnsafeConstPtr<int32>>(r);
+    int32 a = c[0];                                                    // 3
+    w[0] = 5;
+    int32 b = c[0];                                                    // 5, the same storage
+    UnsafePtr<uint8> bytes = cast<UnsafePtr<uint8>>(q);
+    int32 s8 = cast<int32>(cast<usize>(addr(of: bytes[1])) - cast<usize>(q));   // 1
+    int32 s32 = cast<int32>(cast<usize>(addr(of: w[1])) - cast<usize>(q));      // 4
+    return a * 1000 + b * 100 + s8 * 10 + s32 - 3500;
+}
+unsafe fn int32 g() { int32 x = 3; return f(q: cast<UnsafePtr>(addr(of: x)), r: cast<UnsafeConstPtr>(addr(of: x))); }
+fn uint8 main() { return cast<uint8>(g()); }

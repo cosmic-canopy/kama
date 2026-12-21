@@ -7344,6 +7344,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 unsupported("raw pointer access requires an `unsafe fn`", ea);
                 return "0";
             }
+            if (refuseOpaqueElement(recv, ea)) return "0";
             // (not during a poisoned instance's re-walk — the user's spelling was reported already)
             if (_typeSubst.empty() && rawElemIsCChar(v->unaryExpression)) { rejectBareCChar(synthId("cchar", IDENTIFIER_CCHAR_VAL), "an element written through the pointer", ea->line); return "0"; }
             if (*compoundOp(v)) {
@@ -7470,6 +7471,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             if (_diagAttempts == said && !refused) unsupported("raw pointer access requires an `unsafe fn`", ea);
             return "0";
         }
+        if (refuseOpaqueElement(recv, ea)) return "0";
         if (_typeSubst.empty() && rawElemIsCChar(expr)) { rejectBareCChar(synthId("cchar", IDENTIFIER_CCHAR_VAL), "an element read through the pointer", ea->line); return "0"; }
         return "(" + emitExpression(recv) + ")[" + ridx + "]";
     }
@@ -24329,6 +24331,23 @@ bool CEmitter::refuseUnindexable(SharedExpression recv, ElementAccessNode* ea)
     if (pk.empty()) return false;
     const char* article = std::string("aeiou").find(pk[0]) != std::string::npos ? "an `" : "a `";
     unsupported((article + pk + "` cannot be indexed" + reads).c_str(), ea);
+    return true;
+}
+
+// `q[i]` through a bare raw pointer: `UnsafePtr` is C's `void*` and a bare `UnsafeConstPtr` its `const void*`, so there
+// is no element to read, store or step by. Through 0.9.1235 each passed `kama check`: a read or a store reached clang as
+// an element of `void` ("incomplete type 'void'"), and `addr(of: q[1])`, which takes this same place, stepped one byte
+// where `UnsafePtr<int32>` steps four (GNU C's `void*` arithmetic). SPEC's spelling is a typed pointer first, as
+// `drop(ptr:)` already says (KR-601). A cast takes no postfix, so the advice is a typed local, not `cast<…>(q)[0]`.
+bool CEmitter::refuseOpaqueElement(SharedExpression recv, ElementAccessNode* ea)
+{
+    const std::string t = typeOfExpr(recv);
+    if (t != "void*" && t != "void const*") return false;
+    const std::string ptr = t == "void*" ? "UnsafePtr" : "UnsafeConstPtr";
+    const std::string q = unparseExpr(recv);
+    unsupported(("`" + q + "` is a bare `" + ptr + "`, C's `" + (t == "void*" ? "void*" : "const void*") + "`, so it names "
+                 "no element type: there is no element to read or store, and no size to step by. Index a typed pointer: `"
+                 + ptr + "<uint8> b = cast<" + ptr + "<uint8>>(" + q + ");` for bytes, or the element's own type").c_str(), ea);
     return true;
 }
 
@@ -43338,6 +43357,10 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
             const auto before = _unsupported;
             if (auto* ad = dynamic_cast<AsDowncastNode*>(m->subject.get()))
                 checkBodyType(ad->type, "an `.as<T>()` target", ad->type ? ad->type->line : m->line);
+            // An element of a bare raw pointer has no type because the pointer names none (KR-601): say that, rather
+            // than send the reader to a typed local, which is then refused for this reason.
+            if (auto* sea = dynamic_cast<ElementAccessNode*>(subj))
+                refuseOpaqueElement(sea->expression ? sea->expression : std::static_pointer_cast<ExpressionNode>(sea->identifier), sea);
             // A number, a string or a bool is not "unresolved": it is not an enum, and the rule says what branches
             // on one (KR-164) — the same words the parser uses for `case 1:`.
             // A contract-first call the emitter refuses has no type, so the refusal is said here and not the shape of

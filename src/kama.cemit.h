@@ -3546,6 +3546,8 @@ private:
     // `[]` on a declared type with no `operator[]`, or on a primitive: refused by name (true) rather than
     // taken for a raw pointer.
     bool refuseUnindexable(SharedExpression recv, ElementAccessNode* ea);
+    // `[]` through a BARE raw pointer (`UnsafePtr`, a bare `UnsafeConstPtr`), which names no element: refused (true).
+    bool refuseOpaqueElement(SharedExpression recv, ElementAccessNode* ea);
 
     // Deep-substitute a type node under the active _typeSubst: a bare param `T` -> its (already concrete)
     // binding; a nested generic `Rc<T>` -> `Rc<Counter>` (recurse into args). Keeps a generic arg that

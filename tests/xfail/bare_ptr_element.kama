@@ -1,0 +1,27 @@
+// A bare `UnsafePtr` is C's `void*`: it names no element type, so it is neither indexed nor stored through, and an offset
+// off it would step by bytes where the typed form steps by elements. Through 0.9.1235 each form below passed `kama check`
+// and then failed in clang ("incomplete type 'void'"), and `addr(of: q[1])` stepped one byte. SPEC's spelling is a typed
+// pointer first (tests/bare_ptr_typed_first).
+type enum Ending { Win, Lose }
+type value H {
+    UnsafePtr q;
+    public unsafe ctor make(UnsafePtr q) { this.q = q; }
+    public unsafe fn int32 get() { return this.q[0]; }
+    public unsafe fn void put() { this.q[0] = 4; }
+}
+unsafe fn UnsafePtr same(UnsafePtr q) { return q; }
+unsafe fn T first<T>(UnsafePtr q) { return q[0]; }
+unsafe fn int32 f(UnsafePtr q, UnsafePtr<UnsafePtr> pp) {
+    int32 v = q[0];
+    q[0] = 4;
+    q[0] += 1;
+    ++q[0];
+    UnsafePtr at = addr(of: q[1]);
+    int32 w = same(q: q)[0];
+    int32 n = pp[0][0];
+    int32 m = match (q[0]) { case Win: { := 1; } case Lose: { := 2; } };
+    int32 r = 0;
+    borrow q[0] as e { r = e; }
+    return v + w + n + m + r + first::<int32>(q: q);
+}
+fn uint8 main() { return 0; }

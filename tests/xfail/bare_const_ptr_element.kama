@@ -1,0 +1,9 @@
+// A bare `UnsafeConstPtr` is C's `const void*`: it names no element type, so there is nothing to read and nothing to step
+// by. Through 0.9.1235 both passed `kama check`: clang refused the read ("incompatible type 'const void'"), and the
+// address stepped one byte. SPEC's spelling is a typed pointer first (tests/bare_ptr_typed_first).
+unsafe fn int32 f(UnsafeConstPtr q) {
+    int32 v = q[0];
+    UnsafeConstPtr at = addr(of: q[1]);
+    return v;
+}
+fn uint8 main() { return 0; }

@@ -3595,41 +3595,6 @@ up, for the design pass.
   permits it, and registry versions end it.
 - **`scope` is in the shipped agent guide's reserved words**, since `0.9.557`; the report read a guide that lists it.
 
-<a id="s2-opaque-element"></a>
-
-### An element of an opaque pointer: checked, then refused by the C compiler or stepped by bytes (KR-601)
-
-**Found 2026-12-20 on `0.9.1228`,** while probing how KR-532 spells C's `const void*`. Not about `const`: the writable
-`UnsafePtr` fails the same way. Claimed 2026-12-20 by the Windows box, the element of a bare pointer only: the `const`
-raw-pointer rules beside it (KR-543, KR-604) stay with KR-532, on the Linux box.
-
-```kama
-unsafe fn int32 f(UnsafePtr q) { return q[0]; }
-unsafe fn int32 g() { int32 x = 3; return f(q: cast<UnsafePtr>(addr(of: x))); }
-fn uint8 main() { return cast<uint8>(g()); }
-```
-
-- **What happens.** `kama check` accepts it, and clang refuses the C: "assigning to 'int32_t' (aka 'int') from
-  incompatible type 'void'", the element of a `void*`. The same through a bare `UnsafeConstPtr` ("… type 'const
-  void'"), into a local (`int32 v = q[0];`), as a store (`q[0] = 4;`, "incomplete type 'void' is not assignable") and
-  through a field (`this.q[0]` in a method).
-- **And one that builds.** `addr(of: q[1])` on a bare pointer is one byte past `q`, and on an `UnsafePtr<int32>` four:
-  a program returning ten times the first plus the second exits 14. The C is `&((k_q)[1])` on a `void*`, which GNU C
-  steps by bytes.
-- **What SPEC says.** "An offset is `addr(of: p[i])`, which scales by the element type (a bare `UnsafePtr` takes a
-  `cast<UnsafePtr<uint8>>(…)` first)", and a byte-stepping bare pointer is the spelling it keeps out because it
-  "disagrees with the typed form". `drop(ptr:)` already refuses a bare pointer ("a bare `UnsafePtr` names no element
-  type"), and `cast<UnsafePtr<int32>>(q)[0]` builds and runs (exit 3).
-- **Where to look** (read 2026-12-20, not yet probed). `emitExpressionNode` (`src/kama.cemit.cpp`) has a raw-pointer
-  arm for the read (`ElementAccessNode`, "Raw pointer read `p[i]`") and one for the store (the assignment's "Raw
-  pointer store `p[i] = v`", compound operators included). Both gate only on `unsafe` and a C `char` element, and
-  both emit `(recv)[i]`, so a `void*` or a `void const*` passes straight to clang. `addr(of:)` takes its operand's place
-  the same way. `drop(ptr:)` already asks the right question through `rawPointeeCType` ("a bare `UnsafePtr` names no
-  element type"). The fix is one check, beside the `cchar` one, that `typeOfExpr(recv)` names an element: refuse
-  `void*` and `void const*` in SPEC's words (`cast<UnsafePtr<uint8>>(q)` first). Probe the field form (`this.q[0]`)
-  and a `match (q[0])` and `borrow q[0] as v` subject too. Each of those reads the element from the pointer's C type
-  (`rawPtrIndexElem`). An xfail per form, and `kama check` must refuse what `kama build` does. **Size:** S.
-
 <a id="s2-const-cond-arms"></a>
 
 ### A conditional over a writable and a read-only raw pointer passes `kama check` (KR-604)

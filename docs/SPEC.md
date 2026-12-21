@@ -2368,7 +2368,7 @@ though an `extern` or an `expose fn`, whose C name is its declared symbol, and a
 
 **Pointer arithmetic is not in the language** — `p + n` on a raw pointer is an error, in both the bare and <!-- xfail: ptr_arithmetic -->
 the typed form, and so are `-p`, `~p` and `null` as any arithmetic operand. <!-- xfail: raw_pointer_operand --> An offset is **`addr(of: p[i])`**, which scales by the element type (a bare `UnsafePtr`
-takes a `cast<UnsafePtr<uint8>>(…)` first), and an address that is genuinely being *computed* becomes a
+takes a `cast<UnsafePtr<uint8>>(…)` first), <!-- xfail: bare_ptr_element, bare_const_ptr_element --> and an address that is genuinely being *computed* becomes a
 number with `cast<usize>(p)`. Carrying `+` as well would be a second spelling of the same step, and on a
 bare `UnsafePtr` a byte-stepping one that disagrees with the typed form. Comparisons stay: a carrier is
 `null`-checked and compared, and the check is written out — a raw pointer is not a condition, so C's `if (p)` <!-- xfail: cond_raw_pointer -->
@@ -4949,6 +4949,9 @@ A method is reached the same way: `p[0].get()`, and `p.get()` is refused with th
 `(*p)` and `p->x`, the C spellings, are refused with a note naming `p[0]`. <!-- xfail: raw_ptr_deref_star --> <!-- xfail: raw_ptr_arrow -->
 And a pointer is never the value it points at: given where a value is wanted (a local, an assignment, an
 argument, a `return`, with or without `give`/`copy`), it is refused, naming `p[0]` when that is the value asked for. <!-- xfail: unsafeptr_as_pointee -->
+A **bare** pointer (`UnsafePtr`, C's `void*`, or a bare `UnsafeConstPtr`) names no element, so `q[0]` is refused on <!-- xfail: bare_ptr_element, bare_const_ptr_element -->
+one, read or stored, and so is the offset `addr(of: q[1])`, which would step by bytes. The spelling is a typed pointer
+first: `UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(q);`, or the element's own type. <!-- test: bare_ptr_typed_first -->
 
 **The raw seam is a seam, not a second ownership system.** An element `p[i]` of a raw `UnsafePtr<T>` is
 **untyped to ownership**: `p[i] = v` is a plain store (the old bytes are overwritten, no destructor runs),
