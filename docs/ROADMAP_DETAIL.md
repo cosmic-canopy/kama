@@ -4838,7 +4838,8 @@ with step 2, KR-543's first half with step 1).
 **The next session, in this order.** Step 1 is built: the `borrow` receiver defect (`0.9.1422`) and R3 for the raw
 pointer (`0.9.1423`) on 2026-12-19, night; the spelling (`0.9.1424`) and the rename with tree-sitter (`0.9.1425`) on
 2026-12-20; B's rule for the raw pointer (`0.9.1426`) on 2026-12-20, late.
-1. Step 2's build, on [its decisions](#s2-const-step2-decisions) A to F, all ruled as recommended on 2026-12-20.
+1. Step 2's build, on [its decisions](#s2-const-step2-decisions) A to F, all ruled as recommended on 2026-12-20, from
+   the hunk map below (*Step 2, prepared*): its increment 1, *the type*, first, with a plan shown before it is built.
    KR-544's decision 3, the rule derived from a handle's `Sendable` clause, is the first thing the build shows, and goes
    back if it cannot be derived. The spike's two shortfalls are not copied: it narrows no hand-off (A), and checks no
    bound against a read-only form (E).
