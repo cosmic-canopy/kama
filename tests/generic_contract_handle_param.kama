@@ -1,0 +1,51 @@
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+// A generic function whose signature names a generic contract over its own type parameter (KR-577). Its signature is
+// scanned before any instance binds `T`, and through 0.9.1233 the contract's instance was minted then, its own `T`
+// bound to the function's: `get()`'s `T` lowered through `T` without end and the compiler overflowed its stack, even
+// for a function nothing calls. Under another name (`f<U>`) a raw `U` reached the C and clang refused it. Now the
+// instance waits for the function's, as a generic type's already did. Each spelling below crashed, one returns each.
+type contract Src<T> for resource { const fn T get(); }
+type resource Bi implements Src<int32> {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+}
+type resource Bs<T: Copyable<T>> implements Src<T> {
+    T v;
+    public ctor make(T v) { this.v = give v; }
+    public const fn T get() { return copy this.v; }
+}
+
+fn void neverCalled<T>(Shared<Src<T>> s) { }                                // the report: crashed, called or not
+fn void neverCalledArray<T>(DynamicArray<Src<T>> xs) { }
+fn T viaShared<T>(Shared<Src<T>> s) { return s.get(); }
+fn T viaOwned<T>(Owned<Src<T>> s) { return s.get(); }
+fn Shared<Src<T>> made<T: Copyable<T>>(T v) { return new Bs::<T>.make(v: give v); }   // in the return type
+fn U namedApart<U>(Shared<Src<U>> s) { return s.get(); }                   // clang refused the C
+fn T byValue<T>(Src<T> s) { return s.get(); }
+fn T inArray<T>(const ref DynamicArray<Shared<Src<T>>> xs) { return xs[0].get(); }
+
+// What always built: a contract whose members do not name its parameter, and a generic type holding the handle.
+type contract Counted<T> for resource { const fn int32 n(); }
+type resource Cn implements Counted<int32> { public ctor make() { } public const fn int32 n() { return 11; } }
+fn int32 counted<T>(Shared<Counted<T>> s) { return s.n(); }
+type resource Holder<T> {
+    Shared<Src<T>> s;
+    public ctor make(Shared<Src<T>> s) { this.s = give s; }
+    public fn T read() { return this.s.get(); }
+}
+
+fn uint8 main() {
+    Shared<Src<int32>> a = new Bi.make(v: 5);
+    Owned<Src<int32>> b = new Bi.make(v: 6);
+    Shared<Src<int32>> c = made(v: 7);
+    Shared<Src<int32>> d = new Bi.make(v: 8);
+    Bi e = Bi.make(v: 9);
+    DynamicArray<Shared<Src<int32>>> xs = DynamicArray::<Shared<Src<int32>>>.empty();
+    xs.add(item: new Bi.make(v: 10));
+    Shared<Counted<int32>> n = new Cn.make();
+    Holder<int32> h = Holder::<int32>.make(s: new Bi.make(v: 12));
+    int32 sum = viaShared(s: copy a) + viaOwned(s: give b) + c.get() + namedApart(s: copy d) + byValue::<int32>(s: e)
+              + inArray(xs: xs) + counted(s: copy n) + h.read();
+    return cast<uint8>(sum);                                                // 5+6+7+8+9+10+11+12 = 68
+}

@@ -3577,9 +3577,11 @@ private:
     const std::string& viewTemplateKeyFor(const std::string& tail);   // identified by bare tail + `type view` shape
     std::map<std::string, std::string> _viewTmplKeys;   // tail -> key; present-and-"" once looked up and absent
     // True iff a (post-substitution) type arg still carries an UNBOUND type-parameter — a bare name resolving
-    // to no known type (nor a primitive / This / UnsafePtr / usize / isize), recursing into nested generic args.
-    // Guards registerGenericTypeInst against a generic FUNCTION's signature scanned before instantiation.
-    bool argCarriesUnboundParam(const SharedIdentifier& a);
+    // to no known type (nor a primitive / UnsafePtr / usize / isize), recursing into nested generic args.
+    // Guards registerGenericTypeInst and registerGenericContractInst against a generic FUNCTION's signature scanned
+    // before instantiation. `contractArg` (the contract's guard): `This` is bound there, as a contract instance keeps it
+    // standing until the implementer's vtable resolves it, and so is the generic instance whose registration mints it.
+    bool argCarriesUnboundParam(const SharedIdentifier& a, bool contractArg = false);
     std::string genericTypeMangle(const std::string& tmpl, SharedIdentifierList args);  // `Pair<int32, string>`'s instanceName
     // instanceName over argument NODES, each spelled by mangleElem — the form most builders hold.
     std::string instanceOf(const std::string& tmpl, const std::vector<SharedIdentifier>& args);

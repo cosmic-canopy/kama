@@ -4000,39 +4000,6 @@ Decisions (ruled as recommended, 2026-12-19):
 
 **Size:** M to build. Remove both xfails and the SPEC sentence when it ships, and add a fixture for each form.
 
-<a id="s2-generic-contract-handle-param"></a>
-
-### A generic function whose signature names a handle over a generic contract crashes the compiler (KR-577)
-
-**Found 2026-12-19 on `0.9.1222`,** by the `const` generator, when a carrier was first written as a generic function
-that hands back a `Shared` over a generic contract. Not about `const`: the program has none.
-
-```kama
-type contract Src<T> for resource { const fn T get(); }
-fn void f<T>(Shared<Src<T>> s) { }
-fn uint8 main() { return 0; }
-```
-
-- **What happens.** `kama build` (and `kama check`) dies with a segmentation fault, exit 139: `cType` and
-  `cTypeSpelled` call each other until the stack runs out, at the substitution of a bare type parameter
-  (`src/kama.cemit.cpp`, where `cTypeSpelled` resolves a name through `_typeSubst`). `f` is never called. The same with
-  `Owned<Src<T>>`, with `DynamicArray<Src<T>>` as the parameter, and with `Shared<Src<T>>` as the return type of a
-  function that builds one (`new Bs::<T>.make(…)`). Reproduced on `0.9.1176` as well.
-- **Named apart, a wrong answer instead of a crash.** `fn void f<U>(Shared<Src<U>> s) { }`, or the contract's
-  parameter renamed to `E`, builds C that clang refuses ("type name requires a specifier or qualifier"): a member's
-  `T` is lowered with nothing bound to it.
-- **What builds.** The same function over a contract whose members do not name its parameter
-  (`const fn int32 n();`); over a contract with no parameter; and a generic *type* with a `Shared<Src<T>>` field. The
-  same handle made by a static member of the generic type that implements the contract works too, which is how the
-  generator spells it.
-- **Why, as far as measured.** While a generic function's signature is scanned before any instance exists, its `T` is
-  unbound. Naming the contract's instance lowers its members under the contract's own parameter bound to the
-  function's: one name bound to itself recurses for ever, and two names leave a `T` with no binding. A generic type's
-  field is not lowered until its instance is made, which is why it builds. Not traced further.
-- **The fix,** not designed: lower a generic contract's instance named by an unbound argument only when the function
-  is instantiated, as a generic type's field already is. A fixture for each of the four spellings above, and the two
-  that build. **Size:** S?
-
 <a id="s2-inherited-stream-two-waiters"></a>
 
 ### A second fiber waiting on an inherited stream blocks its isolate's thread on epoll (KR-570)

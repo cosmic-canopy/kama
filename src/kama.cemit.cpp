@@ -19198,22 +19198,26 @@ SharedIdentifier CEmitter::absolutizeType(SharedIdentifier t)
 // True iff `a` (already run through deepSubstType/absolutizeType) still names an UNBOUND type-parameter:
 // a bare identifier that resolves to no known type and isn't a primitive / reserved name. Recurses into a
 // generic's args so `Result<List<V>, …>` is caught via its inner `List<V>`.
-bool CEmitter::argCarriesUnboundParam(const SharedIdentifier& a)
+bool CEmitter::argCarriesUnboundParam(const SharedIdentifier& a, bool contractArg)
 {
     if (!a || !a->value) return false;
     if (a->genericArgs && !a->genericArgs->empty()) {          // a generic type — check its args
-        for (auto& sub : *a->genericArgs) if (argCarriesUnboundParam(sub)) return true;
+        for (auto& sub : *a->genericArgs) if (argCarriesUnboundParam(sub, contractArg)) return true;
         return false;
     }
     if (a->builtInVal != 0) return false;                       // a primitive
     const std::string& v = *a->value;
     // `This` that substitution left standing had no type in scope to name, so it is a parameter still unbound; kept, an
     // instance over it resolved it in its own body to itself, and `Optional<This>` nested without end (KR-505).
-    if (v == "This") return true;
+    // A contract instance keeps `This` standing (`Copyable<This>`) until its implementer's vtable resolves it.
+    if (v == "This") return !contractArg;
     if (isRawPtrName(v)) return false;
     std::string r = resolveUserName(v, a->qualifier);
     return !_classes.count(r) && !_enums.count(r) && !_genericTypes.count(r)
-        && !_interfaces.count(r) && !_genericContracts.count(r) && !_sigs.count(r);
+        && !_interfaces.count(r) && !_genericContracts.count(r) && !_sigs.count(r)
+        // ...and a contract's argument may be the generic instance whose registration is minting it (`Copyable<This>` on
+        // `Weak<Box>`, `This` already its mangle), recorded before its interfaces and put in `_classes` after them.
+        && !(contractArg && _genericTypeInstOf.count(r));
 }
 
 // Build one synthetic specialized ClassInfo per `Box<Arg>` (mirrors registerCollection): copy the
@@ -20199,6 +20203,12 @@ void CEmitter::registerGenericContractInst(const std::string& tmpl_, SharedIdent
             concrete.push_back(absolutizeType(deepSubstType(bound[i])));
         }
     }
+    // Deferred while an argument still names an unbound type parameter, as registerGenericTypeInst defers: a generic
+    // FUNCTION's signature (`fn f<T>(Shared<Src<T>> s)`) is scanned before any instance binds its `T`. Registered then,
+    // the contract's own `T` was bound to the function's, and a member naming it recursed `cType` <-> `cTypeSpelled`
+    // until the stack ran out; under another name (`f<U>`) a raw `U` reached the C (KR-577). The real instance
+    // registers when the function is instantiated, with its arguments bound.
+    for (auto& c : concrete) if (argCarriesUnboundParam(c, /*contractArg=*/true)) return;
 
     const std::string mangled = instanceOf(tmpl, concrete);
     if (!_genericContractInsts.insert(mangled).second) return;    // dedup (also stops self-recursion)
