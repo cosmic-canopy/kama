@@ -3625,43 +3625,136 @@ and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as `share
 and clang 18.1); or the arms are refused, as `View`'s are. Which one is ruled with KR-532's step 2, and the fix lands
 with that arc.
 
-<a id="s2-foreach-payload-call"></a>
+<a id="s2-view-alias-write"></a>
 
-### A call that writes through a `match` payload inside `foreach (ref …)` is refused as growing the list (KR-657)
+### A write through a `borrow` view alias is not judged as a write of what it views (KR-667)
 
-**Found 2026-12-21 on `0.9.1256`,** by the `const` matrix: its cell `foreach.opt.matchmut` has a control, the same
-program without `const`, and the control stopped compiling. Not about `const`.
+**Found 2026-12-21** by the adversarial review of `0.9.1280` (probes `p04`, `p07`); `0.9.1250` and `0.9.1256` the same.
 
 ```kama fragment
-fn int32 probe(ref DynamicArray<Optional<Shared<Leaf>>> xs) {
-    int32 t = 0;
-    foreach (ref Optional<Shared<Leaf>> c in xs) {
-        int32 z = match (c) { case Some(value: u): u.bump(); case None: 0; };   // refused
-        t = t + z;
-    }
-    return t;
+borrow d.viewMut() as v {   // d: DynamicArray<DynamicArray<int32>>
+    borrow v[0].view() as z { d[0] = mk(); r = z[2]; }   // builds; reads the freed array (ASan heap-use-after-free)
 }
 ```
 
-The refusal: "`u` (a payload of `xs`) is frozen by the `foreach` at line 4 that is iterating it — the loop holds a
-borrowing iterator into that storage, so growing or reseating it mid-loop would leave the iterator dangling".
-`0.9.1250` checks the probe clean; `0.9.1251` and every later build refuse it. On `0.9.1256`:
+The inner window holds `v[…]`, and `d[0]` writes `d[…]`, so the two never meet; `frozenAliasRoot` knows `v` views `d`
+(a view of the alias roots at `d`), and a write's places never ask it. The same with the roles swapped: inside
+`foreach (ref DynamicArray<int32> c in v)`, a window over `c` holds `d[…]` (`0.9.1280` roots the element where the loop
+roots its operand), and `v[0] = mk()` writes `v[…]`. A view alias wants to stand at what it views, for a write's places
+as for a window's: payloadSubjects is where `0.9.1280` maps the other two bindings of the kind. **Size:** S.
 
-| program | `0.9.1256` |
-|---|---|
-| the probe above, `u.bump()` on a `Shared<Leaf>` payload | refused |
-| the same with `u.derefMut().bump()` | refused |
-| a resource held by value, `Optional<Box>`, `u.bump()` | refused |
-| a `const fn` on the payload, `u.get()` | built, ran |
-| the element itself, `foreach (ref Box b in xs) { t = t + b.bump(); }` | built, ran (exit 12) |
+<a id="s2-place-alias-subject"></a>
 
-- **Why it is wrong.** A `foreach` freezes its list against growing and reseating; writing an element in place is what
-  `foreach (ref …)` is for, and the direct call builds. A call through the `Shared` payload does not touch the list's
-  storage at all, and one on a `Box` payload writes inside an element, as `b.bump()` does.
-- **Where it came from.** Bisected (`git bisect run`, the probe as the test) to `fa50bb3a`, *A `borrow` window over a
-  `match` payload binding freezes its subject*: the payload binding is now a place of the subject, and a non-`const`
-  call on it is judged as a write that reseats the frozen list rather than one inside an element (reasoned from the
-  message and the commit; the emitter is not read yet). **Size:** S.
+### A `borrow <place> as p` alias does not stand at its place (KR-668)
+
+**Found 2026-12-21** by the adversarial review of `0.9.1280` (probes `p23`, `p24`, `p32`); `0.9.1250` and `0.9.1256` the
+same.
+
+```kama fragment
+borrow xs[0] as p {   // xs: DynamicArray<DynamicArray<DynamicArray<int32>>>
+    borrow p[0].view() as w { xs[0][0] = mk(); r = w[2]; }   // builds; reads the freed array (ASan)
+}
+```
+
+Also `foreach (ref DynamicArray<int32> d in p) { borrow d.view() as w { xs[0][0] = mk(); … } }`, and
+`f(a: ref p, b: xs)` with `f` growing `a` inside `borrow b[0].view()`, where `f(a: ref xs[0], b: xs)` is refused.
+`0.9.1280` maps a `foreach (ref …)` binding to an element of its operand and a payload binding to its subject
+(payloadSubjects); a place alias is the third binding of the kind, recorded in `_refBindingOperand` with its host. The
+one care: a write through `p` is what the window is for, so a place reached through `p` must not meet the window that
+made `p` (the `placeAlias` freeze), only every other. **Size:** S.
+
+<a id="s2-view-arg-binding"></a>
+
+### A view argument or a view local is not mapped through the bindings it is made from (KR-669)
+
+**Found 2026-12-21** by the second adversarial review of `0.9.1280` (probes `p21`, `p22`, `p23`, `p25`); `0.9.1250` and
+`0.9.1256` the same.
+
+```kama fragment
+fn int32 g(ConstView<int32> v, ref Optional<DynamicArray<int32>> o) { o = Optional::None; return v[2]; }
+match (o1) { case Some(value: v): r = g(v: v.view(), o: ref o1); case None: r = 1; };   // builds; reads freed memory
+```
+
+The view argument's roots are `v`, a payload binding, and the call judges them as written: `v` and `o1` are apart. The
+same in a `foreach (ref DynamicArray<int32> c in xs)`: `g(v: c.view(), d: ref xs[0])` with `g` replacing `d`, and
+`xs[0].eat(v: c.view())` with `eat` replacing `this.items`. `0.9.1280` maps a `ref` argument's places and a receiver's
+through their bindings (holdAliasSubjects); the view-argument branches of `emitReorderedCall` and `emitMethodCall` take
+`viewRootPlaces` and `viewStoragePlaces` as they are. And a view local is its own root: in `borrow xs.viewMut() as w {
+View<DynamicArray<int32>> s = w.slice(from: 0, count: 2); foreach (ref DynamicArray<int32> c in s) { borrow c.view() as
+cv { xs[0] = mk(); r = cv[2]; } } }` the element is at `s[…]`, which `xs[0]` never meets. The fix is the same mapping in
+both view branches, and a view local standing at what its initializer views (the window rule already knows its depth).
+**Size:** S.
+
+<a id="s2-binding-write-stale"></a>
+
+### A write through one binding does not end a payload binding of the same storage (KR-670)
+
+**Found 2026-12-21** by the second adversarial review of `0.9.1280` (probes `p18b`, `p19b`); `0.9.1250` and `0.9.1256`
+the same.
+
+```kama fragment
+foreach (ref E c in xs) {   // E: A(DynamicArray<int32> xs) or B(int64 p, int64 q, int64 s)
+    match (xs[0]) { case A(xs: x): { c = E::B(p: 4096, q: 50, s: 50); r = r + x[2]; } case B(p: p, q: q, s: s): r = 1; };
+}   // builds; `x` reads the B's bytes as an array (ASan SEGV at 0x1008)
+```
+
+`notePlaceWritten` marks a payload binding stale when the written place overlaps its subject, and it is handed the
+written place's own path: `c`, which meets nothing. The same through a second binding: in `match (oo)` twice, `v = E::B(…)`
+under `match (w2) { case A(xs: x): … }` leaves `x` reading the old payload. The written place's subjects
+(payloadSubjects, with an element of `xs` for `c`) are what was written; each wants the same test. Not the filed KR-623,
+which is a move. **Size:** S.
+
+<a id="s2-own-index-element"></a>
+
+### A type's own `operator[]` puts its element at `this[…]`, apart from the field it returns (KR-671)
+
+**Found 2026-12-21** by the second adversarial review of `0.9.1280` (probe `p34`); `0.9.1250` and `0.9.1256` the same.
+
+```kama fragment
+type resource G {
+    DynamicArray<Optional<DynamicArray<int32>>> items;
+    public ref Optional<DynamicArray<int32>> operator[](int32 i) { return this.items[i]; }
+    public fn int32 run() {
+        int32 r = 0;
+        match (this[0]) { case Some(value: v): { borrow v.view() as w { this.items[0] = Optional::None; r = w[2]; } } case None: r = 1; };
+        return r;   // builds; reads freed memory (ASan)
+    }
+}
+```
+
+`elemPlaces` gives `this[0]` the place `this[…]`, and `this.items[0]` is `this.items[…]`: apart. Outside `G` nothing can
+name `items`, so `g[…]` is every way to an element and the place is sound; inside it, or in a `friend`, the element is
+somewhere in `this`. `0.9.1280` decides a `foreach (ref …)` element by that test (elementStore: a type whose fields the
+code can name gives its roots whole, standing for anything inside); an indexed element through a user `operator[]` wants
+the same. **Size:** S.
+
+<a id="s2-own-operand-call-roots"></a>
+
+### A loop's or window's own operand reached through a call is held as the storage it views (KR-672)
+
+**Found 2026-12-21** by the third adversarial review of `0.9.1280` (probes `p18`, `p19`, `p22g`); `0.9.1250` and
+`0.9.1256` the same.
+
+```kama fragment
+fn int32 g(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    foreach (ref int32 c in xs.viewMut()[0].iterMut()) { xs[0] = mk(); r = r + c; }   // builds; reads freed memory (ASan)
+    return r;
+}
+```
+
+The loop iterates `xs[0]`'s buffer, and its freeze holds `[xs]`, the roots `viewRootPlaces` finds through the call. A
+`FrozenPlace` is judged by `writeHits` unless it is marked inexact, and `writeHits` lets `xs[0] = …` through as an
+element written in place, which leaves the buffer `[xs]` would be. The loop does not view `xs`'s buffer: it views a
+buffer `xs[0]` owns. `0.9.1280` marks a payload's subject inexact when a call hands it back (`payload_call_rooted_window`),
+but a loop's or window's own places are exact whatever their operand is. The same reaches a window,
+`borrow this.list().viewMut() as w { this.items[0] = mk(); … }`, and a `friend` loop over `h.list().iterMut()`.
+
+The fix: a loop's or window's own root is exact only when its view chain starts at a place reached through names,
+fields and elements, and that place's own path is the root (`inlineViewBase` asks the same of an `InlineArray`); a
+window's alias carries its window's exactness to a loop over it; anything else is inexact and judged by
+`placesConflict`. It narrows what builds inside such a loop: an element write of `xs` stops passing there.
+**Size:** S.
 
 <a id="s2-raw-element-untyped"></a>
 
@@ -4249,6 +4342,12 @@ Probes `nested_payload_call_stale` and, with `fs(a: w, b: give o)`, `nested_payl
 in its subject, and the write rule marks it stale when the subject is written. `armPlaces` follows the subject with
 `rootBinding`, which stops at a call, so `w` maps to `v` and never to `o`; `match (v)` and `match (v[0])` are followed
 and refused. A place a call hands back roots where `elemPlaces` roots it, at the receiver's places. **Size:** S.
+
+**The same stop, through a `foreach (ref …)` binding** (adversarial review of `0.9.1280`, probes `p27`, `p30`): with
+`fn ref E pick()` returning a field holding `A(DynamicArray<int32> xs)` or `B(int64 a, …)`, `foreach (ref H c in hs) {
+match (c.pick()) { case A(xs: v): { hs[0] = H.forged(); r = v[2]; } … } }` builds and reads the forged `B`'s integers
+as the array: ASan SEGV at `0x1008`, an address the program chose (`0.9.1250` through `0.9.1280`). Through a payload
+binding the same (`o = Optional::Some(value: H.forged())` under `match (h.pick())`). `match (hs[0].pick())` is refused.
 
 ### Found by the third review of the move rule, 2026-12-20 (KR-625, KR-626)
 

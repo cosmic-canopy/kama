@@ -1,0 +1,111 @@
+// A `ref` loop's element is at `xs[…]` only where nothing else can name it: over a type whose fields the code names (its
+// own method, a `friend`), it is somewhere in the operand, which `h.items[0]` reaches too, and a window over a `?:`
+// reads either arm's elements. Each read freed or wild memory under ASan on the first build of 0.9.1280, which put the
+// element at `h[…]`, apart from `h.items[…]`; `windowOverElement`, `aliasOverMint` and `ternaryAlias` did on 0.9.1250 and
+// 0.9.1256 too (KR-657). So did a `type view`'s own method over another of its kind (`W.g`), and a window's alias named
+// again by a `parallel_for` worker's window, which then stood for the worker's array (`afterWorker`).
+// tests/foreach_ref_element_reached writes the same elements through the binding.
+import { std::collections::DynamicArray, std::collections::DynamicArrayIterMut, std::collections::View,
+         std::collections::ViewIterMut };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn int32 two(ref DynamicArray<int32> a, ref Optional<DynamicArray<int32>> b) { int32 r = 0; borrow a.view() as w { b = Optional::None; r = w[2]; } return r; }
+type enum E { A(DynamicArray<int32> xs), B(int64 p, int64 q, int64 s) }
+type resource H implements IterableMut<Optional<DynamicArray<int32>>>, ViewableMut<View<Optional<DynamicArray<int32>>>> {
+    DynamicArray<Optional<DynamicArray<int32>>> items;
+    friend windowOverElement[items]; friend payloadGrown[items]; friend payloadBeside[items]; friend aliasOverMint[items];
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: Optional::Some(value: mk())); }
+    public fn DynamicArrayIterMut<Optional<DynamicArray<int32>>> iterMut() { return this.items.iterMut(); }
+    public fn View<Optional<DynamicArray<int32>>> viewMut() { return this.items.viewMut(); }
+}
+type resource K implements IterableMut<E> {
+    DynamicArray<E> items;
+    friend replaced[items];
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: E::A(xs: mk())); }
+    public fn DynamicArrayIterMut<E> iterMut() { return this.items.iterMut(); }
+    public fn int32 replacedHere() {
+        int32 r = 0;
+        foreach (ref E c in this) {
+            match (c) { case A(xs: u): { this.items[0] = E::B(p: 4096, q: 50, s: 50); r = r + u[2]; } case B(p: p, q: q, s: s): r = 1; };
+        }
+        return r;
+    }
+}
+fn int32 windowOverElement(ref H h) {
+    int32 r = 0;
+    foreach (ref Optional<DynamicArray<int32>> c in h) {
+        match (c) { case Some(value: u): { borrow u.view() as w { h.items[0] = Optional::None; r = r + w[2]; } } case None: r = 1; };
+    }
+    return r;
+}
+fn int32 payloadGrown(ref H h) {
+    int32 r = 0;
+    foreach (ref Optional<DynamicArray<int32>> c in h) {
+        match (h.items[0]) {
+            case Some(value: x): {
+                borrow x.view() as hv {
+                    match (c) { case Some(value: u): { for (int32 i = 0; i < 200; i++) { u.add(item: 1); } } case None: r = 1; };
+                    r = r + hv[2];
+                }
+            }
+            case None: r = 1;
+        };
+    }
+    return r;
+}
+fn int32 payloadBeside(ref H h) {
+    int32 r = 0;
+    foreach (ref Optional<DynamicArray<int32>> c in h) {
+        match (c) { case Some(value: u): r = r + two(a: ref u, b: ref h.items[0]); case None: r = 1; };
+    }
+    return r;
+}
+fn int32 aliasOverMint(ref H h) {
+    int32 r = 0;
+    borrow h.viewMut() as v {
+        foreach (ref Optional<DynamicArray<int32>> c in v) {
+            match (c) { case Some(value: u): { borrow u.view() as w { h.items[0] = Optional::None; r = r + w[2]; } } case None: r = 1; };
+        }
+    }
+    return r;
+}
+fn int32 replaced(ref K k) {
+    int32 r = 0;
+    foreach (ref E c in k) {
+        match (c) { case A(xs: u): { k.items[0] = E::B(p: 4096, q: 50, s: 50); r = r + u[2]; } case B(p: p, q: q, s: s): r = 1; };
+    }
+    return r;
+}
+fn int32 ternaryAlias(bool b, ref DynamicArray<DynamicArray<int32>> xs, ref DynamicArray<DynamicArray<int32>> ys) {
+    int32 r = 0;
+    borrow (b ? xs : ys).view() as w {
+        foreach (const ref DynamicArray<int32> c in w) { borrow c.view() as cv { ys[0] = mk(); r = r + cv[2]; } }
+    }
+    return r;
+}
+type view W implements IterableMut<Optional<DynamicArray<int32>>> {
+    View<Optional<DynamicArray<int32>>> a;
+    public ctor over(View<Optional<DynamicArray<int32>>> a) { this.a = a; }
+    public fn ViewIterMut<Optional<DynamicArray<int32>>> iterMut() { return this.a.iterMut(); }
+    public fn int32 g(W other) {
+        int32 r = 0;
+        foreach (ref Optional<DynamicArray<int32>> c in other) {
+            match (c) { case Some(value: u): { borrow u.view() as hv { other.a[0] = Optional::None; r = r + hv[2]; } } case None: r = 1; };
+        }
+        return r;
+    }
+}
+fn int32 afterWorker(ref DynamicArray<Optional<DynamicArray<int32>>> ys, ref DynamicArray<int32> nums) {
+    int32 r = 0;
+    borrow ys.viewMut() as v {
+        parallel_for (ref int32 e in nums, chunks: 2) {
+            DynamicArray<int32> loc = mk();
+            borrow loc.viewMut() as v { e = e + v[0]; }
+        }
+        DynamicArray<int32> loc = mk();
+        foreach (ref Optional<DynamicArray<int32>> c in v) {
+            match (c) { case Some(value: u): { borrow u.view() as w { ys[0] = Optional::None; r = r + w[2]; } } case None: r = 1; };
+        }
+    }
+    return r;
+}
+fn uint8 main() { return 0; }

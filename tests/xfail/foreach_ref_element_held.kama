@@ -1,0 +1,79 @@
+// A `foreach (ref …)` binding is an element of the loop's operand, so holding it holds that element in the list: a
+// window over it (also over a by-value view parameter), a loop over it, a window over a `match` payload of it, a `ref`
+// argument beside another element of the list, and the same as a method's argument beside its receiver. Through
+// 0.9.1256 each built; the windows and loops read freed memory (ASan heap-use-after-free), the list replacing the
+// element under them, `two` was handed one array twice, and `eat` freed what its own window read.
+// tests/foreach_ref_element_subject writes inside the element instead, which stays legal.
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<Optional<DynamicArray<int32>>> mkList() {
+    DynamicArray<Optional<DynamicArray<int32>>> xs = DynamicArray.empty();
+    xs.add(item: Optional::Some(value: mk())); xs.add(item: Optional::Some(value: mk()));
+    return give xs;
+}
+fn int32 two(ref DynamicArray<int32> a, ref DynamicArray<int32> b) { a.add(item: 1); return b[0]; }
+type resource Bag {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = mk(); }
+    public fn int32 eat(ref Bag other) { int32 r = 0; borrow this.items.view() as w { other.items = mk(); r = w[2]; } return r; }
+}
+fn int32 windowOverElement(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> c in xs) { borrow c.view() as w { xs[0] = mk(); r = r + w[2]; } }
+    return r;
+}
+fn int32 loopOverElement(ref DynamicArray<DynamicArray<int32>> grid) {
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> row in grid) { foreach (int32 x in row) { grid[0] = mk(); r = r + x; } }
+    return r;
+}
+fn int32 refLoopOverElement(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> c in xs) { foreach (ref int32 y in c) { xs[0] = mk(); r = r + y; } }
+    return r;
+}
+fn int32 windowOverPayload(ref DynamicArray<Optional<DynamicArray<int32>>> xs) {
+    int32 r = 0;
+    foreach (ref Optional<DynamicArray<int32>> c in xs) {
+        match (c) { case Some(value: v): { borrow v.view() as w { xs[0] = Optional::None; r = r + w[2]; } } case None: r = r + 0; };
+    }
+    return r;
+}
+fn int32 windowOverNestedPayload(ref DynamicArray<DynamicArray<Optional<DynamicArray<int32>>>> grid) {
+    int32 r = 0;
+    foreach (ref DynamicArray<Optional<DynamicArray<int32>>> row in grid) {
+        foreach (ref Optional<DynamicArray<int32>> c in row) {
+            match (c) { case Some(value: v): { borrow v.view() as w { grid[0] = mkList(); r = r + w[2]; } } case None: r = r + 0; };
+        }
+    }
+    return r;
+}
+fn int32 elementBesideList(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> c in xs) { r = r + two(a: ref c, b: ref xs[1]); }
+    return r;
+}
+fn int32 overViewParameter(View<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> c in xs) { borrow c.view() as w { xs[0] = mk(); r = w[2]; } }
+    return r;
+}
+fn int32 elementBesideReceiver(ref DynamicArray<Bag> xs) {
+    int32 r = 0;
+    foreach (ref Bag c in xs) { r = r + xs[0].eat(other: ref c); }
+    return r;
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty(); xs.add(item: mk()); xs.add(item: mk());
+    DynamicArray<Optional<DynamicArray<int32>>> os = mkList();
+    DynamicArray<DynamicArray<Optional<DynamicArray<int32>>>> grid = DynamicArray.empty(); grid.add(item: mkList());
+    return cast<uint8>(windowOverElement(xs: ref xs) + loopOverElement(grid: ref xs) + refLoopOverElement(xs: ref xs)
+         + windowOverPayload(xs: ref os) + windowOverNestedPayload(grid: ref grid) + elementBesideList(xs: ref xs));
+}
+fn int32 more() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty(); xs.add(item: mk());
+    DynamicArray<Bag> bs = DynamicArray.empty(); bs.add(item: Bag.make());
+    int32 r = 0;
+    borrow xs.viewMut() as v { r = overViewParameter(xs: v); }
+    return r + elementBesideReceiver(xs: ref bs);
+}

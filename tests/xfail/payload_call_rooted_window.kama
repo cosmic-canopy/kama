@@ -1,0 +1,74 @@
+// A payload whose subject a call hands back (`xs.viewMut()[0]`, `this.pick()`, `u.view()[0]`, `at(xs: ref u, i: 0)`,
+// `m.getRef(key: 1)`) is somewhere inside the call's roots, not at them, so a window over it holds all of them: writing
+// one element of them in place may be writing the payload. Each read freed memory under ASan on 0.9.1250 and on the
+// first build of 0.9.1280, where the write was judged in place; 0.9.1256 built `window`, `viewElement` and `mapValue`,
+// and refused the other three only because it took a write through a binding as a write of its whole subject (KR-657).
+import { std::collections::DynamicArray, std::collections::Map };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn ref Optional<DynamicArray<int32>> at(ref DynamicArray<Optional<DynamicArray<int32>>> xs, int32 i) { return xs[i]; }
+type resource H {
+    DynamicArray<Optional<DynamicArray<int32>>> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: Optional::Some(value: mk())); }
+    fn ref Optional<DynamicArray<int32>> pick() { return this.items[0]; }
+    public fn int32 window() {
+        int32 r = 0;
+        match (this.pick()) { case Some(value: v): { borrow v.view() as w { this.items[0] = Optional::None; r = w[2]; } } case None: r = 1; };
+        return r;
+    }
+}
+fn int32 viewElement(ref DynamicArray<Optional<DynamicArray<int32>>> xs) {
+    int32 r = 0;
+    match (xs.viewMut()[0]) { case Some(value: v): { borrow v.view() as w { xs[0] = Optional::None; r = w[2]; } } case None: r = 1; };
+    return r;
+}
+fn int32 elementGrown(ref DynamicArray<Optional<DynamicArray<int32>>> xs) {
+    int32 r = 0;
+    foreach (ref Optional<DynamicArray<int32>> c in xs) {
+        match (xs.view()[0]) {
+            case Some(value: x): {
+                borrow x.view() as hv {
+                    match (c) { case Some(value: u): { for (int32 i = 0; i < 200; i++) { u.add(item: 1); } } case None: r = 1; };
+                    r = r + hv[2];
+                }
+            }
+            case None: r = 1;
+        };
+    }
+    return r;
+}
+fn int32 innerViewed(ref Optional<DynamicArray<Optional<DynamicArray<int32>>>> o) {
+    int32 r = 0;
+    match (o) {
+        case Some(value: u): {
+            match (u.view()[0]) { case Some(value: x): { borrow x.view() as hv { u[0] = Optional::None; r = hv[2]; } } case None: r = 1; };
+        }
+        case None: r = 1;
+    };
+    return r;
+}
+fn int32 innerCalled(ref Optional<DynamicArray<Optional<DynamicArray<int32>>>> o) {
+    int32 r = 0;
+    match (o) {
+        case Some(value: u): {
+            match (at(xs: ref u, i: 0)) { case Some(value: x): { borrow x.view() as hv { u[0] = Optional::None; r = hv[2]; } } case None: r = 1; };
+        }
+        case None: r = 1;
+    };
+    return r;
+}
+fn int32 mapValue(ref Map<int32, Optional<DynamicArray<int32>>> m) {
+    int32 r = 0;
+    foreach (ref Optional<DynamicArray<int32>> c in m.valuesMut()) {
+        match (m.getRef(key: 1)) {
+            case Some(value: x): {
+                borrow x.view() as hv {
+                    match (c) { case Some(value: u): { for (int32 i = 0; i < 200; i++) { u.add(item: 1); } } case None: r = 1; };
+                    r = r + hv[2];
+                }
+            }
+            case None: r = 1;
+        };
+    }
+    return r;
+}
+fn uint8 main() { return 0; }

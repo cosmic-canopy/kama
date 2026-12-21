@@ -10089,9 +10089,13 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
         _localTypeNodes[alias] = exprTypeNode(host, _localTypeNodes);
         _scopes.back().declaredNames.push_back(alias);
         std::vector<std::vector<std::string>> held = roots;   // a payload binding's subject is held too (KR-645)
-        for (auto& r : roots) payloadSubjects(r, held);
-        for (auto& r : held) { Scope::FrozenPlace fz; fz.place = r; fz.alias = alias; fz.line = bn->line; fz.placeAlias = true;
-                               frozenNow.push_back(fz); }
+        std::vector<AliasSubject> via;
+        holdAliasSubjects(held, &via);
+        for (size_t i = 0; i < held.size(); ++i) {
+            Scope::FrozenPlace fz; fz.place = held[i]; fz.alias = alias; fz.line = bn->line; fz.placeAlias = true;
+            if (i >= roots.size()) fz.exact = via[i - roots.size()].exact;
+            frozenNow.push_back(fz);
+        }
         return true;
     };
     if (bn->bindings) {
@@ -10276,14 +10280,14 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             _localCTypes[alias] = viewCType;
             _localTypeNodes[alias] = vmi->returnType;
             _scopes.back().declaredNames.push_back(alias);
+            _viewAliasRecv[alias] = recvExpr;
             for (const std::vector<std::string>& hp : hostRoots) {
                 frozenNow.push_back({ hp, alias, bn->line });
                 frozenNow.back().reads = isConstViewCType(viewCType);
-                std::vector<std::vector<std::string>> subjects;   // a payload binding's subject is viewed too (KR-645)
-                payloadSubjects(hp, subjects);
-                for (auto& s : subjects) {
-                    frozenNow.push_back({ s, alias, bn->line });
+                for (AliasSubject& s : payloadSubjects(hp)) {   // a payload binding's subject is viewed too (KR-645)
+                    frozenNow.push_back({ s.place, alias, bn->line });
                     frozenNow.back().reads = isConstViewCType(viewCType);
+                    frozenNow.back().exact = s.exact;
                 }
             }
             _refusedBindings.erase(alias);
@@ -10356,7 +10360,7 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
     if (bn->bindings)   // C8: the group pass's temporaries and pre-made aliases end with the window
         for (auto& b : *bn->bindings) {
             if (!b || !b->host) continue;
-            if (b->alias && b->alias->value) _preMintedAliases.erase(*b->alias->value);
+            if (b->alias && b->alias->value) { _preMintedAliases.erase(*b->alias->value); _viewAliasRecv.erase(*b->alias->value); }
             if (InvocationNode* cmx = closingMintIn(b->host, nullptr)) _closingMintTemps.erase(cmx);
         }
     if (bn->bindings)
@@ -10923,6 +10927,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         auto savedViewParams          = _viewParams;
         auto savedViewRefParams       = _viewRefParams;
         auto savedViewOperand         = _viewBindingOperand;
+        auto savedViewAliasRecv       = _viewAliasRecv;   // a worker's window of one name would stand for the caller's
         auto savedParamNames          = _paramNames;
         auto savedLocalTypes          = _localTypes;
         auto savedLocalCTypes         = _localCTypes;
@@ -10948,6 +10953,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
         }
 
         _out = &body;
+        _viewAliasRecv.clear();
         _refParams.clear(); _outParams.clear(); _refBindingOperand.clear(); _viewParams.clear(); _viewRefParams.clear(); _viewBindingOperand.clear(); _paramNames.clear();
         _localTypes.clear(); _localCTypes.clear(); _localTypeNodes.clear();
         _constLocals.clear(); _parCaptures.clear(); _moveState.clear(); _slotLocals.clear(); _slotDeclared.clear(); _scopes.clear(); _hoisted.clear();
@@ -11005,6 +11011,7 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
 
         _out = savedOut;
         _refParams       = savedRefParams;   _paramNames      = savedParamNames;   _outParams = savedOutParams;
+        _viewAliasRecv = savedViewAliasRecv;
         _refBindingOperand = savedRefOperand; _viewParams     = savedViewParams;  _viewRefParams = savedViewRefParams; _viewBindingOperand = savedViewOperand;
         _localTypes      = savedLocalTypes;  _localCTypes     = savedLocalCTypes;
         _localTypeNodes  = savedLocalTypeNodes; _constLocals  = savedConstLocals;
@@ -13439,8 +13446,15 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         {
             std::vector<std::vector<std::string>> ops;
             viewRootPlaces(fe->expression, ops);
+            const size_t own = ops.size();
+            std::vector<AliasSubject> via;
+            holdAliasSubjects(ops, &via);
             const bool reads = !(fe->isRef && !fe->isConstRef);
-            for (auto& op : ops) { sc.frozen.push_back({ op, nm, fe->line, /*fromBorrow=*/false }); sc.frozen.back().reads = reads; }
+            for (size_t i = 0; i < ops.size(); ++i) {
+                sc.frozen.push_back({ ops[i], nm, fe->line, /*fromBorrow=*/false });
+                sc.frozen.back().reads = reads;
+                if (i >= own) sc.frozen.back().exact = via[i - own].exact;
+            }
         }
         _scopes.push_back(sc);
         registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
@@ -25027,8 +25041,15 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
     {
         std::vector<std::vector<std::string>> ops;
         viewRootPlaces(fe->expression, ops);   // roots `m.values()` at `m`, not at nothing
+        const size_t own = ops.size();
+        std::vector<AliasSubject> via;
+        holdAliasSubjects(ops, &via);
         const bool reads = !((fe->isRef && !fe->isConstRef) || inPlace || (mintMi && !mintMi->isConst));
-        for (auto& op : ops) { sc.frozen.push_back({ op, nm, fe->line, /*fromBorrow=*/false }); sc.frozen.back().reads = reads; }
+        for (size_t i = 0; i < ops.size(); ++i) {
+            sc.frozen.push_back({ ops[i], nm, fe->line, /*fromBorrow=*/false });
+            sc.frozen.back().reads = reads;
+            if (i >= own) sc.frozen.back().exact = via[i - own].exact;
+        }
     }
     _scopes.push_back(sc);
     registerBinding(fe->name.get(), SymKind::Local, fe->type,   // LSP index (the loop variable)
@@ -35922,12 +35943,17 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     // constant indices pass, equal ones are refused, and any other pair is compared when the call runs (aliasChecks).
     // judgeBorrowPair holds the rule, which the receiver's own check in emitMethodCall shares.
     struct RefArg { std::vector<std::string> place; std::string name; bool isConst; size_t pi; SharedExpression expr;
-                    bool contract = false; };   // a contract argument, which borrows as a `ref` one does (KR-534)
+                    bool contract = false;   // a contract argument, which borrows as a `ref` one does (KR-534)
+                    std::string via; };      // a place its binding stands at (holdAliasSubjects): the root it came from
     std::vector<RefArg> refArgs;
     struct AliasCheck { size_t a, b; std::string shownA, shownB; };
     std::vector<AliasCheck> aliasChecks;
     auto refPairConflict = [&](const RefArg& x, const RefArg& y) -> bool {   // `x` was written first; true: decided
         if (x.isConst && y.isConst) return false;   // two reads share a place
+        // Two arguments reached from one binding stand where it does alike, so their own places say how they relate
+        // (`ref c[0]` and `ref c[1]` in a loop over `xs` are as apart as `c[0]` and `c[1]`).
+        if ((!x.via.empty() || !y.via.empty()) && !x.place.empty() && !y.place.empty()
+            && (x.via.empty() ? x.place[0] : x.via) == (y.via.empty() ? y.place[0] : y.via)) return false;
         std::string shown, why;
         const BorrowPair bp = judgeBorrowPair(x.place, x.expr, y.place, y.expr, shown, why);
         if (bp == BorrowPair::Apart) return false;
@@ -36272,11 +36298,15 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             for (auto& b : borrowed) {
                 std::vector<std::vector<std::string>> bs;
                 elemPlaces(b, bs);
+                const size_t own = bs.size();
                 // A payload binding is a place in its subject (KR-645): through 0.9.1250 `inner(d: v, o: ref o1)` let
                 // `inner` free the payload `d` reads.
-                const size_t own = bs.size();
-                for (size_t k = 0; k < own; ++k) { const std::vector<std::string> at = bs[k]; payloadSubjects(at, bs); }
-                for (auto& me : bs) { mes.push_back(me); mine.push_back(RefArg{ me, p.name, p.isConst, pi, b, contractArg }); }
+                std::vector<AliasSubject> via;
+                holdAliasSubjects(bs, &via);
+                for (size_t i = 0; i < bs.size(); ++i) {
+                    mes.push_back(bs[i]);
+                    mine.push_back(RefArg{ bs[i], p.name, p.isConst, pi, b, contractArg, i < own ? "" : via[i - own].from });
+                }
             }
             std::set<size_t> decided;   // one diagnostic or check per pair of arguments, however many roots each has
             for (auto& m : mine)
@@ -38386,15 +38416,20 @@ bool CEmitter::writeHits(const std::vector<std::string>& f, const std::vector<st
 }
 
 // The window a write to `w` would break. A view's freeze is judged by `writeHits`; a child's or an in-place `match`
-// payload's by plain overlap, since there any write at all races or changes what is read.
-const CEmitter::Scope::FrozenPlace* CEmitter::frozenWriteConflict(const std::vector<std::string>& w, bool reader) const
+// payload's by plain overlap, since there any write at all races or changes what is read, and so is one that stands for
+// anything inside its place (not `exact`), since an element written in place may be the storage it views.
+const CEmitter::Scope::FrozenPlace* CEmitter::frozenWriteConflict(const std::vector<std::string>& w, bool reader,
+                                                                  const std::set<std::string>* loops) const
 {
     if (w.empty()) return nullptr;
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
-        for (auto& f : _scopes[i].frozen)
+        for (auto& f : _scopes[i].frozen) {
+            // A loop's own element, written through its binding, is what a `ref` loop is for.
+            if (loops && !f.fromBorrow && !f.fromChild && !f.fromMatch && !f.fromMatchWindow && loops->count(f.alias)) continue;
             if (!(reader && f.reads) && (f.fromChild ? conflictsCanon(f.place, w)
-                                         : f.fromMatch ? placesConflict(f.place, w) : writeHits(f.place, w)))
+                                         : (f.fromMatch || !f.exact) ? placesConflict(f.place, w) : writeHits(f.place, w)))
                 return &f;
+        }
     return nullptr;
 }
 
@@ -38407,24 +38442,125 @@ const std::vector<std::string>* CEmitter::frozenAliasRoot(const std::string& nam
     return nullptr;
 }
 
-// The subjects a place is in through `match` payload bindings (KR-645): `v` bound from `o1` is a place in `o1`, and one
-// bound from `v` in turn is in `o1` as well. Every binding of the name counts, since a subject with several places (a
-// `?:`, a call's receiver and its `ref` arguments) binds it to each: through 0.9.1250 a window over `v` froze the first
-// and `match (c ? o1 : o2)` let `o2` be freed under it. Appended to `out`, each once.
-void CEmitter::payloadSubjects(const std::vector<std::string>& place, std::vector<std::vector<std::string>>& out)
+// `name` is a `foreach (ref …)` binding of a live loop: an element of the loop's operand. kama refuses a binding that
+// takes a name in scope, so the name is the loop's.
+bool CEmitter::foreachElementBinding(const std::string& name) const
 {
-    std::vector<std::vector<std::string>> work{ place };
+    for (const Scope& sc : _scopes)
+        if (auto* fe = dynamic_cast<const ForEachNode*>(sc.loopNode))
+            if (fe->isRef && fe->name && fe->name->value && *fe->name->value == name) return true;
+    return false;
+}
+
+// The places a place stands at through the bindings it is reached by, the rest of its path kept past a subject that is
+// that place itself (not a call's roots, which stand for anything inside them): a `match` payload binding `v` of `o1`
+// stands at `o1` (KR-645), so `v[0]` is `o1[…]`, and a `foreach (ref …)` binding `c` over `xs` at an element of it, so
+// `c.n` is `xs[…].n` — when `xs[…]` is every way to reach an element there (elementStore); otherwise at the operand's
+// roots, whole. Transitively, and every binding of a name counts, since a subject with several places (a `?:`, a call's
+// receiver and its `ref` arguments) binds it to each: through 0.9.1250 a window over `v` froze the first and
+// `match (c ? o1 : o2)` let `o2` be freed under it. Through 0.9.1256 the rest of the path was dropped and a `foreach`
+// binding stood at nothing: `v[0] = 2` in a window over `v.view()` was refused as a write of all of `o1`, a call on a
+// payload of `c` as a write of all of `xs`, and a window over `c.view()` let `xs[0] = …` free what it read.
+std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<std::string>& place, bool exact)
+{
+    std::vector<AliasSubject> work{ { place, "", exact, {}, place.empty() ? std::string() : place[0] } };
+    // `subject` stands for the root of `work[k]`. The rest of `work[k]`'s path is kept past an exact subject, and dropped
+    // past a call's roots, which stand for anything inside them.
+    // A place reached two ways is inside every loop's element either way says it is in: each is true of the one place.
+    auto add = [&](std::vector<std::string> p, bool subjectExact, size_t k, const std::string& step,
+                   const std::set<std::string>& loops) {
+        const AliasSubject from = work[k];   // `work` grows below
+        if (subjectExact) p.insert(p.end(), from.place.begin() + 1, from.place.end());
+        std::set<std::string> in = from.loops;
+        in.insert(loops.begin(), loops.end());
+        for (AliasSubject& w : work) if (w.place == p) { w.loops.insert(in.begin(), in.end()); return; }
+        work.push_back({ p, from.how.empty() ? step : from.how + ", " + step, subjectExact && from.exact, in, from.from });
+    };
     for (size_t k = 0; k < work.size() && work.size() < 256; ++k) {
-        if (work[k].empty()) continue;
-        const std::string root = work[k][0];
+        if (work[k].place.empty()) continue;
+        const std::string root = work[k].place[0];
         for (auto& sc : _scopes)
             for (auto& pa : sc.payloadAliases)
-                if (pa.alias == root && !pa.subject.empty()
-                    && std::find(work.begin(), work.end(), pa.subject) == work.end()) {
-                    work.push_back(pa.subject);
-                    out.push_back(pa.subject);
-                }
+                if (pa.alias == root && !pa.subject.empty())
+                    add(pa.subject, pa.exact, k, "a payload of `" + placeText(pa.subject) + "`", pa.loops);
+        auto op = _refBindingOperand.find(root);
+        if (op != _refBindingOperand.end() && op->second && foreachElementBinding(root)) {
+            std::vector<std::vector<std::string>> ops;
+            const bool store = elementStore(op->second, ops);
+            if (!store) {   // as the loop freezes it (`m.values()` is in `m`), or a by-value view parameter by its own name
+                viewRootPlaces(op->second, ops);
+                if (ops.empty()) elemPlaces(op->second, ops);
+            }
+            for (auto& o : ops) {
+                const std::string text = placeText(o);
+                if (store) o.push_back("[]");   // writing in an element leaves the container's storage put
+                add(o, store, k, "an element of `" + text + "`", { root });
+            }
+        }
     }
+    work.erase(work.begin());
+    return work;
+}
+
+// The containers a `foreach (ref …)` over `op` yields elements of, when `c[…]` is every way this code can reach one: `op`
+// itself, or what a view of it reads (`xs.view()`, `xs[0].viewMut().slice(…)`, a by-value view parameter, a `borrow`
+// alias), named through names, fields and elements alone, and of a type whose fields this code cannot name. A type whose
+// fields it can name (its own method, a `friend`) is reached as `h.items[0]` too, which `h[…]` would never meet: through
+// the first build of 0.9.1280 a write of `h.items[0]` passed a window over a payload of an element of `h`. And a call
+// views storage anywhere in its roots. False for both: the element is then somewhere in the operand's roots.
+bool CEmitter::elementStore(SharedExpression op, std::vector<std::vector<std::string>>& out)
+{
+    SharedExpression at = op;
+    while (at && isViewCType(exprClass(at))) {
+        auto* inv = dynamic_cast<InvocationNode*>(at.get());
+        auto* ma = inv ? dynamic_cast<MemberAccessNode*>(inv->expression.get()) : nullptr;
+        if (!ma || !ma->expression) break;
+        at = ma->expression;
+    }
+    if (!at) return false;
+    // Where the code can name a field of the operand's type (its own methods, a `friend`), a write may reach the element
+    // through that field, beside the element's own path: a view's as a container's.
+    {
+        auto ci = _classes.find(exprClass(at));
+        if (ci == _classes.end()) return false;
+        for (ClassInfo* c = &ci->second; c; c = c->base)
+            for (const FieldInfo& f : c->fields)
+                if (accessAllowed(c, f.visibility, f.name)) return false;
+    }
+    std::vector<std::vector<std::string>> own;
+    auto* id = dynamic_cast<IdentifierNode*>(at.get());
+    const bool view = isViewCType(exprClass(at));
+    if (view) {   // a view no call made here: a parameter, or a window's alias
+        if (!id || !id->value) return false;
+        auto rv = _viewAliasRecv.find(*id->value);
+        if (frozenAliasRoot(*id->value) && rv != _viewAliasRecv.end()) { if (!elementStore(rv->second, own)) return false; }
+        else if (_viewParams.count(*id->value)) elemPlaces(at, own);
+        else return false;
+    } else {
+        if (!exactPlace(at.get())) return false;
+        elemPlaces(at, own);
+    }
+    if (own.empty()) return false;
+    if (at != op) {   // the view reads that container and nothing else
+        std::vector<std::vector<std::string>> viewed;
+        viewRootPlaces(op, viewed);
+        std::vector<std::vector<std::string>> roots;
+        if (view) viewRootPlaces(at, roots); else roots = own;
+        if (viewed != roots) return false;
+    }
+    out.insert(out.end(), own.begin(), own.end());
+    return true;
+}
+
+void CEmitter::holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info)
+{
+    std::vector<AliasSubject> in;
+    for (const auto& p : places) for (AliasSubject& a : payloadSubjects(p)) in.push_back(std::move(a));
+    for (AliasSubject& a : in)
+        if (std::find(places.begin(), places.end(), a.place) == places.end()) {
+            places.push_back(a.place);
+            if (info) info->push_back(std::move(a));
+        }
 }
 
 // `handle`: a method of a synchronized handle (isSyncHandle), which writes nothing a reading child reads.
@@ -38433,21 +38569,20 @@ bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader,
     std::vector<std::vector<std::string>> ws;
     elemPlaces(target, ws);
     // A write through a payload binding writes its subject's payload, which a window over another binding of the same
-    // subject may view (KR-645): `match (o1) { case Some(value: u): u = mk(); }` inside `borrow v.view() as w`.
+    // subject may view (KR-645): `match (o1) { case Some(value: u): u = mk(); }` inside `borrow v.view() as w`. And one
+    // through a `foreach (ref …)` binding writes an element of the loop's operand.
     const size_t own = ws.size();
-    {
-        std::vector<std::vector<std::string>> subjects;
-        for (auto& w : ws) payloadSubjects(w, subjects);
-        ws.insert(ws.end(), subjects.begin(), subjects.end());
-    }
+    std::vector<AliasSubject> subjects;
+    holdAliasSubjects(ws, &subjects);
     std::vector<std::string> p;
     const Scope::FrozenPlace* f = nullptr;
     size_t at = 0;
-    for (; at < ws.size(); ++at) if ((f = frozenWriteConflict(ws[at], reader || handle))) { p = ws[at]; break; }
+    for (; at < ws.size(); ++at)
+        if ((f = frozenWriteConflict(ws[at], reader || handle, at < own ? nullptr : &subjects[at - own].loops))) { p = ws[at]; break; }
     if (!f) return false;
-    // Said as written, with the subject it reaches: "`u` (a payload of `o1`)".
+    // Said as written, with the way it reaches the frozen place: "`u` (a payload of `c`, an element of `xs`)".
     auto shownP = [&] { return at < own ? "`" + placeText(p) + "`"
-                                        : "`" + unparseExpr(target) + "` (a payload of `" + placeText(p) + "`)"; };
+                                        : "`" + unparseExpr(target) + "` (" + subjects[at - own].how + ")"; };
     if (reader) {   // a child that only reads, stopped by a holder that may write while it does
         const std::string by = f->fromBorrow ? "the enclosing `borrow` (opened at line " + std::to_string(f->line) + " as `"
                                                + f->alias + "`)"
@@ -39297,6 +39432,18 @@ bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
     return true;
 }
 
+// A place reached through names, fields and elements alone (either arm of a `?:` of such): its elemPlaces path is the
+// place itself. One a call hands back is given as the call's roots, whole, which the rest of a path may not be added to.
+bool CEmitter::exactPlace(ASTNode* n)
+{
+    if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)) return true;
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return exactPlace(ma->expression.get());
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(n))
+        return ea->expression ? exactPlace(ea->expression.get()) : ea->identifier != nullptr;
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return exactPlace(t->LHS.get()) && exactPlace(t->RHS.get());
+    return false;
+}
+
 // What a place stands in, and whether a write of that can move it: an element of a heap container, a place a call hands
 // back, or a place reached through an alias, a contract local or a box. A variable or field reached through nothing that
 // can move stays where it is, whatever is written. `box`: when replacing a box is the one way it moves, that box's path
@@ -39320,17 +39467,9 @@ bool CEmitter::placeCanMove(SharedExpression target, std::vector<std::vector<std
     // The place's own path, when no call's opaque answer is on it: a write at or below it (`a[1]` beside `a[0]`, which
     // may be it, or `a[0].x`) writes in place and moves none of it. A box handed as its pointee moves when the box is
     // written, so it has none.
-    std::function<bool(ASTNode*)> plain = [&](ASTNode* n) -> bool {
-        if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)) return true;
-        if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return plain(ma->expression.get());
-        if (auto* ea = dynamic_cast<ElementAccessNode*>(n))
-            return ea->expression ? plain(ea->expression.get()) : ea->identifier != nullptr;
-        if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) return plain(t->LHS.get()) && plain(t->RHS.get());
-        return false;
-    };
     const std::string tcls = exprClass(target);
     const bool handsPointee = pointee && !tcls.empty() && (isSmartPtrClass(tcls) || !derefTarget(tcls).empty());
-    const size_t ownN = !handsPointee && plain(target.get()) ? in.size() : 0;
+    const size_t ownN = !handsPointee && exactPlace(target.get()) ? in.size() : 0;
     // An element of an `InlineArray` lives in the array, wherever the array is: only a heap container's element moves.
     auto inPlace = [&](SharedExpression t) {
         for (ASTNode* n = t.get(); n; ) {
@@ -44149,20 +44288,39 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     // (`match (h.get())` is in `h`), and a payload binding is in its own subject, so a nested `match (i)`
                     // is in the outer one too. Through 0.9.1241 only a named path counted, and the last three read a
                     // payload their arm had retagged.
-                    std::vector<std::vector<std::string>> subjPlaces;
+                    // Each with whether it is the place itself (exactPlace): a binding's own path is kept past an exact
+                    // subject only, since a call's roots stand for anything inside them (a payload of `match (this.pick())`
+                    // is somewhere in `this`, not at `this[…]`). Through 0.9.1256 nothing was kept past any subject.
+                    std::vector<Scope::PayloadAlias> subjPlaces;   // the subject's places, `alias` unset until recorded
+                    auto put = [&](const std::vector<std::string>& p, bool exact, const std::set<std::string>& loops = {}) {
+                        for (auto& sp : subjPlaces)
+                            if (sp.subject == p) { sp.exact = sp.exact && exact; sp.loops.insert(loops.begin(), loops.end()); return; }
+                        subjPlaces.push_back({ p, "", exact, loops });
+                    };
                     std::set<std::string> seenAlias;
                     std::function<void(SharedExpression)> armPlaces = [&](SharedExpression e) {
                         if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) { armPlaces(t->LHS); armPlaces(t->RHS); return; }
-                        elemPlaces(e, subjPlaces);
+                        std::vector<std::vector<std::string>> ps;
+                        elemPlaces(e, ps);
+                        const bool exact = exactPlace(e.get());
+                        for (auto& p : ps) put(p, exact);
                         const std::string r = rootBinding(e);
+                        // A `foreach (ref …)` binding is an element of the loop's operand (payloadSubjects), never the
+                        // operand whole: through 0.9.1256 `u.bump()` on a payload of `c` was refused as a write of all of
+                        // `xs`, which the loop freezes (KR-657).
+                        if (foreachElementBinding(r)) {
+                            for (auto& p : ps) for (AliasSubject& a : payloadSubjects(p, exact)) put(a.place, a.exact, a.loops);
+                            return;
+                        }
                         auto it = _refBindingOperand.find(r);
                         if (!r.empty() && it != _refBindingOperand.end() && it->second && seenAlias.insert(r).second) armPlaces(it->second);
                     };
                     armPlaces(m->subject);
                     for (auto& sp : subjPlaces) {
-                        _scopes.back().payloadAliases.push_back({ sp, bn });
+                        sp.alias = bn;
+                        _scopes.back().payloadAliases.push_back(sp);
                         _moveState[bn] = MoveState::NotMoved;   // tracked from here, so a branch merge sees it
-                        if (a->block) rejectSubjectWriteInLoop(a->block, sp, bn);
+                        if (a->block) rejectSubjectWriteInLoop(a->block, sp.subject, bn);
                     }
                     if (isConstReceiver(m->subject)) _constLocals.insert(bn);   // a const subject: a const alias
                 }
@@ -59557,10 +59715,11 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         // a window on `this` while `other` grew it, unchecked up to 0.9.860.
         std::vector<std::vector<std::string>> recvElems;
         elemPlaces(receiver, recvElems);
-        {   // a payload binding is a place in its subject (KR-645)
-            const size_t own = recvElems.size();
-            for (size_t k = 0; k < own; ++k) { const std::vector<std::string> at = recvElems[k]; payloadSubjects(at, recvElems); }
-        }
+        const size_t recvOwn = recvElems.size();
+        std::vector<AliasSubject> recvVia;
+        holdAliasSubjects(recvElems, &recvVia);   // a payload binding is a place in its subject (KR-645)
+        // The root each place was reached from: two reached from one binding relate as their own places do (refPairConflict).
+        auto recvFrom = [&](size_t i) { return i < recvOwn ? recvElems[i][0] : recvVia[i - recvOwn].from; };
         // The method's `this` is the receiver's own address only for a class receiver: through a smart pointer or a
         // contract it is a pointee or a vtable's object, so a pair that needs comparing there is refused instead.
         const bool recvAddressable = !isSmartPtrClass(cls) && !isInterface(mcls);
@@ -59633,10 +59792,17 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                 for (auto& b : borrowed) {
                     std::vector<std::vector<std::string>> aps;
                     elemPlaces(b, aps);
-                    for (auto& rp : recvElems) {
-                        for (auto& ap : aps) if ((bp = judgeBorrowPair(rp, receiver, ap, b, shown, why)) != BorrowPair::Apart) break;
-                        if (bp != BorrowPair::Apart) break;
-                    }
+                    const size_t apOwn = aps.size();
+                    // ...and so is an argument: through 0.9.1256 `xs[0].eat(other: ref c)` in `foreach (ref Bag c in xs)`
+                    // handed `eat` its receiver a second time, where `c.eat(other: ref xs[0])` was refused.
+                    std::vector<AliasSubject> apVia;
+                    holdAliasSubjects(aps, &apVia);
+                    for (size_t ri = 0; ri < recvElems.size() && bp == BorrowPair::Apart; ++ri)
+                        for (size_t ai = 0; ai < aps.size(); ++ai) {
+                            if ((ri >= recvOwn || ai >= apOwn) && recvFrom(ri) == (ai < apOwn ? aps[ai][0] : apVia[ai - apOwn].from))
+                                continue;   // reached from one binding: their own places relate them
+                            if ((bp = judgeBorrowPair(recvElems[ri], receiver, aps[ai], b, shown, why)) != BorrowPair::Apart) break;
+                        }
                     if (bp != BorrowPair::Apart) { ax = b; break; }
                 }
                 if (bp == BorrowPair::Apart) continue;

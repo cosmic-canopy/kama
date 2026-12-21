@@ -877,6 +877,8 @@ foreach_ref_const_fn_field	foreach_ref_const_fn_field.kama:9:8
 foreach_ref_const_local	foreach_ref_const_local.kama:5:4
 foreach_ref_const_ref_param	foreach_ref_const_ref_param.kama:8:4
 foreach_ref_const_view	foreach_ref_const_view.kama:9:8
+foreach_ref_element_held	foreach_ref_element_held.kama:22:71 foreach_ref_element_held.kama:27:79 foreach_ref_element_held.kama:32:77 foreach_ref_element_held.kama:38:66 foreach_ref_element_held.kama:46:70 foreach_ref_element_held.kama:53:56 foreach_ref_element_held.kama:58:71 foreach_ref_element_held.kama:63:40
+foreach_ref_element_reach	foreach_ref_element_reach.kama:106:70 foreach_ref_element_reach.kama:28:94 foreach_ref_element_reach.kama:36:66 foreach_ref_element_reach.kama:46:89 foreach_ref_element_reach.kama:58:49 foreach_ref_element_reach.kama:66:70 foreach_ref_element_reach.kama:74:87 foreach_ref_element_reach.kama:81:81 foreach_ref_element_reach.kama:92:71
 foreach_ref_give	foreach_ref_give.kama:8:30
 foreach_ref_nested_same	foreach_ref_nested_same.kama:8:33
 foreach_ref_rvalue_collection	foreach_ref_rvalue_collection.kama:5:4
@@ -1685,6 +1687,8 @@ parks_on_fnptr	parks_on_fnptr.kama:2:7
 parks_on_static	parks_on_static.kama:2:0
 parks_with_args	parks_with_args.kama:2:0
 parser_stack_depth	parser_stack_depth.kama:27:50
+payload_call_rooted_window	payload_call_rooted_window.kama:15:76 payload_call_rooted_window.kama:21:76 payload_call_rooted_window.kama:30:89 payload_call_rooted_window.kama:43:81 payload_call_rooted_window.kama:53:89 payload_call_rooted_window.kama:65:89
+payload_call_subject_held	payload_call_subject_held.kama:26:79 payload_call_subject_held.kama:31:57 payload_call_subject_held.kama:36:72 payload_call_subject_held.kama:41:59 payload_call_subject_held.kama:48:85 payload_call_subject_held.kama:57:80
 pin_conformance_concrete	pin_conformance_concrete.kama:7:29
 pin_keyword_typo	pin_keyword_typo.kama:3:26
 pin_not_first	pin_not_first.kama:3:0

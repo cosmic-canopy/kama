@@ -1,0 +1,75 @@
+// Two places reached through one binding relate as the binding's own places do: `ref c[0]` and `ref c[1]` in a `ref` loop
+// over a list of lists are two elements of `c`, as `c[0].eat(other: ref c[1])`'s receiver and argument are, and `ref v[0]`
+// and `ref v[1]` of a payload. The first build of 0.9.1280 refused the first two as two borrows of one element (KR-657).
+// A `ref` loop over a type's own elements writes them through its binding, in a payload too, whether the code can name
+// the type's fields or not, and one over a window's alias writes the elements in place.
+// tests/xfail/foreach_ref_element_reach reaches the same storage another way under each.
+import { std::collections::DynamicArray, std::collections::DynamicArrayIterMut };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn int32 two(ref DynamicArray<int32> a, ref DynamicArray<int32> b) { a.add(item: 1); return cast<int32>(a.length() + b.length()); }
+type resource Bag {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = mk(); }
+    public fn int32 eat(ref Bag other) { this.items.add(item: 1); return cast<int32>(this.items.length() + other.items.length()); }
+}
+type resource Box {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn int32 bump() { this.n = this.n + 1; return this.n; }
+}
+// Its own method names `items`, so its elements are somewhere in `this`: 11 + 30.
+type resource Shelf implements IterableMut<Optional<Box>> {
+    DynamicArray<Optional<Box>> items;
+    public ctor make() {
+        this.items = DynamicArray.empty();
+        this.items.add(item: Optional::Some(value: Box.make(n: 10)));
+        this.items.add(item: Optional::None);
+        this.items.add(item: Optional::Some(value: Box.make(n: 29)));
+    }
+    public fn DynamicArrayIterMut<Optional<Box>> iterMut() { return this.items.iterMut(); }
+    public fn int32 bumpAll() {
+        int32 t = 0;
+        foreach (ref Optional<Box> c in this) { int32 z = match (c) { case Some(value: u): u.bump(); case None: 0; }; t = t + z; }
+        return t;
+    }
+}
+// Code that cannot name them reaches them as `s[…]`: 12 + 31.
+fn int32 bumpOutside(ref Shelf s) {
+    int32 t = 0;
+    foreach (ref Optional<Box> c in s) { int32 z = match (c) { case Some(value: u): u.bump(); case None: 0; }; t = t + z; }
+    return t;
+}
+fn int32 elementParts(ref DynamicArray<DynamicArray<DynamicArray<int32>>> xs) {
+    int32 r = 0;
+    foreach (ref DynamicArray<DynamicArray<int32>> c in xs) { r = r + two(a: ref c[0], b: ref c[1]); }
+    return r;   // 65 + 64
+}
+fn int32 receiverPart(ref DynamicArray<DynamicArray<Bag>> xs) {
+    int32 r = 0;
+    foreach (ref DynamicArray<Bag> c in xs) { r = r + c[0].eat(other: ref c[1]); }
+    return r;   // 65 + 64
+}
+fn int32 payloadParts() {
+    DynamicArray<DynamicArray<int32>> row = DynamicArray.empty(); row.add(item: mk()); row.add(item: mk());
+    Optional<DynamicArray<DynamicArray<int32>>> o = Optional::Some(value: give row);
+    int32 r = 0;
+    match (o) { case Some(value: v): r = two(a: ref v[0], b: ref v[1]); case None: r = 1; };
+    return r;   // 65 + 64
+}
+fn int32 aliasLoop() {
+    DynamicArray<int32> xs = mk();
+    int32 r = 0;
+    borrow xs.viewMut() as w { foreach (ref int32 c in w) { c = c + 1; } r = w[0] + w[63]; }
+    return r;   // 41 + 104
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> row = DynamicArray.empty(); row.add(item: mk()); row.add(item: mk());
+    DynamicArray<DynamicArray<DynamicArray<int32>>> xs = DynamicArray.empty(); xs.add(item: give row);
+    DynamicArray<Bag> bags = DynamicArray.empty(); bags.add(item: Bag.make()); bags.add(item: Bag.make());
+    DynamicArray<DynamicArray<Bag>> bs = DynamicArray.empty(); bs.add(item: give bags);
+    Shelf s = Shelf.make();
+    int32 t = s.bumpAll() + bumpOutside(s: ref s);                            // 41 + 43
+    t = t + elementParts(xs: ref xs) + receiverPart(xs: ref bs) + payloadParts();   // 3 * 129
+    t = t + aliasLoop();                                                      // 145
+    return cast<uint8>(t - 574);
+}

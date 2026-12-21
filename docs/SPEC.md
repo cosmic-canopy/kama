@@ -618,7 +618,14 @@ iterator over its operand for the extent of the body, so the operand is frozen t
 `foreach (int32 x in d) { d.add(item: 9); }` is a **compile error**, not the runtime panic the growable <!-- xfail: iter_reserve_dynarray, iter_reserve_map -->
 containers' mods counter used to raise. The operand roots through its receiver, so `foreach (v in
 m.values())` freezes `m`, and an element operand is iterated where it lives and freezes its container:
-`foreach (x in arr[0]) { arr.add(…) }` is refused. <!-- xfail: foreach_element_grow_container, foreach_inline_element_grow_container --> The loop calls its container's mint
+`foreach (x in arr[0]) { arr.add(…) }` is refused. <!-- xfail: foreach_element_grow_container, foreach_inline_element_grow_container -->
+A `foreach (ref …)` binding is an element of its operand, so what holds the binding holds that element of the operand:
+inside `foreach (ref DynamicArray<int32> c in xs)`, `borrow c.view() as w { xs[0] = …; }`, `foreach (y in c) { xs[0] = <!-- xfail: foreach_ref_element_held -->
+…; }`, the same over a `match` payload of `c`, and `two(a: ref c, b: ref xs[1])` are refused, and writing inside `c`
+(`c[0] = 2`, `c.add(…)`, a call on a payload of it) stays legal. <!-- test: foreach_ref_element_subject -->
+Where the code can name the operand's fields (in its type's own method, or a `friend`), the element is somewhere in the
+operand, since `h.items[0]` reaches it too: a window over it refuses any write inside `h`, and two places reached <!-- xfail: foreach_ref_element_reach -->
+through the one binding still relate as their own places do (`two(a: ref c[0], b: ref c[1])`). <!-- test: foreach_ref_element_reached --> The loop calls its container's mint
 itself, and a non-`const` one (`iterMut()`, an `iterator()` that writes) is a write to the container: refused over a <!-- xfail: foreach_const_container_mint -->
 read-only place, and inside another loop over the same container, as `d.iterMut()` written out would be. Reads stay free: a `const fn` call on the operand, an element write through a
 `ref` binding (that is what `foreach (ref …)` is *for*), and any disjoint container or sibling field. The
@@ -8750,7 +8757,10 @@ and writing a disjoint sibling field, stay legal. A `borrow` window over an alia
 subject is frozen while it is open, and written freely once it closes: `borrow v.view() as w { o = Optional::None; }` <!-- test: borrow_payload_subject_after -->
 is refused at the write, and so is a write of a binding's outer subject, of either place of a subject with two <!-- xfail: borrow_payload_subject_write -->
 (`match (c ? o1 : o2)`), under a place `borrow v[0] as p`, and through a second binding of the same subject
-(`u = …` in a `match (o)` inside the window). Outside every window, writing through either binding stays legal.
+(`u = …` in a `match (o)` inside the window). Outside every window, writing through either binding stays legal, and so
+does writing one element of the payload in place inside it (`v[0] = 2`), as in a window over a plain local. <!-- test: foreach_ref_element_subject -->
+A payload whose subject a call hands back (`match (this.pick())`, `match (xs.viewMut()[0])`) is somewhere in the call's
+roots, so a window over it refuses any write inside them, an element written in place too. <!-- xfail: payload_call_rooted_window -->
 A call judges a binding as a place in its subject too, so handing a binding and a `ref` of its subject to one call
 is two overlapping borrows and is refused, as an argument (`inner(d: v, o: ref o1)`) or as the receiver <!-- xfail: borrow_payload_subject_write -->
 (`b.drain(o: ref ob)`).

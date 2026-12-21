@@ -2962,6 +2962,10 @@ private:
                                         // `ConstView`, a `foreach` that writes nothing — so a child that only reads
                                         // it too shares it (KR-288).
                                         bool reads = false;
+                                        // The storage itself. False: a call's roots, or what a binding over them
+                                        // stands at (payloadSubjects), which stand for anything inside them, so any
+                                        // write that overlaps the place hits it, an element written in place too.
+                                        bool exact = true;
                                         std::string who = "the child `spawn`ed"; };   // whose hold it is, when `fromChild`
                    std::vector<FrozenPlace> frozen;
                    // A `borrow` whose host makes a view that closes its window (KR-226): the region its body is in the
@@ -2970,7 +2974,9 @@ private:
                    // An owning payload of a BORROWING `match` arm, bound as an alias of the subject's slot, with
                    // the subject's place. A write to an overlapping place replaces the payload the alias points
                    // into, so it marks the alias moved for the rest of the arm (KR-181).
-                   struct PayloadAlias { std::vector<std::string> subject; std::string alias; };
+                   // `exact`: the subject is that place itself, not a call's roots (KR-657).
+                   struct PayloadAlias { std::vector<std::string> subject; std::string alias; bool exact = true;
+                                         std::set<std::string> loops; };   // the `foreach (ref …)` bindings it is reached through
                    std::vector<PayloadAlias> payloadAliases;
                    // The places this task scope's children borrow by `ref`, with the line of the `spawn`. The
                    // scope body may not USE an overlapping place after it — read or write — until the scope
@@ -5470,10 +5476,24 @@ private:
     // path with no element in it. An element written in place (`f` = {d}, `w` = {d, []}) moves no buffer.
     static bool writeHits(const std::vector<std::string>& f, const std::vector<std::string>& w);
     // `reader`: the access only reads, as a `const ref` child does, so a freeze whose holder only reads is no conflict.
-    const Scope::FrozenPlace* frozenWriteConflict(const std::vector<std::string>& w, bool reader = false) const;
+    // `loops`: the `foreach (ref …)` bindings `w` was reached through, whose own loops it never hits.
+    const Scope::FrozenPlace* frozenWriteConflict(const std::vector<std::string>& w, bool reader = false,
+                                                  const std::set<std::string>* loops = nullptr) const;
     const std::vector<std::string>* frozenAliasRoot(const std::string& name) const;  // the place a `borrow` ALIAS views
-    // The subjects a place is in through `match` payload bindings, transitively, every binding of a name (KR-645).
-    void payloadSubjects(const std::vector<std::string>& place, std::vector<std::vector<std::string>>& out);
+    // A place a binding stands at (payloadSubjects): `how` it is reached ("a payload of `c`, an element of `xs`"); `exact`,
+    // the storage itself rather than a call's roots, which stand for anything inside them; the `foreach (ref …)` bindings
+    // it was reached through, whose loops a write through them never hits; and the root of the place it was reached from.
+    struct AliasSubject { std::vector<std::string> place; std::string how; bool exact; std::set<std::string> loops;
+                          std::string from; };
+    // The places a place stands at through `match` payload bindings (KR-645) and `foreach (ref …)` bindings, transitively,
+    // the rest of its path kept past an exact one. `exact`: `place` is the place itself (exactPlace), not a call's roots.
+    std::vector<AliasSubject> payloadSubjects(const std::vector<std::string>& place, bool exact = true);
+    static bool exactPlace(ASTNode* n);   // names, fields and elements alone: elemPlaces gives the place itself
+    bool foreachElementBinding(const std::string& name) const;   // a live `foreach (ref …)` loop's binding
+    bool elementStore(SharedExpression op, std::vector<std::vector<std::string>>& out);   // where `op[…]` is all of it
+    std::map<std::string, SharedExpression> _viewAliasRecv;   // a view `borrow`'s alias -> the receiver its mint was called on
+    // `places`, then every place each stands at through its bindings, each once; `info` gets one entry per place added.
+    void holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info = nullptr);
     void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);   // every place a VIEW may borrow
     std::set<std::string> byRefArgNames(InvocationNode* inv);   // a call's `ref`/`const ref`/`out` arguments, by name
     bool callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, bool* writesReceiver);   // the callee's, resolved
