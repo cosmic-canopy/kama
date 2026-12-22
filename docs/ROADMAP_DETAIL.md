@@ -4208,14 +4208,6 @@ emitted as C's own operators on the fat pointer (`++c` as `KAMA_ADDEQ(&k_c, …)
 `const` contract value is refused correctly, so the type rule sees the operator; the lowering does not dispatch it
 through the vtable. Probes `d13`, `d14`, `d15`. **Size:** S.
 
-<a id="s2-unary-operator-type"></a>
-
-#### A unary `-` or `~` result takes its operand's type (KR-612)
-
-With `int32 operator~()` on `W`, `int32 a = ~w;` is refused ("cannot be initialized with a `W`") and `W r = ~w;` is
-accepted by kama and refused by clang. `!` and every binary operator are typed by their declared return, so the unary
-`-` and `~` path types the expression by its operand instead. Probes `z05`, `z07`, `z08`. **Size:** S.
-
 <a id="s2-contract-index-operator"></a>
 
 #### A contract cannot declare `ref T operator[]` (KR-613)

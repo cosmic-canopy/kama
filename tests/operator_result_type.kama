@@ -1,0 +1,21 @@
+// A user operator's result is its declared return type, a number or a `bool` included, for a unary operator as for a
+// binary one: through 0.9.1289 `~w` with `int32 operator~()` was typed by its operand, so `int32 a = ~w;` was refused
+// as given a `W` and `W r = ~w;` reached the C compiler.
+type value W {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+    public int32 operator~() { return 40 + this.x; }
+    public bool operator-() { return this.x == 1; }
+    public int64 operator+(int32 k) { return cast<int64>(this.x + k); }
+}
+fn int32 twice(int32 v) { return v * 2; }
+fn T same<T>(T v) { return v; }
+fn uint8 main() {
+    W w = W.make(x: 1);
+    int32 a = ~w;                  // 41
+    bool n = -w;                   // true
+    int64 s = w + 1;               // 2
+    int32 t = twice(v: ~w);        // 82
+    int32 u = same(v: ~w);         // 41
+    return cast<uint8>(a + (n ? 1 : 0) + cast<int32>(s) + t + u - 125);
+}

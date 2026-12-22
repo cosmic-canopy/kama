@@ -1,0 +1,8 @@
+// A unary operator's result is its declared return type, not its operand's: `~w` is an `int32` here, so it does not
+// initialize a `W`. Through 0.9.1289 this passed kama and the C compiler refused it.
+type value W {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+    public int32 operator~() { return 40 + this.x; }
+}
+fn uint8 main() { W w = W.make(x: 1); W r = ~w; return cast<uint8>(r.x); }

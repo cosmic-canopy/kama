@@ -1582,6 +1582,7 @@ operator_operand_no_conversion	operator_operand_no_conversion.kama:11:10
 operator_operand_writes	operator_operand_writes.kama:28:55 operator_operand_writes.kama:29:43 operator_operand_writes.kama:30:61 operator_operand_writes.kama:31:62 operator_operand_writes.kama:32:50
 operator_reads_this	operator_reads_this.kama:12:27 operator_reads_this.kama:19:38 operator_reads_this.kama:27:49 operator_reads_this.kama:34:49
 operator_receiver_argument	operator_receiver_argument.kama:70:39 operator_receiver_argument.kama:71:48 operator_receiver_argument.kama:72:53 operator_receiver_argument.kama:73:40 operator_receiver_argument.kama:74:39 operator_receiver_argument.kama:75:53 operator_receiver_argument.kama:76:58 operator_receiver_argument.kama:77:58 operator_receiver_argument.kama:81:11
+operator_result_type	operator_result_type.kama:8:38
 operator_scalar_ambiguous	operator_scalar_ambiguous.kama:11:10
 operator_string_operand	operator_string_operand.kama:10:0 operator_string_operand.kama:18:0 operator_string_operand.kama:9:0
 operator_view_roots_at_operand	operator_view_roots_at_operand.kama:13:40 operator_view_roots_at_operand.kama:14:53

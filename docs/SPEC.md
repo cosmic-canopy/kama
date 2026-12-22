@@ -8230,7 +8230,9 @@ operands, positional by nature). The full overloadable set is supported: arithme
 
 The free form handles the mixed-type case a method can't — a primitive on the **left** (`s * v`). Dispatch
 prefers the method form on the left operand's type, else a free form on either operand's type. A binary or
-unary expression whose operands are all primitives keeps the built-in C operator (zero overhead).
+unary expression whose operands are all primitives keeps the built-in C operator (zero overhead). A user operator's <!-- test: operator_result_type -->
+result is its declared return type, whatever its operands are: `~w` with `int32 operator~()` is an `int32`, and does <!-- xfail: operator_result_type -->
+not initialize a `W`.
 
 **An operand taken by value is an argument.** The operator owns that parameter and drops it, so a named resource <!-- test: operator_resource_operand -->
 operand is handed over as the same value passed to a call is: under `Copyable(bare: copy)` it is copied and stays

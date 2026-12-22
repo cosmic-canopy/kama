@@ -48,5 +48,5 @@ fn uint8 main() {
     Wrapped w = Wrapped.of(v: 20);
     N      n = N.of(v: 2);
     // 4 + 10 + 3 + 20 + 5 = 42
-    return b.boxed().v + c.get() + k.tag() + k.rank(w: w) + (n + 3);
+    return cast<uint8>(b.boxed().v + c.get() + k.tag() + k.rank(w: w) + (n + 3));
 }

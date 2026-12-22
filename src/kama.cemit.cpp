@@ -2070,7 +2070,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
             case EQEQ: case NOTEQ: case LT: case GT: case LEQ: case GEQ: return "bool";
             default: break;
         }
-        std::string oc = operatorResultClass(be->token, /*binary*/1, be->LHS, be->RHS);
+        std::string oc = operatorResultType(be->token, /*binary*/1, be->LHS, be->RHS);
         if (!oc.empty()) return oc;
         // `string + string` is the one built-in binary operator over a non-numeric type.
         if (be->token == PLUS && (exprIsString(be->LHS) || exprIsString(be->RHS))) return "kama_string";
@@ -2108,18 +2108,18 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
         return "";
     }
     if (auto* su = dynamic_cast<SimpleUnaryExpressionNode*>(n)) {
-        // `!x` is a `bool` regardless; `-x`/`+x`/`~x` carry the operand's type through, and a user
-        // operator carries its own return type.
-        if (su->token == EXCLAMATION) return "bool";
-        std::string oc = operatorResultClass(su->token, /*unary*/0, su->expression, nullptr);
-        return !oc.empty() ? oc : typeOfExpr(su->expression);
+        // A user operator carries its own return type; otherwise `!x` is a `bool`, and `-x`/`+x`/`~x` carry the
+        // operand's type through.
+        std::string oc = operatorResultType(su->token, /*unary*/0, su->expression, nullptr);
+        if (!oc.empty()) return oc;
+        return su->token == EXCLAMATION ? std::string("bool") : typeOfExpr(su->expression);
     }
     if (auto* pr = dynamic_cast<PreIncrDecrNode*>(n)) {
-        std::string oc = operatorResultClass(pr->token, 0, pr->expression, nullptr);
+        std::string oc = operatorResultType(pr->token, 0, pr->expression, nullptr);
         return !oc.empty() ? oc : typeOfExpr(pr->expression);
     }
     if (auto* po = dynamic_cast<PostIncrDecrNode*>(n)) {
-        std::string oc = operatorResultClass(po->token, 0, po->expression, nullptr);
+        std::string oc = operatorResultType(po->token, 0, po->expression, nullptr);
         return !oc.empty() ? oc : typeOfExpr(po->expression);
     }
 
@@ -57178,6 +57178,15 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
 // (a class), else "" (a primitive result like a comparison's `bool`, or no matching operator).
 std::string CEmitter::operatorResultClass(int opToken, int arity, SharedExpression lhs, SharedExpression rhs)
 {
+    const std::string rt = operatorResultType(opToken, arity, lhs, rhs);
+    return isClass(rt) ? rt : "";
+}
+
+// The C type a user operator's result has, a number included (`int32 operator~()` is an `int32_t`), or "" when no user
+// operator applies. Through 0.9.1289 only a class result was answered, so `~w` was typed by its operand: `int32 a = ~w;`
+// was refused as given a `W`, and `W r = ~w;` reached clang.
+std::string CEmitter::operatorResultType(int opToken, int arity, SharedExpression lhs, SharedExpression rhs)
+{
     std::string lc = exprClass(lhs);
     // A lane batch's operators are intrinsic, and the batch is what they yield, so `v * k + v` is a `Simd` and the outer
     // operator is typed and checked as one. Through 0.9.1260 a nested operand had no class: `(a + b) + c` skipped the
@@ -57209,8 +57218,7 @@ std::string CEmitter::operatorResultClass(int opToken, int arity, SharedExpressi
     ScopedStr _ts(_thisType, home);   // a `This` return type resolves to the operator's owner
     // ...in the owner's own file, as a method's return is (cTypeInInstance): it names what THAT file imports. Under
     // the caller's, `num(v: 2) * other(v: 5)` from another package had no type unless the caller imported `Other`.
-    std::string rt = cTypeInInstance(home, mi->returnType);
-    return isClass(rt) ? rt : "";
+    return cTypeInInstance(home, mi->returnType);
 }
 
 // `virtual(maxDepth: N)` — read and validate N. Returns -1 on any error, which the callers read as

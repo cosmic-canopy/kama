@@ -5815,6 +5815,7 @@ private:
     std::string emitOperandByValue(SharedExpression e);  // emit an operator operand by value (hoisting an inline ctor)
     std::string emitUnaryUserOp(int opToken, SharedExpression operand, int line);   // unary/incr/decr on a user type
     std::string operatorResultClass(int opToken, int arity, SharedExpression lhs, SharedExpression rhs);  // nested-operator type
+    std::string operatorResultType(int opToken, int arity, SharedExpression lhs, SharedExpression rhs);   // ...a number too (KR-612)
     // `&<operand>` for a method-form/unary operator's `self`. A simple lvalue is addressed
     // directly; an rvalue (a nested operator result / call) is first materialized into a hoisted temp
     // (ISO C — no statement-expressions) so chained `a + b + c` works.
