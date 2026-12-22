@@ -4612,7 +4612,41 @@ The caller sees a place `at` hands back and holds `a`'s object, where the run-ti
 answers with the accessor's own access: a `_modify` coroutine begins the access on the storage it yields and holds it
 for the yield, so the conflict is met inside the callee. kama's place-returning method hands back a pointer and is
 done, so the caller must know the object, either from the callee's body (the path its `return` takes, a summary the
-call reads) or by refusing a `ref` return through a handle the receiver holds. The choice wants a ruling. **Size:** M.
+call reads) or by refusing a `ref` return through a handle the receiver holds. The choice wants a ruling (below).
+**Size:** M.
+
+**Still open on `0.9.1308` (2026-12-22, probe `p03` re-run: ASan heap-use-after-free in `kama_addeq_i32`).**
+
+**What other languages do (read 2026-12-22).** Swift (SE-0176, implemented in Swift 4.0): "when you call a `mutating`
+method on a stored property, it's really one long access to the property"; "Class properties and global variables will
+have to enforce the rule dynamically", and "The runtime can keep track of what accesses are underway and report any
+conflicts". A `yielding mutate` accessor (SE-0474, accepted; `_modify` since Swift 5.0) "will be a coroutine": "The caller
+is exclusively borrowing the value yielded by the coroutine", and the accessor's "exclusive access extends for the
+duration of the accessor's execution, including its suspension after" the yield. So Swift's `at` would keep its access
+to the `Inner`'s storage open while the caller writes, and `c.grow()`'s access to the same storage is a run-time
+conflict. Rust has no `&mut` into an `Rc` without a cell: `RefCell::borrow_mut` "Panics if the value is currently
+borrowed", "The borrow lasts until the returned `RefMut` or all `RefMut`s derived from it exit scope", and
+`RefMut::map` "Makes a new `RefMut` for a component of the borrowed data" with the same lifetime. `at` returns
+`RefMut::map(self.inner.borrow_mut(), …)`, and `c.borrow_mut()` inside `grow` panics. Both languages answer at run
+time, at the access that conflicts, and both let a facade hand back a place in shared storage.
+
+**kama's own prior rulings.** The run-time hold (SPEC, *Accesses that last a call*) arms an access on an object a
+`Shared` may hold, and `accessTargetOf` already takes the object a place is in, so the gap is only that the caller
+names `a`'s object where the place is in `a.inner`'s. `0.9.1306` armed a contract value's access the same way.
+
+**Decisions.**
+
+1. **How the caller learns the object.** (a) *Recommended:* a place summary per `ref`-returning method, read from
+   its `return`s: the receiver's own storage, a handle field's object (`this.inner`), a parameter, or another
+   method's summary composed (`this.inner.at(i: i)` gives "`at`'s place in `this.inner`'s object"). The caller arms
+   the run-time access on that object, so `a.at(i: 0) += c.grow()` traps at `c.grow()`, as Swift's and Rust's
+   programs would. It costs a summary pass and one more access per such call, where the summary names a `Shared`.
+   (b) Refuse a `ref` return reached through a `Shared` field, so a facade cannot hand back a place in shared
+   storage. That is stricter than either language, and the program has to move the update into the method
+   (`fn void addAt(isize i, int32 k)`).
+2. **A summary that cannot be known** (a recursive chain of `ref` returns, a virtual method's overrides disagreeing).
+   Recommended: a virtual method's summary is the union of its overrides, which kama can list because the hierarchy is
+   bounded (`maxDepth`). A recursive chain is refused at the method, naming it, as kama refuses what it cannot judge.
 
 <a id="s2-trackcaller-local-variant"></a>
 
