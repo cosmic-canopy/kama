@@ -7339,6 +7339,10 @@ for every subclass, and why a base's field *initializers* reach a derived instan
 - **A ctor call on the base type, not a general assignment.** A base part is built by its own constructor
   or not at all; base fields are private, so there is nothing to adjust afterwards.
 - **`this.base` may only be assigned.** To reach an inherited member the spelling is `base.<member>`.
+  `base` is `this` seen as its base, so every rule that judges `this.f` or `this.m()` judges `base.f` and <!-- test: base_field_place -->
+  `base.m()`: a `const fn` writes neither, an old value is dropped, two arguments overlap and a window freezes <!-- xfail: base_field_const_fn, base_call_const_fn, base_field_overlap -->
+  as they would through `this`. Its members are looked up in the base, so where a derived type declares a field of
+  the same name, `base.f` and `this.f` are two places. `base.m()` calls the base's own `m`, never an override.
 - **A base constructor that can fail is installed by one that can.** In a `ctor Result<D, E>`, installing a <!-- test: base_install_fallible -->
   `ctor Result<Base, E>` returns its `Err` as this constructor's, before anything is stored; an `E` that is an
   `Owned<Error>` or a `Shared<Error>` holds the base's error boxed, as `return Result::Err(error: e)` would box it.

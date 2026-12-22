@@ -1,0 +1,17 @@
+// `base.bump()` is a call on `this` seen as its base, so a `const fn` may not make it when `bump` is not `const`, as it
+// may not make `this.bump()`. Through 0.9.1264 the base call had a lowering of its own that asked only whether `bump`
+// was visible, and the `const` receiver was written (fixed 0.9.1265).
+type virtual(maxDepth: 1) resource Base {
+    int32 a;
+    public ctor make() { this.a = 41; }
+    public const fn int32 getA() { return this.a; }
+    public fn void bump() { this.a += 1; }
+    public const fn int32 peek() { return this.look(); }
+    protected virtual const fn int32 look() { return 0; }
+}
+type final resource Leaf extends Base {
+    int32 k;
+    public ctor make() { this.base = Base.make(); this.k = 0; }
+    protected override const fn int32 look() { base.bump(); return 0; }
+}
+fn uint8 main() { Leaf l = Leaf.make(); int32 z = l.peek(); return cast<uint8>(l.getA() + z); }

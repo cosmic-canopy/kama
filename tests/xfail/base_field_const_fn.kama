@@ -1,0 +1,16 @@
+// `base.a` is a field of `this`, and in a `const fn` `this` is `const`, deeply: the write is refused as `this.a = 42`
+// is. Through 0.9.1264 it built and wrote, and `l.getA()` answered 42 where 41 was the object's (KR-647's fix, 0.9.1265).
+type virtual(maxDepth: 1) resource Base {
+    int32 a;
+    friend Leaf[a];
+    public ctor make() { this.a = 41; }
+    public const fn int32 getA() { return this.a; }
+    public const fn int32 peek() { return this.look(); }
+    protected virtual const fn int32 look() { return 0; }
+}
+type final resource Leaf extends Base {
+    int32 k;
+    public ctor make() { this.base = Base.make(); this.k = 0; }
+    protected override const fn int32 look() { base.a = 42; return 0; }
+}
+fn uint8 main() { Leaf l = Leaf.make(); int32 z = l.peek(); return cast<uint8>(l.getA() + z); }

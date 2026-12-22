@@ -4286,6 +4286,12 @@ private:
     // A by-value cycle is an infinite-size type (reported). Collections/extern structs are excluded.
     std::vector<ClassInfo*> unifiedStructOrder();
     ClassInfo* findFieldOwner(ClassInfo* ci, const std::string& field);   // class declaring `field`
+    // `this` and `base` (a BaseThisNode, KR-647): the class each reaches members in, the C a member of it is spelled
+    // after, a member of it as a step of a place, and whether `base` names anything here (saying why not).
+    ClassInfo* thisView(const ASTNode* recv) const;
+    static std::string thisMemberHead(const ASTNode* recv);
+    std::string thisStep(const MemberAccessNode* ma) const;
+    bool baseReachable(const ASTNode* at);
     MethodInfo* findMethod(ClassInfo* ci, const std::string& name, ClassInfo** owner);
     // Does `ci` structurally satisfy contract `contract` (have all its methods, public)?
     // Deep immutability, as the derived `Immutable` bound asks — reads the qualifier too (ordering).

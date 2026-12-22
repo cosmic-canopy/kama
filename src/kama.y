@@ -2218,7 +2218,8 @@ this_access
   : THIS   { $$ = thisNode(scanner); }
   ;
 base_access
-  : BASE DOT IDENTIFIER   { auto ba = std::make_shared<BaseAccessNode>(SCANNER_CODEGENCONTEXT,  std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3) ); $$ = ba; }
+    /* `base.f` is a member of `this` seen as its base, so the rules that judge `this.f` judge it (KR-647) */
+  : BASE DOT IDENTIFIER   { $$ = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::make_shared<BaseThisNode>(SCANNER_CODEGENCONTEXT)); }
   | BASE LEFT_BRACKET expression_list RIGHT_BRACKET   { $$ = std::make_shared<BaseAccessNode>(SCANNER_CODEGENCONTEXT, $3); }
   ;
 new_expression

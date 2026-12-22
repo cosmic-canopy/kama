@@ -111,9 +111,12 @@ bare_metal_spawn_job_stack	main.kama:6:12
 bare_ptr_element	bare_ptr_element.kama:10:34 bare_ptr_element.kama:13:43 bare_ptr_element.kama:15:14 bare_ptr_element.kama:16:4 bare_ptr_element.kama:17:4 bare_ptr_element.kama:18:6 bare_ptr_element.kama:19:28 bare_ptr_element.kama:20:14 bare_ptr_element.kama:21:14 bare_ptr_element.kama:22:21 bare_ptr_element.kama:24:11 bare_ptr_element.kama:9:42
 bare_variant_name	bare_variant_name.kama:5:10
 base_bypasses_private	base_bypasses_private.kama:26:52
+base_call_const_fn	base_call_const_fn.kama:15:47
 base_class_no_ctor	base_class_no_ctor.kama:5:0
 base_ctor_delegation	base_ctor_delegation.kama:18:4 base_ctor_delegation.kama:21:30
+base_field_const_fn	base_field_const_fn.kama:14:47
 base_field_not_in_friend_grant	base_field_not_in_friend_grant.kama:22:8 base_field_not_in_friend_grant.kama:23:15
+base_field_overlap	base_field_overlap.kama:17:46
 base_install_cannot_fail	base_install_cannot_fail.kama:14:37
 base_install_error_type	base_install_error_type.kama:14:61
 base_install_missing	base_install_missing.kama:11:0

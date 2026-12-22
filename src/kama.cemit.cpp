@@ -1954,7 +1954,7 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
     if (dynamic_cast<NullNode*>(n)) return "";
 
     // --- places -------------------------------------------------------------------------------------
-    if (dynamic_cast<ThisAccessNode*>(n)) return _currentClass ? _currentClass->name : "";
+    if (dynamic_cast<ThisAccessNode*>(n)) { ClassInfo* v = thisView(n); return v ? v->name : ""; }   // `base` too (KR-647)
     if (dynamic_cast<ThisHandleNode*>(n)) return _sharedThisC;   // a `shared fn`'s handle, rebuilt (KR-395)
     if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<MemberAccessNode*>(n)) {
         // `lvalueCType` answers a local/param and a field of the current class; `receiverScalarCType`
@@ -5205,9 +5205,9 @@ std::string CEmitter::unparseExpr(SharedExpression expr) const
         }
         return s + (v->value ? *v->value : "");
     }
+    if (dynamic_cast<BaseThisNode*>(n)) return "base";   // the object of `base.f`, which a diagnostic names as written
     if (dynamic_cast<ThisAccessNode*>(n) || dynamic_cast<ThisHandleNode*>(n)) return "this";
-    if (auto* v = dynamic_cast<BaseAccessNode*>(n))   // `base.f`, which a diagnostic printed as nothing
-        return v->identifier && v->identifier->value ? "base." + *v->identifier->value : std::string("base[…]");
+    if (dynamic_cast<BaseAccessNode*>(n)) return "base[…]";
     if (auto* v = dynamic_cast<BooleanNode*>(n)) return v->value ? "true" : "false";
     if (dynamic_cast<NullNode*>(n))              return "null";
     if (auto* v = dynamic_cast<Int8Node*>(n))    return std::to_string((int)v->value);
@@ -7120,6 +7120,8 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             if (tn != _writeTarget) checkThisUsable(nullptr, tn->line);
             if (tn->given) return receiverObject("self");   // `give this` hands on the VALUE
         }
+        if (dynamic_cast<BaseThisNode*>(tn))   // `base` is `this` upcast, as its class (thisView) is (KR-647)
+            return baseReachable(tn) ? "(&self->kama_base)" : "0";
         return "self";
     }
 
@@ -7127,29 +7129,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         return emitMemberAccess(v);
     }
 
-#if KAMA_INHERITANCE
-    if (auto* ba = dynamic_cast<BaseAccessNode*>(n)) {
-        // base.field (bare; base.method(...) is handled in emitInvocation).
-        std::string name = (ba->identifier && ba->identifier->value) ? *ba->identifier->value : "";
-        if (_currentClass && _currentClass->base) {
-            ClassInfo* owner = findFieldOwner(_currentClass->base, name);
-            if (owner) { checkFieldAccess(owner, name, ba->line);
-                         recordFieldRef(owner, name, ba->identifier.get());
-                         return "self->kama_base." + basePathTo(_currentClass->base, owner) + kMember(*owner, name); }
-        }
-        // Say what actually happened. This used to report the bare fragment "base access", naming
-        // neither the member nor the type — the two failures below are quite different problems.
-        if (!_currentClass)
-            unsupported("`base` is only meaningful inside a method of a derived type", ba);
-        else if (!_currentClass->base)
-            unsupported(("'" + _currentClass->name + "' has no base class, so `base` names nothing "
-                         "(only a type declared `extends …` has one)").c_str(), ba);
-        else
-            unsupported(("'" + name + "' is not a field of the base class '" + _currentClass->base->name
-                         + "'").c_str(), ba);
-        return name;
+    if (auto* ba = dynamic_cast<BaseAccessNode*>(n)) {   // `base.f` is a member of a BaseThisNode (KR-647)
+        unsupported("`base[…]` indexes nothing — a base's members are reached as `base.<member>`", ba);
+        return "0";
     }
-#endif
 
     if (auto* v = dynamic_cast<ObjectCreationNode*>(n)) {
         // `new T(...)` is supported only as a local-variable initializer
@@ -21326,7 +21309,12 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
     // `this` in a member body is the enclosing type, so `cos(x: this.yaw)` infers through the field arm below
     // exactly as `cos(x: cam.yaw)` does on a local. It was "not a literal or a locally-typed value", and the
     // repair it forced — `float32 y = this.yaw;` first — was a local per call in every method that did maths.
-    if (dynamic_cast<ThisAccessNode*>(n)) return _scanThisCls.empty() ? nullptr : synthId(_scanThisCls);
+    if (dynamic_cast<ThisAccessNode*>(n)) {
+        if (_scanThisCls.empty()) return nullptr;
+        if (!dynamic_cast<BaseThisNode*>(n)) return synthId(_scanThisCls);
+        auto tc = _classes.find(_scanThisCls);   // `base`: the base, whose fields its members are (KR-647)
+        return tc != _classes.end() && tc->second.base ? synthId(tc->second.base->name) : nullptr;
+    }
     if (auto* oc = dynamic_cast<ObjectCreationNode*>(n)) return oc->type;
     if (auto* c  = dynamic_cast<CastNode*>(n))           return c->type;
     // A user operator's result is its declared return type, which need not be either operand's: `A * B` may be a `B`.
@@ -24402,7 +24390,7 @@ bool CEmitter::isCRvalue(SharedExpression e)
             && _funcs.count(resolveFunc(*id->value, id->qualifier)))
             return true;
     if (!n || dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)
-        || dynamic_cast<BaseAccessNode*>(n) || dynamic_cast<ElementAccessNode*>(n)) return false;
+        || dynamic_cast<ElementAccessNode*>(n)) return false;
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) return !invocationReturnsPlace(inv);
     if (dynamic_cast<TernaryExpressionNode*>(n) && isNamedValue(n)) return false;   // `(*(c ? &a : &b))`
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
@@ -25549,8 +25537,7 @@ std::string CEmitter::placeAddress(const SharedExpression& e, const std::string&
 // call result, a literal), which is consumed in place and never needs a marker.
 bool CEmitter::isNamedValue(ASTNode* e)
 {
-    if (dynamic_cast<MemberAccessNode*>(e) || dynamic_cast<ElementAccessNode*>(e)
-        || dynamic_cast<BaseAccessNode*>(e)) return true;
+    if (dynamic_cast<MemberAccessNode*>(e) || dynamic_cast<ElementAccessNode*>(e)) return true;
     // An owning ternary with a named arm is a PLACE (see `_handoffTernaries`), unless it stands in a by-value
     // hand-off, where its arms are handed off one by one and what it yields is fresh.
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(e))
@@ -27177,7 +27164,8 @@ std::string CEmitter::consumingFieldKey(SharedExpression e)
     std::string f;
     if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) {
         if (!dynamic_cast<ThisAccessNode*>(ma->expression.get()) || !ma->identifier || !ma->identifier->value) return "";
-        f = *ma->identifier->value;
+        ClassInfo* v = thisView(ma->expression.get());   // `base.f` too, keyed as its place (KR-647)
+        return v && findFieldOwner(v, *ma->identifier->value) ? "this." + thisStep(ma) : std::string();
     } else if (auto* id = dynamic_cast<IdentifierNode*>(e.get())) {
         if (!id->value || (id->qualifier && !id->qualifier->empty())) return "";
         f = *id->value;
@@ -27442,7 +27430,7 @@ std::string CEmitter::lvalueMoveKey(SharedExpression lhs) const
             // suppression cannot fire, and for a raw-handle field whose zero is `fd = 0` the drop is a
             // `close(0)`: it shuts the process's own stdin. `Process.make` is exactly that shape.
             if (dynamic_cast<ThisAccessNode*>(ma->expression.get()))
-                return "this." + *ma->identifier->value;
+                return "this." + thisStep(ma);   // `base.f` is keyed as the place it is (KR-647)
             if (auto* id = dynamic_cast<IdentifierNode*>(ma->expression.get()))
                 if (id->value && (!id->qualifier || id->qualifier->empty()))
                     return *id->value + "." + *ma->identifier->value;
@@ -34097,7 +34085,7 @@ std::string CEmitter::ptrElemType(SharedExpression e)
     // The field belongs to the class of what HOLDS it: `this` is the class being emitted, and anything else is its
     // own type — inside `A`'s method, `b.data[0]` is `B`'s field, which was typed as `A`'s `data` (KR-138).
     ClassInfo* holder = nullptr;
-    if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) holder = _currentClass;
+    if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) holder = thisView(ma->expression.get());   // `base`: its base
     else { const std::string hc = exprClass(ma->expression); if (!hc.empty() && _classes.count(hc)) holder = &_classes[hc]; }
     if (!holder) return "";
     ClassInfo* owner = findFieldOwner(holder, *ma->identifier->value);
@@ -37318,7 +37306,6 @@ bool CEmitter::borrowHostIsTemporary(SharedExpression e)
 {
     ASTNode* n = e.get();
     if (dynamic_cast<IdentifierNode*>(n) || dynamic_cast<ThisAccessNode*>(n)) return false;
-    if (auto* ba = dynamic_cast<BaseAccessNode*>(n)) return !ba->identifier;   // `base.f` is a field of `this`
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n))   // a borrowed `?:` is a place when both arms are (KR-587)
         return _handoffTernaries.count(t) || borrowHostIsTemporary(t->LHS) || borrowHostIsTemporary(t->RHS);
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) return !ma->expression || borrowHostIsTemporary(ma->expression);
@@ -37491,7 +37478,7 @@ std::vector<std::string> CEmitter::placePath(SharedExpression e)
         if (!ma->expression || !ma->identifier || !ma->identifier->value) return {};
         std::vector<std::string> base = placePath(ma->expression);
         if (base.empty()) return {};                 // rooted at a call/element — not a place
-        base.push_back(*ma->identifier->value);
+        base.push_back(thisStep(ma));                // `base.f` is `this.f`'s place when it is that field (KR-647)
         return base;
     }
     return {};   // element access, invocation, temporary, literal — not a place
@@ -38735,7 +38722,7 @@ std::string CEmitter::constFieldStep(ASTNode* n, bool teardown)
         if (!ma->identifier || !ma->identifier->value || !ma->expression) return "";
         const bool own = dynamic_cast<ThisAccessNode*>(ma->expression.get()) != nullptr;
         if (own && exempt) return "";
-        std::string cls = own ? (_currentClass ? _currentClass->name : std::string()) : exprClass(ma->expression);
+        std::string cls = exprClass(ma->expression);   // `this`: the class being emitted; `base`: its base (KR-647)
         if (!cls.empty() && isSmartPtrClass(cls)) cls = _classes.at(cls).collElemClass;   // pointee
         auto it = _classes.find(cls);
         if (it == _classes.end()) return "";
@@ -39634,8 +39621,7 @@ bool CEmitter::accessTargetOf(SharedExpression place, AccessTarget& t, bool* imp
             base = cm->expression;
         }
         if (!base || base.get() != baseNode) return false;
-        const std::string bcls = dynamic_cast<ThisAccessNode*>(baseNode) && _currentClass ? _currentClass->name
-                                                                                       : exprClass(base);
+        const std::string bcls = exprClass(base);   // `this`: the class being emitted; `base`: its base (KR-647)
         const int hk = sharedHandleKind(bcls);
         if (hk) frameStorage = false;
         if (frameStorage) continue;
@@ -39663,7 +39649,8 @@ bool CEmitter::accessTargetOf(SharedExpression place, AccessTarget& t, bool* imp
         const std::string bc = emitPlace(base);
         if (hk == 1)      t.obj = "((void* const*)&(" + bc + "))[0]";
         else if (hk == 2) t.obj = "(" + bc + ").kama_obj";
-        else              t.obj = dynamic_cast<ThisAccessNode*>(baseNode) ? std::string("self") : "&(" + bc + ")";
+        else              t.obj = dynamic_cast<BaseThisNode*>(baseNode) ? std::string("(&self->kama_base)")   // KR-647
+                                : dynamic_cast<ThisAccessNode*>(baseNode) ? std::string("self") : "&(" + bc + ")";
 #if KAMA_INHERITANCE
         const bool virt = _classes[objCls].hasVtable;
 #else
@@ -40338,7 +40325,7 @@ std::string CEmitter::ctorFieldRef(SharedExpression e, ClassInfo& owner, const s
     if (!e) return "";
     ASTNode* n = e.get();
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) {
-        if (ma->expression && dynamic_cast<ThisAccessNode*>(ma->expression.get())
+        if (ma->expression && dynamic_cast<ThisAccessNode*>(ma->expression.get()) && !dynamic_cast<BaseThisNode*>(ma->expression.get())
             && ma->identifier && ma->identifier->value && owner.fieldNames.count(*ma->identifier->value))
             return *ma->identifier->value;
     } else if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
@@ -40728,7 +40715,7 @@ void CEmitter::checkNamedCtorComplete(ClassInfo& owner, SharedBlock body)
         if (!ma || !ma->identifier || !ma->identifier->value) return {"", ""};
         // `this.field = …` — the value under construction has no DECLARATION, so it is keyed by the name
         // it is spelled with. `ownerLocals` holds declared locals; `this` is always in play in a ctor.
-        if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) return {"this", *ma->identifier->value};
+        if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) return {"this", thisStep(ma)};   // `base.f`: its place (KR-647)
         auto* id = dynamic_cast<IdentifierNode*>(ma->expression.get());
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return {"", ""};
         if (!ownerLocals.count(*id->value)) return {"", ""};
@@ -41142,7 +41129,7 @@ void CEmitter::checkViewCtorEscape(ClassInfo& owner, ClassMethodDeclarationNode*
         auto* ma = dynamic_cast<MemberAccessNode*>(e.get());
         if (!ma || !ma->identifier || !ma->identifier->value) return {"", ""};
         // `this.field` — the view under construction, which needs no declaration.
-        if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) return {"this", *ma->identifier->value};
+        if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) return {"this", thisStep(ma)};   // `base.f`: its place (KR-647)
         auto* id = dynamic_cast<IdentifierNode*>(ma->expression.get());
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return {"", ""};
         if (!viewLocals.count(*id->value)) return {"", ""};
@@ -41278,8 +41265,8 @@ void CEmitter::checkDefiniteAssignment(SharedBlock body, SharedParameterList par
         if (!ma || !ma->identifier || !ma->identifier->value) return "";
         if (dynamic_cast<ThisAccessNode*>(ma->expression.get())) {
             auto ti = resFields.find("this");
-            return (ti != resFields.end() && ti->second.count(*ma->identifier->value))
-                   ? "this." + *ma->identifier->value : "";
+            return (ti != resFields.end() && ti->second.count(thisStep(ma)))   // `base.f`: its place (KR-647)
+                   ? "this." + thisStep(ma) : "";
         }
         auto* id = dynamic_cast<IdentifierNode*>(ma->expression.get());
         if (!id || !id->value || (id->qualifier && !id->qualifier->empty())) return "";
@@ -45302,6 +45289,11 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
     // Expression-form callee (this.method(...), base.method(...), parenthesized).
     if (!call->identifier || !call->identifier->value) {
         if (call->expression) {
+            // `base.m(args)` is a method call on `this` seen as its base, judged as `this.m(args)` is, and the base's own
+            // `m` is called (emitDispatch: never the vtable). Through 0.9.1264 it had a lowering of its own that asked
+            // only the access question, so a `const fn` could call a writing base method (KR-647).
+            auto* bma = dynamic_cast<MemberAccessNode*>(call->expression.get());
+            if (bma && dynamic_cast<BaseThisNode*>(bma->expression.get()) && !baseReachable(call)) return "0";
             if (auto* ma = dynamic_cast<MemberAccessNode*>(call->expression.get())) {
                 // `Type.name(...)` — dot-on-type constructor call: the receiver names a TYPE, not an
                 // instance. An in-scope binding wins (instance `.method` first), so this fires only when
@@ -45383,37 +45375,6 @@ std::string CEmitter::emitInvocationImpl(InvocationNode* call)
                 }
                 return emitMethodCall(call, ma);
             }
-#if KAMA_INHERITANCE
-            if (auto* ba = dynamic_cast<BaseAccessNode*>(call->expression.get())) {
-                // base.m(args) -> direct (non-virtual) call into the base.
-                if (!_currentClass) {
-                    unsupported("`base` is only meaningful inside a method of a derived type", call);
-                    return "0";
-                }
-                if (!_currentClass->base) {
-                    unsupported(("'" + _currentClass->name + "' has no base class, so `base` names nothing "
-                                 "(only a type declared `extends …` has one)").c_str(), call);
-                    return "0";
-                }
-                std::string m = (ba->identifier && ba->identifier->value) ? *ba->identifier->value : "";
-                ClassInfo* owner = nullptr;
-                MethodInfo* mi = findMethod(_currentClass->base, m, &owner);
-                if (!mi) {
-                    unsupported(("'" + m + "' is not a method of the base class '"
-                                 + _currentClass->base->name + "'").c_str(), call);
-                    return "0";
-                }
-                // The base path used to skip access control entirely, so a derived type could reach any
-                // PRIVATE method of its base just by choosing this spelling — `this.secret()` rejected,
-                // `base.secret()` compiled. Apply the existing rule; no new one is needed. `_currentClass`
-                // is the derived type here, so canAccess walks its base chain and admits protected while
-                // rejecting private, which is exactly right. (The base FIELD path already did this.)
-                canAccess(owner, mi->visibility, m, call->line);
-                recordNodeRef(ba->identifier.get(), mi->node);   // M6 B3a: `base.m()` references the base's m
-                std::string self = "(" + owner->name + "*)&self->kama_base";
-                return emitReorderedCall("base." + m, mi->cName, self, mi->params, call->args, call->line);
-            }
-#endif
             // Any other expression of `fnptr` type, called: `handlers[i](x: 3)`, `pick()(x: 1)`, `(f)(x: 1)` — the
             // local, static and field arms' rule for a callee that is not a name (KR-107). The callee is evaluated
             // FIRST, into a temporary, and only then the arguments left to right, so `xs[0](x: f())` calls what
@@ -56418,7 +56379,7 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
     if (auto* bc = dynamic_cast<BitcastNode*>(n)) { std::string k = cType(bc->type); return isClass(k) ? k : ""; }
 
     if (dynamic_cast<ThisAccessNode*>(n))
-        return _currentClass ? _currentClass->name : "";
+        { ClassInfo* v = thisView(n); return v ? v->name : ""; }   // `base`: the base (KR-647)
     if (dynamic_cast<ThisHandleNode*>(n)) return _sharedThisC;   // a `shared fn`'s handle, rebuilt (KR-395)
 
     if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
@@ -56613,6 +56574,51 @@ void CEmitter::rejectThisAssign(SharedExpression rhs, int line)
         unsupported("a method cannot assign `this` whole — assign its fields, or return the new value and let the "
                     "caller assign it (`x = x.next();`)", line);
     }
+}
+
+// `base.f` is a member of `this` seen as its base (KR-647), so it is reached and judged as `this.f` is, and only the class
+// its members are looked up in differs: the base, so a derived type's own field of the same name is never the one meant.
+ClassInfo* CEmitter::thisView(const ASTNode* recv) const
+{
+    if (!_currentClass) return nullptr;
+    return dynamic_cast<const BaseThisNode*>(recv) ? _currentClass->base : _currentClass;
+}
+
+std::string CEmitter::thisMemberHead(const ASTNode* recv)
+{
+    return dynamic_cast<const BaseThisNode*>(recv) ? "self->kama_base." : "self->";
+}
+
+// A base field is the place `this.f` names unless a derived type declares its own `f`, which a base's private name may
+// be (tests/inherit_private_name_reuse): then `base.f` is a place of its own. So `base.f` and `this.f` are one place
+// exactly when they are one field, for every rule that compares the steps of two places.
+std::string CEmitter::thisStep(const MemberAccessNode* ma) const
+{
+    const std::string f = ma->identifier && ma->identifier->value ? *ma->identifier->value : "";
+    if (f.empty() || !_currentClass || !_currentClass->base || !dynamic_cast<const BaseThisNode*>(ma->expression.get()))
+        return f;
+    CEmitter* self = const_cast<CEmitter*>(this);
+    ClassInfo* viaBase = self->findFieldOwner(_currentClass->base, f);
+    return viaBase && self->findFieldOwner(_currentClass, f) != viaBase ? "base." + f : f;
+}
+
+bool CEmitter::baseReachable(const ASTNode* at)
+{
+#if !KAMA_INHERITANCE
+    rejectInheritance("`base`", at->line);
+    return false;
+#else
+    if (!_currentClass) {
+        unsupported("`base` is only meaningful inside a method of a derived type", at);
+        return false;
+    }
+    if (!_currentClass->base) {
+        unsupported(("'" + _currentClass->name + "' has no base class, so `base` names nothing "
+                     "(only a type declared `extends …` has one)").c_str(), at);
+        return false;
+    }
+    return true;
+#endif
 }
 
 bool CEmitter::isThisBase(SharedExpression e)
@@ -56883,6 +56889,7 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
     // somewhere it does not belong, so answer with which of the three it was. `base` is a keyword, so no
     // field can ever be named `base` and this can never shadow a real member.
     if (field == "base") { rejectBaseMember(ma); return "0"; }
+    if (dynamic_cast<BaseThisNode*>(ma->expression.get()) && !baseReachable(ma)) return "0";
     // A `type extern value`'s `InlineArray` field is the header's C array (`float v[4]`), which C neither assigns nor
     // passes where kama's array struct is expected, so every use of the field goes through its address as kama's type
     // (KR-379): a read, an element write, a whole-array write, an argument and a `foreach` all lower as for a kama array.
@@ -56974,7 +56981,8 @@ std::string CEmitter::emitMemberAccess(MemberAccessNode* ma)
         if (_inStaticMethod) unsupported("a `static` method has no `this`", ma);
         _ctorSelfUsed = true;               // in a ctor: the implicit `this` storage is needed
         if (_consumingThis && ma != _writeTarget) checkThisUsable(&field, ma->line);   // KR-261
-        return asKamaArray(fieldOwner, "self->" + basePath + (fieldOwner ? kMember(*fieldOwner, field) : kName(field)));
+        return asKamaArray(fieldOwner, thisMemberHead(ma->expression.get()) + basePath
+                                       + (fieldOwner ? kMember(*fieldOwner, field) : kName(field)));
     }
     // Emit the receiver as a PLACE: for an indexed-element receiver this is `(*NAME__at(&a,i)).field`
     // (a real lvalue), so `arr[i].field = v` is a valid write — not `(__get(...)).field = v` (assigning
@@ -57241,7 +57249,8 @@ std::string CEmitter::emitDispatch(const std::string& clsName, const std::string
         // method no class overrides anywhere in the program (whole-program view — no LTO needed).
         // Then fall through to the direct call below. Otherwise dispatch through the vptr.
         ClassInfo& sc = _classes[clsName];
-        bool monomorphic = sc.isFinalClass || mi->isFinal
+        // `base.m()` is the base's own `m`, never the override it is usually called from (KR-647).
+        bool monomorphic = sc.isFinalClass || mi->isFinal || dynamic_cast<BaseThisNode*>(recvExpr.get())
                          || !_overriddenSlots.count(std::make_pair(sc.vtableRoot, method));
         if (!monomorphic) {
             // A genuinely dynamic slot (devirtualization above already turned a one-target call into a direct

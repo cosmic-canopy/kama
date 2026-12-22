@@ -4570,8 +4570,6 @@ its bound receiver is unique or shared is only known at run time; use `give`" (`
 does not reach that refusal, and the C calls a copy function a bindable does not have (probe `diag_copy_bindable`);
 where it is lowered is to be found first. The same refusal belongs there, and wherever else a `copy` is lowered. **Size:** S.
 
-<a id="s2-base-field-place"></a>
-
 ### Found by the review of the payload-subject freeze, 2026-12-20 (KR-632)
 
 The adversarial review of the rule that a `borrow` window over a `match` payload binding freezes its subject
@@ -4873,27 +4871,31 @@ Both refused on `0.9.1249` and `0.9.1253` (probes `c3_33` of the run-time hold's
 the same program over a class, `DynamicArray<Shared<HS>>`, builds. The first message is wrong on its face: the store
 puts a value into the element and takes none out. `foreach (ref Shared<Src> s in scs)` builds (`c3_34`). An `InlineArray`
 literal of `give`n contract handles is refused the same way. **Size:** S.
-### `base.f` is not a place of `this` (KR-647)
 
-Found by the second adversarial review of the read-only `?:` place (of `0.9.1239`), as the baselines for its `base.`
-arms; present on `0.9.1228`. In a derived type, `base.f` names a field the base declares and grants it (`friend
-Leaf[a, b]`). It is the same storage as `this.f` would be, and every rule that judges a write asks the question of
-`this.f` by its spelling: the `const` receiver, the drop of the old value, the overlap of two arguments, a window's
-host. None asks it of `base.f`. Measured on `0.9.1240`, in a `Leaf extends Base`:
+<a id="s2-derived-ctor-base-const"></a>
 
-- **`const` is not held:** `base.a = 42`, `base.a += 1` and `base.s = …` in a `const fn` build and write (`i014`,
-  `i016`, `i020`, `i024`), and a `const fn` that replaces `base.s` while a caller reads it reads freed memory (`i023`).
-- **the old value is not dropped:** `base.p = Probe.make(v: 2)` leaves the first `Probe` undropped (`i025`: 40 where 41).
-- **overlap is not judged:** `rd(a: base.items, b: ref base.items)` builds where `rd(a: this.x, b: ref this.x)` is
-  refused (`i007`).
-- **the wrong answers:** `borrow base.items.view() as v` is refused as "a container that can mint a view" (`i004`),
-  `base.items.add(item: 1)` in a `const fn` is told "cannot resolve the receiver of `add`" (`i002`), and an element of a
-  base field as a `const ref` argument is "raw pointer access" (`i010`).
-- **a C error:** `base.s += "…"` (`i018`).
+### A derived constructor writes its base's `const` field (KR-662)
 
-The `?:` with `base.` arms has been refused as a place since `0.9.1240`. The fix is one resolution: `base.f` is
-`this.f` for every place rule, with the base's own field access (and its grant) still checked where it is today.
-**Size:** M, from the number of rules that read a place's spelling.
+Found by the probes of `base.f` as a place of `this` (`0.9.1265`), and present before it under `this.cf`:
+
+```kama fragment
+type virtual(maxDepth: 1) resource Base {
+    int32 a; const int32 cf;
+    friend Leaf[cf];
+    public ctor make(int32 x) { this.a = x; this.cf = 9; }
+}
+type final resource Leaf extends Base {
+    int32 k;
+    public ctor make() { this.base = Base.make(x: 1); this.cf = 3; this.k = 0; }   // or `base.cf = 3`: both build
+}
+```
+
+SPEC: "A `const` field is built in its type's constructors and is a read-only place from then on." `Base` built `cf`,
+and `Leaf`'s constructor writes it after the install. `constFieldStep` exempts a constructor's writes to "the object's
+OWN fields (a place rooted at `this`, or a bare field name)", and an inherited field is rooted at `this` as well. The
+rule asks which type built the field, so the exemption is for a field the constructor's own type declares
+(`findFieldOwner(...) == _currentClass`), in the bare-name arm too; a destructor's teardown exemption asks the same
+question. It sits beside the Linux box's `const` arc (KR-532), which may want it. **Size:** S.
 
 <a id="s2-index-operator-argument"></a>
 

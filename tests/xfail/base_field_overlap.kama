@@ -1,0 +1,19 @@
+// `base.items` and `this.items` are one place when `Leaf` declares no `items` of its own, so handing one as `const ref`
+// and the other as `ref` in one call is two arguments that overlap, refused as `rd(a: this.items, b: ref this.items)`
+// is. Through 0.9.1264 neither `rd(a: base.items, b: ref base.items)` nor this mixed spelling was judged (fixed
+// 0.9.1265). A leaf that declares its own `items` makes `this.items` another place (tests/base_field_place).
+import { std::collections::DynamicArray };
+fn int32 rd(const ref DynamicArray<int32> a, ref DynamicArray<int32> b) { b.add(item: 2); return a[0]; }
+type virtual(maxDepth: 1) resource Base {
+    DynamicArray<int32> items;
+    friend Leaf[items];
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 1); }
+    public fn int32 run() { return this.go(); }
+    protected virtual fn int32 go() { return 0; }
+}
+type final resource Leaf extends Base {
+    int32 k;
+    public ctor make() { this.base = Base.make(); this.k = 0; }
+    protected override fn int32 go() { return rd(a: base.items, b: ref this.items); }
+}
+fn uint8 main() { Leaf l = Leaf.make(); return cast<uint8>(l.run()); }

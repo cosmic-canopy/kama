@@ -1,0 +1,51 @@
+// `base.f` is a place of `this` (0.9.1265): every rule that judges `this.f` judges it, and the field is looked up in the
+// base, so a derived type's own field of the same name is another place. Through 0.9.1264 `base.f` was a node of its
+// own that only the read path knew: `base.p = …` never dropped the old `Probe`, `base.s += …` was a C error,
+// `borrow base.items.view()` was refused as having no host, an element of a base field as a `const ref` argument was
+// "raw pointer access", and the `const` receiver, the overlap of two arguments and a window's freeze were not asked
+// (tests/xfail/base_field_const_fn, base_call_const_fn, base_field_overlap). `base.m()` is the base's own `m`, never
+// the override it is called from. Exit 42, or the number of the first failed check.
+import { std::collections::DynamicArray };
+
+static int32 dropped = 0;
+type resource Probe { int32 v; public ctor make(int32 v) { this.v = v; } public const fn int32 get() { return this.v; } ~Probe() { dropped = dropped + 1; } }
+fn int32 first(const ref int32 x) { return x; }
+
+type virtual(maxDepth: 1) resource Base {
+    int32 a; string s; Probe p; DynamicArray<int32> items;
+    friend Leaf[a, s, p, items];
+    public ctor make() { this.a = 41; this.s = "x"; this.p = Probe.make(v: 1); this.items = DynamicArray.empty(); this.items.add(item: 7); }
+    public const fn int32 getA() { return this.a; }
+    public const fn int32 len() { return cast<int32>(this.s.length()); }
+    public const fn int32 count() { return cast<int32>(this.items.length()); }
+    public fn int32 run() { return this.check(); }
+    protected virtual fn int32 check() { return 100; }
+    protected virtual fn int32 own() { return 1; }
+}
+type final resource Leaf extends Base {
+    int32 items;   // its own: the base's `items` is private to Base, so the name is free here, granted or not
+    public ctor make() { this.base = Base.make(); base.p = Probe.make(v: 2); this.items = 3; }   // drops the first Probe
+    protected override fn int32 own() { return base.own() + 1; }   // the base's `own`: a vtable call would recurse
+    protected override fn int32 check() {
+        base.p = Probe.make(v: 3);                       // drops the second
+        if (dropped != 2) { return 1; }
+        base.s += "yz";
+        if (this.len() != 3) { return 2; }
+        int32 r = 0;
+        borrow base.items.view() as v { r = v[0]; }
+        if (r != 7) { return 3; }
+        if (first(x: base.items[0]) != 7) { return 4; }
+        base.items.add(item: this.items);                // the base's array; `this.items` is the leaf's int32
+        if (this.count() != 2 || this.items != 3) { return 5; }
+        base.a += 1;
+        if (this.getA() != 42) { return 6; }
+        if (this.own() != 2) { return 7; }
+        return 42;
+    }
+}
+fn uint8 main() {
+    int32 r = 0;
+    { Leaf l = Leaf.make(); r = l.run(); }
+    if (r != 42) { return cast<uint8>(r); }
+    return cast<uint8>(dropped == 3 ? 42 : 8);           // the third Probe goes with the object
+}

@@ -849,6 +849,15 @@ public:
     ThisAccessNode(CodeGenContext& context) : ASTNode(context),  ExpressionNode(context) { }
 };
 
+// `base` in `base.f` and `base.m()`: `this`, seen as its base type. The base part is embedded at offset 0, so this is
+// an upcast of the receiver, and every rule that asks a question of `this` asks it here (KR-647): the `const`
+// receiver, the drop of a field's old value, two arguments that overlap, a window's host. Only the class its members
+// are looked up in differs (CEmitter::thisView). `base` is never written alone, so this is only ever an object.
+class BaseThisNode : public ThisAccessNode {
+public:
+    BaseThisNode(CodeGenContext& context) : ASTNode(context), ThisAccessNode(context) { }
+};
+
 // KR-395: what a `shared fn`'s hidden local is built from: the handle the caller called through, rebuilt from the
 // object's address. A fresh `Shared<This>` to the emitter, and never written in source.
 class ThisHandleNode : public ExpressionNode {
@@ -856,11 +865,11 @@ public:
     ThisHandleNode(CodeGenContext& context) : ASTNode(context),  ExpressionNode(context) { synthesized = true; }
 };
 
+// `base[…]`, which the grammar admits so that the emitter can refuse it in a sentence. (`base.f` is a member of a
+// BaseThisNode.)
 class BaseAccessNode : public ExpressionNode {
 public:
-    SharedIdentifier identifier;
     SharedExpressionList expressionlist;
-    BaseAccessNode(CodeGenContext& context, SharedIdentifier identifier) : ASTNode(context),  ExpressionNode(context), identifier(identifier) { }
     BaseAccessNode(CodeGenContext& context, SharedExpressionList expressionlist) : ASTNode(context),  ExpressionNode(context), expressionlist(expressionlist) { }
 };
 
