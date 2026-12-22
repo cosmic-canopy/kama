@@ -4101,6 +4101,194 @@ plain read; `rows[0]` is an element, so the second part is judged as a write of 
 over a local `d` builds. An element reached by indices that run no code mints from the place it names as a local
 does. **Size:** S.
 
+<a id="s2-second-handle-callee"></a>
+
+### A method on a second handle writes its object unchecked while the call holds a view of it (KR-690)
+
+Found by the review of `0.9.1309`–`0.9.1311` (2026-12-22, probes `a25`, `a29`–`a31`, `a43`, `a44`). It predates them.
+
+```kama fragment
+Shared<H> a = new H.make(); Shared<H> b = copy a;
+b.growRead(v: a.view());       // growRead adds to this.items, then reads v: heap-use-after-free
+gref(v: a.view(), h: b);       // fn int32 gref(ConstView<int32> v, ref H h): the same through a `ref H`
+```
+
+The call arms its access to `a`'s value for `v`, as it should; the write that meets it is the callee's own, through
+`this` or a `ref H` it was handed from a second handle. A method that skips its own checks because its object was clean
+on entry checks them while it holds a place, but an object a call's argument accesses is not clean on entry, and the
+method does not see it. The same view through a forwarder (`m.pass(v: a.view())`) and a `ref a.at(i: 0)` fail alike.
+The fix is at the callee's entry: an object its receiver or a `ref` object parameter reaches that an access of the
+call holds is entered as not clean, so its writes check. **Size:** M.
+
+<a id="s2-variant-run-time-hold"></a>
+
+### A variant built from views reached through a `Shared` is not held at run time (KR-691)
+
+Found by the second review of `0.9.1302` (2026-12-22, probes `a05`, `a06`, `a58`, `a13`, `a14`). It predates it.
+
+```kama fragment
+P::Both(v: s.see(), k: growS(h: s2))                 // s2 a second handle: growS frees what v views
+Two::Halves(top: s1.rows(), bottom: s2.rows())       // two writable views of one buffer, apart by name only
+```
+
+A call's view arguments arm run-time accesses (`emitReorderedCall`), so the same expressions as arguments trap. A
+variant's payloads are judged by the static rules alone: places named through two handles look apart, and the payload
+rule's refusal for a held place says "any write there traps while it is held", which no access arms here. The fix arms
+the payloads' accesses for the construction's length as a call's are, and the message keeps its claim. **Size:** M.
+
+<a id="s2-foreach-ref-view-alias"></a>
+
+### A view through a `foreach (ref …)` binding is not held apart from one of the element it binds (KR-692)
+
+Found by the second review of `0.9.1302` (2026-12-22, probes `a25`, `a29`, `a30`). It predates it.
+
+```kama fragment
+foreach (ref DynamicArray<Optional<DynamicArray<int32>>> row in dd) {
+    r = use2(a: row.viewMut(), b: dd[0].viewMut());   // a write through b frees what a view of a[0] reads
+}
+```
+
+The view-exclusivity rule (`viewStoragePlaces`) names `row`'s storage `row`, a place of its own, so it looks apart from
+`dd[…]`. A `foreach (ref …)` binding is an element of its operand: its places are the operand's with an element step,
+as a `match` on `dd[0]` records them. The same through a `this` field and as a variant's payloads fail alike. **Size:** S.
+
+<a id="s2-contract-local-view-alias"></a>
+
+### A view through a contract local is not held apart from one through the object it borrows (KR-693)
+
+Found by the second review of `0.9.1302` (2026-12-22, probes `a17`, `a31`). It predates it.
+
+```kama fragment
+H h = H.make(); Rows k = h;
+use2(a: k.rows(), b: h.rows());   // both views of h.d; a write through b frees what a view of a[0] reads
+```
+
+`k.rows()` is a call on a contract value, whose storage the rule names `k`. A contract local borrows the object it was
+made from, so its places are that object's, as the move and hold rules already map it (`contractObjectDepth`).
+**Size:** S.
+
+<a id="s2-readonly-view-type-alias"></a>
+
+### A program's own view type that holds only `ConstView`s counts as written (KR-694)
+
+Found by the second review of `0.9.1302` (2026-12-22, probe `o05`). It predates it.
+
+```kama fragment
+type view RO { ConstView<int32> v; public ctor over(ConstView<int32> v) { this.v = v; } public const fn int32 first() { return this.v[0]; } }
+twoArgs(a: RO.over(v: d.view()), b: d.view());   // refused: "`a` is written"
+```
+
+A program's own `type view` is counted as a writer whatever it holds. One whose fields are all `ConstView`s (or view
+types that are) can write nothing it views, so it reads and shares as a `ConstView` does. **Size:** S.
+
+<a id="s2-ref-optional-contract"></a>
+
+### An `Optional<C>`, `C` a contract, emits C that clang refuses (KR-695)
+
+Found by the review of `0.9.1313` (2026-12-22, probe `r14`), and in a local and a result by the fifth review of it
+(probes `q2`, `q5`). It predates it.
+
+```kama fragment
+fn int32 peek(ref Optional<Counter> o) { return match (o) { case Some(value: c): c.get(k: 0); case None: 0; }; }
+Optional<Counter> oc = Optional::Some(value: ca); peek(o: ref oc);   // clang: field has incomplete type `…Counter`
+Optional<Counter> o = Optional::Some(value: x);                     // the same, alone in a program
+fn Optional<Counter> wrap(Counter c) { return Optional::Some(value: c); }   // the same
+```
+
+The `Optional` over the contract's fat pointer is defined before the fat pointer's own struct, so the C does not
+compile; a program where something else defined the fat pointer first builds (the `r14` local did). A contract value
+cannot be a field, so a generic payload like this is the one way a `ref` or a result reaches a contract value inside
+another type. A bare contract result is refused, since it would hand back a borrow of what the call was lent or made;
+`wrap` hands back the same borrow inside an `Optional`, so once it builds a result whose type carries a contract value is
+refused as a bare one is. And once it builds, the
+rule for a `ref` contract parameter (SPEC, "A `ref` contract parameter is its caller's variable") must judge it as it
+judges `ref c`: `fn void setOpt(ref Optional<Counter> o, Counter x) { o =
+Optional::Some(value: x); }` handed an object of a nested block points the caller's `oc` at it, and the caller reads it
+after the block. A `ref` parameter whose type carries a contract value is judged as a `ref` contract parameter, at the
+callee's store and at the caller's call. **Size:** S.
+
+<a id="s2-constview-ref-contract"></a>
+
+### A `ConstView` argument beside `ref c` is judged as a writable view (KR-696)
+
+Found by the fourth review of `0.9.1313` (2026-12-22, probes `f06`, `f08`). `0.9.1313` made it: both built and returned
+42 on `0.9.1312`.
+
+```kama fragment
+fn int32 seat(ref Counter sh, ConstView<Leaf> v) { return sh.get(k: v[0].get(k: 0)); }
+Counter c = a;
+{ DynamicArray<Leaf> d = …; borrow d.view() as w { r = seat(sh: ref c, v: w); } }   // refused: `w` is nested
+r = seat(sh: ref c, v: d.view()); d.add(item: …);                                // refused: `d` grows
+```
+
+A call handed `ref c` may point `c` at any object it is lent, so each lent argument must outlive `c` (SPEC, "A `ref`
+contract parameter is its caller's variable"). A `const` argument is passed over: it is read-only all the way down, and
+`c` is a writable contract variable, so nothing reached through it can be stored into `c`. A `ConstView` is read-only
+by its type and should be passed over the same way, but KR-545 is open: a `ConstView` of handles hands them out
+writable through a by-value `foreach`, `addAll` and `copyFrom`. Each route from such a handle to `sh` tried on
+`0.9.1314` is refused by another rule: `sh = h` and `Counter t = h` (the value behind a handle), `helper(sh: ref sh,
+other: v[0])` (the same, lent), and `h` or an `addAll` copy lent to `helper` (the callee's own local). Passing the view
+over would rest on those rules instead of on the view being read-only. So it waits for KR-545, which
+closes with KR-532's step 2, where a `ConstView<T>` is a `View<const T>` and is judged by the `const` rule this one
+already applies. **Fix:** skip a read-only view argument in `judgeContractReseat` as a `const` one is, with
+`f06`/`f08` as an `_ok` fixture. **Size:** S.
+
+<a id="s2-match-expr-view-arg"></a>
+
+### A split's part a `match` expression yields is refused as a call's view argument (KR-697)
+
+Found by the fifth review of `0.9.1313` (2026-12-22, probe `z01`). It predates it: `0.9.1312` refuses it the same way.
+
+```kama fragment
+borrow g.viewMut() as rv {
+    run(rows: match (rv.splitAt(index: 1)) { case Halves(before: a, after: b): b; }, first: other.viewMut());
+}   // refused: "`b` is built from a binding of `match (rv.splitAt(index: 1))`, which is out of scope where …"
+```
+
+A call's argument that holds what an arm binding stands for while the code after it runs is refused, since the binding
+is out of scope there (`armBindingTargets`). A split's part is a view of the split's host, which the window holds still
+for the whole call, so nothing is lost when the binding's scope ends: the same value as an enum payload
+(`Grid::Two(rows: match (…) { … b; }, …)`, `z06`) and bound to a local first (`z07`) build and run. Since `0.9.1314` the
+call rule reads a `match` expression's view as what its arms' bindings stand for (`viewStoragePlaces`), so the argument
+needs no binding in scope. **Fix:** let `armBindingTargets` pass a view arm binding of a call subject, whose storage the
+view rules now name, with `z01` as an `_ok` case. **Size:** S.
+
+<a id="s2-view-return-through-payload"></a>
+
+### A view out of a by-value `Optional<View<…>>` parameter cannot be returned (KR-698)
+
+Found by the fifth review of `0.9.1313` (2026-12-22, probe `v02`). It predates it: `0.9.1312` refuses it the same way.
+
+```kama fragment
+fn View<int32> firstOf(Optional<View<DynamicArray<int32>>> o, View<int32> dflt) {
+    return match (o) { case Some(value: v): v[0].viewMut(); case None: dflt; };   // refused: "a view over a local"
+}
+fn View<int32> firstOf2(View<DynamicArray<int32>> v) { return v[0].viewMut(); }   // builds
+```
+
+A by-value view parameter is the caller's view, so a view derived from it may be returned (the view-return rule). A
+view payload of a by-value parameter of an enum type is the same caller's view, carried in a value; the rule reads the
+payload binding as a local of the function. **Fix:** a payload binding of a by-value parameter, of a view payload, roots
+where the parameter does for the view-return rule. **Size:** S.
+
+<a id="s2-contract-local-nested-store"></a>
+
+### A contract local of a nested block cannot be stored into a contract variable outside it (KR-699)
+
+Found writing the fixtures for the sixth review of `0.9.1314` (2026-12-22). It predates it: `0.9.1312` refuses it the
+same way.
+
+```kama fragment
+fn void f(ref Counter p, Counter q) { Counter t = q; { Counter s = t; p = s; } }   // refused: "`s` lives in a block nested inside …"
+fn void g(ref Counter p, Counter q) { Counter t = q; p = t; }                        // builds
+```
+
+A contract value is a pointer to its object, so storing one copies the pointer: what must outlive `p` is the object `s`
+borrows (`q`'s), not `s` itself. `contractObjectDepth` answers a contract local by its own scope (`bindingScope`), as it
+does a concrete local, in the store rule (`checkContractObject`) and the `ref c` rule (`judgeContractReseat`) alike.
+**Fix:** a contract local's depth is the deepest of what it stands for (`contractLocalPlaces`, a widened or constant
+copy's block), as `unlentObject` already reads it; one bound to what it cannot name keeps its own scope. **Size:** S.
+
 <a id="s2-contract-value-index"></a>
 
 ### A contract value cannot be indexed (KR-680)
