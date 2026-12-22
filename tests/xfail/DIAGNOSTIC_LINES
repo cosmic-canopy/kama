@@ -1247,6 +1247,7 @@ main_uint32_off_windows	main.kama:4:0
 main_void	main_void.kama:4:0
 map_drain_put	map_drain_put.kama:7:52
 map_hashed_private	map_hashed_private.kama:7:11
+mask_index	mask_index.kama:8:13
 match_alias_after_subject_write	match_alias_after_subject_write.kama:10:86
 match_alias_subject_write_branch	match_alias_subject_write_branch.kama:7:101
 match_alias_subject_write_loop	match_alias_subject_write_loop.kama:7:4
@@ -1982,8 +1983,14 @@ shortcircuit_move_rhs	shortcircuit_move_rhs.kama:8:4
 signflip_local	signflip_local.kama:1:32
 simd_bad_elem	simd_bad_elem.kama:6:23 simd_bad_elem.kama:6:4 simd_bad_elem.kama:7:11
 simd_bad_width	simd_bad_width.kama:10:11 simd_bad_width.kama:9:24 simd_bad_width.kama:9:4
+simd_compare	simd_compare.kama:6:8
+simd_float_bits	simd_float_bits.kama:6:26 simd_float_bits.kama:7:26 simd_float_bits.kama:8:26
+simd_foreach	simd_foreach.kama:6:4
+simd_increment	simd_increment.kama:5:4
+simd_index	simd_index.kama:6:8 simd_index.kama:7:4
 simd_int_sqrt	simd_int_sqrt.kama:6:24
 simd_mask_arith	simd_mask_arith.kama:10:26
+simd_mixed_lanes	simd_mixed_lanes.kama:10:24 simd_mixed_lanes.kama:11:24 simd_mixed_lanes.kama:9:24
 simd_shuffle_oob	simd_shuffle_oob.kama:5:26
 simd_shuffle_runtime	simd_shuffle_runtime.kama:9:26
 sizeof_label	sizeof_label.kama:2:53

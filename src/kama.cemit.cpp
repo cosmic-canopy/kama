@@ -2027,7 +2027,12 @@ std::string CEmitter::typeOfExprImpl(SharedExpression e)
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) return callReturnTypeRaw(inv);
 
     // --- indexing -----------------------------------------------------------------------------------
-    if (dynamic_cast<ElementAccessNode*>(n)) {
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+        // A `Simd`/`Mask` is not indexed (KR-627), so the access has no type to judge a destination by: its own
+        // refusal is the one diagnostic, where `bool z = m[0]` was told a `bool` cannot hold a number.
+        const SharedExpression recv = ea->expression ? ea->expression
+                                                     : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        if (recv) { const std::string rc = receiverClass(recv); if (isSimdColl(rc) || isMaskColl(rc)) return ""; }
         std::string ct = indexElemTypeRaw(e);
         // `receiverScalarCType` resolves the container through `_localCTypes` where `exprClass` (which
         // `indexElemTypeRaw` asks first) resolves it through `_localTypes` — different maps, so it
@@ -5948,20 +5953,69 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
             // release. Nothing in the toolchain supplies that — `-fsanitize=signed-integer-overflow`
             // does NOT instrument vector arithmetic (measured: the scalar add trapped and the lane add
             // wrapped, same build, same flags) — so the emitted C carries the check.
-            const std::string& sc = isSimdColl(lc) ? lc : rc;
+            const bool lVec = isSimdColl(lc), rVec = isSimdColl(rc);
+            const std::string& sc = lVec ? lc : rc;
             const CollectionInfo& ci2 = _collections[sc];
-            const bool signedInt = cNumSigned(ci2.elemCType) && !cNumFloat(ci2.elemCType);
+            const std::string opS = binaryOperator(token);
+            const std::string sName = "Simd<" + ci2.elemMangle + ">#(" + std::to_string(ci2.constValue) + ")";
+            const bool floatLane = cNumFloat(ci2.elemCType);
+            const bool signedInt = cNumSigned(ci2.elemCType) && !floatLane;
+            const bool shift = token == LTLT || token == GTGT;
+            // The operands are typed as a scalar operator's are, lane by lane, and kama has no implicit conversion.
+            // Through 0.9.1260 none of this was checked: `Simd<int32>#(4) + Simd<float32>#(4)` added the
+            // float's BITS (8 + 2.0 was 1073741832), a float lane's `%` and `a == b` reached clang, and `a + 1.5`
+            // did too.
+            static const std::map<int, const char*> laneCmp = {
+                { EQEQ, "equals" }, { NOTEQ, "notEquals" }, { LT, "lessThan" }, { GT, "greaterThan" },
+                { LEQ, "atMost" }, { GEQ, "atLeast" } };
+            auto cmp = laneCmp.find(token);
+            if (cmp != laneCmp.end()) {
+                unsupported(("`" + opS + "` on a `Simd` compares lane by lane, and a lane-wise answer is a `Mask`: "
+                             "write `a." + cmp->second + "(rhs: b)`, then `allTrue()` or `anyTrue()` for one `bool`").c_str(), line);
+                return "0";
+            }
+            if (lVec != rVec) {   // a scalar beside the batch: its lane type, or a literal of that kind
+                const SharedExpression& s = lVec ? rhs : lhs;
+                const std::string st = typeOfExpr(s), other = lVec ? rc : lc;
+                const bool numLit = isLiteralExpr(s.get()) && cNumBits(st);
+                const bool ok = other.empty() && (st.empty() || (numLit ? floatLane || !cNumFloat(st) : st == ci2.elemCType));
+                if (!ok) {
+                    unsupported(("`" + opS + "` beside a `" + sName + "` takes a `" + sName + "` or " + aOrAn(ci2.elemMangle)
+                                 + ", and the " + (lVec ? "right" : "left") + " is "
+                                 + (!other.empty() ? std::string("neither") : numLit ? aOrAn(primKeyOfCType(st)) + " literal"
+                                    : "`" + primKeyOfCType(st) + "`")
+                                 + " — kama has no implicit numeric conversion").c_str(), line);
+                    return "0";
+                }
+            } else if (lc != rc) {
+                const CollectionInfo& o = _collections[rc];
+                unsupported(("`" + opS + "` needs both operands to have the same type, and the left is `" + sName
+                             + "` while the right is `Simd<" + o.elemMangle + ">#(" + std::to_string(o.constValue)
+                             + ")` — kama has no implicit conversion, and C took one batch's bits as the other's lanes").c_str(), line);
+                return "0";
+            }
+            if (floatLane && (token == PERCENT || shift || token == AMP || token == BAR || token == CARET)) {
+                unsupported((token == PERCENT
+                    ? "`%` is an integer operator, and these lanes are `" + ci2.elemMangle + "` — a float's remainder is "
+                      "`fmod(x: …, y: …)` from `std::math`, a lane at a time through `toArray()`"
+                    : "`" + opS + "` works on an integer's bits, and these lanes are `" + ci2.elemMangle + "`").c_str(), line);
+                return "0";
+            }
+            // A scalar operand is splatted by name, so every helper below takes two batches of the one type.
+            auto operand = [&](const SharedExpression& e, bool vec) {
+                return vec ? emitOperandByValue(e) : sc + "__splat(" + emitExpression(e) + ")";
+            };
+            const std::string a = operand(lhs, lVec), b = operand(rhs, rVec);
             const char* op = token == PLUS ? "KAMA_SIMD_ADD" : token == MINUS ? "KAMA_SIMD_SUB"
                            : token == STAR ? "KAMA_SIMD_MUL" : nullptr;
-            if (signedInt && op && lc == rc)
-                return std::string(op) + "(" + sc + ", " + emitOperandByValue(lhs) + ", "
-                     + emitOperandByValue(rhs) + ", " + trapLoc(line) + ")";
-            // ⚠️ A signed `<<` must NOT reach `KAMA_SHL` below: that shim dispatches with `_Generic`,
-            // which cannot see a vector type — so a `Simd` operand is a hard C error, not a fallback. The
-            // per-lane `__shl` is the same rule (shift in the unsigned peer, so shifting into the sign bit
-            // stays defined) written where a vector can use it.
-            if (signedInt && token == LTLT && lc == rc)
-                return sc + "__shl(" + emitOperandByValue(lhs) + ", " + emitOperandByValue(rhs) + ")";
+            if (signedInt && op)
+                return std::string(op) + "(" + sc + ", " + a + ", " + b + ", " + trapLoc(line) + ")";
+            // An integer lane's `/`, `%` and shifts take the scalar's checks (a zero divisor, `TYPE_MIN / -1`, a count
+            // outside the lane), in every build as a scalar's do; `_Generic`'s `KAMA_DIV`/`KAMA_SHL` cannot see a vector.
+            if (!floatLane && (token == SLASH || token == PERCENT || shift))
+                return sc + (token == SLASH ? "__div(" : token == PERCENT ? "__mod(" : token == LTLT ? "__shl(" : "__shr(")
+                     + a + ", " + b + ", " + trapLoc(line) + ")";
+            return "(" + a + " " + opS + " " + b + ")";
         }
         else if (isMaskColl(lc) || isMaskColl(rc)) {
             unsupported(("`" + binaryOperator(token) + "` is not defined on a `Mask<T>#(N)` — its lanes are "
@@ -7421,8 +7475,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         }
         // compound assignment on a user type (`a += b`) lowers to `a = a <op> b` via the
         // operator, since a struct has no built-in `+=`. Plain `=` and primitives keep the raw path.
+        // A `Simd` too: its operators are the binary path's (a signed lane's overflow checked there), and the place
+        // operators' `_Generic` has no vector, so through 0.9.1260 `a += b` passed `kama check` and clang refused it (KR-642).
         int binTok = compoundToBinary(v->token);
-        if (binTok && userOperandType(exprClass(v->unaryExpression), _classes)) {
+        if (binTok && (userOperandType(exprClass(v->unaryExpression), _classes) || isSimdColl(exprClass(v->unaryExpression)))) {
             if (const SharedExpression pk = packedContainer(v->unaryExpression)) return emitPackedCompound(v, pk, binTok);
             // The place is reached once, before the right side runs, and the operator reads it and is stored back through
             // it. When the right side may act, it is a temporary, held while it does (KR-608): through 0.9.1252
@@ -7601,6 +7657,19 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 unsupported(("`" + op + "` is not defined on a raw pointer — an `UnsafePtr<T>` carries an address, "
                              "it is not a number; `cast<usize>(p)` makes the address one").c_str(), v);
                 return "0";
+            }
+            // A signed lane's negation overflows at its minimum as a scalar's does, and traps in debug the same way;
+            // through 0.9.1260 `-a` wrapped. `~` is a bit operator, which a float lane does not have.
+            const std::string sc = exprClass(v->expression);
+            if (isSimdColl(sc)) {
+                const CollectionInfo& ci = _collections[sc];
+                if (v->token == TILDE && cNumFloat(ci.elemCType)) {
+                    unsupported(("`~` works on an integer's bits, and these lanes are `" + ci.elemMangle + "`").c_str(), v);
+                    return "0";
+                }
+                if (v->token == MINUS && cNumSigned(ci.elemCType) && !cNumFloat(ci.elemCType))
+                    return "KAMA_SIMD_NEG(" + sc + ", " + emitOperandByValue(v->expression) + ", " + trapLoc(v->line) + ")";
+                return "(" + op + emitOperandByValue(v->expression) + ")";
             }
             // The binary half's `bool` rule (KR-648): `-b`, `+b` and `~b` promoted the truth value to a number.
             if (t == "bool") {
@@ -13270,6 +13339,16 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         if (fe->isRef && _classes[itCls].collKind == CollKind::String) {
             unsupported(("a `string` is immutable, so a `foreach` over it binds each byte by value — write "
                          "`foreach (uint8 " + nm + " in …)`").c_str(), n);
+            *_out << "\n";
+            return;
+        }
+        // A lane batch has no `foreach` (SPEC *Explicit SIMD*); through 0.9.1260 the loop called a `__length` no
+        // `Simd` has (KR-627).
+        if (isSimdColl(itCls) || isMaskColl(itCls)) {
+            unsupported(isSimdColl(itCls)
+                ? "a `Simd` has no `foreach` — taking it apart lane by lane is what the type exists to avoid; "
+                  "`toArray()` gives an `InlineArray` to iterate"
+                : "a `Mask` has no `foreach` — test its lanes with `anyTrue()`/`allTrue()`", n);
             *_out << "\n";
             return;
         }
@@ -24137,8 +24216,19 @@ void CEmitter::emitCollectionDefs(bool typesOnly)
                 // rule to obey (IEEE gives infinities, not a trap) and an unsigned one wraps by
                 // definition at every width, so emitting them there would be dead code in every program.
                 if (cNumSigned(info.elemCType) && !cNumFloat(info.elemCType))
-                    *_out << "KAMA_SIMD_ICHK(" << info.elemCType << ", u" << info.elemCType
-                         << ", " << info.constValue << ", " << info.cName << ")\n";
+                    *_out << "KAMA_SIMD_ICHK(" << info.elemCType << ", " << info.constValue << ", " << info.cName << ")\n";
+                // Every INTEGER lane gets the division, remainder and shift checks, which a scalar of its type has
+                // in every build. The signed minimum is the `<stdint.h>` constant, so no expression computes it, and
+                // the unsigned peer is the one the signed left shift is done in.
+                if (!cNumFloat(info.elemCType)) {
+                    const std::string& t = info.elemCType;
+                    const bool s = cNumSigned(t);
+                    std::string tmin = "0", tmax;
+                    if (s) cNumRangeText(t, tmin, tmax);
+                    const std::string ut = !s ? t : t == "ptrdiff_t" ? "size_t" : t == "long" ? "unsigned long" : "u" + t;
+                    *_out << "KAMA_SIMD_IOPS(" << t << ", " << ut << ", " << info.constValue << ", " << info.cName << ", "
+                          << (s ? 1 : 0) << ", " << tmin << ")\n";
+                }
                 // A FLOAT lane also gets `sqrt`/`floor`/`ceil`, from `kama_math.h` rather than the
                 // freestanding runtime header: they need libm. The include is guarded and the functions
                 // are static inline, so a program that never calls them pays only the `#include`; the
@@ -24194,6 +24284,18 @@ bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll,
     if (_classes[cls].collKind == CollKind::Storage) {
         unsupported("an `InlineStorage` holds places, not live elements, so it is not indexed — its holder reaches "
                     "them through `dataPtr()`/`dataPtrMut()` in an `unsafe fn`, knowing which are live", ea);
+        recvExpr = "0"; idx = "0";
+        return true;
+    }
+    // A lane batch is not taken apart one lane at a time (SPEC *Explicit SIMD*): `lane(index:)` is its one read and
+    // `toArray()` its way out to memory. Through 0.9.1260 `s[0]` and `s[0] = x` passed `kama check` and called a
+    // `__get`/`__set` no `Simd` has (KR-627). A `Mask`'s lanes are bit patterns, and it was refused for a wrong reason.
+    if (isSimdColl(cls) || isMaskColl(cls)) {
+        unsupported(isSimdColl(cls)
+            ? "a `Simd` is not indexed — read a lane with `lane(index:)`, or take the lanes out to memory with "
+              "`toArray()`, an `InlineArray` to index and write"
+            : "a `Mask` is not indexed — its lanes are bit patterns: test them with `anyTrue()`/`allTrue()`, or "
+              "pick lanes with `select(ifTrue:, ifFalse:)`", ea);
         recvExpr = "0"; idx = "0";
         return true;
     }
@@ -39292,6 +39394,18 @@ bool CEmitter::refuseStepKind(SharedExpression target, int token, int line)
     }
     if (typeOfExpr(target) == "bool") {
         unsupported(("`" + op + "` is not defined on `bool` — a `bool` is a truth value, not a number").c_str(), line);
+        return true;
+    }
+    // A lane batch is not a counter, and the place operators' `_Generic` has no vector (KR-642): stepping every lane
+    // is a compound with a splat, which says by how much.
+    const std::string cls = exprClass(target);
+    if (isSimdColl(cls)) {
+        const CollectionInfo& ci = _collections[cls];
+        const std::string one = cNumFloat(ci.elemCType) ? (ci.elemCType == "float" ? "1.0f32" : "1.0") : "1";
+        unsupported(("`" + op + "` is not defined on a `Simd` — a lane batch is not a counter. Step every lane with a "
+                     "splat: `Simd<" + ci.elemMangle + ">#(" + std::to_string(ci.constValue) + ") one = [" + one + "; "
+                     + std::to_string(ci.constValue) + "];` then `" + unparseExpr(target) + (op == "++" ? " += " : " -= ")
+                     + "one;`").c_str(), line);
         return true;
     }
     return false;
@@ -56374,6 +56488,21 @@ std::string CEmitter::exprClassImpl(SharedExpression e)
 std::string CEmitter::operatorResultClass(int opToken, int arity, SharedExpression lhs, SharedExpression rhs)
 {
     std::string lc = exprClass(lhs);
+    // A lane batch's operators are intrinsic, and the batch is what they yield, so `v * k + v` is a `Simd` and the outer
+    // operator is typed and checked as one. Through 0.9.1260 a nested operand had no class: `(a + b) + c` skipped the
+    // lane overflow check, and the operand rule would have taken `v * k` for a scalar. A comparison yields a `Mask` by
+    // method only (`==` on a batch is refused), so it stays out.
+    switch (opToken) {
+        case PLUS: case MINUS: case STAR: case SLASH: case PERCENT: case LTLT: case GTGT:
+        case AMP: case BAR: case CARET: case TILDE: {
+            const std::string rc = arity ? exprClass(rhs) : std::string();
+            if (userOperandType(lc, _classes) || userOperandType(rc, _classes)) break;   // a user operator may take one
+            if (isSimdColl(lc)) return lc;
+            if (isSimdColl(rc)) return rc;
+            break;
+        }
+        default: break;
+    }
     ClassInfo* owner = nullptr;
     MethodInfo* mi = nullptr;
     if (arity == 0) {   // unary — `kama_op_<sym>` on the operand type

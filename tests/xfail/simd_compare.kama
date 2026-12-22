@@ -1,0 +1,8 @@
+// A `Simd` comparison is a method, because a lane-wise answer is a `Mask` and not one `bool`. Through 0.9.1260
+// `a == b` passed `kama check` and clang refused to initialize a `bool` with the vector it produced.
+fn uint8 main() {
+    Simd<int32>#(4) a = [8, 10, 2, 2];
+    Simd<int32>#(4) b = [8, 10, 2, 2];
+    if (a == b) { return 42; }
+    return 1;
+}

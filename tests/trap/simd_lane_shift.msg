@@ -1,0 +1,1 @@
+shift by 40 is outside the 32-bit width (simd_lane_shift.kama:10)

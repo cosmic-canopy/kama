@@ -5735,20 +5735,32 @@ fn uint8 main() {
   compile. An integer batch has no such method; the diagnostic says so rather than inventing a per-lane <!-- xfail: simd_int_sqrt -->
   `sqrtf(int)`. The other operations are the same on every lane type (`tests/simd_basic`). <!-- test: simd_basic -->
 
-- **Integer lanes obey kama's arithmetic rules, lane by lane.** A signed `+ - *` overflow **traps in
+- **Integer lanes obey kama's arithmetic rules, lane by lane.** A signed `+ - *` or negation overflow **traps in
   debug and wraps in release**, exactly as the scalar of that type does, and a `<<` into the sign bit is
-  defined the same way. ⚠️ None of that comes from the toolchain: `-fsanitize=signed-integer-overflow`
-  does **not** instrument vector arithmetic, so the compiler emits the check (`tests/trap/simd_lane_overflow`).
-  Unsigned lanes wrap at every width, as unsigned scalars do. Bitwise `& | ^ << >>` are C's own vector
-  operators (`tests/simd_int_lanes`).
+  defined the same way. `/`, `%` and the shifts are checked in **every** build, as a scalar's are: a zero
+  divisor lane, `TYPE_MIN / -1` and a count outside the lane trap with the scalar's message, and `TYPE_MIN % -1` <!-- test: trap/simd_lane_div_zero, trap/simd_lane_shift -->
+  is 0. The width a count is judged by is the lane's own, since a lane is never promoted. ⚠️ None of that comes
+  from the toolchain: `-fsanitize=signed-integer-overflow` does **not** instrument vector arithmetic, and a vector
+  `/` or shift is C's bare operator, so the compiler emits each check (`tests/trap/simd_lane_overflow`).
+  Unsigned lanes wrap at every width, as unsigned scalars do (`tests/simd_int_lanes`).
+- **An operator's operands are typed as a scalar's are.** Both batches are one `Simd<T>#(N)`, and a batch of
+  another lane type or count is refused, where C would read one batch's bits as the other's lanes. <!-- xfail: simd_mixed_lanes -->
+  A scalar beside a batch is a `T`, or a literal of its kind, splatted (`a * 2`, `f + 0.5`), and an `int64`
+  beside `int32` lanes is refused. <!-- xfail: simd_mixed_lanes -->
+  A float lane has no `%` (a float's remainder is `fmod`), no shifts and no `& | ^ ~`. <!-- xfail: simd_float_bits -->
+  A compound is its operator and a store (`a += b`, `a <<= 1`), and `++`/`--` are refused: <!-- test: simd_compound -->
+  a batch is not a counter, and a compound with a splat says by how much. <!-- xfail: simd_increment -->
+  A comparison is a method (`equals`, `notEquals`, `lessThan`, `greaterThan`, `atMost`, `atLeast`), because a
+  lane-wise answer is a `Mask`; `a == b` is refused, naming it. <!-- xfail: simd_compare -->
 - **`sizeof(T) * N` must be exactly 16**, and the element must be a **numeric primitive**. 128 bits is the
   only width every kama target has — SSE2 on the x86-64 baseline, NEON on aarch64, wasm128 — and wider
   needs a `-march`-style CPU-tuning flag that does not exist yet. Both are compile errors <!-- xfail: simd_bad_width, simd_bad_elem -->
   naming the arguments, checked where the instantiation happens.
 - **Construction is the array literal**, the same spelling `InlineArray` uses: one way to write "N values
   of T". `[v; N]` splats, which is the operation every other SIMD API names separately.
-- **No `foreach`, no `v[i]`, no `set`.** Taking a lane batch apart one lane at a time is what the type
-  exists to avoid; `lane(index:)` is the single read and `toArray()` is the way out to memory.
+- **No `foreach`, no `v[i]`, no `set`.** Taking a lane batch apart one lane at a time is what the type <!-- xfail: simd_index, simd_foreach -->
+  exists to avoid; `lane(index:)` is the single read and `toArray()` is the way out to memory. A `Mask` is not <!-- xfail: mask_index -->
+  indexed either: its lanes are bit patterns, tested with `anyTrue()`/`allTrue()` and used by `select`.
 - **A target with no vector unit is not an error.** The operations lower to correct scalar code — which is
   the whole reason kama exposes a *type* rather than per-CPU intrinsics.
 - ⚠️ **Reach for it only for what auto-vectorization cannot express.** An ordinary loop over `F32Vec4`s

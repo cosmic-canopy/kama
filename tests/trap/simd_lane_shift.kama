@@ -1,0 +1,12 @@
+// A shift count outside the lane's width is the scalar's fault, in every build: through 0.9.1260 a `Simd`'s `<<` was a
+// bare per-lane C shift, undefined past the width, and on x86 a count of 40 shifted by 8 (the CPU masks it). The width
+// judged is the LANE's, 32 here: a vector lane is never promoted the way a sub-`int` scalar is.
+fn Simd<int32>#(4) counts(int32 c) {
+    Simd<int32>#(4) v = [1, 1, c, 1];
+    return v;
+}
+fn uint8 main() {
+    Simd<int32>#(4) a = [8; 4];
+    Simd<int32>#(4) s = a << counts(c: 40);       // lane 2 shifts by 40 -> trap
+    return cast<uint8>(s.lane(index: 0) + 7);
+}

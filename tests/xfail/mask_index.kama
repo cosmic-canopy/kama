@@ -1,0 +1,10 @@
+// A `Mask` is not indexed: its lanes are bit patterns, tested with `anyTrue()`/`allTrue()` or used by `select`.
+// Through 0.9.1260 `bool z = m[0]` was refused for the wrong reason (a `bool` "cannot be initialized with a number"),
+// and `int32 z = m[0]` passed `kama check` and failed in clang.
+fn uint8 main() {
+    Simd<int32>#(4) a = [8, 10, 2, 2];
+    Simd<int32>#(4) b = [32, 0, 1, 1];
+    Mask<int32>#(4) m = a.greaterThan(rhs: b);
+    bool z = m[0];
+    return z ? 1 : 42;
+}

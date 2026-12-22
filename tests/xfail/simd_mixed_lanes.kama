@@ -1,0 +1,13 @@
+// Both operands of a `Simd` operator are one `Simd<T>#(N)`, as both of a scalar's are one type: kama has no implicit
+// conversion. Through 0.9.1260 `Simd<int32>#(4) + Simd<float32>#(4)` built, and C took the float batch's BITS as
+// int lanes (8 + 2.0 was 1073741832); `+ Simd<int16>#(8)` did the same with two halves per lane. A scalar beside a
+// batch is its lane type: `a + 1.5` and an `int64` beside `int32` lanes are refused the same way.
+fn uint8 main() {
+    Simd<int32>#(4) a = [8, 10, 2, 2];
+    Simd<float32>#(4) f = [2.0f32; 4];
+    int64 w = 3i64;
+    Simd<int32>#(4) c = a + f;
+    Simd<int32>#(4) d = a + 1.5;
+    Simd<int32>#(4) e = a * w;
+    return 42;
+}

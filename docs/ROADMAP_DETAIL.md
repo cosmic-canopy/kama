@@ -4387,13 +4387,13 @@ A method's `give this` hands the object on; here the hand-off neither dereferenc
 constructor's `this` is handed on by value like a `give fn`'s, and nothing after the `give` may touch it, or a
 constructor may not give away what it is building. The second is the smaller rule. **Size:** S.
 
-### Found by the third review of the move rule, 2026-12-20 (KR-625..627)
+### Found by the third review of the move rule, 2026-12-20 (KR-625, KR-626)
 
 The third adversarial review of the same rule (`0.9.1250`, after the second review's fixes) ran about 130 probes on it
 and on `0.9.1249`. What it found in the rule was fixed before the commit: a move in a `match` arm that breaks out of a
 loop inside the construct, the receiver of `.split()` and of a call through a handle or a contract value, and a
 false refusal of a move in an arm that breaks out of a loop around the construct. These three are older, and
-`0.9.1249` shows each.
+`0.9.1249` shows each; the third, a `Simd` lane read, was fixed in `0.9.1261`.
 
 <a id="s2-contract-handle-move"></a>
 
@@ -4459,15 +4459,6 @@ path.
 An index's receiver that is a view or a borrowed `string` is the sixth (the fourth review of the run-time hold, probes
 `r11`, `r12`, ASan heap-use-after-free on `0.9.1249` and `0.9.1253`): `xs.view()[grow(xs: ref xs)]` and
 `s.bytes()[clr(s: ref s)]` read the storage the index's own call freed. **Size:** M.
-
-<a id="s2-simd-lane-read"></a>
-
-#### A `Simd` lane read passes `kama check`, and clang refuses its C (KR-627)
-
-`Simd<float32>#(4) s = [2.0f32; 4]; if (s[0] == 2.0f32) { return 42; }` passes `kama check` and the build fails:
-"call to undeclared function `Simd__kama_of__float32__kama_and__4__kama_end__get`" (probe `simd_index`, `0.9.1249`).
-Either a lane is read by index and the accessor is emitted, or indexing a `Simd` is refused with the way to read a
-lane. **Size:** S.
 
 ### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-628..631)
 
@@ -4588,7 +4579,7 @@ freezes the local, not the object it borrows (`contractLocalPlaces`), so a write
 The reverse is refused today: a window through `h` and `k.junk()` inside it. Probes `p13d_baseline_contract_param` and
 `p13e_baseline_contract_local` (the `match` forms are `p13` and `p13c`). **Size:** S.
 
-### Found by the reviews of the run-time hold, 2026-12-20 (KR-633..643, KR-650..654)
+### Found by the reviews of the run-time hold, 2026-12-20 (KR-633..641, KR-643, KR-650..654)
 
 The adversarial review of the run-time hold on a place reached through a `Shared` (`0.9.1253`) ran 98 probes on the build under review and on `0.9.1249`. What
 it found in the hold was fixed before the commit: clang refused a hold an operand that runs only sometimes or a long
@@ -4612,9 +4603,10 @@ own compounds, with no hold and their operands unsequenced. A fourth review (161
 three, fixed too: a place or a view a method of a local object hands back from its own argument, a view a view's method
 hands back, a value `match`'s arms and a generic forwarder's view argument were held in nothing; a compound on a member
 of a `@packed` type took the member's misaligned address for the new bitwise and user-operator forms; and a hold span
-turned a clean body's unchecked call into a checked one with no hold emitted, 17% slower in a tight loop. KR-639..642
-are older, or a refusal, and `0.9.1249` shows each but KR-641. A fifth (176 probes) found three, fixed too: an element of
-a view (`a.vm()[0] += b.grow()`) and a block arm's `:=` value stood in nothing, held or judged, so with one handle or
+turned a clean body's unchecked call into a checked one with no hold emitted, 17% slower in a tight loop. KR-639..641
+are older, or a refusal, and `0.9.1249` shows each but KR-641 (a fourth, a `Simd` compound, was fixed in `0.9.1261`).
+A fifth (176 probes) found three, fixed too: an element of a view (`a.vm()[0] += b.grow()`) and a block arm's `:=` value
+stood in nothing, held or judged, so with one handle or
 none they built and read freed storage, and the new bitwise forms did where C's had run the right side first; and a
 field of the object a `Shared` holds was held there, though only replacing the handle moves it, so
 `a.items.add(item: b.grow())` trapped where it was sound, a one-handle form was refused, and a loop of the first ran
@@ -4796,16 +4788,6 @@ the new ones. The rules (`laterWriteMoves` for the argument and the view receive
 as a move. They want the `InlineArray` case placeCanMove already has (`inPlace`), for a root reached without a heap
 container or a handle on its path; and where a write is refused that does not move the storage, the sentence should
 say what it does. **Size:** S.
-
-<a id="s2-simd-compound"></a>
-
-#### A `Simd` compound assignment passes `kama check`, and clang refuses its C (KR-642)
-
-`Simd<int32>#(4) a = [8, 10, 2, 2]; Simd<int32>#(4) b = [32, 0, 1, 1]; a += b;` passes `kama check` and the build fails:
-"controlling expression type 'Simd__kama_of__int32__kama_and__4__kama_end *' not compatible with any generic association
-type" (probe `k08`, `0.9.1249` and `0.9.1253`): the compound reaches the place operators' `_Generic`, which has no
-`Simd`. `a = a + b` builds and returns 42. A `Simd` compound is its operator and a store, as a user type's is. KR-627 is
-the lane read's twin. **Size:** S.
 
 <a id="s2-payload-handle-view"></a>
 

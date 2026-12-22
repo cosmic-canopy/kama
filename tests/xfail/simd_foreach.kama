@@ -1,0 +1,8 @@
+// A `Simd` has no `foreach` (SPEC *Explicit SIMD*): taking a batch apart lane by lane is what the type exists to
+// avoid. Through 0.9.1260 the loop passed `kama check` and its C called a `__get` no `Simd` has.
+fn uint8 main() {
+    Simd<int32>#(4) s = [1, 2, 3, 4];
+    int32 sum = 0;
+    foreach (int32 x in s) { sum = sum + x; }
+    return cast<uint8>(sum);
+}

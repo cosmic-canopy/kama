@@ -1,0 +1,10 @@
+// A float lane has no `%` (a float's remainder is `fmod`, as a scalar's is), no shifts and no bit operators. Through
+// 0.9.1260 each passed `kama check` and clang refused the C.
+fn uint8 main() {
+    Simd<float32>#(4) f = [2.0f32; 4];
+    Simd<float32>#(4) g = [1.0f32; 4];
+    Simd<float32>#(4) r = f % g;
+    Simd<float32>#(4) s = f << g;
+    Simd<float32>#(4) t = ~f;
+    return 42;
+}

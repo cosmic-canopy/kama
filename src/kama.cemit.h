@@ -3973,7 +3973,7 @@ private:
     bool        callIsFreshValue(SharedExpression e);               // a by-value call, read through nothing `const`
     TernaryExpressionNode* ternaryPlaceIn(SharedExpression e);   // KR-585: the borrowed `?:` a place goes through, or null
     bool        refuseValueTarget(SharedExpression target, int line);              // a write into a value, not a place
-    bool        refuseStepKind(SharedExpression target, int token, int line);      // `++`/`--` on a string or a `bool`
+    bool        refuseStepKind(SharedExpression target, int token, int line);      // `++`/`--` on a string, a `bool` or a `Simd`
     bool        refuseCompoundRhsWrite(AssignmentNode* v);   // `a[0] += grow(b: ref a)`: the place is reached first
     // What a place stands in, and whether a write of that can move it (`box`: the path of the box it is in, when replacing
     // that box is the one way it moves; `boxAt`: that box).

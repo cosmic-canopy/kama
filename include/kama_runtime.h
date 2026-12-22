@@ -1579,7 +1579,7 @@ static inline bool  MNAME##__allTrue(const MNAME* self) {                       
 // every width including `int64` (where a widening check has no wider type to use), and it costs nothing
 // in release because the whole thing compiles to the bare vector op there. UNSIGNED lanes are not
 // checked — unsigned wrapping is defined and the language says so at every width.
-#define KAMA_SIMD_ICHK(T, UT, N, NAME)                                          \
+#define KAMA_SIMD_ICHK(T, N, NAME)                                              \
 static inline NAME NAME##__chkAdd(NAME a, NAME b, const char* kama_f, int32_t kama_l) { \
     NAME r; for (int i = 0; i < (N); ++i) { T o;                                 \
         if (__builtin_add_overflow(a[i], b[i], &o)) kama_simd_arith_fail(i, kama_f, kama_l); \
@@ -1595,13 +1595,38 @@ static inline NAME NAME##__chkMul(NAME a, NAME b, const char* kama_f, int32_t ka
         if (__builtin_mul_overflow(a[i], b[i], &o)) kama_simd_arith_fail(i, kama_f, kama_l); \
         r[i] = o; } return r;                                                   \
 }                                                                               \
-/* A signed left shift INTO the sign bit is UB in C, for a vector lane exactly as for a scalar. kama  */\
-/* defines it (SPEC: "computed in the unsigned type - a defined bit pattern"), and `KAMA_SHL` does */\
-/* that for scalars via `_Generic` - which cannot see a vector type, and produced a hard C error the  */\
-/* first time a `Simd` met `<<`. This is the same rule, per lane, with the unsigned peer passed in.   */\
-static inline NAME NAME##__shl(NAME a, NAME b) {                                \
-    NAME r; for (int i = 0; i < (N); ++i) r[i] = (T)((UT)a[i] << b[i]);          \
-    return r;                                                                   \
+static inline NAME NAME##__chkNeg(NAME a, const char* kama_f, int32_t kama_l) { \
+    NAME r; for (int i = 0; i < (N); ++i) { T o;                                 \
+        if (__builtin_sub_overflow((T)0, a[i], &o)) kama_simd_arith_fail(i, kama_f, kama_l); \
+        r[i] = o; } return r;                                                   \
+}
+
+// Division, remainder and shifts on EVERY integer lane, signed or not, in every build: the scalar's checks
+// (KAMA_DIV_CHK, KAMA_MOD_CHK, KAMA_SHL_CHK), lane by lane. C's vector operators had none of them, so a zero
+// divisor lane faulted with no message and a count of 40 shifted by 8 (`x86` masks it), through 0.9.1260. The
+// count is judged against the LANE's width, not a promoted one: a vector lane is never promoted. A signed left
+// shift is done in the unsigned peer `UT`, so shifting into the sign bit stays defined, as a scalar's does.
+#define KAMA_SIMD_IOPS(T, UT, N, NAME, SIGNED, TMIN)                            \
+static inline NAME NAME##__div(NAME a, NAME b, const char* kama_f, int32_t kama_l) { \
+    NAME r; for (int i = 0; i < (N); ++i) {                                      \
+        if (b[i] == 0) kama_div_zero_fail(kama_f, kama_l);                      \
+        if ((SIGNED) && b[i] == (T)-1 && a[i] == (TMIN)) kama_sdiv_fail(kama_f, kama_l); \
+        r[i] = (T)(a[i] / b[i]); } return r;                                    \
+}                                                                               \
+static inline NAME NAME##__mod(NAME a, NAME b, const char* kama_f, int32_t kama_l) { \
+    NAME r; for (int i = 0; i < (N); ++i) {                                      \
+        if (b[i] == 0) kama_div_zero_fail(kama_f, kama_l);                      \
+        r[i] = (SIGNED) && b[i] == (T)-1 ? (T)0 : (T)(a[i] % b[i]); } return r;   \
+}                                                                               \
+static inline NAME NAME##__shl(NAME a, NAME b, const char* kama_f, int32_t kama_l) { \
+    NAME r; for (int i = 0; i < (N); ++i) { const long long n = (long long)b[i]; \
+        if (n < 0 || n >= (long long)(sizeof(T) * 8)) kama_shift_fail(n, (int)(sizeof(T) * 8), kama_f, kama_l); \
+        r[i] = (T)((UT)a[i] << n); } return r;                                  \
+}                                                                               \
+static inline NAME NAME##__shr(NAME a, NAME b, const char* kama_f, int32_t kama_l) { \
+    NAME r; for (int i = 0; i < (N); ++i) { const long long n = (long long)b[i]; \
+        if (n < 0 || n >= (long long)(sizeof(T) * 8)) kama_shift_fail(n, (int)(sizeof(T) * 8), kama_f, kama_l); \
+        r[i] = (T)(a[i] >> n); } return r;                                      \
 }
 
 // Debug traps, release wraps — the same two-tier split the scalar types get, and the release arm is the
@@ -1610,10 +1635,12 @@ static inline NAME NAME##__shl(NAME a, NAME b) {                                
 #  define KAMA_SIMD_ADD(NAME, A, B, F, L) ((A) + (B))
 #  define KAMA_SIMD_SUB(NAME, A, B, F, L) ((A) - (B))
 #  define KAMA_SIMD_MUL(NAME, A, B, F, L) ((A) * (B))
+#  define KAMA_SIMD_NEG(NAME, A, F, L)    (-(A))
 #else
 #  define KAMA_SIMD_ADD(NAME, A, B, F, L) NAME##__chkAdd((A), (B), (F), (L))
 #  define KAMA_SIMD_SUB(NAME, A, B, F, L) NAME##__chkSub((A), (B), (F), (L))
 #  define KAMA_SIMD_MUL(NAME, A, B, F, L) NAME##__chkMul((A), (B), (F), (L))
+#  define KAMA_SIMD_NEG(NAME, A, F, L)    NAME##__chkNeg((A), (F), (L))
 #endif
 
 // The comparisons live with the DATA vector (they are `a.greaterThan(rhs: b)`) but produce the mask, so

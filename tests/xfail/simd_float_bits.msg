@@ -1,0 +1,1 @@
+`%` is an integer operator, and these lanes are `float32` — a float's remainder is `fmod(x: …, y: …)`

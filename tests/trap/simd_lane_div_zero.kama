@@ -1,0 +1,12 @@
+// A zero divisor in one lane is the scalar's fault, named the scalar's way, in every build: through 0.9.1260 a `Simd`'s
+// `/` was C's bare vector operator, and a zero lane faulted the process with no message, no panic hook and no
+// recovery, where `n / 0` on an `int32` says "division by zero".
+fn Simd<int32>#(4) divisor(int32 d) {
+    Simd<int32>#(4) v = [4, d, 4, 4];
+    return v;
+}
+fn uint8 main() {
+    Simd<int32>#(4) a = [8; 4];
+    Simd<int32>#(4) q = a / divisor(d: 0);        // lane 1 divides by zero -> trap
+    return cast<uint8>(q.lane(index: 0) + 7);
+}

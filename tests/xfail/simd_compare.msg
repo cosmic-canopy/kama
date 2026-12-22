@@ -1,0 +1,1 @@
+on a `Simd` compares lane by lane, and a lane-wise answer is a `Mask`: write `a.equals(rhs: b)`

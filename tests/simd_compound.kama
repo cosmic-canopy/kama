@@ -1,0 +1,67 @@
+// A `Simd` operator, compound or not, is the scalar's operator lane by lane: typed the same way and checked the same
+// way. Through 0.9.1260 `a += b` reached the place operators' `_Generic`, which has no vector, and clang refused it; a
+// lane's `/`, `%` and shifts were C's bare vector operators, so a zero divisor faulted and a count past the lane width
+// shifted by whatever the CPU masked it to. The values below are each a scalar's answer, so a wrong lowering is a
+// wrong number here, not only a build failure.
+fn uint8 main() {
+    Simd<int32>#(4) a = [8, 10, 2, 2];
+    Simd<int32>#(4) b = [32, 1, 1, 1];
+    Simd<int32>#(4) two = [2; 4];
+    a += b;                                       // [40, 11, 3, 3]
+    a -= two;                                     // [38, 9, 1, 1]
+    a *= two;                                     // [76, 18, 2, 2]
+    if (a.lane(index: 0) != 76 || a.lane(index: 1) != 18) { return 1; }
+    a /= two;                                     // [38, 9, 1, 1]
+    a %= 5;                                       // a scalar of the lane type is splatted: [3, 4, 1, 1]
+    if (a.lane(index: 0) != 3 || a.lane(index: 1) != 4) { return 2; }
+    a <<= two;                                    // [12, 16, 4, 4]
+    a >>= 1;                                      // [6, 8, 2, 2]
+    if (a.lane(index: 0) != 6 || a.lane(index: 1) != 8) { return 3; }
+    a &= b;                                       // [0, 0, 0, 0]
+    a |= two;                                     // [2, 2, 2, 2]
+    a ^= b;                                       // [34, 3, 3, 3]
+    if (a.lane(index: 0) != 34 || a.lane(index: 1) != 3) { return 4; }
+
+    // A remainder truncates toward zero, as a scalar's does, and `TYPE_MIN % -1` is 0 rather than C's fault.
+    Simd<int32>#(4) m7 = [-7; 4];
+    Simd<int32>#(4) q = m7 / two;
+    Simd<int32>#(4) r = m7 % two;
+    if (q.lane(index: 0) != -3 || r.lane(index: 0) != -1) { return 5; }
+    Simd<int32>#(4) lo = [-2147483648; 4];
+    Simd<int32>#(4) m1 = [-1; 4];
+    Simd<int32>#(4) z = lo % m1;
+    if (z.lane(index: 0) != 0) { return 6; }
+
+    // A signed left shift into the sign bit is defined, and a scalar operand may stand on either side.
+    Simd<int32>#(4) one = [1; 4];
+    Simd<int32>#(4) top = one << 31;
+    Simd<int32>#(4) back = 5 - one;
+    if (top.lane(index: 0) != -2147483648 || back.lane(index: 0) != 4) { return 7; }
+
+    // A nested operand is a batch too, so the outer operator is typed and checked as one.
+    Simd<int32>#(4) x = [8; 4];
+    Simd<int32>#(4) y = [32; 4];
+    Simd<int32>#(4) nest = -(x + y) * 2 + 5;
+    if (nest.lane(index: 0) != -75) { return 12; }
+
+    // Float lanes: IEEE division, and a float literal splatted into the lane type.
+    Simd<float32>#(4) f = [3.0f32; 4];
+    Simd<float32>#(4) g = [2.0f32; 4];
+    f += g;
+    f /= g;
+    f *= 4.0;
+    f -= g;
+    if (f.lane(index: 0) != 8.0f32) { return 8; }
+    Simd<float32>#(4) n = -f;
+    if (n.lane(index: 0) != -8.0f32) { return 9; }
+
+    // An unsigned lane wraps, as an unsigned scalar does, and its division and shifts are checked the same way.
+    Simd<uint8>#(16) u = [250ui8; 16];
+    Simd<uint8>#(16) v = [10ui8; 16];
+    u += v;
+    if (u.lane(index: 0) != 4ui8) { return 10; }
+    u <<= 5ui8;                                   // 4 << 5 is 128
+    u /= 3ui8;
+    if (u.lane(index: 0) != 42ui8) { return 11; }
+    return 42;
+}

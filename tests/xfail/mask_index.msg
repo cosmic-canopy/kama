@@ -1,0 +1,1 @@
+a `Mask` is not indexed

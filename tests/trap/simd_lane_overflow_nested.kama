@@ -1,0 +1,11 @@
+// A nested operand is a lane batch too, so the operator around it takes the lane overflow check: through 0.9.1260 the
+// inner `a - a` had no class, the outer `+` took C's bare vector add, and INT32_MAX + 1 wrapped in a debug build.
+// `+ 7` on the return, for the reason tests/trap/simd_lane_overflow.kama gives.
+import { std::num::int32Max };
+fn uint8 main() {
+    Simd<int32>#(4) a = [8, 10, 2, 2];
+    Simd<int32>#(4) big = [int32Max(); 4];
+    Simd<int32>#(4) one = [1; 4];
+    Simd<int32>#(4) c = (a - a) + big + one;       // lane 0 overflows in the outer `+` -> trap
+    return cast<uint8>(c.lane(index: 0) + 7);
+}

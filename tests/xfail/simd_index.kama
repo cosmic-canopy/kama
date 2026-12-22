@@ -1,0 +1,9 @@
+// A `Simd` is not indexed (SPEC *Explicit SIMD*): `lane(index:)` is its one read and `toArray()` its way out to
+// memory. Through 0.9.1260 `s[0]` and `s[0] = x` passed `kama check` and called a `__get`/`__set` no `Simd` has, so
+// clang refused the C. Both go through the one door every element read, write and place takes.
+fn uint8 main() {
+    Simd<float32>#(4) s = [2.0f32; 4];
+    if (s[0] == 2.0f32) { return 1; }
+    s[1] = 3.0f32;
+    return 42;
+}

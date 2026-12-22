@@ -1,0 +1,1 @@
+needs both operands to have the same type, and the left is `Simd<int32>#(4)` while the right is `Simd<float32>#(4)`
