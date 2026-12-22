@@ -1,0 +1,30 @@
+// A compound assignment through a resource's method-form operator drops the value the result replaces, as `b = b + c`
+// does: the operator only borrowed it. Through 0.9.1288 it was overwritten, so `b += B.make(x: 2)` never dropped the
+// `B` it replaced: on a local, a field and an element.
+import { std::collections::DynamicArray };
+static int32 dropped = 0;
+type resource B {
+    DynamicArray<int32> d;
+    public ctor make(int32 x) { this.d = DynamicArray.empty(); this.d.add(item: x); }
+    public B operator+(B rhs) { return B.make(x: this.d[0] + rhs.d[0]); }
+    public const fn int32 get() { return this.d[0]; }
+    ~B() { dropped = dropped + this.d[0]; }
+}
+type resource H {
+    B b;
+    public ctor make() { this.b = B.make(x: 1); }
+    public fn void bump() { this.b += B.make(x: 1); }
+    public const fn int32 get() { return this.b.get(); }
+}
+fn uint8 main() {
+    int32 bad = 0;
+    { B b = B.make(x: 40); b += B.make(x: 2); if (b.get() != 42) { bad = bad + 1; } }
+    if (dropped != 84) { bad = bad + 2; }                          // 40, 2, 42
+    dropped = 0;
+    { H h = H.make(); h.bump(); if (h.get() != 2) { bad = bad + 4; } }
+    if (dropped != 4) { bad = bad + 8; }                           // 1, 1, 2
+    dropped = 0;
+    { DynamicArray<B> bs = DynamicArray.empty(); bs.add(item: B.make(x: 3)); bs[0] += B.make(x: 4); if (bs[0].get() != 7) { bad = bad + 16; } }
+    if (dropped != 14) { bad = bad + 32; }                         // 3, 4, 7
+    return cast<uint8>(bad == 0 ? 42 : bad | 1);                   // a failure is odd, never 42
+}

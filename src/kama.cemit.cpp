@@ -7543,6 +7543,21 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         int binTok = compoundToBinary(v->token);
         if (binTok && (userOperandType(exprClass(v->unaryExpression), _classes) || isSimdColl(exprClass(v->unaryExpression)))) {
             if (const SharedExpression pk = packedContainer(v->unaryExpression)) return emitPackedCompound(v, pk, binTok);
+            // The value the result replaces: a method-form operator only borrowed it, so it is dropped once the result is
+            // made and before the store, as `b = b + c` drops it. Through 0.9.1288 it was overwritten, so `b += B.make(x: 2)`
+            // never dropped the `B` it replaced. A free form took it by value, and its operator dropped it.
+            const std::string tc = exprClass(v->unaryExpression);
+            ClassInfo* opOwner = nullptr;
+            std::string opWhy;
+            MethodInfo* cmi = findBinaryOperator(binTok, tc, exprClass(v->expression), &opOwner, v->unaryExpression,
+                                                 v->expression, &opWhy);
+            const bool dropOld = cmi && cmi->arity == 1 && _classes.count(tc) && _classes[tc].destructible;
+            auto store = [&](const std::string& place, const std::string& val) {
+                if (!dropOld) return "(" + place + " = " + val + ")";
+                const std::string nv = "kama_cv" + std::to_string(_tempCounter++);
+                return "({ " + tc + " " + nv + " = " + val + "; " + kamaMember(tc, "dtor") + "(&" + place + "); ("
+                     + place + " = " + nv + "); })";
+            };
             // The place is reached once, before the right side runs, and the operator reads it and is stored back through
             // it. When the right side may act, it is a temporary, held while it does (KR-608): through 0.9.1252
             // `a.atW(i: 0) += W.make(x: b.grow())` read the element `grow` had freed.
@@ -7553,8 +7568,8 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 return dynamic_cast<IdentifierNode*>(t.get()) || dynamic_cast<ThisAccessNode*>(t.get());
             };
             if (_scopes.empty() || _ctCheck || (!operandMayAct(v->expression) && byName(v->unaryExpression))) {
-                return "(" + emitExpression(v->unaryExpression) + " = "
-                           + emitBinaryInOrder(binTok, v->unaryExpression, v->expression, v->line) + ")";
+                const std::string place = emitExpression(v->unaryExpression);
+                return store(place, emitBinaryInOrder(binTok, v->unaryExpression, v->expression, v->line));
             }
             const std::string pt = "kama_plc" + std::to_string(_tempCounter++);
             const std::string at = "&(" + emitPlace(v->unaryExpression) + ")";
@@ -7581,7 +7596,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             if (_hoisted.size() > h0) _hoisted.insert(_hoisted.begin() + (long)h0, decls.begin(), decls.end());
             else { std::string d; for (const std::string& x : decls) d += x + " "; pre = d + pre; }
             _storeRegionEnd = regionEnd;
-            return placeFirst(pre.empty() ? std::string(" ") : pre, "(*" + pt + " = " + val + ")");
+            return placeFirst(pre.empty() ? std::string(" ") : pre, store("*" + pt, val));
         }
         // A COMPOUND assignment on primitives is an operand pair — `x += y` is `x = x <op> y` — and it is
         // the one shape the assignment hand-off at `emitStatement` deliberately excludes (it is not a

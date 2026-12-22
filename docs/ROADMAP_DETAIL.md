@@ -3869,6 +3869,59 @@ Under 3, `0.9.1285`'s refusal of a value that moves a built-in collection (`stor
 collection reached through names, fields and indexes (`rows[0].ia[1] = growR(a: ref rows)`), and stays for one a method
 hands back (`h.rowAt(i: 0).ia[2] = h.grow()`); the other paths move their index ahead of the value. **Size:** M (the three store paths emit one order; a fixture per form, `--cc gcc` included).
 
+<a id="s2-copy-ctor-const-source"></a>
+
+### A `copy` constructor writes a `const` source (KR-677)
+
+**Found 2026-12-21** by the adversarial review of the index pair (`0.9.1283`); the same on `0.9.1280` and `0.9.1289`.
+
+```kama fragment
+type resource F implements Copyable<This>(bare: copy) {
+    int32 n;
+    public ctor copy(ref F source) { this.n = source.n; source.n = 99; }
+}
+fn int32 peek(const ref F f) { F x = copy f; return x.get(); }   // the caller's `F` now holds 99
+```
+
+SPEC makes the source `ref This`, writable, "because a retaining copy bumps a refcount reached through the source", and
+the one copy funnel casts a `const` place to reach it, so a `Copyable` element copies out of a `const ref` container.
+Nothing holds the body to the refcount: any field of the source may be written, and the caller's `const` object changes
+(`copy f` of a `const ref F`, and `copy a[0]` of a `const ref DynamicArray<F>`: both callers read 99).
+
+**Two answers:**
+
+1. **The source reads as `const` in a `copy` ctor's body**, except the one write SPEC wants: a `copy` of a handle in it
+   (`copy source.items`, a refcount bump through the handle). Every other write is refused, as a `const fn`'s are.
+   The signature keeps `ref This`, so no declaration changes.
+2. **`ctor copy(const ref This source)`**, with a handle copy through a `const` place allowed. Every `Copyable`
+   declaration changes, in std and in packages, and SPEC's "does not conform" rule turns over.
+
+**Recommendation:** 1. It closes the hole where the cast is made, without a change to any conforming type. **Size:** S.
+
+<a id="s2-free-form-resource-update"></a>
+
+### A resource's free-form operator cannot update a place (KR-678)
+
+**Found 2026-12-21** while writing the fixture for a compound's drop of the value it replaces (`0.9.1289`); the same on
+`0.9.1280`.
+
+```kama fragment
+type resource F {
+    DynamicArray<int32> d;
+    public F operator+(F a, F b) { return F.make(x: a.get() + b.get()); }
+}
+F f = F.make(x: 40);
+f = f + F.make(x: 2);   // refused: "cannot move `f` here: the left operand `f` uses it after this runs"
+f += F.make(x: 2);      // builds, and leaves `f` moved: the next `f.get()` is "use of `f` after it was moved"
+```
+
+The free form takes both operands by value, so `f + g` moves `f`; storing the result back into `f` re-initializes it,
+as `s = s + t` does for a Rust `String`. The assignment's target is treated as a use of `f` after the move, and the
+compound's store does not re-arm it. SPEC says `pos += vel` ≡ `pos = pos + vel`, and since `0.9.1283` an operator that needs
+`this` writable is pointed at the free form, so a resource with one cannot be updated in place by any spelling.
+**Fix:** a store into a moved local (or a field the move emptied) is its re-initialization, not a use; the compound
+lowers to the same move and store. **Size:** S.
+
 <a id="s2-string-index-key"></a>
 
 ### A `string`-keyed `operator[]` is refused by the rule for text (KR-675)
@@ -4483,7 +4536,7 @@ found five more in the hold, fixed too: a free function's `ref` argument naming 
 a view a free function makes, were not held; neither were the arms of a `?:` argument or receiver; a call through a
 `fnptr` inside a hold was missed by the park rule; and a place reached through a method of a second object along the
 path was not held. KR-633 and KR-634 are older, and `0.9.1249` shows each, through a window as well as through the
-hold; KR-635..637 are older defects outside the hold that the probes met on the way (a fourth, a `ref` virtual slot's
+hold; KR-636..637 are older defects outside the hold that the probes met on the way (a fourth, a `ref` virtual slot's
 C type, was fixed in `0.9.1262`). A user operator that writes its operand, which neither the hold nor the static rules
 saw, was refused in `0.9.1283`. A third review (210 probes) found six more,
 fixed too: in a method entered clean, a write through `this` while a place reached through a handle to the same object
@@ -4555,21 +4608,6 @@ answers with the accessor's own access: a `_modify` coroutine begins the access 
 for the yield, so the conflict is met inside the callee. kama's place-returning method hands back a pointer and is
 done, so the caller must know the object, either from the callee's body (the path its `return` takes, a summary the
 call reads) or by refusing a `ref` return through a handle the receiver holds. The choice wants a ruling. **Size:** M.
-
-<a id="s2-resource-op-compound-drop"></a>
-
-#### A compound assignment through a resource's `operator+` never drops the value it replaces (KR-635)
-
-```kama fragment
-type resource B { DynamicArray<int32> d; public B operator+(B rhs) { return B.make(x: this.d[0] + rhs.d[0]); } }
-{ B b = B.make(x: 40); b += B.make(x: 2); }      // makes 40, 2, 42; drops 2 and 42: the 40 is never dropped
-{ B b = B.make(x: 40); B c = B.make(x: 2); b = b + c; }   // drops all three
-```
-
-Probes `u20`, `u21` and a trace of each destructor, on `0.9.1243` to `0.9.1253`. The plain assignment drops the value
-it overwrites and the compound one does not (a value type, which has nothing to drop, shows nothing). The fix is the
-compound's store: the old left operand is dropped after the operator returns and before the
-result is written, as `b = b + c` does. **Size:** S.
 
 <a id="s2-trackcaller-local-variant"></a>
 
