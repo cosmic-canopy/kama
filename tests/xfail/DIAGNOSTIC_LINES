@@ -2369,6 +2369,7 @@ wasm_refused_type_arg	main.kama:7:64 main.kama:7:9
 wasm_secure_heap	main.kama:5:9
 weak_needs_downgrade	weak_needs_downgrade.kama:12:36 weak_needs_downgrade.kama:15:4 weak_needs_downgrade.kama:17:4 weak_needs_downgrade.kama:18:14 weak_needs_downgrade.kama:19:10 weak_needs_downgrade.kama:21:4 weak_needs_downgrade.kama:23:4 weak_needs_downgrade.kama:25:4 weak_needs_downgrade.kama:9:74
 weak_no_deref	weak_no_deref.kama:23:11
+when_bound_type	when_bound_type.kama:7:35
 when_generic_contract_arg_mismatch	when_generic_contract_arg_mismatch.kama:12:11
 when_method_scalar_arg	when_method_scalar_arg.kama:9:68
 when_method_unmet	when_method_unmet.kama:17:11 when_method_unmet.kama:18:11
@@ -2376,6 +2377,7 @@ when_multi_off	when_multi_off.kama:14:4
 when_on_adapter	when_on_adapter.kama:3:0
 when_on_concrete_type	when_on_concrete_type.kama:10:0 when_on_concrete_type.kama:7:0
 when_on_contract_member	when_on_contract_member.kama:3:4
+when_unknown_bound	when_unknown_bound.kama:10:35 when_unknown_bound.kama:12:67 when_unknown_bound.kama:6:44
 when_unknown_param	when_unknown_param.kama:7:0 when_unknown_param.kama:9:0
 when_value_method_owning	when_value_method_owning.kama:10:14
 widen_local	widen_local.kama:1:31

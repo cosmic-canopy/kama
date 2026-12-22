@@ -1,0 +1,1 @@
+`Pt` is a type, not a contract, so a `when` bound cannot name it

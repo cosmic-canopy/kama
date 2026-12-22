@@ -8307,6 +8307,8 @@ fn uint8 main() {
   A `when` gate conditions on the declaring type's **own** parameters: naming one it does not have is an
   error, and so is a `when` on a concrete type, a `contract` member or a `type adapter` block over concrete targets, where there <!-- xfail: when_unknown_param, when_on_concrete_type -->
   is no parameter to condition on. <!-- xfail: when_on_contract_member, when_on_adapter -->
+  Its bound names a contract, or a structural gate (`default`, `value`), and is judged where it is written as a
+  parameter's bound is: an unknown name or a type there is an error, not a gate that silently never holds. <!-- xfail: when_unknown_bound, when_bound_type -->
   Calling a member an instance's gate removed names the gate and the argument that fails it (`` `Wrap<Plain>` <!-- xfail: when_method_unmet -->
   has no method `tag` — it is declared `when [P: Tag]`, and `Plain` (for `P`) does not satisfy `Tag` ``).
 

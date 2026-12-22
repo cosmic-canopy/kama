@@ -169,6 +169,13 @@ static bool isValueBound(const SharedIdentifier& b)
     return b && b->value && *b->value == "value" && !b->genericArg && (!b->genericArgs || b->genericArgs->empty())
         && (!b->qualifier || b->qualifier->empty());
 }
+// A `when [...]` gate that names no contract: `default`, which `whenConditionsHold` answers itself, and the kind bound.
+// The one list, read by `resolveWhenBound` and by the declaration check that refuses an unknown contract (KR-658), so
+// a structural gate added later is added here once.
+static bool isStructuralWhenBound(const SharedIdentifier& b)
+{
+    return isValueBound(b) || (b && b->value && *b->value == "default");
+}
 // The words that say what a type IS (`type value P`, `when [T: value]`). None may name a type or a type parameter.
 static bool isKindWord(const std::string& n)
 {
@@ -4478,9 +4485,20 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
     // here, before any instantiation, because a bound or a conformance is not EMITTED as a name — a bound on
     // an uncalled generic and a private qualified contract were never judged at all, and a type argument of
     // `implements Holds<X>` was never resolved.
+    // A `when [T: B]` bound names a contract as a parameter's bound does, and is judged the same way: through 0.9.1262
+    // a misspelled or undeclared one was accepted, and the member or conformance it gates silently never existed, while
+    // a call was told its argument "does not satisfy" a contract nobody declared (KR-658). The structural gates,
+    // `default` and `value`, name no contract.
+    auto checkWhenBounds = [&](const SharedIdentifierList& wb) {
+        if (wb) for (auto& b : *wb)
+            if (b && b->value && !isStructuralWhenBound(b)) checkTypeNode(b, "a `when` bound", "contract");
+    };
     auto checkContracts = [&](const SharedClassBaseDeclaration& bases, const SharedBoundsList& bounds) {
         if (bases && bases->interfaces)
-            for (auto& itf : *bases->interfaces) checkTypeNode(itf, "an `implements` clause", "contract");
+            for (auto& itf : *bases->interfaces) {
+                checkTypeNode(itf, "an `implements` clause", "contract");
+                if (itf) checkWhenBounds(itf->whenBounds);
+            }
         if (bounds) for (auto& list : *bounds) if (list)
             for (auto& b : *list) if (!isValueBound(b)) checkTypeNode(b, "a bound", "contract");
     };
@@ -4637,6 +4655,7 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
                         check(md->returnType, "a return type");
                         checkParams(md->params, "a parameter");
                         checkNoSelfParam(md->params);
+                        checkWhenBounds(md->whenBounds);
                         checkReturns(nullptr, md, "method");
                         checkBodyLocals(md->body);
                     } else if (auto* ct = dynamic_cast<ClassConstructorDeclarationNode*>(m.get())) {
@@ -4671,6 +4690,8 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
                         ClassInfo* oi = owner != _classes.end() ? &owner->second : nullptr;
                         checkConstType(kd, oi, enumExported);
                         checkConstMemberInits(kd, oi);
+                    } else if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m.get())) {
+                        checkWhenBounds(md->whenBounds);
                     }
             } else if (auto* ii = dynamic_cast<AdapterNode*>(decl.get())) {
                 ownerExported = false;    // a conformance block exports nothing of its own
@@ -33683,8 +33704,7 @@ ClassInfo* CEmitter::implTargetInfo(const std::string& tkey)
 std::string CEmitter::resolveWhenBound(const SharedIdentifier& b)
 {
     if (!b || !b->value) return "Copyable";
-    if (*b->value == "default") return "default";
-    if (isValueBound(b)) return "value";   // a KIND, not a contract (KR-191)
+    if (isStructuralWhenBound(b)) return isValueBound(b) ? "value" : *b->value;   // named as written (KR-191)
     return resolveUserName(*b->value, b->qualifier);
 }
 

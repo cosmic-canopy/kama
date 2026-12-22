@@ -3661,27 +3661,6 @@ borrowing iterator into that storage, so growing or reseating it mid-loop would 
   call on it is judged as a write that reseats the frozen list rather than one inside an element (reasoned from the
   message and the commit; the emitter is not read yet). **Size:** S.
 
-<a id="s2-when-unknown-bound"></a>
-
-### A `when` bound naming no contract is accepted, and its member silently never exists (KR-658)
-
-**Found 2026-12-21 on `0.9.1256`,** building KR-532's `when [T: nonconst]`, where a misspelling would silently take
-`derefMut()` away. Not about `const`.
-
-| program | answer |
-|---|---|
-| `type value Box<T> { … public fn int32 put() when [T: Copyabel] { return 1; } }`, `put` never called | checks clean |
-| `type value Box<T> implements Shows when [T: Zork] { … }`, no `Zork` declared | checks clean |
-| `put` called on a `Box<int32>`, with `when [T: Zork]` | "`Box<int32>` has no method `put` — it is declared `when [T: Zork]`, and `int32` (for `T`) does not satisfy `Zork`" |
-| `fn int32 f<T: Zork>(T x)` | "unknown contract `Zork` in a bound — no such contract is declared or imported" |
-
-- **Why it is wrong.** A gate that names nothing can never hold, so its member or conformance is dead code that
-  nothing reports, and the message at a call blames the argument for not satisfying a contract that does not exist.
-  The same name in a parameter's bound is refused where it is written.
-- **Where to look.** `checkWhenParams` judges the gated parameter's name and not its bound; `resolveWhenBound` resolves
-  the bound with no check that it names a contract, apart from the structural `default` and `value` (reasoned from the
-  code). The bound wants the check a parameter's bound already has. **Size:** S.
-
 <a id="s2-raw-element-untyped"></a>
 
 ### An element read through a typed raw pointer is not type-checked (KR-659)

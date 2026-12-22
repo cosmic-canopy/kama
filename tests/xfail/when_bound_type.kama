@@ -1,0 +1,9 @@
+// A `when` bound that names a TYPE is a mistake the parameter's bound already refuses: a gate holds for a type that
+// implements a contract, and a type is implemented by nothing. Through 0.9.1262 it was accepted and never held.
+type value Pt { int32 x; }
+type value Box<T> {
+    T v;
+    public ctor make(T v) { this.v = v; }
+    public fn int32 put() when [T: Pt] { return 1; }
+}
+fn uint8 main() { Box<int32> b = Box.make(v: 4); return 42; }

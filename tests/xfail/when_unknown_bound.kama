@@ -1,0 +1,17 @@
+// A `when` bound names a contract and is judged where it is written, as a parameter's bound is. Through 0.9.1262 a
+// misspelled or undeclared one was accepted: the gated member or conformance silently never existed, and a call was
+// told its argument "does not satisfy" a contract nobody declared. One error each: a method's gate, an `implements`
+// gate and an enum method's gate.
+type contract Shows for value { fn int32 show(); }
+type value Box<T> implements Shows when [T: Zork] {
+    T v;
+    public ctor make(T v) { this.v = v; }
+    public fn int32 show() { return 1; }
+    public fn int32 put() when [T: Copyabel] { return 1; }
+}
+type enum Opt<T> { Some(T v), None; public fn int32 put() when [T: Zork] { return 1; } }
+fn uint8 main() {
+    Box<int32> b = Box.make(v: 4);
+    Opt<int32> o = Opt::None;
+    return 42;
+}
