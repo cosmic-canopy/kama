@@ -101,6 +101,7 @@ op sh arg write takeShared(s: {R});
 op sh argcopy write takeShared(s: copy {R});
 op sh derefMut write {R}.derefMut().bump();
 op sh downgrade write Weak<Leaf> w = {R}.downgrade(); int32 z = match (w.tryUpgrade()) { case Some(value: u): u.bump(); case None: 0; };
+op sh downgraderead read Weak<const Leaf> w = {R}.downgrade(); int32 z = match (w.tryUpgrade()) { case Some(value: u): u.get(); case None: 0; };
 op sh storeelem write DynamicArray<Shared<Leaf>> keep = DynamicArray.empty(); keep.add(item: copy {R}); keep[0].bump();
 op sh constcopy read const Shared<Leaf> q = {R}; int32 z = q.get();
 op sh read read int32 z = {R}.get();

@@ -517,6 +517,7 @@ const_this_write	const_this_write.kama:12:23 const_this_write.kama:7:33
 const_view_to_mut	const_view_to_mut.kama:9:8
 const_view_write	const_view_write.kama:9:8
 const_void_to_mut	const_void_to_mut.kama:7:4
+const_weak_follow_launder	const_weak_follow_launder.kama:13:101 const_weak_follow_launder.kama:16:53 const_weak_follow_launder.kama:19:81 const_weak_follow_launder.kama:20:41 const_weak_follow_launder.kama:21:41
 constgen_arity	constgen_arity.kama:4:27 constgen_arity.kama:4:4 constgen_arity.kama:5:11
 constgen_count	constgen_count.kama:3:31
 constgen_oob	constgen_oob.kama:4:23
@@ -2176,7 +2177,7 @@ shared_fn_assign_this	shared_fn_assign_this.kama:5:46
 shared_fn_bind_owned	shared_fn_bind_owned.kama:11:4
 shared_fn_conform	shared_fn_conform.kama:7:0
 shared_fn_const_copy	shared_fn_const_copy.kama:7:38
-shared_fn_const_downgrade	shared_fn_const_downgrade.kama:6:44 shared_fn_const_downgrade.kama:6:51
+shared_fn_const_downgrade	shared_fn_const_downgrade.kama:6:44
 shared_fn_const_handle	shared_fn_const_handle.kama:7:34
 shared_fn_const_write	shared_fn_const_write.kama:5:38
 shared_fn_contract_member	shared_fn_contract_member.kama:2:0

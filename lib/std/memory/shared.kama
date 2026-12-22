@@ -109,9 +109,12 @@ unsafe fn void moveOut<T>(UnsafePtr<T> from, out T into) {
         kama_ctrl_retain_strong(c: cast<UnsafePtr>(source.c), atomic: __kama_ctrl_atomic());
         return Shared.make(p: source.p, c: source.c, alloc: source.alloc);
     }
-    public unsafe fn Weak<T, A> downgrade() {
+    // A `const fn` (KR-532's decision C): it writes the counts and never the object, as `copy` does, so a `const fn`
+    // follows its links. Read through `const`, `this` is a `Shared<const T>`, whose `downgrade()` is a `Weak<const T>`,
+    // so nothing writable comes out; the `cast`s are std's own act on the pointers that type already says read-only.
+    public unsafe const fn Weak<T, A> downgrade() {
         kama_ctrl_retain_weak(c: cast<UnsafePtr>(this.c), atomic: __kama_ctrl_atomic());
-        return Weak.make(p: this.p, c: this.c, alloc: this.alloc);        // cross-type -> Weak's public ctor
+        return Weak.make(p: cast<UnsafePtr<T>>(this.p), c: cast<UnsafePtr<Ctrl>>(this.c), alloc: this.alloc);   // cross-type -> Weak's public ctor
     }
     // The value back out, consuming this handle: the handle whose release is the LAST strong one gets `Some`, any other
     // `None`, and the value lives on in the handles that remain. So when every holder calls it, exactly one gets the

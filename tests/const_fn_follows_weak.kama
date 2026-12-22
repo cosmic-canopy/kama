@@ -1,0 +1,32 @@
+// KR-532's decision C: `downgrade()` and `tryUpgrade()` are `const fn`s. They write the counts and never the object, as
+// `copy` does through a `const` place, so a `const fn` follows its `Weak` link and reads what it reaches. What comes out
+// follows from the receiver's form: `this.parent` read in a `const fn` is a `Weak<const Node>`, and it upgrades to a
+// `Shared<const Node>`; a read-only handle, and a `const` parameter, downgrade to a `Weak<const Node>`.
+import { std::memory::Shared, std::memory::Weak };
+type resource Node {
+    int32 order;
+    Optional<Weak<Node>> parent;
+    public ctor make(int32 order) { this.order = order; this.parent = Optional::None; }
+    public fn void setParent(Weak<Node> p) { this.parent = Optional::Some(value: p); }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+    public const fn int32 parentRank() {
+        match (this.parent) {
+            case Some(value: w): { match (w.tryUpgrade()) { case Some(value: p): { return p.rank(); } case None: { return -1; } }; }
+            case None: { return 0; }
+        };
+    }
+}
+fn Weak<const Node> watch(Shared<const Node> n) { return n.downgrade(); }
+fn int32 peek(const Shared<Node> c) { Weak<const Node> w = c.downgrade(); match (w.tryUpgrade()) { case Some(value: p): { return p.rank(); } case None: { return -1; } }; }
+fn Shared<const Node> ro(Shared<Node> n) { return n; }
+fn uint8 main() {
+    Shared<Node> root = new Node.make(order: 5);
+    Shared<Node> kid = new Node.make(order: 1);
+    kid.setParent(p: root.downgrade());
+    Weak<const Node> w = watch(n: ro(n: copy kid));
+    int32 seen = 0;
+    match (w.tryUpgrade()) { case Some(value: p): { seen = p.rank(); } case None: { seen = -1; } };
+    root.raise();
+    return cast<uint8>(kid.parentRank() * 10 + seen + peek(c: copy root));   // 6*10 + 1 + 6
+}

@@ -4868,10 +4868,32 @@ programs).
     `xfail/raw_elem_move_out`, `xfail/value_as_raw_ptr`, `xfail/raw_ptr_other_pointee`, each of the four accepted by
     `0.9.1431`.
 
+**Done in a fifteenth session (2026-12-21, late).** `origin/dev` had not moved, so nothing was replayed.
+- **C (`0.9.1433`): `downgrade()` and `tryUpgrade()` are `const fn`s,** as decision C rules. Inside them R3 types `this.p`
+  and `this.c` as read-only pointers, so std's two cross-type `make` calls take a `cast` (SPEC's explicit launder in an
+  `unsafe fn`); the C differs only there, where the two casts became sequenced temporaries. What comes out follows from
+  R3 and R4 with no rule of its own: `this.parent` read in a `const fn` is a `Weak<const Node>` and upgrades to a
+  `Shared<const Node>`; a read-only handle and a `const` parameter downgrade to a `Weak<const Node>`.
+  - **Measured.** `kama check` over every fixture answers as on `0.9.1432` but for the two new ones; the twelve packages
+    answer as before. Matrix 1,221 cells: the 16 `*.wk.upgraderead` cells (listed under KR-532, refused) are accepted
+    reads now, and a `downgraderead` op is added beside `downgrade` (its `constref` cell `none`, as `downgrade`'s is); the
+    write ops `sh.downgrade` and `wk.upgrade` are refused by typing at every position, each first error read.
+  - **The generator closed 32 chains it had listed under KR-542** (508 minimal findings to 476): `wk.hold.*.get.upgrade.*`,
+    `wk.pin.*.pget.upgrade.*` and `wk.shhold.*.{hget,hhead}.upgrade.*`, a generic holder's `T` result through a `const`
+    place, upgraded and written. `tryUpgrade()` was where the read-only reading stopped; as a `const fn` it carries it,
+    so the upgraded handle is `Shared<const Leaf>` and the write is refused by type. KR-542's lines still explain the
+    same steps over a `Shared` target, which point b types.
+  - **Found for point b:** `Weak<const Leaf> w = lent.get();` over a `const` generic holder is refused by the copy rule,
+    on `0.9.1432` too, though the destination is read-only. The copy rule judges a `T` result without its destination;
+    point b, which types that result, is what accepts it.
+  - Fixtures: `const_fn_follows_weak` (exit 67, run under ASan, UBSan and leak checks), `xfail/const_weak_follow_launder`
+    (the spike's five launders, each refused by typing); `xfail/shared_fn_const_downgrade` is refused by typing now,
+    where it was refused as a call that is not `const`.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and two commits of its
-increment 2 (`0.9.1421` to `0.9.1432`). The last full gate ran at increment 2's first commit (*Done in a fourteenth
-session*). The second commit ran the native fixtures, the matrix and the generator. macOS and Windows were not run.
+briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and three commits of its
+increment 2 (`0.9.1421` to `0.9.1433`). The last full gate ran at increment 2's first commit (*Done in a fourteenth
+session*). The commits since ran the native fixtures, the matrix and the generator. macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -4893,8 +4915,8 @@ with step 2, KR-543's first half with step 1).
 (`0.9.1426`), and step 2's increment 1, *the type*, on 2026-12-21: `@handleFor`, `when [T: nonconst]` and the
 immutable-replacement rule (`0.9.1428`), and the read-only handle with decisions A, B and D (`0.9.1429`).
 1. The rest of step 2's increment 2, *depth is the type* (*Step 2, prepared*; its plan was approved on 2026-12-21; its
-   first commit and the raw element's type are built, *Done in a thirteenth* and *fourteenth session*): C (`downgrade`
-   and `tryUpgrade` as `const fn`); point b with F; a read-only handle over a contract (`g2`, `g7`) with E at the call
+   first commit, the raw element's type and C are built, *Done in a thirteenth* to *fifteenth session*): point b with F,
+   which also accepts a read-only copy of a generic's `T` result (*fifteenth*); a read-only handle over a contract (`g2`, `g7`) with E at the call
    (the spike's other shortfall: it checks no bound against a read-only form); and the two waiting programs. It closes
    what increment 1 leaves open and lists under KR-532 (the matrix's `roform.holder.*`, the generator's
    `*.shhold.rohandle.*`: a holder's `const fn` handing back its plain `T` through a read-only handle), KR-542's generic

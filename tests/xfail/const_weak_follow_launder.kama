@@ -1,0 +1,22 @@
+// KR-532's decision C: `downgrade()` and `tryUpgrade()` are `const fn`s, and what they hand back has the receiver's form,
+// so following a link through a `const` place never yields a writable handle. Each line is refused by typing: a write
+// through what a `Weak<const Node>` upgrades to, a writable `Weak` out of a read-only handle or out of a `const`
+// parameter, a write in a `const fn` through its parent, and a `const fn` declaring its parent writable.
+import { std::memory::Shared, std::memory::Weak };
+type resource Node {
+    int32 order;
+    Optional<Weak<Node>> parent;
+    public ctor make(int32 order) { this.order = order; this.parent = Optional::None; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+    public const fn void poke() {
+        match (this.parent) { case Some(value: w): { match (w.tryUpgrade()) { case Some(value: p): { p.raise(); } case None: { } }; } case None: { } };   // -> REJECT
+    }
+    public const fn Optional<Shared<Node>> up() {
+        match (this.parent) { case Some(value: w): { return w.tryUpgrade(); } case None: { return Optional::None; } };   // -> REJECT
+    }
+}
+fn void b1(Weak<const Node> w) { match (w.tryUpgrade()) { case Some(value: p): { p.raise(); } case None: { } }; }   // -> REJECT
+fn Weak<Node> b2(Shared<const Node> n) { return n.downgrade(); }                                                    // -> REJECT
+fn Weak<Node> b3(const Shared<Node> c) { return c.downgrade(); }                                                    // -> REJECT
+fn uint8 main() { return 0; }

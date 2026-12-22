@@ -2361,7 +2361,11 @@ A handle whose type argument is `const` reads what it points at and never writes
 is the third structural bound*), and `const` is a type argument there and for a raw pointer only. One is made by `new`,
 or from a writable handle, and a handle read through a `const` place is one (*A copy out of a `const` place stays
 read-only*). Its object is read by `const fn`s, `deref()`, copies, and a `Weak` that is downgraded and <!-- test: const_handle_read -->
-upgraded again: a `Shared<const T>` downgrades to a `Weak<const T>`, which upgrades to a `Shared<const T>`. Its
+upgraded again: a `Shared<const T>` downgrades to a `Weak<const T>`, which upgrades to a `Shared<const T>`.
+`downgrade()` and `tryUpgrade()` are `const fn`s, since they write the counts and never the object, as a copy does: <!-- test: const_fn_follows_weak -->
+so a `const fn` follows its `Weak` link and reads what it reaches, and a link read through a `const` place is a
+`Weak<const T>`, which upgrades to nothing writable. C++'s `weak_ptr::lock()` is `const` and Rust's `Weak::upgrade` <!-- xfail: const_weak_follow_launder -->
+takes `&self`. Its
 `derefMut()` and its `DerefMut<T>` are `when [T: nonconst]`, so a write by any spelling is refused: a call that is not <!-- xfail: const_handle_write -->
 `const` through auto-deref, `derefMut()`, a field store, the object replaced whole.
 
@@ -7806,8 +7810,8 @@ scene.add(child: new Node.make());
   (`this.kids`), and the handle's own members come first (`this.downgrade()`). `copy this` retains, as a bare
   hand-off of `this` does, and is a handle of the method's own. The borrowed one is never dropped, replaced or <!-- xfail: shared_fn_assign_this, shared_fn_give_this -->
   moved.
-- **`shared const fn`** writes nothing through `this`, which is a `const` handle: `this.downgrade()` is refused as <!-- xfail: shared_fn_const_write, shared_fn_const_downgrade -->
-  on any `const Shared`, and `copy this` is a `Shared<const This>` (*A copy out of a `const` place stays <!-- xfail: shared_fn_const_copy -->
+- **`shared const fn`** writes nothing through `this`, which is a `const` handle: `this.downgrade()` is a <!-- xfail: shared_fn_const_write, shared_fn_const_downgrade -->
+  `Weak<const This>`, and `copy this` is a `Shared<const This>` (*A copy out of a `const` place stays <!-- xfail: shared_fn_const_copy -->
   read-only*). A `shared fn` that is not `const` is not called through a `const Shared`. <!-- xfail: shared_fn_const_handle -->
 - **The allocator.** The marker names the allocator of the `Shared` the method receives, since a copy of `this`
   frees through it: a `Shared` over another allocator is refused, naming both. Until the allocator can be <!-- xfail: shared_fn_other_allocator -->

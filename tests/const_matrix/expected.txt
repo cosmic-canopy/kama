@@ -112,23 +112,6 @@ return.const refused right: `const` is not written here today (a parse error)
 module.const refused right: `const` is not written here today (a parse error)
 foreach.constvalue refused right: `const` is not written here today (a parse error)
 match.constbinding refused right: `const` is not written here today (a parse error)
-# KR-532: a `const Weak` cannot be upgraded even to read, since what it would hand back has no type yet
-local.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-param.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-constref.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-field.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-constfn.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-constrefret.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-foreach.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-hop-field.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-hop-elem.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-match.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-sharedconstfn.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-operand.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-window-constref.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-window-constfn.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-view.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
-view-narrowed.wk.upgraderead refused KR-532 a `const Weak` cannot be upgraded even to read: what it would hand back has no type yet
 
 # KR-532: after point h, `genbody.newlist.read` stays refused by design and moves to `right:`: it borrows each
 #   element `const ref` and copies it on, which a caller holding the bag mutably may not have back writable (Javari's
@@ -214,6 +197,7 @@ constref.sh.arg none a `ref` parameter may not name a smart pointer
 constref.sh.argcopy none a `ref` parameter may not name a smart pointer
 constref.sh.derefMut none a `ref` parameter may not name a smart pointer
 constref.sh.downgrade none a `ref` parameter may not name a smart pointer
+constref.sh.downgraderead none a `ref` parameter may not name a smart pointer
 constref.sh.storeelem none a `ref` parameter may not name a smart pointer
 constref.sh.constcopy none a `ref` parameter may not name a smart pointer
 constref.sh.read none a `ref` parameter may not name a smart pointer

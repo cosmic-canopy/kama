@@ -1,5 +1,5 @@
-// In a `shared const fn` `this` is a `const` handle, so `downgrade()`, which is not a `const fn`, is refused as on any
-// `const Shared` (KR-395). Must fail.
+// In a `shared const fn` `this` is a `const` handle (KR-395), so `this.downgrade()`, a `const fn`, hands back a
+// `Weak<const Node>` (KR-532's decision C), and a result declared writable is refused by typing. Must fail.
 type resource Node {
     int32 id;
     public ctor make() { this.id = 1; }
