@@ -1,0 +1,43 @@
+// KR-532's R3 through a handle: what a call through a `const Owned` reaches is read through the `const` place, so a
+// generic's `const fn` hands back a read-only handle, which is kept, read and passed on as one. The owner still writes
+// through its own place. Through 0.9.1435 keeping it read-only was refused by the copy rule, which judged the copy
+// without the destination it went to.
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Box<T: Copyable<T>> {
+    T item;
+    public ctor make(T item) { this.item = give item; }
+    public const fn T get() { return copy this.item; }
+}
+type contract Source<T> for resource { const fn T get(); }
+type resource Keeper<T: Copyable<T>> implements Source<T> {
+    T item;
+    public ctor make(T item) { this.item = give item; }
+    public const fn T get() { return copy this.item; }
+}
+fn int32 rankOf(Shared<const Pane> p) { return p.rank(); }
+fn int32 look(const Owned<Box<Shared<Pane>>> o) { Shared<const Pane> p = o.get(); return p.rank() + rankOf(p: o.get()); }
+fn int32 lookAll(const ref DynamicArray<Owned<Box<Shared<Pane>>>> xs) {
+    int32 n = 0;
+    foreach (const ref Owned<Box<Shared<Pane>>> b in xs) { Shared<const Pane> p = b.get(); n = n + p.rank(); }
+    return n;
+}
+fn int32 lookSource(const Owned<Source<Shared<Pane>>> o) { Shared<const Pane> p = o.get(); return p.rank(); }
+fn uint8 main() {
+    Shared<Pane> p = new Pane.make(order: 2);
+    Owned<Box<Shared<Pane>>> o = new Box::<Shared<Pane>>.make(item: copy p);
+    int32 n = look(o: give o);                                          // 2 + 2
+    DynamicArray<Owned<Box<Shared<Pane>>>> xs = DynamicArray.empty();
+    xs.add(item: new Box::<Shared<Pane>>.make(item: copy p));
+    xs.add(item: new Box::<Shared<Pane>>.make(item: copy p));
+    n = n + lookAll(xs: xs);                                            // + 4 = 8
+    p.raise();                                                          // the owner writes: 3
+    Owned<Source<Shared<Pane>>> s = new Keeper::<Shared<Pane>>.make(item: copy p);
+    n = n + lookSource(o: give s);                                      // + 3 = 11
+    return cast<uint8>(n);
+}

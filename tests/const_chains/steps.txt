@@ -75,6 +75,10 @@ wrap pin Pin{N}<{X}> Pin{N}::<{X}>.make(item: {E})
 # never called, on 0.9.1222; not about `const`, and fixed on origin since).
 wrap shhold Shared<Box{N}<{X}>> boxOf{N}(x: {E})
   decl type resource Box{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public shared const fn T head() { return copy this.item; } } fn Shared<Box{N}<T>> boxOf{N}<T: Copyable<T>>(T x) { Shared<Box{N}<T>> s = new Box{N}::<T>.make(item: give x); return s; }
+# An `Owned` over a generic holder (2026-12-22): it has no read-only form, since it never leaves a `const` place (finding 9),
+# so what its object hands back is read through that place by the handle it is reached from. No carrier had one.
+wrap ownhold Owned<OBox{N}<{X}>> ownOf{N}(x: {E})
+  decl type resource OBox{N}<T: Copyable<T>> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } } fn Owned<OBox{N}<T>> ownOf{N}<T: Copyable<T>>(T x) { Owned<OBox{N}<T>> o = new OBox{N}::<T>.make(item: give x); return o; }
 wrap src Shared<Src{N}<{X}>> Bs{N}::<{X}>::wrap(x: {E})
   decl type contract Src{N}<T> for resource { const fn T get(); } type resource Bs{N}<T: Copyable<T>> implements Src{N}<T> { T item; public ctor make(T item) { this.item = give item; } public const fn T get() { return copy this.item; } public static fn Shared<Src{N}<T>> wrap(T x) { Shared<Src{N}<T>> s = new Bs{N}::<T>.make(item: give x); return s; } }
 # ---- where the one `const` is
@@ -137,6 +141,7 @@ move some Optional<{X}> {X} match ({E}) { case Some(value: {V}): { {REST} } case
 move hget Shared<Box{N}<{X}>> {X} {E}.get()
 move hhead Shared<Box{N}<{X}>> {X} {E}.head()
 move sget Shared<Src{N}<{X}>> {X} {E}.get()
+move oget Owned<OBox{N}<{X}>> {X} {E}.get()
 move upgrade Weak<{X}> Shared<{X}> match ({E}.tryUpgrade()) { case Some(value: {V}): { {REST} } case None: { } };
 move each DynamicArray<{X}> {X} foreach ({X} {V} in {E}) { {REST} }
 move eachref DynamicArray<{X}> {X} foreach (ref {X} {V} in {E}) { {REST} }

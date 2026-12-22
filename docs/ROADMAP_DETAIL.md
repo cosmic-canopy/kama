@@ -4895,6 +4895,27 @@ programs).
   - Fixtures: `const_contract_handle_ok` (exit 25), `const_contract_bound_ok` (exit 7), both run under ASan, UBSan and
     leak checks; `xfail/const_contract_result`, `xfail/const_contract_handle_write`, `xfail/const_contract_handle_widen`,
     `xfail/const_contract_bound_mixed`, `xfail/const_contract_form_param`.
+- **R3 through a handle: an `Owned`'s object read through a `const` place (`0.9.1436`).** Found probing the
+  contract-result defect's last direction, "an `Owned` held `const`", over a generic: through a `const
+  Owned<Box<Shared<Pane>>>`, `o.get().raise()` ran and wrote the pane, and so did an element of a `const ref` list of
+  them, its `foreach`, a field read in a `const fn`, a list copied out (`o.all()[0]`), and an `Owned` over a generic
+  contract (on `0.9.1435`, and through a class as well as a contract). Point b's commit deleted the call-result defect
+  as closed, and on origin that row still covers this shape: the deletion left one carrier open. An `Owned` has no
+  read-only form (finding 9: it never leaves a `const` place, "which already types it"), so auto-deref reached its
+  object as the plain type. `callReturnTypeRaw`, where a call through auto-deref or a contract handle's element is
+  typed, reads the object through the `const` place as its form, unless it holds the body's own `T` (the ordering
+  constraint). Finding 9 stands.
+  - **The other way, probed and not taken:** lifting finding 9's limit, so that an `Owned` has a form like the other
+    handles, closes the same probes by construction but refuses four corpus programs (std's B-tree reading its own `V`
+    through `this.root`, and serde over a list of contract boxes, whose form is not `Deserializable`), and gives every
+    `Result<T, Owned<Error>>` a second form: two more rules to build, in point h's and finding 10's ground.
+  - **Measured.** `kama check` over every fixture, the matrix's 1,240 cells, the generator and the twelve packages answer
+    as on `0.9.1435` but for the new cells and fixtures. The generator has a carrier for it now (`ownhold`, an `Owned` over
+    a generic holder, and its `oget` move): 15,046 chains. On `0.9.1435` it finds 22 of them change the target, one minimal
+    and unexplained (`sh.ownhold.constlocal.oget.bump`); here 6 do, each under KR-543 (`ptr.*`) or KR-578
+    (`*.rawfirst.*`). Matrix 1,246 cells: the five writes `owned.generic.{direct,list,field,copied}` and
+    `owned.contract.generic` were accepted on `0.9.1435`, and `owned.generic.read` was refused there.
+  - Fixtures: `const_owned_read` (exit 11, under ASan, UBSan and leak checks), `xfail/const_owned_reach`.
 - **The two waiting programs, with their `const` back** (tests only): `const_kept_request`, a `const fn` that returns an
   object keeping the handle it reads as `Shared<const Text>`, and `const_kept_list`, handles read through a `const ref`
   list kept in a `DynamicArray<Shared<const Pane>>`; both exit 30, under ASan, UBSan and leak checks too. Each way of

@@ -7546,7 +7546,9 @@ type, and a destination that wants the plain one is refused: `DynamicArray<Share
 ref` list. A `const` binding of the plain type reads it so, and takes it: a `const ref DynamicArray<Shared<Leaf>>`
 parameter takes a list of read-only handles, and a `foreach (const ref …)` binds either. What a read-only handle points at
 is read through it, so `Shared<const Box<Shared<Leaf>>>` reaches a `Box<Shared<const Leaf>>`. A type whose bounds its
-read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) has none. A generic contract over handles has one as <!-- xfail: const_contract_result -->
+read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) has none. An `Owned` has none, since it never leaves
+a `const` place, so what a call through a `const` one reaches is read through that place: a generic's `const fn` called <!-- xfail: const_owned_reach -->
+through a `const Owned<Box<Shared<Leaf>>>` hands back a `Shared<const Leaf>`. A generic contract over handles has one as <!-- test: const_owned_read -->
 well: borrowed `const ref`, held `const`, or reached through a read-only handle, a `Source<Shared<Leaf>>` is a
 `Source<Shared<const Leaf>>`, and its `const fn T get()` hands out a read-only handle.
 

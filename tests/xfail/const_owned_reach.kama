@@ -1,0 +1,36 @@
+// KR-532's R3 through a handle: an `Owned` has no read-only form, since it never leaves a `const` place (finding 9), so
+// what a call through it reaches is read through that place, as its read-only form. A generic's `const fn` called through
+// a `const Owned` hands back a read-only pane, and each write is refused by typing: a `const` parameter, an element of a
+// `const ref` list of them and its `foreach`, a field read in a `const fn`, a list copied out, and an `Owned` over a
+// generic contract. Through 0.9.1435 each of them ran and wrote the pane.
+import { std::memory::Shared, std::memory::Owned, std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Box<T: Copyable<T>> {
+    T item;
+    DynamicArray<T> items;
+    public ctor make(T item) { this.items = DynamicArray.empty(); this.items.add(item: copy item); this.item = give item; }
+    public const fn T get() { return copy this.item; }
+    public const fn DynamicArray<T> all() { return copy this.items; }
+}
+type contract Source<T> for resource { const fn T get(); }
+type resource Keeper<T: Copyable<T>> implements Source<T> {
+    T item;
+    public ctor make(T item) { this.item = give item; }
+    public const fn T get() { return copy this.item; }
+}
+type resource Holder {
+    Owned<Box<Shared<Pane>>> box;
+    public ctor make(Owned<Box<Shared<Pane>>> box) { this.box = give box; }
+    public const fn void poke() { this.box.get().raise(); }                                                   // -> REJECT
+}
+fn void o1(const Owned<Box<Shared<Pane>>> o) { o.get().raise(); }                                            // -> REJECT
+fn void o2(const ref DynamicArray<Owned<Box<Shared<Pane>>>> xs) { xs[0].get().raise(); }                    // -> REJECT
+fn void o3(const ref DynamicArray<Owned<Box<Shared<Pane>>>> xs) { foreach (const ref Owned<Box<Shared<Pane>>> b in xs) { b.get().raise(); } }   // -> REJECT
+fn void o4(const Owned<Box<Shared<Pane>>> o) { o.all()[0].raise(); }                                         // -> REJECT
+fn void o5(const Owned<Source<Shared<Pane>>> o) { o.get().raise(); }                                         // -> REJECT
+fn uint8 main() { return 0; }

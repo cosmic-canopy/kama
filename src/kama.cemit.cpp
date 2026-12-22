@@ -66444,13 +66444,18 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
                 return rc;
             }
             cls = _classes[cls].collElemClass;   // else auto-deref to the pointee's method
+            // ...read through `const` when the handle is (R3 through the handle, KR-532), an `Owned`'s too.
+            if (!_r3Off && !isOwnTypeParamValue(cls) && isConstReceiver(ma->expression)) cls = allConst(cls);
         }
         if (!cls.empty() && _classes.count(cls)) {
             ClassInfo* owner = nullptr;
             MethodInfo* mi = methodPastWrapper(cls, method) ? nullptr : findMethod(&_classes[cls], method, &owner);
             // auto-deref via a user Deref<T> contract: the method may live on the pointee T, or further down (KR-664).
-            if (!mi) { const std::string h = memberHolder(cls, method, /*field=*/false);
-                       if (!h.empty() && h != cls) mi = findMethod(&_classes[h], method, &owner); }
+            if (!mi) { std::string h = memberHolder(cls, method, /*field=*/false);
+                       // R3 through the handle (KR-532): a pointee reached from a `const` place is read through it, as its
+                       // read-only form, an `Owned`'s too, which has no form of its own (finding 9).
+                       if (!h.empty() && h != cls && !_r3Off && !isOwnTypeParamValue(h) && isConstReceiver(ma->expression)) h = allConst(h);
+                       if (!h.empty() && h != cls && _classes.count(h)) mi = findMethod(&_classes[h], method, &owner); }
             // A FIELD of `fnptr` type, called: `reg.handler(x: 1)` — its signature's type. After the method
             // lookup, in the emitter's order, so a field can never shadow a method here either.
             if (!mi)
