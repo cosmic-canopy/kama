@@ -24645,6 +24645,16 @@ std::string CEmitter::emitPlace(SharedExpression e)
             // method dispatch does for its receiver. The receiver goes first: holding a value receiver in
             // a temporary hoists it, and source order is receiver, then index.
             const std::string ownerCls = receiverClass(recv);
+            // An `operator[]` is a member like any other, so its visibility answers at the index, as a binary or unary
+            // operator's does at its use: through 0.9.1285 a `private operator[]` was reachable from outside its type.
+            for (const char* key : { "kama_op_index", "kama_op_index__const" }) {
+                ClassInfo* opOwner = nullptr;
+                auto oc = _classes.find(ownerCls);
+                if (oc != _classes.end() && findMethod(&oc->second, key, &opOwner) == op && opOwner) {
+                    canAccess(opOwner, op->visibility, key, ea->line);
+                    break;
+                }
+            }
             // The index is the operator's argument, judged against the receiver as a method's is (KR-655).
             const SharedExpression ix = ea->expressionlist && !ea->expressionlist->empty() ? (*ea->expressionlist)[0]
                                                                                         : SharedExpression();
@@ -38458,6 +38468,20 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
         return;
     }
     if (auto* t = dynamic_cast<TernaryExpressionNode*>(n)) { viewRootPlaces(t->LHS, out); viewRootPlaces(t->RHS, out); return; }
+    // A view a user operator hands back roots where a call's does (above): at its receiver, the method form's left operand
+    // or a unary one's operand, and at its other operands, any of which the view-return rule lets it view. Only an
+    // operator a type declares yields a view. Through 0.9.1285 it rooted nowhere, so `g(v: -w, w: ref w)` handed `g` a
+    // view of the buffer `g` grew (ASan heap-use-after-free) where `g(v: w.peek(), w: ref w)` was refused, and
+    // `ConstView<int32> v = -w; w.grow();` read it too.
+    if ((dynamic_cast<BinaryExpressionNode*>(n) || dynamic_cast<SimpleUnaryExpressionNode*>(n)) && isViewCType(exprClass(e))) {
+        auto operand = [&](const SharedExpression& o) {
+            if (!o) return;
+            if (isViewCType(exprClass(o))) viewRootPlaces(o, out); else elemPlaces(o, out);
+        };
+        if (auto* b = dynamic_cast<BinaryExpressionNode*>(n)) { operand(b->LHS); operand(b->RHS); }
+        else operand(dynamic_cast<SimpleUnaryExpressionNode*>(n)->expression);
+        return;
+    }
     if (auto* m = dynamic_cast<MatchNode*>(n)) {
         elemPlaces(m->subject, out);   // a payload binding an arm yields from aliases the subject
         if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) viewRootPlaces(av, out);
@@ -42784,6 +42808,10 @@ bool CEmitter::canAccess(ClassInfo* owner, Visibility vis, const std::string& me
     const std::string pfx = owner->name + "__";
     if (member.size() > pfx.size() && member.compare(0, pfx.size(), pfx) == 0)
         member = member.substr(pfx.size());
+    // An operator is named as it is written (`operator+`), not by its key: through 0.9.1285 a private `operator+` was
+    // refused as "'kama_op_add' is private".
+    const std::string spelled = operatorSpelling(member);
+    if (!spelled.empty()) member = spelled;
     const char* vs = (vis == Visibility::Private) ? "private" : "protected";
     unsupported(("'" + member + "' is " + vs + " in '" + owner->name + "'").c_str(), line);
     return false;

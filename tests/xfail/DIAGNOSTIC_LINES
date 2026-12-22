@@ -1584,6 +1584,7 @@ operator_reads_this	operator_reads_this.kama:12:27 operator_reads_this.kama:19:3
 operator_receiver_argument	operator_receiver_argument.kama:70:39 operator_receiver_argument.kama:71:48 operator_receiver_argument.kama:72:53 operator_receiver_argument.kama:73:40 operator_receiver_argument.kama:74:39 operator_receiver_argument.kama:75:53 operator_receiver_argument.kama:76:58 operator_receiver_argument.kama:77:58 operator_receiver_argument.kama:81:11
 operator_scalar_ambiguous	operator_scalar_ambiguous.kama:11:10
 operator_string_operand	operator_string_operand.kama:10:0 operator_string_operand.kama:18:0 operator_string_operand.kama:9:0
+operator_view_roots_at_operand	operator_view_roots_at_operand.kama:13:40 operator_view_roots_at_operand.kama:14:53
 opindex_const_write	opindex_const_write.kama:9:4
 optional_given_element	optional_given_element.kama:12:27 optional_given_element.kama:17:4 optional_given_element.kama:18:4 optional_given_element.kama:19:4 optional_given_element.kama:21:4 optional_given_element.kama:22:4 optional_given_element.kama:23:4 optional_given_element.kama:24:4 optional_given_element.kama:25:4
 optional_resource_unwrap	optional_resource_unwrap.kama:11:4
@@ -1722,6 +1723,7 @@ prim_ctor_bare	prim_ctor_bare.kama:8:21
 prim_ctor_bare_user	prim_ctor_bare_user.kama:8:14
 prim_ctor_missing	prim_ctor_missing.kama:7:14
 prim_member_read	prim_member_read.kama:4:14
+private_operator_index	private_operator_index.kama:11:34 private_operator_index.kama:11:69 private_operator_index.kama:11:95
 protected_on_value	protected_on_value.kama:2:67
 protected_on_value_operator	protected_on_value_operator.kama:6:0 protected_on_value_operator.kama:7:0
 ptr_arithmetic	ptr_arithmetic.kama:5:11

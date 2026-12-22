@@ -1,0 +1,11 @@
+// An operator is a member like any other: a `private operator[]` is refused outside its type, at the index, as a
+// `private operator+` is at its use, and either is named as it is written. Through 0.9.1286 the index reached a private
+// `operator[]` from anywhere, and a private `operator+` was refused as "'kama_op_add' is private".
+import { std::collections::DynamicArray };
+type resource S {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); }
+    private ref int32 operator[](isize i) { return this.d[i]; }
+}
+type value V { public int32 x; public ctor of(int32 x) { this.x = x; } private V operator+(V o) { return V.of(x: this.x + o.x); } }
+fn uint8 main() { S m = S.make(); m[0] = 42; V a = V.of(x: 1); V b = a + a; return cast<uint8>(m[0] + b.x - 2); }

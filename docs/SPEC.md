@@ -8244,6 +8244,9 @@ safe code. Until `0.9.962` a temporary left operand (a call's or an operator's r
 An operand whose parameter is a contract value is borrowed, as a contract argument is: it stays the caller's, and the <!-- test: operator_contract_operand -->
 operator reads and writes it in place. It says `const` as a parameter does (`Sum operator+(const Counter rhs)`), and one <!-- test: contract_borrow_const -->
 that does not may not take a `const` place. <!-- xfail: contract_borrow_operand -->
+An operator is a member like any other: its visibility answers at its use, an index included, so a `private operator[]` is refused <!-- xfail: private_operator_index -->
+outside its type as a `private operator+` is, each named as it is written. A view an operator hands back is in its
+operands, as a method's is in its receiver and arguments: `g(v: -w, w: ref w)` is refused as `g(v: w.peek(), w: ref w)` is. <!-- xfail: operator_view_roots_at_operand -->
 
 **Type-based dispatch.** A type may carry several `operator*` distinguished by **operand type** — `mat * vec` <!-- test: operator_operand_types -->
 *and* `mat * mat`, `v * v` *and* `v * s`, `v * s` for an `s` of each width, `v * s` *and* `s * v` — exactly as

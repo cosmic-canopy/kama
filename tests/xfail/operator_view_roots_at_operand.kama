@@ -1,0 +1,14 @@
+// A view a user operator hands back roots at its operands, as a call's does at its receiver and arguments: so
+// `g(v: -w, w: ref w)`, with `-w` a view of `w`'s buffer, is refused as `g(v: w.peek(), w: ref w)` is. Through
+// 0.9.1286 the operator's view rooted nowhere, and `g` read the buffer its `w.grow()` freed (ASan heap-use-after-free);
+// `ConstView<int32> v = -w; w.grow();` read it too, where the method form needs a `borrow` window.
+import { std::collections::DynamicArray, std::collections::ConstView };
+type resource W {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 42); }
+    public ConstView<int32> operator-() { return this.d.view(); }
+    public fn void grow() { for (int32 k = 0; k < 1000; k++) { this.d.add(item: 0); } }
+}
+fn int32 g(ConstView<int32> v, ref W w) { w.grow(); return v[0]; }
+fn int32 viaLocalOp() { W w = W.make(); ConstView<int32> v = -w; w.grow(); return v[0]; }
+fn uint8 main() { W w = W.make(); return cast<uint8>(g(v: -w, w: ref w) + viaLocalOp()); }
