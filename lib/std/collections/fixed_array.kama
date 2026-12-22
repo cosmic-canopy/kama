@@ -133,7 +133,9 @@ type resource FixedArray<T, A: Allocator = GlobalAllocator> implements Copyable<
         UnsafePtr<T> d = this.unpublish();
         FixedFill<T, A> g = FixedFill.make(data: d, size: n, alloc: this.alloc);
         isize i = 0;
-        while (i < n) { T v = copy value; d[i] = give v; i = i + 1; g.placed(n: i); }
+        // `copyElements` places a copy as `addAll` does: a `Shared` element is one more reference to the caller's object,
+        // which `T v = copy value` refused out of a `const` place once `T` was a handle.
+        while (i < n) { copyElements(ptr: addr(of: d[i]), from: addr(of: value), count: 1); i = i + 1; g.placed(n: i); }
         g.taken();
         this.data = d; this.size = n;
     }

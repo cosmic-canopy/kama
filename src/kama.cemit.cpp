@@ -27370,6 +27370,10 @@ bool CEmitter::satisfiesBound(const std::string& t, const std::string& bound_) c
         if (it->second.isVariant)                              // an enum → when every payload copies
             return const_cast<CEmitter*>(this)->variantCopyable(it->second);
         if (it->second.isIntrinsicColl && it->second.collKind == CollKind::Storage) return !it->second.moveOnly;
+        // A runtime `Shared`/`Weak` over a contract copies by retaining, as std's `Shared` declares `Copyable`: through
+        // 0.9.1310 `DynamicArray<Shared<Src>>` had no `iterator()` (KR-654), which std declares `when [T: Copyable<T>]`.
+        if (it->second.isIntrinsicColl && (it->second.collKind == CollKind::Shared || it->second.collKind == CollKind::Weak))
+            return true;
         if (it->second.isIntrinsicColl && (it->second.collKind == CollKind::Fixed || isValueVectorKind(it->second.collKind)))
             return const_cast<CEmitter*>(this)->payloadCopyable(it->first);   // an `InlineArray` as its element; a lane batch
         return it->second.copyable;                            // a resource → only if `implements Copyable`
@@ -34932,6 +34936,7 @@ bool CEmitter::classSatisfiesBound(ClassInfo* ci, const std::string& contract)
     // it. (A primitive / impl-block target is handled by the caller before we're reached.)
     if (preludeLeaf(contract) == "Copyable") {
         if (ci->kind == TypeKind::Value) return true;
+        if (ci->isIntrinsicColl && (ci->collKind == CollKind::Shared || ci->collKind == CollKind::Weak)) return true;   // as satisfiesBound
         return ci->copyable;
     }
     // ...and `Immutable`'s one derived rule, the same shape: answered from the verified deep property
@@ -48232,8 +48237,12 @@ std::string CEmitter::paramListC(SharedParameterList params, const char* selfTyp
             // `Equatable`/`Comparable` impl on a handle) needs. The rule is about borrowing SOMEONE
             // ELSE's handle, which is what never makes sense.
             bool selfBorrow = (selfType && pct == selfType) || (ownerCType && pct == ownerCType);
+            // A generic is judged as written: `const ref T value` names no handle, whatever an instance binds `T` to.
+            // Through 0.9.1310 `FixedArray<Shared<HS>>` was refused inside std's `filled`, and with a `Shared` over a
+            // contract `Copyable`, `FixedArray<Shared<Src>>` would have been wherever it was named.
+            const bool asWritten = p->type && p->type->value && isTypeParamName(*p->type->value);
             if (paramByRef(p.get()) && p->modifier && p->modifier->value && *p->modifier->value == "ref"
-                && !selfBorrow && (isSmartPtrClass(pct) || !libElem.empty()))
+                && !selfBorrow && !asWritten && (isSmartPtrClass(pct) || !libElem.empty()))
                 unsupported(("a `ref` parameter may not name a smart pointer ('" + pct
                              + "') — borrow the object with `ref "
                              + (libElem.empty() ? _classes[pct].collElemClass : libElem)

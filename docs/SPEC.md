@@ -1938,7 +1938,8 @@ binding wherever its name is written, whatever field its type declares, and a ba
 method is refused for its missing `this`. <!-- xfail: static_field_bare_name -->
 
 `Shared<T>` — ref-counted shared ownership (= C++ `shared_ptr` / Rust `Rc`). **Copyable**: each copy retains
-(refcount++), each drop releases, and the pointee is destroyed when the **last** handle goes away.
+(refcount++), each drop releases, and the pointee is destroyed when the **last** handle goes away. Over a contract <!-- test: contract_handle_collection -->
+too, as is a `Weak`, so a `Copyable` bound takes one and `DynamicArray<Shared<Src>>` walks by value.
 
 ```kama fragment
 Shared<Tex> a = new Tex.make(id: 7);

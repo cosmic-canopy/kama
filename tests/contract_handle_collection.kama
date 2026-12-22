@@ -1,0 +1,39 @@
+// KR-654: a collection of handles over a contract is written and walked as one over a class is. Through 0.9.1310
+// `foreach (Shared<Src> s in scs)` was refused as needing "a nullary `iterator()`": std's `DynamicArray` declares it
+// `when [T: Copyable<T>]`, and a `Shared` over a contract, which `copy` retains, did not count as `Copyable`. A generic
+// bound by `Copyable` takes one too, and a `Weak` beside it, and a `FixedArray` of them is named and filled: std's
+// generic `ref T` is judged as written, never as the `ref Shared<Src>` an instance spells, which the smart-pointer rule
+// refuses. Every object is dropped once (`live`). Returns 42.
+import { std::collections::DynamicArray, std::collections::FixedArray, std::memory::Shared, std::memory::Weak };
+static int32 live = 0;
+type contract Src for resource { const fn int32 get(int32 k); }
+type resource HS implements Src {
+    DynamicArray<int32> items;
+    public ctor make(int32 n) { this.items = DynamicArray.empty(); this.items.add(item: n); live = live + 1; }
+    ~HS() { live = live - 1; }
+    public const fn int32 get(int32 k) { return this.items[0] + k; }
+}
+fn T twice<T: Copyable<T>>(T x) { T y = copy x; return give y; }
+fn int32 count(const ref FixedArray<Shared<Src>> fa) { return cast<int32>(fa.length()); }
+fn int32 run() {
+    DynamicArray<Shared<Src>> scs = DynamicArray.empty();
+    Shared<Src> t = new HS.make(n: 1); scs.add(item: give t);
+    Shared<Src> u = new HS.make(n: 20); scs[0] = give u;
+    Shared<Src> v = new HS.make(n: 0); scs.add(item: give v);
+    int32 r = 0;
+    foreach (Shared<Src> s in scs) { r = r + s.get(k: 1); }
+    Shared<Src> w = twice::<Shared<Src>>(x: copy scs[0]);
+    DynamicArray<Weak<Src>> ws = DynamicArray.empty();
+    ws.add(item: scs[1].downgrade());
+    int32 alive = 0;
+    foreach (Weak<Src> k in ws) { match (k.tryUpgrade()) { case Some(value: p): { alive = alive + 1; } case None: { } }; }
+    Shared<Src> a = new HS.make(n: 0); Shared<Src> b = new HS.make(n: 0);
+    InlineArray<Shared<Src>>#(2) ia = [give a, give b];
+    Shared<Src> f = new HS.make(n: 0);
+    FixedArray<Shared<Src>> fa = FixedArray.filled(size: 2, value: f);
+    return r + w.get(k: 0) + alive - 1 + ia[0].get(k: 0) + ia[1].get(k: 0) + count(fa: fa) - 2 + fa[1].get(k: 0);
+}
+fn uint8 main() {
+    int32 r = run();
+    return cast<uint8>(live == 0 ? r : 1);
+}

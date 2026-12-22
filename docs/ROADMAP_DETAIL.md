@@ -4654,22 +4654,6 @@ answer is a copy: `{ let mut d = r.data; put(&mut d); r.data = d; }`. kama's cho
 receiver and a build into such a member, naming the copy to write, and making the copy itself where the member is
 handed over; the build into one is a store of a value built aside either way. **Size:** M.
 
-<a id="s2-contract-handle-collection"></a>
-
-#### A collection of handles over a contract cannot be written or walked (KR-654)
-
-```kama fragment
-DynamicArray<Shared<Src>> scs = DynamicArray.empty();      // `Src` a contract
-scs.add(item: give t);                                     // builds
-scs[0] = give u;                                           // "cannot `give` out of a field/element"
-foreach (Shared<Src> s in scs) { … }                       // "needs a nullary `iterator()`"
-```
-
-Both refused on `0.9.1249` and `0.9.1253` (probes `c3_33` of the run-time hold's eighth review, and `c1` beside it);
-the same program over a class, `DynamicArray<Shared<HS>>`, builds. The first message is wrong on its face: the store
-puts a value into the element and takes none out. `foreach (ref Shared<Src> s in scs)` builds (`c3_34`). An `InlineArray`
-literal of `give`n contract handles is refused the same way. **Size:** S.
-
 <a id="s2-derived-ctor-base-const"></a>
 
 ### A derived constructor writes its base's `const` field (KR-662)
