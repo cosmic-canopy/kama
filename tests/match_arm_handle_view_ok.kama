@@ -1,0 +1,29 @@
+// KR-643: an arm's payload binding is held only while the subject is that arm's variant, and only in what it holds:
+// growing another object, or one the other arm's view is not in, runs, the subject an element of a list as well. A
+// binding is found by its uses, never by its spelling: one the arm does not use, spelled as an argument label is, holds
+// nothing. Returns 42.
+import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.items.add(item: 0); i = i + 1; } return 2; }
+}
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 gv(ConstView<int32> v, Shared<H> b) { int32 g = b.grow(); return v[0] + g; }
+fn ConstView<int32> pass(ConstView<int32> v) { return v; }
+fn Optional<Shared<H>> mk(Shared<H> s) { return Optional::Some(value: give s); }
+type resource Box { friend main[...]; Optional<Shared<H>> o; public ctor make(Shared<H> s) { this.o = Optional::Some(value: give s); } }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> c = new H.make(); Shared<H> d = new H.make();
+    Optional<Shared<H>> none = Optional::None;
+    if (sumv(v: match (none) { case Some(value: h): h.view(); case None: c.view(); }, k: a.grow()) != 42) { return 1; }
+    Box x = Box.make(s: copy d);
+    if (gv(v: match (x.o) { case Some(value: h): h.view(); case None: c.view(); }, b: a) != 42) { return 2; }
+    Optional<Shared<H>> o = Optional::Some(value: copy c);
+    if (gv(v: match (o) { case Some(value: v): pass(v: c.view()); case None: d.view(); }, b: a) != 42) { return 3; }
+    if (gv(v: match (o) { case Some(value: value): pass(v: value.view()); case None: d.view(); }, b: a) != 42) { return 4; }
+    DynamicArray<Optional<Shared<H>>> arr = DynamicArray.empty(); arr.add(item: copy o);
+    if (gv(v: match (arr[0]) { case Some(value: h): h.view(); case None: d.view(); }, b: a) != 42) { return 5; }
+    return cast<uint8>(sumv(v: match (o) { case Some(value: h): h.view().slice(from: 0, count: 1); case None: d.view(); }, k: a.grow()));
+}

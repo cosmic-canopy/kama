@@ -3043,6 +3043,11 @@ static inline void kama_access_end(kama_access* a) {
 #define KAMA_CALL_ACCESS(ka, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line) \
     kama_access ka __attribute__((cleanup(kama_access_end))); \
     kama_access_begin(&ka, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line)
+// An access taken only under `cond` (a `match` arm's payload, held through the subject while it is that arm's variant):
+// declared apart from its begin, as a hold is, so one never begun ends as nothing (kama_hold_drop).
+#define KAMA_CALL_ACCESS_IF(ka, cond, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line) \
+    kama_access ka __attribute__((cleanup(kama_hold_drop))) = { 0 }; \
+    if (cond) kama_access_begin(&ka, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line)
 #define KAMA_CALL_CHECK(ka, obj, olen, ocls, lo, len, hlo, hlen, hcls, mod, holds, at, file, line) \
     kama_access_check(obj, olen, ocls, lo, len, mod, file, line)
 // ...and a call on a field of `this` in a method whose object was found clean on entry (`kama_tclean`) checks only when

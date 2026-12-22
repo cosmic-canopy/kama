@@ -2031,7 +2031,10 @@ What the model counts:
   method's alike (a handle among them, `ref o.sh`, in the value it holds too; `m.pass(p: ref a.at(i: 0))` in `a`'s
   value, not the local `m`), a view a view's method hands back in what that view reads, an element of a view in what
   the view reads (`a.vm()[0]`, and `(c ? a.vm() : d.vm())[0]` in what both arms' views read), a `?:` in the objects of both arms and a value `match` in those of every arm, a block
-  arm's `:=` value included, and a place in a named constructor or a destructor as anywhere but in that body's own
+  arm's `:=` value included, one an arm yields from its own payload binding in what the binding holds while the <!-- test: match_arm_handle_view_held, match_arm_handle_view_call, match_arm_handle_view_ok -->
+  subject is that arm's variant (`case Some(value: h): h.view()`, with `h` a second handle, in a nested `match`'s arm <!-- test: match_arm_handle_view_nested -->
+  too; the subject a name or an element of a list, `arr[0]`, and one on any other subject is refused), and a place <!-- test: match_arm_handle_view_element -->
+  in a named constructor or a destructor as anywhere but in that body's own <!-- xfail: match_arm_handle_view_temp -->
   `this`. A method that skips its own checks because its object was clean on entry
   checks them while it holds a place, which may be in its own object through a handle. So
   with `b` a second handle to `a`'s value, `a.at(i: 0) += b.grow()` traps at `grow`'s write, which would free the <!-- test: shared_hold_compound, shared_hold_this_compound -->

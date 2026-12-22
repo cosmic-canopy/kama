@@ -1295,6 +1295,7 @@ match_alias_subject_write_ref_arg	match_alias_subject_write_ref_arg.kama:8:54
 match_arm_bare_binding	match_arm_bare_binding.kama:4:15
 match_arm_bare_named	match_arm_bare_named.kama:8:15
 match_arm_break_no_loop	match_arm_break_no_loop.kama:8:20
+match_arm_handle_view_temp	match_arm_handle_view_temp.kama:16:23
 match_arm_member_type_mismatch	match_arm_member_type_mismatch.kama:17:26 match_arm_member_type_mismatch.kama:17:4
 match_arm_stale_target	match_arm_stale_target.kama:10:35 match_arm_stale_target.kama:9:24 match_arm_stale_target.kama:9:35
 match_arm_view_of_local	match_arm_view_of_local.kama:12:0

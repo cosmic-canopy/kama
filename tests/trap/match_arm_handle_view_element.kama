@@ -1,0 +1,16 @@
+// KR-643: a subject that is an element of a list is read again where the hold begins, as a named one is: the view of
+// `h`, a second handle to `a`'s value in `arr[0]`, is held while `gv` grows `a` through `b`, so it traps at `grow`.
+// Through 0.9.1309 nothing was held, and `gv` read the buffer `grow` freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.items.add(item: 0); i = i + 1; } return 2; }
+}
+fn int32 gv(ConstView<int32> v, Shared<H> b) { int32 g = b.grow(); return v[0] + g; }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> b = copy a; Shared<H> c = new H.make();
+    DynamicArray<Optional<Shared<H>>> arr = DynamicArray.empty(); arr.add(item: Optional::Some(value: copy a));
+    return cast<uint8>(gv(v: match (arr[0]) { case Some(value: h): h.view(); case None: c.view(); }, b: b));
+}

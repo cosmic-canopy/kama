@@ -4578,7 +4578,7 @@ stood in nothing, held or judged, so with one handle or
 none they built and read freed storage, and the new bitwise forms did where C's had run the right side first; and a
 field of the object a `Shared` holds was held there, though only replacing the handle moves it, so
 `a.items.add(item: b.grow())` trapped where it was sound, a one-handle form was refused, and a loop of the first ran
-2.7 times as long. KR-643 is older. A sixth (183 probes) found six, fixed too. The fifth's fix left a place in the
+2.7 times as long. A view a `match` arm yields through a payload binding's handle (held since `0.9.1310`) is older. A sixth (183 probes) found six, fixed too. The fifth's fix left a place in the
 object a handle field holds held in nothing, so replacing the handle freed what a later call read, while the hold it
 kept on the object the field is in trapped a sound call through that same field; and a write of an outer object that
 replaces the handle inside it, reached through an `Owned`, was counted by no rule. Such a place is now checked, not
@@ -4653,24 +4653,6 @@ always do. Rust refuses a reference to a packed field (E0793, "reference to pack
 answer is a copy: `{ let mut d = r.data; put(&mut d); r.data = d; }`. kama's choice is between refusing a `ref`, a
 receiver and a build into such a member, naming the copy to write, and making the copy itself where the member is
 handed over; the build into one is a store of a value built aside either way. **Size:** M.
-
-<a id="s2-payload-handle-view"></a>
-
-#### A view a `match` arm yields through a payload binding's handle is held in nothing (KR-643)
-
-```kama fragment
-Optional<Shared<H>> o = Optional::Some(value: a);
-sumv(v: match (o) { case Some(value: h): h.view(); case None: c.view(); }, k: a.grow());
-```
-
-The handle `o` holds is a second one to `a`'s object, so this is the two-handle case whichever is named: `sumv` reads
-the buffer `grow` freed (ASan heap-use-after-free, `0.9.1249` and `0.9.1253`, with `a` or a copy `b` growing it). The
-hold over a view argument walks a `match`'s subject and its arms (heldTargets); the subject `o` is frame storage, and
-the arm's `h.view()` names a binding that is out of scope where the hold begins, after the `match` has run, so it
-resolves to no object. The object is the one the payload's handle holds, which the hold can name through the subject's
-payload, as the access a borrowing `match` takes does; or the `match` can hold it in its arm, before the value leaves.
-**Size:** M.
-
 
 <a id="s2-contract-handle-collection"></a>
 

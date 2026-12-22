@@ -36569,6 +36569,7 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
     // What a `ref` argument hands a callee is in each object its path leads to, and, where it is a handle read through
     // a field or an element (`ref a.sh`, `ref rs[0]`), in the object that handle holds as well.
     auto handed = [&](const SharedExpression& e) {
+        if (armNameReached(e, sayAt)) return;
         for (int k = 0;; ++k) {   // to the last object: accessTargetOf answers false past it
             AccessTarget t; bool impure = false;
             if (!accessTargetOf(e, t, &impure, /*bareWhole=*/true, k)) break;
@@ -36606,7 +36607,16 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
         heldTargets(m->subject, ts, view, sayAt, /*sayFirst=*/true);
         if (m->arms)
             for (auto& a : *m->arms)
-                if (a) if (SharedExpression av = matchArmValue(*a)) heldTargets(av, ts, view, sayAt, /*sayFirst=*/true);
+                if (a) if (SharedExpression av = matchArmValue(*a)) {
+                    // The arm's payload bindings are out of scope where the hold begins: a use of one nothing redirects
+                    // is refused (armNameReached), never held as nothing. A block arm's own local is refused by the arm
+                    // rule (refuseArmViewOfLocal) before any hold is taken.
+                    std::vector<std::string> gone;
+                    if (a->bindings) for (auto& b : *a->bindings) if (b && *b != "_") gone.push_back(*b);
+                    for (auto& g : gone) _armNames.insert(g);
+                    if (!armBindingTargets(m, *a, av, ts, view, sayAt)) heldTargets(av, ts, view, sayAt, /*sayFirst=*/true);
+                    for (auto& g : gone) _armNames.erase(_armNames.find(g));
+                }
         return;
     }
     // An element of a view is in what the view reads: `a.vm()[0]` in `a`'s items, `m.pass(v: a.view())[0]` and
@@ -36647,6 +36657,7 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
     // through one is. The first object's is refused by the access itself, except a contract argument's (`sayFirst`).
     // Every object, however deep: through 0.9.1253 the walk stopped at eight, and a place nine `Shared`s down was held
     // in none it was in, so the object it was in grew under it.
+    if (armNameReached(place, sayAt)) return;
     for (int k = 0;; ++k) {
         AccessTarget t; bool impure = false;
         if (!accessTargetOf(place, t, &impure, false, k)) {
@@ -36658,6 +36669,121 @@ void CEmitter::heldTargets(SharedExpression place, std::vector<AccessTarget>& ts
         }
         take(t);
     }
+}
+
+// A place rooted at a payload binding of a `match` arm the hold is walking, which is out of scope where the hold begins
+// and which nothing redirects (armBindingTargets maps the bindings it can reach again through `_chainTemps`). It names no
+// object there, so it is refused, never held as nothing, which would let a later argument free what the arm's value
+// reads. No program known reaches it: it stands for a use of a binding a future arm shape leaves unmapped, as one in a
+// nested `match`'s block arm was until armBindingTargets walked into it.
+bool CEmitter::armNameReached(SharedExpression e, int sayAt)
+{
+    if (_armNames.empty()) return false;
+    SharedExpression r = e;
+    for (;;) {
+        if (auto* ma = dynamic_cast<MemberAccessNode*>(r.get())) { if (!ma->expression) return false; r = ma->expression; continue; }
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(r.get())) {
+            r = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            if (!r) return false;
+            continue;
+        }
+        if (auto* iv = dynamic_cast<InvocationNode*>(r.get()))
+            if (auto* ma = dynamic_cast<MemberAccessNode*>(iv->expression.get())) { if (!ma->expression) return false; r = ma->expression; continue; }
+        break;
+    }
+    auto* id = dynamic_cast<IdentifierNode*>(r.get());
+    if (!id || !id->value || (id->qualifier && !id->qualifier->empty()) || !_armNames.count(*id->value) || _chainTemps.count(id))
+        return false;
+    if (sayAt)
+        unsupported(("`" + heldText(e) + "` " + (heldText(e) == *id->value ? std::string("is") : "is built from `" + *id->value
+                     + "`,") + " a binding of a `match` arm, which is out of scope "
+                     "where what it holds must be held while the code after it runs — make the call inside the arm, or "
+                     "bind what it names to a local first").c_str(), sayAt);
+    return true;
+}
+
+// A value an arm yields from its own payload bindings (`case Some(value: h): h.view()`) is in what they hold: with `h` a
+// `Shared`, in the object a second handle may grow. Where the hold begins the `match` has run and `h` is out of scope,
+// so through 0.9.1309 it named no object and the view read the buffer `grow` freed (KR-643). Each binding is reached
+// again through the subject's payload slot, which the subject still holds (a write of it while a binding lives is
+// refused), and only while the subject is that arm's variant. A subject that is no named place cannot be read again:
+// an arm value that uses a binding there is refused, as a place reached through code is.
+bool CEmitter::armBindingTargets(MatchNode* m, const MatchArmNode& a, SharedExpression av, std::vector<AccessTarget>& ts,
+                                 bool view, int sayAt)
+{
+    if (!a.bindings || a.bindings->empty() || !a.labels || !a.variantName || a.isWildcard()) return false;
+    std::set<std::string> names;
+    for (auto& b : *a.bindings) if (b && *b != "_") names.insert(*b);
+    std::vector<IdentifierNode*> uses;   // every use of a binding the arm value spells
+    std::function<void(ExpressionNode*)> walk = [&](ExpressionNode* n) {
+        if (!n) return;
+        if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
+            if (id->value && (!id->qualifier || id->qualifier->empty()) && names.count(*id->value)) uses.push_back(id);
+        } else if (auto* ma = dynamic_cast<MemberAccessNode*>(n)) walk(ma->expression.get());
+        else if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
+            walk(ea->expression ? ea->expression.get() : ea->identifier.get());
+            if (ea->expressionlist) for (auto& x : *ea->expressionlist) walk(x.get());
+        } else if (auto* iv = dynamic_cast<InvocationNode*>(n)) {
+            walk(iv->expression.get());
+            if (iv->args) for (auto& x : *iv->args) if (x) walk(x->expression.get());
+        } else if (auto* te = dynamic_cast<TernaryExpressionNode*>(n)) {
+            walk(te->condition.get()); walk(te->LHS.get()); walk(te->RHS.get());
+        } else if (auto* mm = dynamic_cast<MatchNode*>(n)) {   // a nested `match`: its subject, and each arm's value
+            walk(mm->subject.get());
+            if (mm->arms) for (auto& x : *mm->arms) if (x) if (SharedExpression v = matchArmValue(*x)) walk(v.get());
+        }
+    };
+    walk(av.get());
+    // A use the walk does not reach is out of scope where it is held, and heldTargets refuses it (armNameReached).
+    if (uses.empty()) return false;
+    const std::string subjCls = exprClass(m->subject);
+    auto ci = _classes.find(subjCls);
+    const VariantCase* vc = nullptr;
+    if (ci != _classes.end())
+        for (auto& v : ci->second.variants) if (v.name == *a.variantName) { vc = &v; break; }
+    // A subject read again must name the same storage, running nothing: a name, a field, `this`, or an element of std's
+    // own array, indexed by those or by literals.
+    auto* sea = dynamic_cast<ElementAccessNode*>(m->subject.get());
+    const SharedExpression sbase = !sea ? nullptr : sea->expression ? sea->expression
+                                 : std::static_pointer_cast<ExpressionNode>(sea->identifier);
+    const bool stdElement = sbase && (contiguousElemColl(exprClass(sbase)) || isFixedColl(exprClass(sbase)));
+    if (!vc || !handleReadIsPure(m->subject.get())
+        || !(dynamic_cast<IdentifierNode*>(m->subject.get()) || dynamic_cast<MemberAccessNode*>(m->subject.get())
+             || dynamic_cast<ThisAccessNode*>(m->subject.get()) || stdElement)) {
+        if (sayAt)
+            unsupported(("`" + heldText(av) + "` is built from a binding of `match (" + unparseExpr(m->subject) + ")`, "
+                         "which is out of scope where what it holds must be held while the code after it runs — make "
+                         "the call inside the arm, or bind the subject to a local first").c_str(), sayAt);
+        return true;
+    }
+    std::string subjC;
+    {
+        ScopedBool _addr(_placeAddressOnly, true);
+        subjC = emitPlace(m->subject);
+    }
+    const std::string guard = "(" + subjC + ").kama_tag == " + enumConst(subjCls, *a.variantName);
+    std::map<std::string, std::pair<bool, std::string>> saved;   // a binding's type as the scope had it, restored after
+    for (size_t i = 0; i < a.bindings->size() && i < a.labels->size(); ++i) {
+        if (!(*a.bindings)[i] || !(*a.labels)[i] || !names.count(*(*a.bindings)[i])) continue;
+        const FieldInfo* pf = nullptr;
+        for (auto& f : vc->payload) if (f.name == *(*a.labels)[i]) { pf = &f; break; }
+        if (!pf) continue;
+        const std::string& bn = *(*a.bindings)[i];
+        auto lt = _localTypes.find(bn);
+        saved[bn] = lt == _localTypes.end() ? std::make_pair(false, std::string()) : std::make_pair(true, lt->second);
+        _localTypes[bn] = fieldCType(subjCls, *pf);
+        const std::string slot = "(" + subjC + ").kama_u." + kName(*a.variantName) + "." + kMember(ci->second, pf->name);
+        for (IdentifierNode* u : uses) if (*u->value == bn) _chainTemps[u] = slot;
+    }
+    std::vector<AccessTarget> sub;
+    heldTargets(av, sub, view, sayAt, /*sayFirst=*/true);
+    for (IdentifierNode* u : uses) _chainTemps.erase(u);
+    for (auto& kv : saved) {
+        if (kv.second.first) _localTypes[kv.first] = kv.second.second;
+        else _localTypes.erase(kv.first);
+    }
+    for (auto& t : sub) { t.guard = t.guard.empty() ? guard : "(" + guard + ") && (" + t.guard + ")"; ts.push_back(t); }
+    return true;
 }
 
 bool CEmitter::heldAtRunTime(SharedExpression place, bool view)
@@ -36800,7 +36926,8 @@ std::vector<std::string> CEmitter::holdPlace(SharedExpression place, int line, s
     for (const AccessTarget& t : ts) {
         const std::string h = "kama_hold" + std::to_string(_tempCounter++);
         decls.push_back("KAMA_HOLD_DECL(" + h + ");");   // apart from its begin: see guardHoisted
-        decls.push_back("KAMA_HOLD(" + h + ", " + t.obj + ", " + t.objLen + ", " + classLit(t.objCls) + ", " + t.lo + ", "
+        decls.push_back((t.guard.empty() ? std::string() : "if (" + t.guard + ") ")
+                        + "KAMA_HOLD(" + h + ", " + t.obj + ", " + t.objLen + ", " + classLit(t.objCls) + ", " + t.lo + ", "
                         + t.len + ", " + at + ", " + trapLoc(line) + ");");
         _holdRegionEnd[h] = "/*kama:lw-" + std::to_string(r) + "*/ ";
         hs.push_back(h);
@@ -38299,9 +38426,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             auto emitAccess = [&](const AccessTarget& t, const std::string& hlo, const std::string& hlen,
                                   const std::string& hcls, bool modify, bool holds) {
                 const bool clean = t.obj == "self" && _thisClean && !insideOwnWindow();
-                const std::string mark = (clean ? "KAMA_CALL_HOLD" : "KAMA_CALL_ACCESS") + named;
+                const std::string mark = !t.guard.empty() ? "KAMA_CALL_ACCESS_IF"   // taken only where its arm ran
+                                       : (clean ? "KAMA_CALL_HOLD" : "KAMA_CALL_ACCESS") + named;
                 const std::string ka = "kama_ka" + std::to_string(_tempCounter++);
-                accessSeq += mark + "(" + ka + ", " + t.obj + ", " + t.objLen + ", " + classLit(t.objCls) + ", " + t.lo
+                accessSeq += mark + "(" + ka + (t.guard.empty() ? std::string() : ", " + t.guard) + ", " + t.obj + ", " + t.objLen + ", " + classLit(t.objCls) + ", " + t.lo
                            + ", " + t.len + ", " + hlo + ", " + hlen + ", " + classLit(hcls) + ", " + (modify ? "1, " : "0, ")
                            + (holds ? "1, " : "0, ") + at + ", " + trapLoc(srcLine) + "); ";
             };

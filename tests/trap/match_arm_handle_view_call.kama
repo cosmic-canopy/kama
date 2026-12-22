@@ -1,0 +1,19 @@
+// KR-643: a view a `match` arm yields from its payload binding `h` is held by the call it is handed to for the call's
+// length, so a callee that grows `a`'s value through the second handle `b` traps at `grow`. Through 0.9.1309 the call
+// held nothing, and the callee read the buffer `grow` freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.items.add(item: 0); i = i + 1; } return 2; }
+}
+fn int32 sumv(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 gv(ConstView<int32> v, Shared<H> b) { int32 g = b.grow(); return v[0] + g; }
+fn Optional<Shared<H>> mk(Shared<H> s) { return Optional::Some(value: give s); }
+type resource Box { friend main[...]; Optional<Shared<H>> o; public ctor make(Shared<H> s) { this.o = Optional::Some(value: give s); } }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> b = copy a; Shared<H> c = new H.make();
+    Box x = Box.make(s: copy a);
+    return cast<uint8>(gv(v: match (x.o) { case Some(value: h): h.view(); case None: c.view(); }, b: b));
+}

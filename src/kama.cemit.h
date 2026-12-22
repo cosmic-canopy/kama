@@ -5010,7 +5010,8 @@ private:
     // KR-211, Swift's exclusivity model. An ACCESS is to the storage of an object a `Shared` may hold (a "shared
     // class"): `obj` is that object, `lo`/`len` the part touched — one field, or the whole object when the place is
     // reached through one of its methods. All four are C. `shown` is the object as written, for a refusal.
-    struct AccessTarget { std::string obj, objLen, lo, len, shown, objCls, partCls; bool whole = false; };
+    // `guard`: a C condition the access is taken under, else always (an arm's payload, held through its subject: KR-643).
+    struct AccessTarget { std::string obj, objLen, lo, len, shown, objCls, partCls, guard; bool whole = false; };
     bool isSharedClass(const std::string& cls);
     bool isSharedContract(const std::string& iface);
     std::map<std::string, bool> _sharedContracts;
@@ -5110,6 +5111,10 @@ private:
     // reading runs code at (0: say nothing), past the first object, and at it too with `sayFirst`.
     void heldTargets(SharedExpression place, std::vector<AccessTarget>& ts, bool view, int sayAt, bool sayFirst);
     bool forwardsHandedPlace(SharedExpression e);
+    std::multiset<std::string> _armNames;   // payload bindings of the `match` arms heldTargets is walking, out of scope there
+    bool armNameReached(SharedExpression e, int sayAt);   // a place rooted at one of them that nothing redirects: refused
+    bool armBindingTargets(MatchNode* m, const MatchArmNode& a, SharedExpression av, std::vector<AccessTarget>& ts, bool view,
+                           int sayAt);
     // ...and whether one is held at all: what it reaches through a `Shared` (accessTargetOf), never a constructor's or a
     // destructor's own `this`. `view`: a view argument, held whatever it views.
     bool heldAtRunTime(SharedExpression place, bool view);

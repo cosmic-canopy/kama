@@ -1,0 +1,20 @@
+// KR-643: a binding of an outer arm used in a nested `match`'s block arm is held as one used directly: the view of `h`,
+// a second handle to `a`'s value, is held while `gv` grows `a` through `b`, so it traps at `grow`. Through 0.9.1309
+// nothing was held, and `gv` read the buffer `grow` freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.items.add(item: 0); i = i + 1; } return 2; }
+}
+fn int32 gv(ConstView<int32> v, Shared<H> b) { int32 g = b.grow(); return v[0] + g; }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> b = copy a; Shared<H> c = new H.make();
+    Optional<Shared<H>> o = Optional::Some(value: copy a);
+    Optional<int32> q = Optional::Some(value: 1);
+    return cast<uint8>(gv(v: match (o) {
+        case Some(value: h): match (q) { case Some(value: z): { := h.view(); } case None: c.view(); };
+        case None: c.view();
+    }, b: b));
+}
