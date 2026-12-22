@@ -1,0 +1,17 @@
+// A collection is reached before its index runs, as a user `operator[]`'s receiver is (KR-655), so an index that moves
+// what the collection is in is refused: an `InlineArray` in an element of a `DynamicArray` the index grows, read or
+// stored. Through 0.9.1283 each built and read or wrote the buffer the index had freed (heap-use-after-free under ASan).
+import { std::collections::DynamicArray };
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } }
+fn isize growR(ref DynamicArray<Row> a) { for (int32 k = 0; k < 1000; k++) { a.add(item: Row.make()); } return 0; }
+fn isize growI(ref DynamicArray<InlineArray<int32>#(4)> a) {
+    for (int32 k = 0; k < 1000; k++) { InlineArray<int32>#(4) z = [0; 4]; a.add(item: z); }
+    return 0;
+}
+fn int32 field() { DynamicArray<Row> a = DynamicArray.empty(); a.add(item: Row.make()); return a[0].ia[growR(a: ref a)]; }
+fn int32 element() {
+    DynamicArray<InlineArray<int32>#(4)> a = DynamicArray.empty(); InlineArray<int32>#(4) z = [42; 4]; a.add(item: z);
+    return a[0][growI(a: ref a)];
+}
+fn int32 store() { DynamicArray<Row> a = DynamicArray.empty(); a.add(item: Row.make()); a[0].ia[growR(a: ref a)] = 7; return 0; }
+fn uint8 main() { return cast<uint8>(field() + element() + store()); }

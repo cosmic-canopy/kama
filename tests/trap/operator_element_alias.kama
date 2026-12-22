@@ -1,0 +1,18 @@
+// An operator runs on an element where it lies, so two elements of one array as its receiver and its writable contract
+// operand are compared when it runs, as a method's receiver and argument are (KR-655). Through 0.9.1283 the receiver
+// `bs[i]` was a bitwise copy of the element, so `bs[1] + bs[1]` compared nothing, and the operand grew the buffer the
+// copy still pointed into: the operator read freed memory (heap-use-after-free under ASan), where `bs[i].plus(c: bs[j])`
+// trapped. Distinct elements pass; one element twice traps.
+import { std::collections::DynamicArray };
+type contract Counter for value, resource { fn void bump(); }
+type resource P implements Counter {
+    DynamicArray<int32> xs;
+    public ctor of(int32 x) { this.xs = DynamicArray.empty(); this.xs.add(item: x); }
+    public fn void bump() { for (int32 k = 0; k < 8; k++) { this.xs.add(item: 0); } }
+    public int32 operator+(Counter c) { int32 r = 0; borrow this.xs[0] as f { c.bump(); r = f; } return r; }
+}
+fn int32 add(isize i, isize j) {
+    DynamicArray<P> bs = DynamicArray.empty(); bs.add(item: P.of(x: 1)); bs.add(item: P.of(x: 2));
+    return bs[i] + bs[j];
+}
+fn uint8 main() { int32 a = add(i: 0, j: 1); return cast<uint8>(a + add(i: 1, j: 1)); }

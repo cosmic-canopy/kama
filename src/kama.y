@@ -93,6 +93,10 @@ static void requireBraced(const SharedStatement& body, YYLTYPE* loc, yyscan_t sc
  * only say "unexpected DEC_LITERAL_NO_SUFFIX, expecting IDENTIFIER", naming the grammar rather than the rule, so a
  * value pattern is parsed here to be refused by name (KR-164). The emitter says the same for `case _:` over an
  * integer subject, which parses. */
+// `[…]` holds one index (KR-655). The list the rule takes is for the message: `m[0, side()]` indexed with `0` and dropped
+// `side()`, which never ran, on every collection and every user `operator[]`.
+static const char* kOneIndex =
+    "`[…]` takes one index — `m[i, j]` is not two indexes; write `m[i][j]`, or a method that names both (`m.at(row: i, col: j)`)";
 static const char* kMatchOnValue =
     "`match` branches on an enum's variants — an integer, a string or a bool branches with `if`/`else if`, "
     "and kama has no `switch`";
@@ -2211,8 +2215,8 @@ variable_reference
   : expression
   ;
 element_access
-  : primary_expression LEFT_BRACKET expression_list RIGHT_BRACKET   { CHAIN_LINK(@$); $$ = std::make_shared<ElementAccessNode>(SCANNER_CODEGENCONTEXT, $1, $3); }
-  | qualified_identifier_no_generic LEFT_BRACKET expression_list RIGHT_BRACKET   { $$ = std::make_shared<ElementAccessNode>(SCANNER_CODEGENCONTEXT, $1, $3); }
+  : primary_expression LEFT_BRACKET expression_list RIGHT_BRACKET   { if ($3->size() > 1) yyerror(&@3, scanner, kOneIndex); CHAIN_LINK(@$); $$ = std::make_shared<ElementAccessNode>(SCANNER_CODEGENCONTEXT, $1, $3); }
+  | qualified_identifier_no_generic LEFT_BRACKET expression_list RIGHT_BRACKET   { if ($3->size() > 1) yyerror(&@3, scanner, kOneIndex); $$ = std::make_shared<ElementAccessNode>(SCANNER_CODEGENCONTEXT, $1, $3); }
   ;
 this_access
   : THIS   { $$ = thisNode(scanner); }
@@ -2220,7 +2224,7 @@ this_access
 base_access
     /* `base.f` is a member of `this` seen as its base, so the rules that judge `this.f` judge it (KR-647) */
   : BASE DOT IDENTIFIER   { $$ = std::make_shared<MemberAccessNode>(SCANNER_CODEGENCONTEXT, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $3), std::make_shared<BaseThisNode>(SCANNER_CODEGENCONTEXT)); }
-  | BASE LEFT_BRACKET expression_list RIGHT_BRACKET   { $$ = std::make_shared<BaseAccessNode>(SCANNER_CODEGENCONTEXT, $3); }
+  | BASE LEFT_BRACKET expression_list RIGHT_BRACKET   { if ($3->size() > 1) yyerror(&@3, scanner, kOneIndex); $$ = std::make_shared<BaseAccessNode>(SCANNER_CODEGENCONTEXT, $3); }
   ;
 new_expression
   : object_creation_expression
@@ -2629,8 +2633,8 @@ operator_body
   | SEMICOLON   { $$ = SharedBlock(); }
   ;
 overloadable_operator_declarator
-  : REF type OPERATOR LEFT_BRACKET RIGHT_BRACKET LPAREN type IDENTIFIER RPAREN   { auto d = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $2, LEFT_BRACKET, $7, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $8), SharedIdentifier(), SharedIdentifier()); d->refReturn = true; $$ = d; }   /* `ref T operator[](usize i)` — a place-returning index operator */
-  | CONST REF type OPERATOR LEFT_BRACKET RIGHT_BRACKET LPAREN type IDENTIFIER RPAREN   { auto d = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $3, LEFT_BRACKET, $8, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $9), SharedIdentifier(), SharedIdentifier()); d->refReturn = true; d->constRefReturn = true; $$ = d; }   /* `const ref T operator[](isize i)` — a READ-ONLY place-returning index operator */
+  : REF type OPERATOR LEFT_BRACKET RIGHT_BRACKET LPAREN const_opt type IDENTIFIER RPAREN   { auto d = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $2, LEFT_BRACKET, $8, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $9), SharedIdentifier(), SharedIdentifier()); d->refReturn = true; d->param1Const = ($7 != nullptr); $$ = d; }   /* `ref T operator[](usize i)` — a place-returning index operator */
+  | CONST REF type OPERATOR LEFT_BRACKET RIGHT_BRACKET LPAREN const_opt type IDENTIFIER RPAREN   { auto d = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $3, LEFT_BRACKET, $9, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $10), SharedIdentifier(), SharedIdentifier()); d->refReturn = true; d->constRefReturn = true; d->param1Const = ($8 != nullptr); $$ = d; }   /* `const ref T operator[](isize i)` — a READ-ONLY place-returning index operator */
   | type OPERATOR overloadable_operator LPAREN RPAREN   { $$ = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $1, $3, SharedIdentifier(), SharedIdentifier(), SharedIdentifier(), SharedIdentifier()); }   /* 0-param unary: `Vec2 operator-()` = `-this` */
   | type OPERATOR overloadable_operator LPAREN const_opt type IDENTIFIER RPAREN   { $$ = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $1, $3, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), SharedIdentifier(), SharedIdentifier()); $$->param1Const = ($5 != nullptr); }   /* `const` on an operand: a contract operand that is only read (KR-534) */
   | type OPERATOR overloadable_operator LPAREN const_opt type IDENTIFIER COMMA const_opt type IDENTIFIER RPAREN   { $$ = std::make_shared<ClassOperatorDeclaratorNode>(SCANNER_CODEGENCONTEXT, $1, $3, $6, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $7), $10, std::make_shared<IdentifierNode>(SCANNER_CODEGENCONTEXT, $11) ); $$->param1Const = ($5 != nullptr); $$->param2Const = ($9 != nullptr); }

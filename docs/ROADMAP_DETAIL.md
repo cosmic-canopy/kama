@@ -3776,6 +3776,69 @@ The field step auto-derefs the handle by its address, and a call's by-value resu
 rvalue. A method call through the same handle (`f.expr().getV()`) builds, and so does a named local; the field step
 wants its handle held where it can be addressed, and dropped as a call's result is. **Size:** S.
 
+<a id="s2-index-scalar-type"></a>
+
+### An index of any scalar type is accepted and converted by C (KR-674)
+
+**Found 2026-12-21** on `0.9.1280`, while a user `operator[]`'s index was made an argument (`0.9.1284`).
+
+```kama
+DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40); a.add(item: 42);
+float32 v = 1.7;
+int32 x = a[v];        // builds: element 1, the float truncated by C
+bool t = true;
+int32 y = a[t];        // builds: element 1
+char c = 'a';
+int32 z = a[c];        // builds: element 97, an out-of-bounds trap at run time
+```
+
+An `InlineArray` takes the same three. Every integer width indexes too: `usize`, `uint32`, `int64`, `uint8` and
+`int32` all build, where a call to `fn g(isize i)` refuses each of them ("argument `i` expects `isize`, so it cannot be
+given an `int32` — kama has no implicit numeric conversion"). Nothing checks an index's type: a `DynamicArray`'s
+`operator[](isize i)` gets its index emitted bare, and so does an `InlineArray`'s. SPEC says the opposite twice: § "`isize`
+is the size type" makes every `operator[]` and index parameter an `isize`, and § "There is no implicit numeric
+conversion" names an argument as a crossing.
+
+**Two answers; a float, a `bool` and a `char` are refused under both:**
+
+1. **SPEC as written.** An index is an `isize`, a literal typed by it; any other integer wants `cast<isize>(…)`, as an
+   argument does. One rule for an index and an argument. The cost is every index written with a counter of another
+   width, in the corpus and in packages; it has not been measured.
+2. **Any integer indexes.** An index of another integer type converts with the range check a narrowing `cast` has, so a
+   value no `isize` holds traps as an out-of-bounds index does; SPEC gains the exception.
+
+Making the index an argument (`0.9.1284`) left the integer case as it found it (`indexParamIsInteger`) for this
+ruling; a user `operator[]` with any other index type already answers to the argument rules. **Wants:** the corpus measured under
+option 1, and the comparison with other languages read and cited, before the ruling. **Size:** S for the refusal, M
+with the corpus under option 1.
+
+<a id="s2-string-index-key"></a>
+
+### A `string`-keyed `operator[]` is refused by the rule for text (KR-675)
+
+**Found 2026-12-21** on `0.9.1283`, probing a user `operator[]`'s index.
+
+```kama
+type resource Names {
+    int32 v;
+    public ctor make() { this.v = 42; }
+    public const ref int32 operator[](string name) { return this.v; }   // refused
+}
+```
+
+`refuseStringOperand` refuses every operator that takes a `string`, ruled 2026-11-14 against `V operator+(string s)`:
+`string`'s `+`, `==` and `!=` are the compiler's own, and interpolation is the one way to put a value into text, so a
+type's `+` taking text would be a second way, and one that converts a value to text at a `+`. An index key builds no
+text, and the same operator over a `Key` value type is accepted, so `string` is the one key type refused. The message
+also prints the operator as `operator/*?op*/` (KR-615).
+
+std's `Map` declares no `operator[]`, by its own choice: a lookup can miss, and `getRef` names that where `m[k]` would
+hide it (`lib/std/collections/map.kama`). That is std's API, not a language rule.
+
+**Options.** (a) Keep the refusal for `[]` too, with a message that says why for an index. (b) Let `operator[]` alone
+take a `string` key, since the 2026-11-14 reason is about building text; `+`, `==` and the rest keep the refusal.
+Recommendation: (b), because the refusal then has one reason everywhere it applies. **Size:** S.
+
 <a id="s2-raw-element-untyped"></a>
 
 ### An element read through a typed raw pointer is not type-checked (KR-659)
@@ -4619,17 +4682,6 @@ question. It sits beside the Linux box's `const` arc (KR-532), which may want it
 - **Where to look.** `moveOnlySource` (`src/kama.cemit.cpp`), which names a move's source, ends on the field/element
   sentence for any name that is not a move-tracked local, and a `ref` parameter is not one. Its `const` arm reports and
   then carries on to that last sentence as well. **Size:** S.
-
-<a id="s2-index-operator-argument"></a>
-
-### A user `operator[]`'s index is emitted raw (KR-655)
-
-Found by the same review (`c009`, `c035`, `c036`); present on `0.9.1228`. `emitPlace` lowers `t[i]` over a user
-`operator[]` to `(*T__op_index(&t, <i>))`, with `<i>` from a bare `emitExpression`. Every other call, `operator+`
-included, lowers its arguments through the parameter: a contract parameter takes a contract value, a `ref` one an
-address, and a writable contract is judged against a `const` or `?:` place. So `t[x]`, with `const ref int32
-operator[](Counter d)` and `x` a `Leaf`, is a C error, and once that builds, `t[c ? x : y]` and `t[x]` over a `const
-Leaf x` must be refused as `poke(d: c ? x : y)` is. The index wants the call path's argument lowering. **Size:** S.
 
 <a id="s2-probe-inner-calls"></a>
 
@@ -12718,7 +12770,22 @@ once (`kama_access_clean`) and branch on it at each access: a call through a fie
 clean, and a field write is `kama_tclean ? (void)0 : kama_access_write(…)`. So nothing runs on the clean path; the cost
 is what the other path's opaque call does to the loop around it, to be measured before deciding: likely `self->k_sum`
 stored and reloaded each pass, where the unchecked loop keeps it in a register, and the loop not unswitched on
-`kama_tclean`. The answers to weigh are a clean twin of the body that the entry branches to once, or clang's loop unswitching coaxed by the branch's form. **Size:** M.
+`kama_tclean`. The answers to weigh are a clean twin of the body that the entry branches to once, or clang's loop unswitching coaxed by the branch's form.
+
+**A read-only body pays a full check per call through a field (measured 2026-12-21).** `cleanForm` twins or branches
+only a body that writes through `this`; one that only reads keeps `KAMA_CALL_CHECK` on every call through a field, as
+`this.items.length()` always has. Since `0.9.1284` a user `operator[]` on a field is such a call (it arms the access a
+method call arms, so a second handle's write inside the index traps, `operator_shared_index`), so this loop pays it:
+
+```kama fragment
+type resource Core { DynamicArray<int32> items;
+    public fn int64 sum(int64 n) { int64 s = 0; for (int64 i = 0; i < n; i++) { s = s + cast<int64>(this.items[cast<isize>(i & 1023)]); } return s; } }
+Shared<Core> c = new Core.make(); c.sum(n: 300000000);
+```
+
+`--release`, Apple M-series, seven interleaved rounds: `0.9.1283` (no check, a hole) median 112 ms, `0.9.1284` 164 ms,
+1.46 times. Whose cost: a method of a type a `Shared` may hold that indexes a field in a hot loop and writes nothing
+through `this`. The same two answers apply, with the clean-on-entry test asked of a reading body too. **Size:** M.
 
 <a id="s9-packed-le-reads"></a>
 

@@ -1,0 +1,19 @@
+// `[…]` takes one index (KR-655). Through 0.9.1283 a second one was parsed and dropped, on a built-in array, a std
+// collection and a user `operator[]` alike, read or stored: `m[0, side()]` indexed with `0` and `side()` never ran.
+import { std::collections::DynamicArray };
+static int32 calls = 0;
+type resource M {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 42); this.d.add(item: 7); }
+    public ref int32 operator[](isize i) { return this.d[i]; }
+    public const ref int32 operator[](isize i) { return this.d[i]; }
+}
+fn isize side() { calls = calls + 1; return 1; }
+fn uint8 main() {
+    M m = M.make();
+    InlineArray<int32>#(2) ia = [42, 7];
+    DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 1);
+    int32 r = m[0, side()] + ia[0, side()] + d[0, side()];
+    ia[0, side()] = 3;
+    return cast<uint8>(r + calls);
+}

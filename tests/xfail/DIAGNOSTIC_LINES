@@ -415,6 +415,7 @@ const_copy_element	const_copy_element.kama:9:57
 const_copy_foreach	const_copy_foreach.kama:10:57
 const_copy_local	const_copy_local.kama:12:36
 const_copy_map_get	const_copy_map_get.kama:11:51
+const_copy_operand	const_copy_operand.kama:25:57 const_copy_operand.kama:26:59 const_copy_operand.kama:27:45
 const_copy_payload_field	const_copy_payload_field.kama:12:52
 const_copy_return	const_copy_return.kama:9:45
 const_copy_self	const_copy_self.kama:11:49
@@ -1071,7 +1072,9 @@ import_repeated	import_repeated.kama:4:24
 in_as_name	in_as_name.kama:5:19 in_as_name.kama:6:41
 index_const_write	index_const_write.kama:6:4
 index_give_element	index_give_element.kama:3:0 index_give_element.kama:5:29 index_give_element.kama:5:4 index_give_element.kama:6:4 index_give_element.kama:7:19 index_give_element.kama:7:4 index_give_element.kama:8:23
+index_moves_collection	index_moves_collection.kama:11:95 index_moves_collection.kama:14:11 index_moves_collection.kama:16:88
 index_no_operator	index_no_operator.kama:10:39
+index_one_expression	index_one_expression.kama:16:16 index_one_expression.kama:16:32 index_one_expression.kama:16:47 index_one_expression.kama:17:7
 infer_generic_variant_arg	infer_generic_variant_arg.kama:4:32
 inherit_depth_exceeded	inherit_depth_exceeded.kama:20:0
 inherit_leaf_output_contract	inherit_leaf_output_contract.kama:23:11
@@ -1564,9 +1567,10 @@ operator_arity	operator_arity.kama:5:4
 operator_cmp_declared	operator_cmp_declared.kama:14:8 operator_cmp_declared.kama:9:4
 operator_dup	operator_dup.kama:7:4
 operator_eq_missing	operator_eq_missing.kama:10:8
+operator_index_argument	operator_index_argument.kama:26:77 operator_index_argument.kama:27:105 operator_index_argument.kama:28:58 operator_index_argument.kama:29:91
 operator_index_const_receiver	operator_index_const_receiver.kama:10:39
 operator_index_copy_handle	operator_index_copy_handle.kama:30:43 operator_index_copy_handle.kama:33:4
-operator_index_pair_mismatch	operator_index_pair_mismatch.kama:14:0 operator_index_pair_mismatch.kama:20:0 operator_index_pair_mismatch.kama:32:0
+operator_index_pair_mismatch	operator_index_pair_mismatch.kama:15:0 operator_index_pair_mismatch.kama:21:0 operator_index_pair_mismatch.kama:33:0 operator_index_pair_mismatch.kama:41:0
 operator_index_writes_receiver	operator_index_writes_receiver.kama:13:38 operator_index_writes_receiver.kama:14:76
 operator_instance_collision	operator_instance_collision.kama:11:0
 operator_literal_fits_two	operator_literal_fits_two.kama:11:10
@@ -1576,6 +1580,7 @@ operator_operand_moved_generic	operator_operand_moved_generic.kama:14:48 operato
 operator_operand_no_conversion	operator_operand_no_conversion.kama:11:10
 operator_operand_writes	operator_operand_writes.kama:28:55 operator_operand_writes.kama:29:43 operator_operand_writes.kama:30:61 operator_operand_writes.kama:31:62 operator_operand_writes.kama:32:50
 operator_reads_this	operator_reads_this.kama:12:27 operator_reads_this.kama:19:38 operator_reads_this.kama:27:49 operator_reads_this.kama:34:49
+operator_receiver_argument	operator_receiver_argument.kama:70:39 operator_receiver_argument.kama:71:48 operator_receiver_argument.kama:72:53 operator_receiver_argument.kama:73:40 operator_receiver_argument.kama:74:39 operator_receiver_argument.kama:75:53 operator_receiver_argument.kama:76:58 operator_receiver_argument.kama:77:58 operator_receiver_argument.kama:81:11
 operator_scalar_ambiguous	operator_scalar_ambiguous.kama:11:10
 operator_string_operand	operator_string_operand.kama:10:0 operator_string_operand.kama:18:0 operator_string_operand.kama:9:0
 opindex_const_write	opindex_const_write.kama:9:4

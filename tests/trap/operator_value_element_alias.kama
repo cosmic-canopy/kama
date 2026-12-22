@@ -1,0 +1,16 @@
+// A value-type element as an operator's receiver is the element where it lies, compared with a writable contract operand
+// as `bs[i].plus(c: bs[j])` is (KR-655). Through 0.9.1283 the left operand was copied into a temporary when the right
+// one was a call or an element, so `bs[1] + bs[1]` compared the copy and ran with two names for one element; it traps.
+import { std::collections::DynamicArray };
+type contract Counter for value, resource { fn void bump(); }
+type value P implements Counter {
+    public int32 x;
+    public ctor of(int32 x) { this.x = x; }
+    public fn void bump() { this.x = this.x + 1; }
+    public int32 operator+(Counter c) { int32 before = this.x; c.bump(); return before * 10 + this.x; }
+}
+fn int32 add(isize i, isize j) {
+    DynamicArray<P> bs = DynamicArray.empty(); bs.add(item: P.of(x: 1)); bs.add(item: P.of(x: 2));
+    return bs[i] + bs[j];
+}
+fn uint8 main() { int32 a = add(i: 0, j: 1); return cast<uint8>(a + add(i: 1, j: 1)); }

@@ -1,0 +1,86 @@
+// An operator is a call: its receiver (the method form's left operand, the indexed value) is judged against its operand
+// or index as a method's receiver is against its arguments (KR-655). So a writable contract operand or index may not be
+// the receiver again, an element of it, or what a view receiver views; a view index of the receiver's storage may not
+// ride beside an operator that grows it; an operand or index that grows what the receiver is in is refused, each as its
+// method twin is; and the free form's two writable contract operands may not be one object, as a call's two arguments may
+// not. Through 0.9.1283 the operands, the view index, the integer index and the free form built and read or wrote freed
+// memory (heap-use-after-free under ASan), and a contract operand or index reached the C compiler; the method twin of
+// each was refused.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+type contract Grower for value, resource { fn void grow(); }
+type contract Viewer for value, resource { const fn const ref int32 first(); }
+type resource T implements Grower, Viewer {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); }
+    public fn void grow() { for (int32 k = 0; k < 1000; k++) { this.d.add(item: 0); } }
+    public const fn const ref int32 first() { return this.d[0]; }
+    public fn ref int32 at0() { return this.d[0]; }
+    public fn int32 growRet() { this.grow(); return 1; }
+    public ref int32 operator[](Grower g) { g.grow(); return this.d[0]; }
+    public const ref int32 operator[](Grower g) { return this.d[0]; }
+    public int32 operator+(Grower g) { g.grow(); return this.d[0]; }
+}
+type resource W {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); }
+    public fn View<int32> win() { return this.d.viewMut(); }
+    public ref int32 operator[](View<int32> v) { for (int32 k = 0; k < 1000; k++) { this.d.add(item: 0); } v[0] = 9; return this.d[0]; }
+}
+type resource R implements Viewer {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); }
+    public const fn const ref int32 first() { return this.d[0]; }
+    public fn void grow() { for (int32 k = 0; k < 1000; k++) { this.d.add(item: 0); } }
+    public ref int32 operator[](const Viewer v) { this.grow(); return this.d[0]; }
+}
+type value P {
+    public int32 x;
+    public ctor of(int32 x) { this.x = x; }
+    public int32 operator+(Grower g) { g.grow(); return this.x; }
+}
+type resource GP implements Grower {
+    DynamicArray<P> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: P.of(x: 1)); }
+    public fn void grow() { for (int32 k = 0; k < 1000; k++) { this.d.add(item: P.of(x: 0)); } }
+    public fn ref P first() { return this.d[0]; }
+}
+type resource Leafy implements Grower {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); }
+    public fn void grow() { for (int32 k = 0; k < 1000; k++) { this.d.add(item: 0); } }
+    public fn ref int32 at0() { return this.d[0]; }
+    public int32 operator+(Grower a, Grower b) { a.grow(); b.grow(); return 1; }
+}
+type view Win {
+    ConstView<int32> v;
+    public ctor over(ConstView<int32> v) { this.v = v; }
+    public int32 operator+(Grower g) { g.grow(); return this.v[0]; }
+    public const ref int32 operator[](Grower g) { g.grow(); return this.v[0]; }
+}
+type resource Viewed implements Grower {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); }
+    public fn void grow() { for (int32 k = 0; k < 1000; k++) { this.d.add(item: 0); } }
+    public const fn Win win() { return Win.over(v: this.d.view()); }
+}
+fn isize grow(ref DynamicArray<DynamicArray<int32>> a) {
+    for (int32 k = 0; k < 1000; k++) { DynamicArray<int32> e = DynamicArray.empty(); a.add(item: give e); }
+    return 0;
+}
+fn int32 selfIndex() { T t = T.make(); t[t] = 5; return 1; }
+fn int32 selfOperand() { T t = T.make(); return t + t; }
+fn int32 elementOperand() { GP g = GP.make(); return g.first() + g; }
+fn int32 constIndex() { R r = R.make(); r[r] = 5; return 1; }
+fn int32 viewIndex() { W w = W.make(); w[w.win()] = 5; return 1; }
+fn int32 freeForm() { Leafy l = Leafy.make(); return l + l; }
+fn int32 viewOperand() { Viewed t = Viewed.make(); return t.win() + t; }
+fn int32 viewIndexed() { Viewed t = Viewed.make(); return t.win()[t]; }
+fn int32 indexGrows() {
+    DynamicArray<DynamicArray<int32>> a = DynamicArray.empty();
+    DynamicArray<int32> row = DynamicArray.empty(); row.add(item: 1); a.add(item: give row);
+    return a[0][grow(a: ref a)];
+}
+fn uint8 main() {
+    return cast<uint8>(selfIndex() + selfOperand() + elementOperand() + constIndex() + viewIndex() + freeForm() + viewOperand()
+                       + viewIndexed() + indexGrows());
+}

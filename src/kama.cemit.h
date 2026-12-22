@@ -3524,6 +3524,7 @@ private:
     MethodInfo* indexOpOf(const std::string& cls, bool constTwin);   // `ref T operator[]`, or its `const ref` twin
     void refuseIndexPairMismatch(const ClassOperatorDeclaratorNode* d, const MethodInfo* twin, const std::string& where,
                                  int line);   // the two `operator[]`s agree (KR-579)
+    bool indexParamIsInteger(const MethodInfo* op) const;   // an integer index, converted as C converts it (KR-674)
     MethodInfo* pickIndexOp(ElementAccessNode* ea, bool written);    // the one `ea` calls (KR-579)
     bool elementHoldsWritableHandle(ElementAccessNode* ea);          // ...the writable one on a writable receiver
     std::map<std::string, bool> _elemHoldsHandle;                     // its answer, per element type
@@ -4725,6 +4726,44 @@ private:
     SharedExpression baseInstallOf(SharedStatement st);
     void             checkBaseInstall(ClassInfo& owner, SharedBlock body, int ctorLine, const CtorInfo* self);
     std::string emitMethodCall(InvocationNode* call, MemberAccessNode* recv);
+    // A queued receiver comparison (`_recvAliasPending`) its call never placed is refused when the call's emission ends.
+    struct RecvAliasGuard {
+        CEmitter* e; const void* key; int line;
+        ~RecvAliasGuard() {
+            auto it = e->_recvAliasPending.find(key);
+            if (it == e->_recvAliasPending.end()) return;
+            for (auto& c : it->second)
+                e->unsupported((c.shownArg + " and the receiver " + c.shownRecv + " may name one element, and this call "
+                                "has no place to compare them when it runs — pass a distinct place, or copy one into a "
+                                "local first").c_str(), line);
+            e->_recvAliasPending.erase(it);
+        }
+    };
+    // The later-write rule's sentence for the receiver, said once the arguments are emitted and only if they said
+    // nothing: a `give` of the receiver in an argument is KR-644's to refuse, in its own words.
+    struct LaterSay {
+        CEmitter* e; std::string msg; const ASTNode* at = nullptr; long mark = 0;
+        ~LaterSay() { if (!msg.empty() && e->_diagAttempts == mark) e->unsupported(msg.c_str(), at); }
+    };
+    void judgeReceiverArgs(InvocationNode* call, SharedExpression receiver, const std::string& cls, const std::string& mcls,
+                           MethodInfo* rmi, const std::string& method, const MethodInfo* opMi, long recvSaid,
+                           LaterSay& recvMoved);   // a call's receiver against its arguments (KR-655)
+    // An operator judged as the call it is (KR-655) for as long as its operands are emitted: its receiver (the
+    // method form's left operand, the indexed value) against its operand or index, by judgeReceiverArgs. The free form
+    // takes both by value and has no receiver.
+    struct OperatorCallJudge {
+        std::shared_ptr<InvocationNode> call;     // the call the rules key on: `receiver.<op>(<param>: operand, …)`
+        std::map<std::string, std::string> names; // each parameter as its operand is said: "index", "right-hand operand"
+        std::unique_ptr<RecvAliasGuard> guard;
+        LaterSay say;
+        OperatorCallJudge(CEmitter& e, SharedExpression receiver, const std::string& cls, MethodInfo* op,
+                          const std::vector<SharedExpression>& operands, int line);
+    };
+    // An operator's call, emitted through emitReorderedCall as a method's is (KR-655): `self` is the receiver's address,
+    // "" for the free form; `params` replaces the operator's own (an integer index, handed over untyped).
+    std::string emitOperatorCall(const OperatorCallJudge& judged, MethodInfo* op, SharedExpression receiver,
+                                 const std::string& self, int line, const std::vector<ParamSig>* params = nullptr);
+    std::map<std::string, std::string> _pendingOperandNames;   // ...its operands' words, taken by emitReorderedCall
     bool        isTypeReceiver(MemberAccessNode* ma, std::string& outType);            // X.name -> X is a type?
     std::string unpinnedCtor(const std::string& disp, const std::string& method);   // "cannot tell which `Box` …"
     std::string unpinnedCtorReceiver(SharedExpression receiver);   // that sentence when `receiver` is such a ctor
@@ -4971,6 +5010,10 @@ private:
     struct PendingAccess { AccessTarget t; bool modify = false; bool armed = false; std::string recvCls; bool handsNothing = false;
                            SharedExpression recv; };   // the receiver, for a hold while the arguments run (KR-608)
     PendingAccess _recvAccess;
+    // Set while a place a rule has already reached is emitted again for its address (accessTargetOf, holdPlace): an
+    // operator on its path is lowered as its call and arms no access of its own (emitOperatorCall). Through the KR-655 work
+    // each `kids[0]` in a held path re-armed a writable access inside the hold it was computing, and trapped against it.
+    bool _placeAddressOnly = false;
     void armReceiverAccess(SharedExpression recvExpr, const MethodInfo* mi);
     const ASTNode* _writeChecked = nullptr;    // the write whose access is checked already, in this emission of it
     std::string writeAccessC(SharedExpression target, int line);
@@ -5028,6 +5071,7 @@ private:
     // An operator's operands left to right, whatever C's argument order (see argIsConstant's OPERAND ORDER).
     bool operandMayAct(const SharedExpression& e);
     bool leftOperandTakesTemp(const SharedExpression& e);
+    bool userOperatorCall(int token, const SharedExpression& lhs, const SharedExpression& rhs);   // KR-655
     std::string emitBinaryInOrder(int token, SharedExpression lhs, SharedExpression rhs, int line);
     std::string placeBeforeValue(const std::vector<std::string*>& parts, const SharedExpression& value, size_t h0,
                                  SharedExpression held = nullptr, int line = 0);

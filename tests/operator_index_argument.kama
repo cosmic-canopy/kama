@@ -1,0 +1,57 @@
+// A user `operator[]`'s index is its argument, handed over as a call's is (KR-655): a contract value borrows its object
+// (written through by a writable parameter, read through a `const` one, which takes a `?:` or a `const` object too), a
+// value is copied and a resource moves. Through 0.9.1283 the index was passed bare: `t[leaf]` over `operator[](Counter d)`
+// reached the C compiler with a `Leaf` where a `Counter` goes, and a resource key was dropped twice. Exit 42.
+import { std::collections::DynamicArray };
+type contract Counter for value, resource { fn void bump(); const fn int32 count(); }
+type value Leaf implements Counter {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 count() { return this.n; }
+}
+type value Key { public int32 k; public ctor of(int32 k) { this.k = k; } }
+type resource RKey {
+    DynamicArray<int32> k;
+    public ctor of(int32 k) { this.k = DynamicArray.empty(); this.k.add(item: k); }
+    public const fn int32 get() { return this.k[0]; }
+}
+type resource T {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 10); this.d.add(item: 20); }
+    public ref int32 operator[](Counter c) { c.bump(); return this.d[0]; }                     // writes its key
+    public const ref int32 operator[](Counter c) { return this.d[cast<isize>(c.count())]; }   // a pair takes one index
+}
+type resource TC {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 10); this.d.add(item: 20); }
+    public const ref int32 operator[](const Counter c) { return this.d[cast<isize>(c.count())]; }   // reads its key
+}
+type resource U {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 1); this.d.add(item: 2); }
+    public const ref int32 operator[](Key k) { return this.d[cast<isize>(k.k)]; }
+}
+type resource V {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 3); this.d.add(item: 4); }
+    public const ref int32 operator[](RKey k) { return this.d[cast<isize>(k.get())]; }
+}
+fn uint8 main() {
+    T t = T.make();
+    Leaf x = Leaf.make(n: 0);
+    t[x] = 5;                                       // the writable one: bumps `x` to 1, writes d[0]
+    int32 r = x.n;                                  // 1
+    const Leaf one = Leaf.make(n: 1);
+    TC tc = TC.make();
+    r = r + tc[one];                                // a `const` index over a `const` key: d[1] = 20 -> 21
+    bool c = true;
+    r = r + tc[c ? x : one];                        // a `?:`, read: d[1] -> 41
+    U u = U.make();
+    Key k = Key.of(k: 0);
+    r = r + u[k] - u[Key.of(k: 1)] + 1;             // 1 - 2 + 1 -> 41
+    V v = V.make();
+    RKey rk = RKey.of(k: 0);
+    r = r + v[rk] - 2;                              // moves `rk`: 3 - 2 -> 42
+    return cast<uint8>(r);
+}

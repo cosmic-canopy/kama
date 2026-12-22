@@ -1,0 +1,30 @@
+// A user `operator[]`'s index is its argument (KR-655), so it answers to every rule a call's argument does. A writable
+// contract index borrows its object for writing, so a `const` one and a `?:` are refused, as `poke(d: c ? x : y)` is; a
+// resource key moves, so a second use of it is refused; and a number is not converted to a `float32` key. Through
+// 0.9.1283 the index was passed bare: the first two reached the C compiler, `t[j]` twice read freed memory, and the
+// float key was converted silently.
+import { std::collections::DynamicArray };
+type contract Counter for value, resource { fn void bump(); const fn int32 count(); }
+type value Leaf implements Counter {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public fn void bump() { this.n = this.n + 1; }
+    public const fn int32 count() { return this.n; }
+}
+type resource RKey {
+    DynamicArray<int32> k;
+    public ctor of(int32 k) { this.k = DynamicArray.empty(); this.k.add(item: k); }
+    public const fn int32 get() { return this.k[0]; }
+}
+type resource T {
+    int32 v;
+    public ctor make() { this.v = 40; }
+    public const ref int32 operator[](Counter d) { d.bump(); return this.v; }
+}
+type resource F { int32 v; public ctor make() { this.v = 42; } public const ref int32 operator[](float32 at) { return this.v; } }
+type resource K { int32 v; public ctor make() { this.v = 42; } public const ref int32 operator[](RKey k) { return this.v; } }
+fn int32 constKey() { T t = T.make(); const Leaf x = Leaf.make(n: 1); return t[x]; }
+fn int32 ternaryKey(bool c) { T t = T.make(); Leaf x = Leaf.make(n: 1); Leaf y = Leaf.make(n: 2); return t[c ? x : y]; }
+fn int32 floatKey() { F f = F.make(); int32 i = 1; return f[i]; }
+fn int32 movedKey() { K k = K.make(); RKey j = RKey.of(k: 1); int32 a = k[j]; return a + k[j]; }
+fn uint8 main() { return cast<uint8>(constKey() + ternaryKey(c: true) + floatKey() + movedKey()); }

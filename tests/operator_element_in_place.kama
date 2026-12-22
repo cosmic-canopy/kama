@@ -1,0 +1,63 @@
+// An operator runs on an element where it lies (KR-655). Through 0.9.1283 an element receiver was a copy, so `++vs[0]`
+// on a user type stepped the copy and the array kept its value, and `++iv[1]` likewise; and where the right operand was
+// a call, the left one was copied first, so `vs[0] + setX(x: ref vs[0].x)` read a stale `this` where its method twin
+// read the write, and the free form's writable contract left operand bumped the copy (`l * one()`). A built-in index
+// that writes an array held in place, grows another, or only reads moves nothing, and builds. Exit 42.
+import { std::collections::DynamicArray };
+type value V {
+    public int32 x;
+    public ctor make(int32 x) { this.x = x; }
+    public V operator+(V o) { return V.make(x: this.x + o.x); }
+    public V operator++() { this.x = this.x + 1; return this; }
+    public int32 operator-(int32 k) { return this.x - k; }
+    public const fn int32 minus(int32 k) { return this.x - k; }
+}
+type contract Counter for value, resource { fn void bump(); }
+type value P implements Counter {
+    public int32 x;
+    public ctor of(int32 x) { this.x = x; }
+    public fn void bump() { this.x = this.x + 1; }
+    public int32 operator*(Counter a, int32 k) { a.bump(); return k; }
+}
+fn int32 setX(ref int32 x) { x = 100; return 1; }
+fn int32 one() { return 1; }
+type resource R {
+    DynamicArray<int32> xs;
+    public ctor make(int32 x) { this.xs = DynamicArray.empty(); this.xs.add(item: x); }
+    public int32 operator+(int32 k) { return this.xs[0] + k; }
+    public R operator++() { this.xs[0] = this.xs[0] + 1; return R.make(x: this.xs[0]); }
+    public const fn int32 first() { return this.xs[0]; }
+}
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [10; 4]; } }
+fn isize zap(ref InlineArray<int32>#(4) a) { a[0] = 40; return 0; }
+fn isize growOther(ref DynamicArray<int32> b) { for (int32 k = 0; k < 100; k++) { b.add(item: k); } return 1; }
+fn isize last(const ref DynamicArray<Row> a) { return cast<isize>(a.length()) - 1; }
+fn uint8 main() {
+    DynamicArray<V> vs = DynamicArray.empty(); vs.add(item: V.make(x: 1)); vs.add(item: V.make(x: 2));
+    ++vs[0];
+    V s = vs[0] + vs[1];
+    DynamicArray<R> rs = DynamicArray.empty(); rs.add(item: R.make(x: 10));
+    ++rs[0];
+    int32 t = rs[0] + 1;
+    InlineArray<V>#(2) iv = [V.make(x: 5), V.make(x: 6)];
+    ++iv[1];
+    InlineArray<int32>#(4) ia = [1; 4];
+    int32 x = ia[zap(a: ref ia)];
+    DynamicArray<Row> a = DynamicArray.empty(); a.add(item: Row.make());
+    DynamicArray<int32> other = DynamicArray.empty();
+    int32 y = a[0].ia[growOther(b: ref other)] + a[0].ia[last(a: a)];
+    a[0].ia[growOther(b: ref other)] = 2;
+    int32 m = vs[1] - setX(x: ref vs[1].x);         // the operator reads `this` after its operand ran, as `minus` does
+    int32 n = vs[1].minus(k: setX(x: ref vs[1].x));
+    P l = P.of(x: 7);
+    int32 o = l * one();                            // the free form borrows `l` itself
+    int32 bad = 0;
+    if (vs[0].x != 2) { bad = bad + 1; }
+    if (s.x != 4) { bad = bad + 2; }
+    if (rs[0].first() != 11 || t != 12) { bad = bad + 4; }
+    if (iv[1].x != 7) { bad = bad + 8; }
+    if (x != 40 || y != 20 || a[0].ia[1] != 2) { bad = bad + 16; }
+    if (m != 99 || n != 99) { bad = bad + 32; }
+    if (l.x != 8 || o != 1) { bad = bad + 64; }
+    return cast<uint8>(bad == 0 ? 42 : bad);
+}

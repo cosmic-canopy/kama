@@ -325,7 +325,9 @@ Built-in generics, monomorphized per element type and backed by the C runtime (u
 the Rust-`Vec` model); **indexing is bounds-checked** (a clean trap, not UB). An indexed element `a[i]` is
 a **place** (an lvalue): you can write a field through it (`a[i].x = v`), index it again
 (`m[i][j] = v`), compound-assign it (`a[i] += x`), or borrow it (`ref a[i]`) — every form stays
-bounds-checked. (Reading `a[i]` still yields a copy.)
+bounds-checked. (Reading `a[i]` still yields a copy.) `[…]` takes one index: two are written `m[i][j]`. <!-- xfail: index_one_expression -->
+The collection is reached before its index runs, so an index that moves what it is in is refused <!-- xfail: index_moves_collection -->
+(`a[0].ia[grow(a: ref a)]`).
 
 ```kama
 import { std::collections::FixedArray, std::collections::DynamicArray };
@@ -6992,7 +6994,8 @@ writable one copied out of a `const` place would write what the place only reads
 judged by its type: a writable `Shared` or `Weak`, or a writable view, through its fields, variants and type
 arguments. A `Locked<T>` (each write is made under its lock), a `Shared<immutable T>` and a plain value copy freely.
 Such a copy may initialize a `const` local or a `const` by-value parameter, and go nowhere else: not a plain local, <!-- xfail: const_copy_const_local, const_copy_element, const_copy_argument -->
-a field or an element, an argument to a parameter that is not `const`, or the `return` of a function that read it <!-- xfail: const_copy_return, const_copy_payload_field -->
+a field or an element, an argument to a parameter that is not `const`, an operator's operand or index that is not <!-- xfail: const_copy_operand -->
+`const`, or the `return` of a function that read it <!-- xfail: const_copy_return, const_copy_payload_field -->
 through a `const` parameter. A variant built around it and a value-producing `match` are judged where their whole
 value goes. A by-value `foreach` over a `const` place copies each element, so it borrows them instead: <!-- xfail: const_copy_foreach -->
 `foreach (const ref T x in …)`. `sameObject` takes `const` handles, so it compares them too.
@@ -7080,9 +7083,16 @@ write their operand and say so: `++`/`--`, refused on a `const` operand, and `re
 writable and so needs a writable receiver. An operator that needs `this` writable for a call that changes nothing is
 written in the free form, which takes both operands by value (`T operator+(T a, T b)`).
 
+An operator is a call on its receiver (the method form's left operand, or the value indexed) with its operand or
+index as the argument, and answers to every rule a method call's receiver does. An element receiver is the element <!-- test: operator_element_in_place -->
+where it lies, as a method's is: `++vs[0]` steps the element. A writable contract operand or index
+may not be the receiver again or hold it (`t + t`, `t[t]`, `g.first() + g`), a view index may not view the storage
+of a receiver its operator grows, and an operand or index that moves what the receiver is in is refused <!-- xfail: operator_receiver_argument -->
+(`a[0][grow(a: ref a)]`), each as `t.plus(g: t)` or `a[0].at(i: grow(a: ref a))` is.
+
 A type indexed through a `const` receiver declares **`const ref T operator[]`** beside it, which reads `this` as <!-- test: operator_index_pair -->
-`const`. The two are one index read two ways, so they take the same index type, hand out the same element type,
-and are declared on one type: a derived type does not add one beside the other it inherits. <!-- xfail: operator_index_pair_mismatch -->
+`const`. The two are one index read two ways, so they take the same index type, `const` included, hand out the same
+element type, and are declared on one type: a derived type does not add one beside the other it inherits. <!-- xfail: operator_index_pair_mismatch -->
 `v[i]` picks one as Rust picks `Index` or `IndexMut`: the writable one where the element is written (assigned, stepped,
 handed to a writable parameter or bound to a contract value that is not `const`, an operator's operand and a <!-- test: operator_index_pick -->
 constructor's argument among them, the receiver of a method that is not `const`, returned as a writable place, a <!-- xfail: operator_operand_writes -->
@@ -8289,8 +8299,8 @@ keeps exact IEEE semantics at zero cost and never routes through `Comparable`. (
 **not** `Hashable` — NaN and ±0.0 make it a bad key — while its `Comparable` impl is a *total* order with
 NaN sorting last, which is what the sorted containers need. Same split as Rust's `total_cmp` vs `PartialEq`.)
 
-A user type may define a **place-returning index operator** — `public ref T operator[](usize i)` —
-whose body returns a place (`return this.cells[i]`). It lowers to `T* C__kama_op_index(C* self, size_t i)`,
+A user type may define a **place-returning index operator** — `public ref T operator[](isize i)` —
+whose body returns a place (`return this.cells[i]`). It lowers to `T* C__kama_op_index(C* self, ptrdiff_t i)`,
 and the caller derefs the place, so `g[i] = v`, `g[i] += 1`, `m[i][j] = v`, `m[i].field = v`, and
 `ref g[i]` all work — the same place semantics as a built-in collection, now expressible in the
 language (so a `Vec`/matrix can be written *in* kama). The place is a **second-class borrow** of
@@ -8299,7 +8309,10 @@ and a `const` receiver indexes through the `const ref T operator[]` declared bes
 read-only view over an `UnsafeConstPtr<T>` — declares that in the operator itself: **`const ref T
 operator[](isize i)`** returns a read-only place (§ `const fn`), so `cv[i].method()` reaches only `const fn`
 methods and `cv[i] = v` is refused whatever the receiver's own constness. Bounds safety is the operator's responsibility — a <!-- xfail: const_ref_index_write -->
-`InlineArray`/collection-backed body is auto-checked; a raw `UnsafePtr<T>` body is `unsafe`. The same place-return
+`InlineArray`/collection-backed body is auto-checked; a raw `UnsafePtr<T>` body is `unsafe`. The index is the operator's <!-- test: operator_index_argument -->
+argument, handed over as a call's is: a contract value borrows its object, for writing unless the parameter is <!-- xfail: operator_index_argument -->
+written `const` (`operator[](const Key k)`), and a resource moves unless it is `Copyable`. Through 0.9.1283 it was
+passed bare, so `t[k]` over a `Key` contract reached the C compiler and a resource key was dropped twice. The same place-return
 works for a **named method** — `public fn ref T at(usize i) { … }` — so `v.at(i) = x` too. It also
 works on a **free function** and a **`static` method** — `fn ref int32 at(ref Buf b, usize i) { return
 b.d[i]; }`, called as `at(b: ref b, i: 0) = 5`. Because a free/static function has no `this`, the

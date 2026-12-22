@@ -5709,12 +5709,17 @@ std::string CEmitter::addrOfOperand(SharedExpression e, const std::string& cls, 
     // lets a chained mutation `m.getRef(k).bump()` / `m.getRef(k) = x` write THROUGH the borrow, like `a[i]`.
     // A member is a place only when its root is one: `mkPlain().arr.length()` takes the address of a field
     // of a call result, which C refuses, so it gets the compound-literal copy an rvalue gets (isCRvalue).
-    bool lvalue = dynamic_cast<IdentifierNode*>(n)
+    // An ELEMENT is a place too, reached as emitPlace reaches it, so the operator runs on the element where it lies, as
+    // `bs[i].plus(c: bs[j])` does. Through 0.9.1283 it was copied bitwise into a compound literal: `bs[i] + bs[j]` over a
+    // writable contract operand handed the operator a copy of a resource whose buffer the operand then grew and freed
+    // (the copy read freed memory, and no comparison of the two elements ran), and `++ps[0]` incremented the copy.
+    const bool element = dynamic_cast<ElementAccessNode*>(n) != nullptr;
+    bool lvalue = dynamic_cast<IdentifierNode*>(n) || element
                   || (dynamic_cast<MemberAccessNode*>(n) && !isCRvalue(e))
                   || invocationReturnsPlace(dynamic_cast<InvocationNode*>(n))
                   || (dynamic_cast<TernaryExpressionNode*>(n) && isNamedValue(n));
     const std::string constTy = constantTempCType(e);
-    std::string em = emitExpression(e);
+    std::string em = element ? emitPlace(e) : emitExpression(e);
     if (!constTy.empty()) return "(" + constTy + "[]){ " + em + " }";
     if (lvalue || cls.empty()) {
         // A READ-ONLY place (a `const ref T` call, `cv[i]` through a const `operator[]`) is a `T const*` in
@@ -6347,36 +6352,15 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
     // (checkTemplatesAsWritten) sees `T` abstract and emits nothing, so it hands over nothing: `x + x` under an
     // `Arithmetic` bound is what numeric generics are, and an instance with a resource that cannot be reused is refused
     // where that instance is made.
-    auto operand = [&](size_t pi, SharedExpression e) -> std::string {
-        const long said = _diagAttempts;
-        // A contract operand borrows its object, as a contract argument does. Handed over by value, the object itself
-        // was passed where the operator takes a fat pointer (it passed `kama check` and failed in the C compiler), and
-        // a named resource was moved into a borrow.
-        if (!_probingTemplate && pi < mi->params.size() && !mi->params[pi].byRef && isInterface(mi->params[pi].className)) {
-            const ParamSig& p = mi->params[pi];
-            const std::string what = "the operand `" + p.name + "`";
-            rejectContractNonConformance(p.className, e, what.c_str(), line);
-            const std::string t = hoistCtorIfInline(e);
-            if (t.empty()) rejectUnhoistableCtor(e);
-            if (!p.isConst) markIndexWrite(e);   // borrowed for writing: its `[]` is the writable one (KR-579)
-            return contractBorrowOf(p.className, e, t.empty() ? emitExpression(e) : t, !t.empty(), what, line, p.isConst);
-        }
-        const std::string val = emitOperandByValue(e);
-        if (_probingTemplate || pi >= mi->params.size() || mi->params[pi].byRef) return val;
-        return byValueArg(mi->params[pi], e, 0, val, line, said);
-    };
+    // ...and since KR-655 an operator IS that call: its operands are its arguments, emitted by emitReorderedCall with every
+    // rule a call's arguments answer to, and the method form's left operand is its receiver (emitOperatorCall).
     if (mi->arity == 1) {   // method form: `A__op(&lhs, rhs)` (rvalue lhs -> compound-literal temporary)
-        if (!mi->params.empty() && !isInterface(mi->params[0].className))
-            rejectValueKindMismatch(mi->params[0].className, rhs, "the right-hand operand", line);
+        const OperatorCallJudge judged(*this, lhs, lc, mi, { rhs }, line);   // `lhs` is the receiver
         const std::string self = addrOfOperand(lhs, lc, line);
-        return mi->cName + "(" + self + ", " + operand(0, rhs) + ")";
+        return emitOperatorCall(judged, mi, lhs, self, line);
     }
-    if (mi->params.size() >= 2) {   // free form: both by value
-        if (!isInterface(mi->params[0].className)) rejectValueKindMismatch(mi->params[0].className, lhs, "the left-hand operand", line);
-        if (!isInterface(mi->params[1].className)) rejectValueKindMismatch(mi->params[1].className, rhs, "the right-hand operand", line);
-    }
-    const std::string left = operand(0, lhs);
-    return mi->cName + "(" + left + ", " + operand(1, rhs) + ")";
+    const OperatorCallJudge judged(*this, SharedExpression(), lc, mi, { lhs, rhs }, line);   // free form: both by value
+    return emitOperatorCall(judged, mi, SharedExpression(), std::string(), line);
 }
 
 // a compound-assignment token maps to its binary operator (`a += b` == `a = a + b`) for a
@@ -6411,7 +6395,8 @@ std::string CEmitter::emitUnaryUserOp(int opToken, SharedExpression operand, int
         return "0";
     }
     canAccess(&_classes[oc], mi->visibility, opName, line);
-    return mi->cName + "(" + addrOfOperand(operand, oc, line) + ")";   // rvalue operand → hoisted temp
+    const OperatorCallJudge judged(*this, operand, oc, mi, {}, line);   // a call on its operand, with no arguments (KR-655)
+    return emitOperatorCall(judged, mi, operand, addrOfOperand(operand, oc, line), line);   // rvalue operand → hoisted temp
 }
 
 // ---------------------------------------------------------------------------
@@ -9786,7 +9771,12 @@ void CEmitter::forEachPlaceUse(SharedStatement s, const std::function<void(const
             if (writable && writesOnly && !contiguousElemColl(receiverClass(r))) wrote(r, ln);
             if (writable || written) placeUse = r.get();
             E(r, ln);
-            if (ea->expressionlist) for (auto& x : *ea->expressionlist) E(x, ln);
+            // A writable contract index borrows its object for writing, as such an argument does (KR-655).
+            const bool indexWrites = op && !op->params.empty() && !indexParamIsInteger(op) && paramWrites(op->params[0]);
+            if (ea->expressionlist) for (auto& x : *ea->expressionlist) {
+                if (indexWrites) { if (writesOnly) wrote(x, ln); placeUse = x.get(); }
+                E(x, ln);
+            }
         } else if (auto* as = dynamic_cast<AssignmentNode*>(n)) {
             if (writesOnly) wrote(as->unaryExpression, ln);
             if (onAssign && armed) (*onAssign)(as);
@@ -24465,6 +24455,29 @@ bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll,
     // `hash`/`equals` would read struct bytes, not content, and Map lookups would miss).
     if (dynamic_cast<ThisAccessNode*>(recv.get()))
         recvExpr = "(*" + recvExpr + ")";
+    // The collection is reached before its index runs, as a user `operator[]`'s receiver is (KR-655), so an index that
+    // moves what the collection is in is refused: through 0.9.1283 `a[0].ia[grow(a: ref a)]`, an `InlineArray` in an
+    // element of the `DynamicArray` `grow` adds to, read and stored through the buffer `grow` had freed.
+    if (idxExpr && !_probingTemplate && !_ctCheck && operandMayAct(idxExpr)) {
+        std::vector<std::vector<std::string>> rin;
+        std::vector<std::string> rbox;
+        size_t rown = 0;
+        bool rstrict = false;
+        std::vector<std::string> hit;
+        int hitLine = 0;
+        if (placeCanMove(recv, rin, rbox, false, &rown, &rstrict)
+            && laterWriteMoves(rin, rbox, false, idxExpr, hit, hitLine, rown, rstrict)) {
+            std::vector<std::string> moved;
+            int movedLine = 0;
+            const bool frees = !rstrict || laterWriteMoves(rin, rbox, false, idxExpr, moved, movedLine, rown, false);
+            unsupported(("the index writes `" + placeText(hit) + "` (line " + std::to_string(hitLine) + "), which `"
+                         + unparseExpr(recv) + "`, the indexed value, is in: it is reached before its index runs, so "
+                         + (frees ? std::string("the element would be in storage the index moved or freed")
+                                  : std::string("a `Shared` may hold what it is in, and a write there while it is "
+                                                "reached would free it"))
+                         + ". Compute the index into a local first").c_str(), ea);
+        }
+    }
     idx      = idxExpr ? emitExpression(idxExpr) : "0";
     return true;
 }
@@ -24510,16 +24523,24 @@ std::string CEmitter::emitPlace(SharedExpression e)
             // method dispatch does for its receiver. The receiver goes first: holding a value receiver in
             // a temporary hoists it, and source order is receiver, then index.
             const std::string ownerCls = receiverClass(recv);
+            // The index is the operator's argument, judged against the receiver as a method's is (KR-655).
+            const SharedExpression ix = ea->expressionlist && !ea->expressionlist->empty() ? (*ea->expressionlist)[0]
+                                                                                        : SharedExpression();
+            const OperatorCallJudge judged(*this, recv, ownerCls, op, { ix }, ea->line);
             // ...and the operator runs after its index, so a `give` of the receiver there is refused (KR-644).
             const HeldScope held(*this, recv, "the indexed `" + heldText(recv) + "`");
             std::string recvAddr = dynamic_cast<ThisAccessNode*>(recv.get())
                                        ? emitExpression(recv)
                                        : ((chainThroughConstPlace(recv) ? "(" + ownerCls + "*)" : std::string())
                                           + "&(" + indexReceiverPlace(recv, ownerCls, ea->line) + ")");
-            std::string idxE = (ea->expressionlist && !ea->expressionlist->empty())
-                                   ? emitExpression((*ea->expressionlist)[0]) : "0";
-            return "(*" + op->cName + "(" + recvAddr + ", " + idxE
-                 + (_locations && _trackCallerCNames.count(op->cName) ? ", " + trapLoc(ea->line) : std::string()) + "))";
+            // The index is the operator's argument, lowered as a call's is: a contract borrows its object (and a writable
+            // one is judged against a `const` or `?:` place), a value is handed off. Through 0.9.1283 it was emitted bare,
+            // so `t[leaf]` over `operator[](Counter d)` reached clang (KR-655). An INTEGER index keeps C's conversion to
+            // the parameter until KR-674 rules which integers index: it is handed over with no type to be judged against.
+            if (!ix) return "(*" + op->cName + "(" + recvAddr + ", 0))";   // the parser gives `[]` an index; never reached
+            std::vector<ParamSig> untyped;
+            if (indexParamIsInteger(op)) { untyped = op->params; untyped[0].className.clear(); untyped[0].kindCType.clear(); }
+            return "(*" + emitOperatorCall(judged, op, recv, recvAddr, ea->line, untyped.empty() ? nullptr : &untyped) + ")";
         }
     }
     return emitExpression(e);
@@ -24618,14 +24639,31 @@ void CEmitter::refuseIndexPairMismatch(const ClassOperatorDeclaratorNode* d, con
 {
     const ClassOperatorDeclaratorNode* o = twin && twin->opDecl ? twin->opDecl->operatorDeclarator.get() : nullptr;
     if (!d || !o) return;
-    if (kamaTypeText(d->param1Type) == kamaTypeText(o->param1Type) && kamaTypeText(d->returnType) == kamaTypeText(o->returnType))
+    // ...and the index alike, `const` included (KR-655): a writable `Counter` index beside a `const Counter` one wrote what
+    // the index borrows through one of the two and not the other, so a call's write scan, which reads one, and its
+    // emission, which runs the other, judged different calls.
+    if (kamaTypeText(d->param1Type) == kamaTypeText(o->param1Type) && d->param1Const == o->param1Const
+        && kamaTypeText(d->returnType) == kamaTypeText(o->returnType))
         return;
     const ClassOperatorDeclaratorNode* w = d->constRefReturn ? o : d;
     const ClassOperatorDeclaratorNode* c = d->constRefReturn ? d : o;
-    unsupported(("`" + where + "` declares `const ref " + kamaTypeText(c->returnType) + " operator[](" + kamaTypeText(c->param1Type)
-                 + ")` beside `ref " + kamaTypeText(w->returnType) + " operator[](" + kamaTypeText(w->param1Type) + ")` — the "
-                 "two are one index read two ways, so they take the same index type and hand out the same element type")
-                    .c_str(), line);
+    auto index = [&](const ClassOperatorDeclaratorNode* x) {
+        return std::string(x->param1Const ? "const " : "") + kamaTypeText(x->param1Type);
+    };
+    const bool onlyConst = kamaTypeText(d->param1Type) == kamaTypeText(o->param1Type)
+                        && kamaTypeText(d->returnType) == kamaTypeText(o->returnType);
+    unsupported(("`" + where + "` declares `const ref " + kamaTypeText(c->returnType) + " operator[](" + index(c)
+                 + ")` beside `ref " + kamaTypeText(w->returnType) + " operator[](" + index(w) + ")` — the "
+                 "two are one index read two ways, so they take the same index type"
+                 + std::string(onlyConst ? ", `const` included" : " and hand out the same element type")).c_str(), line);
+}
+
+// An `operator[]` whose index is an integer (`isize i`), which takes any integer index today (KR-674).
+bool CEmitter::indexParamIsInteger(const MethodInfo* op) const
+{
+    if (!op || op->params.empty()) return true;
+    const std::string& c = op->params[0].className;
+    return (cNumBits(c) && !cNumFloat(c) && c != "kama_char") || cNumTargetWidth(c);
 }
 
 MethodInfo* CEmitter::indexOpOf(const std::string& cls, bool constTwin)
@@ -35884,6 +35922,7 @@ std::vector<std::string> CEmitter::holdPlace(SharedExpression place, int line, s
     // A box checked instead: its pointer where the place is reached, compared where it is used (KAMA_BOX), and an erased
     // box's table too.
     if (bx) {
+        ScopedBool _addr(_placeAddressOnly, true);
         const std::string bc = emitPlace(bx);
         const bool fat = _classes[exprClass(bx)].isIntrinsicColl;
         const std::vector<std::string> ptrs = fat ? std::vector<std::string>{ "(" + bc + ").kama_obj", "(" + bc + ").kama_vtbl" }
@@ -35913,6 +35952,16 @@ std::string CEmitter::checkedValue(const std::string& value)
     return "({ __auto_type " + t + " = (" + value + "); " + c + t + "; })";
 }
 
+// Does `lhs <token> rhs` lower to a user operator's call, which emitBinaryOperator routes through emitOperatorCall? A
+// user-typed operand, not a `string` one, and not the same-type comparison emitBinaryOperator hands to `equals`/`compare`.
+bool CEmitter::userOperatorCall(int token, const SharedExpression& lhs, const SharedExpression& rhs)
+{
+    const std::string lc = exprClass(lhs), rc = exprClass(rhs);
+    const bool lUser = userOperandType(lc, _classes), rUser = userOperandType(rc, _classes);
+    if ((!lUser && !rUser) || exprIsString(lhs) || exprIsString(rhs)) return false;
+    return !(isComparisonToken(token) && lUser && rUser && lc == rc);
+}
+
 std::string CEmitter::emitBinaryInOrder(int token, SharedExpression lhs, SharedExpression rhs, int line)
 {
     // The call rule for two: the left operand goes first when the right one may act, and also when it acts itself and
@@ -35921,7 +35970,11 @@ std::string CEmitter::emitBinaryInOrder(int token, SharedExpression lhs, SharedE
     // as the operand, and at every link of a 10,000-link chain of names `kama check` took 170 s where it took 68 (0.9.1056).
     if (_scopes.empty() || _ctCheck || _chainTemps.count(lhs.get())) return emitBinaryOperator(token, lhs, rhs, line);
     const bool rightReads = !argIsConstant(rhs) && !isUnsuffixedLiteralTree(rhs.get());
-    if (!leftOperandTakesTemp(lhs)) {
+    // A user operator is a call (KR-655), and emitReorderedCall runs it as one: the receiver is reached first and read
+    // when the operator runs, the operands are evaluated in the order written. Copied into a temporary here, the method
+    // form's receiver was a copy, so `vs[0] + setX(x: ref vs[0].x)` read a stale `this` and `bs[i] + bs[j]` over a writable
+    // contract operand compared the copy, and the free form's writable contract left operand bumped the copy (`l * one()`).
+    if (!leftOperandTakesTemp(lhs) || userOperatorCall(token, lhs, rhs)) {
         // ...and one read where it lives is read after the right one ran, so a `give` there may not take it (KR-644):
         // `s + eat(x: give s)` read the emptied `s`. One read into a temporary first (`s.length()`, `d[0]`) is free.
         const HeldScope held(*this, lhs, "the left operand `" + unparseExpr(lhs) + "`");
@@ -36125,6 +36178,26 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     // indirect forms (`(*f)`, a bindable's `((T)x.fn)`, `(r).vtbl->m`, `vptr->m`). The direct ones become
     // call-graph edges because they are in the C (buildCallGraph); the indirect ones are gated at their own
     // sites, where the member being dispatched is still in hand.
+    // An operator's operands are said as its caller wrote them, "the index", not by their parameter's name (KR-655).
+    // Taken here, so no call among the arguments inherits them.
+    const std::map<std::string, std::string> operandNames = std::move(_pendingOperandNames);
+    _pendingOperandNames.clear();
+    auto argWord = [&](const std::string& n) -> std::string {
+        auto it = operandNames.find(n);
+        return it != operandNames.end() ? it->second : "argument `" + n + "`";
+    };
+    auto argNoun = [&](const std::string& n) -> std::string {   // a noun phrase that can open a sentence
+        auto it = operandNames.find(n);
+        return it != operandNames.end() ? "the " + it->second : "argument `" + n + "`";
+    };
+    auto paramWord = [&](const std::string& n) -> std::string {   // what its declaration calls it
+        auto it = operandNames.find(n);
+        return it != operandNames.end() ? it->second : std::string("parameter");
+    };
+    auto argNamed = [&](const std::string& n) -> std::string {
+        auto it = operandNames.find(n);
+        return it != operandNames.end() ? "the " + it->second : "`" + n + "`";
+    };
     PendingAccess recvAccess = _recvAccess;   // KR-211: this call's receiver access, if emitDispatch armed one
     _recvAccess = PendingAccess();
     std::vector<RecvAliasCheck> recvAlias;    // ...and its receiver comparisons, if emitMethodCall queued any
@@ -36231,8 +36304,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         if (bp == BorrowPair::Check) { aliasChecks.push_back({ x.pi, y.pi, "`" + ax + "`", "`" + ay + "`" }); return true; }
         if (ax == ay) shown = ax;   // one spelling twice: say it as written, `xs[1]` rather than `xs[…]`
         if (!x.isConst && !y.isConst)
-            unsupported(("`" + shown + "` is passed as two overlapping mutable arguments in one call (`" + x.name
-                         + "` and `" + y.name + "`" + (ax != ay ? ", as `" + ax + "` and `" + ay + "`" : "")
+            unsupported(("`" + shown + "` is passed as two overlapping mutable arguments in one call (" + argNamed(x.name)
+                         + " and " + argNamed(y.name) + (ax != ay ? ", as `" + ax + "` and `" + ay + "`" : "")
                          + ")" + why + " — the callee would hold two mutable borrows of the same object; pass "
                          "distinct places, or read one into a local first").c_str(), srcLine);
         else {
@@ -36240,10 +36313,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             const RefArg& m = x.isConst ? y : x;
             const std::string ac = unparseExpr(c.expr), am = unparseExpr(m.expr);
             unsupported(("`" + shown + "` is passed both as the read-only " + (c.contract ? "`const` contract" : "`const ref`")
-                         + " argument `" + c.name + "` and as the mutable " + (m.contract ? "contract" : "`ref`/`out`")
-                         + " argument `" + m.name + "` in one call"
+                         + " " + argWord(c.name) + " and as the mutable " + (m.contract ? "contract" : "`ref`/`out`")
+                         + " " + argWord(m.name) + " in one call"
                          + (ac != am ? " (as `" + ac + "` and `" + am + "`)" : "") + why + " — the callee could "
-                         "change or free what it reads through `" + c.name + "`. Pass distinct places, or copy one "
+                         "change or free what it reads through " + argNamed(c.name) + ". Pass distinct places, or copy one "
                          "into a local first").c_str(), srcLine);
         }
         return true;
@@ -36278,18 +36351,19 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             : "`" + (w.known ? o.text : w.text) + "` is a view of storage the compiler cannot name, so nothing tells it "
               "apart from `" + (w.known ? w.text : o.text) + "`";
         if (oIsView)
-            unsupported(("the view arguments `" + w.name + "` and `" + o.name + "` of one call may share a buffer, and `"
-                         + w.name + "` is written: " + why + ". The callee may hand them to two children, so a call's views "
+            unsupported(((operandNames.empty() ? "the view arguments `" + w.name + "` and `" + o.name + "`"
+                                               : "the views " + argNamed(w.name) + " and " + argNamed(o.name))
+                         + " of one call may share a buffer, and " + argNamed(w.name) + " is written: " + why + ". The callee may hand them to two children, so a call's views "
                          "are held apart as two windows at a receiver are — pass the parts of a `splitAt` (`case "
                          "Halves(before: l, after: r)`), which never overlap").c_str(), srcLine);
         else
-            unsupported(("the view argument `" + w.name + "` writes the buffer the `const ref` argument `" + o.name
-                         + "` reads, in one call: " + why + ". The callee may hand the view to a child and read `" + o.name
+            unsupported(("the view " + argWord(w.name) + " writes the buffer the `const ref` " + argWord(o.name)
+                         + " reads, in one call: " + why + ". The callee may hand the view to a child and read `" + o.name
                          + "` beside it — pass the view alone, or a copy of what is read").c_str(), srcLine);
     };
     auto viewArgConflict = [&](const std::vector<std::string>& a, const std::string& viewName,
                                const std::string& mutName) {
-        unsupported(("`" + placeText(a) + "` is borrowed by the view argument `" + viewName + "` and also "
+        unsupported(("`" + placeText(a) + "` is borrowed by the view " + argWord(viewName) + " and also "
                      "passed as a mutable `ref`/`out` argument (`" + mutName + "`) in the same call — the "
                      "callee holds a window over storage it may grow, and growing it leaves that window "
                      "dangling. Pass the view alone and let the callee mint what it needs, or copy into an "
@@ -36510,8 +36584,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // KR-531: a by-value parameter keeps what it is handed; a `const` one keeps it read-only.
         if (!p.byRef && !p.isOut && !p.className.empty() && !isInterface(p.className) && !_genericContracts.count(p.className)) {
             ConstCopyDest cd;
-            cd.what = "the argument `" + p.name + "`"; cd.accepted = p.isConst;
-            cd.remedy = "declare the parameter `const`, or take the place it is read through mutably";
+            cd.what = "the " + argWord(p.name); cd.accepted = p.isConst;
+            cd.remedy = "declare the " + paramWord(p.name) + " `const`, or take the place it is read through mutably";
             checkConstCopy(argExpr, cd, srcLine);
         }
         // A contract parameter borrows a place, which is judged where the borrow is made (contractBorrowOf). A fresh
@@ -36521,8 +36595,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             contractBorrowPlaces(argExpr, borrowed);
             if (borrowed.empty()) {
                 ConstCopyDest cd;
-                cd.what = "the argument `" + p.name + "`"; cd.accepted = p.isConst;
-                cd.remedy = "declare the parameter `const`";
+                cd.what = "the " + argWord(p.name); cd.accepted = p.isConst;
+                cd.remedy = "declare the " + paramWord(p.name) + " `const`";
                 checkConstCopy(argExpr, cd, srcLine);
             }
         }
@@ -36542,17 +36616,17 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         const std::string& pKindCType = p.kindCType.empty() ? p.className : p.kindCType;
         // A `const UnsafePtr<T>` parameter lowers to `const T*` and so accepts the read-only pointer; a
         // plain `UnsafePtr<T>` one is a writable sink.
-        if (!p.isConst) rejectConstPtrWiden(pKindCType, argExpr, ("argument `" + p.name + "`").c_str(), srcLine);
+        if (!p.isConst) rejectConstPtrWiden(pKindCType, argExpr, argNoun(p.name).c_str(), srcLine);
         if (!pKindCType.empty() && !isInterface(pKindCType))
             rejectValueKindMismatch(pKindCType, argExpr,
-                                    ("argument `" + p.name + "`").c_str(), srcLine);
+                                    argNoun(p.name).c_str(), srcLine);
         // ...and the check that belongs in the branch the line above skips. A contract param is exempt
         // from the KIND rule because a contract admits every kind — but nothing was put in its place, so
         // the one position that skipped the kind check checked nothing at all, and a non-conforming
         // argument reached clang as `<Concrete>__kama_as_<Contract>: undeclared identifier`.
         else if (!pKindCType.empty())
             rejectContractNonConformance(pKindCType, argExpr,
-                                         ("argument `" + p.name + "`").c_str(), srcLine);
+                                         argNoun(p.name).c_str(), srcLine);
         // Borrow uniqueness — see `refPairConflict` above. Read `byRef` and `isConst` off the RESOLVED callee
         // signature, never the call-site marker: the `ref` marker is optional (only `out` is mandatory), so the
         // marker would miss the commonest spelling.
@@ -36586,8 +36660,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                         decided.insert(seen.pi);
             for (auto& m : mine) refArgs.push_back(m);
             // Not an `out` argument: the hole it fills may be named nowhere else in the call (KR-495's rule says so).
-            const std::string what = contractArg ? "the contract argument `" + p.name + "`"
-                                   : std::string(p.isConst ? "the `const ref`" : "the `ref`") + " argument `" + p.name + "`";
+            const std::string what = contractArg ? "the contract " + argWord(p.name)
+                                   : std::string(p.isConst ? "the `const ref`" : "the `ref`") + " " + argWord(p.name);
             if (!p.isOut) for (auto& me : mes) heldOf(me, what, false, pendingHold);
             if (p.isConst) {   // a reader beside a written view of its buffer (KR-487)
                 ViewBorrow rb; rb.places = mes; rb.name = p.name; rb.text = unparseExpr(argExpr);
@@ -36607,8 +36681,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             for (auto& r : roots) checkViewArgOverlap(r, p.name);
             ViewBorrow vb; vb.writes = carriesMutView(p.className); vb.name = p.name; vb.text = unparseExpr(argExpr);
             vb.known = viewStoragePlaces(argExpr, vb.places);
-            for (auto& r : roots) heldOf(r, "the view argument `" + p.name + "`", false, pendingHold);
-            for (auto& pl : vb.places) heldOf(pl, "the view argument `" + p.name + "`", false, pendingHold);
+            for (auto& r : roots) heldOf(r, "the view " + argWord(p.name), false, pendingHold);
+            for (auto& pl : vb.places) heldOf(pl, "the view " + argWord(p.name), false, pendingHold);
             bool said = false;   // one report per argument (KR-487)
             for (auto& o : viewBorrows)
                 if (!said && (vb.writes || o.writes) && !borrowsApart(vb, o)) {
@@ -36662,6 +36736,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                         if (ct && !ct->isFallible) { ctorCls = p.className; ctorIsFactory = true; genericCtorDest = p.className; }
                     }
                 }
+        // An argument a lowering has already evaluated into a temporary (`_chainTemps`) is that temporary, not a
+        // constructor to run: a compound's right side through a user operator (`o.sh.w += W.make(x: …)`) is read into
+        // one inside the statement, and hoisting `W kama_ctorarg = kama_pr3;` ahead of it named it before it existed.
+        if (_chainTemps.count(argExpr.get())) { ctorCls.clear(); ctorIsFactory = false; genericCtorDest.clear(); }
         ScopedStr _gcd(_variantTargetType, genericCtorDest.empty() ? _variantTargetType : genericCtorDest);
         // A value-producing RHS in argument position that needs its type from context: an inline variant
         // construction (`f(o: Optional::Some(…))` / `…::None`) or a value-producing `match` (`f(x: match(…))`).
@@ -36977,7 +37055,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 s += "&(" + val + ")";
             } else {
                 s += contractBorrowOf(p.className, argExpr, val, valHoisted,
-                                      "the contract parameter `" + p.name + "`", srcLine, p.isConst);
+                                      operandNames.count(p.name) ? argNamed(p.name) : "the contract parameter `" + p.name + "`",
+                                      srcLine, p.isConst);
             }
         } else if (p.byRef) {
             // Soundness: a non-const `ref`/`out` param can MUTATE its argument, so a
@@ -37098,7 +37177,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             if (handoff == 0 && p.className.empty() && exprIsString(argExpr)) {
                 std::vector<std::vector<std::string>> ps;
                 elemPlaces(argExpr, ps);
-                for (auto& pl : ps) heldOf(pl, "the `string` argument `" + p.name + "`", false, pendingHold);
+                for (auto& pl : ps) heldOf(pl, "the `string` " + argWord(p.name), false, pendingHold);
             }
         }
         if (sequence[pi]) {   // evaluated HERE, before any argument written after it — see argIsConstant
@@ -37183,11 +37262,11 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 }
             }
             if (held.empty()) continue;
-            const std::string what = view ? "the view argument `" + p.name + "`"
-                                   : str ? "the `string` argument `" + p.name + "`"
-                                   : contract ? "the contract argument `" + p.name + "`"
+            const std::string what = view ? "the view " + argWord(p.name)
+                                   : str ? "the `string` " + argWord(p.name)
+                                   : contract ? "the contract " + argWord(p.name)
                                    : std::string(p.isOut ? "the `out`" : p.isConst ? "the `const ref`" : "the `ref`")
-                                     + " argument `" + p.name + "`";
+                                     + " " + argWord(p.name);
             for (size_t w2 = w + 1; w2 < order.size() && !said; ++w2) {
                 SharedExpression later = argOf(w2);
                 if (!later || argIsPlainRead(later)) continue;
@@ -37199,15 +37278,15 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                     std::vector<std::string> moved;
                     int movedLine = 0;
                     const bool frees = !h.strict || laterWriteMoves(h.in, h.box, reads, later, moved, movedLine, h.own, false);
-                    unsupported(("the argument `" + by + "` writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
+                    unsupported(("the " + argWord(by) + " writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
                                  + "), which " + (view ? "`" + h.text + "` views" : "`" + h.text + "` is in")
                                  + ", passed before it as " + what
-                                 + (frees ? ": arguments run in the order written, so `" + p.name + "` would "
-                                            + (reads ? "read" : "point at") + " storage `" + by + "` moved or freed"
-                                          : ". A `Shared` may hold what `" + p.name + "` " + (view ? "views" : "is in")
+                                 + (frees ? ": arguments run in the order written, so " + argNamed(p.name) + " would "
+                                            + (reads ? "read" : "point at") + " storage " + argNamed(by) + " moved or freed"
+                                          : ". A `Shared` may hold what " + argNamed(p.name) + " " + (view ? "views" : "is in")
                                             + ", so it is held from where it is written until the call, and any write "
                                             "there traps while it is held")
-                                 + ". Compute `" + by + "` into a local first").c_str(), srcLine);
+                                 + ". Compute " + argNamed(by) + " into a local first").c_str(), srcLine);
                     said = true;
                     break;
                 }
@@ -40037,6 +40116,7 @@ bool CEmitter::handleAccessTarget(const std::string& handleCls, const std::strin
 // whole object. A call on an object, or a `ref` to one, is no access — Swift's class method — and passes false.
 bool CEmitter::accessTargetOf(SharedExpression place, AccessTarget& t, bool* impure, bool bareWhole, int nth)
 {
+    ScopedBool _addr(_placeAddressOnly, true);   // each prefix below is emitted again for its address
     if (impure) *impure = false;
     if (chainLinkIsFreshValue(place.get())) return false;
     auto* rootId = dynamic_cast<IdentifierNode*>(place.get());
@@ -59806,6 +59886,362 @@ void CEmitter::emitHoleSpec(const std::string& fv, SharedExpression hole, const 
                            + std::to_string(width) + ", " + std::to_string(flags) + ");");
 }
 
+// A call's receiver judged against its arguments: a view argument over the receiver's storage, a `ref` or contract
+// argument that is the receiver again or holds it, and an argument that writes what the receiver is in (it is reached
+// before they run). `emitMethodCall` asks it of every method call, and an operator is a call too (KR-655): its
+// receiver is the left operand of the method form or the indexed value, and its argument the operand or the index, so
+// `t[t]`, `t + t` and `a[0][grow(a: ref a)]` are refused as `t.at(g: t)`, `t.plus(g: t)` and
+// `a[0].at(i: grow(a: ref a))` are. `opMi` is the operator, whose own declaration says whether it writes `this`
+// (operatorReadsThis); a method's `const fn` does. `recvSaid` is the diagnostic count before the receiver's own rules.
+void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver, const std::string& cls,
+                                 const std::string& mcls, MethodInfo* rmi, const std::string& method,
+                                 const MethodInfo* opMi, long recvSaid, LaterSay& recvMoved)
+{
+    const bool op = opMi != nullptr;
+    const ClassOperatorDeclaratorNode* opDecl = op && opMi->opDecl ? opMi->opDecl->operatorDeclarator.get() : nullptr;
+    const std::string m = op ? operatorSpelling(method) : method;   // as the author wrote it: `operator[]`
+    auto fnRef = [&](bool constFn) {
+        return op ? "`" + m + "`" : std::string(constFn ? "`const fn` `" : "non-`const fn` `") + m + "`";
+    };
+    bool mutating = op ? !operatorReadsThis(opDecl, opMi) : (rmi && !rmi->isConst);
+    const std::string who = op ? "the operator" : "the method";
+    // An operator's one argument is its operand or index, which its caller writes without a name.
+    auto argShown = [&](const std::string& by) {
+        return op ? std::string(opDecl && opDecl->opToken == LEFT_BRACKET ? "the index" : "the operand")
+                  : "the argument `" + by + "`";
+    };
+    auto argNamed = [&](const std::string& by) { return op ? argShown(by) : "`" + by + "`"; };
+    const std::string argNoun = op && opDecl && opDecl->opToken == LEFT_BRACKET ? "index" : "operand";   // an operator's
+    std::vector<std::string> recvPlace = placePath(receiver);
+    // A composite view's non-`const fn` may store a view it is handed into a field (KR-225), so it may be handed
+    // only views that outlive its receiver — the store rule, applied where the caller can see both depths.
+    // `t.reset(other: vb)` with `vb` from a window nested inside `t`'s left `t.rest` dangling once it closed.
+    if (mutating && rmi && isViewCType(mcls) && call->args) {
+        bool composite = false;
+        for (auto& f : _classes[mcls].fields) if (f.type && isViewCType(cTypeInInstance(mcls, f.type))) { composite = true; break; }
+        const int rd = composite ? viewDepthOf(receiver) : kViewUnbounded;
+        if (rd != kViewUnbounded)
+            for (auto& a : *call->args) {
+                if (!a || !a->name || !a->name->value || !a->expression) continue;
+                const ParamSig* ps = nullptr;
+                for (auto& p : rmi->params) if (p.name == *a->name->value) { ps = &p; break; }
+                if (!ps || ps->byRef || !isViewCType(ps->className)) continue;
+                const int ad = viewDepthOf(a->expression);
+                if (ad <= rd) continue;
+                unsupported(("`" + m + "` may store `" + ps->name + "` into `" + unparseExpr(receiver) + "`, which "
+                             "outlives what it views — " + (ad == kViewUnbounded ? std::string("nothing bounds that storage")
+                               : rd == kViewCaller ? std::string("`" + unparseExpr(receiver) + "` is the caller's, and it roots in a "
+                                 "`borrow` window of this call")
+                               : std::string("it roots in a `borrow` window nested inside the one `" + unparseExpr(receiver)
+                                 + "` was declared in, which closes first")) + ". Pass a view of something that outlives `"
+                             + unparseExpr(receiver) + "`").c_str(), call);
+                break;
+            }
+    }
+    // ...and an argument may not overlap the receiver's ROOTS: an element receiver (`this.items[0]`) has no
+    // place of its own, but it lives in its container, so `this.items[0].touch(owner: ref this)` hands the
+    // method a mutable borrow of the array that holds its own `this` — growing it moved `this` out from
+    // under the call (a use-after-free in safe code, up to 0.9.673). Both directions of the prefix test.
+    std::vector<std::vector<std::string>> recvRoots;
+    if (!recvPlace.empty()) recvRoots.push_back(recvPlace);
+    else borrowHostRoots(receiver, recvRoots);
+    // A view receiver reads the storage it views when the call runs, so an argument that borrows that storage for
+    // writing borrows the receiver: through 0.9.1283 `Win.over(v: t.view()).firstPlus(g: t)` and `t.win()[t]`, whose
+    // writable contract grew `t`, read the buffer it freed. An rvalue view has no place of its own to compare.
+    std::vector<std::vector<std::string>> viewed;
+    if (isViewCType(mcls) || isViewCType(cls)) viewRootPlaces(receiver, viewed);
+    for (auto& v : viewed) recvRoots.push_back(v);
+    auto recvText = [&] { return recvPlace.empty() ? unparseExpr(receiver) : placeText(recvPlace); };
+    auto overlapsReceiver = [&](const std::vector<std::string>& p) {
+        for (auto& r : recvRoots) if (placesConflict(r, p)) return true;
+        return false;
+    };
+    // The method's signature: the receiver class's own member, or — a contract receiver, also one reached
+    // through a smart pointer (`this.hs[0]` over `DynamicArray<Owned<Handler>>`) — the contract's, the only
+    // signature visible behind the vtable slot.
+    std::vector<ParamSig> calleeSigs;
+    if (rmi) calleeSigs = rmi->params;
+    else if (isInterface(mcls))
+        if (const std::vector<InterfaceMethod>* need = contractMethods(mcls))
+            for (auto& nm : *need)
+                if (nm.name == method) {
+                    mutating = !nm.isConst;
+                    ScopedContractNs _cns(_nsCtx, _collectingUnitPath, _interfaces[mcls]);   // its file's names
+                    ContractSubst _cs(*this, _interfaces[mcls]);
+                    calleeSigs = paramSigsOf(nm.params);
+                    break;
+                }
+    // The receiver's ELEMENT-AWARE places, judged against a `ref`/`const ref` argument as two arguments are
+    // (judgeBorrowPair): `bs[i].collide(other: ref bs[j])` is compared when the call runs, and
+    // `this.grow(e: ref this.xs[0])` is refused as `this.grow(e: ref this)` is — through 0.9.860 an element argument
+    // had no place here, so the method grew `this.xs` and wrote through `e` into the buffer it had freed. A `const fn`
+    // reads its receiver, so a MUTABLE argument overlapping it is refused too: `b.peek(other: ref b)` let `peek` hold
+    // a window on `this` while `other` grew it, unchecked up to 0.9.860.
+    std::vector<std::vector<std::string>> recvElems;
+    elemPlaces(receiver, recvElems);
+    for (auto& v : viewed) recvElems.push_back(v);
+    const size_t recvOwn = recvElems.size();
+    std::vector<AliasSubject> recvVia;
+    holdAliasSubjects(recvElems, &recvVia);   // a payload binding is a place in its subject (KR-645)
+    // The root each place was reached from: two reached from one binding relate as their own places do (refPairConflict).
+    auto recvFrom = [&](size_t i) { return i < recvOwn ? recvElems[i][0] : recvVia[i - recvOwn].from; };
+    // The method's `this` is the receiver's own address only for a class receiver: through a smart pointer or a
+    // contract it is a pointee or a vtable's object, so a pair that needs comparing there is refused instead.
+    const bool recvAddressable = !isSmartPtrClass(cls) && !isInterface(mcls);
+    if (!recvRoots.empty() && call->args) {
+        for (auto& a : *call->args) {
+            if (!a || !a->name || !a->name->value) continue;
+            const ParamSig* ps = nullptr;
+            for (auto& p : calleeSigs) if (p.name == *a->name->value) { ps = &p; break; }
+            // A by-value VIEW argument over the receiver's own storage: `b.eat(v: b.view())`. The
+            // receiver is borrowed mutably by a non-`const fn`, so this is the argument-list aliasing
+            // rule with the receiver as the mutable side — and the receiver never reaches that rule,
+            // which only ever compares arguments with each other.
+            if (ps && !ps->byRef && isViewCType(ps->className)) {
+                // A WINDOW receiver has a fixed length and grows nothing; what is wrong there is that two windows
+                // of one buffer, one written, may overlap (KR-217) — and std has the method for that. And a `const
+                // fn` reads its receiver, so a WRITTEN view of the receiver's buffer may not ride beside it: the
+                // method may hand the view to a child and read `this` meanwhile (KR-487). Both are judged by the
+                // buffers the two cover (viewStoragePlaces), as a call's arguments are: through 0.9.1097 the window
+                // case held only the roots, so two slices of one window held in locals reached `copyFrom`.
+                const bool recvView = isViewCType(mcls), argWrites = carriesMutView(ps->className);
+                if (recvView ? (mutating || argWrites) : (!mutating && argWrites)) {
+                    std::vector<std::vector<std::string>> as, rs;
+                    bool known = viewStoragePlaces(a->expression, as);
+                    if (recvView) known = viewStoragePlaces(receiver, rs) && known;
+                    else for (auto& r : recvRoots) for (auto& c : canonPlaces(r)) rs.push_back(c);   // `all[0]` lives in `all`'s host
+                    std::string shared;
+                    for (auto& x : as) for (auto& r : rs)
+                        if (shared.empty() && placesConflict(x, r)) shared = placeText(x.size() <= r.size() ? x : r);
+                    if (shared.empty() && known) continue;
+                    const std::string what = !shared.empty()
+                        ? "`" + shared + "` is borrowed by the view " + (op ? argNoun : "argument `" + ps->name + "`")
+                        : "the view " + (op ? argNoun : "argument `" + ps->name + "`") + " is a view of storage the compiler cannot name, so "
+                          "nothing tells it apart from `" + recvText() + "`,";
+                    if (recvView && mutating)
+                        unsupported((what + " while `" + recvText() + "`, a window over the same storage, is the "
+                                     "receiver of " + fnRef(false) + " — two windows of one buffer, one "
+                                     "of them written, may overlap. `copyWithin(from:, to:, count:)` moves elements "
+                                     "inside one buffer").c_str(), call);
+                    else
+                        unsupported((what + " and written, while `" + recvText() + "` is read as the receiver of `"
+                                     + m + "` — " + who + " may hand the view to a child and read `this` beside "
+                                     "it. Pass the view alone, or a copy of what is read").c_str(), call);
+                    continue;
+                }
+                if (!mutating) continue;   // a `const fn` grows nothing a window views
+                std::vector<std::vector<std::string>> vrs;
+                viewRootPlaces(a->expression, vrs);
+                std::vector<std::string> vr;   // the first that overlaps the receiver, which is what is said
+                for (auto& r : vrs) if (overlapsReceiver(r)) { vr = r; break; }
+                if (!vr.empty() && overlapsReceiver(vr))
+                    unsupported(("`" + placeText(vr) + "` is borrowed by the view " + (op ? argNoun : "argument `" + ps->name + "`")
+                                 + " while `" + recvText() + "` is the receiver of " + fnRef(false)
+                                 + " — " + who + " may grow the very storage that window views, leaving it dangling. "
+                                 + (op ? std::string("Pass a view of other storage")
+                                       : "Mint the view inside `" + m + "`, or declare it a `const fn` if it does not "
+                                         "mutate")).c_str(),
+                                call);
+                continue;
+            }
+            // A contract argument borrows what it is made from, as a `ref` one does (KR-534): `l.merge(other: l)` over
+            // `fn void merge(Counter other)` hands the method its receiver a second time.
+            const bool contractParam = ps && !ps->byRef && !ps->isOut && isInterface(ps->className);
+            if (!ps || !(ps->byRef || contractParam)) continue;
+            if (ps->isConst && !mutating) continue;   // the method and the argument both only read
+            SharedExpression ax = a->expression;
+            if (auto* h = dynamic_cast<HandoffNode*>(ax.get())) ax = h->value;
+            std::vector<SharedExpression> borrowed;
+            if (ps->byRef) borrowed.push_back(ax); else contractBorrowPlaces(ax, borrowed);
+            std::string shown, why;
+            BorrowPair bp = BorrowPair::Apart;
+            for (auto& b : borrowed) {
+                std::vector<std::vector<std::string>> aps;
+                elemPlaces(b, aps);
+                const size_t apOwn = aps.size();
+                // ...and so is an argument: through 0.9.1256 `xs[0].eat(other: ref c)` in `foreach (ref Bag c in xs)`
+                // handed `eat` its receiver a second time, where `c.eat(other: ref xs[0])` was refused.
+                std::vector<AliasSubject> apVia;
+                holdAliasSubjects(aps, &apVia);
+                for (size_t ri = 0; ri < recvElems.size() && bp == BorrowPair::Apart; ++ri)
+                    for (size_t ai = 0; ai < aps.size(); ++ai) {
+                        if ((ri >= recvOwn || ai >= apOwn) && recvFrom(ri) == (ai < apOwn ? aps[ai][0] : apVia[ai - apOwn].from))
+                            continue;   // reached from one binding: their own places relate them
+                        if ((bp = judgeBorrowPair(recvElems[ri], receiver, aps[ai], b, shown, why)) != BorrowPair::Apart) break;
+                    }
+                if (bp != BorrowPair::Apart) { ax = b; break; }
+            }
+            if (bp == BorrowPair::Apart) continue;
+            const std::string at = unparseExpr(ax);
+            if (bp == BorrowPair::Check && recvAddressable) {
+                _recvAliasPending[call->args.get()].push_back({ ps->name, "`" + unparseExpr(receiver) + "`", "`" + at + "`" });
+                continue;
+            }
+            // A READ-ONLY borrow of the receiver's own storage is no safer: `d.appendAll(src: d)` may grow
+            // `d` and leave `src` pointing at the buffer it freed.
+            if (ps->isConst)
+                unsupported(("`" + at + "` is passed as the " + (contractParam ? "`const` contract" : "`const ref`")
+                             + (op ? " " + argNoun : " argument `" + ps->name + "`")
+                             + " while `" + recvText() + "` is the receiver of " + fnRef(false) + why
+                             + " — " + who + " may change or free what it reads through " + argNamed(ps->name) + ". Pass a "
+                             "distinct place" + (op ? std::string(", or copy it into a local first")
+                                                    : ", copy it into a local first, or declare `" + m + "` a `const fn` "
+                                                      "if it does not mutate")).c_str(), call);
+            else if (!mutating)
+                unsupported(("`" + at + "` is passed as a mutable argument to " + fnRef(true) + " while `"
+                             + recvText() + "` is its receiver" + why + " — " + who + " reads `this` while it may change "
+                             "or free it through " + argNamed(ps->name) + ". Pass a distinct place, or copy it into a local "
+                             "first").c_str(), call);
+            else if (recvPlace.empty() && why.empty())   // the receiver lives INSIDE the argument (an element of it)
+                unsupported(("`" + at + "` is passed as a mutable argument to `" + m
+                             + "`, and it holds `" + recvText() + "`, the receiver — through it the method "
+                             "could grow or empty what holds its own `this`, moving it out from under the "
+                             "call. Pass only what the method needs, or call it on a value moved out of "
+                             "the collection first").c_str(), call);
+            else
+                unsupported(("`" + at + "` is passed as a mutable argument to `" + m
+                             + "` while `" + recvText() + "` is its receiver" + why + " — "
+                             + (op ? "`" + m + "` writes its receiver" : std::string("a non-`const fn` borrows its receiver mutably"))
+                             + ", so this hands " + (op ? std::string("it") : std::string("the method")) + " two mutable borrows of the same object; pass a distinct place"
+                             + (op ? std::string(", or read it into a local first")
+                                   : ", read it into a local first, or, if `" + m + "` writes neither, declare it a "
+                                     "`const fn` and take `" + ps->name + "` by `const ref`")).c_str(), call);   // a `const fn` alone is refused above
+        }
+    }
+    // The receiver is reached before its arguments run, and the method works on it after: an argument that writes
+    // what the receiver is in leaves `this` pointing at storage it moved or freed, as a compound's right side would
+    // the place it writes. Through 0.9.1250 `a[0].add(by: growVs(a: ref a))` ran `add` on the buffer `growVs` had
+    // freed (ASan heap-use-after-free); Rust refuses it (E0499). A receiver that cannot move is not refused:
+    // `this.items.add(item: this.grow())` adds to `this.items` where it is. A `const fn` reads it there as well.
+    // A scalar receiver is passed by value, before anything runs.
+    const bool byAddress = _classes.count(mcls) ? !_classes[mcls].isScalarRecv && rmi && !rmi->isStatic
+                                                : isInterface(mcls);
+    if (byAddress && call->args && !call->args->empty() && _diagAttempts == recvSaid) {
+        std::vector<std::vector<std::string>> rin;
+        std::vector<std::string> rbox;
+        size_t rown = 0;
+        bool rstrict = false;
+        if (placeCanMove(receiver, rin, rbox, mcls != cls, &rown, &rstrict))   // a box auto-derefed hands over its pointee
+            for (auto& a : *call->args) {
+                if (!a || !a->expression || argIsPlainRead(a->expression)) continue;
+                std::vector<std::string> hit;
+                int hitLine = 0;
+                if (!laterWriteMoves(rin, rbox, false, a->expression, hit, hitLine, rown, rstrict)) continue;
+                const std::string by = a->name && a->name->value ? *a->name->value : std::string("?");
+                std::vector<std::string> moved;
+                int movedLine = 0;
+                const bool frees = !rstrict || laterWriteMoves(rin, rbox, false, a->expression, moved, movedLine, rown, false);
+                recvMoved.msg = argShown(by) + " writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
+                              + "), which `" + unparseExpr(receiver) + "`, the receiver of `" + m + "`, is in: a "
+                              "receiver is reached before its arguments run, so "
+                              + (frees ? "`this` would point at storage " + argNamed(by) + " moved or freed"
+                                       : std::string("a `Shared` may hold what it is in, so it is held from there until "
+                                                     "the call, and any write there traps while it is held"))
+                              + ". Compute " + argNamed(by) + " into a local first";
+                recvMoved.at = call;
+                recvMoved.mark = _diagAttempts;
+                break;
+            }
+    }
+    // A view receiver is passed by value, but what it views is read when the method runs: an argument that writes
+    // that storage leaves the view reading what it moved or freed, as a view argument's would. Through 0.9.1253
+    // `Win.over(v: xs.view()).firstPlus(k: grow(xs: ref xs))` and `xs.view().slice(from: grow(xs: ref xs), …)` built
+    // and read the buffer `grow` had freed.
+    if (isViewCType(cls) && rmi && !rmi->isStatic && call->args && !call->args->empty() && _diagAttempts == recvSaid
+        && recvMoved.msg.empty()) {
+        std::vector<std::vector<std::string>> rin;
+        std::vector<std::string> rbox;
+        size_t rown = 0;
+        bool rstrict = false;
+        // A view of storage held in place is where that place is, and moves only as a `ref` of it would (KR-641):
+        // through 0.9.1280 `ia.view().slice(from: zap(a: ref ia), count: 2)` was refused as a move.
+        if (SharedExpression inl = heldAtRunTime(receiver, true) ? nullptr : inlineViewBase(receiver)) {
+            if (!placeCanMove(inl, rin, rbox, false, &rown, &rstrict)) rin.clear();
+        } else {
+            viewRootPlaces(receiver, rin);
+            rstrict = !rin.empty() && heldAtRunTime(receiver, true);
+        }
+        for (auto& a : *call->args) {
+            if (rin.empty() || !a || !a->expression || argIsPlainRead(a->expression)) continue;
+            std::vector<std::string> hit;
+            int hitLine = 0;
+            if (!laterWriteMoves(rin, rbox, true, a->expression, hit, hitLine, rown, rstrict)) continue;
+            const std::string by = a->name && a->name->value ? *a->name->value : std::string("?");
+            std::vector<std::string> moved;
+            int movedLine = 0;
+            const bool frees = !rstrict || laterWriteMoves(rin, rbox, true, a->expression, moved, movedLine, rown, false);
+            recvMoved.msg = argShown(by) + " writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
+                          + "), which `" + unparseExpr(receiver) + "`, the receiver of `" + m + "`, views: a "
+                          "receiver is reached before its arguments run, so "
+                          + (frees ? "it would read storage " + argNamed(by) + " moved or freed"
+                                   : std::string("a `Shared` may hold what it views, so it is held from there until "
+                                                 "the call, and any write there traps while it is held"))
+                          + ". Compute " + argNamed(by) + " into a local first";
+            recvMoved.at = call;
+            recvMoved.mark = _diagAttempts;
+            break;
+        }
+    }
+}
+
+CEmitter::OperatorCallJudge::OperatorCallJudge(CEmitter& e, SharedExpression receiver, const std::string& cls,
+                                               MethodInfo* op, const std::vector<SharedExpression>& operands, int line)
+    : say{ &e, std::string() }
+{
+    if (!op) return;
+    if (!e._synthCtx) e._synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<operator>"));
+    const bool index = op->opDecl && op->opDecl->operatorDeclarator && op->opDecl->operatorDeclarator->opToken == LEFT_BRACKET;
+    auto args = std::make_shared<ArgumentList>();
+    for (size_t i = 0; i < operands.size() && i < op->params.size(); ++i) {
+        if (!operands[i]) continue;
+        const ParamSig& p = op->params[i];
+        auto arg = std::make_shared<ArgumentNode>(*e._synthCtx, e.synthId(p.name), SharedModifier(), operands[i]);
+        arg->synthesized = true;
+        args->push_back(arg);
+        names[p.name] = index ? "index" : op->arity == 2 && i == 0 ? "left-hand operand" : "right-hand operand";
+    }
+    call = std::make_shared<InvocationNode>(*e._synthCtx, SharedExpression(), args);
+    call->synthesized = true;
+    call->line = line;
+    guard.reset(new RecvAliasGuard{ &e, call->args.get(), line });
+    if (e._probingTemplate || !receiver || op->isStatic || args->empty() || cls.empty()) return;
+    const ParamSig& p = op->params[0];
+    // An operand that only reads, handed over by value, can neither be the receiver again nor move it: `xs[i]`, `a + b`.
+    if (argIsPlainRead(operands[0]) && !p.byRef && !e.isInterface(p.className) && !e.isViewCType(p.className)) return;
+    const size_t k = op->cName.find("kama_op_");
+    e.judgeReceiverArgs(call.get(), receiver, cls, cls, op, k == std::string::npos ? op->cName : op->cName.substr(k), op,
+                        e._diagAttempts, say);
+}
+
+// An operator is a call (KR-655), emitted as a method's: its receiver's access is armed (KR-211) and the receiver held
+// while the operands run (KR-608), each operand is handed over by the argument rules, and a receiver comparison
+// judgeReceiverArgs queued is placed where the call runs. Through 0.9.1283 an operator built its call by hand and had
+// none of this: `a.atV(i: 0) + b`, whose operand grew the `Shared` the receiver was reached through, read freed memory
+// where `a.atV(i: 0).plus(o: b)` trapped, and `bs[i] + bs[j]` over a writable contract operand compared nothing.
+std::string CEmitter::emitOperatorCall(const OperatorCallJudge& judged, MethodInfo* op, SharedExpression receiver,
+                                       const std::string& self, int line, const std::vector<ParamSig>* params)
+{
+    // A generic body as written sees `T` abstract, so it hands nothing over: `x + x` under an `Arithmetic` bound is what
+    // numeric generics are, and an instance whose resource cannot be reused is refused where that instance is made.
+    if (_probingTemplate) {
+        std::string c = op->cName + "(" + self;
+        if (judged.call && judged.call->args)
+            for (auto& a : *judged.call->args) c += (c.back() == '(' ? "" : ", ") + emitOperandByValue(a->expression);
+        return c + ")";
+    }
+    if (_placeAddressOnly) _recvAccess = PendingAccess();   // a place already reached: no access of its own
+    else if (receiver && !op->isStatic) {
+        armReceiverAccess(receiver, op);
+        const ClassOperatorDeclaratorNode* d = op->opDecl ? op->opDecl->operatorDeclarator.get() : nullptr;
+        _recvAccess.modify = _recvAccess.armed && !operatorReadsThis(d, op);   // an operator reads `this` unless it writes it
+    }
+    const size_t k = op->cName.find("kama_op_");
+    const std::string shown = operatorSpelling(k == std::string::npos ? op->cName : op->cName.substr(k));
+    _pendingOperandNames = judged.names;
+    return emitReorderedCall(shown.empty() ? op->cName : shown, op->cName, self, params ? *params : op->params,
+                             judged.call ? judged.call->args : SharedArgumentList(), line);   // it adds a `@trackCaller` location
+}
+
 std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* recv)
 {
     std::string method = (recv->identifier && recv->identifier->value) ? *recv->identifier->value : "";
@@ -59938,26 +60374,10 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                                      "receiver (declare it `const fn` on `" + mcls
                                      + "` if it does not mutate)").c_str(), call);
     }
-    // A receiver comparison queued below (`_recvAliasPending`) is placed by the emitReorderedCall this call reaches. A
-    // path that never reaches it would drop the comparison without a word, so whatever is left at return is refused.
-    struct RecvAliasGuard {
-        CEmitter* e; const void* key; int line;
-        ~RecvAliasGuard() {
-            auto it = e->_recvAliasPending.find(key);
-            if (it == e->_recvAliasPending.end()) return;
-            for (auto& c : it->second)
-                e->unsupported((c.shownArg + " and the receiver " + c.shownRecv + " may name one element, and this call "
-                                "has no place to compare them when it runs — pass a distinct place, or copy one into a "
-                                "local first").c_str(), line);
-            e->_recvAliasPending.erase(it);
-        }
-    } recvAliasGuard{ this, call->args.get(), call->line };
-    // The later-write rule's sentence for the receiver, said once the arguments are emitted and only if they said
-    // nothing: a `give` of the receiver in an argument is KR-644's to refuse, in its own words.
-    struct LaterSay {
-        CEmitter* e; std::string msg; const ASTNode* at = nullptr; long mark = 0;
-        ~LaterSay() { if (!msg.empty() && e->_diagAttempts == mark) e->unsupported(msg.c_str(), at); }
-    } recvMoved{ this, std::string() };
+    // A receiver comparison queued below (`_recvAliasPending`) is placed by the emitReorderedCall this call reaches; one
+    // left at return is refused (RecvAliasGuard). The later-write rule's sentence is said once the arguments are emitted.
+    RecvAliasGuard recvAliasGuard{ this, call->args.get(), call->line };
+    LaterSay recvMoved{ this, std::string() };
     // Mutable-borrow uniqueness, RECEIVER side. `emitReorderedCall` compares the `ref`/`out` arguments
     // against each other, but it only ever sees the receiver as an already-emitted C string, so
     // `p.absorb(other: p)` and `p.take(n: p.hi)` slipped through it. A non-`const fn` method borrows its
@@ -59972,7 +60392,6 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             const std::string dt = memberHolder(mcls, method, /*field=*/false);   // as far down the chain as it goes (KR-664)
             if (!dt.empty() && dt != mcls) { mcls = dt; rmi = findMethod(&_classes[mcls], method, &rowner); }
         }
-        std::vector<std::string> recvPlace = placePath(receiver);
         // A non-`const fn` borrows its receiver MUTABLY, so calling one on frozen storage is the shape
         // finding ⑤ rides — `a.add(item: 3)` can realloc, and the window's alias would be left pointing
         // at the freed buffer. `const fn` is what makes this precise rather than "any method call": the
@@ -59982,266 +60401,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         else if (!rmi && isInterface(mcls))   // a contract's member that is not `const` writes the object it borrows
             for (auto& im : _interfaces[mcls].methods)
                 if (im.name == method && !im.isConst) { noteSubjectWrite(receiver, call->line); break; }
-        // A composite view's non-`const fn` may store a view it is handed into a field (KR-225), so it may be handed
-        // only views that outlive its receiver — the store rule, applied where the caller can see both depths.
-        // `t.reset(other: vb)` with `vb` from a window nested inside `t`'s left `t.rest` dangling once it closed.
-        if (rmi && !rmi->isConst && isViewCType(mcls) && call->args) {
-            bool composite = false;
-            for (auto& f : _classes[mcls].fields) if (f.type && isViewCType(cTypeInInstance(mcls, f.type))) { composite = true; break; }
-            const int rd = composite ? viewDepthOf(receiver) : kViewUnbounded;
-            if (rd != kViewUnbounded)
-                for (auto& a : *call->args) {
-                    if (!a || !a->name || !a->name->value || !a->expression) continue;
-                    const ParamSig* ps = nullptr;
-                    for (auto& p : rmi->params) if (p.name == *a->name->value) { ps = &p; break; }
-                    if (!ps || ps->byRef || !isViewCType(ps->className)) continue;
-                    const int ad = viewDepthOf(a->expression);
-                    if (ad <= rd) continue;
-                    unsupported(("`" + method + "` may store `" + ps->name + "` into `" + unparseExpr(receiver) + "`, which "
-                                 "outlives what it views — " + (ad == kViewUnbounded ? std::string("nothing bounds that storage")
-                                   : rd == kViewCaller ? std::string("`" + unparseExpr(receiver) + "` is the caller's, and it roots in a "
-                                     "`borrow` window of this call")
-                                   : std::string("it roots in a `borrow` window nested inside the one `" + unparseExpr(receiver)
-                                     + "` was declared in, which closes first")) + ". Pass a view of something that outlives `"
-                                 + unparseExpr(receiver) + "`").c_str(), call);
-                    break;
-                }
-        }
-        // ...and an argument may not overlap the receiver's ROOTS: an element receiver (`this.items[0]`) has no
-        // place of its own, but it lives in its container, so `this.items[0].touch(owner: ref this)` hands the
-        // method a mutable borrow of the array that holds its own `this` — growing it moved `this` out from
-        // under the call (a use-after-free in safe code, up to 0.9.673). Both directions of the prefix test.
-        std::vector<std::vector<std::string>> recvRoots;
-        if (!recvPlace.empty()) recvRoots.push_back(recvPlace);
-        else borrowHostRoots(receiver, recvRoots);
-        auto recvText = [&] { return recvPlace.empty() ? unparseExpr(receiver) : placeText(recvPlace); };
-        auto overlapsReceiver = [&](const std::vector<std::string>& p) {
-            for (auto& r : recvRoots) if (placesConflict(r, p)) return true;
-            return false;
-        };
-        // The method's signature: the receiver class's own member, or — a contract receiver, also one reached
-        // through a smart pointer (`this.hs[0]` over `DynamicArray<Owned<Handler>>`) — the contract's, the only
-        // signature visible behind the vtable slot.
-        bool mutating = rmi && !rmi->isConst;
-        std::vector<ParamSig> calleeSigs;
-        if (rmi) calleeSigs = rmi->params;
-        else if (isInterface(mcls))
-            if (const std::vector<InterfaceMethod>* need = contractMethods(mcls))
-                for (auto& nm : *need)
-                    if (nm.name == method) {
-                        mutating = !nm.isConst;
-                        ScopedContractNs _cns(_nsCtx, _collectingUnitPath, _interfaces[mcls]);   // its file's names
-                        ContractSubst _cs(*this, _interfaces[mcls]);
-                        calleeSigs = paramSigsOf(nm.params);
-                        break;
-                    }
-        // The receiver's ELEMENT-AWARE places, judged against a `ref`/`const ref` argument as two arguments are
-        // (judgeBorrowPair): `bs[i].collide(other: ref bs[j])` is compared when the call runs, and
-        // `this.grow(e: ref this.xs[0])` is refused as `this.grow(e: ref this)` is — through 0.9.860 an element argument
-        // had no place here, so the method grew `this.xs` and wrote through `e` into the buffer it had freed. A `const fn`
-        // reads its receiver, so a MUTABLE argument overlapping it is refused too: `b.peek(other: ref b)` let `peek` hold
-        // a window on `this` while `other` grew it, unchecked up to 0.9.860.
-        std::vector<std::vector<std::string>> recvElems;
-        elemPlaces(receiver, recvElems);
-        const size_t recvOwn = recvElems.size();
-        std::vector<AliasSubject> recvVia;
-        holdAliasSubjects(recvElems, &recvVia);   // a payload binding is a place in its subject (KR-645)
-        // The root each place was reached from: two reached from one binding relate as their own places do (refPairConflict).
-        auto recvFrom = [&](size_t i) { return i < recvOwn ? recvElems[i][0] : recvVia[i - recvOwn].from; };
-        // The method's `this` is the receiver's own address only for a class receiver: through a smart pointer or a
-        // contract it is a pointee or a vtable's object, so a pair that needs comparing there is refused instead.
-        const bool recvAddressable = !isSmartPtrClass(cls) && !isInterface(mcls);
-        if (!recvRoots.empty() && call->args) {
-            for (auto& a : *call->args) {
-                if (!a || !a->name || !a->name->value) continue;
-                const ParamSig* ps = nullptr;
-                for (auto& p : calleeSigs) if (p.name == *a->name->value) { ps = &p; break; }
-                // A by-value VIEW argument over the receiver's own storage: `b.eat(v: b.view())`. The
-                // receiver is borrowed mutably by a non-`const fn`, so this is the argument-list aliasing
-                // rule with the receiver as the mutable side — and the receiver never reaches that rule,
-                // which only ever compares arguments with each other.
-                if (ps && !ps->byRef && isViewCType(ps->className)) {
-                    // A WINDOW receiver has a fixed length and grows nothing; what is wrong there is that two windows
-                    // of one buffer, one written, may overlap (KR-217) — and std has the method for that. And a `const
-                    // fn` reads its receiver, so a WRITTEN view of the receiver's buffer may not ride beside it: the
-                    // method may hand the view to a child and read `this` meanwhile (KR-487). Both are judged by the
-                    // buffers the two cover (viewStoragePlaces), as a call's arguments are: through 0.9.1097 the window
-                    // case held only the roots, so two slices of one window held in locals reached `copyFrom`.
-                    const bool recvView = isViewCType(mcls), argWrites = carriesMutView(ps->className);
-                    if (recvView ? (mutating || argWrites) : (!mutating && argWrites)) {
-                        std::vector<std::vector<std::string>> as, rs;
-                        bool known = viewStoragePlaces(a->expression, as);
-                        if (recvView) known = viewStoragePlaces(receiver, rs) && known;
-                        else for (auto& r : recvRoots) for (auto& c : canonPlaces(r)) rs.push_back(c);   // `all[0]` lives in `all`'s host
-                        std::string shared;
-                        for (auto& x : as) for (auto& r : rs)
-                            if (shared.empty() && placesConflict(x, r)) shared = placeText(x.size() <= r.size() ? x : r);
-                        if (shared.empty() && known) continue;
-                        const std::string what = !shared.empty()
-                            ? "`" + shared + "` is borrowed by the view argument `" + ps->name + "`"
-                            : "the view argument `" + ps->name + "` is a view of storage the compiler cannot name, so "
-                              "nothing tells it apart from `" + recvText() + "`,";
-                        if (recvView && mutating)
-                            unsupported((what + " while `" + recvText() + "`, a window over the same storage, is the "
-                                         "receiver of non-`const fn` `" + method + "` — two windows of one buffer, one "
-                                         "of them written, may overlap. `copyWithin(from:, to:, count:)` moves elements "
-                                         "inside one buffer").c_str(), call);
-                        else
-                            unsupported((what + " and written, while `" + recvText() + "` is read as the receiver of `"
-                                         + method + "` — the method may hand the view to a child and read `this` beside "
-                                         "it. Pass the view alone, or a copy of what is read").c_str(), call);
-                        continue;
-                    }
-                    if (!mutating) continue;   // a `const fn` grows nothing a window views
-                    std::vector<std::vector<std::string>> vrs;
-                    viewRootPlaces(a->expression, vrs);
-                    std::vector<std::string> vr;   // the first that overlaps the receiver, which is what is said
-                    for (auto& r : vrs) if (overlapsReceiver(r)) { vr = r; break; }
-                    if (!vr.empty() && overlapsReceiver(vr))
-                        unsupported(("`" + placeText(vr) + "` is borrowed by the view argument `" + ps->name
-                                     + "` while `" + recvText() + "` is the receiver of non-`const "
-                                     "fn` `" + method + "` — the method may grow the very storage that "
-                                     "window views, leaving it dangling. Mint the view inside `" + method
-                                     + "`, or declare it a `const fn` if it does not mutate").c_str(),
-                                    call);
-                    continue;
-                }
-                // A contract argument borrows what it is made from, as a `ref` one does (KR-534): `l.merge(other: l)` over
-                // `fn void merge(Counter other)` hands the method its receiver a second time.
-                const bool contractParam = ps && !ps->byRef && !ps->isOut && isInterface(ps->className);
-                if (!ps || !(ps->byRef || contractParam)) continue;
-                if (ps->isConst && !mutating) continue;   // the method and the argument both only read
-                SharedExpression ax = a->expression;
-                if (auto* h = dynamic_cast<HandoffNode*>(ax.get())) ax = h->value;
-                std::vector<SharedExpression> borrowed;
-                if (ps->byRef) borrowed.push_back(ax); else contractBorrowPlaces(ax, borrowed);
-                std::string shown, why;
-                BorrowPair bp = BorrowPair::Apart;
-                for (auto& b : borrowed) {
-                    std::vector<std::vector<std::string>> aps;
-                    elemPlaces(b, aps);
-                    const size_t apOwn = aps.size();
-                    // ...and so is an argument: through 0.9.1256 `xs[0].eat(other: ref c)` in `foreach (ref Bag c in xs)`
-                    // handed `eat` its receiver a second time, where `c.eat(other: ref xs[0])` was refused.
-                    std::vector<AliasSubject> apVia;
-                    holdAliasSubjects(aps, &apVia);
-                    for (size_t ri = 0; ri < recvElems.size() && bp == BorrowPair::Apart; ++ri)
-                        for (size_t ai = 0; ai < aps.size(); ++ai) {
-                            if ((ri >= recvOwn || ai >= apOwn) && recvFrom(ri) == (ai < apOwn ? aps[ai][0] : apVia[ai - apOwn].from))
-                                continue;   // reached from one binding: their own places relate them
-                            if ((bp = judgeBorrowPair(recvElems[ri], receiver, aps[ai], b, shown, why)) != BorrowPair::Apart) break;
-                        }
-                    if (bp != BorrowPair::Apart) { ax = b; break; }
-                }
-                if (bp == BorrowPair::Apart) continue;
-                const std::string at = unparseExpr(ax);
-                if (bp == BorrowPair::Check && recvAddressable) {
-                    _recvAliasPending[call->args.get()].push_back({ ps->name, "`" + unparseExpr(receiver) + "`", "`" + at + "`" });
-                    continue;
-                }
-                // A READ-ONLY borrow of the receiver's own storage is no safer: `d.appendAll(src: d)` may grow
-                // `d` and leave `src` pointing at the buffer it freed.
-                if (ps->isConst)
-                    unsupported(("`" + at + "` is passed as the " + (contractParam ? "`const` contract" : "`const ref`")
-                                 + " argument `" + ps->name
-                                 + "` while `" + recvText() + "` is the receiver of non-`const fn` `"
-                                 + method + "`" + why + " — the method may change or free what it reads through `"
-                                 + ps->name + "`. Pass a distinct place, copy it into a local first, or "
-                                 "declare `" + method + "` a `const fn` if it does not mutate").c_str(), call);
-                else if (!mutating)
-                    unsupported(("`" + at + "` is passed as a mutable argument to `const fn` `" + method + "` while `"
-                                 + recvText() + "` is its receiver" + why + " — the method reads `this` while it may change "
-                                 "or free it through `" + ps->name + "`. Pass a distinct place, or copy it into a local "
-                                 "first").c_str(), call);
-                else if (recvPlace.empty() && why.empty())   // the receiver lives INSIDE the argument (an element of it)
-                    unsupported(("`" + at + "` is passed as a mutable argument to `" + method
-                                 + "`, and it holds `" + recvText() + "`, the receiver — through it the method "
-                                 "could grow or empty what holds its own `this`, moving it out from under the "
-                                 "call. Pass only what the method needs, or call it on a value moved out of "
-                                 "the collection first").c_str(), call);
-                else
-                    unsupported(("`" + at + "` is passed as a mutable argument to `" + method
-                                 + "` while `" + recvText() + "` is its receiver" + why + " — a non-`const "
-                                 "fn` borrows its receiver mutably, so this hands the method two mutable "
-                                 "borrows of the same object; pass a distinct place, read it into a local "
-                                 "first, or, if `" + method + "` writes neither, declare it a `const fn` and take `"
-                                 + ps->name + "` by `const ref`").c_str(), call);   // a `const fn` alone is refused above
-            }
-        }
-        // The receiver is reached before its arguments run, and the method works on it after: an argument that writes
-        // what the receiver is in leaves `this` pointing at storage it moved or freed, as a compound's right side would
-        // the place it writes. Through 0.9.1250 `a[0].add(by: growVs(a: ref a))` ran `add` on the buffer `growVs` had
-        // freed (ASan heap-use-after-free); Rust refuses it (E0499). A receiver that cannot move is not refused:
-        // `this.items.add(item: this.grow())` adds to `this.items` where it is. A `const fn` reads it there as well.
-        // A scalar receiver is passed by value, before anything runs.
-        const bool byAddress = _classes.count(mcls) ? !_classes[mcls].isScalarRecv && rmi && !rmi->isStatic
-                                                    : isInterface(mcls);
-        if (byAddress && call->args && !call->args->empty() && _diagAttempts == recvSaid) {
-            std::vector<std::vector<std::string>> rin;
-            std::vector<std::string> rbox;
-            size_t rown = 0;
-            bool rstrict = false;
-            if (placeCanMove(receiver, rin, rbox, mcls != cls, &rown, &rstrict))   // a box auto-derefed hands over its pointee
-                for (auto& a : *call->args) {
-                    if (!a || !a->expression || argIsPlainRead(a->expression)) continue;
-                    std::vector<std::string> hit;
-                    int hitLine = 0;
-                    if (!laterWriteMoves(rin, rbox, false, a->expression, hit, hitLine, rown, rstrict)) continue;
-                    const std::string by = a->name && a->name->value ? *a->name->value : std::string("?");
-                    std::vector<std::string> moved;
-                    int movedLine = 0;
-                    const bool frees = !rstrict || laterWriteMoves(rin, rbox, false, a->expression, moved, movedLine, rown, false);
-                    recvMoved.msg = "the argument `" + by + "` writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
-                                  + "), which `" + unparseExpr(receiver) + "`, the receiver of `" + method + "`, is in: a "
-                                  "receiver is reached before its arguments run, so "
-                                  + (frees ? "`this` would point at storage `" + by + "` moved or freed"
-                                           : std::string("a `Shared` may hold what it is in, so it is held from there until "
-                                                         "the call, and any write there traps while it is held"))
-                                  + ". Compute `" + by + "` into a local first";
-                    recvMoved.at = call;
-                    recvMoved.mark = _diagAttempts;
-                    break;
-                }
-        }
-        // A view receiver is passed by value, but what it views is read when the method runs: an argument that writes
-        // that storage leaves the view reading what it moved or freed, as a view argument's would. Through 0.9.1253
-        // `Win.over(v: xs.view()).firstPlus(k: grow(xs: ref xs))` and `xs.view().slice(from: grow(xs: ref xs), …)` built
-        // and read the buffer `grow` had freed.
-        if (isViewCType(cls) && rmi && !rmi->isStatic && call->args && !call->args->empty() && _diagAttempts == recvSaid
-            && recvMoved.msg.empty()) {
-            std::vector<std::vector<std::string>> rin;
-            std::vector<std::string> rbox;
-            size_t rown = 0;
-            bool rstrict = false;
-            // A view of storage held in place is where that place is, and moves only as a `ref` of it would (KR-641):
-            // through 0.9.1280 `ia.view().slice(from: zap(a: ref ia), count: 2)` was refused as a move.
-            if (SharedExpression inl = heldAtRunTime(receiver, true) ? nullptr : inlineViewBase(receiver)) {
-                if (!placeCanMove(inl, rin, rbox, false, &rown, &rstrict)) rin.clear();
-            } else {
-                viewRootPlaces(receiver, rin);
-                rstrict = !rin.empty() && heldAtRunTime(receiver, true);
-            }
-            for (auto& a : *call->args) {
-                if (rin.empty() || !a || !a->expression || argIsPlainRead(a->expression)) continue;
-                std::vector<std::string> hit;
-                int hitLine = 0;
-                if (!laterWriteMoves(rin, rbox, true, a->expression, hit, hitLine, rown, rstrict)) continue;
-                const std::string by = a->name && a->name->value ? *a->name->value : std::string("?");
-                std::vector<std::string> moved;
-                int movedLine = 0;
-                const bool frees = !rstrict || laterWriteMoves(rin, rbox, true, a->expression, moved, movedLine, rown, false);
-                recvMoved.msg = "the argument `" + by + "` writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
-                              + "), which `" + unparseExpr(receiver) + "`, the receiver of `" + method + "`, views: a "
-                              "receiver is reached before its arguments run, so "
-                              + (frees ? "it would read storage `" + by + "` moved or freed"
-                                       : std::string("a `Shared` may hold what it views, so it is held from there until "
-                                                     "the call, and any write there traps while it is held"))
-                              + ". Compute `" + by + "` into a local first";
-                recvMoved.at = call;
-                recvMoved.mark = _diagAttempts;
-                break;
-            }
-        }
+        judgeReceiverArgs(call, receiver, cls, mcls, rmi, method, nullptr, recvSaid, recvMoved);
     }
     // std's `Shared.intoInner()` moves a `T` out by value, which only an exact type can be: behind a contract box is an
     // object of the contract's implementer, and behind a box of an extensible type may be a derived one, which a move

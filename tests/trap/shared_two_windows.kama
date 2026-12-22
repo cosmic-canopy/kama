@@ -1,5 +1,7 @@
 // KR-211: two writable windows on one value through two handles — two writable names for one place, as two `borrow`s
-// of one local are refused statically. Opening the second is checked as a mutation and traps.
+// of one local are refused statically. The second's place is reached through the writable `operator[]` in `first`, an
+// access of `this.items` as a method call on the field is, and traps there, where a method twin always has (KR-655);
+// through 0.9.1283 an index armed no access, and the trap came where the second window opened.
 import { std::memory::Shared, std::collections::DynamicArray };
 type resource Core {
     DynamicArray<int32> items;

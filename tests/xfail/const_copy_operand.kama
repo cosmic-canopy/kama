@@ -1,0 +1,32 @@
+// An operator's by-value operand or index keeps what it is handed, as a call's argument does (KR-531): a value read
+// through a `const` place whose writable `Shared` the operator could write through goes only to a `const` operand.
+// Through 0.9.1283 `t[b]` over `operator[](W k)` with `b` a `const ref W` bumped the caller's leaf, where `t.at(k: b)`
+// was refused; the operands of `+`, in the method form and the free form, are judged alike.
+import { std::collections::DynamicArray };
+type resource Leaf { int32 n; public ctor make() { this.n = 1; } public fn void bump() { this.n = this.n + 1; } public const fn int32 get() { return this.n; } }
+type resource W implements Copyable<This>(bare: copy) {
+    Shared<Leaf> s;
+    public ctor make() { Shared<Leaf> l = new Leaf.make(); this.s = give l; }
+    public ctor copy(ref W source) { this.s = copy source.s; }
+    public fn void poke() { this.s.bump(); }
+    public const fn int32 n() { return this.s.get(); }
+}
+type resource T {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public const ref int32 operator[](W k) { k.poke(); return this.d[0]; }
+    public int32 operator+(W k) { k.poke(); return this.d[0]; }
+}
+type value Q {
+    public int32 v;
+    public ctor of(int32 v) { this.v = v; }
+    public int32 operator*(Q a, W k) { k.poke(); return a.v; }
+}
+fn int32 viaIndex(const ref W b, const ref T t) { return t[b]; }
+fn int32 viaOperand(const ref W b, const ref T t) { return t + b; }
+fn int32 viaFreeForm(const ref W b) { return Q.of(v: 1) * b; }
+fn uint8 main() {
+    W w = W.make(); T t = T.make();
+    int32 r = viaIndex(b: w, t: t) + viaOperand(b: w, t: t) + viaFreeForm(b: w);
+    return cast<uint8>(w.n() == 1 ? 42 : 1);
+}
