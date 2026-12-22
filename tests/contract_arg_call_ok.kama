@@ -1,0 +1,21 @@
+// A contract argument holds the place it was made from for the call only (trap/contract_arg_call_access): a call that
+// writes nothing of it runs, through a handle's object, an element, and a frame's own value.
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Src for resource { const fn int32 get(int32 k); }
+type resource HSrc implements Src {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+type resource OC {
+    friend main[...];
+    Shared<Src> sc;
+    DynamicArray<HSrc> items;
+    public ctor make() { Shared<Src> n = new HSrc.make(v: 40); this.sc = give n; this.items = DynamicArray.empty(); this.items.add(item: HSrc.make(v: 40)); }
+    public fn int32 replaceSc() { Shared<Src> n = new HSrc.make(v: 7); this.sc = give n; return 2; }
+    public fn int32 growItems() { int32 i = 0; while (i < 64) { this.items.add(item: HSrc.make(v: i)); i += 1; } return 2; }
+}
+fn int32 viaC(Src s, Shared<OC> o2) { int32 k = o2.replaceSc(); return s.get(k: k); }
+fn int32 viaG(Src s, Shared<OC> o2) { int32 k = o2.growItems(); return s.get(k: k); }
+fn int32 plain(Src s, int32 k) { return s.get(k: k); }
+fn uint8 main() { Shared<OC> o = new OC.make(); HSrc h = HSrc.make(v: 40); return cast<uint8>(plain(s: o.sc, k: 1) + plain(s: o.items[0], k: 1) + plain(s: h, k: 0) - 80); }

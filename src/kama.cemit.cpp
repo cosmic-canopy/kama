@@ -37080,7 +37080,9 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     }
     const std::string localAlt = _localAlt;   // ...and the fast body to take when `this` was clean (emitDispatch)
     _localAlt.clear();
-    struct ArgAccess { AccessTarget t; bool modify; size_t pi; bool view; std::string shown; };   // shown: as written
+    // shown: as written. A contract argument hands the callee its object (`kama_obj`), `hlen` long, of class `hcls`.
+    struct ArgAccess { AccessTarget t; bool modify; size_t pi; bool view; std::string shown; bool contract = false;
+                       std::string hlen, hcls; };
     std::vector<ArgAccess> argAccesses;
     std::map<std::string, ArgumentNode*> byName;
     size_t named = 0;
@@ -38184,6 +38186,36 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             // A `ref`/`const ref` argument, or a view minted for the call (`f(v: this.items.view())`), whose window the
             // call holds over the field it views.
             const bool view = !p.byRef && isViewCType(p.className);
+            // A contract parameter is by value, but borrows its object as a `ref` one does, so each place the argument
+            // borrows is held for the call too (KR-651): through 0.9.1306 `viaC(s: o.sc, o2: o2)`, whose callee replaced
+            // `o.sc` through the second handle `o2`, ran `get` on the object that freed, where the `const ref` twin trapped.
+            if (!p.byRef && !view && isInterface(p.className)) {
+                std::vector<SharedExpression> borrowed;
+                contractBorrowPlaces(f->second->expression, borrowed);
+                for (auto& b : borrowed) {
+                    AccessTarget t; bool impure = false;
+                    if (!accessTargetOf(b, t, &impure)) {
+                        if (impure)
+                            unsupported(("this argument reaches a value a `Shared` may hold through `" + t.shown + "`, whose "
+                                         "reading runs code — name the object first, so the call's access knows which "
+                                         "object it hands out").c_str(), srcLine);
+                        continue;
+                    }
+                    if (ownsNothing(t)) continue;
+                    ArgAccess a{ t, !p.isConst, pi, false, unparseExpr(b) };
+                    a.contract = true;
+                    // The object handed is the place itself when it is a class's storage; else what a handle or a
+                    // contract value leads to, elsewhere, whose size its vtable answers.
+                    const std::string bc = exprClass(b);
+                    if (_classes.count(bc) && !isSmartPtrClass(bc) && !sharedHandleKind(bc) && !isInterface(bc)) {
+                        a.hlen = "sizeof(" + bc + ")"; a.hcls = bc;
+                    } else {
+                        a.hlen = "0";
+                    }
+                    argAccesses.push_back(a);
+                }
+                continue;
+            }
             if (!p.byRef && !view) continue;
             AccessTarget t; bool impure = false;
             if (accessTargetOf(f->second->expression, t, &impure)) {
@@ -38242,6 +38274,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 if (a.view) {   // held like a window: against mutation, handing out the field it views
                     emitAccess(a.t, a.t.whole ? "0" : a.t.lo, a.t.whole ? "0" : a.t.len, a.t.whole ? "" : a.t.partCls,
                                a.modify, false);
+                    continue;
+                }
+                if (a.contract) {   // what it hands the callee is the object the contract value points at
+                    emitAccess(a.t, a.hlen == "0" ? "0" : "(" + argC[a.pi] + ").kama_obj", a.hlen, a.hcls, a.modify, a.modify);
                     continue;
                 }
                 const std::string& pc = params[a.pi].className;

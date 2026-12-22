@@ -1,0 +1,21 @@
+// A contract argument borrows its object as a `ref` one does, so the place it was made from is held for the call's
+// length: here the callee replaces `o.sc` through the second handle `o2`, which traps. Through 0.9.1306 the call held
+// nothing, and `get` ran on the object the replacement freed (ASan heap-use-after-free), where the `const ref` twin trapped.
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Src for resource { const fn int32 get(int32 k); }
+type resource HSrc implements Src {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+type resource OC {
+    friend main[...];
+    Shared<Src> sc;
+    DynamicArray<HSrc> items;
+    public ctor make() { Shared<Src> n = new HSrc.make(v: 40); this.sc = give n; this.items = DynamicArray.empty(); this.items.add(item: HSrc.make(v: 40)); }
+    public fn int32 replaceSc() { Shared<Src> n = new HSrc.make(v: 7); this.sc = give n; return 2; }
+    public fn int32 growItems() { int32 i = 0; while (i < 64) { this.items.add(item: HSrc.make(v: i)); i += 1; } return 2; }
+}
+fn int32 viaC(Src s, Shared<OC> o2) { int32 k = o2.replaceSc(); return s.get(k: k); }
+fn int32 viaG(Src s, Shared<OC> o2) { int32 k = o2.growItems(); return s.get(k: k); }
+fn uint8 main() { Shared<OC> o = new OC.make(); Shared<OC> o2 = o; return cast<uint8>(viaC(s: o.sc, o2: o2)); }

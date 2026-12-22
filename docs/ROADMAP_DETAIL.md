@@ -4522,7 +4522,7 @@ holds stopped the walk for the box, so it was held, checked and judged by nothin
 that only a box check spans, and lost a hold's close when the compound's right side held a compound of its own. A box
 replaced while its old object lives on elsewhere traps too, since the check sees the replacement and not what it freed;
 `0.9.1249` built those. A field through an `InlineArray` element that is a handle, older, was fixed in `0.9.1260`. An eighth (241 probes, and the seventh's 229 again) found nothing in the
-hold or the check; KR-651..654 are older, and so is a box replaced by an index, which the run-time hold traps (probed on `0.9.1301`).
+hold or the check; KR-652..654 are older (so was a contract argument's call, held since `0.9.1307`), and so is a box replaced by an index, which the run-time hold traps (probed on `0.9.1301`).
 
 <a id="s2-place-other-object"></a>
 
@@ -4616,27 +4616,6 @@ resolves to no object. The object is the one the payload's handle holds, which t
 payload, as the access a borrowing `match` takes does; or the `match` can hold it in its arm, before the value leaves.
 **Size:** M.
 
-
-<a id="s2-contract-arg-call-access"></a>
-
-#### A contract argument is no access for the call's length (KR-651)
-
-```kama fragment
-fn int32 viaC(Src s, Shared<OC> o2) { int32 k = o2.replaceSc(); return s.get(k: k); }
-viaC(s: o.sc, o2: o2)              // `o2` a second handle to `o`: `get` runs on the freed object
-```
-
-Found by the run-time hold's eighth review (probes `c3_36`, `c3_36b` through an `Owned<Src>`, `c3_40` a class object
-handed as `Src`, `c3_49` a `DynamicArray<HS>` element and the callee growing the array, `c3_53` in a method, `c3_32`
-the parameter as a receiver); ASan heap-use-after-free on `0.9.1249` and `0.9.1253` for each. A call holds what a `ref`
-or `const ref` argument hands it, and what a view argument reads, for the call's length, so the callee's write through
-another handle traps (`viaH(h: ref o.sh, o2: o2)` and the `const ref HS` twin do). The loop that arms those accesses
-skips every argument that is neither `ref` nor a view (`if (!p.byRef && !view) continue;` in emitReorderedCall), and a
-contract parameter is by value, though it borrows its object as a `ref` one does: the hold over later arguments
-(`contractBorrowPlaces`) and the static rule already treat it so. The fix arms the call's access over each place a
-contract argument borrows (`contractBorrowPlaces`), as for a `ref` one. With the old object kept alive elsewhere
-(`keep = copy o.sc`, `c3_54`) such a call then traps, as a box check does. The callee's side, a place reached through
-the contract parameter, shipped in `0.9.1306`. **Size:** S.
 
 <a id="s2-contract-handle-collection"></a>
 

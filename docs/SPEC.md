@@ -2034,6 +2034,8 @@ What the model counts:
   A place reached through a contract does the same, since the object a contract value borrows may be a `Shared`'s whenever a <!-- test: contract_shared_place, contract_param_place -->
   class implementing it may be: `g.slot(i: 0) += a.grow()` with `g` a `Shared<Slots>`, and `k.slot(i: 0) += b.grow()` <!-- test: contract_shared_window, contract_param_window -->
   with `k` a `Slots` parameter, trap, as does a window through either; with no such class, nothing is held. <!-- test: contract_place_access_ok -->
+  A contract argument holds the place it was made from for the call's length, as a `ref` one does: `viaC(s: o.sc, <!-- test: contract_arg_call_access, contract_arg_call_element -->
+  o2: o2)` traps where its callee replaces `o.sc` through `o2`, and so does one made from an element the callee grows. <!-- test: contract_arg_call_ok -->
   A place that cannot move is not held (`this.n += o.bumpN()`), and reading the value meanwhile stays legal. <!-- test: shared_hold_sound, shared_hold_hoisted -->
   Nor is a place whose one way to move is the replacement of the box it is in: a field of the object a `Shared` or
   an `Owned` holds (`a.items`, `this.sh.items`) or an element of an `InlineArray` there (`o.sh.ia[1]`), or that box
