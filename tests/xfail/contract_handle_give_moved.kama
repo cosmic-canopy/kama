@@ -1,0 +1,13 @@
+// A `give` of a handle over a contract is a move like any other: through 0.9.1300 the paths that hand one on nulled it
+// and recorded nothing, so each of these built and called through the null handle (UBSan member access within null
+// pointer), or gave it twice. A library `Owned<W>` over a class was refused already.
+import { std::memory::Owned, std::memory::Shared };
+type contract Getter for value, resource { fn int32 get(int32 k); }
+type value W implements Getter { public int32 n; public ctor make(int32 n) { this.n = n; } public fn int32 get(int32 k) { return this.n + k; } }
+fn int32 eatO(Owned<Getter> p) { return 2; }
+fn int32 eatS(Shared<Getter> p) { return 2; }
+fn int32 afterGive() { Owned<Getter> p = new W.make(n: 40); int32 z = eatO(p: give p); return p.get(k: z); }
+fn int32 twice() { Owned<Getter> p = new W.make(n: 40); int32 z = eatO(p: give p); return z + eatO(p: give p); }
+fn int32 bound() { Owned<Getter> p = new W.make(n: 40); int32 z = eatO(p: give p); Owned<Getter> q = give p; return q.get(k: z); }
+fn int32 shared() { Shared<Getter> p = new W.make(n: 40); int32 z = eatS(p: give p); return p.get(k: z); }
+fn uint8 main() { return cast<uint8>(afterGive() + twice() + bound() + shared()); }

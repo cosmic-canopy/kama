@@ -558,6 +558,7 @@ contract_first_unpinned	contract_first_unpinned.kama:4:37
 contract_for_bad_kind	contract_for_bad_kind.kama:3:0
 contract_for_both	contract_for_both.kama:3:0
 contract_handle_as_value	contract_handle_as_value.kama:17:14 contract_handle_as_value.kama:18:14
+contract_handle_give_moved	contract_handle_give_moved.kama:10:107 contract_handle_give_moved.kama:11:106 contract_handle_give_moved.kama:12:92 contract_handle_give_moved.kama:9:94
 contract_index_operator_form	contract_index_operator_form.kama:5:0
 contract_instance_for_static	contract_instance_for_static.kama:6:0
 contract_kind_gate	contract_kind_gate.kama:2:0

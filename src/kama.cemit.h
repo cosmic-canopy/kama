@@ -3812,6 +3812,7 @@ private:
     // is rejected only when `alsoView` (the FIELD site) — a view MAY be returned (checked per-ReturnNode).
     void rejectStoredInterface(SharedIdentifier ty, const char* whereClause, int line, bool alsoView = false);
     void rejectMintProtocolValue(SharedIdentifier ty, const char* what, int line);   // a `@viewable` contract is not a value
+    void noteHandleGive(SharedExpression e);   // a `give` of a runtime handle is a move (KR-625)
     std::string smartPtrInvalidate(const std::string& expr, CollKind kind, bool ifaceElem = false);  // null the dtor's guard field
     std::string moveNullStmt(const std::string& cls, const std::string& expr) const;   // the moved-FROM intrinsic's reset, by shape
     // THE conversion into a handle, asked by every by-value position a value meets a handle type at — a local, an

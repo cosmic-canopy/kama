@@ -1,0 +1,24 @@
+// A handle over a contract given on one path only is dropped on the others, since a give nulls it; one given and then
+// stored again is live; a `Shared` copied stays live. (xfail/contract_handle_give_moved refuses a use after a give.)
+import { std::memory::Owned, std::memory::Shared };
+type contract Getter for value, resource { fn int32 get(int32 k); }
+type value W implements Getter { public int32 n; public ctor make(int32 n) { this.n = n; } public fn int32 get(int32 k) { return this.n + k; } }
+fn int32 eatO(Owned<Getter> p) { return 2; }
+fn int32 eatS(Shared<Getter> p) { return 2; }
+fn bool yes() { return true; }
+fn int32 onePath() { Owned<Getter> p = new W.make(n: 40); int32 z = 0; if (yes()) { z = eatO(p: give p); } return z + 40; }
+fn int32 restored() { Owned<Getter> p = new W.make(n: 1); int32 z = eatO(p: give p); Owned<Getter> n = new W.make(n: 38); p = give n; return p.get(k: z) + 2; }
+fn int32 copied() { Shared<Getter> p = new W.make(n: 38); int32 z = eatS(p: copy p); Shared<Getter> q = p; return p.get(k: z) + q.get(k: 0) - 36; }
+fn int32 take(Owned<Getter> p, int32 k) { if (k > 0) { return eatO(p: give p) + 40; } return 0; }
+fn int32 inLoop() {
+    Owned<Getter> p = new W.make(n: 40);
+    int32 i = 0;
+    int32 z = 0;
+    while (i < 2) { z = z + eatO(p: give p); Owned<Getter> n = new W.make(n: 40); p = give n; i = i + 1; }
+    return z + 38;
+}
+fn uint8 main() {
+    Owned<Getter> p = new W.make(n: 1);
+    bool ok = onePath() == 42 && restored() == 42 && copied() == 42 && take(p: give p, k: 1) == 42 && inLoop() == 42;
+    return cast<uint8>(ok ? 42 : 1);
+}

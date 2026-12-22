@@ -4446,32 +4446,14 @@ payload binding, and a `give` in a `match` arm that returns first. Three were ol
 did not hold its object against a move (`0.9.1299`), and a payload binding of a `match` on a place a call hands back,
 which lost its subject (`0.9.1300`). `0.9.1249` shows the third, quoted with the review's probe name.
 
-### Found by the third review of the move rule, 2026-12-20 (KR-625, KR-626)
+### Found by the third review of the move rule, 2026-12-20 (KR-626)
 
 The third adversarial review of the same rule (`0.9.1250`, after the second review's fixes) ran about 130 probes on it
 and on `0.9.1249`. What it found in the rule was fixed before the commit: a move in a `match` arm that breaks out of a
 loop inside the construct, the receiver of `.split()` and of a call through a handle or a contract value, and a
-false refusal of a move in an arm that breaks out of a loop around the construct. These three are older, and
-`0.9.1249` shows each; the third, a `Simd` lane read, was fixed in `0.9.1261`.
-
-<a id="s2-contract-handle-move"></a>
-
-#### A `give` of a contract handle is not recorded as a move (KR-625)
-
-```kama fragment
-type contract Getter for resource { fn int32 get(int32 k); }
-fn int32 eatO(Owned<Getter> p) { return 2; }
-Owned<Getter> p = new W.make();   // W implements Getter
-int32 z = eatO(p: give p);
-int32 r = p.get(k: z);            // passes `kama check`; the call reads the nulled handle (UBSan)
-```
-
-The `give` nulls the handle's object pointer at run time, so a second `give` hands on a null handle harmlessly, but a
-call through it dereferences null. Nothing at compile time records the move: `eatO(p: give p)` twice passes `kama
-check`, and so do `Owned<Getter> q = give p;` after one and the same over `Shared<Getter>`. Over a class, `Owned<W>`,
-the use is refused, "use of `p` after it was moved". The handle's `give` wants the class handle's `markMoved`, which
-also lets the move rule judge `p.get(k: eatO(p: give p))` (probes `sp_recv_contract`, `sp_recv_contract_sh`), which it
-holds the receiver for already. **Size:** S.
+false refusal of a move in an arm that breaks out of a loop around the construct. Three were older, and `0.9.1249`
+shows each. One of them, a `give` of a handle over a contract that was not recorded as a move, is fixed in
+`0.9.1301`; another, a `Simd` lane read, was fixed in `0.9.1261`.
 
 <a id="s2-write-beside-held"></a>
 

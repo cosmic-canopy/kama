@@ -1697,11 +1697,12 @@ assignment, argument, or return — an explicit marker states the intent, unifor
 kind is movable**; what varies is whether it is *also* `Copyable` and what a *bare* hand-off defaults to.
 `Owned` is move-only — a bare hand-off moves, and `copy Owned` is an error (it's unique). `Shared`/`Weak` <!-- xfail: copy_owned -->
 are `Copyable` and declare `bare: copy`, so a bare hand-off **retains** (refcount++); `copy` is the explicit
-retain, and **`give` still moves the handle** — the ref transfers and the source is consumed (this is how a
+retain, and **`give` still moves the handle** — the ref transfers and the source is consumed (this is how a <!-- xfail: contract_handle_give_moved -->
 `Shared` returns from a factory without a spurious retain/drop). A `value`/primitive just copies. A fresh
 `new`/constructor/call result needs no marker. Smart pointers also **pass by value**: the callee *owns* the
 argument and drops it at function end — `fn int32 use(Owned<T> p)` consumes it (`use(p: give x)`), `fn int32
-peek(Shared<T> s)` retains it (`peek(s: x)`, `x` stays valid).
+peek(Shared<T> s)` retains it (`peek(s: x)`, `x` stays valid). A handle given on some paths only is dropped on the <!-- test: contract_handle_give_ok -->
+others, since the `give` empties it.
 
 ```kama fragment
 Owned<Counter> b = give a;   // explicit move (a consumed)

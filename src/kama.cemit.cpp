@@ -8467,7 +8467,8 @@ void CEmitter::emitScopeCleanup(const Scope& s, int depth)
             // Moved on some paths, live here: whether to drop it would be a run-time question, and kama keeps no drop
             // flag. A `slot` is no exception: its fill is on its declaration's unconditional path (rule 3), so it is
             // never filled on some paths only, and its storage holds nothing a drop could run on until it is filled.
-            if (ms->second == MoveState::MaybeMoved)
+            // A runtime handle is nulled where it is given (smartPtrInvalidate), so its drop is right on every path.
+            if (ms->second == MoveState::MaybeMoved && !isSmartPtrClass(it->className))
                 unsupported(("`" + it->cVar + "` is moved on some paths but not others and is still live at "
                              "scope exit — move it on all paths or none, or use Optional<T>").c_str(), _curLine);
         }
@@ -9797,7 +9798,9 @@ void CEmitter::recordDestructibleLocal(const std::string& cVar, const std::strin
     // Track for move analysis: move-only resources AND heap-owning collections/strings (so `give s`
     // suppresses the source's scope-drop, and a use-after-move is caught). A never-`give`n collection/
     // string stays NotMoved → drops normally, exactly as before.
-    if (ownsByValue(className)) _moveState[cVar] = MoveState::NotMoved;
+    // A handle is moved by `give` as a collection is, and nulled: the runtime's handle over a contract (`Owned<Getter>`)
+    // was never tracked, so `eatO(p: give p); p.get(k: 1)` built and called through the null handle (KR-625).
+    if (ownsByValue(className) || isSmartPtrClass(className)) _moveState[cVar] = MoveState::NotMoved;
     // (The no-heap DESTRUCTOR edge is not recorded here: the emitted `T__kama_dtor(&x)` is in the C, and the call
     // graph is read from the C — see buildCallGraph.)
 }
@@ -13082,7 +13085,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         if (handoff == 2 && k == CollKind::Owned)
                             unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", n);
                         indent(depth);
-                        if (doGive) *_out << smartPtrInvalidate(emitExpression(init), k, isInterface(_classes[ty].collElemClass)) << "\n";
+                        if (doGive) { *_out << smartPtrInvalidate(emitExpression(init), k, isInterface(_classes[ty].collElemClass)) << "\n";
+                                      noteHandleGive(init); }
                         else        *_out << kName(nm) << ".kama_ctrl->" << (k == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;\n";
                     } else if (_classes.count(ty) && _classes[ty].isIntrinsicColl
                                && !isPlainFixed(ty) && !isValueVectorKind(_classes[ty].collKind)
@@ -14322,7 +14326,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     // consume the moved source so it isn't dropped again: an IFACE smart pointer is nulled
                     // at runtime (its callee-drop then no-ops); a resource OR collection/`string` is
                     // move-tracked (its scope-drop is skipped — the raw slot now owns the buffer).
-                    if (isSmartPtrClass(rc)) { indent(depth); *_out << smartPtrInvalidate(src, smartKind(rc), isInterface(_classes[rc].collElemClass)) << "\n"; }
+                    if (isSmartPtrClass(rc)) { indent(depth); *_out << smartPtrInvalidate(src, smartKind(rc), isInterface(_classes[rc].collElemClass)) << "\n";
+                                               noteHandleGive(rhs); }
                     else if (ownsByValue(rc)) { std::string mv = moveOnlySource(rhs, n->line); if (!mv.empty()) { markMoved(mv); emitMoveClear(mv, depth); } }
                 }
                 return;
@@ -14354,7 +14359,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (handoff == 2 && knd == CollKind::Owned)
                     unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", n);
                 indent(d2);
-                if (doGive) *_out << smartPtrInvalidate(src, knd, isInterface(_classes[ty].collElemClass)) << "\n";
+                if (doGive) { *_out << smartPtrInvalidate(src, knd, isInterface(_classes[ty].collElemClass)) << "\n"; noteHandleGive(rhs); }
                 else *_out << b << ".kama_ctrl->" << (knd == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;\n";
             }
             if (rhsLval) { indent(depth); *_out << "}\n"; }
@@ -26210,7 +26215,7 @@ std::string CEmitter::arrayElemHandoff(const SharedExpression& el, const std::st
         const std::string t = "kama_aelt" + std::to_string(_tempCounter++);
         const std::string val = emitPlace(v);
         std::string st = cls + " " + t + " = " + val + ";";
-        if (smart) st += " " + smartPtrInvalidate(val, smartKind(cls), isInterface(it->second.collElemClass));
+        if (smart) { st += " " + smartPtrInvalidate(val, smartKind(cls), isInterface(it->second.collElemClass)); noteHandleGive(v); }
         else if (coll) st += " " + moveNullStmt(cls, val);
         _hoisted.push_back(st);
         std::string mv = moveOnlySource(v, line); if (!mv.empty()) { markMoved(mv); hoistMoveClear(mv); }
@@ -26642,6 +26647,7 @@ std::string CEmitter::emitIntoHandle(const std::string& dstC, SharedExpression s
         if (named && !retain) {   // a contract handle moves by being nulled, as any `give` of one does
             giveOfBorrowedBinding(src, line);
             st += " " + smartPtrInvalidate("(" + se + ")", k, true);
+            noteHandleGive(src);
         }
         _hoisted.push_back(st);
         return holdInFlight(t, dstC);
@@ -26722,6 +26728,19 @@ bool CEmitter::isSmartPtrHandoffMismatch(const std::string& dstTy, SharedExpress
     // emitted a struct assignment between the two handle types, and clang refused it after `kama check` passed.
     if (de == se) return dstTy != exprClass(src);
     return intoHandleKind(dstTy, src) == IntoHandle::None;
+}
+
+// A `give` of a runtime handle, recorded as the move it is. The paths that hand one on null it at run time
+// (smartPtrInvalidate) and do not pass through moveOnlySource, so through 0.9.1300 nothing recorded it:
+// `eatO(p: give p); p.get(k: 1)` with `Owned<Getter> p` built and called through the null handle (KR-625). Called
+// after the source is emitted, so its own read there is not a use after the move. A tracked local or parameter only:
+// a field's handle is judged where the field is reached.
+void CEmitter::noteHandleGive(SharedExpression e)
+{
+    auto* id = dynamic_cast<IdentifierNode*>(e.get());
+    if (!id || !id->value || (id->qualifier && !id->qualifier->empty()) || !_moveState.count(*id->value)) return;
+    _moveSrc = e;
+    markMoved(*id->value);
 }
 
 // Invalidate a moved-from smart pointer: null the field its dtor guards on, so
@@ -36824,6 +36843,7 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
         std::string t = "kama_kama_arg" + std::to_string(_tempCounter++);
         std::string side = doGive ? smartPtrInvalidate("(" + val + ")", k, isInterface(_classes[argCls].collElemClass))
                                   : ("(" + val + ").kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;");
+        if (doGive) noteHandleGive(argExpr);
         // Hoist `T t = (x); <retain/invalidate>` as an ordinary statement (ISO C)
         // everywhere a temp can precede its statement (call/init/return/ctor sites). The
         // `({ … })` form is used ONLY for a by-value smart-ptr hand-off inside a loop/branch
@@ -44848,7 +44868,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
         else { unsupported("handing out a smart-pointer field/element needs `give` (move it out) or "
                            "`copy` (retain — the source stays valid)", line); doGive = true; }
         indent(depth);
-        if (doGive) *_out << smartPtrInvalidate(emitExpression(v), k, isInterface(_classes[rc].collElemClass)) << "\n";
+        if (doGive) { *_out << smartPtrInvalidate(emitExpression(v), k, isInterface(_classes[rc].collElemClass)) << "\n"; noteHandleGive(v); }
         else        *_out << "(" << dst << ").kama_ctrl->" << (k == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;\n";   // `dst` holds the handle now: the source is not read twice
     }
     // Destructible `resource` VALUE: give MOVES (mark source moved), copy duplicates via copy().
@@ -46454,6 +46474,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 std::string t = "kama_kama_varg" + std::to_string(_tempCounter++);
                 std::string side = doGive ? smartPtrInvalidate("(" + val + ")", k, isInterface(_classes[argCls].collElemClass))
                                           : ("(" + val + ").kama_ctrl->" + (k == CollKind::Weak ? "kama_weak" : "kama_strong") + "++;");
+                if (doGive) noteHandleGive(argExpr);
                 _hoisted.push_back(fcls + " " + t + " = (" + val + "); " + side);
                 field = t;
             } else if (isMoveOnlyValue(argCls) && isNamedValue(argExpr.get())) {
@@ -50573,7 +50594,7 @@ void CEmitter::emitFunction(FunctionDeclarationNode* fn, const std::string* name
             // `give`/`copy` a named owned collection/string (it can't pass a live-owned one bare).
             if (!paramByRef(p.get()) && (isSmartPtrClass(pty) || ownsByValue(pty))) {
                 _pendingParamDtors.push_back({pn, pty, /*userName=*/true});
-                if (ownsByValue(pty)) _moveState[pn] = MoveState::NotMoved;   // track move-only / collection / string param
+                if (ownsByValue(pty) || isSmartPtrClass(pty)) _moveState[pn] = MoveState::NotMoved;   // track move-only / collection / string / handle param
             }
             if (!paramByRef(p.get()) && isViewCType(pty)) _viewParams.insert(pn);   // valid root for a view return
             if (paramByRef(p.get()) && closesWindowCType(pty)) _viewRefParams.insert(pn);   // the one view a `ref` may take
@@ -60157,7 +60178,7 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
             // A runtime handle moves by emptying its source (smartPtrInvalidate), so the source's drop frees nothing.
             const std::string src = emitExpression(v);
             std::string e = "({ " + oc + " " + o + " = " + src + "; ";
-            if (isNamedValue(v.get())) e += smartPtrInvalidate(src, CollKind::Owned, /*ifaceElem=*/true) + " ";
+            if (isNamedValue(v.get())) { e += smartPtrInvalidate(src, CollKind::Owned, /*ifaceElem=*/true) + " "; noteHandleGive(v); }
             e += "size_t " + o + "_n = " + o + ".kama_vtbl->kama_vsize ? KAMA_SLOT(" + vt + ", " + o + ".kama_vtbl->kama_vsize)(" + o
                + ".kama_obj) : " + o + ".kama_vtbl->kama_size; ";
             e += "size_t " + o + "_a = " + o + ".kama_vtbl->kama_valign ? KAMA_SLOT(" + vt + ", " + o + ".kama_vtbl->kama_valign)(" + o
