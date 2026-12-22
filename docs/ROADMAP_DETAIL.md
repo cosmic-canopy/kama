@@ -4897,8 +4897,9 @@ programs).
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and four commits of its
-increment 2 (`0.9.1421` to `0.9.1434`). The last full gate ran at increment 2's first commit (*Done in a fourteenth
-session*). The commits since ran the native fixtures, the matrix and the generator. macOS and Windows were not run.
+increment 2 (`0.9.1421` to `0.9.1434`). The last full gate ran at `0.9.1434` on 2026-12-22, green: native 4,249,
+the sanitizers 4,250, wasm 4,101, and 138 guards, with none failing (1 h 41 min; `check-treesitter` parsed 4,751 files).
+macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
