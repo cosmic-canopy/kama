@@ -14157,7 +14157,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                                  "into").c_str(), n);
                     return;
                 }
-                if (ms != _moveState.end() && ms->second == MoveState::MaybeMoved) {
+                const LiveLocal* fl = findLive(fk);   // a handle was nulled where it was given: its drop is right
+                if (ms != _moveState.end() && ms->second == MoveState::MaybeMoved && !(fl && isSmartPtrClass(fl->className))) {
                     unsupported(("`" + fk + "` was given away on some paths but not others, so this assignment "
                                  "cannot know whether to drop its old value — give it away on every path or none "
                                  "before assigning it, or assign it inside each branch").c_str(), n);
@@ -14424,6 +14425,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // back onto the freed memory -> use-after-free. When the RHS is an lvalue, guard
             // the whole release-and-reseat with an address check (a no-op for `a = a`).
             int d2 = depth;
+            // A value the right side computes is built before the old one is dropped, since it may read it: through
+            // 0.9.1306 `p = passK(q: give n, k: p.get(k: 0))` dropped `p` and then called through it.
+            if (!rhsLval) {
+                const std::string tv = "kama_hsv" + std::to_string(_tempCounter++);
+                indent(depth); *_out << ty << " " << tv << " = " << src << ";\n";
+                src = tv;
+            }
             if (rhsLval) { indent(depth); *_out << "if (&" << b << " != &(" << src << ")) {\n"; d2 = depth + 1; }
             if (storeTargetLive(lvalueMoveKey(as->unaryExpression), n->line)) { indent(d2); *_out << kamaMember(ty, "dtor") << "(&" << b << ");\n"; }   // release b's old (if live)
             indent(d2); *_out << b << " = " << src << ";\n";
@@ -26807,14 +26815,22 @@ bool CEmitter::isSmartPtrHandoffMismatch(const std::string& dstTy, SharedExpress
 // A `give` of a runtime handle, recorded as the move it is. The paths that hand one on null it at run time
 // (smartPtrInvalidate) and do not pass through moveOnlySource, so through 0.9.1300 nothing recorded it:
 // `eatO(p: give p); p.get(k: 1)` with `Owned<Getter> p` built and called through the null handle (KR-625). Called
-// after the source is emitted, so its own read there is not a use after the move. A tracked local or parameter only:
-// a field's handle is judged where the field is reached.
+// after the source is emitted, so its own read there is not a use after the move. A tracked local or parameter is
+// marked moved; anything else is judged as any owned value's `give` is (moveOnlySource): a `give fn`'s own field is moved once, and a
+// field or element elsewhere is refused. Through 0.9.1306 a method that was no `give fn` could `give this.h`, leaving its
+// caller's object with a null handle it then called through, and `give xs[0]` emitted C that did not compile.
 void CEmitter::noteHandleGive(SharedExpression e)
 {
     auto* id = dynamic_cast<IdentifierNode*>(e.get());
-    if (!id || !id->value || (id->qualifier && !id->qualifier->empty()) || !_moveState.count(*id->value)) return;
-    _moveSrc = e;
-    markMoved(*id->value);
+    if (id && id->value && (!id->qualifier || id->qualifier->empty()) && _moveState.count(*id->value)) {
+        _moveSrc = e;
+        markMoved(*id->value);
+        return;
+    }
+    // A `ref` parameter of a handle type was refused where it was declared.
+    if (id && id->value && _paramNames.count(*id->value) && _refParams.count(*id->value)) return;
+    const std::string mv = moveOnlySource(e, _curLine);
+    if (!mv.empty()) markMoved(mv);
 }
 
 // Invalidate a moved-from smart pointer: null the field its dtor guards on, so
@@ -26837,6 +26853,13 @@ std::string CEmitter::moveNullStmt(const std::string& cls, const std::string& ex
     // An `InlineArray` has no buffer of its own to empty: a move relocates its bytes, and the move state stops the
     // source's drop.
     if (isFixedColl(cls) || isStorageColl(cls)) return "";
+    // A runtime handle is emptied as every `give` of one empties it: through 0.9.1307 `Owned<Getter> q = give this.h;`
+    // in a `give fn` emitted a collection's `.k_data = NULL`, which clang refused.
+    if (isSmartPtrClass(cls)) {
+        auto hi = _classes.find(cls);
+        return const_cast<CEmitter*>(this)->smartPtrInvalidate("(" + expr + ")", smartKind(cls),
+                                                               hi != _classes.end() && isInterface(hi->second.collElemClass));
+    }
     if (isBindableClass(cls))
         return "(" + expr + ").kama_obj = NULL; (" + expr + ").kama_ctrl = NULL; (" + expr + ").kama_fn = NULL; ("
              + expr + ").kama_release = NULL;";
@@ -28053,6 +28076,9 @@ std::string CEmitter::moveOnlySource(SharedExpression e, int line)
             return "";
         }
     }
+    // A move writes its source, so a `[]` on it is the writable one (KR-579): through 0.9.1306 `give xs[0]` was told
+    // it gave out of a `const ref` place, the read operator picked for want of a write, as well as out of an element.
+    markIndexWrite(e);
     // A move MUTATES its source — it leaves it holding a moved-from value — so a const binding may not be
     // one. Every other write through a const root is caught by `checkConstWrite` on an assignment LHS; a
     // hand-off writes through the RHS instead, which is why it needed its own guard. This is the single
@@ -45045,20 +45071,21 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     // Smart pointer: give (or a bare dying local) MOVES out (invalidate the source); copy RETAINS.
     if (isSmartPtrClass(rc) && isNamedValue(v.get())) {
         CollKind k = smartKind(rc);
-        bool doGive;
+        bool doGive, said = false;   // `said`: an unmarked hand-off was refused, so its move is not judged a second time
         if (handoff == 1)      doGive = true;
         else if (handoff == 2) { if (k == CollKind::Owned)
                                      unsupported("an `Owned` is unique — it can't be `copy`'d; use `give` to move it", line);
                                  doGive = false; }
         else if (armBare) {                                    // an arm: a `Shared`/`Weak` retains, an `Owned` says so
-            if (k == CollKind::Owned) armNeedsMarker(rc, false);
+            if (k == CollKind::Owned) { armNeedsMarker(rc, false); said = true; }
             doGive = k == CollKind::Owned;
         }
         else if (isSmartPtrLValue(v)) doGive = true;           // bare local/param dies here: move it out
         else { unsupported("handing out a smart-pointer field/element needs `give` (move it out) or "
-                           "`copy` (retain — the source stays valid)", line); doGive = true; }
+                           "`copy` (retain — the source stays valid)", line); doGive = true; said = true; }
         indent(depth);
-        if (doGive) { *_out << smartPtrInvalidate(emitExpression(v), k, isInterface(_classes[rc].collElemClass)) << "\n"; noteHandleGive(v); }
+        if (doGive) { *_out << smartPtrInvalidate(emitExpression(v), k, isInterface(_classes[rc].collElemClass)) << "\n";
+                      if (!said) noteHandleGive(v); }
         else        *_out << "(" << dst << ").kama_ctrl->" << (k == CollKind::Weak ? "kama_weak" : "kama_strong") << "++;\n";   // `dst` holds the handle now: the source is not read twice
     }
     // Destructible `resource` VALUE: give MOVES (mark source moved), copy duplicates via copy().
@@ -45708,6 +45735,23 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                         for (auto& p : ps)
                             if (!p.empty() && std::find(heads.begin(), heads.end(), p[0]) == heads.end()) heads.push_back(p[0]);
                         for (const std::string& h : heads) {
+                            // A contract local is the objects it borrows (KR-622): `match (pk.pick())` with `Picker pk = h`
+                            // is in `h`, and through 0.9.1306 `h = H.forged()` or `give h` in the arm left `v` reading
+                            // the payload it replaced.
+                            // A held place is followed as a head is: one in a `foreach (ref …)` binding is an element
+                            // of the loop's operand, and one in a payload binding is in its subject.
+                            if (const auto* held = contractHeldOf(h))
+                                for (auto& hp : *held) {
+                                    put(hp.first, false);
+                                    if (hp.first.empty()) continue;
+                                    if (foreachElementBinding(hp.first[0])) {
+                                        for (AliasSubject& a : payloadSubjects(hp.first, false)) put(a.place, false, a.loops);
+                                        continue;
+                                    }
+                                    auto ro = _refBindingOperand.find(hp.first[0]);
+                                    if (ro != _refBindingOperand.end() && ro->second && seenAlias.insert(hp.first[0]).second)
+                                        armPlaces(ro->second, false);
+                                }
                             // A `foreach (ref …)` binding is an element of the loop's operand (payloadSubjects), never
                             // the operand whole: through 0.9.1256 `u.bump()` on a payload of `c` was refused as a write of
                             // all of `xs`, which the loop freezes (KR-657).
@@ -61224,6 +61268,12 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
             for (auto& b : borrowed) {
                 std::vector<std::vector<std::string>> aps;
                 elemPlaces(b, aps);
+                // A contract local stands for the objects it borrows (KR-622), which a consumed receiver may be.
+                if (isConsumingMethod(rmi))
+                    if (auto* bid = dynamic_cast<IdentifierNode*>(b.get()))
+                        if (bid->value && (!bid->qualifier || bid->qualifier->empty()))
+                            if (const auto* held = contractHeldOf(*bid->value))
+                                for (auto& h : *held) aps.push_back(h.first);
                 const size_t apOwn = aps.size();
                 // ...and so is an argument: through 0.9.1256 `xs[0].eat(other: ref c)` in `foreach (ref Bag c in xs)`
                 // handed `eat` its receiver a second time, where `c.eat(other: ref xs[0])` was refused.
@@ -61239,6 +61289,18 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
             }
             if (bp == BorrowPair::Apart) continue;
             const std::string at = unparseExpr(ax);
+            // A `give fn` takes its receiver by value, so an argument that borrows the receiver points at what the call
+            // moved: through 0.9.1307 `give g.eatWith(c: c)`, with `const Counter c = g`, read through `c` the buffer the
+            // method had given away (ASan heap-use-after-free). No run-time check could tell them apart, since `this` is
+            // the moved copy; Rust refuses it (E0505).
+            if (isConsumingMethod(rmi)) {
+                unsupported(("`" + at + "` is passed as " + (op ? argNoun : "the argument `" + ps->name + "`")
+                             + " and borrows `" + recvText() + "`, which `"
+                             + m + "` consumes (a `give fn`) — the method owns its receiver from the call on, and may "
+                             "move or free what " + argNamed(ps->name) + " reads. Read what the method needs into a local "
+                             "first, or pass a distinct value").c_str(), call);
+                continue;
+            }
             if (bp == BorrowPair::Check && recvAddressable) {
                 _recvAliasPending[call->args.get()].push_back({ ps->name, "`" + unparseExpr(receiver) + "`", "`" + at + "`" });
                 continue;

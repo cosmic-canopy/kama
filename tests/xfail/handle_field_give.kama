@@ -1,0 +1,26 @@
+// A handle's `give` out of a field or an element is refused as any owned value's is, and `replace` hands it out. Through
+// 0.9.1306 a method that was no `give fn` could `give this.h`, leaving its caller's object a null handle it then called
+// through (UBSan: member access within null pointer), as could a `foreach (ref …)` binding over a list of handles, and
+// `give xs[0]` emitted C that did not compile. In a `give fn`, its own field is moved once, and is not read after.
+import { std::collections::DynamicArray, std::memory::Owned };
+type contract Getter for resource { fn int32 get(int32 k); }
+type resource RL implements Getter {
+    DynamicArray<int32> d;
+    public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: n); }
+    public fn int32 get(int32 k) { return this.d[0] + k; }
+}
+fn int32 eatO(Owned<Getter> p) { return 2; }
+type resource Box {
+    Owned<Getter> h;
+    public ctor make() { Owned<Getter> n = new RL.make(n: 40); this.h = give n; }
+    public fn int32 take() { return eatO(p: give this.h); }
+    public give fn int32 run() { int32 z = eatO(p: give this.h); return this.h.get(k: z); }
+}
+fn int32 element() { DynamicArray<Owned<Getter>> xs = DynamicArray.empty(); Owned<Getter> p = new RL.make(n: 40); xs.add(item: give p); return eatO(p: give xs[0]); }
+fn int32 inArray() { Owned<Getter> p = new RL.make(n: 40); InlineArray<Owned<Getter>>#(1) a = [give p]; return eatO(p: give a[0]); }
+fn int32 binding() {
+    DynamicArray<Owned<Getter>> xs = DynamicArray.empty(); Owned<Getter> p = new RL.make(n: 40); xs.add(item: give p); int32 z = 0;
+    foreach (ref Owned<Getter> e in xs) { z = eatO(p: give e); }
+    return z;
+}
+fn uint8 main() { Box b = Box.make(); int32 z = b.take(); Box c = Box.make(); int32 r = give c.run(); return cast<uint8>(z + r + element() + inArray() + binding()); }

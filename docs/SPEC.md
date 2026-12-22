@@ -1702,7 +1702,8 @@ retain, and **`give` still moves the handle** — the ref transfers and the sour
 `new`/constructor/call result needs no marker. Smart pointers also **pass by value**: the callee *owns* the
 argument and drops it at function end — `fn int32 use(Owned<T> p)` consumes it (`use(p: give x)`), `fn int32
 peek(Shared<T> s)` retains it (`peek(s: x)`, `x` stays valid). A handle given on some paths only is dropped on the <!-- test: contract_handle_give_ok -->
-others, since the `give` empties it.
+others, since the `give` empties it. A store into a handle builds its value before it drops the old one, so <!-- test: handle_store_reads_target -->
+`p = pass(q: give n, k: p.get(k: 0))` reads `p` first.
 
 ```kama fragment
 Owned<Counter> b = give a;   // explicit move (a consumed)
@@ -2153,11 +2154,11 @@ each handle in RAII order and dispatches polymorphically through it. See **Gener
 
 ### Handing out what a place holds — `replace` and `swap` ✅
 
-A field or an element cannot be `give`n: that would leave its owner holding a moved-from value. `std::memory`
-has the two moves that keep the place full instead. **`replace(place:, with:)`** hands back what `place` held <!-- test: memory_replace_swap -->
-and leaves `with` there, and **`swap(a:, b:)`** exchanges what two places hold. Nothing is ever moved-from, so the
-move state has nothing new to track. Unlike the triad, they are an ordinary import, and `take` is
-`replace(place: x, with: T.default())`.
+A field or an element cannot be `give`n, a handle's included: that would leave its owner holding a moved-from <!-- xfail: handle_field_give -->
+value. `std::memory` has the two moves that keep the place full instead. **`replace(place:, with:)`** hands back <!-- test: memory_replace_swap -->
+what `place` held and leaves `with` there, and **`swap(a:, b:)`** exchanges what two places hold. Nothing is ever
+moved-from, so the move state has nothing new to track. Unlike the triad, they are an ordinary import, and `take`
+is `replace(place: x, with: T.default())`.
 
 ```kama
 import { std::memory::replace, std::collections::DynamicArray };
@@ -7209,12 +7210,16 @@ Box b = give w.unwrap();                                         // `w` is moved
   call of a chain takes the first one's fresh result unmarked: `(give w.intoInner()).take()`. <!-- test: consume_forms -->
   The receiver is taken when the call runs, after its arguments, so an argument that moves `w` on any path is <!-- xfail: give_consumed_receiver_some_paths -->
   refused: `give w.finish(k: c && eat(w: give w))` would run `finish` on what `eat` took whenever `c` held.
+  So is an argument that borrows `w` — `w` itself as a contract, a contract local over it, a `const ref` field of <!-- xfail: consume_receiver_borrowed_arg -->
+  it — since the method owns its receiver once called and may free what the argument reads. <!-- test: consume_receiver_distinct_arg -->
 - **Only what the caller owns:** a local, or a by-value parameter. A field, an element, a `ref` parameter and a <!-- xfail: consume_field_receiver, consume_ref_receiver -->
   `const` binding are refused, as a `give` out of them is. A contract value is a borrow and a handle's pointee <!-- xfail: consume_const_receiver -->
   is not the caller's, so neither reaches a consuming member; a generic bound does, <!-- xfail: consume_contract_value, consume_handle -->
   `fn W finishAll<W, E: Finishable<W>>(E e) { return give e.finish(); }`. <!-- test: consume_generic -->
 - **Inside, the receiver is the method's.** `give this.f` moves a field out once, and every owning field not <!-- test: consume_basic -->
   moved drops when the method returns, on every path; one moved on some paths is the error a local's is. <!-- xfail: consume_moved_some_paths, consume_store_maybe_moved -->
+  A handle field over a contract is no exception to either: it is emptied where it is given, so it may be stored <!-- test: handle_store_reads_target -->
+  again whichever paths gave it, and is not read after a `give`. <!-- xfail: handle_field_give -->
   `give this` hands the whole value on, and an enum's `give fn` may `match (give this)`. Once a field has left, <!-- xfail: consume_field_twice -->
   it is not read again and `this` is not used whole: a method call on it, a `copy` or a `give this` would see <!-- xfail: consume_partial_then_whole, consume_give_this_after_partial -->
   the hole. A field may not leave inside a loop that runs again, nor from under a `borrow` of it. <!-- xfail: consume_loop_field, consume_borrow_window -->
@@ -8858,7 +8863,8 @@ read from: an element's container (`arr.add(…)` in `match (arr[0])`), the rece
 that hands back a place (`h.junk()` in `match (h.get())`), and the outer subject of a payload binding matched in <!-- xfail: match_nested_payload_write -->
 turn (`o = …` in `match (i)` inside `case Box(inner: i)`), a place a call hands back from it included (`give o` in <!-- xfail: payload_through_call -->
 `match (v.items()[0])` inside `case Some(value: v)`, read first and then moved: <!-- test: payload_through_call_ok -->
-legal). A write after the alias's last use is legal. It counts on every path it may <!-- test: match_payload_place_read -->
+legal), and a call through a contract local is in the objects the local borrows (`h = …` in `match (pk.pick())` <!-- xfail: payload_through_call -->
+with `Picker pk = h`). A write after the alias's last use is legal. It counts on every path it may <!-- test: match_payload_place_read -->
 have taken, and inside a loop a use anywhere in the loop is refused when the loop writes the subject, because <!-- xfail: match_alias_subject_write_branch, match_alias_subject_write_loop -->
 the next pass runs it after the write. Read what you need first, or `match` again. Writing THROUGH the alias,
 and writing a disjoint sibling field, stay legal. A `borrow` window over an alias views the payload as well, so the <!-- xfail: borrow_payload_subject_write -->

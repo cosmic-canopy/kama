@@ -1,0 +1,19 @@
+// A `give fn` takes its receiver by value, so an argument that borrows the receiver points at what the call moved, and
+// is refused: through 0.9.1307 `give g.eatWith(c: c)`, with `const Counter c = g`, read through `c` the buffer the method
+// had given away (ASan heap-use-after-free), and the receiver handed as the contract argument itself passed the run-time
+// check, which compared it with the moved copy. Rust refuses both (E0505).
+import { std::collections::DynamicArray };
+type contract Counter for resource { const fn int32 get(int32 k); }
+fn int32 dropArr(DynamicArray<int32> a) { return 2; }
+type resource G implements Counter {
+    friend field[...];
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+    public give fn int32 eatWith(const Counter c) { int32 z = dropArr(a: give this.d); return c.get(k: z); }
+    public give fn int32 eatRef(const ref DynamicArray<int32> r) { int32 z = dropArr(a: give this.d); return r[0] + z; }
+}
+fn int32 local() { G g = G.make(); const Counter c = g; return give g.eatWith(c: c); }
+fn int32 direct() { G g = G.make(); return give g.eatWith(c: g); }
+fn int32 field() { G g = G.make(); return give g.eatRef(r: g.d); }
+fn uint8 main() { return cast<uint8>(local() + direct() + field()); }

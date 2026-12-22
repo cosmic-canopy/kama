@@ -1,6 +1,7 @@
 import { std::collections::DynamicArray };
 // A payload binding of a `match` on a place a call hands back may be read before what it is in is moved or written
-// (xfail/payload_through_call refuses the read after): read first, both build and run.
+// (xfail/payload_through_call refuses the read after): read first, both build and run, as does one through a contract
+// local whose object another arm's write leaves alone.
 type resource B {
     DynamicArray<Optional<DynamicArray<int32>>> xs;
     public ctor make() {
@@ -24,7 +25,8 @@ fn int32 one() {
     return r;
 }
 type enum E { A(DynamicArray<int32> xs), B(int64 a, int64 b, int64 c) }
-type resource H {
+type contract Picker for resource { fn ref E pick(); }
+type resource H implements Picker {
     E e;
     public ctor make() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 1); d.add(item: 2); d.add(item: 40); this.e = E::A(xs: give d); }
     public ctor forged() { this.e = E::B(a: 4096, b: 4096, c: 4096); }
@@ -42,4 +44,10 @@ fn int32 loopPick() {
     }
     return r;
 }
-fn uint8 main() { int32 a = one(); int32 b = loopPick(); return cast<uint8>(a == 42 && b == 42 ? 42 : 1); }
+fn int32 throughContract() {
+    H h = H.make(); H g = H.make(); Picker pk = h; int32 r = 0;
+    match (pk.pick()) { case A(xs: v): { g = H.forged(); r = v[2] + 2; } case B(a: x, b: y, c: z): { r = 1; } };
+    h = H.forged();
+    return r;
+}
+fn uint8 main() { int32 a = one(); int32 b = loopPick(); int32 c = throughContract(); return cast<uint8>(a == 42 && b == 42 && c == 42 ? 42 : 1); }

@@ -1,0 +1,56 @@
+// A store into a handle builds its value before it drops the old one, which the value may read: through 0.9.1306
+// `p = passK(q: give n, k: p.get(k: 0))` dropped `p` and then called through it (UBSan: member access within null
+// pointer), for an `Owned`, a `Shared` and a field alike. A `give fn` may give its own handle field and store it again,
+// on every path or some, as a local may; every object is dropped once (`live` counts them). Through 0.9.1307 giving
+// such a field into a local (`Owned<Getter> q = give this.h;`) emitted C that did not compile, `Shared` or `Owned`.
+import { std::collections::DynamicArray, std::memory::Owned, std::memory::Shared };
+static int32 live = 0;
+type contract Getter for resource { fn int32 get(int32 k); }
+type resource RL implements Getter {
+    DynamicArray<int32> d;
+    public ctor make(int32 n) { this.d = DynamicArray.empty(); this.d.add(item: n); live = live + 1; }
+    ~RL() { live = live - 1; }
+    public fn int32 get(int32 k) { return this.d[0] + k; }
+}
+fn int32 eatO(Owned<Getter> p) { return 2; }
+fn Owned<Getter> passK(Owned<Getter> q, int32 k) { return give q; }
+fn Shared<Getter> passKS(Shared<Getter> q, int32 k) { return give q; }
+fn Owned<Getter> pass(Owned<Getter> p) { return give p; }
+type resource Box {
+    Owned<Getter> h;
+    public ctor make() { Owned<Getter> n = new RL.make(n: 40); this.h = give n; }
+    public fn int32 reads() { Owned<Getter> n = new RL.make(n: 40); this.h = passK(q: give n, k: this.h.get(k: 0)); return this.h.get(k: 2); }
+    public give fn int32 passOn() { this.h = pass(p: give this.h); return this.h.get(k: 2); }
+    public give fn int32 someThenStore(bool b) {
+        int32 z = 0;
+        if (b) { z = eatO(p: give this.h); }
+        Owned<Getter> n = new RL.make(n: 40); this.h = give n; return this.h.get(k: 2);
+    }
+    public give fn int32 someInValue(bool b) { Owned<Getter> n = new RL.make(n: 40); this.h = b ? pass(p: give this.h) : pass(p: give n); return this.h.get(k: 2); }
+    public give fn int32 intoLocal() {
+        Owned<Getter> q = give this.h; int32 z = q.get(k: 0);
+        Owned<Getter> n = new RL.make(n: 2); this.h = give n; return z + this.h.get(k: 0);
+    }
+}
+type resource SBox {
+    Shared<Getter> h;
+    public ctor make() { Shared<Getter> n = new RL.make(n: 40); this.h = give n; }
+    public give fn int32 intoLocal() { Shared<Getter> q = give this.h; return q.get(k: 2); }
+}
+fn int32 owned() { Owned<Getter> p = new RL.make(n: 40); Owned<Getter> n = new RL.make(n: 40); p = passK(q: give n, k: p.get(k: 0)); return p.get(k: 2); }
+fn int32 shared() { Shared<Getter> p = new RL.make(n: 40); Shared<Getter> n = new RL.make(n: 40); p = passKS(q: give n, k: p.get(k: 0)); return p.get(k: 2); }
+fn int32 boxes() {
+    Box a = Box.make(); int32 r = a.reads();
+    Box b = Box.make(); int32 s = give b.passOn();
+    Box c = Box.make(); int32 t = give c.someThenStore(b: true);
+    Box d = Box.make(); int32 u = give d.someThenStore(b: false);
+    Box e = Box.make(); int32 v = give e.someInValue(b: true);
+    Box f = Box.make(); int32 w = give f.someInValue(b: false);
+    Box g = Box.make(); int32 x = give g.intoLocal();
+    SBox h = SBox.make(); int32 y = give h.intoLocal();
+    return r + s + t + u + v + w + x + y - 42 * 8;
+}
+fn uint8 main() {
+    if (owned() != 42 || shared() != 42 || boxes() != 0) { return 1; }
+    return cast<uint8>(live == 0 ? 42 : 2);
+}

@@ -1,0 +1,12 @@
+// A `give fn` may be handed a contract value over another object, read after the method gives its own field away
+// (xfail/consume_receiver_borrowed_arg refuses one over the receiver).
+import { std::collections::DynamicArray };
+type contract Counter for resource { const fn int32 get(int32 k); }
+fn int32 dropArr(DynamicArray<int32> a) { return 2; }
+type resource G implements Counter {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+    public give fn int32 eatWith(const Counter c) { int32 z = dropArr(a: give this.d); return c.get(k: z); }
+}
+fn uint8 main() { G g = G.make(); G h = G.make(); const Counter c = h; return cast<uint8>(give g.eatWith(c: c)); }

@@ -1,0 +1,1 @@
+`c` is passed as the argument `c` and borrows `g`, which `eatWith` consumes (a `give fn`)

@@ -4020,7 +4020,7 @@ enforce, made a rule. **Size:** M.
 
 <a id="s2-contract-hold-routes"></a>
 
-### A contract local's hold misses three routes to its object (KR-685)
+### A contract local's hold misses four routes to its object (KR-685)
 
 Found by the review of `0.9.1299` (2026-12-22). `0.9.1299` reads a contract local as moved once what it borrows is
 given away: a name, a field, an element's container, a payload binding's subject. Three routes still reach freed
@@ -4036,10 +4036,34 @@ memory, and all predate it:
 - **A store that drops a payload** (`p33`). In `case Some(value: v): { const Counter c = v; o = Optional::None; c.get(…) }`,
   the store frees the payload `c` borrows. The program panics, or reads -76 from a `string` payload (`p33b`). Reading
   `v` itself after the store is refused (`p33c`). The store is to be judged against the hold as a move is, where it
-  drops what the hold points into.
+  drops what the hold points into. The review of `0.9.1303` found the same through every other write of the subject,
+  each still open on `0.9.1308` (ASan heap-use-after-free or a SIGBUS): a store of another variant (`q09`), a `ref`
+  argument (`clear(o: ref o)`, `q37`), a method that writes the receiver of a `match` on its call (`h.forge()` in
+  `match (h.pick())`, `q58`), and `replace(place: t, with: Two::B(…))`, after which `c` read the integers as a `Leaf`
+  (`q63` of the `0.9.1299` review). The hold records a payload binding as its subject, so it no longer knows the
+  place was a payload: the fix keeps that, and judges a write of the subject that replaces the payload (every write
+  `notePlaceWritten` reports to the binding's own `_staleAlias`) against the holds built through one.
 
 A local bound again by a statement of its own scope stands for the new object alone (`Counter c = l; c = m; give l;`
-then `c.get(…)` builds); bound again in a branch, it adds to what it may point at. **Size:** M.
+then `c.get(…)` builds); bound again in a branch, it adds to what it may point at. That over-refuses a rebind on every
+path (`q53`, `q56` of the `0.9.1303` review: `match (k) { case A: c = m; case B: c = n; }; eatL(x: give l); c.get(…)`
+is refused, and is sound): the holds of the branches are to be merged as the move state is, each path's replacing
+what the local held before it. The `0.9.1308` review found two more, both refused on `0.9.1303` too. A loop body is
+such a branch, so a rebind at its top still holds the old object (`g06`, `g09`:
+`while (…) { c = m; eatL(x: give l); c.get(…); l = Leaf.make(); }` is refused at the `give`, and is sound). And the
+argument rules read an older record of what a contract local borrows, which adds each binding to the last, so
+`Counter c = g; c = h;` then `give g.eatWith(c: c)` is refused as though `c` still borrowed `g` (`f13`); they are to
+read the hold itself.
+
+The review of `0.9.1308` found two more routes, both on `0.9.1308` before its fixes too. **A hold the body makes, against
+the condition's next move** (`a04`): `Counter c = m; while (eatL(x: give l) > 0 && i < 2) { l = Leaf.make(); c = l; … }`
+then `c.get(k: 2)`. The condition's moves are judged once, against what the local held before the loop, so a local the
+body binds to what the next test gives, or one already stale before the loop (`a01`), is not stale after it; the same
+through a `for` (`a05`), a nested loop (`a10`), a `match` arm (`a12`), a generic (`a13`), and a read of `c` in the body
+on the next pass (`a06`, `a14`). The condition's moves are to be judged against the holds at the loop's back edge as
+well. **A write of what the local borrows** (`f01`–`f04`, `d13`): `case L(l: v): { Counter c = v; o = K::N(…); c.get(…) }`,
+and the same over an `Optional`, a `foreach` element and an `InlineArray` element, is the payload-dropping store above.
+**Size:** M.
 
 <a id="s2-ref-contract-param-store"></a>
 
@@ -4055,7 +4079,57 @@ fn void reseat2(ref Counter p) { Leaf mine = Leaf.make(); p = mine; }  // p41: r
 The inner-store rule (`checkContractObject`) refuses a store into a contract local of an object declared in a block
 nested inside the local's own. A `ref` parameter is counted as the callee's, so the callee's own locals and by-value
 parameters pass that test. The parameter lives in the caller. Only an object the caller owns may be stored into it:
-another `ref` parameter, or a field reached through one. **Size:** S.
+another `ref` parameter, or a field reached through one. The review of `0.9.1308` met it again (`e03`: a
+stack-use-after-return, which ASan reports only with `ASAN_OPTIONS=detect_stack_use_after_return=1`). **Size:** S.
+
+<a id="s2-payload-view-beside-subject"></a>
+
+### A view minted from a `match` payload binding is not held apart from a view of its subject (KR-687)
+
+Found by the review of `0.9.1308` (2026-12-22, probes `g04`–`g06`). It predates the batch.
+
+```kama fragment
+fn int32 use(View<int32> b, View<Optional<DynamicArray<int32>>> a) { a[0] = Optional::None; return b[0]; }
+match (d[0]) { case Some(value: inner): { r = use(b: inner.viewMut(), a: d.viewMut()); } case None: { r = 1; } };
+```
+
+`use` replaces the element whose payload `b` views, then reads `b`: ASan heap-use-after-free. A call holds its views
+apart by the places they cover (`viewStoragePlaces`), and a view minted from `inner` covers `inner`, a name, where it is
+in `d`'s element. The same through two payloads of an enum value (`g04`, `@disjoint`; `g05`, plain) once the inner view
+is written first. `ref inner` beside `ref d` (`g07`) and `d[0].viewMut()` (`g08`) are refused, since a `ref` argument's
+place follows the binding to its subject (`payloadSubjects`). The view's places are to follow it the same way.
+**Size:** M.
+
+<a id="s2-stale-binding-store"></a>
+
+### A store into a payload binding after its subject was rewritten writes into the new case (KR-688)
+
+Found by the review of `0.9.1308` (2026-12-22, probes `m03`, `m04`). It predates the batch.
+
+```kama fragment
+type enum K { L(Leaf l), N(int64 pad, DynamicArray<int32> d) }
+match (o) { case L(l: v): { o = K::N(pad: 0, d: give e); v = Leaf.make(); } case N(pad: x, d: y): { … } };
+```
+
+Reading `v` after the write of `o` is refused ("`v` borrows the payload of `o`, which the write … replaced"), but a
+store into it is not: the `Leaf` lands over the `N` case's array, and `o`'s drop frees what the `Leaf` left where the
+array pointer was (SEGV in `kama__impl_free`; `m03`, with integer fields, corrupts them silently). A store into a stale
+binding is a use of it, and is to be refused as a read is. **Size:** S.
+
+<a id="s2-disjoint-element-mint"></a>
+
+### `@disjoint` parts of an element's buffer are refused (KR-689)
+
+Found by the review of `0.9.1308` (2026-12-22, probe `o01`). It predates the batch.
+
+```kama fragment
+Two::Halves(top: rows[0].viewMut().slice(from: 0, count: 1), bottom: rows[0].viewMut().slice(from: 1, count: 1))
+```
+
+A later payload that only mints a view is judged by its calls' arguments alone, but only when the mint's receiver is a
+plain read; `rows[0]` is an element, so the second part is judged as a write of `rows[…]` and refused, where the same
+over a local `d` builds. An element reached by indices that run no code mints from the place it names as a local
+does. **Size:** S.
 
 <a id="s2-contract-value-index"></a>
 

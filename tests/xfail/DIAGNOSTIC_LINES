@@ -502,6 +502,7 @@ consume_moved_some_paths	consume_moved_some_paths.kama:7:74
 consume_on_value	consume_on_value.kama:8:0
 consume_on_view	consume_on_view.kama:9:0
 consume_partial_then_whole	consume_partial_then_whole.kama:7:57
+consume_receiver_borrowed_arg	consume_receiver_borrowed_arg.kama:16:68 consume_receiver_borrowed_arg.kama:17:48 consume_receiver_borrowed_arg.kama:18:47
 consume_ref_receiver	consume_ref_receiver.kama:8:35
 consume_ref_return	consume_ref_return.kama:7:0
 consume_static	consume_static.kama:7:0
@@ -1018,6 +1019,7 @@ graph_handle_not_a_node	graph_handle_not_a_node.kama:11:0
 graph_owned_of_shared	graph_owned_of_shared.kama:16:0
 graph_read_by_value	graph_read_by_value.kama:16:0
 graph_read_by_value_no_ctor	graph_read_by_value_no_ctor.kama:20:0 graph_read_by_value_no_ctor.kama:21:0
+handle_field_give	handle_field_give.kama:16:36 handle_field_give.kama:17:72 handle_field_give.kama:19:143 handle_field_give.kama:20:111 handle_field_give.kama:23:46
 handle_private_field	handle_private_field.kama:7:24
 handoff_cross_allocator	handoff_cross_allocator.kama:9:4
 handoff_fresh	handoff_fresh.kama:4:18
@@ -1724,7 +1726,7 @@ parks_with_args	parks_with_args.kama:2:0
 parser_stack_depth	parser_stack_depth.kama:27:50
 payload_call_rooted_window	payload_call_rooted_window.kama:15:76 payload_call_rooted_window.kama:21:76 payload_call_rooted_window.kama:30:89 payload_call_rooted_window.kama:43:81 payload_call_rooted_window.kama:53:89 payload_call_rooted_window.kama:65:89
 payload_call_subject_held	payload_call_subject_held.kama:26:79 payload_call_subject_held.kama:31:57 payload_call_subject_held.kama:36:72 payload_call_subject_held.kama:41:59 payload_call_subject_held.kama:48:85 payload_call_subject_held.kama:57:80
-payload_through_call	payload_through_call.kama:22:67 payload_through_call.kama:41:53
+payload_through_call	payload_through_call.kama:25:67 payload_through_call.kama:45:53 payload_through_call.kama:54:61 payload_through_call.kama:56:68 payload_through_call.kama:65:69
 pin_conformance_concrete	pin_conformance_concrete.kama:7:29
 pin_keyword_typo	pin_keyword_typo.kama:3:26
 pin_not_first	pin_not_first.kama:3:0
