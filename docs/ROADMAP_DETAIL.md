@@ -4062,6 +4062,97 @@ view payload of a by-value parameter of an enum type is the same caller's view, 
 payload binding as a local of the function. **Fix:** a payload binding of a by-value parameter, of a view payload, roots
 where the parameter does for the view-return rule. **Size:** S.
 
+<a id="s2-view-in-value-window"></a>
+
+### A view carried in a value and matched back out names no storage, so a window over its element freezes nothing (KR-700)
+
+Found by the review of `0.9.1315`–`0.9.1316` (2026-12-22, probes `k07`, `k08`). It predates them: `0.9.1314` reads the
+freed row too.
+
+```kama fragment
+borrow a.viewMut() as av {
+    Optional<View<DynamicArray<int32>>> o = Optional::Some(value: av);
+    match (o) { case Some(value: q): {
+        foreach (ref DynamicArray<int32> c in q) { borrow c.view() as w { a[0] = mk(); r = r + w[2]; } }   // ASan
+    } case None: { } };
+}
+```
+
+A view payload of a value subject is in storage the compiler cannot name (SPEC, the view-argument rule), and the view
+rules read it so: two such views handed to one call are refused. A window over an element of one, though, freezes the
+place it is given, which here is the binding `q`'s element and nothing a write of `a` meets. **Fix:** a view payload
+binding of a value subject, and a local a `match` over one yields, stands for every place a view stored into that value
+may cover: what each `Optional::Some(value: …)` (or variant) built into the local was made from, as a view local stands
+for every view stored into it (`viewLocalHost`), and for unnameable storage when a store into the value is not a
+variant built from a view the compiler names (a call's result, a parameter); a window over its element then freezes
+that, judged inexactly. `k07` and `k08` become xfail cases; the same through a by-value `View` local stays legal.
+**Size:** M.
+
+<a id="s2-contract-local-loop-store"></a>
+
+### A contract local rebound later in a loop is judged by what it borrowed before (KR-701)
+
+Found by the review of `0.9.1315`–`0.9.1316` (2026-12-22, probes `d09c`, `d09e`, `d17`, `d18`, `d22`–`d25`). It
+predates them: `0.9.1314` reads the freed buffer too.
+
+```kama fragment
+Seer k = h;
+for (int32 i = 0; i < 2; i++) { r = r + useV(v: k.see(), k: g.grow()); k = g; }   // ASan on the second pass
+```
+
+What a contract local borrows (`contractPlaces`) is set by each bind as the emitter meets it, so a use before a bind
+later in the same loop body is judged by the places before that bind, while on the next pass it runs after it. A view
+local is judged by every view stored into it, a store later in an enclosing loop included (`viewLocalHost` scans the
+loop for stores). **Fix:** at a use of a contract local inside a loop, add the places of every bind of it later in that
+loop's body (a plain `k = g`, a `ref k` argument, a `seat`-style call that may point it elsewhere), as the view rule
+does; the loop's own judgement of the local's depth (`0.9.1320`'s) is already over every bind. Each probe becomes an xfail
+case, and a rebind to a place the use does not meet stays legal. **Size:** S.
+
+<a id="s2-child-borrow-binding"></a>
+
+### A `scope` child's borrow of a binding is held under the binding's name (KR-702)
+
+Found by the review of `0.9.1315`–`0.9.1316` (2026-12-22, probes `s05`–`s07`, `s10`, `s11`). It predates them:
+`0.9.1314` races the same way.
+
+```kama fragment
+foreach (ref DynamicArray<int32> c in dd) {
+    scope { spawn count(d: ref c); for (int32 i = 0; i < 20000; i++) { dd[0] = mk(); } }   // ASan: the child reads a freed row
+}
+```
+
+A `scope` child that borrows a place freezes it (`fromChild`, judged by `conflictsCanon`) until the scope ends. The
+place is the argument's own, `[c]`, where a write through the loop's operand is `[dd, []]`, so the two never meet; the
+window and argument rules read a `foreach (ref …)` binding, a payload binding and a `borrow` alias at what they stand
+for (`payloadSubjects`) since `0.9.1280`–`0.9.1321`, and the child's freeze does not. **Fix:** a child's freeze holds
+the subjects of its places too (`holdAliasSubjects`, as `rejectFrozenWrite` does for a write), still judged by plain
+overlap, since any write at all races a reading child; and a writing child of a binding freezes reads of what it
+stands for (`s10`, `s11`). Each probe becomes an xfail case; a write of another element's place outside the child's
+reach (`dd[1]` when the child borrows `dd[0]` by name) stays refused, as overlap. **Size:** S.
+
+<a id="s2-payload-enum-member-contract"></a>
+
+### A case without payload of an enum with payloads, handed to a contract, emits C that clang refuses (KR-703)
+
+Found by the review of `0.9.1315`–`0.9.1316` (2026-12-22, probes `e24`–`e27`). It predates them: `0.9.1314` fails in
+clang the same way.
+
+```kama fragment
+type enum E implements Ctr { A(int32 x), B; … }
+fn int32 useC(Ctr c) { return c.get(k: 2); }
+useC(c: E::B);         // clang: passing 'E' to parameter of incompatible type 'Ctr'
+Ctr t = a; t = E::B;   // clang fails the same way
+Ctr u = E::B;          // refused: "a contract value borrows a concrete object, so it needs a named value"
+```
+
+`0.9.1315` made a member of an enum without payloads a contract value everywhere: it is a constant, emitted once, and a
+contract may borrow it. A case of an enum with payloads is built as a value, so a contract argument of one takes the
+path of no conformance at all and hands the bare enum to C, where a temporary resource (`useC(c: R.make())`) is
+materialized for the call. **Fix:** a case without payload of any enum is a constant as well, emitted once
+(`static const`), so `useC(c: E::B)`, `t = E::B` and `Ctr u = E::B` build as they do for an enum without payloads, with
+`e21`, `e24`–`e27` as an `_ok` fixture. A case with a payload stays a value: as an argument it is materialized for the
+call, and into a contract local it is refused as any temporary is. **Size:** S.
+
 <a id="s2-contract-value-index"></a>
 
 ### A contract value cannot be indexed (KR-680)
