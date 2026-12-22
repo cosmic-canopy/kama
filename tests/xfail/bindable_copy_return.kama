@@ -1,0 +1,16 @@
+// A bindable cannot be `copy`d wherever the `copy` is written (KR-631): here a `return`, which through 0.9.1267 called
+// a `…__kama_copy` that is never generated.
+import { std::memory::Shared };
+fnptr int32 Op(int32 a, int32 b);
+type resource Impl { int32 k; public ctor make(int32 k) { this.k = k; } public fn int32 run(int32 a, int32 b) { return a + b + this.k; } }
+fn BindableFunctionPtr<Op> mkG(int32 k) {
+    Shared<Impl> p = new Impl.make(k: k);
+    BindableFunctionPtr<Op> g = BindableFunctionPtr.bind(obj: p, method: Impl::run);
+    return give g;
+}
+fn BindableFunctionPtr<Op> again(const ref BindableFunctionPtr<Op> g) { return copy g; }
+fn uint8 main() {
+    BindableFunctionPtr<Op> g = mkG(k: 2);
+    BindableFunctionPtr<Op> h = again(g: g);
+    return cast<uint8>(h(a: 1, b: 0) + g(a: 0, b: 0));
+}

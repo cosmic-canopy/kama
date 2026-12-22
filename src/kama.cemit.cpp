@@ -13978,17 +13978,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 const std::string lkey = lvalueMoveKey(as->unaryExpression);
 
                 if (isNamedValue(rhs.get())) {
-                    // A bindable reaches this branch too (it is an intrinsic that owns), but only `give`
-                    // means anything for one — see emitBindablePromote for why `copy` cannot. Saying so
-                    // here keeps the two hand-off forms telling the same story, and stops a `copy` from
-                    // reaching `copyCall` and emitting a call to a `__copy` that is never generated: that
-                    // surfaced as a raw C "call to undeclared function", on the right line and in the
-                    // wrong language.
+                    // A bindable reaches this branch too (it is an intrinsic that owns), but only `give` means anything
+                    // for one: copyCall refuses its `copy` (KR-631), and a bare hand-off is refused here.
                     if (isBindableClass(lty)) {
-                        if (handoff == 2)
-                            unsupported("a `BindableFunctionPtr` can't be `copy`d — whether its bound receiver "
-                                        "is unique or shared is only known at run time; use `give` to move it", n);
-                        else if (handoff == 0)
+                        if (handoff == 0)
                             unsupported("a `BindableFunctionPtr` hand-off must say `give` — it owns its bound "
                                         "receiver, and a bare `=` would leave two handles releasing it", n);
                     }
@@ -43280,10 +43273,7 @@ void CEmitter::emitBindablePromote(const std::string& nm, const std::string& ty,
             // unique or refcounted is a RUNTIME fact (`kama_ctrl != NULL`) — the compiler cannot decide
             // which of the two a duplicate would need. Refused, the way `Owned` refuses `copy`.
             if (isBindableClass(exprClass(init))) {
-                if (handoff == 2)
-                    unsupported("a `BindableFunctionPtr` can't be `copy`d — whether its bound receiver is "
-                                "unique or shared is only known at run time; use `give` to move it", init);
-                else if (handoff == 0)
+                if (handoff == 0)   // its `copy` is refused where every copy is lowered, copyCall (KR-631)
                     unsupported("a `BindableFunctionPtr` hand-off must say `give` — it owns its bound "
                                 "receiver, and a bare `=` would leave two handles releasing it", init);
                 std::string src = emitExpression(init);
@@ -46709,6 +46699,16 @@ std::string CEmitter::copyFn(const std::string& cls)
 
 std::string CEmitter::copyCall(const std::string& cls, const std::string& lvalue)
 {
+    // A bindable has no copy: it owns its bound receiver, and whether that receiver is unique or refcounted is a run-time
+    // fact (`kama_ctrl != NULL`), so the compiler cannot know which of the two a duplicate would need. Refused, the way
+    // `Owned` refuses `copy`, here, where every deep copy is lowered: through 0.9.1267 only an initializer and an
+    // assignment said so, and the `copy` of an argument, a `return`, a payload or an `add(item:)` called a
+    // `…__kama_copy` that is never generated, which clang refused (KR-631).
+    if (isBindableClass(cls)) {
+        unsupported("a `BindableFunctionPtr` can't be `copy`d — whether its bound receiver is unique or shared is only "
+                    "known at run time; use `give` to move it", _curLine);
+        return lvalue;
+    }
     // An INTRINSIC owning collection's `__copy` is a runtime C function, not an emitted kama body, so it
     // has no facts of its own and an edge to it would point at nothing. `kama_string__kama_copy` calls
     // `kama_alloc` outright — that is what deep-copying an immutable heap string means — so the fact is

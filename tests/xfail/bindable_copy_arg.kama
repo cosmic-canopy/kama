@@ -1,0 +1,16 @@
+// A bindable cannot be `copy`d wherever the `copy` is written (KR-631; an initializer: tests/xfail/bindable_copy_refused).
+// Through 0.9.1267 an argument's `copy` was not refused, and the C called a `…__kama_copy` that is never generated.
+import { std::memory::Shared };
+fnptr int32 Op(int32 a, int32 b);
+type resource Impl { int32 k; public ctor make(int32 k) { this.k = k; } public fn int32 run(int32 a, int32 b) { return a + b + this.k; } }
+fn BindableFunctionPtr<Op> mkG(int32 k) {
+    Shared<Impl> p = new Impl.make(k: k);
+    BindableFunctionPtr<Op> g = BindableFunctionPtr.bind(obj: p, method: Impl::run);
+    return give g;
+}
+fn int32 eatG(BindableFunctionPtr<Op> g) { return g(a: 1, b: 0); }
+fn uint8 main() {
+    BindableFunctionPtr<Op> g = mkG(k: 2);
+    int32 r = eatG(g: copy g);
+    return cast<uint8>(r + g(a: 0, b: 0));
+}

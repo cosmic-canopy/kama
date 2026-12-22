@@ -4531,21 +4531,6 @@ out unless `hasLoopBreak` finds a `break`, and it walks statements and a stateme
 an expression. A loop already emitted is read right (`loopBroken` asks `_loopsBroken` first), so the fix is
 `hasLoopBreak` walking expressions too. **Size:** S.
 
-<a id="s2-bindable-copy-arg"></a>
-
-#### `copy` of a `BindableFunctionPtr` as an argument is not refused (KR-631)
-
-```kama fragment
-fn int32 eatG(BindableFunctionPtr<Op> g) { return 1; }
-BindableFunctionPtr<Op> g = mkG(k: 2);
-int32 r = g(a: eatG(g: copy g), b: 0);   // passes `kama check`; clang: undeclared `…__kama_copy`
-```
-
-`BindableFunctionPtr<Op> h = copy g;` is refused at the initializer: "a `BindableFunctionPtr` can't be `copy`d — whether
-its bound receiver is unique or shared is only known at run time; use `give`" (`0.9.1249`). An argument's `copy`
-does not reach that refusal, and the C calls a copy function a bindable does not have (probe `diag_copy_bindable`);
-where it is lowered is to be found first. The same refusal belongs there, and wherever else a `copy` is lowered. **Size:** S.
-
 ### Found by the review of the payload-subject freeze, 2026-12-20 (KR-632)
 
 The adversarial review of the rule that a `borrow` window over a `match` payload binding freezes its subject

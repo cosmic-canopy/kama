@@ -1,0 +1,16 @@
+// A bindable cannot be `copy`d wherever the `copy` is written (KR-631): here a variant's payload, which through
+// 0.9.1267 called a `…__kama_copy` that is never generated.
+import { std::memory::Shared };
+fnptr int32 Op(int32 a, int32 b);
+type resource Impl { int32 k; public ctor make(int32 k) { this.k = k; } public fn int32 run(int32 a, int32 b) { return a + b + this.k; } }
+fn BindableFunctionPtr<Op> mkG(int32 k) {
+    Shared<Impl> p = new Impl.make(k: k);
+    BindableFunctionPtr<Op> g = BindableFunctionPtr.bind(obj: p, method: Impl::run);
+    return give g;
+}
+type enum Slot { Full(BindableFunctionPtr<Op> f), Empty }
+fn uint8 main() {
+    BindableFunctionPtr<Op> g = mkG(k: 2);
+    Slot s = Slot::Full(f: copy g);
+    return match (s) { case Full(f: f): cast<uint8>(f(a: 1, b: 0) + g(a: 0, b: 0)); case Empty: 1; };
+}

@@ -5977,7 +5977,8 @@ its object): returning one from a factory transfers ownership; the captured obje
 
 Because a bound one **owns** its receiver, handing one bindable to another is an ownership transfer and
 takes the same marker every other owning type takes: **`give`, and only `give`**. A bare `b = a` is <!-- xfail: bindable_bare_move_needs_give -->
-refused — it would leave two handles releasing one object — and **`copy` is refused outright**: the <!-- xfail: bindable_copy_refused -->
+refused — it would leave two handles releasing one object — and **`copy` is refused outright**, in an <!-- xfail: bindable_copy_refused -->
+initializer, an argument, a `return` or a payload alike: the <!-- xfail: bindable_copy_arg, bindable_copy_return, bindable_copy_payload -->
 handle is type-erased, so whether its receiver is unique or refcounted is only known at run time, and the
 compiler cannot decide which of the two a duplicate would need (`Owned` refuses `copy` for the same
 reason). Promoting a **free function** is not a hand-off — it transfers nothing — so it takes **no**

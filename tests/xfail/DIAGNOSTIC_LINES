@@ -140,7 +140,10 @@ bindable_bind_not_local	bindable_bind_not_local.kama:8:11
 bindable_call_const_fn_field	bindable_call_const_fn_field.kama:20:33
 bindable_call_const_local	bindable_call_const_local.kama:14:4
 bindable_call_const_ref_param	bindable_call_const_ref_param.kama:11:4
+bindable_copy_arg	bindable_copy_arg.kama:14:14
+bindable_copy_payload	bindable_copy_payload.kama:14:13
 bindable_copy_refused	bindable_copy_refused.kama:16:38
+bindable_copy_return	bindable_copy_return.kama:11:72
 bindable_new	bindable_new.kama:8:4
 bindable_promote_const_param	bindable_promote_const_param.kama:13:36
 bindable_promote_takes_no_marker	bindable_promote_takes_no_marker.kama:7:38
