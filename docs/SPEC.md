@@ -7713,6 +7713,9 @@ writing member to a contract breaks its implementers and no caller. A contract v
 every other rule a `ref` argument answers to: a loop or a window that froze the place, a `scope` child reading it, a <!-- xfail: contract_borrow_frozen_loop, contract_borrow_scope_body -->
 parallel body's capture. A contract local stands for the place it was made from, so a member that is not `const`, <!-- xfail: contract_borrow_parfor_capture -->
 called through it, writes that place where the call is, and a rebinding adds to what the local stands for. <!-- xfail: contract_borrow_local_frozen_loop -->
+A `borrow` window through a contract value views that place too: a member that is not `const`, called through a <!-- xfail: contract_window_write -->
+contract parameter or local inside it, and a write of the object a contract local borrows, are writes of what it views; <!-- test: contract_window_read -->
+a `const` member and a read stay legal.
 A fresh value is nobody's place: a contract parameter keeps a call's result as any by-value parameter keeps one
 (*A copy out of a `const` place stays read-only*), and a widened primitive is a copy. Until `0.9.1171` none of this
 was judged. A contract parameter wrote a `const` place and grew a collection under the loop iterating it, a local

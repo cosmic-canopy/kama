@@ -1,0 +1,15 @@
+// A `borrow` window through a contract value freezes the object the contract borrows against writes only
+// (xfail/contract_window_write): a `const` member called through the contract, and a read of the object, stay legal
+// inside it.
+import { std::collections::DynamicArray };
+type contract Holder for resource { fn void junk(); fn ref DynamicArray<int32> arr(); const fn int32 peek(); }
+type resource H implements Holder {
+    DynamicArray<int32> a;
+    public ctor make() { this.a = DynamicArray.empty(); this.a.add(item: 40); this.a.add(item: 41); this.a.add(item: 42); }
+    public fn void junk() { this.a = DynamicArray.empty(); this.a.add(item: 7); }
+    public fn ref DynamicArray<int32> arr() { return this.a; }
+    public const fn int32 peek() { return this.a[0]; }
+}
+fn int32 viaParam(Holder k) { int32 r = 0; borrow k.arr().view() as w { r = w[2] + k.peek() - 40; } return r; }
+fn int32 viaLocal() { H h = H.make(); Holder k = h; int32 r = 0; borrow k.arr().view() as w { r = w[2] + k.peek() + h.peek() - 80; } return r; }
+fn uint8 main() { H h = H.make(); if (viaParam(k: h) != 42) { return 1; } return cast<uint8>(viaLocal()); }

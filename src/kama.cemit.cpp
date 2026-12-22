@@ -10647,6 +10647,12 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
             // view pointed at — a write through it landed in freed memory, in safe code (up to 0.9.671).
             std::vector<std::vector<std::string>> hostRoots;
             elemPlaces(recvExpr, hostRoots);   // `arr[0].view()` reads storage an element owns: `arr[…]`
+            // A window through a contract local views the object the local borrows, so a write of that object is a write
+            // of what it views (KR-632): through 0.9.1304 `Holder k = h; borrow k.arr().view() as w { h.junk(); }` built.
+            for (size_t i = 0, own = hostRoots.size(); i < own; ++i)
+                if (!hostRoots[i].empty())
+                    if (const auto* held = contractHeldOf(hostRoots[i][0]))
+                        for (auto& h : *held) hostRoots.push_back(h.first);
             bool rootRefused = false;
             for (const std::vector<std::string>& hp : hostRoots) {
                 // An ENCLOSING window already froze this storage. Two windows over one buffer are the
@@ -27422,12 +27428,19 @@ void CEmitter::heldOf(const std::vector<std::string>& p, const std::string& what
         for (auto& pa : _scopes[i].payloadAliases)
             if (pa.alias == p[0]) out.push_back({ pa.subject, what, false, _scopes.size() });
     // A contract local is the objects it borrows: `c.get(k: eatL(x: give l))` takes what the call runs on (KR-622).
+    if (const auto* held = contractHeldOf(p[0]))
+        for (auto& h : *held) out.push_back({ h.first, what, false, _scopes.size() });
+}
+
+// The places the contract local `name` borrows, `const` or not, as KR-622 records them (an element as its container, a
+// payload binding as its subject), or null for any other name.
+const std::vector<std::pair<std::vector<std::string>, int>>* CEmitter::contractHeldOf(const std::string& name) const
+{
     for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
-        auto it = _scopes[i].contractHeld.find(p[0]);
-        if (it == _scopes[i].contractHeld.end()) continue;
-        for (auto& h : it->second) out.push_back({ h.first, what, false, _scopes.size() });
-        break;
+        auto it = _scopes[i].contractHeld.find(name);
+        if (it != _scopes[i].contractHeld.end()) return &it->second;
     }
+    return nullptr;
 }
 
 CEmitter::HeldLeave::HeldLeave(CEmitter& m, SharedStatement s, const ASTNode* e, bool loopBody) : em(m), on(false)
@@ -61494,7 +61507,14 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
         if (rmi && !rmi->isConst) { rejectFrozenWrite(receiver, call->line, /*reader=*/false, isSyncHandle(mcls)); noteSubjectWrite(receiver, call->line); }
         else if (!rmi && isInterface(mcls))   // a contract's member that is not `const` writes the object it borrows
             for (auto& im : _interfaces[mcls].methods)
-                if (im.name == method && !im.isConst) { noteSubjectWrite(receiver, call->line); break; }
+                if (im.name == method && !im.isConst) {
+                    // ...under a window's freeze too (KR-632): through 0.9.1304 `borrow k.arr().view() as w { k.junk(); }`
+                    // built and read the array `junk` replaced. A contract local's write was judged through the places it
+                    // borrows above (checkConstWrite), so it is not judged twice.
+                    if (!contractLocalPlaces(receiver)) rejectFrozenWrite(receiver, call->line);
+                    noteSubjectWrite(receiver, call->line);
+                    break;
+                }
         judgeReceiverArgs(call, receiver, cls, mcls, rmi, method, nullptr, recvSaid, recvMoved);
     }
     // std's `Shared.intoInner()` moves a `T` out by value, which only an exact type can be: behind a contract box is an

@@ -607,6 +607,7 @@ contract_type_arg	contract_type_arg.kama:9:0
 contract_value_no_field	contract_value_no_field.kama:5:36
 contract_value_not_refined	contract_value_not_refined.kama:14:36
 contract_value_operator_compound	contract_value_operator_compound.kama:10:4 contract_value_operator_compound.kama:11:4
+contract_window_write	contract_window_write.kama:15:72 contract_window_write.kama:16:100 contract_window_write.kama:17:94
 contract_with_body	contract_with_body.kama:2:30
 contract_with_field	contract_with_field.kama:2:30
 copy_collection_cause	copy_collection_cause.kama:7:4

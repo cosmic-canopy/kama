@@ -1,0 +1,1 @@
+`k` is frozen by the enclosing `borrow` (opened at line 15 as `w`)

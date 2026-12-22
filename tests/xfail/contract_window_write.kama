@@ -1,0 +1,18 @@
+// A `borrow` window through a contract value views the object the contract borrows. So a member that is not `const`,
+// called through a contract parameter or local, is a write of what the window views, and so is a write of the object a
+// contract local borrows, made directly. Through 0.9.1304 each of these built and read the array `junk` replaced (ASan
+// heap-use-after-free): the call through a contract was never judged against the window's freeze, and a window
+// through a contract local froze the local, not its object.
+import { std::collections::DynamicArray };
+type contract Holder for resource { fn void junk(); fn ref DynamicArray<int32> arr(); const fn int32 peek(); }
+type resource H implements Holder {
+    DynamicArray<int32> a;
+    public ctor make() { this.a = DynamicArray.empty(); this.a.add(item: 40); this.a.add(item: 41); this.a.add(item: 42); }
+    public fn void junk() { this.a = DynamicArray.empty(); this.a.add(item: 7); }
+    public fn ref DynamicArray<int32> arr() { return this.a; }
+    public const fn int32 peek() { return this.a[0]; }
+}
+fn int32 viaParam(Holder k) { int32 r = 0; borrow k.arr().view() as w { k.junk(); r = w[2]; } return r; }
+fn int32 objectDirectly() { H h = H.make(); Holder k = h; int32 r = 0; borrow k.arr().view() as w { h.junk(); r = w[2]; } return r; }
+fn int32 viaLocal() { H h = H.make(); Holder k = h; int32 r = 0; borrow k.arr().view() as w { k.junk(); r = w[2]; } return r; }
+fn uint8 main() { H h = H.make(); return cast<uint8>(viaParam(k: h) + objectDirectly() + viaLocal()); }

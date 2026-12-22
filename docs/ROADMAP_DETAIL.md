@@ -4471,33 +4471,6 @@ commit too. The one below is older, and `0.9.1249` shows it. Three more shipped:
 `0.9.1282`, a store whose right side moves its target on some paths in `0.9.1303`, and a `break` in a `match`
 expression unseen by the return rule in `0.9.1304`.
 
-### Found by the review of the payload-subject freeze, 2026-12-20 (KR-632)
-
-The adversarial review of the rule that a `borrow` window over a `match` payload binding freezes its subject
-(`0.9.1251`) ran 57 probes on the build under review and on `0.9.1249`. What it found in the rule was fixed before the commit: the walk followed
-only the first binding of a name, so either place of a subject with two (`match (c ? o1 : o2)`, a call's two `ref`
-arguments) could be freed; a place `borrow v[0] as p` froze nothing of the subject; a second binding of the subject
-could be written inside the window; and a call handed a binding beside a `ref` of its subject. The one sound program
-it newly refuses, `arr[1]` written in a window over a binding from `match (arr[0])`, is refused by the existing
-element rule in a plain window too. This one is older, and `0.9.1249` shows it.
-
-<a id="s2-contract-window-write"></a>
-
-#### A `borrow` window through a contract value misses a write of what the contract borrows (KR-632)
-
-```kama fragment
-type contract Holder for resource { fn void junk(); fn ref DynamicArray<int32> arr(); }
-fn int32 go(Holder k) { int32 r = 0; borrow k.arr().view() as w { k.junk(); r = w[2]; } return r; }
-// … and with no parameter:  Holder k = h; borrow k.arr().view() as w { h.junk(); r = w[2]; }
-```
-
-Both build on `0.9.1249` and `0.9.1251` and read the array `junk` replaced (ASan heap-use-after-free). Two gaps: a
-call of a contract member that is not `const` is noted as a write of its subject (`noteSubjectWrite`), but never judged
-against a window's freeze (`rejectFrozenWrite`), which a class method's call is; and a window through a contract local
-freezes the local, not the object it borrows (`contractLocalPlaces`), so a write of that object directly is not seen.
-The reverse is refused today: a window through `h` and `k.junk()` inside it. Probes `p13d_baseline_contract_param` and
-`p13e_baseline_contract_local` (the `match` forms are `p13` and `p13c`). **Size:** S.
-
 ### Found by the reviews of the run-time hold, 2026-12-20 (KR-633..637, KR-639..641, KR-643, KR-650..654)
 
 The adversarial review of the run-time hold on a place reached through a `Shared` (`0.9.1253`) ran 98 probes on the build under review and on `0.9.1249`. What
@@ -4565,7 +4538,7 @@ Each writes into the buffer `grow` freed (probes `p20`, `p66`, `p66b`; windows `
 the run-time accesses and the hold both ask, passes over a `Shared<Contract>`'s object because a contract is no class
 (the `kama_vtbl` size it would hold is written for it, and never reached), and takes a by-value contract parameter for
 the frame's own storage, which it is not: it borrows its object. With one handle the static rules refuse each shape
-(KR-632 is the window's gap there). The fix is in `accessTargetOf`: a contract object is held whole, by the size its
+(a window's gap there shipped in `0.9.1305`). The fix is in `accessTargetOf`: a contract object is held whole, by the size its
 vtable answers, and a contract parameter is a borrow, as `this` and a `ref` parameter are. **Size:** M.
 
 <a id="s2-place-other-object"></a>
