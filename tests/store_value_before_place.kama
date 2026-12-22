@@ -1,0 +1,68 @@
+// A plain `=` runs its value first and reaches its place after it, on every C compiler (KR-676). The two are a C
+// assignment's operands, which C leaves unsequenced, and clang reaches a struct's place first: through 0.9.1285
+// `rows[0] = growRow(a: ref rows)`, `rows[0].ia = growIA(a: ref rows)` and, through two handles,
+// `a.rowAt(i: 0).pts[0].q = b.growQ()` stored into the buffer the value had freed (ASan heap-use-after-free), so the
+// element kept its old value. A place an operator or a method hands back is reached after the value too, and a place
+// whose old value is dropped before the store is reached once (`loc[nx()].name = mk()` called `nx` twice). So is a
+// value a `match`, a variant or an array literal gives: `h.rowAt(i: 0).ia = [1, 2, 3, h.growN()]` stored into the row
+// `growN` freed.
+import { std::memory::Shared, std::collections::DynamicArray };
+type value Q { public int32 u; public int32 v; public ctor make(int32 u) { this.u = u; this.v = u; } }
+type value Pt { public int32 x; public Q q; public ctor make() { this.x = 1; this.q = Q.make(u: 1); } }
+type value Grid { InlineArray<int32>#(4) ia; public ctor make() { this.ia = [1; 4]; } public ref int32 operator[](isize i) { return this.ia[i]; } }
+type value Row {
+    public InlineArray<int32>#(4) ia; public InlineArray<Pt>#(2) pts; public Grid grid;
+    public ctor make() { this.ia = [1; 4]; this.pts = [Pt.make(); 2]; this.grid = Grid.make(); }
+}
+type resource H {
+    DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn Q growQ() { for (int32 i = 0; i < 1000; i++) { this.rows.add(item: Row.make()); } return Q.make(u: 42); }
+    public fn int32 growN() { for (int32 i = 0; i < 1000; i++) { this.rows.add(item: Row.make()); } return 7; }
+    public const fn int32 last() { return this.rows[0].ia[3]; }
+}
+type resource It { string name; friend main[name]; public ctor make() { this.name = "a name long enough to live on the heap, surely"; } }
+static uint32 log = 0ui32;
+fn int32 note(uint32 d) { log = log * 10ui32 + d; return cast<int32>(d); }
+fn Row growRow(ref DynamicArray<Row> a) {
+    for (int32 q = 0; q < 1000; q++) { a.add(item: Row.make()); }
+    Row r = Row.make(); r.ia[0] = 42; return r;
+}
+fn InlineArray<int32>#(4) growIA(ref DynamicArray<Row> a) { for (int32 q = 0; q < 1000; q++) { a.add(item: Row.make()); } return [42; 4]; }
+fn Q growQR(ref DynamicArray<Row> a) { for (int32 q = 0; q < 1000; q++) { a.add(item: Row.make()); } return Q.make(u: 42); }
+fn int32 growI(ref DynamicArray<Row> a) { for (int32 q = 0; q < 1000; q++) { a.add(item: Row.make()); } return 42; }
+fn isize kx() { return 1; }
+fn isize note0(uint32 d) { log = log * 10ui32 + d; return 0; }
+static int32 calls = 0;
+fn isize nx() { calls = calls + 1; return 1; }
+fn string mk() { return "another name long enough to live on the heap"; }
+fn uint8 main() {
+    DynamicArray<Row> rows = DynamicArray.empty(); rows.add(item: Row.make());
+    rows[0] = growRow(a: ref rows);
+    if (rows[0].ia[0] != 42) { return 1; }
+    rows[0].ia = growIA(a: ref rows);
+    if (rows[0].ia[3] != 42) { return 2; }
+    rows[0].pts[0].q = growQR(a: ref rows);
+    if (rows[0].pts[0].q.v != 42) { return 3; }
+    rows[0].grid[kx()] = growI(a: ref rows);
+    if (rows[0].grid[1] != 42) { return 4; }
+    Shared<H> a = new H.make(); Shared<H> b = a;
+    a.rowAt(i: 0).pts[0].q = b.growQ();
+    if (a.rowAt(i: 0).pts[0].q.v != 42) { return 5; }
+    DynamicArray<int32> xs = DynamicArray.empty(); xs.add(item: 0); xs.add(item: 0);
+    xs[cast<isize>(note(d: 1ui32))] = note(d: 2ui32);
+    if (log != 21ui32 || xs[1] != 2) { return 6; }
+    InlineArray<It>#(2) loc = [It.make(), It.make()];
+    loc[nx()].name = mk();
+    if (calls != 1 || loc[1].name != "another name long enough to live on the heap") { return 7; }
+    H h = H.make();
+    h.rowAt(i: 0).ia = [1, 2, 3, h.growN()];
+    if (h.last() != 7) { return 8; }
+    a.rowAt(i: 0).ia = [1, 2, 3, b.growN()];
+    if (a.last() != 7) { return 9; }
+    log = 0ui32;
+    rows[note0(d: 1ui32)].ia = [note(d: 3ui32), note(d: 4ui32), 5, 6];
+    if (log != 341ui32 || rows[0].ia[1] != 4) { return 10; }
+    return 42;
+}

@@ -6784,6 +6784,8 @@ static int cBracketDepth(const std::string& c)
     return most;
 }
 
+static bool cTextCalls(const std::string& c);   // below, beside operandMayAct
+
 // An access the statements `pre` run before, where no statement may precede it (collectionElemAccess's `pre`).
 static std::string withPre(const std::string& pre, const std::string& e)
 {
@@ -7492,6 +7494,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             }
             // A user place-returning `operator[]`: assign/compound-assign THROUGH the place.
             if (indexesUserOp(ea)) {
+                const size_t hp = _hoisted.size();
                 std::string place = emitPlace(v->unaryExpression);
                 const size_t h0 = _hoisted.size();
                 std::string rhs = emitExpression(v->expression);
@@ -7501,6 +7504,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                     const std::string call = std::string(compoundOp(v)) + "(" + at + ", " + checkedValue(rhs) + ", " + trapLoc(v->line) + ")";
                     return placeFirst(pre, call);
                 }
+                if (storeValueFirst(v)) return valueThenPlace(place, rhs, hp, h0);
                 return "(" + place + " " + assignmentOperator(v->token) + " (" + rhs + "))";
             }
             // Raw pointer store `p[i] = v` — only inside an `unsafe fn`.
@@ -7591,7 +7595,9 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             const std::string call = std::string(compoundOp(v)) + "(" + at + ", " + checkedValue(rhs) + ", " + trapLoc(v->line) + ")";
             return placeFirst(pre, call);
         }
+        const size_t hp = _hoisted.size();
         std::string lhs = emitExpression(v->unaryExpression);
+        const size_t hv = _hoisted.size();
         // An object stored into a contract binding is bound as its declaration binds one — a fat pointer to it, so
         // it is emitted as a place (a fixed array's element too). Through 0.9.720 `fo = y` passed `kama check` and
         // reached the C compiler as `k_fo = k_y`.
@@ -7612,6 +7618,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             else judgeContractBorrow(v->expression, " — " + what + " borrows it for writing; declare it `const "
                                                     + demangleForDisplay(lc) + "` if it only reads", v->line);
             if (_diagAttempts == said) bindContractLocal(ln, v->expression, /*rebind=*/true);
+        }
+        if (storeValueFirst(v)) {   // a place that runs code, hoisted any, or can move (a name or a field of one cannot)
+            std::vector<std::vector<std::string>> in;
+            std::vector<std::string> box;
+            if (hv > hp || cTextCalls(lhs) || placeCanMove(v->unaryExpression, in, box))
+                return valueThenPlace(lhs, rhs, hp, hv);
         }
         return "(" + lhs + " " + assignmentOperator(v->token) + " " + rhs + ")";
     }
@@ -14079,6 +14091,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 line(n->line);
                 flushHoisted(depth);
                 if (doCopy) src = copyFirst(lty, src, depth);
+                b = placeOnce(b, depth);
                 if (!bMoved && _classes.count(lty) && _classes[lty].destructible)             // free the old value (if it owns anything)
                     { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                 indent(depth); *_out << b << " = " << src << ";\n";
@@ -14120,6 +14133,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     line(n->line);
                     flushHoisted(depth);
                     indent(depth); *_out << lty << " " << t << " = " << rv << ";\n";
+                    b = placeOnce(b, depth);
                     if (!bMoved && ci->second.destructible)                 // release the old value (only if live)
                         { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                     indent(depth); *_out << b << " = " << t << ";\n";
@@ -14176,6 +14190,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         line(n->line);
                         flushHoisted(depth);
                         src = copyFirst(lty, src, depth);
+                        b = placeOnce(b, depth);
                         if (assignTargetLive(lkey)) { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                         if (!lkey.empty()) _moveState[lkey] = MoveState::NotMoved;
                         indent(depth); *_out << b << " = " << src << ";\n";
@@ -14189,6 +14204,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     if (!lkey.empty()) _moveState[lkey] = MoveState::NotMoved;   // target live again
                     std::string b = emitExpression(as->unaryExpression), src = emitExpression(rhs);
                     line(n->line);
+                    b = placeOnce(b, depth);
                     if (live) { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                     indent(depth); *_out << b << " = " << src << ";\n";
                     indent(depth); *_out << moveNullStmt(lty, src) << "\n";
@@ -14214,6 +14230,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 line(n->line);
                 flushHoisted(depth);                                   // Formatter build + operand temps first…
                 indent(depth); *_out << lty << " " << t << " = " << rv << ";\n";
+                b = placeOnce(b, depth);
                 if (assignTargetLive(lkey)) { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                 if (!lkey.empty()) _moveState[lkey] = MoveState::NotMoved;
                 indent(depth); *_out << b << " = " << t << ";\n";
@@ -14291,7 +14308,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // through to `emitExpression` for every other LHS shape, so this is exactly equivalent
                 // elsewhere. (It is used twice below — the RAII dtor takes `&lhs` — and `&(*__at(…))` folds
                 // back to the same `T*`.)
+                const size_t hp = _hoisted.size();
                 std::string lhs = emitPlace(as->unaryExpression);
+                const size_t hv = _hoisted.size();
                 line(n->line);
                 bool ph = _hoistOK; _hoistOK = true;
                 std::string pm = _matchTargetCType, pv = _variantTargetType;
@@ -14307,6 +14326,22 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 }
                 std::string rv = emitExpression(as->expression);
                 _matchTargetCType = pm; _variantTargetType = pv;
+                // The value first, as the general path runs it (storeValueFirst), when the place runs code, hoisted any,
+                // or can move: through 0.9.1285 `h.rowAt(i: 0).ia = [1, 2, 3, h.growI()]` stored into the row `growI`
+                // had freed, and `h.at(i: stepz(1)).arr = [step(3), step(4)]` ran the place between the elements. A live
+                // destructible target builds its value into a temporary first below.
+                if (storeValueFirst(as) && !(destructible && assignTargetLive(mkey))) {
+                    std::vector<std::vector<std::string>> in;
+                    std::vector<std::string> box;
+                    if (hv > hp || cTextCalls(lhs) || placeCanMove(as->unaryExpression, in, box)) {
+                        const std::string st = valueThenPlace(lhs, rv, hp, hv);
+                        _hoistOK = ph;
+                        flushHoisted(depth);
+                        if (!mkey.empty()) _moveState[mkey] = MoveState::NotMoved;
+                        indent(depth); *_out << st << ";\n";
+                        return;
+                    }
+                }
                 _hoistOK = ph;
                 flushHoisted(depth);
                 // RAII: drop a live destructible LHS before the blit (its owned resource would leak). Judged after
@@ -14315,6 +14350,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (destructible && assignTargetLive(mkey)) {
                     std::string tmp = "kama_asgn" + std::to_string(_tempCounter++);
                     indent(depth); *_out << lhsCType << " " << tmp << " = " << rv << ";\n";
+                    lhs = placeOnce(lhs, depth);
                     indent(depth); *_out << kamaMember(lhsCType, "dtor") << "(&" << lhs << ");\n";
                     rv = tmp;
                 }
@@ -24431,8 +24467,6 @@ void CEmitter::emitCollectionDefs(bool typesOnly)
     }
     if (!_collections.empty()) *_out << "\n";
 }
-
-static bool cTextCalls(const std::string& c);   // below, beside operandMayAct
 
 // If `ea` indexes a collection, fill coll (cName), recvExpr, idx; return true.
 bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll, std::string& recvExpr, std::string& idx,
@@ -35761,6 +35795,43 @@ std::string CEmitter::placeBeforeValue(const std::vector<std::string*>& parts, c
     std::string pre;
     for (const std::string& d : decls) pre += d + " ";
     return pre + end;
+}
+
+// A plain `=` runs its value first and reaches its place after it, on every C compiler (KR-676). The two are a C
+// assignment's operands, which C leaves unsequenced (C11 6.5.16p3), and clang runs a scalar's value first but reaches a
+// struct's place first: through 0.9.1285 `rows[0] = growRow(a: ref rows)` (a `Row` holding an `InlineArray`),
+// `rows[0].ia = growIA(a: ref rows)` and, through two handles, `a.rowAt(i: 0).pts[0].q = b.growQ()` stored into the
+// buffer the value had freed (ASan heap-use-after-free). A store into a built-in collection reaches the collection
+// first (placeBeforeValue) and is not one of these.
+bool CEmitter::storeValueFirst(AssignmentNode* v)
+{
+    return v->token == EQ && !_scopes.empty() && !_ctCheck && !_probingTemplate && operandMayAct(v->expression);
+}
+
+// The value, into a temporary, then the place: what the place hoisted (from `hp`) moves after what the value hoisted
+// (from `hv`), with the temporary between them; with nothing hoisted, both are a statement expression's.
+std::string CEmitter::valueThenPlace(const std::string& place, const std::string& value, size_t hp, size_t hv)
+{
+    const std::string t = "kama_sv" + std::to_string(_tempCounter++);
+    const std::string decl = "__auto_type " + t + " = (" + value + ");";
+    if (_hoisted.size() > hp) {
+        const size_t nv = _hoisted.size() - hv;
+        std::rotate(_hoisted.begin() + (long)hp, _hoisted.begin() + (long)hv, _hoisted.end());
+        _hoisted.insert(_hoisted.begin() + (long)(hp + nv), decl);
+        return "(" + place + " = " + t + ")";
+    }
+    return "({ " + decl + " " + place + " = " + t + "; })";
+}
+
+// A store's place that its old value's drop and the store both write, reached once, after the value: when its C runs
+// code, its address is taken into a temporary both go through. Through 0.9.1285 `loc[nx()].name = mk()` dropped the name
+// at one `loc[nx()]` and stored at another, calling `nx` twice.
+std::string CEmitter::placeOnce(const std::string& place, int depth)
+{
+    if (!cTextCalls(place)) return place;
+    const std::string p = "kama_sp" + std::to_string(_tempCounter++);
+    indent(depth); *_out << "__auto_type " << p << " = &(" << place << ");\n";
+    return "(*" + p + ")";
 }
 
 // The store a placeBeforeValue prefix leads, with the close of its hold's park-rule region after it.

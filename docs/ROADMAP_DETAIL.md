@@ -3814,11 +3814,11 @@ with the corpus under option 1.
 
 <a id="s2-store-order"></a>
 
-### A plain `=` runs its place and its value in the C compiler's order (KR-676)
+### A plain `=` runs its value first through an operator, a method or a field, and its place first into a built-in collection (KR-676)
 
 **Found 2026-12-21** while a built-in index was given the run-time hold (`0.9.1285`). SPEC states the order of a call's
 arguments, an operator's operands, a method's receiver and a compound assignment, "on every target and with any C
-compiler" (*Evaluation order*), and says nothing of a plain `=`, whose order is whatever its C is. On `0.9.1285`, clang:
+compiler" (*Evaluation order*), and says nothing of a plain `=`. Through `0.9.1285` its order was whatever its C was:
 
 ```kama fragment
 xs[i()] = f();          // a `DynamicArray` (std's `operator[]`): `f`, then `i`
@@ -3827,16 +3827,16 @@ h.at(k: 0).x = f();     // a place a method hands back: `f`, then `at`
 xs[i()] += f();         // a compound: `i`, then `f`, as SPEC says
 ```
 
-The first and third lower to a C assignment (`*op_index(&xs, i()) = f()`), whose operands C leaves unsequenced (C11
-6.5.16p3: "The evaluations of the operands are unsequenced"); clang runs the right one first, and `--cc gcc` need not.
-The second is a call, `__set(&ia, i(), f())`, which `placeBeforeValue` orders place first so that the MSVC ABI agrees.
-So two spellings of one store disagree, and two of them lean on C. Through `0.9.1284` the built-in form wrote freed
-memory when its value grew what the collection is in (`rows[0].ia[1] = growR(a: ref rows)`); `0.9.1285` refuses that
-as a compound's right side is refused, and holds the collection through a `Shared`. The other two paths are a hole for
-an aggregate: clang runs a scalar store's value first, but reaches a struct assignment's place first, so
-`rows[0] = growRow(a: ref rows)` (a `Row` holding an `InlineArray`), `rows[0].ia = growIA(a: ref rows)` and, through two
-handles, `a.rowAt(i: 0).pts[0].q = b.growQ()` write into the buffer the value freed (ASan heap-use-after-free,
-`0.9.1283` through `0.9.1285`).
+The first and third lowered to a C assignment (`*op_index(&xs, i()) = f()`), whose operands C leaves unsequenced (C11
+6.5.16p3: "The evaluations of the operands are unsequenced"); clang ran a scalar's value first but reached a struct's
+place first, so `rows[0] = growRow(a: ref rows)` (a `Row` holding an `InlineArray`), `rows[0].ia = growIA(a: ref rows)`
+and, through two handles, `a.rowAt(i: 0).pts[0].q = b.growQ()` wrote into the buffer the value freed (ASan
+heap-use-after-free, `0.9.1283` through `0.9.1285`). `0.9.1286` closes that hole the way the table's clang rows already
+ran: those two paths take a value that may act into a temporary first and reach the place after it, on every C compiler
+(`storeValueFirst`, `tests/store_value_before_place.kama`). The second is a call, `__set(&ia, i(), f())`, which
+`placeBeforeValue` orders place first, and `0.9.1285` refuses a value that moves its collection there as a compound's
+right side is refused (`rows[0].ia[1] = growR(a: ref rows)`), holding it through a `Shared`. So the defect left is two
+orders for one statement, and a refusal one spelling makes and the other does not.
 
 **What other languages do** (read 2026-12-21):
 
@@ -3864,9 +3864,10 @@ handles, `a.rowAt(i: 0).pts[0].q = b.growQ()` write into the buffer the value fr
 
 **Recommendation: 3.** It keeps the written order of every piece of code the store runs, the one order kama promises,
 and reaches storage only once the value is in hand, so the common `xs[0] = xs.pop()` shape needs no refusal. Answer 1
-refuses that shape; answer 2 gives up the written order. Under 3, `0.9.1285`'s refusal of a value that moves a built-in
-collection (`store_value_moves_collection`) is lifted for a collection reached through names, fields and indexes
-(`rows[0].ia[1] = growR(a: ref rows)`), and stays for one a method hands back (`h.rowAt(i: 0).ia[2] = h.grow()`). **Size:** M (the three store paths emit one order; a fixture per form, `--cc gcc` included).
+refuses that shape; answer 2 gives up the written order, though it is what `0.9.1286` runs off the built-in store.
+Under 3, `0.9.1285`'s refusal of a value that moves a built-in collection (`store_value_moves_collection`) is lifted for a
+collection reached through names, fields and indexes (`rows[0].ia[1] = growR(a: ref rows)`), and stays for one a method
+hands back (`h.rowAt(i: 0).ia[2] = h.grow()`); the other paths move their index ahead of the value. **Size:** M (the three store paths emit one order; a fixture per form, `--cc gcc` included).
 
 <a id="s2-string-index-key"></a>
 

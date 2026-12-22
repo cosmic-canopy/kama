@@ -5094,6 +5094,10 @@ private:
     std::map<std::string, std::string> _holdRegionEnd;   // a hold -> the marker that closes its park-rule region
     std::string _storeRegionEnd;   // placeBeforeValue's hold's region close, which placeFirst writes after the store
     std::string placeFirst(const std::string& pre, const std::string& store);
+    // A plain `=` whose value may act runs it first, into a temporary, and reaches its place after (KR-676).
+    bool        storeValueFirst(AssignmentNode* v);
+    std::string valueThenPlace(const std::string& place, const std::string& value, size_t hp, size_t hv);
+    std::string placeOnce(const std::string& place, int depth);   // a place a drop and a store both write, reached once
     std::string emitInterpolation(InterpolatedStringNode* is);   // `"a ${x} b"` -> a hoisted Formatter build
     std::string emitTaggedInterpolation(InterpolatedStringNode* is);   // `tag"a ${x} b"` -> a Template + a `<tag>(ref Template)` call
     std::string emitInvocation(InvocationNode* call);
