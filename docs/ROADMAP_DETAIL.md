@@ -3283,7 +3283,9 @@ missing is listed at the end.
   are shown; the way back is refused at each.
 - **`when [T: nonconst]` is a third structural gate** beside `default` and `value`: four lines. A handle that has a
   writing method without the clause is refused the first time it is instantiated, in either form, because its
-  `const` form is checked with it.
+  `const` form is checked with it. Since `0.9.1263` a `when` bound that names no contract is refused where it is written,
+  so `nonconst` joins `isStructuralWhenBound` (kama.cemit.cpp), the one list that check and `resolveWhenBound`
+  read; until it does, `when [T: nonconst]` is refused as an unknown contract.
 - **The existing corpus is unchanged by the mechanism:** all 3,825 native fixtures pass on the spike compiler before
   std's handles are marked.
 - **With `Shared`, `Weak` and `Owned` marked, 3,793 of the 3,825 pass.** The other 32, by cause:
