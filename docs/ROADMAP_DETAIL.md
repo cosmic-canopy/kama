@@ -4895,6 +4895,11 @@ programs).
   - Fixtures: `const_contract_handle_ok` (exit 25), `const_contract_bound_ok` (exit 7), both run under ASan, UBSan and
     leak checks; `xfail/const_contract_result`, `xfail/const_contract_handle_write`, `xfail/const_contract_handle_widen`,
     `xfail/const_contract_bound_mixed`, `xfail/const_contract_form_param`.
+- **The two waiting programs, with their `const` back** (tests only): `const_kept_request`, a `const fn` that returns an
+  object keeping the handle it reads as `Shared<const Text>`, and `const_kept_list`, handles read through a `const ref`
+  list kept in a `DynamicArray<Shared<const Pane>>`; both exit 30, under ASan, UBSan and leak checks too. Each way of
+  writing through them is an `xfail` already (`const_handle_write`'s `a1`, `const_handle_read_through`'s `b2`,
+  `const_fn_result_spelled`), so none is added.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and four commits of its
@@ -4923,8 +4928,8 @@ with step 2, KR-543's first half with step 1).
 immutable-replacement rule (`0.9.1428`), and the read-only handle with decisions A, B and D (`0.9.1429`).
 1. The rest of step 2's increment 2, *depth is the type* (*Step 2, prepared*; its plan was approved on 2026-12-21; its
    first commit, the raw element's type, C, point b with F and the read-only contract handle with E are built, *Done in
-   a thirteenth* to *sixteenth session*): the two waiting programs (`spike/p4_req`, `p4_list`, which already run with
-   their `const` back), and the whole gate at increment 2's head. KR-578's and KR-551's generic forms wait on increment 3.
+   a thirteenth* to *sixteenth session*), and the two waiting programs with it: the whole gate at increment 2's head.
+   KR-578's and KR-551's generic forms wait on increment 3.
 2. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
    spike built it (`99894a88`, `d1a325de`), `u4`, `x2` as a matrix cell, and a generator carrier that *takes* a `T`
    (every carrier today only holds one, which is why the generator never met `x1` or `x2`).

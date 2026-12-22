@@ -1,0 +1,28 @@
+// KR-532's step 2: a request that keeps what it reads. A `const fn` reads its object's handle through `this`, so the
+// handle is read-only, and it builds and returns an object that keeps it as one (`Shared<const Text>`). The owner still
+// writes through its own handle, and the request sees the change. Programs of this shape held their `const` off this
+// handle until read-only handles were types.
+type resource Text {
+    string src;
+    public ctor make(string src) { this.src = give src; }
+    public const fn isize size() { return this.src.length(); }
+    public fn void clear() { this.src = ""; }
+}
+type resource Request {
+    Shared<const Text> text;
+    public ctor make(Shared<const Text> text) { this.text = give text; }
+    public const fn isize poll() { return this.text.size(); }
+}
+type resource Module {
+    Shared<Text> text;
+    public ctor make(string src) { Shared<Text> t = new Text.make(src: give src); this.text = give t; }
+    public const fn Request info() { return Request.make(text: copy this.text); }
+    public fn void wipe() { this.text.clear(); }
+}
+fn uint8 main() {
+    Module m = Module.make(src: "abc");
+    Request r = m.info();
+    isize before = r.poll();          // 3
+    m.wipe();                         // the owner still writes
+    return cast<uint8>(before * 10 + r.poll());   // 30
+}

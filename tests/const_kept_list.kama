@@ -1,0 +1,28 @@
+// KR-532's step 2: a list kept for later. Handles read through a `const ref` list are read-only, and are copied into a
+// list that holds them as such (`DynamicArray<Shared<const Pane>>`) and only reads them. The caller still writes a pane
+// through its own list, and the kept list sees the change. Programs of this shape held their `const` off the parameter
+// until read-only handles were types.
+import { std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type resource Deferred {
+    DynamicArray<Shared<const Pane>> panes;
+    public ctor make() { this.panes = DynamicArray.empty(); }
+    public fn void keep(const ref DynamicArray<Shared<Pane>> vs) {
+        for (isize i = 0; i < vs.length(); i = i + 1) { this.panes.add(item: copy vs[i]); }
+    }
+    public const fn int32 sum() { int32 s = 0; for (isize i = 0; i < this.panes.length(); i = i + 1) { s = s + this.panes[i].rank(); } return s; }
+}
+fn uint8 main() {
+    DynamicArray<Shared<Pane>> vs = DynamicArray.empty();
+    vs.add(item: new Pane.make(order: 10));
+    vs.add(item: new Pane.make(order: 19));
+    Deferred d = Deferred.make();
+    d.keep(vs: vs);
+    vs[0].raise();                    // 11
+    return cast<uint8>(d.sum());      // 30
+}
