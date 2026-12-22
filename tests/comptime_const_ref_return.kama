@@ -1,0 +1,33 @@
+// A `const ref T` result may hand back a place in a `comptime` constant: the constant is static storage that
+// outlives every call, and the place is read-only, as the constant is. Every form that returns a place: `const ref T
+// operator[]`, a `const fn` method, a free `fn`, a scalar, a field, the whole constant, a `borrow` of an element,
+// and a type's own constant (`Q::T[i]`), which until `0.9.1295` was refused as a place into a local. The writable
+// forms are refused: tests/xfail/comptime_ref_return.kama.
+comptime InlineArray<int32>#(2) TABLE = [1, 2];
+comptime int32 ONE = 3;
+type value P { public int32 x; public int32 y; public ctor make(int32 x, int32 y) { this.x = x; this.y = y; } }
+comptime P ORIGIN = P.make(x: 4, y: 5);
+
+type value Q {
+    public comptime InlineArray<int32>#(2) T = [6, 7];
+    public comptime int32 LIM = 8;
+    public ctor make() { }
+    public const ref int32 operator[](isize i) { return TABLE[i]; }
+    public const fn const ref int32 at(isize i) { return TABLE[i]; }
+    public const fn const ref int32 own(isize i) { return Q::T[i]; }
+    public const fn const ref int32 lim() { return Q::LIM; }
+}
+
+fn const ref int32 cat(isize i) { return TABLE[i]; }
+fn const ref int32 one() { return ONE; }
+fn const ref int32 ox() { return ORIGIN.x; }
+fn const ref P origin() { return ORIGIN; }
+fn const ref int32 first() { borrow TABLE[0] as x { return x; } }
+fn const ref int32 qt(isize i) { return Q::T[i]; }
+
+fn uint8 main() {
+    Q q = Q.make();
+    int32 sum = q[1] + q.at(i: 0) + q.own(i: 1) + q.lim() + cat(i: 1) + one() + ox() + origin().y + first() + qt(i: 0);
+    // 2 + 1 + 7 + 8 + 2 + 3 + 4 + 5 + 1 + 6
+    return cast<uint8>(sum);
+}

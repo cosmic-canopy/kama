@@ -4191,29 +4191,12 @@ compares a view being stored with the view it is stored into. Three routes reach
 The call-site rule wants every pair of view-bearing arguments the callee could store one into the other, and a contract
 value bound to a view wants the view's depth. **Size:** M.
 
-### Found by the third review of the place rules and the review of the operator rules, 2026-12-19 (KR-610..616)
+### Found by the third review of the place rules and the review of the operator rules, 2026-12-19 (KR-614..616)
 
 The third adversarial review of `0.9.1240`–`0.9.1242` (the `?:`, compound-assignment and `match` place rules) and the
 review of the operator rules' first build ran every probe on the build under review, `0.9.1239` and `0.9.1228`. What they found
 in the new rules was fixed in `0.9.1244`; these are the older defects their baselines showed. Each was measured on
 `0.9.1242`.
-
-<a id="s2-comptime-table-ref"></a>
-
-#### A `ref T` into a module `comptime` table writes read-only memory (KR-610)
-
-```kama fragment
-comptime InlineArray<int32>#(2) TABLE = [1, 2];
-type value H { public ref int32 operator[](isize i) { return TABLE[i]; } }
-// … h[0] = 42;   builds, then SIGBUS (138)
-```
-
-A module `comptime` value is emitted `const` and lives in read-only memory. Writing it by name is refused (`TABLE[0] =
-42`), but a place returned from it is not judged against its root: the free `fn ref`, the `fn ref` method and the `ref`
-index operator all hand it out writable, and the emitted C casts the `const` away. A `comptime int32` returned the same
-way is a clang error. The answer is the one a `const` root already has: a place in a `comptime` value is a `const`
-place, so a `fn ref` returning one is refused at the return. Probes `b13_index_module_comptime`,
-`b16_fn_ref_module_comptime`, `b22_ref_method_comptime_table`, `b21`. **Size:** S.
 
 <a id="s2-operator-diagnostics"></a>
 
@@ -6011,6 +5994,13 @@ call it looks through is one returning a raw pointer (`this.items.dataPtrMut()[i
 capability, not a defect, since it refuses a sound program and accepts no unsound one. *The workaround `SortedMap`
 took:* descend through a borrowing `match` on the field, and let the type that owns the storage return its element's
 place itself (`BTreeEdges.getRefIn`), so every link is one the checker already traces.
+
+*The same gap through an argument (2026-12-22, `0.9.1294`).* A free `fn ref` may not return another place call at all:
+`fn ref int32 f(ref int32 a) { return g(a: ref a); }`, over `fn ref int32 g(ref int32 a) { return a; }`, is refused
+the same way, and so is a recursive one (`return f(a: ref a, n: n - 1);`). A free function has no receiver, so its
+result can borrow only its `ref` arguments or static storage, and each callee's `return` is held to that rule. So the
+walk above also takes each `ref`/`const ref` argument of a place call as a root, and accepts the call when every root is
+`this`, a `ref` parameter or static storage. Rust elides the lifetime the same way when one reference goes in.
 
 <a id="s4"></a>
 

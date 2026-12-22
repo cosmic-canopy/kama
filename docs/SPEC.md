@@ -8009,6 +8009,8 @@ fn void demo() {
   reads an enum constant at compile time as at run time (*The subset*, below). <!-- test: comptime_match -->
   At run time the constant reads as a value: an operator or a `const fn` gets a copy, and a method that is
   not `const fn`, a `ref` argument or a field store is refused — it is read-only storage. <!-- xfail: comptime_value_mutate, comptime_value_write -->
+  So is a `ref T` result handing out a place in it, refused at the `return`; a `const ref T` result may, <!-- xfail: comptime_ref_return -->
+  from a module's constant or a type's (`return Q::T[i];`), which outlives every call. <!-- test: comptime_const_ref_return -->
 - **Text.** A `comptime string` holds text the compiler builds from literals, other text constants, `+`, and an <!-- test: comptime_text -->
   interpolation whose holes are all text: `comptime string BANNER = "${FORMAT} / ${FULL}";`, at a module, in a type
   (`"mesh: " + Mesh::extensions`) or in a body. It is baked once as a literal in read-only storage, and a read IS that

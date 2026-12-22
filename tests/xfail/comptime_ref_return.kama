@@ -1,0 +1,32 @@
+// A `comptime` constant is stored read-only (a C `static const`), so a WRITABLE place into one is refused where it
+// is returned, by every form that returns a place: `ref T operator[]`, a free `fn ref`, a `fn ref` method, and a
+// scalar or a field of a module constant or a type's constant. Until `0.9.1295` the first three built and died of
+// SIGBUS at `h[0] = 42` (the C cast the `const` away), and the scalar was a clang error. The `const ref` forms of
+// the same returns build: tests/comptime_const_ref_return.kama.
+comptime InlineArray<int32>#(2) TABLE = [1, 2];
+comptime int32 ONE = 1;
+type value P { public int32 x; public ctor make(int32 x) { this.x = x; } }
+comptime P ORIGIN = P.make(x: 1);
+
+type value H {
+    public comptime InlineArray<int32>#(2) T = [1, 2];
+    public ctor make() { }
+    public ref int32 operator[](isize i) { return TABLE[i]; }
+    public fn ref int32 at(isize i) { return TABLE[i]; }
+    public fn ref int32 own(isize i) { return H::T[i]; }
+}
+
+fn ref int32 at(isize i) { return TABLE[i]; }
+fn ref int32 one() { return ONE; }
+fn ref int32 ox() { return ORIGIN.x; }
+
+fn uint8 main() {
+    H h = H.make();
+    h[0] = 42;
+    h.at(i: 0) = 42;
+    h.own(i: 0) = 42;
+    at(i: 0) = 42;
+    one() = 42;
+    ox() = 42;
+    return cast<uint8>(TABLE[0]);
+}

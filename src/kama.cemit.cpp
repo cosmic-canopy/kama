@@ -13171,8 +13171,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // a read-only one. `fn ref T f(const ref X x) { return x.n; }` would hand the caller a
             // writable alias into a const parameter, and `return this.m.getRef(k)` one into a `const ref`
             // place — the C backstop (`T const*` → `T*`) would catch the second; the first lowers to a
-            // plain pointer and would not. `const ref T` is the return type both want.
+            // plain pointer and would not. `const ref T` is the return type both want. A module `comptime` is
+            // read-only storage (a C `static const`): a writable place into it was a write to rodata at the
+            // caller (`at(i: 0) = 42` died of SIGBUS) and a qualifier clang refused for a scalar.
             if (!_returnIsConstPlace && retExpr && !rootRefused && refuseTernaryWrite(retExpr, n->line)) {}
+            else if (!_returnIsConstPlace && retExpr && rootsInComptimeConst(retExpr))
+                unsupported("a `ref T` result is a writable place, and this one is in a `comptime` constant, which "
+                            "is stored read-only. Return `const ref T` instead", n);
             else if (!_returnIsConstPlace && retExpr && (rootIsConst(root) || chainThroughConstPlace(retExpr)))
                 unsupported("a `ref T` result is a writable place, and this one is read-only — it roots in a "
                             "`const` binding or passes through a `const ref` place. Return `const ref T` "
@@ -58443,6 +58448,10 @@ bool CEmitter::rootHasStaticStorage(SharedExpression e) const
     // this rule must be right either way.) A qualified name is never that local (KR-450).
     if ((!id->qualifier || id->qualifier->empty()) && _localTypes.count(*id->value)) return false;
     auto* self = const_cast<CEmitter*>(this);   // resolveModuleVar is non-const; same idiom as rootIsTemporary
+    // A type's `comptime` constant (`Q::T`, always written qualified) is a C `static const`, as a module's is.
+    if (id->qualifier && !id->qualifier->empty()
+        && self->findTypeConst(self->qualifiedOwner(id), *id->value) != self->_typeConsts.end())
+        return true;
     const std::string key = self->resolveModuleVar(*id->value, id->qualifier);
     return !key.empty() && _moduleStatics.count(key) > 0;
 }
