@@ -8246,6 +8246,9 @@ safe code. Until `0.9.962` a temporary left operand (a call's or an operator's r
 An operand whose parameter is a contract value is borrowed, as a contract argument is: it stays the caller's, and the <!-- test: operator_contract_operand -->
 operator reads and writes it in place. It says `const` as a parameter does (`Sum operator+(const Counter rhs)`), and one <!-- test: contract_borrow_const -->
 that does not may not take a `const` place. <!-- xfail: contract_borrow_operand -->
+An operator on a contract value calls the contract's member on the object it borrows, through its table, as a method <!-- test: contract_value_operator -->
+call does, and its result is the member's declared type: with `Counter c`, `++c` writes through to the object. A
+compound on one (`c += 1`) is refused, since the result is a value of its own and the binding borrows one object. <!-- xfail: contract_value_operator_compound -->
 An operator is a member like any other: its visibility answers at its use, an index included, so a `private operator[]` is refused <!-- xfail: private_operator_index -->
 outside its type as a `private operator+` is, each named as it is written. A view an operator hands back is in its
 operands, as a method's is in its receiver and arguments: `g(v: -w, w: ref w)` is refused as `g(v: w.peek(), w: ref w)` is. <!-- xfail: operator_view_roots_at_operand -->

@@ -5806,16 +5806,18 @@ std::string CEmitter::pickScalarOperand(SharedExpression e, const std::vector<st
 // same-type form (`kama_op_<sym>`) — then the free form (`kama_op_<sym>__free…`) on either operand's type, keyed by the
 // operands that are not that type. Given the operand expressions, a number operand picks its form by width
 // (pickScalarOperand), and `why` says why none could be picked, the search then stopping. Returns null if none.
+// The number widths an operator's scalar operand may be declared at, each a suffix of its mangled name (`kama_op_add__int32`).
+static const char* const kOperandWidths[] = { "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
+                                              "isize", "usize", "clong", "culong", "float32", "float64", "bool", "char" };
+
 MethodInfo* CEmitter::findBinaryOperator(int token, const std::string& lc, const std::string& rc, ClassInfo** ownerOut,
                                          SharedExpression lhs, SharedExpression rhs, std::string* why)
 {
     std::string opBase = operatorMangle(token, 1);
     if (opBase.empty()) return nullptr;
-    static const char* const kWidths[] = { "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
-                                           "isize", "usize", "clong", "culong", "float32", "float64", "bool", "char" };
     auto widthsOf = [&](const std::string& cls, const std::string& prefix, const std::string& suffix, int arity) {
         std::vector<std::string> ws;
-        for (const char* w : kWidths) {
+        for (const char* w : kOperandWidths) {
             MethodInfo* mi = findMethod(&_classes[cls], prefix + w + suffix, nullptr);
             if (mi && mi->isOperator && mi->arity == arity) ws.push_back(w);
         }
@@ -5861,6 +5863,66 @@ MethodInfo* CEmitter::findBinaryOperator(int token, const std::string& lc, const
 // primitive expression keeps the raw-C path (so the whole numeric fixture suite is untouched). The
 // method form passes `self` by pointer (an rvalue is wrapped by addrOfOperand); the free form passes
 // both operands by value.
+// The operator a contract value dispatches to through its vtable: the contract's member for a unary operator
+// (`arity` 0), or for a method-form binary one over the right operand `rhs`, found by the names a class's are. Null when
+// the contract declares none; `why` says so for a number operand among several widths, as findBinaryOperator's does.
+const InterfaceMethod* CEmitter::contractOperator(int token, int arity, const std::string& iface, SharedExpression rhs,
+                                                  std::string* why)
+{
+    auto it = _interfaces.find(iface);
+    const std::string base = operatorMangle(token, arity);
+    if (it == _interfaces.end() || base.empty()) return nullptr;
+    auto named = [&](const std::string& nm) -> const InterfaceMethod* {
+        for (const InterfaceMethod& m : it->second.methods)
+            if (m.name == nm && !m.isStatic && !m.isCtor) return &m;
+        return nullptr;
+    };
+    if (arity == 0) return named(base);
+    const std::string rc = exprClass(rhs);
+    if (!rc.empty()) {
+        if (const InterfaceMethod* m = named(base + "__" + rc)) return m;
+    } else {
+        std::vector<std::string> ws;
+        for (const char* w : kOperandWidths) if (named(base + "__" + w)) ws.push_back(w);
+        std::string said;
+        std::string& out = why ? *why : said;
+        const std::string w = pickScalarOperand(rhs, ws, "the right-hand operand of `" + binaryOperator(token) + "` on `"
+                                                + demangleForDisplay(iface) + "`", &out);
+        if (!out.empty()) return nullptr;
+        if (!w.empty()) if (const InterfaceMethod* m = named(base + "__" + w)) return m;
+    }
+    return named(base);
+}
+
+// A contract member's parameters, read in the contract's own file and under its instance's arguments, as its vtbl slot is.
+std::vector<ParamSig> CEmitter::contractMemberParams(const std::string& iface, const InterfaceMethod& m)
+{
+    auto it = _interfaces.find(iface);
+    if (it == _interfaces.end()) return {};
+    ScopedContractNs _cns(_nsCtx, _collectingUnitPath, it->second);
+    ContractSubst _cs(*this, it->second);
+    return paramSigsOf(m.params);
+}
+
+// An operator on a contract value is a call of the contract's member through the vtable, on the object the value
+// borrows: `!c` is `c.vtbl->kama_op_not(c.obj)`, and `c + k` hands `k` over as that member's argument, by every rule a
+// call's argument answers to. Through 0.9.1290 each reached C as the raw operator on the fat pointer.
+std::string CEmitter::emitContractOperator(const std::string& iface, const InterfaceMethod* m, SharedExpression recv,
+                                           SharedExpression operand, int line)
+{
+    SharedArgumentList args;
+    if (operand) {
+        const std::vector<ParamSig> ps = contractMemberParams(iface, *m);
+        if (ps.empty()) return "0";   // its declaration was refused
+        if (!_synthCtx) _synthCtx = std::make_shared<CodeGenContext>(std::make_shared<std::string>("<interp>"));
+        auto a = std::make_shared<ArgumentNode>(*_synthCtx, synthId(ps[0].name), nullptr, operand);
+        a->line = operand->line;
+        args = std::make_shared<ArgumentList>();
+        args->push_back(a);
+    }
+    return emitInterfaceDispatch(emitExpression(recv), iface, m->name, args, line, "", nullptr, recv);
+}
+
 std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, SharedExpression rhs, int line)
 {
     std::string lc = exprClass(lhs);
@@ -5890,6 +5952,23 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
     if (rc.empty()) rc = enumOperandClass(rhs, lc);
     bool lUser = userOperandType(lc, _classes);
     bool rUser = userOperandType(rc, _classes);
+    // A contract value on the left calls its contract's operator. One on the right is the operand of the left
+    // one's type, whose own operator may take it; a contract declares no free form, so with a number on the left
+    // there is no operator to call.
+    if (!isComparisonToken(token) && !lUser && (isInterface(lc) || (isInterface(rc) && !rUser))) {
+        std::string why;
+        const InterfaceMethod* m = isInterface(lc) ? contractOperator(token, 1, lc, rhs, &why) : nullptr;
+        if (!why.empty()) { unsupported(why.c_str(), line); return "0"; }
+        if (m) return emitContractOperator(lc, m, lhs, rhs, line);
+        if (!isInterface(lc) || !rUser) {
+            const std::string ct = isInterface(lc) ? lc : rc;
+            unsupported(("`" + binaryOperator(token) + "` on a value of the contract `" + demangleForDisplay(ct) + "` calls the "
+                         "contract's `operator" + binaryOperator(token) + "` on the object it borrows, with the contract value "
+                         "on the left, and `" + demangleForDisplay(ct) + "` declares " + (isInterface(lc) ? "none for this operand"
+                         : "no form with it on the right")).c_str(), line);
+            return "0";
+        }
+    }
     // An in-place aggregate — an `InlineArray`, an `InlineStorage` — lowers to a C struct, which has no operators:
     // `a == b` on two of them passed `kama check` and was then refused by clang ("invalid operands to binary
     // expression"), naming a mangled struct. Refused here, in kama's words — unless the other operand is a user type,
@@ -6387,6 +6466,13 @@ int CEmitter::compoundToBinary(int token)
 std::string CEmitter::emitUnaryUserOp(int opToken, SharedExpression operand, int line)
 {
     std::string oc = exprClass(operand);
+    if (isInterface(oc) && !operatorMangle(opToken, 0).empty()) {   // through the contract's vtable
+        if (const InterfaceMethod* m = contractOperator(opToken, 0, oc, nullptr)) return emitContractOperator(oc, m, operand, nullptr, line);
+        const std::string op = operatorSpelling(operatorMangle(opToken, 0));   // `operator-`
+        unsupported(("`" + op.substr(8) + "` on a value of the contract `" + demangleForDisplay(oc) + "` calls the contract's `"
+                     + op + "` on the object it borrows, and `" + demangleForDisplay(oc) + "` declares none").c_str(), line);
+        return "0";
+    }
     if (!userOperandType(oc, _classes)) return "";
     std::string opName = operatorMangle(opToken, 0);   // kama_op_neg / kama_op_not / kama_op_bnot / kama_op_pos / kama_op_inc / kama_op_dec
     MethodInfo* mi = opName.empty() ? nullptr : findMethod(&_classes[oc], opName, nullptr);
@@ -7541,6 +7627,16 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // A `Simd` too: its operators are the binary path's (a signed lane's overflow checked there), and the place
         // operators' `_Generic` has no vector, so through 0.9.1260 `a += b` passed `kama check` and clang refused it (KR-642).
         int binTok = compoundToBinary(v->token);
+        // A contract value borrows one object for its life, and its operator's result is a value of its own (an `int32`,
+        // or the implementer's type through a pinned `T`), never that object, so a compound has nothing to store: through
+        // 0.9.1290 `c += 1` reached clang as the primitive `+=` on the fat pointer.
+        if (binTok && isInterface(exprClass(v->unaryExpression))) {
+            const std::string t = unparseExpr(v->unaryExpression);
+            unsupported(("`" + assignmentOperator(v->token) + "` on the contract value `" + t + "` would store its operator's "
+                         "result in it, and a contract value borrows one object for its life — compute `" + t + " "
+                         + binaryOperator(binTok) + " …` into a local of the result's type").c_str(), v->line);
+            return "0";
+        }
         if (binTok && (userOperandType(exprClass(v->unaryExpression), _classes) || isSimdColl(exprClass(v->unaryExpression)))) {
             if (const SharedExpression pk = packedContainer(v->unaryExpression)) return emitPackedCompound(v, pk, binTok);
             // The value the result replaces: a method-form operator only borrowed it, so it is dropped once the result is
@@ -50885,7 +50981,10 @@ std::string CEmitter::emitInterfaceDispatch(const std::string& fatExpr, const st
         // A contract handle in a field hands its box to the call (KR-211): replacing the field meanwhile would free it.
         // The box's size is the implementer's, so the access hands out nothing it could name.
         if (recvAst && !m.isStatic) {
-            MethodInfo shape; shape.isConst = m.isConst;
+            // An operator reads `this` as `const` but for `++`, `--` and a writable `[]` (KR-579), and its member says so.
+            const bool readsThis = m.name.rfind("kama_op_", 0) == 0 && m.name != "kama_op_inc" && m.name != "kama_op_dec"
+                                   && m.name != "kama_op_index";
+            MethodInfo shape; shape.isConst = m.isConst || readsThis;
             armReceiverAccess(recvAst, &shape);
             _recvAccess.handsNothing = true;
         }
@@ -57188,6 +57287,15 @@ std::string CEmitter::operatorResultClass(int opToken, int arity, SharedExpressi
 std::string CEmitter::operatorResultType(int opToken, int arity, SharedExpression lhs, SharedExpression rhs)
 {
     std::string lc = exprClass(lhs);
+    // A contract value's operator is its contract's member, typed as a call of it is, in the contract's own scope.
+    if (isInterface(lc) && (arity == 0 || !isComparisonToken(opToken))) {
+        const InterfaceMethod* m = contractOperator(opToken, arity, lc, rhs);
+        if (!m || !m->returnType) return "";
+        InterfaceInfo& ii = _interfaces[lc];
+        ScopedContractNs _cns(_nsCtx, _collectingUnitPath, ii);
+        ContractSubst _cs(*this, ii);
+        return cType(m->returnType);
+    }
     // A lane batch's operators are intrinsic, and the batch is what they yield, so `v * k + v` is a `Simd` and the outer
     // operator is typed and checked as one. Through 0.9.1260 a nested operand had no class: `(a + b) + c` skipped the
     // lane overflow check, and the operand rule would have taken `v * k` for a scalar. A comparison yields a `Mask` by

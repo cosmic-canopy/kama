@@ -1,0 +1,44 @@
+// An operator on a contract value calls the contract's member on the object the value borrows, through its table, as a
+// method call on it does, and its result is the member's declared type. Through 0.9.1290 `!c`, `c + 1`, `-c` and `++c`
+// passed kama and reached clang as C's own operators on the fat pointer (`++c` as `KAMA_ADDEQ(&k_c, …)`).
+type contract Counter for value, resource {
+    bool operator!();
+    int32 operator+(int32 k);
+    int32 operator-();
+    int32 operator++();
+    fn int32 get();
+}
+type value C implements Counter {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public bool operator!() { return this.n == 0; }
+    public int32 operator+(int32 k) { return this.n + k; }
+    public int32 operator-() { return 0 - this.n; }
+    public int32 operator++() { this.n = this.n + 1; return this.n; }
+    public const fn int32 get() { return this.n; }
+}
+// A pinned contract's operator returns the implementer's own type.
+type contract Addy<T is This> for value { T operator+(int32 k); }
+type value A implements Addy<This> {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public A operator+(int32 k) { return A.make(n: this.n + k); }
+}
+fn int32 viaParam(Counter c) { return c + 1; }
+fn uint8 main() {
+    C c0 = C.make(n: 40);
+    Counter c = c0;
+    bool z = !c;
+    int32 s = c + 1;
+    int32 m = -c;
+    int32 p = ++c;   // writes through to `c0`
+    if (z || s != 41 || m != -40 || p != 41 || c0.n != 41) { return 1; }
+    int32 q = c++;
+    if (q != 42 || c0.n != 42) { return 2; }
+    if (viaParam(c: c0) != 43 || (c + 1) * 2 != 86 || !c || c.get() != 42) { return 3; }
+    A a0 = A.make(n: 41);
+    Addy<A> ac = a0;
+    A r = ac + 1;
+    if (r.n != 42 || a0.n != 41) { return 4; }
+    return 42;
+}

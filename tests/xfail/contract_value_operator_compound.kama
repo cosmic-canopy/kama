@@ -1,0 +1,13 @@
+// A compound on a contract value would store its operator's result in it, and a contract value borrows one object for its
+// life: the result is a value of its own, never that object. Through 0.9.1290 `c += 1` reached clang as the primitive `+=`
+// on the fat pointer. An operator's result is the member's declared type, so `c + 1` (an `int32`) does not initialize a
+// `bool`.
+type contract Counter for value { int32 operator+(int32 k); }
+type value C implements Counter { public int32 n; public ctor make(int32 n) { this.n = n; } public int32 operator+(int32 k) { return this.n + k; } }
+fn uint8 main() {
+    C c0 = C.make(n: 40);
+    Counter c = c0;
+    c += 1;
+    bool b = c + 1;
+    return 0;
+}

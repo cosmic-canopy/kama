@@ -5802,6 +5802,12 @@ private:
                                    std::string* why = nullptr);
     std::string pickScalarOperand(SharedExpression e, const std::vector<std::string>& widths, const std::string& what,
                                   std::string* why);
+    // An operator on a contract value, called through its vtable.
+    const InterfaceMethod* contractOperator(int token, int arity, const std::string& iface, SharedExpression rhs,
+                                            std::string* why = nullptr);
+    std::vector<ParamSig> contractMemberParams(const std::string& iface, const InterfaceMethod& m);
+    std::string emitContractOperator(const std::string& iface, const InterfaceMethod* m, SharedExpression recv,
+                                     SharedExpression operand, int line);
     SharedParameterList operatorParamList(ClassOperatorDeclaratorNode* d);
     // An operator cannot take a `string` operand; reports it against `where` and returns true when it refused.
     bool refuseStringOperand(ClassOperatorDeclaratorNode* d, const std::string& where, int line);

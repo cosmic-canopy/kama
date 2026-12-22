@@ -4199,15 +4199,6 @@ way is a clang error. The answer is the one a `const` root already has: a place 
 place, so a `fn ref` returning one is refused at the return. Probes `b13_index_module_comptime`,
 `b16_fn_ref_module_comptime`, `b22_ref_method_comptime_table`, `b21`. **Size:** S.
 
-<a id="s2-contract-value-operator"></a>
-
-#### An operator on a contract value is emitted as the raw C operator (KR-611)
-
-A contract that declares operators can be used as a value (`Counter c`), and `!c`, `++c` and `c + 1` pass kama and are
-emitted as C's own operators on the fat pointer (`++c` as `KAMA_ADDEQ(&k_c, …)`), which clang refuses. `++c` on a
-`const` contract value is refused correctly, so the type rule sees the operator; the lowering does not dispatch it
-through the vtable. Probes `d13`, `d14`, `d15`. **Size:** S.
-
 <a id="s2-contract-index-operator"></a>
 
 #### A contract cannot declare `ref T operator[]` (KR-613)
