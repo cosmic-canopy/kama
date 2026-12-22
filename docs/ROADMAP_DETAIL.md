@@ -9723,6 +9723,32 @@ scheduler's high-resolution timer fell back to the ~15.6 ms tick partway, which 
 box can tell them apart: whether the timer handle the scheduler made is the high-resolution kind for the whole run,
 and the check run alone under load. **Size:** S.
 
+**Claimed 2026-12-21 by the Windows box, which built this timer (KR-3 step 8). What the record adds, and the plan.**
+- **A second incident on the same leg.** CI #577 on 2026-12-09 (windows-x64, `0.9.1103`) killed `fiber_sched`, exit 137,
+  cause not read. No windows-msvc job in the logs this box keeps (from 2026-12-06) failed the fixture.
+- **The spans are not a healthy timer's.** A 1 ms fiber sleep on the high-resolution timer takes about 1.0 ms, and the
+  first five took 1.5 to 5.8 ms. A wait that took the millisecond path (`timeoutMs` 1 into
+  `GetQueuedCompletionStatusEx`) ends on the next tick, anywhere from 0 to 15.6 ms away. Nine of the twelve fit that;
+  three (18.1, 19.7, 20.2 ms) are more than a tick, so a stall played a part either way.
+- **Two leads in the code, both unmeasured.** Check 26 holds three deadlines at once (a 20 ms receive timeout, a 100 ms
+  sleep and the ticker's 1 ms sleeps), so the scheduler re-arms its one timer to the earliest again and again: it
+  cancels the packet and the timer, sets the timer and associates the packet again.
+  - `kama__poller_timerAt` ignores what `NtCancelWaitCompletionPacket` answers. A packet still being queued when it is
+    cancelled cannot be associated again, and a failed association returns -1, which sends that wait down the
+    millisecond path to the tick.
+  - It ignores the `already` that `NtAssociateWaitCompletionPacket` sets, too. If a timer already signaled queues no
+    packet, the wait has no timeout and nothing ends it, which is a candidate for the 2026-12-09 kill.
+
+**The plan:**
+1. Read Go's arm (`src/runtime/netpoll_windows.go`, from the change the code cites, cf52e70) for what it does with the
+   cancel's answer (`STATUS_PENDING`, `STATUS_CANCELLED`) and with a timer already signaled, and Microsoft's
+   documentation of the two calls.
+2. In a scratch copy of `kama_os.h`, count each `-1` from `kama__poller_timerAt` by cause and each wait that took the
+   millisecond path (`__declspec(selectany)` counters, an `atexit` report). Run `fiber_sched` alone and under load
+   (copies in parallel), on both ABIs: the default and `--target x86_64-windows-msvc`.
+3. If the timer falls back, the fix is in the re-arm, after Go's handling, with a fixture that re-arms under load. If
+   it never does, the runner stalled: that is recorded, and check 26's judgement is weighed against it.
+
 <a id="s6-pools"></a>
 
 ### The job pool and the offload pool: one brief (KR-3)
