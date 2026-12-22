@@ -4199,15 +4199,6 @@ way is a clang error. The answer is the one a `const` root already has: a place 
 place, so a `fn ref` returning one is refused at the return. Probes `b13_index_module_comptime`,
 `b16_fn_ref_module_comptime`, `b22_ref_method_comptime_table`, `b21`. **Size:** S.
 
-<a id="s2-contract-index-operator"></a>
-
-#### A contract cannot declare `ref T operator[]` (KR-613)
-
-`type contract Indexed for resource { ref int32 operator[](isize i); }`: the member is recorded as returning `int32`, so
-a type whose `public ref int32 operator[](isize i)` matches it is refused as not implementing it, and a by-value `int32
-operator[]` does not parse. So a generic over "something indexable" cannot be written with the operator. Probe `d17`.
-**Size:** S.
-
 <a id="s2-operator-diagnostics"></a>
 
 #### An operator's diagnostics name it wrong, and two `operator[]`s cannot differ by index type (KR-615)

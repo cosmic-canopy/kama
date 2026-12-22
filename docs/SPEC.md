@@ -8523,6 +8523,9 @@ fn uint8 main() {
   `implements` the contract does the same (bounds are nominal). Neither unary `-` (an unsigned number has none) nor `%` (a
   float's is not an integer's) is in it; a contract of one's own may declare those, or `+` alone
   (`tests/generic_arith`). `x + x` on an unbounded `T` is refused with the bound to write. <!-- xfail: arith_unbounded -->
+  A contract declares `ref T operator[](isize i)` and `const ref T operator[](isize i)` as a type does, so a generic <!-- test: contract_index_operator -->
+  indexes its `T` through them (`fn int32 at1<T: Indexed>(const ref T b) { return b[1]; }`), and an implementer
+  declares each form its contract does: one with only the `const ref` form is refused as missing the `ref` one. <!-- xfail: contract_index_operator_form -->
 - **Generic contracts** — a `contract` may itself be parameterized (`type contract Iterator<T>`), and is
   **monomorphized per use** just like a generic type (`Iterator<int32>` → a specialized `Iterator__kama_of__int32__kama_end`).
   It has **full value + bound parity** with a plain contract: usable as a static bound

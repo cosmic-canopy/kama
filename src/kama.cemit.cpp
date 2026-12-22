@@ -15525,8 +15525,11 @@ void CEmitter::collectInterfaces(SharedCompilationUnit unit)
                         unsupported((std::string("operator '") + binaryOperator(d->opToken)
                                      + "' has no " + (arity == 0 ? "unary" : "binary") + " form").c_str(), od);
                     if (namesThis(d->returnType) || namesThis(d->param1Type) || namesThis(d->param2Type))
-                        rejectThis(std::string("operator") + binaryOperator(d->opToken), od->line);
-                    ii.methods.push_back({opName, d->returnType, operatorParamList(d)});
+                        rejectThis(operatorSpelling(opName), od->line);
+                    // `ref T operator[]` hands out a place, read-only as `const ref T operator[]`, as a type's does: through
+                    // 0.9.1291 its `ref` was dropped, and a type whose `ref int32 operator[]` matched it was refused.
+                    ii.methods.push_back({opName, d->returnType, operatorParamList(d), d->refReturn});
+                    ii.methods.back().isConstPlace = d->constRefReturn;
                 } else if (dynamic_cast<ClassFieldDeclarationNode*>(m.get()) || dynamic_cast<ClassConstDeclarationNode*>(m.get())) {
                     auto* kd = dynamic_cast<ClassConstDeclarationNode*>(m.get());
                     if (!kd || !kd->isComptime)
@@ -32257,9 +32260,7 @@ void CEmitter::checkConformanceSignature(ClassInfo& tci, const std::string& cont
         if (mi->isSynthDe && tci.graphDeserialize) continue;
         const int at = mi->node ? mi->node->line : mi->opDecl ? mi->opDecl->line : line;
         // An operator is registered under a SYNTHETIC name (`kama_op_add`); say what the author wrote.
-        const std::string member = mi->isOperator && mi->opDecl && mi->opDecl->operatorDeclarator
-                                 ? "operator" + binaryOperator(mi->opDecl->operatorDeclarator->opToken)
-                                 : m.name;
+        const std::string member = mi->isOperator && !operatorSpelling(m.name).empty() ? operatorSpelling(m.name) : m.name;
         // The receiver is part of the signature too, and it is the parameter no one writes. A contract
         // CAN require a `static fn` (`Hasher::finish` is zero-state, so `H::finish(raw)` monomorphizes to
         // a direct call) — so this is a MATCH, not a ban. Probed both ways before it was written: a
@@ -34231,7 +34232,10 @@ std::string CEmitter::missingMemberText(const ClassInfo& ci, const InterfaceMeth
     const std::string base = m.name.substr(0, m.name.find("__"));
     const std::string op = operatorSpelling(m.name);
     if (op.empty()) return "`" + m.name + "`" + tail;
-    std::string text = "`" + op + "(";
+    // A type's two `operator[]`s differ by the place they hand out, so the one missing is named with it.
+    const bool index = base == "kama_op_index";
+    std::string text = "`" + (index ? placeKamaPrefix(m.isPlaceReturn, m.isConstPlace) + kamaTypeText(m.returnType) + " "
+                                    : std::string()) + op + "(";
     for (size_t i = 0; m.params && i < m.params->size(); ++i) {
         const auto& p = (*m.params)[i];
         text += (i ? ", " : "") + (p && p->type ? kamaTypeText(p->type) : std::string("?"))
@@ -34244,9 +34248,17 @@ std::string CEmitter::missingMemberText(const ClassInfo& ci, const InterfaceMeth
         if (!mi.isOperator || kv.first.substr(0, kv.first.find("__")) != base) continue;
         const auto* d = mi.opDecl && mi.opDecl->operatorDeclarator ? mi.opDecl->operatorDeclarator.get() : nullptr;
         if (!d || !d->param1Type) continue;
-        forms.push_back("`" + kamaTypeText(d->param1Type) + (d->param2Type ? ", " + kamaTypeText(d->param2Type) : "") + "`");
+        if (index)
+            forms.push_back("`" + placeKamaPrefix(true, d->constRefReturn) + kamaTypeText(d->returnType) + " " + op + "("
+                            + kamaTypeText(d->param1Type) + ")`");
+        else
+            forms.push_back("`" + kamaTypeText(d->param1Type) + (d->param2Type ? ", " + kamaTypeText(d->param2Type) : "") + "`");
     }
-    if (forms.size() == 1) text += "; the `" + op + "` it has takes " + forms[0];
+    if (index && !forms.empty()) {
+        text += "; it declares ";
+        for (size_t i = 0; i < forms.size(); ++i) text += (i ? " and " : "") + forms[i];
+    }
+    else if (forms.size() == 1) text += "; the `" + op + "` it has takes " + forms[0];
     else if (!forms.empty()) {
         text += "; the forms of `" + op + "` it has take ";
         for (size_t i = 0; i < forms.size(); ++i) text += (i ? ", " : "") + forms[i];

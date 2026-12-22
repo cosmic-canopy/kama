@@ -1,0 +1,26 @@
+// A contract declares `ref T operator[]` and `const ref T operator[]` as a type does, so a generic over something
+// indexable indexes its `T` through them. Through 0.9.1291 the contract's member was recorded as returning `T` by value,
+// so a type whose `ref int32 operator[]` matched it was refused as not implementing it, and the refusal named the
+// operator `operator/*?op*/`.
+import { std::collections::DynamicArray };
+type contract Indexed for value, resource { ref int32 operator[](isize i); const ref int32 operator[](isize i); }
+type resource Bag implements Indexed {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 40); this.xs.add(item: 1); }
+    public ref int32 operator[](isize i) { return this.xs[i]; }
+    public const ref int32 operator[](isize i) { return this.xs[i]; }
+}
+type value Pair implements Indexed {
+    InlineArray<int32>#(2) v;
+    public ctor make() { this.v = [3, 4]; }
+    public ref int32 operator[](isize i) { return this.v[i]; }
+    public const ref int32 operator[](isize i) { return this.v[i]; }
+}
+fn int32 at1<T: Indexed>(const ref T b) { return b[1]; }
+fn void bump<T: Indexed>(ref T b) { b[1] = b[1] + 1; b[0] += 0; }
+fn uint8 main() {
+    Bag g = Bag.make(); bump(b: ref g);
+    Pair p = Pair.make(); bump(b: ref p);
+    if (at1(b: p) != 5) { return 1; }
+    return cast<uint8>(g[0] + at1(b: g));
+}

@@ -1,0 +1,10 @@
+// An implementer declares each `operator[]` form its contract does: the writable one and the read-only one are two
+// members, so a type with only `const ref int32 operator[]` does not implement a contract that declares `ref int32
+// operator[]`, and the refusal names the form it lacks and the one it has.
+type contract Indexed for value { ref int32 operator[](isize i); }
+type value P implements Indexed {
+    InlineArray<int32>#(2) v;
+    public ctor make() { this.v = [3, 4]; }
+    public const ref int32 operator[](isize i) { return this.v[i]; }
+}
+fn uint8 main() { P p = P.make(); return cast<uint8>(p[0]); }
