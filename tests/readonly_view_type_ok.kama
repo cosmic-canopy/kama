@@ -1,0 +1,38 @@
+// KR-694: a program's own `type view` whose fields are each a reader (a `ConstView`, a `type view` that is one) or a
+// plain scalar (a payload-less enum among them) reads what it covers, so it shares a buffer with a `ConstView` of it,
+// as an argument, a payload, or through a `Shared`. Through 0.9.1318 every program's own view type counted as a writer,
+// and each call here was refused as two views of `d`, one written. One holding a `View` still writes (xfail
+// readonly_view_type_writer).
+import { std::collections::DynamicArray, std::collections::ConstView };
+type view RO {
+    ConstView<int32> v;
+    public ctor over(ConstView<int32> v) { this.v = v; }
+    public const fn int32 first() { return this.v[0]; }
+}
+type enum Mode { Fast, Slow }
+type view RO2 {
+    RO inner;
+    bool flag;
+    Mode mode;
+    public ctor over(RO r) { this.inner = r; this.flag = true; this.mode = Mode::Fast; }
+    public const fn int32 first() { return this.inner.first(); }
+}
+type enum E2 { Two(RO a, ConstView<int32> b) }
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn ConstView<int32> see() { return this.items.view(); }
+}
+fn int32 useE(E2 e) { return match (e) { case Two(a: a, b: b): a.first() + b[0] - 38; }; }
+fn int32 twoArgs(RO a, ConstView<int32> b) { return a.first() + b[0] - 38; }
+fn int32 nested(RO2 a, ConstView<int32> b) { return a.first() + b[0] - 38; }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray.empty();
+    d.add(item: 40);
+    if (twoArgs(a: RO.over(v: d.view()), b: d.view()) != 42) { return 1; }
+    if (useE(e: E2::Two(a: RO.over(v: d.view()), b: d.view())) != 42) { return 2; }
+    if (nested(a: RO2.over(r: RO.over(v: d.view())), b: d.view()) != 42) { return 3; }
+    Shared<H> s = new H.make();
+    if (twoArgs(a: RO.over(v: s.see()), b: s.see()) != 42) { return 4; }
+    return 42;
+}

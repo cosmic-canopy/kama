@@ -1,0 +1,22 @@
+// KR-694: a program's own `type view` that holds a `View`, or one that does, writes what it covers, so it shares no
+// buffer with another view of the call; a reader-only one (test readonly_view_type_ok) is still a reader beside a writer.
+import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View };
+type view RW {
+    View<int32> v;
+    public ctor over(View<int32> v) { this.v = v; }
+    public fn int32 bump() { this.v[0] = this.v[0] + 1; return this.v[0]; }
+}
+type view RO {
+    ConstView<int32> v;
+    public ctor over(ConstView<int32> v) { this.v = v; }
+    public const fn int32 first() { return this.v[0]; }
+}
+fn int32 writerBeside(RW a, ConstView<int32> b) { int32 x = a.bump(); return x + b[0] - 39; }
+fn int32 readerBeside(RO a, View<int32> b) { b[0] = 2; return a.first() + 40; }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray.empty();
+    d.add(item: 40);
+    int32 r = writerBeside(a: RW.over(v: d.viewMut()), b: d.view());   // ERROR: `a` writes `d`
+    r = r + readerBeside(a: RO.over(v: d.view()), b: d.viewMut());       // ERROR: `b` writes `d`
+    return cast<uint8>(r);
+}

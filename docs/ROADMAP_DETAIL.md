@@ -3972,20 +3972,6 @@ variant's payloads are judged by the static rules alone: places named through tw
 rule's refusal for a held place says "any write there traps while it is held", which no access arms here. The fix arms
 the payloads' accesses for the construction's length as a call's are, and the message keeps its claim. **Size:** M.
 
-<a id="s2-readonly-view-type-alias"></a>
-
-### A program's own view type that holds only `ConstView`s counts as written (KR-694)
-
-Found by the second review of `0.9.1302` (2026-12-22, probe `o05`). It predates it.
-
-```kama fragment
-type view RO { ConstView<int32> v; public ctor over(ConstView<int32> v) { this.v = v; } public const fn int32 first() { return this.v[0]; } }
-twoArgs(a: RO.over(v: d.view()), b: d.view());   // refused: "`a` is written"
-```
-
-A program's own `type view` is counted as a writer whatever it holds. One whose fields are all `ConstView`s (or view
-types that are) can write nothing it views, so it reads and shares as a `ConstView` does. **Size:** S.
-
 <a id="s2-ref-optional-contract"></a>
 
 ### An `Optional<C>`, `C` a contract, emits C that clang refuses (KR-695)

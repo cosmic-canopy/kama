@@ -1896,6 +1896,7 @@ reach_user_generic_arg_unknown	reach_user_generic_arg_unknown.kama:3:15
 reach_variant_expr_private	main.kama:2:77
 reach_variant_expr_unimported	main.kama:2:79
 reach_variant_expr_unknown	reach_variant_expr_unknown.kama:2:75
+readonly_view_type_writer	readonly_view_type_writer.kama:19:14 readonly_view_type_writer.kama:20:12
 recover_multi_error	recover_multi_error.kama:16:17 recover_multi_error.kama:22:4 recover_multi_error.kama:27:4
 ref_arg_const_fn_receiver	ref_arg_const_fn_receiver.kama:13:57
 ref_arg_element_container	ref_arg_element_container.kama:13:4

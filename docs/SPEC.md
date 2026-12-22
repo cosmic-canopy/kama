@@ -9789,7 +9789,9 @@ parameters to two children. A written view may share its buffer with no other vi
 receiver of the call unless the compiler sees them apart: two hosts, two parts of one split, two view parameters of the <!-- test: view_call_exclusive -->
 caller, each held apart by that caller's own call. So one window handed twice, two slices of one window, and a written <!-- xfail: view_call_same_window, view_call_two_slices -->
 view beside a reader of its host are refused, as two windows of one buffer at a receiver are (*Bulk copies*); the parts <!-- xfail: view_call_writer_reader, view_const_receiver_writer -->
-of a `splitAt` never overlap. A view held in a local stands for what it was made from and every view stored into it, <!-- xfail: view_window_overlap_locals -->
+of a `splitAt` never overlap. A program's own `type view` is a writer unless each of its fields is a reader, a <!-- xfail: readonly_view_type_writer -->
+`ConstView` or a `type view` that is one, or a plain scalar: one holding a `ConstView` reads and shares as that does <!-- test: readonly_view_type_ok -->
+(`twoArgs(a: RO.over(v: d.view()), b: d.view())`). A view held in a local stands for what it was made from and every view stored into it, <!-- xfail: view_window_overlap_locals -->
 a store later in a loop included, since that runs first on the loop's next pass. A view parameter or a part of a split <!-- xfail: view_call_local_loop -->
 may be narrowed from itself (`v = v.slice(…)`), never pointed at another view, which would name that storage too once <!-- xfail: view_param_repoint, view_half_repoint -->
 the call or the split had held them apart. An element reached through a view is in the storage that view covers: a

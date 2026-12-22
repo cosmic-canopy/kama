@@ -39392,15 +39392,33 @@ bool CEmitter::isDisjointEnum(const std::string& cls) const
     return gi != _genericTypeInsts.end() && _disjointEnums.count(gi->second.templateKey);
 }
 
-// Whether a view type may write what it covers: a `View`, a `type view` of a program's own (taken to, as it always was),
-// or an enum one of whose payloads does. A `ConstView`, and an enum of nothing but readers (`ConstViewHalves`), read.
+// Whether a view type may write what it covers: a `View`, a `type view` of a program's own unless it holds nothing but
+// readers, or an enum one of whose payloads does. A `ConstView`, a `type view` whose fields are each a reader or a plain
+// scalar, which reaches no storage, and an enum of nothing but readers (`ConstViewHalves`), read. Through 0.9.1318 every
+// program's own `type view` counted as a writer, and `twoArgs(a: RO.over(v: d.view()), b: d.view())`, `RO` holding one
+// `ConstView`, was refused as two views of `d`, one written (KR-694).
 bool CEmitter::carriesMutView(const std::string& ct)
 {
     if (isMutViewCType(ct)) return true;
     if (isConstViewCType(ct)) return false;
     auto ci = _classes.find(ct);
     if (ci == _classes.end() || !ci->second.isBorrow) return false;
-    if (!ci->second.isVariant) return true;
+    if (!ci->second.isVariant) {
+        bool any = false;
+        for (ClassInfo* c = &ci->second; c; c = c->base)
+            for (const FieldInfo& f : c->fields) {
+                const std::string fc = fieldCType(ct, f);
+                any = true;
+                if (fc == ct) return true;
+                auto fi = _classes.find(fc);
+                if (fi != _classes.end() && (fi->second.isBorrow || isViewCType(fc))) { if (carriesMutView(fc)) return true; }
+                // A payload-less enum is in `_enums` alone unless it declares members (isScalarEnum): a scalar either
+                // way, so a reader holding a `Mode` stays a reader.
+                else if (!(fi != _classes.end() ? fi->second.isScalarEnum() : isEnum(fc) || isScalarPrimKey(primKeyOfCType(fc))))
+                    return true;
+            }
+        return !any;   // one with no fields of its own is opaque: taken to write, as before
+    }
     for (auto& v : ci->second.variants)
         for (auto& f : v.payload) {
             const std::string fc = fieldCType(ct, f);
