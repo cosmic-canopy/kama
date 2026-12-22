@@ -1,0 +1,1 @@
+`dd[…]` is borrowed by the child `spawn`ed at line 12 until this `scope` joins it

@@ -1,0 +1,51 @@
+// A `scope` child that borrows a binding holds what the binding stands for: an element of a `foreach (ref …)` loop's
+// operand, a `match` payload's subject, a `borrow` alias's place, as do `parallel_spawn`'s workers. Through 0.9.1322
+// a child held the binding's own name, so the body's `dd[0] = mk()` freed the array a reading child read, and a writing
+// child replaced the array the body read (ASan heap-use-after-free, and a data race).
+import { std::concurrent::Isolate, std::collections::DynamicArray };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn void count(const ref DynamicArray<int32> d) { int64 t = 0i64; for (int32 r = 0; r < 1000; r++) { t = t + cast<int64>(d[2]); } }
+fn void churn(ref DynamicArray<int32> d) { for (int32 r = 0; r < 1000; r++) { d = mk(); } }
+
+fn void readerLoopBinding(ref DynamicArray<DynamicArray<int32>> dd) {
+    foreach (ref DynamicArray<int32> c in dd) {
+        scope { spawn count(d: ref c); dd[0] = mk(); }   // ERROR: `c` is an element of `dd`
+    }
+}
+fn void readerPayload(ref DynamicArray<Optional<DynamicArray<int32>>> dd) {
+    match (dd[0]) {
+        case Some(value: u): { scope { spawn count(d: ref u); dd[0] = Optional::None; } }   // ERROR: `u` is in `dd[0]`
+        case None: { }
+    };
+}
+fn int64 writerLoopBinding(ref DynamicArray<DynamicArray<int32>> dd) {
+    int64 t = 0i64;
+    foreach (ref DynamicArray<int32> c in dd) {
+        scope { spawn churn(d: ref c); t = t + cast<int64>(dd[0][2]); }   // ERROR: the body reads what `c` stands for
+    }
+    return t;
+}
+fn int64 writerAlias(ref DynamicArray<DynamicArray<int32>> dd) {
+    int64 t = 0i64;
+    borrow dd[0] as p {
+        scope { spawn churn(d: ref p); t = t + cast<int64>(dd[0][2]); }   // ERROR
+    }
+    return t;
+}
+fn void workersLoopBinding(ref DynamicArray<DynamicArray<int32>> dd) {
+    foreach (ref DynamicArray<int32> row in dd) {
+        scope { parallel_spawn (ref int32 x in row) { x = x + 1; } dd[0] = mk(); }   // ERROR: the workers write `dd[…]`
+    }
+}
+
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> dd = DynamicArray.empty();
+    dd.add(item: mk());
+    DynamicArray<Optional<DynamicArray<int32>>> oo = DynamicArray.empty();
+    oo.add(item: Optional::Some(value: mk()));
+    readerLoopBinding(dd: ref dd);
+    readerPayload(dd: ref oo);
+    int64 t = writerLoopBinding(dd: ref dd) + writerAlias(dd: ref dd);
+    workersLoopBinding(dd: ref dd);
+    return cast<uint8>(t % 200i64);
+}

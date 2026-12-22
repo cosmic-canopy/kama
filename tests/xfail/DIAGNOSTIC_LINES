@@ -1962,6 +1962,7 @@ scope_borrow_reader_writer	scope_borrow_reader_writer.kama:11:8
 scope_borrow_same_root	scope_borrow_same_root.kama:25:8
 scope_borrow_through_shared	scope_borrow_through_shared.kama:29:0 scope_borrow_through_shared.kama:29:8 scope_borrow_through_shared.kama:30:0 scope_borrow_through_shared.kama:30:8
 scope_borrow_writer_reader	scope_borrow_writer_reader.kama:11:8
+scope_child_binding_borrow	scope_child_binding_borrow.kama:12:39 scope_child_binding_borrow.kama:17:62 scope_child_binding_borrow.kama:24:8 scope_child_binding_borrow.kama:31:8 scope_child_binding_borrow.kama:37:8
 scope_child_constref_write	scope_child_constref_write.kama:18:28
 scope_child_ref_by_value	scope_child_ref_by_value.kama:11:0
 scope_child_ref_held_arg	scope_child_ref_held_arg.kama:10:0

@@ -9546,6 +9546,10 @@ child holds is out of its reach in the statements after the `spawn`: held by `re
 read or write; held by `const ref`, it may be read but not written. The same holds for the collection whose <!-- xfail: scope_child_constref_write -->
 elements a `parallel_spawn` hands its workers. A disjoint sibling field stays usable, and so does an <!-- xfail: parallel_spawn_body_use -->
 `Atomic<T>`. Before the `spawn` and after the `scope`, the place is the parent's as always. <!-- test: scope_child_borrow_ok -->
+A place reached through a binding or an alias is held as what it stands for: a child of `ref c`, `c` a `foreach (ref …)`
+binding over `dd`, holds an element of `dd`, so the body's `dd[0] = mk()` is refused beside it, and so is a write of <!-- xfail: scope_child_binding_borrow -->
+a `match` payload's subject or a read of a `borrow` alias's place beside a writing child. A field apart from the
+child's stays usable through the alias, and the place is the parent's again once the `scope` joins. <!-- test: scope_child_binding_ok -->
 
 **Sendability applies to every argument**, exactly as it does to a channel element: each argument's type must
 declare `implements Sendable` (see *Channels* below for the whole rule), and the error names the argument; <!-- xfail: sendable_undeclared_spawn_arg -->

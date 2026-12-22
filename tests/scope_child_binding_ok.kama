@@ -1,0 +1,47 @@
+// A `scope` child that borrows a binding holds what the binding stands for, and nothing else: the body may write and read
+// what is apart from it (another field, the other half of a split), read a place a reading child reads, and use the
+// place again once the scope has joined the child.
+import { std::concurrent::Isolate, std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn void count(const ref DynamicArray<int32> d) { int64 t = 0i64; for (int32 r = 0; r < 1000; r++) { t = t + cast<int64>(d[2]); } }
+fn void bump(ref DynamicArray<int32> d) { d[2] = d[2] + 1; }
+
+type resource Pair {
+    friend otherField[a, b];
+    DynamicArray<int32> a;
+    DynamicArray<int32> b;
+    public ctor make() { this.a = mk(); this.b = mk(); }
+}
+
+fn int32 readerBesideRead(ref DynamicArray<DynamicArray<int32>> dd) {
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> c in dd) {
+        scope { spawn count(d: ref c); r = dd[0][2]; }   // a reading child beside a read
+    }
+    return r;   // 42
+}
+fn int32 otherField(ref DynamicArray<Pair> ps) {
+    int32 r = 0;
+    borrow ps[0] as p {
+        scope { spawn bump(d: ref p.a); p.b = mk(); r = p.b[3]; }   // `p.b` is apart from `p.a`
+    }
+    return r + ps[0].a[2] - 43;   // 43 + 43 - 43
+}
+fn int32 afterJoin(ref DynamicArray<DynamicArray<int32>> dd) {
+    foreach (ref DynamicArray<int32> c in dd) {
+        scope { spawn bump(d: ref c); }
+        dd[0] = mk();   // the child has joined
+    }
+    return dd[0][2];   // 42
+}
+
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> dd = DynamicArray.empty();
+    dd.add(item: mk());
+    DynamicArray<Pair> ps = DynamicArray.empty();
+    ps.add(item: Pair.make());
+    if (readerBesideRead(dd: ref dd) != 42) { return 1; }
+    if (otherField(ps: ref ps) != 43) { return 2; }
+    if (afterJoin(dd: ref dd) != 42) { return 3; }
+    return 42;
+}

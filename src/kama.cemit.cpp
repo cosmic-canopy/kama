@@ -10049,7 +10049,13 @@ void CEmitter::emitScope(ScopeNode* sc, int depth)
             for (size_t b = before; b < _scopes[ti].childBorrows.size(); ++b) {
                 const Scope::ChildBorrow cb = _scopes[ti].childBorrows[b];
                 auto use = [&](const std::vector<std::string>& p, int ln) {
-                    if (conflictsCanon(cb.place, p)) {
+                    // A use through a binding or an alias is a use of what it stands for (payloadSubjects), as the
+                    // child's own place is held as that (childHold).
+                    bool hit = conflictsCanon(cb.place, p);
+                    if (!hit)
+                        for (const AliasSubject& a : payloadSubjects(p))
+                            if ((hit = conflictsCanon(cb.place, a.place))) break;
+                    if (hit) {
                         const std::string held = placeText(cb.place), used = placeText(p);
                         unsupported(("`" + used + "`" + (used == held ? std::string() : " overlaps `" + held + "`, which")
                                      + " is held " + cb.how + " by " + cb.who + " at line " + std::to_string(cb.line)
@@ -11028,8 +11034,13 @@ void CEmitter::emitParallelFor(ParallelForNode* pf, int depth)
             if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get())) host = ma->expression;
         std::vector<std::string> cp = placePath(host);
         if (!cp.empty()) {
-            _scopes.back().childBorrows.push_back(Scope::ChildBorrow{ cp, pf->line, "the workers `parallel_spawn` started" });
-            _scopes.back().borrowedPlaces.push_back({ cp, parforReads(pf) });   // and a later child may not borrow it
+            std::vector<std::vector<std::string>> held{ cp };   // and what it stands for (childHold)
+            for (const AliasSubject& a : payloadSubjects(cp))
+                if (std::find(held.begin(), held.end(), a.place) == held.end()) held.push_back(a.place);
+            for (auto& q : held) {
+                _scopes.back().childBorrows.push_back(Scope::ChildBorrow{ q, pf->line, "the workers `parallel_spawn` started" });
+                _scopes.back().borrowedPlaces.push_back({ q, parforReads(pf) });   // and a later child may not borrow it
+            }
         }
     }
 
@@ -28815,34 +28826,43 @@ bool CEmitter::childHold(IsolateNode* iso, const std::vector<std::string>& place
     // EXEMPTION (M6): an `Atomic<T>` is the sanctioned shared-mutable cell — its ops are race-free, so
     // several children borrowing the SAME atomic place is exactly the intended use, not a data race.
     if (!atomic) {
+        // What the child holds is the place and what it stands for, through a `foreach (ref …)` binding, a `match` payload
+        // binding, a `borrow` alias or a view local (payloadSubjects): through 0.9.1322 `spawn count(d: ref c)`, `c` an
+        // element of `dd`, held `[c]`, and the scope body's `dd[0] = mk()` freed the array the child read (KR-702).
+        std::vector<std::vector<std::string>> held{ place };
+        for (const AliasSubject& a : payloadSubjects(place))
+            if (std::find(held.begin(), held.end(), a.place) == held.end()) held.push_back(a.place);
         // Every ENCLOSING scope's children too: they run until their own scope's brace, past this one's (0.9.1044 asked
         // the innermost scope alone, and a nested `scope` could start a second writer of a place).
         Scope* ts = innermostTaskScope();
         for (auto& sc : _scopes)
             for (auto& prev : sc.borrowedPlaces)
-                if (placesConflict(prev.place, place) && !(prev.reads && reads)) {
-                    unsupported(((&sc == ts ? "two children in this `scope` borrow overlapping places (`"
-                                            : "a child of this `scope` and one of a scope around it borrow overlapping places (`")
-                                 + placeText(prev.place) + "` and `" + placeText(place) + "`), and one of them may write, "
-                                 "which would race; borrow disjoint fields or distinct locals, take the place `const ref` "
-                                 "in every child that only reads it, or use an `Atomic<T>`").c_str(), iso);
-                    return false;   // one fault, one report: the lowering below would call the same overlap a write
-                }
-        ts->borrowedPlaces.push_back({ place, reads });
+                for (auto& q : held)
+                    if (placesConflict(prev.place, q) && !(prev.reads && reads)) {
+                        unsupported(((&sc == ts ? "two children in this `scope` borrow overlapping places (`"
+                                                : "a child of this `scope` and one of a scope around it borrow overlapping places (`")
+                                     + placeText(prev.place) + "` and `" + placeText(q) + "`), and one of them may write, "
+                                     "which would race; borrow disjoint fields or distinct locals, take the place `const ref` "
+                                     "in every child that only reads it, or use an `Atomic<T>`").c_str(), iso);
+                        return false;   // one fault, one report: the lowering below would call the same overlap a write
+                    }
+        for (auto& q : held) ts->borrowedPlaces.push_back({ q, reads });
         // ...and against the scope BODY, which runs beside the child until the closing brace joins it. A
         // `ref` child may write the place, so the body may not use it at all (checked by emitScope over
         // the statements that follow); a `const ref` child only reads it, so the body may read it too and
         // is frozen against writes only — the same freeze a `borrow` window applies to its host.
-        if (reads) {
-            Scope::FrozenPlace fp;
-            fp.place = place; fp.line = iso->line; fp.fromBorrow = false; fp.fromChild = true; fp.reads = true;
-            if (iso->job) fp.who = "the job spawned";
-            ts->frozen.push_back(fp);
-        } else {
-            const bool nested = innermostTaskScopeIndex() != (int)_scopes.size() - 1;
-            Scope::ChildBorrow cb{ place, iso->line,
-                iso->fiber ? "the fiber spawned" : iso->job ? "the job spawned" : "the child `spawn`ed", how, nested ? iso : nullptr };
-            ts->childBorrows.push_back(cb);
+        for (auto& q : held) {
+            if (reads) {
+                Scope::FrozenPlace fp;
+                fp.place = q; fp.line = iso->line; fp.fromBorrow = false; fp.fromChild = true; fp.reads = true;
+                if (iso->job) fp.who = "the job spawned";
+                ts->frozen.push_back(fp);
+            } else {
+                const bool nested = innermostTaskScopeIndex() != (int)_scopes.size() - 1;
+                Scope::ChildBorrow cb{ q, iso->line,
+                    iso->fiber ? "the fiber spawned" : iso->job ? "the job spawned" : "the child `spawn`ed", how, nested ? iso : nullptr };
+                ts->childBorrows.push_back(cb);
+            }
         }
     }
 

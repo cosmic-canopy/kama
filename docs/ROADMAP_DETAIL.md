@@ -4110,28 +4110,6 @@ does. `0.9.1320` answers the depth of a contract local rebound in a loop around 
 the depth is the deepest of every bind's. Each probe becomes an xfail case, and a rebind to a place the use does not
 meet stays legal. **Size:** S.
 
-<a id="s2-child-borrow-binding"></a>
-
-### A `scope` child's borrow of a binding is held under the binding's name (KR-702)
-
-Found by the review of `0.9.1315`–`0.9.1316` (2026-12-22, probes `s05`–`s07`, `s10`, `s11`). It predates them:
-`0.9.1314` races the same way.
-
-```kama fragment
-foreach (ref DynamicArray<int32> c in dd) {
-    scope { spawn count(d: ref c); for (int32 i = 0; i < 20000; i++) { dd[0] = mk(); } }   // ASan: the child reads a freed row
-}
-```
-
-A `scope` child that borrows a place freezes it (`fromChild`, judged by `conflictsCanon`) until the scope ends. The
-place is the argument's own, `[c]`, where a write through the loop's operand is `[dd, []]`, so the two never meet; the
-window and argument rules read a `foreach (ref …)` binding, a payload binding and a `borrow` alias at what they stand
-for (`payloadSubjects`) since `0.9.1280`–`0.9.1321`, and the child's freeze does not. **Fix:** a child's freeze holds
-the subjects of its places too (`holdAliasSubjects`, as `rejectFrozenWrite` does for a write), still judged by plain
-overlap, since any write at all races a reading child; and a writing child of a binding freezes reads of what it
-stands for (`s10`, `s11`). Each probe becomes an xfail case; a write of another element's place outside the child's
-reach (`dd[1]` when the child borrows `dd[0]` by name) stays refused, as overlap. **Size:** S.
-
 <a id="s2-payload-enum-member-contract"></a>
 
 ### A case without payload of an enum with payloads, handed to a contract, emits C that clang refuses (KR-703)
