@@ -4854,7 +4854,9 @@ programs).
   becoming `0.9.1421` to `0.9.1435`, in one descending pass (a gate's record keeps the number its binary reported), and
   replayed onto it: the held diff over origin is the same as over the old base, sorted line for line, but VERSION's base
   line; one hunk beside two rows, this box's deletion of the conditional raw pointer's row and origin's of its own,
-  resolved by row id; the grammar pin set again.
+  resolved by row id; the grammar pin set again. At the session's close origin had moved once more, docs only (the
+  Windows box's claims, issuing no number), and the arc was replayed onto it: no number moved, the held diff the same
+  line for line, one hunk beside the claimed `when`-bound row resolved by row id, the pin set again.
 - **The read-only contract handle, with E (`0.9.1435`).** `Shared<const Src>`, `Weak<const Src>` and `Owned<const Src>`
   are built. A handle over a contract registers its read-only form by the path std's handle takes (`registerReadOnlyForm`,
   `readOnlyFormArgs` asking a copy by the handle's kind), over its plain handle's C (`registerSmartPtr` takes the `const`
