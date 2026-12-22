@@ -4680,7 +4680,7 @@ below):
     generic holder's getter, the same class, listed under KR-532. Both close with increment 2's point b and R4.
   - **Fixtures:** `const_handle_read`, `const_handle_narrow`, `owned_const_list`, and six `xfail`s; step 1's
     `xfail/const_arg_shared` went, as it said it would. The corpus's C is identical to the first commit's.
-- **The whole gate at increment 1's head** (`./dev matrix` at `0.9.1429`, replayed onto the Mac's claims, in a gate
+- **The whole gate at increment 1's head** (`./dev matrix` at its second commit, replayed onto the Mac's claims, in a gate
   worktree with tree-sitter's `node_modules` copied in, wasm with emsdk sourced): native 4,231, sanitizers 4,232 and
   wasm 4,082 fixtures passed; in the wasm leg `check-wasm-run`'s steady case failed once on Firefox's drawn bar
   (KR-571's shape) and passed alone (39 s). The guards leg (`./dev check`, 15 minutes): two failures, both this
@@ -4744,7 +4744,7 @@ programs).
 - **A second defect filed, claimed and pushed alone** (`e388637a`, at the maintainer's word: file, claim, fix with the
   first): nothing was checked that goes into a raw pointer. A `Pt`, an `int32` or a pointer to another type handed
   to an `UnsafePtr<T>` destination passed `kama check` and clang refused it, on origin's `0.9.1257`. The held arc was
-  replayed onto it, each held commit's change the same, and at the session's end onto the Windows box's KR-646 claim
+  replayed onto it, each held commit's change the same, and at the session's end onto the Windows box's claim of its scheduler's timer
   (`914288d8`, docs only; one hunk beside a held row resolved by row id, the tip's change origin's line for line).
 - **Both fixed (`0.9.1432`).** The first was wider than filed. A pointee that is a type had no type at all, so
   `q[0] + 1`, `q[0] == q[0]`, `if (q[0])`, an unrelated class and `Optional<Pt> o = q[0]` passed too, where a list's
@@ -4848,7 +4848,13 @@ programs).
     checks; `xfail/const_generic_form_launder`, `xfail/const_form_param_plain`, `xfail/const_form_param_plain_handle`
     (the spike's hole, `h_bad_contra_handle`), `xfail/const_form_param_ref`.
 
-**Done in a sixteenth session (2026-12-22).** `origin/dev` had not moved, so nothing was replayed.
+**Done in a sixteenth session (2026-12-22).**
+- **Replayed onto the Windows box's scheduler fix.** `origin/dev` moved one commit while commit 4's suite ran
+  (`3e8487ce`, which issued `0.9.1258` and shipped its row), so the arc's fixes were renumbered, `0.9.1258` to `0.9.1434`
+  becoming `0.9.1421` to `0.9.1435`, in one descending pass (a gate's record keeps the number its binary reported), and
+  replayed onto it: the held diff over origin is the same as over the old base, sorted line for line, but VERSION's base
+  line; one hunk beside two rows, this box's deletion of the conditional raw pointer's row and origin's of its own,
+  resolved by row id; the grammar pin set again.
 - **The read-only contract handle, with E (`0.9.1435`).** `Shared<const Src>`, `Weak<const Src>` and `Owned<const Src>`
   are built. A handle over a contract registers its read-only form by the path std's handle takes (`registerReadOnlyForm`,
   `readOnlyFormArgs` asking a copy by the handle's kind), over its plain handle's C (`registerSmartPtr` takes the `const`
@@ -4892,7 +4898,7 @@ programs).
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and four commits of its
-increment 2 (`0.9.1421` to `0.9.1434`). The last full gate ran at `0.9.1434` on 2026-12-22, green: native 4,249,
+increment 2 (`0.9.1421` to `0.9.1434`). The last full gate ran at increment 2's fourth commit (point b with F) on 2026-12-22, green: native 4,249,
 the sanitizers 4,250, wasm 4,101, and 138 guards, with none failing (1 h 41 min; `check-treesitter` parsed 4,751 files).
 macOS and Windows were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
