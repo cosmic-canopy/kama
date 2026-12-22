@@ -49,7 +49,7 @@ test task builds the binary it is about to test, which is the one thing you cann
 hand reliably (see the trap below).
 
 ```sh
-./dev build          # build the compiler for this host
+./dev build          # build the compiler for this host; a warning is an error (KAMA_WERROR=0 allows it)
 ./dev test           # native fixture suite
 ./dev test san       # ASan/UBSan  (container — macOS has no LeakSanitizer)
 ./dev test wasm      # wasm/node   (container), and on a Mac the browser guard on its own browsers

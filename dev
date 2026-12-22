@@ -11,7 +11,7 @@ usage() { cat <<'EOF'
 kama dev — usage: ./dev <task>
 
 Build
-  build             build the compiler for this host (make)
+  build             build the compiler for this host (make; a warning is an error, KAMA_WERROR=0 allows it)
   build container   build the compiler inside the container
   rebuild           clean + build — use after a git stash/checkout cycle (see below)
   clean             make clean
@@ -92,8 +92,14 @@ EOF
 # generated bison/flex sources). The BINARY hash still varies run to run, but that is the macOS linker,
 # not parallelism: two serial builds differ from each other too.
 JOBS="${KAMA_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
-build_host()      { make -j"$JOBS"; }
-build_container() { tools/cdev make -j"$JOBS"; }
+# A warning in kama's own C++ fails every build this script makes, on every host, as Rust's x.py denies warnings by
+# default (`rust.deny-warnings`). CI's Linux leg builds with -Werror and the others do not, so a warning the host build
+# printed went unread until Linux went red on it (a dangling `else`, 0.9.1263). KAMA_WERROR=0 builds without it; bare
+# `make` never adds it, for a packager's compiler.
+werror=-Werror
+if [ "${KAMA_WERROR:-1}" = 0 ]; then werror=; fi
+build_host()      { make -j"$JOBS" EXTRA_CXXFLAGS="${EXTRA_CXXFLAGS:+$EXTRA_CXXFLAGS }$werror"; }
+build_container() { tools/cdev make -j"$JOBS" EXTRA_CXXFLAGS="${EXTRA_CXXFLAGS:+$EXTRA_CXXFLAGS }$werror"; }
 
 # One opt-in suite leg (`leg KAMA_SAN`). The container exists for what macOS lacks (see the help text), and
 # on a LINUX host it is worse than unneeded: the container is Linux on the same arch, so it builds into the
