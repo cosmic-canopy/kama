@@ -4105,8 +4105,10 @@ later in the same loop body is judged by the places before that bind, while on t
 local is judged by every view stored into it, a store later in an enclosing loop included (`viewLocalHost` scans the
 loop for stores). **Fix:** at a use of a contract local inside a loop, add the places of every bind of it later in that
 loop's body (a plain `k = g`, a `ref k` argument, a `seat`-style call that may point it elsewhere), as the view rule
-does; the loop's own judgement of the local's depth (`0.9.1320`'s) is already over every bind. Each probe becomes an xfail
-case, and a rebind to a place the use does not meet stays legal. **Size:** S.
+does. `0.9.1320` answers the depth of a contract local rebound in a loop around the store with the local's own block
+(`reboundInLoop`), so `for (…) { c = s; s = l; }` is refused however `l` lives; with the replay, that fallback goes and
+the depth is the deepest of every bind's. Each probe becomes an xfail case, and a rebind to a place the use does not
+meet stays legal. **Size:** S.
 
 <a id="s2-child-borrow-binding"></a>
 
@@ -4152,6 +4154,59 @@ materialized for the call. **Fix:** a case without payload of any enum is a cons
 (`static const`), so `useC(c: E::B)`, `t = E::B` and `Ctr u = E::B` build as they do for an enum without payloads, with
 `e21`, `e24`–`e27` as an `_ok` fixture. A case with a payload stays a value: as an argument it is materialized for the
 call, and into a contract local it is refused as any temporary is. **Size:** S.
+
+<a id="s2-call-view-local-window"></a>
+
+### A view local a call made over a window's alias is not held against a write through the alias (KR-704)
+
+Found by the second review of this batch (2026-12-22, probe `r56`, and `q3` with a `slice` receiver). It predates the
+batch: `0.9.1314` reads the freed row the same way.
+
+```kama fragment
+borrow a.viewMut() as av {
+    ConstView<int32> v = row0(rows: av);   // row0 hands back rows[0].view()
+    av[0] = mk();                          // frees the row v views
+    r = v[2];                              // ASan: heap-use-after-free
+}
+```
+
+A window holds its host's own buffer still, and a view local is legal inside it because what the local views is that
+buffer: `View<…> t = av` builds, and `ConstView<int32> v = av[0].view()` is refused as a view of storage that nothing
+bounds, since `a[0]`'s row is a buffer of its own. A view a call made over `av` roots at `av` (*Views compose*), so it
+passes that test, though it may view any row of `a`, which an element of `a` written in place frees. Since `0.9.1321`
+such a local stands somewhere strictly inside `a` (AliasSubject `inside`), which tells the rules that read it where it
+is, but nothing holds what it views while it lives.
+
+**Fix (recommended):** while a view local made by a call is live, it holds what it covers as a window over a call-rooted
+payload does (*a window over it refuses any write inside them, an element written in place too*): a write through the
+alias or the host that can move a buffer inside the local's roots is refused until the local's last use, and a write
+through the local itself stays legal (`alias_write_in_place_ok`'s `callViewElement` writes `s[0]` and reads it back).
+Refusing the local outright, as the direct spelling is, would also refuse that fixture's loop and element forms, which
+are sound. `r56` and `q3` become xfail cases. **Size:** S.
+
+<a id="s2-disjoint-shared-handles"></a>
+
+### `@disjoint` parts through two `Shared` handles of one object are not judged nested (KR-705)
+
+Found by the second review of this batch (2026-12-22, probe `r73`). It predates the batch: `0.9.1314` builds and reads
+the freed row the same way.
+
+```kama fragment
+Shared<H> s1 = new H.make();
+Shared<H> s2 = s1;
+useMix(m: Mix::Both(all: s1.rows.viewMut(), one: s2.rows[0].viewMut()));   // useMix: all[0] = mk(); then o[2]
+```
+
+`0.9.1314` refuses `@disjoint` parts one of which may be inside an element of the other, judged by their places, and
+traps at run time when two parts' ranges overlap (`r74`, the same through two handles, exits 134). Nested parts never
+overlap as ranges: `one` is in a row's own buffer, `all` covers the rows themselves. So the place check is the only
+guard, and it compares `s1.rows` with `s2.rows[0]` by their roots, which differ, though both handles hold one object.
+
+**Fix (recommended):** judge nesting on the path below a handle. Where the two parts' roots are different handles of one
+pointee type and their paths nest, emit a run-time test that the handles hold different objects, trapping as the
+overlap check does; through one handle it stays a compile-time refusal. Refusing at compile time whenever the pointee
+type matches would also refuse two distinct objects, which `@disjoint` exists to allow. `r73` becomes a fixture that
+traps, beside a twin over two objects that builds and runs. **Size:** S.
 
 <a id="s2-contract-value-index"></a>
 
