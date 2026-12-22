@@ -1,0 +1,62 @@
+// A window's alias stands at what the window views, a `borrow` of a place at that place, and an element of a view held
+// in a local at an element of what the view covers (KR-667, KR-668, KR-669). Through 0.9.1315 each was a place of its
+// own, and a window opened through one was not frozen against a write of what it views, nor a write through one judged
+// against a window over that: each of these built and read the array the write freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 1); x.add(item: 2); x.add(item: 42);
+    return x;
+}
+
+fn int32 viewAlias() {
+    DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk());
+    int32 r = 0;
+    borrow d.viewMut() as v {
+        borrow v[0].view() as z { d[0] = mk(); r = z[2]; }   // ERROR: `d[…]` is what `z` views
+    }
+    return r;
+}
+fn int32 throughViewAlias() {
+    DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk());
+    int32 r = 0;
+    borrow d.viewMut() as v {
+        foreach (ref DynamicArray<int32> c in v) {
+            borrow c.view() as z { v[0] = mk(); r = z[2]; }   // ERROR: `v[0]` is in `d`
+        }
+    }
+    return r;
+}
+fn int32 placeAlias() {
+    DynamicArray<DynamicArray<DynamicArray<int32>>> xs = DynamicArray.empty();
+    DynamicArray<DynamicArray<int32>> m = DynamicArray.empty(); m.add(item: mk()); xs.add(item: give m);
+    int32 r = 0;
+    borrow xs[0] as p {
+        borrow p[0].view() as w { xs[0][0] = mk(); r = w[2]; }   // ERROR: `xs[…][…]` is what `w` views
+    }
+    return r;
+}
+fn int32 loopOverPlaceAlias() {
+    DynamicArray<DynamicArray<DynamicArray<int32>>> xs = DynamicArray.empty();
+    DynamicArray<DynamicArray<int32>> m = DynamicArray.empty(); m.add(item: mk()); xs.add(item: give m);
+    int32 r = 0;
+    borrow xs[0] as p {
+        foreach (ref DynamicArray<int32> d in p) {
+            borrow d.view() as w { xs[0][0] = mk(); r = w[2]; }   // ERROR: an element of `p`
+        }
+    }
+    return r;
+}
+fn int32 viewLocal() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty(); xs.add(item: mk()); xs.add(item: mk());
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        View<DynamicArray<int32>> s = w.slice(from: 0, count: 2);
+        foreach (ref DynamicArray<int32> c in s) {
+            borrow c.view() as cv { xs[0] = mk(); r = cv[2]; }   // ERROR: an element of `xs`
+        }
+    }
+    return r;
+}
+fn uint8 main() {
+    return cast<uint8>(viewAlias() + throughViewAlias() + placeAlias() + loopOverPlaceAlias() + viewLocal());
+}

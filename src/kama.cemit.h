@@ -5532,11 +5532,14 @@ private:
     // A place as the storage it is in: canonPlacesDeep, and a root that is a view local or a view payload binding stands
     // for what it covers. False when some of that names nothing.
     bool storageOfPlace(const std::vector<std::string>& p, std::vector<std::vector<std::string>>& out);
+    // Adds to `in` what each of its places stands for (storageOfPlace): a binding's subject, a contract local's objects.
+    void addStorageOf(std::vector<std::vector<std::string>>& in);
     // The part of a place expression that names storage: past an element a program's own `operator[]` hands back, its
     // receiver whole, since the operator may hand back anything the receiver reaches.
     SharedExpression programIndexWhole(SharedExpression e);
     // A `borrow <place> as a` alias's place, or null: `a` is that place, written through as a `ref` parameter is.
     SharedExpression borrowPlaceHost(const std::string& name) const;
+    bool inSyncCell(SharedExpression e);   // a place a synchronized handle's method hands out (a lock's value)
     bool hasViewStorage(const std::string& name) const;
     bool typeOwnsBufferOf(const std::string& t, const std::string& elem, std::set<std::string>& seen);
     std::set<std::string> _viewStorageResolving;

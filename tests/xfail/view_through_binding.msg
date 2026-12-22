@@ -1,0 +1,1 @@
+the view arguments `a` and `b` of one call may share a buffer, and `a` is written: both cover `d`

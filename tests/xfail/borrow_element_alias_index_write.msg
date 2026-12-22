@@ -1,1 +1,1 @@
-is held by the enclosing `borrow`
+`arr[…]` is frozen by the enclosing `borrow` (opened at line 12 as `w`)

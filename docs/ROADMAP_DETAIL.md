@@ -3625,66 +3625,6 @@ and C++ the conditional over `shared_ptr<T>` and `shared_ptr<const T>` as `share
 and clang 18.1); or the arms are refused, as `View`'s are. Which one is ruled with KR-532's step 2, and the fix lands
 with that arc.
 
-<a id="s2-view-alias-write"></a>
-
-### A write through a `borrow` view alias is not judged as a write of what it views (KR-667)
-
-**Found 2026-12-21** by the adversarial review of `0.9.1280` (probes `p04`, `p07`); `0.9.1250` and `0.9.1256` the same.
-
-```kama fragment
-borrow d.viewMut() as v {   // d: DynamicArray<DynamicArray<int32>>
-    borrow v[0].view() as z { d[0] = mk(); r = z[2]; }   // builds; reads the freed array (ASan heap-use-after-free)
-}
-```
-
-The inner window holds `v[…]`, and `d[0]` writes `d[…]`, so the two never meet; `frozenAliasRoot` knows `v` views `d`
-(a view of the alias roots at `d`), and a write's places never ask it. The same with the roles swapped: inside
-`foreach (ref DynamicArray<int32> c in v)`, a window over `c` holds `d[…]` (`0.9.1280` roots the element where the loop
-roots its operand), and `v[0] = mk()` writes `v[…]`. A view alias wants to stand at what it views, for a write's places
-as for a window's: payloadSubjects is where `0.9.1280` maps the other two bindings of the kind. **Size:** S.
-
-<a id="s2-place-alias-subject"></a>
-
-### A `borrow <place> as p` alias does not stand at its place (KR-668)
-
-**Found 2026-12-21** by the adversarial review of `0.9.1280` (probes `p23`, `p24`, `p32`); `0.9.1250` and `0.9.1256` the
-same.
-
-```kama fragment
-borrow xs[0] as p {   // xs: DynamicArray<DynamicArray<DynamicArray<int32>>>
-    borrow p[0].view() as w { xs[0][0] = mk(); r = w[2]; }   // builds; reads the freed array (ASan)
-}
-```
-
-Also `foreach (ref DynamicArray<int32> d in p) { borrow d.view() as w { xs[0][0] = mk(); … } }`, and
-`f(a: ref p, b: xs)` with `f` growing `a` inside `borrow b[0].view()`, where `f(a: ref xs[0], b: xs)` is refused.
-`0.9.1280` maps a `foreach (ref …)` binding to an element of its operand and a payload binding to its subject
-(payloadSubjects); a place alias is the third binding of the kind, recorded in `_refBindingOperand` with its host. The
-one care: a write through `p` is what the window is for, so a place reached through `p` must not meet the window that
-made `p` (the `placeAlias` freeze), only every other. **Size:** S.
-
-<a id="s2-view-arg-binding"></a>
-
-### A view argument or a view local is not mapped through the bindings it is made from (KR-669)
-
-**Found 2026-12-21** by the second adversarial review of `0.9.1280` (probes `p21`, `p22`, `p23`, `p25`); `0.9.1250` and
-`0.9.1256` the same.
-
-```kama fragment
-fn int32 g(ConstView<int32> v, ref Optional<DynamicArray<int32>> o) { o = Optional::None; return v[2]; }
-match (o1) { case Some(value: v): r = g(v: v.view(), o: ref o1); case None: r = 1; };   // builds; reads freed memory
-```
-
-The view argument's roots are `v`, a payload binding, and the call judges them as written: `v` and `o1` are apart. The
-same in a `foreach (ref DynamicArray<int32> c in xs)`: `g(v: c.view(), d: ref xs[0])` with `g` replacing `d`, and
-`xs[0].eat(v: c.view())` with `eat` replacing `this.items`. `0.9.1280` maps a `ref` argument's places and a receiver's
-through their bindings (holdAliasSubjects); the view-argument branches of `emitReorderedCall` and `emitMethodCall` take
-`viewRootPlaces` and `viewStoragePlaces` as they are. And a view local is its own root: in `borrow xs.viewMut() as w {
-View<DynamicArray<int32>> s = w.slice(from: 0, count: 2); foreach (ref DynamicArray<int32> c in s) { borrow c.view() as
-cv { xs[0] = mk(); r = cv[2]; } } }` the element is at `s[…]`, which `xs[0]` never meets. The fix is the same mapping in
-both view branches, and a view local standing at what its initializer views (the window rule already knows its depth).
-**Size:** S.
-
 <a id="s2-binding-write-stale"></a>
 
 ### A write through one binding does not end a payload binding of the same storage (KR-670)
@@ -4068,24 +4008,6 @@ well. **A write of what the local borrows** (`f01`–`f04`, `d13`): `case L(l: v
 and the same over an `Optional`, a `foreach` element and an `InlineArray` element, is the payload-dropping store above.
 **Size:** M.
 
-<a id="s2-payload-view-beside-subject"></a>
-
-### A view minted from a `match` payload binding is not held apart from a view of its subject (KR-687)
-
-Found by the review of `0.9.1308` (2026-12-22, probes `g04`–`g06`). It predates the batch.
-
-```kama fragment
-fn int32 use(View<int32> b, View<Optional<DynamicArray<int32>>> a) { a[0] = Optional::None; return b[0]; }
-match (d[0]) { case Some(value: inner): { r = use(b: inner.viewMut(), a: d.viewMut()); } case None: { r = 1; } };
-```
-
-`use` replaces the element whose payload `b` views, then reads `b`: ASan heap-use-after-free. A call holds its views
-apart by the places they cover (`viewStoragePlaces`), and a view minted from `inner` covers `inner`, a name, where it is
-in `d`'s element. The same through two payloads of an enum value (`g04`, `@disjoint`; `g05`, plain) once the inner view
-is written first. `ref inner` beside `ref d` (`g07`) and `d[0].viewMut()` (`g08`) are refused, since a `ref` argument's
-place follows the binding to its subject (`payloadSubjects`). The view's places are to follow it the same way.
-**Size:** M.
-
 <a id="s2-disjoint-element-mint"></a>
 
 ### `@disjoint` parts of an element's buffer are refused (KR-689)
@@ -4135,37 +4057,6 @@ A call's view arguments arm run-time accesses (`emitReorderedCall`), so the same
 variant's payloads are judged by the static rules alone: places named through two handles look apart, and the payload
 rule's refusal for a held place says "any write there traps while it is held", which no access arms here. The fix arms
 the payloads' accesses for the construction's length as a call's are, and the message keeps its claim. **Size:** M.
-
-<a id="s2-foreach-ref-view-alias"></a>
-
-### A view through a `foreach (ref …)` binding is not held apart from one of the element it binds (KR-692)
-
-Found by the second review of `0.9.1302` (2026-12-22, probes `a25`, `a29`, `a30`). It predates it.
-
-```kama fragment
-foreach (ref DynamicArray<Optional<DynamicArray<int32>>> row in dd) {
-    r = use2(a: row.viewMut(), b: dd[0].viewMut());   // a write through b frees what a view of a[0] reads
-}
-```
-
-The view-exclusivity rule (`viewStoragePlaces`) names `row`'s storage `row`, a place of its own, so it looks apart from
-`dd[…]`. A `foreach (ref …)` binding is an element of its operand: its places are the operand's with an element step,
-as a `match` on `dd[0]` records them. The same through a `this` field and as a variant's payloads fail alike. **Size:** S.
-
-<a id="s2-contract-local-view-alias"></a>
-
-### A view through a contract local is not held apart from one through the object it borrows (KR-693)
-
-Found by the second review of `0.9.1302` (2026-12-22, probes `a17`, `a31`). It predates it.
-
-```kama fragment
-H h = H.make(); Rows k = h;
-use2(a: k.rows(), b: h.rows());   // both views of h.d; a write through b frees what a view of a[0] reads
-```
-
-`k.rows()` is a call on a contract value, whose storage the rule names `k`. A contract local borrows the object it was
-made from, so its places are that object's, as the move and hold rules already map it (`contractObjectDepth`).
-**Size:** S.
 
 <a id="s2-readonly-view-type-alias"></a>
 

@@ -629,6 +629,10 @@ A `foreach (ref …)` binding is an element of its operand, so what holds the bi
 inside `foreach (ref DynamicArray<int32> c in xs)`, `borrow c.view() as w { xs[0] = …; }`, `foreach (y in c) { xs[0] = <!-- xfail: foreach_ref_element_held -->
 …; }`, the same over a `match` payload of `c`, and `two(a: ref c, b: ref xs[1])` are refused, and writing inside `c`
 (`c[0] = 2`, `c.add(…)`, a call on a payload of it) stays legal. <!-- test: foreach_ref_element_subject -->
+An element of a view held in a local is an element of what the view covers, a window's alias stands at what its window
+views, and a `borrow` of a place at that place: inside `borrow d.viewMut() as v`, `borrow v[0].view() as z { d[0] = …; }` <!-- xfail: window_through_alias -->
+is refused, and so is `xs[0][0] = …` under `borrow p[0].view()` with `borrow xs[0] as p`, while a write through the <!-- xfail: window_through_alias -->
+alias, which is what its own window is for (`v[0] = …`, `p = …`), stays legal. <!-- test: window_through_alias_ok -->
 Where the code can name the operand's fields (in its type's own method, or a `friend`), the element is somewhere in the
 operand, since `h.items[0]` reaches it too: a window over it refuses any write inside `h`, and two places reached <!-- xfail: foreach_ref_element_reach -->
 through the one binding still relate as their own places do (`two(a: ref c[0], b: ref c[1])`). <!-- test: foreach_ref_element_reached --> The loop calls its container's mint
@@ -2228,6 +2232,9 @@ judged as a view argument: `Win.over(v: xs.view()).firstPlus(k: grow(xs: ref xs)
 A variant's payloads are judged as arguments, and a view inside a payload's value (`Optional::Some(value: a.view())`) <!-- xfail: variant_view_payload_written -->
 as that view: `P::Both(v: a.view(), k: growArr(a: ref a))` is refused, and <!-- xfail: variant_view_payload_written -->
 `P::Both(k: growArr(a: ref a), v: a.view())`, the view made after the growth, builds. <!-- test: write_beside_held_order -->
+A view through a binding or a contract local reads what it stands for (*A call holds the views it is handed apart*),
+and an element a loop lets be written in place is still judged here: in `foreach (ref … row in xs)`, both <!-- xfail: view_through_binding -->
+`useV(v: row.view(), k: reset(x: ref xs[0]))` and `useV(v: xs[0].view(), k: reset(x: ref xs[0]))` are refused. <!-- xfail: view_through_binding -->
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->
 nor is an element written in place beside one (`a[0].add(by: a[1].bump())`: `a[1]` may be `a[0]`, which stays where
 it is), a `?:` over values, which is copied where it is written, or a later argument that only reads. A view of an <!-- test: inline_array_view_later_write -->
@@ -9755,7 +9762,7 @@ so are two `View`s one of which views storage an element of the other's holds (`
 of one could own the other's buffer, the two are apart only when each is minted where the case is built from a place the <!-- test: variant_view_payload_ok -->
 compiler names (a container, a field or element of one, a window, a split's part, `this`) and neither place holds the
 other, the two parts of one split holding neither; a function's result, a `match` expression's value, a view local, <!-- test: variant_view_payload_ok -->
-a view payload binding or storage behind a handle is refused beside it, and so is an element of any of them; two <!-- xfail: variant_view_payload_alias -->
+a `match` or `foreach (ref …)` binding or a handle's storage is refused beside it, as is an element of any of them; two <!-- xfail: variant_view_payload_alias, view_through_binding -->
 `ConstView`s read and share, so `@disjoint` on an enum no case of which holds two `View`s claims nothing and is refused, <!-- xfail: disjoint_claims_nothing, disjoint_args -->
 as are arguments to it. A split held in a local before its `match` names no place, as a view held in a local does, <!-- xfail: disjoint_split_in_local -->
 and nor does a split of a view held in a local, whose later uses would not be told from its parts; <!-- xfail: disjoint_split_over_local -->
@@ -9777,7 +9784,10 @@ a store later in a loop included, since that runs first on the loop's next pass.
 may be narrowed from itself (`v = v.slice(…)`), never pointed at another view, which would name that storage too once <!-- xfail: view_param_repoint, view_half_repoint -->
 the call or the split had held them apart. An element reached through a view is in the storage that view covers: a
 window's host (`rv[0]` in `borrow g.viewMut() as rv` is an element of `g`), whatever a view local or a `type view`
-local was made from and stored, and the place a `borrow` of a place names (`e` in `borrow rv[0] as e`). So a window
+local was made from and stored, and the place a `borrow` of a place names (`e` in `borrow rv[0] as e`). A `match`
+payload binding is in its subject, a `foreach (ref …)` binding in its operand's element, and a contract local is each
+object it borrows, so a view through one shares storage with a view or a `ref` argument of that, as two arguments <!-- xfail: view_through_binding -->
+or two payloads, `@disjoint` or not (`Seer k = h; rows2(a: k.rows(), b: h.rows())` is refused). So a window <!-- xfail: view_through_binding -->
 beside its element's view, two nested windows, and a window's element as the receiver beside the window are refused, <!-- xfail: view_args_through_window -->
 through a view local or a `borrow` alias as well; an element a program's own `operator[]` hands back stands for its
 receiver whole, as a view, a `ref` argument and a receiver alike, and an element of a view payload binding, or a view <!-- xfail: view_args_through_window -->

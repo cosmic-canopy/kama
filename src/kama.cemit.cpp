@@ -31296,6 +31296,25 @@ void CEmitter::checkLockMint(BlockNode* body, const std::string& cName, int line
     if (at) unsupported(msg.c_str(), at); else unsupported(msg.c_str(), line);
 }
 
+// Is `e` a place a synchronized handle's method hands out (isSyncHandle), through any chain of calls, fields and elements
+// after it (`accounts[i].lock().value().balance`)? The handle itself (`accounts[i]`) is not: replacing it is a write of
+// where it is.
+bool CEmitter::inSyncCell(SharedExpression e)
+{
+    for (SharedExpression x = e; x; ) {
+        if (auto* inv = dynamic_cast<InvocationNode*>(x.get())) {
+            auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+            if (!ma || !ma->expression) return false;
+            if (isSyncHandle(exprClass(ma->expression))) return true;
+            x = ma->expression;
+        } else if (auto* ma = dynamic_cast<MemberAccessNode*>(x.get())) x = ma->expression;
+        else if (auto* ea = dynamic_cast<ElementAccessNode*>(x.get()))
+            x = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        else return false;
+    }
+    return false;
+}
+
 // A handle whose methods lock or count atomically, so using it while another thread copies it races with nothing: only
 // replacing the handle itself is a write of it.
 bool CEmitter::isSyncHandle(const std::string& cls) const
@@ -37901,6 +37920,9 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         } else if (!p.byRef && isViewCType(p.className)) {
             std::vector<std::vector<std::string>> roots;
             viewRootPlaces(argExpr, roots);
+            // Through a binding or a contract local, what it stands for: through 0.9.1315 `g(v: v.view(), o: ref o1)`
+            // in `case Some(value: v)` on `match (o1)` built, and `g` freed the payload `v` views (KR-669).
+            addStorageOf(roots);
             for (auto& r : roots) checkViewArgOverlap(r, p.name);
             ViewBorrow vb; vb.writes = carriesMutView(p.className); vb.name = p.name; vb.text = unparseExpr(argExpr);
             vb.known = viewStoragePlaces(argExpr, vb.places);
@@ -38471,6 +38493,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                     if (placeCanMove(in, h.in, h.box, false, &h.own, &h.strict)) held.push_back(h);
                 } else {
                     if (view) viewRootPlaces(ax, h.in); else elemPlaces(ax, h.in);
+                    // A view through a `match` payload binding, a `foreach (ref …)` binding or a contract local reads what
+                    // that stands for: through 0.9.1315 `useV(v: row.view(), k: reset(x: ref dd[0]))` in `foreach (ref …
+                    // row in dd)` and `useV(v: k.see(), k: h.grow())` with `Seer k = h` built.
+                    addStorageOf(h.in);
                     // What a `Shared` may hold is held at run time whatever writes it (holdPlace), so it is judged so here.
                     h.strict = heldAtRunTime(ax, true);
                     if (!h.in.empty()) held.push_back(h);
@@ -39505,12 +39531,34 @@ bool CEmitter::storageOfPlace(const std::vector<std::string>& p, std::vector<std
             for (auto h : hs) { h.insert(h.end(), q.begin() + 1, q.end()); known = storageOfPlace(h, out) && known; }
             continue;
         }
+        // A `match` payload binding is in its subject, a `foreach (ref …)` binding in its operand (payloadSubjects), and a
+        // contract local is the objects it borrows (contractHeldOf), beside its own name, which other places name too.
+        // Through 0.9.1315 each was a place of its own, apart from what it stands for: `use(b: inner.viewMut(), a:
+        // d.viewMut())` in `case Some(value: inner)` on `match (d[0])`, `use2(a: row.viewMut(), b: dd[0].viewMut())` in
+        // `foreach (ref … row in dd)` and `use2(a: k.rows(), b: h.rows())` with `Rows k = h` built, and the callee's
+        // write through the second view freed what it read through the first (KR-687, KR-692, KR-693).
+        if (!q.empty()) {
+            for (const AliasSubject& a : payloadSubjects(q)) known = storageOfPlace(a.place, out) && known;
+            if (const auto* held = contractHeldOf(q[0]))
+                for (auto h : *held) {
+                    h.first.insert(h.first.end(), q.begin() + 1, q.end());
+                    known = storageOfPlace(h.first, out) && known;
+                }
+        }
         if (q.empty() || !childViewPlaces(q[0]).empty() || !hasViewStorage(q[0])) { out.push_back(q); continue; }
         std::vector<std::vector<std::string>> roots;
         known = viewStoragePlaces(synthId(q[0]), roots) && known;
         for (auto r : roots) { r.insert(r.end(), q.begin() + 1, q.end()); out.push_back(r); }
     }
     return known;
+}
+
+void CEmitter::addStorageOf(std::vector<std::vector<std::string>>& in)
+{
+    std::vector<std::vector<std::string>> stands;
+    for (auto& q : in) storageOfPlace(q, stands);
+    for (auto& q : stands)
+        if (std::find(in.begin(), in.end(), q) == in.end()) in.push_back(q);
 }
 
 // Can a value of type `t` own a heap buffer of `elem`s, itself or through what it holds: a collection's buffer, a handle's
@@ -39558,6 +39606,10 @@ bool CEmitter::exactViewPlace(SharedExpression e, std::vector<std::string>& p, i
         if (r.empty()) {
             auto lt = _localCTypes.find(nm);
             if (hasViewStorage(nm) || (lt != _localCTypes.end() && isViewCType(lt->second))) return false;
+            // A `match` payload binding or a `foreach (ref …)` binding is in what it binds, under another name: through
+            // 0.9.1315 it was a place of its own, apart from its subject, and `@disjoint` `Two::Halves(bottom:
+            // inner.viewMut(), top: d.viewMut())` in `case Some(value: inner)` on `match (d[0])` built (KR-687).
+            if (!payloadSubjects({ nm }).empty()) return false;
             // A bare field is `this.<field>`: through 0.9.1313 it was a place of its own, apart from `this.g[0]`, and
             // `Grid::Two(rows: g.viewMut(), first: this.g[0].viewMut())` built and read the row `rows` freed.
             p = placePath(e);
@@ -40723,8 +40775,9 @@ const CEmitter::Scope::FrozenPlace* CEmitter::frozenWriteConflict(const std::vec
     if (w.empty()) return nullptr;
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
         for (auto& f : _scopes[i].frozen) {
-            // A loop's own element, written through its binding, is what a `ref` loop is for.
-            if (loops && !f.fromBorrow && !f.fromChild && !f.fromMatch && !f.fromMatchWindow && loops->count(f.alias)) continue;
+            // A loop's own element, written through its binding, is what a `ref` loop is for, and a place written through a
+            // `borrow` alias is what that window is for (payloadSubjects).
+            if (loops && !f.fromChild && !f.fromMatch && !f.fromMatchWindow && loops->count(f.alias)) continue;
             if (!(reader && f.reads) && (f.fromChild ? conflictsCanon(f.place, w)
                                          : (f.fromMatch || !f.exact) ? placesConflict(f.place, w) : writeHits(f.place, w)))
                 return &f;
@@ -40794,6 +40847,42 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
                 const std::string text = placeText(o);
                 if (store) o.push_back("[]");   // writing in an element leaves the container's storage put
                 add(o, store, k, "an element of `" + text + "`", { root });
+            }
+            // An element of a view held in a local is an element of what that view covers (viewStoragePlaces): through
+            // 0.9.1315 `foreach (ref … c in s)`, `s` a slice of a window over `xs`, stood at `s` alone, and a window over
+            // `c` let `xs[0] = mk()` free what it viewed (KR-669).
+            if (!store && isViewCType(exprClass(op->second))) {
+                std::vector<std::vector<std::string>> st;
+                if (viewStoragePlaces(op->second, st))
+                    for (auto& o : st) {
+                        const std::string text = placeText(o);
+                        o.push_back("[]");
+                        add(o, true, k, "an element of `" + text + "`", { root });
+                    }
+            }
+        }
+        // A `borrow` of a place stands at that place, and a window's alias at what the window views, the rest of its path
+        // kept past a place named exactly: `p[0]` in `borrow xs[0] as p` is `xs[…][…]`, and `v[0]` in `borrow d.viewMut()
+        // as v` is `d[…]`. Through 0.9.1315 each was a place of its own, and `xs[0][0] = mk()` or `d[0] = mk()` under a
+        // window over `p[0]` or `v[0]` freed what it viewed (KR-667, KR-668). A write through the alias is what its window
+        // is for, so it never meets that window's own freeze (`loops`). What a synchronized handle hands out (a lock's
+        // guard, `m.lock().value()`) is in the cell its lock guards, which nothing reaches but through the lock: it stands
+        // at its own name, and a write through it writes none of the handle's storage, which children may read.
+        {
+            SharedExpression from;
+            bool guarded = false;   // a guard's window (its mint a method of a synchronized handle), or a place in its cell
+            auto ra = _viewAliasRecv.find(root);
+            if (ra != _viewAliasRecv.end()) { from = ra->second; guarded = from && isSyncHandle(exprClass(from)); }
+            else from = borrowPlaceHost(root);
+            if (from && !guarded && !inSyncCell(from)) {
+                const bool fromExact = exactPlace(from.get());
+                for (size_t si = 0; si < _scopes.size(); ++si)
+                    for (size_t fi = 0; fi < _scopes[si].frozen.size(); ++fi) {
+                        const Scope::FrozenPlace f = _scopes[si].frozen[fi];   // `add` may not touch `_scopes`, but copy
+                        if (f.fromBorrow && f.alias == root && !f.place.empty())
+                            add(f.place, f.exact && fromExact, k,
+                                (f.placeAlias ? "a `borrow` of `" : "a view of `") + placeText(f.place) + "`", { root });
+                    }
             }
         }
     }
@@ -41899,7 +41988,10 @@ bool CEmitter::laterWriteMoves(const std::vector<std::vector<std::string>>& in, 
         if (!box.empty() && w.size() > box.size() && std::equal(box.begin(), box.end(), w.begin())) return;
         std::vector<std::string> p = w;
         if (!p.empty() && p.back() == "*") p.pop_back();   // the object a handle holds, written in place
-        if (!hit.empty() || frozenConflict(p)) return;   // a held place's own rule says it, at the write
+        // A write a window's or a loop's freeze refuses is said there. One it lets through, an element written in place,
+        // is this rule's: through 0.9.1315 any write overlapping a freeze was skipped, so inside `foreach (ref … row in
+        // dd)`, `useV(v: dd[0].view(), k: reset(x: ref dd[0]))` built and read the array `reset` freed.
+        if (!hit.empty() || frozenWriteConflict(p)) return;
         for (size_t i = 0; i < in.size(); ++i) {
             const std::vector<std::string>& t = in[i];
             if (i < own && t.size() <= p.size() && std::equal(t.begin(), t.end(), p.begin())) continue;
@@ -47627,6 +47719,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                     if (!placeCanMove(inb, in, box, false, &own, &strict)) continue;   // in place: no write moves it (KR-641)
                 } else {
                     viewRootPlaces(ax, in);
+                    addStorageOf(in);   // through a binding or a contract local, as a call's view argument is
                     strict = heldAtRunTime(ax, true);
                 }
                 if (in.empty()) continue;

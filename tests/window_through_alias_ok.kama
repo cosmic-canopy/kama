@@ -1,0 +1,23 @@
+// What a window's alias, a `borrow` of a place and a view held in a local stand for, beside the writes that window is
+// for: the refusals of `xfail/window_through_alias` stop at those. An element written through a slice of a window,
+// inside a loop over that slice and after it; the slice reseated; an element of a place alias written, and the place
+// itself; an element of a window replaced through it, and an element of that element written.
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 1); x.add(item: 2); x.add(item: 42);
+    return x;
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty(); xs.add(item: mk()); xs.add(item: mk());
+    int32 r = 0;
+    borrow xs.viewMut() as w {
+        View<DynamicArray<int32>> s = w.slice(from: 0, count: 2);
+        foreach (ref DynamicArray<int32> c in s) { c[0] = 5; r = r + c[0]; }
+        s[1] = mk();
+        s = w.slice(from: 1, count: 1);
+        r = r + s[0][2];
+    }
+    borrow xs[0] as p { p[1] = 7; r = r + p[1]; p = mk(); }
+    borrow xs.viewMut() as v { v[0] = mk(); v[0][0] = 3; r = r + v[0][0]; }
+    return cast<uint8>(r - 20);   // 10 + 42 + 7 + 3 - 20
+}

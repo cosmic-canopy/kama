@@ -1,0 +1,107 @@
+// A view reached through a `match` payload binding, a `foreach (ref …)` binding or a contract local is in what that
+// stands for: the subject, the loop's element, the object the local borrows (KR-687, KR-692, KR-693). Through 0.9.1315
+// each was a place of its own, apart from it, and each of these built and read freed memory (ASan heap-use-after-free):
+// two views of one buffer as a call's arguments and as a variant's payloads, `@disjoint` or not; a view beside a later
+// argument or payload that frees what it views. And inside `foreach (ref … row in dd)`, a view of `dd[0]` beside a
+// later `ref dd[0]` was let go as the loop's to judge, though the loop lets an element written in place through. So
+// were a view argument through a payload binding beside a later `ref` of its subject, and a `ref` of a `borrow` place
+// alias beside a reader of its host (KR-669, KR-668). Must fail.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn DynamicArray<Optional<DynamicArray<int32>>> mkRows() {
+    DynamicArray<Optional<DynamicArray<int32>>> d = DynamicArray.empty();
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 42);
+    d.add(item: Optional::Some(value: give x));
+    return d;
+}
+type enum Nest { Halves(View<Optional<DynamicArray<int32>>> top, View<int32> bottom); }
+@disjoint type enum DNest { Halves(View<Optional<DynamicArray<int32>>> top, View<int32> bottom); }
+type enum Rows2 { Halves(View<Optional<DynamicArray<int32>>> top, View<Optional<DynamicArray<int32>>> bottom); }
+type enum P { Both(ConstView<int32> v, int32 k), None }
+fn int32 useNest(Nest t) { return match (t) { case Halves(top: a, bottom: b): b[0]; }; }
+fn int32 useDNest(DNest t) { return match (t) { case Halves(top: a, bottom: b): b[0]; }; }
+fn int32 useRows(Rows2 t) { return match (t) { case Halves(top: a, bottom: b): 0; }; }
+fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[0] + k; case None: 0; }; }
+fn int32 inner2(View<int32> b, View<Optional<DynamicArray<int32>>> a) { a[0] = Optional::None; return b[0]; }
+fn int32 rows2(View<Optional<DynamicArray<int32>>> a, View<Optional<DynamicArray<int32>>> b) { return 0; }
+fn int32 useV(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 reset(ref DynamicArray<int32> x) { x = DynamicArray.empty(); return 2; }
+
+fn int32 payloadCall() {
+    DynamicArray<Optional<DynamicArray<int32>>> d = mkRows();
+    return match (d[0]) {
+        case Some(value: inner): inner2(b: inner.viewMut(), a: d.viewMut());   // ERROR: a call's views
+        case None: 1;
+    };
+}
+fn int32 payloadVariant() {
+    DynamicArray<Optional<DynamicArray<int32>>> d = mkRows();
+    return match (d[0]) {
+        case Some(value: inner):
+            useNest(t: Nest::Halves(bottom: inner.viewMut(), top: d.viewMut()));   // ERROR: a variant's
+        case None: 1;
+    };
+}
+fn int32 payloadDisjoint() {
+    DynamicArray<Optional<DynamicArray<int32>>> d = mkRows();
+    return match (d[0]) {
+        case Some(value: inner):
+            useDNest(t: DNest::Halves(bottom: inner.viewMut(), top: d.viewMut()));   // ERROR: `@disjoint`
+        case None: 1;
+    };
+}
+
+fn int32 foreachRef() {
+    DynamicArray<DynamicArray<Optional<DynamicArray<int32>>>> dd = DynamicArray.empty();
+    dd.add(item: mkRows());
+    DynamicArray<DynamicArray<int32>> ee = DynamicArray.empty();
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40); ee.add(item: give a);
+    int32 r = 0;
+    foreach (ref DynamicArray<Optional<DynamicArray<int32>>> row in dd) {
+        r = rows2(a: row.viewMut(), b: dd[0].viewMut());                              // ERROR: a call's views
+        r = useRows(t: Rows2::Halves(top: dd[0].viewMut(), bottom: row.viewMut()));   // ERROR: a variant's
+    }
+    foreach (ref DynamicArray<int32> row in ee) {
+        r = useV(v: row.view(), k: reset(x: ref ee[0]));                              // ERROR: a later argument
+        r = useP(p: P::Both(v: row.view(), k: reset(x: ref ee[0])));                  // ERROR: a later payload
+        r = useV(v: ee[0].view(), k: reset(x: ref ee[0]));                            // ERROR: the loop's own element
+    }
+    return r;
+}
+
+type contract Seer for resource { const fn ConstView<int32> see(); fn View<Optional<DynamicArray<int32>>> rows(); }
+type resource H implements Seer {
+    DynamicArray<int32> d;
+    DynamicArray<Optional<DynamicArray<int32>>> e;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); this.e = mkRows(); }
+    public const fn ConstView<int32> see() { return this.d.view(); }
+    public fn View<Optional<DynamicArray<int32>>> rows() { return this.e.viewMut(); }
+    public fn int32 grow() { int32 i = 0; while (i < 100) { this.d.add(item: 0); i = i + 1; } return 2; }
+}
+fn int32 contractLocal() {
+    H h = H.make();
+    Seer k = h;
+    int32 r = rows2(a: k.rows(), b: h.rows());                                        // ERROR: a call's views
+    r = useRows(t: Rows2::Halves(top: k.rows(), bottom: h.rows()));                   // ERROR: a variant's
+    r = useV(v: k.see(), k: h.grow());                                                // ERROR: a later argument
+    r = useP(p: P::Both(v: k.see(), k: h.grow()));                                    // ERROR: a later payload
+    return r;
+}
+
+fn int32 clearO(ConstView<int32> v, ref Optional<DynamicArray<int32>> o) { o = Optional::None; return v[0]; }
+fn int32 payloadBesideSubject() {
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 42);
+    Optional<DynamicArray<int32>> o1 = Optional::Some(value: give x);
+    return match (o1) { case Some(value: v): clearO(v: v.view(), o: ref o1); case None: 1; };   // ERROR: `v` is in `o1`
+}
+fn int32 growBeside(ref DynamicArray<int32> a, const ref DynamicArray<DynamicArray<int32>> b) { return 0; }
+fn int32 placeAliasBesideHost() {
+    DynamicArray<DynamicArray<int32>> xs = DynamicArray.empty(); xs.add(item: DynamicArray.empty());
+    int32 r = 0;
+    borrow xs[0] as p { r = growBeside(a: ref p, b: xs); }   // ERROR: `p` is `xs[0]`
+    return r;
+}
+
+fn uint8 main() {
+    return cast<uint8>(payloadCall() + payloadVariant() + payloadDisjoint() + foreachRef() + contractLocal()
+                       + payloadBesideSubject() + placeAliasBesideHost());
+}

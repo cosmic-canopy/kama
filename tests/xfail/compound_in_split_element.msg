@@ -1,0 +1,1 @@
+the right side of `+=` writes `a[…]` (line 12), which `a[i][2]` is in

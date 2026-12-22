@@ -1,0 +1,17 @@
+// A compound's right side that writes an element of the array a split of it covers, `a[i][2] += reset(x: ref a[j])`
+// inside `match (a.viewMut().splitAt(…))`, is refused as it is with no split around it: `j` may be `i`, and the place
+// is reached before the right side frees it. Through 0.9.1315 the write was skipped as the split's to judge, which lets
+// an element written in place through, and with `i == j` the compound wrote into the freed row (ASan).
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+fn int32 f(ref DynamicArray<DynamicArray<int32>> a, isize i, isize j) {
+    int32 r = 0;
+    match (a.viewMut().splitAt(index: 1)) { case Halves(before: l, after: x): {
+        a[i][2] += reset(x: ref a[j]);   // ERROR: `j` may be `i`
+        r = a[i][2];
+    } };
+    return r;
+}
+fn uint8 main() { DynamicArray<DynamicArray<int32>> a = mk2(); return cast<uint8>(f(a: ref a, i: 0, j: 0)); }
