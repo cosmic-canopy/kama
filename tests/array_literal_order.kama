@@ -1,0 +1,56 @@
+// An array literal's elements run in the order written, as a call's arguments do. C sequences an initializer list's
+// expressions indeterminately, and what a later element hoists ran ahead of the whole literal: through 0.9.1284
+// `[growM(a: ref rows), rows[0].get(i: kx())]` reached `rows[0]` before `growM` ran and read the buffer it freed (ASan
+// heap-use-after-free), and `[b.bump(), a.rowAt(i: 0).get(i: b.peek())]` held `a`'s object before `bump` wrote it
+// through `b`, a false trap. A `copy` is made where it is written (`[copy s, chg(s: ref s)]` holds the old `s`); an owner
+// built ahead of an element that leaves the expression (a `match` arm's `break` or `return`) is dropped by the jump; and
+// a literal sequenced so is still a place a `const ref` parameter borrows.
+import { std::memory::Shared, std::collections::DynamicArray };
+type value Row { InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } public const fn int32 get(isize i) { return this.ia[i]; } }
+type resource H { DynamicArray<Row> rows; int32 n;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); this.n = 0; }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn int32 bump() { this.n += 1; return 1; }
+    public const fn isize peek() { return 1; } }
+type value Cell { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } }
+fn int32 growM(ref DynamicArray<Row> a) { for (int32 q = 0; q < 1000; q++) { a.add(item: Row.make()); } return 1; }
+fn int32 growC(ref DynamicArray<Cell> a) { for (int32 q = 0; q < 1000; q++) { a.add(item: Cell.make()); } return 1; }
+fn isize kx() { return 1; }
+static uint32 log = 0ui32;
+static int32 made = 0;
+static int32 drops = 0;
+type resource Dr { int32 id; public ctor make(int32 id) { this.id = id; made = made + 1; } ~Dr() { drops = drops + 1; } }
+fn void leave(Optional<int32> o) {
+    int32 guard = 0;
+    while (guard < 3) {
+        guard++;
+        InlineArray<Dr>#(2) xs = [Dr.make(id: 1), match (o) { case Some(value: v): { if (v > 0) { break; } := Dr.make(id: 2); } case None: Dr.make(id: 3); }];
+    }
+}
+fn int32 leaveRet(Optional<int32> o) {
+    InlineArray<Dr>#(2) xs = [Dr.make(id: 1), match (o) { case Some(value: v): { if (v > 0) { return 5; } := Dr.make(id: 2); } case None: Dr.make(id: 3); }];
+    return 0;
+}
+fn string chg(ref string s) { s = "changed-value-long-enough-to-be-on-the-heap-for-sure"; return "x"; }
+fn int32 sumr(const ref InlineArray<int32>#(2) a) { return a[0] + a[1]; }
+fn int32 step(uint32 d) { log = log * 10ui32 + d; return cast<int32>(d); }
+fn uint8 main() {
+    InlineArray<int32>#(3) o = [step(d: 1ui32), step(d: 2ui32), step(d: 3ui32)];
+    if (log != 123ui32 || o[2] != 3) { return 1; }
+    DynamicArray<Row> rows = DynamicArray.empty(); rows.add(item: Row.make());
+    InlineArray<int32>#(2) m = [growM(a: ref rows), rows[0].get(i: kx())];
+    DynamicArray<Cell> cs = DynamicArray.empty(); cs.add(item: Cell.make());
+    InlineArray<int32>#(2) c = [growC(a: ref cs), cs[0].ia[kx()]];
+    Shared<H> a = new H.make(); Shared<H> b = a;
+    InlineArray<int32>#(2) s = [b.bump(), a.rowAt(i: 0).get(i: b.peek())];
+    if (m[1] != 42 || c[1] != 42 || s[0] != 1 || s[1] != 42) { return 2; }
+    string t = "original-value-long-enough-to-be-on-the-heap-for-sure";
+    InlineArray<string>#(2) v = [copy t, chg(s: ref t)];
+    if (v[0] != "original-value-long-enough-to-be-on-the-heap-for-sure" || v[1] != "x") { return 3; }
+    leave(o: Optional::Some(value: 1));
+    int32 lr = leaveRet(o: Optional::Some(value: 1));
+    if (made != drops || made != 2 || lr != 5) { return 4; }
+    log = 0ui32;
+    if (sumr(a: [step(d: 1ui32), step(d: 2ui32)]) != 3 || log != 12ui32) { return 5; }
+    return 42;
+}

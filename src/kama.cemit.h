@@ -3505,9 +3505,12 @@ private:
     // Can a `NAME` handle's drop dispatch anything? A `for value` contract admits only kinds that own
     // nothing, so its `kama_dtor` slot is NULL everywhere and the call is not emitted at all.
     bool ifaceDropCanDispatch(const std::string& iface) const;
-    // If `ea` indexes a collection, fill coll/recvExpr/idx and return true.
-    bool collectionElemAccess(ElementAccessNode* ea, std::string& coll,
-                              std::string& recvExpr, std::string& idx);
+    // If `ea` indexes a collection, fill coll/recvExpr/idx and return true. `pre`: statements the access must run first
+    // where no statement may precede it (a loop condition): the collection reached, and held, before an index that acts.
+    // The caller wraps its access in them (withPre). `preStmts`, when given, gets the same statements one by one, for a
+    // store that hoists them ahead of its value.
+    bool collectionElemAccess(ElementAccessNode* ea, std::string& coll, std::string& recvExpr, std::string& idx,
+                              std::string& pre, std::vector<std::string>* preStmts = nullptr);
     // A C lvalue (a PLACE) for `e`. An indexed element is lowered through the bounds-checked
     // `NAME__at(self,i) -> T*` intrinsic (`(*NAME__at(&recv, i))`, recursing so `a[i][j]` chains),
     // or a user place-`operator[]` (`(*Class__op_index(&recv, i))`), so it can be a write target / a
@@ -4003,7 +4006,9 @@ private:
     TernaryExpressionNode* ternaryPlaceIn(SharedExpression e);   // KR-585: the borrowed `?:` a place goes through, or null
     bool        refuseValueTarget(SharedExpression target, int line);              // a write into a value, not a place
     bool        refuseStepKind(SharedExpression target, int token, int line);      // `++`/`--` on a string, a `bool` or a `Simd`
-    bool        refuseCompoundRhsWrite(AssignmentNode* v);   // `a[0] += grow(b: ref a)`: the place is reached first
+    // `a[0] += grow(b: ref a)`: the place is reached first. `coll`: a plain `=` into a collection's element, which
+    // reaches the collection first (`rows[0].ia[1] = growR(a: ref rows)`).
+    bool        refuseCompoundRhsWrite(AssignmentNode* v, SharedExpression coll = nullptr);
     // What a place stands in, and whether a write of that can move it (`box`: the path of the box it is in, when replacing
     // that box is the one way it moves; `boxAt`: that box).
     bool        placeCanMove(SharedExpression target, std::vector<std::vector<std::string>>& in, std::vector<std::string>& box,

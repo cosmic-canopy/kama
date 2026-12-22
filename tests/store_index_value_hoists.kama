@@ -1,0 +1,62 @@
+// A store into a built-in collection's element reaches the collection, then the index, then runs the value, when the
+// value is one that hoists statements ahead of the store (a `match`, an array literal whose later element acts, a
+// `string` built from parts). In 0.9.1285's first form the place's temporaries went ahead of the value but the access's
+// own, which they name, stayed in the store: `grid[kx()][kx()] += idi(x: match …)` named one before C declared it (a C
+// compile error), and `rows[cur].ia[kx()] = idi(x: match … adv(c: ref cur) …)` reached `rows[cur]` after the value had
+// moved `cur`, writing `rows[1]`. The adversarial review found both.
+import { std::memory::Shared, std::collections::DynamicArray };
+type enum Sel { A, B }
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [0; 4]; } }
+type resource H { DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public const fn isize peek() { return 1; }
+    public const fn int32 at1() { return this.rows[0].ia[1]; } }
+type resource O { Shared<H> sh; public ctor make(Shared<H> h) { this.sh = give h; }
+    public fn void st() { this.sh.rowAt(i: 0).ia[kx()] = idi(x: match (sel()) { case A: 7; case B: 8; }); }
+    public fn void add() { this.sh.rowAt(i: 0).ia[kx()] += idi(x: match (sel()) { case A: 7; case B: 8; }); } }
+fn Sel sel() { return Sel::A; }
+fn isize kx() { return 1; }
+fn int32 idi(int32 x) { return x; }
+fn int32 adv(ref isize c) { c = c + 1; return 7; }
+fn int32 sumv(InlineArray<int32>#(2) a) { return a[0] + a[1]; }
+fn int32 two(string s, int32 k) { return cast<int32>(s.length()) + k; }
+static uint32 log = 0ui32;
+fn int32 step(uint32 d) { log = log * 10ui32 + d; return cast<int32>(d); }
+fn isize stepz(uint32 d) { log = log * 10ui32 + d; return 1; }
+fn uint8 main() {
+    // A compound whose collection's C calls something, with an index that acts and a value that hoists.
+    InlineArray<InlineArray<int32>#(2)>#(2) grid = [[0; 2]; 2];
+    grid[kx()][kx()] += idi(x: match (sel()) { case A: 1; case B: 2; });
+    grid[kx()][kx()] += sumv(a: [idi(x: 1), idi(x: 2)]);
+    string nm = "ab";
+    grid[kx()][kx()] += two(s: nm + "c", k: idi(x: 1));
+    if (grid[1][1] != 8) { return 1; }
+    DynamicArray<Row> rows = DynamicArray.empty(); rows.add(item: Row.make()); rows.add(item: Row.make());
+    rows[0].ia[kx()] += idi(x: match (sel()) { case A: 5; case B: 6; });
+    if (rows[0].ia[1] != 5) { return 2; }
+    // A plain `=` reaches its element before the value moves what names it.
+    isize cur = 0;
+    rows[cur].ia[kx()] = idi(x: match (sel()) { case A: adv(c: ref cur); case B: 0; });
+    if (rows[0].ia[1] != 7 || rows[1].ia[1] != 0 || cur != 1) { return 3; }
+    InlineArray<InlineArray<int32>#(2)>#(2) g = [[0; 2]; 2];
+    isize r = 0;
+    g[r][kx()] = idi(x: match (sel()) { case A: adv(c: ref r); case B: 0; });
+    if (g[0][1] != 7 || g[1][1] != 0) { return 4; }
+    // ...in written order: the collection, the index, the value.
+    H h = H.make();
+    h.rowAt(i: stepz(d: 1ui32) - 1).ia[stepz(d: 2ui32)] = idi(x: match (sel()) { case A: step(d: 3ui32); case B: 8; });
+    if (log != 123ui32) { return 5; }
+    log = 0ui32;
+    rows[stepz(d: 1ui32) - 1].ia[stepz(d: 2ui32)] = idi(x: match (sel()) { case A: step(d: 3ui32); case B: 8; });
+    if (log != 123ui32) { return 6; }
+    // Through a `Shared`, the element's collection is held while the value runs, and reached through `this` in a method.
+    Shared<H> a = new H.make(); Shared<H> b = a;
+    a.rowAt(i: 0).ia[b.peek()] = idi(x: match (sel()) { case A: 7; case B: 8; });
+    if (a.at1() != 7) { return 7; }
+    O o = O.make(h: copy a);
+    o.st();
+    o.add();
+    if (a.at1() != 14) { return 8; }
+    return 42;
+}

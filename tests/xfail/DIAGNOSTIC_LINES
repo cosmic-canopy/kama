@@ -1072,6 +1072,7 @@ import_repeated	import_repeated.kama:4:24
 in_as_name	in_as_name.kama:5:19 in_as_name.kama:6:41
 index_const_write	index_const_write.kama:6:4
 index_give_element	index_give_element.kama:3:0 index_give_element.kama:5:29 index_give_element.kama:5:4 index_give_element.kama:6:4 index_give_element.kama:7:19 index_give_element.kama:7:4 index_give_element.kama:8:23
+index_impure_first_object	index_impure_first_object.kama:16:14 index_impure_first_object.kama:17:14
 index_moves_collection	index_moves_collection.kama:11:95 index_moves_collection.kama:14:11 index_moves_collection.kama:16:88
 index_no_operator	index_no_operator.kama:10:39
 index_one_expression	index_one_expression.kama:16:16 index_one_expression.kama:16:32 index_one_expression.kama:16:47 index_one_expression.kama:17:7
@@ -2159,6 +2160,7 @@ static_ref_ternary_arm	static_ref_ternary_arm.kama:8:23
 static_shadows_inherited	static_shadows_inherited.kama:11:0
 static_this	static_this.kama:5:42
 static_virtual	static_virtual.kama:5:4
+store_value_moves_collection	store_value_moves_collection.kama:15:4 store_value_moves_collection.kama:17:4
 string_bytes_no_constview	string_bytes_no_constview.kama:6:14
 string_bytes_no_constview_borrow	string_bytes_no_constview_borrow.kama:5:4
 string_bytes_no_constview_chained	string_bytes_no_constview_chained.kama:5:23

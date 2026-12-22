@@ -1,0 +1,13 @@
+// KR-608: a built-in collection reached through a `Shared` is held while its index runs, as a user `operator[]`'s
+// receiver and a method's are: `a.rowAt(i: 0).ia[b.grow()]` traps when `a` and `b` share their object, as
+// `a.rowAt(i: 0).get(i: b.grow())` does. Through 0.9.1284 the read went through the buffer `grow` had freed (ASan
+// heap-use-after-free); a `string` reached so (`a.rowAt(i: 0).name[b.grow()]`) read freed memory too.
+import { std::memory::Shared, std::collections::DynamicArray };
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } }
+type resource H {
+    DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn isize grow() { for (int32 i = 0; i < 1000; i++) { this.rows.add(item: Row.make()); } return 1; }
+}
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; int32 r = a.rowAt(i: 0).ia[b.grow()]; return cast<uint8>(r); }

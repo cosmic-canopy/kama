@@ -1,0 +1,33 @@
+// KR-608: a built-in collection reached through a `Shared` is held while an index that acts runs, and while a plain
+// `=`'s value runs, and reading the object meanwhile stays legal: through the second handle, in a loop's condition, in
+// an operand that runs only sometimes, and in a store's index and value. A collection in a local is not held.
+// The index runs before the value (`ia[one(k: ref k)] = seven(k: ref k)` bumps `k` first), and the collection before
+// both; a value that writes a local collection is stored into it (`ia[0] = touch(a: ref ia)`), which stays where it is.
+import { std::memory::Shared, std::collections::DynamicArray };
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [10; 4]; } }
+type resource H {
+    DynamicArray<Row> rows; int32 n;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); this.n = 0; }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public const fn isize peek() { return 1; }
+    public const fn int32 count() { return this.n; }
+}
+fn isize one(ref int32 k) { k = k + 1; return 1; }
+fn int32 seven(ref int32 k) { k = k * 7; return 7; }
+fn int32 touch(ref InlineArray<int32>#(3) a) { a[2] = 9; return 3; }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> b = a;
+    int32 r = a.rowAt(i: 0).ia[b.peek()];
+    int32 loops = 0;
+    while (a.rowAt(i: 0).ia[b.peek()] < 13 && loops < 10) { int32 nv = a.rowAt(i: 0).ia[1] + 1; a.rowAt(i: 0).ia[1] = nv; loops++; }
+    bool c = loops > 100 && a.rowAt(i: 0).ia[b.peek()] == 0;
+    int32 k = 1;
+    InlineArray<int32>#(3) ia = [5; 3];
+    ia[one(k: ref k)] = seven(k: ref k);
+    ia[0] = touch(a: ref ia);
+    a.rowAt(i: 0).ia[b.peek()] = 20;
+    a.rowAt(i: 0).ia[0] = b.count();
+    if (r != 10 || loops != 3 || c || ia[1] != 7 || k != 14 || ia[0] != 3 || ia[2] != 9) { return 1; }
+    if (a.rowAt(i: 0).ia[1] != 20 || a.rowAt(i: 0).ia[0] != 0) { return 2; }
+    return 42;
+}

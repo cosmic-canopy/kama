@@ -1,0 +1,13 @@
+// KR-608: a plain `=` into a built-in collection's element reaches the collection before its value runs, so one reached
+// through a `Shared` is held while the value runs: `a.rowAt(i: 0).ia[1] = b.grow()` traps when `a` and `b` share their
+// object, as `a.rowAt(i: 0).ia[1] += b.grow()` does. Through 0.9.1284 the store went into the buffer `grow` had freed
+// (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } }
+type resource H {
+    DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 1000; i++) { this.rows.add(item: Row.make()); } return 1; }
+}
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; a.rowAt(i: 0).ia[1] = b.grow(); return 0; }

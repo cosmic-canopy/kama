@@ -1,0 +1,20 @@
+// A plain `=` into a collection's element reaches the collection before its value runs (placeBeforeValue), and the
+// element when it stores. So a value that moves the collection is refused, as a compound's right side is: through
+// 0.9.1284 `rows[0].ia[1] = growR(a: ref rows)`, an `InlineArray` in an element of the array `growR` adds to, stored
+// into the buffer `growR` had freed (ASan heap-use-after-free). A store into a local `InlineArray` whose value writes
+// the array builds, since the array stays where it is (shared_hold_builtin_index_sound's `ia[0] = touch(a: ref ia)`).
+import { std::collections::DynamicArray };
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } }
+type resource H { DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn int32 grow() { for (int32 i = 0; i < 1000; i++) { this.rows.add(item: Row.make()); } return 1; } }
+fn int32 growR(ref DynamicArray<Row> a) { for (int32 k = 0; k < 1000; k++) { a.add(item: Row.make()); } return 1; }
+fn uint8 main() {
+    DynamicArray<Row> rows = DynamicArray.empty(); rows.add(item: Row.make());
+    rows[0].ia[1] = growR(a: ref rows);
+    H h = H.make();
+    h.rowAt(i: 0).ia[2] = h.grow();
+    rows[0] = Row.make();
+    return 0;
+}

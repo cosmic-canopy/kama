@@ -6784,6 +6784,12 @@ static int cBracketDepth(const std::string& c)
     return most;
 }
 
+// An access the statements `pre` run before, where no statement may precede it (collectionElemAccess's `pre`).
+static std::string withPre(const std::string& pre, const std::string& e)
+{
+    return pre.empty() ? e : "({ " + pre + e + "; })";
+}
+
 // How deep one expression lowers (KR-304). What kama accepts cannot be whatever the C compiler survives: clang's own
 // stack gives out somewhere past a thousand brackets (Apple's and Ubuntu's took 1,000 nested parentheses and crashed by
 // 2,000, at 8 MiB), and a macro doubles what is written here, so `int` terms died at 800 of them. So the emitter stops
@@ -7319,9 +7325,16 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         checkConstWrite(v->unaryExpression, v->line);   // no write to/through const
         if (v->token != EQ && refuseCompoundRhsWrite(v)) return "0";
         // In a body entered clean, a compound whose place is held over its right side (placeBeforeValue) emits that side
-        // as inside a window, so a write through `this` there is checked against the hold (insideOwnWindow).
-        const ScopedSpan heldSpan(_holdSpans, v->token != EQ && _thisClean && !_scopes.empty() && !_ctCheck
-                                              && operandMayAct(v->expression) && willHold(v->unaryExpression, false, true, true));
+        // as inside a window, so a write through `this` there is checked against the hold (insideOwnWindow). So does a
+        // plain `=` into a collection's element, whose collection is held so.
+        SharedExpression heldOver = v->token != EQ ? v->unaryExpression : SharedExpression();
+        if (auto* sea = v->token == EQ ? dynamic_cast<ElementAccessNode*>(v->unaryExpression.get()) : nullptr) {
+            SharedExpression c = sea->expression ? sea->expression : std::static_pointer_cast<ExpressionNode>(sea->identifier);
+            auto ci = c ? _classes.find(receiverClass(c)) : _classes.end();
+            if (ci != _classes.end() && ci->second.isIntrinsicColl) heldOver = c;
+        }
+        const ScopedSpan heldSpan(_holdSpans, heldOver && _thisClean && !_scopes.empty() && !_ctCheck
+                                              && operandMayAct(v->expression) && willHold(heldOver, false, true, true));
         // A write in an expression is an access too (KR-211); a statement's was checked before it (emitStatement).
         if (_writeChecked != v) {
             const std::string wc = writeAccessC(v->unaryExpression, v->line);
@@ -7433,16 +7446,36 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         }
         // Indexed assignment to a collection lowers to __set, not `lhs = rhs`.
         if (auto* ea = dynamic_cast<ElementAccessNode*>(v->unaryExpression.get())) {
-            std::string coll, recvExpr, idx;
-            if (collectionElemAccess(ea, coll, recvExpr, idx)) {
+            std::string coll, recvExpr, idx, ixPre;
+            std::vector<std::string> ixStmts;
+            if (collectionElemAccess(ea, coll, recvExpr, idx, ixPre, &ixStmts)) {
+                // A plain `=` reaches the collection before its value runs, so a value that moves it is refused, as a
+                // compound's right side is, and one reached through a `Shared` is held while the value runs (KR-608).
+                // Which order a plain `=` runs in, on every store path, is KR-676's ruling.
+                const SharedExpression collAt = ea->expression ? ea->expression
+                                                               : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+                if (v->token == EQ && refuseCompoundRhsWrite(v, collAt)) return "0";
                 std::string rp = "&(" + recvExpr + ")";
                 const size_t h0 = _hoisted.size();
                 std::string rhs = emitExpression(v->expression);
                 std::string pre;   // the place's temporaries, when the value may act (placeBeforeValue)
-                auto inOrder = [&](const std::string& call) { return placeFirst(pre, call); };
+                // When the value hoisted statements, the place's temporaries go ahead of them, and the access's own, which
+                // they name, ahead of those, so the collection is reached first on every path. Through the first form of
+                // this change the access's stayed in the statement: `grid[kx()][kx()] += idi(x: match …)` named a
+                // temporary before C declared it, and `rows[cur].ia[kx()] = idi(x: match … adv(c: ref cur) …)` reached
+                // `rows[cur]` after the value had moved `cur`.
+                auto placeAhead = [&](const std::vector<std::string*>& parts, SharedExpression held) {
+                    const size_t hb = _hoisted.size();
+                    pre = placeBeforeValue(parts, v->expression, h0, held, v->line);
+                    if (_hoisted.size() > hb && !ixStmts.empty()) {
+                        _hoisted.insert(_hoisted.begin() + (long)h0, ixStmts.begin(), ixStmts.end());
+                        ixPre.clear();
+                    }
+                };
+                auto inOrder = [&](const std::string& call) { return withPre(ixPre, placeFirst(pre, call)); };
                 if (v->token == EQ) {
-                    pre = placeBeforeValue({ &rp, &idx }, v->expression, h0);
-                    return inOrder(coll + "__set(" + rp + ", " + idx + ", " + rhs + ", " + trapLoc(v->line) + ")");
+                    placeAhead({ &rp, &idx }, collAt);
+                    return inOrder(coll + "__set(" + rp + ", " + idx + ", " + checkedValue(rhs) + ", " + trapLoc(v->line) + ")");
                 }
                 // Compound (a[i] += x): mutate the element in place through the bounds-checked `*__at`
                 // place — the index is evaluated ONCE (no double `__get`+`__set`), and a nested
@@ -7451,11 +7484,11 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 // index is evaluated once, the sub-`int` result is range-checked, `/=` checks its divisor.
                 if (*compoundOp(v)) {
                     std::string at = coll + "__at((" + coll + "*)" + rp + ", " + idx + ", " + trapLoc(v->line) + ")";
-                    pre = placeBeforeValue({ &at }, v->expression, h0, v->unaryExpression, v->line);
+                    placeAhead({ &at }, v->unaryExpression);
                     return inOrder(std::string(compoundOp(v)) + "(" + at + ", " + checkedValue(rhs) + ", " + trapLoc(v->line) + ")");
                 }
-                return "((*" + coll + "__at((" + coll + "*)&(" + recvExpr + "), " + idx + ", " + trapLoc(v->line) + ")) "
-                            + assignmentOperator(v->token) + " (" + rhs + "))";
+                return withPre(ixPre, "((*" + coll + "__at((" + coll + "*)&(" + recvExpr + "), " + idx + ", "
+                                      + trapLoc(v->line) + ")) " + assignmentOperator(v->token) + " (" + rhs + "))");
             }
             // A user place-returning `operator[]`: assign/compound-assign THROUGH the place.
             if (indexesUserOp(ea)) {
@@ -7585,11 +7618,11 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
 
     if (auto* ea = dynamic_cast<ElementAccessNode*>(n)) {
         if (refuseMatchReceiver(ea->expression, "[…]", ea->line)) return "0";
-        std::string coll, recvExpr, idx;
-        if (collectionElemAccess(ea, coll, recvExpr, idx)) {
+        std::string coll, recvExpr, idx, ixPre;
+        if (collectionElemAccess(ea, coll, recvExpr, idx, ixPre)) {
             // `__get` borrows its receiver by address (`&recv`); a receiver with no address — a string
             // literal, `s.concat(x)`, `s.bytes()` — is already held in a temporary (indexReceiverPlace).
-            return coll + "__get((" + coll + "*)&(" + recvExpr + "), " + idx + ", " + trapLoc(ea->line) + ")";
+            return withPre(ixPre, coll + "__get((" + coll + "*)&(" + recvExpr + "), " + idx + ", " + trapLoc(ea->line) + ")");
         }
         // A user place-returning `operator[]`: read the value out of the place.
         if (indexesUserOp(ea)) return emitPlace(expr);
@@ -24399,10 +24432,14 @@ void CEmitter::emitCollectionDefs(bool typesOnly)
     if (!_collections.empty()) *_out << "\n";
 }
 
+static bool cTextCalls(const std::string& c);   // below, beside operandMayAct
+
 // If `ea` indexes a collection, fill coll (cName), recvExpr, idx; return true.
-bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll,
-                                    std::string& recvExpr, std::string& idx)
+bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll, std::string& recvExpr, std::string& idx,
+                                    std::string& pre, std::vector<std::string>* preStmts)
 {
+    pre.clear();
+    if (preStmts) preStmts->clear();
     if (!ea) return false;
     SharedExpression recv = ea->expression ? ea->expression
                                            : std::static_pointer_cast<ExpressionNode>(ea->identifier);
@@ -24458,7 +24495,8 @@ bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll,
     // The collection is reached before its index runs, as a user `operator[]`'s receiver is (KR-655), so an index that
     // moves what the collection is in is refused: through 0.9.1283 `a[0].ia[grow(a: ref a)]`, an `InlineArray` in an
     // element of the `DynamicArray` `grow` adds to, read and stored through the buffer `grow` had freed.
-    if (idxExpr && !_probingTemplate && !_ctCheck && operandMayAct(idxExpr)) {
+    const bool idxActs = idxExpr && !_probingTemplate && !_ctCheck && !_scopes.empty() && operandMayAct(idxExpr);
+    if (idxActs) {
         std::vector<std::vector<std::string>> rin;
         std::vector<std::string> rbox;
         size_t rown = 0;
@@ -24478,7 +24516,56 @@ bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll,
                          + ". Compute the index into a local first").c_str(), ea);
         }
     }
-    idx      = idxExpr ? emitExpression(idxExpr) : "0";
+    // ...and its run-time twin: with two `Shared` handles to one object, which one an index writes through is a run-time
+    // fact, so a collection reached through a `Shared` is held while its index runs (holdPlace, KR-608), as a user
+    // `operator[]`'s receiver is and a method's: through 0.9.1284 `a.rowAt(i: 0).ia[b.grow()]` read the buffer `grow`
+    // freed, where `a.rowAt(i: 0).get(i: b.grow())` trapped. One that runs code is reached into a temporary first, so it
+    // runs before the index on every ABI, as a method's receiver does (emitReorderedCall's `kama_recv`).
+    //
+    // A first object reached through code (`hs[cnt()].rowAt(i: 0).ia[…]`, `getH(h: a).…`) names none the hold can hold,
+    // and a built-in index has no access of its own to refuse it, so it asks what a method receiver's access asks
+    // (armReceiverAccess) and refuses it as the compound, `ref` argument and receiver forms are; and the hold says so of
+    // one further along (sayImpure).
+    //
+    // The temporary is the access's own (`withPre`), never hoisted: the element is reached through it where the access
+    // runs, and a pointer taken ahead of the statement would outlive what a sibling hoisted after it does. Through the
+    // first form of this change `rows[0][kx()] + growS(a: ref rows)` concatenated through the buffer `growS` freed. A
+    // receiver whose C builds a compound literal (`mkPts()[k()]`) takes none: the literal would end with the `({ … })`
+    // that took its address, and the place reached through it outlives that. Such a value is fresh, so no `Shared` holds
+    // it.
+    bool impureFirst = false;
+    if (idxActs && !_inNamedCtorBody && !_inDtorBody) {
+        AccessTarget at;
+        if (!accessTargetOf(recv, at, &impureFirst) && impureFirst)
+            unsupported(("this index reaches a value a `Shared` may hold through `" + at.shown + "`, whose reading runs "
+                         "code, while the index runs — name the object first, so the hold knows which object it holds")
+                            .c_str(), ea->line);
+    }
+    std::vector<std::string> decls, holds;
+    if (idxActs && !impureFirst && (cTextCalls(recvExpr) || willHold(recv, false, true))
+        && recvExpr.find("[]){") == std::string::npos) {
+        const std::string r = "kama_ixr" + std::to_string(_tempCounter++);
+        decls.push_back("__auto_type " + r + " = &(" + recvExpr + ");");
+        recvExpr = "(*" + r + ")";
+        holds = holdPlace(recv, ea->line, decls, false, true, /*sayImpure=*/true);
+        for (const std::string& d : decls) pre += d + " ";
+        if (preStmts) *preStmts = decls;
+    }
+    {
+        // In a body entered clean, an index run while its collection is held is emitted as inside a window, so a write
+        // through `this` there is checked against the hold (insideOwnWindow).
+        ScopedSpan heldSpan(_holdSpans, !holds.empty() && _thisClean && willHold(recv, false, true, true));
+        idx = idxExpr ? emitExpression(idxExpr) : "0";
+    }
+    if (!holds.empty()) {   // let go once the index is evaluated, before the access reads or writes the element
+        std::string drops;
+        for (auto it = holds.rbegin(); it != holds.rend(); ++it) {
+            auto c = _holdCheck.find(*it);
+            drops += (c != _holdCheck.end() ? c->second : "kama_hold_drop(&" + *it + "); ") + _holdRegionEnd[*it];
+        }
+        const std::string v = "kama_ixv" + std::to_string(_tempCounter++);
+        idx = "({ __auto_type " + v + " = (" + idx + "); " + drops + v + "; })";
+    }
     return true;
 }
 
@@ -24492,9 +24579,10 @@ std::string CEmitter::emitPlace(SharedExpression e)
         if (t != _chainTemps.end()) return t->second;
     }
     if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) {
-        std::string coll, recvExpr, idx;
-        if (collectionElemAccess(ea, coll, recvExpr, idx))   // recvExpr is itself a place (recursive)
-            return "(*" + coll + "__at((" + coll + "*)&(" + recvExpr + "), " + idx + ", " + trapLoc(ea->line) + "))";
+        std::string coll, recvExpr, idx, ixPre;
+        if (collectionElemAccess(ea, coll, recvExpr, idx, ixPre))   // recvExpr is itself a place (recursive)
+            return "(*" + withPre(ixPre, coll + "__at((" + coll + "*)&(" + recvExpr + "), " + idx + ", " + trapLoc(ea->line) + ")")
+                 + ")";
         // A user place-returning `operator[]`: `a[i]` -> `(*Class__op_index(&(place of a), i))`.
         // The receiver is emitted as a place too, so a nested `m[i][j]` chains cleanly.
         SharedExpression recv = ea->expression ? ea->expression
@@ -25422,13 +25510,39 @@ std::string CEmitter::emitArrayLiteral(ArrayLiteralNode* al, const std::string* 
         // materialized into a hoisted temp (ISO C, no statement-expression), like an operator operand.
         // An owning array takes each element as a hand-off, as `DynamicArray.add` does (arrayElemHandoff).
         const bool owning = !isSimd && isOwningFixed(ty);
-        for (size_t i = 0; i < al->elements->size(); ++i) {
+        const size_t ne = al->elements->size();
+        // The elements run in the order written, as a call's arguments do. C sequences an initializer list's expressions
+        // indeterminately (C11 6.7.9p23), and what a later element hoists runs ahead of the whole literal, so an element
+        // ahead of one that may act is evaluated into a temporary as it is written (emitReorderedCall's `kama_seqarg`):
+        // hoisted where there is a statement slot, else in a statement expression the literal is copied out of. Through
+        // 0.9.1284 `[growM(a: ref rows), rows[0].get(i: k())]` reached `rows[0]` (a hoisted receiver) before `growM` ran
+        // and read the buffer it freed. An owner taken into such a temporary is in flight until the array takes it, so a
+        // later element that leaves the expression (a `match` arm's `break`) drops it; one already read from a temporary
+        // hoisted in order (moved in, or in flight) is not taken twice. A `copy` is made where it is written.
+        long lastActs = -1;
+        if (!_scopes.empty() && !_ctCheck && !_probingTemplate)
+            for (size_t i = 0; i < ne; ++i) if (operandMayAct((*al->elements)[i])) lastActs = (long)i;
+        auto inOrderAlready = [](const std::string& c) {
+            return c.rfind("(kama__fe[", 0) == 0
+                || (c.rfind("kama_aelt", 0) == 0 && c.find_first_not_of("0123456789", 9) == std::string::npos);
+        };
+        std::vector<std::string> ec(ne);
+        std::string seq;   // the temporaries, where there is no statement slot
+        for (size_t i = 0; i < ne; ++i) {
             const SharedExpression& el = (*al->elements)[i];
             judgeElement(el);
-            s += (i ? ", " : " ") + (owning ? arrayElemHandoff(el, elemCType, al->line) : emitOperandByValue(el));
+            ec[i] = owning ? arrayElemHandoff(el, elemCType, al->line) : emitOperandByValue(el);
+            if ((long)i >= lastActs || argIsConstant(el) || isUnsuffixedLiteralTree(el.get()) || inOrderAlready(ec[i]))
+                continue;
+            const std::string t = "kama_ael" + std::to_string(_tempCounter++);
+            const std::string decl = "__auto_type " + t + " = (" + ec[i] + ");";
+            if (_hoistOK) { _hoisted.push_back(decl); ec[i] = owning ? holdInFlight(t, elemCType) : t; }
+            else { seq += decl + " "; ec[i] = t; }
         }
+        for (size_t i = 0; i < ne; ++i) s += (i ? ", " : " ") + ec[i];
         s += isSimd ? " }" : " } }";
-        return s;
+        // An lvalue as the plain literal is (a `const ref` argument takes its address), and as long-lived.
+        return seq.empty() ? s : "(" + ty + "[]){ ({ " + seq + s + "; }) }[0]";
     }
     // fill form `[v; count]` — the count must be a constant equal to N.
     int64_t fc;
@@ -39776,9 +39890,14 @@ bool CEmitter::refuseValueTarget(SharedExpression target, int line)
 // `i32`, whose right operand it evaluates first (rustc 1.97.1), where kama reaches every place first, one order for all
 // types. A variable or field reached through nothing that can move is not refused: its storage stays where it is
 // whatever the right side does.
-bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
+//
+// A plain `=` into a collection's element reaches the collection first (placeBeforeValue) and the element when it stores,
+// so `coll` is what is judged: `rows[0] = growR(a: ref rows)` stores through `rows`, which stays where it is, and
+// `rows[0].ia[1] = growR(a: ref rows)` through `rows[0].ia`, which `growR` moves. Through 0.9.1284 that one wrote into
+// the buffer `growR` freed.
+bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v, SharedExpression coll)
 {
-    SharedExpression target = v->unaryExpression;
+    SharedExpression target = coll ? coll : v->unaryExpression;
     std::vector<std::vector<std::string>> in;
     std::vector<std::string> box;
     std::vector<std::string> hit;
@@ -39792,8 +39911,8 @@ bool CEmitter::refuseCompoundRhsWrite(AssignmentNode* v)
     int movedLine = 0;
     const bool frees = !strict || laterWriteMoves(in, box, false, v->expression, moved, movedLine, own, false);
     unsupported(("the right side of `" + assignmentOperator(v->token) + "` writes `" + placeText(hit) + "` (line "
-                 + std::to_string(hitLine) + "), which `" + unparseExpr(target) + "` is in, and the place it writes is "
-                 "reached first: " + (frees ? std::string("it would point at storage the right side moved or freed")
+                 + std::to_string(hitLine) + "), which `" + unparseExpr(target) + "` is in, and the "
+                 + (coll ? "collection it stores into" : "place it writes") + " is reached first: " + (frees ? std::string("it would point at storage the right side moved or freed")
                  : "a `Shared` may hold what it is in, so it is held from there until it is written, and any write "
                    "there traps while it is held") + ". Compute the right side into a local first").c_str(), v->line);
     return true;
@@ -60685,9 +60804,9 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
     if (auto* ea = dynamic_cast<ElementAccessNode*>(receiver.get())) {
         // `list[i].m()` — borrow the element IN PLACE via the bounds-checked `__at`
         // (a T* into the buffer). No copy, no temp; a plain nested call, strictly ISO C.
-        std::string coll, recvExpr, idx;
-        if (collectionElemAccess(ea, coll, recvExpr, idx))
-            recvPtr = coll + "__at((" + coll + "*)&(" + recvExpr + "), " + idx + ", " + trapLoc(ea->line) + ")";
+        std::string coll, recvExpr, idx, ixPre;
+        if (collectionElemAccess(ea, coll, recvExpr, idx, ixPre))
+            recvPtr = withPre(ixPre, coll + "__at((" + coll + "*)&(" + recvExpr + "), " + idx + ", " + trapLoc(ea->line) + ")");
         else
             recvPtr = "&(" + emitExpression(receiver) + ")";
     } else if (cls == "kama_string") {

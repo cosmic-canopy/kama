@@ -1,0 +1,21 @@
+// KR-608: a plain `=` into a built-in collection's element, reached through a `Shared`, holds the collection while its
+// value runs, also when the value hoists statements ahead of the store: `grow` through the second handle traps. Through
+// 0.9.1284 the store went into the buffer `grow` had freed (ASan heap-use-after-free), and in 0.9.1285's first form the
+// store named the hold before C declared it (a C compile error).
+import { std::memory::Shared, std::collections::DynamicArray };
+type enum Sel { A, B }
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } }
+type resource H {
+    DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public const fn isize peek() { return 1; }
+    public fn int32 grow() { for (int32 i = 0; i < 1000; i++) { this.rows.add(item: Row.make()); } return 1; }
+}
+fn Sel sel() { return Sel::A; }
+fn int32 idi(int32 x) { return x; }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> b = a;
+    a.rowAt(i: 0).ia[b.peek()] = idi(x: match (sel()) { case A: b.grow(); case B: 0; });
+    return 0;
+}

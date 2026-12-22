@@ -1,0 +1,19 @@
+// A built-in index whose collection is reached through a `Shared` the program reaches by running code (`hs[cnt()]`,
+// `getH(h: a)`) names no object its hold can hold while the index runs, so it is refused, as the compound, `ref`
+// argument and method receiver forms are ("name the object first"). Through 0.9.1284 `hs[cnt()].rowAt(i: 0).ia[b.grow()]`
+// read the buffer `grow` had freed (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } }
+type resource H { DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn isize grow() { for (int32 i = 0; i < 1000; i++) { this.rows.add(item: Row.make()); } return 1; } }
+fn isize cnt() { return 0; }
+fn Shared<H> getH(Shared<H> h) { return h; }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> b = a;
+    DynamicArray<Shared<H>> hs = DynamicArray.empty(); hs.add(item: copy a);
+    int32 r = hs[cnt()].rowAt(i: 0).ia[b.grow()];
+    int32 s = getH(h: copy a).rowAt(i: 0).ia[b.grow()];
+    return cast<uint8>(r + s);
+}

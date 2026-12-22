@@ -3812,6 +3812,62 @@ ruling; a user `operator[]` with any other index type already answers to the arg
 option 1, and the comparison with other languages read and cited, before the ruling. **Size:** S for the refusal, M
 with the corpus under option 1.
 
+<a id="s2-store-order"></a>
+
+### A plain `=` runs its place and its value in the C compiler's order (KR-676)
+
+**Found 2026-12-21** while a built-in index was given the run-time hold (`0.9.1285`). SPEC states the order of a call's
+arguments, an operator's operands, a method's receiver and a compound assignment, "on every target and with any C
+compiler" (*Evaluation order*), and says nothing of a plain `=`, whose order is whatever its C is. On `0.9.1285`, clang:
+
+```kama fragment
+xs[i()] = f();          // a `DynamicArray` (std's `operator[]`): `f`, then `i`
+ia[i()] = f();          // an `InlineArray` (a built-in store): `i`, then `f`
+h.at(k: 0).x = f();     // a place a method hands back: `f`, then `at`
+xs[i()] += f();         // a compound: `i`, then `f`, as SPEC says
+```
+
+The first and third lower to a C assignment (`*op_index(&xs, i()) = f()`), whose operands C leaves unsequenced (C11
+6.5.16p3: "The evaluations of the operands are unsequenced"); clang runs the right one first, and `--cc gcc` need not.
+The second is a call, `__set(&ia, i(), f())`, which `placeBeforeValue` orders place first so that the MSVC ABI agrees.
+So two spellings of one store disagree, and two of them lean on C. Through `0.9.1284` the built-in form wrote freed
+memory when its value grew what the collection is in (`rows[0].ia[1] = growR(a: ref rows)`); `0.9.1285` refuses that
+as a compound's right side is refused, and holds the collection through a `Shared`. The other two paths are a hole for
+an aggregate: clang runs a scalar store's value first, but reaches a struct assignment's place first, so
+`rows[0] = growRow(a: ref rows)` (a `Row` holding an `InlineArray`), `rows[0].ia = growIA(a: ref rows)` and, through two
+handles, `a.rowAt(i: 0).pts[0].q = b.growQ()` write into the buffer the value freed (ASan heap-use-after-free,
+`0.9.1283` through `0.9.1285`).
+
+**What other languages do** (read 2026-12-21):
+
+- Rust (Reference, *Assignment expressions*): "The assigned value operand is evaluated first, followed by the assignee
+  expression." Its compound assignment runs the right side first over primitives and the place first otherwise.
+- Java (JLS 21 §15.26.1): the array reference, then the index, then the right-hand operand, then the null and bounds
+  checks, then the store.
+- Go (spec, *Assignment statements*): "First, the operands of index expressions and pointer indirections … on the left
+  and the expressions on the right are all evaluated in the usual order. Second, the assignments are carried out in
+  left-to-right order."
+- C++ (`[expr.assign]`p1): "The right operand is sequenced before the left operand."
+
+**Three answers:**
+
+1. **The place first, as a compound** (Java's order, and kama's for `+=`): `i`, then `f`, then the store. A value
+   that moves the place is refused, as a compound's right side is, and held through a `Shared`. `xs[0] = xs.removeLast()`
+   is refused, as `xs[0] += xs.removeLast()` is today.
+2. **The value first** (Rust, C++17): `f`, then `i`, then the store. Nothing is refused, since the place is reached
+   after the value ran; but `xs[i()] = f()` runs `f` first, against the written order every other kama form keeps, and
+   `=` and `+=` on one place run in opposite orders.
+3. **The index first, the place last** (Go's two phases): the index and the value run in the written order, then the
+   place is reached and stored into. `xs[0] = xs.removeLast()` builds, and traps on a one-element list as Rust's
+   `v[0] = v.pop().unwrap()` panics. A place a call hands back is reached when the call runs, in the written order,
+   so `h.at(k: 0).x = h.grow()` is refused as `h.at(k: 0) += h.grow()` is.
+
+**Recommendation: 3.** It keeps the written order of every piece of code the store runs, the one order kama promises,
+and reaches storage only once the value is in hand, so the common `xs[0] = xs.pop()` shape needs no refusal. Answer 1
+refuses that shape; answer 2 gives up the written order. Under 3, `0.9.1285`'s refusal of a value that moves a built-in
+collection (`store_value_moves_collection`) is lifted for a collection reached through names, fields and indexes
+(`rows[0].ia[1] = growR(a: ref rows)`), and stays for one a method hands back (`h.rowAt(i: 0).ia[2] = h.grow()`). **Size:** M (the three store paths emit one order; a fixture per form, `--cc gcc` included).
+
 <a id="s2-string-index-key"></a>
 
 ### A `string`-keyed `operator[]` is refused by the rule for text (KR-675)

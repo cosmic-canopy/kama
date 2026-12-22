@@ -327,7 +327,10 @@ a **place** (an lvalue): you can write a field through it (`a[i].x = v`), index 
 (`m[i][j] = v`), compound-assign it (`a[i] += x`), or borrow it (`ref a[i]`) — every form stays
 bounds-checked. (Reading `a[i]` still yields a copy.) `[…]` takes one index: two are written `m[i][j]`. <!-- xfail: index_one_expression -->
 The collection is reached before its index runs, so an index that moves what it is in is refused <!-- xfail: index_moves_collection -->
-(`a[0].ia[grow(a: ref a)]`).
+(`a[0].ia[grow(a: ref a)]`), and one reached through a `Shared` is held while its index runs, as a user <!-- test: shared_hold_builtin_index_sound -->
+`operator[]`'s receiver is: `a.rowAt(i: 0).ia[b.grow()]` traps where `b` shares `a`'s object. <!-- test: shared_hold_builtin_index -->
+One reached through a `Shared` the program finds by running code (`hs[cnt()].rowAt(i: 0).ia[b.grow()]`) is refused, <!-- xfail: index_impure_first_object -->
+as a method receiver reached so is: name the object first.
 
 ```kama
 import { std::collections::FixedArray, std::collections::DynamicArray };
@@ -2018,7 +2021,8 @@ What the model counts:
   `this`. A method that skips its own checks because its object was clean on entry
   checks them while it holds a place, which may be in its own object through a handle. So
   with `b` a second handle to `a`'s value, `a.at(i: 0) += b.grow()` traps at `grow`'s write, which would free the <!-- test: shared_hold_compound, shared_hold_this_compound -->
-  storage the place is in, as `put(p: ref a.at(i: 0), v: b.grow())` and `a.atV(i: 0).add(by: b.grow())` do. One <!-- test: shared_hold_ref_arg, shared_hold_receiver, shared_hold_view_arg, shared_hold_contract_arg -->
+  storage the place is in, as `put(p: ref a.at(i: 0), v: b.grow())` and `a.atV(i: 0).add(by: b.grow())` do, and <!-- test: shared_hold_ref_arg, shared_hold_receiver, shared_hold_view_arg, shared_hold_contract_arg -->
+  `a.rowAt(i: 0).ia[1] = b.grow()`, whose `InlineArray` is reached before the value runs. One <!-- test: shared_hold_builtin_store -->
   handle, named, is refused when it compiles; a copy of it handed to a callee is a second handle, met when it runs. <!-- xfail: compound_rhs_shared_receiver -->
   A place that cannot move is not held (`this.n += o.bumpN()`), and reading the value meanwhile stays legal. <!-- test: shared_hold_sound, shared_hold_hoisted -->
   Nor is a place whose one way to move is the replacement of the box it is in: a field of the object a `Shared` or
@@ -2165,7 +2169,8 @@ fn int32 add(int32 a, int32 b) { return a + b; }
 fn uint8 main() { return cast<uint8>(add(b: 20, a: 10)); }   // named args; reordered to declared order
 ```
 **Arguments are evaluated in the order they are written**, left to right, whatever order the parameters are <!-- test: arg_order -->
-declared in: `add(b: f(), a: g())` calls `f` first. An enum variant's payload is evaluated the same way. So
+declared in: `add(b: f(), a: g())` calls `f` first. An enum variant's payload is evaluated the same way, and so <!-- test: array_literal_order -->
+are an array literal's elements (`[f(), g()]` calls `f` first). So
 `both(a: copy s, b: give s)` copies `s` before it moves, and a `give s` written BEFORE a `copy s` leaves
 nothing for the copy to read, which is refused. <!-- xfail: arg_order_give_first -->
 C leaves a call's argument order unspecified; kama does not. The same order holds for an operator's operands, a <!-- test: operand_order -->
@@ -2181,7 +2186,10 @@ optional. `a[0] += grow(b: a)` is refused as the marked form is, and so are `a[0
 parameter is a `ref`, a writable contract argument and a constructor's `ref` <!-- xfail: compound_rhs_unmarked_ref, compound_rhs_contract_arg, compound_rhs_new_ref_arg -->
 argument, a write of an element (`g[0][0] += growRow(r: ref g[0])`), a method reached through an `Owned`, a <!-- xfail: compound_rhs_element_ref_arg, compound_rhs_element_receiver, compound_rhs_owned_receiver, compound_rhs_shared_receiver -->
 `Shared` or a contract, and a contract local, which writes the object it borrows (`h.at(i: 0) += k.grow()`). <!-- xfail: compound_rhs_contract_local, compound_rhs_contract_local_place, compound_rhs_contract_param_place -->
-Compute the right side first: `int32 d = grow(b: ref a); a[0] += d;`. A place that cannot move may be
+Compute the right side first: `int32 d = grow(b: ref a); a[0] += d;`. A plain `=` into an element of a built-in
+collection reaches the collection first and the element when it stores, so a value that moves the collection is <!-- xfail: store_value_moves_collection -->
+refused the same way (`rows[0].ia[1] = growR(a: ref rows)`, an `InlineArray` in an element of `rows`), while
+`ia[0] = touch(a: ref ia)` stores into a local `InlineArray`, which stays where it is. A place that cannot move may be <!-- test: shared_hold_builtin_index_sound -->
 written by its right side: `n += next(n: ref n)` reads `n` after `next` ran, and so does `this.n += this.bump()`. <!-- test: compound_rhs_plain_place -->
 An element of an `InlineArray` is in the array wherever the array is (`ia[0] += touch(a: ref ia)`), and a handle <!-- test: compound_inline_array_element -->
 handed to a parameter of its pointee's type lends the object, not the box (`o.x += setTo(p: ref o)`). <!-- test: compound_owned_field_ref_object -->

@@ -1,0 +1,28 @@
+// A plain `=` into a field of an indexed `InlineArray` element, whose value grows the array the `InlineArray` is in. The
+// store is a C assignment, which clang runs value first (KR-676 rules the order), so the place is reached after the
+// value ran: an index that acts keeps its collection where the C reaches it. In 0.9.1285's first form that collection
+// was hoisted ahead of the statement, and `rows[0].pts[kx()].x = growR(a: ref rows)` wrote into the buffer `growR` had
+// freed (ASan heap-use-after-free); the adversarial review found it. A `match` value and a second `Shared` handle too.
+import { std::memory::Shared, std::collections::DynamicArray };
+type value Pt { public int32 x; public ctor make() { this.x = 1; } }
+type value Row { public InlineArray<Pt>#(2) pts; public ctor make() { this.pts = [Pt.make(); 2]; } }
+type resource H { DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn int32 grow() { for (int32 q = 0; q < 1000; q++) { this.rows.add(item: Row.make()); } return 5; }
+    public const fn int32 x1() { return this.rows[0].pts[1].x; } }
+type enum Sel { A, B }
+fn Sel sel() { return Sel::A; }
+fn int32 growR(ref DynamicArray<Row> a) { for (int32 q = 0; q < 1000; q++) { a.add(item: Row.make()); } return 42; }
+fn isize kx() { return 1; }
+fn uint8 main() {
+    DynamicArray<Row> rows = DynamicArray.empty(); rows.add(item: Row.make());
+    rows[0].pts[kx()].x = growR(a: ref rows);
+    if (rows[0].pts[1].x != 42) { return 1; }
+    rows[0].pts[kx()].x = match (sel()) { case A: growR(a: ref rows); case B: 0; };
+    if (rows[0].pts[1].x != 42) { return 2; }
+    Shared<H> a = new H.make(); Shared<H> b = a;
+    a.rowAt(i: 0).pts[kx()].x = b.grow();
+    if (a.x1() != 5) { return 3; }
+    return 42;
+}

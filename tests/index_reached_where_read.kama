@@ -1,0 +1,36 @@
+// A built-in index reaches its collection where the element is read, after what a sibling operand hoisted ahead of the
+// statement has run: `rows[0][kx()] + growS(a: ref rows)` concatenates the element `growS` left, and through the first
+// form of the KR-608 hold for a built-in index it read the buffer `growS` freed (ASan heap-use-after-free), for `+`,
+// `==` and `!=` alike. Through a `Shared`, the hold is let go once the index has run, so a sibling that writes the
+// object (`b.tag()`) does not trap.
+import { std::memory::Shared, std::collections::DynamicArray };
+type enum Sel { A, B }
+fn InlineArray<string>#(2) mkp() {
+    string s0 = "hello, world, this string";
+    InlineArray<string>#(2) r = [s0 + " is long enough to live on the heap", s0 + " also long enough to live on heap"];
+    return r;
+}
+fn string growS(ref DynamicArray<InlineArray<string>#(2)> a) { for (int32 q = 0; q < 1000; q++) { a.add(item: mkp()); } return "zz"; }
+fn isize kx() { return 1; }
+fn Sel sel() { return Sel::A; }
+type resource H {
+    DynamicArray<InlineArray<string>#(2)> ss; int32 n;
+    public ctor make() { this.ss = DynamicArray.empty(); this.ss.add(item: mkp()); this.n = 0; }
+    public fn ref InlineArray<string>#(2) sAt(isize i) { return this.ss[i]; }
+    public fn string tag() { this.n += 1; return "zz"; }
+    public const fn isize peek() { return 1; }
+    public const fn int32 count() { return this.n; }
+}
+fn bool differs(ref DynamicArray<InlineArray<string>#(2)> rows) { return rows[0][kx()] != growS(a: ref rows); }
+fn uint8 main() {
+    DynamicArray<InlineArray<string>#(2)> rows = DynamicArray.empty(); rows.add(item: mkp());
+    string s = rows[0][kx()] + growS(a: ref rows);
+    bool e = rows[0][kx()] == growS(a: ref rows);
+    string m = rows[0][kx()] + match (sel()) { case A: growS(a: ref rows); case B: "q"; };
+    if (s.length() != 60 || e || m.length() != 60 || !differs(rows: ref rows)) { return 1; }
+    Shared<H> a = new H.make(); Shared<H> b = a;
+    bool se = a.sAt(i: 0)[b.peek()] == b.tag();
+    string ss = a.sAt(i: 0)[b.peek()] + b.tag();
+    if (se || ss.length() != 60 || b.count() != 2) { return 2; }
+    return 42;
+}
