@@ -54,6 +54,7 @@ addr_comptime_to_mut	main.kama:7:28
 addr_of_contract_deref	addr_of_contract_deref.kama:8:63 addr_of_contract_deref.kama:8:86
 addr_of_temporary	addr_of_temporary.kama:7:25
 addr_of_temporary_element	addr_of_temporary_element.kama:7:31
+alias_write_moves_place	alias_write_moves_place.kama:22:28 alias_write_moves_place.kama:27:58 alias_write_moves_place.kama:32:35 alias_write_moves_place.kama:37:28 alias_write_moves_place.kama:41:24 alias_write_moves_place.kama:46:31 alias_write_moves_place.kama:51:80
 align_no_argument	align_no_argument.kama:4:0
 align_not_power_of_two	align_not_power_of_two.kama:5:0
 alignof_label	alignof_label.kama:2:53
@@ -2402,6 +2403,7 @@ view_from_const_receiver	view_from_const_receiver.kama:7:4
 view_half_repoint	view_half_repoint.kama:10:48
 view_into_owned_contract	view_into_owned_contract.kama:6:53
 view_into_shared_contract	view_into_shared_contract.kama:4:50
+view_local_element_write	view_local_element_write.kama:15:34 view_local_element_write.kama:23:37 view_local_element_write.kama:31:35 view_local_element_write.kama:39:36 view_local_element_write.kama:47:38 view_local_element_write.kama:56:74
 view_local_from_method	view_local_from_method.kama:16:4
 view_local_inline_array	view_local_inline_array.kama:7:4
 view_local_ternary_root	view_local_ternary_root.kama:10:4

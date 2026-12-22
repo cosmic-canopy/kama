@@ -1,0 +1,62 @@
+// A write through a binding or an alias is a write of what it stands at, beside a view argument, as a call's argument
+// beside its receiver, and as a compound's right side; and a compound's target reached through one is in what it stands
+// at. Through 0.9.1320 `reset(x: ref p)` under `borrow xs[0] as p`, `ref row` in `foreach (ref … row in xs)` and
+// `ref v[0]` in `borrow xs.viewMut() as v` were judged under their own names, beside a view of `xs[0]`, and the view read
+// the array `reset` freed (ASan heap-use-after-free); `v[0][2] += reset(x: ref xs[0])` and the same through a split's
+// part wrote into it.
+import { std::collections::DynamicArray, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 useV(ConstView<int32> v, int32 k) { return v[2] + k; }
+fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+
+type resource Bag {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = mk(); }
+    public fn int32 renew() { this.items = mk(); return 1; }
+    public const fn ConstView<int32> see() { return this.items.view(); }
+}
+
+fn int32 placeAlias(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    borrow xs[0] as p { r = useV(v: xs[0].view(), k: reset(x: ref p)); }   // ERROR: `p` is `xs[0]`
+    return r;
+}
+fn int32 loopBinding(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> row in xs) { r = r + useV(v: xs[0].view(), k: reset(x: ref row)); }   // ERROR
+    return r;
+}
+fn int32 windowElement(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    borrow xs.viewMut() as v { r = useV(v: xs[0].view(), k: reset(x: ref v[0])); }   // ERROR: `v[0]` is `xs[…]`
+    return r;
+}
+fn int32 receiver(ref DynamicArray<Bag> bs) {
+    int32 r = 0;
+    borrow bs[0] as p { r = useV(v: p.see(), k: p.renew()); }   // ERROR: `renew` writes `p`, which `see` views
+    return r;
+}
+fn int32 compoundAlias(ref DynamicArray<DynamicArray<int32>> xs) {
+    borrow xs[0] as p { xs[0][2] += reset(x: ref p); }   // ERROR
+    return xs[0][2];
+}
+fn int32 compoundWindow(ref DynamicArray<DynamicArray<int32>> xs) {
+    int32 r = 0;
+    borrow xs.viewMut() as v { v[0][2] += reset(x: ref xs[0]); r = v[0][2]; }   // ERROR: the target is in `xs[…]`
+    return r;
+}
+fn int32 compoundPart(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    match (a.viewMut().splitAt(index: 1)) { case Halves(before: l, after: x): { l[0][2] += reset(x: ref a[0]); r = l[0][2]; } };   // ERROR
+    return r;
+}
+
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    DynamicArray<Bag> bs = DynamicArray.empty();
+    bs.add(item: Bag.make());
+    int32 r = placeAlias(xs: ref xs) + loopBinding(xs: ref xs) + windowElement(xs: ref xs) + receiver(bs: ref bs)
+            + compoundAlias(xs: ref xs) + compoundWindow(xs: ref xs) + compoundPart(a: ref xs);
+    return cast<uint8>(r % 256);
+}

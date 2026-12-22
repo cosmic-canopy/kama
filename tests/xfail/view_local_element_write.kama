@@ -1,0 +1,68 @@
+// A view held in a local stands at what it covers: its elements are that place's when every view stored into it names
+// one exactly (`t = av`, `av` a window on `a`; a split's part), and are somewhere in the storage it covers otherwise (a
+// view a call made). Through 0.9.1320 `t[0]` stood at `t[…]` alone: a window over `t[0].view()` let `a[0] = mk()` or
+// `av[0] = mk()` free what it viewed, `t[0] = mk()` freed a window over `av[0]` or a loop over `a[0]`, and a loop over a
+// view `inner(rows: av)` made let `a[0][0] = mk()` free the row it was on (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn View<DynamicArray<int32>> inner(View<DynamicArray<DynamicArray<int32>>> rows) { return rows[0].viewMut(); }
+
+fn int32 hostWrite(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> t = av;
+        borrow t[0].view() as w { a[0] = mk(); r = r + w[2]; }   // ERROR: `t[0]` is `a[…]`
+    }
+    return r;
+}
+fn int32 aliasWrite(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> t = av.slice(from: 0, count: 1);
+        borrow t[0].viewMut() as w { av[0] = mk(); r = r + w[2]; }   // ERROR
+    }
+    return r;
+}
+fn int32 localWrite(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> t = av;
+        borrow av[0].view() as w { t[0] = mk(); r = r + w[2]; }   // ERROR
+    }
+    return r;
+}
+fn int32 underLoop(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> t = av;
+        foreach (int32 x in a[0]) { t[0] = mk(); r = r + x; }   // ERROR
+    }
+    return r;
+}
+fn int32 splitPart(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        match (av.splitAt(index: 1)) { case Halves(before: l, after: x): {
+            borrow l[0].view() as w { a[0] = mk(); r = r + w[2]; }   // ERROR: `l[0]` is `a[…]`
+        } };
+    }
+    return r;
+}
+fn int32 callView(ref DynamicArray<DynamicArray<DynamicArray<int32>>> a) {
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> s = inner(rows: av);
+        foreach (ref DynamicArray<int32> c in s) { borrow c.view() as w { a[0][0] = mk(); r = r + w[2]; } }   // ERROR
+    }
+    return r;
+}
+
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    DynamicArray<DynamicArray<DynamicArray<int32>>> g = DynamicArray.empty();
+    g.add(item: mk2());
+    int32 r = hostWrite(a: ref a) + aliasWrite(a: ref a) + localWrite(a: ref a) + underLoop(a: ref a) + splitPart(a: ref a)
+            + callView(a: ref g);
+    return cast<uint8>(r % 256);
+}

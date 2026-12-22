@@ -3028,7 +3028,10 @@ private:
                    // A view LOCAL -> the storage it may cover (KR-487): what its declaration and every store into it so
                    // far were views of (viewStoragePlaces). `known` false: one of them named no storage. What tells two
                    // views handed to one call apart when neither is a name childViewPlace roots.
-                   struct ViewStorage { std::vector<std::vector<std::string>> places; bool known = true; };
+                   // `exact`: every view stored into it is one exactViewPlace names, `exactAt` (`d` for `d.viewMut()`, a
+                   // window's host), so its elements are that place's; else they are somewhere in `places`.
+                   struct ViewStorage { std::vector<std::vector<std::string>> places; bool known = true; bool exact = true;
+                                        std::vector<std::vector<std::string>> exactAt; };
                    std::map<std::string, ViewStorage> viewStorage;
                    // LSP (M3.4), analysis mode only: the bindings this scope declares, with the index key
                    // each was given. Deliberately PARALLEL to `declaredNames` rather than folded into it —
@@ -5528,6 +5531,8 @@ private:
     // it names nothing the compiler can tell apart from anything. `_viewStorageResolving` stops a store's own narrowing
     // (`v = v.slice(…)`, met again while scanning a loop for stores into `v`) from recursing.
     bool viewStoragePlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);
+    bool viewLocalHost(const std::string& nm, std::vector<std::vector<std::string>>& out, bool& exact);   // payloadSubjects
+    void noteViewSource(Scope::ViewStorage& vs, SharedExpression e);   // a view stored into a local: exact, or not
     bool exactViewPlace(SharedExpression e, std::vector<std::string>& p, int depth = 0);   // one place a view covers
     // A place as the storage it is in: canonPlacesDeep, and a root that is a view local or a view payload binding stands
     // for what it covers. False when some of that names nothing.
@@ -5634,19 +5639,25 @@ private:
     // path with no element in it. An element written in place (`f` = {d}, `w` = {d, []}) moves no buffer.
     static bool writeHits(const std::vector<std::string>& f, const std::vector<std::string>& w);
     // `reader`: the access only reads, as a `const ref` child does, so a freeze whose holder only reads is no conflict.
-    // `loops`: the `foreach (ref …)` bindings `w` was reached through, whose own loops it never hits.
+    // `loops`: the `foreach (ref …)` bindings `w` was reached through, whose own loops it never hits. `inside`: the write
+    // is somewhere strictly inside `w` (AliasSubject), so it moves no storage a view frozen at `w` itself reads.
     const Scope::FrozenPlace* frozenWriteConflict(const std::vector<std::string>& w, bool reader = false,
-                                                  const std::set<std::string>* loops = nullptr) const;
+                                                  const std::set<std::string>* loops = nullptr, bool inside = false) const;
     const std::vector<std::string>* frozenAliasRoot(const std::string& name) const;  // the place a `borrow` ALIAS views
     // A place a binding stands at (payloadSubjects): `how` it is reached ("a payload of `c`, an element of `xs`"); `exact`,
     // the storage itself rather than a call's roots, which stand for anything inside them; the `foreach (ref …)` bindings
     // it was reached through, whose loops a write through them never hits; and the root of the place it was reached from.
     struct AliasSubject { std::vector<std::string> place; std::string how; bool exact; std::set<std::string> loops;
                           std::string from; std::set<std::string> via;   // `via`: every binding it was reached through
-                          std::vector<std::string> deep; };   // `place` with `#p` after each payload a step entered
+                          std::vector<std::string> deep;   // `place` with `#p` after each payload a step entered
+                          bool inside = false; };   // somewhere strictly inside `place`, never its own storage
+                                                    // (what a view a call made covers there)
     // The places a place stands at through `match` payload bindings (KR-645) and `foreach (ref …)` bindings, transitively,
     // the rest of its path kept past an exact one. `exact`: `place` is the place itself (exactPlace), not a call's roots.
-    std::vector<AliasSubject> payloadSubjects(const std::vector<std::string>& place, bool exact = true);
+    // `hold`: what holds `place` still (a loop over it), where a view named whole over elements that own nothing holds
+    // the buffer it covers alone; a write of one whole writes its elements.
+    std::vector<AliasSubject> payloadSubjects(const std::vector<std::string>& place, bool exact = true, bool hold = false);
+    bool viewOfPlain(const std::string& vt);   // a view type over elements that own nothing
     bool exactPlace(ASTNode* n);   // names, fields and elements alone: elemPlaces gives the place itself
     bool fieldsNameable(const std::string& cls);   // this code can name a field of `cls` (its own methods, a `friend`)
     bool elementAnywhere(ElementAccessNode* ea);   // an `operator[]`'s element, somewhere in a type whose fields it can name
@@ -5657,7 +5668,8 @@ private:
     bool elementStore(SharedExpression op, std::vector<std::vector<std::string>>& out);   // where `op[…]` is all of it
     std::map<std::string, SharedExpression> _viewAliasRecv;   // a view `borrow`'s alias -> the receiver its mint was called on
     // `places`, then every place each stands at through its bindings, each once; `info` gets one entry per place added.
-    void holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info = nullptr);
+    void holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info = nullptr,
+                           bool hold = false);
     void viewRootPlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);   // every place a VIEW may borrow
     std::set<std::string> byRefArgNames(InvocationNode* inv);   // a call's `ref`/`const ref`/`out` arguments, by name
     bool callSignature(InvocationNode* inv, std::vector<ParamSig>& ps, bool* writesReceiver);   // the callee's, resolved

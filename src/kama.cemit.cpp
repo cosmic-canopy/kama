@@ -12636,6 +12636,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     _scopes.back().viewDepths[nm] = dd != kViewUnbounded ? std::max(innermostWindowDepth(), dd) : (int)_scopes.size() - 1;
                     Scope::ViewStorage vs;   // ...and the buffer it covers, which every later store widens (KR-487)
                     vs.known = viewStoragePlaces(d->initializer, vs.places);
+                    noteViewSource(vs, d->initializer);
                     _scopes.back().viewStorage[nm] = vs;
                     if (dd == kViewUnbounded)
                         unsupported(("`" + nm + "` is a view of storage that nothing bounds — a view "
@@ -14028,7 +14029,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             const size_t own = ops.size();
             const bool ownExact = ownPlacesExact(fe->expression, ops);   // KR-672
             std::vector<AliasSubject> via;
-            holdAliasSubjects(ops, &via);
+            holdAliasSubjects(ops, &via, true);
             const bool reads = !(fe->isRef && !fe->isConstRef);
             for (size_t i = 0; i < ops.size(); ++i) {
                 sc.frozen.push_back({ ops[i], nm, fe->line, /*fromBorrow=*/false });
@@ -25980,7 +25981,7 @@ void CEmitter::emitForeachIterator(ForEachNode* fe, const std::string& container
         const size_t own = ops.size();
         const bool ownExact = inPlace || ownPlacesExact(fe->expression, ops);   // KR-672; a named iterator as before
         std::vector<AliasSubject> via;
-        holdAliasSubjects(ops, &via);
+        holdAliasSubjects(ops, &via, true);
         const bool reads = !((fe->isRef && !fe->isConstRef) || inPlace || (mintMi && !mintMi->isConst));
         for (size_t i = 0; i < ops.size(); ++i) {
             sc.frozen.push_back({ ops[i], nm, fe->line, /*fromBorrow=*/false });
@@ -27141,6 +27142,17 @@ bool CEmitter::declaredCopyable(const SharedIdentifier& ty)
 // From DECLARED facts only, like declaredCopyable and for its reason: a bound is judged while instances register,
 // before computeDestructible settles `destructible`/`moveOnly`. A generic type is judged by its template over its
 // arguments — so asking never registers anything — and a non-generic one by its ClassInfo, whose kind is declared.
+// A view type over elements that own nothing (`View<int32>`, `ConstView<Point>`): an element written in place through it,
+// or beside it, frees and moves no storage. A program's own `type view`, whose elements its signature does not give, is
+// not one.
+bool CEmitter::viewOfPlain(const std::string& vt)
+{
+    auto gi = _genericTypeInsts.find(vt);
+    if (gi == _genericTypeInsts.end() || gi->second.typeArgs.size() != 1) return false;
+    const SharedIdentifier& a = gi->second.typeArgs[0];
+    return a && a->value && !a->value->empty() && isPlainType(a);
+}
+
 bool CEmitter::isPlainType(const SharedIdentifier& ty)
 {
     if (!ty || !ty->value) return true;
@@ -39564,6 +39576,41 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
     return known;
 }
 
+void CEmitter::noteViewSource(Scope::ViewStorage& vs, SharedExpression e)
+{
+    std::vector<std::string> p;
+    if (exactViewPlace(e, p)) vs.exactAt.push_back(p); else vs.exact = false;
+}
+
+// What a view local `nm` covers, for payloadSubjects: the places it views exactly when every view stored into it is one
+// exactViewPlace names, a store later in an enclosing loop's body included (it runs first on the next pass); else the
+// storage it covers, somewhere in which its elements are (viewStoragePlaces).
+bool CEmitter::viewLocalHost(const std::string& nm, std::vector<std::vector<std::string>>& out, bool& exact)
+{
+    std::vector<std::string> p;   // a split's part, or a window over a window's element: the place it views
+    if (exactViewPlace(synthId(nm), p)) { out.push_back(p); exact = true; return true; }
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+        auto it = _scopes[i].viewStorage.find(nm);
+        if (it == _scopes[i].viewStorage.end()) continue;
+        exact = it->second.exact;
+        std::vector<std::vector<std::string>> at = it->second.exactAt;
+        const std::function<void(AssignmentNode*)> stored = [&](AssignmentNode* as) {
+            auto* lid = dynamic_cast<IdentifierNode*>(as->unaryExpression.get());
+            if (!lid || !lid->value || *lid->value != nm || (lid->qualifier && !lid->qualifier->empty())) return;
+            std::vector<std::string> p;
+            if (exactViewPlace(as->expression, p)) at.push_back(p); else exact = false;
+        };
+        for (int k = i + 1; k < (int)_scopes.size() && exact; ++k)
+            if (_scopes[k].isLoopBoundary && _scopes[k].loopNode)
+                if (auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(_scopes[k].loopNode)))
+                    forEachPlaceUse(SharedStatement(SharedStatement(), loop), [](const std::vector<std::string>&, int) {},
+                                    /*writesOnly=*/true, nullptr, nullptr, &stored);
+        if (exact) { out.insert(out.end(), at.begin(), at.end()); return true; }
+        return viewStoragePlaces(synthId(nm), out);
+    }
+    return false;
+}
+
 bool CEmitter::hasViewStorage(const std::string& name) const
 {
     for (auto& sc : _scopes) if (sc.viewStorage.count(name)) return true;
@@ -40268,6 +40315,7 @@ void CEmitter::checkViewStore(SharedExpression lhs, SharedExpression rhs, bool p
                 Scope::ViewStorage& vs = _scopes[i].viewStorage[nm];
                 vs.known = known && vs.known;
                 vs.places.insert(vs.places.end(), now.begin(), now.end());
+                noteViewSource(vs, rhs);
                 break;
             }
     }
@@ -40884,12 +40932,34 @@ const CEmitter::Scope::FrozenPlace* CEmitter::frozenConflict(const std::vector<s
 bool CEmitter::writeHits(const std::vector<std::string>& f, const std::vector<std::string>& w)
 {
     if (f.empty() || w.empty()) return false;
-    const size_t n = std::min(f.size(), w.size());
-    for (size_t i = 0; i < n; ++i)
-        if (f[i] != w[i]) return false;
-    if (w.size() <= f.size()) return true;           // the write covers the frozen storage
-    for (size_t i = f.size(); i < w.size(); ++i)
-        if (w[i] == "[]") return false;              // an element written in place: the buffer `f` views stays put
+    // Step by step, a split's part lined up with an element: a part followed by an element (`[a, before, []]`, an element
+    // of the `before` half) is an element of `a` (`[a, []]`) that may be that one, and a part that ends a path is its
+    // half of the buffer, which an element written in place leaves put. Two parts of one split are apart, two of two
+    // splits may meet. Through 0.9.1320 a step met only its equal, and a window over `l[0].view()`, `l` a split's part,
+    // let `a[0] = mk()` free what it viewed.
+    size_t i = 0, j = 0;
+    while (i < f.size() && j < w.size()) {
+        if (f[i] == w[j]) { ++i; ++j; continue; }
+        const bool fs = isSplitStep(f[i]), ws = isSplitStep(w[j]);
+        if (fs && ws) {
+            if (f[i].substr(0, f[i].rfind('/')) == w[j].substr(0, w[j].rfind('/'))) return false;   // two halves
+            ++i; ++j; continue;
+        }
+        if (fs && w[j] == "[]") {
+            if (i + 1 == f.size()) { ++i; continue; }                  // the half: `w` is an element of its buffer
+            if (f[i + 1] == "[]") { i += 2; ++j; continue; }           // an element of the half, maybe `w`'s
+            return true;
+        }
+        if (ws && f[i] == "[]") {
+            if (j + 1 == w.size()) { ++i; ++j; continue; }             // all of a half, which may hold `f`'s element
+            if (w[j + 1] == "[]") { ++i; j += 2; continue; }
+            return true;
+        }
+        return false;
+    }
+    if (j >= w.size()) return true;                  // the write covers the frozen storage
+    for (; j < w.size(); ++j)
+        if (w[j] == "[]") return false;              // an element written in place: the buffer `f` views stays put
     return true;
 }
 
@@ -40897,7 +40967,7 @@ bool CEmitter::writeHits(const std::vector<std::string>& f, const std::vector<st
 // payload's by plain overlap, since there any write at all races or changes what is read, and so is one that stands for
 // anything inside its place (not `exact`), since an element written in place may be the storage it views.
 const CEmitter::Scope::FrozenPlace* CEmitter::frozenWriteConflict(const std::vector<std::string>& w, bool reader,
-                                                                  const std::set<std::string>* loops) const
+                                                                  const std::set<std::string>* loops, bool inside) const
 {
     if (w.empty()) return nullptr;
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
@@ -40906,7 +40976,9 @@ const CEmitter::Scope::FrozenPlace* CEmitter::frozenWriteConflict(const std::vec
             // `borrow` alias is what that window is for (payloadSubjects).
             if (loops && !f.fromChild && !f.fromMatch && !f.fromMatchWindow && loops->count(f.alias)) continue;
             if (!(reader && f.reads) && (f.fromChild ? conflictsCanon(f.place, w)
-                                         : (f.fromMatch || !f.exact) ? placesConflict(f.place, w) : writeHits(f.place, w)))
+                                         : (f.fromMatch || !f.exact) ? placesConflict(f.place, w)
+                                         : inside ? f.place.size() > w.size() && placesConflict(f.place, w)
+                                         : writeHits(f.place, w)))
                 return &f;
         }
     return nullptr;
@@ -40940,7 +41012,7 @@ bool CEmitter::foreachElementBinding(const std::string& name) const
 // `match (c ? o1 : o2)` let `o2` be freed under it. Through 0.9.1256 the rest of the path was dropped and a `foreach`
 // binding stood at nothing: `v[0] = 2` in a window over `v.view()` was refused as a write of all of `o1`, a call on a
 // payload of `c` as a write of all of `xs`, and a window over `c.view()` let `xs[0] = …` free what it read.
-std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<std::string>& place, bool exact)
+std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<std::string>& place, bool exact, bool hold)
 {
     std::vector<AliasSubject> work{ { place, "", exact, {}, place.empty() ? std::string() : place[0], {}, place } };
     // `subject` stands for the root of `work[k]`. The rest of `work[k]`'s path is kept past an exact subject, and dropped
@@ -40950,8 +41022,9 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
     // `match (o)` is `o.#p`, inside `o`'s payload, where a `foreach (ref …)` binding is the element itself. A place reached
     // two ways keeps the deeper, since a `match` records its subject's own subjects too, flattened.
     auto add = [&](std::vector<std::string> p, bool subjectExact, size_t k, const std::string& step,
-                   const std::set<std::string>& loops, bool payload = false) {
+                   const std::set<std::string>& loops, bool payload = false, bool inside = false) {
         const AliasSubject from = work[k];   // `work` grows below
+        inside = inside || from.inside;
         std::vector<std::string> deep = p;
         if (payload) deep.push_back("#p");
         if (subjectExact) {
@@ -40968,10 +41041,11 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
                 w.loops.insert(in.begin(), in.end());
                 w.via.insert(via.begin(), via.end());
                 if (depth(deep) > depth(w.deep)) w.deep = deep;
+                w.inside = w.inside && inside;
                 return;
             }
         work.push_back({ p, from.how.empty() ? step : from.how + ", " + step, subjectExact && from.exact, in, from.from, via,
-                         deep });
+                         deep, inside });
     };
     for (size_t k = 0; k < work.size() && work.size() < 256; ++k) {
         if (work[k].place.empty()) continue;
@@ -40995,16 +41069,43 @@ std::vector<CEmitter::AliasSubject> CEmitter::payloadSubjects(const std::vector<
             }
             // An element of a view held in a local is an element of what that view covers (viewStoragePlaces): through
             // 0.9.1315 `foreach (ref … c in s)`, `s` a slice of a window over `xs`, stood at `s` alone, and a window over
-            // `c` let `xs[0] = mk()` free what it viewed (KR-669).
+            // `c` let `xs[0] = mk()` free what it viewed (KR-669). An element of the place it views exactly, or else
+            // somewhere in the storage it covers: a view a call made may view an element's buffer.
             if (!store && isViewCType(exprClass(op->second))) {
                 std::vector<std::vector<std::string>> st;
-                if (viewStoragePlaces(op->second, st))
+                bool ex = false;
+                std::vector<std::string> p1;
+                auto* oid = dynamic_cast<IdentifierNode*>(op->second.get());
+                const bool known = oid && oid->value && hasViewStorage(*oid->value) ? viewLocalHost(*oid->value, st, ex)
+                                 : exactViewPlace(op->second, p1) ? (st.push_back(p1), ex = true)
+                                 : viewStoragePlaces(op->second, st);
+                if (known)
                     for (auto& o : st) {
                         const std::string text = placeText(o);
-                        o.push_back("[]");
-                        add(o, true, k, "an element of `" + text + "`", { root });
+                        if (ex) o.push_back("[]");
+                        add(o, ex, k, "an element of `" + text + "`", { root }, false, !ex);
                     }
             }
+        }
+        // A view held in a local stands at what it covers, its elements at that place's when it views one exactly: `t[0]`,
+        // `t` declared `= av` over a window on `a`, is `a[…]`. Through 0.9.1320 it stood at `t[…]` alone, and a window
+        // over `t[0].view()` let `a[0] = mk()` free what it viewed, or `t[0] = mk()` free a window over `av[0]`.
+        if (hasViewStorage(root)) {
+            std::vector<std::vector<std::string>> st;
+            bool ex = false;
+            if (viewLocalHost(root, st, ex))
+                for (auto& o : st) {
+                    const std::string text = placeText(o);
+                    // The view written whole writes its elements, and a loop over it holds them, since a view a
+                    // call made from one may read an element's own buffer. Over elements that own nothing
+                    // (viewOfPlain) the loop holds the buffer it covers alone, beside which an element written in
+                    // place frees and moves nothing: `foreach (ref int32 c in t)`, `t` declared `= w` over a window
+                    // on `ns`, beside `ns[1] = 2`, as over `w` itself.
+                    auto lt = _localTypes.find(root);   // a local's, a `match` binding's
+                    if (ex && work[k].place.size() == 1 && !(hold && lt != _localTypes.end() && viewOfPlain(lt->second)))
+                        o.push_back("[]");
+                    add(o, ex, k, "what the view `" + root + "` covers, `" + text + "`", {}, false, !ex);
+                }
         }
         // A `borrow` of a place stands at that place, and a window's alias at what the window views, the rest of its path
         // kept past a place named exactly: `p[0]` in `borrow xs[0] as p` is `xs[…][…]`, and `v[0]` in `borrow d.viewMut()
@@ -41079,10 +41180,10 @@ bool CEmitter::elementStore(SharedExpression op, std::vector<std::vector<std::st
     return true;
 }
 
-void CEmitter::holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info)
+void CEmitter::holdAliasSubjects(std::vector<std::vector<std::string>>& places, std::vector<AliasSubject>* info, bool hold)
 {
     std::vector<AliasSubject> in;
-    for (const auto& p : places) for (AliasSubject& a : payloadSubjects(p)) in.push_back(std::move(a));
+    for (const auto& p : places) for (AliasSubject& a : payloadSubjects(p, true, hold)) in.push_back(std::move(a));
     for (AliasSubject& a : in)
         if (std::find(places.begin(), places.end(), a.place) == places.end()) {
             places.push_back(a.place);
@@ -41105,7 +41206,8 @@ bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader,
     const Scope::FrozenPlace* f = nullptr;
     size_t at = 0;
     for (; at < ws.size(); ++at)
-        if ((f = frozenWriteConflict(ws[at], reader || handle, at < own ? nullptr : &subjects[at - own].loops))) { p = ws[at]; break; }
+        if ((f = frozenWriteConflict(ws[at], reader || handle, at < own ? nullptr : &subjects[at - own].loops,
+                                     at >= own && subjects[at - own].inside))) { p = ws[at]; break; }
     if (!f) return false;
     // Said as written, with the way it reaches the frozen place: "`u` (a payload of `c`, an element of `xs`)".
     auto shownP = [&] { return at < own ? "`" + placeText(p) + "`"
@@ -42060,7 +42162,20 @@ bool CEmitter::placeCanMove(SharedExpression target, std::vector<std::vector<std
     // written, so it has none.
     const std::string tcls = exprClass(target);
     const bool handsPointee = pointee && !tcls.empty() && (isSmartPtrClass(tcls) || !derefTarget(tcls).empty());
-    const size_t ownN = !handsPointee && exactPlace(target.get()) ? in.size() : 0;
+    size_t ownN = !handsPointee && exactPlace(target.get()) ? in.size() : 0;
+    // A place reached through a `match` payload, a split part, a window's alias or a view local is in what that binding
+    // covers (payloadSubjects): through 0.9.1320 `l[0][2] += reset(x: ref a[0])`, `l` a part of `a.viewMut().splitAt(…)`,
+    // was judged as `l` alone, and the compound wrote into the array `reset` freed. Where the binding stands exactly,
+    // that is the place's own path too.
+    {
+        std::vector<std::vector<std::string>> ownAt, also;
+        for (size_t i = 0; i < in.size(); ++i)
+            for (const AliasSubject& a : payloadSubjects(in[i]))
+                (i < ownN && a.exact ? ownAt : also).push_back(a.place);
+        in.insert(in.begin() + ownN, ownAt.begin(), ownAt.end());
+        ownN += ownAt.size();
+        in.insert(in.end(), also.begin(), also.end());
+    }
     // An element of an `InlineArray` lives in the array, wherever the array is: only a heap container's element moves.
     auto inPlace = [&](SharedExpression t) {
         for (ASTNode* n = t.get(); n; ) {
@@ -42082,7 +42197,10 @@ bool CEmitter::placeCanMove(SharedExpression target, std::vector<std::vector<std
         auto it = _refBindingOperand.find(r);
         if (it == _refBindingOperand.end() || !it->second) break;
         moves = true;
-        elemPlaces(it->second, in);
+        // A `foreach (ref …)` binding is an element of its operand, which payloadSubjects gave above (an exact one as the
+        // place's own path): the operand whole would make a write of that element in place a move of the container,
+        // and refuse `row[idx(x: ref row)] = 7`, which builds spelled `xs[0][idx(x: ref xs[0])] = 7`.
+        if (!foreachElementBinding(r)) elemPlaces(it->second, in);
         r = rootBinding(it->second);
     }
     // A place reached through a contract local is in the object it borrows (`Slotted k = h; k.slot() += h.grow()`).
@@ -42149,6 +42267,21 @@ bool CEmitter::placeCanMove(SharedExpression target, std::vector<std::vector<std
 // The first `own` of `in` are the place's own path (placeCanMove), which a write at or below it leaves where it is.
 // `strict`: the place is held at run time (KR-608), which any write of what it stands in meets, a scalar's or one in
 // place included, so each of those counts.
+// Is the write `w` at or below the place `t`? An element reached through a split half (`%…/before`, `[]`) is some
+// element of the buffer the split was made from (`[]`), so the two line up there.
+static bool writeAtOrBelow(const std::vector<std::string>& t, const std::vector<std::string>& w)
+{
+    size_t i = 0, j = 0;
+    while (i < t.size()) {
+        if (j >= w.size()) return false;
+        if (t[i] == w[j]) { ++i; ++j; continue; }
+        if (!t[i].empty() && t[i][0] == '%' && i + 1 < t.size() && t[i + 1] == "[]" && w[j] == "[]") { i += 2; ++j; continue; }
+        if (!w[j].empty() && w[j][0] == '%' && j + 1 < w.size() && w[j + 1] == "[]" && t[i] == "[]") { ++i; j += 2; continue; }
+        return false;
+    }
+    return true;
+}
+
 bool CEmitter::laterWriteMoves(const std::vector<std::vector<std::string>>& in, const std::vector<std::string>& box,
                                bool viewed, SharedExpression later, std::vector<std::string>& hit, int& hitLine, size_t own,
                                bool strict)
@@ -42169,8 +42302,33 @@ bool CEmitter::laterWriteMoves(const std::vector<std::vector<std::string>>& in, 
         if (!hit.empty() || frozenWriteConflict(p)) return;
         for (size_t i = 0; i < in.size(); ++i) {
             const std::vector<std::string>& t = in[i];
-            if (i < own && t.size() <= p.size() && std::equal(t.begin(), t.end(), p.begin())) continue;
+            if (i < own && writeAtOrBelow(t, p)) continue;
             if (viewed && !strict ? writeHits(t, p) : placesConflict(t, p)) { hit = p; hitLine = ln; return; }
+        }
+        // ...and what a binding or an alias written through stands at (payloadSubjects), as a write of it: through
+        // 0.9.1320 `reset(x: ref p)` under `borrow xs[0] as p`, `ref row` in `foreach (ref … row in ee)` and `ref v[0]` in
+        // `borrow d.viewMut() as v` were judged under their own names, beside a view of `xs[0]`, `ee[0]` or `d[0]`, and
+        // the view read what the write freed. One a freeze it is not exempt from refuses is said there. A write that
+        // stands exactly at or below the place's own path leaves it where it is, as one spelled there does.
+        // A write through the binding the place itself is spelled through stands in the same frame as the place, where
+        // the loop above judged it by name: `ref p` beside `p[…]` in `borrow xs[0] as p`, or `ref v` beside `v`, a
+        // `match` payload binding, which is inside the payload and retags nothing. Read at what the binding stands for,
+        // it would meet the place's subject, `xs[…]` or the matched value, and `p[idx(x: ref p)] = 7` and `v[idx(x: ref
+        // v)] = 7` would be refused, though `xs[0][idx(x: ref xs[0])] = 7` builds.
+        for (size_t i = 0; i < own && i < in.size() && !p.empty(); ++i)
+            if (!in[i].empty() && in[i][0] == p[0]) return;
+        for (const AliasSubject& a : payloadSubjects(p)) {
+            if (frozenWriteConflict(a.place, false, &a.loops, a.inside)) continue;
+            for (size_t i = 0; i < in.size(); ++i) {
+                const std::vector<std::string>& t = in[i];
+                if (i < own && a.exact && writeAtOrBelow(t, a.place)) continue;
+                const bool hits = viewed && !strict && a.exact ? writeHits(t, a.place)
+                                : viewed && !strict && a.inside ? t.size() > a.place.size() && placesConflict(t, a.place)
+                                : placesConflict(t, a.place);
+                if (hits) {
+                    hit = p; hitLine = ln; return;
+                }
+            }
         }
     }, /*writesOnly=*/true, later);
     return !hit.empty();
@@ -46907,6 +47065,7 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     // none the compiler can tell apart. A part of a split is rooted by childViewPlace before this is read.
                     Scope::ViewStorage vs;
                     vs.known = dynamic_cast<InvocationNode*>(m->subject.get()) && viewStoragePlaces(m->subject, vs.places);
+                    vs.exact = false;   // a payload: somewhere in what the subject covers
                     _scopes.back().viewStorage[bn] = vs;
                 }
                 if (inPlaceOk && !discard && !alias && _classes.count(bcty) && !_classes[bcty].isScalarRecv

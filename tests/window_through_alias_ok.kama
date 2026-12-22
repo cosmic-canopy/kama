@@ -1,7 +1,8 @@
 // What a window's alias, a `borrow` of a place and a view held in a local stand for, beside the writes that window is
 // for: the refusals of `xfail/window_through_alias` stop at those. An element written through a slice of a window,
-// inside a loop over that slice and after it; the slice reseated; an element of a place alias written, and the place
-// itself; an element of a window replaced through it, and an element of that element written.
+// inside a loop over that slice and after it; an element that owns nothing written in place inside a loop over a view
+// local, or over a part of a split; the slice reseated; an element of a place alias written, and the place itself; an
+// element of a window replaced through it, and an element of that element written.
 import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() {
     DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 1); x.add(item: 2); x.add(item: 42);
@@ -19,5 +20,13 @@ fn uint8 main() {
     }
     borrow xs[0] as p { p[1] = 7; r = r + p[1]; p = mk(); }
     borrow xs.viewMut() as v { v[0] = mk(); v[0][0] = 3; r = r + v[0][0]; }
-    return cast<uint8>(r - 20);   // 10 + 42 + 7 + 3 - 20
+    DynamicArray<int32> ns = DynamicArray.empty(); ns.add(item: 40); ns.add(item: 1);
+    borrow ns.viewMut() as nv {
+        View<int32> t = nv;
+        foreach (ref int32 c in t) { ns[1] = 2; r = r + c; break; }
+    }
+    match (ns.viewMut().splitAt(index: 1)) { case Halves(before: l, after: n2): {
+        foreach (ref int32 c in l) { ns[0] = 2; r = r + c; }
+    } };
+    return cast<uint8>(r - 62);   // 10 + 42 + 7 + 3 + 40 + 2 - 62
 }

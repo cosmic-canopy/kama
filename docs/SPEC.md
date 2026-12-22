@@ -636,6 +636,14 @@ An element of a view held in a local is an element of what the view covers, a wi
 views, and a `borrow` of a place at that place: inside `borrow d.viewMut() as v`, `borrow v[0].view() as z { d[0] = …; }` <!-- xfail: window_through_alias -->
 is refused, and so is `xs[0][0] = …` under `borrow p[0].view()` with `borrow xs[0] as p`, while a write through the <!-- xfail: window_through_alias -->
 alias, which is what its own window is for (`v[0] = …`, `p = …`), stays legal. <!-- test: window_through_alias_ok -->
+So with `View<…> t = av` inside `borrow a.viewMut() as av`, `borrow t[0].view() as w { a[0] = …; }` and
+`borrow av[0].view() as w { t[0] = …; }` are refused, as is `a[0] = …` under a window over `l[0]`, `l` a split's
+part; a view a call made (`inner(rows: av)`) is somewhere in what the call was handed, so a window over its element <!-- xfail: view_local_element_write -->
+refuses any write inside that. Writing a view local's elements in place (`t[1] = …`, `foreach (ref … c in t) { c =
+…; }`) beside the window it was made from stays legal, and so do a write of the other half of a split under a window
+over this one, and an index that writes its receiver through a `borrow` of it, as when spelled there. <!-- test: alias_write_in_place_ok -->
+A loop over a view local or a split's part whose elements own nothing holds the buffer the view covers alone, so with <!-- test: window_through_alias_ok -->
+`View<int32> t = nv`, `ns[1] = 2` inside `foreach (ref int32 c in t)` builds, as it does inside a loop over `nv` itself.
 Where the code can name the operand's fields (in its type's own method, or a `friend`), the element is somewhere in the
 operand, since `h.items[0]` reaches it too: a window over it refuses any write inside `h`, and two places reached <!-- xfail: foreach_ref_element_reach -->
 through the one binding still relate as their own places do (`two(a: ref c[0], b: ref c[1])`). <!-- test: foreach_ref_element_reached --> The loop calls its container's mint
@@ -2216,6 +2224,9 @@ optional. `a[0] += grow(b: a)` is refused as the marked form is, and so are `a[0
 parameter is a `ref`, a writable contract argument and a constructor's `ref` <!-- xfail: compound_rhs_unmarked_ref, compound_rhs_contract_arg, compound_rhs_new_ref_arg -->
 argument, a write of an element (`g[0][0] += growRow(r: ref g[0])`), a method reached through an `Owned`, a <!-- xfail: compound_rhs_element_ref_arg, compound_rhs_element_receiver, compound_rhs_owned_receiver, compound_rhs_shared_receiver -->
 `Shared` or a contract, and a contract local, which writes the object it borrows (`h.at(i: 0) += k.grow()`). <!-- xfail: compound_rhs_contract_local, compound_rhs_contract_local_place, compound_rhs_contract_param_place -->
+The place and the write each stand where the binding or alias they go through does, as if spelled there: under
+`borrow xs[0] as p`, `xs[0][2] += reset(x: ref p)` is refused, and so are `v[0][2] += reset(x: ref xs[0])` in <!-- xfail: alias_write_moves_place -->
+`borrow xs.viewMut() as v`, the same through a split's part, and `useV(v: xs[0].view(), k: reset(x: ref p))`. <!-- xfail: alias_write_moves_place -->
 Compute the right side first: `int32 d = grow(b: ref a); a[0] += d;`. A plain `=` into an element of a built-in
 collection reaches the collection first and the element when it stores, so a value that moves the collection is <!-- xfail: store_value_moves_collection -->
 refused the same way (`rows[0].ia[1] = growR(a: ref rows)`, an `InlineArray` in an element of `rows`), while

@@ -1,0 +1,1 @@
+`t[0]` (what the view `t` covers, `a`) is frozen by the enclosing `borrow` (opened at line 31 as `w`)

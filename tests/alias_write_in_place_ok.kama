@@ -1,0 +1,115 @@
+// What a write through an alias, a split's part or a view local stands at decides what it moves, and an element written
+// in place moves no buffer: these build. An index that writes the receiver's place through a `borrow` of it, a
+// `foreach (ref …)` binding or a payload binding is judged as that write spelled there, read, written or compound;
+// a write of the other half of a split passes a window over this half; a loop or a write through a view held in a local
+// writes its elements in place, beside the window it was made from, whether a call made the view or the window's alias
+// did.
+import { std::collections::DynamicArray, std::collections::View };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+fn isize idxReset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+fn isize idxGrow(ref DynamicArray<int32> x) { for (int32 i = 0; i < 200; i++) { x.add(item: i); } return 2; }
+fn View<DynamicArray<int32>> inner(View<DynamicArray<DynamicArray<int32>>> rows) { return rows[0].viewMut(); }
+
+fn int32 indexThroughAlias() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs[0] as p { r = xs[0][idxReset(x: ref p)]; }
+    return r;   // 42
+}
+fn int32 indexWritesAlias() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    borrow xs[0] as p { p[idxReset(x: ref p)] = 7; }
+    borrow xs[1] as q { q[idxGrow(x: ref q)] += 7; }
+    return xs[0][2] + xs[1][2];   // 7 + 49
+}
+fn int32 indexReadsAlias() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    borrow xs[0] as p { r = p[idxGrow(x: ref p)]; }
+    return r;   // 42
+}
+fn int32 indexWritesLoopBinding() {
+    DynamicArray<DynamicArray<int32>> xs = mk2();
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> row in xs) { row[idxGrow(x: ref row)] = 7; r = r + row[2]; }
+    return r;   // 7 + 7
+}
+fn int32 indexWritesPayload() {
+    Optional<DynamicArray<int32>> o = Optional::Some(value: mk());
+    int32 r = 0;
+    match (o) { case Some(value: v): { v[idxGrow(x: ref v)] = 9; r = v[2]; } case None: r = 1; };
+    return r;   // 9
+}
+fn int32 otherHalf() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        match (av.splitAt(index: 1)) { case Halves(before: l, after: x): {
+            borrow l[0].view() as w { x[0] = mk(); r = w[2]; }
+        } };
+    }
+    return r;   // 42
+}
+fn int32 otherHalfCompound() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    int32 r = 0;
+    match (a.viewMut().splitAt(index: 1)) { case Halves(before: l, after: x): { l[0][2] += reset(x: ref x[0]); r = l[0][2]; } };
+    return r;   // 42 + 2
+}
+fn int32 callViewLoop() {
+    DynamicArray<DynamicArray<DynamicArray<int32>>> a = DynamicArray.empty();
+    a.add(item: mk2());
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> s = inner(rows: av);
+        foreach (ref DynamicArray<int32> c in s) { c = mk(); r = r + c[3]; }
+    }
+    return r;   // 43 + 43
+}
+fn int32 localLoop() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> t = av;
+        foreach (ref DynamicArray<int32> c in t) { c = mk(); r = r + c[1]; }
+    }
+    return r;   // 41 + 41
+}
+fn int32 callViewElement() {
+    DynamicArray<DynamicArray<DynamicArray<int32>>> a = DynamicArray.empty();
+    a.add(item: mk2());
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> s = inner(rows: av);
+        s[0] = mk();
+        r = s[0][5];
+    }
+    return r;   // 45
+}
+fn int32 localElement() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> t = av;
+        t[1] = mk();
+        r = av[1][6];
+    }
+    return r;   // 46
+}
+
+fn uint8 main() {
+    if (indexThroughAlias() != 42) { return 1; }
+    if (otherHalf() != 42) { return 2; }
+    if (otherHalfCompound() != 44) { return 3; }
+    if (callViewLoop() != 86) { return 4; }
+    if (localLoop() != 82) { return 5; }
+    if (callViewElement() != 45) { return 6; }
+    if (localElement() != 46) { return 7; }
+    if (indexWritesAlias() != 56) { return 8; }
+    if (indexReadsAlias() != 42) { return 9; }
+    if (indexWritesLoopBinding() != 14) { return 10; }
+    if (indexWritesPayload() != 9) { return 11; }
+    return 42;
+}

@@ -1,0 +1,1 @@
+the argument `k` writes `p` (line 22), which `xs[0].view()` views, passed before it as the view argument `v`
