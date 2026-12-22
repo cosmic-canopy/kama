@@ -4135,7 +4135,7 @@ call, and into a contract local it is refused as any temporary is. **Size:** S.
 
 <a id="s2-call-view-local-window"></a>
 
-### A view local a call made over a window's alias is not held against a write through the alias (KR-704)
+### A view a call makes from a view is held by nothing (KR-704)
 
 Found by the second review of this batch (2026-12-22, probe `r56`, and `q3` with a `slice` receiver). It predates the
 batch: `0.9.1314` reads the freed row the same way.
@@ -4155,12 +4155,40 @@ passes that test, though it may view any row of `a`, which an element of `a` wri
 such a local stands somewhere strictly inside `a` (AliasSubject `inside`), which tells the rules that read it where it
 is, but nothing holds what it views while it lives.
 
+The parts of a split of such a view have the same hole (the third review, probe `d06`): inside the window,
+`match (row0m(rows: av).splitAt(index: 1)) { case Halves(before: l, after: x): { av[0] = mk(); r = x[2]; } }` reads
+the freed row. Outside a window the arm holds what its parts are in (`split_of_call_view`), but inside one the
+subject is bounded by the window, so the arm makes no hold of its own.
+
 **Fix (recommended):** while a view local made by a call is live, it holds what it covers as a window over a call-rooted
 payload does (*a window over it refuses any write inside them, an element written in place too*): a write through the
 alias or the host that can move a buffer inside the local's roots is refused until the local's last use, and a write
 through the local itself stays legal (`alias_write_in_place_ok`'s `callViewElement` writes `s[0]` and reads it back).
+A split's parts over such a view hold the same way for the arm, a write through a part staying legal (`callViewParts`).
 Refusing the local outright, as the direct spelling is, would also refuse that fixture's loop and element forms, which
-are sound. `r56` and `q3` become xfail cases. **Size:** S.
+are sound. `r56`, `q3` and `d06` become xfail cases.
+
+The fourth review of this batch (2026-12-22, probes `o_03`–`o_05`, `o_08`–`o_10`, `o_16`, `c2_49`) found the hole is
+not the window's: a view a call makes from any view is held by nothing. Over a plain view parameter, with no window at
+all:
+
+```kama fragment
+fn View<int32> firstOf(View<DynamicArray<int32>> v) { return v[0].viewMut(); }
+fn int32 f(View<DynamicArray<int32>> p) {
+    View<int32> q = firstOf(v: p);   // accepted: every view handed to the call was bounded
+    p[0] = mk();                     // frees the row q views
+    return q[2];                     // ASan: heap-use-after-free
+}
+```
+
+`p[0].viewMut()` spelled there is refused as a view nothing bounds; through the call it passes, since the rule that
+bounds a call's view asks only that each view handed to it was bounded. A `Shared` element's view made the same way
+(`firstItems(v: v)` beside `v[1].reset()`) is the same hole. A view local of this kind freezes nothing, so a read after
+the write meets no hold but an enclosing one, and in this batch an enclosing hold over a call-made view or a loop over a
+view local stands in for it only where the elements own storage (KR-708).
+
+The fix above covers this whole family: while a view a call made from a view is live, as a local, a split's part or a
+loop's operand, it holds what it covers, inside the call's roots, until its last use. **Size:** S–M.
 
 <a id="s2-disjoint-shared-handles"></a>
 
@@ -4185,6 +4213,160 @@ pointee type and their paths nest, emit a run-time test that the handles hold di
 overlap check does; through one handle it stays a compile-time refusal. Refusing at compile time whenever the pointee
 type matches would also refuse two distinct objects, which `@disjoint` exists to allow. `r73` becomes a fixture that
 traps, beside a twin over two objects that builds and runs. **Size:** S.
+
+<a id="s2-viewable-mint-deeper"></a>
+
+### A program's own `@viewable` mint is judged as a view of its receiver's own storage (KR-706)
+
+Found by the third review of this batch (2026-12-22, probes `b03`–`b06`, `d10`, `j06`). It predates the batch:
+`0.9.1314` reads the freed row the same way.
+
+```kama fragment
+type resource H implements Viewable<ConstView<int32>> {
+    friend run[rows];
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() { this.rows = mk2(); }
+    public const fn ConstView<int32> view() { return this.rows[0].view(); }
+}
+fn int32 run(ref H h) { return useV(v: h.view(), k: reset(x: ref h.rows[0])); }   // ASan: heap-use-after-free
+```
+
+ownPlacesExact takes a chain of mints from a place as a view of that place's own storage (`0.9.1317`), beside which an
+element written in place moves nothing, and it counts a nullary mint that a `@viewable` contract grants (grantedMint) as
+a link of such a chain, std's or a program's. std's mints do view their receiver's own buffer; a program's may return a
+view of any storage its receiver reaches, as `this.rows[0].view()` does, and `h.rows[0]` replaced frees it. The argument
+rule (viewReadsExactly) and the holds of a window and a loop all read the mint that way. With neither a `friend` nor a
+method of `H`, only a program's `operator[]` reaches the rows, and `h[0] = …` counts as a write of `h` whole (`b13` and
+`b14` are refused).
+
+**Fix (recommended):** a program's own mint is a link of an exact chain only when its body is one `return` of an exact
+chain from `this` (`return this.items.view();`), and the chain then goes on at that place (`h.items`); any other program
+mint views somewhere inside its receiver and is judged by overlap, as a view a call made is since `0.9.1322`. Never
+exact is simpler, but it would refuse an element written in place beside a window over every program's own `Viewable`
+type. Each probe becomes an xfail case, and a mint over `this.items` gets a positive one. **Size:** S.
+
+<a id="s2-operator-place-field"></a>
+
+### An element a program's `operator[]` hands back is read as anywhere in `this` (KR-707)
+
+Found by the third review of this batch (2026-12-22, the `x_op` and `x_opb` probes, 16 of them). `0.9.1314` built and
+ran each, and six still built on `0.9.1321`. Half write `this.other[0]`, half `this.items[0]`, the element itself,
+which is replaced in place: its slot stays put, as `xs[0].add(item: reset(x: ref xs[0]))` relies on.
+
+```kama fragment
+type resource G {
+    DynamicArray<DynamicArray<int32>> items;
+    DynamicArray<DynamicArray<int32>> other;
+    public ref DynamicArray<int32> operator[](int32 i) { return this.items[i]; }
+    public fn int32 run() {
+        this[0][2] += reset(x: ref this.other[0]);   // refused: "writes `this.other[…]`, which `this[0][2]` is in"
+        return this[0][2];
+    }
+}
+```
+
+Since `0.9.1317` an element a program's `operator[]` hands back is somewhere in its receiver, whole (elementAnywhere): the
+signature says the place is in `this`, not in which field. That is sound, and it closed holes where the operator's place
+was taken to be apart from a field the same statement wrote. The cost is every write of another field beside it. The
+direct spelling, `this.items[0][2] += reset(x: ref this.other[0])`, builds.
+
+**Fix (recommended):** an operator whose body is one `return` of an exact place from `this` (`this.items[i]`) hands back
+an element of that place, and its call stands at `this.items[…]`, so a write of `this.other` is apart from it and one of
+`this.items[0]` is that element written in place. KR-634's ruling decides the same question for a place-returning
+method, so the two want one rule. Each probe becomes a positive case beside an xfail for an operator that returns
+`this.other[i]`. **Size:** S.
+
+<a id="s2-call-view-in-place"></a>
+
+### A view local a call made, a loop over a view local or a split's part, and a split's part refuse an element that owns storage written in place beside them (KR-708)
+
+Found by the third review of this batch (2026-12-22, the `z_vl`, `z_fevl` and `z_fesp` probes, 12 of them). `0.9.1314`
+built and ran each; `0.9.1321` began refusing them.
+
+```kama fragment
+borrow xs.viewMut() as w {
+    View<DynamicArray<int32>> s = same(v: w);       // same hands back its argument
+    s[0].add(item: reset(x: ref xs[0]));           // refused; `w[0].add(item: reset(x: ref xs[0]))` builds
+}
+```
+
+Since `0.9.1321` a view local a call made stands somewhere strictly inside the call's roots (AliasSubject `inside`),
+because the signature does not say where the view is: `row0(rows: av)` views a row, not `xs`'s own buffer (KR-704). So
+a write that overlaps the local is judged as if it may move what the local reads, an element written in place too. Here
+it cannot: `xs[0]` replaced in place leaves the slots of `xs` put, and a `View<DynamicArray<int32>>` over `xs`'s roots
+can only be a view of those slots, since no other storage `xs` reaches holds a `DynamicArray<int32>`.
+
+Two forms through a split's own part are refused the same way, though the part is std's and stands exactly: with
+`foreach (ref … row in l)` over a part `l` of `xs.viewMut().splitAt(…)`, `row.add(item: reset(x: ref l[0]))` and
+`row[iReset(x: ref l[0])] = 7` (probes `z_fesp_*_rl0`; `0.9.1314` built both). The receiver rule takes `l[0]` written
+as moving `row`, where `xs[0]` written beside `row` over `xs` is an element replaced in place. Over a window's alias the
+same form (`row.add(item: reset(x: ref w[0]))`) builds since this batch, and `0.9.1314` refused it.
+
+**Fix (recommended):** read a call's view by its element type. When no storage the roots reach below their own buffer
+holds that type (typeOwnsBufferOf, which `@disjoint` already asks), the view is of the roots' own buffer and stands
+there exactly; otherwise it stands inside, as now. Each probe becomes a positive case, and `row0(rows: av)`, a
+`ConstView<int32>` that can only be a row's, stays inside. The split-part forms want the receiver rule to line an
+element of a part up with the element of its buffer, as writeHits does.
+
+The fourth review of this batch (2026-12-22) widened this row. A loop over a view local or a split's part holds the
+elements it covers as well as their buffer, and a `match` arm over a split of a view a call made holds its parts'
+storage against writes through the parts too, so with elements that own storage `xs[0] = mk()` inside
+`foreach (ref … row in t)` over `t = w` or over a part `l`, and `x[0] = mk(); l[0] = mk()` in
+`match (rowsOf(rows: a.viewMut()).splitAt(index: 1))`, are refused; `0.9.1314` built and ran each. Letting those
+through re-admitted 21 crashes: a view a call made from the loop's element or a part (KR-704), and a window over a split
+of a binding's mint (KR-709), read what the write freed. Over elements that own nothing the loop holds the buffer alone
+and a write through a part passes (`window_through_alias_ok`, `alias_write_in_place_ok`), since such a write frees
+nothing. Once KR-704 and KR-709 hold what those views read, both widen to every element: the probes `t1`, `t4`, `d12`,
+`v11` and `z_fesp_*_rhost` become positive cases. **Size:** S, after KR-704 and KR-709.
+
+<a id="s2-match-window-binding-mint"></a>
+
+### A `match` window over a mint on a binding holds the binding's name, not what it stands for (KR-709)
+
+Found by the fourth review of this batch (2026-12-22, probes `o_18`, `o_19`, `o_21`–`o_23`, and with this batch's
+relaxations `c1_54`, `c1_55`, `c2_51`–`c2_58`). It predates the batch: `0.9.1314` reads the freed row the same way.
+
+```kama fragment
+foreach (ref DynamicArray<int32> c in xs) {
+    match (c.viewMut().splitAt(index: 1)) { case Halves(before: p, after: q): {
+        xs[0] = mk();   // frees the row q views, which is c's
+        r = q[2];       // ASan: heap-use-after-free
+    } };
+}
+```
+
+The arm that binds the parts freezes viewRootPlaces of its subject as spelled, `[c]`, and never follows it to what the
+binding stands for, `xs[…]`, as the `borrow` and `foreach` holds do since `0.9.1316` (holdAliasSubjects). So a write
+of the same storage spelled through the container passes: `xs[0] = mk()` here, `o = None` beside a split of a payload
+binding's `v.view()`, and `xs[0] = mk()` beside a split of `w[0].viewMut()` inside `borrow xs.viewMut() as w`.
+
+**Fix (recommended):** the arm's window expands its roots through holdAliasSubjects, each with its own exactness, as
+the loop's hold does. Each probe becomes an xfail case. **Size:** S.
+
+<a id="s2-view-arg-writes-elements"></a>
+
+### A mutable view handed to a call is not judged as a write of its elements (KR-710)
+
+Found by the fourth review of this batch (2026-12-22, probes `o_01`, `o_13`, `o_14`, `c1_10`, `c1_24`, `c1_25`,
+`c2_12`, `c2_14`, `c2_15`, `c2_21`). It predates the batch: `0.9.1314` does the same.
+
+```kama fragment
+type enum E { A(DynamicArray<int32> d), B(int64 q1, int64 q2, int64 q3, int64 q4) }
+fn int32 zapE(View<E> p) { p[0] = E::B(q1: 4096, q2: 100, q3: 100, q4: 0); return 1; }
+fn int32 f(View<E> p) {
+    match (p[0]) { case A(d: v): { int32 k = zapE(p: p); return v[2] + k; } case B(…): { return 1; } };
+}   // v now reads through 4096 as a pointer: SEGV
+```
+
+A `View<T>` handed to a call lets the callee replace any element in place (`p[0] = …`). Where `T` owns storage, that
+frees what a window over an element's buffer, a loop over it, or a payload binding of it reads; with an enum element
+retagged, the binding reads the new payload's bytes as the old one's pointer, an arbitrary read from safe code. The
+argument and receiver rules judge a view argument as a read of what it covers, never as a write of its elements.
+
+**Fix (recommended):** a `View<T>` argument or receiver whose `T` owns storage (not isPlainType) counts as a write of
+its elements, as `ref v[…]` would, so it meets every hold over an element: the window, the loop and the payload binding
+above are refused beside it. A `ConstView`, and a view of elements that own nothing, stay reads. Each probe becomes an
+xfail case. **Size:** S.
 
 <a id="s2-contract-value-index"></a>
 
