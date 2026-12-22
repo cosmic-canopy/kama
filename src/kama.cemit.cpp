@@ -12724,14 +12724,24 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         }
                         if (!c.empty() && isClass(c) && dynamic_cast<ThisAccessNode*>(d->initializer.get()))
                             // `this` is ALREADY a pointer to the concrete object; fatPointer's `&(lvalue)` would
-                            // wrongly take the address OF the `this` pointer. Bind the pointer directly.
-                            *_out << " = (" << ty << "){ (void*)(" << emitExpression(d->initializer)
-                                  << "), &" << contractVtblOf(c, ty) << " }";
+                            // wrongly take the address OF the `this` pointer. Bind the pointer directly — except
+                            // on a scalar receiver (a payload-less enum's method), where `this` is the value and
+                            // `addrOfOperand` takes its address. Through 0.9.1314 `Ctr t = this;` there cast the
+                            // enum's value to the pointer, and the first call through `t` read address 0 or 1.
+                            *_out << " = (" << ty << "){ (void*)" << addrOfOperand(d->initializer, c, n->line)
+                                  << ", &" << contractVtblOf(c, ty) << " }";
                         else if (!c.empty() && isClass(c))   // the object's place: a fixed array's element too
                             *_out << " = " << fatPointer(ty, c, emitPlace(d->initializer));
                         else if (!c.empty() && isInterface(c))   // a contract value: this one, or a refining one's upcast
                             *_out << " = " << contractBorrowOf(ty, d->initializer, emitExpression(d->initializer), true,
                                                                "a local", n->line, /*readOnly: judged above*/true);
+                        else if (c.empty() && _classes.count(constantTempCType(d->initializer))) {
+                            // An enum member (`Lv::High`) is a value with no place: borrowed through a copy, a compound
+                            // literal of this block, as the same constant rebound or passed is. Through 0.9.1314 the
+                            // declaration alone refused it as no named value.
+                            const std::string kt = constantTempCType(d->initializer);
+                            *_out << " = " << fatPointer(ty, kt, "(" + kt + "){ " + emitExpression(d->initializer) + " }");
+                        }
                         else if (!primWidenKey(d->initializer, ty).empty()) {
                             // A PRIMITIVE widened to a contract value. `&(int32_t){ n }` takes the address
                             // of a C99 COMPOUND LITERAL, which has the enclosing block's storage duration —

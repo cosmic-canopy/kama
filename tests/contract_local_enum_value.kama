@@ -1,0 +1,35 @@
+// A contract local bound to a payload-less enum's value. In such an enum's method `this` is the value, not a pointer to
+// it, and through 0.9.1314 `Ctr t = this;` cast the value to the pointer: the first call through `t` read address 0 or
+// 1, and the program ended on a SIGSEGV. A contract local declared over an enum member (`Ctr t = Lv::High;`) was
+// refused as no named value, though rebinding one to it and passing it built: it is borrowed through a copy, a compound
+// literal of the declaration's block, as those are.
+type contract Ctr for resource, enum { const fn int32 get(int32 k); }
+fn int32 useC(Ctr c) { return c.get(k: 2); }
+type enum Lv implements Ctr {
+    Low, High;
+    public const fn int32 get(int32 k) { return match (this) { case Low: 1 + k; case High: 40 + k; }; }
+    public fn int32 viaLocal() { Ctr t = this; return t.get(k: 2); }
+    public const fn int32 viaConst() { const Ctr t = this; return t.get(k: 2); }
+    public fn int32 passedOn() { Ctr t = this; Ctr u = t; return useC(c: u); }
+    public fn int32 inLoop() {
+        int32 s = 0;
+        for (int32 i = 0; i < 2; i++) { Ctr t = this; s = s + t.get(k: 1); }
+        return s - 40;
+    }
+}
+fn int32 member() { Ctr t = Lv::High; return t.get(k: 2); }
+fn int32 constMember() { const Ctr t = Lv::Low; return t.get(k: 2) + 39; }
+fn int32 rebound() { Ctr t = Lv::High; t = Lv::Low; return useC(c: t) + 39; }
+fn uint8 main() {
+    Lv hi = Lv::High;
+    Lv lo = Lv::Low;
+    if (hi.viaLocal() != 42) { return 1; }
+    if (lo.viaLocal() != 3) { return 2; }
+    if (hi.viaConst() != 42) { return 3; }
+    if (hi.passedOn() != 42) { return 4; }
+    if (hi.inLoop() != 42) { return 5; }
+    if (member() != 42) { return 6; }
+    if (constMember() != 42) { return 7; }
+    if (rebound() != 42) { return 8; }
+    return 42;
+}

@@ -6,7 +6,8 @@
 // as reseating a handle does, and a scalar a `type adapter` widens in an `if` or a `while` condition, a `match` subject or
 // a `foreach` operand, each a C statement of its own whose end ends the copy. So did a constant lent in a nested block or
 // in a condition, and stored into a contract local there (`{ c = Lv::High; }`): a contract value borrows a constant
-// through a copy made where it is written, which ends with that block or statement.
+// through a copy made where it is written, which ends with that block or statement. A contract local declared over a
+// constant, refused as no named value through 0.9.1314, is that block's copy too (`{ Lvl t = Lv::High; c = t; }`).
 import { std::collections::DynamicArray, std::collections::View };
 type contract Counter for resource, intrinsic { const fn int32 get(int32 k); }
 type adapter <int32> implements Counter { public const fn int32 get(int32 k) { return this + k; } }
@@ -93,6 +94,7 @@ fn int32 constant(bool f) {
     { swapLv(sh: ref c, other: Lv::High); }
     if (testedLv(sh: ref c, other: Lv::High)) { n = 1; }
     if (f) { c = Lv::High; }
+    if (f) { Lvl t = Lv::High; c = t; }
     return c.get(k: n);
 }
 fn uint8 main() {
