@@ -1,0 +1,51 @@
+// A resource whose operator is the free form (`F operator+(F a, F b)`) takes its left operand by value, as a call's
+// argument is taken, so a local is updated by either spelling: `f = f + g` and `f += g` move `f` into the operator and
+// store the result back, which re-arms it. Through 0.9.1295 the first was refused as a move under the left operand's own
+// hold, and the second built and left `f` moved. A `Copyable(bare: copy)` operand is copied instead, so the compound drops
+// the value it replaces, as `c = c + d` does: through 0.9.1295 it was overwritten, one undropped `C` per statement.
+import { std::collections::DynamicArray };
+static int32 live = 0;
+type resource F {
+    DynamicArray<int32> d;
+    public ctor make(int32 x) { this.d = DynamicArray.empty(); this.d.add(item: x); live = live + 1; }
+    public const fn int32 get() { return this.d[0]; }
+    public F operator+(F a, F b) { return F.make(x: a.get() + b.get()); }
+    ~F() { live = live - 1; }
+}
+type resource C implements Copyable<This>(bare: copy) {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; live = live + 1; }
+    public ctor copy(ref C source) { this.v = source.v; live = live + 1; }
+    public const fn int32 get() { return this.v; }
+    public C operator+(C a, C b) { return C.make(v: a.get() + b.get()); }
+    ~C() { live = live - 1; }
+}
+static int32 ticks = 0;
+fn int32 side() { ticks = ticks + 1; return 2; }
+fn int32 run(int32 form) {
+    F f = F.make(x: 40);
+    if (form == 0) { f = f + F.make(x: 2); }
+    if (form == 1) { f += F.make(x: 2); }
+    if (form == 2) { f += F.make(x: side()); }   // a right side that may act: the place is reached through a temporary
+    if (form == 3) { F h = f + F.make(x: 1); f = h + F.make(x: 1); }
+    return f.get();
+}
+fn int32 runC(int32 form) {
+    C c = C.make(v: 40);
+    if (form == 0) { c = c + C.make(v: 2); }
+    if (form == 1) { c += C.make(v: 2); }
+    return c.get();
+}
+fn uint8 main() {
+    int32 bad = 0;
+    for (int32 i = 0; i < 4; i++) {
+        if (run(form: i) != 42) { bad = bad + 1; }
+        if (live != 0) { bad = bad + 2; }
+    }
+    for (int32 i = 0; i < 2; i++) {
+        if (runC(form: i) != 42) { bad = bad + 4; }
+        if (live != 0) { bad = bad + 8; }
+    }
+    if (ticks != 1) { bad = bad + 16; }
+    return cast<uint8>(bad == 0 ? 42 : bad | 1);                   // a failure is odd, never 42
+}

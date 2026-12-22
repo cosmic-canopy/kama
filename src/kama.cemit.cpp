@@ -7646,17 +7646,19 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         }
         if (binTok && (userOperandType(exprClass(v->unaryExpression), _classes) || isSimdColl(exprClass(v->unaryExpression)))) {
             if (const SharedExpression pk = packedContainer(v->unaryExpression)) return emitPackedCompound(v, pk, binTok);
-            // The value the result replaces: a method-form operator only borrowed it, so it is dropped once the result is
-            // made and before the store, as `b = b + c` drops it. Through 0.9.1288 it was overwritten, so `b += B.make(x: 2)`
-            // never dropped the `B` it replaced. A free form took it by value, and its operator dropped it.
+            // The value the result replaces is dropped once the result is made and before the store, as `b = b + c` drops
+            // it, unless the operator took it: the method form borrows its left operand, and the free form copies a
+            // `Copyable(bare: copy)` one and moves any other, which leaves a local moved (re-armed by the store). Through
+            // 0.9.1288 it was always overwritten, so `b += B.make(x: 2)` never dropped the `B` it replaced, and through
+            // 0.9.1295 a free form's copied operand was not dropped either. Asked after the value is emitted, which moves.
             const std::string tc = exprClass(v->unaryExpression);
-            ClassInfo* opOwner = nullptr;
-            std::string opWhy;
-            MethodInfo* cmi = findBinaryOperator(binTok, tc, exprClass(v->expression), &opOwner, v->unaryExpression,
-                                                 v->expression, &opWhy);
-            const bool dropOld = cmi && cmi->arity == 1 && _classes.count(tc) && _classes[tc].destructible;
+            const bool destructible = _classes.count(tc) && _classes[tc].destructible;
+            auto* tid = dynamic_cast<IdentifierNode*>(v->unaryExpression.get());
+            const std::string tkey = tid && tid->value && (!tid->qualifier || tid->qualifier->empty()) ? *tid->value : "";
             auto store = [&](const std::string& place, const std::string& val) {
-                if (!dropOld) return "(" + place + " = " + val + ")";
+                auto ms = tkey.empty() ? _moveState.end() : _moveState.find(tkey);
+                if (!destructible || (ms != _moveState.end() && ms->second != MoveState::NotMoved))
+                    return "(" + place + " = " + val + ")";
                 const std::string nv = "kama_cv" + std::to_string(_tempCounter++);
                 return "({ " + tc + " " + nv + " = " + val + "; " + kamaMember(tc, "dtor") + "(&" + place + "); ("
                      + place + " = " + nv + "); })";
@@ -13896,6 +13898,13 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     _writeTarget = as->unaryExpression.get();
                     writeGuard.key = nm;
                 }
+        // A compound through a user operator stores its result back, so it re-arms a bare local as `=` does: the free form
+        // takes the left operand by value, and through 0.9.1295 `f += g` left `f` moved. The operand is still READ, so a
+        // local given away before is refused there.
+        if (as->token != EQ && compoundToBinary(as->token) && userOperandType(exprClass(as->unaryExpression), _classes))
+            if (auto* lid = dynamic_cast<IdentifierNode*>(as->unaryExpression.get()))
+                if (lid->value && (!lid->qualifier || lid->qualifier->empty()) && _moveState.count(*lid->value))
+                    writeGuard.key = *lid->value;
         // KR-261: a store into a consuming method's field refills it, as a store re-arms a local, and a field moved on
         // SOME paths is refused for the same reason a local is. After `give this` there is no value to store into.
         if (as->token == EQ && _consumingThis) {
@@ -36326,6 +36335,18 @@ std::string CEmitter::emitBinaryInOrder(int token, SharedExpression lhs, SharedE
     // when the operator runs, the operands are evaluated in the order written. Copied into a temporary here, the method
     // form's receiver was a copy, so `vs[0] + setX(x: ref vs[0].x)` read a stale `this` and `bs[i] + bs[j]` over a writable
     // contract operand compared the copy, and the free form's writable contract left operand bumped the copy (`l * one()`).
+    // A free form takes its left operand by value, as a call takes its first argument, so the call rule judges it there.
+    // Held here as well, its own move was refused under the hold: `f = f + g` on a resource with `F operator+(F a, F b)`
+    // could not be written, and `f += g` left `f` moved. Every other left operand (the method form's `this`, a contract
+    // value, a contract parameter) is read when the operator runs, after the right one, and is held while that runs.
+    if (userOperatorCall(token, lhs, rhs)) {
+        ClassInfo* owner = nullptr;
+        std::string why;
+        const MethodInfo* mi = findBinaryOperator(token, exprClass(lhs), exprClass(rhs), &owner, lhs, rhs, &why);
+        const ParamSig* p = mi && mi->arity == 2 && !mi->params.empty() ? &mi->params[0] : nullptr;
+        if (p && !p->byRef && !isInterface(p->className) && !isViewCType(p->className))
+            return emitBinaryOperator(token, lhs, rhs, line);
+    }
     if (!leftOperandTakesTemp(lhs) || userOperatorCall(token, lhs, rhs)) {
         // ...and one read where it lives is read after the right one ran, so a `give` there may not take it (KR-644):
         // `s + eat(x: give s)` read the emptied `s`. One read into a temporary first (`s.length()`, `d[0]`) is free.

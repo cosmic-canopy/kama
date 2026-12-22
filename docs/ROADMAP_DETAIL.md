@@ -3898,30 +3898,6 @@ Nothing holds the body to the refcount: any field of the source may be written, 
 
 **Recommendation:** 1. It closes the hole where the cast is made, without a change to any conforming type. **Size:** S.
 
-<a id="s2-free-form-resource-update"></a>
-
-### A resource's free-form operator cannot update a place (KR-678)
-
-**Found 2026-12-21** while writing the fixture for a compound's drop of the value it replaces (`0.9.1289`); the same on
-`0.9.1280`.
-
-```kama fragment
-type resource F {
-    DynamicArray<int32> d;
-    public F operator+(F a, F b) { return F.make(x: a.get() + b.get()); }
-}
-F f = F.make(x: 40);
-f = f + F.make(x: 2);   // refused: "cannot move `f` here: the left operand `f` uses it after this runs"
-f += F.make(x: 2);      // builds, and leaves `f` moved: the next `f.get()` is "use of `f` after it was moved"
-```
-
-The free form takes both operands by value, so `f + g` moves `f`; storing the result back into `f` re-initializes it,
-as `s = s + t` does for a Rust `String`. The assignment's target is treated as a use of `f` after the move, and the
-compound's store does not re-arm it. SPEC says `pos += vel` ≡ `pos = pos + vel`, and since `0.9.1283` an operator that needs
-`this` writable is pointed at the free form, so a resource with one cannot be updated in place by any spelling.
-**Fix:** a store into a moved local (or a field the move emptied) is its re-initialization, not a use; the compound
-lowers to the same move and store. **Size:** S.
-
 <a id="s2-contract-value-index"></a>
 
 ### A contract value cannot be indexed (KR-680)

@@ -8245,7 +8245,9 @@ not initialize a `W`.
 operand is handed over as the same value passed to a call is: under `Copyable(bare: copy)` it is copied and stays
 the caller's, and any other resource moves, so reading it afterwards is refused as after a call. The left operand <!-- xfail: operator_operand_moved -->
 of the method form is `this`, a borrow, and is never moved; a temporary there (`(x + y) + z`) is dropped with the
-statement's scope. In a generic body an operand of the body's own type parameter is judged in each instance, where
+statement's scope. A store back into the operand re-arms it, as it does after a call, so a resource whose operator is <!-- test: operator_free_form_update -->
+the free form is updated by either spelling, `f = f + g` or `f += g`, and a compound drops the value it replaces
+unless the operator took it. In a generic body an operand of the body's own type parameter is judged in each instance, where
 its type is known: `a + a + a` under an `Arithmetic` bound copies a number, a value or a `Copyable(bare: copy)` resource,
 and with a resource that has no `Copyable` it is refused where that instance is made. Until `0.9.960` a by-value <!-- xfail: operator_operand_moved_generic -->
 operand was handed over bitwise, so `other + x` and `2.0 * x` released a reference `x` still held: a use-after-free in

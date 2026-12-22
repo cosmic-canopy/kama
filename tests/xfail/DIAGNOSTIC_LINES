@@ -1580,6 +1580,7 @@ operator_index_pair_mismatch	operator_index_pair_mismatch.kama:15:0 operator_ind
 operator_index_writes_receiver	operator_index_writes_receiver.kama:13:38 operator_index_writes_receiver.kama:14:76
 operator_inherited_redeclared	operator_inherited_redeclared.kama:13:0
 operator_instance_collision	operator_instance_collision.kama:11:0
+operator_left_operand_moved	operator_left_operand_moved.kama:14:26
 operator_literal_fits_two	operator_literal_fits_two.kama:11:10
 operator_missing	operator_missing.kama:10:13
 operator_operand_moved	operator_operand_moved.kama:13:23

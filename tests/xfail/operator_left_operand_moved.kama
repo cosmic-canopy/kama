@@ -1,0 +1,16 @@
+// The method form's left operand is `this`, a borrow, read when the operator runs, after its right operand: a right
+// operand that gives the left one away is refused, as a method's receiver given away by its argument is. A free form
+// takes its left operand by value instead, and `f = f + g` builds (tests/operator_free_form_update.kama). Opening the
+// second without the first left `d + eat(d: give d)` running the operator on the `d` that `eat` had dropped.
+type resource C {
+    string s; int32 n;
+    public ctor make(int32 n) { this.n = n; this.s = "heap string long enough to be on the heap ${n}"; }
+    public int32 operator+(int32 k) { return this.n + k + cast<int32>(this.s.length()); }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 eat(C c) { return c.get(); }
+fn uint8 main() {
+    C c0 = C.make(n: 1);
+    int32 r = c0 + eat(c: give c0);
+    return cast<uint8>(r);
+}
