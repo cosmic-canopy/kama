@@ -1,0 +1,14 @@
+// KR-648: a `bool` is a truth value, not a number. Through 0.9.1258 `true + 1` was 2 and `b * b`, `-b`, `~b` and `n + b`
+// built; `b += true`, `b++` and `--b` reached clang.
+fn uint8 main() {
+    bool b = true; int32 n = 3;
+    int32 x = true + 1;
+    bool c = b * b;
+    bool d = -b;
+    bool e = ~b;
+    int32 y = n + b;
+    b += true;
+    b++;
+    --b;
+    return 0;
+}

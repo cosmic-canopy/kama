@@ -1,0 +1,2 @@
+// KR-648: `n += "x"` is `n + "x"`, refused as the binary operator is; through 0.9.1258 clang was handed the string.
+fn uint8 main() { int32 n = 3; n += "x"; return 0; }

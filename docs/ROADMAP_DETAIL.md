@@ -4168,7 +4168,7 @@ in the new rules was fixed in `0.9.1244`; these are the older defects their base
 
 `vs[0] += V.make(x: 2)`, with `V` a value type declaring `V operator+(V rhs)`, is emitted as `KAMA_ADDEQ`, the
 primitive macro, on a struct; clang refuses its `_Generic` controlling expression. `w += V.make(x: 2)` on a local
-lowers to the operator and returns 42. KR-648 is the primitive half of compound typing; this is the user-type half,
+lowers to the operator and returns 42. The primitive half of compound typing shipped in `0.9.1259`; this is the user-type half,
 on a place that is not a local. Probe `c1_user_operator_compound_plain`. **Size:** S.
 
 <a id="s2-comptime-table-ref"></a>
@@ -4927,34 +4927,6 @@ host. None asks it of `base.f`. Measured on `0.9.1240`, in a `Leaf extends Base`
 The `?:` with `base.` arms has been refused as a place since `0.9.1240`. The fix is one resolution: `base.f` is
 `this.f` for every place rule, with the base's own field access (and its grant) still checked where it is today.
 **Size:** M, from the number of rules that read a place's spelling.
-
-<a id="s2-primitive-operator-typing"></a>
-
-### A primitive operator is typed looser than an assignment (KR-648)
-
-Found by the same review, as baselines for string `+=`; present on `0.9.1228`. An assignment, an initializer and an
-argument refuse a value of another number type ("kama has no implicit numeric conversion"), and refuse a fractional
-literal for an integer destination. An operator's operands are not held to that:
-
-```kama
-int32 n = 3;
-int32 z = n + 1.5;    // builds: z is 4, the literal typed `int32` by its destination and cut to 1
-int32 x = true + 1;   // builds: 2
-bool c = b * b;       // builds
-float64 g = f % 2.0;  // clang: invalid operands to binary expression
-```
-
-The compound forms reach C instead (`b += true`, `b++`, `f %= 2.0`: "controlling expression type … not compatible") or
-truncate (`n += 1.5` is 4), and `n += "x"` hands clang a `kama_string`. SPEC states that `a += b` lowers to `a = a + b`.
-The fix is to type it that way: the operator's operands are checked as for the binary operator, and the result as for
-an assignment to `a`. A literal takes the other operand's type only where it fits it exactly, `bool` has no
-arithmetic, and `%` is integer-only, or lowers to `fmod` if kama wants float remainder (a decision for then, with what
-C#, Rust and Swift do). **Size:** S.
-
-**Ruled 2026-12-22** (the maintainer): `%` is an integer operator. On a float it is refused, naming `std::math`'s
-`fmod`, as C, C++, Go and Swift refuse it; Rust, C# and Java lower it to `fmod`'s truncated remainder, which would
-give the one operation two spellings. SPEC's numeric contracts already leave `%` out because "a float's is not an
-integer's".
 
 <a id="s2-index-operator-argument"></a>
 

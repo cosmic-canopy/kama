@@ -2656,7 +2656,8 @@ Two consequences worth stating, because C answers both differently:
   That holds for `~` and a shift as well, at the operand's width, which for `usize` and `isize` is the target's: <!-- test: comptime_fold_complement_width -->
   `comptime usize HALF = (~cast<usize>(0)) >> 1;` is 2^63 − 1 on a 64-bit target and 2^31 − 1 on wasm32.
 - A **shift** takes its type from its LEFT operand alone. The right one is a count, not a co-operand, so
-  the two need not agree: `int64 x; x << someInt32` is fine, as is `(c >> 4ui8)` on a `uint8`.
+  the two need not agree: `int64 x; x << someInt32` is fine, as is `(c >> 4ui8)` on a `uint8`. Both are <!-- xfail: op_shift_float -->
+  integers: `n << 1.5` and `f << 1` are refused.
 
 C's promotion is not part of kama's surface, which is the point: a reader should not have to know it to
 predict which lines need a cast. The emitted C carries an explicit narrowing so the two agree.
@@ -2686,6 +2687,18 @@ are all conversions. What is **not** a conversion, and needs no cast:
 | a literal OPERAND of a generic argument, typed by the other operand | `sqrt(x: 1.0 + a)` on a `float32 a` is `sqrt<float32>` |
 | a `match` whose every arm is a literal, typed by its destination | `return match (k) { case A: 0; case B: 1; };` from an `isize` function |
 | a `bitcast` literal, typed by the target's width | `bitcast<uint64>(1.0)` reads `1.0` as a `float64` |
+
+A literal takes the other operand's type only when it is a number of that kind: a float literal is no integer, so
+`n + 1.5`, `n == 1.0` and `n += 2.5` on an `int32` are refused, as `int32 z = 1.5;` is. <!-- xfail: op_float_literal_int -->
+An integer literal is a float's (`f + 1`). <!-- test: primitive_operator_kinds -->
+
+**`bool` is a truth value, not a number.** It keeps its logic (`!`, `&&`, `||`, `&`, `|`, `^`) and its equality,
+and has no arithmetic: `b + 1`, `-b`, `~b`, `b++` and `b += true` are refused, and so is an operator between a <!-- xfail: op_bool_arith -->
+`bool` and a number (`b == 1`). Count one with `b ? 1 : 0`. <!-- xfail: op_bool_mixed -->
+**`%` is an integer operator.** A float's remainder is `std::math`'s `fmod(x:, y:)`, as in C, C++, Go and Swift,
+and `f % 2.0` is refused, naming it. <!-- xfail: op_float_remainder -->
+A compound assignment is held to its operator's rules, since `a op= b` is `a = a op b`: `n += "x"` is refused as <!-- xfail: op_compound_string -->
+`n + "x"` is.
 
 A **named** constant is not a literal: `comptime int32 N = 5;` states a type, so `int8 x = N;` wants a <!-- test: literal_destinations -->
 cast. A constant that does not *fit* its destination is rejected for that instead (`int8 a = 300;`). <!-- xfail: lit_oob_local, lit_oob_constref_argument, generic_literal_fold_oob -->

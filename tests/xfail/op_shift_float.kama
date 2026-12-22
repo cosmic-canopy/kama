@@ -1,0 +1,10 @@
+// KR-648: a shift moves an integer's bits by an integer count. Through 0.9.1258 `n << 1.5` shifted by 1 and
+// `n << f` built; `f << 1` reached clang.
+fn uint8 main() {
+    int32 n = 3; float64 f = 2.0;
+    int32 a = n << 1.5;
+    int32 b = n << f;
+    float64 c = f << 1;
+    n <<= 1.5;
+    return 0;
+}

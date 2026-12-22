@@ -1,0 +1,9 @@
+// KR-648, ruled 2026-12-22: `%` is an integer operator, and a float's remainder is `std::math`'s `fmod`, as in C, C++,
+// Go and Swift. Through 0.9.1258 each of these passed `kama check` and clang refused it.
+fn uint8 main() {
+    float64 f = 5.0; float32 h = 5.0f32;
+    float64 g = f % 2.0;
+    float32 k = h % h;
+    f %= 2.0;
+    return 0;
+}

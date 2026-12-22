@@ -2845,12 +2845,51 @@ void CEmitter::rejectMixedOperands(int opToken, SharedExpression lhs, SharedExpr
                                    const std::string& opName, int line)
 {
     if (!lhs || !rhs) return;
+    std::string lt = typeOfExpr(lhs), rt = typeOfExpr(rhs);   // memoized (KR-78), so asked once up front
+
+    // An operand's KIND, which no destination decides, so it is judged ahead of the shift and literal exemptions
+    // (KR-648): through 0.9.1258 `true + 1` was 2, `n << 1.5` shifted by 1, and `f % 2.0` reached clang.
+    {
+        auto isFloat = [&](const std::string& t) { return cNumBits(t) && cNumFloat(t); };
+        const bool shift = opToken == LTLT || opToken == GTGT;
+        // `bool` is a truth value: no arithmetic and no shift, and beside anything but a `bool` no operator at all,
+        // where C would have promoted it to 0 or 1. Its logic (`&`, `|`, `^`, `==`) stays.
+        if (lt == "bool" || rt == "bool") {
+            const bool arith = shift || opToken == PLUS || opToken == MINUS || opToken == STAR
+                            || opToken == SLASH || opToken == PERCENT;
+            if (arith) {
+                unsupported(("`" + opName + "` is not defined on `bool` — a `bool` is a truth value, not a number. "
+                             "To count it, write `b ? 1 : 0`").c_str(), line);
+                return;
+            }
+            if (!lt.empty() && !rt.empty() && lt != rt) {
+                unsupported(("`" + opName + "` needs both operands to have the same type, and the left is `"
+                             + primKeyOfCType(lt) + "` while the right is `" + primKeyOfCType(rt)
+                             + "` — a `bool` is a truth value, not a number").c_str(), line);
+                return;
+            }
+        }
+        // A float's remainder is not an integer's (SPEC, the numeric contracts): `%` is an integer operator, and
+        // `std::math` names the other one (ruled 2026-12-22, as C, C++, Go and Swift have it).
+        if (opToken == PERCENT && (isFloat(lt) || isFloat(rt))) {
+            unsupported(("`" + opName + "` is an integer operator, and its " + (isFloat(lt) ? "left" : "right")
+                         + " operand is a `" + primKeyOfCType(isFloat(lt) ? lt : rt) + "` — a float's remainder is "
+                         "`fmod(x: …, y: …)` from `std::math` (`import { std::math::fmod };`)").c_str(), line);
+            return;
+        }
+        // A shift moves an integer's bits by an integer count; a float on either side was cut or reached clang.
+        if (shift && (isFloat(lt) || isFloat(rt))) {
+            unsupported(("`" + opName + "` shifts an integer by an integer count, and its "
+                         + (isFloat(lt) ? "left" : "right") + " operand is a `"
+                         + primKeyOfCType(isFloat(lt) ? lt : rt) + "`").c_str(), line);
+            return;
+        }
+    }
+
     if (opToken == LTLT || opToken == GTGT) return;          // a shift count is not a co-operand
 
     const bool lLit = isLiteralExpr(lhs.get()), rLit = isLiteralExpr(rhs.get());
     if (lLit && rLit) return;                                // the hand-off types the whole expression
-
-    std::string lt = typeOfExpr(lhs), rt = typeOfExpr(rhs);
 
     // ENUM OPERANDS, ahead of everything below — including the literal branch, which would otherwise
     // return silently on `a + 1` (it bails when the non-literal side is not a C numeric spelling, and an
@@ -2895,6 +2934,18 @@ void CEmitter::rejectMixedOperands(int opToken, SharedExpression lhs, SharedExpr
         const std::string& otherT = lLit ? rt : lt;
         claimFloatLiterals(lit, otherT, ("an operand of `" + opName + "`").c_str(), false, line);   // before any return
         if (otherT.empty() || !(cNumBits(otherT) || cNumTargetWidth(otherT))) return;
+        // A float literal is no integer, so it does not take an integer operand's type; it was cut to one there
+        // (`n + 1.5` was `n + 1`, `n == 1.5` compared with 1; KR-648), where `int32 z = 1.5;` is refused.
+        const std::string& litT = lLit ? lt : rt;
+        if (cNumBits(litT) && cNumFloat(litT) && !cNumFloat(otherT)) {
+            const std::string intT = primKeyOfCType(otherT), fT = primKeyOfCType(litT);
+            unsupported(("`" + opName + "` needs both operands to have the same type, and the " + (lLit ? "right" : "left")
+                         + " is `" + intT + "` while the " + (lLit ? "left" : "right") + " is " + aOrAn(fT)
+                         + " literal — kama has no implicit numeric conversion, and a literal takes the "
+                         "other operand's type only when it is a number of that kind. Write an integer, or convert "
+                         "the other side (`cast<" + fT + ">(…)`)").c_str(), line);
+            return;
+        }
         governWideLiterals(lit);
         rejectConstOutOfRange(otherT, lit, ("an operand of `" + opName + "`").c_str(), false, line);
         return;
@@ -7274,6 +7325,16 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             unsupported(("operator '" + assignmentOperator(v->token) + "' is not defined for `string` (only `+=`)").c_str(), v->line);
             return "0";
         }
+        // A number's compound given a string (`n += "x"`) is `n + "x"`, refused as the binary operator is (KR-648);
+        // it handed clang a `kama_string` for the place operator. A user type's own `operator+(string)` is not here.
+        if (v->token != EQ && compoundToBinary(v->token) && exprIsString(v->expression)) {
+            const std::string lk = typeOfExpr(v->unaryExpression);
+            if (cNumBits(lk) || cNumTargetWidth(lk) || lk == "bool") {
+                unsupported("operator on `string` requires both operands to be `string` (no implicit conversion — build "
+                            "the other side into a string first)", v->line);
+                return "0";
+            }
+        }
         if (v->token == PLUSEQ && exprIsString(v->unaryExpression)) {
             if (!exprIsString(v->expression)) {
                 unsupported("operator on `string` requires both operands to be `string` (no implicit conversion — build "
@@ -7477,7 +7538,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<PreIncrDecrNode*>(n)) {
-        if (refuseValueTarget(v->expression, v->line) || refuseStringStep(v->expression, v->token, v->line)) return "0";
+        if (refuseValueTarget(v->expression, v->line) || refuseStepKind(v->expression, v->token, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
         if (_writeChecked != v) {   // an access to the storage it changes (KR-211)
             const std::string wc = writeAccessC(v->expression, v->line);
@@ -7496,7 +7557,7 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<PostIncrDecrNode*>(n)) {
-        if (refuseValueTarget(v->expression, v->line) || refuseStringStep(v->expression, v->token, v->line)) return "0";
+        if (refuseValueTarget(v->expression, v->line) || refuseStepKind(v->expression, v->token, v->line)) return "0";
         checkConstWrite(v->expression, v->line);
         if (_writeChecked != v) {   // an access to the storage it changes (KR-211)
             const std::string wc = writeAccessC(v->expression, v->line);
@@ -7538,6 +7599,12 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             if ((t.size() > 1 && t.back() == '*') || dynamic_cast<NullNode*>(v->expression.get())) {
                 unsupported(("`" + op + "` is not defined on a raw pointer — an `UnsafePtr<T>` carries an address, "
                              "it is not a number; `cast<usize>(p)` makes the address one").c_str(), v);
+                return "0";
+            }
+            // The binary half's `bool` rule (KR-648): `-b`, `+b` and `~b` promoted the truth value to a number.
+            if (t == "bool") {
+                unsupported(("`" + op + "` is not defined on `bool` — a `bool` is a truth value, not a number"
+                             + std::string(v->token == TILDE ? "; its negation is `!`" : "")).c_str(), v);
                 return "0";
             }
             // A negated LITERAL is a constant, and the trapping forms below are not C constant expressions:
@@ -39213,11 +39280,20 @@ bool CEmitter::laterWriteMoves(const std::vector<std::vector<std::string>>& in, 
 }
 
 // `++`/`--` on a string: its one arithmetic is `+`, so its one compound is `+=` (KAMA_ADDEQ has no `kama_string`).
-bool CEmitter::refuseStringStep(SharedExpression target, int token, int line)
+// On a `bool`, a truth value with no arithmetic at all (KR-648), it reached the same `_Generic`.
+bool CEmitter::refuseStepKind(SharedExpression target, int token, int line)
 {
-    if (!target || !exprIsString(target)) return false;
-    unsupported(("operator '" + std::string(token == PLUSPLUS ? "++" : "--") + "' is not defined for `string` (only `+=`)").c_str(), line);
-    return true;
+    if (!target) return false;
+    const std::string op = token == PLUSPLUS ? "++" : "--";
+    if (exprIsString(target)) {
+        unsupported(("operator '" + op + "' is not defined for `string` (only `+=`)").c_str(), line);
+        return true;
+    }
+    if (typeOfExpr(target) == "bool") {
+        unsupported(("`" + op + "` is not defined on `bool` — a `bool` is a truth value, not a number").c_str(), line);
+        return true;
+    }
+    return false;
 }
 
 // The one sentence for a write through a `?:`, wherever the write is (KR-585). True when it refused.

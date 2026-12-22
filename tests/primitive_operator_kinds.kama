@@ -1,0 +1,20 @@
+// KR-648's boundary: what the operand-kind rules leave building. An integer literal takes a float operand's type (it is a
+// number of that kind), `bool` keeps its logic, `%` stays an integer operator with `fmod` beside it, a float steps
+// with `++`, and a `cast` is the door between kinds. The refusals are xfail/op_float_literal_int, op_bool_arith,
+// op_bool_mixed, op_float_remainder, op_shift_float and op_compound_string. Returns 42.
+import { std::math::fmod };
+fn uint8 main() {
+    float64 f = 5.0; float32 h = 2.0f32; int32 n = 7; uint8 u = 3; bool b = true;
+    float64 g = 2.0 * f + 1;                     // 11.0: `1` is a float64 here
+    float32 k = h + 2;                           // 4.0
+    f++;                                         // 6.0
+    int32 r = n % 4;                             // 3
+    r %= 2;                                      // 1
+    float64 m = fmod(x: 7.5, y: 2.0);            // 1.5
+    bool x = (b & true) ^ (b | false);           // false
+    bool same = b == true;                       // true
+    int32 c = n + cast<int32>(1.5);              // 8
+    u <<= 2;                                     // 12
+    if (x || !same) { return 1; }
+    return cast<uint8>(cast<int32>(g) + cast<int32>(k) + cast<int32>(f) + r + cast<int32>(m * 2.0) + c + cast<int32>(u) - 3);
+}

@@ -1,0 +1,11 @@
+// KR-648: a float literal is no integer, so it does not take an integer operand's type. Through 0.9.1258 each of these
+// built with the literal cut to one (`n + 1.5` was 4, `n == 1.5` compared with 1), where `int32 z = 1.5;` is refused.
+fn uint8 main() {
+    int32 n = 3; isize i = 3; uint8 u = 3;
+    int32 z = n + 1.5;
+    bool c = n == 1.5;
+    isize j = 1.0 + i;
+    n += 1.5;
+    u *= 2.0;
+    return 0;
+}

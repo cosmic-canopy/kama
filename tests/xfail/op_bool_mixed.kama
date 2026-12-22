@@ -1,0 +1,2 @@
+// KR-648: a `bool` beside a number is no operand pair; C promoted it to 0 or 1, so `b == 1` built.
+fn uint8 main() { bool b = true; int32 n = 1; if (b == 1) { return 1; } if (n != b) { return 2; } return 0; }

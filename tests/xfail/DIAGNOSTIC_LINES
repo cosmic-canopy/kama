@@ -1525,12 +1525,18 @@ onpanic_static_ref_method	onpanic_static_ref_method.kama:14:0 onpanic_static_ref
 onpanic_static_write	onpanic_static_write.kama:5:0
 onpanic_view_in_optional	onpanic_view_in_optional.kama:5:0
 onpanic_writable_view	onpanic_writable_view.kama:5:0
+op_bool_arith	op_bool_arith.kama:10:4 op_bool_arith.kama:11:4 op_bool_arith.kama:12:4 op_bool_arith.kama:5:14 op_bool_arith.kama:6:13 op_bool_arith.kama:7:13 op_bool_arith.kama:8:13 op_bool_arith.kama:9:14
+op_bool_mixed	op_bool_mixed.kama:2:50 op_bool_mixed.kama:2:76
 op_compare_usize	op_compare_usize.kama:1:51
 op_compound	op_compound.kama:1:47
+op_compound_string	op_compound_string.kama:2:31
+op_float_literal_int	op_float_literal_int.kama:5:14 op_float_literal_int.kama:6:13 op_float_literal_int.kama:7:14 op_float_literal_int.kama:8:4 op_float_literal_int.kama:9:4
+op_float_remainder	op_float_remainder.kama:5:16 op_float_remainder.kama:6:16 op_float_remainder.kama:7:4
 op_int_float	op_int_float.kama:1:52
 op_literal_oob	op_literal_oob.kama:1:36
 op_mixed_sign	op_mixed_sign.kama:1:52
 op_mixed_width	op_mixed_width.kama:1:51
+op_shift_float	op_shift_float.kama:5:14 op_shift_float.kama:6:14 op_shift_float.kama:7:16 op_shift_float.kama:8:4
 operator_arity	operator_arity.kama:5:4
 operator_cmp_declared	operator_cmp_declared.kama:14:8 operator_cmp_declared.kama:9:4
 operator_dup	operator_dup.kama:7:4
