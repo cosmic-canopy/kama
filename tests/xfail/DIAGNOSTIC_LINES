@@ -567,6 +567,7 @@ contract_kind_gate_resource	contract_kind_gate_resource.kama:4:0
 contract_kind_gate_view	contract_kind_gate_view.kama:4:0 contract_kind_gate_view.kama:6:4
 contract_label_mismatch	contract_label_mismatch.kama:12:0
 contract_local_copy	contract_local_copy.kama:11:4
+contract_local_holds_move	contract_local_holds_move.kama:22:100 contract_local_holds_move.kama:23:93 contract_local_holds_move.kama:24:87 contract_local_holds_move.kama:25:85 contract_local_holds_move.kama:27:136 contract_local_holds_move.kama:32:91 contract_local_holds_move.kama:36:120 contract_local_holds_move.kama:37:134 contract_local_holds_move.kama:38:132 contract_local_holds_move.kama:39:106 contract_local_holds_move.kama:39:127 contract_local_holds_move.kama:42:15
 contract_local_match_value	contract_local_match_value.kama:25:46
 contract_local_nonconforming	contract_local_nonconforming.kama:13:4
 contract_local_over_box_deref	contract_local_over_box_deref.kama:10:4

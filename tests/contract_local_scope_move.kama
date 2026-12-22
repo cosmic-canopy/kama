@@ -1,0 +1,60 @@
+// A move of what a contract local borrows leaves the local moved (KR-622), and only a use of it after the move is refused
+// (xfail/contract_local_holds_move). So a local used before the move, or ended by its block, lets the object move; one
+// bound again stands for the new object alone; a `return` ends every local, so `return give l` beside one builds; and
+// one declared inside a loop is bound again on every pass. A loop's condition that gives the object away leaves the local
+// stale, which is no move of the local's own to re-arm on every pass. One declared in a `for` initializer borrows as one in
+// the body does.
+import { std::collections::DynamicArray };
+static int32 live = 0;
+type contract Counter for resource { const fn int32 get(int32 k); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); live = live + 1; }
+    ~Leaf() { live = live - 1; }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+fn int32 eatL(Leaf x) { return x.get(k: 0) - 38; }
+fn int32 run() {
+    Leaf l = Leaf.make();
+    int32 seen = 0;
+    {
+        const Counter c = l;
+        seen = c.get(k: 0);
+    }
+    return seen + eatL(x: give l);   // 40 + 2
+}
+fn Leaf mk() { Leaf l = Leaf.make(); const Counter c = l; int32 x = c.get(k: 0); return give l; }
+fn Optional<Leaf> mkO() { Leaf l = Leaf.make(); const Counter c = l; int32 x = c.get(k: 0); return Optional::Some(value: give l); }
+fn int32 rebound() {
+    Leaf l = Leaf.make(); Leaf m = Leaf.make();
+    Counter c = l;
+    int32 a = c.get(k: 0);
+    c = m;
+    int32 z = eatL(x: give l);
+    return c.get(k: z) - a;   // 2
+}
+fn int32 boundAfter() { Leaf l = Leaf.make(); Leaf m = Leaf.make(); Counter c = l; int32 z = eatL(x: give l); c = m; return c.get(k: z) - 42; }
+fn int32 operands() { Leaf l = Leaf.make(); const Counter c = l; return c.get(k: 0) + eatL(x: give l) - 42; }
+fn int32 perPath(bool b) { Leaf l = Leaf.make(); const Counter c = l; if (b) { return eatL(x: give l) - 2; } return c.get(k: 2) - 42; }
+fn int32 inLoop() {
+    Leaf l = Leaf.make(); int32 i = 0; int32 n = 0;
+    while (i < 2) { const Counter c = l; n = c.get(k: 2); int32 z = eatL(x: give l); l = Leaf.make(); i += 1; }
+    return n - 42;
+}
+fn int32 condGive() {
+    Leaf l = Leaf.make(); const Counter c = l; int32 a = c.get(k: 0); int32 i = 0;
+    while (eatL(x: give l) > 0 && i < 2) { l = Leaf.make(); i += 1; }
+    return a + i - 42;
+}
+fn int32 forInit() { Leaf l = Leaf.make(); int32 r = 0; for (Counter c = l; r < 1; r = r + 1) { r = c.get(k: 2) - 1; } return r - 42; }
+fn uint8 main() {
+    if (condGive() != 0 || forInit() != 0) { return 4; }
+    if (rebound() != 2 || boundAfter() != 0 || operands() != 0 || perPath(b: true) != 0 || perPath(b: false) != 0
+        || inLoop() != 0) { return 3; }
+    int32 r = run();
+    Leaf m = mk();
+    Optional<Leaf> o = mkO();
+    int32 k = match (o) { case Some(value: v): v.get(k: 0); case None: 0; };
+    if (m.get(k: 0) != 40 || k != 40) { return 2; }
+    return cast<uint8>(r);
+}

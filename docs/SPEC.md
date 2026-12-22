@@ -7674,7 +7674,12 @@ local, a parameter, `this`, a field or an inline array's element of one, or an e
 still. A temporary is none of these:
 `Counts c = W.make();` (a constructor, a call's value, an operator's, a `?:`, a `copy`) is refused in a declaration <!-- xfail: contract_local_temporary, contract_local_temporary_call, contract_local_ternary, contract_local_copy -->
 and in a rebind alike, since nothing holds the value beyond the statement — bind it to a local first. A contract <!-- xfail: contract_local_temporary_rebind -->
-PARAMETER takes one, since its borrow ends with the call. A widened scalar (`Formattable f = 5`) is a copy, not a <!-- test: contract_param_temporary, iface_arg_inline_ctor -->
+PARAMETER takes one, since its borrow ends with the call. A move of what a contract local borrows (the object, what an
+element is in, a payload binding's subject) leaves the local moved, `const` or not: a use of it after the move is <!-- xfail: contract_local_holds_move -->
+refused (`const Counter c = l; eat(x: give l); c.get(k: 1)`), as is a move while a use of it is in flight
+(`c.get(k: eat(x: give l))`) or inside a loop that uses it. A local used before the move, ended by its block, or bound <!-- test: contract_local_scope_move -->
+again first lets the object move.
+A widened scalar (`Formattable f = 5`) is a copy, not a <!-- test: contract_param_temporary, iface_arg_inline_ctor -->
 borrow. Rust and C++ would keep the temporary alive to the end of the block, a hidden owner; kama writes the owner
 down. Mutating a local through <!-- xfail: contract_local_over_element, contract_static -->
 the contract is fine — the local never moves — but an element of a container that grows, or the value behind a

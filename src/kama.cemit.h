@@ -2972,6 +2972,9 @@ private:
                                         bool exact = true;
                                         std::string who = "the child `spawn`ed"; };   // whose hold it is, when `fromChild`
                    std::vector<FrozenPlace> frozen;
+                   // A contract local declared here -> the places it borrows, `const` or not, and the line it was bound
+                   // on: a move of one leaves the local moved, so a later use of it is refused (KR-622).
+                   std::map<std::string, std::vector<std::pair<std::vector<std::string>, int>>> contractHeld;
                    // A `borrow` whose host makes a view that closes its window (KR-226): the region its body is in the
                    // emitted C, between `/*kama:lw+N*/` and `/*kama:lw-N*/`. 0 for any other scope.
                    int lockRegion = 0;
@@ -3286,6 +3289,11 @@ private:
     // `const`, it writes that place, under every rule a `ref` argument answers to (checkConstWrite). A contract local
     // stands for the places it was made from, so a write through it is judged against them where it happens.
     void judgeContractBorrow(SharedExpression e, const std::string& via, int line, bool constantInPlace = false);
+    void holdContractLocal(const std::string& name, SharedExpression from, bool rebind, int line, bool replace = false);
+    void noteContractMoved(const std::vector<std::string>& place, const std::string& what, int line);
+    // A contract local a move left pointing at nothing -> what moved and the line (checkNotMoved says so).
+    std::map<std::string, std::pair<std::string, int>> _contractGone;
+    const ASTNode* _contractObjectRefused = nullptr;   // the object checkContractObject last refused a contract local
     void bindContractLocal(const std::string& name, SharedExpression from, bool rebind);
     const std::vector<SharedExpression>* contractLocalPlaces(SharedExpression e);
     void contractBorrowPlaces(SharedExpression e, std::vector<SharedExpression>& out, bool constantInPlace = false);

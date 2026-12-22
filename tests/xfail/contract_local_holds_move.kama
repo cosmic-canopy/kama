@@ -1,0 +1,43 @@
+// A contract local points at the object it borrows, so once a move takes that object the local reads as moved: a use of
+// it after the move is refused, `const` or not. Through 0.9.1298 the first seven built and called into the freed `Leaf`
+// (ASan heap-use-after-free): a move then a call through the local, a move inside the call's own argument, and a move
+// beside it in one call. An element is held as a place in its container, and a payload binding as its subject: a move
+// of the `InlineArray`, or of the `match`'s subject, took what the local points into. A contract value passed on holds
+// what the first holds, `const` or not. `somePaths` and `inLoop` refill `l` before `c` reads it, so they ran: they are
+// refused as Rust refuses a value moved out while still borrowed (E0505), since the local borrowed the object that
+// went, not the variable. A move on some paths leaves it moved on those, and a move inside a loop that uses a local
+// declared outside it is refused at the move: the next pass would use the local after it. One declared in a `for`
+// initializer is held as one in the body is: through 0.9.1307 its C did not compile. A loop ends on a failed test, so a
+// `give` in its condition is the last thing the loop did: `condRebind` rebinds `c` to each new `l`, and the test that
+// ends the loop takes it.
+import { std::collections::DynamicArray };
+type contract Counter for resource { const fn int32 get(int32 k); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+fn int32 eatL(Leaf x) { return 2; }
+fn int32 two(const Counter a, Leaf b) { return a.get(k: 0) + 2; }
+fn int32 afterMove() { Leaf l = Leaf.make(); const Counter c = l; int32 z = eatL(x: give l); return c.get(k: z); }
+fn int32 writable() { Leaf l = Leaf.make(); Counter c = l; int32 z = eatL(x: give l); return c.get(k: z); }
+fn int32 inCall() { Leaf l = Leaf.make(); const Counter c = l; return c.get(k: eatL(x: give l)); }
+fn int32 beside() { Leaf m = Leaf.make(); const Counter cm = m; return two(a: cm, b: give m); }
+fn int32 eatA(InlineArray<Leaf>#(2) a) { return 2; }
+fn int32 element() { InlineArray<Leaf>#(2) fa = [Leaf.make(), Leaf.make()]; const Counter c = fa[0]; int32 z = eatA(a: give fa); return c.get(k: z); }
+fn int32 eatO(Optional<Leaf> o) { return 2; }
+fn int32 payload() {
+    Optional<Leaf> o = Optional::Some(value: Leaf.make());
+    int32 r = 0;
+    match (o) { case Some(value: v): { const Counter c = v; int32 z = eatO(o: give o); r = c.get(k: z); }
+                case None: { r = eatO(o: give o); } };
+    return r;
+}
+fn int32 passedOn() { Leaf l = Leaf.make(); const Counter c = l; const Counter d = c; int32 z = eatL(x: give l); return d.get(k: z); }
+fn int32 somePaths(bool b) { Leaf l = Leaf.make(); const Counter c = l; if (b) { int32 z = eatL(x: give l); l = Leaf.make(); } return c.get(k: 2); }
+fn int32 inLoop() { Leaf l = Leaf.make(); const Counter c = l; int32 n = 0; int32 i = 0; while (i < 2) { n = c.get(k: 2); int32 z = eatL(x: give l); l = Leaf.make(); i += 1; } return n; }
+fn int32 forInit() { Leaf l = Leaf.make(); int32 r = 0; for (Counter c = l; r < 1; r = r + 1) { int32 z = eatL(x: give l); r = c.get(k: z); l = Leaf.make(); } return r; }
+fn int32 condRebind() { Leaf l = Leaf.make(); Counter c = l; int32 i = 0; int32 r = 0;
+    while (eatL(x: give l) > 0 && i < 2) { l = Leaf.make(); c = l; r = c.get(k: 2); i = i + 1; }
+    return r + c.get(k: 0); }
+fn uint8 main() { return cast<uint8>(condRebind() + forInit() + afterMove() + writable() + inCall() + beside() + element() + payload() + passedOn() + somePaths(b: true) + inLoop()); }

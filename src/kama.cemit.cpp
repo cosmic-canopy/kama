@@ -7894,7 +7894,10 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
             if (intoContract) rhs = contractBorrowOf(lc, v->expression, rhs, false, what, v->line, /*readOnly=*/false);
             else judgeContractBorrow(v->expression, " — " + what + " borrows it for writing; declare it `const "
                                                     + demangleForDisplay(lc) + "` if it only reads", v->line);
-            if (_diagAttempts == said) bindContractLocal(ln, v->expression, /*rebind=*/true);
+            if (_diagAttempts == said && _contractObjectRefused != v->expression.get()) {   // refused, it holds nothing
+                bindContractLocal(ln, v->expression, /*rebind=*/true);
+                holdContractLocal(ln, v->expression, /*rebind=*/true, v->line, /*replace=*/_writeChecked == v);
+            }
         }
         if (valueFirst) {   // a place that runs code, hoisted any, or can move (a name or a field of one cannot) takes a temporary
             const HeldValue hv = holdStoreValue(rhs, exprClass(v->unaryExpression));
@@ -9513,7 +9516,9 @@ bool CEmitter::forClauseOwns(SharedStatementList list)
     };
     for (auto& st : *list) {
         if (auto* d = dynamic_cast<LocalVariableDeclaration*>(st.get())) {
-            if (drops(cType(d->type))) return true;
+            // ...and so is a contract local, which borrows its object as the body's would (KR-622): through 0.9.1307
+            // `for (Counter c = l; …)` emitted a C header clang refused, and recorded nothing it borrows.
+            if (drops(cType(d->type)) || isInterface(cType(d->type))) return true;
         } else if (auto* as = dynamic_cast<AssignmentNode*>(st.get())) {
             if (as->token == EQ && (drops(lvalueCType(as->unaryExpression)) || drops(exprClass(as->unaryExpression))))
                 return true;
@@ -12597,6 +12602,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         // caught a plain enum and let every non-conforming CLASS through to the
                         // `isClass(c)` branch, which cheerfully emitted `Plain__kama_as_Hashable` for clang to
                         // discover did not exist.
+                        const long saidBind = _diagAttempts;
                         rejectContractNonConformance(ty, d->initializer, "a local", n->line);
                         // KR-534: the local borrows its initializer, for writing unless it is `const`.
                         if (!isConstDecl) {
@@ -12630,6 +12636,9 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                             unsupported(("cannot bind this to the contract `" + ty + "` — a contract value "
                                          "borrows a concrete object, so it needs a named value, or a "
                                          "primitive that declares the conformance").c_str(), n);
+                        // It holds what it borrows for as long as it lives (KR-622); refused, it holds nothing.
+                        if (_diagAttempts == saidBind && _contractObjectRefused != d->initializer.get())
+                            holdContractLocal(nm, d->initializer, /*rebind=*/false, n->line);
                     }
                     *_out << ";\n";
                     return;
@@ -13598,6 +13607,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // The condition is the last thing a pass does and the next pass starts right after it: nothing can give a value
         // it moved a new one first, so a move there is a move per pass.
         for (auto& kv : condMoves(preCond, d->line))
+            if (!isInterface(_localTypes.count(kv.first) ? _localTypes[kv.first] : std::string()))   // stale, not given
             unsupported(("`" + kv.first + "` is given away by this `do … while` condition, which runs at the end of every "
                          "pass — the next pass would start without it and the next test would move it again; give it "
                          "away in the body, or after the loop").c_str(), d->line);
@@ -14037,7 +14047,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (lid->value && (!lid->qualifier || lid->qualifier->empty())) {
                     const std::string& nm = *lid->value;
                     auto ms = _moveState.find(nm);
-                    if (ms != _moveState.end() && ms->second == MoveState::MaybeMoved) {
+                    // A contract local drops nothing: bound again, it points at the new object whatever it was (KR-622).
+                    const auto lt = _localTypes.find(nm);
+                    if (ms != _moveState.end() && ms->second == MoveState::MaybeMoved
+                        && !(lt != _localTypes.end() && isInterface(lt->second))) {
                         unsupported(("`" + nm + "` was given away on some paths but not others, so this assignment "
                                      "cannot know whether to drop its old value — give it away on every path or "
                                      "none before assigning it, or assign it inside each branch").c_str(), n);
@@ -14861,7 +14874,8 @@ bool CEmitter::emitDiscardedValue(SharedExpression e, int depth, bool explicitDi
 // and the loop boundary are tracked correctly.
 // The values a loop's condition just moved: each one that held a value before it (NotMoved in `before`) and holds
 // none now. The condition runs before EVERY pass, so each is a move per pass (`while (eat(b: give w)) {}` moved `w` again
-// on the second test, and was accepted).
+// on the second test, and was accepted). A contract local the condition left stale is among them, so the loop's exit
+// state has it stale (settleLoopExit); it is never given, so nothing asks it to be re-armed (checkRearmed).
 std::map<std::string, int> CEmitter::condMoves(const std::map<std::string, MoveState>& before, int line) const
 {
     std::map<std::string, int> moved;
@@ -27320,6 +27334,13 @@ void CEmitter::heldOf(const std::vector<std::string>& p, const std::string& what
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
         for (auto& pa : _scopes[i].payloadAliases)
             if (pa.alias == p[0]) out.push_back({ pa.subject, what, false, _scopes.size() });
+    // A contract local is the objects it borrows: `c.get(k: eatL(x: give l))` takes what the call runs on (KR-622).
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+        auto it = _scopes[i].contractHeld.find(p[0]);
+        if (it == _scopes[i].contractHeld.end()) continue;
+        for (auto& h : it->second) out.push_back({ h.first, what, false, _scopes.size() });
+        break;
+    }
 }
 
 CEmitter::HeldLeave::HeldLeave(CEmitter& m, SharedStatement s, const ASTNode* e, bool loopBody) : em(m), on(false)
@@ -27414,6 +27435,40 @@ CEmitter::HeldScope::HeldScope(CEmitter& m, const SharedExpression& e, const std
     for (auto& p : ps) m.heldOf(p, what, !own.empty() && p == own, m._heldInFlight);
 }
 
+// A move of `place` (said as `what`) takes the object a contract local that borrows it points at: the local reads as moved
+// from here, as a payload binding does once its subject is written, and the move tracker's branch merge decides every
+// later use (KR-622). Through 0.9.1298 `const Counter c = l; eatL(x: give l); c.get(k: 1)` built and called into the
+// freed object. Inside a loop the local was declared outside of, a use anywhere in the loop runs after the move on the
+// next pass, so the move is refused there. A use in flight across the move (`c.get(k: eatL(x: give l))`) is the
+// argument rule's, which holds what the local borrows (heldOf).
+void CEmitter::noteContractMoved(const std::vector<std::string>& place, const std::string& what, int line)
+{
+    if (place.empty()) return;
+    for (int i = (int)_scopes.size() - 1; i >= 0; --i)
+        for (auto& kv : _scopes[i].contractHeld) {
+            int bound = 0;
+            for (auto& h : kv.second) if (placesConflict(h.first, place)) { bound = h.second; break; }
+            if (!bound) continue;
+            _moveState[kv.first] = MoveState::Moved;
+            _contractGone[kv.first] = { what, line };
+            for (int j = i + 1; j < (int)_scopes.size(); ++j) {
+                if (!_scopes[j].isLoopBoundary) continue;
+                auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(_scopes[j].loopNode));
+                int uLine = 0;
+                if (loop)
+                    forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& p, int ln) {
+                        if (!uLine && !p.empty() && p[0] == kv.first) uLine = ln; });
+                if (uLine)
+                    unsupported(("cannot `give` `" + what + "` here — the contract local `" + kv.first + "` (line "
+                                 + std::to_string(bound) + ") borrows it and is used in this loop (line "
+                                 + std::to_string(uLine) + "), so the next pass would use it after the move took what "
+                                 "it points at. Bind `" + kv.first + "` inside the loop, or move `" + what
+                                 + "` after it").c_str(), line);
+                break;   // the outermost loop it was declared outside of holds every inner one
+            }
+        }
+}
+
 void CEmitter::markMoved(const std::string& cVar)
 {
     // `give`ing the host out of the window is as fatal as growing it — the storage leaves with the value
@@ -27428,6 +27483,7 @@ void CEmitter::markMoved(const std::string& cVar)
     // A `give` of a `match` subject, or of what it is in, takes the payload a binding points into (through 0.9.1242 the
     // binding read it after `eat(x: give e)` freed it).
     notePlaceWritten(place, _curLine);
+    noteContractMoved(place, cVar, _curLine);
     const Scope::FrozenPlace* f = frozenConflict(place);
     if (f && f->fromChild)
         unsupported(("cannot `give` `" + cVar + "` — " + f->who + " at line " + std::to_string(f->line)
@@ -27584,6 +27640,9 @@ void CEmitter::checkRearmed(const Scope& loop, int line, const char* where)
 {
     for (const auto& r : loop.rearm) {
         if (loop.fillFirst.count(r.first)) continue;   // a hole at the pass's start, filled and then given: checkRefilled
+        // A contract local a condition left stale is no move of its own (KR-622): a use of it is refused as one.
+        auto lt = _localTypes.find(r.first);
+        if (lt != _localTypes.end() && isInterface(lt->second)) continue;
         auto ms = _moveState.find(r.first);
         if (ms != _moveState.end() && ms->second != MoveState::NotMoved)
             unsupported(("`" + r.first + "` is given away inside this loop (line " + std::to_string(r.second) + ") and is "
@@ -27748,6 +27807,14 @@ void CEmitter::checkNotMoved(const std::string& cVar, int line)
                          + std::to_string(st->second.second) + " replaced" + (it->second == MoveState::MaybeMoved
                              ? " on some paths" : "") + " — the old payload is gone. Read what you need from `"
                          + cVar + "` before writing `" + st->second.first + "`, or `match` it again").c_str(), line);
+            return;
+        }
+        auto cg = _contractGone.find(cVar);
+        if (cg != _contractGone.end()) {
+            unsupported(("`" + cVar + "` borrows `" + cg->second.first + "`, which was given away at line "
+                         + std::to_string(cg->second.second) + (it->second == MoveState::MaybeMoved ? " on some paths" : "")
+                         + " — the object `" + cVar + "` points at went with it. Use `" + cVar + "` before the move, "
+                           "or bind it again").c_str(), line);
             return;
         }
         unsupported(("use of `" + cVar + "` after it was moved (a `give` consumed it)").c_str(), line);
@@ -34249,6 +34316,54 @@ const std::vector<SharedExpression>* CEmitter::contractLocalPlaces(SharedExpress
     return nullptr;
 }
 
+// The contract local `name` borrows `from`, `const` or not, so a move of what it borrows leaves it moved
+// (noteContractMoved, KR-622). Bound again by a statement of the scope that declared it (`replace`), it stands for the new
+// places alone; a binding that may not run (in a branch, or an assignment used as a value) adds to what it may point at.
+void CEmitter::holdContractLocal(const std::string& name, SharedExpression from, bool rebind, int line, bool replace)
+{
+    if (name.empty() || _scopes.empty()) return;
+    std::vector<SharedExpression> places;
+    contractBorrowPlaces(from, places);
+    int si = rebind ? findScopeDeclaring(name) : (int)_scopes.size() - 1;
+    replace = replace && si == (int)_scopes.size() - 1;
+    if (si < 0) si = 0;   // a parameter, rebound
+    std::vector<std::pair<std::vector<std::string>, int>> got;
+    // An element is held as a place in its container (`fa[0]` as `fa[]`), and a payload binding as its subject: a move
+    // of either takes what the local points into (`const Counter c = fa[0]; eatA(a: give fa)`, and `c = v` in
+    // `case Some(value: v)` before `give o`).
+    auto hold = [&](SharedExpression q) {
+        std::vector<std::vector<std::string>> paths;
+        const std::vector<std::string> path = placePath(q);
+        if (!path.empty()) paths.push_back(path); else elemPlaces(q, paths);
+        for (const std::vector<std::string>& h : paths) {
+            if (h.empty()) continue;
+            got.push_back({ h, line });
+            for (int i = (int)_scopes.size() - 1; i >= 0; --i)
+                for (auto& pa : _scopes[i].payloadAliases)
+                    if (pa.alias == h[0]) got.push_back({ pa.subject, line });
+        }
+    };
+    for (auto& p : places) {
+        if (isInterface(receiverClass(p)) && dynamic_cast<IdentifierNode*>(p.get())) {
+            // A contract value passed on holds what that one holds, `const` or not (`const Counter d = c;`).
+            auto* id = static_cast<IdentifierNode*>(p.get());
+            if (id->value)
+                for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
+                    auto it = _scopes[i].contractHeld.find(*id->value);
+                    if (it == _scopes[i].contractHeld.end()) continue;
+                    for (auto& h : it->second) got.push_back({ h.first, line });
+                    break;
+                }
+            continue;
+        }
+        hold(p);
+    }
+    auto& held = _scopes[si].contractHeld[name];
+    if (replace) held.clear();
+    held.insert(held.end(), got.begin(), got.end());
+    _moveState[name] = MoveState::NotMoved;   // tracked from here, so a branch merge sees it (what moved stays recorded:
+}                                             // bound again on one path only, it is still moved on the other)
+
 // The contract local `name` borrows `from`. A rebinding adds to what it stands for, since which binding is live at a
 // later write is not followed: the local is judged against every place it has held.
 void CEmitter::bindContractLocal(const std::string& name, SharedExpression from, bool rebind)
@@ -39388,11 +39503,13 @@ bool CEmitter::checkContractObject(const std::string& nm, SharedExpression rhs, 
         }
         else
             repair = "Bind it to a local first (`" + demangleForDisplay(c) + " v = " + shown + "; " + bind + " = v;`)";
+        _contractObjectRefused = rhs.get();   // its local holds nothing (holdContractLocal)
         unsupported(("`" + nm + "` borrows its object, and `" + shown + "` is a value, which nothing holds beyond this "
                      "statement. " + repair).c_str(), line);
         return true;
     }
     if (got == kViewUnbounded) {
+        _contractObjectRefused = rhs.get();   // its local holds nothing (holdContractLocal)
         unsupported(("`" + nm + "` would borrow `" + unparseExpr(rhs) + "`, whose storage can move or be freed while `" + nm
                      + "` lives — an element of a container that grows, or the value behind a handle that can be "
                        "reseated. A contract value borrows its object, so the object must stay where it is. Hold it "
@@ -39401,6 +39518,7 @@ bool CEmitter::checkContractObject(const std::string& nm, SharedExpression rhs, 
         return false;
     }
     if (!isStore || got <= bindingScope(nm)) return false;
+    _contractObjectRefused = rhs.get();
     unsupported(("`" + nm + "` outlives the object this stores into it: `" + unparseExpr(rhs) + "` lives in a block "
                  "nested inside the one `" + nm + "` was declared in, so `" + nm + "` would point at a dead object once "
                  "that block ends. Store an object that outlives `" + nm + "`, or declare a contract local inside the "

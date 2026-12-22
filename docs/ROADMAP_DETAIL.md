@@ -3966,6 +3966,97 @@ Found by the review of `0.9.1295`–`0.9.1297` (2026-12-22); each refusal is rig
 
 **Size:** S.
 
+<a id="s2-ref-base-slice"></a>
+
+### A whole value written through a `ref B` that borrows a `D` (KR-684)
+
+Found by the review of `0.9.1298` (2026-12-22). They predate it: `0.9.1297` shows each.
+`0.9.1298` refuses a `D` in a by-value `B` slot. A `ref B` parameter still borrows a `D`, which is the point of an
+upcast. Through it, a callee can write a whole `B` over the `D`:
+
+```kama fragment
+type virtual(maxDepth: 1) resource B { int32 n; … protected virtual const fn int32 h() { return 1; } }
+type final resource D extends B { Tag tag; … protected override const fn int32 h() { return this.tag.get(); } }
+fn void put(ref B s) { s = B.make(n: 3); }          // D's virtual calls now run B's: 1 where 2 (probe b11)
+fn void sw(ref B a, ref B b) { swap(a: a, b: b); }  // a B gets D's vtable, whose override reads past it (b17)
+fn void fill(out B b) { b = B.make(n: 3); }         // `fill(b: out d)` with `slot D d`: d's `tag` never set (b15)
+fn void addTo(ref B b) { b += 2; }                  // `B operator+(int32)` stored back over the D (b31)
+```
+
+- `swap` and `replace` through two `ref B` give ASan stack-buffer-overflow (b17, b18).
+- The store and the compound give the wrong virtual result (b11, b31).
+- The `out` leaves the derived fields unset (b15).
+
+**What C++ says (read 2026-12-22, isocpp.github.io/CppCoreGuidelines).**
+- C.67, "A polymorphic class should suppress public copy/move": a copy risks slicing, where "only the base portion of
+  a derived object will be copied, and the polymorphic behavior will be corrupted". Its enforcement line is "Flag an
+  assignment of polymorphic class objects."
+- ES.63, "Don't slice", gives this very case: `void assign(const Shape& src, Shape& dest) { dest = src; }` called on
+  two `Circle`s is "oops, not the whole state is transferred". Its alternative: "If you mean to slice, define an
+  explicit operation to do so."
+- cppreference's copy-assignment page does not address assignment through a base reference.
+- The Swift book's inheritance pages did not load, so Swift is not compared here.
+
+**kama's own rulings.** SPEC promises a virtual type is "never sliced". `0.9.1298` holds that for a by-value slot (a
+`B` slot holds a base alone).
+
+**Options.**
+1. **An upcast borrow is `const ref` only.** A `D` is refused at a `ref B` or `out B` parameter. *Sacrifice:* the main
+   use of a writable base borrow, a mutating method through it (`fn void tick(ref B b) { b.step(); }` over a `D`).
+2. **Refuse the whole-value writes through a place that may hold a derived value.** Such a place is a `ref`/`out`
+   parameter of a `virtual` or `abstract` type, or a binding made from one. Refused through it:
+   - `s = …`;
+   - a compound whose operator returns the base;
+   - an argument to a generic `ref T`/`out T` (`swap`, `replace`);
+   - at the call site, an `out B` argument naming a `D`'s slot.
+
+   Method calls and field writes stay, since they write in place. *Sacrifice:* replacing a whole base object through a
+   borrow. Write its fields or call a method instead. This is C.67's enforcement line made a compile error.
+3. **C++'s own behaviour: the write assigns the base part and keeps the dynamic type.** *Sacrifice:* the guidelines
+   call the result meaningless, and `out B` into a `slot D` must still be refused.
+
+**Recommendation: 2.** It closes every probe and keeps the writable base borrow. It is the guideline C++ cannot
+enforce, made a rule. **Size:** M.
+
+<a id="s2-contract-hold-routes"></a>
+
+### A contract local's hold misses three routes to its object (KR-685)
+
+Found by the review of `0.9.1299` (2026-12-22). `0.9.1299` reads a contract local as moved once what it borrows is
+given away: a name, a field, an element's container, a payload binding's subject. Three routes still reach freed
+memory, and all predate it:
+
+- **A rebind on a loop's back edge** (probes `p12`, `p35`). In
+  `while (…) { if (i == 1) { eatL(x: give m); …; m = Leaf.make(); } c = m; … }`, the hold on `m` is recorded at `c = m`.
+  The next pass's `give m` comes before it in the text, so it is never judged. A rebind in a loop body is to be judged
+  against the moves anywhere in that body, as the move rule judges a loop's back edge.
+- **A `ref c` argument** (`p38`, `p40`). In `reseat(p: ref c, l: ref b)`, the callee stores `b` into `c`, while the
+  caller's hold stays on `a`. Then `give b` frees what `c` points at. At a `ref c` argument, the caller's hold is to grow
+  to every place the call's other arguments reach. With KR-686, those are the only objects the callee can store.
+- **A store that drops a payload** (`p33`). In `case Some(value: v): { const Counter c = v; o = Optional::None; c.get(…) }`,
+  the store frees the payload `c` borrows. The program panics, or reads -76 from a `string` payload (`p33b`). Reading
+  `v` itself after the store is refused (`p33c`). The store is to be judged against the hold as a move is, where it
+  drops what the hold points into.
+
+A local bound again by a statement of its own scope stands for the new object alone (`Counter c = l; c = m; give l;`
+then `c.get(…)` builds); bound again in a branch, it adds to what it may point at. **Size:** M.
+
+<a id="s2-ref-contract-param-store"></a>
+
+### A `ref` contract parameter pointed at the callee's own object (KR-686)
+
+Found by the review of `0.9.1299` (2026-12-22). It predates it.
+
+```kama fragment
+fn void reseat(ref Counter p, Leaf l) { p = l; }                      // p42: ASan stack-use-after-scope in the caller
+fn void reseat2(ref Counter p) { Leaf mine = Leaf.make(); p = mine; }  // p41: reads the dead frame (a panic)
+```
+
+The inner-store rule (`checkContractObject`) refuses a store into a contract local of an object declared in a block
+nested inside the local's own. A `ref` parameter is counted as the callee's, so the callee's own locals and by-value
+parameters pass that test. The parameter lives in the caller. Only an object the caller owns may be stored into it:
+another `ref` parameter, or a field reached through one. **Size:** S.
+
 <a id="s2-contract-value-index"></a>
 
 ### A contract value cannot be indexed (KR-680)
@@ -4345,34 +4436,15 @@ check (`ternaryJoin`) wants that narrowing as it has a base and a derived class:
 sub-expression that is borrowed, and an arm of an owning `?:` in a returned place is refused so ("`give`/`copy` mark a
 value being handed off"). A whole returned place wants the same refusal. **Size:** S.
 
-### Found by the second review of the move rule, 2026-12-20 (KR-622..624)
+### Found by the second review of the move rule, 2026-12-20 (KR-623..624)
 
 The adversarial review of the second build of the rule that refuses a move of a place something still to run uses
 (`0.9.1250`) ran about 110 probes on it and on `0.9.1249`. What it found among the rule's own positions was fixed before
 the commit: a compound store into a field, a bare field of `this` and a store through a `ref` method as store targets, a
 consumed field receiver, a variant's view payload, a `string` method's arguments, a `Split`'s separator, a store into a
-payload binding, and a `give` in a `match` arm that returns first. These three are older, and `0.9.1249` shows each,
+payload binding, and a `give` in a `match` arm that returns first. Three were older (one, a contract local that did not
+hold its object against a move, is fixed in `0.9.1299`), and `0.9.1249` shows each,
 quoted with the review's probe name.
-
-<a id="s2-contract-local-move"></a>
-
-#### A contract local does not hold its object against a move (KR-622)
-
-```kama fragment
-type contract Counter for resource { const fn int32 get(int32 k); }
-// Leaf implements Counter and owns a DynamicArray<int32>; eatL(Leaf x) drops it
-Leaf l = Leaf.make(); const Counter c = l;
-int32 z = eatL(x: give l);
-return cast<uint8>(c.get(k: z));   // builds; `get` reads the freed array (ASan heap-use-after-free)
-```
-
-Probes `contract_local_give` (`const`) and `contract_local_mut` (writable), and inside one call `contract_local_recv`,
-`c.get(k: eatL(x: give l))`, and `contract_local_arg`, `two(a: cm, b: give m)`. SPEC § *Contracts* says a contract
-local "borrows its object for as long as the local lives". `bindContractLocal` records what a writable one borrows, for
-the rule on writes through it only, and a `const` one records nothing, so a move of the object is never judged against
-the local.
-The fix records both, and `markMoved` refuses a move of a place a live contract local borrows, as a `borrow` window's
-freeze does. To decide with it: whether the borrow ends at the local's scope, as SPEC says, or at its last use. **Size:** M.
 
 <a id="s2-payload-through-call"></a>
 
