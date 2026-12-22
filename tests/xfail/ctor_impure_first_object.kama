@@ -1,0 +1,24 @@
+// A constructor's or a destructor's body arms no access for `this`, which no handle holds yet or any longer, but a first
+// object reached through code is another object, and it is refused there as anywhere: `getH(h: copy a)` names no object
+// a hold can hold, so `b.grow()` freeing the rows `rowAt` hands out read freed memory (ASan heap-use-after-free through
+// 0.9.1293), in the method form and the index form alike.
+import { std::memory::Shared, std::collections::DynamicArray };
+type value Row { public InlineArray<int32>#(4) ia; public ctor make() { this.ia = [42; 4]; } public const fn int32 get(isize i) { return this.ia[i]; } }
+type resource H {
+    DynamicArray<Row> rows;
+    public ctor make() { this.rows = DynamicArray.empty(); this.rows.add(item: Row.make()); }
+    public fn ref Row rowAt(isize i) { return this.rows[i]; }
+    public fn isize grow() { for (int32 q = 0; q < 1000; q++) { this.rows.add(item: Row.make()); } return 1; }
+}
+fn Shared<H> getH(Shared<H> h) { return h; }
+type resource K {
+    int32 v;
+    Shared<H> b;
+    public ctor make(Shared<H> a, Shared<H> b) {
+        this.v = getH(h: copy a).rowAt(i: 0).get(i: b.grow());
+        this.v = getH(h: copy a).rowAt(i: 0).ia[b.grow()];
+        this.b = give b;
+    }
+    ~K() { int32 w = getH(h: copy this.b).rowAt(i: 0).ia[this.b.grow()]; }
+}
+fn uint8 main() { Shared<H> a = new H.make(); Shared<H> b = a; K k = K.make(a: copy a, b: copy b); return 0; }

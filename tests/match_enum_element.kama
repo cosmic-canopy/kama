@@ -1,0 +1,19 @@
+// A `match` over an enum element branches on the element's variants, as over an enum field of one: a built-in
+// collection's element, a user `operator[]`'s, and a `?:` of two members. Through 0.9.1293 each was refused with the
+// advice to branch with `if`, which trades the `match`'s exhaustiveness away.
+import { std::collections::DynamicArray };
+type enum Sel { A, B }
+type value G { InlineArray<Sel>#(2) v; public ctor make() { this.v = [Sel::B, Sel::A]; } public const ref Sel operator[](isize i) { return this.v[i]; } }
+fn isize kx() { return 1; }
+fn bool t() { return true; }
+fn uint8 main() {
+    InlineArray<Sel>#(2) s = [Sel::A, Sel::B];
+    DynamicArray<Sel> d = DynamicArray.empty(); d.add(item: Sel::B);
+    G g = G.make();
+    int32 a = match (s[kx()]) { case A: 1; case B: 10; };
+    int32 b = match (d[0]) { case A: 1; case B: 10; };
+    int32 c = match (g[0]) { case A: 1; case B: 10; };
+    int32 e = match (t() ? Sel::A : Sel::B) { case A: 12; case B: 1; };
+    match (s[0]) { case A: { a = a + 0; } case B: { return 1; } };
+    return cast<uint8>(a + b + c + e);
+}

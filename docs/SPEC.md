@@ -330,7 +330,8 @@ The collection is reached before its index runs, so an index that moves what it 
 (`a[0].ia[grow(a: ref a)]`), and one reached through a `Shared` is held while its index runs, as a user <!-- test: shared_hold_builtin_index_sound -->
 `operator[]`'s receiver is: `a.rowAt(i: 0).ia[b.grow()]` traps where `b` shares `a`'s object. <!-- test: shared_hold_builtin_index -->
 One reached through a `Shared` the program finds by running code (`hs[cnt()].rowAt(i: 0).ia[b.grow()]`) is refused, <!-- xfail: index_impure_first_object -->
-as a method receiver reached so is: name the object first.
+as a method receiver reached so is: name the object first. Both are refused in a constructor's or a destructor's <!-- xfail: ctor_impure_first_object -->
+body too, whose own object no handle holds, since the object reached is another one.
 
 ```kama
 import { std::collections::FixedArray, std::collections::DynamicArray };

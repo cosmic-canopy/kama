@@ -24701,7 +24701,7 @@ bool CEmitter::collectionElemAccess(ElementAccessNode* ea, std::string& coll, st
     // that took its address, and the place reached through it outlives that. Such a value is fresh, so no `Shared` holds
     // it.
     bool impureFirst = false;
-    if (idxActs && !_inNamedCtorBody && !_inDtorBody) {
+    if (idxActs) {
         AccessTarget at;
         if (!accessTargetOf(recv, at, &impureFirst) && impureFirst)
             unsupported(("this index reaches a value a `Shared` may hold through `" + at.shown + "`, whose reading runs "
@@ -40633,9 +40633,18 @@ void CEmitter::armReceiverAccess(SharedExpression recvExpr, const MethodInfo* mi
     // KR-608: the receiver is held while the arguments run wherever holdPlace finds it held: a `?:` of two places, and
     // one in a constructor or a destructor, which arm no access of their own.
     _recvAccess.recv = recvExpr;
-    if (_inNamedCtorBody || _inDtorBody) return;
+    // A constructor's object is no handle's yet and a destructor's no longer is, so those bodies arm no access; but a
+    // first object reached through code is another object, refused there as anywhere: through 0.9.1293 a constructor's
+    // `getH(h: copy a).rowAt(i: 0).get(i: b.grow())` read the buffer `grow` freed.
     AccessTarget t; bool impure = false;
-    if (accessTargetOf(recvExpr, t, &impure)) {
+    const bool named = accessTargetOf(recvExpr, t, &impure);
+    if (_inNamedCtorBody || _inDtorBody) {
+        if (!named && impure)
+            unsupported(("this call reaches a value a `Shared` may hold through `" + t.shown + "`, whose reading runs code — "
+                         "name the object first, so the call's access knows which object it hands out").c_str(), _curLine);
+        return;
+    }
+    if (named) {
         if (ownsNothing(t)) return;
         _recvAccess.t = t; _recvAccess.modify = !mi->isConst; _recvAccess.armed = true;
         const std::string rc = exprClass(recvExpr);
@@ -45467,7 +45476,9 @@ std::string CEmitter::exprEnumType(SharedExpression e)
     // "`match` requires an enum subject" about an expression that plainly was one.
     if (auto* inv = dynamic_cast<InvocationNode*>(e.get()))
         return asEnum(callReturnTypeRaw(inv));
-    return "";
+    // Any other subject by its type: an element (`match (s[1])` over an `InlineArray<Sel>`, a `DynamicArray<Sel>`, a user
+    // `operator[]`) was refused through 0.9.1293 with the advice to branch with `if`, where an enum field of one built.
+    return asEnum(typeOfExpr(e));
 }
 
 // Lower a `match` over a plain enum to a C `switch` on the integer value. Same compile-time
