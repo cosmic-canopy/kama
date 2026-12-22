@@ -4921,12 +4921,24 @@ programs).
   list kept in a `DynamicArray<Shared<const Pane>>`; both exit 30, under ASan, UBSan and leak checks too. Each way of
   writing through them is an `xfail` already (`const_handle_write`'s `a1`, `const_handle_read_through`'s `b2`,
   `const_fn_result_spelled`), so none is added.
+- **The whole gate at increment 2's head** (`0.9.1436`, 2026-12-22), green: native 4,259, the sanitizers 4,260, wasm
+  4,111 (the browser guard through the snap Firefox), and 138 guards, none failing, in 2 h 00 min (`check-compiler-asan`
+  71 min of it; `check-treesitter` parsed 4,761 files). What it skipped is what this host always skips: the Windows-only
+  and macOS-only guards, the MCU toolchain, lldb, `check-syntax`'s `node_modules`, and on wasm the fixtures that need
+  fibers or raw sockets. macOS and Windows were not run.
+- **The generator at 3 moves** (`0.9.1436`, with `ownhold`): 212,502 chains, 206,123 refused, 6,379 changing the
+  target, none refused by the C compiler and none crashing; 839 minimal findings, each explained by its row, and none
+  needing a deeper run. `0.9.1423`'s run built 234,581 chains and found 1,354: the immutable target left with
+  `0.9.1428`, so the counts are not of the same chains.
+- **`kama check` over the corpus,** three rounds each, the compilers taken in turn on a box another project's suite
+  loaded (14 to 19): 562 to 570 s of CPU on `0.9.1436`, 567 to 580 s on `0.9.1435`, 562 to 572 s on `0.9.1434`. Neither
+  commit has a cost the noise shows.
 
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and four commits of its
-increment 2 (`0.9.1421` to `0.9.1434`). The last full gate ran at increment 2's fourth commit (point b with F) on 2026-12-22, green: native 4,249,
-the sanitizers 4,250, wasm 4,101, and 138 guards, with none failing (1 h 41 min; `check-treesitter` parsed 4,751 files).
-macOS and Windows were not run.
+briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, and step 2's increments 1 and 2 (`0.9.1421` to
+`0.9.1436`). The last full gate ran at increment 2's head on 2026-12-22, green: native 4,259, the sanitizers 4,260,
+wasm 4,111, and 138 guards, with none failing (2 h 00 min; `check-treesitter` parsed 4,761 files). macOS and Windows
+were not run.
 A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
@@ -4945,15 +4957,16 @@ decision 9 (step 5, after a count in std). Ruled 2026-12-18: the [audit's](#s2-c
 with step 2, KR-543's first half with step 1).
 
 **The next session, in this order.** Step 1 is built (`0.9.1422` to `0.9.1425`), B's rule for the raw pointer
-(`0.9.1426`), and step 2's increment 1, *the type*, on 2026-12-21: `@handleFor`, `when [T: nonconst]` and the
-immutable-replacement rule (`0.9.1428`), and the read-only handle with decisions A, B and D (`0.9.1429`).
-1. The rest of step 2's increment 2, *depth is the type* (*Step 2, prepared*; its plan was approved on 2026-12-21; its
-   first commit, the raw element's type, C, point b with F and the read-only contract handle with E are built, *Done in
-   a thirteenth* to *sixteenth session*), and the two waiting programs with it: the whole gate at increment 2's head.
-   KR-578's and KR-551's generic forms wait on increment 3.
-2. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
+(`0.9.1426`), and step 2's increments 1 and 2: *the type* on 2026-12-21, `@handleFor`, `when [T: nonconst]` and the
+immutable-replacement rule (`0.9.1428`) and the read-only handle with decisions A, B and D (`0.9.1429`); *depth is the
+type* on 2026-12-21 and 22 (`0.9.1431` to `0.9.1436`, *Done in a thirteenth* to *sixteenth session*), with the two
+waiting programs, its whole gate green.
+1. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
    spike built it (`99894a88`, `d1a325de`), `u4`, `x2` as a matrix cell, and a generator carrier that *takes* a `T`
-   (every carrier today only holds one, which is why the generator never met `x1` or `x2`).
+   (every carrier today only holds one, which is why the generator never met `x1` or `x2`). It lifts the ordering
+   constraint that a generic body's own `T` keeps its plain type, which `0.9.1436` honours too, and KR-578's and
+   KR-551's generic forms close with it. It is not mapped onto `dev` yet: map the spike's hunks against `0.9.1436`
+   first, as *Step 2, prepared* did for the handle half, and plan from that.
 
 **Step 2, prepared (2026-12-20, late).** Nothing in it waits on a ruling. The spike's handle half was mapped hunk by
 hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be23`, `085dfd04`, `b11c8133`,
@@ -4988,6 +5001,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   2. *Depth is the type.* Point b, R3 for a handle, R4 with the caller-judges rule gone, C (`downgrade` and `tryUpgrade`
      as `const fn`), R6, F, E at the call, a contract's dispatch (`g2`, `g7`), and the two waiting programs. The call-result defect,
      KR-551 and the contract-result defect close here, and KR-578's plain form (its generic one with increment 3).
+     **Built** (`0.9.1431` to `0.9.1436`); KR-551's generic form waits on increment 3 with KR-578's.
   3. *Generic bodies.* Point h as ruled, decision 7's deep form, `u4`, the `x2` cell and a generator carrier that takes
      a `T`.
 
@@ -5014,7 +5028,8 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
   brief); step 3 two; step 4 one; steps 5 and 6 one to two; the push one (the whole gate, macOS and Windows on their
   own boxes, the packages moved). Ten to thirteen sessions, and every session of this arc so far has found something
   that went back for a ruling. **Again on 2026-12-20, step 1 done in three:** eight to ten more (step 2 three to four,
-  step 3 two, step 4 one, steps 5 and 6 one to two, the push one).
+  step 3 two, step 4 one, steps 5 and 6 one to two, the push one). **Again on 2026-12-22, step 2's increment 2 done:**
+  six to eight more (increment 3 one to two, step 3 two, step 4 one, steps 5 and 6 one to two, the push one).
 
 **When to stop and bring it back,** not work round it: a write accepted by the new matrix, or a minimal finding of
 the generator, that no filed row explains; a rule that needs a second special case to stay sound (point b needed one, and point h is its second; on 2026-12-19 decision 2's simpler rule did not hold as built, `x2`);
