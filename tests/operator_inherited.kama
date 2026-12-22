@@ -1,0 +1,29 @@
+// An operator a derived type inherits is its base's, called on the derived value as on the base: the base sits at
+// offset 0 of the derived object. Through 0.9.1292 each of these passed kama and clang refused the C, the derived
+// object's address handed where the base's operator takes a `B*`. One that answers per type calls a hook.
+type virtual(maxDepth: 1) resource B {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public int32 operator+(int32 k) { return this.n + k; }
+    public int32 operator-() { return 0 - this.n; }
+    public bool operator!() { return this.empty(); }
+    public ref int32 operator[](isize i) { return this.n; }
+    public int32 operator++() { this.n = this.n + 1; return this.n; }
+    protected virtual const fn bool empty() { return this.n == 0; }
+}
+type final resource D extends B {
+    public ctor make() { this.base = Base.make(n: 40); }
+    protected override const fn bool empty() { return true; }
+}
+fn uint8 main() {
+    D d = D.make();
+    int32 a = d + 1;
+    int32 m = -d;
+    if (a != 41 || m != -40 || !(!d)) { return 1; }
+    d[0] = 41;
+    ++d;
+    if (d[0] != 42) { return 2; }
+    B b = B.make(n: 1);
+    if (!b) { return 3; }
+    return 42;
+}

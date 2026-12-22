@@ -1,0 +1,10 @@
+// A refusal names an operator as it is written: through 0.9.1292 `[]`, `++` and `--` were printed `operator/*?op*/`.
+type value G {
+    InlineArray<int32>#(2) v;
+    public ctor make() { this.v = [1, 2]; }
+    public ref int32 operator[](isize i) { return this.v[i]; }
+    public ref int32 operator[](isize j) { return this.v[0]; }
+    public int32 operator--() { return 0; }
+    public int32 operator--() { return 1; }
+}
+fn uint8 main() { G g = G.make(); return cast<uint8>(g[0]); }

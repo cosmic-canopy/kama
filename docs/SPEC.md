@@ -7463,6 +7463,10 @@ type final resource D extends B {
 }                                            //   on the STATIC type of the receiver
 ```
 
+An operator is inherited as a method is, and called on a derived value as on its base (`!d`, `d + 1`, `d[0]`). <!-- test: operator_inherited -->
+It has no vtable slot, so a derived type does not redeclare one: an operator that answers differently per type calls <!-- xfail: operator_inherited_redeclared -->
+a `protected virtual` hook its base declares, and the derived type overrides the hook.
+
 This holds at **every** visibility, public included. It is a separate rule from *no widening* above, and
 they divide the work rather than overlapping: widening is about a name the base does **not** have,
 shadowing about one it **does**.

@@ -3922,6 +3922,57 @@ compound's store does not re-arm it. SPEC says `pos += vel` ≡ `pos = pos + vel
 **Fix:** a store into a moved local (or a field the move emptied) is its re-initialization, not a use; the compound
 lowers to the same move and store. **Size:** S.
 
+<a id="s2-ctor-impure-first"></a>
+
+### A first object reached through code is neither refused nor held in a constructor or destructor body (KR-679)
+
+**Found 2026-12-22** by the third adversarial review of `0.9.1285` (probes `c04`–`c06`), the same on `0.9.1284`.
+
+```kama
+type resource K {
+    int32 v;
+    public ctor make(Shared<H> a, Shared<H> b) { this.v = getH(h: copy a).rowAt(i: 0).ia[b.grow()]; }   // `a` and `b` share
+}
+```
+
+`getH(…)` hands back a `Shared<H>` the hold cannot name, and `b.grow()` reallocates the rows `rowAt` returns one of: the
+index reads freed memory (ASan heap-use-after-free). The method twin, `….get(i: b.grow())`, does the same, and so does a
+`~K()` body. Outside those bodies both are refused ("this call reaches a value a `Shared` may hold through `getH(…)`, whose
+reading runs code — name the object first"). `armReceiverAccess` and the built-in index's refusal (`0.9.1285`) return
+before asking, under `_inNamedCtorBody`/`_inDtorBody`: the reason given, that a constructor's object is no handle's yet
+and a destructor's no longer is, is about `this`, and says nothing of another object reached through a parameter.
+**The fix:** ask the question in those bodies too, for a first object that is not `this`. **Size:** S.
+
+<a id="s2-match-enum-element"></a>
+
+### `match` over an enum element is refused as not an enum (KR-681)
+
+**Found 2026-12-21** by the first adversarial review of `0.9.1285` (probes `x01`, `x02`), the same on `0.9.1284`.
+
+```kama
+InlineArray<Sel>#(2) s = [Sel::A, Sel::B];
+int32 a = match (s[1]) { case A: 1; case B: 20; };   // refused: "`match` branches on an enum's variants"
+```
+
+`match (d[0])` over a `DynamicArray<Sel>` is refused the same way, while `match (ws[1].s)`, an enum field of an element,
+builds. The subject's type is read where a built-in element's is not. **Size:** S.
+
+<a id="s2-contract-value-index"></a>
+
+### A contract value cannot be indexed (KR-680)
+
+**Found 2026-12-22**, making a contract declare the index pair (`0.9.1292`).
+
+```kama
+type contract Indexed for resource { ref int32 operator[](isize i); const ref int32 operator[](isize i); }
+fn int32 at1(const Indexed b) { return b[1]; }   // refused: "a `Indexed` cannot be indexed"
+```
+
+Every other operator on a contract value calls the contract's member through the table (`0.9.1291`), and a contract's
+place-returning named members already work through one (`b.at(i: 1) = 7`, `b.at(i: 0) += 1`). `b[i]` wants the same
+call, with the writable or the read-only member picked as a type's index pair is (`pickIndexOp`), and every place rule
+that reads an index (the write scan, the argument rule, holds, a view's roots) reading it as that call. **Size:** M.
+
 <a id="s2-string-index-key"></a>
 
 ### A `string`-keyed `operator[]` is refused by the rule for text (KR-675)
@@ -4201,15 +4252,19 @@ place, so a `fn ref` returning one is refused at the return. Probes `b13_index_m
 
 <a id="s2-operator-diagnostics"></a>
 
-#### An operator's diagnostics name it wrong, and two `operator[]`s cannot differ by index type (KR-615)
+#### Two `operator[]`s cannot differ by index type (KR-615)
 
-- `[]`, `++` and `--` are printed `operator/*?op*/` in diagnostics (probes `m01`, `d17`).
-- A derived type's refusal names `kama_op_not`, the C key, for `operator!` (`m02`).
-- Two `operator[]` with different index types, `ref T operator[](isize i)` and `ref T operator[](Key k)`, are refused as
-  "duplicate … for the same operand type" (`m01`), where two binary operators that differ by operand type are allowed
-  (SPEC § *Type-based dispatch*).
+`ref T operator[](isize i)` beside `ref T operator[](Key k)` is refused as "duplicate operator '[]' on 'G' for the same
+operand type" (probe `m01`), where two binary operators that differ by operand type are allowed (SPEC § *Type-based
+dispatch*). The row's other two parts shipped in `0.9.1293`: `[]`, `++` and `--` were printed `operator/*?op*/`, and a
+derived type's refusal named `kama_op_not`, at line 0, advising an `override` no operator can take.
 
-**Size:** S.
+**The design.** An index operator is keyed by its index type as a binary operator is by its operand (`kama_op_index__Key`,
+`kama_op_index__const__Key`), and every lookup that names `kama_op_index` today chooses by the index's type: `indexOpOf`
+and `pickIndexOp`, `refuseUnindexable`, the pair rule (`refuseIndexPairMismatch`, compared per key), the derived-type pair
+check, the conformance twin and a contract's index members (`0.9.1292`). **It waits on KR-674**, which decides the
+integer case: under its option 1 an index is an `isize`, and `operator[](int32 i)` is keyed like any other type; under
+option 2 every integer converts, so the integer forms share one key and a second integer form is a duplicate. **Size:** M.
 
 <a id="s2-place-diagnostics"></a>
 

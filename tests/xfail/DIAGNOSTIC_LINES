@@ -1569,12 +1569,14 @@ op_shift_float	op_shift_float.kama:5:14 op_shift_float.kama:6:14 op_shift_float.
 operator_arity	operator_arity.kama:5:4
 operator_cmp_declared	operator_cmp_declared.kama:14:8 operator_cmp_declared.kama:9:4
 operator_dup	operator_dup.kama:7:4
+operator_dup_spelled	operator_dup_spelled.kama:6:4 operator_dup_spelled.kama:8:4
 operator_eq_missing	operator_eq_missing.kama:10:8
 operator_index_argument	operator_index_argument.kama:26:77 operator_index_argument.kama:27:105 operator_index_argument.kama:28:58 operator_index_argument.kama:29:91
 operator_index_const_receiver	operator_index_const_receiver.kama:10:39
 operator_index_copy_handle	operator_index_copy_handle.kama:30:43 operator_index_copy_handle.kama:33:4
 operator_index_pair_mismatch	operator_index_pair_mismatch.kama:15:0 operator_index_pair_mismatch.kama:21:0 operator_index_pair_mismatch.kama:33:0 operator_index_pair_mismatch.kama:41:0
 operator_index_writes_receiver	operator_index_writes_receiver.kama:13:38 operator_index_writes_receiver.kama:14:76
+operator_inherited_redeclared	operator_inherited_redeclared.kama:13:0
 operator_instance_collision	operator_instance_collision.kama:11:0
 operator_literal_fits_two	operator_literal_fits_two.kama:11:10
 operator_missing	operator_missing.kama:10:13

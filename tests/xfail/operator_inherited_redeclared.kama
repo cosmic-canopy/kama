@@ -1,0 +1,15 @@
+// A derived type does not redeclare an operator it inherits: which body runs would be decided by the static type, and an
+// operator has no vtable slot to override, so the refusal says to declare it once, on the base, calling a hook. Through
+// 0.9.1292 it named the operator by its C key (`kama_op_not`), at line 0, and advised `override`, which an operator
+// cannot take.
+type virtual(maxDepth: 1) resource B {
+    int32 n;
+    public ctor make() { this.n = 0; }
+    public bool operator!() { return this.empty(); }
+    protected virtual const fn bool empty() { return this.n == 0; }
+}
+type final resource D extends B {
+    public ctor make() { this.base = Base.make(); }
+    public bool operator!() { return false; }
+}
+fn uint8 main() { D d = D.make(); return !d ? 1 : 42; }

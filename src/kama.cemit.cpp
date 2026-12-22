@@ -5170,6 +5170,13 @@ std::string CEmitter::binaryOperator(int token) const
         case AMP:     return "&";
         case CARET:   return "^";
         case BAR:     return "|";
+        // An operator a type declares is named by its token in a diagnostic, these four too: through 0.9.1292 `[]`, `++`
+        // and `--` were printed `operator/*?op*/`.
+        case EXCLAMATION:  return "!";
+        case TILDE:        return "~";
+        case PLUSPLUS:     return "++";
+        case MINUSMINUS:   return "--";
+        case LEFT_BRACKET: return "[]";
         default:      return "/*?op*/";
     }
 }
@@ -30126,7 +30133,17 @@ void CEmitter::buildVtables()
                 ClassInfo* bowner = nullptr;
                 MethodInfo* bmi = findMethod(ci->base, mname, &bowner);
                 if (bmi && bowner && bmi->visibility != Visibility::Private) {
-                    if (!mi.isCtor && !mi.isStatic)
+                    // An operator has no vtable slot, so the way to redefine one is a hook its base's operator calls.
+                    // Through 0.9.1292 this named it by its C key (`kama_op_not`), at line 0, and advised `override`.
+                    if (mi.isOperator && !mi.isStatic)
+                        unsupported(("`" + demangleForDisplay(ci->name) + "` redeclares `" + operatorSpelling(mname)
+                                     + "`, which it inherits from `" + demangleForDisplay(bowner->name) + "` — shadowing "
+                                     "is not allowed, because which body runs would be decided by the static type, and an "
+                                     "operator has no vtable slot to override. Declare it once, on `"
+                                     + demangleForDisplay(bowner->name) + "`, and have it call a `protected virtual` "
+                                     "method this type overrides").c_str(),
+                                    mi.opDecl ? mi.opDecl->line : 0);
+                    else if (!mi.isCtor && !mi.isStatic)
                         unsupported(("'" + ci->name + "' redeclares '" + mname + "', which it inherits from '"
                                      + bowner->name + "' — shadowing is not allowed, because which body runs "
                                      "would be decided by the static type. To redefine it, '" + bowner->name
@@ -60610,8 +60627,16 @@ std::string CEmitter::emitOperatorCall(const OperatorCallJudge& judged, MethodIn
     }
     const size_t k = op->cName.find("kama_op_");
     const std::string shown = operatorSpelling(k == std::string::npos ? op->cName : op->cName.substr(k));
+    // An operator a derived type inherits is its base's function, given the base at offset 0 of the derived object, as an
+    // inherited method's call is: through 0.9.1292 `!d`, `d + 1`, `-d`, `d[0]` and `++d` passed a `D*` where the base's
+    // operator takes a `B*`, a C compile error.
+    std::string selfArg = self;
+    if (receiver && !op->isStatic && k != std::string::npos && k >= 2) {
+        const std::string owner = op->cName.substr(0, k - 2), rc = exprClass(receiver);
+        if (!rc.empty() && rc != owner && _classes.count(owner) && isBaseOf(owner, rc)) selfArg = "(" + owner + "*)" + self;
+    }
     _pendingOperandNames = judged.names;
-    return emitReorderedCall(shown.empty() ? op->cName : shown, op->cName, self, params ? *params : op->params,
+    return emitReorderedCall(shown.empty() ? op->cName : shown, op->cName, selfArg, params ? *params : op->params,
                              judged.call ? judged.call->args : SharedArgumentList(), line);   // it adds a `@trackCaller` location
 }
 
