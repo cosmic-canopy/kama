@@ -3701,8 +3701,8 @@ foreach (ref E c in xs) {   // E: A(DynamicArray<int32> xs) or B(int64 p, int64 
 `notePlaceWritten` marks a payload binding stale when the written place overlaps its subject, and it is handed the
 written place's own path: `c`, which meets nothing. The same through a second binding: in `match (oo)` twice, `v = E::B(…)`
 under `match (w2) { case A(xs: x): … }` leaves `x` reading the old payload. The written place's subjects
-(payloadSubjects, with an element of `xs` for `c`) are what was written; each wants the same test. Not the filed KR-623,
-which is a move. **Size:** S.
+(payloadSubjects, with an element of `xs` for `c`) are what was written; each wants the same test. Not the move through a
+call's place, fixed in `0.9.1300`. **Size:** S.
 
 <a id="s2-own-index-element"></a>
 
@@ -4436,40 +4436,15 @@ check (`ternaryJoin`) wants that narrowing as it has a base and a derived class:
 sub-expression that is borrowed, and an arm of an owning `?:` in a returned place is refused so ("`give`/`copy` mark a
 value being handed off"). A whole returned place wants the same refusal. **Size:** S.
 
-### Found by the second review of the move rule, 2026-12-20 (KR-623..624)
+### Found by the second review of the move rule, 2026-12-20 (KR-624)
 
 The adversarial review of the second build of the rule that refuses a move of a place something still to run uses
 (`0.9.1250`) ran about 110 probes on it and on `0.9.1249`. What it found among the rule's own positions was fixed before
 the commit: a compound store into a field, a bare field of `this` and a store through a `ref` method as store targets, a
 consumed field receiver, a variant's view payload, a `string` method's arguments, a `Split`'s separator, a store into a
-payload binding, and a `give` in a `match` arm that returns first. Three were older (one, a contract local that did not
-hold its object against a move, is fixed in `0.9.1299`), and `0.9.1249` shows each,
-quoted with the review's probe name.
-
-<a id="s2-payload-through-call"></a>
-
-#### A payload binding of a `match` on a place a call returns loses its subject (KR-623)
-
-```kama fragment
-// B owns DynamicArray<Optional<DynamicArray<int32>>> xs; `const fn const ref … items()` returns it
-match (o) {   // Optional<B>
-    case Some(value: v): { match (v.items()[0]) {
-        case Some(value: w): { int32 z = drop2(b: give o); r = w[0] + z; }   // builds; reads the freed array
-        case None: { r = drop2(b: give o); } }; }
-    case None: { r = drop2(b: give o); }
-};
-```
-
-Probes `nested_payload_call_stale` and, with `fs(a: w, b: give o)`, `nested_payload_elem`. A payload binding is a place
-in its subject, and the write rule marks it stale when the subject is written. `armPlaces` follows the subject with
-`rootBinding`, which stops at a call, so `w` maps to `v` and never to `o`; `match (v)` and `match (v[0])` are followed
-and refused. A place a call hands back roots where `elemPlaces` roots it, at the receiver's places. **Size:** S.
-
-**The same stop, through a `foreach (ref …)` binding** (adversarial review of `0.9.1280`, probes `p27`, `p30`): with
-`fn ref E pick()` returning a field holding `A(DynamicArray<int32> xs)` or `B(int64 a, …)`, `foreach (ref H c in hs) {
-match (c.pick()) { case A(xs: v): { hs[0] = H.forged(); r = v[2]; } … } }` builds and reads the forged `B`'s integers
-as the array: ASan SEGV at `0x1008`, an address the program chose (`0.9.1250` through `0.9.1280`). Through a payload
-binding the same (`o = Optional::Some(value: H.forged())` under `match (h.pick())`). `match (hs[0].pick())` is refused.
+payload binding, and a `give` in a `match` arm that returns first. Three were older. Two are fixed: a contract local that
+did not hold its object against a move (`0.9.1299`), and a payload binding of a `match` on a place a call hands back,
+which lost its subject (`0.9.1300`). `0.9.1249` shows the third, quoted with the review's probe name.
 
 ### Found by the third review of the move rule, 2026-12-20 (KR-625, KR-626)
 

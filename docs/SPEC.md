@@ -8838,7 +8838,9 @@ on the subject or on what contains it (`this.reset()` writes `this.state`), an e
 takes the payload with it; a call's writes are read off its signature, the `ref` marker being optional. <!-- xfail: match_unmarked_ref_in_loop, match_element_write_in_loop --> What contains the subject is what it is
 read from: an element's container (`arr.add(…)` in `match (arr[0])`), the receiver and `ref` arguments of a call <!-- xfail: match_element_subject_grow, match_call_subject_write -->
 that hands back a place (`h.junk()` in `match (h.get())`), and the outer subject of a payload binding matched in <!-- xfail: match_nested_payload_write -->
-turn (`o = …` in `match (i)` inside `case Box(inner: i)`). A write after the alias's last use is legal. It counts on every path it may <!-- test: match_payload_place_read -->
+turn (`o = …` in `match (i)` inside `case Box(inner: i)`), a place a call hands back from it included (`give o` in <!-- xfail: payload_through_call -->
+`match (v.items()[0])` inside `case Some(value: v)`, read first and then moved: <!-- test: payload_through_call_ok -->
+legal). A write after the alias's last use is legal. It counts on every path it may <!-- test: match_payload_place_read -->
 have taken, and inside a loop a use anywhere in the loop is refused when the loop writes the subject, because <!-- xfail: match_alias_subject_write_branch, match_alias_subject_write_loop -->
 the next pass runs it after the write. Read what you need first, or `match` again. Writing THROUGH the alias,
 and writing a disjoint sibling field, stay legal. A `borrow` window over an alias views the payload as well, so the <!-- xfail: borrow_payload_subject_write -->

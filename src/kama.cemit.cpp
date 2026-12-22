@@ -45480,24 +45480,39 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                         subjPlaces.push_back({ p, "", exact, loops });
                     };
                     std::set<std::string> seenAlias;
-                    std::function<void(SharedExpression)> armPlaces = [&](SharedExpression e) {
-                        if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) { armPlaces(t->LHS); armPlaces(t->RHS); return; }
+                    // `within`: the places reached so far are the subject itself, not what a call's roots stand for.
+                    std::function<void(SharedExpression, bool)> armPlaces = [&](SharedExpression e, bool within) {
+                        if (auto* t = dynamic_cast<TernaryExpressionNode*>(e.get())) { armPlaces(t->LHS, within); armPlaces(t->RHS, within); return; }
                         std::vector<std::vector<std::string>> ps;
                         elemPlaces(e, ps);
-                        const bool exact = exactPlace(e.get());
+                        const bool exact = within && exactPlace(e.get());
                         for (auto& p : ps) put(p, exact);
+                        // Each binding the places start from is followed to what it is in, a place a call hands back
+                        // included: `match (v.items()[0])` in an arm of `match (o)` is in `o`, and `match (c.pick())`
+                        // under `foreach (ref H c in hs)` is in `hs`. Through 0.9.1299 the subject was followed by
+                        // `rootBinding` alone, which stops at a call, and `give o` or `hs[0] = …` then freed or retagged
+                        // what the binding read (KR-623).
                         const std::string r = rootBinding(e);
-                        // A `foreach (ref …)` binding is an element of the loop's operand (payloadSubjects), never the
-                        // operand whole: through 0.9.1256 `u.bump()` on a payload of `c` was refused as a write of all of
-                        // `xs`, which the loop freezes (KR-657).
-                        if (foreachElementBinding(r)) {
-                            for (auto& p : ps) for (AliasSubject& a : payloadSubjects(p, exact)) put(a.place, a.exact, a.loops);
-                            return;
+                        std::vector<std::string> heads;
+                        if (!r.empty()) heads.push_back(r);
+                        for (auto& p : ps)
+                            if (!p.empty() && std::find(heads.begin(), heads.end(), p[0]) == heads.end()) heads.push_back(p[0]);
+                        for (const std::string& h : heads) {
+                            // A `foreach (ref …)` binding is an element of the loop's operand (payloadSubjects), never
+                            // the operand whole: through 0.9.1256 `u.bump()` on a payload of `c` was refused as a write of
+                            // all of `xs`, which the loop freezes (KR-657).
+                            if (foreachElementBinding(h)) {
+                                for (auto& p : ps)
+                                    if (!p.empty() && (p[0] == h || h == r))
+                                        for (AliasSubject& a : payloadSubjects(p, exact)) put(a.place, a.exact, a.loops);
+                                continue;
+                            }
+                            auto it = _refBindingOperand.find(h);
+                            if (it != _refBindingOperand.end() && it->second && seenAlias.insert(h).second)
+                                armPlaces(it->second, exact);
                         }
-                        auto it = _refBindingOperand.find(r);
-                        if (!r.empty() && it != _refBindingOperand.end() && it->second && seenAlias.insert(r).second) armPlaces(it->second);
                     };
-                    armPlaces(m->subject);
+                    armPlaces(m->subject, true);
                     for (auto& sp : subjPlaces) {
                         sp.alias = bn;
                         _scopes.back().payloadAliases.push_back(sp);

@@ -1,0 +1,47 @@
+import { std::collections::DynamicArray };
+// A payload binding of a `match` on a place a call hands back is in what the call reads, as one on a name or an element
+// is. Through 0.9.1299 its subject was followed only to the call: `match (v.items()[0])` in an arm of `match (o)`
+// bound `w` in `o`, yet `drop2(b: give o)` and then `w[0]` read the freed array, and `match (c.pick())` under
+// `foreach (ref H c in hs)` read a retagged `hs[0]`'s integers as an array (ASan SEGV at an address the program chose).
+type resource B {
+    DynamicArray<Optional<DynamicArray<int32>>> xs;
+    public ctor make() {
+        this.xs = DynamicArray.empty();
+        DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40);
+        this.xs.add(item: Optional::Some(value: give a));
+    }
+    public const fn const ref DynamicArray<Optional<DynamicArray<int32>>> items() { return this.xs; }
+}
+fn int32 drop2(Optional<B> b) { return 2; }
+fn int32 fs(const ref DynamicArray<int32> a, Optional<B> b) { return a[0] + 2; }
+fn int32 one() {
+    Optional<B> o = Optional::Some(value: B.make());
+    int32 r = 0;
+    match (o) {
+        case Some(value: v): { match (v.items()[0]) {
+            case Some(value: w): { int32 z = drop2(b: give o); r = w[0] + z; }
+            case None: { r = drop2(b: give o); } }; }
+        case None: { r = drop2(b: give o); }
+    };
+    return r;
+}
+type enum E { A(DynamicArray<int32> xs), B(int64 a, int64 b, int64 c) }
+type resource H {
+    E e;
+    public ctor make() { DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 1); d.add(item: 2); d.add(item: 40); this.e = E::A(xs: give d); }
+    public ctor forged() { this.e = E::B(a: 4096, b: 4096, c: 4096); }
+    public fn ref E pick() { return this.e; }
+}
+fn int32 loopPick() {
+    DynamicArray<H> hs = DynamicArray.empty();
+    hs.add(item: H.make());
+    int32 r = 0;
+    foreach (ref H c in hs) {
+        match (c.pick()) {
+            case A(xs: v): { hs[0] = H.forged(); r = v[2]; }
+            case B(a: x, b: y, c: z): { r = 1; }
+        };
+    }
+    return r;
+}
+fn uint8 main() { return cast<uint8>(one() + loopPick()); }

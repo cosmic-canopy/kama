@@ -1721,6 +1721,7 @@ parks_with_args	parks_with_args.kama:2:0
 parser_stack_depth	parser_stack_depth.kama:27:50
 payload_call_rooted_window	payload_call_rooted_window.kama:15:76 payload_call_rooted_window.kama:21:76 payload_call_rooted_window.kama:30:89 payload_call_rooted_window.kama:43:81 payload_call_rooted_window.kama:53:89 payload_call_rooted_window.kama:65:89
 payload_call_subject_held	payload_call_subject_held.kama:26:79 payload_call_subject_held.kama:31:57 payload_call_subject_held.kama:36:72 payload_call_subject_held.kama:41:59 payload_call_subject_held.kama:48:85 payload_call_subject_held.kama:57:80
+payload_through_call	payload_through_call.kama:22:67 payload_through_call.kama:41:53
 pin_conformance_concrete	pin_conformance_concrete.kama:7:29
 pin_keyword_typo	pin_keyword_typo.kama:3:26
 pin_not_first	pin_not_first.kama:3:0
