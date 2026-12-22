@@ -1,0 +1,49 @@
+// A variant's view payloads that cannot meet build: `@disjoint` parts minted by std's own `sliceMut`, which moves no
+// storage, over a `DynamicArray` and a `FixedArray`; and a view of an `InlineArray` inside an `Optional` payload beside
+// a later payload that writes the array in place, which leaves the elements where the view reads them, as the same view
+// given as the payload itself does. Two `@disjoint` `View`s one of whose elements could own the other's buffer build
+// where each is minted from a place the compiler names and neither place is inside the other (`rows: g.viewMut(),
+// first: h.viewMut()`), and std's `splitAt` builds its halves of a list of nodes that own lists of nodes, as it builds
+// a view of an element of one half beside the other half. Returns 42.
+import { std::collections::DynamicArray, std::collections::FixedArray, std::collections::View, std::collections::ConstView };
+@disjoint type enum Halves { Two(View<int32> top, View<int32> bottom); }
+@disjoint type enum Grid { Two(View<DynamicArray<int32>> rows, View<int32> first); }
+fn int32 useGrid(Grid t) { return match (t) { case Two(rows: r, first: f): cast<int32>(r.length()) + f[0]; }; }
+type resource Node {
+    DynamicArray<Node> kids; int32 v;
+    public ctor make(int32 v) { this.kids = DynamicArray.empty(); this.v = v; }
+    public const fn int32 val() { return this.v; }
+}
+fn int32 sum(View<Node> a) { int32 s = 0; foreach (ref Node n in a) { s = s + n.val(); } return s; }
+type enum Q { Both(Optional<ConstView<DynamicArray<int32>>> v, int32 k) }
+fn int32 useH(Halves h) { return match (h) { case Two(top: a, bottom: b): a[0] + b[0]; }; }
+fn int32 zap(ref InlineArray<DynamicArray<int32>>#(1) x) { x[0] = DynamicArray.empty(); return 2; }
+fn int32 useQ(Q q) {
+    return match (q) {
+        case Both(v: v, k: k): match (v) { case Some(value: w): cast<int32>(w[0].length()) + k; case None: 0; };
+    };
+}
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 30); d.add(item: 2);
+    FixedArray<int32> f = FixedArray.make(size: 4); f[2] = 8;
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 7);
+    InlineArray<DynamicArray<int32>>#(1) ia = [give a];
+    int32 r = useH(h: Halves::Two(top: d.sliceMut(from: 0, count: 1), bottom: d.sliceMut(from: 1, count: 1)));
+    r = r + useH(h: Halves::Two(top: f.sliceMut(from: 0, count: 2), bottom: f.sliceMut(from: 2, count: 2)));
+    r = r + useQ(q: Q::Both(v: Optional::Some(value: ia.view()), k: zap(x: ref ia)));   // 42
+    DynamicArray<DynamicArray<int32>> g = DynamicArray.empty(); g.add(item: DynamicArray.empty());
+    DynamicArray<int32> h = DynamicArray.empty(); h.add(item: 9);
+    r = r + useGrid(t: Grid::Two(rows: g.viewMut(), first: h.viewMut())) - 10;   // 1 + 9
+    DynamicArray<Node> ns = DynamicArray.empty(); ns.add(item: Node.make(v: 3)); ns.add(item: Node.make(v: 4));
+    borrow ns.viewMut() as w {
+        int32 halves = match (w.splitAt(index: 1)) { case Halves(before: l, after: x): sum(a: l) + sum(a: x); };
+        r = r + halves - 7;
+    }
+    DynamicArray<DynamicArray<int32>> gg = DynamicArray.empty(); DynamicArray<int32> r0 = DynamicArray.empty();
+    r0.add(item: 5); gg.add(item: give r0); gg.add(item: DynamicArray.empty());
+    borrow gg.viewMut() as gv {
+        int32 apart = match (gv.splitAt(index: 1)) { case Halves(before: l, after: x): useGrid(t: Grid::Two(rows: x, first: l[0].viewMut())); };
+        r = r + apart - 6;   // 1 + 5
+    }
+    return cast<uint8>(r);
+}

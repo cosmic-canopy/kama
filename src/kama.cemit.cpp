@@ -25384,6 +25384,16 @@ bool CEmitter::contiguousElemColl(const std::string& cls) const
     return g != _genericTypeInstOf.end() && _contiguousTmpls.count(g->second);
 }
 
+// An `operator[]` a program declares, not one of std's: std's collections and views hand back an element of their own
+// buffer, which a place's `[]` step stands for, and a program's may hand back any place its receiver reaches.
+bool CEmitter::indexesProgramOp(ElementAccessNode* ea)
+{
+    SharedExpression recv = ea ? (ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier))
+                               : nullptr;
+    const MethodInfo* op = recv ? userIndexOp(receiverClass(recv)) : nullptr;
+    return op && op->cName.compare(0, 5, "std__") != 0;
+}
+
 bool CEmitter::indexesUserOp(ElementAccessNode* ea)
 {
     if (!ea) return false;
@@ -37516,6 +37526,35 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                          + " reads, in one call: " + why + ". The callee may hand the view to a child and read `" + o.name
                          + "` beside it — pass the view alone, or a copy of what is read").c_str(), srcLine);
     };
+    // A `ref` or contract argument written in place inside storage a view argument covers: an element, named past a
+    // window, a view local or a `borrow` alias (storageOfPlace). The callee may replace that element through either and
+    // read what it held through the other, which `writeHits` lets pass, since the buffer the view covers stays put.
+    // Through 0.9.1313 `runR(rows: g.viewMut(), first: ref g[0])` built, and `rows[0] = …` freed the row `first` read.
+    std::vector<ViewBorrow> elemWriters;
+    auto elementWriter = [&](const std::vector<std::vector<std::string>>& mes, const std::string& name,
+                             SharedExpression arg) {
+        ViewBorrow wb; wb.writes = true; wb.name = name; wb.text = unparseExpr(arg);
+        for (auto& me : mes) {
+            std::vector<std::vector<std::string>> st;
+            const bool known = storageOfPlace(me, st);
+            for (auto& q : st)
+                if (std::find(q.begin(), q.end(), "[]") != q.end()) wb.places.push_back(q);
+            if (!known) wb.known = false;
+        }
+        return wb;
+    };
+    auto elementWriterConflict = [&](const ViewBorrow& v, const ViewBorrow& w) {   // `w` an element argument
+        std::string shared;
+        for (auto& a : v.places) for (auto& b : w.places)
+            if (shared.empty() && placesConflict(a, b)) shared = placeText(a.size() <= b.size() ? b : a);
+        const std::string why = !shared.empty() ? "`" + shared + "` is in what the view covers"
+            : "`" + (v.known ? w.text : v.text) + "` is in storage the compiler cannot name, so nothing tells it apart "
+              "from `" + (v.known ? v.text : w.text) + "`";
+        unsupported(("the " + argWord(w.name) + " writes an element the view " + argWord(v.name) + " covers, in one "
+                     "call: " + why + ". The callee may replace the element through one and read what it held through "
+                     "the other — pass the view alone and reach the element through it, or the element alone").c_str(),
+                    srcLine);
+    };
     auto viewArgConflict = [&](const std::vector<std::string>& a, const std::string& viewName,
                                const std::string& mutName) {
         unsupported(("`" + placeText(a) + "` is borrowed by the view " + argWord(viewName) + " and also "
@@ -37828,12 +37867,27 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                     if (vb.writes && !borrowsApart(vb, rb)) { viewBorrowConflict(vb, rb, false); break; }
                 readBorrows.push_back(rb);
             }
-            if (!p.isConst)
-                for (auto& me : mes) {
+            if (!p.isConst) {
+                const long said = _diagAttempts;
+                // Beside a view, an element a program's `operator[]` hands back is its receiver whole (two of them are
+                // judged as two `ref` arguments above, which says why they cannot be told apart).
+                std::vector<std::vector<std::string>> wmes = mes;
+                for (auto& b : borrowed)
+                    if (SharedExpression whole = programIndexWhole(b))
+                        if (whole != b) elemPlaces(whole, wmes);
+                for (auto& me : wmes) {
                     for (auto& vr : viewArgRoots)     // the other direction: the view argument came first
                         if (writeHits(vr.first, me)) { viewArgConflict(vr.first, vr.second, p.name); break; }
                     mutableArgElemPlaces.push_back(me);
                 }
+                ViewBorrow wb = elementWriter(wmes, p.name, argExpr);
+                if (!wb.places.empty() || !wb.known) {
+                    if (_diagAttempts == said)
+                        for (auto& vb : viewBorrows)
+                            if (!borrowsApart(vb, wb)) { elementWriterConflict(vb, wb); break; }
+                    elemWriters.push_back(wb);
+                }
+            }
         } else if (!p.byRef && isViewCType(p.className)) {
             std::vector<std::vector<std::string>> roots;
             viewRootPlaces(argExpr, roots);
@@ -37846,6 +37900,8 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             for (auto& o : viewBorrows)
                 if (!said && (vb.writes || o.writes) && !borrowsApart(vb, o)) {
                     viewBorrowConflict(vb.writes ? vb : o, vb.writes ? o : vb, true); said = true; }
+            for (auto& o : elemWriters)   // an element an earlier argument writes, inside this view
+                if (!said && !borrowsApart(vb, o)) { elementWriterConflict(vb, o); said = true; }
             if (vb.writes)
                 for (auto& o : readBorrows)
                     if (!said && !borrowsApart(vb, o)) { viewBorrowConflict(vb, o, false); said = true; }
@@ -39204,6 +39260,24 @@ std::vector<std::vector<std::string>> CEmitter::canonPlaces(const std::vector<st
     return out;
 }
 
+// canonPlaces to a fixed point: a window over a window's element is its host's, and so on down (`fv` over `rv[0]`, `rv`
+// over `g`: `g[…]`).
+std::vector<std::vector<std::string>> CEmitter::canonPlacesDeep(const std::vector<std::string>& p) const
+{
+    std::vector<std::vector<std::string>> cur{ p }, out;
+    for (int k = 0; k < 16 && !cur.empty(); ++k) {
+        std::vector<std::vector<std::string>> next;
+        for (auto& q : cur) {
+            const std::vector<std::vector<std::string>> cs = canonPlaces(q);
+            if (cs.size() == 1 && cs[0] == q) out.push_back(q);
+            else next.insert(next.end(), cs.begin(), cs.end());
+        }
+        cur.swap(next);
+    }
+    out.insert(out.end(), cur.begin(), cur.end());
+    return out;
+}
+
 bool CEmitter::conflictsCanon(const std::vector<std::string>& held, const std::vector<std::string>& used) const
 {
     for (auto& c : canonPlaces(used)) if (placesConflict(held, c)) return true;
@@ -39256,7 +39330,11 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
         if (!id->value) return false;
         const std::string& nm = *id->value;
         std::vector<std::vector<std::string>> r = childViewPlaces(nm);
-        if (!r.empty()) { out.insert(out.end(), r.begin(), r.end()); return true; }
+        if (!r.empty()) {   // a window over a window's element covers storage in the outer one's host, and so on
+            bool known = true;
+            for (auto& p : r) known = storageOfPlace(p, out) && known;
+            return known;
+        }
         for (int i = (int)_scopes.size() - 1; i >= 0; --i) {
             auto it = _scopes[i].viewStorage.find(nm);
             if (it == _scopes[i].viewStorage.end()) continue;
@@ -39278,20 +39356,35 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
         }
         std::vector<std::string> p = placePath(e);
         if (p.empty()) return false;
-        out.push_back(p);
-        return true;
+        return storageOfPlace(p, out);
     }
     if (auto* inv = dynamic_cast<InvocationNode*>(n)) {
         bool known = true;
         auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+        // A `BindableFunctionPtr` hands back a view of the object it is bound to, which nothing here names: through
+        // 0.9.1313 `Two(rows: b1(), first: b2())`, two bound to one `Shared`, were apart, and so were two such arguments.
+        if (ma && ma->expression && ma->identifier && ma->identifier->value) {
+            auto rc = _classes.find(receiverClass(ma->expression));
+            if (rc != _classes.end())
+                for (auto& f : rc->second.fields)
+                    if (f.name == *ma->identifier->value && isBindableClass(fieldCType(rc->first, f))) return false;
+        } else if (!ma && inv->identifier && inv->identifier->value) {
+            auto lt = _localTypes.find(*inv->identifier->value);
+            if (lt != _localTypes.end() && isBindableClass(lt->second)) return false;
+        }
         if (ma && ma->expression && !namesViewType(std::dynamic_pointer_cast<IdentifierNode>(ma->expression)))
             known = viewStoragePlaces(ma->expression, out);
         const std::set<std::string> byRef = byRefArgNames(inv);
         if (inv->args)
             for (auto& a : *inv->args) {
                 if (!a || !a->expression) continue;
-                if (a->name && a->name->value && byRef.count(*a->name->value)) elemPlaces(a->expression, out);
-                else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
+                if (a->name && a->name->value && byRef.count(*a->name->value)) {
+                    // What a `ref` argument is in, as a place reached through a view: through 0.9.1313 `firstOf(r: ref
+                    // rv[0])` was `rv[…]`, apart from `rv`, and `run(rows: rv, first: firstOf(r: ref rv[0]))` built.
+                    std::vector<std::vector<std::string>> got;
+                    elemPlaces(programIndexWhole(a->expression), got);
+                    for (auto& p : got) known = storageOfPlace(p, out) && known;
+                } else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
                     known = viewStoragePlaces(a->expression, out) && known;
             }
         return known;
@@ -39302,14 +39395,202 @@ bool CEmitter::viewStoragePlaces(SharedExpression e, std::vector<std::vector<std
         return l && r;
     }
     if (auto* m = dynamic_cast<MatchNode*>(n)) {
-        elemPlaces(m->subject, out);
+        // An arm yields what its payload bindings stand for, out of scope wherever this is asked: a view payload covers
+        // what a call subject's views do (a split's part, the split's host), as the bound name does in a `match`
+        // statement, and a value payload is in the subject's place. Through 0.9.1313 each kept its own name, apart from
+        // everything, and `Grid::Two(rows: match (rv.splitAt(…)) { case Halves(before: a, after: b): a; }, first:
+        // rv[0].viewMut())` built and read the row `rows` freed.
+        std::vector<std::vector<std::string>> viewSubj, valueSubj, sp;
+        const bool viewKnown = dynamic_cast<InvocationNode*>(m->subject.get()) && viewStoragePlaces(m->subject, viewSubj);
+        elemPlaces(m->subject, sp);
+        bool valueKnown = !sp.empty();
+        for (auto& p : sp) valueKnown = storageOfPlace(p, valueSubj) && valueKnown;
+        const std::string sc = exprClass(m->subject);
+        auto ci = _classes.find(sc);
         bool known = true;
-        if (m->arms) for (auto& a : *m->arms) if (a && a->body) known = viewStoragePlaces(a->body, out) && known;
+        if (m->arms)
+            for (auto& a : *m->arms) {
+                SharedExpression av = a ? matchArmValue(*a) : nullptr;
+                if (!av) continue;   // an arm that diverges yields nothing
+                std::vector<std::vector<std::string>> got;
+                known = viewStoragePlaces(av, got) && known;
+                for (auto& p : got) {
+                    size_t bi = a->bindings ? a->bindings->size() : 0;
+                    for (size_t k = 0; !p.empty() && k < bi; ++k)
+                        if ((*a->bindings)[k] && *(*a->bindings)[k] == p[0]) bi = k;
+                    if (!a->bindings || bi == a->bindings->size()) { out.push_back(p); continue; }
+                    std::string ft;   // the payload's type, "" when unseen
+                    if (ci != _classes.end() && a->variantName && a->labels && bi < a->labels->size() && (*a->labels)[bi])
+                        for (auto& v : ci->second.variants)
+                            if (v.name == *a->variantName)
+                                for (auto& f : v.payload) if (f.name == *(*a->labels)[bi]) ft = fieldCType(sc, f);
+                    const bool view = ft.empty() || isViewCType(ft);
+                    if (!(view ? viewKnown : valueKnown)) known = false;
+                    for (auto r : view ? viewSubj : valueSubj) { r.insert(r.end(), p.begin() + 1, p.end()); out.push_back(r); }
+                }
+            }
         return known;
     }
     const size_t before = out.size();
-    elemPlaces(e, out);
-    return out.size() > before;
+    // A view of an element a program's own `operator[]` hands back covers storage anywhere its receiver reaches, so it
+    // stands for the receiver whole: through 0.9.1313 `this[0]` was `this[…]`, apart from `this.inner`, which the operator
+    // returned an element of, and `run(first: this[0].viewMut(), rows: this.inner.viewMut())` built and read a freed buffer.
+    elemPlaces(programIndexWhole(e), out);
+    // An element or a field reached through a view is in the storage that view covers: `rv[0]` in a window over `g` is
+    // `g[…]`. Through 0.9.1313 it was `rv[…]`, apart from `rv` itself, and `run(rows: rv, first: rv[0].viewMut())` built.
+    bool known = out.size() > before;
+    std::vector<std::vector<std::string>> got(out.begin() + before, out.end());
+    out.resize(before);
+    for (auto& p : got) known = storageOfPlace(p, out) && known;
+    return known;
+}
+
+bool CEmitter::hasViewStorage(const std::string& name) const
+{
+    for (auto& sc : _scopes) if (sc.viewStorage.count(name)) return true;
+    return false;
+}
+
+SharedExpression CEmitter::programIndexWhole(SharedExpression e)
+{
+    SharedExpression whole = e;
+    for (SharedExpression x = e; x;) {
+        if (auto* ea = dynamic_cast<ElementAccessNode*>(x.get())) {
+            SharedExpression b = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+            if (indexesProgramOp(ea)) whole = b;
+            x = b;
+        } else if (auto* ma = dynamic_cast<MemberAccessNode*>(x.get())) x = ma->expression;
+        else break;
+    }
+    return whole;
+}
+
+SharedExpression CEmitter::borrowPlaceHost(const std::string& name) const
+{
+    for (auto& sc : _scopes)
+        for (auto& f : sc.frozen)
+            if (f.placeAlias && f.alias == name) {
+                auto op = _refBindingOperand.find(name);
+                return op != _refBindingOperand.end() ? op->second : nullptr;
+            }
+    return nullptr;
+}
+
+// What `p` is in, by the storage it names: a window's host, a split's part and a view parameter's own (canonPlacesDeep),
+// and a view local's or a view payload binding's root as whatever that view covers, the rest of the path kept: `vl[0]`
+// for `View<…> vl = rv` in a window over `g` is `g[…]`, as is a window over it, and `rw[0]` through `Rows rw`'s own
+// `operator[]` is somewhere in `g`. Through 0.9.1313 each kept its own root, apart from `rv`, and `run(rows: rv, first:
+// fv)` built and read the buffer `rows` freed; a payload binding of a value covers what no name says, so it is apart from
+// nothing.
+bool CEmitter::storageOfPlace(const std::vector<std::string>& p, std::vector<std::vector<std::string>>& out)
+{
+    bool known = true;
+    for (auto& q : canonPlacesDeep(p)) {
+        // A `borrow` of a place names that place: through 0.9.1313 `e` in `borrow rv[0] as e` was a place of its own,
+        // apart from `rv`, and `run(rows: rv, first: e.viewMut())` built and read the row `rows` freed.
+        if (SharedExpression host = q.empty() ? nullptr : borrowPlaceHost(q[0])) {
+            std::vector<std::vector<std::string>> hs;
+            elemPlaces(programIndexWhole(host), hs);
+            if (hs.empty()) known = false;
+            for (auto h : hs) { h.insert(h.end(), q.begin() + 1, q.end()); known = storageOfPlace(h, out) && known; }
+            continue;
+        }
+        if (q.empty() || !childViewPlaces(q[0]).empty() || !hasViewStorage(q[0])) { out.push_back(q); continue; }
+        std::vector<std::vector<std::string>> roots;
+        known = viewStoragePlaces(synthId(q[0]), roots) && known;
+        for (auto r : roots) { r.insert(r.end(), q.begin() + 1, q.end()); out.push_back(r); }
+    }
+    return known;
+}
+
+// Can a value of type `t` own a heap buffer of `elem`s, itself or through what it holds: a collection's buffer, a handle's
+// object or a bindable's, a field, a payload? A view and a contract value borrow what they reach, and an inline array's
+// elements are stored in it, so the bytes of whatever holds it cover them. A type the emitter cannot see into answers yes.
+bool CEmitter::typeOwnsBufferOf(const std::string& t0, const std::string& elem, std::set<std::string>& seen)
+{
+    auto bare = [](std::string t) {
+        while (!t.empty() && (t.back() == '*' || t.back() == ' ')) t.pop_back();
+        if (t.compare(0, 6, "const ") == 0) t = t.substr(6);
+        return t;
+    };
+    const std::string t = bare(t0);
+    if (t.empty()) return true;
+    if (!seen.insert(t0).second) return false;
+    if (t0.find('*') != std::string::npos) return t == bare(elem) || typeOwnsBufferOf(t, elem, seen);   // a buffer it points at
+    if (isBindableClass(t)) return true;   // the object it is bound to, which may have moved into it
+    if (isViewCType(t) || isInterface(t)) return false;
+    if (t == "kama_string") return isScalarPrimKey(primKeyOfCType(bare(elem))) || cNumBits(bare(elem));
+    auto ci = _classes.find(t);
+    if (ci == _classes.end()) return !(isScalarPrimKey(primKeyOfCType(t)) || t == "void" || cNumBits(t));
+    if (isSmartPtrClass(t) || !ownerElem(t).empty() || !derefTarget(t).empty()) return true;   // a heap block of its own
+    if (!ci->second.collElemClass.empty() && typeOwnsBufferOf(ci->second.collElemClass, elem, seen)) return true;
+    for (auto& f : ci->second.fields) if (typeOwnsBufferOf(fieldCType(t, f), elem, seen)) return true;
+    for (auto& v : ci->second.variants)
+        for (auto& f : v.payload) if (typeOwnsBufferOf(fieldCType(t, f), elem, seen)) return true;
+    return false;
+}
+
+// The storage a view expression covers, as ONE place, when the compiler can say exactly which: a container named in place,
+// a field or an element of one, a window's host or a split's part, a view parameter's own; and a std mint or derive of
+// any of those (`g.viewMut()`, `w[0].viewMut()`, `v.slice(…)`); and `this`. Not a view local (whatever was stored into it), a
+// function's result, an element a program's `operator[]` hands back, nor storage reached through a handle, whose object
+// another handle may share.
+bool CEmitter::exactViewPlace(SharedExpression e, std::vector<std::string>& p, int depth)
+{
+    if (!e || depth > 16) return false;
+    if (auto* h = dynamic_cast<HandoffNode*>(e.get())) return exactViewPlace(h->value, p, depth + 1);
+    if (dynamic_cast<ThisAccessNode*>(e.get())) { p = { "this" }; return true; }   // the receiver, a view's own storage
+    if (auto* id = dynamic_cast<IdentifierNode*>(e.get())) {
+        if (!id->value || (id->qualifier && !id->qualifier->empty())) return false;
+        const std::string& nm = *id->value;
+        if (SharedExpression host = borrowPlaceHost(nm)) return exactViewPlace(host, p, depth + 1);   // the place itself
+        const std::vector<std::vector<std::string>> r = childViewPlaces(nm);
+        if (r.empty()) {
+            auto lt = _localCTypes.find(nm);
+            if (hasViewStorage(nm) || (lt != _localCTypes.end() && isViewCType(lt->second))) return false;
+            // A bare field is `this.<field>`: through 0.9.1313 it was a place of its own, apart from `this.g[0]`, and
+            // `Grid::Two(rows: g.viewMut(), first: this.g[0].viewMut())` built and read the row `rows` freed.
+            p = placePath(e);
+            return !p.empty();
+        }
+        if (r.size() != 1) return false;
+        p = r[0];
+        for (int k = 0; k < 16; ++k) {   // a window over a window's element: its host's root, resolved in turn
+            const std::vector<std::vector<std::string>> cs = canonPlaces(p);
+            if (cs.size() != 1) return false;
+            if (cs[0] == p) return !hasViewStorage(p[0]);   // a view local's storage is whatever was stored into it
+            p = cs[0];
+        }
+        return false;
+    }
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get())) {
+        if (!ma->expression || !ma->identifier || !ma->identifier->value) return false;
+        const std::string bc = exprClass(ma->expression);
+        if (isSmartPtrClass(bc) || !derefTarget(bc).empty() || !ownerElem(bc).empty()) return false;
+        if (!exactViewPlace(ma->expression, p, depth + 1)) return false;
+        p.push_back(*ma->identifier->value);
+        return true;
+    }
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) {
+        if (indexesProgramOp(ea)) return false;   // a program's `operator[]` hands back whatever it chooses
+        SharedExpression b = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        if (!exactViewPlace(b, p, depth + 1)) return false;
+        p.push_back("[]");
+        return true;
+    }
+    if (auto* inv = dynamic_cast<InvocationNode*>(e.get())) {
+        auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get());
+        if (!ma || !ma->expression || !ma->identifier || !ma->identifier->value) return false;
+        const std::string mc = exprClass(ma->expression);
+        auto ci = _classes.find(mc);
+        if (!contiguousElemColl(mc) || ci == _classes.end() || !isViewCType(exprClass(e))) return false;
+        const MethodInfo* mi = findMethod(&ci->second, *ma->identifier->value, nullptr);
+        const bool nullary = !inv->args || inv->args->empty();
+        if (!(mi && mi->cName.compare(0, 5, "std__") == 0) && !(nullary && grantedMint(ci->second, *ma->identifier->value)))
+            return false;
+        return exactViewPlace(ma->expression, p, depth + 1);
+    }
+    return false;
 }
 
 // The resolved signature of a call: its parameters, and whether it writes its receiver (a method that is not a `const
@@ -39492,6 +39773,7 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
         if (id->value) {
             if (const std::vector<std::string>* r = frozenAliasRoot(*id->value)) { push(*r); return; }
             if (_viewParams.count(*id->value)) return;
+            if (SharedExpression host = borrowPlaceHost(*id->value)) { viewRootPlaces(host, out); return; }   // its place
         }
         push(placePath(e));
         return;
@@ -39510,7 +39792,7 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
             for (auto& a : *inv->args) {
                 if (!a || !a->expression) continue;
                 if (a->name && a->name->value && (byRef.count(*a->name->value) || (split && *a->name->value == "separator")))
-                    elemPlaces(a->expression, out);
+                    elemPlaces(programIndexWhole(a->expression), out);
                 else if (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression))
                     viewRootPlaces(a->expression, out);
             }
@@ -39532,11 +39814,19 @@ void CEmitter::viewRootPlaces(SharedExpression e, std::vector<std::vector<std::s
         return;
     }
     if (auto* m = dynamic_cast<MatchNode*>(n)) {
-        elemPlaces(m->subject, out);   // a payload binding an arm yields from aliases the subject
+        // A payload binding an arm yields from aliases the subject, and one of a view a call hands back roots where the
+        // call does: through 0.9.1313 `P::Both(v: match (a.viewMut().splitAt(…)) { case Halves(before: x, after: y): x; },
+        // k: growArr(a: ref a))` rooted at no place and built.
+        if (dynamic_cast<InvocationNode*>(m->subject.get()) || isViewCType(exprClass(m->subject)))
+            viewRootPlaces(m->subject, out);
+        else elemPlaces(m->subject, out);
         if (m->arms) for (auto& a : *m->arms) if (a) if (SharedExpression av = matchArmValue(*a)) viewRootPlaces(av, out);
         return;
     }
-    elemPlaces(e, out);   // a place, an element's (`arr[0]` reads storage `arr[…]` owns), a field of one
+    // A place, an element's (`arr[0]` reads storage `arr[…]` owns), a field of one; an element a program's `operator[]`
+    // hands back, its receiver whole: through 0.9.1313 `g2(v: this[0].viewMut(), d: ref this.inner)` built and read the
+    // row `g2` freed.
+    elemPlaces(programIndexWhole(e), out);
 }
 
 // A view an arm yields is read after the arm ends, so it may not read a local the arm declares, which is dropped there:
@@ -47283,7 +47573,11 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             bool said = false;
             for (size_t w = 0; w < order.size() && !said; ++w) {
                 SharedExpression ax = payloadAt(w);
-                if (!ax || !isViewCType(exprClass(ax))) continue;
+                // By the payload's declared type as well: a view inside a generic enum literal, `Optional::Some(value:
+                // d.view())`, has no class of its own until the field types it, and through 0.9.1313 was not judged.
+                const std::string pc = fieldCType(ci.name, vc->payload[order[w]]);
+                const bool carries = isViewCType(pc) || (_classes.count(pc) && _classes[pc].isBorrow);
+                if (!ax || !(isViewCType(exprClass(ax)) || carries)) continue;
                 // A view made from a named view value reads the storage that one views, which no write of the value
                 // (its window) moves, and whose own rule bounds it: `Halves(before: this.slice(…), after: this.slice(…))`
                 // in `View.splitAt`. One made from a view minted here is judged as that mint: through 0.9.1306
@@ -47303,7 +47597,23 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 std::vector<std::string> box;
                 size_t own = 0;
                 bool strict = false;
-                if (SharedExpression inb = !heldAtRunTime(ax, true) ? inlineViewBase(ax) : nullptr) {
+                // A carrier of one view, `Optional::Some(value: ia.view())`, is judged as that view, so an `InlineArray`'s
+                // stays exempt where it is as the payload itself; one of several views is judged whole.
+                SharedExpression vx = ax;
+                if (!isViewCType(exprClass(ax))) {
+                    std::vector<SharedExpression> inner;
+                    std::function<void(SharedExpression)> viewsOf = [&](SharedExpression x) {
+                        auto* inv = isVariantLiteral(x) ? dynamic_cast<InvocationNode*>(x.get()) : nullptr;
+                        if (isViewCType(exprClass(x)) || !inv) { inner.push_back(x); return; }
+                        if (inv->args)
+                            for (auto& a : *inv->args)
+                                if (a && a->expression && (isViewCType(exprClass(a->expression)) || isVariantLiteral(a->expression)))
+                                    viewsOf(a->expression);
+                    };
+                    viewsOf(ax);
+                    if (inner.size() == 1 && isViewCType(exprClass(inner[0]))) vx = inner[0];
+                }
+                if (SharedExpression inb = !heldAtRunTime(vx, true) ? inlineViewBase(vx) : nullptr) {
                     if (!placeCanMove(inb, in, box, false, &own, &strict)) continue;   // in place: no write moves it (KR-641)
                 } else {
                     viewRootPlaces(ax, in);
@@ -47328,8 +47638,13 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                         if (!contiguousElemColl(mc)) return false;
                         if (isViewCType(mc)) { e = ma->expression; continue; }
                         auto ci = _classes.find(mc);
-                        if (ci == _classes.end() || (iv->args && !iv->args->empty()) || !argIsPlainRead(ma->expression)
-                            || !grantedMint(ci->second, *ma->identifier->value)) return false;
+                        if (ci == _classes.end() || !argIsPlainRead(ma->expression)) return false;
+                        // A granted mint, or a method std itself declares that hands back a view (`sliceMut(from:, count:)`):
+                        // an adapter adds members under its own name, so a program's own cannot pass for one.
+                        const bool nullary = !iv->args || iv->args->empty();
+                        const MethodInfo* smi = findMethod(&ci->second, *ma->identifier->value, nullptr);
+                        const bool stdView = smi && smi->cName.compare(0, 5, "std__") == 0 && isViewCType(exprClass(e));
+                        if (!(nullary && grantedMint(ci->second, *ma->identifier->value)) && !stdView) return false;
                         out = args;
                         return true;
                     }
@@ -47588,7 +47903,10 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
         // other's binding read (SEGV at an address the program chose). Two `View`s of a `@disjoint` enum are checked
         // apart when the case is built instead, and only they: a `ConstView` beside them is no part of the split.
         auto judgeViewAliases = [&] {
-            struct VB { std::vector<std::vector<std::string>> places; bool known, writes, checked; std::string name; };
+            struct VB {
+                std::vector<std::vector<std::string>> places; bool known, writes, checked; std::string name;
+                std::string cls, elem; bool exact = false; std::vector<std::string> at;   // a checked `View`'s, for nesting
+            };
             std::vector<VB> seen;
             const bool disjoint = isDisjointEnum(ci.name);
             for (size_t w = 0; w < order.size(); ++w) {
@@ -47599,13 +47917,80 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 VB vb; vb.writes = carriesMutView(pc); vb.checked = disjoint && isMutViewCType(pc);
                 vb.name = vc->payload[order[w]].name;
                 vb.known = viewStoragePlaces(ai->second->expression, vb.places);
+                if (vb.checked) {
+                    vb.cls = pc;
+                    for (auto& f : _classes[pc].fields) if (f.name == "data") vb.elem = fieldCType(pc, f);   // `T*`
+                    while (!vb.elem.empty() && (vb.elem.back() == '*' || vb.elem.back() == ' ')) vb.elem.pop_back();
+                    if (vb.elem.compare(0, 6, "const ") == 0) vb.elem = vb.elem.substr(6);
+                    vb.exact = exactViewPlace(ai->second->expression, vb.at);
+                }
                 for (auto& o : seen) {
-                    if (!(vb.writes || o.writes) || (vb.checked && o.checked)) continue;
+                    // Two `@disjoint` `View`s are checked apart by their byte ranges when the case is built, which tells
+                    // nothing when one is of an element the other's buffer holds (`nodes.viewMut()` beside
+                    // `nodes[0].kidsMut()`): through 0.9.1313 that pair built, and the outer one freed the inner's buffer.
+                    // So where an element of one can own a buffer of the other's, they are apart only by place: both
+                    // exact and not one inside the other, or apart by every place either may cover. Through 0.9.1313 a
+                    // window's name beside its own element's view (`Two(rows: rv, first: rv[0].viewMut())`), a view of a
+                    // view's element and a function's result were taken for one level, and the pair built.
+                    bool nest = false, inexact = false, vbOwns = false, oOwns = false;
+                    if (vb.checked && o.checked) {
+                        std::set<std::string> s1, s2;
+                        vbOwns = typeOwnsBufferOf(vb.elem, o.elem, s1);
+                        oOwns = !vbOwns && typeOwnsBufferOf(o.elem, vb.elem, s2);
+                    }
+                    if (vbOwns || oOwns) {
+                        if (vb.exact && o.exact) {   // a split's part is a range of its host's buffer, no level below it
+                            auto level = [&](std::vector<std::string> p) {
+                                p.erase(std::remove_if(p.begin(), p.end(), [&](const std::string& x) { return isSplitStep(x); }),
+                                        p.end());
+                                return p;
+                            };
+                            // ...and the two parts of one split are apart, whatever is below either (`l[0].viewMut()`
+                            // beside `x`, `l` and `x` the halves): the levels alone make them `g[…]` inside `g`.
+                            const std::vector<std::string> a = level(vb.at), b = level(o.at);
+                            nest = placesConflict(vb.at, o.at) && placesConflict(a, b) && a.size() != b.size();
+                        }
+                        else {
+                            inexact = !(vb.known && o.known);
+                            for (auto& x : vb.places) for (auto& cx : canonPlacesDeep(x))
+                                for (auto& y : o.places) for (auto& cy : canonPlacesDeep(y))
+                                    if (placesConflict(cx, cy)) inexact = true;
+                            nest = inexact;
+                        }
+                    }
+                    if (!(vb.writes || o.writes) || (vb.checked && o.checked && !nest)) continue;
                     std::string shared;
                     bool apart = vb.known && o.known;
                     for (auto& x : vb.places) for (auto& y : o.places)
                         if (placesConflict(x, y)) { apart = false; if (shared.empty()) shared = placeText(x.size() <= y.size() ? x : y); }
-                    if (apart) continue;
+                    if (apart && !nest) continue;   // a nested pair is judged by its resolved places above
+                    if (vb.checked && o.checked) {   // both checked apart at run time, refused only as nested
+                        std::string said;
+                        if (!inexact) {
+                            auto levels = [&](const std::vector<std::string>& p) {
+                                return std::count_if(p.begin(), p.end(), [&](const std::string& x) { return !isSplitStep(x); });
+                            };
+                            const bool vbOuter = levels(vb.at) < levels(o.at);
+                            said = "are one inside the other: `" + (vbOuter ? o.name : vb.name) + "` views storage an "
+                                   "element of `" + placeText(vbOuter ? vb.at : o.at) + "` holds, which `"
+                                   + (vbOuter ? vb.name : o.name) + "` covers";
+                        } else {
+                            const VB& vague = !vb.exact ? vb : o;
+                            const VB& owner = vbOwns ? vb : o;
+                            const VB& owned = vbOwns ? o : vb;
+                            said = "may be one inside the other: an element of `" + owner.name + "` (a `"
+                                   + demangleForDisplay(owner.cls) + "`) can own a buffer like the one `" + owned.name
+                                   + "` (a `" + demangleForDisplay(owned.cls) + "`) views, and `" + vague.name + "` is " + (vague.known ? "not a view the compiler can place exactly (a "
+                                   "function's result, a view local, or storage reached through a handle)"
+                                   : "of storage the compiler cannot name") + ", so neither is known to be outside the other";
+                        }
+                        unsupported(("the `@disjoint` view payloads `" + o.name + "` and `" + vb.name + "` of one value "
+                                     + said + ". The check made when the case is built compares their bytes, which says "
+                                     "nothing of a buffer an element owns, so a write through one could free what the other "
+                                     "views. Build the case from views minted where it is built, of storage neither "
+                                     "holds").c_str(), srcLine);
+                        return;
+                    }
                     const std::string& wn = vb.writes ? vb.name : o.name;
                     unsupported(("the view payloads `" + o.name + "` and `" + vb.name + "` of one value may share a buffer, and `"
                                  + wn + "` is written: " + (shared.empty() ? std::string("the compiler cannot name the storage of "
@@ -61868,9 +62253,21 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
     std::vector<std::vector<std::string>> viewed;
     if (isViewCType(mcls) || isViewCType(cls)) viewRootPlaces(receiver, viewed);
     for (auto& v : viewed) recvRoots.push_back(v);
+    // An element a program's `operator[]` hands back is somewhere in its receiver: through 0.9.1313
+    // `this[0].m(all: ref this.inner)` let `m` grow the list its own `this` was in.
+    if (SharedExpression whole = programIndexWhole(receiver))
+        if (whole != receiver) elemPlaces(whole, recvRoots);
     auto recvText = [&] { return recvPlace.empty() ? unparseExpr(receiver) : placeText(recvPlace); };
+    // Both by the storage they name, so an element of a window is an element of its host: through 0.9.1313
+    // `rv[0].m(all: rv)` in a window `rv` over `g` handed `m` a view of the list that holds its own `this`.
     auto overlapsReceiver = [&](const std::vector<std::string>& p) {
-        for (auto& r : recvRoots) if (placesConflict(r, p)) return true;
+        std::vector<std::vector<std::string>> cps;
+        if (!storageOfPlace(p, cps)) return true;   // storage no name says: apart from nothing
+        for (auto& r : recvRoots) {
+            std::vector<std::vector<std::string>> crs;
+            if (!storageOfPlace(r, crs)) return true;
+            for (auto& cr : crs) for (auto& cp : cps) if (placesConflict(cr, cp)) return true;
+        }
         return false;
     };
     // The method's signature: the receiver class's own member, or — a contract receiver, also one reached
@@ -61895,7 +62292,7 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
     // reads its receiver, so a MUTABLE argument overlapping it is refused too: `b.peek(other: ref b)` let `peek` hold
     // a window on `this` while `other` grew it, unchecked up to 0.9.860.
     std::vector<std::vector<std::string>> recvElems;
-    elemPlaces(receiver, recvElems);
+    elemPlaces(programIndexWhole(receiver), recvElems);   // a program's `operator[]` element: its receiver whole
     for (auto& v : viewed) recvElems.push_back(v);
     const size_t recvOwn = recvElems.size();
     std::vector<AliasSubject> recvVia;
@@ -61926,7 +62323,7 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
                     std::vector<std::vector<std::string>> as, rs;
                     bool known = viewStoragePlaces(a->expression, as);
                     if (recvView) known = viewStoragePlaces(receiver, rs) && known;
-                    else for (auto& r : recvRoots) for (auto& c : canonPlaces(r)) rs.push_back(c);   // `all[0]` lives in `all`'s host
+                    else for (auto& r : recvRoots) known = storageOfPlace(r, rs) && known;   // `all[0]` lives in `all`'s host
                     std::string shared;
                     for (auto& x : as) for (auto& r : rs)
                         if (shared.empty() && placesConflict(x, r)) shared = placeText(x.size() <= r.size() ? x : r);
@@ -61965,11 +62362,40 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
             // `fn void merge(Counter other)` hands the method its receiver a second time.
             const bool contractParam = ps && !ps->byRef && !ps->isOut && isInterface(ps->className);
             if (!ps || !(ps->byRef || contractParam)) continue;
-            if (ps->isConst && !mutating) continue;   // the method and the argument both only read
             SharedExpression ax = a->expression;
             if (auto* h = dynamic_cast<HandoffNode*>(ax.get())) ax = h->value;
             std::vector<SharedExpression> borrowed;
             if (ps->byRef) borrowed.push_back(ax); else contractBorrowPlaces(ax, borrowed);
+            // A view receiver covers an element a written argument names, as a view argument does (elementWriter): the
+            // method may replace the element through `this` and read what it held through the argument. Through
+            // 0.9.1313 `w.m(first: ref rv[0])`, `w` a `type view` over the window `rv`, read the row `m` freed.
+            if (!ps->isConst && (isViewCType(mcls) || isViewCType(cls))) {
+                std::vector<std::vector<std::string>> ws, rs;
+                const bool recvKnown = viewStoragePlaces(receiver, rs);
+                bool argKnown = true;
+                for (auto& b : borrowed) {
+                    std::vector<std::vector<std::string>> bs;
+                    elemPlaces(programIndexWhole(b), bs);
+                    for (auto& q : bs) {
+                        std::vector<std::vector<std::string>> st;
+                        argKnown = storageOfPlace(q, st) && argKnown;
+                        for (auto& x : st) if (std::find(x.begin(), x.end(), "[]") != x.end()) ws.push_back(x);
+                    }
+                }
+                std::string shared;
+                for (auto& x : ws) for (auto& r : rs)
+                    if (shared.empty() && placesConflict(x, r)) shared = placeText(x.size() <= r.size() ? r : x);
+                if (!shared.empty() || !argKnown || (!recvKnown && !ws.empty())) {
+                    unsupported(("`" + unparseExpr(ax) + "` is passed as " + (op ? argNoun : "the argument `" + ps->name + "`")
+                                 + " and written, and " + (shared.empty() ? "nothing tells it apart from the storage `"
+                                     + recvText() + "` views" : "`" + shared + "` is in the storage `" + recvText()
+                                     + "` views") + ", the receiver of `" + m + "` — " + who + " may replace the element "
+                                 "through `this` and read what it held through " + argNamed(ps->name) + ". Pass the "
+                                 "element alone, or reach it through the receiver").c_str(), call);
+                    continue;
+                }
+            }
+            if (ps->isConst && !mutating) continue;   // the method and the argument both only read
             std::string shown, why;
             BorrowPair bp = BorrowPair::Apart;
             for (auto& b : borrowed) {

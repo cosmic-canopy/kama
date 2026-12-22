@@ -2225,13 +2225,15 @@ and a `string` a read-only intrinsic is handed is read where it lies (`h.replace
 A receiver that is a view is reached before the arguments too, and reads what it views when the method runs, so it is
 judged as a view argument: `Win.over(v: xs.view()).firstPlus(k: grow(xs: ref xs))` is refused, and so is <!-- xfail: view_receiver_arg_write -->
 `xs.view().slice(from: grow(xs: ref xs), count: 1)`. <!-- xfail: view_receiver_slice -->
-A variant's payloads are judged as arguments: `P::Both(v: a.view(), k: growArr(a: ref a))` is refused, and <!-- xfail: variant_view_payload_written -->
+A variant's payloads are judged as arguments, and a view inside a payload's value (`Optional::Some(value: a.view())`) <!-- xfail: variant_view_payload_written -->
+as that view: `P::Both(v: a.view(), k: growArr(a: ref a))` is refused, and <!-- xfail: variant_view_payload_written -->
 `P::Both(k: growArr(a: ref a), v: a.view())`, the view made after the growth, builds. <!-- test: write_beside_held_order -->
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->
 nor is an element written in place beside one (`a[0].add(by: a[1].bump())`: `a[1]` may be `a[0]`, which stays where
 it is), a `?:` over values, which is copied where it is written, or a later argument that only reads. A view of an <!-- test: inline_array_view_later_write -->
 `InlineArray` reads the array's own storage, so it moves only as the array's place does: `sumv(v: ia.view(), k:
-zap(a: ref ia))` builds and reads what `zap` wrote. The same view is refused beside a growth of the list when the <!-- xfail: inline_array_view_moves -->
+zap(a: ref ia))` builds and reads what `zap` wrote, and so does that view inside a payload's value beside a later <!-- test: variant_view_payload_ok -->
+payload that writes the array. The same view is refused beside a growth of the list when the <!-- xfail: inline_array_view_moves -->
 array is an element of a `DynamicArray`, and beside any write of the object when a `Shared` holds it.
 
 `ref` and `out` parameters both pass by pointer, but they are **different promises**:
@@ -9747,14 +9749,21 @@ match (g.rowsAt(at: 2)) { case Halves(top: t, bottom: b): { scope { spawn job bl
 
 Without the attribute an enum's payloads each stand for the whole storage, so two writers of them are refused; two <!-- xfail: views_enum_not_disjoint -->
 views of one buffer in one case, one of them written, are refused where it is built, as two in one call's arguments <!-- xfail: variant_view_payload_alias -->
-are, and on a `@disjoint` enum only its `View`s are checked apart, so a `ConstView` beside them is refused too; two <!-- xfail: variant_view_payload_alias -->
+are, and on a `@disjoint` enum only its `View`s are checked apart, so a `ConstView` beside them is refused too, and <!-- xfail: variant_view_payload_alias -->
+so are two `View`s one of which views storage an element of the other's holds (`g.viewMut()` beside <!-- xfail: variant_view_payload_alias -->
+`g[0].viewMut()`), whose bytes are apart while a write through the first frees what the second views. Where an element
+of one could own the other's buffer, the two are apart only when each is minted where the case is built from a place the <!-- test: variant_view_payload_ok -->
+compiler names (a container, a field or element of one, a window, a split's part, `this`) and neither place holds the
+other, the two parts of one split holding neither; a function's result, a `match` expression's value, a view local, <!-- test: variant_view_payload_ok -->
+a view payload binding or storage behind a handle is refused beside it, and so is an element of any of them; two <!-- xfail: variant_view_payload_alias -->
 `ConstView`s read and share, so `@disjoint` on an enum no case of which holds two `View`s claims nothing and is refused, <!-- xfail: disjoint_claims_nothing, disjoint_args -->
 as are arguments to it. A split held in a local before its `match` names no place, as a view held in a local does, <!-- xfail: disjoint_split_in_local -->
 and nor does a split of a view held in a local, whose later uses would not be told from its parts; <!-- xfail: disjoint_split_over_local -->
 and a call holds two `@disjoint` values of one buffer apart as it holds two views (above). The check is a few <!-- xfail: disjoint_two_args_one_buffer -->
 comparisons a case: in a release build `splitAt` keeps two of them, since an empty `slice` points at its view's start.
 Through `0.9.1099` only std's `ViewHalves` and `ConstViewHalves` were trusted to split, by name. The parts are made by
-std's mints and a view's own methods: a program's own mint is a body like any other, which may grow the storage a part <!-- xfail: variant_view_payload_written -->
+std's mints, the methods it declares that hand back a view (`d.sliceMut(from: 0, count: 1)`), and a view's own <!-- test: variant_view_payload_ok -->
+methods: a program's own mint is a body like any other, which may grow the storage a part <!-- xfail: variant_view_payload_written -->
 made before it views, so two parts minted by it are refused; a type splits its storage in a method over std's
 containers, as `rowsAt` does.
 
@@ -9766,8 +9775,20 @@ view beside a reader of its host are refused, as two windows of one buffer at a 
 of a `splitAt` never overlap. A view held in a local stands for what it was made from and every view stored into it, <!-- xfail: view_window_overlap_locals -->
 a store later in a loop included, since that runs first on the loop's next pass. A view parameter or a part of a split <!-- xfail: view_call_local_loop -->
 may be narrowed from itself (`v = v.slice(…)`), never pointed at another view, which would name that storage too once <!-- xfail: view_param_repoint, view_half_repoint -->
-the call or the split had held them apart. Through `0.9.1097` only a view beside a mutable `ref` was judged, and one
-window handed twice ran two writers over one buffer.
+the call or the split had held them apart. An element reached through a view is in the storage that view covers: a
+window's host (`rv[0]` in `borrow g.viewMut() as rv` is an element of `g`), whatever a view local or a `type view`
+local was made from and stored, and the place a `borrow` of a place names (`e` in `borrow rv[0] as e`). So a window
+beside its element's view, two nested windows, and a window's element as the receiver beside the window are refused, <!-- xfail: view_args_through_window -->
+through a view local or a `borrow` alias as well; an element a program's own `operator[]` hands back stands for its
+receiver whole, as a view, a `ref` argument and a receiver alike, and an element of a view payload binding, or a view <!-- xfail: view_args_through_window -->
+a `BindableFunctionPtr` hands back, for storage the compiler cannot name. A view a call hands back is in what its
+receiver and its `ref` arguments are (`firstOf(r: ref rv[0])` is in `g`), and one a `match` expression yields is in <!-- xfail: view_args_through_window -->
+what each arm's is: a split's part in the split's host, and a view payload of a value subject in storage the
+compiler cannot name. A `ref` or contract argument that is written may name no element a view argument or a view <!-- xfail: view_args_through_window -->
+receiver covers, read-only or not, as a written view may not: the callee could replace the element through one and
+read what it held through the other.
+Through `0.9.1097` only a view beside a mutable `ref` was judged, and one window handed twice ran two writers over one
+buffer.
 
 This needs no lifetime analysis, and that is the point. A field's storage is **inside** its root's
 storage, so it is created and destroyed exactly with the root; bounding the root bounds the field.

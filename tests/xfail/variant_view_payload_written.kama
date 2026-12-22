@@ -3,7 +3,9 @@
 // buffer `growArr` had freed (ASan heap-use-after-free). A view made from that view is judged as the view it is made
 // from: through 0.9.1306 `a.view().slice(…)` and the same through a method's view were passed over, as `this.slice(…)`
 // in `View.splitAt` rightly is. A `@disjoint` case's second part minted by a program's own `viewMut()` runs its body,
-// which may grow what the first part views: through 0.9.1301 `ownMint` built and read the freed buffer.
+// which may grow what the first part views: through 0.9.1301 `ownMint` built and read the freed buffer. A view inside a
+// payload's value is judged as that view: through 0.9.1313 `Optional::Some(value: a.view())`, a program's own generic
+// enum around one and a split's part a `match` yields (`splitPart`) were passed over, and `growArr` freed what they view.
 import { std::collections::DynamicArray, std::collections::ConstView, std::collections::View };
 type enum P { Both(ConstView<int32> v, int32 k), None }
 fn int32 growArr(ref DynamicArray<int32> a) { int32 i = 0; while (i < 100) { a.add(item: 0); i = i + 1; } return 2; }
@@ -14,6 +16,11 @@ type resource H {
     public fn int32 grow() { int32 i = 0; while (i < 100) { this.d.add(item: 0); i = i + 1; } return 2; }
 }
 fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[0] + k; case None: 0; }; }
+type enum OP { Both(Optional<ConstView<int32>> v, int32 k) }
+type enum Box<T> { One(T v) }
+type enum GP { Both(Box<ConstView<int32>> v, int32 k) }
+fn int32 useOP(OP o) { return match (o) { case Both(v: v, k: k): match (v) { case Some(value: w): w[0] + k; case None: 0; }; }; }
+fn int32 useGP(GP o) { return match (o) { case Both(v: v, k: k): match (v) { case One(v: w): w[0] + k; }; }; }
 fn uint8 main() { DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40); int32 k = useP(p: P::Both(v: a.view(), k: growArr(a: ref a))); return cast<uint8>(k); }
 fn int32 sliced() { DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40); return useP(p: P::Both(v: a.view().slice(from: 0, count: 1), k: growArr(a: ref a))); }
 fn int32 throughMethod() { H h = H.make(); return useP(p: P::Both(v: h.see().slice(from: 0, count: 1), k: h.grow())); }
@@ -25,3 +32,26 @@ type resource Grow implements ViewableMut<View<int32>> {
 }
 fn int32 useTwo(Pair p) { return match (p) { case Two(a: a, b: b): a[0] + 2; }; }
 fn int32 ownMint() { Grow g = Grow.make(); return useTwo(p: Pair::Two(a: g.viewMut().slice(from: 0, count: 1), b: g.viewMut().slice(from: 1, count: 1))); }
+fn int32 inOptional() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40);
+    return useOP(o: OP::Both(v: Optional::Some(value: a.view()), k: growArr(a: ref a)));
+}
+fn int32 inGeneric() {
+    DynamicArray<int32> a = DynamicArray.empty(); a.add(item: 40);
+    return useGP(o: GP::Both(v: Box::One(v: a.view()), k: growArr(a: ref a)));
+}
+type enum PW { Both(View<int32> v, int32 k) }
+fn int32 usePW(PW p) { return match (p) { case Both(v: v, k: k): v[0] + k; }; }
+fn int32 splitPart(ref DynamicArray<int32> a) {
+    return usePW(p: PW::Both(v: match (a.viewMut().splitAt(index: 1)) { case Halves(before: x, after: y): x; },
+                             k: growArr(a: ref a)));
+}
+// An element a program's own `operator[]` hands back stands for its receiver whole: through 0.9.1313 `ownIndex` built,
+// and `clearAll` freed the row the payload views.
+fn int32 clearAll(ref DynamicArray<DynamicArray<int32>> d) { d[0] = DynamicArray.empty(); return 2; }
+type resource Rows2 {
+    DynamicArray<DynamicArray<int32>> inner;
+    public ctor make() { this.inner = DynamicArray.empty(); }
+    public ref DynamicArray<int32> operator[](isize i) { return this.inner[i]; }
+    public fn int32 ownIndex() { return usePW(p: PW::Both(v: this[0].viewMut(), k: clearAll(d: ref this.inner))); }
+}

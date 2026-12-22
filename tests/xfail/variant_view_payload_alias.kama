@@ -1,18 +1,121 @@
-// A value's view payloads are handed on together, so two that may share a buffer, one of them written, are refused where
-// the case is built, as two such views in one call's arguments are. Through 0.9.1301 each of these built: a write through
-// one view replaced a payload the other's binding read (SEGV at an address the program chose). On a `@disjoint` enum only
-// its `View`s are checked apart when the case is built, so a `ConstView` beside them is refused the same way.
+// A value's view payloads are handed on together, so two that may share a buffer, one of them written, are refused
+// where the case is built, as two such views in one call's arguments are. Through 0.9.1301 each of these built: a write
+// through one view replaced a payload the other's binding read (SEGV at an address the program chose). On a `@disjoint`
+// enum only its `View`s are checked apart when the case is built, so a `ConstView` beside them is refused the same way,
+// and so are two `View`s one of which views storage an element of the other's holds, whose bytes are apart: through
+// 0.9.1313 `inRow` built, and a write through `rows` freed the buffer `first` views (ASan heap-use-after-free), as did
+// the same pair from a window and its element (`inWindow`, `nestedWindows`), from a view of a view's element
+// (`viewOfView`), from a function's result (`fromCall`) and from an element's method (`rowMethod`), a split's part
+// beside an element of its host (`splitPart`), an element that owns a buffer through a bindable (`boundCell`), an
+// element a program's `operator[]` hands back (`ownIndex`), a window over an element of a view local (`viewLocal`), an
+// element of a view payload binding (`payload`), one a `type view`'s own `operator[]` hands back (`userView`), a split's
+// part a `match` expression yields beside an element of its host (`splitValue`) or beside the same part of another split
+// of it (`twoSplits`), a bare field beside an element of `this.<field>` (`bareField`), a `borrow` alias of a window's
+// element (`borrowPlace`), and an element a program's `operator[]` hands back lent `ref` to a call that hands back a view
+// (`Pair.refArgIndex`).
 import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
 type enum Two { Halves(View<int32> top, View<int32> bottom); }
 type enum RW { Both(View<int32> w, ConstView<int32> r); }
 @disjoint type enum Parts { Three(ConstView<int32> all, View<int32> top, View<int32> bottom); }
+@disjoint type enum Grid { Two(View<DynamicArray<int32>> rows, View<int32> first); }
 fn int32 useTwo(Two t) { return match (t) { case Halves(top: a, bottom: b): a[0] + b[0]; }; }
 fn int32 useRW(RW t) { return match (t) { case Both(w: a, r: b): a[0] + b[0]; }; }
 fn int32 useParts(Parts t) { return match (t) { case Three(all: x, top: a, bottom: b): x[0] + a[0]; }; }
+fn int32 useGrid(Grid t) { return match (t) { case Two(rows: r, first: f): { r[0] = DynamicArray.empty(); := f[0]; } }; }
 fn int32 twoWriters(ref DynamicArray<int32> d) { return useTwo(t: Two::Halves(top: d.viewMut(), bottom: d.viewMut())); }
 fn int32 readerAfter(ref DynamicArray<int32> d) { return useRW(t: RW::Both(w: d.viewMut(), r: d.view())); }
 fn int32 beside(ref DynamicArray<int32> d) {
     return useParts(t: Parts::Three(all: d.view(), top: d.viewMut().slice(from: 0, count: 1), bottom: d.viewMut().slice(from: 1, count: 1)));
+}
+fn int32 inRow(ref DynamicArray<DynamicArray<int32>> g) { return useGrid(t: Grid::Two(rows: g.viewMut(), first: g[0].viewMut())); }
+fn int32 inWindow(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { return useGrid(t: Grid::Two(rows: rv, first: rv[0].viewMut())); }
+}
+fn int32 nestedWindows(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { borrow rv[0].viewMut() as fv { return useGrid(t: Grid::Two(rows: rv, first: fv)); } }
+}
+fn int32 viewOfView(ref DynamicArray<DynamicArray<int32>> g) {
+    return useGrid(t: Grid::Two(first: g.viewMut()[0].viewMut(), rows: g.viewMut()));
+}
+fn View<int32> firstOf(ref DynamicArray<DynamicArray<int32>> g) { return g[0].viewMut(); }
+fn int32 fromCall(ref DynamicArray<DynamicArray<int32>> g) { return useGrid(t: Grid::Two(first: firstOf(g: ref g), rows: g.viewMut())); }
+type resource Row {
+    DynamicArray<int32> cells;
+    public ctor make() { this.cells = DynamicArray.empty(); this.cells.add(item: 40); }
+    public fn View<int32> cellsMut() { return this.cells.viewMut(); }
+}
+@disjoint type enum Table { Two(View<Row> rows, View<int32> first); }
+fn int32 useTable(Table t) { return match (t) { case Two(rows: r, first: f): { r[0] = Row.make(); := f[0]; } }; }
+fn int32 rowMethod(ref DynamicArray<Row> g) {
+    borrow g.viewMut() as rv { return useTable(t: Table::Two(rows: rv, first: rv[0].cellsMut())); }
+}
+fn int32 splitPart(ref DynamicArray<DynamicArray<int32>> g) {
+    return match (g.viewMut().splitAt(index: 1)) {
+        case Halves(before: l, after: x): useGrid(t: Grid::Two(rows: l, first: g[0].viewMut()));
+    };
+}
+fnptr View<int32> CellsOf();
+type resource Cell {
+    BindableFunctionPtr<CellsOf> f;
+    public ctor make() {
+        Owned<Row> o = new Row.make();
+        BindableFunctionPtr<CellsOf> b = BindableFunctionPtr.bind(obj: o, method: Row::cellsMut);
+        this.f = give b;
+    }
+    public fn View<int32> get() { return this.f(); }
+}
+@disjoint type enum Cells { Two(View<Cell> rows, View<int32> first); }
+fn int32 useCells(Cells t) { return match (t) { case Two(rows: r, first: f): { r[0] = Cell.make(); := f[0]; } }; }
+fn int32 boundCell(ref DynamicArray<Cell> bs) {
+    borrow bs.viewMut() as rv { return useCells(t: Cells::Two(rows: rv, first: rv[0].get())); }
+}
+type resource Pair {
+    DynamicArray<DynamicArray<int32>> inner;
+    public ctor make() { this.inner = DynamicArray.empty(); }
+    public ref DynamicArray<int32> operator[](isize i) { return this.inner[i]; }
+    public fn int32 ownIndex() { return useGrid(t: Grid::Two(first: this[0].viewMut(), rows: this.inner.viewMut())); }
+    public fn int32 refArgIndex() { return useGrid(t: Grid::Two(first: firstOf(r: ref this[0]), rows: this.inner.viewMut())); }
+}
+fn int32 viewLocal(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv {
+        View<DynamicArray<int32>> vl = rv;
+        borrow vl[0].viewMut() as fv { return useGrid(t: Grid::Two(rows: rv, first: fv)); }
+    }
+}
+fn int32 payload(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv {
+        Optional<View<DynamicArray<int32>>> o = Optional::Some(value: rv);
+        return match (o) { case Some(value: v): useGrid(t: Grid::Two(rows: rv, first: v[0].viewMut())); case None: 0; };
+    }
+}
+type view Rows {
+    View<DynamicArray<int32>> r;
+    public ctor make(View<DynamicArray<int32>> r) { this.r = r; }
+    public ref DynamicArray<int32> operator[](isize i) { return this.r[i]; }
+}
+fn int32 userView(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { Rows rw = Rows.make(r: rv); return useGrid(t: Grid::Two(rows: rv, first: rw[0].viewMut())); }
+}
+fn int32 splitValue(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv {
+        return useGrid(t: Grid::Two(rows: match (rv.splitAt(index: 1)) { case Halves(before: a, after: b): a; },
+                                    first: rv[0].viewMut()));
+    }
+}
+fn int32 twoSplits(ref DynamicArray<int32> d) {
+    borrow d.viewMut() as v {
+        return useTwo(t: Two::Halves(top: match (v.splitAt(index: 1)) { case Halves(before: a, after: b): a; },
+                                     bottom: match (v.splitAt(index: 1)) { case Halves(before: c, after: e): c; }));
+    }
+}
+type resource Owner {
+    DynamicArray<DynamicArray<int32>> g;
+    public ctor make() { this.g = DynamicArray.empty(); }
+    public fn int32 bareField() { return useGrid(t: Grid::Two(rows: g.viewMut(), first: this.g[0].viewMut())); }
+}
+fn View<int32> firstOf(ref DynamicArray<int32> r) { return r.viewMut(); }
+fn int32 borrowPlace(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { borrow rv[0] as e { return useGrid(t: Grid::Two(rows: rv, first: e.viewMut())); } }
 }
 fn int32 inArray() { InlineArray<int32>#(2) ia = [20, 1]; return useTwo(t: Two::Halves(top: ia.viewMut(), bottom: ia.viewMut())); }
 fn uint8 main() {

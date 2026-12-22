@@ -2346,14 +2346,15 @@ value_holds_move_only_enum	value_holds_move_only_enum.kama:4:0
 value_holds_move_only_generic	value_holds_move_only_generic.kama:3:0
 value_owns_resource	value_owns_resource.kama:3:0
 variant_untyped	variant_untyped.kama:4:23 variant_untyped.kama:4:41
-variant_view_payload_alias	variant_view_payload_alias.kama:12:66 variant_view_payload_alias.kama:13:66 variant_view_payload_alias.kama:15:23 variant_view_payload_alias.kama:17:75
-variant_view_payload_written	variant_view_payload_written.kama:17:99 variant_view_payload_written.kama:18:98 variant_view_payload_written.kama:19:58 variant_view_payload_written.kama:27:60
+variant_view_payload_alias	variant_view_payload_alias.kama:101:26 variant_view_payload_alias.kama:107:25 variant_view_payload_alias.kama:114:52 variant_view_payload_alias.kama:116:0 variant_view_payload_alias.kama:118:69 variant_view_payload_alias.kama:120:75 variant_view_payload_alias.kama:25:66 variant_view_payload_alias.kama:26:66 variant_view_payload_alias.kama:28:23 variant_view_payload_alias.kama:30:76 variant_view_payload_alias.kama:32:49 variant_view_payload_alias.kama:35:80 variant_view_payload_alias.kama:38:22 variant_view_payload_alias.kama:41:96 variant_view_payload_alias.kama:50:50 variant_view_payload_alias.kama:54:53 variant_view_payload_alias.kama:70:51 variant_view_payload_alias.kama:76:51 variant_view_payload_alias.kama:77:54 variant_view_payload_alias.kama:82:57 variant_view_payload_alias.kama:88:59 variant_view_payload_alias.kama:97:77
+variant_view_payload_written	variant_view_payload_written.kama:24:99 variant_view_payload_written.kama:25:98 variant_view_payload_written.kama:26:58 variant_view_payload_written.kama:34:60 variant_view_payload_written.kama:37:20 variant_view_payload_written.kama:41:20 variant_view_payload_written.kama:46:20 variant_view_payload_written.kama:56:49
 view_arg_aliases_receiver	view_arg_aliases_receiver.kama:16:23
 view_arg_aliases_ref	view_arg_aliases_ref.kama:15:23
 view_arg_element_aliases_elem	view_arg_element_aliases_elem.kama:11:8
 view_arg_element_aliases_ref	view_arg_element_aliases_ref.kama:12:8
 view_arg_match_expr	view_arg_match_expr.kama:12:23
 view_arg_overlap_through_fn	view_arg_overlap_through_fn.kama:15:23
+view_args_through_window	view_args_through_window.kama:105:15 view_args_through_window.kama:109:58 view_args_through_window.kama:117:70 view_args_through_window.kama:118:74 view_args_through_window.kama:120:58 view_args_through_window.kama:122:63 view_args_through_window.kama:130:60 view_args_through_window.kama:139:67 view_args_through_window.kama:23:38 view_args_through_window.kama:26:69 view_args_through_window.kama:34:87 view_args_through_window.kama:39:40 view_args_through_window.kama:40:43 view_args_through_window.kama:41:46 view_args_through_window.kama:48:36 view_args_through_window.kama:62:11 view_args_through_window.kama:67:46 view_args_through_window.kama:73:48 view_args_through_window.kama:82:66 view_args_through_window.kama:85:57 view_args_through_window.kama:89:38 view_args_through_window.kama:94:38 view_args_through_window.kama:99:15
 view_call_local_loop	view_call_local_loop.kama:12:46
 view_call_same_window	view_call_same_window.kama:9:30
 view_call_two_slices	view_call_two_slices.kama:9:30

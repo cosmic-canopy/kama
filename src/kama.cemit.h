@@ -3612,6 +3612,7 @@ private:
     // absolute in the file that wrote it, so a caller in any file reads the same type (KR-477). `This` is `cls`.
     SharedIdentifier declaredTypeAtHome(const std::string& cls, SharedIdentifier typeNode);
     // `ea` indexes a value whose class defines a place-returning `operator[]` (not a built-in collection).
+    bool indexesProgramOp(ElementAccessNode* ea);   // a program's own `operator[]`, not std's
     bool indexesUserOp(ElementAccessNode* ea);
     // `[]` on a declared type with no `operator[]`, or on a primitive: refused by name (true) rather than
     // taken for a raw pointer.
@@ -5520,12 +5521,24 @@ private:
     // or empty for any other view. Plural: a call on two places roots its payloads at both (KR-459 decision 2).
     // canonPlaces maps a used place through it, and conflictsCanon asks whether any of those overlaps a held place.
     std::vector<std::vector<std::string>> childViewPlaces(const std::string& name) const;
+    std::vector<std::vector<std::string>> canonPlacesDeep(const std::vector<std::string>& p) const;   // to a fixed point
     std::vector<std::vector<std::string>> canonPlaces(const std::vector<std::string>& p) const;
     bool conflictsCanon(const std::vector<std::string>& held, const std::vector<std::string>& used) const;
     // KR-487: the storage a VIEW expression may cover, as places, for holding a call's borrows apart; false when some of
     // it names nothing the compiler can tell apart from anything. `_viewStorageResolving` stops a store's own narrowing
     // (`v = v.slice(…)`, met again while scanning a loop for stores into `v`) from recursing.
     bool viewStoragePlaces(SharedExpression e, std::vector<std::vector<std::string>>& out);
+    bool exactViewPlace(SharedExpression e, std::vector<std::string>& p, int depth = 0);   // one place a view covers
+    // A place as the storage it is in: canonPlacesDeep, and a root that is a view local or a view payload binding stands
+    // for what it covers. False when some of that names nothing.
+    bool storageOfPlace(const std::vector<std::string>& p, std::vector<std::vector<std::string>>& out);
+    // The part of a place expression that names storage: past an element a program's own `operator[]` hands back, its
+    // receiver whole, since the operator may hand back anything the receiver reaches.
+    SharedExpression programIndexWhole(SharedExpression e);
+    // A `borrow <place> as a` alias's place, or null: `a` is that place, written through as a `ref` parameter is.
+    SharedExpression borrowPlaceHost(const std::string& name) const;
+    bool hasViewStorage(const std::string& name) const;
+    bool typeOwnsBufferOf(const std::string& t, const std::string& elem, std::set<std::string>& seen);
     std::set<std::string> _viewStorageResolving;
     static bool isSplitStep(const std::string& s) { return !s.empty() && s[0] == '%'; }   // `%<line>#<id>/<half>`
     // A child's hold on a place, once it is known to outlive the scope: the loop rule, the moved check, the scope's

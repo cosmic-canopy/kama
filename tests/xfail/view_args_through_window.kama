@@ -1,0 +1,141 @@
+// Two views a call is handed, or a view beside its receiver, are held apart by the storage they cover, and an element
+// reached through a window is in that window's host: `rv[0]` in `borrow g.viewMut() as rv` is `g[…]`. Through 0.9.1313
+// each of these built and read a buffer the callee freed (ASan heap-use-after-free): a window and its element's view
+// (`windowAndElement`), two nested windows (`nestedWindows`), an element of a window as the receiver beside the window
+// (`receiverInWindow`), an element a program's `operator[]` hands back beside a view of what it indexes (`ownIndex`, which
+// stood for `this[…]`), and two views bindables hand back, of one object behind two handles (`bound`), which name no
+// storage at all. Each of these stood in its own name, apart from the window it is in: a window over an element of a
+// view local (`viewLocal`), an element of a view payload binding (`payload`), one a `type view`'s own `operator[]`
+// hands back (`userView`), an element of a view local as the receiver beside the window (`receiverViewLocal`), a `ref`
+// argument of a call that hands back a view (`refArg`, `constRefArg`), and a part of a split a `match` expression yields
+// (`matchValue`), and a `borrow` alias of a window's element (`borrowPlace`); a payload of a value a `match` expression
+// yields named no storage (`matchPayload`). An element a program's `operator[]` hands back stood for itself, apart from
+// what it indexes, lent `ref` to a call that hands back a view (`Pair.refArgIndex`), as a view beside a `ref` of what it
+// indexes (`Pair.indexBesideRef`), and as the receiver beside one (`RowPair.grow`). Through 0.9.1313 a `ref` or contract
+// argument written in place was let beside a view that covers it, since the buffer the view covers stays put: the callee
+// replaced the element through one and read what it held through the other — beside a view minted from its container
+// (`refElement`), a read-only one (`refElementRead`), a window over it through a `borrow` alias (`refWindowElement`), a
+// view parameter (`refViewParam`), as a contract argument (`contractElement`), and beside a `type view` receiver
+// (`refBesideReceiver`).
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn int32 run(View<DynamicArray<int32>> rows, View<int32> first) { rows[0] = DynamicArray.empty(); return first[0]; }
+fn int32 windowAndElement(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { return run(rows: rv, first: rv[0].viewMut()); }
+}
+fn int32 nestedWindows(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { borrow rv[0].viewMut() as fv { return run(first: fv, rows: rv); } }
+}
+type resource Row {
+    DynamicArray<int32> cells;
+    public ctor make() { this.cells = DynamicArray.empty(); this.cells.add(item: 40); }
+    public fn int32 m(View<Row> all) { borrow this.cells.viewMut() as f { all[0] = Row.make(); return f[0]; } }
+    public fn int32 addTo(ref DynamicArray<Row> all) { all.add(item: Row.make()); return this.cells[0]; }
+}
+fn int32 receiverInWindow(ref DynamicArray<Row> g) { borrow g.viewMut() as rv { return rv[0].m(all: rv); } }
+type resource Pair {
+    DynamicArray<DynamicArray<int32>> inner;
+    public ctor make() { this.inner = DynamicArray.empty(); }
+    public ref DynamicArray<int32> operator[](isize i) { return this.inner[i]; }
+    public fn int32 ownIndex() { return run(first: this[0].viewMut(), rows: this.inner.viewMut()); }
+    public fn int32 refArgIndex() { return run(first: firstOf(r: ref this[0]), rows: this.inner.viewMut()); }
+    public fn int32 indexBesideRef() { return g2(v: this[0].viewMut(), d: ref this.inner); }
+}
+fn int32 g2(View<int32> v, ref DynamicArray<DynamicArray<int32>> d) { d[0] = DynamicArray.empty(); return v[0]; }
+type resource RowPair {
+    DynamicArray<Row> inner;
+    public ctor make() { this.inner = DynamicArray.empty(); }
+    public ref Row operator[](isize i) { return this.inner[i]; }
+    public fn int32 grow() { return this[0].addTo(all: ref this.inner); }
+}
+fnptr View<DynamicArray<int32>> RowsOf();
+fnptr View<int32> FirstOf();
+type resource Box {
+    DynamicArray<DynamicArray<int32>> g;
+    public ctor make() { this.g = DynamicArray.empty(); }
+    public fn View<DynamicArray<int32>> rowsMut() { return this.g.viewMut(); }
+    public fn View<int32> firstMut() { return this.g[0].viewMut(); }
+}
+fn int32 bound() {
+    Shared<Box> s = new Box.make(); Shared<Box> s2 = s;
+    BindableFunctionPtr<RowsOf> b1 = BindableFunctionPtr.bind(obj: s, method: Box::rowsMut);
+    BindableFunctionPtr<FirstOf> b2 = BindableFunctionPtr.bind(obj: s2, method: Box::firstMut);
+    return run(rows: b1(), first: b2());
+}
+fn int32 viewLocal(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv {
+        View<DynamicArray<int32>> vl = rv;
+        borrow vl[0].viewMut() as fv { return run(rows: rv, first: fv); }
+    }
+}
+fn int32 payload(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv {
+        Optional<View<DynamicArray<int32>>> o = Optional::Some(value: rv);
+        return match (o) { case Some(value: v): run(rows: rv, first: v[0].viewMut()); case None: 0; };
+    }
+}
+type view Rows {
+    View<DynamicArray<int32>> r;
+    public ctor make(View<DynamicArray<int32>> r) { this.r = r; }
+    public ref DynamicArray<int32> operator[](isize i) { return this.r[i]; }
+}
+fn int32 userView(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { Rows rw = Rows.make(r: rv); return run(rows: rv, first: rw[0].viewMut()); }
+}
+fn int32 receiverViewLocal(ref DynamicArray<Row> g) {
+    borrow g.viewMut() as rv { View<Row> vl = rv; return vl[0].m(all: rv); }
+}
+fn View<int32> firstOf(ref DynamicArray<int32> r) { return r.viewMut(); }
+fn int32 refArg(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { return run(rows: rv, first: firstOf(r: ref rv[0])); }
+}
+fn int32 runRead(View<DynamicArray<int32>> rows, ConstView<int32> first) { rows[0] = DynamicArray.empty(); return first[0]; }
+fn ConstView<int32> peek(const ref DynamicArray<int32> r) { return r.view(); }
+fn int32 constRefArg(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { return runRead(rows: rv, first: peek(r: rv[0])); }
+}
+fn int32 matchValue(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv {
+        View<DynamicArray<int32>> vl = match (rv.splitAt(index: 1)) { case Halves(before: x, after: y): x; };
+        return run(rows: vl, first: rv[0].viewMut());
+    }
+}
+fn int32 matchPayload(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv {
+        Optional<View<DynamicArray<int32>>> o = Optional::Some(value: rv);
+        return run(rows: match (o) { case Some(value: q): q; case None: rv; }, first: rv[0].viewMut());
+    }
+}
+fn int32 borrowPlace(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { borrow rv[0] as e { return run(rows: rv, first: e.viewMut()); } }
+}
+fn int32 runR(View<DynamicArray<int32>> rows, ref DynamicArray<int32> first) {
+    borrow first.viewMut() as f { rows[0] = DynamicArray.empty(); return f[0]; }
+}
+fn int32 runC(ConstView<DynamicArray<int32>> rows, ref DynamicArray<int32> first) {
+    borrow rows[0].view() as rr { first = DynamicArray.empty(); return rr[0]; }
+}
+fn int32 refElement(ref DynamicArray<DynamicArray<int32>> g) { return runR(rows: g.viewMut(), first: ref g[0]); }
+fn int32 refElementRead(ref DynamicArray<DynamicArray<int32>> g) { return runC(rows: g.view(), first: ref g[0]); }
+fn int32 refWindowElement(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { borrow rv[0] as e { return runR(rows: rv, first: ref e); } }
+}
+fn int32 refViewParam(View<DynamicArray<int32>> rows) { return runR(rows: rows, first: ref rows[0]); }
+type contract UsesCells for resource { fn int32 useWith(View<Cell> rows); }
+type resource Cell implements UsesCells {
+    DynamicArray<int32> c;
+    public ctor make() { this.c = DynamicArray.empty(); this.c.add(item: 40); }
+    public fn int32 useWith(View<Cell> rows) { borrow this.c.viewMut() as f { rows[0] = Cell.make(); return f[0]; } }
+}
+fn int32 runK(View<Cell> rows, UsesCells k) { return k.useWith(rows: rows); }
+fn int32 contractElement(ref DynamicArray<Cell> d) { return runK(rows: d.viewMut(), k: d[0]); }
+type view RowsW {
+    View<DynamicArray<int32>> r;
+    public ctor make(View<DynamicArray<int32>> r) { this.r = r; }
+    public fn int32 m(ref DynamicArray<int32> first) {
+        borrow first.viewMut() as f { this.r[0] = DynamicArray.empty(); return f[0]; }
+    }
+}
+fn int32 refBesideReceiver(ref DynamicArray<DynamicArray<int32>> g) {
+    borrow g.viewMut() as rv { RowsW w = RowsW.make(r: rv); return w.m(first: ref rv[0]); }
+}
+fn uint8 main() { return 0; }
