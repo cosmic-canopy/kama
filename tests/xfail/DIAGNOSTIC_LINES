@@ -620,6 +620,9 @@ ctor_declares_own_type	ctor_declares_own_type.kama:9:32
 ctor_fallible_bare_return	ctor_fallible_bare_return.kama:8:21
 ctor_fallible_missing_owning_ptr	ctor_fallible_missing_owning_ptr.kama:14:0
 ctor_fallible_not_result	ctor_fallible_not_result.kama:6:4
+ctor_give_this_arg	ctor_give_this_arg.kama:8:18
+ctor_give_this_fallible	ctor_give_this_fallible.kama:9:15
+ctor_give_this_local	ctor_give_this_local.kama:9:8
 ctor_match_arm_incomplete	ctor_match_arm_incomplete.kama:12:0
 ctor_match_join_incomplete	ctor_match_join_incomplete.kama:8:0
 ctor_missing_owning_ptr	ctor_missing_owning_ptr.kama:8:0

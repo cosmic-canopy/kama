@@ -1710,7 +1710,9 @@ to tell, since the fixtures tested the site and tested the type but never the in
 **`this` is a named value.** In a method it names the receiver the CALLER owns, so the method may hand off <!-- test: this_receiver_handoff -->
 `copy this` (into a local, an argument, a return, a payload), and a bare hand-off takes the type's bare
 default, but it never moves the receiver: `give this`, or a bare hand-off that would move, is refused. <!-- xfail: this_give_in_method, this_bare_handoff -->
-In a named ctor `this` is the value under construction, the ctor's own, and `give this` hands it back.
+In a named ctor `this` is the value under construction, the ctor's own, and `give this` hands it back. Only its
+`return` may (`return give this;`, `return Result::Ok(value: give this);`): giving it anywhere else would hand on <!-- xfail: ctor_give_this_arg, ctor_give_this_local, ctor_give_this_fallible -->
+the value the caller is about to receive, so the caller gives the constructed value instead (`eat(h: H.make())`).
 
 **A ternary hands off one arm, so each arm is the hand-off.** `c ? a : b` over a type that owns something <!-- test: ternary_owning_arms -->
 chooses between values; it never bit-copies one. Where it is handed off, a named arm carries the marker the

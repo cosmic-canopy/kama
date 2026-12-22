@@ -1,0 +1,17 @@
+// A fallible constructor may not give away the value it is building either; `return Result::Ok(value: give this);`
+// is its hand-off (KR-624, tests/construct_fallible_in_place). This one ran, leaving two owners of one buffer.
+import { std::collections::DynamicArray };
+type value Code implements Error { int32 c; public ctor of(int32 c) { this.c = c; } public const fn string message() { return "code"; } }
+type resource H { DynamicArray<int32> d; int32 n;
+    public ctor Result<H, Code> into(ref Optional<H> slot) {
+        this.d = DynamicArray.empty();
+        this.n = 2;
+        slot = Optional::Some(value: give this);
+        return Result::Ok(value: give this);
+    }
+    public const fn int32 get() { return this.n; }
+}
+fn uint8 main() {
+    Optional<H> slot = Optional::None;
+    return match (H.into(slot: ref slot)) { case Ok(value: h): cast<uint8>(h.get()); case Err(error: e): 1; };
+}

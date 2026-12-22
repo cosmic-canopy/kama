@@ -4383,30 +4383,6 @@ in its subject, and the write rule marks it stale when the subject is written. `
 `rootBinding`, which stops at a call, so `w` maps to `v` and never to `o`; `match (v)` and `match (v[0])` are followed
 and refused. A place a call hands back roots where `elemPlaces` roots it, at the receiver's places. **Size:** S.
 
-<a id="s2-ctor-give-this"></a>
-
-#### `give this` in a named constructor passes `kama check`, and clang refuses its C (KR-624)
-
-```kama fragment
-type resource H { DynamicArray<int32> d; int32 n;
-    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 7); this.n = 0;
-                         int32 k = eatH(b: give this); this.n = this.d[0] + k; }
-}
-fn int32 eatH(H b) { return 1; }
-```
-
-`kama check` passes it and the build fails in C: "passing `kF_t__H *` to parameter of incompatible type `kF_t__H`"
-(probes `ctor_give_this_plain`, `ctor_give_this_cref`). In a constructor `this` is the pointer to what is being built.
-A method's `give this` hands the object on; here the hand-off neither dereferences it nor is refused. Either the
-constructor's `this` is handed on by value like a `give fn`'s, and nothing after the `give` may touch it, or a
-constructor may not give away what it is building. The second is the smaller rule. **Size:** S.
-
-**Ruled 2026-12-22 (the maintainer): refused.** A constructor's work is to produce the object, so it may not give it
-away; the caller gives the result after the constructor returns. A Swift initializer cannot consume `self`. Rust has no
-constructors. In C++, `std::move(*this)` in a constructor compiles, and leaves a moved-from object that the constructor
-still hands back. The refusal names the `give` and says to give the constructed value at the call site, in a plain
-constructor and a fallible one alike.
-
 ### Found by the third review of the move rule, 2026-12-20 (KR-625, KR-626)
 
 The third adversarial review of the same rule (`0.9.1250`, after the second review's fixes) ran about 130 probes on it

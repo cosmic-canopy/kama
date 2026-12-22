@@ -1,0 +1,14 @@
+// A constructor may not give away the value it is building: its caller receives it (KR-624). The argument was passed
+// the pointer `this` is, which C refused; `return give this;` is the hand-off (tests/ctor_implicit_this).
+import { std::collections::DynamicArray };
+type resource H { DynamicArray<int32> d; int32 n;
+    public ctor make() {
+        this.d = DynamicArray.empty();
+        this.n = 0;
+        int32 k = eat(h: give this);
+        this.n = k;
+    }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 eat(H h) { return h.get() + 1; }
+fn uint8 main() { H h = H.make(); return cast<uint8>(h.get()); }

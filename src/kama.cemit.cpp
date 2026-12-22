@@ -12693,6 +12693,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
         // A view that closes its window is made only by its mint's `return` (KR-124); the signature check has
         // already refused a function that may not hand one back, so its `return` may build it here.
         ScopedBool _cvr(_closingViewReturnOK, closesWindowCType(_currentReturnCType));
+        ScopedBool _crt(_ctorReturnsThis, _inNamedCtorBody && ret->expression && returnHandsBackThis(ret->expression));
         if (_ctInitFloor >= 0) { unsupported(ctFlowLeavesInit("return").c_str(), n); return; }   // KR-417
         // A field's default and a base install run while the value is being made, before any statement of a body:
         // there is no value yet to hand back, and nothing to leave. A `return` inside a `match` arm of one was taken
@@ -27051,7 +27052,7 @@ std::string CEmitter::moveOnlySource(SharedExpression e, int line)
     if (giveOfBorrowedBinding(e, line)) return "";
     if (rejectThisHandleWrite(e, line)) return "";   // a `shared fn`'s handle is the caller's (KR-395)
     // A method's receiver is the CALLER's: moving it out would leave the caller holding a moved-from value it
-    // never gave up. (A ctor's `this` is its own, and `give this` hands it back — below.)
+    // never gave up. (A ctor's `this` is what it is building, which only its `return` hands on — below.)
     if (dynamic_cast<ThisAccessNode*>(e.get()) && !_inNamedCtorBody) {
         if (_consumingThis) return "this";   // a `give fn` was handed its receiver: it may hand it on (KR-261)
         unsupported("cannot `give this` — a method borrows its receiver from the caller, who still owns it; "
@@ -27102,10 +27103,18 @@ std::string CEmitter::moveOnlySource(SharedExpression e, int line)
         // move for real, so deferring here loses nothing.
         if (_probingTemplate && (!id->qualifier || id->qualifier->empty()) && _localTypeNodes.count(nm)) return "";
     }
-    // `give this` inside a ctor: `this` is not a field of some other owner, it IS the value the ctor
-    // is handing back, and its storage dies at the return. Nothing is left holding a moved-from value.
-    // (There is no move state to key on — the storage is the function's own — so report no source.)
-    if (_inNamedCtorBody && dynamic_cast<ThisAccessNode*>(e.get())) return "";
+    // `give this` inside a ctor: `this` is not a field of some other owner, it IS the value the ctor is building, and
+    // its `return` hands it to the caller (`return give this;`, `return Result::Ok(value: give this);`). Nothing is
+    // left holding a moved-from value, and there is no move state to key on, so no source is reported. Anywhere else
+    // it was handed on and then handed back as well: `H other = give this;` dropped what the caller then received,
+    // and an argument was passed the pointer that `this` is (KR-624). A Swift initializer cannot consume `self`.
+    if (_inNamedCtorBody && dynamic_cast<ThisAccessNode*>(e.get())) {
+        if (!_ctorReturnsThis)
+            unsupported("cannot `give this` in a constructor — `this` is the value it is building, which only its "
+                        "`return` hands on (`return give this;`, or `return Result::Ok(value: give this);` in a "
+                        "fallible one); give the constructed value at the call site instead", line);
+        return "";
+    }
     // A LOCAL that is not move-tracked is a plain value — copied on assignment, nothing to move — and
     // the story below (a field, an element) would be the wrong one for it. Measured: `match (give r)`
     // over a `Result<Nonce, E>` with a `value` payload was reported as giving "out of a field/element".

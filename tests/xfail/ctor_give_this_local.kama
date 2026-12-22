@@ -1,0 +1,14 @@
+// A constructor may not give away the value it is building (KR-624). This one ran: `other` dropped the buffer at the
+// end of the body, and the caller received an `H` that still pointed at it.
+import { std::collections::DynamicArray };
+type resource H { DynamicArray<int32> d; int32 n;
+    public ctor make() {
+        this.d = DynamicArray.empty();
+        this.d.add(item: 7);
+        this.n = 0;
+        H other = give this;
+        this.n = 1;
+    }
+    public const fn int32 get() { return this.n + this.d[0]; }
+}
+fn uint8 main() { H h = H.make(); return cast<uint8>(h.get()); }
