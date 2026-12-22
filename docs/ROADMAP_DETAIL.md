@@ -4100,22 +4100,6 @@ is written first. `ref inner` beside `ref d` (`g07`) and `d[0].viewMut()` (`g08`
 place follows the binding to its subject (`payloadSubjects`). The view's places are to follow it the same way.
 **Size:** M.
 
-<a id="s2-stale-binding-store"></a>
-
-### A store into a payload binding after its subject was rewritten writes into the new case (KR-688)
-
-Found by the review of `0.9.1308` (2026-12-22, probes `m03`, `m04`). It predates the batch.
-
-```kama fragment
-type enum K { L(Leaf l), N(int64 pad, DynamicArray<int32> d) }
-match (o) { case L(l: v): { o = K::N(pad: 0, d: give e); v = Leaf.make(); } case N(pad: x, d: y): { … } };
-```
-
-Reading `v` after the write of `o` is refused ("`v` borrows the payload of `o`, which the write … replaced"), but a
-store into it is not: the `Leaf` lands over the `N` case's array, and `o`'s drop frees what the `Leaf` left where the
-array pointer was (SEGV in `kama__impl_free`; `m03`, with integer fields, corrupts them silently). A store into a stale
-binding is a use of it, and is to be refused as a read is. **Size:** S.
-
 <a id="s2-disjoint-element-mint"></a>
 
 ### `@disjoint` parts of an element's buffer are refused (KR-689)

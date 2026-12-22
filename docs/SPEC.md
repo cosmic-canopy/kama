@@ -8865,7 +8865,8 @@ gets one, and so does a `const ref` parameter's payload, which code the arm call
 
 **Writing the subject ends its aliases.** The arm may write the subject — `state = State::Ready(…)` is the
 commonest arm there is — but the write replaces the payload an alias points into, so from that write on the <!-- test: match_alias_subject_write_ok -->
-alias is gone, and a use of it is refused. A write is an assignment, a `ref`/`out` argument, or a non-`const fn` <!-- xfail: match_alias_after_subject_write, match_alias_subject_write_ref_arg, match_alias_subject_write_method -->
+alias is gone, and a use of it is refused, a store into it too, which would land in what replaced the payload. <!-- xfail: match_alias_store_after_subject_write -->
+A write is an assignment, a `ref`/`out` argument, or a non-`const fn` <!-- xfail: match_alias_after_subject_write, match_alias_subject_write_ref_arg, match_alias_subject_write_method -->
 on the subject or on what contains it (`this.reset()` writes `this.state`), an element's included (`arr[0] = …`, <!-- xfail: match_element_assign_in_arm, match_element_ref_arg_in_arm, match_replace_element_in_arm, match_element_receiver_in_arm -->
 `junk(e: ref arr[0])`), through a handle or a contract (`o.junk()`, `k.junk()`), and a `give` of either, which <!-- xfail: match_owned_receiver_in_arm, match_contract_receiver_in_arm, match_give_subject_in_arm, match_give_container_in_arm -->
 takes the payload with it; a call's writes are read off its signature, the `ref` marker being optional. <!-- xfail: match_unmarked_ref_in_loop, match_element_write_in_loop --> What contains the subject is what it is

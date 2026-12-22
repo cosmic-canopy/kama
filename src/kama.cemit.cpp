@@ -14124,6 +14124,19 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (lid->value && (!lid->qualifier || lid->qualifier->empty())) {
                     const std::string& nm = *lid->value;
                     auto ms = _moveState.find(nm);
+                    // A borrowed `match` binding is the payload itself, so a store into it after the subject was written
+                    // lands in what replaced the payload: through 0.9.1311 a `Leaf` stored so overwrote the array of the
+                    // case `o` was given, and `o`'s drop freed what the `Leaf` left where the array's pointer was.
+                    auto sa = _staleAlias.find(nm);
+                    if (sa != _staleAlias.end() && _borrowedMatchBindings.count(nm) && ms != _moveState.end()
+                        && ms->second != MoveState::NotMoved) {
+                        unsupported(("`" + nm + "` borrows the payload of `" + sa->second.first + "`, which the write at "
+                                     "line " + std::to_string(sa->second.second) + " replaced"
+                                     + (ms->second == MoveState::MaybeMoved ? " on some paths" : "") + " — a store into `"
+                                     + nm + "` would land in what replaced it. Store into `" + nm + "` before writing `"
+                                     + sa->second.first + "`, or `match` it again").c_str(), n);
+                        return;
+                    }
                     // A contract local drops nothing: bound again, it points at the new object whatever it was (KR-622).
                     // A handle is nulled where it is given, so dropping its old value is right on every path.
                     const auto lt = _localTypes.find(nm);

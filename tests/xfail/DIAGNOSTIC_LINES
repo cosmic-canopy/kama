@@ -1288,6 +1288,7 @@ map_drain_put	map_drain_put.kama:7:52
 map_hashed_private	map_hashed_private.kama:7:11
 mask_index	mask_index.kama:8:13
 match_alias_after_subject_write	match_alias_after_subject_write.kama:10:86
+match_alias_store_after_subject_write	match_alias_store_after_subject_write.kama:17:12 match_alias_store_after_subject_write.kama:28:12
 match_alias_subject_write_branch	match_alias_subject_write_branch.kama:7:101
 match_alias_subject_write_loop	match_alias_subject_write_loop.kama:7:4
 match_alias_subject_write_method	match_alias_subject_write_method.kama:11:64
