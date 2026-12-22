@@ -1,0 +1,44 @@
+// KR-639: a forwarder's view or place handed to a call whose callee writes another object runs: the call holds the
+// objects the forwarder's arguments hand it, or each arm of a `?:` or a `match` yields, as an argument or as the
+// receiver, and `grow` on `c` meets none of them. A `?:` handed to a `const ref` is a copy, which holds nothing: `gcr`
+// grows `a` itself. Returns 42.
+import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.items.add(item: 0); i = i + 1; } return 2; }
+}
+type resource Maker {
+    int32 k;
+    public ctor make() { this.k = 0; }
+    public fn ConstView<int32> pass(ConstView<int32> v) { return v; }
+    public fn ref int32 passR(ref int32 p) { return p; }
+}
+type view Win {
+    ConstView<int32> v;
+    public ctor over(ConstView<int32> v) { this.v = v; }
+    public fn int32 first() { return this.v[0]; }
+    public fn int32 growThen(Shared<H> b) { int32 g = b.grow(); return this.v[0] + g; }
+}
+fn ConstView<int32> passFree(ConstView<int32> v) { return v; }
+fn ref int32 passFreeR(ref int32 p) { return p; }
+fn int32 gv(ConstView<int32> v, Shared<H> b) { int32 g = b.grow(); return v[0] + g; }
+fn int32 gr(ref int32 p, Shared<H> b) { int32 g = b.grow(); return p + g; }
+fn int32 gw(Win w, Shared<H> b) { int32 g = b.grow(); return w.first() + g; }
+fn int32 gcr(const ref int32 p, Shared<H> b) { int32 g = b.grow(); return p + g; }
+fn int32 two(ref int32 p, ref int32 q) { p = p + 1; return p + q; }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> c = new H.make(); Maker m = Maker.make();
+    if (gv(v: m.pass(v: a.view()), b: c) != 42 || gv(v: passFree(v: a.view()), b: c) != 42) { return 1; }
+    if (gw(w: Win.over(v: a.view()), b: c) != 42 || Win.over(v: a.view()).growThen(b: c) != 42) { return 2; }
+    if (gv(v: m.pass(v: a.view()).slice(from: 0, count: 1), b: c) != 42) { return 6; }
+    if (gr(p: ref m.passR(p: ref a.at(i: 0)), b: c) != 42 || gr(p: ref passFreeR(p: ref a.at(i: 0)), b: c) != 42) { return 3; }
+    bool t = true; Optional<int32> o = Optional::Some(value: 1);
+    if (gcr(p: t ? a.at(i: 0) : c.at(i: 0), b: a) != 42) { return 7; }
+    if (gv(v: t ? a.view() : m.pass(v: a.view()), b: c) != 42) { return 4; }
+    if (gv(v: match (o) { case Some(value: x): a.view(); case None: passFree(v: a.view()); }, b: c) != 42) { return 5; }
+    a.at(i: 0) = 20;
+    return cast<uint8>(two(p: ref m.passR(p: ref a.at(i: 0)), q: ref c.at(i: 0)) - 19);
+}

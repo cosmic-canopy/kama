@@ -1,0 +1,1 @@
+a `Shared` value is accessed while a mutation of it is in progress (begun at call_access_forwarder_ref_method.kama:27) — the mutation may free what the access points into (call_access_forwarder_ref_method.kama:11)

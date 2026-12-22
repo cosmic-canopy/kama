@@ -1,0 +1,21 @@
+// KR-639: a forwarder's view is held when it is the receiver of a call rather than an argument: the slice of
+// `m.pass(v: a.view())`, handed to a callee that grows `a`'s value through the second handle `b`, traps at `grow`.
+// Through 0.9.1308 the call held nothing of the receiver, and `gv` read the buffer `grow` freed (ASan
+// heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.items.add(item: 0); i = i + 1; } return 2; }
+}
+type resource Maker {
+    int32 k;
+    public ctor make() { this.k = 0; }
+    public fn ConstView<int32> pass(ConstView<int32> v) { return v; }
+}
+fn int32 gv(ConstView<int32> v, Shared<H> b) { int32 g = b.grow(); return v[0] + g; }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> b = copy a; Maker m = Maker.make();
+    return cast<uint8>(gv(v: m.pass(v: a.view()).slice(from: 0, count: 1), b: b));
+}

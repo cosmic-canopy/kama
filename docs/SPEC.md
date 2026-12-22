@@ -2013,6 +2013,12 @@ What the model counts:
 - **Accesses that last a call.** A call handed a field's interior is an access for the call's length: a non-`const`
   call on a field, a `ref` or `const ref` argument, and a view minted for the call. Arguments are evaluated before it
   begins, so `this.items.add(item: this.items.length())` is legal. <!-- test: shared_ref_into_heap, shared_field_box_replaced, shared_view_argument -->
+  The access is to each object the place or the view is in, so one a call or a constructor hands back is in what its <!-- test: call_access_forwarder_method, call_access_forwarder_free, call_access_forwarder_ctor -->
+  `ref` and view arguments hand it, and a `?:`'s or a value `match`'s in each arm's, as a hold's is (below): <!-- test: call_access_forwarder_ternary, call_access_forwarder_match -->
+  `gv(v: m.pass(v: a.view()), b: b)` and <!-- test: call_access_forwarder_ref_method, call_access_forwarder_ref_free -->
+  `gr(p: ref passFreeR(p: ref a.at(i: 0)), b: b)` trap where the callee grows `a`'s value through `b`, and so do <!-- test: call_access_forwarder_ok -->
+  `gv(v: m.pass(v: a.view()).slice(from: 0, count: 1), b: b)` and `Win.over(v: a.view()).growThen(b: b)`, where <!-- test: call_access_forwarder_receiver -->
+  the view a forwarder hands back is a call's receiver. <!-- test: call_access_forwarder_view_receiver -->
 - **Accesses that last a window.** A window (`borrow`, `foreach`, a borrowing `match`) is an access for its extent.
   Through a handle, it is to the whole value, because a place a method returns is opaque at the call. <!-- test: shared_borrow_mutation, shared_borrow_field_write, shared_borrow_match, shared_method_window, shared_this_alias -->
 - **Accesses that last until a call or an assignment begins.** A place reached before something else runs (*Functions*)

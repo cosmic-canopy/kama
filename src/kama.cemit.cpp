@@ -37410,6 +37410,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
     const HeldMark heldMark{ _heldInFlight, _heldInFlight.size() };
     std::vector<HeldPlace> pendingHold;
     const long callSaid = _diagAttempts;   // what the arguments say, which the later-write rule below does not repeat
+    std::vector<bool> borrowsTemp(params.size(), false);   // a `ref` argument the call borrows a copy for, not a place
     for (size_t pi : order) {
         _heldInFlight.insert(_heldInFlight.end(), pendingHold.begin(), pendingHold.end());
         pendingHold.clear();
@@ -37867,6 +37868,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 valHoisted = !st.empty();   // st => a hoisted string/primitive temp; else a bare rvalue
             }
         }
+        borrowsTemp[pi] = p.byRef && argIsTemp;
         // THE TEMPORARY RULE. One of the arms above materialized a TEMPORARY — a literal into `__primtmp`,
         // a string rvalue into `__strtmp`, an inline constructor into `__ctorarg` — and a temporary is
         // storage that dies at the end of this statement. Borrowing one READ-ONLY is the whole point of
@@ -38243,6 +38245,24 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 continue;
             }
             if (!p.byRef && !view) continue;
+            // A place or a view a forwarder hands back (a call or a constructor taking a `ref` or a view argument:
+            // `m.pass(v: a.view())`, `passFree(v: …)`, `Win.over(v: …)`, `ref m.pass(p: ref a.at(i: 0))`) is in what
+            // that argument hands it, which the hold over later arguments already walks (heldTargets). Through 0.9.1308
+            // the call's own access took the forwarder's first object, a local or none, and a callee that grew `a`
+            // through a second handle read the buffer it freed (KR-639), and so did a `?:`'s or a `match`'s. Each object
+            // is held once.
+            // A copy the call borrows (`gcr(p: t ? a.at(i: 0) : c.at(i: 0), …)` reads a temporary) is in no object.
+            if (borrowsTemp[pi]) continue;
+            if (forwardsHandedPlace(f->second->expression)) {
+                std::vector<AccessTarget> ts;
+                heldTargets(f->second->expression, ts, view, srcLine, /*sayFirst=*/true);
+                std::set<std::string> seen;
+                for (auto& t : ts)
+                    if ((view || !ownsNothing(t)) && seen.insert(t.obj + "|" + t.lo + "|" + t.len).second)
+                        argAccesses.push_back({ t, view ? !isConstViewCType(p.className) : !p.isConst, pi, view,
+                                                unparseExpr(f->second->expression) });
+                continue;
+            }
             AccessTarget t; bool impure = false;
             if (accessTargetOf(f->second->expression, t, &impure)) {
                 if (!view && ownsNothing(t)) continue;
@@ -38254,7 +38274,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                              "runs code — name the object first, so the call's access knows which object it hands "
                              "out").c_str(), srcLine);
         }
-        if (recvAccess.armed || !argAccesses.empty()) {
+        if (recvAccess.armed || !recvAccess.views.empty() || !argAccesses.empty()) {
             const std::string at = !_locations ? std::string("\"\"")   // KR-548: the conflict names no site either
                                  : "\"" + cEscapeStringBody(programLocation()) + ":" + std::to_string(srcLine) + "\"";
             for (auto& d : unhoisted) accessSeq += d + " ";
@@ -38294,6 +38314,10 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 held(recvAccess.t.shown);
                 if (recvAccess.handsNothing) emitAccess(recvAccess.t, "0", "0", "", recvAccess.modify, recvAccess.modify);
                 else begin(recvAccess.t, recvAccess.modify, lead, recvAccess.recvCls);
+            }
+            for (auto& v : recvAccess.views) {   // a forwarded view receiver: held as a view argument is
+                held(v.shown);
+                emitAccess(v, v.whole ? "0" : v.lo, v.whole ? "0" : v.len, v.whole ? "" : v.partCls, recvAccess.modify, false);
             }
             for (auto& a : argAccesses) {
                 held(!a.shown.empty() ? a.shown : a.t.shown);
@@ -39122,6 +39146,33 @@ bool CEmitter::argWrites(const ArgumentNode* a, const std::vector<ParamSig>* ps)
 // The arguments of a call that its callee takes by reference (`ref`, `const ref`, `out`), by argument name — read off
 // the resolved signature, since the `ref` marker is optional at a call site; the marker is the fallback for a callee
 // kama cannot see. A view result may root at any of them: `h(w: w, d: arr)` returned `d.view()`.
+// A place or a view whose first object is not where it is (heldTargets' shapes): one a call or a constructor builds from
+// what its `ref` and view arguments hand it, a `?:`'s or a value `match`'s, which is an arm's, and an element of a view
+// one of those yields.
+bool CEmitter::forwardsHandedPlace(SharedExpression e)
+{
+    if (dynamic_cast<TernaryExpressionNode*>(e.get()) || dynamic_cast<MatchNode*>(e.get())) return true;
+    if (auto* ea = dynamic_cast<ElementAccessNode*>(e.get())) {
+        SharedExpression c = ea->expression ? ea->expression : std::static_pointer_cast<ExpressionNode>(ea->identifier);
+        return c && isViewCType(exprClass(c)) && (dynamic_cast<TernaryExpressionNode*>(c.get())
+                                                  || dynamic_cast<MatchNode*>(c.get()) || forwardsHandedPlace(c));
+    }
+    auto* inv = dynamic_cast<InvocationNode*>(e.get());
+    if (!inv) return false;
+    // A view method of a forwarded view yields a view of what that one reads (`m.pass(v: a.view()).slice(…)`,
+    // `Win.over(v: a.view()).get()`), so a forwarder is followed through a view receiver as through an argument.
+    if (auto* ma = dynamic_cast<MemberAccessNode*>(inv->expression.get()))
+        if (ma->expression && isViewCType(exprClass(ma->expression)) && forwardsHandedPlace(ma->expression)) return true;
+    if (!inv->args || inv->args->empty()) return false;
+    const std::set<std::string> byRef = byRefArgNames(inv);
+    for (auto& a : *inv->args) {
+        if (!a || !a->expression) continue;
+        if ((a->name && a->name->value && byRef.count(*a->name->value)) || isViewCType(exprClass(a->expression))
+            || isVariantLiteral(a->expression)) return true;
+    }
+    return false;
+}
+
 std::set<std::string> CEmitter::byRefArgNames(InvocationNode* inv)
 {
     std::set<std::string> out;
@@ -41261,6 +41312,17 @@ void CEmitter::armReceiverAccess(SharedExpression recvExpr, const MethodInfo* mi
     // A constructor's object is no handle's yet and a destructor's no longer is, so those bodies arm no access; but a
     // first object reached through code is another object, refused there as anywhere: through 0.9.1293 a constructor's
     // `getH(h: copy a).rowAt(i: 0).get(i: b.grow())` read the buffer `grow` freed.
+    // A view a forwarder hands back reads what that forwarder was handed, so the call holds each of those objects as it
+    // holds a view argument's: through 0.9.1308 `Win.over(v: a.view()).growThen(b: b)` held nothing, and the method read
+    // the buffer `b.grow()` freed.
+    if (!_inNamedCtorBody && !_inDtorBody && isViewCType(exprClass(recvExpr)) && forwardsHandedPlace(recvExpr)) {
+        std::vector<AccessTarget> ts;
+        heldTargets(recvExpr, ts, /*view=*/true, _curLine, /*sayFirst=*/true);
+        std::set<std::string> seen;
+        for (auto& v : ts) if (seen.insert(v.obj + "|" + v.lo + "|" + v.len).second) _recvAccess.views.push_back(v);
+        _recvAccess.modify = !mi->isConst;
+        return;
+    }
     AccessTarget t; bool impure = false;
     const bool named = accessTargetOf(recvExpr, t, &impure);
     if (_inNamedCtorBody || _inDtorBody) {

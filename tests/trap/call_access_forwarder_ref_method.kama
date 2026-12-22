@@ -1,0 +1,28 @@
+// KR-639: a call holds what a forwarder hands it for the call's length, as it holds a view or a place it is handed
+// directly: a place a method of a local hands back, `ref m.passR(p: ref a.at(i: 0))`, handed to a callee that grows
+// `a`'s value through the second handle `b`, traps at `grow`. Through 0.9.1308 the call held the forwarder's first
+// object, and the callee read the buffer `grow` freed (ASan heap-use-after-free).
+import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+type resource H {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 40); }
+    public const fn ConstView<int32> view() { return this.items.view(); }
+    public fn ref int32 at(isize i) { return this.items[i]; }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.items.add(item: 0); i = i + 1; } return 2; }
+}
+type resource Maker {
+    int32 k;
+    public ctor make() { this.k = 0; }
+    public fn ConstView<int32> pass(ConstView<int32> v) { return v; }
+    public fn ref int32 passR(ref int32 p) { return p; }
+}
+type view Win { ConstView<int32> v; public ctor over(ConstView<int32> v) { this.v = v; } public fn int32 first() { return this.v[0]; } }
+fn ConstView<int32> passFree(ConstView<int32> v) { return v; }
+fn ref int32 passFreeR(ref int32 p) { return p; }
+fn int32 gv(ConstView<int32> v, Shared<H> b) { int32 g = b.grow(); return v[0] + g; }
+fn int32 gr(ref int32 p, Shared<H> b) { int32 g = b.grow(); return p + g; }
+fn int32 gw(Win w, Shared<H> b) { int32 g = b.grow(); return w.first() + g; }
+fn uint8 main() {
+    Shared<H> a = new H.make(); Shared<H> b = copy a; Maker m = Maker.make();
+    return cast<uint8>(gr(p: ref m.passR(p: ref a.at(i: 0)), b: b));
+}

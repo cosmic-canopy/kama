@@ -5033,7 +5033,8 @@ private:
     // The access a method call's receiver makes, armed by emitDispatch for the emitReorderedCall it is about to make,
     // which takes it first thing (so no call among the arguments can).
     struct PendingAccess { AccessTarget t; bool modify = false; bool armed = false; std::string recvCls; bool handsNothing = false;
-                           SharedExpression recv; };   // the receiver, for a hold while the arguments run (KR-608)
+                           SharedExpression recv;   // the receiver, for a hold while the arguments run (KR-608)
+                           std::vector<AccessTarget> views; };   // what a forwarded view receiver reads, held as a view argument
     PendingAccess _recvAccess;
     // Set while a place a rule has already reached is emitted again for its address (accessTargetOf, holdPlace): an
     // operator on its path is lowered as its call and arms no access of its own (emitOperatorCall). Through the KR-655 work
@@ -5108,6 +5109,7 @@ private:
     // place a free function hands back, the objects its `ref` arguments hand it. `sayAt`: the line to refuse a link whose
     // reading runs code at (0: say nothing), past the first object, and at it too with `sayFirst`.
     void heldTargets(SharedExpression place, std::vector<AccessTarget>& ts, bool view, int sayAt, bool sayFirst);
+    bool forwardsHandedPlace(SharedExpression e);
     // ...and whether one is held at all: what it reaches through a `Shared` (accessTargetOf), never a constructor's or a
     // destructor's own `this`. `view`: a view argument, held whatever it views.
     bool heldAtRunTime(SharedExpression place, bool view);

@@ -1,0 +1,1 @@
+a `Shared` value is mutated while a borrow into it is live (made at call_access_forwarder_view_receiver.kama:19) — the mutation may free what the borrow points into (call_access_forwarder_view_receiver.kama:10)

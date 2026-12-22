@@ -4570,8 +4570,8 @@ own compounds, with no hold and their operands unsequenced. A fourth review (161
 three, fixed too: a place or a view a method of a local object hands back from its own argument, a view a view's method
 hands back, a value `match`'s arms and a generic forwarder's view argument were held in nothing; a compound on a member
 of a `@packed` type took the member's misaligned address for the new bitwise and user-operator forms; and a hold span
-turned a clean body's unchecked call into a checked one with no hold emitted, 17% slower in a tight loop. KR-639..641
-are older, or a refusal, and `0.9.1249` shows each but the `InlineArray` view's refusal (fixed in `0.9.1281`); a fourth, a
+turned a clean body's unchecked call into a checked one with no hold emitted, 17% slower in a tight loop. KR-640..641
+(and the forwarder a call's own access missed, since `0.9.1309`) are older, or a refusal, and `0.9.1249` shows each but the `InlineArray` view's refusal (fixed in `0.9.1281`); a fourth, a
 `Simd` compound, was fixed in `0.9.1261`.
 A fifth (176 probes) found three, fixed too: an element of a view (`a.vm()[0] += b.grow()`) and a block arm's `:=` value
 stood in nothing, held or judged, so with one handle or
@@ -4632,25 +4632,6 @@ indices only. Without the `Shared<DynamicArray<int32>>` (`P p` or `Shared<P>` al
 `Shared<PriorityQueue<int32>>`'s `pop()` hits the same path inside std (`priority_queue.kama:115`, probe `std01`).
 KR-580 is the same tail missing at another site, a mint in a `borrow` header; the two want the one rule that every call
 of a `@trackCaller` method appends it. **Size:** S.
-
-<a id="s2-call-access-forwarder"></a>
-
-#### A call's own access misses a place or a view handed to it through a forwarder (KR-639)
-
-```kama fragment
-fn int32 gv(ConstView<int32> v, Shared<H> b) { int32 g = b.grow(); return v[0] + g; }
-gv(v: a.view(), b: b)              // traps: the call holds `a`'s items for its length
-gv(v: m.pass(v: a.view()), b: b)   // `m` a local `Maker`: reads the buffer `grow` freed
-```
-
-A call handed a view or a place holds the object it is in for the call's length (since `0.9.708`), so a callee that grows the
-object through a second handle traps. The object is the argument's first one (`accessTargetOf`), and a forwarder's is
-not where the place is: a method of a local object (`m.pass(v: a.view())`, probe `g12c4`), a free function
-(`passFree(v: a.view())`, `g12c3`), a view a constructor builds (`Win.over(v: a.view())`, `g12c1`; `g12` through a
-method), and a `ref` place (`ref m.pass(p: ref a.at(i: 0))`, `g13c`; `ref passFree(…)`, `g13b`). Each reads freed
-storage on `0.9.1249` and `0.9.1253`. The run-time hold over later arguments walks these shapes since
-`0.9.1253` (`heldTargets`); the call's access wants the same walk, with the region the place has where the
-forwarder's own access had one. **Size:** M.
 
 <a id="s2-packed-member-address"></a>
 
