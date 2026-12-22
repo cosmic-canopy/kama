@@ -47843,6 +47843,17 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 // are judged apart, below (judgeViewAliases). Only std's containers and views are trusted so: a program's
                 // own mint is a body like any other, and one that grows its storage freed the first payload's (through
                 // 0.9.1301 `Two(a: g.viewMut().slice(…), b: g.viewMut().slice(…))` built).
+                // ...from a place reached by names, fields and std's indexing at indices that run no code: `rows[0]`
+                // mints from the element it names as `d` does (through 0.9.1317 the second part of `@disjoint`
+                // `Halves(top: rows[0].viewMut().slice(…), bottom: rows[0].viewMut().slice(…))` was refused, KR-689).
+                std::function<bool(const SharedExpression&)> plainPlace = [&](const SharedExpression& e) -> bool {
+                    if (argIsPlainRead(e)) return true;
+                    if (auto* m = dynamic_cast<MemberAccessNode*>(e.get())) return m->expression && plainPlace(m->expression);
+                    auto* ea = dynamic_cast<ElementAccessNode*>(e.get());
+                    if (!ea || indexesProgramOp(ea) || !ea->expressionlist) return false;
+                    for (auto& ix : *ea->expressionlist) if (!ix || !argIsPlainRead(ix)) return false;
+                    return ea->expression ? plainPlace(ea->expression) : ea->identifier != nullptr;
+                };
                 auto mintArgs = [&](SharedExpression e, std::vector<SharedExpression>& out) -> bool {
                     std::vector<SharedExpression> args;
                     for (;;) {
@@ -47854,7 +47865,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                         if (!contiguousElemColl(mc)) return false;
                         if (isViewCType(mc)) { e = ma->expression; continue; }
                         auto ci = _classes.find(mc);
-                        if (ci == _classes.end() || !argIsPlainRead(ma->expression)) return false;
+                        if (ci == _classes.end() || !plainPlace(ma->expression)) return false;
                         // A granted mint, or a method std itself declares that hands back a view (`sliceMut(from:, count:)`):
                         // an adapter adds members under its own name, so a program's own cannot pass for one.
                         const bool nullary = !iv->args || iv->args->empty();

@@ -1,0 +1,11 @@
+// KR-689: parts minted from an element of a container are checked apart when the case is built, as parts of a local
+// are: these two overlap at index 1, so building the case traps at its line.
+import { std::collections::DynamicArray, std::collections::View };
+@disjoint type enum Two { Halves(View<int32> top, View<int32> bottom); }
+fn int32 useTwo(Two p) { return match (p) { case Halves(top: a, bottom: b): a[0] + b[0]; }; }
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty();
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 40); x.add(item: 2);
+    rows.add(item: give x);
+    return cast<uint8>(useTwo(p: Two::Halves(top: rows[0].viewMut().slice(from: 0, count: 2), bottom: rows[0].viewMut().slice(from: 1, count: 1))));
+}

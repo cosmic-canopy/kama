@@ -1,0 +1,20 @@
+// KR-689: `@disjoint` parts minted from an element of a container build as the same parts of a local do. An element
+// reached by indices that run no code mints from the place it names; through 0.9.1317 the second part was judged as a
+// write of `rows[…]` and refused. An index or a slice bound that runs code is still judged as a write (xfail
+// variant_view_payload_alias), and parts that overlap trap when the case is built (trap/disjoint_element_overlap).
+import { std::collections::DynamicArray, std::collections::View };
+@disjoint type enum Two { Halves(View<int32> top, View<int32> bottom); }
+fn int32 useTwo(Two p) {
+    int32 r = 0;
+    match (p) { case Halves(top: a, bottom: b): { a[0] = a[0] + 1; r = a[0] + b[0]; } };
+    return r;
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> rows = DynamicArray.empty();
+    DynamicArray<int32> x = DynamicArray.empty(); x.add(item: 39); x.add(item: 2);
+    rows.add(item: give x);
+    isize i = 0;
+    int32 r = useTwo(p: Two::Halves(top: rows[i].viewMut().slice(from: 0, count: 1), bottom: rows[0].viewMut().slice(from: 1, count: 1)));
+    if (rows[0][0] != 40) { return 1; }
+    return cast<uint8>(r);
+}

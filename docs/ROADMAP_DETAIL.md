@@ -3937,21 +3937,6 @@ well. **A write of what the local borrows** (`f01`–`f04`, `d13`): `case L(l: v
 and the same over an `Optional`, a `foreach` element and an `InlineArray` element, is the payload-dropping store above.
 **Size:** M.
 
-<a id="s2-disjoint-element-mint"></a>
-
-### `@disjoint` parts of an element's buffer are refused (KR-689)
-
-Found by the review of `0.9.1308` (2026-12-22, probe `o01`). It predates the batch.
-
-```kama fragment
-Two::Halves(top: rows[0].viewMut().slice(from: 0, count: 1), bottom: rows[0].viewMut().slice(from: 1, count: 1))
-```
-
-A later payload that only mints a view is judged by its calls' arguments alone, but only when the mint's receiver is a
-plain read; `rows[0]` is an element, so the second part is judged as a write of `rows[…]` and refused, where the same
-over a local `d` builds. An element reached by indices that run no code mints from the place it names as a local
-does. **Size:** S.
-
 <a id="s2-second-handle-callee"></a>
 
 ### A method on a second handle writes its object unchecked while the call holds a view of it (KR-690)

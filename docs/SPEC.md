@@ -9779,8 +9779,9 @@ and a call holds two `@disjoint` values of one buffer apart as it holds two view
 comparisons a case: in a release build `splitAt` keeps two of them, since an empty `slice` points at its view's start.
 Through `0.9.1099` only std's `ViewHalves` and `ConstViewHalves` were trusted to split, by name. The parts are made by
 std's mints, the methods it declares that hand back a view (`d.sliceMut(from: 0, count: 1)`), and a view's own <!-- test: variant_view_payload_ok -->
-methods: a program's own mint is a body like any other, which may grow the storage a part <!-- xfail: variant_view_payload_written -->
-made before it views, so two parts minted by it are refused; a type splits its storage in a method over std's
+methods, from a place its indices name without running code, so parts of `rows[0]` build as parts of `d` do <!-- test: disjoint_element_mint -->
+and trap alike when they overlap. A program's own mint is a body like any other, which may grow the storage a part <!-- test: disjoint_element_overlap -->
+made before it views, so two parts minted by it are refused; a type splits its storage in a method over std's <!-- xfail: variant_view_payload_written -->
 containers, as `rowsAt` does.
 
 **A call holds the views it is handed apart,** as it holds its `ref` arguments, since its callee may hand two view
