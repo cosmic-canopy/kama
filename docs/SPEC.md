@@ -2383,8 +2383,13 @@ const int*`. This is C's `T*` to `const T*`, C++'s `shared_ptr<T>` to `shared_pt
 handle in a slot, which drops the old object. So a `DynamicArray<Owned<const Pane>>` grows over objects nobody writes, <!-- test: owned_const_list -->
 from `give` and from `new`, and a slot is replaced. `const` on what a `Shared` or a `Weak` points at says nothing when
 that is immutable, since such a handle never replaces it (*Immutable sharing*), and is refused there: `Shared<Leaf>` <!-- xfail: const_handle_immutable_spelled -->
-is the type. A read-only handle over a contract (`Shared<const Src>`) is not built yet and is refused where it is <!-- xfail: const_handle_contract -->
-written.
+is the type.
+
+**Over a contract too.** `Shared<const Src>` reaches `Src`'s `const fn`s and nothing else, and has no `derefMut()`. It <!-- xfail: const_contract_handle_write -->
+is made, narrowed to, copied, downgraded and upgraded as any handle is, by `Shared.from(owned:)` too, and never <!-- test: const_contract_handle_ok -->
+widens back. It meets a bound naming `Src` exactly when every member of `Src` is a `const fn`, so an <!-- xfail: const_contract_handle_widen -->
+`Owned<const Error>` is a `Result`'s error, and a body bound by a contract that writes is never handed one. <!-- test: const_contract_bound_ok -->
+<!-- xfail: const_contract_bound_mixed -->
 
 ### Handing out what a place holds — `replace` and `swap` ✅
 
@@ -7541,7 +7546,9 @@ type, and a destination that wants the plain one is refused: `DynamicArray<Share
 ref` list. A `const` binding of the plain type reads it so, and takes it: a `const ref DynamicArray<Shared<Leaf>>`
 parameter takes a list of read-only handles, and a `foreach (const ref …)` binds either. What a read-only handle points at
 is read through it, so `Shared<const Box<Shared<Leaf>>>` reaches a `Box<Shared<const Leaf>>`. A type whose bounds its
-read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) has none.
+read-only form would not meet (`T: DerefMut<Leaf>`, a sink of `T`) has none. A generic contract over handles has one as <!-- xfail: const_contract_result -->
+well: borrowed `const ref`, held `const`, or reached through a read-only handle, a `Source<Shared<Leaf>>` is a
+`Source<Shared<const Leaf>>`, and its `const fn T get()` hands out a read-only handle.
 
 What has no read-only form is judged by its type instead, through its fields, variants and type arguments: a type with
 a `Shared` field, a generic type whose bounds rule a form out, and a writable view. A `Locked<T>` (each write is made under
@@ -7566,7 +7573,8 @@ variant holds writable ones is refused. A generic type's member called through a
 hands back its read-only form's result: on a `const ref Map<int32, Shared<Leaf>>`, `get()` is an <!-- xfail: const_copy_map_get -->
 `Optional<Shared<const Leaf>>`. What goes in is the plain form's to say: a by-value parameter keeps the type its plain <!-- test: const_form_param_control -->
 form declares, since the object may pass what it is handed on to something that writes, and a `ref` one, which goes <!-- xfail: const_form_param_plain, const_form_param_plain_handle -->
-both ways, is refused. Inside a generic's body, a value of its own type parameter (`const fn T get()`'s `T`) keeps its <!-- xfail: const_form_param_ref -->
+both ways, is refused. A contract's member takes the contract the object was built as, the one a handle over it was <!-- xfail: const_contract_form_param -->
+made over. Inside a generic's body, a value of its own type parameter (`const fn T get()`'s `T`) keeps its <!-- xfail: const_form_param_ref -->
 plain type, and is judged as a copy out of the receiver it was read through — Rust's `get(&self) -> &V` — until
 KR-532's point h types it.
 

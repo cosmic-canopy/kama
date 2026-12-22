@@ -18,9 +18,6 @@ userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
 # KR-551: a generic's `const fn` hands back a copy of the `T` its object holds in a `const` field (point h)
 sink.return.constfield.generic accepted KR-551
-# KR-576: a generic contract's `const fn` hands out its writable `T` through a `const` handle (the copy rule looks for
-#   the method on the handle and never steps through to the contract)
-contract.handle.generic accepted KR-576
 # right as it is
 match.int.assign accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
 match.int.compound accepted right: a `match` binding of a value is a copy of its own, and the subject keeps its value
@@ -66,7 +63,7 @@ genbody.newlist.byvalue.read refused KR-532 the same with each element taken by 
 # ==== no control
 # R4 (KR-532's step 2): a `const fn` that hands back a handle it reads through `this` declares it read-only, so the
 #   program that would hand out a writable one is refused where its getter is declared, with or without the `const`
-#   under test: the hole has no program (the call-result defect's `Weak` getter, KR-551's field, KR-576's contract implementations)
+#   under test: the hole has no program (the call-result defect's `Weak` getter, KR-551's field, a contract's implementations)
 chain.weak none R4: the getter `const fn Weak<Leaf> up() { return this.w; }` is refused, `this.w` being read-only
 sink.return.constfield none R4: the getter `const fn Shared<Leaf> get() { return this.c; }` is refused
 contract.handle.kept none R4: the implementation `const fn Shared<Leaf> get() { return copy this.l; }` is refused

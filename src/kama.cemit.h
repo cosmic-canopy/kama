@@ -4885,7 +4885,13 @@ private:
     void registerReadOnlyForm(const std::string& tmpl, const std::string& mangled, const std::vector<SharedIdentifier>& concrete);
     bool readOnlyFormArgs(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form);
     SharedIdentifier constFormType(SharedIdentifier t);   // point b: a type argument's read-only form, or itself
+    // A handle over a contract is no generic type's instance (registerSmartPtr makes its type-erased C), yet it has a
+    // template and arguments a read-only form is made from, as a generic contract's instance has.
+    std::map<std::string, GenericTypeInst> _contractHandleInsts;
+    std::map<std::string, std::vector<std::string>> _contractFormAfter;   // an argument's instance -> contracts whose form waits on it
+    bool instanceArgs(const std::string& cls, std::string& tmpl, std::vector<SharedIdentifier>& args) const;
     bool isReadOnlyHandle(const std::string& cls) const;
+    bool contractAllConst(const std::string& contract, std::string* writer = nullptr);   // E: every member a `const fn`
     void rejectFormParams(const std::string& form, const MethodInfo* mi, InvocationNode* call, const std::string& method,
                           SharedExpression receiver, bool viaDeref);
     bool _r3Off = false;   // F: classify a value as it was built, before a `const` place or a read-only handle adapted it

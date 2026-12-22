@@ -17,9 +17,6 @@ ptr.* hole KR-543
 # KR-551: a `const fn` hands back a writable copy of a handle its object holds in a `const` field (a `pin` lent
 #   mutably, whose field is the only `const` on the way)
 *.pin.mutref.* hole KR-551
-# KR-576: a contract's `const fn` hands out a writable handle through a `const` place: the copy rule never steps through
-#   the handle to the contract, so what `get()` hands back is never judged, kept or called on
-*.src.*.sget.* hole KR-576
 # KR-578: a handle copied out through a read-only raw pointer: the generic `rawfirst` reads `dataPtr()[0]` of a list it
 #   was lent `const ref`, where the copy rule's reader stops at the raw pointer step (`first`, through `xs[0]`, is refused)
 *.rawfirst.* hole KR-578

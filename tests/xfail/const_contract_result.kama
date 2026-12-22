@@ -1,0 +1,24 @@
+// KR-532's step 2 (the contract-result defect's generic half): a generic contract over handles read through a `const` place, or through a
+// read-only handle, is its read-only form, so its `const fn` hands out a read-only pane. Each write, or keeping it
+// writable, is refused by typing: through a `const` handle, a read-only one, a list of them lent `const ref`, and a
+// contract borrowed `const ref` or held in a `const` local, with no handle at all. Through 0.9.1434 each direct write ran.
+import { std::memory::Shared, std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Source<T> for resource { const fn T get(); }
+type resource Box<T: Copyable<T>> implements Source<T> {
+    T item;
+    public ctor make(T item) { this.item = item; }
+    public const fn T get() { return copy this.item; }
+}
+fn void c1(const Shared<Source<Shared<Pane>>> s) { s.get().raise(); }                               // -> REJECT
+fn void c2(const Shared<Source<Shared<Pane>>> s) { Shared<Pane> q = s.get(); q.raise(); }            // -> REJECT
+fn void c3(Shared<const Source<Shared<Pane>>> s) { s.get().raise(); }                               // -> REJECT
+fn void c4(const ref DynamicArray<Shared<Source<Shared<Pane>>>> xs) { xs[0].get().raise(); }       // -> REJECT
+fn void c5(const ref Source<Shared<Pane>> s) { s.get().raise(); }                                   // -> REJECT
+fn void c6(Box<Shared<Pane>> b) { const Source<Shared<Pane>> s = b; s.get().raise(); }              // -> REJECT
+fn uint8 main() { return 0; }

@@ -1,0 +1,13 @@
+// KR-532's decision E, its untried direction: a read-only handle over a contract with a member that writes does not meet
+// a bound naming that contract, or the generic body would call that member through it. Refused at the call.
+import { std::memory::Shared };
+type contract Ctr for resource { const fn int32 get(); fn void bump(); }
+type resource Counter implements Ctr {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    public fn void bump() { this.v = this.v + 1; }
+}
+fn void poke<S: Ctr>(S s) { s.bump(); }
+fn void f(Shared<const Ctr> r) { poke(s: copy r); }   // -> REJECT
+fn uint8 main() { return 0; }

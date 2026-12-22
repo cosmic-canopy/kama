@@ -1,0 +1,88 @@
+// KR-532's step 2: a read-only handle over a contract (`Shared<const Ctr>`) is a read-only handle like the others. It is
+// made by `new`, narrowed from a writable one (by `Shared.from` too), copied, downgraded and upgraded, and only `const fn`s
+// are reached through it. A generic contract over handles reads as its read-only form through a `const` place or such a
+// handle: a list of contract handles lent `const ref`, and a contract borrowed `const ref`, hand out read-only panes. What
+// goes in is the contract the object was built as (F): a writable pane goes in through either, and an object built over
+// read-only panes takes one. Nothing is written through any of them.
+import { std::memory::Shared, std::memory::Weak, std::memory::Owned, std::collections::DynamicArray };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Ctr for resource { const fn int32 get(); fn void bump(); }
+type resource Counter implements Ctr {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    public fn void bump() { this.v = this.v + 1; }
+}
+// A contract whose `T` goes both ways: it hands one out, and takes one in.
+type contract Both<T> for resource { const fn T get(); const fn void take(T x); }
+type resource Keeper<T: Copyable<T>> implements Both<T> {
+    T item;
+    public ctor make(T item) { this.item = item; }
+    public const fn T get() { return copy this.item; }
+    public const fn void take(T x) { }
+}
+type resource Reader implements Both<Shared<const Pane>> {
+    Shared<const Pane> seen;
+    public ctor make(Shared<const Pane> seen) { this.seen = seen; }
+    public const fn Shared<const Pane> get() { return this.seen; }
+    public const fn void take(Shared<const Pane> x) { }
+}
+
+fn int32 readCtr(Shared<const Ctr> s) {
+    Shared<const Ctr> c = copy s;
+    Weak<const Ctr> w = c.downgrade();
+    int32 n = 0;
+    match (w.tryUpgrade()) { case Some(value: u): { n = u.get(); } case None: { } };
+    return n + s.get();
+}
+fn int32 sumList(const ref DynamicArray<Shared<Both<Shared<Pane>>>> xs) {
+    int32 n = 0;
+    foreach (const ref Shared<Both<Shared<Pane>>> s in xs) { n = n + s.get().rank(); }
+    Shared<const Pane> first = xs[0].get();
+    return n + first.rank();
+}
+fn int32 lent(const ref Both<Shared<Pane>> b, Shared<Pane> p) {
+    b.take(x: p);
+    Shared<const Pane> g = b.get();
+    return g.rank();
+}
+fn int32 viaHandle(Shared<const Both<Shared<Pane>>> b, Shared<Pane> p) {
+    b.take(x: p);
+    return b.get().rank();
+}
+fn int32 builtReadOnly(Shared<const Both<Shared<const Pane>>> b, Shared<const Pane> ro) {
+    b.take(x: ro);
+    return b.get().rank();
+}
+
+fn uint8 main() {
+    Shared<Ctr> s = new Counter.make(v: 3);
+    Shared<const Ctr> made = new Counter.make(v: 1);
+    Owned<Ctr> o = new Counter.make(v: 2);
+    Shared<const Ctr> fromBox = Shared.from(owned: give o);
+    int32 total = readCtr(s: s) + made.get() + fromBox.get();       // 6 + 1 + 2
+    s.bump();                                                       // the writable handle still writes
+    total = total + s.get();                                        // + 4 = 13
+
+    Shared<Pane> p1 = new Pane.make(order: 1);
+    Shared<Pane> p2 = new Pane.make(order: 3);
+    DynamicArray<Shared<Both<Shared<Pane>>>> xs = DynamicArray.empty();
+    xs.add(item: new Keeper::<Shared<Pane>>.make(item: copy p1));
+    xs.add(item: new Keeper::<Shared<Pane>>.make(item: copy p2));
+    total = total + sumList(xs: xs);                                // 1 + 3 + 1 = 18
+
+    Keeper<Shared<Pane>> k = Keeper::<Shared<Pane>>.make(item: copy p2);
+    Both<Shared<Pane>> b = k;
+    total = total + lent(b: b, p: copy p1);                         // + 3 = 21
+    Shared<Both<Shared<Pane>>> h = new Keeper::<Shared<Pane>>.make(item: copy p1);
+    total = total + viaHandle(b: h, p: copy p2);                    // + 1 = 22
+    Shared<Both<Shared<const Pane>>> r = new Reader.make(seen: p2);
+    total = total + builtReadOnly(b: r, ro: p1);                    // + 3 = 25
+    if (p1.rank() != 1 || p2.rank() != 3) { return 99; }            // nothing wrote a pane
+    return cast<uint8>(total);
+}

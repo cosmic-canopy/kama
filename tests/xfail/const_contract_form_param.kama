@@ -1,0 +1,23 @@
+// KR-532's decision F through a contract: read through a `const` place or a read-only handle, a generic contract over
+// handles hands them out read-only, and what goes in is the contract the object was built as. `Raiser` was built over
+// writable panes and writes the one it is handed, so a read-only pane is refused as the argument, through a contract
+// borrowed `const ref`, held in a `const` local, a `const` handle and a read-only one.
+import { std::memory::Shared };
+type resource Pane {
+    int32 order;
+    public ctor make(int32 order) { this.order = order; }
+    public const fn int32 rank() { return this.order; }
+    public fn void raise() { this.order = this.order + 1; }
+}
+type contract Both<T> for resource { const fn T get(); const fn void take(T x); }
+type resource Raiser implements Both<Shared<Pane>> {
+    Shared<Pane> kept;
+    public ctor make(Shared<Pane> kept) { this.kept = kept; }
+    public const fn Shared<Pane> get() { return new Pane.make(order: 0); }
+    public const fn void take(Shared<Pane> x) { x.raise(); }
+}
+fn void f1(const ref Both<Shared<Pane>> t, Shared<const Pane> ro) { t.take(x: ro); }                    // -> REJECT
+fn void f2(Raiser r, Shared<const Pane> ro) { const Both<Shared<Pane>> t = r; t.take(x: ro); }          // -> REJECT
+fn void f3(const Shared<Both<Shared<Pane>>> t, Shared<const Pane> ro) { t.take(x: ro); }               // -> REJECT
+fn void f4(Shared<const Both<Shared<Pane>>> t, Shared<const Pane> ro) { t.take(x: ro); }               // -> REJECT
+fn uint8 main() { return 0; }

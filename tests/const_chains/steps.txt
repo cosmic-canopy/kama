@@ -154,7 +154,7 @@ move bag DynamicArray<{X}> {X} Bag{N}<{X}> k{V} = Bag{N}::<{X}>.make(); {X} {V} 
 # ---- the moves: kept as it is
 move local {X} {X} {T} {V} = {E}; {REST}
 move copy {X} {X} {T} {V} = copy {E}; {REST}
-move clocal {X} {X} const {T} {V} = {E}; {REST}
+move clocal {X} {X} {{const }}{T} {V} = {E}; {REST}
 move pass {X} {X} passOn{N}(x: {E})
   decl fn T passOn{N}<T: Copyable<T>>(const ref T x) { return copy x; }
 move passval {X} {X} passVal{N}(x: copy {E})

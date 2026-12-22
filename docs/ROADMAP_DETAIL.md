@@ -2476,53 +2476,6 @@ fn uint8 main() {
   one type under that rule, and only the second may reach a caller that holds the object mutably.
 - **In the matrix:** `sink.return.constfield` and `sink.return.constfield.generic`, listed under this row.
 
-<a id="s2-const-contract-result"></a>
-
-### A contract's `const fn` hands out a writable handle through a `const` place (KR-576)
-
-**Found 2026-12-19 on `0.9.1222`,** while KR-532's point h was probed in directions not yet tried (a `const fn` reached
-through a handle to a generic type or a contract). Claimed by the Linux box with KR-532.
-
-```kama
-type resource Pane {
-    int32 order;
-    public ctor make(int32 order) { this.order = order; }
-    public const fn int32 rank() { return this.order; }
-    public fn void raise() { this.order = this.order + 1; }
-}
-type contract Src for resource { const fn Shared<Pane> get(); }
-type resource Box implements Src {
-    Shared<Pane> item;
-    public ctor make(Shared<Pane> item) { this.item = item; }
-    public const fn Shared<Pane> get() { return copy this.item; }
-}
-fn void leak(const Shared<Src> s) { Shared<Pane> q = s.get(); q.raise(); }
-fn uint8 main() {
-    Shared<Pane> p = new Pane.make(order: 1);
-    Shared<Src> s = new Box.make(item: copy p);
-    leak(s: copy s);
-    return cast<uint8>(p.rank());      // 2: the pane was written through a `const` place
-}
-```
-
-- **What SPEC says.** *Immutability — `const`*: what a `const fn` hands back is as `const` as its receiver; called on a
-  `const` place, its result is judged as a copy out of that place.
-- **What happens.** With `Box` in place of the contract (`const Shared<Box> s`) the copy rule refuses the program:
-  "cannot copy `s.get()` into the local `q` — it is handed back by a `const fn` called on a `const` place". Through a
-  handle over the contract it is accepted and run, and the pane reads 2, wherever the handle is `const`: a `const`
-  parameter, a `const` local, an `Owned` held `const`, and `this.s.get()` inside a `const fn` whose object holds a
-  `Shared<Src>`; kept in a local, or passed straight to a function that writes. The same over a generic contract
-  (`type contract Source<T> for resource { const fn T get(); }`, through a `const Shared<Source<Shared<Pane>>>`). A call
-  through a bound (`fn void f<S: Src>(const ref S s)`) is judged and refused.
-- **Why.** The copy rule's reader, `constSources`, asks whether a call is a `const fn` by finding the method on the
-  receiver's class, or on the contract when the receiver is one. A handle's class is the handle, and the lookup never
-  steps through it to the contract it points at, so the call is taken for a plain one and what it hands back is never
-  judged.
-- **The fix.** It closes with KR-532's step 2, by typing, as the call-result defect did: a `const fn`'s result is its declared type,
-  and `return copy this.item` is then refused in the implementation, since `this.item` read through a `const` `this` is
-  a read-only handle. Today's rule would need one step through the handle before the contract is looked up; it is not
-  patched first. **Size:** S, inside step 2.
-
 <a id="s2-const-raw-handle-copy"></a>
 
 ### A handle copied out through a read-only raw pointer is writable (KR-578)
@@ -3936,7 +3889,7 @@ or a contract that takes a `T` (`x3`, `x4`).
    only what comes **out** is adapted (a `const fn`'s result that is the contract's type parameter); its parameters stay
    what goes in. `x3` and `x4` show why and that the spike already holds it: a read-only pane handed into a `const fn` or a
    contract that takes a `T` is refused at the call.
-3. **KR-576, a defect of `dev`, filed and pushed alone** (`438f8ed1`, under the standing yes): a contract's `const fn`
+3. **The contract-result defect, a defect of `dev`, filed and pushed alone** (`438f8ed1`, under the standing yes): a contract's `const fn`
    hands out a writable handle through a `const` place, which the copy rule never judges. It closes with step 2's typing
    (on the spike all six programs are refused by R4).
 4. **A compiler crash, not about `const`:** `type contract Src<T> for resource { const fn T get(); }` and
@@ -3951,7 +3904,7 @@ or a contract that takes a `T` (`x3`, `x4`).
 6. **The instruments lacked the axis.** No matrix cell and no generator carrier reached a `const fn` through a handle.
    The matrix has 13 cells for it (1,199), and the generator two carriers, a `Shared` over a generic holder and over a
    generic contract (15,320 chains at its default bound, 50 s at 16 jobs): on `dev` their holes are the call-result defect's direct
-   calls and KR-576's getter, each listed.
+   calls and the contract-result defect's getter, each listed.
 
 **What answered as it must:** a `const fn` handing on another's `T` (`t1`), a static member lent the type `const`
 (`t2`), a nested generic kept writable or `const` (`w1`, `w2`), R6's type with no form (`w4`, refused by the copy rule
@@ -4446,7 +4399,7 @@ below):
 - **Point h ruled whole, as recommended,** and probed after the ruling in the directions no probe had tried (point h,
   *Ruled 2026-12-19*). `origin/dev` had moved by 3 commits and issued `0.9.1222` to its own wasm change, so the arc was
   replayed and the `FixedArray` fix is `0.9.1421` (fixtures 3,922 pass, 0 fail). The probes found point h's rule open
-  through a `const` handle on the spike, completed there as decision 7 says; KR-576 on `dev`, filed and pushed alone;
+  through a `const` handle on the spike, completed there as decision 7 says; the contract-result defect on `dev`, filed and pushed alone;
   a compiler crash that is not about `const`, filed unclaimed at the maintainer's word (fixed on origin since); and step 2's `u4`. The matrix gained 13 cells
   (1,199) and the generator two carriers (15,320 chains), the axis both lacked.
 
@@ -4895,6 +4848,48 @@ programs).
     checks; `xfail/const_generic_form_launder`, `xfail/const_form_param_plain`, `xfail/const_form_param_plain_handle`
     (the spike's hole, `h_bad_contra_handle`), `xfail/const_form_param_ref`.
 
+**Done in a sixteenth session (2026-12-22).** `origin/dev` had not moved, so nothing was replayed.
+- **The read-only contract handle, with E (`0.9.1435`).** `Shared<const Src>`, `Weak<const Src>` and `Owned<const Src>`
+  are built. A handle over a contract registers its read-only form by the path std's handle takes (`registerReadOnlyForm`,
+  `readOnlyFormArgs` asking a copy by the handle's kind), over its plain handle's C (`registerSmartPtr` takes the `const`
+  element and has no `derefMut()`), so R3 types one read through a `const` place. **A generic contract over handles has a
+  read-only form too,** as point b gives a generic type one: borrowed `const ref`, held `const`, or reached through a
+  read-only handle (whose element is that form), `Source<Shared<Pane>>` is `Source<Shared<const Pane>>`, so its `const fn
+  T get()` hands out a read-only pane. F holds for a contract's member: `rejectFormParams` reads the contract the object
+  was built as, the one a handle over it was made over. E is `checkBounds`' `boxed` arm (`contractAllConst`), and its
+  refusal names the first member that is not a `const fn`. A member that writes, called through the handle, is refused
+  in the handle's words.
+  - **What the build found, each fixed by the general rule, not at a site:** (1) the spike's compiler accepts `g7` and
+    `kb` too, so the result's type was new work, not a port; (2) a contract named by an `implements` clause is met before
+    the generic types its arguments name exist, so one with an implementor had no form: its form waits for its arguments'
+    (`_contractFormAfter`), as a form waits for its plain record, and a read-only handle made over it first takes it then;
+    (3) with the form there, F did not hold (its four probes wrote, exit 2): dispatch had read the plain contract only
+    while no form existed, so F reads the built contract now, for a contract as for a class; (4) a local's initializer
+    asked the read-only rule of a plain user class only, so `const Shared<Ctr> c = s; Shared<Ctr> w = c;` ran (the copy
+    rule refused it through `0.9.1434`, and R6 no longer judges a value R3 typed): it is asked of every read-only form;
+    (5) `Shared.from(owned:)` found the `Shared` it makes by scanning for one over the box's contract and took the
+    read-only form, whose marked name sorts first (`shared_from_owned` and `onpanic_runtime_oom` refused): it takes the
+    writable one, and narrows to the form the destination names, as std's handle does; (6) the form's display had no
+    `const`.
+  - **What it closed.** The contract-result defect whole: its generic half (`contract.handle.generic`, `*.src.*.sget.*`)
+    and two shapes no row listed, a generic contract borrowed `const ref` or held in a `const` local with no handle,
+    whose direct write ran through `0.9.1434`. Its row and section are gone from both files.
+  - **Measured.** `kama check` over every fixture answers as on `0.9.1434` but `xfail/const_handle_contract`, retired with
+    the refusal it held. Matrix 1,240 cells, 26 writes listed accepted where 27 were: 15 added, each first error read on
+    both sides; three were writes `0.9.1434` accepted (`contract.handle.generic.direct`, `contract.handle.list`,
+    `contract.value.generic.constref`), and two reads it refused are accepted (E's all-`const` bound, F's control).
+    Generator 388 minimal findings where 410 were, 549 chains changing the target where 624 did: the 85 closed are all
+    `*.src.*.sget.*`. Ten opened, `ptr.{list,fixed,opt}.src.rohandle.sget.*`: a list of raw pointers copied out of the
+    contract through a read-only handle, which `0.9.1434` refused only because that handle could not be written. The
+    same chains through std's handle (`ptr.*.shhold.rohandle.*`) are holes on `0.9.1434`, all under KR-543's general half.
+    The `clocal` move spells its `const` `{{const }}`, so its control drops it: its only accepted chains were two of the
+    closed. The corpus C is the same but three files' declaration order (an allocator-carrying contract handle's type
+    macro). The packages: kama-graphics refuses 4 more sites, each R4's case through a contract handle (`const fn
+    Shared<Material> material() { return copy this.look; }`), each beside its `…Mut` twin; the other eleven answer as before.
+  - Fixtures: `const_contract_handle_ok` (exit 25), `const_contract_bound_ok` (exit 7), both run under ASan, UBSan and
+    leak checks; `xfail/const_contract_result`, `xfail/const_contract_handle_write`, `xfail/const_contract_handle_widen`,
+    `xfail/const_contract_bound_mixed`, `xfail/const_contract_form_param`.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
 briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and four commits of its
 increment 2 (`0.9.1421` to `0.9.1434`). The last full gate ran at `0.9.1434` on 2026-12-22, green: native 4,249,
@@ -4921,50 +4916,12 @@ with step 2, KR-543's first half with step 1).
 (`0.9.1426`), and step 2's increment 1, *the type*, on 2026-12-21: `@handleFor`, `when [T: nonconst]` and the
 immutable-replacement rule (`0.9.1428`), and the read-only handle with decisions A, B and D (`0.9.1429`).
 1. The rest of step 2's increment 2, *depth is the type* (*Step 2, prepared*; its plan was approved on 2026-12-21; its
-   first commit, the raw element's type, C and point b with F are built, *Done in a thirteenth* to *fifteenth session*):
-   a read-only handle over a contract (`g2`, `g7`) with E at the call (the spike's other shortfall: it checks no bound
-   against a read-only form), which closes KR-576's generic contract (*The read-only contract handle, prepared*);
-   then the two waiting programs, and the whole gate
-   at increment 2's head. KR-578's and KR-551's generic forms wait on increment 3.
+   first commit, the raw element's type, C, point b with F and the read-only contract handle with E are built, *Done in
+   a thirteenth* to *sixteenth session*): the two waiting programs (`spike/p4_req`, `p4_list`, which already run with
+   their `const` back), and the whole gate at increment 2's head. KR-578's and KR-551's generic forms wait on increment 3.
 2. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
    spike built it (`99894a88`, `d1a325de`), `u4`, `x2` as a matrix cell, and a generator carrier that *takes* a `T`
    (every carrier today only holds one, which is why the generator never met `x1` or `x2`).
-
-**The read-only contract handle, prepared (2026-12-22).** Item 1's next commit, mapped against `0.9.1434` before any
-edit. The probes are the spike's (`../kama-spike/probes/`), run with `0.9.1434`; the lines are `src/kama.cemit.cpp`'s at
-`709a6778`.
-- **Where it starts.**
-  - `step2/f9_owned_const_error` is refused with "`Owned` … does not satisfy bound `Error`", and `f9_shared_const_allconst`
-    and `f9_bad_mixed_bound` with "cannot infer … `S`". Both errors come from the refusal below.
-  - `h/g2` is refused only because a `ref` parameter may not name a smart pointer.
-  - `h/g7` and `h/kb` are **accepted, and the write lands** (exit 2): a `const Shared<Source<Shared<Pane>>>`
-    parameter's `get()` hands out a writable `Shared<Pane>`. That is KR-576's listed `contract.handle.generic` (`kb`'s
-    kept shape). `g7`'s direct call (`s.get().raise()`) has no cell of its own: add one with the commit.
-  - The same write lands through a `const ref DynamicArray<Shared<Source<Shared<Pane>>>>` (`xs[0].get()`, exit 2).
-    The generator holds it inside `*.src.*.sget.*`, so it is not a new hole. It means point b's `constFormType` must
-    map a handle over a contract to its form too, which it does not today.
-  - `h/x3` and `h/x4` are refused by typing (F). They must stay refused once a contract handle has a form.
-- **Where it changes.**
-  - **The refusal.** `constArgRefusal`'s `isInterface(inner)` arm (3644, `xfail/const_handle_contract`, SPEC's "is not
-    built yet" sentence at 2148) is lifted, and `validateGenericArgs` (18533) with it.
-  - **The form.** `readOnlyFormArgs` refuses a contract element (`isInterface(cType(form[i]))`, 20547). Point b added
-    that check, so that a form is made only where this commit makes it sound.
-  - **The handle is a different kind.** A handle over a contract is not std's `Shared<T>`. It is the built-in that
-    `registerSmartPtr` makes (19618), whose `deref`/`derefMut` are added at 19656–19662 with no `when [T: nonconst]`
-    clause to drop the writable half, so the form drops `derefMut` there (the spike's `357409af` hunk).
-  - **The C.** The sites that skip a form's C already test `_collections.count(eraseConstMark(…))`, which the built-in
-    handle's plain instance meets (24516, 29497, 29542, 54258, 62041, 62161, 62220). Whether they need more is read off
-    the corpus C diff, not assumed.
-- **E's site, corrected.** The plan names `satisfiesBound`'s intrinsic arm. The test that lets a `Shared<Src>` meet
-  `S: Src` today (`step2/dev_f9_bound`, exit 7) is `checkBounds`' `boxed` arm (34847–34855, `elem == contract`), so E
-  goes there: a read-only handle over a contract is `boxed` exactly when every member is a `const fn`, and the
-  refusal names the first member that is not. `satisfiesBound`'s `hasConstMark` arm (26764) answers only `Immutable`
-  and `Sendable`, from the plain form. A `Shared<Box>` over a class that implements `Src` does not meet `S: Src`
-  today (`step2/dev_f9_class`), so E has only the handle over the contract itself to answer for.
-- **Commit 5 is smaller than planned.** Both waiting programs already run with their `const` back: `spike/p4_req` and
-  `spike/p4_list` exit 30, and `p4_bad_elem`, `p4_bad_keep`, `p4_bad_r4` and `p4_bad_write` are refused by typing.
-  `waiting/gpu.kama`, the package's spelling today, is refused by R4 at `copy this.text`, as it should be. What is left
-  is their fixtures under the sanitizers, and the record.
 
 **Step 2, prepared (2026-12-20, late).** Nothing in it waits on a ruling. The spike's handle half was mapped hunk by
 hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be23`, `085dfd04`, `b11c8133`,
@@ -4998,7 +4955,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
      own clause (both built first, `0.9.1428`); narrowing (A, a hand-off included), B and D (`0.9.1429`). **Built.**
   2. *Depth is the type.* Point b, R3 for a handle, R4 with the caller-judges rule gone, C (`downgrade` and `tryUpgrade`
      as `const fn`), R6, F, E at the call, a contract's dispatch (`g2`, `g7`), and the two waiting programs. The call-result defect,
-     KR-551 and KR-576 close here, and KR-578's plain form (its generic one with increment 3).
+     KR-551 and the contract-result defect close here, and KR-578's plain form (its generic one with increment 3).
   3. *Generic bodies.* Point h as ruled, decision 7's deep form, `u4`, the `x2` cell and a generator carrier that takes
      a `T`.
 

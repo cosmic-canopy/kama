@@ -1,0 +1,13 @@
+// KR-532's step 2: through a read-only handle over a contract only its `const fn`s are reached. It has no `derefMut()`,
+// as std's handle has none `when [T: nonconst]` fails, so a member that writes is refused however it is reached.
+import { std::memory::Shared };
+type contract Ctr for resource { const fn int32 get(); fn void bump(); }
+type resource Counter implements Ctr {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    public fn void bump() { this.v = this.v + 1; }
+}
+fn void w1(Shared<const Ctr> s) { s.bump(); }                // -> REJECT
+fn void w2(Shared<const Ctr> s) { s.derefMut().bump(); }     // -> REJECT
+fn uint8 main() { return 0; }

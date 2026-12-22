@@ -423,11 +423,16 @@ const_arg_contract	const_arg_contract.kama:3:34
 const_arg_own_generic	const_arg_own_generic.kama:5:21
 const_arg_std_generic	const_arg_std_generic.kama:8:23
 const_arg_turbofish	const_arg_turbofish.kama:5:48
+const_contract_bound_mixed	const_contract_bound_mixed.kama:12:33
+const_contract_form_param	const_contract_form_param.kama:19:68 const_contract_form_param.kama:20:78 const_contract_form_param.kama:21:72 const_contract_form_param.kama:22:72
+const_contract_handle_widen	const_contract_handle_widen.kama:13:34 const_contract_handle_widen.kama:14:34 const_contract_handle_widen.kama:15:53 const_contract_handle_widen.kama:16:49 const_contract_handle_widen.kama:17:34 const_contract_handle_widen.kama:18:34 const_contract_handle_widen.kama:19:41
+const_contract_handle_write	const_contract_handle_write.kama:11:34 const_contract_handle_write.kama:12:34
 const_contract_impl	const_contract_impl.kama:9:0
 const_contract_param_impl_adds	const_contract_param_impl_adds.kama:14:0
 const_contract_param_impl_drops	const_contract_param_impl_drops.kama:15:0
 const_contract_param_override_drops	const_contract_param_override_drops.kama:21:0
 const_contract_recv	const_contract_recv.kama:11:38
+const_contract_result	const_contract_result.kama:18:51 const_contract_result.kama:19:51 const_contract_result.kama:20:51 const_contract_result.kama:21:70 const_contract_result.kama:22:47 const_contract_result.kama:23:68
 const_copy_argument	const_copy_argument.kama:13:36
 const_copy_boxed_return	const_copy_boxed_return.kama:17:50
 const_copy_const_fn_result	const_copy_const_fn_result.kama:15:36
@@ -465,7 +470,6 @@ const_generic_form_launder	const_generic_form_launder.kama:15:54 const_generic_f
 const_generic_qualified_private_local	main.kama:4:29 main.kama:4:4
 const_give	const_give.kama:7:4
 const_handle_bind_plain	const_handle_bind_plain.kama:10:36 const_handle_bind_plain.kama:11:36
-const_handle_contract	const_handle_contract.kama:7:27
 const_handle_immutable_spelled	const_handle_immutable_spelled.kama:7:27
 const_handle_not_nested	const_handle_not_nested.kama:13:4 const_handle_not_nested.kama:8:64
 const_handle_read_through	const_handle_read_through.kama:17:32 const_handle_read_through.kama:18:26 const_handle_read_through.kama:19:39 const_handle_read_through.kama:22:35 const_handle_read_through.kama:23:54 const_handle_read_through.kama:24:44 const_handle_read_through.kama:25:66 const_handle_read_through.kama:26:33

@@ -1,0 +1,32 @@
+// KR-532's decision E: a read-only handle over a contract meets a bound naming that contract when every member of it is
+// a `const fn`, since nothing a body bound by it may call writes the object. So `Shared<const Src>` is an `S: Src`, and
+// `Owned<const Error>` is the error a `Result` carries (`E: Error`).
+import { std::memory::Shared, std::memory::Owned };
+type contract Src for resource { const fn int32 get(); }
+type resource Box implements Src {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+}
+fn int32 read<S: Src>(S s) { return s.get(); }
+fn Shared<const Src> readOnly(Shared<Src> s) { return s; }
+
+type value Oops implements Error {
+    public ctor make() { }
+    public const fn string message() { return "oops"; }
+}
+fn Result<int32, Owned<const Error>> fails() {
+    Owned<const Error> e = new Oops.make();
+    return Result::Err(error: give e);
+}
+
+fn uint8 main() {
+    Shared<Src> s = new Box.make(v: 3);
+    Shared<const Src> r = readOnly(s: copy s);
+    int32 n = read(s: copy r);                                                         // 3
+    match (fails()) {
+        case Ok(value: v): { return 1; }
+        case Err(error: e): { n = n + cast<int32>(e.message().length()); }            // + 4
+    };
+    return cast<uint8>(n);
+}

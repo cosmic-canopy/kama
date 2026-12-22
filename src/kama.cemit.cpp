@@ -255,7 +255,8 @@ std::string CEmitter::demangleForDisplay(const std::string& msg, int depth, bool
             if (depth < 4 && ic != _collections.end() && ic->second.elemIsInterface && isSmartPtrClass(tok)) {
                 const CollKind k = ic->second.kind;
                 std::string h = std::string(k == CollKind::Owned ? "Owned" : k == CollKind::Shared ? "Shared" : "Weak")
-                              + "<" + demangleForDisplay(ic->second.elemClass, depth + 1);
+                              + "<" + (ic->second.elemMangle.find(kConstMark) == 0 ? "const " : "")   // its read-only form (KR-532)
+                              + demangleForDisplay(ic->second.elemClass, depth + 1);
                 const std::string& a = ic->second.allocType;
                 if (!a.empty() && a != "GlobalAllocator" && a != preludeName("GlobalAllocator")) h += ", " + demangleForDisplay(a, depth + 1);
                 out += h + ">";
@@ -3311,12 +3312,9 @@ std::string CEmitter::aOrAn(const std::string& name)
 bool CEmitter::constNarrows(const std::string& dst, const std::string& src)
 {
     if (dst == src || !hasConstMark(dst)) return false;
-    auto d = _genericTypeInsts.find(dst), s = _genericTypeInsts.find(src);
-    if (d == _genericTypeInsts.end() || s == _genericTypeInsts.end() || d->second.templateKey != s->second.templateKey)
-        return false;
-    const std::string& tk = d->second.templateKey;
-    const auto& da = d->second.typeArgs; const auto& sa = s->second.typeArgs;
-    if (da.size() != sa.size()) return false;
+    std::string tk, sk;
+    std::vector<SharedIdentifier> da, sa;
+    if (!instanceArgs(dst, tk, da) || !instanceArgs(src, sk, sa) || tk != sk || da.size() != sa.size()) return false;
     bool added = false;
     for (size_t i = 0; i < da.size(); ++i) {
         if (!da[i] || !sa[i]) return false;
@@ -3892,6 +3890,10 @@ void CEmitter::rejectInitKindMismatch(SharedIdentifier declType, SharedExpressio
         if (auto* h = dynamic_cast<HandoffNode*>(iv.get())) iv = h->value;
         if (plainUserClass(exprClass(iv)))
             rejectClassIdentityMismatch(classifierCType(declType), iv, what, line);
+        // ...and any read-only form, which that rule leaves to its own promotions when it is the built-in handle over a
+        // contract or a contract value: nothing widens it (KR-532's A), though a `const` binding of the plain type reads it.
+        else if (hasConstMark(exprClass(iv)) && !_constSink)
+            rejectConstWiden(classifierCType(declType), exprClass(iv), what, line);
     }
     // Ask the CHEAP, certain side first. Most initializers are `Unknown`, and returning here keeps this
     // rule from calling `cType` on a declared type at all — which matters in `checkDeclaredTypes`, where
@@ -4079,8 +4081,7 @@ bool CEmitter::rejectConstTypeArgs(const SharedIdentifier& holder, bool isFuncti
 }
 
 // Why `const` may not be argument `i` of the spelling `holder` ("" when it may): it names no parameter a handle points at,
-// the handle's own clause makes the argument read-only already (the immutable-replacement rule: one way to say a thing),
-// or it is over a contract, which a read-only handle does not reach yet.
+// or the handle's own clause makes the argument read-only already (the immutable-replacement rule: one way to say a thing).
 std::string CEmitter::constArgRefusal(const SharedIdentifier& holder, size_t i, const SharedIdentifier& a)
 {
     if (!holder || !holder->value || isRawPtrName(holder) || !isConstTypeArg(a)) return "";
@@ -4095,10 +4096,6 @@ std::string CEmitter::constArgRefusal(const SharedIdentifier& holder, size_t i, 
         return "`const` is a type argument only for what a pointer or a handle points at (`UnsafePtr<const T>`, "
                "`Shared<const T>`), so `" + head + "<const " + kamaTypeText(a->genericArg) + ">` names no type: whether "
                "a value is written is said by the binding that holds it, `const " + head + "<…> x`";
-    const std::string inner = cType(a->genericArg);
-    if (isInterface(inner))
-        return "`" + head + "<const " + kamaTypeText(a->genericArg) + ">`, a read-only handle over a contract, is not "
-               "supported yet: hold the handle `const` (`const " + head + "<" + kamaTypeText(a->genericArg) + "> h`)";
     if (params && holder->genericArgs) {
         std::vector<SharedIdentifier> plain;
         for (auto& g : *holder->genericArgs) plain.push_back(absolutizeType(deepSubstType(isConstTypeArg(g) ? g->genericArg : g)));
@@ -21373,11 +21370,11 @@ bool CEmitter::validateGenericArgs(const std::string& tmpl, const char* kind,
                                    const std::vector<std::string>& params, SharedIdentifierList args,
                                    const std::vector<SharedIdentifier>& bound, int line)
 {
-    // R1 (KR-532): a generic type or contract takes a `const` argument only at a parameter `@handleFor` marks, and not
-    // over a contract yet (a raw pointer registers nothing). The spelling is refused where it is written
-    // (rejectConstTypeArgs), so the instance is not made: made, it would fail inside the template, in words about its body.
+    // R1 (KR-532): a generic type or contract takes a `const` argument only at a parameter `@handleFor` marks (a raw
+    // pointer registers nothing). The spelling is refused where it is written (rejectConstTypeArgs), so the instance is
+    // not made: made, it would fail inside the template, in words about its body.
     for (size_t i = 0; i < bound.size(); ++i)
-        if (isConstTypeArg(bound[i]) && (!handleParam(tmpl, i) || isInterface(cType(bound[i]->genericArg)))) return false;
+        if (isConstTypeArg(bound[i]) && !handleParam(tmpl, i)) return false;
     // The template's slots split into a TYPE group and a compile-time VALUE group (types first — see
     // splitFnParams / makeTypeDeclaration). Every count and every noun below has to name the group the
     // reader actually wrote, or the diagnostic sends them to the wrong pair of brackets: an omitted
@@ -22456,8 +22453,13 @@ std::string CEmitter::emitSimdShuffle(const std::string& cls, const std::string&
 // ctor (construction is inline). Shared/Weak carry a few intrinsic methods.
 void CEmitter::registerSmartPtr(CollKind kind, SharedIdentifier elem, const std::string& customName)
 {
+    // A read-only handle over a contract (`Shared<const Src>`, KR-532) is its plain handle's C: the same contract, the
+    // same vtable. What is reached through it is the contract read through `const`, its form (`Source<Shared<const
+    // Pane>>`), and it has no writable half.
+    const bool readOnly = isConstTypeArg(elem);
+    if (readOnly) elem = elem->genericArg;
     std::string elemCType  = cType(elem);
-    std::string elemMangle = mangleElem(elem);
+    std::string elemMangle = (readOnly ? std::string(1, kConstMark) : std::string()) + mangleElem(elem);
     bool elemIface = isInterface(elemCType);                          // fat-element variant
     std::string elemClass  = (isClass(elemCType) || elemIface) ? elemCType : "";
     if (elemClass.empty()) return;              // caller diagnosed
@@ -22484,7 +22486,7 @@ void CEmitter::registerSmartPtr(CollKind kind, SharedIdentifier elem, const std:
 
     ClassInfo ci;
     ci.name = cName; ci.isIntrinsicColl = true; ci.collKind = kind;
-    ci.collElemClass = elemClass; ci.destructible = true;
+    ci.collElemClass = readOnly ? allConst(elemClass) : elemClass; ci.destructible = true;
     auto addM = [&](const std::string& m, std::vector<ParamSig> p) {
         MethodInfo mi; mi.cName = cName + "__" + m; mi.params = std::move(p);
         // `valid`/`expired`/`tryUpgrade`/`downgrade` all read the handle and hand back a fresh one; none
@@ -22495,10 +22497,13 @@ void CEmitter::registerSmartPtr(CollKind kind, SharedIdentifier elem, const std:
     // others (KR-464). Over a contract, `deref()`/`derefMut()` hand out the contract value, a borrow of the object, where
     // std's hand out a `ref T`; a `Weak` reaches its object only through tryUpgrade() (-> Optional<Shared<T>>).
     if (elemIface && kind != CollKind::Weak) {
-        addM("deref", {}); addM("derefMut", {});
-        ci.methods["deref"].returnType = elem;
-        ci.methods["derefMut"].returnType = elem;
-        ci.methods["derefMut"].isConst = false;   // the writable half, as std's `derefMut()` is
+        addM("deref", {});
+        ci.methods["deref"].returnType = ci.collElemClass != elemClass ? synthId(ci.collElemClass) : elem;
+        if (!readOnly) {   // ...and a read-only one has no writable half, as std's `derefMut() when [T: nonconst]`
+            addM("derefMut", {});
+            ci.methods["derefMut"].returnType = elem;
+            ci.methods["derefMut"].isConst = false;   // the writable half, as std's `derefMut()` is
+        }
     }
     if (kind == CollKind::Weak) {
         addM("tryUpgrade", {});
@@ -22511,7 +22516,7 @@ void CEmitter::registerSmartPtr(CollKind kind, SharedIdentifier elem, const std:
                 n->genericArg = arg; n->genericArgs = std::make_shared<IdentifierList>(); n->genericArgs->push_back(arg);
                 return n;
             };
-            ci.methods["tryUpgrade"].returnType = mk("Optional", mk("Shared", elem));
+            ci.methods["tryUpgrade"].returnType = mk("Optional", mk("Shared", readOnly ? constArgOf(elem) : elem));
         }
     }
     _classes[cName] = ci;
@@ -23027,7 +23032,8 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
     // element falls through to the normal library-class instantiation below.
     // Kind: a **Copyable** heap owner retains-on-copy = reference-counted (`Shared` IFACE, with a ctrl
     // block); a move-only one is unique (`Owned` IFACE). (`Rc<T>` has `copy()`; `Box<T>` does not.)
-    if (!_heapOwnerContract.empty() && !concrete.empty() && concrete[0] && isInterface(cType(concrete[0]))) {
+    // ...and a read-only one (`Shared<const Src>`, KR-532) is that handle's form, over the same object and the same C.
+    if (!_heapOwnerContract.empty() && !concrete.empty() && concrete[0] && isInterface(cType(plainTypeOf(concrete[0])))) {
         bool implementsHeapOwner = false;
         auto ti = _genericTypes.find(tmpl);
         if (ti != _genericTypes.end())
@@ -23045,6 +23051,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
             }
             registerSmartPtr(k, concrete[0], mangled);
             _collections[mangled].allocType = allocTy;
+            _contractHandleInsts[mangled] = { tmpl, mangled, concrete };
             // A refcounted (Shared) owner may have a WEAK partner: a method (`downgrade`) returning a
             // DIFFERENT generic resource `RcWeak<T>` (not the owner itself). Route the weak to the Weak
             // IFACE + wire `downgrade`/`tryUpgrade` so the library API works on the type-erased pair.
@@ -23064,6 +23071,14 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
                     // diverge from every downstream `Weak<…>` reference.
                     const std::string weakMangled = instanceOf(weakTmpl, concrete);
                     registerSmartPtr(CollKind::Weak, concrete[0], weakMangled);
+                    _contractHandleInsts[weakMangled] = { weakTmpl, weakMangled, concrete };
+                    // A `const` place reads the partner as its form too: the form's partner is the plain partner's.
+                    if (hasConstMark(mangled)) {
+                        auto plain = _constInstOf.find(mangled);
+                        auto pc = plain == _constInstOf.end() ? _collections.end() : _collections.find(plain->second);
+                        if (pc != _collections.end() && !pc->second.ifacePartner.empty())
+                            _constFormOf[pc->second.ifacePartner] = weakMangled;
+                    }
                     _collections[weakMangled].allocType   = allocTy;       // the Weak frees the ctrl through its own A copy
                     _collections[mangled].ifacePartner    = weakMangled;   // Rc_Shape downgrades to RcWeak_Shape
                     _collections[mangled].downgradeName   = downName;
@@ -23084,6 +23099,7 @@ void CEmitter::registerGenericTypeInst(const std::string& tmpl_, SharedIdentifie
                         _classes[weakMangled].methods["tryUpgrade"].returnType = opt;
                 }
             }
+            registerReadOnlyForm(tmpl, mangled, concrete);   // R3 (KR-532): read through `const`, it is `Shared<const Src>`
             return;
         }
     }
@@ -23381,29 +23397,53 @@ void CEmitter::registerReadOnlyForm(const std::string& tmpl, const std::string& 
     if (_probingTemplate || hasConstMark(mangled) || _constFormOf.count(mangled)) return;
     std::vector<SharedIdentifier> form(concrete);
     if (!readOnlyFormArgs(tmpl, mangled, form)) return;
-    _constFormOf[mangled] = instanceOf(tmpl, form);
-    registerGenericTypeInst(tmpl, std::make_shared<IdentifierList>(form.begin(), form.end()));
+    const std::string formName = instanceOf(tmpl, form);
+    _constFormOf[mangled] = formName;
+    auto args = std::make_shared<IdentifierList>(form.begin(), form.end());
+    if (_genericContractParams.count(tmpl)) {
+        registerGenericContractInst(tmpl, args);
+        // A read-only handle over this contract made before its form reaches the form now (registerSmartPtr).
+        for (auto& h : _contractHandleInsts)
+            if (hasConstMark(h.first) && _collections[h.first].elemClass == mangled && _classes[h.first].collElemClass == mangled) {
+                _classes[h.first].collElemClass = formName;
+                auto d = _classes[h.first].methods.find("deref");
+                if (d != _classes[h.first].methods.end()) d->second.returnType = synthId(formName);
+            }
+    } else registerGenericTypeInst(tmpl, args);
+    // ...and the contracts whose form waited for this one's (registerGenericContractInst).
+    auto waiting = _contractFormAfter.find(mangled);
+    if (waiting == _contractFormAfter.end()) return;
+    const std::vector<std::string> later = std::move(waiting->second);
+    _contractFormAfter.erase(waiting);
+    for (auto& k : later) {
+        auto ii = _interfaces.find(k);
+        if (ii != _interfaces.end()) registerReadOnlyForm(ii->second.templateKey, k, std::vector<SharedIdentifier>(ii->second.typeArgs));
+    }
 }
 
 // The arguments of `mangled`'s read-only form, rewritten in place; false when it has none. A handle adds `const` at the
-// parameter it marks when it can be copied out of a `const` place: an `Owned` cannot (finding 9), over an immutable value a
-// `Shared` is read-only already (readOnlyByClause), and a read-only handle over a contract is not built yet. Any other
-// generic type holds its arguments by value, and takes each one's own form (point b); a raw pointer's argument stays.
+// parameter it marks when it can be copied out of a `const` place: an `Owned` cannot (finding 9), and over an immutable
+// value a `Shared` is read-only already (readOnlyByClause). Any other generic type, and a generic contract, holds its
+// arguments by value, and takes each one's own form (point b); a raw pointer's argument stays.
 bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mangled, std::vector<SharedIdentifier>& form)
 {
-    auto c = _classes.find(mangled);
-    auto ps = _genericTypeParams.find(tmpl);
-    if (c == _classes.end() || ps == _genericTypeParams.end()) return false;
+    auto tp = _genericTypeParams.find(tmpl);
+    auto cp = _genericContractParams.find(tmpl);
+    const std::vector<std::string>* params = tp != _genericTypeParams.end() ? &tp->second
+                                           : cp != _genericContractParams.end() ? &cp->second : nullptr;
+    if (!params) return false;
     const std::vector<SharedIdentifier> concrete(form);
     bool any = false;
     if (!_handleParams.count(tmpl)) {
         for (auto& a : form) { SharedIdentifier f = constFormType(a); any = any || f != a; a = f; }
     } else {
-        if (!c->second.copyable) return false;
+        auto c = _classes.find(mangled);
+        if (c == _classes.end()) return false;
+        // ...a copy, as every handoff asks it: a handle over a contract is the built-in one, copied by its kind.
+        if (!(isSmartPtrClass(mangled) ? smartKind(mangled) != CollKind::Owned : c->second.copyable)) return false;
         for (size_t i = 0; i < form.size(); ++i) {
             if (!form[i] || !handleParam(tmpl, i) || isConstTypeArg(form[i])) continue;
-            if (isInterface(cType(form[i]))) return false;
-            if (readOnlyByClause(tmpl, i, ps->second, concrete)) continue;
+            if (readOnlyByClause(tmpl, i, *params, concrete)) continue;
             form[i] = constArgOf(form[i]);
             any = true;
         }
@@ -23412,14 +23452,13 @@ bool CEmitter::readOnlyFormArgs(const std::string& tmpl, const std::string& mang
     // ...and a form exists only where it is a type: its arguments meet the template's bounds. One that writes through its
     // `T` (`T: DerefMut<Leaf>`, a sink of `T`) has none, and the copy rule judges its value read through `const` (R6).
     auto bounds = _genericTypeBounds.find(tmpl);
-    if (bounds == _genericTypeBounds.end() || !bounds->second) return true;
-    const std::vector<std::string>& params = ps->second;
+    if (bounds == _genericTypeBounds.end() || !bounds->second) return true;   // a contract's parameters have none
     std::map<std::string, SharedIdentifier> bind;
-    for (size_t i = 0; i < params.size() && i < form.size(); ++i) bind[params[i]] = form[i];
+    for (size_t i = 0; i < params->size() && i < form.size(); ++i) bind[(*params)[i]] = form[i];
     bool met = true;
     ++_silentBounds;   // asked, not reported: the plain instance met its bounds, and its form is no use's mistake
-    for (size_t i = 0; met && i < params.size() && i < bounds->second->size() && i < form.size(); ++i)
-        met = checkBounds(params[i], form[i], (*bounds->second)[i], 0, tmpl, bind);
+    for (size_t i = 0; met && i < params->size() && i < bounds->second->size() && i < form.size(); ++i)
+        met = checkBounds((*params)[i], form[i], (*bounds->second)[i], 0, tmpl, bind);
     --_silentBounds;
     return met;
 }
@@ -23429,10 +23468,9 @@ SharedIdentifier CEmitter::constFormType(SharedIdentifier t)
 {
     if (!t || isConstTypeArg(t) || (!t->genericArg && (!t->genericArgs || t->genericArgs->empty()))) return t;
     const std::string mangled = cType(t);
-    auto gi = _genericTypeInsts.find(mangled);
-    if (gi == _genericTypeInsts.end()) return t;
-    std::vector<SharedIdentifier> form(gi->second.typeArgs);
-    if (!readOnlyFormArgs(gi->second.templateKey, mangled, form)) return t;
+    std::string tmpl;
+    std::vector<SharedIdentifier> form;
+    if (!instanceArgs(mangled, tmpl, form) || !readOnlyFormArgs(tmpl, mangled, form)) return t;
     // Spelled as the type was: a defaulted argument the type did not write (`DynamicArray<T>`'s allocator) is never one
     // a form changes, and written out it no longer matches a parameter spelled without it (`const ref DynamicArray<T>`).
     size_t n = form.size();
@@ -23998,6 +24036,18 @@ void CEmitter::registerGenericContractInst(const std::string& tmpl_, SharedIdent
 
     _typeSubst = savedSubst;
     _nsCtx = savedCtx;
+    // ...and its read-only form (KR-532, point b): read through a `const` place, or through a read-only handle, a contract
+    // over handles hands them out read-only, as a generic type does (`Source<Shared<const Pane>>`). One named by an
+    // `implements` clause is met before the generic types its arguments name exist, so its form waits for theirs.
+    registerReadOnlyForm(tmpl, mangled, concrete);
+    if (!_constFormOf.count(mangled) && !hasConstMark(mangled))
+        for (auto& c : concrete) {
+            if (!c || (!c->genericArg && (!c->genericArgs || c->genericArgs->empty()))) continue;
+            std::string at;
+            std::vector<SharedIdentifier> aa;
+            const std::string ac = cType(c);
+            if (!instanceArgs(ac, at, aa)) _contractFormAfter[ac].push_back(mangled);
+        }
 }
 
 // The conformance key of a primitive LITERAL, "" for anything else. Shared by the scan (which sees only
@@ -38023,6 +38073,7 @@ std::string CEmitter::contractBorrowOf(const std::string& iface, SharedExpressio
         const std::vector<std::string> up = refinedAncestors(c);
         if (std::find(up.begin(), up.end(), iface) != up.end())
             return "(" + iface + "){ (" + val + ").kama_obj, (" + val + ").kama_vtbl->" + upSlot(iface) + " }";
+        if (!_constSink && rejectConstWiden(iface, c, what.c_str(), line)) return val;   // a contract read through `const` (KR-532)
         unsupported((aOrAn(demangleForDisplay(c)) + " value is not " + aOrAn(demangleForDisplay(iface)) + " — `"
                      + demangleForDisplay(c) + "` does not refine it, so " + what + " cannot take it").c_str(), line);
         return val;
@@ -38537,38 +38588,94 @@ void CEmitter::rejectHandleOperand(const std::string& op, SharedExpression handl
 // box merely holds read-only handles)?
 bool CEmitter::isReadOnlyHandle(const std::string& cls) const
 {
-    auto gi = _genericTypeInsts.find(cls);
-    if (gi == _genericTypeInsts.end()) return false;
-    for (size_t i = 0; i < gi->second.typeArgs.size(); ++i)
-        if (handleParam(gi->second.templateKey, i) && isConstTypeArg(gi->second.typeArgs[i])) return true;
+    std::string tmpl;
+    std::vector<SharedIdentifier> args;
+    if (!instanceArgs(cls, tmpl, args)) return false;
+    for (size_t i = 0; i < args.size(); ++i)
+        if (handleParam(tmpl, i) && isConstTypeArg(args[i])) return true;
     return false;
+}
+
+// The template `cls` was made from and its arguments: a generic type's instance, a generic contract's, or a handle over a
+// contract, which is the built-in type-erased one and no generic instance. A read-only form is made from these (KR-532).
+bool CEmitter::instanceArgs(const std::string& cls, std::string& tmpl, std::vector<SharedIdentifier>& args) const
+{
+    auto gi = _genericTypeInsts.find(cls);
+    const GenericTypeInst* g = gi != _genericTypeInsts.end() ? &gi->second : nullptr;
+    if (!g) { auto hi = _contractHandleInsts.find(cls); if (hi != _contractHandleInsts.end()) g = &hi->second; }
+    if (g) {
+        tmpl = g->templateKey;
+        args = g->typeArgs;
+        return true;
+    }
+    auto ii = _interfaces.find(cls);
+    if (ii == _interfaces.end() || !ii->second.isGenericInst) return false;
+    tmpl = ii->second.templateKey;
+    args = ii->second.typeArgs;
+    return true;
+}
+
+// E (KR-532's step 2): a read-only handle over a contract is that contract exactly when every member of it, a parent's
+// included, is a `const fn`: one that is not would be called through it on the object it only reads. `writer` names the
+// first member that is not.
+bool CEmitter::contractAllConst(const std::string& contract, std::string* writer)
+{
+    const std::vector<InterfaceMethod>* ms = contractMethods(contract);
+    if (!ms) return false;
+    for (auto& m : *ms)
+        if (!m.isConst && !m.isStatic && !m.isCtor) { if (writer) *writer = m.name; return false; }
+    return true;
 }
 
 // F (KR-532's step 2): read through a `const` place or a read-only handle, a generic type reads as its read-only form for
 // what comes OUT. What goes IN is the type the object was built as to say: built over writable handles, it may pass what
 // it is handed on to something that writes (a sink it holds). So a by-value parameter takes that type's parameter, and a
 // `ref` one, which goes both ways, is refused. An object built as the read-only form (`Bag<Shared<const Pane>>`) was not
-// adapted, and takes what its own type says.
+// adapted, and takes what its own type says. A generic contract is such a type too: `mi` is null for one, and its
+// member's parameters are read off the contract the object was built as, the one a handle over it was made over.
 void CEmitter::rejectFormParams(const std::string& form, const MethodInfo* mi, InvocationNode* call, const std::string& method,
                                 SharedExpression receiver, bool viaDeref)
 {
-    auto gi = _genericTypeInsts.find(form);
-    if (!mi || !call->args || gi == _genericTypeInsts.end() || !hasConstMark(form) || _handleParams.count(gi->second.templateKey))
+    const bool contract = !mi && isInterface(form);
+    std::string tmpl;
+    std::vector<SharedIdentifier> targs;
+    if ((!mi && !contract) || !call->args || !hasConstMark(form) || !instanceArgs(form, tmpl, targs) || _handleParams.count(tmpl))
         return;
     std::string built;
     {
         ScopedBool off(_r3Off, true);
         built = exprClass(receiver);
         if (viaDeref) built = derefTarget(built);
+        else if (contract && isSmartPtrClass(built)) built = _collections[built].elemClass;
     }
-    if (built.empty() || built == form || !_classes.count(built)) return;
-    ClassInfo* bo = nullptr;
-    const MethodInfo* bmi = findMethod(&_classes[built], method, &bo);
-    if (!bmi) return;
-    for (auto& p : mi->params) {
+    if (built.empty() || built == form) return;
+    auto memberParams = [&](const std::string& c, std::vector<ParamSig>& out) {
+        if (!isInterface(c)) return false;
+        if (const std::vector<InterfaceMethod>* ms = contractMethods(c))
+            for (auto& nm : *ms)
+                if (nm.name == method) {
+                    ScopedContractNs _cns(_nsCtx, _collectingUnitPath, _interfaces[c]);
+                    ContractSubst _cs(*this, _interfaces[c]);
+                    out = paramSigsOf(nm.params);
+                    return true;
+                }
+        return false;
+    };
+    std::vector<ParamSig> formParams, builtParams;
+    if (contract) {
+        if (!memberParams(form, formParams) || !memberParams(built, builtParams)) return;
+    } else {
+        if (!_classes.count(built)) return;
+        ClassInfo* bo = nullptr;
+        const MethodInfo* bmi = findMethod(&_classes[built], method, &bo);
+        if (!bmi) return;
+        formParams = mi->params;
+        builtParams = bmi->params;
+    }
+    for (auto& p : formParams) {
         if (p.isConst || p.isOut || !hasConstMark(p.className)) continue;
         std::string plainParam;
-        for (auto& q : bmi->params) if (q.name == p.name) plainParam = q.className;
+        for (auto& q : builtParams) if (q.name == p.name) plainParam = q.className;
         if (plainParam.empty() || plainParam == p.className) continue;
         for (auto& a : *call->args) {
             if (!a || !a->name || !a->name->value || *a->name->value != p.name) continue;
@@ -39089,10 +39196,13 @@ bool CEmitter::checkBounds(const std::string& paramName, SharedIdentifier concre
         // `Weak<C>` (and `Owned<X>` where `X` implements `C`) dynamic-dispatches `C`'s methods, so a
         // boxed `Error` IS an `Error` (Model C). This lets `Result<T, Owned<Error>>` — the uniform serde
         // error channel — satisfy the `E: Error` bound without `Owned` itself declaring `implements Error`.
+        // ...and a read-only one (`Shared<const Src>`) is the contract read through `const` (E, KR-532): it is `Src`
+        // exactly when every member of `Src` is a `const fn`, or a body bound only by `Src` would write through it.
         bool boxed = false;
+        std::string roWriter;
         if (!declared && isSmartPtrClass(cls)) {
             const std::string& elem = _classes[cls].collElemClass;
-            if (elem == contract) boxed = true;
+            if (elem == contract) boxed = !isReadOnlyHandle(cls) || contractAllConst(contract, &roWriter);
             else if (_classes.count(elem) && classSatisfiesBound(&_classes[elem], contract)) boxed = true;
         }
         // A PRIMITIVE has no `_classes` entry, so `ci` is null and every bound would read as unsatisfied.
@@ -39121,7 +39231,12 @@ bool CEmitter::checkBounds(const std::string& paramName, SharedIdentifier concre
             // A failed `Sendable` bound says WHY (the field, the mutable pointee, the undeclared type):
             // it is the channel crossing's gate, and "does not satisfy" alone sent the author hunting.
             const std::string why = (!_sendableContract.empty() && contract == _sendableContract)
-                                  ? unsendableReason(cls) : std::string();
+                                  ? unsendableReason(cls)
+                                  : !roWriter.empty() ? "it is read-only, and `" + roWriter + "`, a member of `"
+                                      + demangleForDisplay(contract) + "`, is not a `const fn`: a body bound by it may "
+                                        "call that member, which writes the object. Take the writable handle, or a "
+                                        "contract whose members are all `const fn`s"
+                                  : std::string();
             if (_silentBounds == 0) {  // a consequence of an already-refused outer instance says nothing (see registerGenericTypeInst)
                 // …and a failed bound on a `@generate`d generic INSTANCE says which field lost it the
                 // derive, for the same reason: the condition is invisible at the use site.
@@ -39129,7 +39244,7 @@ bool CEmitter::checkBounds(const std::string& paramName, SharedIdentifier concre
                 // ...and a CONDITIONAL conformance names the condition that failed: `DynamicArray<int32,
                 // BumpAllocator>` is `Deserializable` only when its allocator can be default-made.
                 const std::string gnote = why.empty() && dnote.empty() ? conformanceGateReason(cls, contract) : std::string();
-                const std::string shownCls = _genericTypeInsts.count(cls) ? demangleForDisplay(cls) : clsName;
+                const std::string shownCls = _genericTypeInsts.count(cls) || _contractHandleInsts.count(cls) ? demangleForDisplay(cls) : clsName;
                 unsupported(("type argument `" + shownCls + "` for type parameter `" + paramName
                              + "` does not satisfy bound `" + spellTypeNode(b) + "`"
                              + (why.empty() ? "" : " — " + why) + dnote + gnote).c_str(), line);
@@ -69247,10 +69362,11 @@ std::string CEmitter::emitDotOnTypeCtorCall(InvocationNode* call, MemberAccessNo
             }
             const CollectionInfo& oi = oco->second;
             std::string sc;
-            for (auto& kv : _collections)
+            for (auto& kv : _collections)   // ...the writable one: a read-only form (KR-532) is the destination's to narrow to
                 if (kv.second.kind == CollKind::Shared && kv.second.elemIsInterface && kv.second.elemClass == oi.elemClass
-                    && kv.second.allocType == oi.allocType) { sc = kv.first; break; }
-            if (sc.empty() || (!_variantTargetType.empty() && _variantTargetType != sc && _collections.count(_variantTargetType))) {
+                    && kv.second.allocType == oi.allocType && !hasConstMark(kv.first)) { sc = kv.first; break; }
+            if (sc.empty() || (!_variantTargetType.empty() && _variantTargetType != sc && !constNarrows(_variantTargetType, sc)
+                               && _collections.count(_variantTargetType))) {
                 unsupported(("`Shared.from(owned:)` makes the `Shared` over the box's own contract and allocator — `"
                              + demangleForDisplay(oc) + "` becomes a `Shared<" + demangleForDisplay(oi.elemClass)
                              + (oi.allocType.empty() || oi.allocType == preludeName("GlobalAllocator") ? std::string()
@@ -70401,6 +70517,15 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
                                      "receiver (declare it `const fn` on `" + mcls
                                      + "` if it does not mutate)").c_str(), call);
     }
+    // ...and through a read-only handle over a contract (KR-532), held anywhere: std's handle drops its writable half by
+    // `derefMut() when [T: nonconst]`, and the built-in one over a contract has none, so only a `const fn` is reached.
+    else if (isSmartPtrClass(cls) && isReadOnlyHandle(cls))
+        if (const std::vector<InterfaceMethod>* need = contractMethods(_classes[cls].collElemClass))
+            for (auto& nm : *need)
+                if (nm.name == method && !nm.isConst && !nm.isStatic)
+                    unsupported(("cannot call non-const method `" + method + "` through `" + demangleForDisplay(cls)
+                                 + "`, which has no `derefMut()`: its contract is `const`, so what it points at is read "
+                                   "through it and never written").c_str(), call);
     // A receiver comparison queued below (`_recvAliasPending`) is placed by the emitReorderedCall this call reaches; one
     // left at return is refused (RecvAliasGuard). The later-write rule's sentence is said once the arguments are emitted.
     RecvAliasGuard recvAliasGuard{ this, call->args.get(), call->line };
@@ -70421,6 +70546,7 @@ std::string CEmitter::emitMethodCall(InvocationNode* call, MemberAccessNode* rec
             if (!dt.empty() && dt != mcls) { viaDeref = isReadOnlyHandle(mcls); mcls = dt; rmi = findMethod(&_classes[mcls], method, &rowner); }
         }
         if (rmi && (viaDeref || (mcls == cls && isConstReceiver(receiver)))) rejectFormParams(mcls, rmi, call, method, receiver, viaDeref);   // F
+        else if (!rmi && isInterface(mcls)) rejectFormParams(mcls, nullptr, call, method, receiver, false);   // ...through a contract
         // A non-`const fn` borrows its receiver MUTABLY, so calling one on frozen storage is the shape
         // finding ⑤ rides — `a.add(item: 3)` can realloc, and the window's alias would be left pointing
         // at the freed buffer. `const fn` is what makes this precise rather than "any method call": the
