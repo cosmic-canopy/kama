@@ -4793,9 +4793,9 @@ static inline void* kama_poller_create(void) {
 
 // Set the scheduler's timer so the next wait ends at `due` (kama_now_mono_ns), re-arming only when the deadline moved
 // (0.96 µs measured, paid only then). Go's design (cf52e70, 2024): one high-resolution timer and one wait packet per
-// scheduler, made once; when the earliest deadline changes, cancel both, set the timer, associate the packet with the
-// port, and wait on the port with no timeout. 0, or -1 where the calls are missing: the caller then waits in
-// milliseconds, as before step 8.
+// scheduler, made once; when the earliest deadline changes, cancel both, set the timer and associate the packet with
+// the port. The wait keeps its own milliseconds as well, as Go's does, so it ends then if no packet came; where the
+// calls are missing, or one refuses, nothing is set and those milliseconds end it, as before step 8.
 // The three wait-packet calls, looked up once per Poller: 1 when this Windows has them.
 static inline int kama__poller_ntWait(kama__poller* p) {
     if (!p->ntWait) {
@@ -4807,22 +4807,27 @@ static inline int kama__poller_ntWait(kama__poller* p) {
     }
     return p->ntWait == 1;
 }
-static inline int kama__poller_timerAt(void* ph, uint64_t due) {
+static inline void kama__poller_timerAt(void* ph, uint64_t due) {
     kama__poller* p = (kama__poller*)ph;
     if (!p->timer) {
-        if (!kama__poller_ntWait(p)) return -1;
+        if (!kama__poller_ntWait(p)) return;
         HANDLE t = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         HANDLE pk = NULL;
         if (!t || p->NtCreateWaitCompletionPacket(&pk, GENERIC_ALL, NULL) != 0) {
             if (t) CloseHandle(t);
             p->ntWait = -1;                         // no timer: every later wait stays in milliseconds
-            return -1;
+            return;
         }
         p->timer = t; p->packet = pk;
     }
     if (p->timerArmed) {
-        if (p->timerDue == due) return 0;
-        p->NtCancelWaitCompletionPacket(p->packet, TRUE);   // TRUE: a packet already queued on the port goes too
+        if (p->timerDue == due) return;
+        // TRUE: a packet already queued on the port goes too. Go's arm acts on the answer, and none is needed here:
+        // SUCCESS and CANCELLED leave the packet free, and PENDING (a packet on its way to the port) makes the
+        // association below refuse it, STATUS_INVALID_PARAMETER_1, while that stale packet arrives and `timerGen` drops
+        // it, so this one wait ends on its milliseconds, as Go's does. All measured (KR-646), as is that a timer
+        // already signaled at the association still delivers its packet, as C1 found for a child's handle.
+        p->NtCancelWaitCompletionPacket(p->packet, TRUE);
         CancelWaitableTimer(p->timer);
         p->timerArmed = 0;
     }
@@ -4833,9 +4838,8 @@ static inline int kama__poller_timerAt(void* ph, uint64_t due) {
     if (!SetWaitableTimer(p->timer, &at, 0, NULL, NULL, FALSE)
         || p->NtAssociateWaitCompletionPacket(p->packet, p->port, p->timer, (PVOID)KAMA__TIMER_KEY, (PVOID)p->timerGen,
                                               0, 0, &already) != 0)
-        return -1;
+        return;
     p->timerArmed = 1; p->timerDue = due;
-    return 0;
 }
 // No deadline left: the timer stands down, so its packet cannot end a wait that has none.
 static inline void kama__poller_timerClear(void* ph) {

@@ -122,12 +122,17 @@ static int tfPair(void) {                             // tfOut sends, tfIn reads
     closesocket(l);
     return ok;
 }
-static DWORD WINAPI tfDrain(LPVOID a) {               // after the ticker's turns, read until 500 ms pass with nothing
+// After the ticker's turns, read the whole file. A loaded machine may send nothing for a while, so only 30 s of silence
+// ends the read early, and then the reader closes its end: the transmit fails, and check 45 says so instead of hanging.
+// A reader that stopped after 500 ms of silence once left the transmit with no reader and no deadline, and 35 of 40
+// copies run at once on a loaded box hung there (KR-646).
+static DWORD WINAPI tfDrain(LPVOID a) {
     static char buf[1 << 16];
     (void)a;
     awaitTurns(&wpTicks);
-    DWORD to = 500; setsockopt(tfIn, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof to);
-    for (int n; (n = recv(tfIn, buf, sizeof buf, 0)) > 0;) tfGot += n;
+    DWORD to = 30000; setsockopt(tfIn, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof to);
+    for (int n; tfGot < (long long)TF_SIZE && (n = recv(tfIn, buf, sizeof buf, 0)) > 0;) tfGot += n;
+    if (tfGot < (long long)TF_SIZE) { closesocket(tfIn); tfIn = INVALID_SOCKET; }
     return 0;
 }
 static void tfSender(void* a) {
@@ -142,6 +147,24 @@ static DWORD WINAPI tfThreadSends(LPVOID a) {         // 47, on a thread of its 
     tfPast = kama__transmit(tfOut, tfFile, TF_SIZE + 10, 100, 0);
     return 0;
 }
+// 49 on Windows: a timer packet that never comes costs a fiber's sleep a tick, never the isolate, because the port's wait
+// keeps the deadline's milliseconds beside the scheduler's high-resolution timer (Go's netpoll_windows.go does the same).
+// A thread cancels the timer's packet once it is armed for a fiber's 50 ms sleep, so none comes, and the fiber still
+// wakes. A scheduler that waited on the packet alone is handed one after 2 s, and the check fails on the time instead
+// of hanging.
+static kama__poller* lostP; static uintptr_t lostGen0; static volatile uint64_t lostTook;
+static DWORD WINAPI lostThief(LPVOID a) {
+    (void)a;
+    const uint64_t until = kama_now_mono_ns() + 5000000000ull;
+    while ((__atomic_load_n(&lostP->timerGen, __ATOMIC_ACQUIRE) == lostGen0 || !__atomic_load_n(&lostP->timerArmed, __ATOMIC_ACQUIRE))
+           && kama_now_mono_ns() < until) SwitchToThread();
+    (void)lostP->NtCancelWaitCompletionPacket(lostP->packet, TRUE);
+    const uint64_t rescue = kama_now_mono_ns() + 2000000000ull;
+    while (!lostTook && kama_now_mono_ns() < rescue) Sleep(1);
+    if (!lostTook) PostQueuedCompletionStatus(lostP->port, 0, KAMA__TIMER_KEY, (LPOVERLAPPED)(void*)lostP->timerGen);
+    return 0;
+}
+static void lostSleeper(void* a) { (void)a; const uint64_t t = kama_now_mono_ns(); kama_sched_sleep(50000000); lostTook = kama_now_mono_ns() - t; }
 // `cmd /c exit 8`, its output to NUL: tens of ms to start and end. Given `in`, its stdin, `findstr` first reads that to
 // its end, so the child ends when the other end is closed.
 static ptrdiff_t winChild(int32_t in) {
@@ -549,6 +572,17 @@ static int spansHold(const uint64_t* s, int n, uint64_t asked, int check) {
     fprintf(stderr, "\n");
     return 0;
 }
+// ...and a set that does not hold is measured again by `round`, up to five sets in all, as Go's own time tests do on a
+// slow builder (time/sleep_test.go, TestAfterQueuing). A loaded machine slows a thread's own timer as much as a fiber's
+// (KR-646: with 20 busy threads on 20 cores, 30% of either's 1 ms sleeps took 10 ms or more, CI #642's profile), so one
+// set proves little; a timer that falls back to the tick fails every set, and a stall passes once it lifts.
+static int spansHoldAgain(void (*round)(void), const uint64_t* s, const int* n, uint64_t asked, int check) {
+    for (int set = 0; set < 5; set++) {
+        if (set) round();
+        if (spansHold(s, *n, asked, check)) return 1;
+    }
+    return 0;
+}
 // 26. a timed receive parks with a deadline: it times out no earlier than asked, then receives what a sibling sends late,
 // and a third fiber runs while it waits. That fiber is spawned last and the ready queue is FIFO, so a receive that held
 // the thread would time out before the ticker ever ran: it has ticked by then. Its 1 ms sleeps are about 1 ms everywhere,
@@ -575,6 +609,15 @@ static void chanTimedTicker(void* a) {
         kama_sched_sleep(1000000);
         if (timedSpans < 256) timedSpan[timedSpans++] = kama_now_mono_ns() - t;
     }
+}
+static void timedRound(void) {                        // one run of 26, from fresh counts
+    timedOutOk = timedGot = timedTicks = timedTicksAtTimeout = timedSpans = 0;
+    chT = chanOf(1);
+    kama_sched_detach(kama_sched_spawn(chanTimed, 0, 0));
+    kama_sched_detach(kama_sched_spawn(chanLate, 0, 0));
+    kama_sched_detach(kama_sched_spawn(chanTimedTicker, 0, 0));
+    kama_sched_run();
+    chanEnd(chT, 1, 1);
 }
 // 27. the last sender's close wakes every fiber parked in a receive.
 static void* chC; static int closedSeen;
@@ -613,6 +656,8 @@ static void shortSleeper(void* a) {
         shortSpan[i] = kama_now_mono_ns() - t;
     }
 }
+static const int shortN = 10;
+static void shortRound(void) { kama_sched_detach(kama_sched_spawn(shortSleeper, 0, 0)); kama_sched_run(); }
 
 int fiber_sched_selftest(void) {
     kama_sched_current();
@@ -727,6 +772,14 @@ int fiber_sched_selftest(void) {
         WaitForSingleObject(t, INFINITE); CloseHandle(t);
         CHECK(47, tfSent == 1000 && tfPast == 0);
         closesocket(tfOut); closesocket(tfIn); CloseHandle(tfFile);
+    }
+    {
+        lostP = (kama__poller*)kama_sched_current()->poller; lostGen0 = lostP->timerGen; lostTook = 0;
+        HANDLE t = CreateThread(NULL, 0, lostThief, NULL, 0, NULL);
+        kama_sched_detach(kama_sched_spawn(lostSleeper, 0, 0));
+        kama_sched_run();
+        WaitForSingleObject(t, INFINITE); CloseHandle(t);
+        CHECK(49, lostTook >= 50000000 && lostTook < 1000000000);
     }
 #endif
 
@@ -937,13 +990,9 @@ int fiber_sched_selftest(void) {
     CHECK(25, fedSum == 5050 && fedInOrder);
     chanEnd(chF, 0, 1);
 
-    chT = chanOf(1);
-    kama_sched_detach(kama_sched_spawn(chanTimed, 0, 0));
-    kama_sched_detach(kama_sched_spawn(chanLate, 0, 0));
-    kama_sched_detach(kama_sched_spawn(chanTimedTicker, 0, 0));
-    kama_sched_run();
-    CHECK(26, timedOutOk && timedGot == 26 && timedTicksAtTimeout > 0 && spansHold(timedSpan, timedSpans, 1000000, 26));
-    chanEnd(chT, 1, 1);
+    timedRound();
+    CHECK(26, timedOutOk && timedGot == 26 && timedTicksAtTimeout > 0
+              && spansHoldAgain(timedRound, timedSpan, &timedSpans, 1000000, 26));
 
     chC = chanOf(1);
     for (int i = 0; i < 3; i++) kama_sched_detach(kama_sched_spawn(chanClosedWaiter, 0, 0));
@@ -966,9 +1015,8 @@ int fiber_sched_selftest(void) {
     kama_sched_run();
     CHECK(29, isoJoined && isoTicks >= 3);
 
-    kama_sched_detach(kama_sched_spawn(shortSleeper, 0, 0));
-    kama_sched_run();
-    CHECK(44, spansHold(shortSpan, 10, 100000, 44));   // never early, and no tick
+    shortRound();
+    CHECK(44, spansHoldAgain(shortRound, shortSpan, &shortN, 100000, 44));   // never early, and no tick
 
     childOut = 0;
     kama_fiber* c = kama_sched_spawn(child, (void*)(intptr_t)7, 0);
