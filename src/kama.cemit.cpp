@@ -4684,7 +4684,7 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
                 if (ed->body) for (auto& mem : *ed->body)
                     if (mem) checkParams(mem->payload, "an enum variant payload");
                 const bool enumExported = ownerExported;
-                if (ed->members) for (auto& m : *ed->members)
+                if (ed->members) for (auto& m : *ed->members) {
                     if (auto* kd = dynamic_cast<ClassConstDeclarationNode*>(m.get())) {
                         auto owner = _classes.find(enumKey(ed));
                         ClassInfo* oi = owner != _classes.end() ? &owner->second : nullptr;
@@ -4693,6 +4693,7 @@ void CEmitter::checkDeclaredTypes(const std::vector<SharedCompilationUnit>& unit
                     } else if (auto* md = dynamic_cast<ClassMethodDeclarationNode*>(m.get())) {
                         checkWhenBounds(md->whenBounds);
                     }
+                }
             } else if (auto* ii = dynamic_cast<AdapterNode*>(decl.get())) {
                 ownerExported = false;    // a conformance block exports nothing of its own
                 tp.clear(); cp.clear();   // a `type adapter` block declares no type params of its own
