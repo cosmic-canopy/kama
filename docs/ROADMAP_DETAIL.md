@@ -4457,7 +4457,7 @@ a place held outside a call's arguments that was not judged against a write (`0.
 (`0.9.1261`). By then the operator, index and value-first rules had closed all of the second's shapes but a variant's
 view payload, and the run-time hold trapped the box shapes.
 
-### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-629..631)
+### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-630, KR-631)
 
 The fourth review (`0.9.1250` with the third's fixes) ran 103 probes on it and on `0.9.1249`. What it found in the rule
 was fixed before the commit: a region that leaves was taken to come back to the use when a loop inside the region broke
@@ -4467,25 +4467,8 @@ diagnostic: a receiver moved before its consuming call is no longer also said to
 The fifth review (83 probes on the region rules) found that a move set aside kept only the first place it took, so
 passed out to an enclosing region it forgot a place held again inside that region (two calls holding `x`, one in the
 other's arm, with a `break` to a loop inside the inner call: the inner call read the freed array); fixed before the
-commit too. The three below are older, and `0.9.1249` shows each (a fourth, a jump in a loop's header, shipped in
-`0.9.1282`).
-
-<a id="s2-store-maybe-moved-target"></a>
-
-#### A store into a bare local whose right side moves it on some paths drops nothing (KR-629)
-
-```kama fragment
-L x = L.make(v: 1);
-x = match (k) { case B: L.make(v: 2); case A: { s = eat(l: give x); := L.make(v: 3); } };
-```
-
-Run with `K::B`, the old `x` is never dropped: a destructor counting live values leaves one (probe `s_bare_store_leak`,
-exit 102 where 2, `0.9.1249` and `0.9.1250`). A store drops the old value only if the target is still live after the
-right side (`assignTargetLive`), and a target moved on some paths reads as not live. The same state before the store is
-refused, "was given away on some paths but not others, so this assignment cannot know whether to drop its old value".
-After the right side it wants the same refusal; kama keeps no drop flag. The 2026-12-22 review found it in a value
-`match` with no block: `r = match (o) { case Some(value: v): wrap(r: give r); case None: mkR(n: 7); };` leaks the old
-`r` on `None` (probe `c16`, `0.9.1293` and `0.9.1297`). **Size:** S.
+commit too. The two below are older, and `0.9.1249` shows each (a third, a jump in a loop's header, shipped in
+`0.9.1282`, and a fourth, a store whose right side moves its target on some paths, in `0.9.1303`).
 
 <a id="s2-hidden-loop-break"></a>
 

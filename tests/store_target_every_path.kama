@@ -1,0 +1,26 @@
+// A store whose right side gives its target away on every path, or on none, knows whether to drop the old value: every
+// value made here is dropped once (xfail/store_target_some_paths is a right side that gives it on some paths only).
+static int32 live = 0;
+type resource L {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; live = live + 1; }
+    ~L() { live = live - 1; }
+    public const fn int32 get() { return this.v; }
+}
+type enum K { A, B }
+fn int32 eat(L l) { return l.get(); }
+fn int32 everyPath(K k) {
+    L x = L.make(v: 1); int32 s = 0;
+    x = match (k) { case B: { s = eat(l: give x); := L.make(v: 2); } case A: { s = eat(l: give x); := L.make(v: 3); } };
+    return x.get() + s;   // 2 + 1
+}
+fn int32 noPath(K k) {
+    L x = L.make(v: 1);
+    x = match (k) { case B: L.make(v: 20); case A: L.make(v: 30); };
+    return x.get();
+}
+fn uint8 main() {
+    int32 r = everyPath(k: K::B) + noPath(k: K::B);   // 3 + 20
+    if (live != 0) { return cast<uint8>(100 + live); }
+    return cast<uint8>(r + 19);
+}

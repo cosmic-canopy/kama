@@ -1773,6 +1773,9 @@ marker, whether it is a local from outside the `match` or the arm's own binding:
 the source alive, as a ternary arm does; otherwise it is refused. <!-- xfail: match_arm_bare_named, match_arm_bare_binding -->
 Unlike a ternary arm, an arm may `give`: every arm's moves meet at the end of the `match`, as an `if`'s
 branches meet, so a value given in one arm and not another is the "moved on some paths" error an `if` gets.
+So is a store whose right side gives its own target away on some paths only (`x = match (k) { case A: <!-- xfail: store_target_some_paths -->
+{ s = eat(l: give x); := L.make(v: 3); } case B: L.make(v: 2); }`): whether to drop the old `x` would be a run-time
+question. Given on every path or none, the store knows. <!-- test: store_target_every_path -->
 A value-producing `match` may also be assigned to an existing binding or field of any type, `string` included.
 It takes its type from where it stands, so as a receiver or an indexed operand, which name none, it is refused: <!-- xfail: match_receiver_untyped -->
 bind it to a typed local first. Handed to a contract parameter, each arm is borrowed as that contract, for <!-- test: contract_arm_choice -->
@@ -1891,6 +1894,8 @@ t = Tree::Node(kids: give one);     // …and holds a value again
 ```
 
 A local moved on only some paths cannot be assigned: whether to drop its old value would be a run-time question. <!-- xfail: move_reassign_maybe -->
+A handle over a contract (`Owned<Shape>`, `Shared<Shape>`) can, since a `give` empties it: its drop is right on <!-- test: contract_handle_give_ok -->
+every path. A handle over a type is a value like the rest, and is refused the same way. <!-- xfail: move_reassign_maybe -->
 Moving, inside a loop, a value declared outside it is allowed only when every path back to the loop's start — the <!-- xfail: move_in_loop, move_in_loop_partial, move_in_loop_continue -->
 end of the body, and each `continue` — assigns it again; otherwise the next pass would move it a second time. A
 `break` carries its state out of the loop, so a local moved before a `break` and live at the loop's own exit is

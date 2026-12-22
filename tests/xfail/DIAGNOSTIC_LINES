@@ -1415,7 +1415,7 @@ move_in_loop	move_in_loop.kama:9:0
 move_in_loop_break_maybe	move_in_loop_break_maybe.kama:15:4
 move_in_loop_continue	move_in_loop_continue.kama:12:22
 move_in_loop_partial	move_in_loop_partial.kama:10:0
-move_reassign_maybe	move_reassign_maybe.kama:10:4
+move_reassign_maybe	move_reassign_maybe.kama:14:4 move_reassign_maybe.kama:21:4
 move_reassign_rhs_moved	move_reassign_rhs_moved.kama:10:21
 move_reuse_same_scope	move_reuse_same_scope.kama:9:23
 named_const_narrow	named_const_narrow.kama:1:40
@@ -2180,6 +2180,7 @@ static_ref_ternary_arm	static_ref_ternary_arm.kama:8:23
 static_shadows_inherited	static_shadows_inherited.kama:11:0
 static_this	static_this.kama:5:42
 static_virtual	static_virtual.kama:5:4
+store_target_some_paths	store_target_some_paths.kama:18:4 store_target_some_paths.kama:23:4 store_target_some_paths.kama:28:4
 store_value_moved_in_place	store_value_moved_in_place.kama:16:12
 store_value_moves_collection	store_value_moves_collection.kama:15:4 store_value_moves_collection.kama:17:4
 store_value_stale_payload	store_value_stale_payload.kama:14:36

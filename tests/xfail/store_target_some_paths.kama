@@ -1,0 +1,31 @@
+// A store drops its target's old value only if the target is still live after the right side, and kama keeps no drop
+// flag. So a right side that gives the target away on some paths only is refused, as a target moved on some paths
+// before the store is: through 0.9.1302 each of these built and, on the path that did not move it, never dropped the old
+// value (a counting destructor left one alive): a `match` arm's block, a value arm, and a ternary's arm.
+static int32 live = 0;
+type resource L {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; live = live + 1; }
+    ~L() { live = live - 1; }
+    public const fn int32 get() { return this.v; }
+}
+type enum K { A, B }
+fn int32 eat(L l) { return l.get(); }
+fn L wrap(L r) { return give r; }
+fn L mkR(int32 n) { return L.make(v: n); }
+fn int32 inBlock(K k) {
+    L x = L.make(v: 1); int32 s = 0;
+    x = match (k) { case B: L.make(v: 2); case A: { s = eat(l: give x); := L.make(v: 3); } };
+    return x.get();
+}
+fn int32 valueArm(Optional<int32> o) {
+    L r = L.make(v: 1);
+    r = match (o) { case Some(value: v): wrap(r: give r); case None: mkR(n: 7); };
+    return r.get();
+}
+fn int32 ternary(bool b) {
+    L x = L.make(v: 1);
+    x = b ? wrap(r: give x) : L.make(v: 2);
+    return x.get();
+}
+fn uint8 main() { return cast<uint8>(inBlock(k: K::B) + valueArm(o: Optional::None) + ternary(b: false) + live); }

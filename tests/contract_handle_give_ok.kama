@@ -1,5 +1,7 @@
 // A handle over a contract given on one path only is dropped on the others, since a give nulls it; one given and then
 // stored again is live; a `Shared` copied stays live. (xfail/contract_handle_give_moved refuses a use after a give.)
+// A store into a handle given on some paths drops what it holds on the others, and one into a `Shared` given away
+// checks no access, as it holds nothing: through 0.9.1306 both were refused, the `Shared` one as a use after the move.
 import { std::memory::Owned, std::memory::Shared };
 type contract Getter for value, resource { fn int32 get(int32 k); }
 type value W implements Getter { public int32 n; public ctor make(int32 n) { this.n = n; } public fn int32 get(int32 k) { return this.n + k; } }
@@ -17,7 +19,22 @@ fn int32 inLoop() {
     while (i < 2) { z = z + eatO(p: give p); Owned<Getter> n = new W.make(n: 40); p = give n; i = i + 1; }
     return z + 38;
 }
+fn int32 someThenStore(bool b) {
+    Owned<Getter> p = new W.make(n: 1); int32 z = 0;
+    if (b) { z = eatO(p: give p); }
+    Owned<Getter> n = new W.make(n: 40); p = give n; return p.get(k: 2);
+}
+fn int32 sharedRestored() { Shared<Getter> p = new W.make(n: 1); int32 z = eatS(p: give p); Shared<Getter> n = new W.make(n: 40); p = give n; return p.get(k: z); }
+fn int32 sharedSome(bool b) {
+    Shared<Getter> p = new W.make(n: 1); int32 z = 2;
+    if (b) { z = eatS(p: give p); }
+    Shared<Getter> n = new W.make(n: 40); p = copy n; return p.get(k: z) + n.get(k: 0) - 40;
+}
+fn int32 eatSW(Shared<W> p) { return 2; }
+fn int32 classShared() { Shared<W> p = new W.make(n: 1); int32 z = eatSW(p: give p); Shared<W> n = new W.make(n: 40); p = give n; return p.get(k: z); }
 fn uint8 main() {
+    if (someThenStore(b: true) != 42 || someThenStore(b: false) != 42 || sharedRestored() != 42 || sharedSome(b: true) != 42
+        || sharedSome(b: false) != 42 || classShared() != 42) { return 3; }
     Owned<Getter> p = new W.make(n: 1);
     bool ok = onePath() == 42 && restored() == 42 && copied() == 42 && take(p: give p, k: 1) == 42 && inLoop() == 42;
     return cast<uint8>(ok ? 42 : 1);

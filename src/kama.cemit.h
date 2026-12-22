@@ -4963,6 +4963,7 @@ private:
     void emitUnwindToLoop(int depth);                          // break/continue: innermost..loop boundary
     int  innermostLoopIndex() const;                           // the enclosing loop body's scope, or -1 (none in this function)
     bool assignTargetLive(const std::string& key) const;      // the assignment's target still holds a value to drop
+    bool storeTargetLive(const std::string& key, int line);   // ...a store's own target, after its right side (KR-629)
     bool variantCopyable(const ClassInfo& c);                  // an enum copies when every payload does
     bool payloadCopyable(const std::string& cType_);           //   …one payload's type
     bool variantNeedsCopyFn(const ClassInfo& ci);              //   …and whether its copy is a call (`T__copy`)

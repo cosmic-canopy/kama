@@ -14052,9 +14052,10 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     const std::string& nm = *lid->value;
                     auto ms = _moveState.find(nm);
                     // A contract local drops nothing: bound again, it points at the new object whatever it was (KR-622).
+                    // A handle is nulled where it is given, so dropping its old value is right on every path.
                     const auto lt = _localTypes.find(nm);
                     if (ms != _moveState.end() && ms->second == MoveState::MaybeMoved
-                        && !(lt != _localTypes.end() && isInterface(lt->second))) {
+                        && !(lt != _localTypes.end() && (isInterface(lt->second) || isSmartPtrClass(lt->second)))) {
                         unsupported(("`" + nm + "` was given away on some paths but not others, so this assignment "
                                      "cannot know whether to drop its old value — give it away on every path or "
                                      "none before assigning it, or assign it inside each branch").c_str(), n);
@@ -14135,7 +14136,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 std::string e = emitIntoHandle(lty0, as->expression, 0, n->line);
                 _hoistOK = ph;
                 flushHoisted(depth);
-                if (assignTargetLive(lvalueMoveKey(as->unaryExpression))) { indent(depth); *_out << kamaMember(lty0, "dtor") << "(&" << b << ");\n"; }
+                if (storeTargetLive(lvalueMoveKey(as->unaryExpression), n->line)) { indent(depth); *_out << kamaMember(lty0, "dtor") << "(&" << b << ");\n"; }
                 indent(depth); *_out << b << " = " << e << ";\n";
                 return;
             }
@@ -14351,7 +14352,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             // the whole release-and-reseat with an address check (a no-op for `a = a`).
             int d2 = depth;
             if (rhsLval) { indent(depth); *_out << "if (&" << b << " != &(" << src << ")) {\n"; d2 = depth + 1; }
-            if (assignTargetLive(lvalueMoveKey(as->unaryExpression))) { indent(d2); *_out << kamaMember(ty, "dtor") << "(&" << b << ");\n"; }   // release b's old (if live)
+            if (storeTargetLive(lvalueMoveKey(as->unaryExpression), n->line)) { indent(d2); *_out << kamaMember(ty, "dtor") << "(&" << b << ");\n"; }   // release b's old (if live)
             indent(d2); *_out << b << " = " << src << ";\n";
             if (rhsLval) {                                       // reseat from a named smart ptr
                 // Default the natural op (Owned -> give, Shared/Weak -> copy); a marker overrides.
@@ -14441,7 +14442,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     std::string rv = emitExpression(rhs);
                     // After the right side: `r = wrap(r: give r)` consumed the old value, and dropping it too
                     // would free it twice.
-                    bool bMoved = !assignTargetLive(lname);
+                    bool bMoved = !storeTargetLive(lname, n->line);
                     std::string t;
                     if (valueFirst) {
                         t = holdStoreValue(rv, lty).read;
@@ -14513,7 +14514,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                         flushHoisted(depth);
                         src = copyFirst(lty, src, depth);
                         b = placeOnce(b, depth);
-                        if (assignTargetLive(lkey)) { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
+                        if (storeTargetLive(lkey, n->line)) { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                         if (!lkey.empty()) _moveState[lkey] = MoveState::NotMoved;
                         indent(depth); *_out << b << " = " << src << ";\n";
                         return;
@@ -14522,7 +14523,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     std::string mv = moveOnlySource(rhs, n->line);
                     if (!lname.empty() && !mv.empty() && mv == lname)
                         unsupported("handing a value onto itself would use it after it was dropped", n);
-                    const bool live = assignTargetLive(lkey);
+                    const bool live = storeTargetLive(lkey, n->line);
                     if (!lkey.empty()) _moveState[lkey] = MoveState::NotMoved;   // target live again
                     std::string b = emitExpression(as->unaryExpression), src = emitExpression(rhs);
                     line(n->line);
@@ -14564,7 +14565,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                     indent(depth); *_out << lty << " " << t << " = " << rv << ";\n";
                 }
                 b = placeOnce(b, depth);
-                if (assignTargetLive(lkey)) { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
+                if (storeTargetLive(lkey, n->line)) { indent(depth); *_out << kamaMember(lty, "dtor") << "(&" << b << ");\n"; }
                 if (!lkey.empty()) _moveState[lkey] = MoveState::NotMoved;
                 indent(depth); *_out << b << " = " << t << ";\n";
                 return;
@@ -14667,7 +14668,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 if (valueFirst) {
                     // A live destructible target is dropped once the value is built, which may have consumed it, and the
                     // place is reached once for the drop and the store (placeOnce).
-                    const bool live = destructible && assignTargetLive(mkey);
+                    const bool live = destructible && storeTargetLive(mkey, n->line);
                     const HeldValue hv = holdStoreValue(rv, lhsCType);
                     {
                         const PlaceAfterValue pav(*this, refusedAt);
@@ -14692,7 +14693,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 // RAII: drop a live destructible LHS before the blit (its owned resource would leak). Judged after
                 // the right side, which may have consumed it (`t = Tree::Node(kids: listOf(give t))`); and the new
                 // value is built into a temporary FIRST, because it may read the old one (`t = Node(kids: copy …)`).
-                if (destructible && assignTargetLive(mkey)) {
+                if (destructible && storeTargetLive(mkey, n->line)) {
                     std::string tmp = "kama_asgn" + std::to_string(_tempCounter++);
                     indent(depth); *_out << lhsCType << " " << tmp << " = " << rv << ";\n";
                     lhs = placeOnce(lhs, depth);
@@ -27651,6 +27652,28 @@ bool CEmitter::assignTargetLive(const std::string& key) const
     if (key.empty()) return true;
     auto it = _moveState.find(key);
     return it == _moveState.end() || it->second == MoveState::NotMoved;
+}
+
+// ...asked by a store of its own target, after the right side. Moved on SOME paths of it, whether to drop the old value
+// would be a run-time question, and kama keeps no drop flag, so the store is refused as it is when the target was moved
+// on some paths before it: through 0.9.1302 `x = match (k) { case B: L.make(v: 2); case A: { s = eat(l: give x); := …; } }`
+// dropped nothing on `K::B`, and the old `x` leaked (KR-629).
+bool CEmitter::storeTargetLive(const std::string& key, int line)
+{
+    auto it = key.empty() ? _moveState.end() : _moveState.find(key);
+    // A handle given on some paths was nulled there, so its drop is a no-op on those and right on the others.
+    if (it != _moveState.end() && it->second == MoveState::MaybeMoved) {
+        auto lt = _localTypes.find(key);
+        const LiveLocal* ll = findLive(key);   // a `give fn`'s field is an entry of its scope
+        if ((lt != _localTypes.end() && isSmartPtrClass(lt->second)) || (ll && isSmartPtrClass(ll->className))) return true;
+    }
+    if (it != _moveState.end() && it->second == MoveState::MaybeMoved) {
+        unsupported(("`" + key + "` is given away on some paths of this assignment's right side but not others, so the "
+                     "assignment cannot know whether to drop its old value — give it away on every path or none, or "
+                     "assign it inside each branch").c_str(), line);
+        return false;
+    }
+    return assignTargetLive(key);
 }
 
 // At a back edge of `loop` — the end of its body, or a `continue` — every outer local given away in the
@@ -41096,8 +41119,28 @@ std::string CEmitter::writeAccessC(SharedExpression target, int line)
 {
     // A constructor's object is not yet any handle's, and a destructor's no longer is.
     if (_probingTemplate || _inNamedCtorBody || _inDtorBody) return "";
+    // A local given away holds nothing, so its store frees nothing an access could hold: none is checked where it was
+    // given on every path, and a handle given on some (nulled there) is checked where it still holds one. Its read here
+    // is no use after the move: through 0.9.1306 `eatS(p: give p); p = give n` was refused so, with `p` a
+    // `Shared<Getter>` or a `Shared<W>`.
+    bool given = false;
+    const ASTNode* wt = _writeTarget;
+    if (auto* id = dynamic_cast<IdentifierNode*>(target.get()))
+        if (id->value && (!id->qualifier || id->qualifier->empty())) {
+            auto ms = _moveState.find(*id->value);
+            auto lt = _localTypes.find(*id->value);
+            if (ms != _moveState.end() && ms->second == MoveState::Moved) return "";
+            if (ms != _moveState.end() && ms->second == MoveState::MaybeMoved) {
+                if (lt == _localTypes.end() || !isSmartPtrClass(lt->second)) return "";   // its store is refused before
+                given = true;
+                _writeTarget = id;
+            }
+        }
     AccessTarget t; bool impure = false;
-    if (!accessTargetOf(target, t, &impure, /*bareWhole=*/true)) {
+    const bool found = accessTargetOf(target, t, &impure, /*bareWhole=*/true);
+    _writeTarget = wt;
+    if (found && given) return "(" + t.obj + " ? " + accessCheckC(t, true, line) + " : (void)0)";
+    if (!found) {
         if (impure)
             unsupported(("this write reaches a value a `Shared` may hold through `" + t.shown + "`, whose reading runs "
                          "code — name the object first, so the write's access knows which object it changes").c_str(), line);
