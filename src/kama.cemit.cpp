@@ -36699,6 +36699,27 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                     val = t;
                 }
             }
+            // A handle a call returns (`ref x.getH()`, `readC(h: fresh())`) is a temporary too, and a borrow of it names
+            // the object it holds, so a non-const `ref` may take it: the handle is held to the end of the statement and
+            // dropped there, which keeps an object only it owns alive through the call and a write to what the call
+            // returns (`pick(h: ref x.getH()) += 2`). C++ keeps the `shared_ptr` that `*f()` reads to the end of the full
+            // expression, and Rust a temporary to the end of its statement. Through 0.9.1266 its address was taken, which
+            // clang refused, "cannot take the address of an rvalue" (KR-637).
+            if (!valHoisted && (isSmartPtrClass(argCls) || !dt.empty()) && isCRvalue(argExpr)) {
+                auto* inv = dynamic_cast<InvocationNode*>(argExpr.get());
+                if (!inv || invocationReturnsPlace(inv) || !_classes.count(argCls) || !_classes[argCls].destructible)
+                    val = "(*(" + argCls + "[]){ " + val + " })";   // a copy of storage that something else owns
+                else if (!_hoistOK)
+                    unsupported(("borrowing what `" + unparseExpr(argExpr) + "` returns needs that " + demangleForDisplay(argCls)
+                                 + " held until the call returns, and dropped after — there is no statement slot for that "
+                                   "here; bind it to a local first").c_str(), srcLine);
+                else {
+                    std::string t = "kama_refarg" + std::to_string(_tempCounter++);
+                    _hoisted.push_back(argCls + " " + t + " = " + val + ";");
+                    recordDestructibleLocal(t, argCls);
+                    val = t;
+                }
+            }
             if (isSmartPtrClass(argCls) && _classes[argCls].collElemClass == p.className) {
                 if (smartKind(argCls) == CollKind::Weak)
                     unsupported(("cannot borrow through a `Weak<" + p.className

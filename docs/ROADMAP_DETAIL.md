@@ -4692,34 +4692,6 @@ indices only. Without the `Shared<DynamicArray<int32>>` (`P p` or `Shared<P>` al
 KR-580 is the same tail missing at another site, a mint in a `borrow` header; the two want the one rule that every call
 of a `@trackCaller` method appends it. **Size:** S.
 
-<a id="s2-ref-of-returned-handle"></a>
-
-#### `ref` of a handle a call returns reaches clang (KR-637)
-
-```kama fragment
-type resource Holder { Shared<H> h; public fn Shared<H> getH() { return copy this.h; } }
-fn ref int32 pick(ref H h) { return h.at(); }
-pick(h: ref x.getH()) += 2;
-```
-
-clang refuses the C: "cannot take the address of an rvalue" of the `Shared<H>` the call returns (probe `g05`;
-`0.9.1243` to `0.9.1253`). `ref` of a handle names its object, and the handle here is a temporary. `ref mk()`, with
-`mk` returning a value type, is refused, "a non-`const` `ref` cannot take a temporary (a call/constructor result)"; a
-call returning a handle passes that check because the place is the object, not the handle. The answer wants deciding:
-hold the returned handle in a temporary to the end of the statement, which keeps an object the handle alone owns alive
-for the call, or refuse it as every other temporary is. **Size:** S.
-
-**Ruled 2026-12-22 (the maintainer): held to the end of the statement.** C++ and Rust both answer this way. `*f()` on a
-returned `shared_ptr` is a place in the pointee, and the temporary lives to the end of the full expression; a Rust
-temporary lives to the end of its statement.
-
-1. `pick(h: ref x.getH()) += 2` holds the returned handle in a temporary, so an object only that handle owns lives
-   through the call and the write, and the handle is dropped when the statement ends.
-2. A place derived from it that would outlive the statement, a `borrow` window or a `ref` binding over it, is refused,
-   as a place derived from any temporary is.
-3. A `ref` of a value a call returns stays refused ("a non-`const` `ref` cannot take a temporary"). The handle differs
-   because its place is the object it holds.
-
 <a id="s2-call-access-forwarder"></a>
 
 #### A call's own access misses a place or a view handed to it through a forwarder (KR-639)

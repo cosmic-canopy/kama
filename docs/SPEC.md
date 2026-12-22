@@ -2217,7 +2217,9 @@ each held in storage of the parameter's type, and so is a value built in place f
 temp dies at the end of the statement — before the next one runs, as a call receiver's does — so a **non-`const` `ref`/`out` cannot take one**: the callee's <!-- xfail: ref_literal_mutable, ref_string_literal_mutable, ref_temporary_nonconst, ref_rvalue_mutable, ref_composite_temporary -->
 write would land in storage nothing can read back. The repair is whichever the callee meant — bind a
 local if it really writes, or say `const ref` if it never did. Prefer `const ref` for any parameter you
-only read; it is what makes the borrow usable at a call site.
+only read; it is what makes the borrow usable at a call site. A handle a call returns is the exception, <!-- test: ref_returned_handle -->
+because a borrow of a handle names the object it holds: `pick(h: ref x.getH()) += 2` holds the returned
+handle to the end of the statement, so the write lands in the object, and drops the handle there.
 
 **No borrow in a call overlaps a mutable one.** Two `ref`/`out` arguments naming overlapping places hand the <!-- xfail: ref_arg_overlap, ref_arg_overlap_field, ref_arg_overlap_receiver -->
 callee two mutable borrows of one object, and so does a `ref`/`out` argument overlapping the receiver of a

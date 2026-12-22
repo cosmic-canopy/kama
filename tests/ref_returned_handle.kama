@@ -1,0 +1,50 @@
+// A `ref` or `const ref` of a handle a call returns names the object the handle holds: the handle is held to the end of
+// the statement and dropped there (KR-637). Through 0.9.1266 the address of the call's result was taken, which clang
+// refused ("cannot take the address of an rvalue"). A value a call returns stays refused to a non-const `ref`
+// (tests/xfail/ref_temporary_nonconst). Returns 42.
+import { std::memory::Shared };
+
+static int32 drops = 0;
+
+type resource H {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public fn ref int32 at() { return this.v; }
+    public const fn int32 get() { return this.v; }
+    ~H() { drops = drops + 1; }
+}
+
+type resource Holder {
+    Shared<H> h;
+    public ctor make() { Shared<H> s = new H.make(v: 40); this.h = give s; }
+    public fn Shared<H> getH() { return copy this.h; }
+    public const fn int32 val() { return this.h.get(); }
+}
+
+type resource Reader {
+    int32 k;
+    public ctor make(const ref H h) { this.k = h.get(); }
+    public fn int32 plus(ref H h) { return h.get() + this.k; }
+}
+
+fn Shared<H> fresh(int32 v) { Shared<H> s = new H.make(v: v); return s; }
+fn ref int32 pick(ref H h) { return h.at(); }
+fn const ref H same(const ref H h) { return h; }
+
+fn int32 run() {
+    Holder x = Holder.make();
+    pick(h: ref x.getH()) += 2;               // the object `x` shares: only the returned copy of the handle is dropped
+    if (x.val() != 42 || drops != 0) { return 1; }
+    pick(h: ref fresh(v: 5)) += 1;            // an object only the held handle owns, dropped as the statement ends
+    if (drops != 1) { return 2; }
+    Reader r = Reader.make(h: fresh(v: 7));   // a `const ref` parameter, a constructor's
+    if (drops != 2) { return 3; }
+    int32 p = r.plus(h: ref fresh(v: 3));     // a method's
+    if (p != 10 || drops != 3) { return 4; }
+    int32 seen = 0;
+    borrow same(h: fresh(v: 9)) as w { seen = w.get() + drops; }   // a window's head: held until the window closes
+    if (seen != 12 || drops != 4) { return 5; }
+    return x.val();
+}
+
+fn uint8 main() { return cast<uint8>(run()); }
