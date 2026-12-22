@@ -4833,7 +4833,8 @@ programs).
 - **A second defect filed, claimed and pushed alone** (`e388637a`, at the maintainer's word: file, claim, fix with the
   first): nothing was checked that goes into a raw pointer. A `Pt`, an `int32` or a pointer to another type handed
   to an `UnsafePtr<T>` destination passed `kama check` and clang refused it, on origin's `0.9.1257`. The held arc was
-  replayed onto it, each held commit's change the same.
+  replayed onto it, each held commit's change the same, and at the session's end onto the Windows box's KR-646 claim
+  (`914288d8`, docs only; one hunk beside a held row resolved by row id, the tip's change origin's line for line).
 - **Both fixed (`0.9.1432`).** The first was wider than filed. A pointee that is a type had no type at all, so
   `q[0] + 1`, `q[0] == q[0]`, `if (q[0])`, an unrelated class and `Optional<Pt> o = q[0]` passed too, where a list's
   element is refused at each.
