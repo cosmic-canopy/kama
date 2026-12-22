@@ -1,5 +1,5 @@
-// KR-459: without `@disjoint`, the two `View`s of an enum built from one place stand for all of it, so two children
-// may not write them. Must fail.
+// KR-459: without `@disjoint`, the two `View`s of an enum built from one place stand for all of it, so the case that
+// holds them both is refused where it is built, as two such views are in one call's arguments. Must fail.
 import { std::collections::DynamicArray, std::collections::View };
 type enum RowHalves { Halves(View<int32> top, View<int32> bottom); }
 fn RowHalves halves(ref DynamicArray<int32> d) {

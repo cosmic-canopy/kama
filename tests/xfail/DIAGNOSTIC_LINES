@@ -2336,6 +2336,8 @@ value_holds_move_only_enum	value_holds_move_only_enum.kama:4:0
 value_holds_move_only_generic	value_holds_move_only_generic.kama:3:0
 value_owns_resource	value_owns_resource.kama:3:0
 variant_untyped	variant_untyped.kama:4:23 variant_untyped.kama:4:41
+variant_view_payload_alias	variant_view_payload_alias.kama:12:66 variant_view_payload_alias.kama:13:66 variant_view_payload_alias.kama:15:23 variant_view_payload_alias.kama:17:75
+variant_view_payload_written	variant_view_payload_written.kama:17:99 variant_view_payload_written.kama:18:98 variant_view_payload_written.kama:19:58 variant_view_payload_written.kama:27:60
 view_arg_aliases_receiver	view_arg_aliases_receiver.kama:16:23
 view_arg_aliases_ref	view_arg_aliases_ref.kama:15:23
 view_arg_element_aliases_elem	view_arg_element_aliases_elem.kama:11:8
@@ -2417,7 +2419,7 @@ viewable_grants_nothing	viewable_grants_nothing.kama:5:0
 viewable_not_a_contract	viewable_not_a_contract.kama:5:0 viewable_not_a_contract.kama:7:4
 viewable_not_marked	viewable_not_marked.kama:19:44
 viewable_takes_no_args	viewable_takes_no_args.kama:4:0
-views_enum_not_disjoint	views_enum_not_disjoint.kama:12:94
+views_enum_not_disjoint	views_enum_not_disjoint.kama:12:94 views_enum_not_disjoint.kama:6:11
 virtual_class_empty	virtual_class_empty.kama:2:0
 virtual_in_plain	virtual_in_plain.kama:2:19
 virtual_on_value	virtual_on_value.kama:2:0

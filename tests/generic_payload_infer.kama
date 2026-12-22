@@ -6,7 +6,7 @@ import { std::collections::DynamicArray, std::collections::View, std::collection
 type enum Box<T> { One(T x), Zero }
 type enum Pair<K, V> { Both(K key, V value), Neither }
 type enum Wrap<T> { W(Optional<T> o) }
-type enum Halves<T> { Halves(View<T> before, View<T> after) }
+@disjoint type enum Halves<T> { Halves(View<T> before, View<T> after) }
 type enum ConstHalves<T> { Halves(ConstView<T> before, ConstView<T> after) }
 
 fn int32 weight<T>(T x) { return 1; }

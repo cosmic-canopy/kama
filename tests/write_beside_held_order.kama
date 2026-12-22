@@ -1,0 +1,37 @@
+// Places held beside a write, each read where kama says it is (xfail/variant_view_payload_written refuses the one that
+// was unsound): a view payload after the payload that grows its array; an operator's left operand read before its
+// right side writes it (SPEC: operands run in the order written); a value stored through a place a method hands
+// back, reached after the value; a field of a handle's object stored after the call that replaced the handle.
+import { std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared };
+type enum P { Both(ConstView<int32> v, int32 k), None }
+fn int32 growArr(ref DynamicArray<int32> a) { int32 i = 0; while (i < 100) { a.add(item: 0); i = i + 1; } return 2; }
+fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[0] + k; case None: 0; }; }
+fn int32 setFirst(ref DynamicArray<int32> xs) { xs[0] = 39; return 2; }
+type value V { public int32 x; public ctor make(int32 x) { this.x = x; } }
+type resource A {
+    DynamicArray<V> vs;
+    public ctor make() { this.vs = DynamicArray.empty(); this.vs.add(item: V.make(x: 1)); }
+    public fn ref V atV(isize i) { return this.vs[i]; }
+    public fn int32 grow() { int32 i = 0; while (i < 100) { this.vs.add(item: V.make(x: 0)); i = i + 1; } return 2; }
+    public const fn int32 first() { return this.vs[0].x; }
+}
+type value SH { public V v; public ctor make() { this.v = V.make(x: 1); } }
+type resource T {
+    Shared<SH> sh;
+    public ctor make() { Shared<SH> s = new SH.make(); this.sh = give s; }
+    public fn int32 reset() { Shared<SH> n = new SH.make(); this.sh = give n; return 0; }
+    public fn int32 run() { this.sh.v = V.make(x: this.reset() + 42); return this.sh.v.x; }
+}
+fn uint8 main() {
+    DynamicArray<int32> a = DynamicArray.empty();
+    a.add(item: 40);
+    int32 p = useP(p: P::Both(k: growArr(a: ref a), v: a.view()));
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 40);
+    int32 o = xs[0] + setFirst(xs: ref xs);
+    A h = A.make();
+    h.atV(i: 0) = V.make(x: 40 + h.grow());
+    T t = T.make();
+    bool ok = p == 42 && o == 42 && h.first() == 42 && t.run() == 42;
+    return cast<uint8>(ok ? 42 : 1);
+}

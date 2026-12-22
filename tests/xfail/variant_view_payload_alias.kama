@@ -1,0 +1,21 @@
+// A value's view payloads are handed on together, so two that may share a buffer, one of them written, are refused where
+// the case is built, as two such views in one call's arguments are. Through 0.9.1301 each of these built: a write through
+// one view replaced a payload the other's binding read (SEGV at an address the program chose). On a `@disjoint` enum only
+// its `View`s are checked apart when the case is built, so a `ConstView` beside them is refused the same way.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+type enum Two { Halves(View<int32> top, View<int32> bottom); }
+type enum RW { Both(View<int32> w, ConstView<int32> r); }
+@disjoint type enum Parts { Three(ConstView<int32> all, View<int32> top, View<int32> bottom); }
+fn int32 useTwo(Two t) { return match (t) { case Halves(top: a, bottom: b): a[0] + b[0]; }; }
+fn int32 useRW(RW t) { return match (t) { case Both(w: a, r: b): a[0] + b[0]; }; }
+fn int32 useParts(Parts t) { return match (t) { case Three(all: x, top: a, bottom: b): x[0] + a[0]; }; }
+fn int32 twoWriters(ref DynamicArray<int32> d) { return useTwo(t: Two::Halves(top: d.viewMut(), bottom: d.viewMut())); }
+fn int32 readerAfter(ref DynamicArray<int32> d) { return useRW(t: RW::Both(w: d.viewMut(), r: d.view())); }
+fn int32 beside(ref DynamicArray<int32> d) {
+    return useParts(t: Parts::Three(all: d.view(), top: d.viewMut().slice(from: 0, count: 1), bottom: d.viewMut().slice(from: 1, count: 1)));
+}
+fn int32 inArray() { InlineArray<int32>#(2) ia = [20, 1]; return useTwo(t: Two::Halves(top: ia.viewMut(), bottom: ia.viewMut())); }
+fn uint8 main() {
+    DynamicArray<int32> d = DynamicArray.empty(); d.add(item: 20); d.add(item: 1);
+    return cast<uint8>(twoWriters(d: ref d) + readerAfter(d: ref d) + beside(d: ref d) + inArray());
+}

@@ -4446,60 +4446,16 @@ payload binding, and a `give` in a `match` arm that returns first. Three were ol
 did not hold its object against a move (`0.9.1299`), and a payload binding of a `match` on a place a call hands back,
 which lost its subject (`0.9.1300`). `0.9.1249` shows the third, quoted with the review's probe name.
 
-### Found by the third review of the move rule, 2026-12-20 (KR-626)
+### Found by the third review of the move rule, 2026-12-20
 
 The third adversarial review of the same rule (`0.9.1250`, after the second review's fixes) ran about 130 probes on it
 and on `0.9.1249`. What it found in the rule was fixed before the commit: a move in a `match` arm that breaks out of a
 loop inside the construct, the receiver of `.split()` and of a call through a handle or a contract value, and a
 false refusal of a move in an arm that breaks out of a loop around the construct. Three were older, and `0.9.1249`
-shows each. One of them, a `give` of a handle over a contract that was not recorded as a move, is fixed in
-`0.9.1301`; another, a `Simd` lane read, was fixed in `0.9.1261`.
-
-<a id="s2-write-beside-held"></a>
-
-#### A place held for a later use outside a call's arguments is not judged against a write (KR-626)
-
-```kama fragment
-a[0] + clearRs(a: ref a)                                // `R`'s method-form `operator+` reads the freed element
-g[0][growG(g: ref g)]                                   // the row `g[0]` is indexed after `growG` freed it
-useP(p: P::Both(v: a.view(), k: growArr(a: ref a)))     // the view payload reads the freed buffer
-xs[0] + grow(xs: ref xs)                                // over `string`: 41 where 40
-```
-
-The first three build and read freed storage (probes `b09r_operator_left_resource_element`, `b22_index_on_element`,
-`b23_index_on_element_arg`, `b29_variant_view_payload`; ASan heap-use-after-free on `0.9.1252`). Since `0.9.1252` a
-call's arguments and receiver are judged: a place one hands over is reached where it is written, so a later argument
-that writes what it is in is refused (`fa(a: xs[0], b: grow(xs: ref xs))`, a view, an element receiver, a store in a
-`match` arm). An operator's left operand, an index's container and a variant's earlier payloads are reached the same
-way and are not judged yet; the `give` of each is refused since `0.9.1250`, so the places are held already
-(`_heldInFlight`), and the write question is asked of the same set. The fourth is memory-safe and out of order:
-`xs[0] + grow(xs: ref xs)` reads its left operand after the right side wrote it (`lop_ref_mut`, and `p01` over a
-`clear`, 39 where 61), and a value field read through a method the same (`lop_types`), where SPEC says an operator's
-operands run in the order written. For a left operand the answer may be a temporary instead of a refusal, as a scalar
-takes one already.
-
-A plain `=` is the fifth shape: `a.atV(i: 0) = V.make(x: 40 + a.grow())` stores a value type through a place a method
-hands back, emitted `(*atV(&a, 0)) = V_make(…)`, and clang reaches an aggregate store's place before its value, so the
-store writes into the buffer `grow` freed (probes `p04`/`p05` of the run-time hold's review, ASan heap-use-after-free on `0.9.1249`
-and `0.9.1253`). The third review met it through a handle field as well: `this.sh.v = V2.make(x: this.reset() + 42)`,
-with `reset` replacing `this.sh`, stores into the object it dropped (`n07`, one path; `n06` through two handles; ASan on
-both builds). A scalar, a `string` and an owning row stored the same way are sound (`p57`, `p58`, `p84`): the
-compound rule (refuseCompoundRhsWrite) is asked of compounds only. Whatever closes these shapes for one handle, the run-time
-hold must cover them for two, as it covers a compound's place and a call's arguments. The seventh review met two more
-through a box: an element of an `InlineArray` in the object it holds, `o.sh.ia[0] = o2.replaceSh() + 40`, which kama
-itself reaches before the value (`__set(kama_plc, 0, …)` on the array's address; `a13`, one handle `a21`, an `Owned`
-field `a22`), and an aggregate field, `o.sh.v = V.make(x: o2.replaceSh() + 40)` (`a15`, `a18`); ASan heap-use-after-free
-on `0.9.1249` and `0.9.1253` for each. The same places in a compound are checked since `0.9.1253`. The eighth met an
-index that replaces the box its container is reached through: `o.sh.ia[idx(o: o2)] += 2`, `idx` replacing `o.sh`, reaches
-the array before `idx` runs, with no hold and no box check, and so do a read, a `ref` argument and a plain `=` of it,
-a nested index, and a `DynamicArray` in the box (probes `c2_05` to `c2_05n`; ASan on `0.9.1249` and `0.9.1253`). With
-one handle it builds too (`int32 r = g.sg.items[g.replaceSg()]`, `c2_05k`, and through an `Owned`, `c2_05l`), where
-`o.sh.ia[1] += o.bumpK()` is refused: an index's operand is not asked whether it may replace a box on its container's
-path.
-
-An index's receiver that is a view or a borrowed `string` is the sixth (the fourth review of the run-time hold, probes
-`r11`, `r12`, ASan heap-use-after-free on `0.9.1249` and `0.9.1253`): `xs.view()[grow(xs: ref xs)]` and
-`s.bytes()[clr(s: ref s)]` read the storage the index's own call freed. **Size:** M.
+shows each. All three are fixed: a `give` of a handle over a contract that was not recorded as a move (`0.9.1301`),
+a place held outside a call's arguments that was not judged against a write (`0.9.1302`), and a `Simd` lane read
+(`0.9.1261`). By then the operator, index and value-first rules had closed all of the second's shapes but a variant's
+view payload, and the run-time hold trapped the box shapes.
 
 ### Found by the fourth and fifth reviews of the move rule, 2026-12-20 (KR-629..631)
 
@@ -4626,7 +4582,7 @@ holds stopped the walk for the box, so it was held, checked and judged by nothin
 that only a box check spans, and lost a hold's close when the compound's right side held a compound of its own. A box
 replaced while its old object lives on elsewhere traps too, since the check sees the replacement and not what it freed;
 `0.9.1249` built those. A field through an `InlineArray` element that is a handle, older, was fixed in `0.9.1260`. An eighth (241 probes, and the seventh's 229 again) found nothing in the
-hold or the check; KR-651..654 are older, and so is a box replaced by an index, which joins KR-626.
+hold or the check; KR-651..654 are older, and so is a box replaced by an index, which the run-time hold traps (probed on `0.9.1301`).
 
 <a id="s2-contract-access"></a>
 

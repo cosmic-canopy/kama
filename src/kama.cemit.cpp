@@ -46341,6 +46341,94 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                             if (vc->payload[i].name == *a->name->value && !placed[i]) { placed[i] = true; order.push_back(i); }
             for (size_t i = 0; i < vc->payload.size(); ++i) if (!placed[i]) order.push_back(i);
         }
+        // A view payload reads its storage where it is, so a later payload that moves or frees what it views is refused,
+        // as a call's later argument is (emitReorderedCall): through 0.9.1301 `P::Both(v: a.view(), k: growArr(a: ref a))`
+        // built, and the view read the buffer `growArr` had freed (KR-626). Judged once the payloads are emitted, and only
+        // if they were refused nothing: a `give` of what a view payload views is the in-flight hold's (KR-644), said once.
+        const long payloadsSaid = _diagAttempts;
+        auto judgeViewPayloads = [&] {
+            auto payloadAt = [&](size_t w) -> SharedExpression {
+                auto ai = byName.find(vc->payload[order[w]].name);
+                return ai == byName.end() ? SharedExpression() : ai->second->expression;
+            };
+            bool said = false;
+            for (size_t w = 0; w < order.size() && !said; ++w) {
+                SharedExpression ax = payloadAt(w);
+                if (!ax || !isViewCType(exprClass(ax))) continue;
+                // A view made from a named view value reads the storage that one views, which no write of the value
+                // (its window) moves, and whose own rule bounds it: `Halves(before: this.slice(…), after: this.slice(…))`
+                // in `View.splitAt`. One made from a view minted here is judged as that mint: through 0.9.1306
+                // `P::Both(v: a.view().slice(…), k: growArr(a: ref a))` read the buffer `growArr` freed.
+                {
+                    SharedExpression base = ax;
+                    while (auto* iv = dynamic_cast<InvocationNode*>(base.get())) {
+                        auto* ma = dynamic_cast<MemberAccessNode*>(iv->expression.get());
+                        if (!ma || !ma->expression || !isViewCType(exprClass(ma->expression))) break;
+                        base = ma->expression;
+                    }
+                    if (base != ax && dynamic_cast<ThisAccessNode*>(base.get())) continue;
+                    auto* bid = base != ax ? dynamic_cast<IdentifierNode*>(base.get()) : nullptr;
+                    if (bid && !(bid->qualifier && !bid->qualifier->empty())) continue;
+                }
+                std::vector<std::vector<std::string>> in;
+                std::vector<std::string> box;
+                size_t own = 0;
+                bool strict = false;
+                if (SharedExpression inb = !heldAtRunTime(ax, true) ? inlineViewBase(ax) : nullptr) {
+                    if (!placeCanMove(inb, in, box, false, &own, &strict)) continue;   // in place: no write moves it (KR-641)
+                } else {
+                    viewRootPlaces(ax, in);
+                    strict = heldAtRunTime(ax, true);
+                }
+                if (in.empty()) continue;
+                const std::string v = vc->payload[order[w]].name;
+                // A later payload that only mints a view of a place (a granted mint, then a view's own methods) moves no
+                // storage, so only the arguments its calls take, which run code, are judged here: `@disjoint`
+                // `Halves(top: d.viewMut().slice(…), bottom: d.viewMut().slice(…))` (KR-459). Two views of one buffer
+                // are judged apart, below (judgeViewAliases). Only std's containers and views are trusted so: a program's
+                // own mint is a body like any other, and one that grows its storage freed the first payload's (through
+                // 0.9.1301 `Two(a: g.viewMut().slice(…), b: g.viewMut().slice(…))` built).
+                auto mintArgs = [&](SharedExpression e, std::vector<SharedExpression>& out) -> bool {
+                    std::vector<SharedExpression> args;
+                    for (;;) {
+                        auto* iv = dynamic_cast<InvocationNode*>(e.get());
+                        auto* ma = iv ? dynamic_cast<MemberAccessNode*>(iv->expression.get()) : nullptr;
+                        if (!ma || !ma->expression || !ma->identifier || !ma->identifier->value) return false;
+                        if (iv->args) for (auto& a : *iv->args) if (a && a->expression) args.push_back(a->expression);
+                        const std::string mc = exprClass(ma->expression);
+                        if (!contiguousElemColl(mc)) return false;
+                        if (isViewCType(mc)) { e = ma->expression; continue; }
+                        auto ci = _classes.find(mc);
+                        if (ci == _classes.end() || (iv->args && !iv->args->empty()) || !argIsPlainRead(ma->expression)
+                            || !grantedMint(ci->second, *ma->identifier->value)) return false;
+                        out = args;
+                        return true;
+                    }
+                };
+                for (size_t w2 = w + 1; w2 < order.size() && !said; ++w2) {
+                    SharedExpression later = payloadAt(w2);
+                    std::vector<SharedExpression> parts;
+                    if (!later || !mintArgs(later, parts)) parts = { later };
+                    std::vector<std::string> hit, moved;
+                    int hitLine = 0, movedLine = 0;
+                    SharedExpression part;
+                    for (auto& x : parts)
+                        if (x && !argIsPlainRead(x) && laterWriteMoves(in, box, true, x, hit, hitLine, own, strict)) { part = x; break; }
+                    if (!part) continue;
+                    later = part;
+                    const std::string by = vc->payload[order[w2]].name;
+                    const bool frees = !strict || laterWriteMoves(in, box, true, later, moved, movedLine, own, false);
+                    unsupported(("the payload `" + by + "` writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
+                                 + "), which `" + unparseExpr(ax) + "` views, given before it as the view payload `" + v + "`"
+                                 + (frees ? ": payloads run in the order written, so `" + v + "` would read storage `" + by
+                                            + "` moved or freed"
+                                          : ". A `Shared` may hold what `" + v + "` views, so it is held from where it is "
+                                            "written until the value is built, and any write there traps while it is held")
+                                 + ". Compute `" + by + "` into a local first").c_str(), srcLine);
+                    said = true;
+                }
+            }
+        };
         std::vector<bool> sequence(vc->payload.size(), false);
         {
             auto argOf = [&](size_t w) -> SharedExpression {
@@ -46565,6 +46653,43 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             }
             fieldC[fi] = fc; filled[fi] = true;
         }
+        // Two view payloads of one value may share a buffer only if neither writes it, as a call's views are held apart
+        // (KR-487): a value is handed on whole, and its views to two children. Through 0.9.1301 `Two(top: d.viewMut(),
+        // bottom: d.view())` on an enum that is not `@disjoint` built, and a write through one replaced a payload the
+        // other's binding read (SEGV at an address the program chose). Two `View`s of a `@disjoint` enum are checked
+        // apart when the case is built instead, and only they: a `ConstView` beside them is no part of the split.
+        auto judgeViewAliases = [&] {
+            struct VB { std::vector<std::vector<std::string>> places; bool known, writes, checked; std::string name; };
+            std::vector<VB> seen;
+            const bool disjoint = isDisjointEnum(ci.name);
+            for (size_t w = 0; w < order.size(); ++w) {
+                auto ai = byName.find(vc->payload[order[w]].name);
+                if (ai == byName.end() || !ai->second->expression) continue;
+                const std::string pc = fieldCType(ci.name, vc->payload[order[w]]);
+                if (!isViewCType(pc) && !carriesMutView(pc)) continue;
+                VB vb; vb.writes = carriesMutView(pc); vb.checked = disjoint && isMutViewCType(pc);
+                vb.name = vc->payload[order[w]].name;
+                vb.known = viewStoragePlaces(ai->second->expression, vb.places);
+                for (auto& o : seen) {
+                    if (!(vb.writes || o.writes) || (vb.checked && o.checked)) continue;
+                    std::string shared;
+                    bool apart = vb.known && o.known;
+                    for (auto& x : vb.places) for (auto& y : o.places)
+                        if (placesConflict(x, y)) { apart = false; if (shared.empty()) shared = placeText(x.size() <= y.size() ? x : y); }
+                    if (apart) continue;
+                    const std::string& wn = vb.writes ? vb.name : o.name;
+                    unsupported(("the view payloads `" + o.name + "` and `" + vb.name + "` of one value may share a buffer, and `"
+                                 + wn + "` is written: " + (shared.empty() ? std::string("the compiler cannot name the storage of "
+                                 "both") : "both cover `" + shared + "`") + ". A value hands its views on together, so they are "
+                                 "held apart as a call's are — unless the enum is `@disjoint`, whose `View`s are checked apart "
+                                 "when the case is built, or the parts are a `splitAt`'s").c_str(), srcLine);
+                    return;
+                }
+                seen.push_back(vb);
+            }
+        };
+        if (_diagAttempts == payloadsSaid) judgeViewAliases();
+        if (_diagAttempts == payloadsSaid) judgeViewPayloads();
         if (!apart.empty() && !_probingTemplate) {
             std::string tmpl = ci.name;
             auto gi = _genericTypeInsts.find(ci.name);

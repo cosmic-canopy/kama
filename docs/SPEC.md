@@ -2204,6 +2204,8 @@ and a `string` a read-only intrinsic is handed is read where it lies (`h.replace
 A receiver that is a view is reached before the arguments too, and reads what it views when the method runs, so it is
 judged as a view argument: `Win.over(v: xs.view()).firstPlus(k: grow(xs: ref xs))` is refused, and so is <!-- xfail: view_receiver_arg_write -->
 `xs.view().slice(from: grow(xs: ref xs), count: 1)`. <!-- xfail: view_receiver_slice -->
+A variant's payloads are judged as arguments: `P::Both(v: a.view(), k: growArr(a: ref a))` is refused, and <!-- xfail: variant_view_payload_written -->
+`P::Both(k: growArr(a: ref a), v: a.view())`, the view made after the growth, builds. <!-- test: write_beside_held_order -->
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->
 nor is an element written in place beside one (`a[0].add(by: a[1].bump())`: `a[1]` may be `a[0]`, which stays where
 it is), a `?:` over values, which is copied where it is written, or a later argument that only reads. A view of an <!-- test: inline_array_view_later_write -->
@@ -9691,12 +9693,17 @@ match (g.rowsAt(at: 2)) { case Halves(top: t, bottom: b): { scope { spawn job bl
 ```
 
 Without the attribute an enum's payloads each stand for the whole storage, so two writers of them are refused; two <!-- xfail: views_enum_not_disjoint -->
+views of one buffer in one case, one of them written, are refused where it is built, as two in one call's arguments <!-- xfail: variant_view_payload_alias -->
+are, and on a `@disjoint` enum only its `View`s are checked apart, so a `ConstView` beside them is refused too; two <!-- xfail: variant_view_payload_alias -->
 `ConstView`s read and share, so `@disjoint` on an enum no case of which holds two `View`s claims nothing and is refused, <!-- xfail: disjoint_claims_nothing, disjoint_args -->
 as are arguments to it. A split held in a local before its `match` names no place, as a view held in a local does, <!-- xfail: disjoint_split_in_local -->
 and nor does a split of a view held in a local, whose later uses would not be told from its parts; <!-- xfail: disjoint_split_over_local -->
 and a call holds two `@disjoint` values of one buffer apart as it holds two views (above). The check is a few <!-- xfail: disjoint_two_args_one_buffer -->
 comparisons a case: in a release build `splitAt` keeps two of them, since an empty `slice` points at its view's start.
-Through `0.9.1099` only std's `ViewHalves` and `ConstViewHalves` were trusted to split, by name.
+Through `0.9.1099` only std's `ViewHalves` and `ConstViewHalves` were trusted to split, by name. The parts are made by
+std's mints and a view's own methods: a program's own mint is a body like any other, which may grow the storage a part <!-- xfail: variant_view_payload_written -->
+made before it views, so two parts minted by it are refused; a type splits its storage in a method over std's
+containers, as `rowsAt` does.
 
 **A call holds the views it is handed apart,** as it holds its `ref` arguments, since its callee may hand two view
 parameters to two children. A written view may share its buffer with no other view, `const ref` argument or `const fn`
