@@ -3705,6 +3705,29 @@ Not about `const`.
   answers none, while a field read through it resolves (reasoned from the probes; the emitter is not read yet).
   **Size:** S.
 
+<a id="s2-raw-dest-unchecked"></a>
+
+### Nothing is checked that goes into a raw pointer (KR-660)
+
+**Found 2026-12-21 on `0.9.1257`,** probing the fix for KR-659: every rule that judges a value at a sink stops when the
+destination is a raw pointer. Not about `const`.
+
+| program, in an `unsafe fn` | `kama check` | clang |
+|---|---|---|
+| `UnsafePtr<Pt> z = p;` over a `Pt p` | clean | refused: a `Pt` initializing a `Pt *` |
+| `UnsafePtr<int32> z = k;` over an `int32 k` | clean | refused: an integer to a pointer |
+| `UnsafePtr z = p;` | clean | refused |
+| `UnsafePtr<int32> z = w;` over an `UnsafePtr<Pt> w` | clean | refused: incompatible pointer types |
+| `w = p;`, `takeP(q: p)` and `return p;`, each wanting an `UnsafePtr<Pt>` | clean | refused |
+| `takeN(q: k)` and `return k;`, each wanting an `UnsafePtr<int32>` | clean | refused |
+| `UnsafePtr<Pt> z = w;` | clean | builds |
+
+- **Why it is wrong.** Two tools disagree: what `kama check` passes, `kama build` cannot compile, and the author reads
+  clang's message about the generated C's mangled types.
+- **Where to look.** The rule for a pointer where its value is wanted returns at once when the destination is itself a
+  pointer, and the class and kind rules after it judge no destination that is not a plain class or a known kind.
+  **Size:** S.
+
 <a id="s2-contract-narrow"></a>
 
 ### A boxed contract cannot be narrowed back to its type (KR-314)
