@@ -1,0 +1,12 @@
+// A pointer to one type is not a pointer to another (KR-660): reading memory as another type is said with a `cast`.
+// Through 0.9.1431 each line passed `kama check` and clang refused the C ("incompatible pointer types"). The opaque
+// `UnsafePtr` converts to and from any typed pointer, as C's `void*` does, and `const` is added implicitly.
+type value Pt { public int32 x; public ctor make() { this.x = 0; } }
+unsafe fn void takeN(UnsafePtr<int32> q) { }
+unsafe fn UnsafePtr<int32> back(UnsafePtr<Pt> w) { return w; }
+unsafe fn void locals(UnsafePtr<Pt> w, UnsafePtr<int32> n) {
+    UnsafePtr<int32> z = w;
+    n = w;
+    takeN(q: w);
+}
+fn uint8 main() { return 0; }

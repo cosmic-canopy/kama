@@ -1,0 +1,23 @@
+// An element read through a raw pointer has the pointee's type, whatever names the pointer: a local, a parameter, a
+// call's result (KR-659). Through 0.9.1431 a pointee that is a type had none, so every line below passed `kama check`
+// and clang refused the C; the same lines over a list's element (`xs[0]`) were refused all along.
+type value Pt { public int32 x; public ctor make() { this.x = 0; } }
+type value Qt { public int32 x; public ctor make() { this.x = 0; } }
+fn void take(int32 v) { }
+unsafe fn UnsafePtr<Pt> same(UnsafePtr<Pt> q) { return q; }
+unsafe fn int32 sinks(UnsafePtr<Pt> q) {
+    int32 a = q[0];
+    a = q[0];
+    take(v: q[0]);
+    Qt w = q[0];
+    Optional<Pt> o = q[0];
+    int32 c = same(q: q)[0];
+    return q[0];
+}
+unsafe fn int32 operators(UnsafePtr<Pt> q) {
+    int32 r = q[0] + 1;
+    bool b = q[0] == q[0];
+    if (q[0]) { return 1; }
+    return r;
+}
+fn uint8 main() { return 0; }

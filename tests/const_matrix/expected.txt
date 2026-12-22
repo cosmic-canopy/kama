@@ -16,11 +16,6 @@
 ptr.arg.cast accepted KR-543
 userhandle.copy accepted KR-543
 userhandle.field accepted KR-543
-# KR-578: a handle copied out through a read-only raw pointer (the copy rule's reader stops at a raw pointer step;
-#   the direct call, `ptr.arg.handle.call`, is refused)
-ptr.handle.constbinding.copy accepted KR-578
-ptr.handle.dataptr.copy accepted KR-578
-ptr.arg.handle.copy accepted KR-578
 # KR-551: a generic's `const fn` hands back a copy of the `T` its object holds in a `const` field (point h)
 sink.return.constfield.generic accepted KR-551
 # KR-542: a call made directly on what a generic's `const fn` handed back as its `T` (point b)

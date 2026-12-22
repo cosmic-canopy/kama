@@ -1,0 +1,12 @@
+// A value is not moved out of an element read through a raw pointer, whatever names the pointer: the element would be
+// left holding a value that is still dropped. Through a pointer field this was refused already; through a local or a
+// parameter it passed `kama check` through 0.9.1431 (KR-659), and `R y = at(p: w, i: 0);` freed `x`'s list twice
+// (AddressSanitizer: heap-use-after-free). `std::ptr::relocate` moves one out bitwise, and `copy p[i]` copies one.
+import { std::collections::DynamicArray };
+type resource R {
+    DynamicArray<int32> xs;
+    public ctor make() { this.xs = DynamicArray.empty(); this.xs.add(item: 7); }
+}
+unsafe fn R at(UnsafePtr<R> p, isize i) { return p[i]; }
+unsafe fn T first<T>(UnsafePtr<const T> p) { return p[0]; }
+fn uint8 main() { return 0; }

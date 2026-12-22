@@ -2609,6 +2609,12 @@ fn uint8 main() { return go(); }
 - **The fix.** It closes with KR-532's step 2, by typing, as KR-545 does: `const` at a handle's argument is deep, so
   what a read-only pointer reaches is a read-only handle, and its copy into a writable local is a type mismatch. Today's
   rule is not patched first. **Size:** S, inside step 2.
+- **The plain form closed on this box (2026-12-21).** The program above is refused once an element read through a raw
+  pointer has its pointee's type whatever names the pointer, which R3 then types read-only: the matrix's
+  `ptr.handle.constbinding.copy`, `ptr.handle.dataptr.copy` and `ptr.arg.handle.copy` left its list, and
+  `ptr.arg.handle.pass` and `ptr.handle.callresult.copy` were added (an argument, and a pointer a call hands back),
+  each accepted on the compiler before. **Still open:** a generic body's own `T` copied through one
+  (`rawFirst<T>` reading `xs.dataPtr()[0]`, the generator's `*.rawfirst.*`), which keeps its plain type until point h.
 
 <a id="s2-const-audit"></a>
 
@@ -4778,10 +4784,10 @@ programs).
 - **Replayed twice.** `origin/dev` issued `0.9.1257` to its own change (a module an installed dependency does not list)
   and moved KR-656 between tables, so the held fixes were renumbered `0.9.1421` to `0.9.1430`, the held change the same
   line for line but the `VERSION` base; then onto this session's own filing (below), each held commit's change the same.
-- **KR-659 filed, claimed and pushed alone** (`20fb0df8`, at the maintainer's word: file, claim, fix in the arc): an
-  element read through a typed raw pointer is not type-checked (`int32 a = q[0];` over an `UnsafePtr<Pt>` passes `kama
-  check` and clang refuses it, reproduced on origin's `0.9.1257`). Not about `const`, but KR-578 closes by typing only
-  once such an element has a type: R3 can only type what has one.
+- **A defect filed, claimed and pushed alone** (`20fb0df8`, at the maintainer's word: file, claim, fix in the arc): an
+  element read through a typed raw pointer was not type-checked (`int32 a = q[0];` over an `UnsafePtr<Pt>` passed `kama
+  check` and clang refused it, reproduced on origin's `0.9.1257`). Not about `const`, but KR-578 closes by typing only
+  once such an element has a type: R3 can only type what has one. Fixed in the fourteenth session.
 - **Increment 2's first commit (`0.9.1431`): R3 for a handle, R4 for a spelled result, R6.**
   - **R3** is one hook in `exprClass`, `constFormIfReadOnly`: a marked handle read through a `const` place (a `const`
     binding, `this` in a `const fn` and in a `shared const fn`, an element of a `const ref` list, a `const` field, a
@@ -4819,23 +4825,60 @@ programs).
     `xfail/const_fn_handle_direct_call` (KR-542's program, refused by type), `xfail/const_handle_bind_plain`;
     `const_copy_ok` and two `xfail`s whose helper getters R4 refuses declare what they mean.
 
+**Done in a fourteenth session (2026-12-21, night).**
+- **The gate left running at `129f9e88` had died** four minutes in, when the thirteenth session closed (its log cut in
+  the middle of the fixture suite). Rerun detached from the session (`systemd-run --user`): green. Native 4,236,
+  sanitizer 4,237 and wasm 4,088 fixtures, 0 failed; 149 guards, 0 failed, `check-compiler-asan` 70 minutes of the two
+  hours. Its tree-sitter `node_modules` was copied in, so `check-treesitter` ran. macOS and Windows were not run.
+- **A second defect filed, claimed and pushed alone** (`e388637a`, at the maintainer's word: file, claim, fix with the
+  first): nothing was checked that goes into a raw pointer. A `Pt`, an `int32` or a pointer to another type handed
+  to an `UnsafePtr<T>` destination passed `kama check` and clang refused it, on origin's `0.9.1257`. The held arc was
+  replayed onto it, each held commit's change the same.
+- **Both fixed (`0.9.1432`).** The first was wider than filed. A pointee that is a type had no type at all, so
+  `q[0] + 1`, `q[0] == q[0]`, `if (q[0])`, an unrelated class and `Optional<Pt> o = q[0]` passed too, where a list's
+  element is refused at each.
+  - **The general pathway, not a helper at the sinks.** The prepared plan typed the element where a value meets a sink,
+    which would have left operators and conditions open. Instead, an element read through a raw pointer has the pointee's
+    type whatever names the pointer (`indexElemTypeRaw` falls back to `rawPtrIndexElem`), so every rule sees it. One
+    fact had been doing two jobs: "the element has no type" was also how the store path knew std's untracked relocate
+    (`nd[i] = od[j]`). That hatch is now written where it lives: an unmarked store into a slot a local pointer names is a
+    plain C store, judged for its type first and for a `const` pointer. The per-site widenings the untyped element had
+    needed are deleted: the `match` subject's and the `borrow` host's fallback, two arms of `receiverClass`,
+    `handoffSourceClass` and `addr(of:)`'s local arm.
+  - **The mirror** is one rule beside the one for a pointer where its value is wanted (`rejectValueAsRawPtr`): a value, or a pointer to another pointee, where a
+    raw pointer is wanted. `null`, the opaque `UnsafePtr` both ways and `const` added stay open, as in C. A generic
+    callee's unbound `T` is left to its instance.
+  - **Found by typing it, and ruled by the maintainer.** (1) `return p[i];` of a value that owns something, through a
+    local pointer, passed `kama check` on `0.9.1431`, and the program freed the element's list twice (AddressSanitizer:
+    heap-use-after-free). It is refused now, as it already was through a pointer field, and as Rust refuses a move out
+    of `*p`; `copy` or `std::ptr::relocate` say what is meant. Std and the twelve packages had no such site. One
+    fixture's generic `at<T>` and the control of one matrix cell (`ptr.arg.generic.read`) take `T: Copyable<T>` and
+    `copy`. (2) SortedMap's `values()` and `entries()` copied each value through `n[0].valConst(at:)`, which the copy
+    rule now judged, so a SortedMap of handles stopped compiling (two fixtures, three matrix cells). They read through
+    a read-only pointer to the node's values (`valsPtr()[i]`), as Map's and DynamicArray's iterators already do. That
+    is the same open path as those iterators (KR-545, and KR-578's generic form, both closed by point h and step 4),
+    and a write through a `const` SortedMap is still refused in both spellings probed.
+  - **Measured.** `kama check` over every fixture answers as on `0.9.1431`, but for the five new fixtures. The corpus C
+    is byte-identical but for the SortedMap fixtures, where `valConst(i)` became `valsPtr()[i]` (a handle still
+    retained) and a line number moved. The twelve packages answer as before. Matrix 1,205 cells: KR-578's three cells
+    left its list, two cells were added (`ptr.arg.handle.pass`, `ptr.handle.callresult.copy`), and both are accepted on
+    `0.9.1431`. Generator as before (13,902 chains, 508 minimal); it has no SortedMap carrier.
+  - Fixtures: `raw_elem_typed_ok` (run under ASan, UBSan and leak checks), `xfail/raw_elem_typed`,
+    `xfail/raw_elem_move_out`, `xfail/value_as_raw_ptr`, `xfail/raw_ptr_other_pointee`, each of the four accepted by
+    `0.9.1431`.
+
 **How the session opens.** `dev` holds this arc as local commits on `origin/dev`: the matrix and the generator, the
-briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and the first commit of its
-increment 2 (`0.9.1421` to `0.9.1431`). The last full gate ran at increment 1's head (*Done in a twelfth session*);
-increment 2's first commit ran the native fixtures, the matrix and the generator; macOS and Windows were not run.
-**A whole gate at increment 2's first commit was left running** when the thirteenth session ended: `./dev matrix` at
-`129f9e88` in the detached worktree `../kama-gate` (tree-sitter's `node_modules` copied in, emsdk sourced), its log
-`/tmp/claude-1000/-home-matt-Documents-kama/0ea18a8b-ce27-4f00-9502-a20d03608f1b/scratchpad/gate1268.log`, whose last
-line is `GATE-EXIT <code>` once it ends (about 70 minutes). Read it first: record the legs here, rerun a failing guard
-alone before blaming the change (`check-wasm-run` failed under load before, KR-571), then `git worktree remove
-../kama-gate`. Until it ends, do not touch that worktree, and expect heavy runs in the main tree to slow both.
+briefs, the `FixedArray` fix, step 1, B's rule for the raw pointer, step 2's increment 1 and two commits of its
+increment 2 (`0.9.1421` to `0.9.1432`). The last full gate ran at increment 2's first commit (*Done in a fourteenth
+session*). The second commit ran the native fixtures, the matrix and the generator. macOS and Windows were not run.
+A gate meant to outlive the session runs under `systemd-run --user`, never as the session's own background job.
 1. Fetch, and replay the local commits onto `origin/dev` if it moved. Nothing of the work is pushed but its filings.
    A replay rewrites the tree-sitter commit, so set the editors' pin again after it: the three `rev`s
    (`editor/zed/extension.toml`, `editor/helix/languages.toml`, `docs/editors.md`) to `git log -1 --format=%H --
    tree-sitter-kama`, committed on top; `check-editors` fails until then.
 2. `./dev build`, and `kama --version` names the new head. A gate worktree gets `tree-sitter-kama/node_modules` copied
    from the main tree (a copy, not a link: the ignore rule matches a directory), or `check-treesitter` passes unrun.
-3. `sh tools/check-const-matrix.sh` (30 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (50 s;
+3. `sh tools/check-const-matrix.sh` (50 s) and `KAMA_CONST_CHAINS_JOBS=16 sh tools/check-const-chains.sh` (100 s;
    5 min 19 s at one job, as `./dev check` runs it). A fix made on another machine shows in either as a line to delete
    or to list again under what refuses it now.
 4. Fix any open defect this box claims before the order below, since a defect comes before a feature.
@@ -4848,22 +4891,13 @@ with step 2, KR-543's first half with step 1).
 **The next session, in this order.** Step 1 is built (`0.9.1422` to `0.9.1425`), B's rule for the raw pointer
 (`0.9.1426`), and step 2's increment 1, *the type*, on 2026-12-21: `@handleFor`, `when [T: nonconst]` and the
 immutable-replacement rule (`0.9.1428`), and the read-only handle with decisions A, B and D (`0.9.1429`).
-1. The rest of step 2's increment 2, *depth is the type* (*Step 2, prepared*; its plan was approved on 2026-12-21, and
-   its first commit is built, *Done in a thirteenth session*): KR-659 (an element read through a typed raw pointer
-   typed, so R3 types KR-578's copy); C (`downgrade` and `tryUpgrade` as `const fn`); point b with F; a read-only handle
-   over a contract (`g2`, `g7`) with E at the call (the spike's other shortfall: it checks no bound against a
-   read-only form); and the two waiting programs. It closes what increment 1 leaves open and lists under KR-532 (the
-   matrix's `roform.holder.*`, the generator's `*.shhold.rohandle.*`: a holder's `const fn` handing back its plain `T`
-   through a read-only handle), KR-542's generic getter, KR-576's generic contract and KR-578.
-   - **KR-659, prepared (read, not built).** The kind rule reads `typeOfExpr` (`exprKind`) and the class rule reads
-     `exprClass`, and both answer nothing for `p[i]` over a local or a parameter pointer, on purpose: std's unsafe
-     containers `give p[i]` into relocated storage, which a known class would hold to the rule against giving out of an
-     element (`rawPtrIndexPointee`'s comment). So the element is typed where a value meets a sink, not in `exprClass`:
-     one helper the kind check (`rejectValueKindMismatch`, `rejectInitKindMismatch`) and the class check
-     (`rejectClassIdentityMismatch`, the init's `plainUserClass` gate) fall back to when the value answers nothing,
-     giving the pointee (`rawPtrIndexElem`, `rawPtrIndexPointee`) with R3 applied (`constFormIfReadOnly`), so a handle
-     copied through a read-only pointer is read-only (KR-578's `ptr.handle.*` cells). Its probes: the filing's table,
-     and the matrix's three KR-578 cells, which should leave their list.
+1. The rest of step 2's increment 2, *depth is the type* (*Step 2, prepared*; its plan was approved on 2026-12-21; its
+   first commit and the raw element's type are built, *Done in a thirteenth* and *fourteenth session*): C (`downgrade`
+   and `tryUpgrade` as `const fn`); point b with F; a read-only handle over a contract (`g2`, `g7`) with E at the call
+   (the spike's other shortfall: it checks no bound against a read-only form); and the two waiting programs. It closes
+   what increment 1 leaves open and lists under KR-532 (the matrix's `roform.holder.*`, the generator's
+   `*.shhold.rohandle.*`: a holder's `const fn` handing back its plain `T` through a read-only handle), KR-542's generic
+   getter and KR-576's generic contract. KR-578's generic form waits on increment 3.
 2. Increment 3, *generic bodies*: point h as ruled, decision 7's deep form with F's plain parameters, privacy as the
    spike built it (`99894a88`, `d1a325de`), `u4`, `x2` as a matrix cell, and a generator carrier that *takes* a `T`
    (every carrier today only holds one, which is why the generator never met `x1` or `x2`).
@@ -4900,7 +4934,7 @@ hunk onto `dev` at `0.9.1426` (commits `1ac79f84`'s marker, `e64c67d1`, `1288be2
      own clause (both built first, `0.9.1428`); narrowing (A, a hand-off included), B and D (`0.9.1429`). **Built.**
   2. *Depth is the type.* Point b, R3 for a handle, R4 with the caller-judges rule gone, C (`downgrade` and `tryUpgrade`
      as `const fn`), R6, F, E at the call, a contract's dispatch (`g2`, `g7`), and the two waiting programs. KR-542,
-     KR-551, KR-576 and KR-578 close here.
+     KR-551 and KR-576 close here, and KR-578's plain form (its generic one with increment 3).
   3. *Generic bodies.* Point h as ruled, decision 7's deep form, `u4`, the `x2` cell and a generator carrier that takes
      a `T`.
 
@@ -6190,53 +6224,6 @@ place-returning named members already work through one (`b.at(i: 1) = 7`, `b.at(
 call, with the writable or the read-only member picked as a type's index pair is (`pickIndexOp`), and every place rule
 that reads an index (the write scan, the argument rule, holds, a view's roots) reading it as that call. **Size:** M.
 
-<a id="s2-raw-element-untyped"></a>
-
-### An element read through a typed raw pointer is not type-checked (KR-659)
-
-**Found 2026-12-21 on `0.9.1257`,** building KR-532's typing of a handle read through a `const` place: a handle copied
-out through a read-only raw pointer (KR-578) stayed writable, because the element has no type for that rule to use.
-Not about `const`.
-
-| program, in an `unsafe fn` | `kama check` | clang |
-|---|---|---|
-| `int32 a = q[0];` over `UnsafePtr<Pt> q` | clean | refused: an `int32` initialized from a `Pt` |
-| `a = q[0];` | clean | refused |
-| `take(v: q[0])`, `take` taking an `int32` | clean | refused |
-| `Pt b = copy p[0];` over `UnsafePtr<Shared<Leaf>> p` | clean | refused |
-| `int32 x = q[0].x;` | clean | builds |
-| `p[0] == mk()` over `UnsafePtr<string> p`, `mk` returning a `string` (either way round, or beside a local) | refused: "operator on `string` requires both operands to be `string`" | |
-| `q[0] = copy h;` over `UnsafePtr<Shared<R>> q`, and `q[0] = h;` | clean | builds, and takes no count: dropping the slot frees `h`'s object (ASan heap-use-after-free) |
-| the first three over a `ref DynamicArray<Pt> xs` (`xs[0]`) | refused at each, "a local is declared `int32`…" | |
-
-- **Why it is wrong.** Two tools disagree: what `kama check` passes, `kama build` cannot compile. Whatever a rule asks
-  of the element's type (its kind at a sink, whether it is a handle read through a `const` place) is never asked.
-- **Where to look.** The kind check at a sink asks the value's class, and an element read through a raw pointer
-  answers none, while a field read through it resolves (reasoned from the probes; the emitter is not read yet).
-  **Size:** S.
-
-<a id="s2-raw-dest-unchecked"></a>
-
-### Nothing is checked that goes into a raw pointer (KR-660)
-
-**Found 2026-12-21 on `0.9.1257`,** probing the fix for KR-659: every rule that judges a value at a sink stops when the
-destination is a raw pointer. Not about `const`.
-
-| program, in an `unsafe fn` | `kama check` | clang |
-|---|---|---|
-| `UnsafePtr<Pt> z = p;` over a `Pt p` | clean | refused: a `Pt` initializing a `Pt *` |
-| `UnsafePtr<int32> z = k;` over an `int32 k` | clean | refused: an integer to a pointer |
-| `UnsafePtr z = p;` | clean | refused |
-| `UnsafePtr<int32> z = w;` over an `UnsafePtr<Pt> w` | clean | refused: incompatible pointer types |
-| `w = p;`, `takeP(q: p)` and `return p;`, each wanting an `UnsafePtr<Pt>` | clean | refused |
-| `takeN(q: k)` and `return k;`, each wanting an `UnsafePtr<int32>` | clean | refused |
-| `UnsafePtr<Pt> z = w;` | clean | builds |
-
-- **Why it is wrong.** Two tools disagree: what `kama check` passes, `kama build` cannot compile, and the author reads
-  clang's message about the generated C's mangled types.
-- **Where to look.** The rule for a pointer where its value is wanted returns at once when the destination is itself a
-  pointer, and the class and kind rules after it judge no destination that is not a plain class or a known kind.
-  **Size:** S.
 
 <a id="s2-contract-narrow"></a>
 

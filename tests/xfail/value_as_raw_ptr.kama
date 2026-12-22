@@ -1,0 +1,17 @@
+// A value is not a pointer to it, at any sink (KR-660): the mirror of a pointer where its value is wanted
+// (`unsafeptr_as_pointee`). Through 0.9.1431 every line below passed `kama check` and clang refused the C. A pointer to
+// a place is `addr(of: …)`.
+type value Pt { public int32 x; public ctor make() { this.x = 0; } }
+unsafe fn void takeP(UnsafePtr<Pt> q) { }
+unsafe fn void takeN(UnsafePtr<int32> q) { }
+unsafe fn void locals(Pt p, int32 k, UnsafePtr<Pt> w) {
+    UnsafePtr<Pt> z = p;
+    UnsafePtr<int32> n = k;
+    UnsafePtr o = p;
+    w = p;
+    takeP(q: p);
+    takeN(q: k);
+}
+unsafe fn UnsafePtr<Pt> back(Pt p) { return p; }
+unsafe fn UnsafePtr<int32> backN(int32 k) { return k; }
+fn uint8 main() { return 0; }

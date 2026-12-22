@@ -16,7 +16,7 @@ extern fn usize strlen(UnsafePtr<const cchar> s);
 
 unsafe fn UnsafePtr<const int32> readOnly(UnsafePtr<int32> p) { return p; }   // narrowing at a `return`
 unsafe fn int32 first(UnsafePtr<const int32> p) { return p[0]; }              // ...and at an argument
-unsafe fn T at<T>(UnsafePtr<const T> p, isize i) { return p[i]; }              // point a: `T` is the pointee
+unsafe fn T at<T: Copyable<T>>(UnsafePtr<const T> p, isize i) { return copy p[i]; }   // point a: `T` is the pointee
 
 unsafe fn int32 run() {
     DynamicArray<int32> xs = DynamicArray.empty();

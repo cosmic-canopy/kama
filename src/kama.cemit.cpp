@@ -1949,8 +1949,6 @@ std::string CEmitter::matchSubjectClassQuiet(MatchNode* m, bool* inlineSubj, std
     std::string subjCls = exprClass(m->subject);
     // `match (give x)` — the consuming form resolves through the hand-off to x's class.
     if (subjCls.empty()) if (auto* h = dynamic_cast<HandoffNode*>(m->subject.get())) subjCls = exprClass(h->value);
-    // `match (p[0])` through a raw pointer that is not a field (KR-364).
-    if (subjCls.empty()) subjCls = rawPtrIndexPointee(m->subject);
     // THROUGH A HEAP HANDLE (KR-42): `match (g)` on an `Owned<Geo>`/`Shared<Geo>` matches the enum it points at,
     // as a method call on the same handle auto-derefs. The subject's class is the POINTEE; the handle is
     // reported so the emitter borrows through it. A `Weak` is not seen through — it must be upgraded first.
@@ -3748,6 +3746,7 @@ void CEmitter::rejectValueKindMismatch(const std::string& dstCType, SharedExpres
     if (rejectNullValue(dstCType, value, what, line)) return;
     if (rejectStrongToWeak(dstCType, value, what, line)) return;
     if (rejectRawPtrAsValue(dstCType, value, what, line)) return;   // a pointer for its pointee (KR-523)
+    if (rejectValueAsRawPtr(dstCType, value, what, line)) return;   // ...and a value for a pointer (KR-660)
     noteNumericHandoff(dstCType, value, what, line);   // M5a: measure first, then judge
     noteTypeIdentity(dstCType, value, what, line);     // the identity measurement, same discipline
     // Independent of the kind rule below, and ahead of it so its early returns cannot shadow this one.
@@ -12384,7 +12383,6 @@ void CEmitter::emitBorrow(BorrowNode* bn, int depth)
         markIndexWrite(host);   // the alias writes it where it can (KR-579)
         const bool readOnly = constPlace || isConstReceiver(host);
         std::string ct = typeOfExpr(host);
-        if (ct.empty()) ct = rawPtrIndexPointee(host);   // `borrow p[0] as v` through a raw pointer that is not a field (KR-364)
         if (ct.empty()) {   // the host's own diagnostic says why (a name out of reach, say) — emit it for that
             const int before = _unsupported;
             (void)emitExpression(host);
@@ -14554,7 +14552,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                              rejectNullInit(declType, d->initializer, "a local", n->line);
                              if (_diagAttempts == attempts) rejectInitKindMismatch(declType, d->initializer, "a local", n->line);
                              rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line);
-                             rejectRawPtrAsValue(ty, d->initializer, "a local", n->line);
+                             if (!rejectRawPtrAsValue(ty, d->initializer, "a local", n->line)) rejectValueAsRawPtr(ty, d->initializer, "a local", n->line);
                              if (_diagAttempts != attempts) refusedInits.insert(d.get()); }
             // Inside a `comptime fn` body a local holds a compile-time value, on every path (KR-102).
             if (_ctFnBody && !n->synthesized) {
@@ -14573,7 +14571,7 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                              rejectNullInit(declType, d->initializer, "a local", n->line);
                              if (_diagAttempts == attempts) { ScopedBool sink(_constSink, true); rejectInitKindMismatch(declType, d->initializer, "a local", n->line); }
                              rejectConstPtrWiden(ty, d->initializer, "a local's initializer", n->line);
-                             rejectRawPtrAsValue(ty, d->initializer, "a local", n->line);
+                             if (!rejectRawPtrAsValue(ty, d->initializer, "a local", n->line)) rejectValueAsRawPtr(ty, d->initializer, "a local", n->line);
                              if (_diagAttempts != attempts) refusedInits.insert(d.get()); }
             }
             bool cls = isClass(ty);
@@ -16507,9 +16505,8 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
                 }
             }
         }
-        // A RAW pointer-slot store `ptr[i] = give x` / `ptr[i] = x` in unsafe manual-memory code: the
-        // exprClass of an `UnsafePtr<T>` index is unknown (not a collection / user `operator[]`), so it's a raw
-        // C store. Blit the value in, DON'T release the (uninitialized) old slot, and consume a moved
+        // A RAW pointer-slot store `ptr[i] = give x` / `ptr[i] = x` in unsafe manual-memory code: the slot is raw
+        // storage, not a place kama tracks, so it is a raw C store. Blit the value in, DON'T release the (uninitialized) old slot, and consume a moved
         // resource source (mark it moved so its scope dtor is skipped). This is how a library container
         // relocates an element into its buffer. Only intercepted for an owned RHS (marker or resource) —
         // a plain `ptr[i] = value` or a value-producing RHS keeps the generic path below.
@@ -16523,6 +16520,23 @@ void CEmitter::emitStatementBody(SharedStatement stmt, int depth)
             bool give = false, marked = false;
             if (auto* h = nodeCast<HandoffNode*>(rhs.get())) { give = h->isGive; rhs = h->value; marked = true; }
             bool tgtField = !pfield.empty();
+            // The UNTRACKED raw relocate, held here and nowhere else: an unmarked store into a bare-local slot
+            // (`nd[i] = od[j]`, std's `d[0] = from[0]`) is a bitwise C store. The slot's old bytes are no value to
+            // drop and the source is not consumed, whatever the element's type; that type was judged above, as every
+            // assignment's is (KR-659). A right side that needs the slot's type to be built (a `match`, a variant, an
+            // array literal, a generic dot-ctor) is left to the path that threads it.
+            if (!tgtField && !marked && !needsTargetType(rhs.get()) && !isVariantCtorExpr(rhs.get())
+                && !dynamic_cast<ArrayLiteralNode*>(rhs.get()) && !isGenericDotCtorCall(rhs.get())) {
+                checkConstWrite(as->unaryExpression, n->line);   // a read-only pointer's slot is never stored through
+                std::string b = emitPlace(as->unaryExpression);
+                bool ph = _hoistOK; _hoistOK = true;
+                std::string src = emitExpression(rhs);
+                _hoistOK = ph;
+                line(n->line);
+                flushHoisted(depth);
+                indent(depth); *_out << "(" << b << " = " << src << ");\n";   // the expression arm's spelling, as before
+                return;
+            }
             std::string rc = exprClass(rhs);
             // A FIELD slot keeps the implicit-owned guard (an unmarked resource/smart RHS is a move); a
             // bare-LOCAL slot moves ONLY on an explicit `give`/`copy` — an unmarked local store stays the
@@ -38641,18 +38655,6 @@ std::string CEmitter::ptrElemType(SharedExpression e)
     return "";
 }
 
-// `p[i]` through a raw pointer that is not a field — a local, a parameter, an element of an array of pointers (`p[0]`,
-// `open[d][0]`, KR-364): the pointee's class, read from the pointer's own C type (`T*`, or east-const `T const*`). Only a
-// `match` subject and a `borrow` host ask, so `match (p[0])` and `borrow p[0] as v` see what `p[0].method()` already did.
-// It is deliberately not `ptrElemType`'s answer: there a known class would hold std's unsafe container code, which
-// moves elements through local pointers (`give p[i]` into relocated storage), to the rule against giving out of an
-// element.
-std::string CEmitter::rawPtrIndexPointee(SharedExpression e)
-{
-    const std::string ct = rawPtrIndexElem(e);
-    return _classes.count(ct) ? ct : "";
-}
-
 // The same element's C type whatever it is — a class or a scalar — and whatever made the pointer: a call's or a
 // method's result as much as a name (`pointerTo(p: p)[0]`, KR-469). "" when the base is no typed raw pointer.
 std::string CEmitter::rawPtrIndexElem(SharedExpression e)
@@ -38723,14 +38725,13 @@ bool CEmitter::inReadOnlyFormBody() const
     return _currentClass && _constInstOf.count(_currentClass->name);
 }
 
-// A bare-LOCAL/param `UnsafePtr<T>` element target `buf[i]` (NOT `this.field[i]` — that's ptrElemType above):
-// the element C-type, used in the assignment store path for an explicit `give`/`copy` raw-slot move into a
-// local pointer, and (0.9.228) to type the RECEIVER of a method call on such an element, which borrows it
-// in place. Kept separate from ptrElemType (which also feeds exprClass) so this stays out of exprClass —
-// an UNMARKED local store (`nd[i] = od[j]`, the untracked raw-relocate collections rely on) must keep its
-// plain-C-store semantics. `UnsafePtr<T>` lowers to `T*`, so strip one trailing `*`; bare `UnsafePtr`
-// -> `void*` is not indexable (excluded). Only locals/params live in `_localCTypes`, and a `ref T` param
-// lowers to `T` (no `*`), so no false positives.
+// A bare-LOCAL/param/static `UnsafePtr<T>` element target `buf[i]` (NOT `this.field[i]` — that's ptrElemType above):
+// the element C-type. It names the one place a raw element is untracked: an UNMARKED store into such a slot
+// (`nd[i] = od[j]`, the raw relocate collections rely on) is a plain C store, which neither drops the slot's stale
+// bytes nor consumes its source (the assignment store path). The element's TYPE is `exprClass`'s answer, as any
+// value's is (KR-659). `UnsafePtr<T>` lowers to `T*`, so strip one trailing `*`; bare `UnsafePtr` -> `void*` is not
+// indexable (excluded). Only locals/params live in `_localCTypes`, and a `ref T` param lowers to `T` (no `*`), so no
+// false positives.
 // Is `recv` (the receiver of a raw-element access) a pointer to `cchar`? The element C type comes from
 // the field or local pointer's own type; one `*` is stripped for a nested `pp[i][j]`. `UnsafePtr<const T>`
 // leaves a trailing ` const`, hence the prefix test.
@@ -38770,32 +38771,6 @@ std::string CEmitter::ptrLocalElemType(SharedExpression e)
     }
     if (ct.size() > 1 && ct.back() == '*' && ct != "void*") return ct.substr(0, ct.size() - 1);
     return "";
-}
-
-// The class of a hand-off SOURCE — `exprClass`, widened for a bare-local `buf[i]` when the author wrote
-// an explicit `give`/`copy`.
-//
-// `ptrLocalElemType` is deliberately kept out of `exprClass` (see its comment) so an UNMARKED raw store —
-// `nd[i] = od[j]`, the relocate idiom the untracked collections rely on — keeps its plain-C-store
-// semantics. That reasoning covers the unmarked store and nothing else: a MARKED `copy p[i]` is the
-// author naming an element and asking for a deep copy, so the element's class must be known or the marker
-// is dropped in silence. It was: measured on a fully CONCRETE element, with no generics anywhere,
-// `copy p[0]` on a local/param `UnsafePtr<Box>` aliased in variant-payload, call-argument AND return
-// position (a local's initializer was the one form that worked, because it keys on the declared type).
-//
-// One helper for all three hand-off sites, not three copies — `copyCall`'s own comment records what
-// happened when this kind of fact lived at twelve.
-std::string CEmitter::handoffSourceClass(SharedExpression e, int handoff)
-{
-    std::string c = exprClass(e);
-    if (!c.empty() || !handoff || !e) return c;
-    // `UnsafePtr<const T>` lowers east-const (`T const*`), so the stripped element carries a ` const`
-    // suffix that is not part of the class name — copying OUT of a read-only buffer is still a copy.
-    std::string et = ptrLocalElemType(e);
-    const std::string csuf = " const";
-    if (et.size() > csuf.size() && et.compare(et.size() - csuf.size(), csuf.size(), csuf) == 0)
-        et = et.substr(0, et.size() - csuf.size());
-    return isClass(et) ? et : "";
 }
 
 // ⚠️ The backstop for the failure mode row 9 cost a session to find: a `give`/`copy` that the author WROTE,
@@ -41620,7 +41595,7 @@ std::string CEmitter::byValueArg(const ParamSig& p, SharedExpression argExpr, in
     // By value. A *named* smart pointer TRANSFERS into the param, which the
     // callee owns and drops at fn-end. The retain (copy) / invalidate (give) is a
     // statement, materialized as a HOISTED temp (pure ISO C).
-    std::string argCls = handoffSourceClass(argExpr, handoff);
+    std::string argCls = exprClass(argExpr);
     rejectUnresolvedHandoff(argCls, p.className, argExpr, handoff, ("argument `" + p.name + "`").c_str(), srcLine);
     if (isSmartPtrClass(argCls) && isNamedValue(argExpr.get())) {
         CollKind k = smartKind(argCls);
@@ -48562,22 +48537,86 @@ bool CEmitter::rejectRawPtrAsValue(const std::string& dstCType, SharedExpression
     if (!src || dstCType.empty() || dstCType.back() == '*' || isInterface(dstCType) || isSigType(dstCType)) return false;
     const std::string pt = exprRawPtrCType(src);
     if (pt.empty() || !wrapperHint(dstCType, pt).empty()) return false;   // `Optional<UnsafePtr<T>> o = p;` names its variant
-    const bool ro = isConstRawCType(pt);
-    std::string pointee = pt.substr(0, pt.size() - (ro ? std::string(" const*").size() : 1));
-    while (!pointee.empty() && pointee.back() == ' ') pointee.pop_back();
-    auto shown = [&](const std::string& ct) {
-        const std::string pk = primKeyOfCType(ct);
-        return pk.empty() || pk == ct ? demangleForDisplay(ct) : pk;
-    };
+    bool ro = false;
+    const std::string pointee = rawPointee(pt, ro);
     SharedExpression v = src;
     if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
     const std::string name = unparseExpr(v);
-    const std::string ptr = pointee == "void" ? std::string(ro ? "UnsafePtr<const void>" : "UnsafePtr")
-                                              : "UnsafePtr<" + std::string(ro ? "const " : "") + shown(pointee) + ">";
-    unsupported((std::string(what) + " expects " + aOrAn(shown(dstCType)) + ", and `" + name + "` is " + aOrAn(ptr)
-                 + " — a pointer is not the value it points at"
+    unsupported((std::string(what) + " expects " + aOrAn(shownCType(dstCType)) + ", and `" + name + "` is "
+                 + aOrAn(rawPtrText(pt)) + " — a pointer is not the value it points at"
                  + (pointee == dstCType ? std::string("; that value is `") + name + "[0]`" : std::string())).c_str(), line);
     return true;
+}
+
+// ...and the mirror (KR-660): a VALUE, or a pointer to something else, where a raw pointer is wanted. Every rule above
+// judges a value by its kind or its class, and a raw pointer destination has neither, so `UnsafePtr<Pt> z = p;` over a
+// `Pt`, `UnsafePtr<int32> z = k;` over an `int32` and `UnsafePtr<int32> z = w;` over an `UnsafePtr<Pt>` passed
+// `kama check` and only clang refused the C. A pointer to a place is `addr(of: …)`, and one pointee is never read as
+// another without a `cast`. What C converts by itself stays open: `null`, the opaque `UnsafePtr` either way, and `const`
+// added (taking it away is `rejectConstPtrWiden`'s).
+bool CEmitter::rejectValueAsRawPtr(const std::string& dstCType, SharedExpression src, const char* what, int line)
+{
+    if (!src || !(isConstRawCType(dstCType) || isMutRawCType(dstCType))) return false;
+    SharedExpression v = src;
+    if (auto* h = dynamic_cast<HandoffNode*>(v.get())) v = h->value;
+    if (dynamic_cast<NullNode*>(v.get()) || dynamic_cast<MatchNode*>(v.get())) return false;   // a `match`: each arm, where it goes
+    if (auto* t = dynamic_cast<TernaryExpressionNode*>(v.get()))
+        return rejectValueAsRawPtr(dstCType, t->LHS, what, line) || rejectValueAsRawPtr(dstCType, t->RHS, what, line);
+    const std::string name = unparseExpr(v);
+    bool dro = false;
+    const std::string want = rawPointee(dstCType, dro);
+    const std::string pt = exprRawPtrCType(v);
+    if (!pt.empty()) {
+        bool sro = false;
+        const std::string have = rawPointee(pt, sro);
+        if (have == want || have == "void" || want == "void") return false;
+        if (!knownPointee(have) || !knownPointee(want)) return false;   // a type parameter not bound here: its instance judges it
+        unsupported((std::string(what) + " expects " + aOrAn(rawPtrText(dstCType)) + ", and `" + name + "` is "
+                     + aOrAn(rawPtrText(pt)) + " — a pointer to one type is not a pointer to another; an `unsafe fn` "
+                       "says it reads the memory as the other with `cast<" + rawPtrText(dstCType) + ">(…)`").c_str(), line);
+        return true;
+    }
+    const std::string vt = !exprClass(v).empty() ? exprClass(v) : typeOfExpr(v);
+    if (vt.empty() || vt.back() == '*' || isSigType(vt)) return false;   // untyped, or a pointer the emitter made
+    unsupported((std::string(what) + " expects " + aOrAn(rawPtrText(dstCType)) + ", and `" + name + "` is "
+                 + aOrAn(shownCType(vt)) + " value — a value is not a pointer to it"
+                 + (isNamedValue(v.get()) && (vt == want) ? std::string("; its address is `addr(of: ") + name + ")`"
+                                                         : std::string())).c_str(), line);
+    return true;
+}
+
+// A raw pointer's C type (`T*`, or east-const `T const*`) read back: its pointee, and whether it is read-only.
+std::string CEmitter::rawPointee(const std::string& ct, bool& ro)
+{
+    ro = isConstRawCType(ct);
+    std::string p = ct.substr(0, ct.size() - (ro ? std::string(" const*").size() : 1));
+    while (!p.empty() && p.back() == ' ') p.pop_back();
+    return p;
+}
+
+// A pointee this rule can compare: a primitive, a type, `void`, or a pointer to one. A type parameter of a generic callee
+// not bound at the call (`moveOut<T>`'s `UnsafePtr<T>`) is no type yet, so it is not judged here but in its instance.
+bool CEmitter::knownPointee(const std::string& ct)
+{
+    if (ct == "void" || kindOfCType(ct) != TKind::Unknown || isInterface(ct)) return true;
+    if (isConstRawCType(ct) || isMutRawCType(ct)) { bool ro = false; return knownPointee(rawPointee(ct, ro)); }
+    return false;
+}
+
+// How a message spells a C type: its kama primitive (`int32`), or its demangled name.
+std::string CEmitter::shownCType(const std::string& ct)
+{
+    const std::string pk = primKeyOfCType(ct);
+    return pk.empty() || pk == ct ? demangleForDisplay(ct) : pk;
+}
+
+// ...and a raw pointer's: `UnsafePtr<const Pt>`, `UnsafePtr` for the opaque one.
+std::string CEmitter::rawPtrText(const std::string& ct)
+{
+    bool ro = false;
+    const std::string p = rawPointee(ct, ro);
+    if (p == "void") return ro ? "UnsafePtr<const void>" : "UnsafePtr";
+    return "UnsafePtr<" + std::string(ro ? "const " : "") + (isMutRawCType(p) || isConstRawCType(p) ? rawPtrText(p) : shownCType(p)) + ">";
 }
 
 // ---- `ConstView<T>` — the read-only window ----------------------------------------------------------
@@ -51962,7 +52001,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     if (rv.empty()) rv = tryHoistInlineValue(v, dstCType, line); // `:= new T(…)`
     bool built = false;                                        // a ctor built the value in `dst` itself (KR-120)
     // A `copy` reads its source once, here, inside the hoist window — see copiedThrough.
-    const std::string srcCls = handoffSourceClass(v, handoff);
+    const std::string srcCls = exprClass(v);
     const std::string dupCls = isSmartPtrClass(srcCls) ? std::string()
                              : isMoveOnlyValue(srcCls) ? copiedThrough(srcCls, v, handoff)
                              : ownsByValue(dstCType)   ? copiedThrough(dstCType, v, handoff) : std::string();
@@ -51984,7 +52023,7 @@ void CEmitter::emitOwnedValueInto(const std::string& dst, const std::string& dst
     // A value already in `dst` — built there, or the into form's `return give this;` — is not assigned to itself.
     if (built)          { indent(depth); *_out << rv << ";\n"; }
     else if (rv != dst) { indent(depth); *_out << dst << " = " << rv << ";\n"; }
-    std::string rc = handoffSourceClass(v, handoff);
+    std::string rc = exprClass(v);
     rejectUnresolvedHandoff(rc, dstCType, v, handoff, what, line);
     // Smart pointer: give (or a bare dying local) MOVES out (invalidate the source); copy RETAINS.
     if (isSmartPtrClass(rc) && isNamedValue(v.get())) {
@@ -53868,7 +53907,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
             // `return Result::Ok(value: this);` — a fallible ctor handing back the value it built.
             if (ctorThisAsValue(argExpr, fcls)) val = "(*" + val + ")";
             _matchTargetCType = pmt; _variantTargetType = pvt;
-            std::string argCls = handoffSourceClass(argExpr, handoff);
+            std::string argCls = exprClass(argExpr);
             rejectUnresolvedHandoff(argCls, fcls, argExpr, handoff, ("payload field `" + f.name + "`").c_str(), srcLine);
             std::string field;
             if (isSmartPtrClass(argCls) && isNamedValue(argExpr.get())) {
@@ -66402,16 +66441,7 @@ std::string CEmitter::callReturnTypeRaw(InvocationNode* inv)
         // `cast<usize>(addr(of: s[0]))` had no source type and `narrowCheck` wrapped a pointer in
         // `KAMA_NARROW`, which clang refused (KR-65).
         if (ct.empty())
-            if (auto* ea = dynamic_cast<ElementAccessNode*>(a.get())) {
-                ct = typeOfExpr(a);
-                // `p[i]` through a raw-pointer LOCAL or parameter: `ptrElemType` answers only for a field, so
-                // the pointee is read off the local's own C type here.
-                if (ct.empty() && !ea->expression && ea->identifier) {
-                    const std::string pt = lvalueCType(std::static_pointer_cast<ExpressionNode>(ea->identifier));
-                    if (pt.size() > 1 && pt.back() == '*' && pt != "void*" && pt != "void const*")
-                        ct = pt.substr(0, pt.size() - 1);
-                }
-            }
+            if (dynamic_cast<ElementAccessNode*>(a.get())) ct = typeOfExpr(a);
         // A module `static` / `comptime` is neither a local nor a field, so `lvalueCType` does not know
         // it. A `comptime` is real `static const` storage (SPEC § Compile-time constants), so its address
         // is read-only — `addr(of: CAP)` into an `UnsafePtr<int32>` was accepted until 0.9.204, and
@@ -66486,7 +66516,11 @@ std::string CEmitter::indexElemTypeRaw(SharedExpression e)
     }
     // A raw `UnsafePtr<T>` field index (`this.data[i]` in unsafe container code): resolve to the pointer's
     // element type, so a `drop`/`copy`/variant hand-off of the element knows what it is.
-    return ptrElemType(e);
+    const std::string pf = ptrElemType(e);
+    if (!pf.empty()) return pf;
+    // ...and through a pointer whatever names it — a local, a parameter, a call's result (KR-659): an element read
+    // through a raw pointer has the pointee's type, so every rule that asks a value's type asks it of this one too.
+    return rawPtrIndexElem(e);
 }
 
 std::string CEmitter::exprClass(SharedExpression e)
@@ -67124,38 +67158,18 @@ std::string CEmitter::memberFieldClass(std::string recv, MemberAccessNode* ma)
     return "";
 }
 
-// The class of `e` as a RECEIVER — what a member is read off, or a method called on. It is `exprClass`, widened
-// for a place reached THROUGH a raw element: `p[0]` and `p[0].inner`, on a local, a parameter or a module
-// `static`. exprClass leaves those untyped on purpose — a STORE of a raw element is a plain C store (SPEC *The
-// raw seam*), and exprClass feeds the store path — but neither a member access nor a call stores the element.
-// Each borrows it in place, so each needs the pointee's type: a member to be spelled the way that type spells
-// it (a `type extern value`'s fields are the header's, so `p[0].quot` emitted `k_quot` and failed in the C
-// compiler), and a call to find its method (`g[0].get()` through a static was "cannot resolve the receiver").
+// The class of `e` as a RECEIVER — what a member is read off, or a method called on. It is `exprClass`, which types a
+// raw element whatever names its pointer (`p[0]`, `g[0]` through a static, `pointerTo(p: p)[0]`; KR-659), widened for a
+// member of a receiver only this function types, and for a raw pointer FIELD one hop further (KR-138).
 std::string CEmitter::receiverClass(SharedExpression e)
 {
     std::string c = exprClass(e);
     if (!c.empty() || !e) return c;
-    std::string et = ptrLocalElemType(e);
-    if (!et.empty()) {
-        // `UnsafePtr<const T>` lowers east-const (`T const*`); the read-only half is checked where the place is
-        // used (a store, a non-`const fn` call), so the class is the bare `T`.
-        const std::string csuf = " const";
-        if (et.size() > csuf.size() && et.compare(et.size() - csuf.size(), csuf.size(), csuf) == 0)
-            et = et.substr(0, et.size() - csuf.size());
-        return isClass(et) ? et : "";
-    }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(e.get()))
         if (ma->expression) {
             const std::string r = receiverClass(ma->expression);
             if (!r.empty()) return memberFieldClass(r, ma);
         }
-    // ...and an element of a raw pointer no NAME holds: a call's or a method's result (`pointerTo(p: p)[0].get()`,
-    // `bank.all()[0].get()`), which nothing above types, so the call could not find its method and a field read off
-    // it was spelled blind, an unknown field included (KR-469).
-    if (dynamic_cast<ElementAccessNode*>(e.get())) {
-        const std::string rp = rawPtrIndexPointee(e);
-        if (!rp.empty()) return rp;
-    }
     // `X.f[i]` where `f` is a raw pointer FIELD: its element is the pointee, whatever types `X` — so a second hop,
     // `c[0].world[0].step()` with `world: UnsafePtr<World>`, reaches `World` through the class of `c[0]` (KR-138).
     // ptrElemType answers only `this.f[i]`, from the class being emitted.

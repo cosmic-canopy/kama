@@ -5370,14 +5370,19 @@ A method is reached the same way: `p[0].get()`, and `p.get()` is refused with th
 `(*p)` and `p->x`, the C spellings, are refused with a note naming `p[0]`. <!-- xfail: raw_ptr_deref_star --> <!-- xfail: raw_ptr_arrow -->
 And a pointer is never the value it points at: given where a value is wanted (a local, an assignment, an
 argument, a `return`, with or without `give`/`copy`), it is refused, naming `p[0]` when that is the value asked for. <!-- xfail: unsafeptr_as_pointee -->
+Nor is a value ever a pointer to it: given where an `UnsafePtr<T>` is wanted, it is refused, naming `addr(of: …)`, <!-- xfail: value_as_raw_ptr -->
+and a pointer to one type is not a pointer to another, which an `unsafe fn` says with a `cast`. The opaque <!-- xfail: raw_ptr_other_pointee -->
+`UnsafePtr` converts to and from a typed pointer as C's `void*` does, and `null` reaches any pointer. <!-- test: raw_elem_typed_ok -->
 A **bare** pointer (`UnsafePtr`, C's `void*`, or `UnsafePtr<const void>`) names no element, so `q[0]` is refused on <!-- xfail: bare_ptr_element, bare_const_ptr_element -->
 one, read or stored, and so is the offset `addr(of: q[1])`, which would step by bytes. The spelling is a typed pointer
 first: `UnsafePtr<uint8> b = cast<UnsafePtr<uint8>>(q);`, or the element's own type. <!-- test: bare_ptr_typed_first -->
 
-**The raw seam is a seam, not a second ownership system.** An element `p[i]` of a raw `UnsafePtr<T>` is
-**untyped to ownership**: `p[i] = v` is a plain store (the old bytes are overwritten, no destructor runs),
-and `nd[i] = od[i]` is a bitwise relocate — which is exactly what a collection's own buffer needs, and why
-the emitter does not resolve a class for a raw element in a **store**. A **method call** on a raw element
+**The raw seam is a seam, not a second ownership system.** An element `p[i]` of a raw `UnsafePtr<T>` has the
+pointee's type whatever names the pointer (a local, a parameter, a field, a call's result), so every rule a value meets
+judges it as it judges a list's element: `int32 a = q[0];`, `q[0] + 1` and `if (q[0])` over an `UnsafePtr<Pt>` are <!-- xfail: raw_elem_typed -->
+refused. What the element is not is **tracked**: an unmarked store into a slot a local pointer names, `p[i] = v`, is a
+plain store (the old bytes are overwritten, no destructor runs), and `nd[i] = od[i]` is a bitwise relocate, which <!-- test: raw_elem_typed_ok -->
+neither drops the slot's stale bytes nor consumes its source — exactly what a collection's own buffer needs. A **method call** on a raw element
 (`p[0].m()`) is not a store: it borrows the element in place, so it resolves, through a local pointer as <!-- test: unsafe_ptr_elem_method -->
 through a field one, a module `static` one, or one a call or a method returns (`pointerTo(p: p)[0].get()`), and a <!-- test: raw_ptr_element_receiver -->
 bounded `T`'s method on a `T` element (`samples[0].abs()` under `T: Real<T>`) the same. Nor is a **member** of the <!-- test: raw_elem_pointee -->
@@ -5511,9 +5516,10 @@ success.
 Moving an **owned** value into a raw slot uses `give`: `buf[i] = give w;` (inside an `unsafe fn`) stores the bytes and
 **consumes** `w` (its scope-drop is skipped — a use-after-move is a compile error), the one marker that <!-- xfail: use_after_move -->
 carries ownership across into unsafe manual storage. An *unmarked* `slot[i] = x` is a plain bitwise store
-(the untracked raw-relocate a container uses internally, e.g. moving elements between buffers). Getting a
-value back *out* is manual (bitwise-copy into a local, take responsibility) — there is no `give`-out of a
-raw slot; a safe `Slot<T>`/`MaybeUninit` wrapper for both directions is a tracked design spike.
+(the untracked raw-relocate a container uses internally, e.g. moving elements between buffers). A value is
+never moved back *out* implicitly: `R y = p[i];`, `return p[i];` and `give p[i]` of a value that owns something are
+refused whatever names the pointer, since the slot would still hold what is then dropped twice; `copy p[i]` copies <!-- xfail: raw_elem_move_out -->
+one, and a move out is the one call below. A safe `Slot<T>`/`MaybeUninit` wrapper for both directions is a tracked design spike.
 
 That move-out direction has one name: **`std::ptr::relocate(from:, at:, into:)`**, which bitwise-moves
 `from[at]` into an `out` parameter. `std::ptr` is the raw-pointer module, kept apart from `std::memory`

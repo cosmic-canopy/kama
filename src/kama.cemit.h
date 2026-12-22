@@ -4444,6 +4444,11 @@ private:
     void rejectConstPtrInside(const std::string& dstCType, SharedExpression src, const char* what, int line);
     std::string exprRawPtrCType(SharedExpression e);      // the C type of an expression whose kama type is a raw pointer, else ""
     bool        rejectRawPtrAsValue(const std::string& dstCType, SharedExpression src, const char* what, int line);   // KR-523
+    bool        rejectValueAsRawPtr(const std::string& dstCType, SharedExpression src, const char* what, int line);   // KR-660
+    std::string rawPointee(const std::string& ct, bool& ro);   // a raw pointer C type's pointee, and whether it is read-only
+    std::string shownCType(const std::string& ct);             // a C type as a message spells it
+    bool        knownPointee(const std::string& ct);           // a pointee KR-660's rule can compare
+    std::string rawPtrText(const std::string& ct);             // a raw pointer C type as kama spells it
     // Diagnose an expression position whose type is a raw pointer outside an `unsafe fn`.
     // No-op inside one. Returns true if it rejected.
     bool grantedMint(const ClassInfo& ci, const std::string& member) const;  // `member` is a nullary member of a `@viewable` contract `ci` implements
@@ -5154,7 +5159,6 @@ private:
     std::string ptrElemType(SharedExpression e);   // if `e` is a raw `this.field[i]` where field is UnsafePtr<T>, the element C-type; else ""
     // The class `p[i]` points at when `p` is a raw pointer that is NOT a field (a local, a parameter, an element of an
     // array of pointers), from the pointer's own C type; else "". Only a `match` subject and a `borrow` host ask (KR-364).
-    std::string rawPtrIndexPointee(SharedExpression e);
     std::string rawPtrIndexElem(SharedExpression e);
     std::string rawPointeeCType(SharedExpression e, bool allowConst = false);  // pointee class of an `UnsafePtr<T>` expression (drop(ptr:)'s gate), "" otherwise
     bool inReadOnlyFormBody() const;
@@ -5174,7 +5178,6 @@ private:
     std::string callReceiverClass(SharedExpression e);  // the class a method call's receiver names: emitMethodCall's rule, and callReturnTypeRaw's
     std::string conformanceReturnType(const std::string& implTy, const std::string& contract, const std::string& member);  // a contract-first member's declared return
     std::string exprClassImpl(SharedExpression e);      // the uncached body (see ClassifierMemo)
-    std::string handoffSourceClass(SharedExpression e, int handoff);  // exprClass, widened for a MARKED bare-local `buf[i]`
     // a MARKED hand-off whose SOURCE class did not resolve, into a destination that owns — a compiler bug, refused loudly
     void rejectUnresolvedHandoff(const std::string& srcCls, const std::string& dstCType,
                                  SharedExpression e, int handoff, const char* what, int line);

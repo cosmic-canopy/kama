@@ -1900,7 +1900,9 @@ public_virtual	public_virtual.kama:2:0 public_virtual.kama:2:43
 quit_windows_off_windows	main.kama:4:9
 raw_elem_const_field_hop	raw_elem_const_field_hop.kama:10:4
 raw_elem_const_write	raw_elem_const_write.kama:8:4
+raw_elem_move_out	raw_elem_move_out.kama:10:42 raw_elem_move_out.kama:11:45
 raw_elem_private_field	raw_elem_private_field.kama:12:11
+raw_elem_typed	raw_elem_typed.kama:10:4 raw_elem_typed.kama:11:4 raw_elem_typed.kama:12:4 raw_elem_typed.kama:13:4 raw_elem_typed.kama:14:4 raw_elem_typed.kama:15:4 raw_elem_typed.kama:18:14 raw_elem_typed.kama:19:13 raw_elem_typed.kama:20:4 raw_elem_typed.kama:9:4
 raw_generic_spelled	raw_generic_spelled.kama:4:87
 raw_pointer_operand	raw_pointer_operand.kama:4:14 raw_pointer_operand.kama:5:14 raw_pointer_operand.kama:6:14 raw_pointer_operand.kama:7:14
 raw_ptr_arrow	raw_ptr_arrow.kama:11:9 raw_ptr_arrow.kama:8:56
@@ -1909,6 +1911,7 @@ raw_ptr_deref_star	raw_ptr_deref_star.kama:10:60 raw_ptr_deref_star.kama:11:47 r
 raw_ptr_element_contract_method	raw_ptr_element_contract_method.kama:6:11
 raw_ptr_field_access	raw_ptr_field_access.kama:6:51
 raw_ptr_method	raw_ptr_method.kama:10:61 raw_ptr_method.kama:9:50
+raw_ptr_other_pointee	raw_ptr_other_pointee.kama:10:4 raw_ptr_other_pointee.kama:6:51 raw_ptr_other_pointee.kama:8:4 raw_ptr_other_pointee.kama:9:4
 rc_bare_handoff	rc_bare_handoff.kama:6:0
 reach_as_downcast_private	main.kama:2:175
 reach_as_downcast_unimported	main.kama:2:175
@@ -2545,6 +2548,7 @@ use_after_move_string_init	use_after_move_string_init.kama:12:14
 use_after_move_string_variant	use_after_move_string_variant.kama:9:23
 usize_from_int32	usize_from_int32.kama:1:31
 utf8_adopt_wiping	utf8_adopt_wiping.kama:9:39
+value_as_raw_ptr	value_as_raw_ptr.kama:10:4 value_as_raw_ptr.kama:11:4 value_as_raw_ptr.kama:12:4 value_as_raw_ptr.kama:13:4 value_as_raw_ptr.kama:15:37 value_as_raw_ptr.kama:16:44 value_as_raw_ptr.kama:8:4 value_as_raw_ptr.kama:9:4
 value_bound_owning	value_bound_owning.kama:5:14
 value_holds_move_only	value_holds_move_only.kama:5:0
 value_holds_move_only_enum	value_holds_move_only_enum.kama:4:0
