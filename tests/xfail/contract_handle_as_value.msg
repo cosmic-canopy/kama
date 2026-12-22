@@ -1,0 +1,1 @@
+argument `o` expects a `C`, and `s` is a `Shared<Counter>`, a handle to some `Counter` whose type is known only at run time

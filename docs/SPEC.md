@@ -6272,6 +6272,8 @@ the one case this rule cannot close, and it is a bug to report rather than a haz
 (`+ - * / %`, bitwise, shifts, comparisons, `&& || !`, ternary `?:`), assignment ops (`= += …`), `++`/`--`,
 casts. Branching on an enum is done with **`match`** (see Enums & `match` below); arbitrary-integer branching
 is done with `if` / `else if`. There is no `switch` statement: `match` on an enum, `if`/`else if` on an integer — one construct per concept (GOALS 4). A value pattern (`case 1:`) and a `match` over an integer, a string or a bool are refused, naming that rule. <!-- xfail: match_integer_pattern, match_integer_subject -->
+An assignment used as a value (`a = b = mk()`, `R m = (b = mkR())`) is refused when what it stores has a drop: it <!-- xfail: assignment_owning_value_used -->
+would have two owners. Whether a number's assignment is a value is not yet ruled (KR-682).
 `&&`, `||` and `?:` evaluate an operand only when the result needs it, so `n > 0 && a[0].isEmpty()` never
 indexes an empty `a`, and the arm `?:` does not choose never runs — its calls, its temporaries, its drops. <!-- test: short_circuit_hoist -->
 
@@ -7099,6 +7101,11 @@ may not be the receiver again or hold it (`t + t`, `t[t]`, `g.first() + g`), a v
 of a receiver its operator grows, and an operand or index that moves what the receiver is in is refused <!-- xfail: operator_receiver_argument -->
 (`a[0][grow(a: ref a)]`), each as `t.plus(g: t)` or `a[0].at(i: grow(a: ref a))` is. A contract value's operator is
 judged so too: with `Counter c` borrowing `c0`, `c + eat(c: give c0)` is refused as `c.plus(k: eat(c: give c0))` is. <!-- xfail: contract_operator_receiver_moved -->
+It is typed as that call is, so a generic call infers through it: `useT(x: ac + 1)` as `useT(x: ac.plus(k: 1))`. <!-- test: operator_contract_infers -->
+A handle forwards its methods to what it holds, not its operators: `s + 2` and `!s` on a `Shared` or an `Owned` are <!-- xfail: operator_on_handle -->
+refused, and `s.deref() + 2` reaches the object; `s += 1` names `s.derefMut()`, which updates it. Nor is a handle over
+a contract a value of an implementer: with `fn f(C o)` and `Shared<Counter> s`, `f(o: s)` is refused, since which <!-- xfail: contract_handle_as_value -->
+`Counter` it holds is known only at run time.
 
 A type indexed through a `const` receiver declares **`const ref T operator[]`** beside it, which reads `this` as <!-- test: operator_index_pair -->
 `const`. The two are one index read two ways, so they take the same index type, `const` included, hand out the same
@@ -7602,7 +7609,9 @@ Polymorphism flows through the base's **public surface**, which invokes the `pro
 **virtual**: a `virtual`/`abstract resource` (and every owning contract handle) carries a vtable destructor
 slot, so dropping through a base/contract handle runs the **most-derived** destructor's full chain — the
 derived's owned resources are freed, never sliced, exactly once. (An upcast only ever yields an *owning*
-handle or a scope-local borrow; an un-owned contract value can't be stored — see Contracts.)
+handle or a scope-local borrow; an un-owned contract value can't be stored — see Contracts.) A slot of the base's own
+type holds a base alone, so a derived value is refused there: a by-value parameter, a local, a store, an operand, and <!-- xfail: derived_value_into_base -->
+each arm of a `?:` or a `match` that yields one.
 
 ## Contracts ✅
 
@@ -8248,7 +8257,9 @@ the caller's, and any other resource moves, so reading it afterwards is refused 
 of the method form is `this`, a borrow, and is never moved; a temporary there (`(x + y) + z`) is dropped with the
 statement's scope, as a unary operator's value is wherever it is a temporary (`-(-a)`, `(-a).get()`, `++a;`). <!-- test: operator_unary_result_drop --> A store back into the operand re-arms it, as it does after a call, so a resource whose operator is <!-- test: operator_free_form_update -->
 the free form is updated by either spelling, `f = f + g` or `f += g`, and a compound drops the value it replaces
-unless the operator took it. In a generic body an operand of the body's own type parameter is judged in each instance, where
+unless the operator took it. A compound is its operator's when either operand is a user type, so `x += w` updates a <!-- test: operator_compound_number_target -->
+number through `int32 operator+(int32 a, V b)`, and what the operator returns is stored back, so it must be the
+target's type: `x += 2` on a `V` whose `operator+` returns `int32` is refused, as `x = x + 2` is. <!-- xfail: operator_compound_result_type --> In a generic body an operand of the body's own type parameter is judged in each instance, where
 its type is known: `a + a + a` under an `Arithmetic` bound copies a number, a value or a `Copyable(bare: copy)` resource,
 and with a resource that has no `Copyable` it is refused where that instance is made. Until `0.9.960` a by-value <!-- xfail: operator_operand_moved_generic -->
 operand was handed over bitwise, so `other + x` and `2.0 * x` released a reference `x` still held: a use-after-free in

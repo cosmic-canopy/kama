@@ -1,0 +1,30 @@
+// A slot of a base type holds a base alone, so a derived value there would lose what it adds and drop with the base's
+// destructor. Through 0.9.1297 a by-value parameter, a local, a store and an operator's operand each passed `kama check`
+// with a `D` where a `B` was held, and clang refused the struct. A borrow and a handle take it (the upcast). Each arm of
+// a `?:` and of a `match` is judged, once: a `?:` with a `D` arm reached clang until 0.9.1298.
+static int32 live = 0;
+type virtual(maxDepth: 1) resource B {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live = live + 1; }
+    ~B() { live = live - 1; }
+    public int32 operator*(B o) { return this.n * o.n; }
+    public const fn int32 get() { return this.n; }
+    protected virtual const fn int32 h() { return 1; }
+}
+type final resource D extends B { public ctor make() { this.base = Base.make(n: 6); } }
+fn int32 byVal(B b) { return b.get(); }
+fn int32 byRef(const ref B b) { return b.get(); }
+fn bool yes() { return true; }
+fn uint8 main() {
+    D d = D.make();
+    int32 ok = byRef(b: d);
+    int32 a = byVal(b: give d);
+    B b2 = D.make();
+    B b3 = B.make(n: 7);
+    b3 = D.make();
+    int32 m = b3 * D.make();
+    B b4 = yes() ? B.make(n: 1) : D.make();
+    Optional<int32> o = Optional::Some(value: 1);
+    B b5 = match (o) { case Some(value: _): D.make(); case None: B.make(n: 1); };
+    return cast<uint8>(ok + a + m);
+}

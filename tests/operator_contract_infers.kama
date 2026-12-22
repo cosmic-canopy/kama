@@ -1,0 +1,27 @@
+// An operator on a contract value is its contract's member, so it is typed as a call of that member is, and a generic
+// call infers through it as through `ac.plus(k: 1)`. Through 0.9.1297 `useT(x: ac + 1)` was "cannot infer generic type
+// parameter `T` — argument `x` is not a literal or a locally-typed value", the unary form too.
+static int32 live = 0;
+type contract Addy<T is This> for value, resource { T operator+(int32 k); T operator-(); fn T plus(int32 k); fn int32 get(); }
+type resource A implements Addy<This> {
+    int32 n;
+    public ctor make(int32 n) { this.n = n; live = live + 1; }
+    ~A() { live = live - 1; }
+    public A operator+(int32 k) { return A.make(n: this.n + k); }
+    public A operator-() { return A.make(n: 0 - this.n); }
+    public fn A plus(int32 k) { return A.make(n: this.n + k); }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 useT<T: Addy<T>>(T x) { return x.get(); }
+fn uint8 main() {
+    int32 bad = 0;
+    {
+        A a0 = A.make(n: 20);
+        Addy<A> ac = a0;
+        if (useT(x: ac + 1) != 21) { bad = bad + 1; }
+        if (useT(x: -ac) != -20) { bad = bad + 2; }
+        if (useT(x: ac.plus(k: 1)) != 21) { bad = bad + 4; }
+    }
+    if (live != 0) { bad = bad + 8; }
+    return cast<uint8>(bad == 0 ? 42 : bad | 1);
+}

@@ -1,0 +1,1 @@
+'D' adds a public method 'operator~' that 'B' does not have

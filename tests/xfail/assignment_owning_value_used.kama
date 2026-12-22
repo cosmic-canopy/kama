@@ -1,0 +1,17 @@
+// A store whose value is used hands on what it stored, and a value with a drop has one owner. Through 0.9.1297
+// `a = b = mk(n: 5)` on strings, resources and collections built, and the stored value was dropped by both `a` and
+// `b` (a double free) while `b`'s old value leaked; so did `R m = (b = mkR())`.
+static int32 live = 0;
+type resource R { int32 n; public ctor make(int32 n) { this.n = n; live = live + 1; } ~R() { live = live - 1; } }
+fn R mkR() { return R.make(n: 1); }
+fn string mk(int32 n) { return "a name long enough to live on the heap ${n}"; }
+fn uint8 main() {
+    string a = "x";
+    string b = "y";
+    a = b = mk(n: 5);
+    R r1 = R.make(n: 2);
+    R r2 = R.make(n: 3);
+    r1 = r2 = mkR();
+    R m = (r2 = mkR());
+    return 42;
+}

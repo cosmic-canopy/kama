@@ -1,0 +1,1 @@
+`+` on `s`, a `Shared<Counter>`: a handle forwards its methods to what it holds, not its operators

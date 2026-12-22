@@ -3846,6 +3846,11 @@ or leaked what it had built. Both reads are now refused (`store_value_moved_in_p
 Rust refuses its own value-first `=`; under answer 3 below the place's index would run before the value again, and
 both would build.
 
+The review of `0.9.1295`–`0.9.1297` (2026-12-22) found the two orders with an index local the value writes: in
+`arr[i] = bumpI(i: ref i)`, where `bumpI` sets `i` to 2 and returns 7, the 7 lands in `arr[0]` over an `InlineArray`, a
+local or a field of a value, and in `d[2]` over a `DynamicArray` (probe `c29`, `0.9.1293` and `0.9.1297`). It is memory
+safe, since a value that writes the collection holding the array is refused.
+
 **What other languages do** (read 2026-12-21):
 
 - Rust (Reference, *Assignment expressions*): "The assigned value operand is evaluated first, followed by the assignee
@@ -3905,6 +3910,61 @@ Nothing holds the body to the refcount: any field of the source may be written, 
    declaration changes, in std and in packages, and SPEC's "does not conform" rule turns over.
 
 **Recommendation:** 1. It closes the hole where the cast is made, without a change to any conforming type. **Size:** S.
+
+<a id="s2-assignment-value"></a>
+
+### Whether an assignment is a value (KR-682)
+
+**The problem.** kama's grammar takes an assignment where a value goes, and SPEC says nothing about its value. Two
+defects came from that:
+
+- `a = b = mk()` on a string, a resource or a collection stored one value in both `a` and `b`, each of which dropped
+  it: a double free, and `b`'s old value leaked (probes `a02`/`a04`/`a05` of the 0.9.1286–1293 review and `c08`/`c10`/
+  `c27` of the 0.9.1295–1297 one, every version). `0.9.1298` refuses an assignment used as a value whenever what it
+  stores has a drop (`assignment_owning_value_used`), so that is closed.
+- `int32 m = (ia[2] = 5);` and `x = ia[1] = 7;` over an `InlineArray` pass `kama check`, and clang refuses them
+  ("initializing `int32_t` with an expression of incompatible type `void`"): that store lowers to a `void` setter
+  call (`0.9.1297`). The same over a local (`x = y = 0`) builds and works.
+
+**What other languages do** (read 2026-12-22):
+
+- Go (spec, grammar): an `Assignment` is a `SimpleStmt`, and `Expression = UnaryExpr | Expression binary_op Expression`
+  has no assignment case, so `a = b = c` is not Go.
+- Rust (Reference, *Assignment expressions*): "An assignment expression always produces the unit value", so
+  `a = (b = c)` assigns `()`, which type-checks only for a `()` place.
+- C# (*Assignment operators*): "The result of an assignment expression is the value assigned to the left-hand operand",
+  and `=` is right-associative, so `a = b = c` is `a = (b = c)`.
+- Swift's and Zig's pages could not be read this session; they are not cited.
+
+**Two answers:**
+
+1. **An assignment is a statement** (Go, and Rust in effect): `a = b = 0` and `int32 m = (x = 5)` are refused with one
+   rule, whatever the type, and the owning rule of `0.9.1298` becomes a case of it. One way to write two stores (GOALS:
+   one way to do a thing), and `if (x = 5)`, C's classic slip, cannot be written.
+2. **An assignment is its target's value after the store, for a type without a drop** (C#, restricted): `x = y = 0`
+   keeps working, and the `InlineArray` store lowers to an expression that yields the element.
+
+**Recommendation: 1.** kama already refuses the owning half, and a number-only chained store is a second spelling of
+two statements. A grep of `lib/`, `prelude/`, `tests/`, `examples/` and `bench/` (2026-12-22) finds an assignment used
+as a value only in the two fixtures that refuse one (`slot_assign_nested`, `assignment_owning_value_used`), so answer
+1 costs the corpus nothing. **Size:** S.
+
+<a id="s2-diagnostic-names"></a>
+
+### Three diagnostics name the wrong thing (KR-683)
+
+Found by the review of `0.9.1295`–`0.9.1297` (2026-12-22); each refusal is right and its sentence is not:
+
+- **A parenthesized operand prints without its parentheses.** `(-a).at(i: 0)` is named `-a.at(i: 0)` and
+  `(a + 1).at(i: 0)` is named `a + 1.at(i: 0)` (probe `u03`): `unparseExpr` writes a unary or binary receiver of a
+  member access bare.
+- **A statement is told it needs a statement slot.** `(-m)[idx()] = mkR(n: 5);`, `(m + 1)[0] = …` and `mkM()[0] = …`
+  are refused as "indexing `-m` needs its value held until the element is read … no statement slot for that here"
+  (probe `u18`), though the code is a statement. The temporary has no place to live, which is what should be said.
+- **A `ref` parameter is called a field or an element.** `p += …` with `ref F p` and a free-form `F operator+(F a, F b)`
+  says "cannot `give` out of a field/element" (probe `b15`).
+
+**Size:** S.
 
 <a id="s2-contract-value-index"></a>
 
@@ -4438,7 +4498,9 @@ Run with `K::B`, the old `x` is never dropped: a destructor counting live values
 exit 102 where 2, `0.9.1249` and `0.9.1250`). A store drops the old value only if the target is still live after the
 right side (`assignTargetLive`), and a target moved on some paths reads as not live. The same state before the store is
 refused, "was given away on some paths but not others, so this assignment cannot know whether to drop its old value".
-After the right side it wants the same refusal; kama keeps no drop flag. **Size:** S.
+After the right side it wants the same refusal; kama keeps no drop flag. The 2026-12-22 review found it in a value
+`match` with no block: `r = match (o) { case Some(value: v): wrap(r: give r); case None: mkR(n: 7); };` leaks the old
+`r` on `None` (probe `c16`, `0.9.1293` and `0.9.1297`). **Size:** S.
 
 <a id="s2-hidden-loop-break"></a>
 

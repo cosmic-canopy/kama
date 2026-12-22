@@ -1,0 +1,20 @@
+// A handle over a contract holds some implementer, which one known only at run time, and nothing converts it to one:
+// through 0.9.1297 a `Shared<Counter>` handed to a by-value `C` parameter, or as an operator's `C` operand, passed
+// `kama check` and clang refused the C ("initializing `C` with an expression of incompatible type").
+import { std::memory::Shared };
+type contract Counter for value, resource { fn int32 get(); }
+type value C implements Counter {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public int32 operator*(C o) { return this.n * o.n; }
+    public const fn int32 get() { return this.n; }
+}
+fn int32 f(C o) { return o.n; }
+fn int32 g(Counter k) { return k.get(); }
+fn uint8 main() {
+    Shared<Counter> s = new C.make(n: 7);
+    int32 ok = g(k: s);
+    int32 a = f(o: s);
+    int32 b = C.make(n: 6) * s;
+    return cast<uint8>(ok + a + b);
+}

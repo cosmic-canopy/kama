@@ -1,0 +1,1 @@
+argument `b` holds a `B` by value, and a `D` extends `B`: a `B` slot has no room for what `D` adds

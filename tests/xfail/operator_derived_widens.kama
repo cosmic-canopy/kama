@@ -1,0 +1,13 @@
+// A derived type may not add a public operator its base lacks, as it may not add a method; the refusal names the
+// operator as written. Through 0.9.1297 it named it by its C key: "adds a public method 'kama_op_bnot'".
+type virtual(maxDepth: 1) resource B {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public const fn int32 get() { return this.v; }
+    protected virtual const fn bool empty() { return true; }
+}
+type final resource D extends B {
+    public ctor make() { this.base = Base.make(v: 21); }
+    public int32 operator~() { return 1; }
+}
+fn uint8 main() { D d = D.make(); return cast<uint8>(~d + 41); }

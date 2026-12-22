@@ -1,0 +1,20 @@
+// A compound whose right operand is a user type is its operator's, as the binary form is: with the free form
+// `int32 operator+(int32 a, V b)`, `x += w` is `x = x + w`. Through 0.9.1297 a number target took the primitive `+=`,
+// and clang refused the `V` it was handed, while `int32 y = x + w` built.
+type value V {
+    public int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public int32 operator+(int32 a, V b) { return a + b.v; }
+    public int32 operator*(int32 a, V b) { return a * b.v; }
+}
+fn V twoV(ref int32 calls) { calls = calls + 1; return V.make(v: 2); }
+fn uint8 main() {
+    V w = V.make(v: 2);
+    int32 x = 40;
+    int32 y = x + w;
+    x += w;                          // 42
+    int32 z = 3;
+    int32 calls = 0;
+    z *= twoV(calls: ref calls);     // 6, the right side once
+    return cast<uint8>(x == y && z == 6 && calls == 1 ? x : 1);
+}

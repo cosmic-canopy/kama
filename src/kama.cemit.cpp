@@ -3102,8 +3102,42 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
         }
     }
     if (!plainUserClass(dstCType)) return;
+    // A slot of the base's own type holds a base alone (see the upcast below), and a `?:` hands over whichever arm runs,
+    // so each arm is judged: `B b = yes() ? B.make(n: 1) : D.make();` reached clang ("incompatible operand types").
+    auto refuseSlice = [&](const std::string& derived) {
+        const std::string b = demangleForDisplay(dstCType), d = demangleForDisplay(derived);
+        const std::string held = "an `Owned<" + b + ">` or a `Shared<" + b + ">` holds the whole `" + d + "`";
+        unsupported((std::string(what) + " holds " + aOrAn(b) + " by value, and " + aOrAn(d) + " extends `" + b
+                     + "`: a `" + b + "` slot has no room for what `" + d + "` adds. "
+                     + (_kindDestParam ? "A `const ref " + b + "` or `ref " + b + "` parameter borrows it, and " + held
+                                       : "Keep it in a `" + d + "`, or " + held)).c_str(), line);
+    };
+    if (_kindDestParam != 2 && plainUserClass(dstCType))
+        if (auto* t = dynamic_cast<TernaryExpressionNode*>(value.get()))
+            for (const SharedExpression& arm : { t->LHS, t->RHS }) {
+                const std::string ac = exprClass(arm);
+                if (!ac.empty() && ac != dstCType && plainUserClass(ac) && isBaseOf(dstCType, ac)) { refuseSlice(ac); return; }
+            }
+    // The runtime's handle over a contract holds some implementer, which one known only at run time, and nothing
+    // converts it to one: `f(o: s)` with `fn f(C o)` and `Shared<Counter> s` reached clang ("initializing `C` with an
+    // expression of incompatible type"), as did `c * s` with `int32 operator*(C o)`.
+    if (!src.empty() && !plainUserClass(src) && isDerefHandle(src) && isInterface(_classes[src].collElemClass)) {
+        const std::string h = unparseExpr(value), k = demangleForDisplay(_classes[src].collElemClass);
+        unsupported((std::string(what) + " expects " + aOrAn(demangleForDisplay(dstCType)) + ", and `" + h + "` is "
+                     + aOrAn(demangleForDisplay(src)) + ", a handle to some `" + k + "` whose type is known only at run "
+                     "time: nothing converts it to " + aOrAn(demangleForDisplay(dstCType)) + ". Take a `" + k
+                     + "` there, or hold the value in a handle of its own type").c_str(), line);
+        return;
+    }
     if (src.empty() || src == dstCType || !plainUserClass(src)) return;
-    if (isBaseOf(dstCType, src)) return;                       // an inheritance UPCAST is the point of one
+    // An inheritance UPCAST is the point of one, through a borrow or a handle. A slot of the base's own type holds a base
+    // alone, so a derived value there would lose what it adds (C++'s slicing), and the destructor it ran would not be
+    // its own. Through 0.9.1297 every such slot passed `kama check`, and clang refused the derived struct it was given.
+    if (isBaseOf(dstCType, src)) {
+        // A `match` hands over whichever arm runs, and each arm is judged as it is emitted ("a `match` arm"), once.
+        if (_kindDestParam != 2 && !dynamic_cast<MatchNode*>(value.get())) refuseSlice(src);
+        return;
+    }
     if (!_classes[dstCType].collElemClass.empty()
         && _classes[dstCType].collElemClass == src) return;    // a container/handle over exactly this type
     auto gi = _genericTypeInsts.find(dstCType);
@@ -3169,7 +3203,19 @@ void CEmitter::rejectClassIdentityMismatch(const std::string& dstCType, SharedEx
     // destination, so an `Optional<Box>` where a `Box` was wanted was clean to `kama check` and refused only by clang
     // (`assigning to … from incompatible type 'kama__Optional_…'`), and the registry vets a publish with the check.
     // ...as far down its `Deref` chain as the destination is (KR-664).
-    if (!derefCoercion(src, [&](const std::string& t) { return t == dstCType || isBaseOf(dstCType, t); }).empty()) return;
+    if (!derefCoercion(src, [&](const std::string& t) { return t == dstCType || isBaseOf(dstCType, t); }).empty()) {
+        // ...a borrow of it, that is. A by-value parameter takes a value of its own, and the handle's object stays in the
+        // handle: `c - s` with `int32 operator-(C o)` and `Shared<C> s` reached clang ("passing `Shared<C>` to parameter of
+        // incompatible type `C`"), as did `c.minus(o: s)`.
+        if (_kindDestParam == 1) {
+            const std::string h = unparseExpr(value);
+            unsupported((std::string(what) + " takes " + aOrAn(demangleForDisplay(dstCType)) + " by value, and `" + h + "` is "
+                         + aOrAn(demangleForDisplay(src)) + ", whose object stays in it. Pass `" + h + ".deref()` for a "
+                         "copy of the object (`copy " + h + ".deref()` for a resource), or take the parameter as `const ref "
+                         + demangleForDisplay(dstCType) + "`").c_str(), line);
+        }
+        return;
+    }
     // A wrapper that holds the very value wanted says how to take it out, as the number case does.
     if (si != _genericTypeInsts.end() && !si->second.typeArgs.empty() && si->second.typeArgs[0]
         && cType(si->second.typeArgs[0]) == dstCType) {
@@ -5996,6 +6042,16 @@ std::string CEmitter::emitBinaryOperator(int token, SharedExpression lhs, Shared
             return "0";
         }
     }
+    if (!isComparisonToken(token) && !isInterface(lc) && !isInterface(rc)
+        && ((isDerefHandle(lc) && !isInterface(rc)) || isDerefHandle(rc))) {
+        ClassInfo* owner = nullptr;
+        std::string said;
+        if (!findBinaryOperator(token, lc, rc, &owner, lhs, rhs, &said)) {
+            const bool left = isDerefHandle(lc);
+            rejectHandleOperand(binaryOperator(token), left ? lhs : rhs, left ? lc : rc, false, line);
+            return "0";
+        }
+    }
     // An in-place aggregate — an `InlineArray`, an `InlineStorage` — lowers to a C struct, which has no operators:
     // `a == b` on two of them passed `kama check` and was then refused by clang ("invalid operands to binary
     // expression"), naming a mangled struct. Refused here, in kama's words — unless the other operand is a user type,
@@ -6500,9 +6556,13 @@ std::string CEmitter::emitUnaryUserOp(int opToken, SharedExpression operand, int
                      + op + "` on the object it borrows, and `" + demangleForDisplay(oc) + "` declares none").c_str(), line);
         return "0";
     }
-    if (!userOperandType(oc, _classes)) return "";
     std::string opName = operatorMangle(opToken, 0);   // kama_op_neg / kama_op_not / kama_op_bnot / kama_op_pos / kama_op_inc / kama_op_dec
-    MethodInfo* mi = opName.empty() ? nullptr : findMethod(&_classes[oc], opName, nullptr);
+    MethodInfo* mi = opName.empty() || !_classes.count(oc) ? nullptr : findMethod(&_classes[oc], opName, nullptr);
+    if (!opName.empty() && isDerefHandle(oc) && !(mi && mi->isOperator)) {
+        rejectHandleOperand(operatorSpelling(opName).substr(8), operand, oc, true, line);
+        return "0";
+    }
+    if (!userOperandType(oc, _classes)) return "";
     if (!mi || !mi->isOperator) {
         unsupported(("no unary operator for type '" + oc + "' — define the matching `operator` on the type").c_str(), line);
         return "0";
@@ -7431,6 +7491,21 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
     }
 
     if (auto* v = dynamic_cast<AssignmentNode*>(n)) {
+        // A store whose value is used (`a = b = mkR()`, `R m = (b = mkR())`) hands on what it stored, and a value with a
+        // drop has one owner: the store's target and the second destination each held it and dropped it, and `b`'s old
+        // value was never dropped (a double free and a leak, every version). A statement's own store is `_writeChecked`.
+        if (v != _writeChecked && !_ctCheck) {
+            const std::string tc = typeOfExpr(v->unaryExpression);
+            if (tc == "kama_string" || ownsByValue(tc) || isSmartPtrClass(tc)
+                || (_classes.count(tc) && _classes[tc].destructible)) {
+                const std::string t = unparseExpr(v->unaryExpression);
+                unsupported(("`" + t + " " + assignmentOperator(v->token) + " …` is used as a value here, and what it "
+                             "stores in `" + t + "`, " + aOrAn(demangleForDisplay(tc)) + ", has one owner: handing it on "
+                             "as well would own it twice. Write the store as its own statement, then use `" + t + "` (`copy "
+                             + t + "` for a second owner)").c_str(), v->line);
+                return "0";
+            }
+        }
         markIndexWrite(v->unaryExpression);   // a `[]` it writes through is the writable one (KR-579)
         const std::unique_ptr<HeldScope> heldTarget(holdStoreTarget(v));   // the store's holder (KR-644)
         // Before the const rule: in a `const fn` the thing wrong with `this = …` is not the const.
@@ -7563,7 +7638,8 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
         // element forms here are for primitives, and through 0.9.1287 such an element reached clang as `KAMA_ADDEQ` on a
         // struct.
         const bool userCompound = v->token != EQ && compoundToBinary(v->token)
-                                  && userOperandType(exprClass(v->unaryExpression), _classes);
+                                  && (operatorOperand(exprClass(v->unaryExpression))
+                                      || operatorOperand(exprClass(v->expression)));
         // Indexed assignment to a collection lowers to __set, not `lhs = rhs`.
         if (auto* ea = userCompound ? nullptr : dynamic_cast<ElementAccessNode*>(v->unaryExpression.get())) {
             std::string coll, recvExpr, idx, ixPre;
@@ -7668,7 +7744,38 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                          + binaryOperator(binTok) + " …` into a local of the result's type").c_str(), v->line);
             return "0";
         }
-        if (binTok && (userOperandType(exprClass(v->unaryExpression), _classes) || isSimdColl(exprClass(v->unaryExpression)))) {
+        // A user operand on either side makes the compound its operator's: `x += w` with `int32 operator+(int32 a, V b)` is
+        // `x = x + w`, as `int32 y = x + w` is, and `x += c` on a contract `c` is refused as `x = x + c` is. Through
+        // 0.9.1297 a number target took the primitive `+=`, and clang refused the `V` it was handed.
+        const std::string rcls = binTok ? exprClass(v->expression) : "";
+        if (binTok && (operatorOperand(exprClass(v->unaryExpression)) || operatorOperand(rcls)
+                       || isSimdColl(exprClass(v->unaryExpression)))) {
+            // A handle as the target is refused naming `derefMut()` (rejectHandleOperand).
+            struct InCompound { CEmitter& e; int tok; const ExpressionNode* at;
+                InCompound(CEmitter& e_, int t, const ExpressionNode* a) : e(e_), tok(e_._compoundToken), at(e_._compoundTarget)
+                { e._compoundToken = t; e._compoundTarget = a; }
+                ~InCompound() { e._compoundToken = tok; e._compoundTarget = at; } } inCompound(*this, v->token, v->unaryExpression.get());
+            // The operator's result is stored back, so it must be the target's type, as `x = x + 2` must be: an
+            // `int32 operator+(int32 k)` on `V`, or an inherited `B operator+` on a `D`, reached clang as a struct
+            // assigned a number or another struct.
+            const std::string want = typeOfExpr(v->unaryExpression);
+            const std::string got = operatorResultType(binTok, 2, v->unaryExpression, v->expression);
+            if (!want.empty() && !got.empty() && want != got) {
+                const std::string t = unparseExpr(v->unaryExpression), op = binaryOperator(binTok);
+                auto shown = [&](const std::string& ct) {
+                    const std::string p = primKeyOfCType(ct);
+                    return p.empty() ? demangleForDisplay(ct) : p;
+                };
+                ClassInfo* owner = nullptr;   // an inherited operator cannot be redeclared, so only the first remedy
+                findBinaryOperator(binTok, exprClass(v->unaryExpression), rcls, &owner, v->unaryExpression, v->expression);
+                const bool inherited = owner && _classes.count(want) && owner->name != want;
+                unsupported(("`" + t + " " + assignmentOperator(v->token) + " …` stores what `operator" + op
+                             + "` returns in `" + t + "`, whose type is `" + shown(want) + "`, and that operator returns `"
+                             + shown(got) + "`. Write `" + t + " " + op + " …` into a value of type `" + shown(got) + "`"
+                             + (inherited ? std::string() : ", or declare an `operator" + op + "` that returns `"
+                                                            + shown(want) + "`")).c_str(), v->line);
+                return "0";
+            }
             if (const SharedExpression pk = packedContainer(v->unaryExpression)) return emitPackedCompound(v, pk, binTok);
             // The value the result replaces is dropped once the result is made and before the store, as `b = b + c` drops
             // it, unless the operator took it: the method form borrows its left operand, and the free form copies a
@@ -7711,14 +7818,27 @@ std::string CEmitter::emitExpressionNode(SharedExpression expr)
                 regionEnd = _holdRegionEnd[h];
             }
             _chainTemps[v->unaryExpression.get()] = "(*" + pt + ")";
+            // The free form takes its target as its first argument, which a call reads before the second: the right side
+            // runs first here, so the target is read after it, as every compound's is (SPEC *Functions*): through 0.9.1298
+            // `this.m += this.bumpV()` read `m` before `bumpV` set it, while `this.n += this.bumpN()` read it after.
+            ClassInfo* fo = nullptr;
+            const MethodInfo* fm = findBinaryOperator(binTok, exprClass(v->unaryExpression), rcls, &fo, v->unaryExpression,
+                                                      v->expression);
+            const bool rightFirst = fm && fm->arity == 2;
             std::string val;
-            if (check.empty()) val = emitBinaryOperator(binTok, v->unaryExpression, v->expression, v->line);
-            else {   // a box checked instead of a hold: the right side, then the check, then the operator reads the place
+            if (check.empty() && !rightFirst) val = emitBinaryOperator(binTok, v->unaryExpression, v->expression, v->line);
+            else {   // the right side, then the check (a box checked instead of a hold), then the operator reads the place
                 const std::string pr = "kama_pr" + std::to_string(_tempCounter++);
                 const std::string rhs = emitExpression(v->expression);
                 _chainTemps[v->expression.get()] = pr;
-                val = "({ __auto_type " + pr + " = (" + rhs + "); " + check
-                    + emitBinaryOperator(binTok, v->unaryExpression, v->expression, v->line) + "; })";
+                // What the operator's call hoists (its read of the target, sequenced for a right side that acts) goes
+                // after the right side, inside the block: hoisted ahead of the statement it read the target first.
+                const size_t h1 = _hoisted.size();
+                const std::string opv = emitBinaryOperator(binTok, v->unaryExpression, v->expression, v->line);
+                std::string inner;
+                for (size_t k = h1; k < _hoisted.size(); ++k) inner += _hoisted[k] + " ";
+                _hoisted.resize(h1);
+                val = "({ __auto_type " + pr + " = (" + rhs + "); " + check + inner + opv + "; })";
                 _chainTemps.erase(v->expression.get());
             }
             _chainTemps.erase(v->unaryExpression.get());
@@ -21737,6 +21857,11 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
         const SharedIdentifier lt = exprTypeNode(b->LHS, localTys), rt = exprTypeNode(b->RHS, localTys);
         // Reading the left operand alone inferred `same(v: a * b)` as `same<A>`, and refused the call it had made.
         const std::string lc = lt ? cType(lt) : "", rc = rt ? cType(rt) : "";
+        // A contract value's operator is its contract's member, typed as `c.plus(k: 1)` is: `useT(x: ac + 1)` was "not a
+        // literal or a locally-typed value" while `useT(x: ac.plus(k: 1))` inferred.
+        if (isInterface(lc))
+            if (const InterfaceMethod* m = contractOperator(b->token, 1, lc, b->RHS))
+                if (SharedIdentifier r = forwardedReturnNode(lc, m->name)) return r;
         if (userOperandType(lc, _classes) || userOperandType(rc, _classes)) {
             ClassInfo* owner = nullptr;
             MethodInfo* mi = findBinaryOperator(b->token, lc, rc, &owner, b->LHS, b->RHS);
@@ -21756,6 +21881,9 @@ SharedIdentifier CEmitter::exprTypeNode(SharedExpression e, std::map<std::string
         SharedIdentifier ot = exprTypeNode(u->expression, localTys);
         const std::string oc = ot ? cType(ot) : "";
         const std::string opName = operatorMangle(u->token, 0);
+        if (isInterface(oc))                                       // a contract's `operator-()`, as the binary one above
+            if (const InterfaceMethod* m = contractOperator(u->token, 0, oc, nullptr))
+                if (SharedIdentifier r = forwardedReturnNode(oc, m->name)) return r;
         if (!opName.empty() && userOperandType(oc, _classes)) {   // a user `operator-()` says its own result
             ClassInfo* owner = nullptr;
             MethodInfo* mi = findMethod(&_classes[oc], opName, &owner);
@@ -29432,7 +29560,9 @@ void CEmitter::checkDerivedPublicSurface()
             // unconstructible.
             if (mi.isCtor) continue;
             if (findMethod(ci.base, mkv.first, nullptr)) continue;   // redeclaring is a separate question
-            unsupported(("'" + ci.name + "' adds a public method '" + mkv.first + "' that '"
+            const std::string shown = mi.isOperator && !operatorSpelling(mkv.first).empty() ? operatorSpelling(mkv.first)
+                                                                                           : mkv.first;
+            unsupported(("'" + ci.name + "' adds a public method '" + shown + "' that '"
                          + ci.base->name + "' does not have — a derived type may not widen the public "
                          "interface. Declare it on '" + ci.base->name + "' (as public, calling a "
                          "`protected virtual` hook), or make it private.").c_str(),
@@ -34654,6 +34784,46 @@ std::string CEmitter::derefTarget(const std::string& cls)
     return "";
 }
 
+// May an operand of type `cls` take a user operator: a user type, a contract value, or a handle, refused there in kama's
+// words (rejectHandleOperand) rather than handed to C's operator.
+bool CEmitter::operatorOperand(const std::string& cls)
+{
+    return userOperandType(cls, _classes) || isInterface(cls) || isDerefHandle(cls);
+}
+
+// Is `cls` a handle `deref()` reaches through: a type implementing `Deref<T>` or `DerefMut<T>` (`Shared<C>`), or the
+// runtime's `Owned`/`Shared` over a contract (`Shared<Counter>`), which derefTarget does not answer? A handle forwards its
+// methods to what it holds, never its operators.
+bool CEmitter::isDerefHandle(const std::string& cls)
+{
+    auto it = _classes.find(cls);
+    if (it == _classes.end()) return false;
+    if (it->second.isIntrinsicColl)
+        return it->second.collKind == CollKind::Owned || it->second.collKind == CollKind::Shared;
+    if (_derefContract.empty() && _derefMutContract.empty()) return false;
+    for (auto& ifn : it->second.interfaces) {
+        auto ii = _interfaces.find(ifn);
+        if (ii != _interfaces.end() && ii->second.isGenericInst
+            && (ii->second.templateKey == _derefContract || ii->second.templateKey == _derefMutContract)) return true;
+    }
+    return false;
+}
+
+// An operator on a handle (`s + 2`, `!s` with `Shared<C> s`) is refused in kama's words: the handle forwards its methods,
+// and its operators are its object's, reached through `deref()`. Through 0.9.1297 a handle over a contract reached clang
+// as the raw C operator on the handle's struct, and one over a class was told to define the operator on `Shared`.
+void CEmitter::rejectHandleOperand(const std::string& op, SharedExpression handle, const std::string& cls, bool unary,
+                                   int line)
+{
+    const std::string h = unparseExpr(handle);
+    const bool target = _compoundToken && handle.get() == _compoundTarget;   // `s += …`: the object is updated
+    const std::string as = target ? h + ".derefMut() " + assignmentOperator(_compoundToken) + " …"
+                         : unary ? op + h + ".deref()" : h + ".deref() " + op + " …";
+    unsupported(("`" + op + "` on `" + h + "`, " + aOrAn(demangleForDisplay(cls)) + ": a handle forwards its methods to what "
+                 "it holds, not its operators — write `" + h + (target ? ".derefMut()` to update" : ".deref()` for")
+                 + " the object, as in `" + as + "`").c_str(), line);
+}
+
 // The accessor an auto-deref through `cls` goes through for THIS receiver: `derefMut()` when the type
 // implements `DerefMut<T>` and the receiver is not const (a writable place), else `deref()` (the read-only
 // place a `const ref Owned<T>` may still hand out). A type implementing only `Deref<T>` forwards reads and
@@ -36326,7 +36496,14 @@ std::string CEmitter::emitPackedCompound(AssignmentNode* v, SharedExpression pk,
     if (binTok) {
         _chainTemps[v->unaryExpression.get()] = pv;
         _chainTemps[v->expression.get()] = pr;
+        // What the operator's call hoists (a free form's argument temporaries) reads `pv`, so it goes after it, inside the
+        // block: hoisted ahead of the statement it named `kama_pv` before its declaration (a clang error).
+        const size_t h1 = _hoisted.size();
         op = place + " = " + emitBinaryOperator(binTok, v->unaryExpression, v->expression, v->line);
+        std::string inner;
+        for (size_t k = h1; k < _hoisted.size(); ++k) inner += _hoisted[k] + " ";
+        _hoisted.resize(h1);
+        op = inner + op;
         _chainTemps.erase(v->expression.get());
         _chainTemps.erase(v->unaryExpression.get());
     } else {
@@ -37075,9 +37252,12 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
         // A `const UnsafePtr<T>` parameter lowers to `const T*` and so accepts the read-only pointer; a
         // plain `UnsafePtr<T>` one is a writable sink.
         if (!p.isConst) rejectConstPtrWiden(pKindCType, argExpr, argNoun(p.name).c_str(), srcLine);
-        if (!pKindCType.empty() && !isInterface(pKindCType))
-            rejectValueKindMismatch(pKindCType, argExpr,
-                                    argNoun(p.name).c_str(), srcLine);
+        if (!pKindCType.empty() && !isInterface(pKindCType)) {
+            const int was = _kindDestParam;
+            _kindDestParam = p.byRef ? 2 : 1;
+            rejectValueKindMismatch(pKindCType, argExpr, argNoun(p.name).c_str(), srcLine);
+            _kindDestParam = was;
+        }
         // ...and the check that belongs in the branch the line above skips. A contract param is exempt
         // from the KIND rule because a contract admits every kind — but nothing was put in its place, so
         // the one position that skipped the kind check checked nothing at all, and a non-conforming

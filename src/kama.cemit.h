@@ -1359,6 +1359,7 @@ private:
     bool _ctFnBody = false;   // ...inside a `comptime fn` BODY, or an initializer's `match` arm blocks (KR-417): compile-time
                               // statements, whose `comptime` locals are their own locals
     std::set<std::string> _ctCheckedAt;   // "file:line" a check walk reported: the interpreter's twin is dropped
+    int _kindDestParam = 0;   // what rejectValueKindMismatch judges into: 0 no parameter, 1 a by-value one, 2 a `ref` one
     bool _ctJudgeInit = false;   // a constant's initializer judged against its declared type: its lines mark _ctCheckedAt too
     // Compile-time code is checked by the SAME rules as run-time code, on every path (KR-102, a maintainer
     // ruling). The interpreter reads only the branches it takes and nothing of a `comptime fn` no constant
@@ -3297,6 +3298,11 @@ private:
     void checkEnumInstanceConformances(ClassInfo& inst, const std::string& tmpl);
     std::string missingContractMethod(const ClassInfo& ci, const std::string& contract, const InterfaceMethod& m);
     std::string missingMemberText(const ClassInfo& ci, const InterfaceMethod& m);
+    bool isDerefHandle(const std::string& cls);
+    bool operatorOperand(const std::string& cls);   // a user type, a contract value or a handle
+    int _compoundToken = 0;                            // the compound being emitted through a user operator, else 0
+    const ExpressionNode* _compoundTarget = nullptr;   // ...and its target   // implements `Deref<T>`/`DerefMut<T>`, a contract `T` included
+    void rejectHandleOperand(const std::string& op, SharedExpression handle, const std::string& cls, bool unary, int line);
     static std::string operatorSpelling(const std::string& key);   // `kama_op_add__int32` -> `operator+`; "" otherwise
     static bool operatorReadsThis(const ClassOperatorDeclaratorNode* d, const MethodInfo* mi);   // KR-579
     std::string operatorThisNote(const std::string& root);   // why `this` is const there, for a refusal (KR-579)

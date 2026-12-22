@@ -1,0 +1,1 @@
+`b = …` is used as a value here, and what it stores in `b`, a `string`, has one owner

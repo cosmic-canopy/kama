@@ -1,0 +1,65 @@
+// A compound whose target is a number and whose right side is a user value, at every place a number lives: a `@packed`
+// member, a collection element, a place an `operator[]` or a method hands back. Through 0.9.1297 the packed member
+// named its copy before declaring it and `h[0] += v` read a temporary (both clang errors). A free-form operator
+// reads its target after the right side runs, as every compound does (SPEC *Functions*): through 0.9.1297
+// `this.m += this.bumpV()` read `m` before `bumpV` set it, while the method form read it after.
+import { std::collections::DynamicArray };
+type value V {
+    public int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public int32 operator+(int32 a, V b) { return a + b.v; }
+    public int32 operator*(int32 a, V b) { return a * b.v; }
+}
+type value W {
+    public int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public W operator+(W a, W b) { return W.make(v: a.v + b.v); }
+}
+type value M {
+    public int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public M operator+(int32 k) { return M.make(v: this.v + k); }
+}
+@packed type value Reg { public uint8 ctrl; public int32 data; public ctor make() { this.ctrl = 1; this.data = 40; } }
+type resource H {
+    int32 n; int32 m;
+    public ctor make() { this.n = 10; this.m = 10; }
+    public ref int32 operator[](isize i) { return this.n; }
+    public fn ref int32 slot() { return this.n; }
+    public const fn int32 get() { return this.n; }
+    public fn int32 bumpN() { this.n = 30; return 2; }
+    public fn V bumpV() { this.m = 30; return V.make(v: 2); }
+    public fn int32 order() { this.n = 10; this.n += this.bumpN(); this.m += this.bumpV(); return this.n * 100 + this.m; }
+}
+fn V two() { return V.make(v: 2); }
+fn int32 pokeM(ref M p) { p = M.make(v: 100); return 2; }
+fn W pokeW(ref W p) { p = W.make(v: 100); return W.make(v: 2); }
+fn uint8 main() {
+    Reg r = Reg.make();
+    r.data += V.make(v: 2);
+    DynamicArray<Reg> rs = DynamicArray.empty();
+    rs.add(item: Reg.make());
+    rs[0].data += two();
+    Reg q = Reg.make();
+    q.data *= V.make(v: 2);
+    if (r.data != 42 || rs[0].data != 42 || q.data != 80) { return 1; }
+    DynamicArray<int32> xs = DynamicArray.empty();
+    xs.add(item: 38);
+    InlineArray<int32>#(2) ys = [0, 0];
+    V w = V.make(v: 2);
+    xs[0] += w;
+    xs[0] += two();
+    ys[1] += w;
+    if (xs[0] != 42 || ys[1] != 2) { return 2; }
+    H h = H.make();
+    h[0] += V.make(v: 30);
+    h.slot() += V.make(v: 2);
+    if (h.get() != 42) { return 3; }
+    if (h.order() != 3232) { return 4; }
+    M a = M.make(v: 40);
+    a += pokeM(p: ref a);
+    W b = W.make(v: 40);
+    b += pokeW(p: ref b);
+    if (a.v != 102 || b.v != 102) { return 5; }
+    return 42;
+}

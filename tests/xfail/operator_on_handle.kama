@@ -1,0 +1,24 @@
+// A handle forwards its methods to what it holds, not its operators: `s + 2` and `!s` on a `Shared`/`Owned` are refused
+// in kama's words, and `s.deref() + 2` reaches the object. Through 0.9.1297 a handle over a contract reached clang
+// ("invalid operands to binary expression" on the handle's struct), and one over a class was told to define the
+// operator on `Shared`. A compound on a handle names `derefMut()`, which updates the object.
+import { std::memory::Shared, std::memory::Owned };
+type contract Counter for value, resource { int32 operator+(int32 k); bool operator!(); fn int32 get(); }
+type value C implements Counter {
+    public int32 n;
+    public ctor make(int32 n) { this.n = n; }
+    public int32 operator+(int32 k) { return this.n + k; }
+    public bool operator!() { return this.n == 0; }
+    public const fn int32 get() { return this.n; }
+}
+fn uint8 main() {
+    Shared<Counter> s = new C.make(n: 40);
+    Owned<Counter> o = new C.make(n: 40);
+    Shared<C> sc = new C.make(n: 40);
+    int32 a = s + 2;
+    int32 b = 2 + o;
+    bool c = !sc;
+    int32 ok = s.deref() + 2;
+    sc += 1;
+    return cast<uint8>(a + b + ok + (c ? 1 : 0));
+}

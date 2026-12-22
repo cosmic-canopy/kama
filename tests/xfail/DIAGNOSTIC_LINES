@@ -82,6 +82,7 @@ assign_call_result	assign_call_result.kama:4:18
 assign_kind_int_from_string	assign_kind_int_from_string.kama:7:4
 assign_str_bare	assign_str_bare.kama:2:52
 assign_ternary_value	assign_ternary_value.kama:3:33
+assignment_owning_value_used	assignment_owning_value_used.kama:11:8 assignment_owning_value_used.kama:14:9 assignment_owning_value_used.kama:15:11
 atomic_bool_fetch_add	atomic_bool_fetch_add.kama:6:17
 atomic_float_fetch_add	atomic_float_fetch_add.kama:4:78
 atomic_nonscalar	atomic_nonscalar.kama:12:0 atomic_nonscalar.kama:12:24
@@ -556,6 +557,7 @@ contract_first_single_bound	contract_first_single_bound.kama:4:29
 contract_first_unpinned	contract_first_unpinned.kama:4:37
 contract_for_bad_kind	contract_for_bad_kind.kama:3:0
 contract_for_both	contract_for_both.kama:3:0
+contract_handle_as_value	contract_handle_as_value.kama:17:14 contract_handle_as_value.kama:18:14
 contract_index_operator_form	contract_index_operator_form.kama:5:0
 contract_instance_for_static	contract_instance_for_static.kama:6:0
 contract_kind_gate	contract_kind_gate.kama:2:0
@@ -667,6 +669,7 @@ deref_readonly_call	deref_readonly_call.kama:17:4
 deref_readonly_write	deref_readonly_write.kama:14:4
 derived_implements_contract	derived_implements_contract.kama:17:0 derived_implements_contract.kama:21:0
 derived_shadows_base_method	derived_shadows_base_method.kama:34:0 derived_shadows_base_method.kama:35:0
+derived_value_into_base	derived_value_into_base.kama:21:14 derived_value_into_base.kama:22:4 derived_value_into_base.kama:24:4 derived_value_into_base.kama:25:14 derived_value_into_base.kama:26:4 derived_value_into_base.kama:28:11
 derived_widens_public	derived_widens_public.kama:20:0
 deriving_type_not_final	deriving_type_not_final.kama:13:0
 descriptor_raw_make	descriptor_raw_make.kama:7:13
@@ -1571,6 +1574,8 @@ op_mixed_width	op_mixed_width.kama:1:51
 op_shift_float	op_shift_float.kama:5:14 op_shift_float.kama:6:14 op_shift_float.kama:7:16 op_shift_float.kama:8:4
 operator_arity	operator_arity.kama:5:4
 operator_cmp_declared	operator_cmp_declared.kama:14:8 operator_cmp_declared.kama:9:4
+operator_compound_result_type	operator_compound_result_type.kama:14:4 operator_compound_result_type.kama:16:4
+operator_derived_widens	operator_derived_widens.kama:9:0
 operator_dup	operator_dup.kama:7:4
 operator_dup_spelled	operator_dup_spelled.kama:6:4 operator_dup_spelled.kama:8:4
 operator_eq_missing	operator_eq_missing.kama:10:8
@@ -1584,6 +1589,7 @@ operator_instance_collision	operator_instance_collision.kama:11:0
 operator_left_operand_moved	operator_left_operand_moved.kama:14:26
 operator_literal_fits_two	operator_literal_fits_two.kama:11:10
 operator_missing	operator_missing.kama:10:13
+operator_on_handle	operator_on_handle.kama:18:14 operator_on_handle.kama:19:14 operator_on_handle.kama:20:13 operator_on_handle.kama:22:4
 operator_operand_moved	operator_operand_moved.kama:13:23
 operator_operand_moved_generic	operator_operand_moved_generic.kama:14:48 operator_operand_moved_generic.kama:14:52
 operator_operand_no_conversion	operator_operand_no_conversion.kama:11:10

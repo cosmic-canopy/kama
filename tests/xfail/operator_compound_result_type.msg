@@ -1,0 +1,1 @@
+stores what `operator+` returns in `x`, whose type is `V`, and that operator returns `int32`

@@ -1,0 +1,18 @@
+// A compound stores its operator's result back, so the result must be the target's type, as `x = x + 2` must be. Through
+// 0.9.1297 `x += 2` with `int32 operator+(int32 k)` on `V`, and `d += 2` with an inherited `B operator+` on a `D`, each
+// passed `kama check` and reached clang as a struct assigned a number or another struct.
+type value V { public int32 v; public ctor make(int32 v) { this.v = v; } public int32 operator+(int32 k) { return this.v + k; } }
+type virtual(maxDepth: 1) resource B {
+    int32 v;
+    public ctor make(int32 v) { this.v = v; }
+    public B operator+(int32 k) { return B.make(v: this.v + k); }
+    protected virtual const fn bool empty() { return true; }
+}
+type final resource D extends B { public ctor make() { this.base = Base.make(v: 40); } }
+fn uint8 main() {
+    V x = V.make(v: 40);
+    x += 2;
+    D d = D.make();
+    d += 2;
+    return 42;
+}
