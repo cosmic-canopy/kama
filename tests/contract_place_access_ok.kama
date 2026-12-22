@@ -1,0 +1,21 @@
+// A place reached through a contract value, or a `Shared` of a contract, is held only while code that could reach the
+// same object runs beside it (trap/contract_param_place and its siblings trap there): a store with nothing beside it, a
+// read beside a growth, and a window read inside it build and run, through a `Shared`'s object and a frame's alike.
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Slots for resource { fn ref int32 slot(isize i); fn ref DynamicArray<int32> arr(); }
+type resource HS implements Slots {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public fn ref int32 slot(isize i) { return this.d[i]; }
+    public fn ref DynamicArray<int32> arr() { return this.d; }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.d.add(item: i); i += 1; } return 2; }
+}
+fn void bump(Slots k) { k.slot(i: 0) += 1; }
+fn int32 readBeside(Shared<HS> a) { Shared<Slots> g = a; return g.slot(i: 0) + a.grow(); }
+fn int32 windowRead(Slots k) { int32 r = 0; borrow k.arr().view() as w { r = w[0]; } return r; }
+fn uint8 main() {
+    Shared<HS> a = new HS.make(); HS h = HS.make();
+    bump(k: a); bump(k: h);
+    if (readBeside(a: a) != 43 || windowRead(k: a) != 41 || windowRead(k: h) != 41) { return 1; }
+    return 42;
+}

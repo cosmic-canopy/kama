@@ -1,0 +1,12 @@
+// A `borrow` window through a `Shared` of a contract holds the object it views: a second handle growing the array
+// inside the window traps. Through 0.9.1305 nothing was held, and `w[0]` read the freed buffer (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Slots for resource { fn ref int32 slot(isize i); fn ref DynamicArray<int32> arr(); }
+type resource HS implements Slots {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public fn ref int32 slot(isize i) { return this.d[i]; }
+    public fn ref DynamicArray<int32> arr() { return this.d; }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.d.add(item: i); i += 1; } return 2; }
+}
+fn uint8 main() { Shared<HS> a = new HS.make(); Shared<Slots> g = a; int32 r = 0; borrow g.arr().view() as w { int32 z = a.grow(); r = w[0] + z; } return cast<uint8>(r); }

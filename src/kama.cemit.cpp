@@ -40957,6 +40957,28 @@ bool CEmitter::isSharedClass(const std::string& cls)
     return _sharedClasses.count(cls) != 0;
 }
 
+// ...and may the object a contract value of `iface` borrows be one? When a class that implements it, or a contract that
+// refines it, is (isSharedClass). Otherwise no other handle reaches the object, and a place through the value is no access.
+bool CEmitter::isSharedContract(const std::string& iface)
+{
+    auto known = _sharedContracts.find(iface);
+    if (known != _sharedContracts.end()) return known->second;
+    std::function<bool(const std::string&, int)> refines = [&](const std::string& d, int depth) {
+        if (d == iface) return true;
+        auto ii = _interfaces.find(d);
+        if (depth > 32 || ii == _interfaces.end()) return false;
+        for (auto& r : ii->second.refines) if (refines(r, depth + 1)) return true;
+        return false;
+    };
+    bool any = false;
+    for (auto& kv : _classes) {
+        if (!isSharedClass(kv.first)) continue;
+        for (auto& d : kv.second.interfaces) if (refines(d, 0)) { any = true; break; }
+        if (any) break;
+    }
+    return _sharedContracts[iface] = any;
+}
+
 int CEmitter::sharedHandleKind(const std::string& cls)
 {
     auto it = _classes.find(cls);
@@ -40992,9 +41014,11 @@ bool CEmitter::handleAccessTarget(const std::string& handleCls, const std::strin
 {
     const int hk = sharedHandleKind(handleCls);
     const std::string objCls = hk ? handleElemOf(handleCls) : std::string();
-    if (!hk || objCls.empty() || !_classes.count(objCls) || _classes[objCls].isScalarRecv) return false;
+    // A `Shared` of a contract holds an object of a type known only at run time: its vtable answers its size (KR-633).
+    const bool contractObj = hk == 2 && isInterface(objCls);
+    if (!hk || objCls.empty() || (!contractObj && (!_classes.count(objCls) || _classes[objCls].isScalarRecv))) return false;
 #if KAMA_INHERITANCE
-    const bool virt = _classes[objCls].hasVtable;
+    const bool virt = !contractObj && _classes[objCls].hasVtable;
 #else
     const bool virt = false;
 #endif
@@ -41103,15 +41127,22 @@ bool CEmitter::accessTargetOf(SharedExpression place, AccessTarget& t, bool* imp
         if (!base || base.get() != baseNode) return false;
         const std::string bcls = exprClass(base);   // `this`: the class being emitted; `base`: its base (KR-647)
         const int hk = sharedHandleKind(bcls);
-        if (hk) frameStorage = false;
+        // A contract value borrows its object wherever it was made from, a frame's or a `Shared`'s, so the object is
+        // reached through it as through a handle; so is a `Shared` of a contract's, which is no class. Through 0.9.1305
+        // neither was an access: `Shared<Slots> g = a; g.slot(i: 0) += a.grow()` and `fn via(Slots k, Shared<HS> b) {
+        // k.slot(i: 0) += b.grow(); }` wrote into the buffer `grow` freed (KR-633).
+        const bool viaContract = !hk && isInterface(bcls) && isSharedContract(bcls);
+        if (hk || viaContract) frameStorage = false;
         if (frameStorage) continue;
         std::string objCls = hk ? handleElemOf(bcls) : bcls;
-        if (objCls.empty() || !_classes.count(objCls)) continue;
-        if (!hk && (found || !isSharedClass(objCls))) continue;
-        if (_classes[objCls].isScalarRecv) return false;   // passed by value: nothing to alias
+        const bool contractObj = viaContract || (hk == 2 && isInterface(objCls));
+        if (objCls.empty() || (!contractObj && !_classes.count(objCls))) continue;
+        if (!hk && !contractObj && (found || !isSharedClass(objCls))) continue;
+        if (!contractObj && _classes[objCls].isScalarRecv) return false;   // passed by value: nothing to alias
         // What reaches into the object: a field, `[]`, or a method returning a place or a view into it.
         bool field = false;
         if (auto* ma = dynamic_cast<MemberAccessNode*>(link)) {
+            if (contractObj) continue;   // a contract has no fields
             if (!ma->identifier || !ma->identifier->value) return false;
             field = findFieldOwner(&_classes[objCls], *ma->identifier->value) != nullptr;
             if (!field) continue;   // a method named without a call is refused elsewhere
@@ -41128,15 +41159,15 @@ bool CEmitter::accessTargetOf(SharedExpression place, AccessTarget& t, bool* imp
         // Named again for the access: a pure place reads the same storage, and a repeated diagnostic is dropped.
         const std::string bc = emitPlace(base);
         if (hk == 1)      t.obj = "((void* const*)&(" + bc + "))[0]";
-        else if (hk == 2) t.obj = "(" + bc + ").kama_obj";
+        else if (hk == 2 || viaContract) t.obj = "(" + bc + ").kama_obj";
         else              t.obj = dynamic_cast<BaseThisNode*>(baseNode) ? std::string("(&self->kama_base)")   // KR-647
                                 : dynamic_cast<ThisAccessNode*>(baseNode) ? std::string("self") : "&(" + bc + ")";
 #if KAMA_INHERITANCE
-        const bool virt = _classes[objCls].hasVtable;
+        const bool virt = !contractObj && _classes[objCls].hasVtable;
 #else
         const bool virt = false;
 #endif
-        if (hk == 2)   t.objLen = "((" + bc + ").kama_vtbl->kama_vsize ? KAMA_SLOT(" + kamaMember(objCls, "vtbl") + ", (" + bc
+        if (hk == 2 || viaContract) t.objLen = "((" + bc + ").kama_vtbl->kama_vsize ? KAMA_SLOT(" + kamaMember(objCls, "vtbl") + ", (" + bc
                                 + ").kama_vtbl->kama_vsize)((" + bc + ").kama_obj) : (" + bc + ").kama_vtbl->kama_size)";
         else if (virt) t.objLen = kamaMember(objCls, "vsize") + "((" + objCls + "*)" + t.obj + ")";
         else           t.objLen = "sizeof(" + objCls + ")";

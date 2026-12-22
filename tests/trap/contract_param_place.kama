@@ -1,0 +1,14 @@
+// A contract parameter borrows its object, which may be a `Shared`'s, so a place reached through it is held while the
+// right side runs: here `b`, a second handle to the same object, grows the array the slot is in. Through 0.9.1305 the
+// parameter was taken for the frame's own storage, and the store wrote into the freed buffer (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Slots for resource { fn ref int32 slot(isize i); fn ref DynamicArray<int32> arr(); }
+type resource HS implements Slots {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public fn ref int32 slot(isize i) { return this.d[i]; }
+    public fn ref DynamicArray<int32> arr() { return this.d; }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.d.add(item: i); i += 1; } return 2; }
+}
+fn void via(Slots k, Shared<HS> b) { k.slot(i: 0) += b.grow(); }
+fn uint8 main() { Shared<HS> a = new HS.make(); Shared<HS> c = a; via(k: a, b: c); return cast<uint8>(a.slot(i: 0)); }

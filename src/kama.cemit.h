@@ -5012,6 +5012,8 @@ private:
     // reached through one of its methods. All four are C. `shown` is the object as written, for a refusal.
     struct AccessTarget { std::string obj, objLen, lo, len, shown, objCls, partCls; bool whole = false; };
     bool isSharedClass(const std::string& cls);
+    bool isSharedContract(const std::string& iface);
+    std::map<std::string, bool> _sharedContracts;
     std::set<std::string> _sharedClasses;
     bool _sharedClassesKnown = false;
     int sharedHandleKind(const std::string& cls);   // 1: a library `Shared<T>`, 2: a `Shared<Contract>`, 0: neither

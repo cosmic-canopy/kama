@@ -4471,7 +4471,7 @@ commit too. The one below is older, and `0.9.1249` shows it. Three more shipped:
 `0.9.1282`, a store whose right side moves its target on some paths in `0.9.1303`, and a `break` in a `match`
 expression unseen by the return rule in `0.9.1304`.
 
-### Found by the reviews of the run-time hold, 2026-12-20 (KR-633..637, KR-639..641, KR-643, KR-650..654)
+### Found by the reviews of the run-time hold, 2026-12-20 (KR-634..637, KR-639..641, KR-643, KR-650..654)
 
 The adversarial review of the run-time hold on a place reached through a `Shared` (`0.9.1253`) ran 98 probes on the build under review and on `0.9.1249`. What
 it found in the hold was fixed before the commit: clang refused a hold an operand that runs only sometimes or a long
@@ -4483,8 +4483,8 @@ held view argument was judged loosely, so one handle built a program the hold tr
 found five more in the hold, fixed too: a free function's `ref` argument naming a handle by a field or an element, and
 a view a free function makes, were not held; neither were the arms of a `?:` argument or receiver; a call through a
 `fnptr` inside a hold was missed by the park rule; and a place reached through a method of a second object along the
-path was not held. KR-633 and KR-634 are older, and `0.9.1249` shows each, through a window as well as through the
-hold; KR-636..637 are older defects outside the hold that the probes met on the way (a fourth, a `ref` virtual slot's
+path was not held. KR-634 is older, and `0.9.1249` shows it, through a window as well as through the hold (its
+twin through a contract shipped in `0.9.1306`); KR-636..637 are older defects outside the hold that the probes met on the way (a fourth, a `ref` virtual slot's
 C type, was fixed in `0.9.1262`). A user operator that writes its operand, which neither the hold nor the static rules
 saw, was refused in `0.9.1283`. A third review (210 probes) found six more,
 fixed too: in a method entered clean, a write through `this` while a place reached through a handle to the same object
@@ -4523,23 +4523,6 @@ that only a box check spans, and lost a hold's close when the compound's right s
 replaced while its old object lives on elsewhere traps too, since the check sees the replacement and not what it freed;
 `0.9.1249` built those. A field through an `InlineArray` element that is a handle, older, was fixed in `0.9.1260`. An eighth (241 probes, and the seventh's 229 again) found nothing in the
 hold or the check; KR-651..654 are older, and so is a box replaced by an index, which the run-time hold traps (probed on `0.9.1301`).
-
-<a id="s2-contract-access"></a>
-
-#### A place reached through a `Shared` of a contract, or a contract parameter, is no access at run time (KR-633)
-
-```kama fragment
-type contract Slots for resource { fn ref int32 slot(isize i); }
-Shared<Slots> g = a;  g.slot(i: 0) += a.grow();            // `a` a `Shared<HS>`, `HS implements Slots`
-fn void via(Slots k, Shared<HS> b) { k.slot(i: 0) += b.grow(); }
-```
-
-Each writes into the buffer `grow` freed (probes `p20`, `p66`, `p66b`; windows `p67`, `p68`). `accessTargetOf`, which
-the run-time accesses and the hold both ask, passes over a `Shared<Contract>`'s object because a contract is no class
-(the `kama_vtbl` size it would hold is written for it, and never reached), and takes a by-value contract parameter for
-the frame's own storage, which it is not: it borrows its object. With one handle the static rules refuse each shape
-(a window's gap there shipped in `0.9.1305`). The fix is in `accessTargetOf`: a contract object is held whole, by the size its
-vtable answers, and a contract parameter is a borrow, as `this` and a `ref` parameter are. **Size:** M.
 
 <a id="s2-place-other-object"></a>
 
@@ -4652,7 +4635,8 @@ skips every argument that is neither `ref` nor a view (`if (!p.byRef && !view) c
 contract parameter is by value, though it borrows its object as a `ref` one does: the hold over later arguments
 (`contractBorrowPlaces`) and the static rule already treat it so. The fix arms the call's access over each place a
 contract argument borrows (`contractBorrowPlaces`), as for a `ref` one. With the old object kept alive elsewhere
-(`keep = copy o.sc`, `c3_54`) such a call then traps, as a box check does. KR-633 is the callee's side. **Size:** S.
+(`keep = copy o.sc`, `c3_54`) such a call then traps, as a box check does. The callee's side, a place reached through
+the contract parameter, shipped in `0.9.1306`. **Size:** S.
 
 <a id="s2-contract-handle-collection"></a>
 

@@ -2031,6 +2031,9 @@ What the model counts:
   storage the place is in, as `put(p: ref a.at(i: 0), v: b.grow())` and `a.atV(i: 0).add(by: b.grow())` do, and <!-- test: shared_hold_ref_arg, shared_hold_receiver, shared_hold_view_arg, shared_hold_contract_arg -->
   `a.rowAt(i: 0).ia[1] = b.grow()`, whose `InlineArray` is reached before the value runs. One <!-- test: shared_hold_builtin_store -->
   handle, named, is refused when it compiles; a copy of it handed to a callee is a second handle, met when it runs. <!-- xfail: compound_rhs_shared_receiver -->
+  A place reached through a contract does the same, since the object a contract value borrows may be a `Shared`'s whenever a <!-- test: contract_shared_place, contract_param_place -->
+  class implementing it may be: `g.slot(i: 0) += a.grow()` with `g` a `Shared<Slots>`, and `k.slot(i: 0) += b.grow()` <!-- test: contract_shared_window, contract_param_window -->
+  with `k` a `Slots` parameter, trap, as does a window through either; with no such class, nothing is held. <!-- test: contract_place_access_ok -->
   A place that cannot move is not held (`this.n += o.bumpN()`), and reading the value meanwhile stays legal. <!-- test: shared_hold_sound, shared_hold_hoisted -->
   Nor is a place whose one way to move is the replacement of the box it is in: a field of the object a `Shared` or
   an `Owned` holds (`a.items`, `this.sh.items`) or an element of an `InlineArray` there (`o.sh.ia[1]`), or that box

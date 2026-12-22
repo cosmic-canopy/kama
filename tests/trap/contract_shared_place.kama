@@ -1,0 +1,13 @@
+// A place reached through a `Shared` of a contract is held while the right side runs, as one through a `Shared` of
+// a class is: here `a.grow()`, a second handle to the object, grows the array the slot is in. Through 0.9.1305 the
+// contract's object was passed over as no class, and the store wrote into the freed buffer (ASan heap-use-after-free).
+import { std::memory::Shared, std::collections::DynamicArray };
+type contract Slots for resource { fn ref int32 slot(isize i); fn ref DynamicArray<int32> arr(); }
+type resource HS implements Slots {
+    DynamicArray<int32> d;
+    public ctor make() { this.d = DynamicArray.empty(); this.d.add(item: 40); }
+    public fn ref int32 slot(isize i) { return this.d[i]; }
+    public fn ref DynamicArray<int32> arr() { return this.d; }
+    public fn int32 grow() { int32 i = 0; while (i < 64) { this.d.add(item: i); i += 1; } return 2; }
+}
+fn uint8 main() { Shared<HS> a = new HS.make(); Shared<Slots> g = a; g.slot(i: 0) += a.grow(); return cast<uint8>(a.slot(i: 0)); }
