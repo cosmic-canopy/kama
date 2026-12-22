@@ -3,7 +3,7 @@
 // `foreach (ref …)` binding or a payload binding is judged as that write spelled there, read, written or compound;
 // a write of the other half of a split passes a window over this half; a loop or a write through a view held in a local
 // writes its elements in place, beside the window it was made from, whether a call made the view or the window's alias
-// did.
+// did; and a part of a split of a view a call made writes its own elements that own nothing beside its sibling.
 import { std::collections::DynamicArray, std::collections::View };
 fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
 fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
@@ -99,6 +99,17 @@ fn int32 localElement() {
     return r;   // 46
 }
 
+fn View<int32> row0(View<DynamicArray<int32>> rows) { return rows[0].viewMut(); }
+fn int32 callViewParts() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    int32 r = 0;
+    match (row0(rows: a.viewMut()).splitAt(index: 1)) { case Halves(before: l, after: x): {
+        x[1] = 4;
+        l[0] = 40;
+        r = x[1] + l[0];
+    } };
+    return r;   // 44
+}
 fn uint8 main() {
     if (indexThroughAlias() != 42) { return 1; }
     if (otherHalf() != 42) { return 2; }
@@ -111,5 +122,6 @@ fn uint8 main() {
     if (indexReadsAlias() != 42) { return 9; }
     if (indexWritesLoopBinding() != 14) { return 10; }
     if (indexWritesPayload() != 9) { return 11; }
+    if (callViewParts() != 44) { return 12; }
     return 42;
 }

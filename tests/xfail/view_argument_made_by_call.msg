@@ -1,0 +1,1 @@
+the argument `k` writes `a[…]` (line 21), which `crow0(rows: a.view())` views, passed before it as the view argument `v`

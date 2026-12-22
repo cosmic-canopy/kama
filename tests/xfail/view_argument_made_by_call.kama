@@ -1,0 +1,56 @@
+// A view a call makes may view anything its arguments reach, not just their own buffers: `crow0(rows: a.view())` hands
+// back a view of some row of `a`, which its signature does not say. So a later argument or payload that writes anywhere
+// in `a` and may move a buffer there (a row reset or grown, through `a`, a loop binding, a window's alias, a method's
+// receiver) is refused beside it, as for a view of `a[…]`. Through 0.9.1321 such a view was judged as viewing `a`'s own
+// buffer, where a row written in place moves nothing, and each call here read the row the write freed (ASan
+// heap-use-after-free). A write that can move no buffer, `bump(x: ref a[0][3])`, still passes.
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 useV(ConstView<int32> v, int32 k) { return v[2] + k; }
+fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+fn int32 grow(ref DynamicArray<int32> x) { for (int32 i = 0; i < 200; i++) { x.add(item: i); } return 2; }
+fn ConstView<int32> crow0(ConstView<DynamicArray<int32>> rows) { return rows[0].view(); }
+fn ConstView<int32> crow1(ConstView<DynamicArray<int32>> rows) { return rows[1].view(); }
+fn View<DynamicArray<int32>> same(View<DynamicArray<int32>> v) { return v; }
+fn ConstView<int32> row0(View<DynamicArray<int32>> rows) { return rows[0].view(); }
+type enum P { Both(ConstView<int32> v, int32 k), Neither }
+fn int32 useP(P p) { return match (p) { case Both(v: v, k: k): v[2] + k; case Neither: 0; }; }
+
+fn int32 resetRow(ref DynamicArray<DynamicArray<int32>> a) {
+    return useV(v: crow0(rows: a.view()), k: reset(x: ref a[0]));   // ERROR: the row the view may be of
+}
+fn int32 otherRow(ref DynamicArray<DynamicArray<int32>> a) {
+    return useV(v: crow1(rows: a.view()), k: reset(x: ref a[1]));   // ERROR: any row of `a`
+}
+fn int32 growRow(ref DynamicArray<DynamicArray<int32>> a) {
+    return useV(v: crow0(rows: a.view()), k: grow(x: ref a[0]));   // ERROR
+}
+fn int32 loopBinding(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    foreach (ref DynamicArray<int32> c in a) { r = r + useV(v: crow0(rows: a.view()), k: reset(x: ref c)); }   // ERROR
+    return r;
+}
+fn int32 throughAlias(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    borrow a.viewMut() as av {
+        View<DynamicArray<int32>> s = same(v: av);
+        r = useV(v: row0(rows: av), k: reset(x: ref s[0]));   // ERROR: `s` is a call's view of `av`
+    }
+    return r;
+}
+fn int32 payload(ref DynamicArray<DynamicArray<int32>> a) {
+    return useP(p: P::Both(v: crow0(rows: a.view()), k: reset(x: ref a[0])));   // ERROR: a payload, as an argument
+}
+type resource H {
+    DynamicArray<DynamicArray<int32>> rows;
+    public ctor make() { this.rows = mk2(); }
+    public const fn ConstView<int32> firstRow() { return this.rows[0].view(); }
+    public fn int32 method() { return useV(v: this.firstRow(), k: reset(x: ref this.rows[0])); }   // ERROR: in `this`
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    H h = H.make();
+    return cast<uint8>(resetRow(a: ref a) + otherRow(a: ref a) + growRow(a: ref a) + loopBinding(a: ref a)
+                       + throughAlias(a: ref a) + payload(a: ref a) + h.method());
+}

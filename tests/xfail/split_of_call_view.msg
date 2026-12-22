@@ -1,0 +1,1 @@
+`a[…]` is held still by this `match` arm, whose binding `l` (line 17) is a view into it

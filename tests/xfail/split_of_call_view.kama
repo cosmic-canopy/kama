@@ -1,0 +1,47 @@
+// A part of a split of a view a call made is somewhere in what the call was handed, not at it: the parts of
+// `crow0(rows: a.view()).splitAt(…)` are in a row of `a`. So beside one as a view argument, and inside the `match` that
+// binds it, a write that may move a row of `a` is refused, an element written in place too. Through 0.9.1321 each part
+// stood at `a` exactly, and each of these freed the row the part then read (ASan heap-use-after-free). A split of
+// `a.viewMut()` itself still lets an element written in place through, and a part its own (alias_write_in_place_ok).
+import { std::collections::DynamicArray, std::collections::View, std::collections::ConstView };
+fn DynamicArray<int32> mk() { DynamicArray<int32> d = DynamicArray.empty(); for (int32 i = 0; i < 64; i++) { d.add(item: 40 + i); } return give d; }
+fn DynamicArray<DynamicArray<int32>> mk2() { DynamicArray<DynamicArray<int32>> d = DynamicArray.empty(); d.add(item: mk()); d.add(item: mk()); return give d; }
+fn int32 useV(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 reset(ref DynamicArray<int32> x) { x = mk(); return 2; }
+fn int32 grow(ref DynamicArray<int32> x) { for (int32 i = 0; i < 200; i++) { x.add(item: i); } return 2; }
+fn ConstView<int32> crow0(ConstView<DynamicArray<int32>> rows) { return rows[0].view(); }
+fn View<int32> row0m(View<DynamicArray<int32>> rows) { return rows[0].viewMut(); }
+
+fn int32 argument(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    match (crow0(rows: a.view()).splitAt(index: 1)) { case Halves(before: l, after: x): { r = useV(v: x, k: reset(x: ref a[0])); } };   // ERROR
+    return r;
+}
+fn int32 argumentGrow(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    match (crow0(rows: a.view()).splitAt(index: 1)) { case Halves(before: l, after: x): { r = useV(v: x, k: grow(x: ref a[0])); } };   // ERROR
+    return r;
+}
+fn int32 body(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    match (crow0(rows: a.view()).splitAt(index: 1)) { case Halves(before: l, after: x): { a[0] = mk(); r = x[2]; } };   // ERROR
+    return r;
+}
+fn int32 bodyGrow(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    match (row0m(rows: a.viewMut()).splitAt(index: 1)) { case Halves(before: l, after: x): { int32 k = grow(x: ref a[0]); x[1] = 5; r = x[2] + k; } };   // ERROR
+    return r;
+}
+fn int32 afterBounded(ref DynamicArray<DynamicArray<int32>> a) {
+    int32 r = 0;
+    borrow a.view() as av {
+        match (crow0(rows: av).splitAt(index: 1)) { case Halves(before: l, after: x): { r = x[2]; } };
+    }
+    match (crow0(rows: a.view()).splitAt(index: 1)) { case Halves(before: l, after: x): { a[0] = mk(); r = r + x[2]; } };   // ERROR
+    return r;
+}
+fn uint8 main() {
+    DynamicArray<DynamicArray<int32>> a = mk2();
+    return cast<uint8>(argument(a: ref a) + argumentGrow(a: ref a) + body(a: ref a) + bodyGrow(a: ref a)
+                       + afterBounded(a: ref a));
+}

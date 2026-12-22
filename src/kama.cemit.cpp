@@ -27142,6 +27142,16 @@ bool CEmitter::declaredCopyable(const SharedIdentifier& ty)
 // From DECLARED facts only, like declaredCopyable and for its reason: a bound is judged while instances register,
 // before computeDestructible settles `destructible`/`moveOnly`. A generic type is judged by its template over its
 // arguments — so asking never registers anything — and a non-generic one by its ClassInfo, whose kind is declared.
+// A write of `target` frees and moves no storage: a store of data that owns nothing (a number, a plain value), or
+// through a view of such elements written whole (`x.sort()`).
+bool CEmitter::writesPlainOnly(SharedExpression target)
+{
+    const std::string t = typeOfExpr(target);
+    if (t.empty()) return false;
+    if (isViewCType(t)) return viewOfPlain(t);
+    return isPlainCType(t);
+}
+
 // A view type over elements that own nothing (`View<int32>`, `ConstView<Point>`): an element written in place through it,
 // or beside it, frees and moves no storage. A program's own `type view`, whose elements its signature does not give, is
 // not one.
@@ -38544,7 +38554,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
             if (!p.byRef && !reads && !contract) continue;
             // Each place the argument hands over, with what it stands in.
             struct Held { std::vector<std::vector<std::string>> in; std::vector<std::string> box; std::string text; size_t own = 0;
-                          bool strict = false; };
+                          bool strict = false; bool exact = true; };   // `exact`: a view reads just that (viewReadsExactly)
             std::vector<Held> held;
             if (reads) {
                 Held h; h.text = unparseExpr(ax);
@@ -38555,6 +38565,7 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                     if (placeCanMove(in, h.in, h.box, false, &h.own, &h.strict)) held.push_back(h);
                 } else {
                     if (view) viewRootPlaces(ax, h.in); else elemPlaces(ax, h.in);
+                    h.exact = !view || viewReadsExactly(ax, h.in);
                     // A view through a `match` payload binding, a `foreach (ref …)` binding or a contract local reads what
                     // that stands for: through 0.9.1315 `useV(v: row.view(), k: reset(x: ref dd[0]))` in `foreach (ref …
                     // row in dd)` and `useV(v: k.see(), k: h.grow())` with `Seer k = h` built.
@@ -38587,11 +38598,11 @@ std::string CEmitter::emitReorderedCall(const std::string& shown, const std::str
                 for (auto& h : held) {
                     std::vector<std::string> hit;
                     int hitLine = 0;
-                    if (!laterWriteMoves(h.in, h.box, reads, later, hit, hitLine, h.own, h.strict)) continue;
+                    if (!laterWriteMoves(h.in, h.box, reads && h.exact, later, hit, hitLine, h.own, h.strict)) continue;
                     const std::string& by = params[order[w2]].name;
                     std::vector<std::string> moved;
                     int movedLine = 0;
-                    const bool frees = !h.strict || laterWriteMoves(h.in, h.box, reads, later, moved, movedLine, h.own, false);
+                    const bool frees = !h.strict || laterWriteMoves(h.in, h.box, reads && h.exact, later, moved, movedLine, h.own, false);
                     unsupported(("the " + argWord(by) + " writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
                                  + "), which " + (view ? "`" + h.text + "` views" : "`" + h.text + "` is in")
                                  + ", passed before it as " + what
@@ -39611,6 +39622,12 @@ bool CEmitter::viewLocalHost(const std::string& nm, std::vector<std::vector<std:
     return false;
 }
 
+bool CEmitter::viewPlacesInside(const std::string& name) const
+{
+    for (auto& sc : _scopes) if (sc.viewPlacesInside.count(name)) return true;
+    return false;
+}
+
 bool CEmitter::hasViewStorage(const std::string& name) const
 {
     for (auto& sc : _scopes) if (sc.viewStorage.count(name)) return true;
@@ -39691,6 +39708,22 @@ void CEmitter::addStorageOf(std::vector<std::vector<std::string>>& in)
         if (std::find(in.begin(), in.end(), q) == in.end()) in.push_back(q);
 }
 
+// Does the view `ax`, with `in` its places (viewRootPlaces), read exactly the storage they name, so an element written in
+// place there moves none of it (writeHits)? Only when it is a chain of mints from a place whose own path they are
+// (ownPlacesExact, KR-672), and each binding or alias that place is reached through stands exactly at what it covers
+// (payloadSubjects: not a call's roots, nor somewhere inside them), a contract local's objects never. Through 0.9.1321 a
+// view a call made, `crow0(rows: a.view())` (`rows[0].view()`), was judged as viewing `a`'s own buffer, and
+// `useV(v: crow0(rows: a.view()), k: reset(x: ref a[0]))` read the row `reset` freed.
+bool CEmitter::viewReadsExactly(SharedExpression ax, const std::vector<std::vector<std::string>>& in)
+{
+    if (in.empty() || !ownPlacesExact(ax, in)) return false;
+    for (auto& q : in) {
+        if (q.empty() || contractHeldOf(q[0])) return false;
+        for (const AliasSubject& a : payloadSubjects(q)) if (!a.exact || a.inside) return false;
+    }
+    return true;
+}
+
 // Can a value of type `t` own a heap buffer of `elem`s, itself or through what it holds: a collection's buffer, a handle's
 // object or a bindable's, a field, a payload? A view and a contract value borrow what they reach, and an inline array's
 // elements are stored in it, so the bytes of whatever holds it cover them. A type the emitter cannot see into answers yes.
@@ -39745,7 +39778,7 @@ bool CEmitter::exactViewPlace(SharedExpression e, std::vector<std::string>& p, i
             p = placePath(e);
             return !p.empty();
         }
-        if (r.size() != 1) return false;
+        if (r.size() != 1 || viewPlacesInside(nm)) return false;
         p = r[0];
         for (int k = 0; k < 16; ++k) {   // a window over a window's element: its host's root, resolved in turn
             const std::vector<std::vector<std::string>> cs = canonPlaces(p);
@@ -40967,7 +41000,8 @@ bool CEmitter::writeHits(const std::vector<std::string>& f, const std::vector<st
 // payload's by plain overlap, since there any write at all races or changes what is read, and so is one that stands for
 // anything inside its place (not `exact`), since an element written in place may be the storage it views.
 const CEmitter::Scope::FrozenPlace* CEmitter::frozenWriteConflict(const std::vector<std::string>& w, bool reader,
-                                                                  const std::set<std::string>* loops, bool inside) const
+                                                                  const std::set<std::string>* loops, bool inside,
+                                                                  const std::string& via) const
 {
     if (w.empty()) return nullptr;
     for (int i = (int)_scopes.size() - 1; i >= 0; --i)
@@ -40975,6 +41009,13 @@ const CEmitter::Scope::FrozenPlace* CEmitter::frozenWriteConflict(const std::vec
             // A loop's own element, written through its binding, is what a `ref` loop is for, and a place written through a
             // `borrow` alias is what that window is for (payloadSubjects).
             if (loops && !f.fromChild && !f.fromMatch && !f.fromMatchWindow && loops->count(f.alias)) continue;
+            // ...and a write of data that owns nothing through a part a `match` arm binds over a `@disjoint` value
+            // frees and moves no storage at all: a view never grows or reseats what it covers, and the parts are
+            // apart. An exact window lets an element written in place through anyway (writeHits); one over a call's
+            // view refuses every write that overlaps it but these (`x[1] = 5` beside `l` in
+            // `match (row0m(rows: a.viewMut()).splitAt(…))`). One that owns storage stays refused: a view a call made
+            // from a part, or a `Shared` element both parts reach, may read what it frees.
+            if (f.fromMatchWindow && !f.exact && !via.empty() && f.parts.count(via)) continue;
             if (!(reader && f.reads) && (f.fromChild ? conflictsCanon(f.place, w)
                                          : (f.fromMatch || !f.exact) ? placesConflict(f.place, w)
                                          : inside ? f.place.size() > w.size() && placesConflict(f.place, w)
@@ -41200,6 +41241,8 @@ bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader,
     // subject may view (KR-645): `match (o1) { case Some(value: u): u = mk(); }` inside `borrow v.view() as w`. And one
     // through a `foreach (ref …)` binding writes an element of the loop's operand.
     const size_t own = ws.size();
+    // The binding a write that frees and moves nothing is made through, for a split's own parts.
+    const std::string via = writesPlainOnly(target) ? rootBinding(target) : std::string();
     std::vector<AliasSubject> subjects;
     holdAliasSubjects(ws, &subjects);
     std::vector<std::string> p;
@@ -41207,7 +41250,10 @@ bool CEmitter::rejectFrozenWrite(SharedExpression target, int line, bool reader,
     size_t at = 0;
     for (; at < ws.size(); ++at)
         if ((f = frozenWriteConflict(ws[at], reader || handle, at < own ? nullptr : &subjects[at - own].loops,
-                                     at >= own && subjects[at - own].inside))) { p = ws[at]; break; }
+                                     at >= own && subjects[at - own].inside, via))) {
+            p = ws[at];
+            break;
+        }
     if (!f) return false;
     // Said as written, with the way it reaches the frozen place: "`u` (a payload of `c`, an element of `xs`)".
     auto shownP = [&] { return at < own ? "`" + placeText(p) + "`"
@@ -47012,6 +47058,23 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                             rooted = !roots.empty();
                         }
                     if (rooted) {
+                        // A part stands exactly at those places only when the split is std's over a view exactViewPlace
+                        // names (`a.viewMut().splitAt(…)`, a window's alias, a view parameter's own): a part of
+                        // `crow0(rows: a.view()).splitAt(…)` is somewhere in a row of `a`, which its signature does not
+                        // say, and so is a payload of what a program's call hands back. Through 0.9.1321 each stood at `a`
+                        // exactly, and `useV(v: x, k: reset(x: ref a[0]))` read the row `reset` freed.
+                        bool partsExact = !dynamic_cast<InvocationNode*>(m->subject.get());   // a view parameter's
+                        if (auto* sinv = dynamic_cast<InvocationNode*>(m->subject.get()))
+                            if (auto* sma = dynamic_cast<MemberAccessNode*>(sinv->expression.get()))
+                                if (sma->expression && sma->identifier && sma->identifier->value) {
+                                    auto sci = _classes.find(exprClass(sma->expression));
+                                    const MethodInfo* smi = sci != _classes.end()
+                                        ? findMethod(&sci->second, *sma->identifier->value, nullptr) : nullptr;
+                                    std::vector<std::string> q;
+                                    partsExact = smi && smi->cName.compare(0, 5, "std__") == 0
+                                              && exactViewPlace(sma->expression, q);
+                                }
+                        if (!partsExact) _scopes.back().viewPlacesInside.insert(bn);
                         if (isDisjointEnum(subjCls) && isMutViewCType(bcty)) {
                             std::ostringstream id; id << (const void*)m;
                             const std::string step = "%" + std::to_string(m->line) + "#" + id.str() + "/" + pf.name;
@@ -47025,9 +47088,16 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                     if (sd == kViewUnbounded && !armWindow) {
                         std::vector<std::vector<std::string>> roots;
                         viewRootPlaces(m->subject, roots);
+                        // The storage itself only when the subject is a chain of mints from a place whose own path the
+                        // roots are, as for a `borrow` window or a loop (KR-672): over `crow0(rows: a.view()).splitAt(…)`
+                        // the parts are in a row of `a`, and through 0.9.1321 `a[0] = mk()` passed the window as an
+                        // element written in place and freed what the part read.
+                        const bool subjExact = ownPlacesExact(m->subject, roots);
                         for (auto& r : roots) {
                             Scope::FrozenPlace fz; fz.place = r; fz.alias = bn; fz.line = bnLine;
                             fz.fromBorrow = false; fz.fromMatchWindow = true; fz.reads = isConstViewCType(bcty);
+                            fz.exact = subjExact;
+                            if (isDisjointEnum(subjCls)) fz.parts.insert(bn);
                             _scopes.back().frozen.push_back(fz);
                         }
                         armWindow = !roots.empty();
@@ -47059,6 +47129,8 @@ void CEmitter::emitMatchSwitch(MatchNode* m, const std::string* resultTemp, int 
                         _scopes.back().viewDepths[bn] = (int)_scopes.size() - 1;
                         _viewBindingOperand[bn] = m->subject;
                         windowedHere.push_back(bn);
+                        for (auto& g : _scopes.back().frozen)   // a sibling part of the arm's `@disjoint` value
+                            if (g.fromMatchWindow && !g.parts.empty()) g.parts.insert(bn);
                     }
                     else _scopes.back().viewDepths[bn] = std::max(innermostWindowDepth(), sd);
                     // The buffer it covers (KR-487): what a call subject roots at; a payload read out of a value names
@@ -48033,6 +48105,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                 std::vector<std::string> box;
                 size_t own = 0;
                 bool strict = false;
+                bool exactView = true;   // the view reads just its places (viewReadsExactly)
                 // A carrier of one view, `Optional::Some(value: ia.view())`, is judged as that view, so an `InlineArray`'s
                 // stays exempt where it is as the payload itself; one of several views is judged whole.
                 SharedExpression vx = ax;
@@ -48053,6 +48126,7 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                     if (!placeCanMove(inb, in, box, false, &own, &strict)) continue;   // in place: no write moves it (KR-641)
                 } else {
                     viewRootPlaces(ax, in);
+                    exactView = viewReadsExactly(ax, in);
                     addStorageOf(in);   // through a binding or a contract local, as a call's view argument is
                     strict = heldAtRunTime(ax, true);
                 }
@@ -48105,11 +48179,11 @@ std::string CEmitter::emitVariantConstruction(ClassInfo& ci, const std::string& 
                     int hitLine = 0, movedLine = 0;
                     SharedExpression part;
                     for (auto& x : parts)
-                        if (x && !argIsPlainRead(x) && laterWriteMoves(in, box, true, x, hit, hitLine, own, strict)) { part = x; break; }
+                        if (x && !argIsPlainRead(x) && laterWriteMoves(in, box, exactView, x, hit, hitLine, own, strict)) { part = x; break; }
                     if (!part) continue;
                     later = part;
                     const std::string by = vc->payload[order[w2]].name;
-                    const bool frees = !strict || laterWriteMoves(in, box, true, later, moved, movedLine, own, false);
+                    const bool frees = !strict || laterWriteMoves(in, box, exactView, later, moved, movedLine, own, false);
                     unsupported(("the payload `" + by + "` writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
                                  + "), which `" + unparseExpr(ax) + "` views, given before it as the view payload `" + v + "`"
                                  + (frees ? ": payloads run in the order written, so `" + v + "` would read storage `" + by
@@ -62962,23 +63036,25 @@ void CEmitter::judgeReceiverArgs(InvocationNode* call, SharedExpression receiver
         std::vector<std::string> rbox;
         size_t rown = 0;
         bool rstrict = false;
+        bool rexact = true;   // the receiver reads just its places (viewReadsExactly)
         // A view of storage held in place is where that place is, and moves only as a `ref` of it would (KR-641):
         // through 0.9.1280 `ia.view().slice(from: zap(a: ref ia), count: 2)` was refused as a move.
         if (SharedExpression inl = heldAtRunTime(receiver, true) ? nullptr : inlineViewBase(receiver)) {
             if (!placeCanMove(inl, rin, rbox, false, &rown, &rstrict)) rin.clear();
         } else {
             viewRootPlaces(receiver, rin);
+            rexact = viewReadsExactly(receiver, rin);
             rstrict = !rin.empty() && heldAtRunTime(receiver, true);
         }
         for (auto& a : *call->args) {
             if (rin.empty() || !a || !a->expression || argIsPlainRead(a->expression)) continue;
             std::vector<std::string> hit;
             int hitLine = 0;
-            if (!laterWriteMoves(rin, rbox, true, a->expression, hit, hitLine, rown, rstrict)) continue;
+            if (!laterWriteMoves(rin, rbox, rexact, a->expression, hit, hitLine, rown, rstrict)) continue;
             const std::string by = a->name && a->name->value ? *a->name->value : std::string("?");
             std::vector<std::string> moved;
             int movedLine = 0;
-            const bool frees = !rstrict || laterWriteMoves(rin, rbox, true, a->expression, moved, movedLine, rown, false);
+            const bool frees = !rstrict || laterWriteMoves(rin, rbox, rexact, a->expression, moved, movedLine, rown, false);
             recvMoved.msg = argShown(by) + " writes `" + placeText(hit) + "` (line " + std::to_string(hitLine)
                           + "), which `" + unparseExpr(receiver) + "`, the receiver of `" + m + "`, views: a "
                           "receiver is reached before its arguments run, so "

@@ -2249,6 +2249,11 @@ as that view: `P::Both(v: a.view(), k: growArr(a: ref a))` is refused, and <!-- 
 A view through a binding or a contract local reads what it stands for (*A call holds the views it is handed apart*),
 and an element a loop lets be written in place is still judged here: in `foreach (ref … row in xs)`, both <!-- xfail: view_through_binding -->
 `useV(v: row.view(), k: reset(x: ref xs[0]))` and `useV(v: xs[0].view(), k: reset(x: ref xs[0]))` are refused. <!-- xfail: view_through_binding -->
+A view a call hands back may be of anything its arguments reach, so an element written in place there is judged as
+moving it: `useV(v: crow0(rows: a.view()), k: reset(x: ref a[0]))` is refused, `crow0` handing back some row's view, <!-- xfail: view_argument_made_by_call -->
+while `bump(x: ref a[0][3])` beside it, which can move no buffer, builds. <!-- test: arg_place_later_write_ok -->
+So are the parts of a split of such a view: in `match (crow0(rows: a.view()).splitAt(index: 1))`, `a[0] = mk()` is <!-- xfail: split_of_call_view -->
+refused in the arm, while a write through a part of data that owns nothing (`x[1] = 4`), which frees nothing, builds. <!-- test: alias_write_in_place_ok -->
 A place that cannot move is not refused (`put(p: ref this.n, v: this.bump())`, `this.items.add(item: this.grow())`), <!-- test: arg_place_later_write_ok -->
 nor is an element written in place beside one (`a[0].add(by: a[1].bump())`: `a[1]` may be `a[0]`, which stays where
 it is), a `?:` over values, which is copied where it is written, or a later argument that only reads. A view of an <!-- test: inline_array_view_later_write -->

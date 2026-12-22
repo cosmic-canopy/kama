@@ -1,9 +1,10 @@
-// What the later-argument rule leaves alone: a place that cannot move (a field of `this`, a receiver that is a field), a
-// write of a number beside an element (it moves no storage), a write in place of an element beside one, which may be it
-// (a value, a row), a field of a box's object beside a method of that object, which writes it in place, a box's own
-// method beside the object it holds (`downgrade()` reseats nothing), a `?:` over values, which is copied where it is
-// written, a later argument that only reads, and a plain store, whose collection is read again when the value is stored. Each builds and runs as written.
-import { std::collections::DynamicArray };
+// What the later-argument rule leaves alone: a place that cannot move (a field of `this`, a receiver that is a field),
+// a write of a number beside an element or a view a call made of the rows (it moves no storage), a write in place of an
+// element beside one, which may be it (a value, a row), a field of a box's object beside a method of that object, which
+// writes it in place, a box's own method beside the object it holds (`downgrade()` reseats nothing), a `?:` over
+// values, which is copied where it is written, a later argument that only reads, and a plain store, whose collection is
+// read again when the value is stored. Each builds and runs as written.
+import { std::collections::DynamicArray, std::collections::ConstView };
 type value V { int32 x; public ctor make(int32 x) { this.x = x; } public fn void add(int32 by) { this.x += by; }
   public fn int32 bump() { this.x += 1; return 2; } public const fn int32 get() { return this.x; }
   public const fn int32 plus(int32 k) { return this.x + k; } }
@@ -40,10 +41,18 @@ fn int32 rowSibling() {
 fn int32 ternaryValueReceiver() { DynamicArray<V> a = vs(); DynamicArray<V> b = vs(); bool c = a.length() > 0; return (c ? a[0] : b[0]).plus(k: growVs(a: ref a)); }   // 42
 fn int32 ternaryScalar() { DynamicArray<int32> a = arr(); DynamicArray<int32> b = arr(); bool c = a.length() > 0; return readc(p: c ? a[0] : b[0], v: growArr(a: ref a)); }   // 42
 fn int32 boxObjectField() { Owned<P> o = new P.make(); put(p: ref o.n, v: o.bumpN()); return o.n; }   // 42
+fn ConstView<int32> first(ConstView<DynamicArray<int32>> rows) { return rows[0].view(); }
+fn int32 bumpInt(ref int32 x) { x = x + 1; return 0; }
+fn int32 readFirst(ConstView<int32> v, int32 k) { return v[0] + k; }
+fn int32 callViewScalar() {
+    DynamicArray<DynamicArray<int32>> g = DynamicArray.empty();
+    DynamicArray<int32> r0 = DynamicArray.empty(); r0.add(item: 41); g.add(item: give r0);
+    return readFirst(v: first(rows: g.view()), k: bumpInt(x: ref g[0][0]));   // 42: the view reads after the write
+}
 fn int32 boxOwnMethod() { Shared<P> s = new P.make(); s.keep(w: s.downgrade()); return s.n + 2; }        // 42
 fn uint8 main() {
     H h = H.make();
     return cast<uint8>(h.fieldPlace() + h.fieldReceiver() + scalarSibling() + laterReads() + plainStore()
                        + valueSibling() + valueSiblingReceiver() + rowSibling() + ternaryValueReceiver() + ternaryScalar()
-                       + boxObjectField() + boxOwnMethod() - 460);
+                       + boxObjectField() + boxOwnMethod() + callViewScalar() - 502);
 }

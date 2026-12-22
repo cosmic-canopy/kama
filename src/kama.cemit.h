@@ -2989,6 +2989,10 @@ private:
                                         // stands at (payloadSubjects), which stand for anything inside them, so any
                                         // write that overlaps the place hits it, an element written in place too.
                                         bool exact = true;
+                                        // A `match` window's over a `@disjoint` value: the arm's view bindings, its
+                                        // parts, apart and none inside another, so a write of data that owns nothing
+                                        // through one frees nothing anything views (frozenWriteConflict).
+                                        std::set<std::string> parts;
                                         std::string who = "the child `spawn`ed"; };   // whose hold it is, when `fromChild`
                    std::vector<FrozenPlace> frozen;
                    // A contract local declared here -> the places it borrows, `const` or not, and the line it was bound
@@ -3025,6 +3029,9 @@ private:
                    // for a `@disjoint` enum's `View` payload the split step naming this match and the payload after
                    // each (childViewPlaces). What lets two parts of one split go to two children (decision 17, KR-459).
                    std::map<std::string, std::vector<std::vector<std::string>>> viewPlaces;
+                   // A part bound this way whose split is not std's over a view exactViewPlace names (a split of a view a
+                   // call made, a payload of what a program's call hands back): somewhere inside its places, not at them.
+                   std::set<std::string> viewPlacesInside;
                    // A view LOCAL -> the storage it may cover (KR-487): what its declaration and every store into it so
                    // far were views of (viewStoragePlaces). `known` false: one of them named no storage. What tells two
                    // views handed to one call apart when neither is a name childViewPlace roots.
@@ -5524,6 +5531,7 @@ private:
     // or empty for any other view. Plural: a call on two places roots its payloads at both (KR-459 decision 2).
     // canonPlaces maps a used place through it, and conflictsCanon asks whether any of those overlaps a held place.
     std::vector<std::vector<std::string>> childViewPlaces(const std::string& name) const;
+    bool viewPlacesInside(const std::string& name) const;   // a part only somewhere inside its childViewPlaces
     std::vector<std::vector<std::string>> canonPlacesDeep(const std::vector<std::string>& p) const;   // to a fixed point
     std::vector<std::vector<std::string>> canonPlaces(const std::vector<std::string>& p) const;
     bool conflictsCanon(const std::vector<std::string>& held, const std::vector<std::string>& used) const;
@@ -5640,9 +5648,12 @@ private:
     static bool writeHits(const std::vector<std::string>& f, const std::vector<std::string>& w);
     // `reader`: the access only reads, as a `const ref` child does, so a freeze whose holder only reads is no conflict.
     // `loops`: the `foreach (ref …)` bindings `w` was reached through, whose own loops it never hits. `inside`: the write
-    // is somewhere strictly inside `w` (AliasSubject), so it moves no storage a view frozen at `w` itself reads.
+    // is somewhere strictly inside `w` (AliasSubject), so it moves no storage a view frozen at `w` itself reads. `via`:
+    // the binding a write that frees and moves nothing (writesPlainOnly) is made through, which may be a part a `match`
+    // arm binds over a `@disjoint` value.
     const Scope::FrozenPlace* frozenWriteConflict(const std::vector<std::string>& w, bool reader = false,
-                                                  const std::set<std::string>* loops = nullptr, bool inside = false) const;
+                                                  const std::set<std::string>* loops = nullptr, bool inside = false,
+                                                  const std::string& via = std::string()) const;
     const std::vector<std::string>* frozenAliasRoot(const std::string& name) const;  // the place a `borrow` ALIAS views
     // A place a binding stands at (payloadSubjects): `how` it is reached ("a payload of `c`, an element of `xs`"); `exact`,
     // the storage itself rather than a call's roots, which stand for anything inside them; the `foreach (ref …)` bindings
@@ -5658,11 +5669,13 @@ private:
     // the buffer it covers alone; a write of one whole writes its elements.
     std::vector<AliasSubject> payloadSubjects(const std::vector<std::string>& place, bool exact = true, bool hold = false);
     bool viewOfPlain(const std::string& vt);   // a view type over elements that own nothing
+    bool writesPlainOnly(SharedExpression target);   // a write that frees and moves no storage
     bool exactPlace(ASTNode* n);   // names, fields and elements alone: elemPlaces gives the place itself
     bool fieldsNameable(const std::string& cls);   // this code can name a field of `cls` (its own methods, a `friend`)
     bool elementAnywhere(ElementAccessNode* ea);   // an `operator[]`'s element, somewhere in a type whose fields it can name
     // A loop's or window's own places (`own`) are the storage it views exactly, its chain of mints from a place they are.
     bool ownPlacesExact(SharedExpression op, const std::vector<std::vector<std::string>>& own, int depth = 0);
+    bool viewReadsExactly(SharedExpression ax, const std::vector<std::vector<std::string>>& in);   // judged by writeHits
     SharedExpression inlineViewBase(SharedExpression e);   // the in-place storage a view reads, or null (KR-641)
     bool foreachElementBinding(const std::string& name) const;   // a live `foreach (ref …)` loop's binding
     bool elementStore(SharedExpression op, std::vector<std::vector<std::string>>& out);   // where `op[…]` is all of it
