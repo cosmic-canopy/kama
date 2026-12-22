@@ -49485,7 +49485,10 @@ void CEmitter::emitVtableType(ClassInfo& ci)
     *_out << "struct " << kamaMember(ci.name, "vtbl") << " {\n";
     for (auto& s : it->second) {
         indent(1);
-        *_out << cType(s.node->returnType) << " (*" << kName(s.name) << ")" << vtableSlotSig(s) << ";\n";
+        // A `fn ref T` slot returns the place, `T*`, as the method's own body and a contract's slot do: through 0.9.1261
+        // the slot said `T`, so a call through it (`return this.slot(i: i)` with an override) dereferenced an `int` (KR-638).
+        *_out << cType(s.node->returnType) << placeRetSuffix(s.node->isRef, s.node->isConstRef)
+              << " (*" << kName(s.name) << ")" << vtableSlotSig(s) << ";\n";
     }
     // A derive that answers per class (KR-408): its slots, after the hierarchy's own.
     for (const std::string& m : derivedSlotsOf(ci)) {
@@ -49528,8 +49531,8 @@ void CEmitter::emitVtableInstance(ClassInfo& ci)
         if (impl == ci.slotImpl.end()) continue;   // not visible here -> zero
         indent(1);
         // cast the impl (declared with a derived* self) to the slot's owner* signature
-        *_out << "." << kName(s.name) << " = (" << cType(s.node->returnType) << "(*)"
-             << vtableSlotSig(s) << ")&" << impl->second << ",\n";
+        *_out << "." << kName(s.name) << " = (" << cType(s.node->returnType)
+             << placeRetSuffix(s.node->isRef, s.node->isConstRef) << "(*)" << vtableSlotSig(s) << ")&" << impl->second << ",\n";
     }
     for (const std::string& m : derived) {
         const auto sig = derivedSlotSig(root, m);

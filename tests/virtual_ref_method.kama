@@ -1,0 +1,26 @@
+// A `fn ref T` virtual slot hands back the place, as the method itself does, so a call through the vtable is a place
+// to write. Through 0.9.1261 the slot was typed as returning a `T`, and with an override in the hierarchy (the call is
+// then dynamic) clang refused the C: "indirection requires pointer operand". A `const ref` slot is the same, read-only.
+import { std::collections::DynamicArray };
+type virtual(maxDepth: 1) resource Base {
+    DynamicArray<int32> items;
+    public ctor make() { this.items = DynamicArray.empty(); this.items.add(item: 1); }
+    public fn ref int32 at(isize i) { return this.slot(i: i); }
+    public fn int32 read(isize i) { return this.peek(i: i); }
+    protected virtual fn ref int32 slot(isize i) { return this.items[i]; }
+    protected virtual fn const ref int32 peek(isize i) { return this.items[i]; }
+}
+type final resource Der extends Base {
+    DynamicArray<int32> extra;
+    public ctor make() { this.base = Base.make(); this.extra = DynamicArray.empty(); this.extra.add(item: 30); }
+    protected override fn ref int32 slot(isize i) { return this.extra[i]; }
+    protected override fn const ref int32 peek(isize i) { return this.extra[i]; }
+}
+fn uint8 main() {
+    Der d = Der.make();
+    d.at(i: 0) += 10;                 // writes Der's `extra[0]`, through the overriding slot
+    Base b = Base.make();
+    b.at(i: 0) += 1;                  // Base's own `items[0]`: 2
+    if (d.read(i: 0) != 40 || b.read(i: 0) != 2) { return 1; }
+    return cast<uint8>(d.at(i: 0) + b.at(i: 0));
+}

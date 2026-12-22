@@ -4579,7 +4579,7 @@ freezes the local, not the object it borrows (`contractLocalPlaces`), so a write
 The reverse is refused today: a window through `h` and `k.junk()` inside it. Probes `p13d_baseline_contract_param` and
 `p13e_baseline_contract_local` (the `match` forms are `p13` and `p13c`). **Size:** S.
 
-### Found by the reviews of the run-time hold, 2026-12-20 (KR-633..641, KR-643, KR-650..654)
+### Found by the reviews of the run-time hold, 2026-12-20 (KR-633..637, KR-639..641, KR-643, KR-650..654)
 
 The adversarial review of the run-time hold on a place reached through a `Shared` (`0.9.1253`) ran 98 probes on the build under review and on `0.9.1249`. What
 it found in the hold was fixed before the commit: clang refused a hold an operand that runs only sometimes or a long
@@ -4592,8 +4592,9 @@ found five more in the hold, fixed too: a free function's `ref` argument naming 
 a view a free function makes, were not held; neither were the arms of a `?:` argument or receiver; a call through a
 `fnptr` inside a hold was missed by the park rule; and a place reached through a method of a second object along the
 path was not held. KR-633 and KR-634 are older, and `0.9.1249` shows each, through a window as well as through the
-hold; KR-635..638 are older defects outside the hold that the probes met on the way. A user operator that writes its
-operand, which neither the hold nor the static rules see, is KR-579's. A third review (210 probes) found six more,
+hold; KR-635..637 are older defects outside the hold that the probes met on the way (a fourth, a `ref` virtual slot's
+C type, was fixed in `0.9.1262`). A user operator that writes its operand, which neither the hold nor the static rules
+see, is KR-579's. A third review (210 probes) found six more,
 fixed too: in a method entered clean, a write through `this` while a place reached through a handle to the same object
 was held skipped its check, since the fast body counted only `borrow` windows; a place nine objects down was held in
 none of them; a view a constructor or an enum case builds from a place was not held, nor a receiver that is a view,
@@ -4713,23 +4714,6 @@ clang refuses the C: "cannot take the address of an rvalue" of the `Shared<H>` t
 call returning a handle passes that check because the place is the object, not the handle. The answer wants deciding:
 hold the returned handle in a temporary to the end of the statement, which keeps an object the handle alone owns alive
 for the call, or refuse it as every other temporary is. **Size:** S.
-
-<a id="s2-virtual-ref-method"></a>
-
-#### A place an overridden virtual method hands back reaches clang (KR-638)
-
-```kama fragment
-type virtual(maxDepth: 1) resource Base { DynamicArray<int32> items;
-    public fn ref int32 at(isize i) { return this.slot(i: i); }
-    protected virtual fn ref int32 slot(isize i) { return this.items[i]; } }
-type final resource Der extends Base { DynamicArray<int32> extra;
-    protected override fn ref int32 slot(isize i) { return this.extra[i]; } }
-```
-
-clang refuses the C: "indirection requires pointer operand ('int32_t' invalid)" at `return this.slot(i: i)`, emitted
-`&((*KAMA_SLOT(…, kama_vptr->k_slot)(self, k_i)))` (probe `b03`; `0.9.1249` and `0.9.1253`). Without the override the
-call is direct and the program returns 42. The call through the vtable is dereferenced as a place, and its slot's type
-returns the value, not its address; the slot wants the place's pointer type, as the direct call has. **Size:** S.
 
 <a id="s2-call-access-forwarder"></a>
 
