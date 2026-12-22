@@ -4062,24 +4062,6 @@ view payload of a by-value parameter of an enum type is the same caller's view, 
 payload binding as a local of the function. **Fix:** a payload binding of a by-value parameter, of a view payload, roots
 where the parameter does for the view-return rule. **Size:** S.
 
-<a id="s2-contract-local-nested-store"></a>
-
-### A contract local of a nested block cannot be stored into a contract variable outside it (KR-699)
-
-Found writing the fixtures for the sixth review of `0.9.1314` (2026-12-22). It predates it: `0.9.1312` refuses it the
-same way.
-
-```kama fragment
-fn void f(ref Counter p, Counter q) { Counter t = q; { Counter s = t; p = s; } }   // refused: "`s` lives in a block nested inside …"
-fn void g(ref Counter p, Counter q) { Counter t = q; p = t; }                        // builds
-```
-
-A contract value is a pointer to its object, so storing one copies the pointer: what must outlive `p` is the object `s`
-borrows (`q`'s), not `s` itself. `contractObjectDepth` answers a contract local by its own scope (`bindingScope`), as it
-does a concrete local, in the store rule (`checkContractObject`) and the `ref c` rule (`judgeContractReseat`) alike.
-**Fix:** a contract local's depth is the deepest of what it stands for (`contractLocalPlaces`, a widened or constant
-copy's block), as `unlentObject` already reads it; one bound to what it cannot name keeps its own scope. **Size:** S.
-
 <a id="s2-contract-value-index"></a>
 
 ### A contract value cannot be indexed (KR-680)

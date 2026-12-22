@@ -5691,7 +5691,8 @@ private:
     bool typeReachesRawPtr(SharedIdentifier t, const std::set<std::string>& typeParams, std::set<std::string>& seen);
     bool viewByRefTypeArg(FunctionDeclarationNode* tmpl, const std::map<std::string, SharedIdentifier>& bind, int line);
     int bindingScope(const std::string& name) const;                         // the `_scopes` index a binding lives in
-    int contractObjectDepth(SharedExpression e, const std::string& iface);   // where a contract value's object lives
+    int contractObjectDepth(SharedExpression e, const std::string& iface, int depth = 0);   // where a contract value's object lives
+    bool reboundInLoop(const std::string& nm);   // written by a loop around this point, inside its own block
     bool checkContractObject(const std::string& name, SharedExpression rhs, bool isStore, int line);   // true: a temporary, refused
     bool typeReachesContract(const std::string& t, const std::string& itf, std::set<std::string>& seen);   // KR-686
     std::string unlentObject(SharedExpression e, const std::string& itf = "");   // why `e`'s object is not one the caller lent this call, else ""

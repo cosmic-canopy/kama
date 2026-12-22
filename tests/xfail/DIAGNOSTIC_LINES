@@ -572,6 +572,7 @@ contract_label_mismatch	contract_label_mismatch.kama:12:0
 contract_local_copy	contract_local_copy.kama:11:4
 contract_local_holds_move	contract_local_holds_move.kama:23:100 contract_local_holds_move.kama:24:93 contract_local_holds_move.kama:25:87 contract_local_holds_move.kama:26:85 contract_local_holds_move.kama:28:136 contract_local_holds_move.kama:33:91 contract_local_holds_move.kama:37:120 contract_local_holds_move.kama:38:134 contract_local_holds_move.kama:39:132 contract_local_holds_move.kama:40:106 contract_local_holds_move.kama:40:127 contract_local_holds_move.kama:43:15 contract_local_holds_move.kama:48:11
 contract_local_match_value	contract_local_match_value.kama:25:46
+contract_local_nested_store_dead	contract_local_nested_store_dead.kama:16:48 contract_local_nested_store_dead.kama:21:55 contract_local_nested_store_dead.kama:26:77 contract_local_nested_store_dead.kama:31:65 contract_local_nested_store_dead.kama:36:80 contract_local_nested_store_dead.kama:41:80 contract_local_nested_store_dead.kama:46:77 contract_local_nested_store_dead.kama:51:97 contract_local_nested_store_dead.kama:56:80
 contract_local_nonconforming	contract_local_nonconforming.kama:13:4
 contract_local_over_box_deref	contract_local_over_box_deref.kama:10:4
 contract_local_over_element	contract_local_over_element.kama:11:4

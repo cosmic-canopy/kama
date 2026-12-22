@@ -40324,13 +40324,29 @@ int CEmitter::bindingScope(const std::string& nm) const
     return _paramNames.count(nm) ? 0 : kViewCaller;
 }
 
+// Is the local `nm` written (rebound, or handed `ref`) by a loop around this point, inside the block that declares it?
+bool CEmitter::reboundInLoop(const std::string& nm)
+{
+    const int si = findScopeDeclaring(nm);
+    for (int k = std::max(si + 1, 0); k < (int)_scopes.size(); ++k) {
+        if (!_scopes[k].isLoopBoundary || !_scopes[k].loopNode) continue;
+        auto* loop = dynamic_cast<StatementNode*>(const_cast<ASTNode*>(_scopes[k].loopNode));
+        if (!loop) continue;
+        bool hit = false;
+        forEachPlaceUse(SharedStatement(SharedStatement(), loop), [&](const std::vector<std::string>& w, int) {
+            if (!w.empty() && w[0] == nm) hit = true; }, /*writesOnly=*/true);
+        if (hit) return true;
+    }
+    return false;
+}
+
 // Where the object a CONTRACT value borrows lives: the `_scopes` index whose end it dies at, `kViewCaller` for what
 // outlives the call, or `kViewUnbounded` for an object whose storage can MOVE while it is borrowed. A contract value
 // is a pointer to its object, so mutating a local through its own methods is harmless — the local never moves — but
 // an element lives in its container's storage, which moves when the container grows, and a value behind a handle
 // is freed when the handle is reseated. Through 0.9.720 a contract local was checked for none of this: `Formattable
 // fo = arr[0]` read a freed buffer after `arr` grew (ASan: heap-use-after-free).
-int CEmitter::contractObjectDepth(SharedExpression e, const std::string& iface)
+int CEmitter::contractObjectDepth(SharedExpression e, const std::string& iface, int depth)
 {
     ASTNode* n = e.get();
     if (!n) return kViewUnbounded;
@@ -40353,6 +40369,32 @@ int CEmitter::contractObjectDepth(SharedExpression e, const std::string& iface)
     if (auto* id = dynamic_cast<IdentifierNode*>(n)) {
         if (!id->value) return kViewUnbounded;
         if (id->qualifier && !id->qualifier->empty()) return kViewCaller;      // an enum member, a module constant
+        // A contract local is a pointer to the objects it borrows, so it lives as long as the one that dies first: storing
+        // it copies the pointer. Through 0.9.1319 it answered with its own block, and `{ Counter s = t; p = s; }` was
+        // refused as `s` dying with the nested block though `t`'s object outlives both (KR-699). A copy it was bound to
+        // (a widened scalar, a constant) is of the block it was bound in, and a local that names no object it borrows
+        // answers with its own block, as before.
+        // A contract variable it was bound from stands for what that one does, which its places leave out. Rebound in a
+        // loop around this point (inside its own block), it may point on the next pass at what that rebind lends, which
+        // runs first there: then it answers with its own block, as before, so `{ Leaf l = …; Counter s = a; for (…)
+        // { c = s; s = l; } } c.get(…)` is refused rather than read the dead `l`.
+        if (isInterface(c) && depth < 16 && !reboundInLoop(*id->value)) {
+            const std::vector<SharedExpression>* ps = contractLocalPlaces(e);
+            bool widened = false, any = false;
+            int worst = kViewCaller;
+            for (auto& sc : _scopes) {
+                if (sc.contractWidened.count(*id->value)) widened = true;
+                auto fs = sc.contractFroms.find(*id->value);
+                if (fs != sc.contractFroms.end())
+                    for (auto& x : fs->second)
+                        if (isInterface(receiverClass(x)) && dynamic_cast<IdentifierNode*>(x.get())) {
+                            worst = std::max(worst, contractObjectDepth(x, iface, depth + 1));
+                            any = true;
+                        }
+            }
+            if (ps) for (auto& x : *ps) { worst = std::max(worst, contractObjectDepth(x, iface, depth + 1)); any = true; }
+            if (ps && any && !widened) return worst;
+        }
         return bindingScope(*id->value);
     }
     if (auto* ma = dynamic_cast<MemberAccessNode*>(n))   // a field is stored inline in its object
@@ -40816,6 +40858,8 @@ bool CEmitter::checkContractObject(const std::string& nm, SharedExpression rhs, 
           + nm + "` was declared in"
         : !constantTempCType(rhs).empty()
         ? "is a constant, borrowed through a copy made in this block, nested inside the one `" + nm + "` was declared in"
+        : isInterface(exprClass(rhs)) && contractLocalPlaces(rhs)
+        ? "may point at an object of a block nested inside the one `" + nm + "` was declared in"   // KR-699
         : "lives in a block nested inside the one `" + nm + "` was declared in";
     unsupported(("`" + nm + "` outlives the object this stores into it: `" + unparseExpr(rhs) + "` " + where + ", so `"
                  + nm + "` would point at a dead object once that block ends. Store an object that outlives `" + nm

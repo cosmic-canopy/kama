@@ -1,0 +1,1 @@
+`c` outlives the object this stores into it: `s` may point at an object of a block nested inside the one `c` was declared in

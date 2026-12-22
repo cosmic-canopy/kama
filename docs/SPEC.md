@@ -7734,6 +7734,8 @@ variable and a handle is none. A <!-- test: contract_local_rebind -->
 contract local may be rebound (`fo = y`) to any object that outlives it; one declared in a block nested inside
 the local's is refused, as a view store from a nested window is (rule 4 of *The window*), and so is a constant (an <!-- xfail: contract_local_store_inner -->
 enum member, a `comptime` value) written there, which a contract value borrows through a copy made where it is written. <!-- xfail: contract_ref_param_lent_caller -->
+A contract local of a nested block is no object of that block: it points at what it borrows, so it may be stored <!-- test: contract_local_nested_store -->
+wherever that may (`{ Counter s = t; c = s; }`), and is refused wherever any object it may point at would be. <!-- xfail: contract_local_nested_store_dead -->
 A `ref` contract parameter is its caller's variable, so the callee may point it only at an object the caller lent: <!-- test: contract_ref_param_lent_ok -->
 a contract, `ref` or view parameter, or `this` in a method that borrows it, never a by-value parameter, a <!-- xfail: contract_ref_param_lent_callee -->
 constructor's `this`, a `give fn`'s or a payload-less enum's, which is a copy, nor a local of its own, whether stored,

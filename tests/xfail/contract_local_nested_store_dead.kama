@@ -1,0 +1,63 @@
+// KR-699: a contract local of a nested block is stored as what it may point at, so one that may point at an object of
+// that block is refused where it is stored into a variable that outlives the block: bound to it, pointed at it by a
+// rebind or by a call handed `ref s`, or bound from a local that was. A local rebound in a loop around the store may
+// point on the next pass at what that rebind lends, so it is stored as of its own block (KR-701 tracks the replay that
+// would tell the passes apart).
+import { std::collections::DynamicArray };
+type contract Counter for resource, intrinsic { const fn int32 get(int32 k); }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+fn void swapTo(ref Counter sh, Counter other) { sh = other; }
+fn int32 bound(Counter a) {
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 40); Counter s = l; c = s; }   // ERROR: `s` points at `l`
+    return c.get(k: 2);
+}
+fn int32 rebound(Counter a) {
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 40); Counter s = a; s = l; c = s; }   // ERROR: `s` may point at `l`
+    return c.get(k: 2);
+}
+fn int32 viaCall(Counter a) {
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 40); Counter s = a; swapTo(sh: ref s, other: l); c = s; }   // ERROR: `s` may point at `l`
+    return c.get(k: 2);
+}
+fn int32 passedOn(Counter a) {
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 40); Counter s = l; { Counter u = s; c = u; } }   // ERROR: `u` points at `l`
+    return c.get(k: 2);
+}
+fn int32 loopRebind(Counter a) {
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 40); Counter s = a; for (int32 i = 0; i < 2; i++) { c = s; s = l; } }   // ERROR: next pass
+    return c.get(k: 2);
+}
+fn int32 loopViaCall(Counter a) {
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 40); Counter s = a; for (int32 i = 0; i < 2; i++) { c = s; swapTo(sh: ref s, other: l); } }   // ERROR
+    return c.get(k: 2);
+}
+fn int32 whileRebind(Counter a) {
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 40); Counter s = a; int32 i = 0; while (i < 2) { c = s; s = l; i = i + 1; } }   // ERROR
+    return c.get(k: 2);
+}
+fn int32 loopPassedOn(Counter a) {
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 40); Counter t = a; for (int32 i = 0; i < 2; i++) { { Counter s = t; c = s; } t = l; } }   // ERROR
+    return c.get(k: 2);
+}
+fn int32 loopRefStore(Counter a) {
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 40); Counter s = a; for (int32 i = 0; i < 2; i++) { swapTo(sh: ref c, other: s); s = l; } }   // ERROR
+    return c.get(k: 2);
+}
+fn uint8 main() {
+    Leaf a = Leaf.make(v: 1);
+    return cast<uint8>(bound(a: a) + rebound(a: a) + viaCall(a: a) + passedOn(a: a) + loopRebind(a: a) + loopViaCall(a: a)
+                       + whileRebind(a: a) + loopPassedOn(a: a) + loopRefStore(a: a));
+}

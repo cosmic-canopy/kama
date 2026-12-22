@@ -1,0 +1,38 @@
+// KR-699: a contract local declared in a nested block points at the objects it borrows, so storing it copies that
+// pointer, and it may be stored wherever those may: into a `ref` contract parameter and into a contract local of the
+// outer block, bound from a contract parameter, from a contract local, or from a local of the outer block. Through
+// 0.9.1319 each was refused as `s` living in the nested block. One that may point at an object of the nested block is
+// still refused (xfail contract_local_nested_store_dead). So is a store in a loop of a local the loop leaves alone, while
+// another local is rebound there (`loopStore`).
+import { std::collections::DynamicArray };
+type contract Counter for resource, intrinsic { const fn int32 get(int32 k); }
+type adapter <int32> implements Counter { public const fn int32 get(int32 k) { return this + k; } }
+type resource Leaf implements Counter {
+    DynamicArray<int32> d;
+    public ctor make(int32 v) { this.d = DynamicArray.empty(); this.d.add(item: v); }
+    public const fn int32 get(int32 k) { return this.d[0] + k; }
+}
+fn void throughLocal(ref Counter p, Counter q) { Counter t = q; { Counter s = t; p = s; } }
+fn void fromParam(ref Counter p, Counter q) { { Counter s = q; p = s; } }
+fn int32 intoOuter(Counter a, Counter b) { Counter t = b; Counter c = a; { Counter s = t; c = s; } return c.get(k: 2); }
+fn int32 fromOuterLocal(Counter a) { Leaf b = Leaf.make(v: 40); Counter c = a; { Counter s = b; c = s; } return c.get(k: 2); }
+fn int32 loopStore(Counter a) {
+    Leaf b = Leaf.make(v: 40);
+    Counter c = a;
+    { Leaf l = Leaf.make(v: 7); Counter s = b; Counter u = a; for (int32 i = 0; i < 2; i++) { c = s; u = l; } }
+    return c.get(k: 2);
+}
+fn uint8 main() {
+    Leaf a = Leaf.make(v: 1);
+    Leaf b = Leaf.make(v: 40);
+    Counter c = a;
+    throughLocal(p: ref c, q: b);
+    if (c.get(k: 2) != 42) { return 1; }
+    Counter d = a;
+    fromParam(p: ref d, q: b);
+    if (d.get(k: 2) != 42) { return 2; }
+    if (intoOuter(a: a, b: b) != 42) { return 3; }
+    if (fromOuterLocal(a: a) != 42) { return 4; }
+    if (loopStore(a: a) != 42) { return 5; }
+    return 42;
+}
